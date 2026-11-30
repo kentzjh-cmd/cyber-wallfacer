@@ -24,6 +24,26 @@
 
 ---
 
+## 项目结构 (Repository Layout)
+
+```text
+.
+├── AGENTS.md                 # AI Agent 开发协作规范与安全红线
+├── docs/
+│   └── ARCHITECTURE.md       # 初步构想、跨层安全图谱与演进路线图
+├── pyproject.toml            # Python 包与测试工具配置
+├── src/wallfacer/
+│   ├── models.py             # 核心领域模型（安全图谱节点/边、控制门、攻击链）
+│   ├── collectors/           # 只读采集器（代码/SAST、主机、云/IaC、WAF 规则）
+│   ├── graph/                # 统一安全图谱与跨层实体对齐
+│   ├── deduction/            # 破壁人（Wallbreaker）反向推导与剪枝引擎
+│   ├── sandbox/              # 隔离验证沙箱（WAF/应用同构重放）
+│   └── closure/              # 最小代价修复建议与断链回归验证
+└── tests/                    # 单元测试
+```
+
+---
+
 ## 许可证 (License)
 
 本项目基于 [Apache License 2.0](./LICENSE) 开源。
