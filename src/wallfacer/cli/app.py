@@ -629,6 +629,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                             {
                                 "layer": s.layer.value,
                                 "provider": s.provider,
+                                "aliases": list(s.aliases),
                                 "description": s.description,
                                 "supported_modes": [m.value for m in s.supported_modes],
                                 "expected_inputs": list(s.expected_inputs),

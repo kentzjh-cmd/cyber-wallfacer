@@ -228,6 +228,15 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
     }
 
 
+def _require_str_tuple(payload: dict[str, Any], field_name: str) -> tuple[str, ...]:
+    raw = payload.get(field_name)
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ValueError(f"'{field_name}' must be a JSON array of strings.")
+    return tuple(str(v) for v in raw)
+
+
 class WorkbenchState:
     """Thread-safe in-process service state backing the localhost Web workbench."""
 
@@ -311,7 +320,7 @@ class WorkbenchState:
                 provider=str(payload["provider"]),
                 mode=ConnectorMode(payload.get("mode", ConnectorMode.OFFLINE_SNAPSHOT.value)),
                 location=str(payload.get("location", "")),
-                secret_env_keys=tuple(str(k) for k in payload.get("secret_env_keys", ())),
+                secret_env_keys=_require_str_tuple(payload, "secret_env_keys"),
                 options=dict(payload.get("options", {})),
             )
             self.manager.register_source(ws, src)
@@ -326,6 +335,7 @@ class WorkbenchState:
                 {
                     "layer": s.layer.value,
                     "provider": s.provider,
+                    "aliases": list(s.aliases),
                     "description": s.description,
                     "supported_modes": [m.value for m in s.supported_modes],
                     "expected_inputs": list(s.expected_inputs),
@@ -350,10 +360,10 @@ class WorkbenchState:
                 repo_path=str(payload.get("repo_path", "")),
                 network_scope=str(payload.get("network_scope", "")),
                 deployment_kind=str(payload.get("deployment_kind", "")),
-                ingress_ids=tuple(str(v) for v in payload.get("ingress_ids", ())),
+                ingress_ids=_require_str_tuple(payload, "ingress_ids"),
                 proxy_host=str(payload.get("proxy_host", "")),
-                container_ids=tuple(str(v) for v in payload.get("container_ids", ())),
-                host_ids=tuple(str(v) for v in payload.get("host_ids", ())),
+                container_ids=_require_str_tuple(payload, "container_ids"),
+                host_ids=_require_str_tuple(payload, "host_ids"),
                 image=str(payload.get("image", "")),
                 cluster=str(payload.get("cluster", "")),
                 namespace=str(payload.get("namespace", "")),

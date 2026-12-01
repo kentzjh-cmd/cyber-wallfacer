@@ -27,6 +27,9 @@ _LISTEN_RE = re.compile(r"^\s*listen\s+([^;]+);")
 _SERVER_NAME_RE = re.compile(r"^\s*server_name\s+([^;]+);")
 _PROXY_PASS_RE = re.compile(r"^\s*proxy_pass\s+([^;\s]+)\s*;")
 _REWRITE_RE = re.compile(r"^\s*rewrite\s+\S+\s+(\S+)")
+_REGEX_QUANTIFIER_RE = re.compile(r"\{\s*\d+(?:\s*,\s*\d*)?\s*\}")
+_NGINX_VAR_BRACE_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+_PUBLIC_PORTS = (80, 443, 8080, 8443)
 
 
 def _strip_nginx_comment(line: str) -> str:
@@ -42,11 +45,37 @@ def _strip_nginx_comment(line: str) -> str:
     return line
 
 
+def _strip_nginx_strings_and_comments(line: str) -> str:
+    out: list[str] = []
+    in_single = False
+    in_double = False
+    escaped = False
+    for ch in line:
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\":
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            continue
+        if ch == "#" and not in_single and not in_double:
+            break
+        if not in_single and not in_double:
+            out.append(ch)
+    cleaned = _NGINX_VAR_BRACE_RE.sub("", "".join(out))
+    return _REGEX_QUANTIFIER_RE.sub("", cleaned)
+
+
 def _scan_block_end(lines: list[str], start_idx: int) -> int:
     depth = 0
     seen_open = False
     for idx in range(start_idx, len(lines)):
-        cleaned = _strip_nginx_comment(lines[idx])
+        cleaned = _strip_nginx_strings_and_comments(lines[idx])
         depth += cleaned.count("{") - cleaned.count("}")
         if "{" in cleaned:
             seen_open = True
@@ -55,12 +84,45 @@ def _scan_block_end(lines: list[str], start_idx: int) -> int:
     return len(lines)
 
 
-def _extract_port(listen_arg: str) -> int | None:
-    token = listen_arg.strip().split()[0]
-    host_port = token.rsplit(":", 1)[-1]
-    if host_port.isdigit():
-        return int(host_port)
-    return None
+def _is_loopback_host(host: str) -> bool:
+    clean = host.strip().strip("[]").lower()
+    if not clean:
+        return False
+    if clean == "localhost" or clean.startswith("unix:"):
+        return True
+    try:
+        return ipaddress.ip_address(clean).is_loopback
+    except ValueError:
+        return False
+
+
+def _parse_listen_directive(listen_arg: str) -> tuple[str, int | None]:
+    tokens = listen_arg.strip().split()
+    if not tokens:
+        return "", None
+    token = tokens[0]
+    if token.startswith("unix:"):
+        return token, None
+    if token.isdigit():
+        return "", int(token)
+    if token.startswith("["):
+        if "]:" in token:
+            host_part, port_part = token.rsplit("]:", 1)
+            return host_part.lstrip("["), (int(port_part) if port_part.isdigit() else None)
+        return token.strip("[]"), 80
+    if ":" in token:
+        host_part, port_part = token.rsplit(":", 1)
+        if port_part.isdigit():
+            return host_part, int(port_part)
+    return token, 80
+
+
+def _parse_optional_bool(raw: Any) -> bool | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        return raw.strip().lower() not in ("false", "0", "no", "off", "")
+    return bool(raw)
 
 
 def _is_ip_literal(host: str) -> bool:
@@ -84,7 +146,13 @@ def _parse_proxy_pass_url(raw_url: str) -> tuple[str, str, str]:
         rewrite_path = "/" + path_part
     else:
         netloc, rewrite_path = rest, ""
-    host_only = netloc.split(":", 1)[0]
+    if netloc.startswith("["):
+        if "]:" in netloc:
+            host_only = netloc.rsplit("]:", 1)[0].lstrip("[")
+        else:
+            host_only = netloc.strip("[]")
+    else:
+        host_only = netloc.split(":", 1)[0]
     return host_only, netloc, rewrite_path
 
 
@@ -212,6 +280,7 @@ class NginxProxyCollector:
                 idx += 1
                 continue
             srv_end = _scan_block_end(lines, idx)
+            listen_entries: list[tuple[str, int | None]] = []
             listen_ports: list[int] = []
             server_names: list[str] = []
 
@@ -224,7 +293,8 @@ class NginxProxyCollector:
                     continue
                 lm = _LISTEN_RE.match(sub)
                 if lm:
-                    port = _extract_port(lm.group(1))
+                    bind_host, port = _parse_listen_directive(lm.group(1))
+                    listen_entries.append((bind_host, port))
                     if port is not None and port not in listen_ports:
                         listen_ports.append(port)
                 snm = _SERVER_NAME_RE.match(sub)
@@ -233,6 +303,27 @@ class NginxProxyCollector:
                         tok for tok in snm.group(1).split() if tok and tok != "_"
                     )
                 j += 1
+
+            explicit_public = _parse_optional_bool(config.options.get("public"))
+            if explicit_public is not None:
+                is_public = explicit_public
+            elif not listen_entries:
+                is_public = True
+            else:
+                external_entries = [
+                    (h, p) for h, p in listen_entries if not _is_loopback_host(h)
+                ]
+                is_public = bool(external_entries) and any(
+                    p in _PUBLIC_PORTS for _, p in external_entries
+                )
+
+            explicit_waf_enabled = _parse_optional_bool(config.options.get("waf_enabled"))
+            if explicit_waf_enabled is not None:
+                waf_enabled: bool | None = explicit_waf_enabled
+            elif opt_waf_id:
+                waf_enabled = True
+            else:
+                waf_enabled = None
 
             # Pass 2 within server block for location blocks
             j = idx + 1
@@ -262,7 +353,9 @@ class NginxProxyCollector:
                     targets = list(upstreams.get(pool_host, [netloc]))
                     effective_rewrite = rewrite_target or pp_rewrite
                     inferred_svc = opt_service or (
-                        pool_host if not _is_ip_literal(pool_host) else ""
+                        pool_host
+                        if pool_host and not _is_ip_literal(pool_host) and not _is_loopback_host(pool_host)
+                        else ""
                     )
                     ing_id = f"ing:nginx:{rel_name}:{loc_start_ln}:{prefix}"
                     attrs: dict[str, Any] = {
@@ -279,11 +372,8 @@ class NginxProxyCollector:
                         "host_id": opt_host_id,
                         "network_scope": opt_scope,
                         "waf_policy_id": opt_waf_id,
-                        "waf_enabled": bool(opt_waf_id),
-                        "public": (
-                            not listen_ports
-                            or any(p in (80, 443, 8080, 8443) for p in listen_ports)
-                        ),
+                        "waf_enabled": waf_enabled,
+                        "public": is_public,
                         "file": rel_name,
                         "line": loc_start_ln,
                     }
