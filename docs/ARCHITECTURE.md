@@ -189,4 +189,4 @@ RETURN [n IN nodes(p) | n.node_id] AS path_node_ids
 
 ### Phase 3 — 企业级协同与 Open Core 治理
 - 支持自动化 Git PR 创建、云 WAF 策略下发审批流与周期性回归监控。
-- 维持核心图谱 Schema、采集器协议与 Kill Chain 逆推引擎 Apache-2.0 开源；企业多租户权限、商业 WAF 适配器与合规审计大盘作为上层扩展。
+- 维持核心图谱 Schema、采集器协议与 Kill Chain 逆推引擎 MIT 开源；企业多租户权限、商业 WAF 适配器与合规审计大盘作为上层扩展。

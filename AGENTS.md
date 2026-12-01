@@ -44,7 +44,7 @@ When designing, implementing, or running agents in this repository:
 .
 ├── AGENTS.md                   # Agent collaboration guide & safety guardrails
 ├── README.md                   # Project overview & quick navigation
-├── LICENSE                     # Apache License 2.0
+├── LICENSE                     # MIT License
 ├── pyproject.toml              # Python package & tooling configuration
 ├── docs/
 │   ├── PRD.md                  # Product requirements, workspace UX, & milestones

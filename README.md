@@ -70,4 +70,4 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 ## 许可证 (License)
 
-本项目基于 [Apache License 2.0](./LICENSE) 开源。
+本项目基于 [MIT License](./LICENSE) 开源。
