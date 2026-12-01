@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import ipaddress
+from collections.abc import Sequence
+
 from wallfacer.graph import GraphStore
 from wallfacer.models import (
+    DeploymentBinding,
     EdgeOrigin,
     Evidence,
     NodeType,
@@ -25,6 +29,83 @@ def _match_host(a: SecurityNode, b: SecurityNode) -> bool:
     return bool(host_a and host_b and host_a == host_b)
 
 
+def _network_scopes_compatible(a: SecurityNode, b: SecurityNode) -> bool:
+    scope_a = str(a.attributes.get("network_scope") or "").strip().lower()
+    scope_b = str(b.attributes.get("network_scope") or "").strip().lower()
+    return not scope_a or not scope_b or scope_a == scope_b
+
+
+def _is_ip_literal(addr: str) -> bool:
+    try:
+        ipaddress.ip_address(addr.strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
+def _parse_target_host_port(raw_target: str) -> tuple[str, int | None]:
+    trimmed = raw_target.strip()
+    if "://" in trimmed:
+        _, trimmed = trimmed.split("://", 1)
+    trimmed = trimmed.split("/", 1)[0].strip()
+    if not trimmed:
+        return "", None
+    if trimmed.startswith("["):
+        if "]:" in trimmed:
+            host_part, port_part = trimmed.rsplit("]:", 1)
+            return host_part.lstrip("[").lower(), (int(port_part) if port_part.isdigit() else None)
+        return trimmed.strip("[]").lower(), None
+    if ":" in trimmed:
+        host_part, port_part = trimmed.rsplit(":", 1)
+        if port_part.isdigit():
+            return host_part.lower(), int(port_part)
+    return trimmed.lower(), None
+
+
+def _node_ips(node: SecurityNode) -> set[str]:
+    ips: set[str] = set()
+    for key in ("private_ips", "public_ips"):
+        raw = node.attributes.get(key)
+        if isinstance(raw, (list, tuple, set)):
+            for item in raw:
+                text = str(item).strip().lower()
+                if text:
+                    ips.add(text)
+    for key in ("private_ip", "public_ip", "ip"):
+        val = str(node.attributes.get(key) or "").strip().lower()
+        if val:
+            ips.add(val)
+    return ips
+
+
+def _node_ports(node: SecurityNode) -> set[int]:
+    ports: set[int] = set()
+    for key in ("listen_ports", "ports"):
+        raw = node.attributes.get(key)
+        if isinstance(raw, (list, tuple, set)):
+            for item in raw:
+                if str(item).isdigit():
+                    ports.add(int(item))
+    single = node.attributes.get("port")
+    if single is not None and str(single).isdigit():
+        ports.add(int(single))
+    return ports
+
+
+def _path_matches_repo(node_file: str, repo_path: str) -> bool:
+    nf = node_file.strip().lstrip("./").replace("\\", "/")
+    rp = repo_path.strip().strip("/").lstrip("./").replace("\\", "/")
+    if not nf or not rp:
+        return False
+    repo_name = rp.rsplit("/", 1)[-1]
+    return (
+        nf == rp
+        or nf.startswith(rp + "/")
+        or nf == repo_name
+        or nf.startswith(repo_name + "/")
+    )
+
+
 def find_unaligned_nodes(store: GraphStore, project_id: str = "default") -> list[str]:
     """Return IDs of nodes in ``project_id`` that have zero incoming and zero outgoing edges."""
     isolated: list[str] = []
@@ -37,30 +118,46 @@ def find_unaligned_nodes(store: GraphStore, project_id: str = "default") -> list
 
 
 class DeterministicEntityAligner:
-    """Resolve deterministic cross-layer bindings (paths, services, images, hosts, WAF scopes)."""
+    """Resolve deterministic cross-layer bindings (paths, services, images, hosts, proxies, WAF scopes)."""
 
-    def align(self, store: GraphStore, project_id: str = "default") -> list[SecurityEdge]:
-        """Discover and persist deterministic cross-layer edges inside ``project_id``."""
+    def align(
+        self,
+        store: GraphStore,
+        project_id: str = "default",
+        bindings: Sequence[DeploymentBinding] = (),
+    ) -> list[SecurityEdge]:
+        """Discover and persist deterministic and binding-declared cross-layer edges inside ``project_id``."""
         nodes = store.list_nodes(project_id=project_id)
         by_type: dict[NodeType, list[SecurityNode]] = {}
+        nodes_by_id: dict[str, SecurityNode] = {}
         for node in nodes:
             by_type.setdefault(node.node_type, []).append(node)
+            nodes_by_id[node.node_id] = node
 
         created: list[SecurityEdge] = []
 
-        def _add(source: SecurityNode, target: SecurityNode, rel: RelationType, reason: str) -> None:
+        def _add(
+            source: SecurityNode,
+            target: SecurityNode,
+            rel: RelationType,
+            reason: str,
+            *,
+            origin: EdgeOrigin = EdgeOrigin.DETERMINISTIC,
+            evidence_source: str = "deterministic-aligner",
+            location: str | None = None,
+        ) -> None:
             edge = SecurityEdge(
                 source_id=source.node_id,
                 target_id=target.node_id,
                 relation=rel,
                 evidence=(
                     Evidence(
-                        source="deterministic-aligner",
-                        location=f"{source.node_id}->{target.node_id}",
+                        source=evidence_source,
+                        location=location or f"{source.node_id}->{target.node_id}",
                         summary=reason,
                     ),
                 ),
-                origin=EdgeOrigin.DETERMINISTIC,
+                origin=origin,
                 confidence=1.0,
                 project_id=project_id,
             )
@@ -143,6 +240,8 @@ class DeterministicEntityAligner:
         for runtime in by_type.get(NodeType.CONTAINER, []) + by_type.get(NodeType.HOST, []):
             rt_image = str(runtime.attributes.get("image") or "")
             for base in by_type.get(NodeType.BASELINE_CONTROL, []):
+                if not _network_scopes_compatible(runtime, base):
+                    continue
                 base_image = str(base.attributes.get("image") or "")
                 if rt_image and base_image and rt_image == base_image:
                     _add(runtime, base, RelationType.HAS_BASELINE, f"Matched container image={rt_image!r}")
@@ -155,6 +254,8 @@ class DeterministicEntityAligner:
         for runtime in by_type.get(NodeType.CONTAINER, []) + by_type.get(NodeType.HOST, []):
             rt_cluster = str(runtime.attributes.get("cluster") or "")
             for agent in by_type.get(NodeType.EDR_AGENT, []):
+                if not _network_scopes_compatible(runtime, agent):
+                    continue
                 ag_cluster = str(agent.attributes.get("cluster") or "")
                 if _match_host(runtime, agent):
                     _add(runtime, agent, RelationType.MONITORED_BY, "Matched host for EDR agent")
@@ -162,6 +263,219 @@ class DeterministicEntityAligner:
                     _add(runtime, agent, RelationType.MONITORED_BY, "Matched service tag for EDR agent")
                 elif rt_cluster and ag_cluster and rt_cluster == ag_cluster:
                     _add(runtime, agent, RelationType.MONITORED_BY, f"Matched cluster={rt_cluster!r}")
+
+        # 7. INGRESS_ROUTE(self_hosted_proxy) -[DEPLOYED_ON]-> HOST
+        for ing in by_type.get(NodeType.INGRESS_ROUTE, []):
+            ing_kind = str(ing.attributes.get("deployment_kind") or "").strip().lower()
+            ing_host_id = str(ing.attributes.get("host_id") or "").strip()
+            ing_host = str(ing.attributes.get("host") or "").strip()
+            if ing_kind != "self_hosted_proxy" and not ing_host_id and not ing_host:
+                continue
+            for host in by_type.get(NodeType.HOST, []):
+                if not _network_scopes_compatible(ing, host):
+                    continue
+                if (ing_host_id and ing_host_id == host.node_id) or _match_host(ing, host):
+                    _add(
+                        ing,
+                        host,
+                        RelationType.DEPLOYED_ON,
+                        f"Self-hosted proxy deployed on host={host.node_id!r}",
+                    )
+
+        # 8. INGRESS_ROUTE(upstream_targets) -[ALLOWS_TRAFFIC]-> HOST | CONTAINER | INGRESS_ROUTE
+        upstream_candidates = (
+            by_type.get(NodeType.HOST, [])
+            + by_type.get(NodeType.CONTAINER, [])
+            + by_type.get(NodeType.INGRESS_ROUTE, [])
+        )
+        for ing in by_type.get(NodeType.INGRESS_ROUTE, []):
+            raw_targets = ing.attributes.get("upstream_targets") or []
+            if not isinstance(raw_targets, (list, tuple)):
+                continue
+            for raw_target in raw_targets:
+                target_host, target_port = _parse_target_host_port(str(raw_target))
+                if not target_host:
+                    continue
+                is_ip = _is_ip_literal(target_host)
+                for cand in upstream_candidates:
+                    if cand.node_id == ing.node_id:
+                        continue
+                    if not _network_scopes_compatible(ing, cand):
+                        continue
+                    if is_ip:
+                        matched = target_host in _node_ips(cand)
+                    else:
+                        cand_svc = str(cand.attributes.get("service") or cand.attributes.get("app") or "").strip().lower()
+                        cand_host = str(cand.attributes.get("host") or "").strip().lower()
+                        matched = target_host in {
+                            cand_svc,
+                            cand_host,
+                            cand.name.strip().lower(),
+                            cand.node_id.strip().lower(),
+                        } - {""}
+                    if not matched:
+                        continue
+                    cand_ports = _node_ports(cand)
+                    if target_port is not None and cand_ports and target_port not in cand_ports:
+                        continue
+                    _add(
+                        ing,
+                        cand,
+                        RelationType.ALLOWS_TRAFFIC,
+                        f"Upstream target {raw_target!r} resolves to {cand.node_id}",
+                    )
+
+        # 9. Declarative DeploymentBinding stitching from wallfacer.yaml
+        code_endpoints = by_type.get(NodeType.CODE_ENDPOINT, [])
+        code_sinks = by_type.get(NodeType.CODE_SINK, [])
+        all_code_nodes = code_endpoints + code_sinks
+        all_containers = by_type.get(NodeType.CONTAINER, [])
+        all_hosts = by_type.get(NodeType.HOST, [])
+        all_ingresses = by_type.get(NodeType.INGRESS_ROUTE, [])
+
+        for binding in bindings:
+            bind_loc = f"wallfacer.yaml:deployment_bindings[{binding.binding_id}]"
+            b_scope = binding.network_scope.strip().lower()
+
+            matched_code = [
+                cn
+                for cn in all_code_nodes
+                if (
+                    binding.service
+                    and str(cn.attributes.get("service") or cn.attributes.get("app") or "").strip() == binding.service
+                )
+                or (
+                    binding.repo_path
+                    and _path_matches_repo(str(cn.attributes.get("file") or ""), binding.repo_path)
+                )
+            ]
+            matched_ctrs = [
+                ctr
+                for ctr in all_containers
+                if (
+                    ctr.node_id in binding.container_ids
+                    or (binding.image and str(ctr.attributes.get("image") or "") == binding.image)
+                    or (
+                        (binding.cluster or binding.namespace)
+                        and (not binding.cluster or str(ctr.attributes.get("cluster") or "") == binding.cluster)
+                        and (not binding.namespace or str(ctr.attributes.get("namespace") or "") == binding.namespace)
+                        and (
+                            not binding.service
+                            or str(ctr.attributes.get("service") or ctr.attributes.get("app") or "").strip()
+                            == binding.service
+                        )
+                    )
+                )
+            ]
+            matched_hosts = [
+                host
+                for host in all_hosts
+                if (
+                    not b_scope
+                    or not str(host.attributes.get("network_scope") or "").strip()
+                    or str(host.attributes.get("network_scope") or "").strip().lower() == b_scope
+                )
+                and (
+                    host.node_id in binding.host_ids
+                    or host.name in binding.host_ids
+                    or bool(_node_ips(host) & {hid.strip().lower() for hid in binding.host_ids})
+                )
+            ]
+            matched_ingresses = [
+                ing for ing in all_ingresses if ing.node_id in binding.ingress_ids
+            ]
+
+            for cn in matched_code:
+                for ctr in matched_ctrs:
+                    _add(
+                        cn,
+                        ctr,
+                        RelationType.DEPLOYED_ON,
+                        f"DeploymentBinding '{binding.binding_id}' links code to container {ctr.node_id}",
+                        origin=EdgeOrigin.MANUAL_OVERRIDE,
+                        evidence_source="workspace-binding",
+                        location=bind_loc,
+                    )
+                if not matched_ctrs:
+                    for host in matched_hosts:
+                        _add(
+                            cn,
+                            host,
+                            RelationType.DEPLOYED_ON,
+                            f"DeploymentBinding '{binding.binding_id}' links code to host {host.node_id}",
+                            origin=EdgeOrigin.MANUAL_OVERRIDE,
+                            evidence_source="workspace-binding",
+                            location=bind_loc,
+                        )
+
+            for ctr in matched_ctrs:
+                for host in matched_hosts:
+                    _add(
+                        ctr,
+                        host,
+                        RelationType.DEPLOYED_ON,
+                        f"DeploymentBinding '{binding.binding_id}' runs container on host {host.node_id}",
+                        origin=EdgeOrigin.MANUAL_OVERRIDE,
+                        evidence_source="workspace-binding",
+                        location=bind_loc,
+                    )
+
+            matched_eps = [cn for cn in matched_code if cn.node_type == NodeType.CODE_ENDPOINT]
+            for ing in matched_ingresses:
+                for ep in matched_eps:
+                    _add(
+                        ing,
+                        ep,
+                        RelationType.EXPOSES,
+                        f"DeploymentBinding '{binding.binding_id}' exposes endpoint {ep.node_id}",
+                        origin=EdgeOrigin.MANUAL_OVERRIDE,
+                        evidence_source="workspace-binding",
+                        location=bind_loc,
+                    )
+
+            if binding.proxy_host:
+                proxy_key = binding.proxy_host.strip().lower()
+                for host in all_hosts:
+                    if proxy_key in (
+                        {host.node_id.lower(), host.name.lower()} | _node_ips(host)
+                    ):
+                        for ing in matched_ingresses:
+                            _add(
+                                ing,
+                                host,
+                                RelationType.DEPLOYED_ON,
+                                f"DeploymentBinding '{binding.binding_id}' runs proxy on host {host.node_id}",
+                                origin=EdgeOrigin.MANUAL_OVERRIDE,
+                                evidence_source="workspace-binding",
+                                location=bind_loc,
+                            )
+                        for ep in matched_eps:
+                            for tgt_host in matched_hosts:
+                                if tgt_host.node_id != host.node_id:
+                                    for ing in matched_ingresses:
+                                        _add(
+                                            ing,
+                                            tgt_host,
+                                            RelationType.ALLOWS_TRAFFIC,
+                                            f"DeploymentBinding '{binding.binding_id}' proxies traffic to host {tgt_host.node_id} for {ep.node_id}",
+                                            origin=EdgeOrigin.MANUAL_OVERRIDE,
+                                            evidence_source="workspace-binding",
+                                            location=bind_loc,
+                                        )
+
+            if binding.iam_role_id:
+                iam_node = nodes_by_id.get(binding.iam_role_id)
+                if iam_node is not None and iam_node.node_type == NodeType.IAM_ROLE:
+                    for runtime in matched_ctrs + matched_hosts:
+                        _add(
+                            runtime,
+                            iam_node,
+                            RelationType.ASSUMES_ROLE,
+                            f"DeploymentBinding '{binding.binding_id}' binds IAM role {iam_node.node_id}",
+                            origin=EdgeOrigin.MANUAL_OVERRIDE,
+                            evidence_source="workspace-binding",
+                            location=bind_loc,
+                        )
 
         return created
 

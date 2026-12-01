@@ -95,7 +95,28 @@ flowchart TD
 | `waf` | `WAF_POLICY`, `WAF_RULE` | `mode` (`block`/`detection_only`), `rule_id`, `scope_path`, `secrule_expr` |
 | `host` | `HOST`, `CONTAINER`, `BASELINE_CONTROL`, `VULNERABILITY` | `image_digest`, `os`, `privileged`, `cve_id`, `scanner` (`defender`/`qualys`/`trivy`) |
 | `edr` | `EDR_AGENT`, `EDR_POLICY` | `agent_status`, `version`, `policy_mode` (`block`/`detect_only`/`disabled`) |
-| `cloud` / `identity` | `NETWORK_ENTRY`, `INGRESS_ROUTE`, `CLOUD_RESOURCE`, `IAM_ROLE`, `CROWN_JEWEL` | `cidr`, `port`, `public_exposed`, `role_arn`, `permissions`, `sensitivity` |
+| `cloud` / `identity` | `NETWORK_ENTRY`, `INGRESS_ROUTE`, `CLOUD_RESOURCE`, `IAM_ROLE`, `CROWN_JEWEL` | `cidr`, `port`, `public_exposed`, `deployment_kind` (`managed_lb`/`self_hosted_proxy`/`k8s_ingress`), `network_scope`, `upstream_targets`, `role_arn`, `permissions`, `sensitivity` |
+
+---
+
+### 4.4 多云/混合环境连接器架构与用户声明式串联（`collectors/` + `workspace/`）
+
+为应对生产环境中**多云并发接入、云托管 LB 与云主机自建 Nginx 混部**的异构场景，系统采用“**双维路由注册表 + 规范连接键 + 四阶渐进串联**”：
+
+1. **双维 `(layer, provider)` 注册表与目录契约（`CollectorRegistry` + `ConnectorSpec`）**：
+   - 支持同层多厂商同时接入（例如同一 Workspace 内并发配置 `cloud/aws`、`cloud/k8s` 与自建代理 `cloud/nginx`），未精确命中 `provider` 时回退至 `(layer, "*")` 默认规范化解析器。
+   - 用户可通过 `wallfacer source catalog` 或 `GET /api/connectors/catalog` 查看每个连接器声明的 `expected_inputs`、`required_permissions`、`recommended_options` 与产出节点类型。
+2. **托管 LB vs. 自建 Nginx/代理拓扑解耦**：
+   - **云托管 LB（`deployment_kind="managed_lb"`）**：仅作 P3 流量分发入口（`NETWORK_ENTRY -> WAF_POLICY -> INGRESS_ROUTE -[ALLOWS_TRAFFIC/EXPOSES]-> 后端`），无 `DEPLOYED_ON -> HOST` 边。
+   - **云主机自建 Nginx（`NginxProxyCollector`，`deployment_kind="self_hosted_proxy"`）**：除解析 `upstream`/`location`/`proxy_pass`/`rewrite` 生成 P3 转发边外，还绑定 `INGRESS_ROUTE -[DEPLOYED_ON]-> HOST`，从而把代理主机自身的基线漏洞、EDR 静默状态与宿主 IAM 爆炸半径纳入 P1/P2 逆推。
+3. **跨云规范连接键（Canonical Join Keys）**：
+   - `network_scope`（VPC/账号/机房隔离域）、`private_ips` / `public_ips`、`upstream_targets`、`service`、`image`、`cluster`、`namespace`。
+   - `DeterministicEntityAligner` 对 `upstream_targets` 中的内网 IP 进行严格 `network_scope` 一致性校验，防止不同 VPC/云账号间同网段私网 IP 误连。
+4. **用户四阶渐进串联入口**：
+   - **一阶自动对齐**：采集快照中附带一致的 `service` / `host` / `image` / `network_scope` / `upstream_targets`，同步后自动连通；
+   - **二阶声明式绑定（`deployment_bindings`）**：当应用代码与云上载体命名不一致或存在外部代理时，用户直接在 `wallfacer.yaml` 或 via `wallfacer binding add` / `POST /api/workspaces/{project_id}/bindings` 声明 `DeploymentBinding`（指定 `service` / `repo_path` -> `ingress_ids` / `proxy_host` / `container_ids` / `host_ids` / `iam_role_id`），以 `MANUAL_OVERRIDE (1.0)` 持久化串联；
+   - **三阶多轮自主摸排**：启用 `ConfigReconAgent`（`wallfacer align --use-llm`）阅读工作空间配置与注解，补齐带 `file:line` 证据的 `LLM_INFERRED` 边；
+   - **四阶工作台人工覆写**：对低置信度边通过 Web 或 `POST .../edges/override` 一键确权。
 
 ### 4.2 关系与溯源规范
 所有有向边与 [`RelationType`](../src/wallfacer/models.py) 一一对应，并强制携带以下元数据属性：
@@ -212,15 +233,15 @@ flowchart LR
 
 ## 8. 演进路线图 (Roadmap)
 
-### 已交付基线（v0.1.0 ~ v0.2.0+）
-- **Workspace 与统一图谱层**：完成 `LocalWorkspaceManager`（`.env.local` 凭据隔离）、5 类只读离线采集器、`Neo4jGraphStore`（Neo4j 5 Community CI 验证）与 `DeterministicEntityAligner`。
-- **源码纵深审计升级**：交付 Python AST 主动 Sink 扫描（SQLi/CMD/SSRF/PathTraversal/CodeExec）、路由器级鉴权继承、跨文件 BFS 调用链追踪、受控代码检索/写回工具与 `CodeAuditAgent`（CLI `audit` / Web `POST .../audit`）。
+### 已交付基线（v0.1.0 ~ v0.3.0-dev）
+- **Workspace 与统一图谱层**：完成 `LocalWorkspaceManager`（`.env.local` 凭据隔离）、`(layer, provider)` 多厂商 `CollectorRegistry` + `ConnectorSpec` 目录、自建代理 `NginxProxyCollector`、声明式 `DeploymentBinding` 串联、5 类只读离线采集器、`Neo4jGraphStore`（Neo4j 5 Community CI 验证）与跨云作用域隔离的 `DeterministicEntityAligner`。
+- **双轨自主代理底座（`CodeAuditAgent` + `ConfigReconAgent`）**：交付 Python AST 主动 Sink 扫描与多轮 `CodeAuditAgent`、结构化配置段解析与多轮 `ConfigReconAgent`（共享 `AgentHarness`、Read-before-Write 与权威边保护门禁），以及 CLI `audit`/`align`/`source catalog`/`binding` 与 Web 工作台集成。
 - **Kill Chain 逆推与闭环工程化**：交付 P1→P2→P3 确定性剪枝、`WallbreakerAgentEngine`、`LocalRuleSandbox`、`MinimalCostClosurePlanner`、SARIF 2.1.0 导出及 `runs/` 全量脱敏审计包。
 
-### 下一阶段核心演进（v0.3.0）
-- **配置摸排与实体整合 Agent 对等化（`ConfigReconAgent`）**：实现与 `CodeAuditAgent` 同等能力的多轮自主配置摸排代理，打通 Rewrite/Ingress、Terraform 变量、IAM 条件、Helm/Compose 映射及 `record_alignment_edge` / `record_config_finding` 实证写回。
+### 下一阶段核心演进（v0.3.0 收尾）
 - **Neo4j 一等证据图谱化模型**：将 `AttackChain -> TARGETS -> SecurityNode`、`AttackChain -> HAS_GATE -> ControlGate -> SUPPORTED_BY -> Evidence` 物化为一等图节点与关系，支持原生 Cypher 证据反查。
-- **全栈双容器真实隔离沙箱与在线只读连接器**：落地 Coraza/ModSecurity + Target App + Canary 的 `internal: true` 容器执行器，并扩展 AWS/阿里云、Defender/Qualys、主流 EDR 与多语言（Go/Java/TS）AST 提取器。
+- **全栈双容器真实隔离沙箱**：落地 Coraza/ModSecurity + Target App + Canary 的 `internal: true` 容器执行器。
 
-### 后续企业级扩展
-- 自动化修复 PR 创建、云 WAF 策略审批流下发与周期性回归监控；维持核心图谱 Schema、采集器协议与 Kill Chain 逆推引擎 MIT 开源。
+### 后续迭代演进（v0.4+）
+- **受控在线按需只读补采（Online On-Demand Read-Only Connector Probing）**：为 `AgentHarness` 增加厂商无关的语义化只读探针工具（`resolve_network_endpoint`、`fetch_proxy_or_waf_config`、`describe_iam_policy`），在 Agent 发现未知内网 upstream IP 或跨账号 Role 时由 `CollectorRegistry` 按 `network_scope` 路由至对应云/SSM/只读 API 增量拉取配置落盘并过 `RegexRedactor` 脱敏，再经 `record_alignment_edge` 带快照证据入图；并扩展 AWS/阿里云、Defender/Qualys、主流 EDR 与多语言（Go/Java/TS）AST 提取器。
+- **企业级治理**：自动化修复 PR 创建、云 WAF 策略审批流下发与周期性回归监控；维持核心图谱 Schema、采集器协议与 Kill Chain 逆推引擎 MIT 开源。

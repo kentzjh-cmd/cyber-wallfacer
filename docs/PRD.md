@@ -64,7 +64,8 @@ my-app-workspace/                   # 每个项目对应独立 Workspace 目录�
 | 命令 | 子命令 / 参数 | 职责与产出 |
 | :--- | :--- | :--- |
 | `wallfacer workspace` | `init` / `status` / `list` | 初始化项目空间目录与 `wallfacer.yaml`、查看数据源健康/图谱覆盖率/风险统计 |
-| `wallfacer source` | `add` / `check` / `sync` | 注册 5 类数据源、执行只读连通性/快照检验、拉取并同步入 Neo4j |
+| `wallfacer source` | `add` / `check` / `sync` / `catalog` | 注册 5 类异构数据源、查看支持的多厂商连接器目录与最小输入要求、执行只读连通性校验并同步入图 |
+| `wallfacer binding` | `add` / `list` | 在 `wallfacer.yaml` 中声明应用代码（`service`/`repo_path`）与云/自建代理/容器/主机/IAM 实体的显式部署绑定（`DeploymentBinding`） |
 | `wallfacer audit` | `--target-file ... --use-llm` | 运行 Python AST/调用链扫描与受控多轮源码审计代理 `CodeAuditAgent`，将带证据 Sink 写入图谱 |
 | `wallfacer align` | `--use-llm` / `--store neo4j` | 执行确定性跨层锚点对齐，并在 `--use-llm` 下启用多轮自主配置摸排代理 `ConfigReconAgent`（及单轮快筛回退）写入带 `origin`/`confidence`/文件证据的跨层边 |
 | `wallfacer deduce` | `--target <node_id> --use-llm` | 启动 Wallbreaker 引擎执行 P1 → P2 → P3 Kill Chain 局部逆推；仅对未剪枝的不确定链唤醒多轮核验 Agent |
@@ -84,7 +85,9 @@ my-app-workspace/                   # 每个项目对应独立 Workspace 目录�
 
 ## 4. 五类数据源双模式接入规范（Phase 1）
 
-所有连接器均采用 **「双模式统一快照边界（`online_readonly` → `sources/<layer>/` ← `offline_snapshot`）」**：
+所有连接器均采用 **「多厂商 `(layer, provider)` 路由 + 统一离线快照/规范连接键边界（`online_readonly` 按需补采列为 v0.4+ 后续迭代）」**：
+
+> 用户默认通过 `wallfacer.yaml` 的 `sources`（声明 `layer`/`provider`/`location`/`options` 规范连接键如 `network_scope`/`host_id`）与可选 `deployment_bindings`（显式声明代码仓与云主机/自建 Nginx/K8s/IAM 绑定关系）完成配置串联，也可通过 `wallfacer source catalog` 或 `GET /api/connectors/catalog` 自查每个连接器所需输入文件与可选参数。
 
 | 数据源层级 | `ControlLayer` | Phase 1 离线快照（Offline） | Phase 1 在线只读优先级（Online Read-Only） | 最小提取实体与控制门属性 |
 | :--- | :--- | :--- | :--- | :--- |

@@ -12,6 +12,7 @@ from typing import Any
 from wallfacer.agentcore import AgentRunResult, OpenAICompatibleClient
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.closure import MinimalCostClosurePlanner
+from wallfacer.collectors import default_connector_registry
 from wallfacer.deduction import (
     CodeAuditAgent,
     CodeAuditReport,
@@ -35,6 +36,7 @@ from wallfacer.models import (
     ConnectorMode,
     ControlLayer,
     DataSourceConfig,
+    DeploymentBinding,
     KillChainStage,
     RelationType,
     SecurityEdge,
@@ -446,6 +448,33 @@ def _build_parser() -> argparse.ArgumentParser:
     src_sync.add_argument("--workspace", required=True)
     src_sync.add_argument("--store", choices=("memory", "neo4j"), default="memory")
 
+    src_cat = src_sub.add_parser("catalog", help="List supported multi-provider connectors & required inputs")
+    src_cat.add_argument("--layer", choices=[layer.value for layer in ControlLayer], default=None)
+
+    # binding
+    bind_parser = sub.add_parser("binding", help="Manage declarative code-to-cloud deployment bindings")
+    bind_sub = bind_parser.add_subparsers(dest="subcommand", required=True)
+
+    bind_add = bind_sub.add_parser("add", help="Register or update a DeploymentBinding in wallfacer.yaml")
+    bind_add.add_argument("--workspace", required=True)
+    bind_add.add_argument("--id", required=True, dest="binding_id")
+    bind_add.add_argument("--service", default="")
+    bind_add.add_argument("--repo-path", default="")
+    bind_add.add_argument("--network-scope", default="")
+    bind_add.add_argument("--deployment-kind", default="")
+    bind_add.add_argument("--ingress-id", action="append", default=[], dest="ingress_ids")
+    bind_add.add_argument("--proxy-host", default="")
+    bind_add.add_argument("--container-id", action="append", default=[], dest="container_ids")
+    bind_add.add_argument("--host-id", action="append", default=[], dest="host_ids")
+    bind_add.add_argument("--image", default="")
+    bind_add.add_argument("--cluster", default="")
+    bind_add.add_argument("--namespace", default="")
+    bind_add.add_argument("--iam-role-id", default="")
+    bind_add.add_argument("--notes", default="")
+
+    bind_list = bind_sub.add_parser("list", help="List deployment bindings configured in wallfacer.yaml")
+    bind_list.add_argument("--workspace", required=True)
+
     # align
     align_p = sub.add_parser("align", help="Run cross-layer entity alignment and optional ConfigReconAgent")
     align_p.add_argument("--workspace", required=True)
@@ -590,6 +619,31 @@ def main(argv: Sequence[str] | None = None) -> int:
                 store.close()  # type: ignore[attr-defined]
 
     if args.command == "source":
+        if args.subcommand == "catalog":
+            layer_filter = ControlLayer(args.layer) if args.layer else None
+            specs = default_connector_registry().list_specs(layer=layer_filter)
+            print(
+                json.dumps(
+                    {
+                        "connectors": [
+                            {
+                                "layer": s.layer.value,
+                                "provider": s.provider,
+                                "description": s.description,
+                                "supported_modes": [m.value for m in s.supported_modes],
+                                "expected_inputs": list(s.expected_inputs),
+                                "required_permissions": list(s.required_permissions),
+                                "recommended_options": list(s.recommended_options),
+                                "produces_node_types": list(s.produces_node_types),
+                            }
+                            for s in specs
+                        ]
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+            return 0
         ws = manager.load_workspace(args.workspace)
         if args.subcommand == "add":
             src = DataSourceConfig(
@@ -616,6 +670,59 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if should_close and hasattr(store, "close"):
                     store.close()  # type: ignore[attr-defined]
 
+    if args.command == "binding":
+        ws = manager.load_workspace(args.workspace)
+        if args.subcommand == "add":
+            binding = DeploymentBinding(
+                binding_id=args.binding_id,
+                service=args.service,
+                repo_path=args.repo_path,
+                network_scope=args.network_scope,
+                deployment_kind=args.deployment_kind,
+                ingress_ids=tuple(args.ingress_ids),
+                proxy_host=args.proxy_host,
+                container_ids=tuple(args.container_ids),
+                host_ids=tuple(args.host_ids),
+                image=args.image,
+                cluster=args.cluster,
+                namespace=args.namespace,
+                iam_role_id=args.iam_role_id,
+                notes=args.notes,
+            )
+            manager.register_binding(ws, binding)
+            print(f"Registered deployment binding '{binding.binding_id}' (service={binding.service!r})")
+            return 0
+        if args.subcommand == "list":
+            print(
+                json.dumps(
+                    {
+                        "project_id": ws.project_id,
+                        "deployment_bindings": [
+                            {
+                                "binding_id": b.binding_id,
+                                "service": b.service,
+                                "repo_path": b.repo_path,
+                                "network_scope": b.network_scope,
+                                "deployment_kind": b.deployment_kind,
+                                "ingress_ids": list(b.ingress_ids),
+                                "proxy_host": b.proxy_host,
+                                "container_ids": list(b.container_ids),
+                                "host_ids": list(b.host_ids),
+                                "image": b.image,
+                                "cluster": b.cluster,
+                                "namespace": b.namespace,
+                                "iam_role_id": b.iam_role_id,
+                                "notes": b.notes,
+                            }
+                            for b in ws.deployment_bindings
+                        ],
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+
     if args.command in ("align", "audit", "deduce", "verify", "close", "run"):
         ws = manager.load_workspace(args.workspace)
         llm_client: OpenAICompatibleClient | None = None
@@ -638,7 +745,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 manager.sync_sources(ws, store=store, persist=(args.store == "neo4j"))
 
             if args.command == "audit":
-                aligner.align(store, project_id=ws.project_id)
+                aligner.align(store, project_id=ws.project_id, bindings=ws.deployment_bindings)
                 audit_report = CodeAuditAgent(
                     llm_client=llm_client,
                     workspace_root=ws.root_dir,
@@ -646,7 +753,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ).audit(store, project_id=ws.project_id, target_files=args.target_files)
                 agent_runs.update(audit_report.agent_runs)
                 if audit_report.discovered_sink_ids:
-                    aligner.align(store, project_id=ws.project_id)
+                    aligner.align(store, project_id=ws.project_id, bindings=ws.deployment_bindings)
                 status = manager.get_status(ws, store=store)
                 if getattr(args, "save_run", False):
                     save_run_audit(
@@ -660,7 +767,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 0
 
             if args.store == "memory" or args.command in ("align", "run"):
-                aligned_edges = _merge_unique_edges([], aligner.align(store, project_id=ws.project_id))
+                aligned_edges = _merge_unique_edges(
+                    [],
+                    aligner.align(store, project_id=ws.project_id, bindings=ws.deployment_bindings),
+                )
 
             if args.command == "align":
                 if llm_client is not None and getattr(args, "fast_align", False):
@@ -673,6 +783,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         workspace_root=ws.root_dir,
                         allowed_roots=config_roots,
                         run_deterministic=False,
+                        bindings=ws.deployment_bindings,
                     ).recon(
                         store,
                         project_id=ws.project_id,
@@ -684,6 +795,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         workspace_root=ws.root_dir,
                         allowed_roots=config_roots,
                         run_deterministic=False,
+                        bindings=ws.deployment_bindings,
                     ).recon(
                         store,
                         project_id=ws.project_id,
@@ -694,7 +806,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     if recon_report.discovered_node_ids or recon_report.enriched_node_ids:
                         aligned_edges = _merge_unique_edges(
                             aligned_edges,
-                            aligner.align(store, project_id=ws.project_id),
+                            aligner.align(
+                                store,
+                                project_id=ws.project_id,
+                                bindings=ws.deployment_bindings,
+                            ),
                         )
 
                 status = manager.get_status(ws, store=store)
@@ -734,13 +850,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                         workspace_root=ws.root_dir,
                         allowed_roots=config_roots,
                         run_deterministic=False,
+                        bindings=ws.deployment_bindings,
                     ).recon(store, project_id=ws.project_id)
                     aligned_edges = _merge_unique_edges(aligned_edges, recon_report.created_edges)
                     agent_runs.update(recon_report.agent_runs)
                     if recon_report.discovered_node_ids or recon_report.enriched_node_ids:
                         aligned_edges = _merge_unique_edges(
                             aligned_edges,
-                            aligner.align(store, project_id=ws.project_id),
+                            aligner.align(
+                                store,
+                                project_id=ws.project_id,
+                                bindings=ws.deployment_bindings,
+                            ),
                         )
 
             if args.command == "run" and getattr(args, "audit_code", False):
@@ -753,7 +874,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if audit_report.discovered_sink_ids:
                     aligned_edges = _merge_unique_edges(
                         aligned_edges,
-                        aligner.align(store, project_id=ws.project_id),
+                        aligner.align(
+                            store,
+                            project_id=ws.project_id,
+                            bindings=ws.deployment_bindings,
+                        ),
                     )
 
             target_arg = getattr(args, "target", None)

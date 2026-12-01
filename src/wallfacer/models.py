@@ -179,6 +179,26 @@ class DataSourceConfig:
 
 
 @dataclass(slots=True)
+class DeploymentBinding:
+    """Declarative stitching rule linking source code repositories to cloud/proxy/host entities."""
+
+    binding_id: str
+    service: str = ""
+    repo_path: str = ""
+    network_scope: str = ""
+    deployment_kind: str = ""
+    ingress_ids: tuple[str, ...] = ()
+    proxy_host: str = ""
+    container_ids: tuple[str, ...] = ()
+    host_ids: tuple[str, ...] = ()
+    image: str = ""
+    cluster: str = ""
+    namespace: str = ""
+    iam_role_id: str = ""
+    notes: str = ""
+
+
+@dataclass(slots=True)
 class WorkspaceConfig:
     """Project workspace manifest binding source code, data sources, and crown jewels."""
 
@@ -188,6 +208,7 @@ class WorkspaceConfig:
     repo_paths: list[str] = field(default_factory=list)
     sources: list[DataSourceConfig] = field(default_factory=list)
     crown_jewel_ids: list[str] = field(default_factory=list)
+    deployment_bindings: list[DeploymentBinding] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -354,3 +375,29 @@ class AttackChain:
         self.verification_level = VerificationLevel.SANDBOX_CONFIRMED
         self.status = ChainStatus.CLOSED
         return self.status
+
+
+__all__ = [
+    "AttackChain",
+    "ChainStatus",
+    "ConnectorMode",
+    "ConnectorStatus",
+    "ControlGate",
+    "ControlLayer",
+    "DataSourceConfig",
+    "DeploymentBinding",
+    "EdgeOrigin",
+    "Evidence",
+    "ExploitHypothesis",
+    "GateVerdict",
+    "KillChainStage",
+    "NodeType",
+    "ProofOfClosureResult",
+    "RelationType",
+    "RemediationOption",
+    "SandboxReplayResult",
+    "SecurityEdge",
+    "SecurityNode",
+    "VerificationLevel",
+    "WorkspaceConfig",
+]

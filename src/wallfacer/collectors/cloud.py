@@ -76,14 +76,28 @@ class CloudCollector:
         for file_path in files:
             for doc in _load_structured_docs(file_path):
                 if "planned_values" in doc or "values" in doc:
-                    n, e = self._parse_terraform(doc, file_path.name, crown_jewel_ids, project_id)
+                    n, e = self._parse_terraform(doc, file_path.name, crown_jewel_ids, project_id, config)
                 elif "apiVersion" in doc and "kind" in doc:
-                    n, e = self._parse_k8s(doc, file_path.name, project_id)
+                    n, e = self._parse_k8s(doc, file_path.name, project_id, config)
                 else:
-                    n, e = self._parse_normalized_cloud(doc, file_path.name, crown_jewel_ids, project_id)
+                    n, e = self._parse_normalized_cloud(
+                        doc, file_path.name, crown_jewel_ids, project_id, config
+                    )
                 nodes.extend(n)
                 edges.extend(e)
         return nodes, edges
+
+    @staticmethod
+    def _apply_common_scope_attrs(
+        attrs: dict[str, Any],
+        config: DataSourceConfig,
+    ) -> dict[str, Any]:
+        scope = str(config.options.get("network_scope") or "").strip()
+        if scope and not attrs.get("network_scope"):
+            attrs["network_scope"] = scope
+        if config.provider and not attrs.get("provider"):
+            attrs["provider"] = config.provider
+        return attrs
 
     def _parse_normalized_cloud(
         self,
@@ -91,6 +105,7 @@ class CloudCollector:
         filename: str,
         crown_jewel_ids: set[str],
         project_id: str,
+        config: DataSourceConfig | None = None,
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
@@ -112,6 +127,14 @@ class CloudCollector:
                     NodeType.CROWN_JEWEL if node_id in crown_jewel_ids else default_type
                 )
                 attrs = {k: v for k, v in item.items() if k not in ("node_id", "name")}
+                if effective_type == NodeType.INGRESS_ROUTE and not attrs.get("deployment_kind"):
+                    attrs["deployment_kind"] = (
+                        "self_hosted_proxy"
+                        if attrs.get("host") or attrs.get("proxy_engine")
+                        else "managed_lb"
+                    )
+                if config is not None:
+                    self._apply_common_scope_attrs(attrs, config)
                 nodes.append(
                     SecurityNode(
                         node_id=node_id,
@@ -154,6 +177,7 @@ class CloudCollector:
         filename: str,
         crown_jewel_ids: set[str],
         project_id: str,
+        config: DataSourceConfig | None = None,
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
         root_mod = (
             doc.get("planned_values", {}).get("root_module")
@@ -163,35 +187,68 @@ class CloudCollector:
         resources = root_mod.get("resources", [])
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
+        default_scope = str(config.options.get("network_scope") or "").strip() if config else ""
 
         for res in resources:
             rtype = str(res.get("type", ""))
             addr = str(res.get("address") or f"{rtype}.{res.get('name', 'res')}")
             vals = dict(res.get("values", {}))
+            res_scope = str(vals.get("vpc_id") or vals.get("network_scope") or default_scope).strip()
 
             if rtype == "aws_security_group":
                 ingress_rules = vals.get("ingress", [])
                 egress_rules = vals.get("egress", [])
                 public = any("0.0.0.0/0" in rule.get("cidr_blocks", []) for rule in ingress_rules)
                 egress_open = any("0.0.0.0/0" in rule.get("cidr_blocks", []) for rule in egress_rules)
+                sg_attrs: dict[str, Any] = {
+                    "public_exposed": public,
+                    "egress_open": egress_open,
+                    "cidr": "0.0.0.0/0" if public else "vpc",
+                    "network_scope": res_scope,
+                }
+                if config is not None:
+                    self._apply_common_scope_attrs(sg_attrs, config)
                 nodes.append(
                     SecurityNode(
                         node_id=addr,
                         node_type=NodeType.NETWORK_ENTRY,
                         layer=ControlLayer.CLOUD,
                         name=str(vals.get("name") or addr),
-                        attributes={"public_exposed": public, "egress_open": egress_open, "cidr": "0.0.0.0/0" if public else "vpc"},
+                        attributes=sg_attrs,
+                        project_id=project_id,
+                    )
+                )
+            elif rtype in ("aws_lb", "aws_alb", "alicloud_slb_load_balancer"):
+                lb_attrs: dict[str, Any] = {
+                    "deployment_kind": "managed_lb",
+                    "path_prefix": str(vals.get("path_prefix") or "/"),
+                    "service": str(vals.get("service") or vals.get("name") or ""),
+                    "network_scope": res_scope,
+                    **vals,
+                }
+                if config is not None:
+                    self._apply_common_scope_attrs(lb_attrs, config)
+                nodes.append(
+                    SecurityNode(
+                        node_id=addr,
+                        node_type=NodeType.INGRESS_ROUTE,
+                        layer=ControlLayer.CLOUD,
+                        name=str(vals.get("name") or addr),
+                        attributes=lb_attrs,
                         project_id=project_id,
                     )
                 )
             elif rtype == "aws_iam_role":
+                role_attrs = dict(vals)
+                if config is not None:
+                    self._apply_common_scope_attrs(role_attrs, config)
                 nodes.append(
                     SecurityNode(
                         node_id=addr,
                         node_type=NodeType.IAM_ROLE,
                         layer=ControlLayer.IDENTITY,
                         name=str(vals.get("name") or addr),
-                        attributes=vals,
+                        attributes=role_attrs,
                         project_id=project_id,
                     )
                 )
@@ -201,24 +258,38 @@ class CloudCollector:
                     if (addr in crown_jewel_ids or vals.get("crown_jewel"))
                     else NodeType.CLOUD_RESOURCE
                 )
+                res_attrs = {"network_scope": res_scope, **vals}
+                if config is not None:
+                    self._apply_common_scope_attrs(res_attrs, config)
                 nodes.append(
                     SecurityNode(
                         node_id=addr,
                         node_type=ntype,
                         layer=ControlLayer.CLOUD,
                         name=str(vals.get("identifier") or vals.get("bucket") or addr),
-                        attributes=vals,
+                        attributes=res_attrs,
                         project_id=project_id,
                     )
                 )
             elif rtype in ("aws_ecs_service", "aws_instance"):
+                priv_ips = list(vals.get("private_ips") or [])
+                if vals.get("private_ip") and str(vals["private_ip"]) not in priv_ips:
+                    priv_ips.append(str(vals["private_ip"]))
+                rt_attrs: dict[str, Any] = {
+                    "service": vals.get("name", ""),
+                    "network_scope": res_scope,
+                    "private_ips": priv_ips,
+                    **vals,
+                }
+                if config is not None:
+                    self._apply_common_scope_attrs(rt_attrs, config)
                 nodes.append(
                     SecurityNode(
                         node_id=addr,
                         node_type=NodeType.CONTAINER if rtype == "aws_ecs_service" else NodeType.HOST,
                         layer=ControlLayer.HOST,
                         name=str(vals.get("name") or addr),
-                        attributes={"service": vals.get("name", ""), **vals},
+                        attributes=rt_attrs,
                         project_id=project_id,
                     )
                 )
@@ -242,10 +313,13 @@ class CloudCollector:
         doc: dict[str, Any],
         filename: str,
         project_id: str,
+        config: DataSourceConfig | None = None,
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
         kind = str(doc.get("kind", ""))
         meta = dict(doc.get("metadata", {}))
         name = str(meta.get("name", "k8s-obj"))
+        namespace = str(meta.get("namespace") or "default")
+        cluster = str(config.options.get("cluster") or "") if config else ""
         annotations = dict(meta.get("annotations", {}))
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
@@ -257,18 +331,24 @@ class CloudCollector:
                     path_prefix = str(p.get("path", "/"))
                     svc = str(p.get("backend", {}).get("service", {}).get("name", ""))
                     ing_id = f"ing:{name}:{idx}:{p_idx}"
+                    ing_attrs: dict[str, Any] = {
+                        "deployment_kind": "k8s_ingress",
+                        "path_prefix": path_prefix,
+                        "service": svc,
+                        "namespace": namespace,
+                        "cluster": cluster,
+                        "waf_policy_id": waf_policy_id,
+                        "waf_enabled": bool(waf_policy_id),
+                    }
+                    if config is not None:
+                        self._apply_common_scope_attrs(ing_attrs, config)
                     nodes.append(
                         SecurityNode(
                             node_id=ing_id,
                             node_type=NodeType.INGRESS_ROUTE,
                             layer=ControlLayer.CLOUD,
                             name=f"{name} {path_prefix}",
-                            attributes={
-                                "path_prefix": path_prefix,
-                                "service": svc,
-                                "waf_policy_id": waf_policy_id,
-                                "waf_enabled": bool(waf_policy_id),
-                            },
+                            attributes=ing_attrs,
                             project_id=project_id,
                         )
                     )
@@ -277,18 +357,23 @@ class CloudCollector:
             for ctr in pod_spec.get("containers", []):
                 ctr_id = f"ctr:{name}:{ctr.get('name', 'app')}"
                 sec_ctx = dict(ctr.get("securityContext", {}))
+                ctr_attrs: dict[str, Any] = {
+                    "service": name,
+                    "image": str(ctr.get("image", "")),
+                    "namespace": namespace,
+                    "cluster": cluster,
+                    "privileged": bool(sec_ctx.get("privileged", False)),
+                    "readonly_rootfs": bool(sec_ctx.get("readOnlyRootFilesystem", False)),
+                }
+                if config is not None:
+                    self._apply_common_scope_attrs(ctr_attrs, config)
                 nodes.append(
                     SecurityNode(
                         node_id=ctr_id,
                         node_type=NodeType.CONTAINER,
                         layer=ControlLayer.HOST,
                         name=str(ctr.get("name") or name),
-                        attributes={
-                            "service": name,
-                            "image": str(ctr.get("image", "")),
-                            "privileged": bool(sec_ctx.get("privileged", False)),
-                            "readonly_rootfs": bool(sec_ctx.get("readOnlyRootFilesystem", False)),
-                        },
+                        attributes=ctr_attrs,
                         project_id=project_id,
                     )
                 )
