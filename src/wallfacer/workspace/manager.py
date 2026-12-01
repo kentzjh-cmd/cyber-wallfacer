@@ -283,10 +283,18 @@ class LocalWorkspaceManager:
                 source.status = ConnectorStatus.ERROR
                 continue
             nodes, edges = collector.collect(resolved, project_id=workspace.project_id)
-            for node in nodes:
-                target_store.upsert_node(node)
-            for edge in edges:
-                target_store.upsert_edge(edge)
+            batch_nodes = getattr(target_store, "upsert_nodes_batch", None)
+            if callable(batch_nodes):
+                batch_nodes(nodes)
+            else:
+                for node in nodes:
+                    target_store.upsert_node(node)
+            batch_edges = getattr(target_store, "upsert_edges_batch", None)
+            if callable(batch_edges):
+                batch_edges(edges)
+            else:
+                for edge in edges:
+                    target_store.upsert_edge(edge)
             source.status = ConnectorStatus.SYNCED
 
         if persist:
@@ -301,10 +309,14 @@ class LocalWorkspaceManager:
         """Return current synchronization, alignment, and attack-chain status for the workspace."""
         target_store: GraphStore = store if store is not None else SecurityGraph()
         nodes = target_store.list_nodes(project_id=workspace.project_id)
-        edge_count = sum(
-            len(target_store.outgoing(node.node_id, project_id=workspace.project_id))
-            for node in nodes
-        )
+        list_edges_fn = getattr(target_store, "list_edges", None)
+        if callable(list_edges_fn):
+            edge_count = len(list_edges_fn(project_id=workspace.project_id))
+        else:
+            edge_count = sum(
+                len(target_store.outgoing(node.node_id, project_id=workspace.project_id))
+                for node in nodes
+            )
         chain_counts: dict[ChainStatus, int] = {}
         for chain in target_store.list_chains(project_id=workspace.project_id):
             chain_counts[chain.status] = chain_counts.get(chain.status, 0) + 1

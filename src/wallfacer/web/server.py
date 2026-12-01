@@ -24,6 +24,8 @@ from wallfacer.deduction import (
 from wallfacer.graph import (
     ConfigReconAgent,
     DeterministicEntityAligner,
+    GraphStore,
+    Neo4jGraphStore,
     SecurityGraph,
     apply_manual_override,
     resolve_workspace_config_roots,
@@ -317,13 +319,18 @@ def _serialize_collab_payload(
 class WorkbenchState:
     """Thread-safe in-process service state backing the localhost Web workbench."""
 
-    def __init__(self, workspace_dirs: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        workspace_dirs: Sequence[str] = (),
+        store: GraphStore | None = None,
+    ) -> None:
         self._lock = threading.RLock()
         self._runs_lock = threading.RLock()
         self._runs: dict[str, dict[str, Any]] = {}
         self._run_seq = 0
         self.manager = LocalWorkspaceManager()
-        self.store = SecurityGraph()
+        self.store: GraphStore = store if store is not None else SecurityGraph()
+        self.store_backend = "neo4j" if isinstance(self.store, Neo4jGraphStore) else "memory"
         self.aligner = DeterministicEntityAligner()
         self.engine = WallbreakerDeductionEngine()
         self.planner = MinimalCostClosurePlanner()
@@ -836,6 +843,7 @@ def create_workbench_server(
     workspace_dirs: Sequence[str] = (),
     config: WebServerConfig | None = None,
     allow_non_loopback: bool = False,
+    store: GraphStore | None = None,
 ) -> ThreadingHTTPServer:
     """Create a localhost-bound ``ThreadingHTTPServer`` serving the workspace workbench."""
     cfg = config if config is not None else WebServerConfig()
@@ -845,7 +853,7 @@ def create_workbench_server(
             "use 127.0.0.1 or pass allow_non_loopback=True explicitly."
         )
 
-    state = WorkbenchState(workspace_dirs=workspace_dirs)
+    state = WorkbenchState(workspace_dirs=workspace_dirs, store=store)
 
     class _Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -897,7 +905,13 @@ def create_workbench_server(
                     self._send_json(400, {"error": str(exc)})
                 return
             if path == "/api/workspaces":
-                self._send_json(200, {"workspaces": state.list_workspaces()})
+                self._send_json(
+                    200,
+                    {
+                        "workspaces": state.list_workspaces(),
+                        "store_backend": state.store_backend,
+                    },
+                )
                 return
             parts = [p for p in path.split("/") if p]
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "workspaces" and parts[3] == "status":

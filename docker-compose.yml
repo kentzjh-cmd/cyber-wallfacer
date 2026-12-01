@@ -6,18 +6,26 @@ services:
     image: neo4j:5-community
     container_name: wallfacer-neo4j
     ports:
-      - "7474:7474"
-      - "7687:7687"
+      - "${NEO4J_BIND_HOST:-127.0.0.1}:${NEO4J_HTTP_PORT:-7474}:7474"
+      - "${NEO4J_BIND_HOST:-127.0.0.1}:${NEO4J_BOLT_PORT:-7687}:7687"
     environment:
       NEO4J_AUTH: "${NEO4J_AUTH:-neo4j/wallfacer_dev_only}"
+      NEO4J_server_memory_heap_initial__size: "${NEO4J_HEAP_INITIAL:-256m}"
+      NEO4J_server_memory_heap_max__size: "${NEO4J_HEAP_MAX:-512m}"
+      NEO4J_server_memory_pagecache_size: "${NEO4J_PAGECACHE:-256m}"
     volumes:
       - wallfacer_neo4j_data:/data
       - wallfacer_neo4j_logs:/logs
     healthcheck:
-      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:7474 || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
+      test:
+        [
+          "CMD-SHELL",
+          "if [ \"$$NEO4J_AUTH\" = \"none\" ]; then cypher-shell -a bolt://localhost:7687 \"RETURN 1;\" >/dev/null 2>&1 || exit 1; else u=\"$${NEO4J_AUTH%%/*}\"; p=\"$${NEO4J_AUTH#*/}\"; cypher-shell -a bolt://localhost:7687 -u \"$$u\" -p \"$$p\" \"RETURN 1;\" >/dev/null 2>&1 || exit 1; fi",
+        ]
+      interval: 5s
+      timeout: 10s
+      retries: 24
+      start_period: 15s
 
 volumes:
   wallfacer_neo4j_data:

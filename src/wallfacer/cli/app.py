@@ -7,6 +7,7 @@ import json
 import os
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import AgentRunResult, OpenAICompatibleClient
@@ -30,6 +31,7 @@ from wallfacer.graph import (
     LLMEntityAligner,
     Neo4jGraphStore,
     SecurityGraph,
+    resolve_neo4j_config,
     resolve_workspace_config_roots,
 )
 from wallfacer.models import (
@@ -54,17 +56,25 @@ from wallfacer.workspace import (
 )
 
 
-def _build_store(store_mode: str, workspace_dir: str) -> tuple[GraphStore, bool]:
+def _merged_neo4j_env(workspace_dir: str | None = None) -> dict[str, str]:
+    """Merge Neo4j settings: ``workspace/.env.local`` > ``cwd/.env.local`` > ``os.environ``."""
+    merged: dict[str, str] = dict(os.environ)
+    merged.update(load_env_local(Path.cwd()))
+    if workspace_dir:
+        merged.update(load_env_local(workspace_dir))
+    return merged
+
+
+def _build_store(store_mode: str, workspace_dir: str | None = None) -> tuple[GraphStore, bool]:
     """Build a graph store instance and indicate whether it requires closing."""
     if store_mode == "neo4j":
-        env_local = load_env_local(workspace_dir)
-        uri = env_local.get("NEO4J_URI") or os.environ.get("NEO4J_URI", "bolt://localhost:7687")
-        user = env_local.get("NEO4J_USER") or os.environ.get("NEO4J_USER", "neo4j")
-        password = env_local.get("NEO4J_PASSWORD") or os.environ.get("NEO4J_PASSWORD", "")
-        if not password:
-            raise RuntimeError("NEO4J_PASSWORD must be set in .env.local or environment for --store neo4j.")
-        store = Neo4jGraphStore.from_uri(uri=uri, user=user, password=password)
-        store.ensure_constraints()
+        merged_env = _merged_neo4j_env(workspace_dir)
+        store = Neo4jGraphStore.from_env(merged_env, verify_connectivity=True)
+        try:
+            store.ensure_constraints()
+        except Exception:
+            store.close()
+            raise
         return store, True
     return SecurityGraph(), False
 
@@ -448,6 +458,21 @@ def _build_parser() -> argparse.ArgumentParser:
     ws_status.add_argument("--workspace", required=True, help="Path to workspace directory")
     ws_status.add_argument("--store", choices=("memory", "neo4j"), default="memory")
 
+    ws_reset = ws_sub.add_parser("reset", help="Clear persisted graph nodes and chains for workspace")
+    ws_reset.add_argument("--workspace", required=True, help="Path to workspace directory")
+    ws_reset.add_argument("--store", choices=("memory", "neo4j"), default="memory")
+
+    # graph
+    graph_parser = sub.add_parser("graph", help="Inspect persistent Neo4j graph store")
+    graph_sub = graph_parser.add_subparsers(dest="subcommand", required=True)
+
+    graph_check = graph_sub.add_parser("check", help="Verify Neo4j Bolt connectivity and schema constraints")
+    graph_check.add_argument(
+        "--workspace",
+        default=None,
+        help="Optional workspace directory to inspect project stats and .env.local",
+    )
+
     # source
     src_parser = sub.add_parser("source", help="Manage 5-layer workspace data sources")
     src_sub = src_parser.add_subparsers(dest="subcommand", required=True)
@@ -618,6 +643,7 @@ def _build_parser() -> argparse.ArgumentParser:
     srv_p.add_argument("--workspace", action="append", default=[], help="Workspace directory to preload")
     srv_p.add_argument("--host", default="127.0.0.1")
     srv_p.add_argument("--port", type=int, default=8765)
+    srv_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
 
     return parser
 
@@ -629,20 +655,62 @@ def main(argv: Sequence[str] | None = None) -> int:
     manager = LocalWorkspaceManager()
 
     if args.command == "serve":
-        server = create_workbench_server(
-            workspace_dirs=args.workspace,
-            config=WebServerConfig(host=args.host, port=args.port, open_browser=False),
-        )
-        host_raw, port = server.server_address[:2]
-        host = host_raw.decode("utf-8") if isinstance(host_raw, bytes) else host_raw
-        print(f"Cyber Wallfacer workbench listening on http://{host}:{port}")
+        ws_dir = args.workspace[0] if args.workspace else None
         try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
+            store, should_close = _build_store(args.store, ws_dir)
+        except RuntimeError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        try:
+            server = create_workbench_server(
+                workspace_dirs=args.workspace,
+                config=WebServerConfig(host=args.host, port=args.port, open_browser=False),
+                store=store,
+            )
+            host_raw, port = server.server_address[:2]
+            host = host_raw.decode("utf-8") if isinstance(host_raw, bytes) else host_raw
+            print(f"Cyber Wallfacer workbench listening on http://{host}:{port} (store={args.store})")
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                server.server_close()
+            return 0
         finally:
-            server.server_close()
-        return 0
+            if should_close and hasattr(store, "close"):
+                store.close()  # type: ignore[attr-defined]
+
+    if args.command == "graph":
+        if args.subcommand == "check":
+            ws_root: str | None = None
+            ws_cfg = None
+            if args.workspace:
+                ws_cfg = manager.load_workspace(args.workspace)
+                ws_root = ws_cfg.root_dir
+            merged_env = _merged_neo4j_env(ws_root)
+            try:
+                cfg = resolve_neo4j_config(merged_env)
+                store, should_close = _build_store("neo4j", ws_root)
+            except RuntimeError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 2
+            try:
+                payload: dict[str, Any] = {
+                    "ok": True,
+                    "uri": cfg.uri,
+                    "database": cfg.database,
+                }
+                if ws_cfg is not None:
+                    stats_fn = getattr(store, "get_project_stats", None)
+                    if callable(stats_fn):
+                        payload["project_id"] = ws_cfg.project_id
+                        payload["stats"] = stats_fn(ws_cfg.project_id)
+                print(json.dumps(payload, indent=2, ensure_ascii=False))
+                return 0
+            finally:
+                if should_close and hasattr(store, "close"):
+                    store.close()  # type: ignore[attr-defined]
 
     if args.command == "workspace":
         if args.subcommand == "init":
@@ -650,8 +718,27 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Initialized workspace '{ws.name}' ({ws.project_id}) at {ws.root_dir}")
             return 0
         ws = manager.load_workspace(args.workspace)
-        store, should_close = _build_store(args.store, ws.root_dir)
         try:
+            store, should_close = _build_store(args.store, ws.root_dir)
+        except RuntimeError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        try:
+            if args.subcommand == "reset":
+                clear_fn = getattr(store, "clear_project", None)
+                deleted = int(clear_fn(ws.project_id)) if callable(clear_fn) else 0
+                print(
+                    json.dumps(
+                        {
+                            "project_id": ws.project_id,
+                            "store": args.store,
+                            "deleted_nodes": deleted,
+                        },
+                        indent=2,
+                        ensure_ascii=False,
+                    )
+                )
+                return 0
             status = (
                 manager.sync_sources(ws, store=store, persist=False)
                 if args.store == "memory"
@@ -707,7 +794,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(json.dumps({k: v.value for k, v in statuses.items()}, indent=2))
             return 0 if all(v.value != "error" for v in statuses.values()) else 1
         if args.subcommand == "sync":
-            store, should_close = _build_store(args.store, ws.root_dir)
+            try:
+                store, should_close = _build_store(args.store, ws.root_dir)
+            except RuntimeError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 2
             try:
                 status = manager.sync_sources(ws, store=store)
                 print(json.dumps(_serialize_status(status), indent=2, ensure_ascii=False))
@@ -779,7 +870,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"Error: {exc}", file=sys.stderr)
                 return 2
 
-        store, should_close = _build_store(args.store, ws.root_dir)
+        try:
+            store, should_close = _build_store(args.store, ws.root_dir)
+        except RuntimeError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
         try:
             aligner = DeterministicEntityAligner()
             aligned_edges = []
@@ -788,7 +883,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             code_roots = resolve_workspace_code_roots(ws)
             config_roots = resolve_workspace_config_roots(ws)
             if args.store == "memory" or args.command == "run":
-                manager.sync_sources(ws, store=store, persist=(args.store == "neo4j"))
+                manager.sync_sources(ws, store=store, persist=False)
 
             if args.command == "audit":
                 aligner.align(store, project_id=ws.project_id, bindings=ws.deployment_bindings)

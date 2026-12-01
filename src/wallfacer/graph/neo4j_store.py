@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from wallfacer.models import (
@@ -25,6 +29,48 @@ from wallfacer.models import (
 
 _ALLOWED_NODE_LABELS: frozenset[str] = frozenset(nt.name for nt in NodeType)
 _ALLOWED_REL_TYPES: frozenset[str] = frozenset(rt.value for rt in RelationType)
+
+
+@dataclass(frozen=True, slots=True)
+class Neo4jConfig:
+    """Resolved Neo4j connection parameters without storing secrets in workspace manifests."""
+
+    uri: str
+    user: str | None
+    password: str | None
+    database: str = "neo4j"
+
+
+def resolve_neo4j_config(env: Mapping[str, str] | None = None) -> Neo4jConfig:
+    """Resolve Neo4j connection settings from ``env`` (or ``os.environ``).
+
+    Supports ``NEO4J_URI``, ``NEO4J_USER``, ``NEO4J_PASSWORD``, ``NEO4J_DATABASE``,
+    and ``NEO4J_AUTH`` fallback (``user/secret`` or ``none``).
+    """
+    source = env if env is not None else os.environ
+    uri = (source.get("NEO4J_URI") or "bolt://127.0.0.1:7687").strip()
+    database = (source.get("NEO4J_DATABASE") or "neo4j").strip()
+    raw_user = (source.get("NEO4J_USER") or "").strip()
+    raw_secret = (source.get("NEO4J_PASSWORD") or "").strip()
+    raw_auth = (source.get("NEO4J_AUTH") or "").strip()
+
+    if not raw_secret and raw_auth:
+        if raw_auth.lower() == "none":
+            return Neo4jConfig(uri=uri, user=None, password=None, database=database)
+        if "/" in raw_auth:
+            auth_user, auth_secret = raw_auth.split("/", 1)
+            if not raw_user:
+                raw_user = auth_user.strip()
+            raw_secret = auth_secret.strip()
+
+    if not raw_secret:
+        raise RuntimeError(
+            "NEO4J_PASSWORD must be set in .env.local or environment "
+            "(or set NEO4J_AUTH=user/pass or NEO4J_AUTH=none)."
+        )
+
+    user = raw_user or "neo4j"
+    return Neo4jConfig(uri=uri, user=user, password=raw_secret, database=database)
 
 
 def _validate_node_label(node_type: NodeType) -> str:
@@ -217,9 +263,11 @@ class Neo4jGraphStore:
     def from_uri(
         cls,
         uri: str,
-        user: str,
-        password: str,
+        user: str | None = "neo4j",
+        password: str | None = None,
         database: str = "neo4j",
+        *,
+        verify_connectivity: bool = False,
     ) -> Neo4jGraphStore:
         """Create a ``Neo4jGraphStore`` using lazy ``neo4j`` driver initialization."""
         try:
@@ -229,8 +277,46 @@ class Neo4jGraphStore:
                 "The 'neo4j' Python package is required for Neo4jGraphStore.from_uri(); "
                 "install optional extra 'cyber-wallfacer[neo4j]'."
             ) from exc
-        driver = GraphDatabase.driver(uri, auth=(user, password))
-        return cls(driver=driver, database=database)
+        if user is None and password is None:
+            auth: tuple[str, str] | None = None
+        else:
+            cred = "" if password is None else password
+            auth = (user or "neo4j", cred)
+        driver = GraphDatabase.driver(uri, auth=auth)
+        store = cls(driver=driver, database=database)
+        if verify_connectivity:
+            try:
+                store.verify_connectivity()
+            except Exception as exc:
+                store.close()
+                raise RuntimeError(
+                    f"Failed to connect to Neo4j at {uri!r} (database={database!r}): {exc}"
+                ) from exc
+        return store
+
+    @classmethod
+    def from_env(
+        cls,
+        env: Mapping[str, str] | None = None,
+        *,
+        verify_connectivity: bool = True,
+    ) -> Neo4jGraphStore:
+        """Create a ``Neo4jGraphStore`` from ``NEO4J_*`` environment variables."""
+        cfg = resolve_neo4j_config(env)
+        return cls.from_uri(
+            uri=cfg.uri,
+            user=cfg.user,
+            password=cfg.password,
+            database=cfg.database,
+            verify_connectivity=verify_connectivity,
+        )
+
+    def verify_connectivity(self) -> None:
+        """Verify Bolt driver connectivity against the target Neo4j instance."""
+        if hasattr(self._driver, "verify_connectivity"):
+            self._driver.verify_connectivity()
+        else:
+            self._run("RETURN 1 AS ok")
 
     def close(self) -> None:
         """Close the underlying Neo4j driver."""
@@ -251,7 +337,7 @@ class Neo4jGraphStore:
             return [dict(row) for row in result]
 
     def ensure_constraints(self) -> None:
-        """Create single-property uniqueness constraints compatible with Neo4j 5 Community."""
+        """Create Neo4j 5 Community uniqueness constraints and composite lookup indexes."""
         self._run(
             "CREATE CONSTRAINT wallfacer_node_scoped_unique IF NOT EXISTS "
             "FOR (n:SecurityNode) REQUIRE n.scoped_id IS UNIQUE"
@@ -260,14 +346,22 @@ class Neo4jGraphStore:
             "CREATE CONSTRAINT wallfacer_chain_scoped_unique IF NOT EXISTS "
             "FOR (c:AttackChain) REQUIRE c.scoped_id IS UNIQUE"
         )
+        self._run(
+            "CREATE INDEX wallfacer_node_project_node_idx IF NOT EXISTS "
+            "FOR (n:SecurityNode) ON (n.project_id, n.node_id)"
+        )
+        self._run(
+            "CREATE INDEX wallfacer_chain_project_chain_idx IF NOT EXISTS "
+            "FOR (c:AttackChain) ON (c.project_id, c.chain_id)"
+        )
 
     def upsert_node(self, node: SecurityNode) -> None:
         """Insert or update a security node scoped by ``node.project_id``."""
         label = _validate_node_label(node.node_type)
         scoped_id = f"{node.project_id}:{node.node_id}"
         query = (
-            f"MERGE (n:SecurityNode:{label} {{scoped_id: $scoped_id}}) "
-            "SET n.project_id = $project_id, n.node_id = $node_id, "
+            "MERGE (n:SecurityNode {scoped_id: $scoped_id}) "
+            f"SET n:{label}, n.project_id = $project_id, n.node_id = $node_id, "
             "n.name = $name, n.node_type = $node_type, n.layer = $layer, "
             "n.attributes_json = $attributes_json"
         )
@@ -281,6 +375,39 @@ class Neo4jGraphStore:
             layer=node.layer.value,
             attributes_json=json.dumps(node.attributes, ensure_ascii=False),
         )
+
+    def upsert_nodes_batch(self, nodes: Sequence[SecurityNode]) -> int:
+        """Bulk-upsert security nodes grouped by label using parameterized ``UNWIND``."""
+        if not nodes:
+            return 0
+        grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for node in nodes:
+            label = _validate_node_label(node.node_type)
+            grouped[label].append(
+                {
+                    "scoped_id": f"{node.project_id}:{node.node_id}",
+                    "project_id": node.project_id,
+                    "node_id": node.node_id,
+                    "name": node.name,
+                    "node_type": node.node_type.value,
+                    "layer": node.layer.value,
+                    "attributes_json": json.dumps(node.attributes, ensure_ascii=False),
+                }
+            )
+        for label, rows in grouped.items():
+            query = (
+                "UNWIND $rows AS row "
+                "MERGE (n:SecurityNode {scoped_id: row.scoped_id}) "
+                f"SET n:{label}, "
+                "n.project_id = row.project_id, "
+                "n.node_id = row.node_id, "
+                "n.name = row.name, "
+                "n.node_type = row.node_type, "
+                "n.layer = row.layer, "
+                "n.attributes_json = row.attributes_json"
+            )
+            self._run(query, rows=rows)
+        return len(nodes)
 
     def upsert_edge(self, edge: SecurityEdge) -> None:
         """Insert or update a directed security edge scoped by ``edge.project_id``."""
@@ -300,6 +427,36 @@ class Neo4jGraphStore:
             confidence=edge.confidence,
             evidence_json=_serialize_evidences(edge.evidence),
         )
+
+    def upsert_edges_batch(self, edges: Sequence[SecurityEdge]) -> int:
+        """Bulk-upsert directed security edges grouped by type using parameterized ``UNWIND``."""
+        if not edges:
+            return 0
+        grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for edge in edges:
+            rel_type = _validate_rel_type(edge.relation)
+            grouped[rel_type].append(
+                {
+                    "project_id": edge.project_id,
+                    "source_id": edge.source_id,
+                    "target_id": edge.target_id,
+                    "origin": edge.origin.value,
+                    "confidence": edge.confidence,
+                    "evidence_json": _serialize_evidences(edge.evidence),
+                }
+            )
+        for rel_type, rows in grouped.items():
+            query = (
+                "UNWIND $rows AS row "
+                "MATCH (a:SecurityNode {project_id: row.project_id, node_id: row.source_id}), "
+                "(b:SecurityNode {project_id: row.project_id, node_id: row.target_id}) "
+                f"MERGE (a)-[r:{rel_type} {{project_id: row.project_id}}]->(b) "
+                "SET r.origin = row.origin, "
+                "r.confidence = row.confidence, "
+                "r.evidence_json = row.evidence_json"
+            )
+            self._run(query, rows=rows)
+        return len(edges)
 
     def get_node(self, node_id: str, project_id: str = "default") -> SecurityNode | None:
         """Retrieve a node by ID within ``project_id``, or None if absent."""
@@ -323,6 +480,18 @@ class Neo4jGraphStore:
             project_id=project_id,
         )
         return [self._row_to_node(row) for row in rows]
+
+    def list_edges(self, project_id: str = "default") -> list[SecurityEdge]:
+        """List all security edges belonging to ``project_id``."""
+        rows = self._run(
+            "MATCH (s:SecurityNode {project_id: $project_id})-[r {project_id: $project_id}]->"
+            "(t:SecurityNode {project_id: $project_id}) "
+            "RETURN s.node_id AS source_id, t.node_id AS target_id, type(r) AS relation, "
+            "r.origin AS origin, r.confidence AS confidence, r.evidence_json AS evidence_json, "
+            "r.project_id AS project_id",
+            project_id=project_id,
+        )
+        return [self._row_to_edge(row) for row in rows]
 
     def incoming(self, target_id: str, project_id: str = "default") -> list[SecurityEdge]:
         """Return all edges pointing into ``target_id`` within ``project_id``."""
@@ -362,15 +531,25 @@ class Neo4jGraphStore:
         query = (
             f"MATCH p = (start:SecurityNode {{project_id: $project_id}})-[r*1..{depth}]->"
             "(target:SecurityNode {project_id: $project_id, node_id: $target_id}) "
-            "WHERE NOT EXISTS { (:SecurityNode {project_id: $project_id})-->(start) } "
-            "AND ALL(rel IN r WHERE rel.project_id = $project_id AND rel.confidence >= $min_confidence) "
-            "RETURN [n IN nodes(p) | n.node_id] AS path_node_ids"
+            "WHERE ALL(rel IN r WHERE rel.project_id = $project_id AND rel.confidence >= $min_confidence) "
+            "AND ALL(i IN range(0, size(nodes(p)) - 2) WHERE NOT nodes(p)[i] IN nodes(p)[i + 1..]) "
+            "AND ("
+            "length(p) = $max_depth "
+            "OR NOT EXISTS { "
+            "MATCH (prev:SecurityNode {project_id: $project_id})-[inRel]->(start) "
+            "WHERE inRel.project_id = $project_id "
+            "AND inRel.confidence >= $min_confidence "
+            "AND NOT prev IN nodes(p)"
+            " }"
+            ") "
+            "RETURN DISTINCT [n IN nodes(p) | n.node_id] AS path_node_ids"
         )
         rows = self._run(
             query,
             project_id=project_id,
             target_id=target_id,
             min_confidence=min_confidence,
+            max_depth=depth,
         )
         return [list(row["path_node_ids"]) for row in rows if row.get("path_node_ids")]
 
@@ -402,17 +581,25 @@ class Neo4jGraphStore:
     def save_chain(self, chain: AttackChain) -> None:
         """Persist or update an attack chain within ``chain.project_id``."""
         scoped_id = f"{chain.project_id}:{chain.chain_id}"
+        target_scoped_id = f"{chain.project_id}:{chain.target_node_id}"
         self._run(
             "MERGE (c:AttackChain {scoped_id: $scoped_id}) "
             "SET c.project_id = $project_id, c.chain_id = $chain_id, "
-            "c.target_node_id = $target_node_id, c.status = $status, "
-            "c.payload_json = $payload_json",
+            "c.target_node_id = $target_node_id, c.anchor_node_id = $anchor_node_id, "
+            "c.status = $status, c.payload_json = $payload_json "
+            "WITH c "
+            "OPTIONAL MATCH (t:SecurityNode {scoped_id: $target_scoped_id}) "
+            "FOREACH (_ IN CASE WHEN t IS NOT NULL THEN [1] ELSE [] END | "
+            "MERGE (c)-[:TARGETS {project_id: $project_id}]->(t)"
+            ")",
             scoped_id=scoped_id,
             project_id=chain.project_id,
             chain_id=chain.chain_id,
             target_node_id=chain.target_node_id,
+            anchor_node_id=chain.anchor_node_id,
             status=chain.status.value,
             payload_json=_serialize_chain(chain),
+            target_scoped_id=target_scoped_id,
         )
 
     def get_chain(self, chain_id: str, project_id: str = "default") -> AttackChain | None:
@@ -434,6 +621,46 @@ class Neo4jGraphStore:
             project_id=project_id,
         )
         return [_deserialize_chain(row["payload_json"]) for row in rows]
+
+    def delete_chain(self, chain_id: str, project_id: str = "default") -> bool:
+        """Delete an attack chain within ``project_id``; return True if deleted."""
+        rows = self._run(
+            "MATCH (c:AttackChain {project_id: $project_id, chain_id: $chain_id}) "
+            "WITH c DETACH DELETE c RETURN count(*) AS deleted_count",
+            project_id=project_id,
+            chain_id=chain_id,
+        )
+        return bool(rows and int(rows[0].get("deleted_count", 0)) > 0)
+
+    def clear_project(self, project_id: str = "default") -> int:
+        """Delete all ``:SecurityNode`` and ``:AttackChain`` entities for ``project_id``."""
+        rows = self._run(
+            "MATCH (n) WHERE (n:SecurityNode OR n:AttackChain) AND n.project_id = $project_id "
+            "WITH n DETACH DELETE n RETURN count(*) AS deleted_count",
+            project_id=project_id,
+        )
+        return int(rows[0]["deleted_count"]) if rows else 0
+
+    def get_project_stats(self, project_id: str = "default") -> dict[str, int]:
+        """Return node, edge, and chain counts for ``project_id``."""
+        node_rows = self._run(
+            "MATCH (n:SecurityNode {project_id: $project_id}) RETURN count(n) AS cnt",
+            project_id=project_id,
+        )
+        edge_rows = self._run(
+            "MATCH (:SecurityNode {project_id: $project_id})-[r {project_id: $project_id}]->"
+            "(:SecurityNode {project_id: $project_id}) RETURN count(r) AS cnt",
+            project_id=project_id,
+        )
+        chain_rows = self._run(
+            "MATCH (c:AttackChain {project_id: $project_id}) RETURN count(c) AS cnt",
+            project_id=project_id,
+        )
+        return {
+            "node_count": int(node_rows[0]["cnt"]) if node_rows else 0,
+            "edge_count": int(edge_rows[0]["cnt"]) if edge_rows else 0,
+            "chain_count": int(chain_rows[0]["cnt"]) if chain_rows else 0,
+        }
 
     @staticmethod
     def _row_to_node(row: dict[str, Any]) -> SecurityNode:
@@ -465,4 +692,4 @@ class Neo4jGraphStore:
         )
 
 
-__all__ = ["Neo4jGraphStore"]
+__all__ = ["Neo4jConfig", "Neo4jGraphStore", "resolve_neo4j_config"]
