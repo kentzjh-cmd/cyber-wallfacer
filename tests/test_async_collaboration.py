@@ -32,7 +32,6 @@ from wallfacer.models import (
     ControlLayer,
     Evidence,
     ExecutionObservation,
-    ExploitHypothesis,
     GateVerdict,
     KillChainStage,
     NodeType,
