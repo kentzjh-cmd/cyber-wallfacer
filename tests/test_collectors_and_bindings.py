@@ -8,6 +8,7 @@ import json
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from wallfacer.cli import main as cli_main
 from wallfacer.collectors import (
     CloudCollector,
     NginxProxyCollector,
+    WafCollector,
     default_connector_registry,
 )
 from wallfacer.deduction import WallbreakerDeductionEngine
@@ -320,9 +322,286 @@ class MultiProviderCollectorsAndBindingsTests(unittest.TestCase):
                 b_data = json.loads(b_raw)
                 self.assertEqual(b_data["binding"]["binding_id"], "b-web")
                 self.assertEqual(b_data["binding"]["host_ids"], ["host:ecs-2"])
+
+                # String instead of list must be rejected with HTTP 400 rather than char-splitting
+                with self.assertRaises(urllib.error.HTTPError) as err_ctx:
+                    _http_request(
+                        f"{base}/api/workspaces/wb/bindings",
+                        method="POST",
+                        payload={
+                            "binding_id": "b-bad",
+                            "service": "payments",
+                            "host_ids": "host-1",
+                        },
+                    )
+                self.assertEqual(err_ctx.exception.code, 400)
             finally:
                 server.shutdown()
                 server.server_close()
+
+    def test_waf_nginx_fallback_and_nginx_waf_enabled_default_alignment(self) -> None:
+        reg = default_connector_registry()
+        waf_col = reg.resolve(ControlLayer.WAF, "nginx")
+        self.assertIsInstance(waf_col, WafCollector)
+        self.assertNotIsInstance(waf_col, NginxProxyCollector)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rules_conf = root / "modsec.conf"
+            rules_conf.write_text(
+                'SecRule ARGS "@rx union\\s+select" "id:1001,phase:2,deny,status:403,msg:\'SQLi\'"\n',
+                encoding="utf-8",
+            )
+            nginx_conf = root / "nginx.conf"
+            nginx_conf.write_text(
+                "server {\n"
+                "  listen 80;\n"
+                "  location /orders {\n"
+                "    proxy_pass http://orders_upstream;\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            waf_nodes, waf_edges = waf_col.collect(
+                DataSourceConfig(
+                    source_id="nginx-waf",
+                    layer=ControlLayer.WAF,
+                    provider="nginx",
+                    location=str(rules_conf),
+                    options={"service": "orders", "scope_path": "/orders", "mode": "block"},
+                ),
+                project_id="waf-align",
+            )
+            self.assertTrue(any(n.node_type == NodeType.WAF_RULE for n in waf_nodes))
+
+            ing_nodes, _ = NginxProxyCollector().collect(
+                DataSourceConfig(
+                    source_id="nginx-proxy",
+                    layer=ControlLayer.CLOUD,
+                    provider="nginx",
+                    location=str(nginx_conf),
+                    options={"service": "orders"},
+                ),
+                project_id="waf-align",
+            )
+            self.assertEqual(len(ing_nodes), 1)
+            self.assertIsNone(ing_nodes[0].attributes["waf_enabled"])
+
+            graph = SecurityGraph()
+            for n in waf_nodes + ing_nodes:
+                graph.upsert_node(n)
+            for e in waf_edges:
+                graph.upsert_edge(e)
+            DeterministicEntityAligner().align(graph, project_id="waf-align")
+            waf_policy = next(n for n in waf_nodes if n.node_type == NodeType.WAF_POLICY)
+            self.assertTrue(
+                any(
+                    e.target_id == ing_nodes[0].node_id and e.relation == RelationType.PROTECTED_BY
+                    for e in graph.outgoing(waf_policy.node_id, "waf-align")
+                )
+            )
+
+            # Explicit options["waf_enabled"] = False must still suppress auto WAF alignment
+            ing_disabled, _ = NginxProxyCollector().collect(
+                DataSourceConfig(
+                    source_id="nginx-nowaf",
+                    layer=ControlLayer.CLOUD,
+                    provider="nginx",
+                    location=str(nginx_conf),
+                    options={"service": "orders", "waf_enabled": False},
+                ),
+                project_id="waf-disabled",
+            )
+            self.assertFalse(ing_disabled[0].attributes["waf_enabled"])
+            graph_off = SecurityGraph()
+            graph_off.upsert_node(
+                SecurityNode(
+                    waf_policy.node_id,
+                    waf_policy.node_type,
+                    waf_policy.layer,
+                    waf_policy.name,
+                    dict(waf_policy.attributes),
+                    "waf-disabled",
+                )
+            )
+            graph_off.upsert_node(
+                SecurityNode(
+                    ing_disabled[0].node_id,
+                    ing_disabled[0].node_type,
+                    ing_disabled[0].layer,
+                    ing_disabled[0].name,
+                    dict(ing_disabled[0].attributes),
+                    "waf-disabled",
+                )
+            )
+            DeterministicEntityAligner().align(graph_off, project_id="waf-disabled")
+            self.assertEqual(graph_off.outgoing(waf_policy.node_id, "waf-disabled"), [])
+
+    def test_aligner_rules_1_to_4_network_scope_monorepo_and_proxy_host_dedup(self) -> None:
+        graph = SecurityGraph()
+        pid = "scope-bind"
+        for node in (
+            SecurityNode("waf:a", NodeType.WAF_POLICY, ControlLayer.WAF, "waf-a", {"service": "orders", "scope_path": "/orders", "network_scope": "aws:vpc-a"}, pid),
+            SecurityNode("waf:b", NodeType.WAF_POLICY, ControlLayer.WAF, "waf-b", {"service": "orders", "scope_path": "/orders", "network_scope": "aliyun:vpc-b"}, pid),
+            SecurityNode("ing:a", NodeType.INGRESS_ROUTE, ControlLayer.CLOUD, "/orders", {"path_prefix": "/orders", "service": "orders", "network_scope": "aws:vpc-a"}, pid),
+            SecurityNode("ing:b", NodeType.INGRESS_ROUTE, ControlLayer.CLOUD, "/orders", {"path_prefix": "/orders", "service": "orders", "network_scope": "aliyun:vpc-b"}, pid),
+            SecurityNode("ep:a", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "GET /orders", {"path": "/orders", "service": "orders", "network_scope": "aws:vpc-a"}, pid),
+            SecurityNode("ctr:a", NodeType.CONTAINER, ControlLayer.HOST, "ctr-a", {"service": "orders", "host": "vm-shared", "network_scope": "aws:vpc-a"}, pid),
+            SecurityNode("ctr:b", NodeType.CONTAINER, ControlLayer.HOST, "ctr-b", {"service": "orders", "host": "vm-shared", "network_scope": "aliyun:vpc-b"}, pid),
+            SecurityNode("host:a", NodeType.HOST, ControlLayer.HOST, "vm-shared", {"network_scope": "aws:vpc-a"}, pid),
+            SecurityNode("host:b", NodeType.HOST, ControlLayer.HOST, "vm-shared", {"network_scope": "aliyun:vpc-b"}, pid),
+            # Monorepo nodes for DeploymentBinding AND semantics
+            SecurityNode("ep:mono-orders", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "GET /m/orders", {"service": "orders", "file": "repos/monorepo/orders/app.py"}, pid),
+            SecurityNode("ep:mono-billing", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "GET /m/billing", {"service": "billing", "file": "repos/monorepo/billing/app.py"}, pid),
+            SecurityNode("ep:other-orders", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "GET /o/orders", {"service": "orders", "file": "repos/other/orders/app.py"}, pid),
+            SecurityNode("ing:proxy-only", NodeType.INGRESS_ROUTE, ControlLayer.CLOUD, "/gw", {"path_prefix": "/gw", "network_scope": "aws:vpc-a"}, pid),
+            SecurityNode("host:gw", NodeType.HOST, ControlLayer.HOST, "gw-vm", {"network_scope": "aws:vpc-a"}, pid),
+            SecurityNode("host:target", NodeType.HOST, ControlLayer.HOST, "target-vm", {"network_scope": "aws:vpc-a"}, pid),
+        ):
+            graph.upsert_node(node)
+
+        mono_binding = DeploymentBinding(
+            binding_id="mono-orders",
+            service="orders",
+            repo_path="repos/monorepo",
+            host_ids=("host:target",),
+        )
+        # No endpoints matched by path_prefix="/gw" and empty service filter mismatch -> tests proxy_host with 0 eps
+        gw_binding = DeploymentBinding(
+            binding_id="gw-no-eps",
+            service="nonexistent-svc",
+            network_scope="aws:vpc-a",
+            ingress_ids=("ing:proxy-only",),
+            proxy_host="host:gw",
+            host_ids=("host:target",),
+        )
+        # Multiple endpoints bound -> must still emit ALLOWS_TRAFFIC only once, not N times
+        multi_ep_binding = DeploymentBinding(
+            binding_id="gw-multi-eps",
+            service="orders",
+            repo_path="repos/monorepo",
+            network_scope="aws:vpc-a",
+            ingress_ids=("ing:a",),
+            proxy_host="host:gw",
+            host_ids=("host:target",),
+        )
+        created = DeterministicEntityAligner().align(
+            graph, project_id=pid, bindings=(mono_binding, gw_binding, multi_ep_binding)
+        )
+
+        # Rules 1-4 cross-VPC isolation
+        self.assertNotIn("ing:b", {e.target_id for e in graph.outgoing("waf:a", pid)})
+        self.assertNotIn("ep:a", {e.target_id for e in graph.outgoing("ing:b", pid)})
+        self.assertNotIn("ctr:b", {e.target_id for e in graph.outgoing("ep:a", pid)})
+        self.assertNotIn("host:b", {e.target_id for e in graph.outgoing("ctr:a", pid)})
+        self.assertIn("ing:a", {e.target_id for e in graph.outgoing("waf:a", pid)})
+        self.assertIn("ctr:a", {e.target_id for e in graph.outgoing("ep:a", pid)})
+        self.assertIn("host:a", {e.target_id for e in graph.outgoing("ctr:a", pid)})
+
+        # Monorepo AND binding: only ep:mono-orders binds to host:target
+        self.assertIn("host:target", {e.target_id for e in graph.outgoing("ep:mono-orders", pid)})
+        self.assertNotIn("host:target", {e.target_id for e in graph.outgoing("ep:mono-billing", pid)})
+        self.assertNotIn("host:target", {e.target_id for e in graph.outgoing("ep:other-orders", pid)})
+
+        # proxy_host works even with 0 matched endpoints
+        self.assertTrue(
+            any(
+                e.target_id == "host:target" and e.relation == RelationType.ALLOWS_TRAFFIC
+                for e in graph.outgoing("ing:proxy-only", pid)
+            )
+        )
+        # Multiple endpoints must not duplicate ing:a -> host:target ALLOWS_TRAFFIC
+        allows_count = sum(
+            1
+            for e in created
+            if e.source_id == "ing:a"
+            and e.target_id == "host:target"
+            and e.relation == RelationType.ALLOWS_TRAFFIC
+        )
+        self.assertEqual(allows_count, 1)
+
+    def test_nginx_rewrite_target_alignment_loopback_public_and_brace_scanning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            conf = root / "complex.conf"
+            conf.write_text(
+                "upstream api_pool {\n"
+                "  server 10.0.3.20:9000;\n"
+                "}\n"
+                "server {\n"
+                "  listen 127.0.0.1:8080;\n"
+                "  location /public/ {\n"
+                "    rewrite ^/public/(.*)$ /api/v1/$1 break;\n"
+                "    proxy_pass http://api_pool;\n"
+                "  }\n"
+                "  location ~ ^/v[0-9]{1,4}/local {\n"
+                "    return 200 '{\"ok\":1}';\n"
+                "    proxy_pass http://127.0.0.1:8000;\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            nodes, _ = NginxProxyCollector().collect(
+                DataSourceConfig(
+                    source_id="nginx-complex",
+                    layer=ControlLayer.CLOUD,
+                    provider="nginx",
+                    location=str(conf),
+                    options={"host_id": "host:vm-1", "network_scope": "prod"},
+                ),
+                project_id="complex",
+            )
+            self.assertEqual(len(nodes), 2)
+            pub_ing = next(n for n in nodes if n.attributes["path_prefix"] == "/public/")
+            loc_ing = next(n for n in nodes if "/local" in n.attributes["path_prefix"])
+
+            # 127.0.0.1:8080 listen must NOT mark public=True
+            self.assertFalse(pub_ing.attributes["public"])
+            self.assertFalse(loc_ing.attributes["public"])
+            # Quoted JSON / regex quantifiers must not cut off location block before proxy_pass
+            self.assertEqual(loc_ing.attributes["upstream_targets"], ["127.0.0.1:8000"])
+            self.assertEqual(loc_ing.attributes["service"], "")
+
+            graph = SecurityGraph()
+            for n in nodes:
+                graph.upsert_node(n)
+            for n in (
+                SecurityNode("ep:rewritten", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "GET /api/v1/orders", {"path": "/api/v1/orders", "network_scope": "prod"}, "complex"),
+                SecurityNode("host:vm-1", NodeType.HOST, ControlLayer.HOST, "vm-1", {"network_scope": "prod"}, "complex"),
+                SecurityNode("ctr:local-app", NodeType.CONTAINER, ControlLayer.HOST, "local-app", {"host": "vm-1", "ports": [8000], "network_scope": "prod"}, "complex"),
+                SecurityNode("ctr:other-port", NodeType.CONTAINER, ControlLayer.HOST, "other-port", {"host": "vm-1", "ports": [9090], "network_scope": "prod"}, "complex"),
+                SecurityNode("host:other-vm", NodeType.HOST, ControlLayer.HOST, "other-vm", {"network_scope": "prod"}, "complex"),
+            ):
+                graph.upsert_node(n)
+
+            DeterministicEntityAligner().align(graph, project_id="complex")
+
+            # rewrite_target /api/v1/$1 aligns deterministically to /api/v1/orders
+            self.assertTrue(
+                any(
+                    e.target_id == "ep:rewritten" and e.relation == RelationType.EXPOSES
+                    for e in graph.outgoing(pub_ing.node_id, "complex")
+                )
+            )
+            # Loopback 127.0.0.1:8000 resolves to co-located container on port 8000, not unrelated port or host
+            loc_targets = {e.target_id for e in graph.outgoing(loc_ing.node_id, "complex")}
+            self.assertIn("ctr:local-app", loc_targets)
+            self.assertNotIn("ctr:other-port", loc_targets)
+            self.assertNotIn("host:other-vm", loc_targets)
+
+    def test_connector_catalog_includes_aliases(self) -> None:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli_main(["source", "catalog"])
+        self.assertEqual(rc, 0)
+        cat = json.loads(buf.getvalue())
+        by_key = {(item["layer"], item["provider"]): item for item in cat["connectors"]}
+        self.assertIn("semgrep", by_key[("code", "*")]["aliases"])
+        self.assertIn("coraza", by_key[("waf", "*")]["aliases"])
+        self.assertIn("trivy", by_key[("host", "*")]["aliases"])
+        self.assertIn("terraform", by_key[("cloud", "*")]["aliases"])
+        self.assertIn("nginx-proxy", by_key[("cloud", "nginx")]["aliases"])
 
 
 if __name__ == "__main__":

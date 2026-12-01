@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 from collections.abc import Sequence
 
 from wallfacer.graph import GraphStore
@@ -41,6 +42,39 @@ def _is_ip_literal(addr: str) -> bool:
         return True
     except ValueError:
         return False
+
+
+def _is_loopback_target(host: str) -> bool:
+    clean = host.strip().strip("[]").lower()
+    if not clean:
+        return False
+    if clean == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(clean).is_loopback
+    except ValueError:
+        return False
+
+
+def _normalize_rewrite_prefix(raw: str) -> str:
+    cleaned = raw.strip()
+    if not cleaned:
+        return ""
+    prefix = re.split(r"[\$?(\[*+]", cleaned, maxsplit=1)[0].strip()
+    if not prefix:
+        return ""
+    if not prefix.startswith("/"):
+        prefix = "/" + prefix.lstrip("/")
+    return prefix
+
+
+def _path_prefix_matches(ep_path: str, prefix: str) -> bool:
+    if not ep_path or not prefix:
+        return False
+    if ep_path.startswith(prefix):
+        return True
+    trimmed = prefix.rstrip("/")
+    return bool(trimmed and ep_path == trimmed)
 
 
 def _parse_target_host_port(raw_target: str) -> tuple[str, int | None]:
@@ -167,20 +201,42 @@ class DeterministicEntityAligner:
         # 1. INGRESS_ROUTE -[EXPOSES]-> CODE_ENDPOINT
         for ing in by_type.get(NodeType.INGRESS_ROUTE, []):
             ing_prefix = str(ing.attributes.get("path_prefix") or ing.attributes.get("path") or "")
+            raw_rewrite = str(ing.attributes.get("rewrite_target") or "")
+            rewrite_prefix = _normalize_rewrite_prefix(raw_rewrite)
             ing_svc = str(ing.attributes.get("service") or "")
             for ep in by_type.get(NodeType.CODE_ENDPOINT, []):
+                if not _network_scopes_compatible(ing, ep):
+                    continue
                 ep_path = str(ep.attributes.get("path") or ep.name or "")
                 ep_svc = str(ep.attributes.get("service") or "")
                 if ing_svc and ep_svc and ing_svc != ep_svc:
                     continue
-                if ing_prefix and ep_path.startswith(ing_prefix):
+                if ing_prefix and _path_prefix_matches(ep_path, ing_prefix):
                     _add(
                         ing,
                         ep,
                         RelationType.EXPOSES,
                         f"Ingress path_prefix={ing_prefix!r} matches endpoint path={ep_path!r}",
                     )
-                elif _match_service(ing, ep) and not ing_prefix:
+                elif (
+                    rewrite_prefix
+                    and (
+                        rewrite_prefix != "/"
+                        or raw_rewrite.strip() == "/"
+                        or _match_service(ing, ep)
+                    )
+                    and _path_prefix_matches(ep_path, rewrite_prefix)
+                ):
+                    _add(
+                        ing,
+                        ep,
+                        RelationType.EXPOSES,
+                        (
+                            f"Ingress rewrite_target={raw_rewrite!r} (prefix={rewrite_prefix!r}) "
+                            f"matches endpoint path={ep_path!r}"
+                        ),
+                    )
+                elif _match_service(ing, ep) and not ing_prefix and not rewrite_prefix:
                     _add(
                         ing,
                         ep,
@@ -194,6 +250,8 @@ class DeterministicEntityAligner:
             waf_scope_path = str(waf.attributes.get("scope_path") or "")
             for ing in by_type.get(NodeType.INGRESS_ROUTE, []):
                 if ing.attributes.get("waf_enabled") is False:
+                    continue
+                if not _network_scopes_compatible(waf, ing):
                     continue
                 ing_waf = str(ing.attributes.get("waf_policy_id") or "")
                 ing_prefix = str(ing.attributes.get("path_prefix") or "")
@@ -217,6 +275,8 @@ class DeterministicEntityAligner:
         # 3. CODE_SINK / CODE_ENDPOINT -[DEPLOYED_ON]-> CONTAINER
         for code_node in by_type.get(NodeType.CODE_SINK, []) + by_type.get(NodeType.CODE_ENDPOINT, []):
             for ctr in by_type.get(NodeType.CONTAINER, []):
+                if not _network_scopes_compatible(code_node, ctr):
+                    continue
                 if _match_service(code_node, ctr):
                     _add(
                         code_node,
@@ -228,6 +288,8 @@ class DeterministicEntityAligner:
         # 4. CONTAINER -[DEPLOYED_ON]-> HOST
         for ctr in by_type.get(NodeType.CONTAINER, []):
             for host in by_type.get(NodeType.HOST, []):
+                if not _network_scopes_compatible(ctr, host):
+                    continue
                 if _match_host(ctr, host):
                     _add(
                         ctr,
@@ -296,6 +358,66 @@ class DeterministicEntityAligner:
                 target_host, target_port = _parse_target_host_port(str(raw_target))
                 if not target_host:
                     continue
+                if _is_loopback_target(target_host):
+                    deployed_host_ids = {
+                        e.target_id
+                        for e in store.outgoing(ing.node_id, project_id=project_id)
+                        if e.relation == RelationType.DEPLOYED_ON
+                    }
+                    ing_host_id = str(ing.attributes.get("host_id") or "").strip()
+                    local_hosts = [
+                        h
+                        for h in by_type.get(NodeType.HOST, [])
+                        if _network_scopes_compatible(ing, h)
+                        and (
+                            h.node_id in deployed_host_ids
+                            or (ing_host_id and ing_host_id == h.node_id)
+                            or _match_host(ing, h)
+                        )
+                    ]
+                    local_host_ids = {h.node_id for h in local_hosts}
+                    local_ctrs = [
+                        ctr
+                        for ctr in by_type.get(NodeType.CONTAINER, [])
+                        if _network_scopes_compatible(ing, ctr)
+                        and (
+                            any(
+                                e.relation == RelationType.DEPLOYED_ON
+                                and e.target_id in local_host_ids
+                                for e in store.outgoing(ctr.node_id, project_id=project_id)
+                            )
+                            or str(ctr.attributes.get("host_id") or "").strip() in local_host_ids
+                            or any(_match_host(ctr, h) for h in local_hosts)
+                            or _match_host(ctr, ing)
+                        )
+                    ]
+                    matched_local_ctrs = [
+                        ctr
+                        for ctr in local_ctrs
+                        if target_port is None
+                        or not _node_ports(ctr)
+                        or target_port in _node_ports(ctr)
+                    ]
+                    for ctr in matched_local_ctrs:
+                        _add(
+                            ing,
+                            ctr,
+                            RelationType.ALLOWS_TRAFFIC,
+                            f"Loopback upstream {raw_target!r} resolves to co-located container {ctr.node_id}",
+                        )
+                    for h in local_hosts:
+                        h_ports = _node_ports(h)
+                        if (target_port is None or not h_ports or target_port in h_ports) and (
+                            not matched_local_ctrs
+                            or (target_port is not None and target_port in h_ports)
+                        ):
+                            _add(
+                                ing,
+                                h,
+                                RelationType.ALLOWS_TRAFFIC,
+                                f"Loopback upstream {raw_target!r} resolves to co-located host {h.node_id}",
+                            )
+                    continue
                 is_ip = _is_ip_literal(target_host)
                 for cand in upstream_candidates:
                     if cand.node_id == ing.node_id:
@@ -340,13 +462,15 @@ class DeterministicEntityAligner:
             matched_code = [
                 cn
                 for cn in all_code_nodes
-                if (
-                    binding.service
-                    and str(cn.attributes.get("service") or cn.attributes.get("app") or "").strip() == binding.service
+                if (binding.service or binding.repo_path)
+                and (
+                    not binding.service
+                    or str(cn.attributes.get("service") or cn.attributes.get("app") or "").strip()
+                    == binding.service
                 )
-                or (
-                    binding.repo_path
-                    and _path_matches_repo(str(cn.attributes.get("file") or ""), binding.repo_path)
+                and (
+                    not binding.repo_path
+                    or _path_matches_repo(str(cn.attributes.get("file") or ""), binding.repo_path)
                 )
             ]
             matched_ctrs = [
@@ -436,6 +560,9 @@ class DeterministicEntityAligner:
             if binding.proxy_host:
                 proxy_key = binding.proxy_host.strip().lower()
                 for host in all_hosts:
+                    host_scope = str(host.attributes.get("network_scope") or "").strip().lower()
+                    if b_scope and host_scope and host_scope != b_scope:
+                        continue
                     if proxy_key in (
                         {host.node_id.lower(), host.name.lower()} | _node_ips(host)
                     ):
@@ -449,19 +576,17 @@ class DeterministicEntityAligner:
                                 evidence_source="workspace-binding",
                                 location=bind_loc,
                             )
-                        for ep in matched_eps:
                             for tgt_host in matched_hosts:
                                 if tgt_host.node_id != host.node_id:
-                                    for ing in matched_ingresses:
-                                        _add(
-                                            ing,
-                                            tgt_host,
-                                            RelationType.ALLOWS_TRAFFIC,
-                                            f"DeploymentBinding '{binding.binding_id}' proxies traffic to host {tgt_host.node_id} for {ep.node_id}",
-                                            origin=EdgeOrigin.MANUAL_OVERRIDE,
-                                            evidence_source="workspace-binding",
-                                            location=bind_loc,
-                                        )
+                                    _add(
+                                        ing,
+                                        tgt_host,
+                                        RelationType.ALLOWS_TRAFFIC,
+                                        f"DeploymentBinding '{binding.binding_id}' proxies traffic to host {tgt_host.node_id}",
+                                        origin=EdgeOrigin.MANUAL_OVERRIDE,
+                                        evidence_source="workspace-binding",
+                                        location=bind_loc,
+                                    )
 
             if binding.iam_role_id:
                 iam_node = nodes_by_id.get(binding.iam_role_id)

@@ -31,6 +31,7 @@ class ConnectorSpec:
     layer: ControlLayer
     provider: str
     description: str
+    aliases: tuple[str, ...] = ()
     supported_modes: tuple[ConnectorMode, ...] = (ConnectorMode.OFFLINE_SNAPSHOT,)
     expected_inputs: tuple[str, ...] = ()
     required_permissions: tuple[str, ...] = ()
