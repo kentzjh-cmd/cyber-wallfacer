@@ -1,0 +1,161 @@
+"""ARTEX-inspired auditable tool-calling harness with redaction and budget enforcement."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any, Sequence
+
+from wallfacer.agentcore import (
+    AgentBudget,
+    AgentGuardrailError,
+    AgentTool,
+    LLMClient,
+    Redactor,
+    RegexRedactor,
+    ToolCallRecord,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class AgentRunResult:
+    """Outcome and audit trail of a bounded Wallbreaker agent execution."""
+
+    final_answer: str
+    steps_used: int
+    tool_calls_used: int
+    tokens_used: int
+    audit_log: tuple[ToolCallRecord, ...]
+
+
+def _parse_tool_call(raw_call: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
+    call_id = str(raw_call.get("id") or "call")
+    fn = raw_call.get("function")
+    if isinstance(fn, dict):
+        name = str(fn.get("name") or "")
+        raw_args = fn.get("arguments", {})
+    else:
+        name = str(raw_call.get("name") or "")
+        raw_args = raw_call.get("arguments", {})
+
+    if isinstance(raw_args, str):
+        args = json.loads(raw_args) if raw_args.strip() else {}
+    elif isinstance(raw_args, dict):
+        args = dict(raw_args)
+    else:
+        raise AgentGuardrailError(f"Invalid tool arguments type for '{name}': {type(raw_args)!r}")
+
+    if not isinstance(args, dict):
+        raise AgentGuardrailError(f"Tool '{name}' arguments must decode to an object.")
+    return call_id, name, args
+
+
+def _tool_schema(tool: AgentTool) -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": tool.input_schema,
+        },
+    }
+
+
+class AgentHarness:
+    """Bounded tool-calling loop enforcing secret redaction and budget guardrails."""
+
+    def __init__(
+        self,
+        llm_client: LLMClient,
+        tools: Sequence[AgentTool],
+        redactor: Redactor | None = None,
+        budget: AgentBudget | None = None,
+    ) -> None:
+        self.llm_client = llm_client
+        self._tools: dict[str, AgentTool] = {tool.name: tool for tool in tools}
+        self.redactor: Redactor = redactor if redactor is not None else RegexRedactor()
+        self.budget: AgentBudget = budget if budget is not None else AgentBudget()
+
+    def run(self, system_prompt: str, user_prompt: str) -> AgentRunResult:
+        """Execute multi-turn tool calling within ``self.budget`` and return audit records."""
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": self.redactor.redact_text(system_prompt)},
+            {"role": "user", "content": self.redactor.redact_text(user_prompt)},
+        ]
+        schemas = [_tool_schema(tool) for tool in self._tools.values()]
+        audit_log: list[ToolCallRecord] = []
+        tool_calls_used = 0
+        tokens_used = 0
+
+        for step in range(1, self.budget.max_steps + 1):
+            response = self.llm_client.complete(messages, tools=schemas)
+            usage = response.get("usage") or {}
+            tokens_used += int(usage.get("total_tokens") or 0)
+            if tokens_used > self.budget.max_tokens:
+                raise AgentGuardrailError(
+                    f"Agent token budget exceeded: {tokens_used} > {self.budget.max_tokens}."
+                )
+
+            raw_calls = list(response.get("tool_calls") or [])
+            content = str(response.get("content") or "")
+            if not raw_calls:
+                return AgentRunResult(
+                    final_answer=self.redactor.redact_text(content),
+                    steps_used=step,
+                    tool_calls_used=tool_calls_used,
+                    tokens_used=tokens_used,
+                    audit_log=tuple(audit_log),
+                )
+
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": self.redactor.redact_text(content),
+                    "tool_calls": raw_calls,
+                }
+            )
+
+            for raw_call in raw_calls:
+                tool_calls_used += 1
+                if tool_calls_used > self.budget.max_tool_calls:
+                    raise AgentGuardrailError(
+                        f"Agent tool-call budget exceeded: {tool_calls_used} > {self.budget.max_tool_calls}."
+                    )
+
+                call_id, tool_name, args = _parse_tool_call(raw_call)
+                tool = self._tools.get(tool_name)
+                if tool is None:
+                    raise AgentGuardrailError(f"Unknown or unauthorized Wallbreaker tool: {tool_name!r}")
+
+                sanitized_args = self.redactor.redact_mapping(args)
+                raw_output = tool.execute(sanitized_args)
+                redacted_output = self.redactor.redact_mapping(raw_output)
+
+                evidences = redacted_output.get("evidences")
+                ev_count = len(evidences) if isinstance(evidences, list) else int(redacted_output.get("evidence_count") or 0)
+                args_summary = self.redactor.redact_text(json.dumps(sanitized_args, ensure_ascii=False))
+                result_summary = self.redactor.redact_text(json.dumps(redacted_output, ensure_ascii=False))[:500]
+                audit_log.append(
+                    ToolCallRecord(
+                        step=step,
+                        tool_name=tool_name,
+                        args_summary=args_summary,
+                        result_summary=result_summary,
+                        evidence_count=ev_count,
+                    )
+                )
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "name": tool_name,
+                        "content": json.dumps(redacted_output, ensure_ascii=False),
+                    }
+                )
+
+        raise AgentGuardrailError(
+            f"Agent step budget exceeded after {self.budget.max_steps} steps without completion."
+        )
+
+
+__all__ = ["AgentHarness", "AgentRunResult"]

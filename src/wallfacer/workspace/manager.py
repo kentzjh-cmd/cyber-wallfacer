@@ -1,0 +1,345 @@
+"""Local project workspace lifecycle, secret isolation, and source synchronization."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+from wallfacer.collectors import BaseCollector
+from wallfacer.collectors.registry import default_collector_registry
+from wallfacer.graph import GraphStore, SecurityGraph
+from wallfacer.graph.aligner import find_unaligned_nodes
+from wallfacer.models import (
+    ChainStatus,
+    ConnectorMode,
+    ConnectorStatus,
+    ControlLayer,
+    DataSourceConfig,
+    WorkspaceConfig,
+)
+from wallfacer.workspace import WorkspaceStatus
+
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_FORBIDDEN_SECRET_OPTION_RE = re.compile(
+    r"(?i)(?:api[_-]?key|secret|password|passwd|token|private[_-]?key|access[_-]?key)"
+)
+_WORKSPACE_SUBDIRS: tuple[str, ...] = (
+    "repos",
+    "sources/code",
+    "sources/cloud",
+    "sources/baseline",
+    "sources/edr",
+    "sources/waf",
+    "sandbox",
+    "runs",
+)
+
+
+def _dump_manifest(data: dict[str, Any]) -> str:
+    try:
+        import yaml  # type: ignore[import-untyped]
+
+        return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+    except ImportError:
+        return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
+def _load_manifest(raw_text: str) -> dict[str, Any]:
+    try:
+        import yaml  # type: ignore[import-untyped]
+
+        loaded = yaml.safe_load(raw_text)
+    except ImportError:
+        loaded = json.loads(raw_text)
+    if not isinstance(loaded, dict):
+        raise ValueError("Workspace manifest 'wallfacer.yaml' must deserialize to a mapping.")
+    return loaded
+
+
+def _validate_source_security(source: DataSourceConfig) -> None:
+    for env_key in source.secret_env_keys:
+        if not _ENV_KEY_RE.match(env_key):
+            raise ValueError(
+                f"DataSourceConfig '{source.source_id}' secret_env_keys entry {env_key!r} "
+                "must be an environment variable name, never a plaintext secret."
+            )
+    for opt_key, opt_val in source.options.items():
+        if _FORBIDDEN_SECRET_OPTION_RE.search(opt_key) and isinstance(opt_val, str) and opt_val.strip():
+            raise ValueError(
+                f"Plaintext credential option '{opt_key}' is forbidden in wallfacer.yaml; "
+                "reference it via secret_env_keys and store the value in .env.local."
+            )
+
+
+def load_env_local(root_dir: str | Path) -> dict[str, str]:
+    """Parse ``.env.local`` inside ``root_dir`` without mutating ``os.environ``."""
+    env_path = Path(root_dir) / ".env.local"
+    if not env_path.is_file():
+        return {}
+    parsed: dict[str, str] = {}
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip().strip("'").strip('"')
+        if key:
+            parsed[key] = val
+    return parsed
+
+
+class LocalWorkspaceManager:
+    """Filesystem-backed ``WorkspaceManager`` managing manifests, snapshots, and graph sync."""
+
+    def __init__(self, collectors: dict[ControlLayer, BaseCollector] | None = None) -> None:
+        self._collectors = collectors
+
+    @property
+    def collectors(self) -> dict[ControlLayer, BaseCollector]:
+        """Lazily resolve default collector registry."""
+        if self._collectors is None:
+            self._collectors = default_collector_registry()
+        return self._collectors
+
+    def init_workspace(self, root_dir: str, name: str, project_id: str) -> WorkspaceConfig:
+        """Create workspace directory layout and manifest without storing plaintext secrets."""
+        root = Path(root_dir).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        for rel_dir in _WORKSPACE_SUBDIRS:
+            (root / rel_dir).mkdir(parents=True, exist_ok=True)
+
+        workspace = WorkspaceConfig(
+            project_id=project_id,
+            name=name,
+            root_dir=str(root),
+            repo_paths=[],
+            sources=[],
+            crown_jewel_ids=[],
+        )
+        self._save_manifest(workspace)
+
+        gitignore_path = root / ".gitignore"
+        if not gitignore_path.exists():
+            gitignore_path.write_text(".env.local\nruns/\nstate/\n", encoding="utf-8")
+
+        self._write_env_example(workspace)
+        return workspace
+
+    def load_workspace(self, root_dir: str) -> WorkspaceConfig:
+        """Load an existing workspace configuration from ``wallfacer.yaml``."""
+        root = Path(root_dir).resolve()
+        manifest_path = root / "wallfacer.yaml"
+        if not manifest_path.is_file():
+            raise FileNotFoundError(f"Workspace manifest not found: {manifest_path}")
+        raw = _load_manifest(manifest_path.read_text(encoding="utf-8"))
+
+        sources: list[DataSourceConfig] = []
+        for item in raw.get("sources", []):
+            src = DataSourceConfig(
+                source_id=str(item["source_id"]),
+                layer=ControlLayer(item["layer"]),
+                provider=str(item["provider"]),
+                mode=ConnectorMode(item.get("mode", ConnectorMode.OFFLINE_SNAPSHOT.value)),
+                location=str(item.get("location", "")),
+                secret_env_keys=tuple(item.get("secret_env_keys", ())),
+                status=ConnectorStatus(item.get("status", ConnectorStatus.UNCONFIGURED.value)),
+                options=dict(item.get("options", {})),
+            )
+            _validate_source_security(src)
+            sources.append(src)
+
+        return WorkspaceConfig(
+            project_id=str(raw["project_id"]),
+            name=str(raw["name"]),
+            root_dir=str(root),
+            repo_paths=[str(p) for p in raw.get("repo_paths", [])],
+            sources=sources,
+            crown_jewel_ids=[str(cid) for cid in raw.get("crown_jewel_ids", [])],
+        )
+
+    def register_source(
+        self,
+        workspace: WorkspaceConfig,
+        source: DataSourceConfig,
+    ) -> WorkspaceConfig:
+        """Attach or update a dual-mode data source inside the workspace manifest."""
+        _validate_source_security(source)
+        replaced = False
+        for idx, existing in enumerate(workspace.sources):
+            if existing.source_id == source.source_id:
+                workspace.sources[idx] = source
+                replaced = True
+                break
+        if not replaced:
+            workspace.sources.append(source)
+        self._save_manifest(workspace)
+        self._write_env_example(workspace)
+        return workspace
+
+    def check_sources(
+        self,
+        workspace: WorkspaceConfig,
+        persist: bool = True,
+    ) -> dict[str, ConnectorStatus]:
+        """Run read-only connectivity or snapshot validation across registered sources."""
+        statuses: dict[str, ConnectorStatus] = {}
+        env_local = load_env_local(workspace.root_dir)
+        for source in workspace.sources:
+            resolved = self._resolve_source_config(workspace, source)
+            collector = self.collectors.get(source.layer)
+            if collector is None:
+                source.status = ConnectorStatus.ERROR
+                statuses[source.source_id] = source.status
+                continue
+
+            if source.mode == ConnectorMode.ONLINE_READONLY:
+                missing_keys = [
+                    key
+                    for key in source.secret_env_keys
+                    if key not in env_local and key not in os.environ
+                ]
+                if missing_keys:
+                    source.status = ConnectorStatus.ERROR
+                    statuses[source.source_id] = source.status
+                    continue
+
+            health = collector.health_check(resolved)
+            source.status = ConnectorStatus.CONNECTED if health.ok else ConnectorStatus.ERROR
+            statuses[source.source_id] = source.status
+
+        if persist:
+            self._save_manifest(workspace)
+        return statuses
+
+    def sync_sources(
+        self,
+        workspace: WorkspaceConfig,
+        store: GraphStore | None = None,
+        persist: bool = True,
+    ) -> WorkspaceStatus:
+        """Collect normalized snapshots from all sources and persist them into ``store``."""
+        target_store: GraphStore = store if store is not None else SecurityGraph()
+        for source in workspace.sources:
+            collector = self.collectors.get(source.layer)
+            if collector is None:
+                source.status = ConnectorStatus.ERROR
+                continue
+            resolved = self._resolve_source_config(workspace, source)
+            health = collector.health_check(resolved)
+            if not health.ok:
+                source.status = ConnectorStatus.ERROR
+                continue
+            nodes, edges = collector.collect(resolved, project_id=workspace.project_id)
+            for node in nodes:
+                target_store.upsert_node(node)
+            for edge in edges:
+                target_store.upsert_edge(edge)
+            source.status = ConnectorStatus.SYNCED
+
+        if persist:
+            self._save_manifest(workspace)
+        return self.get_status(workspace, store=target_store)
+
+    def get_status(
+        self,
+        workspace: WorkspaceConfig,
+        store: GraphStore | None = None,
+    ) -> WorkspaceStatus:
+        """Return current synchronization, alignment, and attack-chain status for the workspace."""
+        target_store: GraphStore = store if store is not None else SecurityGraph()
+        nodes = target_store.list_nodes(project_id=workspace.project_id)
+        edge_count = sum(
+            len(target_store.outgoing(node.node_id, project_id=workspace.project_id))
+            for node in nodes
+        )
+        chain_counts: dict[ChainStatus, int] = {}
+        for chain in target_store.list_chains(project_id=workspace.project_id):
+            chain_counts[chain.status] = chain_counts.get(chain.status, 0) + 1
+
+        return WorkspaceStatus(
+            project_id=workspace.project_id,
+            workspace_name=workspace.name,
+            source_statuses={src.source_id: src.status for src in workspace.sources},
+            node_count=len(nodes),
+            edge_count=edge_count,
+            unaligned_node_ids=find_unaligned_nodes(target_store, project_id=workspace.project_id),
+            chain_counts_by_status=chain_counts,
+        )
+
+    def _resolve_source_config(
+        self,
+        workspace: WorkspaceConfig,
+        source: DataSourceConfig,
+    ) -> DataSourceConfig:
+        root = Path(workspace.root_dir)
+        location = source.location
+        if location and not Path(location).is_absolute():
+            location = str((root / location).resolve())
+
+        resolved_repos = [
+            str((root / repo).resolve()) if not Path(repo).is_absolute() else repo
+            for repo in workspace.repo_paths
+        ]
+        options = dict(source.options)
+        if resolved_repos and "repo_paths" not in options:
+            options["repo_paths"] = resolved_repos
+        if workspace.crown_jewel_ids and "crown_jewel_ids" not in options:
+            options["crown_jewel_ids"] = list(workspace.crown_jewel_ids)
+
+        return DataSourceConfig(
+            source_id=source.source_id,
+            layer=source.layer,
+            provider=source.provider,
+            mode=source.mode,
+            location=location,
+            secret_env_keys=source.secret_env_keys,
+            status=source.status,
+            options=options,
+        )
+
+    def _save_manifest(self, workspace: WorkspaceConfig) -> None:
+        manifest_path = Path(workspace.root_dir) / "wallfacer.yaml"
+        payload: dict[str, Any] = {
+            "project_id": workspace.project_id,
+            "name": workspace.name,
+            "repo_paths": list(workspace.repo_paths),
+            "crown_jewel_ids": list(workspace.crown_jewel_ids),
+            "sources": [],
+        }
+        for src in workspace.sources:
+            _validate_source_security(src)
+            payload["sources"].append(
+                {
+                    "source_id": src.source_id,
+                    "layer": src.layer.value,
+                    "provider": src.provider,
+                    "mode": src.mode.value,
+                    "location": src.location,
+                    "secret_env_keys": list(src.secret_env_keys),
+                    "status": src.status.value,
+                    "options": dict(src.options),
+                }
+            )
+        manifest_path.write_text(_dump_manifest(payload), encoding="utf-8")
+
+    def _write_env_example(self, workspace: WorkspaceConfig) -> None:
+        env_example_path = Path(workspace.root_dir) / ".env.local.example"
+        keys: list[str] = []
+        for src in workspace.sources:
+            for key in src.secret_env_keys:
+                if key not in keys:
+                    keys.append(key)
+        lines = [
+            "# Copy to .env.local (gitignored) and populate read-only credentials locally.",
+            "# Plaintext secrets MUST NEVER be placed into wallfacer.yaml.",
+        ]
+        for key in keys:
+            lines.append(f"{key}=")
+        env_example_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+__all__ = ["LocalWorkspaceManager", "load_env_local"]

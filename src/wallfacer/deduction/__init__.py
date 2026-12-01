@@ -1,16 +1,26 @@
-"""Wallbreaker (破壁人): backward-chaining attack-path deduction and pruning engine."""
+"""Wallbreaker (破壁人): Cyber Kill Chain tail-first local reverse-deduction engine."""
 
 from __future__ import annotations
 
 from typing import Protocol
 
-from wallfacer.graph import SecurityGraph
+from wallfacer.graph import GraphStore
 from wallfacer.models import AttackChain
 
 
 class DeductionEngine(Protocol):
-    """Contract for backward-chaining deduction from target sinks or vulnerabilities."""
+    """Contract for P1->P2->P3 reverse-priority deduction anchored at code workloads/sinks."""
 
-    def deduce_chains(self, graph: SecurityGraph, target_node_id: str) -> list[AttackChain]:
-        """Trace candidate attack chains backward from ``target_node_id`` and evaluate gates."""
+    def deduce_chains(
+        self,
+        store: GraphStore,
+        anchor_node_id: str,
+        project_id: str = "default",
+    ) -> list[AttackChain]:
+        """Trace and prioritize chains from ``anchor_node_id`` evaluating P1->P2->P3 gates."""
         ...
+
+
+from wallfacer.deduction.engine import WallbreakerDeductionEngine  # noqa: E402
+
+__all__ = ["DeductionEngine", "WallbreakerDeductionEngine"]

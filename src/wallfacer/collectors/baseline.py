@@ -1,0 +1,221 @@
+"""Host and container security baseline collector (Trivy, Defender, Qualys JSON)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from wallfacer.collectors import CollectorHealth
+from wallfacer.models import (
+    ControlLayer,
+    DataSourceConfig,
+    EdgeOrigin,
+    Evidence,
+    NodeType,
+    RelationType,
+    SecurityEdge,
+    SecurityNode,
+)
+
+
+class BaselineCollector:
+    """Read-only collector normalizing Trivy, Defender, and Qualys baseline reports."""
+
+    layer: ControlLayer = ControlLayer.HOST
+
+    def health_check(self, config: DataSourceConfig) -> CollectorHealth:
+        """Verify baseline JSON snapshot exists and is readable."""
+        loc = Path(config.location) if config.location else None
+        if loc is not None and loc.exists():
+            return CollectorHealth(
+                source_id=config.source_id,
+                ok=True,
+                message=f"Baseline snapshot readable at {loc}",
+                mode=config.mode,
+            )
+        return CollectorHealth(
+            source_id=config.source_id,
+            ok=False,
+            message=f"Baseline snapshot not found: {config.location!r}",
+            mode=config.mode,
+        )
+
+    def collect(
+        self,
+        config: DataSourceConfig,
+        project_id: str = "default",
+    ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
+        """Parse Trivy or Defender/Qualys baseline snapshots into graph nodes and edges."""
+        loc = Path(config.location)
+        files = [loc] if loc.is_file() else sorted(loc.rglob("*.json"))
+        nodes: list[SecurityNode] = []
+        edges: list[SecurityEdge] = []
+
+        for file_path in files:
+            data = json.loads(file_path.read_text(encoding="utf-8"))
+            if "Results" in data and "ArtifactName" in data:
+                n, e = self._parse_trivy(data, file_path.name, project_id)
+            else:
+                n, e = self._parse_normalized_baseline(data, file_path.name, project_id)
+            nodes.extend(n)
+            edges.extend(e)
+        return nodes, edges
+
+    def _parse_trivy(
+        self,
+        data: dict[str, Any],
+        filename: str,
+        project_id: str,
+    ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
+        image = str(data.get("ArtifactName", "unknown-image"))
+        ctr_id = f"ctr:{image}"
+        nodes: list[SecurityNode] = [
+            SecurityNode(
+                node_id=ctr_id,
+                node_type=NodeType.CONTAINER,
+                layer=ControlLayer.HOST,
+                name=image,
+                attributes={"image": image, "scanner": "trivy"},
+                project_id=project_id,
+            )
+        ]
+        edges: list[SecurityEdge] = []
+
+        for res in data.get("Results", []):
+            target = str(res.get("Target", ""))
+            for vuln in res.get("Vulnerabilities", []):
+                cve_id = str(vuln.get("VulnerabilityID", "CVE-UNKNOWN"))
+                v_node_id = f"cve:{image}:{cve_id}"
+                nodes.append(
+                    SecurityNode(
+                        node_id=v_node_id,
+                        node_type=NodeType.VULNERABILITY,
+                        layer=ControlLayer.HOST,
+                        name=cve_id,
+                        attributes={
+                            "cve_id": cve_id,
+                            "pkg": vuln.get("PkgName", ""),
+                            "severity": vuln.get("Severity", "UNKNOWN"),
+                            "target": target,
+                        },
+                        project_id=project_id,
+                    )
+                )
+                edges.append(
+                    SecurityEdge(
+                        source_id=ctr_id,
+                        target_id=v_node_id,
+                        relation=RelationType.HAS_VULNERABILITY,
+                        evidence=(
+                            Evidence(
+                                source="trivy",
+                                location=f"{filename}:{target}",
+                                summary=f"{cve_id} ({vuln.get('Severity', 'UNKNOWN')}) in {vuln.get('PkgName', '')}",
+                            ),
+                        ),
+                        origin=EdgeOrigin.DETERMINISTIC,
+                        confidence=1.0,
+                        project_id=project_id,
+                    )
+                )
+            for mis in res.get("Misconfigurations", []):
+                ctrl_id = str(mis.get("ID", "MISCONFIG"))
+                b_node_id = f"baseline:{image}:{ctrl_id}"
+                status = "passed" if str(mis.get("Status", "")).upper() == "PASS" else "failed"
+                nodes.append(
+                    SecurityNode(
+                        node_id=b_node_id,
+                        node_type=NodeType.BASELINE_CONTROL,
+                        layer=ControlLayer.HOST,
+                        name=str(mis.get("Title") or ctrl_id),
+                        attributes={
+                            "control_id": ctrl_id,
+                            "status": status,
+                            "severity": mis.get("Severity", "MEDIUM"),
+                            "image": image,
+                            "scanner": "trivy",
+                        },
+                        project_id=project_id,
+                    )
+                )
+                edges.append(
+                    SecurityEdge(
+                        source_id=ctr_id,
+                        target_id=b_node_id,
+                        relation=RelationType.HAS_BASELINE,
+                        evidence=(
+                            Evidence(
+                                source="trivy-misconfig",
+                                location=f"{filename}:{target}",
+                                summary=f"{ctrl_id}: {status}",
+                            ),
+                        ),
+                        origin=EdgeOrigin.DETERMINISTIC,
+                        confidence=1.0,
+                        project_id=project_id,
+                    )
+                )
+        return nodes, edges
+
+    def _parse_normalized_baseline(
+        self,
+        data: dict[str, Any],
+        filename: str,
+        project_id: str,
+    ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
+        nodes: list[SecurityNode] = []
+        edges: list[SecurityEdge] = []
+        provider = str(data.get("provider", "defender"))
+
+        for host in data.get("hosts", []):
+            host_id = str(host["node_id"])
+            nodes.append(
+                SecurityNode(
+                    node_id=host_id,
+                    node_type=NodeType.HOST,
+                    layer=ControlLayer.HOST,
+                    name=str(host.get("name") or host_id),
+                    attributes=dict(host),
+                    project_id=project_id,
+                )
+            )
+
+        for ctrl in data.get("controls", []):
+            ctrl_id = str(ctrl["control_id"])
+            node_id = str(ctrl.get("node_id") or f"baseline:{ctrl_id}")
+            attrs = dict(ctrl)
+            attrs.setdefault("scanner", provider)
+            nodes.append(
+                SecurityNode(
+                    node_id=node_id,
+                    node_type=NodeType.BASELINE_CONTROL,
+                    layer=ControlLayer.HOST,
+                    name=str(ctrl.get("title") or ctrl_id),
+                    attributes=attrs,
+                    project_id=project_id,
+                )
+            )
+            target_runtime = ctrl.get("target_node_id")
+            if target_runtime:
+                edges.append(
+                    SecurityEdge(
+                        source_id=str(target_runtime),
+                        target_id=node_id,
+                        relation=RelationType.HAS_BASELINE,
+                        evidence=(
+                            Evidence(
+                                source=f"baseline:{provider}",
+                                location=f"{filename}:{ctrl_id}",
+                                summary=f"{ctrl_id} status={ctrl.get('status', 'unknown')}",
+                            ),
+                        ),
+                        origin=EdgeOrigin.DETERMINISTIC,
+                        confidence=1.0,
+                        project_id=project_id,
+                    )
+                )
+        return nodes, edges
+
+
+__all__ = ["BaselineCollector"]

@@ -1,0 +1,255 @@
+"""WAF control-plane and Coraza/ModSecurity SecRule collector."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from wallfacer.collectors import CollectorHealth
+from wallfacer.models import (
+    ControlLayer,
+    DataSourceConfig,
+    EdgeOrigin,
+    Evidence,
+    NodeType,
+    RelationType,
+    SecurityEdge,
+    SecurityNode,
+)
+
+_SECRULE_ENGINE_RE = re.compile(r"^\s*SecRuleEngine\s+(On|DetectionOnly|Off)\b", re.IGNORECASE)
+_SECRULE_RE = re.compile(
+    r'^\s*SecRule\s+(?P<vars>\S+)\s+"(?P<op>[^"]*)"\s+"(?P<actions>[^"]*)"',
+    re.IGNORECASE,
+)
+_RULE_ID_RE = re.compile(r"\bid\s*:\s*(\d+)")
+_MSG_RE = re.compile(r"\bmsg\s*:\s*'([^']*)'")
+_TAG_RE = re.compile(r"\btag\s*:\s*'([^']*)'")
+_TRANSFORM_RE = re.compile(r"\bt\s*:\s*([A-Za-z0-9_]+)")
+
+
+def _join_continued_lines(text: str) -> list[tuple[int, str]]:
+    logical_lines: list[tuple[int, str]] = []
+    buffer = ""
+    start_line = 1
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        stripped = raw.rstrip()
+        if not buffer:
+            start_line = lineno
+        if stripped.endswith("\\"):
+            buffer += stripped[:-1] + " "
+        else:
+            buffer += stripped
+            logical_lines.append((start_line, buffer.strip()))
+            buffer = ""
+    if buffer:
+        logical_lines.append((start_line, buffer.strip()))
+    return logical_lines
+
+
+def _extract_action_mode(actions: str) -> str:
+    lowered = actions.lower()
+    for token in ("deny", "drop", "block", "pass", "allow"):
+        if re.search(rf"\b{token}\b", lowered):
+            return token
+    return "log"
+
+
+class WafCollector:
+    """Read-only collector for Coraza/ModSecurity ``SecRule`` files and JSON WAF policies."""
+
+    layer: ControlLayer = ControlLayer.WAF
+
+    def health_check(self, config: DataSourceConfig) -> CollectorHealth:
+        """Verify WAF rule/policy snapshot path exists."""
+        loc = Path(config.location) if config.location else None
+        if loc is not None and loc.exists():
+            return CollectorHealth(
+                source_id=config.source_id,
+                ok=True,
+                message=f"WAF rules/policies readable at {loc}",
+                mode=config.mode,
+            )
+        return CollectorHealth(
+            source_id=config.source_id,
+            ok=False,
+            message=f"WAF snapshot not found: {config.location!r}",
+            mode=config.mode,
+        )
+
+    def collect(
+        self,
+        config: DataSourceConfig,
+        project_id: str = "default",
+    ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
+        """Parse WAF policies and rules into ``WAF_POLICY`` and ``WAF_RULE`` nodes."""
+        loc = Path(config.location)
+        files = [loc] if loc.is_file() else sorted(list(loc.rglob("*.conf")) + list(loc.rglob("*.json")))
+        nodes: list[SecurityNode] = []
+        edges: list[SecurityEdge] = []
+
+        for file_path in files:
+            if file_path.suffix == ".json":
+                n, e = self._parse_json_policy(file_path, config, project_id)
+            else:
+                n, e = self._parse_secrule_conf(file_path, config, project_id)
+            nodes.extend(n)
+            edges.extend(e)
+        return nodes, edges
+
+    def _parse_secrule_conf(
+        self,
+        path: Path,
+        config: DataSourceConfig,
+        project_id: str,
+    ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
+        text = path.read_text(encoding="utf-8")
+        mode = "block"
+        policy_id = str(config.options.get("policy_id") or f"waf-{path.stem}")
+        service = str(config.options.get("service") or "")
+        scope_path = str(config.options.get("scope_path") or "/")
+
+        rule_nodes: list[SecurityNode] = []
+        edges: list[SecurityEdge] = []
+
+        for lineno, line in _join_continued_lines(text):
+            if not line or line.startswith("#"):
+                continue
+            eng_match = _SECRULE_ENGINE_RE.match(line)
+            if eng_match:
+                raw_mode = eng_match.group(1).lower()
+                mode = {
+                    "on": "block",
+                    "detectiononly": "detection_only",
+                    "off": "off",
+                }[raw_mode]
+                continue
+
+            rule_match = _SECRULE_RE.match(line)
+            if not rule_match:
+                continue
+            vars_expr = rule_match.group("vars")
+            op_expr = rule_match.group("op")
+            actions = rule_match.group("actions")
+            id_match = _RULE_ID_RE.search(actions)
+            rule_id = id_match.group(1) if id_match else f"line-{lineno}"
+            msg_match = _MSG_RE.search(actions)
+            msg = msg_match.group(1) if msg_match else f"SecRule {rule_id}"
+            tags = _TAG_RE.findall(actions)
+            transforms = _TRANSFORM_RE.findall(actions)
+            action = _extract_action_mode(actions)
+
+            rule_node_id = f"waf-rule:{rule_id}"
+            rule_nodes.append(
+                SecurityNode(
+                    node_id=rule_node_id,
+                    node_type=NodeType.WAF_RULE,
+                    layer=ControlLayer.WAF,
+                    name=f"SecRule {rule_id}: {msg}",
+                    attributes={
+                        "rule_id": rule_id,
+                        "variables": vars_expr,
+                        "operator": op_expr,
+                        "action": action,
+                        "transforms": transforms,
+                        "tags": tags,
+                        "msg": msg,
+                        "file": str(path),
+                        "line": lineno,
+                    },
+                    project_id=project_id,
+                )
+            )
+            edges.append(
+                SecurityEdge(
+                    source_id=policy_id,
+                    target_id=rule_node_id,
+                    relation=RelationType.HAS_RULE,
+                    evidence=(
+                        Evidence(
+                            source="waf-secrule",
+                            location=f"{path.name}:{lineno}",
+                            summary=f"Rule {rule_id} ({action}) transforms={transforms} tags={tags}",
+                        ),
+                    ),
+                    origin=EdgeOrigin.DETERMINISTIC,
+                    confidence=1.0,
+                    project_id=project_id,
+                )
+            )
+
+        policy_node = SecurityNode(
+            node_id=policy_id,
+            node_type=NodeType.WAF_POLICY,
+            layer=ControlLayer.WAF,
+            name=f"WAF Policy ({path.name})",
+            attributes={
+                "policy_id": policy_id,
+                "mode": mode,
+                "service": service,
+                "scope_path": scope_path,
+                "rule_count": len(rule_nodes),
+            },
+            project_id=project_id,
+        )
+        return [policy_node, *rule_nodes], edges
+
+    def _parse_json_policy(
+        self,
+        path: Path,
+        config: DataSourceConfig,
+        project_id: str,
+    ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
+        data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+        policy_id = str(data.get("policy_id") or config.options.get("policy_id") or f"waf-{path.stem}")
+        policy_node = SecurityNode(
+            node_id=policy_id,
+            node_type=NodeType.WAF_POLICY,
+            layer=ControlLayer.WAF,
+            name=str(data.get("name") or policy_id),
+            attributes={
+                "policy_id": policy_id,
+                "mode": str(data.get("mode", "block")),
+                "service": str(data.get("service") or config.options.get("service") or ""),
+                "scope_path": str(data.get("scope_path") or "/"),
+            },
+            project_id=project_id,
+        )
+        nodes = [policy_node]
+        edges: list[SecurityEdge] = []
+        for idx, rule in enumerate(data.get("rules", []), start=1):
+            rule_id = str(rule.get("rule_id") or f"json-rule-{idx}")
+            rule_node_id = f"waf-rule:{rule_id}"
+            nodes.append(
+                SecurityNode(
+                    node_id=rule_node_id,
+                    node_type=NodeType.WAF_RULE,
+                    layer=ControlLayer.WAF,
+                    name=str(rule.get("msg") or f"WAF Rule {rule_id}"),
+                    attributes=dict(rule),
+                    project_id=project_id,
+                )
+            )
+            edges.append(
+                SecurityEdge(
+                    source_id=policy_id,
+                    target_id=rule_node_id,
+                    relation=RelationType.HAS_RULE,
+                    evidence=(
+                        Evidence(
+                            source="waf-json",
+                            location=f"{path.name}#rules[{idx - 1}]",
+                            summary=f"Policy {policy_id} contains rule {rule_id}",
+                        ),
+                    ),
+                    origin=EdgeOrigin.DETERMINISTIC,
+                    confidence=1.0,
+                    project_id=project_id,
+                )
+            )
+        return nodes, edges
+
+
+__all__ = ["WafCollector"]

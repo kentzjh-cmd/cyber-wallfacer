@@ -1,0 +1,580 @@
+"""Wallbreaker (破壁人) deterministic P1->P2->P3 Cyber Kill Chain reverse-deduction engine."""
+
+from __future__ import annotations
+
+from wallfacer.agentcore import enforce_verdict_evidence
+from wallfacer.graph import GraphStore
+from wallfacer.models import (
+    AttackChain,
+    ControlGate,
+    ControlLayer,
+    Evidence,
+    ExploitHypothesis,
+    GateVerdict,
+    KillChainStage,
+    NodeType,
+    RelationType,
+    SecurityNode,
+    VerificationLevel,
+)
+
+
+def _edge_rel_name(rel: RelationType | str) -> str:
+    return rel.value if isinstance(rel, RelationType) else str(rel)
+
+
+def _rule_matches_vuln(rule: SecurityNode, vuln_type: str) -> bool:
+    vt = vuln_type.lower()
+    tags = " ".join(str(t) for t in rule.attributes.get("tags", [])).lower()
+    msg = str(rule.attributes.get("msg", "")).lower()
+    op = str(rule.attributes.get("operator", "")).lower()
+    haystack = f"{tags} {msg} {op}"
+    if "sqli" in vt or "sql" in vt:
+        return "sql" in haystack or "sqli" in haystack
+    if "ssrf" in vt:
+        return "ssrf" in haystack or "169.254" in haystack
+    if "cmd" in vt or "command" in vt:
+        return "rce" in haystack or "command" in haystack or "exec" in haystack
+    if "traversal" in vt or "path" in vt:
+        return "lfi" in haystack or "traversal" in haystack or ".." in haystack
+    return vt in haystack
+
+
+class WallbreakerDeductionEngine:
+    """Deterministic Kill Chain tail-first deduction engine (P1 -> P2 -> P3)."""
+
+    def __init__(self, min_confidence: float = 0.75) -> None:
+        self.min_confidence = min_confidence
+
+    def deduce_all_sinks(
+        self,
+        store: GraphStore,
+        project_id: str = "default",
+    ) -> list[AttackChain]:
+        """Run reverse deduction anchored at every ``CODE_SINK`` in ``project_id``."""
+        sinks = sorted(
+            (n for n in store.list_nodes(project_id=project_id) if n.node_type == NodeType.CODE_SINK),
+            key=lambda n: n.node_id,
+        )
+        all_chains: list[AttackChain] = []
+        for sink in sinks:
+            all_chains.extend(self.deduce_chains(store, sink.node_id, project_id=project_id))
+        return all_chains
+
+    def deduce_chains(
+        self,
+        store: GraphStore,
+        anchor_node_id: str,
+        project_id: str = "default",
+    ) -> list[AttackChain]:
+        """Trace and prioritize chains from ``anchor_node_id`` evaluating P1->P2->P3 gates."""
+        anchor = store.get_node(anchor_node_id, project_id=project_id)
+        if anchor is None:
+            return []
+
+        blast_nodes = self._collect_blast_radius(store, anchor_node_id, project_id)
+        crown_jewels = sorted(
+            n.node_id for n in blast_nodes if n.node_type == NodeType.CROWN_JEWEL
+        )
+        iam_roles = sorted(
+            n.node_id for n in blast_nodes if n.node_type == NodeType.IAM_ROLE
+        )
+
+        # P1-A: Lateral movement & objective impact
+        lateral_gate = ControlGate(
+            gate_id="gate-p1-lateral",
+            layer=ControlLayer.IDENTITY,
+            stage=KillChainStage.LATERAL_MOVEMENT,
+            node_id=crown_jewels[0] if crown_jewels else (iam_roles[0] if iam_roles else None),
+            description=(
+                f"Lateral blast radius reaches crown jewels {crown_jewels}"
+                if crown_jewels
+                else f"No crown jewel reachable (iam_roles={iam_roles})"
+            ),
+            verdict=GateVerdict.BYPASSED if crown_jewels else GateVerdict.BLOCKED,
+            evidences=[
+                Evidence(
+                    source="graph-p1-blast-radius",
+                    location=f"project:{project_id}/anchor:{anchor_node_id}",
+                    summary=f"crown_jewels={crown_jewels}, iam_roles={iam_roles}",
+                )
+            ],
+        )
+        enforce_verdict_evidence(lateral_gate)
+
+        # P1-B: EDR silent/evasion status
+        edr_gate = self._evaluate_edr_gate(store, anchor_node_id, blast_nodes, project_id)
+        enforce_verdict_evidence(edr_gate)
+
+        # P1 Early Pruning: no crown jewel reachable AND EDR is online in block mode
+        if not crown_jewels and edr_gate.verdict == GateVerdict.BLOCKED:
+            pruned = AttackChain(
+                chain_id=f"{project_id}:{anchor_node_id}:pruned-p1",
+                target_node_id=anchor_node_id,
+                anchor_node_id=anchor_node_id,
+                path_node_ids=[anchor_node_id],
+                gates=[lateral_gate, edr_gate],
+                project_id=project_id,
+                blast_radius_node_ids=[n.node_id for n in blast_nodes],
+            )
+            pruned.refresh_status()
+            store.save_chain(pruned)
+            return [pruned]
+
+        # P2: Persistence & Privilege Escalation
+        p2_gates = self._evaluate_p2_gates(blast_nodes, project_id, anchor_node_id)
+        for gate in p2_gates:
+            enforce_verdict_evidence(gate)
+
+        # P3: Trace all entry paths and instantiate independent AttackChains (multi-path OR)
+        backward_paths = store.find_backward_paths(
+            anchor_node_id,
+            project_id=project_id,
+            min_confidence=self.min_confidence,
+        )
+        if not backward_paths:
+            backward_paths = [[anchor_node_id]]
+
+        chains: list[AttackChain] = []
+        for idx, path in enumerate(backward_paths, start=1):
+            chain_id = f"{project_id}:{anchor_node_id}:{idx}"
+            p3_gates, hypothesis = self._evaluate_p3_gates(
+                store=store,
+                path=path,
+                anchor=anchor,
+                project_id=project_id,
+                chain_id=chain_id,
+            )
+            for gate in p3_gates:
+                enforce_verdict_evidence(gate)
+
+            chain = AttackChain(
+                chain_id=chain_id,
+                target_node_id=anchor_node_id,
+                anchor_node_id=anchor_node_id,
+                path_node_ids=path,
+                gates=[
+                    self._clone_gate(lateral_gate),
+                    self._clone_gate(edr_gate),
+                    *(self._clone_gate(g) for g in p2_gates),
+                    *p3_gates,
+                ],
+                project_id=project_id,
+                exploit_hypothesis=hypothesis,
+                blast_radius_node_ids=[n.node_id for n in blast_nodes],
+            )
+            chain.refresh_status()
+            store.save_chain(chain)
+            chains.append(chain)
+
+        return chains
+
+    def _collect_blast_radius(
+        self,
+        store: GraphStore,
+        anchor_node_id: str,
+        project_id: str,
+    ) -> list[SecurityNode]:
+        merged: dict[str, SecurityNode] = {}
+        for node in store.find_blast_radius(
+            anchor_node_id,
+            project_id=project_id,
+            min_confidence=self.min_confidence,
+        ):
+            merged[node.node_id] = node
+
+        # Include blast radius attached to calling endpoints (DEPLOYED_ON on endpoint)
+        for edge in store.incoming(anchor_node_id, project_id=project_id):
+            if edge.confidence >= self.min_confidence and _edge_rel_name(edge.relation) == RelationType.CALLS.value:
+                for node in store.find_blast_radius(
+                    edge.source_id,
+                    project_id=project_id,
+                    min_confidence=self.min_confidence,
+                ):
+                    if node.node_id != anchor_node_id:
+                        merged.setdefault(node.node_id, node)
+        return sorted(merged.values(), key=lambda n: n.node_id)
+
+    def _evaluate_edr_gate(
+        self,
+        store: GraphStore,
+        anchor_node_id: str,
+        blast_nodes: list[SecurityNode],
+        project_id: str,
+    ) -> ControlGate:
+        agents = [n for n in blast_nodes if n.node_type == NodeType.EDR_AGENT]
+        if not agents:
+            return ControlGate(
+                gate_id="gate-p1-edr",
+                layer=ControlLayer.EDR,
+                stage=KillChainStage.EDR_EVASION,
+                description="No EDR agent monitors target workload runtime (coverage blind spot)",
+                verdict=GateVerdict.BYPASSED,
+                evidences=[
+                    Evidence(
+                        source="edr-snapshot",
+                        location=f"project:{project_id}/{anchor_node_id}",
+                        summary="No EDR_AGENT reachable from workload",
+                    )
+                ],
+            )
+
+        for agent in agents:
+            status = str(agent.attributes.get("agent_status", "online")).lower()
+            if status != "online":
+                continue
+            for edge in store.outgoing(agent.node_id, project_id=project_id):
+                if _edge_rel_name(edge.relation) != RelationType.DETECTED_BY.value:
+                    continue
+                pol = store.get_node(edge.target_id, project_id=project_id)
+                if pol is not None and str(pol.attributes.get("policy_mode", "")).lower() == "block":
+                    return ControlGate(
+                        gate_id="gate-p1-edr",
+                        layer=ControlLayer.EDR,
+                        stage=KillChainStage.EDR_EVASION,
+                        node_id=pol.node_id,
+                        description=f"Online EDR agent {agent.node_id} enforces block policy {pol.node_id}",
+                        verdict=GateVerdict.BLOCKED,
+                        evidences=[
+                            Evidence(
+                                source="edr-snapshot",
+                                location=pol.node_id,
+                                summary=f"agent_status={status}, policy_mode=block",
+                            )
+                        ],
+                    )
+
+        first_agent = agents[0]
+        return ControlGate(
+            gate_id="gate-p1-edr",
+            layer=ControlLayer.EDR,
+            stage=KillChainStage.EDR_EVASION,
+            node_id=first_agent.node_id,
+            description=f"EDR agent {first_agent.node_id} is non-blocking (detect_only/offline)",
+            verdict=GateVerdict.BYPASSED,
+            evidences=[
+                Evidence(
+                    source="edr-snapshot",
+                    location=first_agent.node_id,
+                    summary=f"agent_status={first_agent.attributes.get('agent_status', 'unknown')}, no active block policy",
+                )
+            ],
+        )
+
+    def _evaluate_p2_gates(
+        self,
+        blast_nodes: list[SecurityNode],
+        project_id: str,
+        anchor_node_id: str,
+    ) -> list[ControlGate]:
+        runtimes = [
+            n for n in blast_nodes if n.node_type in (NodeType.CONTAINER, NodeType.HOST)
+        ]
+        if runtimes and all(
+            rt.attributes.get("egress_open") is False and rt.attributes.get("readonly_rootfs") is True
+            for rt in runtimes
+        ):
+            persistence_gate = ControlGate(
+                gate_id="gate-p2-persistence",
+                layer=ControlLayer.CLOUD,
+                stage=KillChainStage.PERSISTENCE,
+                node_id=runtimes[0].node_id,
+                description="Egress blocked and root filesystem is read-only",
+                verdict=GateVerdict.BLOCKED,
+                evidences=[
+                    Evidence(
+                        source="runtime-config",
+                        location=runtimes[0].node_id,
+                        summary="egress_open=False, readonly_rootfs=True",
+                    )
+                ],
+            )
+        else:
+            persistence_gate = ControlGate(
+                gate_id="gate-p2-persistence",
+                layer=ControlLayer.CLOUD,
+                stage=KillChainStage.PERSISTENCE,
+                node_id=runtimes[0].node_id if runtimes else None,
+                description="Outbound egress or writable runtime permits persistence/C2",
+                verdict=GateVerdict.BYPASSED,
+                evidences=[
+                    Evidence(
+                        source="runtime-config",
+                        location=f"project:{project_id}/{anchor_node_id}",
+                        summary="No strict egress+readonly_rootfs isolation on deployed runtime",
+                    )
+                ],
+            )
+
+        baselines = [n for n in blast_nodes if n.node_type == NodeType.BASELINE_CONTROL]
+        any_privileged = any(bool(rt.attributes.get("privileged")) for rt in runtimes)
+        any_failed = any(
+            str(b.attributes.get("status", "")).lower() in ("failed", "fail", "open")
+            for b in baselines
+        )
+        all_hardened = bool(baselines) and not any_failed and not any_privileged
+
+        if all_hardened:
+            priv_gate = ControlGate(
+                gate_id="gate-p2-priv-esc",
+                layer=ControlLayer.HOST,
+                stage=KillChainStage.PRIVILEGE_ESCALATION,
+                node_id=baselines[0].node_id,
+                description="All host/container baseline controls passed",
+                verdict=GateVerdict.BLOCKED,
+                evidences=[
+                    Evidence(
+                        source="baseline-snapshot",
+                        location=baselines[0].node_id,
+                        summary=f"Verified {len(baselines)} baseline controls passed",
+                    )
+                ],
+            )
+        else:
+            failed_ids = [
+                b.node_id
+                for b in baselines
+                if str(b.attributes.get("status", "")).lower() in ("failed", "fail", "open")
+            ]
+            priv_gate = ControlGate(
+                gate_id="gate-p2-priv-esc",
+                layer=ControlLayer.HOST,
+                stage=KillChainStage.PRIVILEGE_ESCALATION,
+                node_id=failed_ids[0] if failed_ids else None,
+                description=(
+                    f"Baseline privilege escalation gaps detected: {failed_ids}"
+                    if failed_ids or any_privileged
+                    else "No hardened baseline controls verified on target workload"
+                ),
+                verdict=GateVerdict.BYPASSED,
+                evidences=[
+                    Evidence(
+                        source="baseline-snapshot",
+                        location=f"project:{project_id}/{anchor_node_id}",
+                        summary=f"failed_controls={failed_ids}, privileged={any_privileged}",
+                    )
+                ],
+            )
+
+        return [persistence_gate, priv_gate]
+
+    def _evaluate_p3_gates(
+        self,
+        store: GraphStore,
+        path: list[str],
+        anchor: SecurityNode,
+        project_id: str,
+        chain_id: str,
+    ) -> tuple[list[ControlGate], ExploitHypothesis]:
+        nodes = [store.get_node(nid, project_id=project_id) for nid in path]
+        valid_nodes = [n for n in nodes if n is not None]
+        endpoint = next((n for n in valid_nodes if n.node_type == NodeType.CODE_ENDPOINT), anchor)
+        entry_path = str(endpoint.attributes.get("path") or endpoint.name)
+        vuln_type = str(anchor.attributes.get("vuln_type") or "SQLi")
+
+        # P3-A: Code Initial Access (Auth middleware)
+        auth_edges = [
+            edge
+            for n in valid_nodes
+            if n.node_type == NodeType.CODE_ENDPOINT
+            for edge in store.outgoing(n.node_id, project_id=project_id)
+            if _edge_rel_name(edge.relation) == RelationType.GUARDED_BY_AUTH.value
+        ]
+        enforced_auth = False
+        for edge in auth_edges:
+            auth_node = store.get_node(edge.target_id, project_id=project_id)
+            if auth_node is None or auth_node.attributes.get("enforced", True):
+                enforced_auth = True
+                break
+
+        auth_gate = ControlGate(
+            gate_id="gate-p3-auth",
+            layer=ControlLayer.CODE,
+            stage=KillChainStage.INITIAL_ACCESS,
+            node_id=endpoint.node_id,
+            description=(
+                "Endpoint enforces authentication middleware"
+                if enforced_auth
+                else f"Endpoint {entry_path} lacks authentication middleware"
+            ),
+            verdict=GateVerdict.BLOCKED if enforced_auth else GateVerdict.BYPASSED,
+            evidences=[
+                Evidence(
+                    source="code-ast",
+                    location=f"{endpoint.attributes.get('file', endpoint.node_id)}:{endpoint.attributes.get('line', 1)}",
+                    summary="GUARDED_BY_AUTH enforced" if enforced_auth else "No auth middleware found on route",
+                )
+            ],
+        )
+
+        # P3-B: WAF Bypass Gate (static analysis only -> PARTIAL when rules exist, BYPASSED when absent/detect_only)
+        waf_policy = next((n for n in valid_nodes if n.node_type == NodeType.WAF_POLICY), None)
+        if waf_policy is None:
+            waf_gate = ControlGate(
+                gate_id="gate-p3-waf",
+                layer=ControlLayer.WAF,
+                stage=KillChainStage.WAF_BYPASS,
+                description=f"Path {entry_path} has no WAF policy attached",
+                verdict=GateVerdict.BYPASSED,
+                verification_level=VerificationLevel.STATIC_ANALYSIS,
+                evidences=[
+                    Evidence(
+                        source="topology",
+                        location=chain_id,
+                        summary=f"No WAF_POLICY node present in entry path {path}",
+                    )
+                ],
+            )
+        else:
+            mode = str(waf_policy.attributes.get("mode", "detection_only")).lower()
+            if mode != "block":
+                waf_gate = ControlGate(
+                    gate_id="gate-p3-waf",
+                    layer=ControlLayer.WAF,
+                    stage=KillChainStage.WAF_BYPASS,
+                    node_id=waf_policy.node_id,
+                    description=f"WAF policy {waf_policy.node_id} is in {mode!r} mode",
+                    verdict=GateVerdict.BYPASSED,
+                    verification_level=VerificationLevel.STATIC_ANALYSIS,
+                    evidences=[
+                        Evidence(
+                            source="waf-policy",
+                            location=waf_policy.node_id,
+                            summary=f"SecRuleEngine/mode={mode} does not block payloads",
+                        )
+                    ],
+                )
+            else:
+                rules = [
+                    store.get_node(edge.target_id, project_id=project_id)
+                    for edge in store.outgoing(waf_policy.node_id, project_id=project_id)
+                    if _edge_rel_name(edge.relation) == RelationType.HAS_RULE.value
+                ]
+                matching_rules = [
+                    rule
+                    for rule in rules
+                    if rule is not None and _rule_matches_vuln(rule, vuln_type)
+                ]
+                matched_ids = [str(r.attributes.get("rule_id", r.node_id)) for r in matching_rules]
+                if not matching_rules:
+                    waf_gate = ControlGate(
+                        gate_id="gate-p3-waf",
+                        layer=ControlLayer.WAF,
+                        stage=KillChainStage.WAF_BYPASS,
+                        node_id=waf_policy.node_id,
+                        description=f"WAF {waf_policy.node_id} has no rule covering {vuln_type}",
+                        verdict=GateVerdict.BYPASSED,
+                        verification_level=VerificationLevel.STATIC_ANALYSIS,
+                        evidences=[
+                            Evidence(
+                                source="waf-secrule",
+                                location=waf_policy.node_id,
+                                summary=f"0 matching WAF rules for vuln_type={vuln_type}",
+                            )
+                        ],
+                    )
+                else:
+                    waf_gate = ControlGate(
+                        gate_id="gate-p3-waf",
+                        layer=ControlLayer.WAF,
+                        stage=KillChainStage.WAF_BYPASS,
+                        node_id=waf_policy.node_id,
+                        description=(
+                            f"WAF {waf_policy.node_id} has candidate rules {matched_ids} "
+                            "but requires dual-container sandbox replay for parser-differential verification"
+                        ),
+                        verdict=GateVerdict.PARTIAL,
+                        verification_level=VerificationLevel.STATIC_ANALYSIS,
+                        evidences=[
+                            Evidence(
+                                source="waf-secrule",
+                                location=waf_policy.node_id,
+                                summary=f"Matched candidate rules {matched_ids} for {vuln_type}; sandbox replay pending",
+                            )
+                        ],
+                    )
+
+        # P3-C: Perimeter Exposure Gate
+        net_entry = next((n for n in valid_nodes if n.node_type == NodeType.NETWORK_ENTRY), None)
+        if net_entry is None:
+            perim_gate = ControlGate(
+                gate_id="gate-p3-perimeter",
+                layer=ControlLayer.CLOUD,
+                stage=KillChainStage.PERIMETER_EXPOSURE,
+                description="No explicit NETWORK_ENTRY root found; exposure requires verification",
+                verdict=GateVerdict.UNKNOWN,
+                evidences=[
+                    Evidence(
+                        source="topology",
+                        location=chain_id,
+                        summary=f"Path {path} lacks NETWORK_ENTRY origin node",
+                    )
+                ],
+            )
+        else:
+            public = bool(net_entry.attributes.get("public_exposed"))
+            cidr = str(net_entry.attributes.get("cidr", ""))
+            isolated = bool(net_entry.attributes.get("isolated", False))
+            if isolated and not public:
+                perim_gate = ControlGate(
+                    gate_id="gate-p3-perimeter",
+                    layer=ControlLayer.CLOUD,
+                    stage=KillChainStage.PERIMETER_EXPOSURE,
+                    node_id=net_entry.node_id,
+                    description=f"Network entry {net_entry.node_id} is isolated",
+                    verdict=GateVerdict.BLOCKED,
+                    evidences=[
+                        Evidence(
+                            source="cloud-network",
+                            location=net_entry.node_id,
+                            summary=f"isolated=True, cidr={cidr}",
+                        )
+                    ],
+                )
+            else:
+                perim_gate = ControlGate(
+                    gate_id="gate-p3-perimeter",
+                    layer=ControlLayer.CLOUD,
+                    stage=KillChainStage.PERIMETER_EXPOSURE,
+                    node_id=net_entry.node_id,
+                    description=(
+                        f"Public Internet exposure ({cidr or '0.0.0.0/0'})"
+                        if public or cidr == "0.0.0.0/0"
+                        else f"Internal VPC/network exposure via {net_entry.node_id} ({cidr})"
+                    ),
+                    verdict=GateVerdict.BYPASSED,
+                    evidences=[
+                        Evidence(
+                            source="cloud-network",
+                            location=net_entry.node_id,
+                            summary=f"public_exposed={public}, cidr={cidr}",
+                        )
+                    ],
+                )
+
+        hypothesis = ExploitHypothesis(
+            vuln_type=vuln_type,
+            vector=f"HTTP probe to {entry_path}",
+            entry_point=entry_path,
+            minimal_payload="{\"id\":\"1\\u0027 OR 1=1--\"}" if "sql" in vuln_type.lower() else "",
+            expected_indicator="sink_execution_canary",
+        )
+        return [auth_gate, waf_gate, perim_gate], hypothesis
+
+    @staticmethod
+    def _clone_gate(gate: ControlGate) -> ControlGate:
+        return ControlGate(
+            gate_id=gate.gate_id,
+            layer=gate.layer,
+            description=gate.description,
+            verdict=gate.verdict,
+            evidences=list(gate.evidences),
+            stage=gate.stage,
+            priority=gate.priority,
+            node_id=gate.node_id,
+            verification_level=gate.verification_level,
+            confidence=gate.confidence,
+        )
+
+
+__all__ = ["WallbreakerDeductionEngine"]

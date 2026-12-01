@@ -1,0 +1,60 @@
+{
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "Semgrep",
+          "rules": [
+            {
+              "id": "python.lang.security.audit.formatted-sql-query",
+              "properties": {"cwe": ["CWE-89"]}
+            },
+            {
+              "id": "python.lang.security.audit.subprocess-shell-true",
+              "properties": {"cwe": ["CWE-78"]}
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "python.lang.security.audit.formatted-sql-query",
+          "message": {"text": "Detected string-formatted SQL query passed to cursor.execute()"},
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {"uri": "orders-api/app.py"},
+                "region": {"startLine": 28}
+              }
+            }
+          ],
+          "properties": {
+            "node_id": "sink-sqli-orders",
+            "sink_name": "cursor.execute",
+            "vuln_type": "SQLi",
+            "service": "orders-api"
+          }
+        },
+        {
+          "ruleId": "python.lang.security.audit.subprocess-shell-true",
+          "message": {"text": "Detected OS command invocation via os.system()"},
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {"uri": "orders-api/app.py"},
+                "region": {"startLine": 41}
+              }
+            }
+          ],
+          "properties": {
+            "node_id": "sink-diag-cmd",
+            "sink_name": "os.system",
+            "vuln_type": "CMD_INJECTION",
+            "service": "diag-svc"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "provider": "crowdstrike-falcon",
+  "policies": [
+    {
+      "policy_id": "edr-policy-orders",
+      "name": "Orders Detect Only Policy",
+      "policy_mode": "detect_only",
+      "covered_tactics": ["execution", "discovery"]
+    },
+    {
+      "policy_id": "edr-policy-diag",
+      "name": "Internal Hardened Block Policy",
+      "policy_mode": "block",
+      "covered_tactics": ["execution", "lateral_movement", "privilege_escalation"]
+    }
+  ],
+  "agents": [
+    {
+      "agent_id": "edr-agent-orders",
+      "service": "orders-api",
+      "agent_status": "online",
+      "policy_id": "edr-policy-orders",
+      "version": "7.14.0"
+    },
+    {
+      "agent_id": "edr-agent-diag",
+      "service": "diag-svc",
+      "agent_status": "online",
+      "policy_id": "edr-policy-diag",
+      "version": "7.14.0"
+    }
+  ]
+}

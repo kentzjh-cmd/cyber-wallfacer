@@ -1,0 +1,59 @@
+"""Project workspace management for unified sources, repos, sandboxes, and runs."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Protocol
+
+from wallfacer.models import ChainStatus, ConnectorStatus, DataSourceConfig, WorkspaceConfig
+
+
+@dataclass(slots=True)
+class WorkspaceStatus:
+    """Aggregated health, graph coverage, and risk summary for a project workspace."""
+
+    project_id: str
+    workspace_name: str
+    source_statuses: dict[str, ConnectorStatus] = field(default_factory=dict)
+    node_count: int = 0
+    edge_count: int = 0
+    unaligned_node_ids: list[str] = field(default_factory=list)
+    chain_counts_by_status: dict[ChainStatus, int] = field(default_factory=dict)
+
+
+class WorkspaceManager(Protocol):
+    """Contract for initializing, connecting, synchronizing, and inspecting workspaces."""
+
+    def init_workspace(self, root_dir: str, name: str, project_id: str) -> WorkspaceConfig:
+        """Create workspace directory layout and manifest without storing plaintext secrets."""
+        ...
+
+    def load_workspace(self, root_dir: str) -> WorkspaceConfig:
+        """Load an existing workspace configuration from disk."""
+        ...
+
+    def register_source(self, workspace: WorkspaceConfig, source: DataSourceConfig) -> WorkspaceConfig:
+        """Attach or update a dual-mode data source inside the workspace manifest."""
+        ...
+
+    def check_sources(self, workspace: WorkspaceConfig) -> dict[str, ConnectorStatus]:
+        """Run read-only connectivity or snapshot validation across registered sources."""
+        ...
+
+    def sync_sources(self, workspace: WorkspaceConfig) -> WorkspaceStatus:
+        """Collect normalized snapshots from all sources and persist them into the graph store."""
+        ...
+
+    def get_status(self, workspace: WorkspaceConfig) -> WorkspaceStatus:
+        """Return current synchronization, alignment, and attack-chain status for the workspace."""
+        ...
+
+
+from wallfacer.workspace.manager import LocalWorkspaceManager, load_env_local  # noqa: E402
+
+__all__ = [
+    "LocalWorkspaceManager",
+    "WorkspaceManager",
+    "WorkspaceStatus",
+    "load_env_local",
+]

@@ -13,6 +13,7 @@ class ControlLayer(str, Enum):
     CODE = "code"
     WAF = "waf"
     HOST = "host"
+    EDR = "edr"
     CLOUD = "cloud"
     IDENTITY = "identity"
 
@@ -22,14 +23,112 @@ class NodeType(str, Enum):
 
     CODE_ENDPOINT = "code_endpoint"
     CODE_SINK = "code_sink"
+    AUTH_MIDDLEWARE = "auth_middleware"
+    INGRESS_ROUTE = "ingress_route"
+    NETWORK_ENTRY = "network_entry"
     VULNERABILITY = "vulnerability"
     HOST = "host"
     CONTAINER = "container"
+    BASELINE_CONTROL = "baseline_control"
+    EDR_AGENT = "edr_agent"
+    EDR_POLICY = "edr_policy"
     CLOUD_RESOURCE = "cloud_resource"
     IAM_ROLE = "iam_role"
     WAF_POLICY = "waf_policy"
     WAF_RULE = "waf_rule"
     CROWN_JEWEL = "crown_jewel"
+
+
+class RelationType(str, Enum):
+    """Canonical directed relationship types across security layers."""
+
+    EXPOSES = "EXPOSES"
+    CALLS = "CALLS"
+    GUARDED_BY_AUTH = "GUARDED_BY_AUTH"
+    DEPLOYED_ON = "DEPLOYED_ON"
+    PROTECTED_BY = "PROTECTED_BY"
+    ALLOWS_TRAFFIC = "ALLOWS_TRAFFIC"
+    EXPOSED_TO = "EXPOSED_TO"
+    ASSUMES_ROLE = "ASSUMES_ROLE"
+    CAN_ACCESS = "CAN_ACCESS"
+    HAS_VULNERABILITY = "HAS_VULNERABILITY"
+    HAS_RULE = "HAS_RULE"
+    HAS_BASELINE = "HAS_BASELINE"
+    MONITORED_BY = "MONITORED_BY"
+    DETECTED_BY = "DETECTED_BY"
+
+
+class KillChainStage(str, Enum):
+    """Cyber Kill Chain stages ordered for tail-first local reverse deduction."""
+
+    OBJECTIVE_IMPACT = "objective_impact"
+    LATERAL_MOVEMENT = "lateral_movement"
+    EDR_EVASION = "edr_evasion"
+    PERSISTENCE = "persistence"
+    PRIVILEGE_ESCALATION = "privilege_escalation"
+    INITIAL_ACCESS = "initial_access"
+    WAF_BYPASS = "waf_bypass"
+    PERIMETER_EXPOSURE = "perimeter_exposure"
+
+    @property
+    def default_priority(self) -> int:
+        """Return deduction priority (1=P1 highest, 2=P2 medium, 3=P3 deep verify)."""
+        if self in (
+            KillChainStage.OBJECTIVE_IMPACT,
+            KillChainStage.LATERAL_MOVEMENT,
+            KillChainStage.EDR_EVASION,
+        ):
+            return 1
+        if self in (
+            KillChainStage.PERSISTENCE,
+            KillChainStage.PRIVILEGE_ESCALATION,
+        ):
+            return 2
+        return 3
+
+
+_STAGE_ORDER: dict[KillChainStage, int] = {
+    KillChainStage.OBJECTIVE_IMPACT: 0,
+    KillChainStage.LATERAL_MOVEMENT: 1,
+    KillChainStage.EDR_EVASION: 2,
+    KillChainStage.PERSISTENCE: 3,
+    KillChainStage.PRIVILEGE_ESCALATION: 4,
+    KillChainStage.INITIAL_ACCESS: 5,
+    KillChainStage.WAF_BYPASS: 6,
+    KillChainStage.PERIMETER_EXPOSURE: 7,
+}
+
+
+class EdgeOrigin(str, Enum):
+    """Provenance indicating how a security graph edge was established."""
+
+    DETERMINISTIC = "deterministic"
+    LLM_INFERRED = "llm_inferred"
+    MANUAL_OVERRIDE = "manual_override"
+
+
+class VerificationLevel(str, Enum):
+    """Confidence tier of a gate verdict or attack-chain conclusion."""
+
+    STATIC_ANALYSIS = "static_analysis"
+    LLM_DEDUCED = "llm_deduced"
+    SANDBOX_CONFIRMED = "sandbox_confirmed"
+
+
+class ConnectorMode(str, Enum):
+    """Data acquisition mode supported by a project workspace data source."""
+
+    ONLINE_READONLY = "online_readonly"
+    OFFLINE_SNAPSHOT = "offline_snapshot"
+
+
+class ConnectorStatus(str, Enum):
+    """Operational synchronization state of a configured data source."""
+
+    UNCONFIGURED = "unconfigured"
+    CONNECTED = "connected"
+    SYNCED = "synced"
+    ERROR = "error"
 
 
 class GateVerdict(str, Enum):
@@ -50,6 +149,11 @@ class ChainStatus(str, Enum):
     CLOSED = "closed"
 
 
+def _validate_confidence(confidence: float, owner: str) -> None:
+    if not (0.0 <= confidence <= 1.0):
+        raise ValueError(f"{owner} confidence must be between 0.0 and 1.0, got {confidence!r}.")
+
+
 @dataclass(frozen=True, slots=True)
 class Evidence:
     """Verifiable artifact backing any graph edge, gate verdict, or closure claim."""
@@ -61,6 +165,32 @@ class Evidence:
 
 
 @dataclass(slots=True)
+class DataSourceConfig:
+    """Configuration for a single read-only or offline snapshot data source."""
+
+    source_id: str
+    layer: ControlLayer
+    provider: str
+    mode: ConnectorMode = ConnectorMode.OFFLINE_SNAPSHOT
+    location: str = ""
+    secret_env_keys: tuple[str, ...] = ()
+    status: ConnectorStatus = ConnectorStatus.UNCONFIGURED
+    options: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class WorkspaceConfig:
+    """Project workspace manifest binding source code, data sources, and crown jewels."""
+
+    project_id: str
+    name: str
+    root_dir: str
+    repo_paths: list[str] = field(default_factory=list)
+    sources: list[DataSourceConfig] = field(default_factory=list)
+    crown_jewel_ids: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
 class SecurityNode:
     """A normalized entity in the cross-layer security graph."""
 
@@ -69,6 +199,7 @@ class SecurityNode:
     layer: ControlLayer
     name: str
     attributes: dict[str, Any] = field(default_factory=dict)
+    project_id: str = "default"
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,19 +208,48 @@ class SecurityEdge:
 
     source_id: str
     target_id: str
-    relation: str
+    relation: RelationType | str
     evidence: tuple[Evidence, ...] = ()
+    origin: EdgeOrigin = EdgeOrigin.DETERMINISTIC
+    confidence: float = 1.0
+    project_id: str = "default"
+
+    def __post_init__(self) -> None:
+        _validate_confidence(self.confidence, "SecurityEdge")
 
 
 @dataclass(slots=True)
 class ControlGate:
-    """A defensive checkpoint evaluated during backward-chaining deduction."""
+    """A defensive checkpoint evaluated during Kill Chain reverse deduction."""
 
     gate_id: str
     layer: ControlLayer
     description: str
     verdict: GateVerdict = GateVerdict.UNKNOWN
     evidences: list[Evidence] = field(default_factory=list)
+    stage: KillChainStage = KillChainStage.INITIAL_ACCESS
+    priority: int | None = None
+    node_id: str | None = None
+    verification_level: VerificationLevel = VerificationLevel.STATIC_ANALYSIS
+    confidence: float = 1.0
+
+    def __post_init__(self) -> None:
+        if self.priority is None:
+            self.priority = self.stage.default_priority
+        if self.priority < 1:
+            raise ValueError(f"ControlGate priority must be >= 1, got {self.priority!r}.")
+        _validate_confidence(self.confidence, "ControlGate")
+
+
+@dataclass(frozen=True, slots=True)
+class ExploitHypothesis:
+    """Minimal exploit primitive and indicator deduced for sandbox verification."""
+
+    vuln_type: str
+    vector: str
+    entry_point: str
+    minimal_payload: str = ""
+    expected_indicator: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,11 +261,37 @@ class RemediationOption:
     action_type: str  # e.g., "code_patch", "waf_virtual_patch", "sg_tighten", "iam_least_privilege"
     estimated_cost: str  # e.g., "low", "medium", "high"
     patch_preview: str = ""
+    target_stage: KillChainStage | None = None
+    time_to_apply: str = "minutes"
+
+
+@dataclass(frozen=True, slots=True)
+class SandboxReplayResult:
+    """Deterministic outcome of replaying an exploit probe inside an isolated sandbox."""
+
+    chain_id: str
+    gate_id: str
+    waf_blocked: bool
+    sink_triggered: bool
+    http_status: int | None = None
+    matched_rule_ids: tuple[str, ...] = ()
+    evidences: tuple[Evidence, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ProofOfClosureResult:
+    """Regression verification proof showing whether a remediation breaks the attack chain."""
+
+    chain_id: str
+    remediation: RemediationOption
+    closed: bool
+    replay_result: SandboxReplayResult | None = None
+    evidences: tuple[Evidence, ...] = ()
 
 
 @dataclass(slots=True)
 class AttackChain:
-    """A backward-deduced path from entry surface through controls to impact."""
+    """A reverse-deduced path from code anchor through Kill Chain gates to impact."""
 
     chain_id: str
     target_node_id: str
@@ -113,18 +299,58 @@ class AttackChain:
     gates: list[ControlGate] = field(default_factory=list)
     status: ChainStatus = ChainStatus.NEEDS_SANDBOX_CHECK
     remediations: list[RemediationOption] = field(default_factory=list)
+    project_id: str = "default"
+    anchor_node_id: str | None = None
+    exploit_hypothesis: ExploitHypothesis | None = None
+    blast_radius_node_ids: list[str] = field(default_factory=list)
+    verification_level: VerificationLevel = VerificationLevel.STATIC_ANALYSIS
+    closure_evidences: list[Evidence] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.anchor_node_id is None:
+            self.anchor_node_id = self.target_node_id
 
     @property
     def is_blocked(self) -> bool:
         """Return True if at least one control gate deterministically blocks the chain."""
         return any(gate.verdict == GateVerdict.BLOCKED for gate in self.gates)
 
+    def ordered_gates(self) -> list[ControlGate]:
+        """Return control gates ordered by Kill Chain reverse-deduction priority."""
+        return sorted(
+            self.gates,
+            key=lambda gate: (
+                gate.priority if gate.priority is not None else gate.stage.default_priority,
+                _STAGE_ORDER[gate.stage],
+                gate.gate_id,
+            ),
+        )
+
+    @property
+    def broken_stage(self) -> KillChainStage | None:
+        """Return the highest-priority Kill Chain stage that blocks this chain, if any."""
+        for gate in self.ordered_gates():
+            if gate.verdict == GateVerdict.BLOCKED:
+                return gate.stage
+        return None
+
     def refresh_status(self) -> ChainStatus:
         """Recompute chain status from the current control gate verdicts."""
+        if self.status == ChainStatus.CLOSED and self.closure_evidences:
+            return ChainStatus.CLOSED
         if self.is_blocked:
             self.status = ChainStatus.MITIGATED
         elif self.gates and all(gate.verdict == GateVerdict.BYPASSED for gate in self.gates):
             self.status = ChainStatus.EXPLOITABLE
         else:
             self.status = ChainStatus.NEEDS_SANDBOX_CHECK
+        return self.status
+
+    def mark_closed(self, evidences: list[Evidence]) -> ChainStatus:
+        """Transition chain to CLOSED only when verifiable closure evidence is provided."""
+        if not evidences:
+            raise ValueError("Closing an attack chain requires at least one Evidence artifact.")
+        self.closure_evidences.extend(evidences)
+        self.verification_level = VerificationLevel.SANDBOX_CONFIRMED
+        self.status = ChainStatus.CLOSED
         return self.status

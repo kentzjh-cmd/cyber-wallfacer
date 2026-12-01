@@ -1,0 +1,465 @@
+"""Modular CLI implementation sharing the WorkspaceManager, sandbox, closure, and web services."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from typing import Any, Sequence
+
+from wallfacer.closure import MinimalCostClosurePlanner
+from wallfacer.deduction.engine import WallbreakerDeductionEngine
+from wallfacer.graph import DeterministicEntityAligner, GraphStore, Neo4jGraphStore, SecurityGraph
+from wallfacer.models import (
+    AttackChain,
+    ChainStatus,
+    ConnectorMode,
+    ControlLayer,
+    DataSourceConfig,
+    KillChainStage,
+)
+from wallfacer.sandbox import LocalRuleSandbox
+from wallfacer.web import WebServerConfig, create_workbench_server
+from wallfacer.workspace import WorkspaceStatus
+from wallfacer.workspace.manager import LocalWorkspaceManager, load_env_local
+
+
+def _build_store(store_mode: str, workspace_dir: str) -> tuple[GraphStore, bool]:
+    """Build a graph store instance and indicate whether it requires closing."""
+    if store_mode == "neo4j":
+        env_local = load_env_local(workspace_dir)
+        uri = env_local.get("NEO4J_URI") or os.environ.get("NEO4J_URI", "bolt://localhost:7687")
+        user = env_local.get("NEO4J_USER") or os.environ.get("NEO4J_USER", "neo4j")
+        password = env_local.get("NEO4J_PASSWORD") or os.environ.get("NEO4J_PASSWORD", "")
+        if not password:
+            raise RuntimeError("NEO4J_PASSWORD must be set in .env.local or environment for --store neo4j.")
+        store = Neo4jGraphStore.from_uri(uri=uri, user=user, password=password)
+        store.ensure_constraints()
+        return store, True
+    return SecurityGraph(), False
+
+
+def _serialize_status(status: WorkspaceStatus) -> dict[str, Any]:
+    return {
+        "project_id": status.project_id,
+        "workspace_name": status.workspace_name,
+        "source_statuses": {k: v.value for k, v in status.source_statuses.items()},
+        "node_count": status.node_count,
+        "edge_count": status.edge_count,
+        "unaligned_node_ids": list(status.unaligned_node_ids),
+        "chain_counts_by_status": {k.value: v for k, v in status.chain_counts_by_status.items()},
+    }
+
+
+def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
+    return {
+        "chain_id": chain.chain_id,
+        "project_id": chain.project_id,
+        "target_node_id": chain.target_node_id,
+        "anchor_node_id": chain.anchor_node_id,
+        "status": chain.status.value,
+        "broken_stage": chain.broken_stage.value if chain.broken_stage else None,
+        "verification_level": chain.verification_level.value,
+        "path_node_ids": list(chain.path_node_ids),
+        "blast_radius_node_ids": list(chain.blast_radius_node_ids),
+        "gates": [
+            {
+                "gate_id": gate.gate_id,
+                "priority": gate.priority,
+                "stage": gate.stage.value,
+                "layer": gate.layer.value,
+                "verdict": gate.verdict.value,
+                "verification_level": gate.verification_level.value,
+                "description": gate.description,
+                "evidences": [
+                    {"source": ev.source, "location": ev.location, "summary": ev.summary}
+                    for ev in gate.evidences
+                ],
+            }
+            for gate in chain.ordered_gates()
+        ],
+        "remediations": [
+            {
+                "layer": r.layer.value,
+                "title": r.title,
+                "action_type": r.action_type,
+                "estimated_cost": r.estimated_cost,
+                "time_to_apply": r.time_to_apply,
+                "target_stage": r.target_stage.value if r.target_stage else None,
+                "patch_preview": r.patch_preview,
+            }
+            for r in chain.remediations
+        ],
+        "closure_evidences": [
+            {"source": ev.source, "location": ev.location, "summary": ev.summary}
+            for ev in chain.closure_evidences
+        ],
+    }
+
+
+def _render_report(
+    status: WorkspaceStatus,
+    chains: list[AttackChain],
+    fmt: str,
+    aligned_edges_count: int = 0,
+) -> str:
+    if fmt == "json":
+        return json.dumps(
+            {
+                "workspace": _serialize_status(status),
+                "aligned_edges_count": aligned_edges_count,
+                "chains": [_serialize_chain(c) for c in chains],
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+
+    is_md = fmt == "markdown"
+    lines: list[str] = []
+    if is_md:
+        lines.append(f"# Cyber Wallfacer Report: {status.workspace_name} (`{status.project_id}`)")
+        lines.append("")
+        lines.append("## Workspace Summary")
+        lines.append(
+            f"- Nodes: **{status.node_count}** | Edges: **{status.edge_count}** | "
+            f"Aligned Cross-Layer Edges: **{aligned_edges_count}**"
+        )
+        lines.append(f"- Unaligned Nodes: `{status.unaligned_node_ids}`")
+        lines.append(
+            "- Sources: "
+            + ", ".join(f"`{sid}={st.value}`" for sid, st in status.source_statuses.items())
+        )
+        lines.append("")
+        lines.append("## Deduced Attack Chains (Kill Chain P1 -> P2 -> P3)")
+    else:
+        lines.append(f"Workspace: {status.workspace_name} ({status.project_id})")
+        lines.append(
+            f"Graph: {status.node_count} nodes, {status.edge_count} edges, {aligned_edges_count} aligned"
+        )
+        lines.append(
+            "Sources: " + ", ".join(f"{sid}={st.value}" for sid, st in status.source_statuses.items())
+        )
+        lines.append("")
+
+    for chain in chains:
+        broken = chain.broken_stage.value if chain.broken_stage else "none"
+        if is_md:
+            lines.append(f"### Chain `{chain.chain_id}`")
+            lines.append(
+                f"- Status: **{chain.status.value}** | Broken Stage: `{broken}` | "
+                f"Verification: `{chain.verification_level.value}`"
+            )
+            lines.append(f"- Path: `{' -> '.join(chain.path_node_ids)}`")
+            lines.append(f"- Blast Radius: `{chain.blast_radius_node_ids}`")
+            lines.append("- Gates (P1 -> P2 -> P3):")
+        else:
+            lines.append(f"[{chain.status.value.upper()}] {chain.chain_id} (broken_stage={broken})")
+            lines.append(f"  Path: {' -> '.join(chain.path_node_ids)}")
+            lines.append(f"  Blast Radius: {', '.join(chain.blast_radius_node_ids) or 'none'}")
+
+        for gate in chain.ordered_gates():
+            ev_summary = "; ".join(f"[{e.source}] {e.summary}" for e in gate.evidences)
+            if is_md:
+                lines.append(
+                    f"  - `P{gate.priority}` `{gate.stage.value}` (`{gate.layer.value}`) -> "
+                    f"**{gate.verdict.value}**: {gate.description} ({ev_summary})"
+                )
+            else:
+                lines.append(
+                    f"    P{gate.priority} {gate.stage.value} ({gate.layer.value}): "
+                    f"{gate.verdict.value} - {gate.description}"
+                )
+
+        if chain.remediations:
+            if is_md:
+                lines.append("- Ranked Remediations:")
+                for rem in chain.remediations:
+                    lines.append(
+                        f"  - `[{rem.estimated_cost}/{rem.time_to_apply}]` `{rem.action_type}`: {rem.title}"
+                    )
+            else:
+                lines.append("  Remediations:")
+                for rem in chain.remediations:
+                    lines.append(f"    [{rem.estimated_cost}/{rem.time_to_apply}] {rem.action_type}: {rem.title}")
+
+        if chain.closure_evidences:
+            closure_summary = "; ".join(f"[{e.source}] {e.summary}" for e in chain.closure_evidences)
+            if is_md:
+                lines.append(f"- Proof-of-Closure: {closure_summary}")
+            else:
+                lines.append(f"  Proof-of-Closure: {closure_summary}")
+
+        lines.append("")
+
+    return "\n".join(lines).rstrip()
+
+
+def _verify_chains(
+    store: GraphStore,
+    project_id: str,
+    chains: list[AttackChain],
+    chain_id: str | None = None,
+) -> list[AttackChain]:
+    sandbox = LocalRuleSandbox(store, project_id=project_id)
+    selected = [c for c in chains if chain_id is None or c.chain_id == chain_id]
+    for chain in selected:
+        if chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
+            continue
+        target_gate = next(
+            (g for g in chain.ordered_gates() if g.stage == KillChainStage.WAF_BYPASS),
+            None,
+        )
+        if target_gate is None:
+            target_gate = next(
+                (g for g in chain.ordered_gates() if g.stage == KillChainStage.INITIAL_ACCESS),
+                None,
+            )
+        if target_gate is not None:
+            sandbox.verify_gate(chain, target_gate)
+            store.save_chain(chain)
+    return selected
+
+
+def _close_chains(
+    store: GraphStore,
+    project_id: str,
+    chains: list[AttackChain],
+    chain_id: str | None = None,
+    apply_sandbox: bool = False,
+) -> list[AttackChain]:
+    sandbox = LocalRuleSandbox(store, project_id=project_id)
+    planner = MinimalCostClosurePlanner()
+    selected = [c for c in chains if chain_id is None or c.chain_id == chain_id]
+    for chain in selected:
+        if chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
+            continue
+        options = planner.plan_remediations(chain)
+        if apply_sandbox and options:
+            planner.close_chain(chain, options[0], sandbox)
+        store.save_chain(chain)
+    return selected
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="wallfacer",
+        description="Cyber Wallfacer (面壁者) blue-team Kill Chain reverse-deduction CLI.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # workspace
+    ws_parser = sub.add_parser("workspace", help="Manage project workspaces")
+    ws_sub = ws_parser.add_subparsers(dest="subcommand", required=True)
+
+    ws_init = ws_sub.add_parser("init", help="Initialize a new project workspace")
+    ws_init.add_argument("dir", help="Target workspace directory")
+    ws_init.add_argument("--name", required=True, help="Human-readable project name")
+    ws_init.add_argument("--project-id", required=True, help="Unique project namespace ID")
+
+    ws_status = ws_sub.add_parser("status", help="Inspect workspace health and graph summary")
+    ws_status.add_argument("--workspace", required=True, help="Path to workspace directory")
+    ws_status.add_argument("--store", choices=("memory", "neo4j"), default="memory")
+
+    # source
+    src_parser = sub.add_parser("source", help="Manage 5-layer workspace data sources")
+    src_sub = src_parser.add_subparsers(dest="subcommand", required=True)
+
+    src_add = src_sub.add_parser("add", help="Register or update a data source")
+    src_add.add_argument("--workspace", required=True)
+    src_add.add_argument("--id", required=True, dest="source_id")
+    src_add.add_argument("--layer", required=True, choices=[l.value for l in ControlLayer])
+    src_add.add_argument("--provider", required=True)
+    src_add.add_argument("--location", required=True)
+    src_add.add_argument(
+        "--mode",
+        choices=[m.value for m in ConnectorMode],
+        default=ConnectorMode.OFFLINE_SNAPSHOT.value,
+    )
+
+    src_check = src_sub.add_parser("check", help="Validate connectivity or snapshot readability")
+    src_check.add_argument("--workspace", required=True)
+
+    src_sync = src_sub.add_parser("sync", help="Collect snapshots and sync into graph store")
+    src_sync.add_argument("--workspace", required=True)
+    src_sync.add_argument("--store", choices=("memory", "neo4j"), default="memory")
+
+    # align
+    align_p = sub.add_parser("align", help="Run cross-layer deterministic entity alignment")
+    align_p.add_argument("--workspace", required=True)
+    align_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
+
+    # deduce
+    ded_p = sub.add_parser("deduce", help="Run Wallbreaker P1->P2->P3 reverse deduction")
+    ded_p.add_argument("--workspace", required=True)
+    ded_p.add_argument("--target", default=None, help="Optional CODE_SINK node_id")
+    ded_p.add_argument("--format", choices=("text", "json", "markdown"), default="text")
+    ded_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
+
+    # verify
+    ver_p = sub.add_parser("verify", help="Verify exploitable candidates in local rule sandbox")
+    ver_p.add_argument("--workspace", required=True)
+    ver_p.add_argument("--chain", default=None, help="Optional chain_id filter")
+    ver_p.add_argument("--format", choices=("text", "json", "markdown"), default="text")
+    ver_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
+
+    # close
+    cls_p = sub.add_parser("close", help="Plan minimal-cost patches and run proof-of-closure")
+    cls_p.add_argument("--workspace", required=True)
+    cls_p.add_argument("--chain", default=None, help="Optional chain_id filter")
+    cls_p.add_argument("--apply-sandbox", action="store_true", help="Verify closure inside sandbox")
+    cls_p.add_argument("--format", choices=("text", "json", "markdown"), default="text")
+    cls_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
+
+    # run
+    run_p = sub.add_parser("run", help="Sync, align, and deduce all sinks end-to-end")
+    run_p.add_argument("--workspace", required=True)
+    run_p.add_argument("--target", default=None, help="Optional CODE_SINK node_id")
+    run_p.add_argument("--verify", action="store_true", help="Run sandbox verification after deduction")
+    run_p.add_argument("--close", action="store_true", help="Plan and verify minimal-cost closure")
+    run_p.add_argument("--format", choices=("text", "json", "markdown"), default="text")
+    run_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
+
+    # serve
+    srv_p = sub.add_parser("serve", help="Launch local localhost Web workbench")
+    srv_p.add_argument("--workspace", action="append", default=[], help="Workspace directory to preload")
+    srv_p.add_argument("--host", default="127.0.0.1")
+    srv_p.add_argument("--port", type=int, default=8765)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Execute a modular Cyber Wallfacer CLI command."""
+    parser = _build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    manager = LocalWorkspaceManager()
+
+    if args.command == "serve":
+        server = create_workbench_server(
+            workspace_dirs=args.workspace,
+            config=WebServerConfig(host=args.host, port=args.port, open_browser=False),
+        )
+        host, port = server.server_address[:2]
+        print(f"Cyber Wallfacer workbench listening on http://{host}:{port}")
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
+        return 0
+
+    if args.command == "workspace":
+        if args.subcommand == "init":
+            ws = manager.init_workspace(args.dir, name=args.name, project_id=args.project_id)
+            print(f"Initialized workspace '{ws.name}' ({ws.project_id}) at {ws.root_dir}")
+            return 0
+        ws = manager.load_workspace(args.workspace)
+        store, should_close = _build_store(args.store, ws.root_dir)
+        try:
+            status = (
+                manager.sync_sources(ws, store=store, persist=False)
+                if args.store == "memory"
+                else manager.get_status(ws, store=store)
+            )
+            print(json.dumps(_serialize_status(status), indent=2, ensure_ascii=False))
+            return 0
+        finally:
+            if should_close and hasattr(store, "close"):
+                store.close()  # type: ignore[attr-defined]
+
+    if args.command == "source":
+        ws = manager.load_workspace(args.workspace)
+        if args.subcommand == "add":
+            src = DataSourceConfig(
+                source_id=args.source_id,
+                layer=ControlLayer(args.layer),
+                provider=args.provider,
+                mode=ConnectorMode(args.mode),
+                location=args.location,
+            )
+            manager.register_source(ws, src)
+            print(f"Registered source '{src.source_id}' ({src.layer.value}/{src.provider})")
+            return 0
+        if args.subcommand == "check":
+            statuses = manager.check_sources(ws, persist=False)
+            print(json.dumps({k: v.value for k, v in statuses.items()}, indent=2))
+            return 0 if all(v.value != "error" for v in statuses.values()) else 1
+        if args.subcommand == "sync":
+            store, should_close = _build_store(args.store, ws.root_dir)
+            try:
+                status = manager.sync_sources(ws, store=store)
+                print(json.dumps(_serialize_status(status), indent=2, ensure_ascii=False))
+                return 0
+            finally:
+                if should_close and hasattr(store, "close"):
+                    store.close()  # type: ignore[attr-defined]
+
+    if args.command in ("align", "deduce", "verify", "close", "run"):
+        ws = manager.load_workspace(args.workspace)
+        store, should_close = _build_store(args.store, ws.root_dir)
+        try:
+            aligner = DeterministicEntityAligner()
+            aligned_edges = []
+            if args.store == "memory" or args.command == "run":
+                manager.sync_sources(ws, store=store, persist=(args.store == "neo4j"))
+                aligned_edges = aligner.align(store, project_id=ws.project_id)
+            elif args.command == "align":
+                aligned_edges = aligner.align(store, project_id=ws.project_id)
+
+            if args.command == "align":
+                status = manager.get_status(ws, store=store)
+                print(
+                    json.dumps(
+                        {
+                            "aligned_edges_count": len(aligned_edges),
+                            "workspace": _serialize_status(status),
+                        },
+                        indent=2,
+                        ensure_ascii=False,
+                    )
+                )
+                return 0
+
+            engine = WallbreakerDeductionEngine()
+            target_arg = getattr(args, "target", None)
+            if args.command in ("deduce", "run") or args.store == "memory":
+                chains = (
+                    engine.deduce_chains(store, target_arg, project_id=ws.project_id)
+                    if target_arg
+                    else engine.deduce_all_sinks(store, project_id=ws.project_id)
+                )
+            else:
+                chains = store.list_chains(project_id=ws.project_id)
+
+            if args.command == "verify":
+                chains = _verify_chains(store, ws.project_id, chains, chain_id=args.chain)
+            elif args.command == "close":
+                if args.apply_sandbox:
+                    _verify_chains(store, ws.project_id, chains, chain_id=args.chain)
+                chains = _close_chains(
+                    store,
+                    ws.project_id,
+                    chains,
+                    chain_id=args.chain,
+                    apply_sandbox=args.apply_sandbox,
+                )
+            elif args.command == "run":
+                if args.verify or args.close:
+                    _verify_chains(store, ws.project_id, chains)
+                if args.close:
+                    _close_chains(store, ws.project_id, chains, apply_sandbox=True)
+
+            status = manager.get_status(ws, store=store)
+            print(_render_report(status, chains, args.format, aligned_edges_count=len(aligned_edges)))
+            return 0
+        finally:
+            if should_close and hasattr(store, "close"):
+                store.close()  # type: ignore[attr-defined]
+
+    parser.print_help(sys.stderr)
+    return 2
+
+
+__all__ = ["main"]

@@ -1,0 +1,97 @@
+{
+  "network_entries": [
+    {
+      "node_id": "net-internet",
+      "name": "Public ALB 0.0.0.0/0",
+      "public_exposed": true,
+      "cidr": "0.0.0.0/0"
+    },
+    {
+      "node_id": "net-vpc-bypass",
+      "name": "Internal VPC Bypass 10.20.0.0/16",
+      "public_exposed": false,
+      "isolated": false,
+      "cidr": "10.20.0.0/16"
+    }
+  ],
+  "ingress_routes": [
+    {
+      "node_id": "ing-orders",
+      "name": "Orders Public Ingress",
+      "path_prefix": "/api/v1/orders",
+      "service": "orders-api",
+      "waf_policy_id": "waf-orders"
+    }
+  ],
+  "containers": [
+    {
+      "node_id": "ctr-orders",
+      "name": "orders-api:1.4",
+      "service": "orders-api",
+      "image": "orders-api:1.4",
+      "egress_open": true,
+      "readonly_rootfs": false,
+      "privileged": true
+    },
+    {
+      "node_id": "ctr-diag",
+      "name": "diag-svc:1.0",
+      "service": "diag-svc",
+      "image": "diag-svc:1.0",
+      "egress_open": false,
+      "readonly_rootfs": true,
+      "privileged": false
+    }
+  ],
+  "iam_roles": [
+    {
+      "node_id": "OrdersAdminRole",
+      "name": "OrdersAdminRole",
+      "permissions": ["rds-data:*", "s3:GetObject"]
+    },
+    {
+      "node_id": "DiagReadOnlyRole",
+      "name": "DiagReadOnlyRole",
+      "permissions": ["cloudwatch:PutMetricData"]
+    }
+  ],
+  "crown_jewels": [
+    {
+      "node_id": "rds-orders-prod",
+      "name": "Production Orders RDS Cluster",
+      "sensitivity": "critical"
+    }
+  ],
+  "edges": [
+    {
+      "source_id": "net-internet",
+      "target_id": "waf-orders",
+      "relation": "ALLOWS_TRAFFIC",
+      "summary": "Public ALB routes Internet traffic through WAF policy waf-orders"
+    },
+    {
+      "source_id": "net-vpc-bypass",
+      "target_id": "ep:get:/api/v1/orders/export",
+      "relation": "EXPOSES",
+      "summary": "Internal VPC NLB exposes /api/v1/orders/export directly without WAF"
+    },
+    {
+      "source_id": "ctr-orders",
+      "target_id": "OrdersAdminRole",
+      "relation": "ASSUMES_ROLE",
+      "summary": "orders-api task assumes OrdersAdminRole"
+    },
+    {
+      "source_id": "OrdersAdminRole",
+      "target_id": "rds-orders-prod",
+      "relation": "CAN_ACCESS",
+      "summary": "OrdersAdminRole has read/write access to Production Orders RDS"
+    },
+    {
+      "source_id": "ctr-diag",
+      "target_id": "DiagReadOnlyRole",
+      "relation": "ASSUMES_ROLE",
+      "summary": "diag-svc task assumes isolated DiagReadOnlyRole with no crown jewel access"
+    }
+  ]
+}

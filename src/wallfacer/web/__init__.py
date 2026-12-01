@@ -1,0 +1,37 @@
+"""Localhost Web workbench contracts bound strictly to loopback for workspace UX."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True, slots=True)
+class WebServerConfig:
+    """Configuration for the local Cyber Wallfacer workspace workbench."""
+
+    host: str = "127.0.0.1"
+    port: int = 8765
+    open_browser: bool = True
+
+
+WEB_API_ROUTES: tuple[tuple[str, str, str], ...] = (
+    ("GET", "/api/workspaces", "List configured project workspaces"),
+    ("POST", "/api/workspaces", "Create or initialize a project workspace"),
+    ("GET", "/api/workspaces/{project_id}/status", "Get source health, graph metrics, and chain summary"),
+    ("POST", "/api/workspaces/{project_id}/sources", "Register or update a data source configuration"),
+    ("POST", "/api/workspaces/{project_id}/sources/check", "Test read-only connectivity or snapshot readability"),
+    ("POST", "/api/workspaces/{project_id}/sync", "Synchronize sources into the persistent graph store"),
+    ("POST", "/api/workspaces/{project_id}/deduce", "Trigger P1->P2->P3 Wallbreaker deduction"),
+    ("POST", "/api/workspaces/{project_id}/verify", "Trigger dual-container sandbox verification"),
+    ("POST", "/api/workspaces/{project_id}/close", "Plan remediations and run sandbox proof-of-closure"),
+)
+
+
+from wallfacer.web.server import WorkbenchState, create_workbench_server  # noqa: E402
+
+__all__ = [
+    "WEB_API_ROUTES",
+    "WebServerConfig",
+    "WorkbenchState",
+    "create_workbench_server",
+]

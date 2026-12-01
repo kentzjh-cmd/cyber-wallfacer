@@ -1,0 +1,37 @@
+"""Modular CLI command registry for workspace-driven Cyber Wallfacer operations."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Sequence
+
+
+@dataclass(frozen=True, slots=True)
+class CommandSpec:
+    """Declarative specification for a top-level Cyber Wallfacer CLI subcommand."""
+
+    name: str
+    summary: str
+    subcommands: tuple[str, ...] = ()
+
+
+CLI_COMMANDS: tuple[CommandSpec, ...] = (
+    CommandSpec("workspace", "Initialize, list, and inspect project workspaces", ("init", "status", "list")),
+    CommandSpec("source", "Register, health-check, and sync 5-layer data sources", ("add", "check", "sync")),
+    CommandSpec("align", "Run deterministic and LLM-assisted cross-layer entity alignment"),
+    CommandSpec("deduce", "Run Wallbreaker P1->P2->P3 Cyber Kill Chain reverse deduction"),
+    CommandSpec("verify", "Replay exploitable candidates inside the isolated dual-container sandbox"),
+    CommandSpec("close", "Rank minimal-cost patches and run sandbox proof-of-closure"),
+    CommandSpec("run", "Execute end-to-end workspace sync, deduction, verification, and closure"),
+    CommandSpec("serve", "Launch the local localhost Web workbench for project workspaces"),
+)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Entrypoint delegating to the modular Cyber Wallfacer CLI runner."""
+    from wallfacer.cli.app import main as cli_main
+
+    return cli_main(argv)
+
+
+__all__ = ["CLI_COMMANDS", "CommandSpec", "main"]

@@ -1,0 +1,225 @@
+"""Unit tests for all five read-only offline snapshot collectors."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from wallfacer.collectors import (
+    BaselineCollector,
+    CloudCollector,
+    CodeCollector,
+    EdrCollector,
+    WafCollector,
+)
+from wallfacer.models import ControlLayer, DataSourceConfig, NodeType, RelationType
+
+
+class CollectorTests(unittest.TestCase):
+    def test_code_collector_sarif_and_ast_auth_binding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo_dir = root / "repo"
+            repo_dir.mkdir()
+            (repo_dir / "routes.py").write_text(
+                "def require_auth(fn):\n"
+                "    return fn\n\n"
+                "@app.get('/open')\n"
+                "def open_ep(x):\n"
+                "    return sink_call(x)\n\n"
+                "@app.get('/closed')\n"
+                "@require_auth\n"
+                "def closed_ep(x):\n"
+                "    return x\n",
+                encoding="utf-8",
+            )
+            sarif_path = root / "semgrep.sarif.json"
+            sarif_path.write_text(
+                json.dumps(
+                    {
+                        "runs": [
+                            {
+                                "results": [
+                                    {
+                                        "ruleId": "sqli-rule",
+                                        "message": {"text": "SQLi sink"},
+                                        "locations": [
+                                            {
+                                                "physicalLocation": {
+                                                    "artifactLocation": {"uri": "repo/routes.py"},
+                                                    "region": {"startLine": 6},
+                                                }
+                                            }
+                                        ],
+                                        "properties": {
+                                            "node_id": "sink-open",
+                                            "vuln_type": "SQLi",
+                                            "service": "demo-svc",
+                                        },
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg = DataSourceConfig(
+                source_id="code",
+                layer=ControlLayer.CODE,
+                provider="semgrep",
+                location=str(sarif_path),
+                options={"repo_paths": [str(repo_dir)]},
+            )
+            collector = CodeCollector()
+            self.assertTrue(collector.health_check(cfg).ok)
+            nodes, edges = collector.collect(cfg, project_id="p1")
+            node_map = {n.node_id: n for n in nodes}
+            self.assertIn("ep:get:/open", node_map)
+            self.assertEqual(node_map["ep:get:/open"].attributes["service"], "demo-svc")
+            self.assertIn("ep:get:/closed", node_map)
+            self.assertTrue(
+                any(
+                    e.source_id == "ep:get:/open"
+                    and e.target_id == "sink-open"
+                    and e.relation == RelationType.CALLS
+                    for e in edges
+                )
+            )
+            self.assertTrue(
+                any(
+                    e.source_id == "ep:get:/closed"
+                    and e.relation == RelationType.GUARDED_BY_AUTH
+                    for e in edges
+                )
+            )
+
+    def test_waf_collector_multiline_secrule(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "waf.conf"
+            conf.write_text(
+                "SecRuleEngine DetectionOnly\n"
+                'SecRule ARGS "@detectSQLi" \\\n'
+                "  \"id:942100,deny,t:urlDecodeUni,msg:'SQLi',tag:'attack-sqli'\"\n",
+                encoding="utf-8",
+            )
+            cfg = DataSourceConfig(
+                source_id="waf",
+                layer=ControlLayer.WAF,
+                provider="coraza",
+                location=str(conf),
+                options={"policy_id": "waf-main", "service": "orders"},
+            )
+            collector = WafCollector()
+            nodes, edges = collector.collect(cfg, project_id="p1")
+            policy = next(n for n in nodes if n.node_type == NodeType.WAF_POLICY)
+            rule = next(n for n in nodes if n.node_type == NodeType.WAF_RULE)
+            self.assertEqual(policy.attributes["mode"], "detection_only")
+            self.assertEqual(rule.attributes["rule_id"], "942100")
+            self.assertEqual(rule.attributes["transforms"], ["urlDecodeUni"])
+            self.assertEqual(edges[0].relation, RelationType.HAS_RULE)
+
+    def test_baseline_collector_trivy_and_defender(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            trivy = Path(tmp) / "trivy.json"
+            trivy.write_text(
+                json.dumps(
+                    {
+                        "ArtifactName": "orders:1.0",
+                        "Results": [
+                            {
+                                "Target": "os-pkgs",
+                                "Vulnerabilities": [
+                                    {"VulnerabilityID": "CVE-2024-0001", "PkgName": "openssl", "Severity": "HIGH"}
+                                ],
+                                "Misconfigurations": [
+                                    {"ID": "DS002", "Title": "Root user", "Status": "FAIL", "Severity": "HIGH"}
+                                ],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg = DataSourceConfig("base", ControlLayer.HOST, "trivy", location=str(trivy))
+            nodes, edges = BaselineCollector().collect(cfg, project_id="p1")
+            self.assertTrue(any(n.node_type == NodeType.VULNERABILITY for n in nodes))
+            self.assertTrue(any(n.node_type == NodeType.BASELINE_CONTROL for n in nodes))
+            self.assertEqual(len(edges), 2)
+
+    def test_edr_collector_agents_and_policies(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            edr_file = Path(tmp) / "edr.json"
+            edr_file.write_text(
+                json.dumps(
+                    {
+                        "provider": "defender-edr",
+                        "policies": [{"policy_id": "pol-1", "policy_mode": "block"}],
+                        "agents": [
+                            {"agent_id": "ag-1", "host": "h1", "agent_status": "online", "policy_id": "pol-1"}
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg = DataSourceConfig("edr", ControlLayer.EDR, "defender-edr", location=str(edr_file))
+            nodes, edges = EdrCollector().collect(cfg, project_id="p1")
+            self.assertEqual(len(nodes), 2)
+            self.assertEqual(edges[0].relation, RelationType.DETECTED_BY)
+
+    def test_cloud_collector_terraform_and_k8s_yaml(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tf = Path(tmp) / "tf.json"
+            tf.write_text(
+                json.dumps(
+                    {
+                        "planned_values": {
+                            "root_module": {
+                                "resources": [
+                                    {
+                                        "type": "aws_security_group",
+                                        "address": "aws_security_group.web",
+                                        "values": {"ingress": [{"cidr_blocks": ["0.0.0.0/0"]}], "egress": []},
+                                    },
+                                    {
+                                        "type": "aws_rds_cluster",
+                                        "address": "aws_rds_cluster.prod",
+                                        "values": {"identifier": "prod-db", "crown_jewel": True},
+                                    },
+                                ]
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            k8s = Path(tmp) / "k8s.yaml"
+            k8s.write_text(
+                "apiVersion: networking.k8s.io/v1\n"
+                "kind: Ingress\n"
+                "metadata:\n"
+                "  name: orders-ing\n"
+                "  annotations:\n"
+                "    wallfacer.io/waf-policy: waf-orders\n"
+                "spec:\n"
+                "  rules:\n"
+                "    - http:\n"
+                "        paths:\n"
+                "          - path: /api/v1/orders\n"
+                "            backend:\n"
+                "              service:\n"
+                "                name: orders-api\n",
+                encoding="utf-8",
+            )
+            cfg = DataSourceConfig("cloud", ControlLayer.CLOUD, "iac", location=tmp)
+            nodes, _ = CloudCollector().collect(cfg, project_id="p1")
+            types = {n.node_id: n.node_type for n in nodes}
+            self.assertEqual(types["aws_security_group.web"], NodeType.NETWORK_ENTRY)
+            self.assertEqual(types["aws_rds_cluster.prod"], NodeType.CROWN_JEWEL)
+            self.assertEqual(types["ing:orders-ing:1:1"], NodeType.INGRESS_ROUTE)
+
+
+if __name__ == "__main__":
+    unittest.main()

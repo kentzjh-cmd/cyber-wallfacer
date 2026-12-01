@@ -1,0 +1,522 @@
+"""Localhost (127.0.0.1) Project Workspace workbench built on Python stdlib http.server."""
+
+from __future__ import annotations
+
+import json
+import threading
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Sequence
+
+from wallfacer.closure import MinimalCostClosurePlanner
+from wallfacer.deduction import WallbreakerDeductionEngine
+from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
+from wallfacer.models import (
+    AttackChain,
+    ChainStatus,
+    ConnectorMode,
+    ControlLayer,
+    DataSourceConfig,
+    KillChainStage,
+    WorkspaceConfig,
+)
+from wallfacer.sandbox import LocalRuleSandbox
+from wallfacer.web import WebServerConfig
+from wallfacer.workspace import LocalWorkspaceManager, WorkspaceStatus
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+_WORKBENCH_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cyber Wallfacer · Project Workspace Workbench</title>
+  <style>
+    :root {
+      --bg: #0b1020; --panel: #131a2e; --border: #263252;
+      --text: #e6ecff; --muted: #93a4cc; --accent: #4ea1ff;
+      --ok: #2ecc71; --warn: #f1c40f; --danger: #ff5c6c;
+    }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+    header { padding: 16px 24px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+    main { max-width: 1120px; margin: 24px auto; padding: 0 20px; display: grid; gap: 18px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    button { background: var(--accent); color: #041226; border: 0; border-radius: 6px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #223055; color: var(--text); }
+    select { background: #0e1426; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
+    .badge { padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+    .badge.exploitable { background: rgba(255,92,108,.18); color: var(--danger); }
+    .badge.mitigated, .badge.closed, .badge.synced, .badge.connected { background: rgba(46,204,113,.18); color: var(--ok); }
+    .badge.needs_sandbox_check, .badge.unconfigured { background: rgba(241,196,15,.18); color: var(--warn); }
+    pre { background: #0a0f1d; border: 1px solid var(--border); border-radius: 6px; padding: 10px; overflow-x: auto; font-size: 12px; color: #cfe0ff; }
+    .muted { color: var(--muted); font-size: 13px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <strong>Cyber Wallfacer（面壁者）</strong>
+      <span class="muted"> · Localhost Project Workspace Workbench (127.0.0.1)</span>
+    </div>
+    <div class="row">
+      <select id="wsSelect"></select>
+      <button class="secondary" onclick="runAction('sources/check')">Check Sources</button>
+      <button onclick="runAction('sync')">Sync &amp; Align</button>
+      <button onclick="runAction('deduce')">Deduce (P1→P3)</button>
+      <button onclick="runAction('verify')">Verify Sandbox</button>
+      <button onclick="runAction('close')">Close &amp; Proof</button>
+    </div>
+  </header>
+  <main>
+    <section class="card">
+      <h3>Workspace Status &amp; 5-Layer Sources</h3>
+      <div id="statusBox" class="muted">Loading...</div>
+    </section>
+    <section class="card">
+      <h3>Cyber Kill Chain Reverse-Deduction Results</h3>
+      <div id="chainsBox" class="muted">Run Sync → Deduce to inspect attack chains.</div>
+    </section>
+  </main>
+  <script>
+    let currentProject = null;
+    async function api(path, method='GET', body=null) {
+      const opts = { method, headers: { 'Content-Type': 'application/json' } };
+      if (body !== null) opts.body = JSON.stringify(body);
+      const res = await fetch(path, opts);
+      return await res.json();
+    }
+    async function loadWorkspaces() {
+      const data = await api('/api/workspaces');
+      const sel = document.getElementById('wsSelect');
+      sel.innerHTML = '';
+      (data.workspaces || []).forEach(w => {
+        const opt = document.createElement('option');
+        opt.value = w.project_id;
+        opt.textContent = `${w.name} (${w.project_id})`;
+        sel.appendChild(opt);
+      });
+      if (data.workspaces && data.workspaces.length) {
+        currentProject = data.workspaces[0].project_id;
+        sel.onchange = () => { currentProject = sel.value; refreshStatus(); };
+        await refreshStatus();
+      }
+    }
+    async function refreshStatus() {
+      if (!currentProject) return;
+      const data = await api(`/api/workspaces/${currentProject}/status`);
+      render(data);
+    }
+    async function runAction(action) {
+      if (!currentProject) return;
+      const data = await api(`/api/workspaces/${currentProject}/${action}`, 'POST', {});
+      await refreshStatus();
+      if (data.chains) render({ workspace: data.workspace, chains: data.chains });
+    }
+    function render(data) {
+      const ws = data.workspace || {};
+      const srcEntries = Object.entries(ws.source_statuses || {}).map(([k, v]) => `<span class="badge ${v}">${k}: ${v}</span>`).join(' ');
+      document.getElementById('statusBox').innerHTML =
+        `<p>Nodes: <b>${ws.node_count ?? 0}</b> | Edges: <b>${ws.edge_count ?? 0}</b> | Unaligned: <code>${JSON.stringify(ws.unaligned_node_ids || [])}</code></p><div>${srcEntries}</div>`;
+      const chains = data.chains || [];
+      if (!chains.length) {
+        document.getElementById('chainsBox').innerHTML = '<span class="muted">No deduced chains yet.</span>';
+        return;
+      }
+      document.getElementById('chainsBox').innerHTML = chains.map(c => {
+        const gates = (c.gates || []).map(g => `<li><code>P${g.priority} ${g.stage}</code> (${g.layer}): <b>${g.verdict}</b> — ${g.description}</li>`).join('');
+        const rems = (c.remediations || []).map(r => `<div><b>[${r.estimated_cost}]</b> ${r.title}<pre>${r.patch_preview || ''}</pre></div>`).join('');
+        return `<div style="margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid var(--border)">
+          <div class="row"><strong>${c.chain_id}</strong><span class="badge ${c.status}">${c.status}</span><span class="muted">broken_stage=${c.broken_stage || 'none'}</span></div>
+          <div class="muted">Path: <code>${(c.path_node_ids || []).join(' → ')}</code> | Blast Radius: <code>${JSON.stringify(c.blast_radius_node_ids || [])}</code></div>
+          <ul>${gates}</ul>${rems}</div>`;
+      }).join('');
+    }
+    loadWorkspaces();
+  </script>
+</body>
+</html>
+"""
+
+
+def _serialize_status(status: WorkspaceStatus) -> dict[str, Any]:
+    return {
+        "project_id": status.project_id,
+        "workspace_name": status.workspace_name,
+        "source_statuses": {k: v.value for k, v in status.source_statuses.items()},
+        "node_count": status.node_count,
+        "edge_count": status.edge_count,
+        "unaligned_node_ids": list(status.unaligned_node_ids),
+        "chain_counts_by_status": {k.value: v for k, v in status.chain_counts_by_status.items()},
+    }
+
+
+def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
+    return {
+        "chain_id": chain.chain_id,
+        "project_id": chain.project_id,
+        "target_node_id": chain.target_node_id,
+        "anchor_node_id": chain.anchor_node_id,
+        "status": chain.status.value,
+        "broken_stage": chain.broken_stage.value if chain.broken_stage else None,
+        "verification_level": chain.verification_level.value,
+        "path_node_ids": list(chain.path_node_ids),
+        "blast_radius_node_ids": list(chain.blast_radius_node_ids),
+        "gates": [
+            {
+                "gate_id": g.gate_id,
+                "priority": g.priority,
+                "stage": g.stage.value,
+                "layer": g.layer.value,
+                "verdict": g.verdict.value,
+                "verification_level": g.verification_level.value,
+                "description": g.description,
+                "evidences": [
+                    {"source": e.source, "location": e.location, "summary": e.summary}
+                    for e in g.evidences
+                ],
+            }
+            for g in chain.ordered_gates()
+        ],
+        "remediations": [
+            {
+                "layer": r.layer.value,
+                "title": r.title,
+                "action_type": r.action_type,
+                "estimated_cost": r.estimated_cost,
+                "time_to_apply": r.time_to_apply,
+                "target_stage": r.target_stage.value if r.target_stage else None,
+                "patch_preview": r.patch_preview,
+            }
+            for r in chain.remediations
+        ],
+        "closure_evidences": [
+            {"source": e.source, "location": e.location, "summary": e.summary}
+            for e in chain.closure_evidences
+        ],
+    }
+
+
+class WorkbenchState:
+    """Thread-safe in-process service state backing the localhost Web workbench."""
+
+    def __init__(self, workspace_dirs: Sequence[str] = ()) -> None:
+        self._lock = threading.RLock()
+        self.manager = LocalWorkspaceManager()
+        self.store = SecurityGraph()
+        self.aligner = DeterministicEntityAligner()
+        self.engine = WallbreakerDeductionEngine()
+        self.planner = MinimalCostClosurePlanner()
+        self.workspaces: dict[str, WorkspaceConfig] = {}
+        self.sandboxes: dict[str, LocalRuleSandbox] = {}
+
+        for ws_dir in workspace_dirs:
+            self.register_workspace_dir(ws_dir)
+
+    def register_workspace_dir(self, workspace_dir: str) -> WorkspaceConfig:
+        """Load an existing workspace directory into the workbench."""
+        with self._lock:
+            ws = self.manager.load_workspace(workspace_dir)
+            self.workspaces[ws.project_id] = ws
+            self.sandboxes.setdefault(ws.project_id, LocalRuleSandbox(self.store, project_id=ws.project_id))
+            return ws
+
+    def create_or_load_workspace(self, payload: dict[str, Any]) -> WorkspaceConfig:
+        """Load or initialize a workspace from API payload."""
+        root_dir = str(payload.get("root_dir") or "").strip()
+        if not root_dir:
+            raise ValueError("'root_dir' is required.")
+        manifest = Path(root_dir) / "wallfacer.yaml"
+        with self._lock:
+            if manifest.is_file():
+                ws = self.manager.load_workspace(root_dir)
+            else:
+                name = str(payload.get("name") or "").strip()
+                project_id = str(payload.get("project_id") or "").strip()
+                if not name or not project_id:
+                    raise ValueError("'name' and 'project_id' are required to initialize a workspace.")
+                ws = self.manager.init_workspace(root_dir, name=name, project_id=project_id)
+            self.workspaces[ws.project_id] = ws
+            self.sandboxes.setdefault(ws.project_id, LocalRuleSandbox(self.store, project_id=ws.project_id))
+            return ws
+
+    def _require_ws(self, project_id: str) -> WorkspaceConfig:
+        ws = self.workspaces.get(project_id)
+        if ws is None:
+            raise KeyError(f"Unknown workspace project_id: {project_id!r}")
+        return ws
+
+    def list_workspaces(self) -> list[dict[str, Any]]:
+        """List registered project workspaces without exposing credentials."""
+        with self._lock:
+            return [
+                {
+                    "project_id": ws.project_id,
+                    "name": ws.name,
+                    "root_dir": ws.root_dir,
+                    "source_count": len(ws.sources),
+                }
+                for ws in self.workspaces.values()
+            ]
+
+    def get_status(self, project_id: str) -> dict[str, Any]:
+        """Return workspace status and persisted attack chains."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+            status = self.manager.get_status(ws, store=self.store)
+            chains = self.store.list_chains(project_id=project_id)
+            return {
+                "workspace": _serialize_status(status),
+                "chains": [_serialize_chain(c) for c in chains],
+            }
+
+    def add_source(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Register or update a data source inside the workspace manifest."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+            src = DataSourceConfig(
+                source_id=str(payload["source_id"]),
+                layer=ControlLayer(payload["layer"]),
+                provider=str(payload["provider"]),
+                mode=ConnectorMode(payload.get("mode", ConnectorMode.OFFLINE_SNAPSHOT.value)),
+                location=str(payload.get("location", "")),
+                secret_env_keys=tuple(str(k) for k in payload.get("secret_env_keys", ())),
+                options=dict(payload.get("options", {})),
+            )
+            self.manager.register_source(ws, src)
+            return self.get_status(project_id)
+
+    def check_sources(self, project_id: str) -> dict[str, Any]:
+        """Validate source connectivity/readability non-destructively."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+            statuses = self.manager.check_sources(ws, persist=False)
+            return {
+                "project_id": project_id,
+                "source_statuses": {k: v.value for k, v in statuses.items()},
+            }
+
+    def sync(self, project_id: str) -> dict[str, Any]:
+        """Synchronize sources into the graph store and run deterministic entity alignment."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+            self.manager.sync_sources(ws, store=self.store, persist=False)
+            aligned = self.aligner.align(self.store, project_id=project_id)
+            payload = self.get_status(project_id)
+            payload["aligned_edges_count"] = len(aligned)
+            return payload
+
+    def deduce(self, project_id: str, target_node_id: str | None = None) -> dict[str, Any]:
+        """Execute P1->P2->P3 reverse deduction on the project graph."""
+        with self._lock:
+            self._require_ws(project_id)
+            if target_node_id:
+                chains = self.engine.deduce_chains(self.store, target_node_id, project_id=project_id)
+            else:
+                chains = self.engine.deduce_all_sinks(self.store, project_id=project_id)
+            status = self.manager.get_status(self._require_ws(project_id), store=self.store)
+            return {
+                "workspace": _serialize_status(status),
+                "chains": [_serialize_chain(c) for c in chains],
+            }
+
+    def verify(self, project_id: str, chain_id: str | None = None) -> dict[str, Any]:
+        """Verify candidate attack chains inside ``LocalRuleSandbox``."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+            sandbox = self.sandboxes.setdefault(
+                project_id, LocalRuleSandbox(self.store, project_id=project_id)
+            )
+            chains = self.store.list_chains(project_id=project_id)
+            if chain_id:
+                chains = [c for c in chains if c.chain_id == chain_id]
+                if not chains:
+                    raise KeyError(f"Chain {chain_id!r} not found.")
+
+            replay_results: list[dict[str, Any]] = []
+            for chain in chains:
+                if chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
+                    continue
+                target_gate = next(
+                    (g for g in chain.ordered_gates() if g.stage == KillChainStage.WAF_BYPASS),
+                    None,
+                )
+                if target_gate is None:
+                    target_gate = next(
+                        (g for g in chain.ordered_gates() if g.stage == KillChainStage.INITIAL_ACCESS),
+                        None,
+                    )
+                if target_gate is not None:
+                    sandbox.verify_gate(chain, target_gate)
+                    self.store.save_chain(chain)
+                    replay_results.append(
+                        {
+                            "chain_id": chain.chain_id,
+                            "gate_id": target_gate.gate_id,
+                            "verdict": target_gate.verdict.value,
+                            "chain_status": chain.status.value,
+                        }
+                    )
+
+            status = self.manager.get_status(ws, store=self.store)
+            return {
+                "workspace": _serialize_status(status),
+                "verified": replay_results,
+                "chains": [_serialize_chain(c) for c in self.store.list_chains(project_id=project_id)],
+            }
+
+    def close(self, project_id: str, chain_id: str | None = None) -> dict[str, Any]:
+        """Plan minimal-cost remediations and run sandbox proof-of-closure."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+            sandbox = self.sandboxes.setdefault(
+                project_id, LocalRuleSandbox(self.store, project_id=project_id)
+            )
+            chains = self.store.list_chains(project_id=project_id)
+            if chain_id:
+                chains = [c for c in chains if c.chain_id == chain_id]
+                if not chains:
+                    raise KeyError(f"Chain {chain_id!r} not found.")
+
+            proofs: list[dict[str, Any]] = []
+            for chain in chains:
+                if chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
+                    continue
+                options = self.planner.plan_remediations(chain)
+                if not options:
+                    continue
+                proof = self.planner.close_chain(chain, options[0], sandbox)
+                self.store.save_chain(chain)
+                proofs.append(
+                    {
+                        "chain_id": proof.chain_id,
+                        "closed": proof.closed,
+                        "remediation": options[0].action_type,
+                        "evidences": [
+                            {"source": e.source, "location": e.location, "summary": e.summary}
+                            for e in proof.evidences
+                        ],
+                    }
+                )
+
+            status = self.manager.get_status(ws, store=self.store)
+            return {
+                "workspace": _serialize_status(status),
+                "proofs": proofs,
+                "chains": [_serialize_chain(c) for c in self.store.list_chains(project_id=project_id)],
+            }
+
+
+def create_workbench_server(
+    workspace_dirs: Sequence[str] = (),
+    config: WebServerConfig | None = None,
+    allow_non_loopback: bool = False,
+) -> ThreadingHTTPServer:
+    """Create a localhost-bound ``ThreadingHTTPServer`` serving the workspace workbench."""
+    cfg = config if config is not None else WebServerConfig()
+    if not allow_non_loopback and cfg.host not in _LOOPBACK_HOSTS:
+        raise ValueError(
+            f"Refusing to bind Web workbench to non-loopback host {cfg.host!r}; "
+            "use 127.0.0.1 or pass allow_non_loopback=True explicitly."
+        )
+
+    state = WorkbenchState(workspace_dirs=workspace_dirs)
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return None
+
+        def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+            body = json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_html(self, code: int, html: str) -> None:
+            body = html.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _read_json_body(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length") or "0")
+            if length <= 0:
+                return {}
+            raw = self.rfile.read(length).decode("utf-8")
+            if not raw.strip():
+                return {}
+            parsed = json.loads(raw)
+            if not isinstance(parsed, dict):
+                raise ValueError("Request JSON body must be an object.")
+            return parsed
+
+        def do_GET(self) -> None:
+            parsed_url = urllib.parse.urlparse(self.path)
+            path = parsed_url.path
+            if path == "/":
+                self._send_html(200, _WORKBENCH_HTML)
+                return
+            if path == "/api/workspaces":
+                self._send_json(200, {"workspaces": state.list_workspaces()})
+                return
+            parts = [p for p in path.split("/") if p]
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "workspaces" and parts[3] == "status":
+                try:
+                    self._send_json(200, state.get_status(parts[2]))
+                except KeyError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                return
+            self._send_json(404, {"error": f"Unknown route: {path}"})
+
+        def do_POST(self) -> None:
+            parsed_url = urllib.parse.urlparse(self.path)
+            path = parsed_url.path
+            try:
+                body = self._read_json_body()
+                if path == "/api/workspaces":
+                    ws = state.create_or_load_workspace(body)
+                    self._send_json(
+                        201,
+                        {"project_id": ws.project_id, "name": ws.name, "root_dir": ws.root_dir},
+                    )
+                    return
+
+                parts = [p for p in path.split("/") if p]
+                if len(parts) >= 4 and parts[0] == "api" and parts[1] == "workspaces":
+                    project_id = parts[2]
+                    action = "/".join(parts[3:])
+                    if action == "sources":
+                        self._send_json(200, state.add_source(project_id, body))
+                        return
+                    if action == "sources/check":
+                        self._send_json(200, state.check_sources(project_id))
+                        return
+                    if action == "sync":
+                        self._send_json(200, state.sync(project_id))
+                        return
+                    if action == "deduce":
+                        self._send_json(200, state.deduce(project_id, body.get("target_node_id")))
+                        return
+                    if action == "verify":
+                        self._send_json(200, state.verify(project_id, body.get("chain_id")))
+                        return
+                    if action == "close":
+                        self._send_json(200, state.close(project_id, body.get("chain_id")))
+                        return
+
+                self._send_json(404, {"error": f"Unknown route: {path}"})
+            except KeyError as exc:
+                self._send_json(404, {"error": str(exc)})
+            except (ValueError, json.JSONDecodeError) as exc:
+                self._send_json(400, {"error": str(exc)})
+
+    return ThreadingHTTPServer((cfg.host, cfg.port), _Handler)
+
+
+__all__ = ["WorkbenchState", "create_workbench_server"]

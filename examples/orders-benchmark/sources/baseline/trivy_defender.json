@@ -1,0 +1,32 @@
+{
+  "provider": "defender",
+  "controls": [
+    {
+      "control_id": "DEF-PRIV-001",
+      "node_id": "baseline-orders-priv",
+      "title": "Disallow privileged container security context",
+      "status": "failed",
+      "severity": "HIGH",
+      "service": "orders-api",
+      "image": "orders-api:1.4"
+    },
+    {
+      "control_id": "DEF-IMDS-002",
+      "node_id": "baseline-orders-imds",
+      "title": "Require IMDSv2 hop-limit enforcement",
+      "status": "failed",
+      "severity": "HIGH",
+      "service": "orders-api",
+      "image": "orders-api:1.4"
+    },
+    {
+      "control_id": "DEF-HARD-003",
+      "node_id": "baseline-diag-hardened",
+      "title": "Non-root read-only rootfs container baseline",
+      "status": "passed",
+      "severity": "LOW",
+      "service": "diag-svc",
+      "image": "diag-svc:1.0"
+    }
+  ]
+}

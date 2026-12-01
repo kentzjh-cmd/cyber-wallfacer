@@ -1,0 +1,50 @@
+project_id: orders-benchmark
+name: Orders Benchmark Workspace
+repo_paths:
+  - repos/orders-api
+crown_jewel_ids:
+  - rds-orders-prod
+sources:
+  - source_id: src-code
+    layer: code
+    provider: semgrep-sarif
+    mode: offline_snapshot
+    location: sources/code/semgrep.sarif.json
+    secret_env_keys: []
+    status: unconfigured
+    options: {}
+  - source_id: src-waf
+    layer: waf
+    provider: coraza-secrule
+    mode: offline_snapshot
+    location: sources/waf/coraza.conf
+    secret_env_keys: []
+    status: unconfigured
+    options:
+      policy_id: waf-orders
+      service: orders-api
+      scope_path: /api/v1/orders
+  - source_id: src-baseline
+    layer: host
+    provider: defender-trivy
+    mode: offline_snapshot
+    location: sources/baseline/trivy_defender.json
+    secret_env_keys: []
+    status: unconfigured
+    options: {}
+  - source_id: src-edr
+    layer: edr
+    provider: edr-snapshot
+    mode: offline_snapshot
+    location: sources/edr/edr_snapshot.json
+    secret_env_keys: []
+    status: unconfigured
+    options: {}
+  - source_id: src-cloud
+    layer: cloud
+    provider: cloud-iac-json
+    mode: offline_snapshot
+    location: sources/cloud/infra.json
+    secret_env_keys: []
+    status: unconfigured
+    options: {}

@@ -2,28 +2,246 @@
 
 from __future__ import annotations
 
-from wallfacer.models import SecurityEdge, SecurityNode
+from collections import deque
+from typing import Protocol
+
+from wallfacer.models import AttackChain, SecurityEdge, SecurityNode
+
+
+class GraphStore(Protocol):
+    """Persistence contract for project-scoped cross-layer security graphs."""
+
+    def upsert_node(self, node: SecurityNode) -> None:
+        """Insert or update a security node scoped by ``node.project_id``."""
+        ...
+
+    def upsert_edge(self, edge: SecurityEdge) -> None:
+        """Insert or update a directed security edge scoped by ``edge.project_id``."""
+        ...
+
+    def get_node(self, node_id: str, project_id: str = "default") -> SecurityNode | None:
+        """Retrieve a node by ID within ``project_id``, or None if absent."""
+        ...
+
+    def list_nodes(self, project_id: str = "default") -> list[SecurityNode]:
+        """List all nodes belonging to ``project_id``."""
+        ...
+
+    def incoming(self, target_id: str, project_id: str = "default") -> list[SecurityEdge]:
+        """Return all edges pointing into ``target_id`` for backward traversal."""
+        ...
+
+    def outgoing(self, source_id: str, project_id: str = "default") -> list[SecurityEdge]:
+        """Return all edges originating from ``source_id`` for blast-radius analysis."""
+        ...
+
+    def find_backward_paths(
+        self,
+        target_id: str,
+        project_id: str = "default",
+        max_depth: int = 8,
+        min_confidence: float = 0.0,
+    ) -> list[list[str]]:
+        """Trace cycle-free paths ending at ``target_id``, ordered entry -> ... -> target."""
+        ...
+
+    def find_blast_radius(
+        self,
+        anchor_id: str,
+        project_id: str = "default",
+        max_depth: int = 8,
+        min_confidence: float = 0.0,
+    ) -> list[SecurityNode]:
+        """Traverse outgoing edges forward from ``anchor_id`` to compute downstream reachability."""
+        ...
+
+    def save_chain(self, chain: AttackChain) -> None:
+        """Persist or update an attack chain within ``chain.project_id``."""
+        ...
+
+    def get_chain(self, chain_id: str, project_id: str = "default") -> AttackChain | None:
+        """Retrieve an attack chain by ID within ``project_id``."""
+        ...
+
+    def list_chains(self, project_id: str = "default") -> list[AttackChain]:
+        """List all attack chains recorded under ``project_id``."""
+        ...
+
+
+class EntityAligner(Protocol):
+    """Contract for deterministic and LLM-assisted cross-layer entity resolution."""
+
+    def align(self, store: GraphStore, project_id: str = "default") -> list[SecurityEdge]:
+        """Discover and persist cross-layer edges with provenance and confidence."""
+        ...
 
 
 class SecurityGraph:
-    """In-memory prototype graph supporting cross-layer node and edge indexing."""
+    """In-memory ``GraphStore`` implementation for unit tests and local tabletop simulations."""
 
     def __init__(self) -> None:
         self.nodes: dict[str, SecurityNode] = {}
         self.edges: list[SecurityEdge] = []
+        self._nodes_by_project: dict[str, dict[str, SecurityNode]] = {}
+        self._edges_by_project: dict[str, list[SecurityEdge]] = {}
+        self._chains_by_project: dict[str, dict[str, AttackChain]] = {}
 
     def add_node(self, node: SecurityNode) -> None:
         """Register or update a node in the security graph."""
-        self.nodes[node.node_id] = node
+        self.upsert_node(node)
 
     def add_edge(self, edge: SecurityEdge) -> None:
         """Register a directed relationship between two nodes."""
+        self.upsert_edge(edge)
+
+    def upsert_node(self, node: SecurityNode) -> None:
+        """Insert or update a security node scoped by ``node.project_id``."""
+        project_nodes = self._nodes_by_project.setdefault(node.project_id, {})
+        project_nodes[node.node_id] = node
+        if node.project_id == "default" or node.node_id not in self.nodes:
+            self.nodes[node.node_id] = node
+
+    def upsert_edge(self, edge: SecurityEdge) -> None:
+        """Insert or update a directed security edge scoped by ``edge.project_id``."""
+        project_edges = self._edges_by_project.setdefault(edge.project_id, [])
+        rel_value = edge.relation.value if hasattr(edge.relation, "value") else str(edge.relation)
+        for idx, existing in enumerate(project_edges):
+            existing_rel = (
+                existing.relation.value
+                if hasattr(existing.relation, "value")
+                else str(existing.relation)
+            )
+            if (
+                existing.source_id == edge.source_id
+                and existing.target_id == edge.target_id
+                and existing_rel == rel_value
+            ):
+                project_edges[idx] = edge
+                self._sync_flat_edges()
+                return
+        project_edges.append(edge)
         self.edges.append(edge)
 
-    def incoming(self, target_id: str) -> list[SecurityEdge]:
-        """Return all edges pointing into ``target_id`` for backward traversal."""
-        return [edge for edge in self.edges if edge.target_id == target_id]
+    def _sync_flat_edges(self) -> None:
+        self.edges = [
+            edge
+            for edges in self._edges_by_project.values()
+            for edge in edges
+        ]
 
-    def outgoing(self, source_id: str) -> list[SecurityEdge]:
-        """Return all edges originating from ``source_id`` for blast-radius analysis."""
-        return [edge for edge in self.edges if edge.source_id == source_id]
+    def get_node(self, node_id: str, project_id: str = "default") -> SecurityNode | None:
+        """Retrieve a node by ID within ``project_id``, or None if absent."""
+        return self._nodes_by_project.get(project_id, {}).get(node_id)
+
+    def list_nodes(self, project_id: str = "default") -> list[SecurityNode]:
+        """List all nodes belonging to ``project_id``."""
+        return list(self._nodes_by_project.get(project_id, {}).values())
+
+    def incoming(self, target_id: str, project_id: str = "default") -> list[SecurityEdge]:
+        """Return all edges pointing into ``target_id`` within ``project_id``."""
+        return [
+            edge
+            for edge in self._edges_by_project.get(project_id, [])
+            if edge.target_id == target_id
+        ]
+
+    def outgoing(self, source_id: str, project_id: str = "default") -> list[SecurityEdge]:
+        """Return all edges originating from ``source_id`` within ``project_id``."""
+        return [
+            edge
+            for edge in self._edges_by_project.get(project_id, [])
+            if edge.source_id == source_id
+        ]
+
+    def find_backward_paths(
+        self,
+        target_id: str,
+        project_id: str = "default",
+        max_depth: int = 8,
+        min_confidence: float = 0.0,
+    ) -> list[list[str]]:
+        """Trace cycle-free paths ending at ``target_id``, ordered entry -> ... -> target."""
+        if self.get_node(target_id, project_id=project_id) is None:
+            return []
+
+        results: list[list[str]] = []
+
+        def _dfs(current_id: str, reverse_path: list[str], depth: int) -> None:
+            incoming_edges = [
+                edge
+                for edge in self.incoming(current_id, project_id=project_id)
+                if edge.confidence >= min_confidence and edge.source_id not in reverse_path
+            ]
+            if not incoming_edges or depth >= max_depth:
+                if len(reverse_path) > 1:
+                    results.append(list(reversed(reverse_path)))
+                return
+
+            extended = False
+            for edge in incoming_edges:
+                extended = True
+                _dfs(edge.source_id, [*reverse_path, edge.source_id], depth + 1)
+            if not extended and len(reverse_path) > 1:
+                results.append(list(reversed(reverse_path)))
+
+        _dfs(target_id, [target_id], 0)
+        return results
+
+    def find_blast_radius(
+        self,
+        anchor_id: str,
+        project_id: str = "default",
+        max_depth: int = 8,
+        min_confidence: float = 0.0,
+    ) -> list[SecurityNode]:
+        """Traverse outgoing edges forward from ``anchor_id`` to compute downstream reachability."""
+        if self.get_node(anchor_id, project_id=project_id) is None:
+            return []
+
+        visited: set[str] = {anchor_id}
+        reachable: list[SecurityNode] = []
+        queue: deque[tuple[str, int]] = deque([(anchor_id, 0)])
+
+        while queue:
+            current_id, depth = queue.popleft()
+            if depth >= max_depth:
+                continue
+            for edge in self.outgoing(current_id, project_id=project_id):
+                if edge.confidence < min_confidence or edge.target_id in visited:
+                    continue
+                visited.add(edge.target_id)
+                node = self.get_node(edge.target_id, project_id=project_id)
+                if node is not None:
+                    reachable.append(node)
+                queue.append((edge.target_id, depth + 1))
+
+        return reachable
+
+    def save_chain(self, chain: AttackChain) -> None:
+        """Persist or update an attack chain within ``chain.project_id``."""
+        project_chains = self._chains_by_project.setdefault(chain.project_id, {})
+        project_chains[chain.chain_id] = chain
+
+    def get_chain(self, chain_id: str, project_id: str = "default") -> AttackChain | None:
+        """Retrieve an attack chain by ID within ``project_id``."""
+        return self._chains_by_project.get(project_id, {}).get(chain_id)
+
+    def list_chains(self, project_id: str = "default") -> list[AttackChain]:
+        """List all attack chains recorded under ``project_id``."""
+        return list(self._chains_by_project.get(project_id, {}).values())
+
+
+from wallfacer.graph.aligner import DeterministicEntityAligner, find_unaligned_nodes  # noqa: E402
+from wallfacer.graph.llm_aligner import LLMEntityAligner, apply_manual_override  # noqa: E402
+from wallfacer.graph.neo4j_store import Neo4jGraphStore  # noqa: E402
+
+__all__ = [
+    "DeterministicEntityAligner",
+    "EntityAligner",
+    "GraphStore",
+    "LLMEntityAligner",
+    "Neo4jGraphStore",
+    "SecurityGraph",
+    "apply_manual_override",
+    "find_unaligned_nodes",
+]
