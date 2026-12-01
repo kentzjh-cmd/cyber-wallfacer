@@ -158,6 +158,14 @@ from wallfacer.agentcore.config_tools import (  # noqa: E402
 )
 from wallfacer.agentcore.harness import AgentHarness, AgentRunResult  # noqa: E402
 from wallfacer.agentcore.llm import OpenAICompatibleClient, ScriptedLLMClient  # noqa: E402
+from wallfacer.agentcore.strategist_tools import (  # noqa: E402
+    CancelChainTasksTool,
+    CollaborationBlackboardProtocol,
+    DispatchVerificationTaskTool,
+    ExpandChainAnchorTool,
+    RecordVerifiedGateVerdictTool,
+    build_strategist_tools,
+)
 from wallfacer.agentcore.tools import (  # noqa: E402
     CodeAuditSessionState,
     FindCallersTool,
@@ -183,7 +191,11 @@ __all__ = [
     "AgentHarness",
     "AgentRunResult",
     "AgentTool",
+    "CancelChainTasksTool",
     "CodeAuditSessionState",
+    "CollaborationBlackboardProtocol",
+    "DispatchVerificationTaskTool",
+    "ExpandChainAnchorTool",
     "FindCallersTool",
     "FindConfigReferencesTool",
     "GetBackwardPathsTool",
@@ -200,6 +212,7 @@ __all__ = [
     "RecordCodeFindingTool",
     "RecordConfigFindingTool",
     "RecordGateVerdictTool",
+    "RecordVerifiedGateVerdictTool",
     "Redactor",
     "RegexRedactor",
     "ReplayInSandboxTool",
@@ -210,6 +223,7 @@ __all__ = [
     "ToolInputError",
     "build_code_audit_tools",
     "build_config_recon_tools",
+    "build_strategist_tools",
     "build_wallbreaker_tools",
     "enforce_verdict_evidence",
 ]

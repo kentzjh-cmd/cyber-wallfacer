@@ -14,8 +14,10 @@ from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.collectors import default_connector_registry
 from wallfacer.deduction import (
+    AsyncCollaborationCoordinator,
     CodeAuditAgent,
     CodeAuditReport,
+    CollaborationReport,
     WallbreakerAgentEngine,
     WallbreakerDeductionEngine,
     resolve_workspace_code_roots,
@@ -33,6 +35,7 @@ from wallfacer.graph import (
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
+    CollaborationBudget,
     ConnectorMode,
     ControlLayer,
     DataSourceConfig,
@@ -260,21 +263,36 @@ def _render_audit_report(
     )
 
 
+def _serialize_collaboration_report(report: CollaborationReport) -> dict[str, Any]:
+    return {
+        "tasks_count": len(report.tasks),
+        "observations_count": len(report.observations),
+        "cancelled_task_ids": list(report.cancelled_task_ids),
+        "rounds_by_gate": dict(report.rounds_by_gate),
+        "budget_exhausted_reason": report.budget_exhausted_reason,
+        "errors": list(report.errors),
+    }
+
+
 def _render_report(
     status: WorkspaceStatus,
     chains: list[AttackChain],
     fmt: str,
     aligned_edges_count: int = 0,
+    collaboration_report: CollaborationReport | None = None,
 ) -> str:
     if fmt == "sarif":
         return json.dumps(chains_to_sarif(status, chains), indent=2, ensure_ascii=False)
     if fmt == "json":
+        payload: dict[str, Any] = {
+            "workspace": _serialize_status(status),
+            "aligned_edges_count": aligned_edges_count,
+            "chains": [_serialize_chain(c) for c in chains],
+        }
+        if collaboration_report is not None:
+            payload["collaboration"] = _serialize_collaboration_report(collaboration_report)
         return json.dumps(
-            {
-                "workspace": _serialize_status(status),
-                "aligned_edges_count": aligned_edges_count,
-                "chains": [_serialize_chain(c) for c in chains],
-            },
+            payload,
             indent=2,
             ensure_ascii=False,
         )
@@ -517,6 +535,13 @@ def _build_parser() -> argparse.ArgumentParser:
     ded_p.add_argument("--workspace", required=True)
     ded_p.add_argument("--target", default=None, help="Optional CODE_SINK node_id")
     ded_p.add_argument("--use-llm", action="store_true", help="Use WallbreakerAgentEngine on uncertain chains")
+    ded_p.add_argument(
+        "--collaborate",
+        action="store_true",
+        help="Use async dual-agent blackboard collaboration (ThreatStrategistAgent <-> VerificationExecutorAgent)",
+    )
+    ded_p.add_argument("--max-rounds", type=int, default=3, help="Max Strategist-Verifier rounds per gate")
+    ded_p.add_argument("--max-concurrency", type=int, default=4, help="Max concurrent sandbox verifications")
     ded_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
     ded_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
     ded_p.add_argument("--format", choices=("text", "json", "markdown", "sarif"), default="text")
@@ -526,6 +551,14 @@ def _build_parser() -> argparse.ArgumentParser:
     ver_p = sub.add_parser("verify", help="Verify exploitable candidates in local rule sandbox")
     ver_p.add_argument("--workspace", required=True)
     ver_p.add_argument("--chain", default=None, help="Optional chain_id filter")
+    ver_p.add_argument("--use-llm", action="store_true", help="Enable LLM ThreatStrategistAgent when --collaborate is set")
+    ver_p.add_argument(
+        "--collaborate",
+        action="store_true",
+        help="Use async dual-agent blackboard collaboration for sandbox verification",
+    )
+    ver_p.add_argument("--max-rounds", type=int, default=3, help="Max Strategist-Verifier rounds per gate")
+    ver_p.add_argument("--max-concurrency", type=int, default=4, help="Max concurrent sandbox verifications")
     ver_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
     ver_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
     ver_p.add_argument("--format", choices=("text", "json", "markdown", "sarif"), default="text")
@@ -563,6 +596,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Use single-turn LLMEntityAligner fast path when --use-llm is set without --recon-config",
     )
     run_p.add_argument("--use-llm", action="store_true", help="Use ConfigReconAgent and WallbreakerAgentEngine")
+    run_p.add_argument(
+        "--collaborate",
+        action="store_true",
+        help="Use async dual-agent blackboard collaboration (ThreatStrategistAgent <-> VerificationExecutorAgent)",
+    )
+    run_p.add_argument("--max-rounds", type=int, default=3, help="Max Strategist-Verifier rounds per gate")
+    run_p.add_argument("--max-concurrency", type=int, default=4, help="Max concurrent sandbox verifications")
     run_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
     run_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
     run_p.add_argument("--format", choices=("text", "json", "markdown", "sarif"), default="text")
@@ -883,8 +923,27 @@ def main(argv: Sequence[str] | None = None) -> int:
                     )
 
             target_arg = getattr(args, "target", None)
+            use_collaborate = bool(getattr(args, "collaborate", False))
+            collab_report: CollaborationReport | None = None
+            collab_budget = CollaborationBudget(
+                max_rounds_per_gate=max(1, int(getattr(args, "max_rounds", 3))),
+                max_concurrent_verifications=max(1, int(getattr(args, "max_concurrency", 4))),
+            )
+
             if args.command in ("deduce", "run") or args.store == "memory":
-                if llm_client is not None and args.command in ("deduce", "run"):
+                if use_collaborate and args.command in ("deduce", "run"):
+                    collab_report = AsyncCollaborationCoordinator(
+                        store=store,
+                        project_id=ws.project_id,
+                        sandbox=LocalRuleSandbox(store, project_id=ws.project_id),
+                        llm_client=llm_client,
+                        workspace_root=ws.root_dir,
+                        allowed_roots=code_roots,
+                        budget=collab_budget,
+                    ).run_sync(anchor_node_id=target_arg)
+                    chains = list(collab_report.chains)
+                    agent_runs.update(collab_report.agent_runs)
+                elif llm_client is not None and args.command in ("deduce", "run"):
                     agent_engine = WallbreakerAgentEngine(
                         llm_client=llm_client,
                         sandbox=LocalRuleSandbox(store, project_id=ws.project_id),
@@ -909,7 +968,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                 chains = store.list_chains(project_id=ws.project_id)
 
             if args.command == "verify":
-                chains = _verify_chains(store, ws.project_id, chains, chain_id=args.chain)
+                if use_collaborate:
+                    selected = [
+                        c for c in chains if args.chain is None or c.chain_id == args.chain
+                    ]
+                    collab_report = AsyncCollaborationCoordinator(
+                        store=store,
+                        project_id=ws.project_id,
+                        sandbox=LocalRuleSandbox(store, project_id=ws.project_id),
+                        llm_client=llm_client,
+                        workspace_root=ws.root_dir,
+                        allowed_roots=code_roots,
+                        budget=collab_budget,
+                    ).run_sync(initial_chains=selected)
+                    chains = list(collab_report.chains)
+                    agent_runs.update(collab_report.agent_runs)
+                else:
+                    chains = _verify_chains(store, ws.project_id, chains, chain_id=args.chain)
             elif args.command == "close":
                 if args.apply_sandbox:
                     _verify_chains(store, ws.project_id, chains, chain_id=args.chain)
@@ -921,7 +996,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     apply_sandbox=args.apply_sandbox,
                 )
             elif args.command == "run":
-                if args.verify or args.close:
+                if (args.verify or args.close) and not use_collaborate:
                     _verify_chains(store, ws.project_id, chains)
                 if args.close:
                     _close_chains(store, ws.project_id, chains, apply_sandbox=True)
@@ -935,7 +1010,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                     agent_runs=agent_runs,
                     runs_dir=getattr(args, "runs_dir", None),
                 )
-            print(_render_report(status, chains, args.format, aligned_edges_count=len(aligned_edges)))
+            print(
+                _render_report(
+                    status,
+                    chains,
+                    args.format,
+                    aligned_edges_count=len(aligned_edges),
+                    collaboration_report=collab_report,
+                )
+            )
             return 0
         finally:
             if should_close and hasattr(store, "close"):

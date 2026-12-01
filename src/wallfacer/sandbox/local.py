@@ -12,14 +12,18 @@ from wallfacer.models import (
     AttackChain,
     ControlGate,
     Evidence,
+    ExecutionObservation,
+    ExploitHypothesis,
     GateVerdict,
     NodeType,
+    ObservationOutcome,
     ProofOfClosureResult,
     RelationType,
     RemediationOption,
     SandboxReplayResult,
     SecurityNode,
     VerificationLevel,
+    VerificationTask,
     WorkspaceConfig,
 )
 
@@ -121,9 +125,56 @@ class LocalRuleSandbox:
 
     def replay_chain(self, chain: AttackChain) -> SandboxReplayResult:
         """Evaluate WAF rules, parser transforms, and applied sandbox patches for ``chain``."""
-        entry_point = chain.exploit_hypothesis.entry_point if chain.exploit_hypothesis else "/"
-        vuln_type = chain.exploit_hypothesis.vuln_type if chain.exploit_hypothesis else "SQLi"
-        payload = chain.exploit_hypothesis.minimal_payload if chain.exploit_hypothesis else ""
+        return self._replay_with_hypothesis(chain, chain.exploit_hypothesis)
+
+    def replay_task(self, chain: AttackChain, task: VerificationTask) -> ExecutionObservation:
+        """Execute a task-scoped probe without mutating ``chain.exploit_hypothesis``."""
+        active_hypothesis = task.hypothesis or chain.exploit_hypothesis
+        gate_id_override = task.gate_id or "gate-p3-waf"
+        replay = self._replay_with_hypothesis(
+            chain,
+            active_hypothesis,
+            gate_id_override=gate_id_override,
+        )
+        outcome = (
+            ObservationOutcome.BLOCKED
+            if (replay.waf_blocked or not replay.sink_triggered)
+            else ObservationOutcome.TRIGGERED
+        )
+        entry_point = active_hypothesis.entry_point if active_hypothesis else "/"
+        vuln_type = active_hypothesis.vuln_type if active_hypothesis else "SQLi"
+        payload = active_hypothesis.minimal_payload if active_hypothesis else ""
+        return ExecutionObservation(
+            task_id=task.task_id,
+            chain_id=chain.chain_id,
+            gate_id=gate_id_override,
+            outcome=outcome,
+            replay_result=replay,
+            runtime_artifacts={
+                "http_status": replay.http_status,
+                "matched_rule_ids": list(replay.matched_rule_ids),
+                "waf_blocked": replay.waf_blocked,
+                "sink_triggered": replay.sink_triggered,
+                "entry_point": entry_point,
+                "vuln_type": vuln_type,
+                "payload_tested": payload,
+            },
+            evidences=replay.evidences,
+            round_index=task.round_index,
+            project_id=self._project_id,
+        )
+
+    def _replay_with_hypothesis(
+        self,
+        chain: AttackChain,
+        hypothesis: ExploitHypothesis | None,
+        gate_id_override: str | None = None,
+    ) -> SandboxReplayResult:
+        """Evaluate WAF rules, parser transforms, and overlays using an explicit hypothesis."""
+        entry_point = hypothesis.entry_point if hypothesis else "/"
+        vuln_type = hypothesis.vuln_type if hypothesis else "SQLi"
+        payload = hypothesis.minimal_payload if hypothesis else ""
+        target_gate_id = gate_id_override or "gate-p3-waf"
         overlays = self._chain_overlays.get(chain.chain_id, [])
 
         # 1. Check virtual WAF patch overlay applied in sandbox
@@ -132,7 +183,7 @@ class LocalRuleSandbox:
                 normalized = _decode_payload_variants(payload)
                 return SandboxReplayResult(
                     chain_id=chain.chain_id,
-                    gate_id="gate-p3-waf",
+                    gate_id=target_gate_id,
                     waf_blocked=True,
                     sink_triggered=False,
                     http_status=403,
@@ -161,7 +212,7 @@ class LocalRuleSandbox:
                 http_status = 403 if rem.action_type in ("sg_tighten", "code_patch") else 200
                 return SandboxReplayResult(
                     chain_id=chain.chain_id,
-                    gate_id=f"gate-closure-{rem.action_type}",
+                    gate_id=gate_id_override or f"gate-closure-{rem.action_type}",
                     waf_blocked=False,
                     sink_triggered=False,
                     http_status=http_status,
@@ -185,7 +236,7 @@ class LocalRuleSandbox:
         if not waf_policies:
             return SandboxReplayResult(
                 chain_id=chain.chain_id,
-                gate_id="gate-p3-waf",
+                gate_id=target_gate_id,
                 waf_blocked=False,
                 sink_triggered=True,
                 http_status=200,
@@ -204,7 +255,7 @@ class LocalRuleSandbox:
         if mode != "block":
             return SandboxReplayResult(
                 chain_id=chain.chain_id,
-                gate_id="gate-p3-waf",
+                gate_id=target_gate_id,
                 waf_blocked=False,
                 sink_triggered=True,
                 http_status=200,
@@ -245,7 +296,7 @@ class LocalRuleSandbox:
                 rule_id = str(rule.attributes.get("rule_id", rule.node_id))
                 return SandboxReplayResult(
                     chain_id=chain.chain_id,
-                    gate_id="gate-p3-waf",
+                    gate_id=target_gate_id,
                     waf_blocked=True,
                     sink_triggered=False,
                     http_status=403,
@@ -262,7 +313,7 @@ class LocalRuleSandbox:
         rule_ids = [str(r.attributes.get("rule_id", r.node_id)) for r in matching_rules]
         return SandboxReplayResult(
             chain_id=chain.chain_id,
-            gate_id="gate-p3-waf",
+            gate_id=target_gate_id,
             waf_blocked=False,
             sink_triggered=True,
             http_status=200,

@@ -202,7 +202,22 @@ flowchart LR
 | **`RegexRedactor` (`Redactor`)** | 入模前自动脱敏中间件 | 拦截 AWS `AKIA*`、Aliyun `LTAI*`、Bearer JWT、私钥块与 `password/secret/token=` 字段，并强制拦截敏感 `.env*` 文件读取 |
 | **`AgentBudget`** | 资源熔断边界 | 强制 `max_steps`、`max_tool_calls`、`max_tokens` 上限，超限抛出 `AgentGuardrailError` |
 | **`enforce_verdict_evidence`** | 结论证据门禁 | 无 `Evidence` 禁止将控制门标记为 `BLOCKED`/`BYPASSED`；WAF 层禁止纯 `LLM_DEDUCED` 结论 |
-| **受控工具集（分阶段授权）** | 1. **破壁核验（10 工具）**：`query_graph` / `get_backward_paths` / `get_blast_radius` / `list_workspace_files` / `search_code` / `read_code_context` / `find_callers` / `inspect_waf_rules` / `replay_in_sandbox` / `record_gate_verdict`<br>2. **源码审查（7 工具）**：`list_workspace_files` / `search_code` / `read_code_context` / `find_callers` / `query_graph` / `get_backward_paths` / `record_code_finding`<br>3. **配置摸排（v0.3 规划）**：共用文件检索/图谱只读工具 + `inspect_config_section` / `find_config_references` / `record_alignment_edge` / `record_config_finding` | 所有工具入参/出参均经 `ToolCallRecord` 审计落盘，写入型工具均强制磁盘位置与图谱引用双校验 |
+| **受控工具集（分阶段授权）** | 1. **破壁核验（11 工具）**：`query_graph` / `get_backward_paths` / `get_blast_radius` / `list_workspace_files` / `get_file_outline` / `search_code` / `read_code_context` / `find_callers` / `inspect_waf_rules` / `replay_in_sandbox` / `record_gate_verdict`<br>2. **源码审查（9 工具）**：`list_workspace_files` / `get_file_outline` / `search_code` / `read_code_context` / `find_callers` / `query_graph` / `get_backward_paths` / `record_code_finding` / `review_ast_finding`<br>3. **配置摸排**：共用文件检索/图谱只读工具 + `inspect_config_section` / `find_config_references` / `record_alignment_edge` / `record_config_finding`<br>4. **异步威胁规划（13 工具，`ThreatStrategistAgent`）**：9 个只读白盒检查工具 + `dispatch_verification_task` / `cancel_chain_tasks` / `record_verified_gate_verdict` / `expand_chain_anchor`（严格禁用 `replay_in_sandbox`） | 所有工具入参/出参均经 `ToolCallRecord` 审计落盘，写入型工具均强制磁盘位置与图谱/回执实证双校验 |
+
+### 5.4 共享黑板 + 双 Agent 异步协作推演（`ThreatStrategistAgent` ↔ `VerificationExecutorAgent`）
+
+为解决单向管道（分析完再一次性验证）在真实攻防中的失真与延迟瓶颈，[`src/wallfacer/deduction/collaboration.py`](../src/wallfacer/deduction/collaboration.py) 在保留单向权限隔离的前提下，引入了基于 `asyncio` 与线程安全 **`CollaborationBlackboard`** 的双向异步协作机制（兼容 `--collaborate` CLI 与 `/collaborate` Web 接口）：
+
+1. **职责与权限严格隔离**：
+   - **`ThreatStrategistAgent`**（威胁分析与规划 Agent）：拥有全量白盒只读视角（图谱、源码、WAF/IaC 配置），**无任何沙箱或网络执行工具**；负责初始 P1→P3 任务拆解、消费运行时回执并修正后续轮次假设，以及在发现横向/跳板信号时调用 `expand_chain_anchor` 动态扩链。
+   - **`VerificationExecutorAgent`**（沙箱执行与验证 Agent）：**零 LLM、零工作区文件或图谱写权限**，仅持有隔离沙箱 `VerificationSandbox`；按 `VerificationTask` 并发执行确定性重放（含瞬态网络/容器超时本地静默重试 `max_local_retries`），输出带精确运行时工件（`http_status`、`matched_rule_ids`、`evidences`）的 `ExecutionObservation`。
+2. **异步契约与实时协调（`AsyncCollaborationCoordinator`）**：
+   - 基于 [`VerificationTask`](../src/wallfacer/models.py) ↔ [`ExecutionObservation`](../src/wallfacer/models.py) 强类型契约与 `asyncio.wait(..., FIRST_COMPLETED)` 驱动；支持多链并发沙箱验证，同时在部分沙箱仍在执行期间即异步唤醒 `ThreatStrategistAgent` 消化早期回执。
+3. **P1→P2→P3 异步早剪枝取消**：
+   - 任务队列按 `KillChainStage.default_priority`（P1 → P2 → P3）调度；一旦某条链的 P1/P2 门控被确认为 `BLOCKED`，黑板自动取消该链尚未执行或正在飞行的低优先级任务，并丢弃迟到回执。
+4. **防乒乓硬预算与确定性证据门禁**：
+   - [`CollaborationBudget`](../src/wallfacer/models.py) 强制 `max_rounds_per_gate`、`max_total_tasks`、`max_concurrent_verifications`、`max_consecutive_inconclusive` 与 `max_wall_clock_seconds`。
+   - `record_verified_gate_verdict` 禁止 `ThreatStrategistAgent` 凭空伪造 `sandbox_confirmed` 结论，必须有对应 `ExecutionObservation` 的 `TRIGGERED`/`BLOCKED` 实证背书，并经 `enforce_verdict_evidence` 持久化至 `GraphStore`。
 
 ---
 
@@ -236,7 +251,7 @@ flowchart LR
 ### 已交付基线（v0.1.0 ~ v0.3.0-dev）
 - **Workspace 与统一图谱层**：完成 `LocalWorkspaceManager`（`.env.local` 凭据隔离）、`(layer, provider)` 多厂商 `CollectorRegistry` + `ConnectorSpec` 目录、自建代理 `NginxProxyCollector`、声明式 `DeploymentBinding` 串联、5 类只读离线采集器、`Neo4jGraphStore`（Neo4j 5 Community CI 验证）与跨云作用域隔离的 `DeterministicEntityAligner`。
 - **双轨自主代理底座（`CodeAuditAgent` + `ConfigReconAgent`）**：交付 Python AST 主动 Sink 扫描与多轮 `CodeAuditAgent`、结构化配置段解析与多轮 `ConfigReconAgent`（共享 `AgentHarness`、Read-before-Write 与权威边保护门禁），以及 CLI `audit`/`align`/`source catalog`/`binding` 与 Web 工作台集成。
-- **Kill Chain 逆推与闭环工程化**：交付 P1→P2→P3 确定性剪枝、`WallbreakerAgentEngine`、`LocalRuleSandbox`、`MinimalCostClosurePlanner`、SARIF 2.1.0 导出及 `runs/` 全量脱敏审计包。
+- **Kill Chain 逆推与闭环工程化**：交付 P1→P2→P3 确定性剪枝、`WallbreakerAgentEngine`、**共享黑板 + 异步双 Agent 协作引擎（`AsyncCollaborationCoordinator` / `ThreatStrategistAgent` ↔ `VerificationExecutorAgent`）**、`LocalRuleSandbox`、`MinimalCostClosurePlanner`、SARIF 2.1.0 导出及 `runs/` 全量脱敏审计包。
 
 ### 下一阶段核心演进（v0.3.0 收尾）
 - **Neo4j 一等证据图谱化模型**：将 `AttackChain -> TARGETS -> SecurityNode`、`AttackChain -> HAS_GATE -> ControlGate -> SUPPORTED_BY -> Evidence` 物化为一等图节点与关系，支持原生 Cypher 证据反查。
