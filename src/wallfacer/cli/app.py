@@ -12,7 +12,12 @@ from typing import Any
 from wallfacer.agentcore import AgentRunResult, OpenAICompatibleClient
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.closure import MinimalCostClosurePlanner
-from wallfacer.deduction import WallbreakerAgentEngine, WallbreakerDeductionEngine
+from wallfacer.deduction import (
+    CodeAuditAgent,
+    CodeAuditReport,
+    WallbreakerAgentEngine,
+    WallbreakerDeductionEngine,
+)
 from wallfacer.graph import (
     DeterministicEntityAligner,
     GraphStore,
@@ -123,6 +128,51 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
             for ev in chain.closure_evidences
         ],
     }
+
+
+def _serialize_audit_report(report: CodeAuditReport) -> dict[str, Any]:
+    return {
+        "project_id": report.project_id,
+        "audited_endpoints": list(report.audited_endpoints),
+        "discovered_sink_ids": list(report.discovered_sink_ids),
+        "total_sink_count": report.total_sink_count,
+        "linked_call_edges": report.linked_call_edges,
+        "agent_runs_count": len(report.agent_runs),
+    }
+
+
+def _render_audit_report(
+    status: WorkspaceStatus,
+    report: CodeAuditReport,
+    fmt: str,
+) -> str:
+    if fmt == "json":
+        return json.dumps(
+            {
+                "workspace": _serialize_status(status),
+                "audit": _serialize_audit_report(report),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    if fmt == "markdown":
+        lines = [
+            f"# Cyber Wallfacer Code Audit: {status.workspace_name} (`{status.project_id}`)",
+            "",
+            f"- Audited Endpoints: `{list(report.audited_endpoints)}`",
+            f"- Newly Discovered Sinks: `{list(report.discovered_sink_ids)}`",
+            f"- Total Code Sinks: **{report.total_sink_count}** | Endpoint->Sink CALLS Edges: **{report.linked_call_edges}**",
+            f"- Agent Runs Executed: **{len(report.agent_runs)}**",
+        ]
+        return "\n".join(lines)
+    return "\n".join(
+        [
+            f"Workspace: {status.workspace_name} ({status.project_id})",
+            f"Audited Endpoints ({len(report.audited_endpoints)}): {list(report.audited_endpoints)}",
+            f"Discovered Sinks ({len(report.discovered_sink_ids)}): {list(report.discovered_sink_ids)}",
+            f"Total Code Sinks: {report.total_sink_count} | CALLS Edges: {report.linked_call_edges}",
+        ]
+    )
 
 
 def _render_report(
@@ -319,6 +369,22 @@ def _build_parser() -> argparse.ArgumentParser:
     align_p.add_argument("--use-llm", action="store_true", help="Augment alignment with LLMEntityAligner")
     align_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
 
+    # audit
+    aud_p = sub.add_parser("audit", help="Run static AST and optional local-agent code audit")
+    aud_p.add_argument("--workspace", required=True)
+    aud_p.add_argument(
+        "--target-file",
+        action="append",
+        default=[],
+        dest="target_files",
+        help="Optional relative source file path to scope audit (repeatable)",
+    )
+    aud_p.add_argument("--use-llm", action="store_true", help="Use CodeAuditAgent with AgentHarness")
+    aud_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
+    aud_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
+    aud_p.add_argument("--format", choices=("text", "json", "markdown"), default="text")
+    aud_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
+
     # deduce
     ded_p = sub.add_parser("deduce", help="Run Wallbreaker P1->P2->P3 reverse deduction")
     ded_p.add_argument("--workspace", required=True)
@@ -354,6 +420,11 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--target", default=None, help="Optional CODE_SINK node_id")
     run_p.add_argument("--verify", action="store_true", help="Run sandbox verification after deduction")
     run_p.add_argument("--close", action="store_true", help="Plan and verify minimal-cost closure")
+    run_p.add_argument(
+        "--audit-code",
+        action="store_true",
+        help="Run CodeAuditAgent before entity alignment and deduction",
+    )
     run_p.add_argument("--use-llm", action="store_true", help="Use LLM alignment and WallbreakerAgentEngine")
     run_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
     run_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
@@ -437,7 +508,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if should_close and hasattr(store, "close"):
                     store.close()  # type: ignore[attr-defined]
 
-    if args.command in ("align", "deduce", "verify", "close", "run"):
+    if args.command in ("align", "audit", "deduce", "verify", "close", "run"):
         ws = manager.load_workspace(args.workspace)
         llm_client: OpenAICompatibleClient | None = None
         if getattr(args, "use_llm", False):
@@ -451,10 +522,39 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             aligner = DeterministicEntityAligner()
             aligned_edges = []
+            agent_runs: dict[str, AgentRunResult] = {}
+
             if args.store == "memory" or args.command == "run":
                 manager.sync_sources(ws, store=store, persist=(args.store == "neo4j"))
-                aligned_edges = aligner.align(store, project_id=ws.project_id)
-            elif args.command == "align":
+
+            if args.command == "audit":
+                audit_report = CodeAuditAgent(
+                    llm_client=llm_client,
+                    workspace_root=ws.root_dir,
+                ).audit(store, project_id=ws.project_id, target_files=args.target_files)
+                agent_runs.update(audit_report.agent_runs)
+                if audit_report.discovered_sink_ids:
+                    aligner.align(store, project_id=ws.project_id)
+                status = manager.get_status(ws, store=store)
+                if getattr(args, "save_run", False):
+                    save_run_audit(
+                        ws.root_dir,
+                        status=status,
+                        chains=store.list_chains(project_id=ws.project_id),
+                        agent_runs=agent_runs,
+                        runs_dir=getattr(args, "runs_dir", None),
+                    )
+                print(_render_audit_report(status, audit_report, args.format))
+                return 0
+
+            if args.command == "run" and getattr(args, "audit_code", False):
+                audit_report = CodeAuditAgent(
+                    llm_client=llm_client,
+                    workspace_root=ws.root_dir,
+                ).audit(store, project_id=ws.project_id)
+                agent_runs.update(audit_report.agent_runs)
+
+            if args.store == "memory" or args.command in ("align", "run"):
                 aligned_edges = aligner.align(store, project_id=ws.project_id)
 
             if llm_client is not None and args.command in ("align", "run"):
@@ -475,7 +575,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 0
 
             target_arg = getattr(args, "target", None)
-            agent_runs: dict[str, AgentRunResult] = {}
             if args.command in ("deduce", "run") or args.store == "memory":
                 if llm_client is not None and args.command in ("deduce", "run"):
                     agent_engine = WallbreakerAgentEngine(
@@ -489,7 +588,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         anchor_node_id=target_arg,
                     )
                     chains = list(report.chains)
-                    agent_runs = report.agent_runs
+                    agent_runs.update(report.agent_runs)
                 else:
                     engine = WallbreakerDeductionEngine()
                     chains = (

@@ -21,6 +21,7 @@ WEB_API_ROUTES: tuple[tuple[str, str, str], ...] = (
     ("POST", "/api/workspaces/{project_id}/sources", "Register or update a data source configuration"),
     ("POST", "/api/workspaces/{project_id}/sources/check", "Test read-only connectivity or snapshot readability"),
     ("POST", "/api/workspaces/{project_id}/sync", "Synchronize sources into the persistent graph store"),
+    ("POST", "/api/workspaces/{project_id}/audit", "Run source-code AST and local-agent code audit"),
     ("POST", "/api/workspaces/{project_id}/deduce", "Trigger P1->P2->P3 Wallbreaker deduction"),
     ("POST", "/api/workspaces/{project_id}/verify", "Trigger dual-container sandbox verification"),
     ("POST", "/api/workspaces/{project_id}/close", "Plan remediations and run sandbox proof-of-closure"),

@@ -10,9 +10,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from wallfacer.agentcore import LLMClient
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.closure import MinimalCostClosurePlanner
-from wallfacer.deduction import WallbreakerDeductionEngine
+from wallfacer.deduction import CodeAuditAgent, WallbreakerDeductionEngine
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph, apply_manual_override
 from wallfacer.models import (
     AttackChain,
@@ -67,6 +68,7 @@ _WORKBENCH_HTML = """<!DOCTYPE html>
       <select id="wsSelect"></select>
       <button class="secondary" onclick="runAction('sources/check')">Check Sources</button>
       <button onclick="runAction('sync')">Sync &amp; Align</button>
+      <button onclick="runAction('audit')">Audit Code</button>
       <button onclick="runAction('deduce')">Deduce (P1→P3)</button>
       <button onclick="runAction('verify')">Verify Sandbox</button>
       <button onclick="runAction('close')">Close &amp; Proof</button>
@@ -322,6 +324,34 @@ class WorkbenchState:
             payload["aligned_edges_count"] = len(aligned)
             return payload
 
+    def audit_code(
+        self,
+        project_id: str,
+        target_files: Sequence[str] | None = None,
+        llm_client: LLMClient | None = None,
+    ) -> dict[str, Any]:
+        """Execute deterministic and optional local-agent code audit on the project workspace."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+            report = CodeAuditAgent(
+                llm_client=llm_client,
+                workspace_root=ws.root_dir,
+            ).audit(self.store, project_id=project_id, target_files=target_files)
+            if report.discovered_sink_ids:
+                self.aligner.align(self.store, project_id=project_id)
+            status = self.manager.get_status(ws, store=self.store)
+            return {
+                "workspace": _serialize_status(status),
+                "audit": {
+                    "project_id": report.project_id,
+                    "audited_endpoints": list(report.audited_endpoints),
+                    "discovered_sink_ids": list(report.discovered_sink_ids),
+                    "total_sink_count": report.total_sink_count,
+                    "linked_call_edges": report.linked_call_edges,
+                    "agent_runs_count": len(report.agent_runs),
+                },
+            }
+
     def deduce(self, project_id: str, target_node_id: str | None = None) -> dict[str, Any]:
         """Execute P1->P2->P3 reverse deduction on the project graph."""
         with self._lock:
@@ -552,6 +582,13 @@ def create_workbench_server(
                         return
                     if action == "sync":
                         self._send_json(200, state.sync(project_id))
+                        return
+                    if action == "audit":
+                        raw_targets = body.get("target_files")
+                        if raw_targets is not None and not isinstance(raw_targets, list):
+                            raise ValueError("'target_files' must be an array of file paths.")
+                        targets = [str(item) for item in raw_targets] if raw_targets else None
+                        self._send_json(200, state.audit_code(project_id, target_files=targets))
                         return
                     if action == "deduce":
                         self._send_json(200, state.deduce(project_id, body.get("target_node_id")))

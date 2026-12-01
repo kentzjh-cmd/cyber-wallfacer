@@ -148,13 +148,18 @@ def enforce_verdict_evidence(gate: ControlGate) -> None:
 from wallfacer.agentcore.harness import AgentHarness, AgentRunResult  # noqa: E402
 from wallfacer.agentcore.llm import OpenAICompatibleClient, ScriptedLLMClient  # noqa: E402
 from wallfacer.agentcore.tools import (  # noqa: E402
+    FindCallersTool,
     GetBackwardPathsTool,
     GetBlastRadiusTool,
     InspectWafRulesTool,
+    ListWorkspaceFilesTool,
     QueryGraphTool,
     ReadCodeContextTool,
+    RecordCodeFindingTool,
     RecordGateVerdictTool,
     ReplayInSandboxTool,
+    SearchCodeTool,
+    build_code_audit_tools,
     build_wallbreaker_tools,
 )
 
@@ -164,19 +169,24 @@ __all__ = [
     "AgentHarness",
     "AgentRunResult",
     "AgentTool",
+    "FindCallersTool",
     "GetBackwardPathsTool",
     "GetBlastRadiusTool",
     "InspectWafRulesTool",
     "LLMClient",
+    "ListWorkspaceFilesTool",
     "OpenAICompatibleClient",
     "QueryGraphTool",
     "ReadCodeContextTool",
+    "RecordCodeFindingTool",
     "RecordGateVerdictTool",
     "Redactor",
     "RegexRedactor",
     "ReplayInSandboxTool",
     "ScriptedLLMClient",
+    "SearchCodeTool",
     "ToolCallRecord",
+    "build_code_audit_tools",
     "build_wallbreaker_tools",
     "enforce_verdict_evidence",
 ]

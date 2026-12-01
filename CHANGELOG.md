@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Upgraded `CodeCollector` (`src/wallfacer/collectors/code.py`) with zero-dependency Python AST sink scanning (SQLi, CMD_INJECTION, SSRF, PATH_TRAVERSAL, CODE_EXEC deduplicated against SARIF), router-level `APIRouter(dependencies=[...])` auth detection, and BFS cross-file call-graph linking (`CODE_ENDPOINT -[:CALLS]-> CODE_SINK`).
+- Added controlled workspace code-audit tools (`ListWorkspaceFilesTool`, `SearchCodeTool`, `FindCallersTool`, `RecordCodeFindingTool`, and `build_code_audit_tools`) with `.env*` secret blocking, redaction, and verified file/line guardrails.
+- Added bounded local `CodeAuditAgent` (`src/wallfacer/deduction/code_audit.py`), CLI `audit` subcommand & `run --audit-code`, and Web workbench `POST /api/workspaces/{project_id}/audit`.
+
 ## [0.2.0] - 2026-12-01
 
 ### Added

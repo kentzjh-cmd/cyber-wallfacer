@@ -21,8 +21,9 @@ from wallfacer.sandbox import VerificationSandbox
 
 _AGENT_SYSTEM_PROMPT = (
     "You are Wallbreaker (破壁人), Cyber Wallfacer's blue-team Kill Chain reverse-deduction agent. "
-    "For chains requiring sandbox verification, inspect WAF rules and code context if needed, "
-    "execute replay_in_sandbox, and persist an evidence-backed verdict via record_gate_verdict. "
+    "For chains requiring sandbox verification, use search_code, find_callers, read_code_context, "
+    "and inspect_waf_rules if needed, execute replay_in_sandbox, and persist an evidence-backed "
+    "verdict via record_gate_verdict. "
     "Never declare a WAF gate BLOCKED or BYPASSED without sandbox or deterministic rule evidence."
 )
 
