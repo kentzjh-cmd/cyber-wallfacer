@@ -30,7 +30,12 @@ from wallfacer.models import (
 )
 from wallfacer.sandbox import LocalRuleSandbox
 from wallfacer.web import WebServerConfig, create_workbench_server
-from wallfacer.workspace import LocalWorkspaceManager, WorkspaceStatus, load_env_local, save_run_audit
+from wallfacer.workspace import (
+    LocalWorkspaceManager,
+    WorkspaceStatus,
+    load_env_local,
+    save_run_audit,
+)
 
 
 def _build_store(store_mode: str, workspace_dir: str) -> tuple[GraphStore, bool]:
