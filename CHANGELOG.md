@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Integrated `WallbreakerAgentEngine` (`src/wallfacer/deduction/agent_engine.py`) combining P1→P3 fast deterministic pruning with bounded `AgentHarness` tool execution on `NEEDS_SANDBOX_CHECK` chains.
+- Added SARIF 2.1.0 report exporter (`src/wallfacer/cli/sarif.py`, `--format sarif` across `deduce`/`verify`/`close`/`run`, and `GET /api/workspaces/{project_id}/sarif`).
+- Added redacted run audit bundle persistence (`save_run_audit` in `src/wallfacer/workspace/runs.py`, `--save-run` / `--runs-dir` CLI options).
+- Added `--use-llm` option on `align`, `deduce`, and `run`, plus `POST /api/workspaces/{project_id}/edges/override` in the Web workbench.
+
 ## [0.1.0] - 2026-12-01
 
 ### Added

@@ -9,9 +9,17 @@ import sys
 from collections.abc import Sequence
 from typing import Any
 
+from wallfacer.agentcore import AgentRunResult, OpenAICompatibleClient
+from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.closure import MinimalCostClosurePlanner
-from wallfacer.deduction.engine import WallbreakerDeductionEngine
-from wallfacer.graph import DeterministicEntityAligner, GraphStore, Neo4jGraphStore, SecurityGraph
+from wallfacer.deduction import WallbreakerAgentEngine, WallbreakerDeductionEngine
+from wallfacer.graph import (
+    DeterministicEntityAligner,
+    GraphStore,
+    LLMEntityAligner,
+    Neo4jGraphStore,
+    SecurityGraph,
+)
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -22,8 +30,7 @@ from wallfacer.models import (
 )
 from wallfacer.sandbox import LocalRuleSandbox
 from wallfacer.web import WebServerConfig, create_workbench_server
-from wallfacer.workspace import WorkspaceStatus
-from wallfacer.workspace.manager import LocalWorkspaceManager, load_env_local
+from wallfacer.workspace import LocalWorkspaceManager, WorkspaceStatus, load_env_local, save_run_audit
 
 
 def _build_store(store_mode: str, workspace_dir: str) -> tuple[GraphStore, bool]:
@@ -39,6 +46,20 @@ def _build_store(store_mode: str, workspace_dir: str) -> tuple[GraphStore, bool]
         store.ensure_constraints()
         return store, True
     return SecurityGraph(), False
+
+
+def _build_llm_client(workspace_dir: str) -> OpenAICompatibleClient:
+    """Resolve OpenAI-compatible LLM credentials from ``.env.local`` or process env."""
+    env_local = load_env_local(workspace_dir)
+    base_url = env_local.get("WALLFACER_LLM_BASE_URL") or os.environ.get("WALLFACER_LLM_BASE_URL", "")
+    model = env_local.get("WALLFACER_LLM_MODEL") or os.environ.get("WALLFACER_LLM_MODEL", "")
+    api_key = env_local.get("WALLFACER_LLM_API_KEY") or os.environ.get("WALLFACER_LLM_API_KEY")
+    if not base_url or not model:
+        raise ValueError(
+            "WALLFACER_LLM_BASE_URL and WALLFACER_LLM_MODEL must be set in .env.local or environment "
+            "when --use-llm is enabled."
+        )
+    return OpenAICompatibleClient(base_url=base_url, model=model, api_key=api_key)
 
 
 def _serialize_status(status: WorkspaceStatus) -> dict[str, Any]:
@@ -105,6 +126,8 @@ def _render_report(
     fmt: str,
     aligned_edges_count: int = 0,
 ) -> str:
+    if fmt == "sarif":
+        return json.dumps(chains_to_sarif(status, chains), indent=2, ensure_ascii=False)
     if fmt == "json":
         return json.dumps(
             {
@@ -288,20 +311,26 @@ def _build_parser() -> argparse.ArgumentParser:
     # align
     align_p = sub.add_parser("align", help="Run cross-layer deterministic entity alignment")
     align_p.add_argument("--workspace", required=True)
+    align_p.add_argument("--use-llm", action="store_true", help="Augment alignment with LLMEntityAligner")
     align_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
 
     # deduce
     ded_p = sub.add_parser("deduce", help="Run Wallbreaker P1->P2->P3 reverse deduction")
     ded_p.add_argument("--workspace", required=True)
     ded_p.add_argument("--target", default=None, help="Optional CODE_SINK node_id")
-    ded_p.add_argument("--format", choices=("text", "json", "markdown"), default="text")
+    ded_p.add_argument("--use-llm", action="store_true", help="Use WallbreakerAgentEngine on uncertain chains")
+    ded_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
+    ded_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
+    ded_p.add_argument("--format", choices=("text", "json", "markdown", "sarif"), default="text")
     ded_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
 
     # verify
     ver_p = sub.add_parser("verify", help="Verify exploitable candidates in local rule sandbox")
     ver_p.add_argument("--workspace", required=True)
     ver_p.add_argument("--chain", default=None, help="Optional chain_id filter")
-    ver_p.add_argument("--format", choices=("text", "json", "markdown"), default="text")
+    ver_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
+    ver_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
+    ver_p.add_argument("--format", choices=("text", "json", "markdown", "sarif"), default="text")
     ver_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
 
     # close
@@ -309,7 +338,9 @@ def _build_parser() -> argparse.ArgumentParser:
     cls_p.add_argument("--workspace", required=True)
     cls_p.add_argument("--chain", default=None, help="Optional chain_id filter")
     cls_p.add_argument("--apply-sandbox", action="store_true", help="Verify closure inside sandbox")
-    cls_p.add_argument("--format", choices=("text", "json", "markdown"), default="text")
+    cls_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
+    cls_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
+    cls_p.add_argument("--format", choices=("text", "json", "markdown", "sarif"), default="text")
     cls_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
 
     # run
@@ -318,7 +349,10 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--target", default=None, help="Optional CODE_SINK node_id")
     run_p.add_argument("--verify", action="store_true", help="Run sandbox verification after deduction")
     run_p.add_argument("--close", action="store_true", help="Plan and verify minimal-cost closure")
-    run_p.add_argument("--format", choices=("text", "json", "markdown"), default="text")
+    run_p.add_argument("--use-llm", action="store_true", help="Use LLM alignment and WallbreakerAgentEngine")
+    run_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
+    run_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
+    run_p.add_argument("--format", choices=("text", "json", "markdown", "sarif"), default="text")
     run_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
 
     # serve
@@ -400,6 +434,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command in ("align", "deduce", "verify", "close", "run"):
         ws = manager.load_workspace(args.workspace)
+        llm_client: OpenAICompatibleClient | None = None
+        if getattr(args, "use_llm", False):
+            try:
+                llm_client = _build_llm_client(ws.root_dir)
+            except ValueError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 2
+
         store, should_close = _build_store(args.store, ws.root_dir)
         try:
             aligner = DeterministicEntityAligner()
@@ -409,6 +451,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 aligned_edges = aligner.align(store, project_id=ws.project_id)
             elif args.command == "align":
                 aligned_edges = aligner.align(store, project_id=ws.project_id)
+
+            if llm_client is not None and args.command in ("align", "run"):
+                aligned_edges.extend(LLMEntityAligner(llm_client).align(store, project_id=ws.project_id))
 
             if args.command == "align":
                 status = manager.get_status(ws, store=store)
@@ -424,14 +469,29 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 return 0
 
-            engine = WallbreakerDeductionEngine()
             target_arg = getattr(args, "target", None)
+            agent_runs: dict[str, AgentRunResult] = {}
             if args.command in ("deduce", "run") or args.store == "memory":
-                chains = (
-                    engine.deduce_chains(store, target_arg, project_id=ws.project_id)
-                    if target_arg
-                    else engine.deduce_all_sinks(store, project_id=ws.project_id)
-                )
+                if llm_client is not None and args.command in ("deduce", "run"):
+                    agent_engine = WallbreakerAgentEngine(
+                        llm_client=llm_client,
+                        sandbox=LocalRuleSandbox(store, project_id=ws.project_id),
+                        workspace_root=ws.root_dir,
+                    )
+                    report = agent_engine.deduce_with_report(
+                        store,
+                        project_id=ws.project_id,
+                        anchor_node_id=target_arg,
+                    )
+                    chains = list(report.chains)
+                    agent_runs = report.agent_runs
+                else:
+                    engine = WallbreakerDeductionEngine()
+                    chains = (
+                        engine.deduce_chains(store, target_arg, project_id=ws.project_id)
+                        if target_arg
+                        else engine.deduce_all_sinks(store, project_id=ws.project_id)
+                    )
             else:
                 chains = store.list_chains(project_id=ws.project_id)
 
@@ -454,6 +514,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                     _close_chains(store, ws.project_id, chains, apply_sandbox=True)
 
             status = manager.get_status(ws, store=store)
+            if getattr(args, "save_run", False):
+                save_run_audit(
+                    ws.root_dir,
+                    status=status,
+                    chains=chains,
+                    agent_runs=agent_runs,
+                    runs_dir=getattr(args, "runs_dir", None),
+                )
             print(_render_report(status, chains, args.format, aligned_edges_count=len(aligned_edges)))
             return 0
         finally:

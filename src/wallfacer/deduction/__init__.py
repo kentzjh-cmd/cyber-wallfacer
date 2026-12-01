@@ -21,6 +21,15 @@ class DeductionEngine(Protocol):
         ...
 
 
+from wallfacer.deduction.agent_engine import (  # noqa: E402
+    AgentDeductionReport,
+    WallbreakerAgentEngine,
+)
 from wallfacer.deduction.engine import WallbreakerDeductionEngine  # noqa: E402
 
-__all__ = ["DeductionEngine", "WallbreakerDeductionEngine"]
+__all__ = [
+    "AgentDeductionReport",
+    "DeductionEngine",
+    "WallbreakerAgentEngine",
+    "WallbreakerDeductionEngine",
+]

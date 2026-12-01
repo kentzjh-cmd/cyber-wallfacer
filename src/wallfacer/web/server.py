@@ -10,9 +10,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.deduction import WallbreakerDeductionEngine
-from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
+from wallfacer.graph import DeterministicEntityAligner, SecurityGraph, apply_manual_override
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -69,6 +70,7 @@ _WORKBENCH_HTML = """<!DOCTYPE html>
       <button onclick="runAction('deduce')">Deduce (P1→P3)</button>
       <button onclick="runAction('verify')">Verify Sandbox</button>
       <button onclick="runAction('close')">Close &amp; Proof</button>
+      <button class="secondary" onclick="exportSarif()">Export SARIF</button>
     </div>
   </header>
   <main>
@@ -115,6 +117,17 @@ _WORKBENCH_HTML = """<!DOCTYPE html>
       const data = await api(`/api/workspaces/${currentProject}/${action}`, 'POST', {});
       await refreshStatus();
       if (data.chains) render({ workspace: data.workspace, chains: data.chains });
+    }
+    async function exportSarif() {
+      if (!currentProject) return;
+      const sarif = await api(`/api/workspaces/${currentProject}/sarif`);
+      const blob = new Blob([JSON.stringify(sarif, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${currentProject}.sarif.json`;
+      a.click();
+      URL.revokeObjectURL(url);
     }
     function render(data) {
       const ws = data.workspace || {};
@@ -409,6 +422,39 @@ class WorkbenchState:
                 "chains": [_serialize_chain(c) for c in self.store.list_chains(project_id=project_id)],
             }
 
+    def override_edge(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Persist an authoritative manual edge override and return updated workspace status."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+            edge = apply_manual_override(
+                self.store,
+                source_id=str(payload["source_id"]),
+                target_id=str(payload["target_id"]),
+                relation=str(payload["relation"]),
+                reason=str(payload.get("reason") or "Manual override via Web workbench"),
+                project_id=project_id,
+            )
+            status = self.manager.get_status(ws, store=self.store)
+            rel_val = edge.relation.value if hasattr(edge.relation, "value") else str(edge.relation)
+            return {
+                "edge": {
+                    "source_id": edge.source_id,
+                    "target_id": edge.target_id,
+                    "relation": rel_val,
+                    "origin": edge.origin.value,
+                    "confidence": edge.confidence,
+                },
+                "workspace": _serialize_status(status),
+            }
+
+    def get_sarif(self, project_id: str) -> dict[str, Any]:
+        """Serialize current attack chains for ``project_id`` into SARIF 2.1.0."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+            status = self.manager.get_status(ws, store=self.store)
+            chains = self.store.list_chains(project_id=project_id)
+            return chains_to_sarif(status, chains)
+
 
 def create_workbench_server(
     workspace_dirs: Sequence[str] = (),
@@ -473,6 +519,12 @@ def create_workbench_server(
                 except KeyError as exc:
                     self._send_json(404, {"error": str(exc)})
                 return
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "workspaces" and parts[3] == "sarif":
+                try:
+                    self._send_json(200, state.get_sarif(parts[2]))
+                except KeyError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                return
             self._send_json(404, {"error": f"Unknown route: {path}"})
 
         def do_POST(self) -> None:
@@ -509,6 +561,9 @@ def create_workbench_server(
                         return
                     if action == "close":
                         self._send_json(200, state.close(project_id, body.get("chain_id")))
+                        return
+                    if action == "edges/override":
+                        self._send_json(200, state.override_edge(project_id, body))
                         return
 
                 self._send_json(404, {"error": f"Unknown route: {path}"})
