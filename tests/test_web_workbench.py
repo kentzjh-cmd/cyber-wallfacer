@@ -8,6 +8,7 @@ import unittest
 import urllib.request
 from pathlib import Path
 
+from wallfacer.graph import SecurityGraph
 from wallfacer.web import WebServerConfig, create_workbench_server
 
 _BENCHMARK_DIR = Path(__file__).resolve().parent.parent / "examples" / "orders-benchmark"
@@ -45,7 +46,9 @@ class WebWorkbenchTests(unittest.TestCase):
 
             code, raw = _http_request(f"{base}/api/workspaces")
             self.assertEqual(code, 200)
-            workspaces = json.loads(raw)["workspaces"]
+            ws_payload = json.loads(raw)
+            self.assertEqual(ws_payload["store_backend"], "memory")
+            workspaces = ws_payload["workspaces"]
             self.assertEqual(workspaces[0]["project_id"], "orders-benchmark")
 
             code, raw = _http_request(
@@ -95,6 +98,33 @@ class WebWorkbenchTests(unittest.TestCase):
             self.assertEqual(statuses["orders-benchmark:sink-diag-cmd:pruned-p1"], "mitigated")
             self.assertEqual(statuses["orders-benchmark:sink-sqli-orders:1"], "closed")
             self.assertEqual(statuses["orders-benchmark:sink-sqli-orders:2"], "closed")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_workbench_accepts_injected_store(self) -> None:
+        custom_store = SecurityGraph()
+        server = create_workbench_server(
+            [str(_BENCHMARK_DIR)],
+            WebServerConfig(host="127.0.0.1", port=0, open_browser=False),
+            store=custom_store,
+        )
+        host, port = server.server_address[:2]
+        base = f"http://{host}:{port}"
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            code, raw = _http_request(f"{base}/api/workspaces")
+            self.assertEqual(code, 200)
+            self.assertEqual(json.loads(raw)["store_backend"], "memory")
+
+            code, _ = _http_request(
+                f"{base}/api/workspaces/orders-benchmark/sync",
+                method="POST",
+                payload={},
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(len(custom_store.list_nodes(project_id="orders-benchmark")), 25)
         finally:
             server.shutdown()
             server.server_close()

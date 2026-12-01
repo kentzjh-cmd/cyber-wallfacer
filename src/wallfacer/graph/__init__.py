@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from collections import deque
+from collections.abc import Sequence
 from typing import Protocol
 
 from wallfacer.models import AttackChain, SecurityEdge, SecurityNode
@@ -143,6 +144,25 @@ class SecurityGraph:
         with self._lock:
             return list(self._nodes_by_project.get(project_id, {}).values())
 
+    def upsert_nodes_batch(self, nodes: Sequence[SecurityNode]) -> int:
+        """Bulk-upsert security nodes into ``project_id`` namespaces."""
+        with self._lock:
+            for node in nodes:
+                self.upsert_node(node)
+            return len(nodes)
+
+    def upsert_edges_batch(self, edges: Sequence[SecurityEdge]) -> int:
+        """Bulk-upsert directed security edges into ``project_id`` namespaces."""
+        with self._lock:
+            for edge in edges:
+                self.upsert_edge(edge)
+            return len(edges)
+
+    def list_edges(self, project_id: str = "default") -> list[SecurityEdge]:
+        """List all directed edges belonging to ``project_id``."""
+        with self._lock:
+            return list(self._edges_by_project.get(project_id, []))
+
     def incoming(self, target_id: str, project_id: str = "default") -> list[SecurityEdge]:
         """Return all edges pointing into ``target_id`` within ``project_id``."""
         with self._lock:
@@ -243,6 +263,41 @@ class SecurityGraph:
         with self._lock:
             return list(self._chains_by_project.get(project_id, {}).values())
 
+    def delete_chain(self, chain_id: str, project_id: str = "default") -> bool:
+        """Delete an attack chain within ``project_id``; return True if deleted."""
+        with self._lock:
+            project_chains = self._chains_by_project.get(project_id)
+            if not project_chains or chain_id not in project_chains:
+                return False
+            del project_chains[chain_id]
+            return True
+
+    def clear_project(self, project_id: str = "default") -> int:
+        """Delete all nodes, edges, and chains belonging to ``project_id``."""
+        with self._lock:
+            removed_nodes = self._nodes_by_project.pop(project_id, {})
+            self._edges_by_project.pop(project_id, None)
+            removed_chains = self._chains_by_project.pop(project_id, {})
+            if project_id == "default":
+                for nid in removed_nodes:
+                    self.nodes.pop(nid, None)
+            else:
+                for nid in removed_nodes:
+                    existing = self.nodes.get(nid)
+                    if existing is not None and existing.project_id == project_id:
+                        self.nodes.pop(nid, None)
+            self._sync_flat_edges()
+            return len(removed_nodes) + len(removed_chains)
+
+    def get_project_stats(self, project_id: str = "default") -> dict[str, int]:
+        """Return node, edge, and chain counts for ``project_id``."""
+        with self._lock:
+            return {
+                "node_count": len(self._nodes_by_project.get(project_id, {})),
+                "edge_count": len(self._edges_by_project.get(project_id, [])),
+                "chain_count": len(self._chains_by_project.get(project_id, {})),
+            }
+
 
 from wallfacer.graph.aligner import DeterministicEntityAligner, find_unaligned_nodes  # noqa: E402
 from wallfacer.graph.config_recon import (  # noqa: E402
@@ -251,7 +306,11 @@ from wallfacer.graph.config_recon import (  # noqa: E402
     resolve_workspace_config_roots,
 )
 from wallfacer.graph.llm_aligner import LLMEntityAligner, apply_manual_override  # noqa: E402
-from wallfacer.graph.neo4j_store import Neo4jGraphStore  # noqa: E402
+from wallfacer.graph.neo4j_store import (  # noqa: E402
+    Neo4jConfig,
+    Neo4jGraphStore,
+    resolve_neo4j_config,
+)
 
 __all__ = [
     "ConfigReconAgent",
@@ -260,9 +319,11 @@ __all__ = [
     "EntityAligner",
     "GraphStore",
     "LLMEntityAligner",
+    "Neo4jConfig",
     "Neo4jGraphStore",
     "SecurityGraph",
     "apply_manual_override",
     "find_unaligned_nodes",
+    "resolve_neo4j_config",
     "resolve_workspace_config_roots",
 ]

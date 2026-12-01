@@ -53,6 +53,34 @@ PYTHONPATH=src python3 -m wallfacer.cli serve --workspace examples/orders-benchm
 
 ---
 
+## 本地 Neo4j 开发环境 (Local Neo4j Development)
+
+如需持久化安全图谱、Neo4j Browser 可视化与运行实时 Cypher 集成测试，可通过 Docker Compose 启动本地 Neo4j 5 Community：
+
+```bash
+# 1. 复制本地环境变量模板（.env.local 已被 .gitignore 忽略，切勿提交）
+cp .env.example .env.local
+
+# 2. 启动本地 Neo4j 5 Community 容器（仅绑定 127.0.0.1:7474 / 7687）并等待健康检查就绪
+docker compose up -d --wait
+
+# 3. 安装 Python Neo4j 驱动与开发依赖
+python3 -m venv .venv && .venv/bin/pip install -e ".[neo4j,yaml,dev]"
+
+# 4. 校验 Bolt 连通性与 Schema 约束/索引
+.venv/bin/wallfacer graph check --workspace examples/orders-benchmark
+
+# 5. 使用 Neo4j 持久化后端执行完整流水线与启动 Web 工作台
+.venv/bin/wallfacer run --workspace examples/orders-benchmark --store neo4j --verify --close --format markdown
+.venv/bin/wallfacer serve --workspace examples/orders-benchmark --store neo4j
+
+# 6. 按 project_id 清理本地图谱数据 & 运行 live Neo4j 集成测试
+.venv/bin/wallfacer workspace reset --workspace examples/orders-benchmark --store neo4j
+set -a && . ./.env.local && set +a && .venv/bin/pytest tests/test_neo4j_integration.py -v
+```
+
+---
+
 ## 文档与治理导航 (Documentation & Governance)
 
 * [产品需求文档（PRD）](docs/PRD.md) — 项目空间体验、本地 Web 工作台与 CLI 契约、5 类数据源规范、Hero Benchmark 与 M0~M4 里程碑

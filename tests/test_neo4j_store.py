@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import sys
+import types
 import unittest
 from typing import Any
 
-from wallfacer.graph import Neo4jGraphStore
+from wallfacer.graph import Neo4jConfig, Neo4jGraphStore, resolve_neo4j_config
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -45,7 +47,38 @@ class _FakeSession:
         params = dict(parameters or {})
         self._state.executed.append((query, params))
 
-        if "MERGE (n:SecurityNode:" in query:
+        if query.strip() == "RETURN 1 AS ok":
+            return _FakeResult([{"ok": 1}])
+
+        if "UNWIND $rows AS row MERGE (n:SecurityNode" in query:
+            for row in params["rows"]:
+                key = (row["project_id"], row["node_id"])
+                self._state.nodes[key] = {
+                    "project_id": row["project_id"],
+                    "node_id": row["node_id"],
+                    "name": row["name"],
+                    "node_type": row["node_type"],
+                    "layer": row["layer"],
+                    "attributes_json": row["attributes_json"],
+                }
+            return _FakeResult([])
+
+        if "UNWIND $rows AS row MATCH (a:SecurityNode" in query:
+            rel_type = query.split("MERGE (a)-[r:", 1)[1].split(" ", 1)[0]
+            for row in params["rows"]:
+                key = (row["project_id"], row["source_id"], row["target_id"], rel_type)
+                self._state.edges[key] = {
+                    "project_id": row["project_id"],
+                    "source_id": row["source_id"],
+                    "target_id": row["target_id"],
+                    "relation": rel_type,
+                    "origin": row["origin"],
+                    "confidence": row["confidence"],
+                    "evidence_json": row["evidence_json"],
+                }
+            return _FakeResult([])
+
+        if "MERGE (n:SecurityNode {scoped_id: $scoped_id})" in query:
             key = (params["project_id"], params["node_id"])
             self._state.nodes[key] = {
                 "project_id": params["project_id"],
@@ -75,9 +108,15 @@ class _FakeSession:
             node = self._state.nodes.get((params["project_id"], params["node_id"]))
             return _FakeResult([node] if node else [])
 
-        if "MATCH (n:SecurityNode {project_id: $project_id}) RETURN" in query:
+        if "MATCH (n:SecurityNode {project_id: $project_id}) RETURN n.node_id" in query:
             rows = [
                 n for (pid, _), n in self._state.nodes.items() if pid == params["project_id"]
+            ]
+            return _FakeResult(rows)
+
+        if "MATCH (s:SecurityNode {project_id: $project_id})-[r {project_id: $project_id}]->(t:SecurityNode {project_id: $project_id}) RETURN s.node_id" in query:
+            rows = [
+                e for (pid, _, _, _), e in self._state.edges.items() if pid == params["project_id"]
             ]
             return _FakeResult(rows)
 
@@ -107,17 +146,50 @@ class _FakeSession:
             self._state.chains[(params["project_id"], params["chain_id"])] = params["payload_json"]
             return _FakeResult([])
 
+        if "MATCH (c:AttackChain {project_id: $project_id, chain_id: $chain_id}) WITH c DETACH DELETE c" in query:
+            key = (params["project_id"], params["chain_id"])
+            if key in self._state.chains:
+                del self._state.chains[key]
+                return _FakeResult([{"deleted_count": 1}])
+            return _FakeResult([])
+
         if "MATCH (c:AttackChain {project_id: $project_id, chain_id: $chain_id})" in query:
             raw = self._state.chains.get((params["project_id"], params["chain_id"]))
             return _FakeResult([{"payload_json": raw}] if raw else [])
 
-        if "MATCH (c:AttackChain {project_id: $project_id}) RETURN" in query:
+        if "MATCH (c:AttackChain {project_id: $project_id}) RETURN c.payload_json" in query:
             rows = [
                 {"payload_json": raw}
                 for (pid, _), raw in self._state.chains.items()
                 if pid == params["project_id"]
             ]
             return _FakeResult(rows)
+
+        if "WHERE (n:SecurityNode OR n:AttackChain) AND n.project_id = $project_id" in query:
+            pid = params["project_id"]
+            node_keys = [k for k in self._state.nodes if k[0] == pid]
+            edge_keys = [k for k in self._state.edges if k[0] == pid]
+            chain_keys = [k for k in self._state.chains if k[0] == pid]
+            for k in node_keys:
+                del self._state.nodes[k]
+            for k in edge_keys:
+                del self._state.edges[k]
+            for k in chain_keys:
+                del self._state.chains[k]
+            total = len(node_keys) + len(chain_keys)
+            return _FakeResult([{"deleted_count": total}] if total else [])
+
+        if "MATCH (n:SecurityNode {project_id: $project_id}) RETURN count(n) AS cnt" in query:
+            cnt = sum(1 for (pid, _) in self._state.nodes if pid == params["project_id"])
+            return _FakeResult([{"cnt": cnt}])
+
+        if "RETURN count(r) AS cnt" in query:
+            cnt = sum(1 for (pid, _, _, _) in self._state.edges if pid == params["project_id"])
+            return _FakeResult([{"cnt": cnt}])
+
+        if "MATCH (c:AttackChain {project_id: $project_id}) RETURN count(c) AS cnt" in query:
+            cnt = sum(1 for (pid, _) in self._state.chains if pid == params["project_id"])
+            return _FakeResult([{"cnt": cnt}])
 
         return _FakeResult([])
 
@@ -144,9 +216,11 @@ class Neo4jGraphStoreTests(unittest.TestCase):
         driver = _FakeNeo4jDriver()
         with Neo4jGraphStore(driver) as store:
             store.ensure_constraints()
-            self.assertEqual(len(driver.executed), 2)
+            self.assertEqual(len(driver.executed), 4)
             self.assertIn("REQUIRE n.scoped_id IS UNIQUE", driver.executed[0][0])
             self.assertIn("REQUIRE c.scoped_id IS UNIQUE", driver.executed[1][0])
+            self.assertIn("wallfacer_node_project_node_idx", driver.executed[2][0])
+            self.assertIn("wallfacer_chain_project_chain_idx", driver.executed[3][0])
 
             ep = SecurityNode(
                 node_id="ep-1",
@@ -164,6 +238,8 @@ class Neo4jGraphStoreTests(unittest.TestCase):
                 project_id="proj-1",
             )
             store.upsert_node(ep)
+            self.assertIn("MERGE (n:SecurityNode {scoped_id: $scoped_id})", driver.executed[-1][0])
+            self.assertIn("SET n:CODE_ENDPOINT", driver.executed[-1][0])
             self.assertEqual(driver.executed[-1][1]["scoped_id"], "proj-1:ep-1")
             store.upsert_node(sink)
             self.assertEqual(store.get_node("ep-1", project_id="proj-1").name, "/orders")  # type: ignore[union-attr]
@@ -180,13 +256,18 @@ class Neo4jGraphStoreTests(unittest.TestCase):
             store.upsert_edge(edge)
             self.assertEqual(len(store.incoming("sink-1", project_id="proj-1")), 1)
             self.assertEqual(len(store.outgoing("ep-1", project_id="proj-1")), 1)
+            self.assertEqual(len(store.list_edges(project_id="proj-1")), 1)
 
             driver.canned_backward_paths = [{"path_node_ids": ["ep-1", "sink-1"]}]
             self.assertEqual(
                 store.find_backward_paths("sink-1", project_id="proj-1", min_confidence=0.75),
                 [["ep-1", "sink-1"]],
             )
-            self.assertIn("EXISTS {", driver.executed[-1][0])
+            backward_query, backward_params = driver.executed[-1]
+            self.assertIn("EXISTS {", backward_query)
+            self.assertIn("NOT prev IN nodes(p)", backward_query)
+            self.assertIn("nodes(p)[i + 1..]", backward_query)
+            self.assertEqual(backward_params["max_depth"], 8)
 
             driver.canned_blast_nodes = [
                 {
@@ -219,14 +300,119 @@ class Neo4jGraphStoreTests(unittest.TestCase):
                 project_id="proj-1",
             )
             store.save_chain(chain)
-            self.assertIn("c.payload_json = $payload_json", driver.executed[-1][0])
-            self.assertEqual(driver.executed[-1][1]["scoped_id"], "proj-1:chain-1")
+            chain_query, chain_params = driver.executed[-1]
+            self.assertIn("c.payload_json = $payload_json", chain_query)
+            self.assertIn("c.anchor_node_id = $anchor_node_id", chain_query)
+            self.assertIn("MERGE (c)-[:TARGETS", chain_query)
+            self.assertEqual(chain_params["scoped_id"], "proj-1:chain-1")
             loaded = store.get_chain("chain-1", project_id="proj-1")
             self.assertIsNotNone(loaded)
             assert loaded is not None
             self.assertEqual(loaded.status, ChainStatus.EXPLOITABLE)
             self.assertEqual(len(store.list_chains("proj-1")), 1)
+
+            stats = store.get_project_stats("proj-1")
+            self.assertEqual(stats, {"node_count": 2, "edge_count": 1, "chain_count": 1})
+
+            self.assertTrue(store.delete_chain("chain-1", project_id="proj-1"))
+            self.assertFalse(store.delete_chain("chain-1", project_id="proj-1"))
+            self.assertEqual(store.clear_project("proj-1"), 2)
+            self.assertEqual(store.get_project_stats("proj-1"), {"node_count": 0, "edge_count": 0, "chain_count": 0})
         self.assertTrue(driver.closed)
+
+    def test_batch_upserts_and_validation(self) -> None:
+        driver = _FakeNeo4jDriver()
+        store = Neo4jGraphStore(driver)
+        self.assertEqual(store.upsert_nodes_batch([]), 0)
+        self.assertEqual(store.upsert_edges_batch([]), 0)
+        self.assertEqual(driver.executed, [])
+
+        nodes = [
+            SecurityNode("ep-1", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "/a", project_id="p1"),
+            SecurityNode("ep-2", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "/b", project_id="p1"),
+            SecurityNode("sink-1", NodeType.CODE_SINK, ControlLayer.CODE, "exec", project_id="p1"),
+        ]
+        self.assertEqual(store.upsert_nodes_batch(nodes), 3)
+        self.assertEqual(len(driver.executed), 2)
+        self.assertEqual(len(store.list_nodes("p1")), 3)
+
+        edges = [
+            SecurityEdge("ep-1", "sink-1", RelationType.CALLS, project_id="p1"),
+            SecurityEdge("ep-2", "sink-1", RelationType.CALLS, project_id="p1"),
+            SecurityEdge("ep-1", "ep-2", RelationType.EXPOSES, project_id="p1"),
+        ]
+        self.assertEqual(store.upsert_edges_batch(edges), 3)
+        self.assertEqual(len(store.list_edges("p1")), 3)
+
+        with self.assertRaises(ValueError):
+            store.upsert_edges_batch(
+                [SecurityEdge("ep-1", "sink-1", "CALLS}]->(x) DETACH DELETE x //", project_id="p1")]
+            )
+
+    def test_resolve_neo4j_config_and_from_env(self) -> None:
+        cfg = resolve_neo4j_config(
+            {
+                "NEO4J_URI": "bolt://127.0.0.1:17687",
+                "NEO4J_USER": "alice",
+                "NEO4J_PASSWORD": "dev_secret_value",
+                "NEO4J_DATABASE": "wallfacer",
+            }
+        )
+        self.assertEqual(
+            cfg,
+            Neo4jConfig(
+                uri="bolt://127.0.0.1:17687",
+                user="alice",
+                password="dev_secret_value",
+                database="wallfacer",
+            ),
+        )
+
+        auth_cfg = resolve_neo4j_config({"NEO4J_AUTH": "custom_user/custom_pass"})
+        self.assertEqual(auth_cfg.user, "custom_user")
+        self.assertEqual(auth_cfg.password, "custom_pass")
+
+        explicit_user_cfg = resolve_neo4j_config(
+            {"NEO4J_USER": "override_user", "NEO4J_AUTH": "ignored/auth_pass"}
+        )
+        self.assertEqual(explicit_user_cfg.user, "override_user")
+        self.assertEqual(explicit_user_cfg.password, "auth_pass")
+
+        none_cfg = resolve_neo4j_config({"NEO4J_AUTH": "none"})
+        self.assertIsNone(none_cfg.user)
+        self.assertIsNone(none_cfg.password)
+
+        with self.assertRaises(RuntimeError):
+            resolve_neo4j_config({})
+
+        class _FailingDriver(_FakeNeo4jDriver):
+            def verify_connectivity(self) -> None:
+                raise OSError("connection refused")
+
+        failing_driver = _FailingDriver()
+        fake_neo4j_mod = types.ModuleType("neo4j")
+
+        class _FakeGraphDatabase:
+            @staticmethod
+            def driver(uri: str, auth: Any = None) -> _FailingDriver:
+                return failing_driver
+
+        fake_neo4j_mod.GraphDatabase = _FakeGraphDatabase  # type: ignore[attr-defined]
+        previous = sys.modules.get("neo4j")
+        sys.modules["neo4j"] = fake_neo4j_mod
+        try:
+            with self.assertRaises(RuntimeError) as ctx:
+                Neo4jGraphStore.from_env(
+                    {"NEO4J_URI": "bolt://127.0.0.1:7687", "NEO4J_PASSWORD": "dev"},
+                    verify_connectivity=True,
+                )
+            self.assertIn("Failed to connect to Neo4j", str(ctx.exception))
+            self.assertTrue(failing_driver.closed)
+        finally:
+            if previous is None:
+                sys.modules.pop("neo4j", None)
+            else:
+                sys.modules["neo4j"] = previous
 
     def test_rejects_unsafe_labels_relations_and_depth(self) -> None:
         driver = _FakeNeo4jDriver()
