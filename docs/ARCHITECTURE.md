@@ -244,4 +244,5 @@ flowchart LR
 
 ### 后续迭代演进（v0.4+）
 - **受控在线按需只读补采（Online On-Demand Read-Only Connector Probing）**：为 `AgentHarness` 增加厂商无关的语义化只读探针工具（`resolve_network_endpoint`、`fetch_proxy_or_waf_config`、`describe_iam_policy`），在 Agent 发现未知内网 upstream IP 或跨账号 Role 时由 `CollectorRegistry` 按 `network_scope` 路由至对应云/SSM/只读 API 增量拉取配置落盘并过 `RegexRedactor` 脱敏，再经 `record_alignment_edge` 带快照证据入图；并扩展 AWS/阿里云、Defender/Qualys、主流 EDR 与多语言（Go/Java/TS）AST 提取器。
+- **Agent-Native 外部 Coding Agent 调度形态（Coding-Agent-First Orchestration）**：将 Cyber Wallfacer 作为“白盒安全内核 + 确定性护栏引擎”直接暴露给外部 Coding Agent（Claude Code / Codex / Cursor / Antigravity 等）调度，消除人工填写 YAML/Web 表单的配置摩擦；规划交付 `wallfacer discover`（零配置目录自动嗅探与候选 `DeploymentBinding` 生成）、`wallfacer gaps`（面向 Agent 的结构化缺口清单与下一步行动建议）、基于 Python stdlib 零依赖的 `wallfacer mcp`（stdio MCP Server，把 `agentcore/` 带证据/权限护栏的图谱与沙箱工具直接开放给外脑）以及内置 `skills/wallfacer/SKILL.md` 剧本，形成“日常由外部 Coding Agent 调度并直接改代码/配置闭环 + CI/CD 由内置 Agent 无人值守运行”的双脑协同模式。
 - **企业级治理**：自动化修复 PR 创建、云 WAF 策略审批流下发与周期性回归监控；维持核心图谱 Schema、采集器协议与 Kill Chain 逆推引擎 MIT 开源。
