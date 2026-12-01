@@ -1,0 +1,19 @@
+name: Feature Request
+description: Propose a new collector, sandbox adapter, Kill Chain rule, or UX improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case
+      description: What blue-team workflow or security layer gap does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design
+      description: How does it align with Project Workspace and P1->P2->P3 deduction?
+    validations:
+      required: true

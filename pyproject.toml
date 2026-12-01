@@ -11,6 +11,12 @@ license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/kentzjh-cmd/cyber-wallfacer"
+Repository = "https://github.com/kentzjh-cmd/cyber-wallfacer"
+Issues = "https://github.com/kentzjh-cmd/cyber-wallfacer/issues"
+Changelog = "https://github.com/kentzjh-cmd/cyber-wallfacer/blob/main/CHANGELOG.md"
+
 [project.optional-dependencies]
 neo4j = [
     "neo4j>=5.20",
@@ -20,7 +26,10 @@ yaml = [
 ]
 dev = [
     "pytest>=8.0",
+    "pytest-cov>=5.0",
     "ruff>=0.6",
+    "mypy>=1.10",
+    "build>=1.2",
 ]
 
 [project.scripts]
@@ -32,3 +41,22 @@ where = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["S101", "S105", "S106", "S310"]
+"examples/**/*.py" = ["S605", "S608"]
+
+[tool.mypy]
+python_version = "3.10"
+disallow_untyped_defs = true
+check_untyped_defs = true
+warn_unused_ignores = false
+ignore_missing_imports = true

@@ -1,0 +1,11 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow synthetic mock credentials strictly inside redaction and guardrail unit tests"
+paths = [
+  '''^tests/test_models\.py$''',
+  '''^tests/test_agentcore\.py$''',
+  '''^tests/test_tabletop_simulation\.py$''',
+  '''^tests/test_workspace\.py$''',
+]

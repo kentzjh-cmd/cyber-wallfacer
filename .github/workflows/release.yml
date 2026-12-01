@@ -1,0 +1,42 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build & Publish Package Artifacts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Run unit tests before packaging
+        run: PYTHONPATH=src python -m unittest discover -s tests -v
+
+      - name: Build wheel and sdist
+        run: |
+          pip install "build>=1.2"
+          python -m build
+
+      - name: Smoke-test built wheel CLI entrypoint
+        run: |
+          pip install dist/*.whl
+          wallfacer --help
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
