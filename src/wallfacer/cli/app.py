@@ -36,6 +36,8 @@ from wallfacer.models import (
     ControlLayer,
     DataSourceConfig,
     KillChainStage,
+    RelationType,
+    SecurityEdge,
 )
 from wallfacer.sandbox import LocalRuleSandbox
 from wallfacer.web import WebServerConfig, create_workbench_server
@@ -132,6 +134,22 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
             for ev in chain.closure_evidences
         ],
     }
+
+
+def _merge_unique_edges(
+    existing: Sequence[SecurityEdge],
+    incoming: Sequence[SecurityEdge],
+) -> list[SecurityEdge]:
+    """Deduplicate edges by ``(source_id, target_id, relation)`` keeping the latest edge."""
+    by_key: dict[tuple[str, str, str], SecurityEdge] = {}
+    for edge in (*existing, *incoming):
+        rel_val = (
+            edge.relation.value
+            if isinstance(edge.relation, RelationType)
+            else str(edge.relation)
+        )
+        by_key[(edge.source_id, edge.target_id, rel_val)] = edge
+    return list(by_key.values())
 
 
 def _serialize_audit_report(report: CodeAuditReport) -> dict[str, Any]:
@@ -503,7 +521,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument(
         "--audit-code",
         action="store_true",
-        help="Run CodeAuditAgent after initial alignment and before deduction",
+        help="Run CodeAuditAgent after config recon/alignment and before deduction",
     )
     run_p.add_argument(
         "--recon-config",
@@ -642,22 +660,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 0
 
             if args.store == "memory" or args.command in ("align", "run"):
-                aligned_edges = aligner.align(store, project_id=ws.project_id)
-
-            if args.command == "run" and getattr(args, "audit_code", False):
-                audit_report = CodeAuditAgent(
-                    llm_client=llm_client,
-                    workspace_root=ws.root_dir,
-                    allowed_roots=code_roots,
-                ).audit(store, project_id=ws.project_id)
-                agent_runs.update(audit_report.agent_runs)
-                if audit_report.discovered_sink_ids:
-                    aligned_edges = aligner.align(store, project_id=ws.project_id)
+                aligned_edges = _merge_unique_edges([], aligner.align(store, project_id=ws.project_id))
 
             if args.command == "align":
                 if llm_client is not None and getattr(args, "fast_align", False):
-                    aligned_edges.extend(
-                        LLMEntityAligner(llm_client).align(store, project_id=ws.project_id)
+                    aligned_edges = _merge_unique_edges(
+                        aligned_edges,
+                        LLMEntityAligner(llm_client).align(store, project_id=ws.project_id),
                     )
                     recon_report = ConfigReconAgent(
                         llm_client=None,
@@ -680,10 +689,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                         project_id=ws.project_id,
                         target_files=getattr(args, "target_files", ()),
                     )
-                    aligned_edges.extend(recon_report.created_edges)
+                    aligned_edges = _merge_unique_edges(aligned_edges, recon_report.created_edges)
                     agent_runs.update(recon_report.agent_runs)
                     if recon_report.discovered_node_ids or recon_report.enriched_node_ids:
-                        aligned_edges.extend(aligner.align(store, project_id=ws.project_id))
+                        aligned_edges = _merge_unique_edges(
+                            aligned_edges,
+                            aligner.align(store, project_id=ws.project_id),
+                        )
 
                 status = manager.get_status(ws, store=store)
                 if getattr(args, "save_run", False):
@@ -712,8 +724,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     and llm_client is not None
                     and not getattr(args, "recon_config", False)
                 ):
-                    aligned_edges.extend(
-                        LLMEntityAligner(llm_client).align(store, project_id=ws.project_id)
+                    aligned_edges = _merge_unique_edges(
+                        aligned_edges,
+                        LLMEntityAligner(llm_client).align(store, project_id=ws.project_id),
                     )
                 else:
                     recon_report = ConfigReconAgent(
@@ -722,10 +735,26 @@ def main(argv: Sequence[str] | None = None) -> int:
                         allowed_roots=config_roots,
                         run_deterministic=False,
                     ).recon(store, project_id=ws.project_id)
-                    aligned_edges.extend(recon_report.created_edges)
+                    aligned_edges = _merge_unique_edges(aligned_edges, recon_report.created_edges)
                     agent_runs.update(recon_report.agent_runs)
                     if recon_report.discovered_node_ids or recon_report.enriched_node_ids:
-                        aligned_edges.extend(aligner.align(store, project_id=ws.project_id))
+                        aligned_edges = _merge_unique_edges(
+                            aligned_edges,
+                            aligner.align(store, project_id=ws.project_id),
+                        )
+
+            if args.command == "run" and getattr(args, "audit_code", False):
+                audit_report = CodeAuditAgent(
+                    llm_client=llm_client,
+                    workspace_root=ws.root_dir,
+                    allowed_roots=code_roots,
+                ).audit(store, project_id=ws.project_id)
+                agent_runs.update(audit_report.agent_runs)
+                if audit_report.discovered_sink_ids:
+                    aligned_edges = _merge_unique_edges(
+                        aligned_edges,
+                        aligner.align(store, project_id=ws.project_id),
+                    )
 
             target_arg = getattr(args, "target", None)
             if args.command in ("deduce", "run") or args.store == "memory":

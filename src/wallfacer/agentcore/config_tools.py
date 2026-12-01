@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Sequence
 from pathlib import Path
@@ -67,21 +68,35 @@ _ALLOWED_ALIGNMENT_RELATIONS: frozenset[str] = frozenset(
     if rel not in (RelationType.CALLS, RelationType.HAS_VULNERABILITY)
 )
 
-_ALLOWED_CONFIG_NODE_TYPES: frozenset[NodeType] = frozenset(
+_NODE_TYPE_ALLOWED_LAYERS: dict[NodeType, frozenset[ControlLayer]] = {
+    NodeType.INGRESS_ROUTE: frozenset({ControlLayer.CLOUD, ControlLayer.WAF}),
+    NodeType.NETWORK_ENTRY: frozenset({ControlLayer.CLOUD}),
+    NodeType.HOST: frozenset({ControlLayer.HOST, ControlLayer.CLOUD}),
+    NodeType.CONTAINER: frozenset({ControlLayer.HOST, ControlLayer.CLOUD}),
+    NodeType.BASELINE_CONTROL: frozenset({ControlLayer.HOST, ControlLayer.CLOUD}),
+    NodeType.EDR_AGENT: frozenset({ControlLayer.EDR, ControlLayer.HOST}),
+    NodeType.EDR_POLICY: frozenset({ControlLayer.EDR}),
+    NodeType.CLOUD_RESOURCE: frozenset({ControlLayer.CLOUD}),
+    NodeType.IAM_ROLE: frozenset({ControlLayer.IDENTITY, ControlLayer.CLOUD}),
+    NodeType.WAF_POLICY: frozenset({ControlLayer.WAF}),
+    NodeType.WAF_RULE: frozenset({ControlLayer.WAF}),
+    NodeType.CROWN_JEWEL: frozenset({ControlLayer.CLOUD, ControlLayer.HOST, ControlLayer.IDENTITY}),
+    NodeType.AUTH_MIDDLEWARE: frozenset({ControlLayer.CLOUD, ControlLayer.WAF, ControlLayer.IDENTITY}),
+}
+
+_ALLOWED_CONFIG_NODE_TYPES: frozenset[NodeType] = frozenset(_NODE_TYPE_ALLOWED_LAYERS)
+
+_PROTECTED_CONTROL_ATTRIBUTES: frozenset[str] = frozenset(
     {
-        NodeType.INGRESS_ROUTE,
-        NodeType.NETWORK_ENTRY,
-        NodeType.HOST,
-        NodeType.CONTAINER,
-        NodeType.BASELINE_CONTROL,
-        NodeType.EDR_AGENT,
-        NodeType.EDR_POLICY,
-        NodeType.CLOUD_RESOURCE,
-        NodeType.IAM_ROLE,
-        NodeType.WAF_POLICY,
-        NodeType.WAF_RULE,
-        NodeType.CROWN_JEWEL,
-        NodeType.AUTH_MIDDLEWARE,
+        "mode",
+        "policy_mode",
+        "agent_status",
+        "privileged",
+        "readonly_rootfs",
+        "egress_open",
+        "waf_enabled",
+        "public",
+        "action",
     }
 )
 
@@ -96,8 +111,10 @@ _DOCKERFILE_DIR_RE = re.compile(
     r"^\s*(FROM|EXPOSE|ENV|USER|ENTRYPOINT|CMD)\b(.*)$",
     re.IGNORECASE,
 )
-_JSON_KEY_RE = re.compile(r'^\s{1,4}"([^"]+)"\s*:')
+_JSON_KEY_RE = re.compile(r'^\s*"([^"]+)"\s*:')
 _YAML_KEY_RE = re.compile(r"^([ ]*)([A-Za-z0-9_.\-/\"']+):\s*(.*)$")
+_YAML_BLOCK_INDICATOR_RE = re.compile(r"^[|>][+\-]?\d*$")
+_YAML_LIST_BLOCK_RE = re.compile(r"^\s*-\s*[|>][+\-]?\d*(?:\s+#.*)?$")
 
 
 def _is_config_priority_file(path: Path) -> bool:
@@ -112,28 +129,91 @@ def _strip_quotes(raw: str) -> str:
     return text
 
 
+def _strip_strings_and_comments(
+    line: str,
+    *,
+    hash_comments: bool = True,
+    slash_comments: bool = False,
+) -> str:
+    """Strip single/double quoted literals and line comments so braces inside them are ignored."""
+    out: list[str] = []
+    in_quote: str | None = None
+    idx = 0
+    length = len(line)
+    while idx < length:
+        ch = line[idx]
+        if in_quote is not None:
+            if ch == "\\":
+                idx += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            idx += 1
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+            idx += 1
+            continue
+        if hash_comments and ch == "#":
+            break
+        if slash_comments and ch == "/" and idx + 1 < length and line[idx + 1] == "/":
+            break
+        out.append(ch)
+        idx += 1
+    return "".join(out)
+
+
 def _scan_brace_end(lines: list[str], start_idx: int) -> int:
     balance = 0
     seen_open = False
     for idx in range(start_idx, len(lines)):
-        line = lines[idx]
-        balance += line.count("{") - line.count("}")
-        if "{" in line:
+        cleaned = _strip_strings_and_comments(lines[idx], hash_comments=True, slash_comments=True)
+        balance += cleaned.count("{") - cleaned.count("}")
+        if "{" in cleaned:
             seen_open = True
         if seen_open and balance <= 0:
             return idx + 1
     return len(lines)
 
 
+def _yaml_block_scalar_header_indent(raw: str) -> int | None:
+    if _YAML_LIST_BLOCK_RE.match(raw):
+        return len(raw) - len(raw.lstrip(" \t"))
+    match = _YAML_KEY_RE.match(raw)
+    if match:
+        rest = match.group(3).split("#", 1)[0].strip()
+        if _YAML_BLOCK_INDICATOR_RE.fullmatch(rest):
+            return len(match.group(1))
+    return None
+
+
 def _parse_yaml_sections(lines: list[str]) -> list[dict[str, Any]]:
     sections: list[dict[str, Any]] = []
     doc_ranges: list[tuple[int, int]] = []
     doc_start = 1
+    in_block_scalar = False
+    block_header_indent = -1
+
     for idx, raw in enumerate(lines, start=1):
         stripped = raw.strip()
+        if in_block_scalar:
+            if not stripped:
+                continue
+            indent = len(raw) - len(raw.lstrip(" \t"))
+            if indent > block_header_indent:
+                continue
+            in_block_scalar = False
+
         if idx > doc_start and (stripped == "---" or stripped.startswith("--- ")):
             doc_ranges.append((doc_start, idx - 1))
             doc_start = idx + 1
+            continue
+
+        header_indent = _yaml_block_scalar_header_indent(raw)
+        if header_indent is not None:
+            in_block_scalar = True
+            block_header_indent = header_indent
+
     if doc_start <= len(lines):
         doc_ranges.append((doc_start, len(lines)))
 
@@ -146,18 +226,35 @@ def _parse_yaml_sections(lines: list[str]) -> list[dict[str, Any]]:
         current_top = ""
         current_top_indent = 0
         child_indent: int | None = None
+        doc_in_block = False
+        doc_block_indent = -1
 
         for line_no in range(d_start, d_end + 1):
             raw = lines[line_no - 1]
             stripped = raw.strip()
+            if doc_in_block:
+                if not stripped:
+                    continue
+                line_indent = len(raw) - len(raw.lstrip(" \t"))
+                if line_indent > doc_block_indent:
+                    continue
+                doc_in_block = False
+
             if not stripped or stripped.startswith("#") or stripped in ("---", "..."):
                 continue
+
+            if _YAML_LIST_BLOCK_RE.match(raw):
+                doc_in_block = True
+                doc_block_indent = len(raw) - len(raw.lstrip(" \t"))
+                continue
+
             match = _YAML_KEY_RE.match(raw)
             if not match:
                 continue
             indent = len(match.group(1))
             key = _strip_quotes(match.group(2))
-            rest = _strip_quotes(match.group(3).split("#", 1)[0])
+            rest_raw = match.group(3).split("#", 1)[0].strip()
+            rest = _strip_quotes(rest_raw)
 
             if not top_keys or indent <= current_top_indent:
                 current_top = key
@@ -173,6 +270,10 @@ def _parse_yaml_sections(lines: list[str]) -> list[dict[str, Any]]:
                 if child_indent is None or indent <= child_indent:
                     child_indent = indent
                     sub_keys.append((line_no, indent, f"{current_top}.{key}"))
+
+            if _YAML_BLOCK_INDICATOR_RE.fullmatch(rest_raw):
+                doc_in_block = True
+                doc_block_indent = indent
 
         if len(doc_ranges) > 1 or doc_kind or doc_name:
             label = f"{doc_kind}/{doc_name}" if doc_kind and doc_name else (doc_kind or doc_name or f"doc-{d_idx}")
@@ -223,11 +324,12 @@ def _parse_json_sections(lines: list[str]) -> list[dict[str, Any]]:
     sections: list[dict[str, Any]] = []
     depth = 0
     for idx, raw in enumerate(lines, start=1):
+        cleaned = _strip_strings_and_comments(raw, hash_comments=False, slash_comments=False)
         if depth == 1:
             match = _JSON_KEY_RE.match(raw)
             if match:
                 key = match.group(1)
-                if "{" in raw or "[" in raw:
+                if "{" in cleaned or "[" in cleaned:
                     end_ln = _scan_brace_or_bracket_end(lines, idx - 1)
                 else:
                     end_ln = idx
@@ -239,7 +341,34 @@ def _parse_json_sections(lines: list[str]) -> list[dict[str, Any]]:
                         "end_line": max(idx, end_ln),
                     }
                 )
-        depth += raw.count("{") - raw.count("}")
+        depth += cleaned.count("{") - cleaned.count("}")
+
+    if not sections and lines:
+        try:
+            parsed = json.loads("\n".join(lines))
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            for key, val in parsed.items():
+                sections.append(
+                    {
+                        "kind": "json_key",
+                        "name": str(key),
+                        "start_line": 1,
+                        "end_line": len(lines),
+                        "preview_content": json.dumps({key: val}, indent=2, ensure_ascii=False),
+                    }
+                )
+        elif isinstance(parsed, list):
+            sections.append(
+                {
+                    "kind": "json_array",
+                    "name": "root",
+                    "start_line": 1,
+                    "end_line": len(lines),
+                    "preview_content": json.dumps(parsed[:20], indent=2, ensure_ascii=False),
+                }
+            )
     return sections
 
 
@@ -247,9 +376,13 @@ def _scan_brace_or_bracket_end(lines: list[str], start_idx: int) -> int:
     balance = 0
     seen_open = False
     for idx in range(start_idx, len(lines)):
-        line = lines[idx]
-        balance += (line.count("{") + line.count("[")) - (line.count("}") + line.count("]"))
-        if "{" in line or "[" in line:
+        cleaned = _strip_strings_and_comments(
+            lines[idx], hash_comments=False, slash_comments=False
+        )
+        balance += (cleaned.count("{") + cleaned.count("[")) - (
+            cleaned.count("}") + cleaned.count("]")
+        )
+        if "{" in cleaned or "[" in cleaned:
             seen_open = True
         if seen_open and balance <= 0:
             return idx + 1
@@ -396,13 +529,39 @@ def _extract_config_sections(path: Path, lines: list[str]) -> list[dict[str, Any
 def _merge_node_attributes(
     existing: dict[str, Any],
     updates: dict[str, Any],
-) -> dict[str, Any]:
+    *,
+    protect_deterministic: bool = False,
+    ev_location: str = "",
+    summary: str = "",
+) -> tuple[dict[str, Any], list[str]]:
     merged = dict(existing)
+    protected_keys: list[str] = []
+    overrides = list(existing.get("recon_overrides") or [])
     for key, val in updates.items():
-        if key in ("node_id", "project_id"):
+        if key in ("node_id", "project_id", "recon_overrides"):
+            continue
+        if (
+            protect_deterministic
+            and key in _PROTECTED_CONTROL_ATTRIBUTES
+            and key in existing
+            and existing[key] != val
+        ):
+            overrides.append(
+                {
+                    "attribute": key,
+                    "deterministic_value": existing[key],
+                    "proposed_value": val,
+                    "evidence_location": ev_location,
+                    "summary": summary,
+                    "requires_manual_review": True,
+                }
+            )
+            protected_keys.append(key)
             continue
         merged[key] = val
-    return merged
+    if overrides:
+        merged["recon_overrides"] = overrides
+    return merged, protected_keys
 
 
 class InspectConfigSectionTool:
@@ -481,7 +640,14 @@ class InspectConfigSectionTool:
             start_ln = max(1, int(sec["start_line"]))
             end_ln = min(len(lines), max(start_ln, int(sec["end_line"])))
             capped_end = min(end_ln, start_ln + 79)
-            snippet = "\n".join(f"{idx}: {lines[idx - 1]}" for idx in range(start_ln, capped_end + 1))
+            preview = sec.get("preview_content")
+            if isinstance(preview, str) and preview:
+                preview_lines = preview.splitlines()
+                snippet = "\n".join(preview_lines[:80])
+                truncated = len(preview_lines) > 80
+            else:
+                snippet = "\n".join(f"{idx}: {lines[idx - 1]}" for idx in range(start_ln, capped_end + 1))
+                truncated = capped_end < end_ln
             redacted_content = self._redactor.redact_text(snippet)
             sec_name = self._redactor.redact_text(str(sec["name"]))
             detailed.append(
@@ -490,7 +656,7 @@ class InspectConfigSectionTool:
                     "name": sec_name,
                     "start_line": start_ln,
                     "end_line": capped_end,
-                    "truncated": capped_end < end_ln,
+                    "truncated": truncated,
                     "content": redacted_content,
                 }
             )
@@ -756,7 +922,8 @@ class RecordConfigFindingTool:
     name = "record_config_finding"
     description = (
         "Persist or enrich an environment/config node (INGRESS_ROUTE, IAM_ROLE, WAF_POLICY, "
-        "EDR_POLICY, CONTAINER, HOST, etc.) backed by inspected config lines, with optional edge linking."
+        "EDR_POLICY, CONTAINER, HOST, CLOUD_RESOURCE, or gateway/IAM AUTH_MIDDLEWARE under "
+        "cloud/waf/identity layers — never ControlLayer.CODE) backed by inspected config lines."
     )
     input_schema: dict[str, Any] = {
         "type": "object",
@@ -815,6 +982,12 @@ class RecordConfigFindingTool:
         if layer == ControlLayer.CODE:
             raise ToolInputError(
                 "ConfigReconTool cannot write ControlLayer.CODE nodes; use record_code_finding instead."
+            )
+        allowed_layers = _NODE_TYPE_ALLOWED_LAYERS[node_type]
+        if layer not in allowed_layers:
+            raise ToolInputError(
+                f"Layer '{layer.value}' is incompatible with NodeType '{node_type.value}'; "
+                f"allowed layers: {sorted(lv.value for lv in allowed_layers)}."
             )
 
         node_name = self._redactor.redact_text(str(args["name"]).strip())
@@ -934,7 +1107,17 @@ class RecordConfigFindingTool:
         if ev_location not in existing_evidences:
             existing_evidences.append(ev_location)
 
-        merged_attrs = _merge_node_attributes(base_attrs, sanitized_attrs)
+        protect_deterministic = (
+            existing_node is not None
+            and str(base_attrs.get("detector") or "") != "config-recon-agent"
+        )
+        merged_attrs, protected_keys = _merge_node_attributes(
+            base_attrs,
+            sanitized_attrs,
+            protect_deterministic=protect_deterministic,
+            ev_location=ev_location,
+            summary=summary,
+        )
         merged_attrs.setdefault("file", rel_path)
         merged_attrs.setdefault("line", start_line)
         merged_attrs["end_line"] = end_line
@@ -978,6 +1161,7 @@ class RecordConfigFindingTool:
             "layer": persisted_node.layer.value,
             "deduplicated": deduplicated,
             "enriched": enriched,
+            "protected_overrides": protected_keys,
             "linked_edge": (
                 {
                     "source_id": linked_edge.source_id,
