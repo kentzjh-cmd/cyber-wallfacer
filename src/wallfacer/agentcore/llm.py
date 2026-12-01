@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import urllib.request
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 from wallfacer.agentcore import AgentGuardrailError
 
@@ -72,13 +73,17 @@ class OpenAICompatibleClient:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
+        endpoint = self._endpoint()
+        if not endpoint.startswith(("http://", "https://")):
+            raise ValueError(f"Unsupported LLM endpoint scheme: {endpoint!r}")
+
         req = urllib.request.Request(
-            self._endpoint(),
+            endpoint,
             data=json.dumps(payload).encode("utf-8"),
             headers=headers,
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
+        with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:  # noqa: S310
             raw = json.loads(resp.read().decode("utf-8"))
 
         choice = (raw.get("choices") or [{}])[0]

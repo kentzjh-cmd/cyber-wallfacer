@@ -145,6 +145,8 @@ class Neo4jGraphStoreTests(unittest.TestCase):
         with Neo4jGraphStore(driver) as store:
             store.ensure_constraints()
             self.assertEqual(len(driver.executed), 2)
+            self.assertIn("REQUIRE n.scoped_id IS UNIQUE", driver.executed[0][0])
+            self.assertIn("REQUIRE c.scoped_id IS UNIQUE", driver.executed[1][0])
 
             ep = SecurityNode(
                 node_id="ep-1",
@@ -162,6 +164,7 @@ class Neo4jGraphStoreTests(unittest.TestCase):
                 project_id="proj-1",
             )
             store.upsert_node(ep)
+            self.assertEqual(driver.executed[-1][1]["scoped_id"], "proj-1:ep-1")
             store.upsert_node(sink)
             self.assertEqual(store.get_node("ep-1", project_id="proj-1").name, "/orders")  # type: ignore[union-attr]
 
@@ -183,6 +186,7 @@ class Neo4jGraphStoreTests(unittest.TestCase):
                 store.find_backward_paths("sink-1", project_id="proj-1", min_confidence=0.75),
                 [["ep-1", "sink-1"]],
             )
+            self.assertIn("EXISTS {", driver.executed[-1][0])
 
             driver.canned_blast_nodes = [
                 {
@@ -215,6 +219,8 @@ class Neo4jGraphStoreTests(unittest.TestCase):
                 project_id="proj-1",
             )
             store.save_chain(chain)
+            self.assertIn("c.payload_json = $payload_json", driver.executed[-1][0])
+            self.assertEqual(driver.executed[-1][1]["scoped_id"], "proj-1:chain-1")
             loaded = store.get_chain("chain-1", project_id="proj-1")
             self.assertIsNotNone(loaded)
             assert loaded is not None

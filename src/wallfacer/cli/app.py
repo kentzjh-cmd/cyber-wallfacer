@@ -6,7 +6,8 @@ import argparse
 import json
 import os
 import sys
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.deduction.engine import WallbreakerDeductionEngine
@@ -268,7 +269,7 @@ def _build_parser() -> argparse.ArgumentParser:
     src_add = src_sub.add_parser("add", help="Register or update a data source")
     src_add.add_argument("--workspace", required=True)
     src_add.add_argument("--id", required=True, dest="source_id")
-    src_add.add_argument("--layer", required=True, choices=[l.value for l in ControlLayer])
+    src_add.add_argument("--layer", required=True, choices=[layer.value for layer in ControlLayer])
     src_add.add_argument("--provider", required=True)
     src_add.add_argument("--location", required=True)
     src_add.add_argument(

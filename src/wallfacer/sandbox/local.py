@@ -5,7 +5,6 @@ from __future__ import annotations
 import codecs
 import re
 import urllib.parse
-from typing import Any
 
 from wallfacer.agentcore import enforce_verdict_evidence
 from wallfacer.graph import GraphStore

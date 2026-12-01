@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import threading
 import urllib.parse
+from collections.abc import Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.deduction import WallbreakerDeductionEngine

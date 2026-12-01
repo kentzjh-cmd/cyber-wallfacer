@@ -251,26 +251,29 @@ class Neo4jGraphStore:
             return [dict(row) for row in result]
 
     def ensure_constraints(self) -> None:
-        """Create composite uniqueness constraints scoped by ``project_id``."""
+        """Create single-property uniqueness constraints compatible with Neo4j 5 Community."""
         self._run(
-            "CREATE CONSTRAINT wallfacer_node_unique IF NOT EXISTS "
-            "FOR (n:SecurityNode) REQUIRE (n.project_id, n.node_id) IS UNIQUE"
+            "CREATE CONSTRAINT wallfacer_node_scoped_unique IF NOT EXISTS "
+            "FOR (n:SecurityNode) REQUIRE n.scoped_id IS UNIQUE"
         )
         self._run(
-            "CREATE CONSTRAINT wallfacer_chain_unique IF NOT EXISTS "
-            "FOR (c:AttackChain) REQUIRE (c.project_id, c.chain_id) IS UNIQUE"
+            "CREATE CONSTRAINT wallfacer_chain_scoped_unique IF NOT EXISTS "
+            "FOR (c:AttackChain) REQUIRE c.scoped_id IS UNIQUE"
         )
 
     def upsert_node(self, node: SecurityNode) -> None:
         """Insert or update a security node scoped by ``node.project_id``."""
         label = _validate_node_label(node.node_type)
+        scoped_id = f"{node.project_id}:{node.node_id}"
         query = (
-            f"MERGE (n:SecurityNode:{label} {{project_id: $project_id, node_id: $node_id}}) "
-            "SET n.name = $name, n.node_type = $node_type, n.layer = $layer, "
+            f"MERGE (n:SecurityNode:{label} {{scoped_id: $scoped_id}}) "
+            "SET n.project_id = $project_id, n.node_id = $node_id, "
+            "n.name = $name, n.node_type = $node_type, n.layer = $layer, "
             "n.attributes_json = $attributes_json"
         )
         self._run(
             query,
+            scoped_id=scoped_id,
             project_id=node.project_id,
             node_id=node.node_id,
             name=node.name,
@@ -359,7 +362,7 @@ class Neo4jGraphStore:
         query = (
             f"MATCH p = (start:SecurityNode {{project_id: $project_id}})-[r*1..{depth}]->"
             "(target:SecurityNode {project_id: $project_id, node_id: $target_id}) "
-            "WHERE NOT (:SecurityNode {project_id: $project_id})-->(start) "
+            "WHERE NOT EXISTS { (:SecurityNode {project_id: $project_id})-->(start) } "
             "AND ALL(rel IN r WHERE rel.project_id = $project_id AND rel.confidence >= $min_confidence) "
             "RETURN [n IN nodes(p) | n.node_id] AS path_node_ids"
         )
@@ -398,9 +401,13 @@ class Neo4jGraphStore:
 
     def save_chain(self, chain: AttackChain) -> None:
         """Persist or update an attack chain within ``chain.project_id``."""
+        scoped_id = f"{chain.project_id}:{chain.chain_id}"
         self._run(
-            "MERGE (c:AttackChain {project_id: $project_id, chain_id: $chain_id}) "
-            "SET c.target_node_id = $target_node_id, c.status = $status, payload_json = $payload_json",
+            "MERGE (c:AttackChain {scoped_id: $scoped_id}) "
+            "SET c.project_id = $project_id, c.chain_id = $chain_id, "
+            "c.target_node_id = $target_node_id, c.status = $status, "
+            "c.payload_json = $payload_json",
+            scoped_id=scoped_id,
             project_id=chain.project_id,
             chain_id=chain.chain_id,
             target_node_id=chain.target_node_id,
