@@ -6,6 +6,7 @@ import ast
 import json
 import re
 from collections import deque
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -58,6 +59,7 @@ class _FunctionRecord:
     end_line: int
     callees: tuple[str, ...]
     stmt: ast.FunctionDef | ast.AsyncFunctionDef
+    class_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,10 +214,53 @@ def _get_kwarg(call: ast.Call, name: str) -> ast.AST | None:
     return None
 
 
+def _iter_scope_nodes(stmts: Sequence[ast.stmt]) -> Iterator[ast.AST]:
+    """Yield AST nodes within the current lexical scope without entering nested defs/classes."""
+    stack: list[ast.AST] = list(reversed(stmts))
+    while stack:
+        node = stack.pop()
+        yield node
+        children = list(ast.iter_child_nodes(node))
+        for child in reversed(children):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            stack.append(child)
+
+
+def _is_dynamic_path_expr(expr: ast.AST, dynamic_path_vars: set[str]) -> bool:
+    if _is_dynamic_expr(expr):
+        return True
+    if isinstance(expr, ast.Name) and expr.id in dynamic_path_vars:
+        return True
+    if isinstance(expr, ast.Call):
+        dotted = _decorator_name(expr.func)
+        if dotted == "os.path.join" and any(_is_non_constant(a) for a in expr.args):
+            return True
+        if dotted.split(".")[-1] == "Path" and expr.args and any(
+            _is_dynamic_path_expr(a, dynamic_path_vars) or _is_non_constant(a) for a in expr.args
+        ):
+            return True
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Div):
+        return _is_non_constant(expr.right) or _is_dynamic_path_expr(expr.left, dynamic_path_vars)
+    return False
+
+
+def _references_any_var(expr: ast.AST, names: set[str]) -> bool:
+    if not names:
+        return False
+    for sub in ast.walk(expr):
+        if isinstance(sub, ast.Name) and sub.id in names:
+            return True
+    return False
+
+
 def _detect_call_vuln(
     call: ast.Call,
     has_params: bool,
+    param_names: set[str],
+    const_vars: set[str],
     dynamic_sql_vars: set[str],
+    dynamic_path_vars: set[str],
 ) -> tuple[str, str, str, str] | None:
     """Return ``(vuln_type, rule_id, sink_name, message)`` if ``call`` is a static sink pattern."""
     dotted = _decorator_name(call.func)
@@ -224,8 +269,33 @@ def _detect_call_vuln(
     parts = dotted.split(".")
     attr = parts[-1]
 
-    # SQLi: *.execute / *.executemany / *.raw
+    # SQLi: *.execute / *.executemany / *.raw (supporting direct dynamic SQL, propagated vars, and text())
     if attr in {"execute", "executemany", "raw"} and call.args:
+        arg0 = call.args[0]
+        is_sqlalchemy_text = (
+            isinstance(arg0, ast.Call)
+            and _decorator_name(arg0.func) in {"text", "sqlalchemy.text"}
+            and bool(arg0.args)
+            and (
+                (_is_dynamic_expr(arg0.args[0]) and _contains_sql_keyword(arg0.args[0]))
+                or (
+                    isinstance(arg0.args[0], ast.Name)
+                    and arg0.args[0].id in dynamic_sql_vars
+                )
+            )
+        )
+        is_dynamic_var = isinstance(arg0, ast.Name) and arg0.id in dynamic_sql_vars
+        is_direct_dynamic = _is_dynamic_expr(arg0) and _contains_sql_keyword(arg0)
+        if is_direct_dynamic or is_dynamic_var or is_sqlalchemy_text:
+            return (
+                "SQLi",
+                "python.ast.sqli",
+                dotted,
+                f"Detected dynamic SQL query passed to {dotted}()",
+            )
+
+    # Direct sqlalchemy text(f"SELECT ...") sink outside execute
+    if dotted in {"text", "sqlalchemy.text"} and call.args:
         arg0 = call.args[0]
         if (_is_dynamic_expr(arg0) and _contains_sql_keyword(arg0)) or (
             isinstance(arg0, ast.Name) and arg0.id in dynamic_sql_vars
@@ -234,20 +304,30 @@ def _detect_call_vuln(
                 "SQLi",
                 "python.ast.sqli",
                 dotted,
-                f"Detected dynamic SQL query passed to {dotted}()",
+                f"Detected dynamic SQL expression inside {dotted}()",
             )
 
     # CMD_INJECTION: os.system / os.popen / subprocess.*(shell=True)
-    if dotted in {"os.system", "os.popen"} and call.args and _is_non_constant(call.args[0]):
-        return (
-            "CMD_INJECTION",
-            "python.ast.cmd-injection",
-            dotted,
-            f"Detected non-constant command passed to {dotted}()",
-        )
-    if dotted in _SUBPROCESS_FUNCS and call.args and _is_non_constant(call.args[0]):
+    if dotted in {"os.system", "os.popen"} and call.args:
+        cmd_arg = call.args[0]
+        if _is_non_constant(cmd_arg) and not (
+            isinstance(cmd_arg, ast.Name) and cmd_arg.id in const_vars
+        ):
+            return (
+                "CMD_INJECTION",
+                "python.ast.cmd-injection",
+                dotted,
+                f"Detected non-constant command passed to {dotted}()",
+            )
+    if dotted in _SUBPROCESS_FUNCS and call.args:
+        cmd_arg = call.args[0]
         shell_val = _get_kwarg(call, "shell")
-        if isinstance(shell_val, ast.Constant) and shell_val.value is True:
+        if (
+            isinstance(shell_val, ast.Constant)
+            and shell_val.value is True
+            and _is_non_constant(cmd_arg)
+            and not (isinstance(cmd_arg, ast.Name) and cmd_arg.id in const_vars)
+        ):
             return (
                 "CMD_INJECTION",
                 "python.ast.cmd-injection",
@@ -255,7 +335,7 @@ def _detect_call_vuln(
                 f"Detected {dotted}(..., shell=True) with dynamic command",
             )
 
-    # SSRF: requests.* / httpx.* / urllib.request.urlopen
+    # SSRF: requests.* / httpx.* / urllib.request.urlopen (skip constant vars & ALL_CAPS constants)
     if (
         len(parts) == 2 and parts[0] in {"requests", "httpx"} and attr in _HTTP_CLIENT_METHODS
     ) or dotted == "urllib.request.urlopen":
@@ -265,31 +345,39 @@ def _detect_call_vuln(
             if len(call.args) > pos:
                 url_arg = call.args[pos]
         if url_arg is not None and _is_non_constant(url_arg):
-            return (
-                "SSRF",
-                "python.ast.ssrf",
-                dotted,
-                f"Detected outbound HTTP request via {dotted}() with dynamic URL",
+            is_known_const = isinstance(url_arg, ast.Name) and (
+                url_arg.id in const_vars
+                or (url_arg.id.isupper() and url_arg.id not in param_names)
             )
+            if not is_known_const:
+                return (
+                    "SSRF",
+                    "python.ast.ssrf",
+                    dotted,
+                    f"Detected outbound HTTP request via {dotted}() with dynamic URL",
+                )
 
-    # PATH_TRAVERSAL: open(...) inside parameterized function
+    # PATH_TRAVERSAL: open(...) or Path.read_text()/read_bytes()/open() inside parameterized function
     if has_params and dotted == "open":
         path_arg = _get_kwarg(call, "file")
         if path_arg is None and call.args:
             path_arg = call.args[0]
-        if path_arg is not None:
-            is_join = (
-                isinstance(path_arg, ast.Call)
-                and _decorator_name(path_arg.func) == "os.path.join"
-                and any(_is_non_constant(a) for a in path_arg.args)
+        if path_arg is not None and _is_dynamic_path_expr(path_arg, dynamic_path_vars):
+            return (
+                "PATH_TRAVERSAL",
+                "python.ast.path-traversal",
+                dotted,
+                "Detected open() with dynamically constructed file path",
             )
-            if _is_dynamic_expr(path_arg) or is_join:
-                return (
-                    "PATH_TRAVERSAL",
-                    "python.ast.path-traversal",
-                    dotted,
-                    "Detected open() with dynamically constructed file path",
-                )
+    if has_params and isinstance(call.func, ast.Attribute) and attr in {"read_text", "read_bytes", "open"}:
+        receiver = call.func.value
+        if _is_dynamic_path_expr(receiver, dynamic_path_vars):
+            return (
+                "PATH_TRAVERSAL",
+                "python.ast.path-traversal",
+                f"Path.{attr}",
+                f"Detected Path.{attr}() on dynamically constructed path",
+            )
 
     # CODE_EXEC: eval / exec / pickle.loads / unsafe yaml.load
     if dotted in _EXEC_FUNCS and call.args:
@@ -331,7 +419,7 @@ def _extract_file_imports(tree: ast.Module) -> _FileImports:
 def _extract_callees(func: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, ...]:
     callees: list[str] = []
     seen: set[str] = set()
-    for node in ast.walk(func):
+    for node in _iter_scope_nodes(func.body):
         if not isinstance(node, ast.Call):
             continue
         name = _decorator_name(node.func)
@@ -339,6 +427,177 @@ def _extract_callees(func: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str,
             seen.add(name)
             callees.append(name)
     return tuple(callees)
+
+
+def _collect_function_records(tree: ast.Module, rel_label: str) -> list[_FunctionRecord]:
+    """Collect function/method records with enclosing ``class_name`` metadata."""
+    records: list[_FunctionRecord] = []
+
+    def _visit_stmts(stmts: Sequence[ast.stmt], class_name: str | None) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.ClassDef):
+                _visit_stmts(stmt.body, stmt.name)
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                end_line = getattr(stmt, "end_lineno", stmt.lineno) or stmt.lineno
+                records.append(
+                    _FunctionRecord(
+                        qual_id=f"{rel_label}:{stmt.lineno}:{stmt.name}",
+                        file_label=rel_label,
+                        name=stmt.name,
+                        start_line=stmt.lineno,
+                        end_line=end_line,
+                        callees=_extract_callees(stmt),
+                        stmt=stmt,
+                        class_name=class_name,
+                    )
+                )
+                _visit_stmts(stmt.body, None)
+
+    _visit_stmts(tree.body, None)
+    return records
+
+
+def _scan_scope_sinks(
+    stmts: Sequence[ast.stmt],
+    has_params: bool,
+    param_names: set[str],
+    inherited_consts: set[str],
+    rel_label: str,
+    default_service: str,
+    project_id: str,
+    existing_sarif_keys: set[tuple[str, int]],
+    existing_sinks: list[tuple[SecurityNode, str, int]],
+    seen_lines: set[tuple[int, str]],
+) -> tuple[
+    list[SecurityNode],
+    list[SecurityEdge],
+    list[tuple[SecurityNode, str, int]],
+    set[str],
+]:
+    """Analyze a single isolated Python scope (module or function) for AST sinks."""
+    nodes: list[SecurityNode] = []
+    edges: list[SecurityEdge] = []
+    discovered: list[tuple[SecurityNode, str, int]] = []
+    const_vars: set[str] = set(inherited_consts) - set(param_names)
+    dynamic_sql_vars: set[str] = set()
+    dynamic_path_vars: set[str] = set()
+
+    def _process_assign(target_name: str, val: ast.AST) -> None:
+        if isinstance(val, ast.Constant):
+            const_vars.add(target_name)
+            dynamic_sql_vars.discard(target_name)
+            dynamic_path_vars.discard(target_name)
+            return
+        const_vars.discard(target_name)
+        is_text_call = (
+            isinstance(val, ast.Call)
+            and _decorator_name(val.func) in {"text", "sqlalchemy.text"}
+            and bool(val.args)
+            and (
+                (_is_dynamic_expr(val.args[0]) and _contains_sql_keyword(val.args[0]))
+                or _references_any_var(val.args[0], dynamic_sql_vars)
+            )
+        )
+        if (
+            (_is_dynamic_expr(val) and _contains_sql_keyword(val))
+            or _references_any_var(val, dynamic_sql_vars)
+            or is_text_call
+        ):
+            dynamic_sql_vars.add(target_name)
+        if _is_dynamic_path_expr(val, dynamic_path_vars):
+            dynamic_path_vars.add(target_name)
+
+    for node in _iter_scope_nodes(stmts):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            _process_assign(node.targets[0].id, node.value)
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.value is not None
+        ):
+            _process_assign(node.target.id, node.value)
+
+    for node in _iter_scope_nodes(stmts):
+        if not isinstance(node, ast.Call):
+            continue
+        finding = _detect_call_vuln(
+            node,
+            has_params=has_params,
+            param_names=param_names,
+            const_vars=const_vars,
+            dynamic_sql_vars=dynamic_sql_vars,
+            dynamic_path_vars=dynamic_path_vars,
+        )
+        if finding is None:
+            continue
+        vuln_type, rule_id, sink_name, msg = finding
+        lineno = node.lineno
+        if any(
+            _path_matches(rel_label, sarif_uri) and sarif_line == lineno
+            for sarif_uri, sarif_line in existing_sarif_keys
+        ):
+            continue
+        if any(
+            _path_matches(rel_label, s_uri) and s_line == lineno
+            for _, s_uri, s_line in existing_sinks
+        ):
+            continue
+        if (lineno, vuln_type) in seen_lines:
+            continue
+        seen_lines.add((lineno, vuln_type))
+
+        sink_id = f"sink:ast:{vuln_type.lower()}:{rel_label}:{lineno}"
+        sink_node = SecurityNode(
+            node_id=sink_id,
+            node_type=NodeType.CODE_SINK,
+            layer=ControlLayer.CODE,
+            name=sink_name,
+            attributes={
+                "rule_id": rule_id,
+                "file": rel_label,
+                "line": lineno,
+                "vuln_type": vuln_type,
+                "service": default_service,
+                "message": msg,
+                "detector": "python-ast-sast",
+            },
+            project_id=project_id,
+        )
+        vuln_id = f"vuln:{sink_id}"
+        vuln_node = SecurityNode(
+            node_id=vuln_id,
+            node_type=NodeType.VULNERABILITY,
+            layer=ControlLayer.CODE,
+            name=f"{vuln_type} ({rule_id})",
+            attributes={
+                "rule_id": rule_id,
+                "vuln_type": vuln_type,
+                "file": rel_label,
+                "line": lineno,
+                "detector": "python-ast-sast",
+            },
+            project_id=project_id,
+        )
+        ev = Evidence(
+            source="python-ast-sast",
+            location=f"{rel_label}:{lineno}",
+            summary=msg,
+        )
+        nodes.extend([sink_node, vuln_node])
+        edges.append(
+            SecurityEdge(
+                source_id=sink_id,
+                target_id=vuln_id,
+                relation=RelationType.HAS_VULNERABILITY,
+                evidence=(ev,),
+                origin=EdgeOrigin.DETERMINISTIC,
+                confidence=1.0,
+                project_id=project_id,
+            )
+        )
+        discovered.append((sink_node, rel_label, lineno))
+
+    return nodes, edges, discovered, const_vars
 
 
 def _scan_python_sinks(
@@ -349,105 +608,62 @@ def _scan_python_sinks(
     existing_sarif_keys: set[tuple[str, int]],
     existing_sinks: list[tuple[SecurityNode, str, int]],
 ) -> tuple[list[SecurityNode], list[SecurityEdge], list[tuple[SecurityNode, str, int]]]:
-    """Scan Python AST for high-signal sinks, skipping file+line pairs covered by SARIF."""
+    """Scan module top-level and each function scope independently for AST sinks."""
     nodes: list[SecurityNode] = []
     edges: list[SecurityEdge] = []
     discovered: list[tuple[SecurityNode, str, int]] = []
     seen_lines: set[tuple[int, str]] = set()
 
-    def _visit_func(func: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        has_params = bool(func.args.args or func.args.posonlyargs or func.args.kwonlyargs)
-        dynamic_sql_vars: set[str] = set()
-        for node in ast.walk(func):
-            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-                if _is_dynamic_expr(node.value) and _contains_sql_keyword(node.value):
-                    dynamic_sql_vars.add(node.targets[0].id)
-            elif (
-                isinstance(node, ast.AnnAssign)
-                and isinstance(node.target, ast.Name)
-                and node.value is not None
-                and _is_dynamic_expr(node.value)
-                and _contains_sql_keyword(node.value)
-            ):
-                dynamic_sql_vars.add(node.target.id)
+    # 1. Scan module top-level scope first (captures module constants & top-level sinks)
+    mod_nodes, mod_edges, mod_sinks, module_consts = _scan_scope_sinks(
+        stmts=tree.body,
+        has_params=False,
+        param_names=set(),
+        inherited_consts=set(),
+        rel_label=rel_label,
+        default_service=default_service,
+        project_id=project_id,
+        existing_sarif_keys=existing_sarif_keys,
+        existing_sinks=existing_sinks,
+        seen_lines=seen_lines,
+    )
+    nodes.extend(mod_nodes)
+    edges.extend(mod_edges)
+    discovered.extend(mod_sinks)
 
-        for node in ast.walk(func):
-            if not isinstance(node, ast.Call):
-                continue
-            finding = _detect_call_vuln(node, has_params=has_params, dynamic_sql_vars=dynamic_sql_vars)
-            if finding is None:
-                continue
-            vuln_type, rule_id, sink_name, msg = finding
-            lineno = node.lineno
-            if any(
-                _path_matches(rel_label, sarif_uri) and sarif_line == lineno
-                for sarif_uri, sarif_line in existing_sarif_keys
-            ):
-                continue
-            if any(
-                _path_matches(rel_label, s_uri) and s_line == lineno
-                for _, s_uri, s_line in existing_sinks
-            ):
-                continue
-            if (lineno, vuln_type) in seen_lines:
-                continue
-            seen_lines.add((lineno, vuln_type))
-
-            sink_id = f"sink:ast:{vuln_type.lower()}:{rel_label}:{lineno}"
-            sink_node = SecurityNode(
-                node_id=sink_id,
-                node_type=NodeType.CODE_SINK,
-                layer=ControlLayer.CODE,
-                name=sink_name,
-                attributes={
-                    "rule_id": rule_id,
-                    "file": rel_label,
-                    "line": lineno,
-                    "vuln_type": vuln_type,
-                    "service": default_service,
-                    "message": msg,
-                    "detector": "python-ast-sast",
-                },
-                project_id=project_id,
-            )
-            vuln_id = f"vuln:{sink_id}"
-            vuln_node = SecurityNode(
-                node_id=vuln_id,
-                node_type=NodeType.VULNERABILITY,
-                layer=ControlLayer.CODE,
-                name=f"{vuln_type} ({rule_id})",
-                attributes={
-                    "rule_id": rule_id,
-                    "vuln_type": vuln_type,
-                    "file": rel_label,
-                    "line": lineno,
-                    "detector": "python-ast-sast",
-                },
-                project_id=project_id,
-            )
-            ev = Evidence(
-                source="python-ast-sast",
-                location=f"{rel_label}:{lineno}",
-                summary=msg,
-            )
-            nodes.extend([sink_node, vuln_node])
-            edges.append(
-                SecurityEdge(
-                    source_id=sink_id,
-                    target_id=vuln_id,
-                    relation=RelationType.HAS_VULNERABILITY,
-                    evidence=(ev,),
-                    origin=EdgeOrigin.DETERMINISTIC,
-                    confidence=1.0,
+    # 2. Recursively scan each function/method in isolation (preventing nested scope pollution)
+    def _walk_defs(stmts: Sequence[ast.stmt]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.ClassDef):
+                _walk_defs(stmt.body)
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                param_names = {
+                    *(a.arg for a in stmt.args.posonlyargs),
+                    *(a.arg for a in stmt.args.args),
+                    *(a.arg for a in stmt.args.kwonlyargs),
+                }
+                if stmt.args.vararg is not None:
+                    param_names.add(stmt.args.vararg.arg)
+                if stmt.args.kwarg is not None:
+                    param_names.add(stmt.args.kwarg.arg)
+                fn_nodes, fn_edges, fn_sinks, _ = _scan_scope_sinks(
+                    stmts=stmt.body,
+                    has_params=bool(param_names),
+                    param_names=param_names,
+                    inherited_consts=module_consts,
+                    rel_label=rel_label,
+                    default_service=default_service,
                     project_id=project_id,
+                    existing_sarif_keys=existing_sarif_keys,
+                    existing_sinks=existing_sinks,
+                    seen_lines=seen_lines,
                 )
-            )
-            discovered.append((sink_node, rel_label, lineno))
+                nodes.extend(fn_nodes)
+                edges.extend(fn_edges)
+                discovered.extend(fn_sinks)
+                _walk_defs(stmt.body)
 
-    for stmt in ast.walk(tree):
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            _visit_func(stmt)
-
+    _walk_defs(tree.body)
     return nodes, edges, discovered
 
 
@@ -592,20 +808,12 @@ class CodeCollector:
             file_imports_map[rel_label] = file_imports
             parsed_files.append((rel_label, tree, router_auth, file_imports))
 
-            for stmt in ast.walk(tree):
-                if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    continue
-                end_line = getattr(stmt, "end_lineno", stmt.lineno) or stmt.lineno
-                rec = _FunctionRecord(
-                    qual_id=f"{rel_label}:{stmt.lineno}:{stmt.name}",
-                    file_label=rel_label,
-                    name=stmt.name,
-                    start_line=stmt.lineno,
-                    end_line=end_line,
-                    callees=_extract_callees(stmt),
-                    stmt=stmt,
-                )
-                funcs_by_name.setdefault(stmt.name, []).append(rec)
+            for rec in _collect_function_records(tree, rel_label):
+                funcs_by_name.setdefault(rec.name, []).append(rec)
+
+        records_by_qual_id: dict[str, _FunctionRecord] = {
+            rec.qual_id: rec for recs in funcs_by_name.values() for rec in recs
+        }
 
         # Bind routes to auth middleware and direct/cross-file sinks
         for rel_label, tree, router_auth, _ in parsed_files:
@@ -627,6 +835,9 @@ class CodeCollector:
                 start_line = stmt.lineno
                 end_line = getattr(stmt, "end_lineno", start_line) or start_line
                 ep_qual_id = f"{rel_label}:{start_line}:{stmt.name}"
+                ep_rec = records_by_qual_id.get(ep_qual_id)
+                ep_class = ep_rec.class_name if ep_rec is not None else None
+                ep_callees = ep_rec.callees if ep_rec is not None else _extract_callees(stmt)
 
                 direct_sinks = [
                     sink
@@ -639,7 +850,8 @@ class CodeCollector:
                     start_qual_id=ep_qual_id,
                     start_file=rel_label,
                     start_name=stmt.name,
-                    direct_callees=_extract_callees(stmt),
+                    start_class=ep_class,
+                    direct_callees=ep_callees,
                     funcs_by_name=funcs_by_name,
                     file_imports_map=file_imports_map,
                     sinks=sinks,
@@ -757,6 +969,7 @@ class CodeCollector:
         start_qual_id: str,
         start_file: str,
         start_name: str,
+        start_class: str | None,
         direct_callees: tuple[str, ...],
         funcs_by_name: dict[str, list[_FunctionRecord]],
         file_imports_map: dict[str, _FileImports],
@@ -768,7 +981,9 @@ class CodeCollector:
         visited: set[str] = {start_qual_id}
         queue: deque[tuple[_FunctionRecord | None, str, tuple[str, ...], int, tuple[str, ...]]] = deque()
         for callee in direct_callees:
-            for target in self._resolve_callee_records(start_file, callee, funcs_by_name, file_imports_map):
+            for target in self._resolve_callee_records(
+                start_file, start_class, callee, funcs_by_name, file_imports_map
+            ):
                 if target.qual_id not in visited:
                     visited.add(target.qual_id)
                     queue.append((target, target.file_label, target.callees, 1, (start_name, target.name)))
@@ -790,7 +1005,9 @@ class CodeCollector:
             if depth >= max_depth:
                 continue
             for callee in callees:
-                for target in self._resolve_callee_records(fn_file, callee, funcs_by_name, file_imports_map):
+                for target in self._resolve_callee_records(
+                    fn_file, fn_rec.class_name, callee, funcs_by_name, file_imports_map
+                ):
                     if target.qual_id not in visited:
                         visited.add(target.qual_id)
                         queue.append(
@@ -800,43 +1017,72 @@ class CodeCollector:
         return results
 
     @staticmethod
+    def _matches_module(file_label: str, mod_path: str) -> bool:
+        mod_rel = mod_path.replace(".", "/")
+        mod_py = f"{mod_rel}.py"
+        mod_init = f"{mod_rel}/__init__.py"
+        return (
+            file_label == mod_py
+            or file_label.endswith("/" + mod_py)
+            or file_label == mod_init
+            or file_label.endswith("/" + mod_init)
+        )
+
+    @classmethod
     def _resolve_callee_records(
+        cls,
         caller_file: str,
+        caller_class: str | None,
         callee_expr: str,
         funcs_by_name: dict[str, list[_FunctionRecord]],
         file_imports_map: dict[str, _FileImports],
     ) -> list[_FunctionRecord]:
+        """Resolve Python call expressions strictly by import bindings, same-class self/cls, or same-file scope."""
         imports = file_imports_map.get(caller_file)
         parts = callee_expr.split(".")
         short_name = parts[-1]
         candidates = funcs_by_name.get(short_name, [])
 
-        # Handle `from mod import real_fn as alias`
-        if imports is not None and len(parts) == 1 and short_name in imports.symbol_aliases:
-            mod_name, real_name = imports.symbol_aliases[short_name]
-            mod_suffix = mod_name.replace(".", "/") + ".py"
-            real_candidates = funcs_by_name.get(real_name, [])
-            narrowed = [c for c in real_candidates if c.file_label.endswith(mod_suffix) or c.file_label == mod_suffix]
-            if narrowed:
-                return narrowed
-            if real_candidates:
-                candidates = real_candidates
+        # Case 1: direct bare function call `fn(...)`
+        if len(parts) == 1:
+            if imports is not None and short_name in imports.symbol_aliases:
+                mod_name, real_name = imports.symbol_aliases[short_name]
+                real_candidates = funcs_by_name.get(real_name, [])
+                return [c for c in real_candidates if cls._matches_module(c.file_label, mod_name)]
+            return [c for c in candidates if c.file_label == caller_file and c.class_name is None]
 
-        # Handle `mod_alias.fn(...)` where `import pkg.mod as mod_alias` or `from pkg import mod as mod_alias`
-        if imports is not None and len(parts) == 2:
+        # Case 2: 2-part call `obj.fn(...)` (either `self/cls.method` or imported module `mod.fn`)
+        if len(parts) == 2:
             prefix = parts[0]
-            mod_path = imports.module_aliases.get(prefix)
-            if mod_path is None and prefix in imports.symbol_aliases:
-                base_mod, sub_sym = imports.symbol_aliases[prefix]
-                mod_path = f"{base_mod}.{sub_sym}"
-            if mod_path:
-                mod_suffix = mod_path.replace(".", "/") + ".py"
-                narrowed = [c for c in candidates if c.file_label.endswith(mod_suffix) or c.file_label == mod_suffix]
-                if narrowed:
-                    return narrowed
+            if prefix in ("self", "cls"):
+                if caller_class is None:
+                    return []
+                return [
+                    c
+                    for c in candidates
+                    if c.file_label == caller_file and c.class_name == caller_class
+                ]
+            if imports is not None:
+                mod_path = imports.module_aliases.get(prefix)
+                if mod_path is None and prefix in imports.symbol_aliases:
+                    base_mod, sub_sym = imports.symbol_aliases[prefix]
+                    mod_path = f"{base_mod}.{sub_sym}"
+                if mod_path:
+                    return [c for c in candidates if cls._matches_module(c.file_label, mod_path)]
+            return []
 
-        same_file = [c for c in candidates if c.file_label == caller_file]
-        return same_file if same_file else candidates
+        # Case 3: 3+ part call `a.b.fn(...)` -> resolve only if module chain matches an import
+        if imports is not None:
+            mod_prefix = ".".join(parts[:-1])
+            root_mod = imports.module_aliases.get(parts[0])
+            resolved_mod: str | None = None
+            if mod_prefix in imports.module_aliases.values():
+                resolved_mod = mod_prefix
+            elif root_mod:
+                resolved_mod = f"{root_mod}.{'.'.join(parts[1:-1])}" if len(parts) > 2 else root_mod
+            if resolved_mod:
+                return [c for c in candidates if cls._matches_module(c.file_label, resolved_mod)]
+        return []
 
     def _discover_sarif_files(self, config: DataSourceConfig) -> list[Path]:
         if not config.location:

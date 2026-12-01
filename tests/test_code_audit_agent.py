@@ -12,14 +12,21 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 from wallfacer.agentcore import (
+    AgentBudget,
     AgentGuardrailError,
+    AgentHarness,
+    CodeAuditSessionState,
     FindCallersTool,
+    GetFileOutlineTool,
     ListWorkspaceFilesTool,
     ReadCodeContextTool,
     RecordCodeFindingTool,
     RegexRedactor,
+    ReviewAstFindingTool,
     ScriptedLLMClient,
     SearchCodeTool,
+    ToolInputError,
+    build_code_audit_tools,
 )
 from wallfacer.cli import main as cli_main
 from wallfacer.collectors import CodeCollector
@@ -30,6 +37,7 @@ from wallfacer.models import (
     ControlLayer,
     DataSourceConfig,
     EdgeOrigin,
+    Evidence,
     NodeType,
     RelationType,
     SecurityEdge,
@@ -498,6 +506,344 @@ class CodeAuditAndAgentTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_harness_recoverable_tool_input_error_vs_hard_guardrail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".env.local").write_text("TOKEN=topsecret\n", encoding="utf-8")
+            (root / "ok.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+            graph = SecurityGraph()
+            tools = build_code_audit_tools(graph, "p", workspace_root=root)
+
+            # 1. Recoverable ToolInputError returns error message to LLM, allowing self-correction
+            llm_recover = ScriptedLLMClient(
+                [
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "c1",
+                                "function": {
+                                    "name": "read_code_context",
+                                    "arguments": {"path": "missing.py"},
+                                },
+                            }
+                        ],
+                        "usage": {"total_tokens": 20},
+                    },
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "c2",
+                                "function": {
+                                    "name": "read_code_context",
+                                    "arguments": {"path": "ok.py", "start_line": 1, "end_line": 2},
+                                },
+                            }
+                        ],
+                        "usage": {"total_tokens": 20},
+                    },
+                    {"content": "Recovered cleanly.", "tool_calls": [], "usage": {"total_tokens": 10}},
+                ]
+            )
+            res = AgentHarness(llm_recover, tools).run("sys", "user")
+            self.assertEqual(res.final_answer, "Recovered cleanly.")
+            self.assertEqual(res.tool_calls_used, 2)
+            self.assertIn("recoverable", llm_recover.recorded_messages[1][-1]["content"])
+
+            # 2. Exceeding max_consecutive_tool_errors (3) aborts with AgentGuardrailError
+            llm_loop_err = ScriptedLLMClient(
+                [
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {"id": "1", "function": {"name": "read_code_context", "arguments": {"path": "a.py"}}},
+                            {"id": "2", "function": {"name": "read_code_context", "arguments": {"path": "b.py"}}},
+                            {"id": "3", "function": {"name": "read_code_context", "arguments": {"path": "c.py"}}},
+                        ],
+                        "usage": {"total_tokens": 20},
+                    }
+                ]
+            )
+            with self.assertRaises(AgentGuardrailError):
+                AgentHarness(llm_loop_err, tools, max_consecutive_tool_errors=3).run("sys", "user")
+
+            # 3. Hard security boundary (.env.local / path escape) aborts immediately
+            llm_env = ScriptedLLMClient(
+                [
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {"id": "1", "function": {"name": "read_code_context", "arguments": {"path": ".env.local"}}}
+                        ],
+                        "usage": {"total_tokens": 10},
+                    }
+                ]
+            )
+            with self.assertRaises(AgentGuardrailError):
+                AgentHarness(llm_env, tools).run("sys", "user")
+
+    def test_allowed_external_repo_paths_and_strict_unallowed_blocking(self) -> None:
+        with tempfile.TemporaryDirectory() as ws_tmp, tempfile.TemporaryDirectory() as ext_tmp, tempfile.TemporaryDirectory() as other_tmp:
+            ws_root = Path(ws_tmp)
+            ext_repo = Path(ext_tmp) / "payments-repo"
+            ext_repo.mkdir()
+            (ext_repo / "pay.py").write_text("def charge(amt):\n    return amt\n", encoding="utf-8")
+            outside = Path(other_tmp) / "secret.py"
+            outside.write_text("SECRET=1\n", encoding="utf-8")
+
+            list_tool = ListWorkspaceFilesTool(ws_root, allowed_roots=[ext_repo])
+            listed = list_tool.execute({})
+            self.assertIn("payments-repo/pay.py", listed["files"])
+
+            read_tool = ReadCodeContextTool(ws_root, RegexRedactor(), allowed_roots=[ext_repo])
+            content = read_tool.execute({"path": "payments-repo/pay.py"})
+            self.assertEqual(content["path"], "payments-repo/pay.py")
+            self.assertIn("def charge", content["content"])
+
+            # Unlisted external paths remain blocked with hard AgentGuardrailError
+            with self.assertRaises(AgentGuardrailError):
+                read_tool.execute({"path": str(outside)})
+
+    def test_callgraph_precision_and_refined_ast_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "app"
+            repo.mkdir()
+            (repo / "other.py").write_text(
+                "import os\n\n"
+                "def get(cmd):\n"
+                "    return os.system(cmd)\n",
+                encoding="utf-8",
+            )
+            (repo / "handlers.py").write_text(
+                "import requests\n"
+                "from pathlib import Path\n"
+                "from sqlalchemy import text\n\n"
+                'HEALTH_URL = "https://internal.local/health"\n'
+                "requests.get(HEALTH_URL)\n\n"
+                "class RepoService:\n"
+                "    def run_sql(self, cursor, uid):\n"
+                "        part = f\"WHERE id = '{uid}'\"\n"
+                '        stmt = text("SELECT * FROM users " + part)\n'
+                "        return cursor.execute(stmt)\n\n"
+                "@app.get('/users')\n"
+                "def list_users(cfg, tpl):\n"
+                "    def _inner_only():\n"
+                "        sql = f'SELECT * FROM x WHERE id = {tpl}'\n"
+                "        return sql\n"
+                "    _ = _inner_only()\n"
+                "    requests.get(HEALTH_URL)\n"
+                "    return cfg.get('mode')\n\n"
+                "@app.get('/files')\n"
+                "def read_user_file(name):\n"
+                "    return (Path('/srv/data') / name).read_text()\n",
+                encoding="utf-8",
+            )
+            cfg = DataSourceConfig(
+                source_id="code",
+                layer=ControlLayer.CODE,
+                provider="python-ast",
+                location=str(repo),
+                options={"service": "app-svc"},
+            )
+            nodes, edges = CodeCollector().collect(cfg, project_id="prec")
+            sinks = [n for n in nodes if n.node_type == NodeType.CODE_SINK]
+
+            # Constant HEALTH_URL must NOT trigger SSRF
+            self.assertFalse(any(s.attributes["vuln_type"] == "SSRF" for s in sinks))
+            # Multi-step SQL + sqlalchemy.text must trigger SQLi
+            self.assertTrue(any(s.attributes["vuln_type"] == "SQLi" for s in sinks))
+            # Path(base) / name .read_text() must trigger PATH_TRAVERSAL
+            self.assertTrue(any(s.attributes["vuln_type"] == "PATH_TRAVERSAL" for s in sinks))
+
+            # cfg.get('mode') MUST NOT create a false CALLS edge to other.get(cmd)
+            list_users_calls = [
+                e
+                for e in edges
+                if e.source_id == "ep:get:/users" and e.relation == RelationType.CALLS
+            ]
+            self.assertEqual(list_users_calls, [])
+
+            # /files route reaches PATH_TRAVERSAL sink cleanly
+            files_calls = [
+                e
+                for e in edges
+                if e.source_id == "ep:get:/files" and e.relation == RelationType.CALLS
+            ]
+            self.assertEqual(len(files_calls), 1)
+
+    def test_outline_read_before_write_dedup_deterministic_preservation_and_review_tool(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            code_file = root / "orders.py"
+            code_file.write_text(
+                "@app.get('/orders')\n"
+                "def get_orders(cursor, oid):\n"
+                "    return cursor.execute(f\"SELECT * FROM orders WHERE id='{oid}'\")\n\n"
+                "@app.get('/ping')\n"
+                "def ping():\n"
+                "    return 'pong'\n",
+                encoding="utf-8",
+            )
+            graph = SecurityGraph()
+            graph.upsert_node(
+                SecurityNode("ep:get:/orders", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "GET /orders", {"file": "orders.py", "line": 2, "service": "orders"}, "p")
+            )
+            graph.upsert_node(
+                SecurityNode("sink-existing", NodeType.CODE_SINK, ControlLayer.CODE, "cursor.execute", {"file": "orders.py", "line": 3, "vuln_type": "SQLi", "service": "orders", "detector": "semgrep"}, "p")
+            )
+            graph.upsert_node(
+                SecurityNode("vuln:sink-existing", NodeType.VULNERABILITY, ControlLayer.CODE, "SQLi", {}, "p")
+            )
+            graph.upsert_edge(
+                SecurityEdge("ep:get:/orders", "sink-existing", RelationType.CALLS, (Evidence("python-ast", "orders.py:2", "direct"),), EdgeOrigin.DETERMINISTIC, 1.0, "p")
+            )
+            graph.upsert_edge(
+                SecurityEdge("sink-existing", "vuln:sink-existing", RelationType.HAS_VULNERABILITY, (Evidence("sarif", "orders.py:3", "sarif"),), EdgeOrigin.DETERMINISTIC, 1.0, "p")
+            )
+
+            session = CodeAuditSessionState()
+            redactor = RegexRedactor()
+
+            # GetFileOutlineTool inspects AST signatures without marking file fully read for line edits
+            outline = GetFileOutlineTool(root, redactor, session=session).execute({"path": "orders.py"})
+            self.assertEqual(outline["symbol_count"], 2)
+            self.assertEqual(outline["symbols"][0]["name"], "get_orders")
+            self.assertEqual(outline["symbols"][0]["start_line"], 2)
+
+            record_tool = RecordCodeFindingTool(graph, "p", root, redactor, session=session)
+            # Read-before-write enforcement must reject uninspected file with ToolInputError
+            with self.assertRaises(ToolInputError):
+                record_tool.execute(
+                    {
+                        "file_path": "orders.py",
+                        "start_line": 3,
+                        "vuln_type": "SQLi",
+                        "sink_name": "cursor.execute",
+                        "summary": "Uninspected attempt",
+                    }
+                )
+
+            ReadCodeContextTool(root, redactor, session=session).execute(
+                {"path": "orders.py", "start_line": 1, "end_line": 4}
+            )
+
+            # Wrong node type for endpoint_node_id must fail cleanly with ToolInputError
+            with self.assertRaises(ToolInputError):
+                record_tool.execute(
+                    {
+                        "file_path": "orders.py",
+                        "start_line": 3,
+                        "vuln_type": "SQLi",
+                        "sink_name": "cursor.execute",
+                        "summary": "Wrong ep type",
+                        "endpoint_node_id": "sink-existing",
+                    }
+                )
+
+            # Recording on existing SARIF/AST line reuses sink-existing AND preserves DETERMINISTIC edge (1.0)
+            res = record_tool.execute(
+                {
+                    "file_path": "orders.py",
+                    "start_line": 3,
+                    "vuln_type": "SQLi",
+                    "sink_name": "cursor.execute",
+                    "summary": "Verified SQLi parameter oid",
+                    "endpoint_node_id": "ep:get:/orders",
+                    "call_chain": ["get_orders", "cursor.execute"],
+                    "exploit_hypothesis": {
+                        "vector": "HTTP GET /orders",
+                        "parameter": "oid",
+                        "minimal_payload": "{\"oid\": \"1' OR 1=1--\"}",
+                    },
+                    "confidence": 0.85,
+                }
+            )
+            self.assertTrue(res["deduplicated"])
+            self.assertEqual(res["sink_id"], "sink-existing")
+            self.assertEqual(res["origin"], EdgeOrigin.DETERMINISTIC.value)
+            self.assertEqual(res["confidence"], 1.0)
+
+            # ExploitHypothesis from RecordCodeFindingTool flows into WallbreakerDeductionEngine
+            chains = WallbreakerDeductionEngine().deduce_chains(graph, "sink-existing", project_id="p")
+            self.assertEqual(len(chains), 1)
+            self.assertIsNotNone(chains[0].exploit_hypothesis)
+            assert chains[0].exploit_hypothesis is not None
+            self.assertIn("oid", chains[0].exploit_hypothesis.vector)
+
+            # ReviewAstFindingTool marks a noisy sink as false_positive, skipping it in deduce_all_sinks
+            review_tool = ReviewAstFindingTool(graph, "p", root, redactor, session=session)
+            rev = review_tool.execute(
+                {
+                    "sink_id": "sink-existing",
+                    "verdict": "false_positive",
+                    "file_path": "orders.py",
+                    "start_line": 3,
+                    "reason": "Validated constant query in staging test",
+                }
+            )
+            self.assertTrue(rev["false_positive"])
+            self.assertEqual(WallbreakerDeductionEngine().deduce_all_sinks(graph, project_id="p"), [])
+
+    def test_code_audit_agent_blue_team_prioritization_batching_and_filters(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "api.py").write_text("def a(): return 1\ndef b(): return 2\n", encoding="utf-8")
+            graph = SecurityGraph()
+            # Low-risk endpoint (guarded + no file attribute) vs high-risk exposed endpoint reaching Crown Jewel
+            for n in (
+                SecurityNode("ep:guarded", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "GET /guarded", {"service": "svc-low"}, "p"),
+                SecurityNode("auth:jwt", NodeType.AUTH_MIDDLEWARE, ControlLayer.CODE, "jwt", {}, "p"),
+                SecurityNode("ep:exposed", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "GET /exposed", {"file": "api.py", "line": 2, "service": "svc-high"}, "p"),
+                SecurityNode("net:0", NodeType.NETWORK_ENTRY, ControlLayer.CLOUD, "0.0.0.0/0", {"cidr": "0.0.0.0/0"}, "p"),
+                SecurityNode("ing:0", NodeType.INGRESS_ROUTE, ControlLayer.CLOUD, "/exposed", {"service": "svc-high"}, "p"),
+                SecurityNode("ctr:high", NodeType.CONTAINER, ControlLayer.HOST, "high", {"service": "svc-high"}, "p"),
+                SecurityNode("iam:high", NodeType.IAM_ROLE, ControlLayer.IDENTITY, "AdminRole", {}, "p"),
+                SecurityNode("jewel:high", NodeType.CROWN_JEWEL, ControlLayer.CLOUD, "CoreDB", {}, "p"),
+            ):
+                graph.upsert_node(n)
+            for e in (
+                SecurityEdge("ep:guarded", "auth:jwt", RelationType.GUARDED_BY_AUTH, project_id="p"),
+                SecurityEdge("net:0", "ing:0", RelationType.EXPOSED_TO, project_id="p"),
+                SecurityEdge("ing:0", "ep:exposed", RelationType.EXPOSES, project_id="p"),
+                SecurityEdge("ep:exposed", "ctr:high", RelationType.DEPLOYED_ON, project_id="p"),
+                SecurityEdge("ctr:high", "iam:high", RelationType.ASSUMES_ROLE, project_id="p"),
+                SecurityEdge("iam:high", "jewel:high", RelationType.CAN_ACCESS, project_id="p"),
+            ):
+                graph.upsert_edge(e)
+
+            # target_files=['api.py'] MUST NOT accidentally include ep:guarded (which has empty file='')
+            det_report = CodeAuditAgent(llm_client=None, workspace_root=root).audit(
+                graph, project_id="p", target_files=["api.py"]
+            )
+            self.assertEqual(det_report.audited_endpoints, ("ep:exposed",))
+
+            # Batched execution: batch_size=1 runs 2 isolated batches; batch 1 fails budget while batch 2 finishes
+            llm = ScriptedLLMClient(
+                [
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {"id": "1", "function": {"name": "list_workspace_files", "arguments": {}}},
+                            {"id": "2", "function": {"name": "list_workspace_files", "arguments": {}}},
+                        ],
+                        "usage": {"total_tokens": 10},
+                    },
+                    {"content": "Batch 2 completed cleanly.", "tool_calls": [], "usage": {"total_tokens": 10}},
+                ]
+            )
+            batched = CodeAuditAgent(
+                llm_client=llm,
+                workspace_root=root,
+                budget=AgentBudget(max_steps=3, max_tool_calls=1, max_tokens=1000),
+                batch_size=1,
+            ).audit(graph, project_id="p")
+            # ep:exposed must appear first due to higher blue-team risk score
+            self.assertEqual(batched.audited_endpoints[0], "ep:exposed")
+            self.assertIn("p:code-audit:batch-1", batched.batch_errors)
+            self.assertIn("p:code-audit:batch-2", batched.agent_runs)
+            self.assertEqual(batched.agent_runs["p:code-audit:batch-2"].final_answer, "Batch 2 completed cleanly.")
 
 
 if __name__ == "__main__":

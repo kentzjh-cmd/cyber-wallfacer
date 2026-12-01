@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added bounded local `CodeAuditAgent` (`src/wallfacer/deduction/code_audit.py`), CLI `audit` subcommand & `run --audit-code`, and Web workbench `POST /api/workspaces/{project_id}/audit`.
 
 ### Changed
+- Hardened local code auditing and `AgentHarness`: separated recoverable `ToolInputError` self-correction from hard security `AgentGuardrailError` boundaries, scoped Python call-graph callee resolution to prevent generic method false positives, refined AST taint/scope rules (`Path / input`, multi-step SQL / `text()`, constant URL SSRF filtering), enforced read-before-write & authoritative-edge preservation on `RecordCodeFindingTool`, added `GetFileOutlineTool` + `ReviewAstFindingTool` (`false_positive` filtering & `ExploitHypothesis` propagation), supported external `repo_paths` via `allowed_roots`, and upgraded `CodeAuditAgent` to blue-team graph-prioritized batched execution.
 - Updated `docs/ARCHITECTURE.md` and `docs/PRD.md` to `v0.3`, establishing full multi-turn autonomous capability parity between `CodeAuditAgent` and `ConfigReconAgent` (configuration reconnaissance & cross-layer graph integration) under the unified Graph-as-Blackboard collaboration model.
 
 ## [0.2.0] - 2026-12-01

@@ -28,6 +28,7 @@ from wallfacer.deduction.agent_engine import (  # noqa: E402
 from wallfacer.deduction.code_audit import (  # noqa: E402
     CodeAuditAgent,
     CodeAuditReport,
+    resolve_workspace_code_roots,
 )
 from wallfacer.deduction.engine import WallbreakerDeductionEngine  # noqa: E402
 
@@ -38,4 +39,5 @@ __all__ = [
     "DeductionEngine",
     "WallbreakerAgentEngine",
     "WallbreakerDeductionEngine",
+    "resolve_workspace_code_roots",
 ]

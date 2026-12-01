@@ -17,6 +17,7 @@ from wallfacer.deduction import (
     CodeAuditReport,
     WallbreakerAgentEngine,
     WallbreakerDeductionEngine,
+    resolve_workspace_code_roots,
 )
 from wallfacer.graph import (
     DeterministicEntityAligner,
@@ -138,6 +139,7 @@ def _serialize_audit_report(report: CodeAuditReport) -> dict[str, Any]:
         "total_sink_count": report.total_sink_count,
         "linked_call_edges": report.linked_call_edges,
         "agent_runs_count": len(report.agent_runs),
+        "batch_errors": dict(report.batch_errors),
     }
 
 
@@ -524,6 +526,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             aligned_edges = []
             agent_runs: dict[str, AgentRunResult] = {}
 
+            code_roots = resolve_workspace_code_roots(ws)
             if args.store == "memory" or args.command == "run":
                 manager.sync_sources(ws, store=store, persist=(args.store == "neo4j"))
 
@@ -531,6 +534,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 audit_report = CodeAuditAgent(
                     llm_client=llm_client,
                     workspace_root=ws.root_dir,
+                    allowed_roots=code_roots,
                 ).audit(store, project_id=ws.project_id, target_files=args.target_files)
                 agent_runs.update(audit_report.agent_runs)
                 if audit_report.discovered_sink_ids:
@@ -551,6 +555,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 audit_report = CodeAuditAgent(
                     llm_client=llm_client,
                     workspace_root=ws.root_dir,
+                    allowed_roots=code_roots,
                 ).audit(store, project_id=ws.project_id)
                 agent_runs.update(audit_report.agent_runs)
 
@@ -581,6 +586,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         llm_client=llm_client,
                         sandbox=LocalRuleSandbox(store, project_id=ws.project_id),
                         workspace_root=ws.root_dir,
+                        allowed_roots=code_roots,
                     )
                     report = agent_engine.deduce_with_report(
                         store,
