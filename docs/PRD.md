@@ -155,3 +155,10 @@ Phase 1 交付必须通过仓库内置靶场的 4 类标准化端到端验证：
 | **M2** | `agentcore/` 轻量内核（脱敏/预算/证据守卫）+ LLM 辅助对齐 + Wallbreaker P1→P2→P3 推导引擎 + 首批云/WAF 在线只读连接器 | 跑通 P1 早剪枝、多路径推导与低置信度过滤测试 |
 | **M3** | 全栈双容器隔离沙箱（Coraza/ModSecurity + Target App + Canary）+ `closure/` 补丁排序与沙箱 Proof-of-Closure | 靶场 Case 1~3 全自动从 `EXPLOITABLE` 验证至 `CLOSED` |
 | **M4** | 完整模块化 CLI + 本地 Web 工作台（`127.0.0.1`）+ 报告导出（MD/JSON/SARIF） | 通过工作台与 CLI 无头模式完整复现 Hero Benchmark |
+
+---
+
+## 9. 远期产品演进设想（v0.4+）
+
+1. **受控在线按需只读补采（Online On-Demand Read-Only Probing）**：在 Agent 发现未知内网 upstream 或跨账号 IAM Role 时，经最小只读权限与 `Redactor` 脱敏增量拉取对应云/WAF/K8s 配置快照补全图谱。
+2. **Coding-Agent-First 零手工填表调度体验**：支持外部 Coding Agent 通过 `wallfacer discover` + `wallfacer gaps` + 零依赖 `wallfacer mcp` + 内置 `SKILL.md` 全自动完成资产发现、缺口追问、路径推演、沙箱验证与代码/配置修复闭环，避免大量人工前置配置操作。
