@@ -106,6 +106,7 @@ class ConfigReconAgent:
         max_batches: int = 8,
         run_deterministic: bool = True,
         max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+        max_candidate_nodes: int = 64,
     ) -> None:
         self.llm_client = llm_client
         self.workspace_root = Path(workspace_root)
@@ -115,6 +116,7 @@ class ConfigReconAgent:
         self.max_batches = max(1, max_batches)
         self.run_deterministic = run_deterministic
         self.max_file_bytes = max(1, max_file_bytes)
+        self.max_candidate_nodes = max(1, max_candidate_nodes)
 
     def recon(
         self,
@@ -162,19 +164,6 @@ class ConfigReconAgent:
                     session=session,
                     max_file_bytes=self.max_file_bytes,
                 )
-                candidate_catalog = [
-                    {
-                        "node_id": n.node_id,
-                        "node_type": n.node_type.value,
-                        "layer": n.layer.value,
-                        "name": redactor.redact_text(n.name),
-                        "service": n.attributes.get("service", ""),
-                        "path": n.attributes.get("path", n.attributes.get("path_prefix", "")),
-                        "host": n.attributes.get("host", ""),
-                        "image": n.attributes.get("image", ""),
-                    }
-                    for n in sorted(store.list_nodes(project_id=project_id), key=lambda item: item.node_id)
-                ]
                 mid_node_ids = {n.node_id for n in store.list_nodes(project_id=project_id)}
                 mid_attrs = {
                     n.node_id: copy.deepcopy(n.attributes)
@@ -193,6 +182,14 @@ class ConfigReconAgent:
                         redactor=redactor,
                         budget=self.budget,
                     )
+                    candidate_catalog, candidate_total = self._build_batch_candidate_catalog(
+                        store=store,
+                        project_id=project_id,
+                        batch_targets=batch_targets,
+                        redactor=redactor,
+                        max_candidates=self.max_candidate_nodes,
+                    )
+                    truncated = len(candidate_catalog) < candidate_total
                     payload = {
                         "project_id": project_id,
                         "batch_index": batch_idx,
@@ -200,12 +197,19 @@ class ConfigReconAgent:
                         "target_files": list(normalized_targets),
                         "prioritized_targets": batch_targets,
                         "candidate_nodes": candidate_catalog,
+                        "candidate_nodes_total": candidate_total,
+                        "candidate_nodes_truncated": truncated,
                     }
+                    truncate_hint = (
+                        " (candidate_nodes truncated to top relevant neighbors; call query_graph to inspect remaining nodes)"
+                        if truncated
+                        else ""
+                    )
                     user_prompt = (
                         "Inspect configuration/IaC files for this prioritized batch of unaligned or "
                         "cross-layer gap nodes in the project workspace. Read matching config sections "
                         "first, verify cross-file references, then persist evidence-backed cross-layer "
-                        "edges (record_alignment_edge) or config findings (record_config_finding):\n"
+                        f"edges (record_alignment_edge) or config findings (record_config_finding){truncate_hint}:\n"
                         + json.dumps(redactor.redact_mapping(payload), ensure_ascii=False)
                     )
                     try:
@@ -280,25 +284,96 @@ class ConfigReconAgent:
                     created.append(edge)
         return tuple(created)
 
+    _KEY_ANCHOR_TYPES = frozenset(
+        {
+            NodeType.INGRESS_ROUTE,
+            NodeType.CODE_ENDPOINT,
+            NodeType.CONTAINER,
+            NodeType.HOST,
+            NodeType.IAM_ROLE,
+            NodeType.CROWN_JEWEL,
+            NodeType.WAF_POLICY,
+            NodeType.EDR_AGENT,
+            NodeType.EDR_POLICY,
+        }
+    )
+
+    @classmethod
+    def _build_batch_candidate_catalog(
+        cls,
+        store: GraphStore,
+        project_id: str,
+        batch_targets: list[dict[str, Any]],
+        redactor: RegexRedactor,
+        max_candidates: int,
+    ) -> tuple[list[dict[str, Any]], int]:
+        nodes = sorted(store.list_nodes(project_id=project_id), key=lambda item: item.node_id)
+        total = len(nodes)
+        batch_ids = {str(item["node_id"]) for item in batch_targets}
+        batch_services = {
+            str(item.get("service") or "").strip().lower()
+            for item in batch_targets
+            if str(item.get("service") or "").strip()
+        }
+        batch_layers = {
+            str(item.get("layer") or "").strip().lower()
+            for item in batch_targets
+            if str(item.get("layer") or "").strip()
+        }
+        neighbor_ids: set[str] = set()
+        for bid in batch_ids:
+            for edge in store.incoming(bid, project_id=project_id):
+                neighbor_ids.add(edge.source_id)
+            for edge in store.outgoing(bid, project_id=project_id):
+                neighbor_ids.add(edge.target_id)
+        isolated_ids = set(find_unaligned_nodes(store, project_id=project_id))
+
+        scored: list[tuple[int, str, dict[str, Any]]] = []
+        for n in nodes:
+            score = 0
+            node_svc = str(n.attributes.get("service") or n.attributes.get("app") or "").strip().lower()
+            if node_svc and node_svc in batch_services:
+                score += 60
+            if n.node_id in neighbor_ids:
+                score += 45
+            if n.node_id in isolated_ids:
+                score += 40
+            if n.attributes.get("agent_reviewed"):
+                score += 35
+            if batch_layers and n.layer.value not in batch_layers:
+                score += 25
+            if n.node_id in batch_ids:
+                score += 20
+            if n.node_type in cls._KEY_ANCHOR_TYPES:
+                score += 10
+
+            entry = {
+                "node_id": n.node_id,
+                "node_type": n.node_type.value,
+                "layer": n.layer.value,
+                "name": redactor.redact_text(n.name),
+                "service": n.attributes.get("service", ""),
+                "path": n.attributes.get("path", n.attributes.get("path_prefix", "")),
+                "host": n.attributes.get("host", ""),
+                "image": n.attributes.get("image", ""),
+            }
+            scored.append((score, n.node_id, entry))
+
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        return [item[2] for item in scored[:max_candidates]], total
+
     @staticmethod
     def _build_recon_targets(
         store: GraphStore,
         project_id: str,
         normalized_targets: tuple[str, ...],
+        max_fallback: int = 8,
     ) -> list[dict[str, Any]]:
         nodes = sorted(store.list_nodes(project_id=project_id), key=lambda item: item.node_id)
         isolated_ids = set(find_unaligned_nodes(store, project_id=project_id))
 
         candidates: list[dict[str, Any]] = []
         for node in nodes:
-            if normalized_targets:
-                node_file = _normalize_target(str(node.attributes.get("file") or ""))
-                if not node_file or not any(
-                    node_file == t or node_file.endswith("/" + t) or t.endswith("/" + node_file)
-                    for t in normalized_targets
-                ):
-                    continue
-
             incoming = store.incoming(node.node_id, project_id=project_id)
             outgoing = store.outgoing(node.node_id, project_id=project_id)
             in_rels = {_edge_rel_name(e) for e in incoming}
@@ -361,6 +436,24 @@ class ConfigReconAgent:
             )
 
         candidates.sort(key=lambda item: (-int(item["priority_score"]), str(item["node_id"])))
+
+        if normalized_targets:
+            matched: list[dict[str, Any]] = []
+            for item in candidates:
+                node_file = _normalize_target(str(item.get("file") or ""))
+                if node_file and any(
+                    node_file == t or node_file.endswith("/" + t) or t.endswith("/" + node_file)
+                    for t in normalized_targets
+                ):
+                    matched.append(item)
+            if matched:
+                return matched
+            fallback = [
+                {**item, "fallback_unaligned_context": True}
+                for item in candidates[:max_fallback]
+            ]
+            return fallback
+
         return candidates
 
 

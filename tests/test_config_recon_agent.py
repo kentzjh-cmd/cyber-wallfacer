@@ -10,6 +10,7 @@ import threading
 import unittest
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 from wallfacer.agentcore import (
     AgentBudget,
@@ -26,7 +27,8 @@ from wallfacer.agentcore import (
     build_config_recon_tools,
 )
 from wallfacer.cli import main as cli_main
-from wallfacer.deduction import WallbreakerDeductionEngine
+from wallfacer.cli.app import _merge_unique_edges
+from wallfacer.deduction import CodeAuditAgent, WallbreakerDeductionEngine
 from wallfacer.graph import (
     ConfigReconAgent,
     EntityAligner,
@@ -741,6 +743,334 @@ class ConfigReconAndAgentTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_per_batch_top_k_refreshed_candidate_catalog_and_target_file_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "extra.tf").write_text(
+                'resource "aws_iam_role" "batch1_discovered" {\n  name = "DiscoveredRole"\n}\n',
+                encoding="utf-8",
+            )
+            graph = SecurityGraph()
+            # Two high-priority gaps so batch_size=1 creates 2 batches + many noise nodes > max_candidate_nodes
+            graph.upsert_node(
+                SecurityNode("ing:target", NodeType.INGRESS_ROUTE, ControlLayer.CLOUD, "/pay", {"service": "pay"}, "p")
+            )
+            graph.upsert_node(
+                SecurityNode("ep:pay", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "GET /pay", {"service": "pay"}, "p")
+            )
+            for idx in range(20):
+                graph.upsert_node(
+                    SecurityNode(
+                        f"res:noise:{idx:02d}",
+                        NodeType.CLOUD_RESOURCE,
+                        ControlLayer.CLOUD,
+                        f"noise-{idx}",
+                        {"service": f"noise-{idx}"},
+                        "p",
+                    )
+                )
+
+            llm = ScriptedLLMClient(
+                [
+                    # Batch 1 reads extra.tf and creates a brand-new node cfg:iam_role:...
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {"id": "1", "function": {"name": "read_code_context", "arguments": {"path": "extra.tf"}}}
+                        ],
+                        "usage": {"total_tokens": 10},
+                    },
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "2",
+                                "function": {
+                                    "name": "record_config_finding",
+                                    "arguments": {
+                                        "node_id": "iam:batch1-new",
+                                        "node_type": "iam_role",
+                                        "layer": "identity",
+                                        "name": "DiscoveredRole",
+                                        "file_path": "extra.tf",
+                                        "start_line": 1,
+                                        "summary": "Discovered role in batch 1 for pay",
+                                        "attributes": {"service": "pay"},
+                                    },
+                                },
+                            }
+                        ],
+                        "usage": {"total_tokens": 10},
+                    },
+                    {"content": "Batch 1 done.", "tool_calls": [], "usage": {"total_tokens": 10}},
+                    # Batch 2 finishes cleanly after receiving refreshed candidate_nodes
+                    {"content": "Batch 2 done.", "tool_calls": [], "usage": {"total_tokens": 10}},
+                ]
+            )
+
+            report = ConfigReconAgent(
+                llm_client=llm,
+                workspace_root=root,
+                batch_size=1,
+                max_batches=2,
+                run_deterministic=False,
+                max_candidate_nodes=5,
+            ).recon(graph, project_id="p")
+
+            self.assertEqual(report.batch_errors, {})
+            self.assertIn("iam:batch1-new", report.discovered_node_ids)
+
+            batch1_prompt = llm.recorded_messages[0][1]["content"]
+            batch1_json = json.loads(batch1_prompt.split("\n", 1)[1])
+            self.assertLessEqual(len(batch1_json["candidate_nodes"]), 5)
+            self.assertTrue(batch1_json["candidate_nodes_truncated"])
+            self.assertEqual(batch1_json["candidate_nodes_total"], 22)
+            self.assertIn("query_graph", batch1_prompt)
+
+            # Batch 2 prompt must be refreshed and include the node discovered during Batch 1
+            batch2_prompt = llm.recorded_messages[3][1]["content"]
+            batch2_json = json.loads(batch2_prompt.split("\n", 1)[1])
+            self.assertLessEqual(len(batch2_json["candidate_nodes"]), 5)
+            self.assertEqual(batch2_json["candidate_nodes_total"], 23)
+            self.assertIn("iam:batch1-new", {c["node_id"] for c in batch2_json["candidate_nodes"]})
+
+            # target_files fallback: nodes lack 'file' attribute, so unaligned context fallback kicks in
+            fallback_report = ConfigReconAgent(
+                llm_client=None,
+                workspace_root=root,
+                run_deterministic=False,
+            ).recon(graph, project_id="p", target_files=["nonexistent.yaml"])
+            self.assertGreater(len(fallback_report.inspected_targets), 0)
+            targets_ctx = ConfigReconAgent._build_recon_targets(graph, "p", ("nonexistent.yaml",))
+            self.assertTrue(all(item.get("fallback_unaligned_context") for item in targets_ctx))
+
+    def test_node_type_layer_validation_and_deterministic_attribute_protection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "edr_waf.yaml").write_text(
+                "edr:\n  policy_mode: detect_only\nwaf:\n  mode: detection\nauth:\n  mode: jwt\n",
+                encoding="utf-8",
+            )
+            graph = SecurityGraph()
+            graph.upsert_node(
+                SecurityNode(
+                    "edr:det",
+                    NodeType.EDR_POLICY,
+                    ControlLayer.EDR,
+                    "DetEDR",
+                    {"policy_mode": "block", "detector": "edr-collector", "file": "edr_waf.yaml", "line": 2},
+                    "p",
+                )
+            )
+            graph.upsert_node(
+                SecurityNode(
+                    "waf:det",
+                    NodeType.WAF_POLICY,
+                    ControlLayer.WAF,
+                    "DetWAF",
+                    {"mode": "block", "detector": "waf-collector", "file": "edr_waf.yaml", "line": 4},
+                    "p",
+                )
+            )
+
+            session = CodeAuditSessionState()
+            redactor = RegexRedactor()
+            ReadCodeContextTool(root, redactor, session=session).execute(
+                {"path": "edr_waf.yaml", "start_line": 1, "end_line": 6}
+            )
+            tool = RecordConfigFindingTool(graph, "p", root, redactor, session=session)
+
+            # Rejects incompatible node_type <-> layer pairs with actionable error
+            with self.assertRaises(ToolInputError) as cm_iam:
+                tool.execute(
+                    {
+                        "node_type": "iam_role",
+                        "layer": "waf",
+                        "name": "WrongLayerRole",
+                        "file_path": "edr_waf.yaml",
+                        "start_line": 1,
+                        "summary": "IAM role misplaced under waf layer",
+                    }
+                )
+            self.assertIn("identity", str(cm_iam.exception))
+
+            with self.assertRaises(ToolInputError) as cm_auth:
+                tool.execute(
+                    {
+                        "node_type": "auth_middleware",
+                        "layer": "code",
+                        "name": "CodeAuth",
+                        "file_path": "edr_waf.yaml",
+                        "start_line": 5,
+                        "summary": "code layer auth forbidden here",
+                    }
+                )
+            self.assertIn("record_code_finding", str(cm_auth.exception))
+
+            # AUTH_MIDDLEWARE under allowed gateway/WAF layer succeeds
+            ok_auth = tool.execute(
+                {
+                    "node_type": "auth_middleware",
+                    "layer": "waf",
+                    "name": "GatewayJWT",
+                    "file_path": "edr_waf.yaml",
+                    "start_line": 5,
+                    "summary": "Gateway JWT validation",
+                }
+            )
+            self.assertEqual(ok_auth["layer"], "waf")
+
+            # Deterministic policy_mode="block" and WAF mode="block" MUST NOT be silently overwritten
+            edr_res = tool.execute(
+                {
+                    "node_id": "edr:det",
+                    "node_type": "edr_policy",
+                    "layer": "edr",
+                    "name": "DetEDR",
+                    "file_path": "edr_waf.yaml",
+                    "start_line": 2,
+                    "summary": "Saw detect_only in stale yaml; also found exclusions",
+                    "attributes": {"policy_mode": "detect_only", "exclusions": ["/var/tmp"]},
+                }
+            )
+            self.assertEqual(edr_res["protected_overrides"], ["policy_mode"])
+            edr_node = graph.get_node("edr:det", "p")
+            assert edr_node is not None
+            self.assertEqual(edr_node.attributes["policy_mode"], "block")
+            self.assertEqual(edr_node.attributes["exclusions"], ["/var/tmp"])
+            self.assertEqual(len(edr_node.attributes["recon_overrides"]), 1)
+            self.assertEqual(edr_node.attributes["recon_overrides"][0]["proposed_value"], "detect_only")
+
+            waf_res = tool.execute(
+                {
+                    "node_id": "waf:det",
+                    "node_type": "waf_policy",
+                    "layer": "waf",
+                    "name": "DetWAF",
+                    "file_path": "edr_waf.yaml",
+                    "start_line": 4,
+                    "summary": "Saw detection mode in yaml",
+                    "attributes": {"mode": "detection"},
+                }
+            )
+            self.assertEqual(waf_res["protected_overrides"], ["mode"])
+            waf_node = graph.get_node("waf:det", "p")
+            assert waf_node is not None
+            self.assertEqual(waf_node.attributes["mode"], "block")
+
+    def test_config_section_parsers_handle_interpolations_yaml_block_scalars_and_minified_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Terraform interpolation + comment containing unmatched '{'
+            (root / "interp.tf").write_text(
+                'resource "aws_iam_role" "app" {\n'
+                '  name = "app-${var.env}" # comment with unmatched {\n'
+                '  description = "inline } bracket"\n'
+                "}\n"
+                'resource "aws_s3_bucket" "logs" {\n'
+                '  bucket = "logs"\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            # 2. YAML ConfigMap with block scalar containing embedded nginx.conf & '---'
+            (root / "configmap.yaml").write_text(
+                "apiVersion: v1\n"
+                "kind: ConfigMap\n"
+                "metadata:\n"
+                "  name: proxy-cfg\n"
+                "data:\n"
+                "  nginx.conf: |\n"
+                "    server {\n"
+                "      location / {\n"
+                "        ---\n"
+                "        fake_key: should_be_ignored\n"
+                "      }\n"
+                "    }\n"
+                "---\n"
+                "kind: Service\n"
+                "metadata:\n"
+                "  name: orders\n",
+                encoding="utf-8",
+            )
+            # 3. Minified single-line JSON & tab-indented JSON
+            (root / "mini.json").write_text(
+                '{"network_entries":[{"node_id":"n1"}],"crown_jewels":[{"node_id":"db1"}]}',
+                encoding="utf-8",
+            )
+            (root / "tabs.json").write_text(
+                '{\n\t"ingress_routes": [\n\t\t{"path": "/api", "label": "}{"}\n\t]\n}\n',
+                encoding="utf-8",
+            )
+
+            session = CodeAuditSessionState()
+            tool = InspectConfigSectionTool(root, RegexRedactor(), session=session)
+
+            tf_out = tool.execute({"path": "interp.tf"})
+            app_sec = next(s for s in tf_out["sections"] if "aws_iam_role.app" in s["name"])
+            self.assertEqual(app_sec["start_line"], 1)
+            self.assertEqual(app_sec["end_line"], 4)
+
+            cm_out = tool.execute({"path": "configmap.yaml"})
+            doc_names = [s["name"] for s in cm_out["sections"] if s["kind"] == "yaml_document"]
+            self.assertEqual(doc_names, ["ConfigMap/proxy-cfg", "Service/orders"])
+            self.assertFalse(any("fake_key" in s["name"] for s in cm_out["sections"]))
+
+            mini_out = tool.execute({"path": "mini.json"})
+            self.assertEqual([s["name"] for s in mini_out["sections"]], ["network_entries", "crown_jewels"])
+            mini_det = tool.execute({"path": "mini.json", "section": "crown_jewels"})
+            self.assertIn("db1", mini_det["sections"][0]["content"])
+
+            tab_out = tool.execute({"path": "tabs.json"})
+            self.assertEqual(tab_out["sections"][0]["name"], "ingress_routes")
+            self.assertEqual(tab_out["sections"][0]["end_line"], 4)
+
+    def test_cli_run_executes_config_recon_before_code_audit_and_dedups_aligned_edges(self) -> None:
+        e1 = SecurityEdge("a", "b", RelationType.EXPOSES, project_id="p")
+        e2 = SecurityEdge("a", "b", RelationType.EXPOSES, project_id="p")
+        e3 = SecurityEdge("b", "c", RelationType.DEPLOYED_ON, project_id="p")
+        self.assertEqual(len(_merge_unique_edges([e1], [e2, e3])), 2)
+
+        call_order: list[str] = []
+        orig_recon = ConfigReconAgent.recon
+        orig_audit = CodeAuditAgent.audit
+
+        def _spy_recon(
+            agent_self: ConfigReconAgent,
+            store: SecurityGraph,
+            project_id: str = "default",
+            target_files: list[str] | None = None,
+        ) -> object:
+            call_order.append("config_recon")
+            return orig_recon(agent_self, store, project_id=project_id, target_files=target_files)
+
+        def _spy_audit(
+            agent_self: CodeAuditAgent,
+            store: SecurityGraph,
+            project_id: str = "default",
+            target_files: list[str] | None = None,
+        ) -> object:
+            call_order.append("code_audit")
+            return orig_audit(agent_self, store, project_id=project_id, target_files=target_files)
+
+        with patch.object(ConfigReconAgent, "recon", _spy_recon), patch.object(
+            CodeAuditAgent, "audit", _spy_audit
+        ):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli_main(
+                    [
+                        "run",
+                        "--workspace",
+                        str(_BENCHMARK_DIR),
+                        "--audit-code",
+                        "--recon-config",
+                        "--format",
+                        "json",
+                    ]
+                )
+        self.assertEqual(rc, 0)
+        self.assertEqual(call_order, ["config_recon", "code_audit"])
 
 
 if __name__ == "__main__":
