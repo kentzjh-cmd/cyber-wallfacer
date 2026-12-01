@@ -1,0 +1,1126 @@
+"""Blackboard + async dual-agent collaboration engine (ThreatStrategistAgent <-> VerificationExecutorAgent)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+from wallfacer.agentcore import (
+    AgentBudget,
+    AgentGuardrailError,
+    AgentHarness,
+    AgentRunResult,
+    LLMClient,
+    Redactor,
+    RegexRedactor,
+    ToolInputError,
+    build_strategist_tools,
+    enforce_verdict_evidence,
+)
+from wallfacer.deduction.engine import WallbreakerDeductionEngine
+from wallfacer.graph import GraphStore
+from wallfacer.models import (
+    AttackChain,
+    ChainStatus,
+    CollaborationBudget,
+    ControlGate,
+    ControlLayer,
+    Evidence,
+    ExecutionObservation,
+    ExploitHypothesis,
+    GateVerdict,
+    KillChainStage,
+    ObservationOutcome,
+    VerificationLevel,
+    VerificationTask,
+    VerificationTaskKind,
+    VerificationTaskStatus,
+)
+from wallfacer.sandbox import VerificationSandbox
+
+_STAGE_PRIORITY_ORDER: dict[KillChainStage, int] = {
+    KillChainStage.OBJECTIVE_IMPACT: 0,
+    KillChainStage.LATERAL_MOVEMENT: 1,
+    KillChainStage.EDR_EVASION: 2,
+    KillChainStage.PERSISTENCE: 3,
+    KillChainStage.PRIVILEGE_ESCALATION: 4,
+    KillChainStage.INITIAL_ACCESS: 5,
+    KillChainStage.WAF_BYPASS: 6,
+    KillChainStage.PERIMETER_EXPOSURE: 7,
+}
+
+_STRATEGIST_SYSTEM_PROMPT = (
+    "You are Cyber Wallfacer's Threat Strategist Agent (威胁分析与推演规划 Agent). "
+    "You have read-only white-box visibility over the security graph, source code, and WAF/config rules, "
+    "but you CANNOT execute sandbox probes directly. "
+    "To verify any gate or test a payload, call dispatch_verification_task so the isolated "
+    "VerificationExecutorAgent executes it inside the internal sandbox and returns an ExecutionObservation. "
+    "When a BLOCKED observation returns matched_rule_ids or http_status, inspect the matched WAF rule "
+    "(inspect_waf_rules) and source context (read_code_context) to either dispatch a refined hypothesis "
+    "for the next round OR confirm the block via record_verified_gate_verdict (which cancels lower-priority "
+    "tasks via P1->P2->P3 pruning). Use expand_chain_anchor when runtime evidence reveals a new pivot node. "
+    "Never claim sandbox_confirmed without a matching ExecutionObservation."
+)
+
+
+class CollaborationBlackboard:
+    """Thread-safe shared blackboard coordinating ThreatStrategistAgent and VerificationExecutorAgent."""
+
+    def __init__(
+        self,
+        store: GraphStore,
+        project_id: str = "default",
+        budget: CollaborationBudget | None = None,
+        redactor: Redactor | None = None,
+        max_expanded_anchors: int = 8,
+    ) -> None:
+        self._store = store
+        self._project_id = project_id
+        self._budget = budget if budget is not None else CollaborationBudget()
+        self._redactor: Redactor = redactor if redactor is not None else RegexRedactor()
+        self._lock = threading.RLock()
+        self.chains: dict[str, AttackChain] = {}
+        self.tasks: dict[str, VerificationTask] = {}
+        self._task_order: dict[str, int] = {}
+        self._seq = 0
+        self._cancelled_in_flight: set[str] = set()
+        self.observations: list[ExecutionObservation] = []
+        self._obs_by_gate: dict[tuple[str, str], list[ExecutionObservation]] = {}
+        self.rounds_by_gate: dict[tuple[str, str], int] = {}
+        self.consecutive_inconclusive: dict[tuple[str, str], int] = {}
+        self.cancelled_task_ids: list[str] = []
+        self.cancellation_reasons: dict[str, str] = {}
+        self.expanded_anchors: list[str] = []
+        self.max_expanded_anchors = max(1, max_expanded_anchors)
+
+    @property
+    def project_id(self) -> str:
+        return self._project_id
+
+    @property
+    def store(self) -> GraphStore:
+        return self._store
+
+    @property
+    def budget(self) -> CollaborationBudget:
+        return self._budget
+
+    def register_chain(self, chain: AttackChain) -> AttackChain:
+        """Register or replace an AttackChain tracked on the blackboard."""
+        with self._lock:
+            self.chains[chain.chain_id] = chain
+            return chain
+
+    def get_chain(self, chain_id: str) -> AttackChain | None:
+        """Return the tracked AttackChain for ``chain_id``, if any."""
+        with self._lock:
+            return self.chains.get(chain_id)
+
+    def list_chains(self) -> list[AttackChain]:
+        """Return all registered chains sorted deterministically by ``chain_id``."""
+        with self._lock:
+            return [self.chains[cid] for cid in sorted(self.chains)]
+
+    def try_mark_anchor_expanded(self, anchor_node_id: str) -> bool:
+        """Reserve an expansion slot for ``anchor_node_id`` if within bounds."""
+        with self._lock:
+            if anchor_node_id in self.expanded_anchors:
+                return False
+            if len(self.expanded_anchors) >= self.max_expanded_anchors:
+                return False
+            self.expanded_anchors.append(anchor_node_id)
+            return True
+
+    def enqueue_task(
+        self,
+        chain_id: str,
+        gate_id: str,
+        stage: KillChainStage = KillChainStage.WAF_BYPASS,
+        kind: VerificationTaskKind = VerificationTaskKind.GATE_VERIFY,
+        hypothesis: ExploitHypothesis | None = None,
+        priority: int | None = None,
+        rationale: str = "",
+        probe_overrides: dict[str, Any] | None = None,
+    ) -> VerificationTask:
+        """Enqueue a verification task enforcing chain, gate-round, and global budgets."""
+        with self._lock:
+            chain = self.chains.get(chain_id)
+            if chain is None:
+                raise ToolInputError(
+                    f"AttackChain '{chain_id}' is not registered on collaboration blackboard."
+                )
+            if chain.is_blocked:
+                broken_name = chain.broken_stage.value if chain.broken_stage else "blocked"
+                raise ToolInputError(
+                    f"AttackChain '{chain_id}' is already blocked at stage '{broken_name}'; "
+                    "cannot enqueue additional verification tasks."
+                )
+            if len(self.tasks) >= self._budget.max_total_tasks:
+                raise ToolInputError(
+                    f"Global task budget exhausted ({len(self.tasks)} >= {self._budget.max_total_tasks})."
+                )
+            gate_key = (chain_id, gate_id)
+            next_round = self.rounds_by_gate.get(gate_key, 0) + 1
+            if next_round > self._budget.max_rounds_per_gate:
+                raise ToolInputError(
+                    f"Per-gate round budget exhausted for ({chain_id}, {gate_id}): "
+                    f"{next_round} > {self._budget.max_rounds_per_gate}."
+                )
+            effective_priority = priority if priority is not None else stage.default_priority
+            if effective_priority < 1:
+                raise ToolInputError(
+                    f"VerificationTask priority must be >= 1, got {effective_priority!r}."
+                )
+
+            self._seq += 1
+            task_id = f"task-{self._seq:04d}"
+            cleaned_hypothesis = self._redact_hypothesis(hypothesis)
+            cleaned_overrides = (
+                self._redactor.redact_mapping(probe_overrides) if probe_overrides else {}
+            )
+            task = VerificationTask(
+                task_id=task_id,
+                chain_id=chain_id,
+                gate_id=gate_id,
+                stage=stage,
+                kind=kind,
+                hypothesis=cleaned_hypothesis,
+                round_index=next_round,
+                priority=effective_priority,
+                rationale=self._redactor.redact_text(rationale),
+                probe_overrides=cleaned_overrides,
+                status=VerificationTaskStatus.PENDING,
+                project_id=self._project_id,
+            )
+            self.tasks[task_id] = task
+            self._task_order[task_id] = self._seq
+            self.rounds_by_gate[gate_key] = next_round
+            return task
+
+    def _redact_hypothesis(self, hyp: ExploitHypothesis | None) -> ExploitHypothesis | None:
+        if hyp is None:
+            return None
+        return ExploitHypothesis(
+            vuln_type=self._redactor.redact_text(hyp.vuln_type),
+            vector=self._redactor.redact_text(hyp.vector),
+            entry_point=self._redactor.redact_text(hyp.entry_point),
+            minimal_payload=self._redactor.redact_text(hyp.minimal_payload),
+            expected_indicator=self._redactor.redact_text(hyp.expected_indicator),
+        )
+
+    def has_pending_tasks(self) -> bool:
+        """Return True if any queued task remains in PENDING status."""
+        with self._lock:
+            return any(t.status == VerificationTaskStatus.PENDING for t in self.tasks.values())
+
+    def has_active_tasks_for_gate(self, chain_id: str, gate_id: str) -> bool:
+        """Return True if a task for ``(chain_id, gate_id)`` is PENDING or RUNNING."""
+        with self._lock:
+            return any(
+                t.chain_id == chain_id
+                and t.gate_id == gate_id
+                and t.status in (VerificationTaskStatus.PENDING, VerificationTaskStatus.RUNNING)
+                for t in self.tasks.values()
+            )
+
+    def pop_next_pending_tasks(self, limit: int) -> list[VerificationTask]:
+        """Claim up to ``limit`` highest-priority PENDING tasks, auto-pruning blocked chains."""
+        if limit <= 0:
+            return []
+        with self._lock:
+            pending = [
+                t for t in self.tasks.values() if t.status == VerificationTaskStatus.PENDING
+            ]
+            pending.sort(
+                key=lambda t: (
+                    t.priority if t.priority is not None else t.stage.default_priority,
+                    _STAGE_PRIORITY_ORDER[t.stage],
+                    t.round_index,
+                    self._task_order.get(t.task_id, 0),
+                )
+            )
+            claimed: list[VerificationTask] = []
+            for task in pending:
+                chain = self.chains.get(task.chain_id)
+                task_priority = (
+                    task.priority if task.priority is not None else task.stage.default_priority
+                )
+                if chain is not None and chain.is_blocked:
+                    broken_pri = self._broken_priority(chain)
+                    target_gate = next((g for g in chain.gates if g.gate_id == task.gate_id), None)
+                    gate_already_blocked = (
+                        target_gate is not None and target_gate.verdict == GateVerdict.BLOCKED
+                    )
+                    if broken_pri < task_priority or gate_already_blocked:
+                        self._cancel_single_task_locked(
+                            task,
+                            reason=f"Pruned by blocked gate (priority {broken_pri})",
+                        )
+                        continue
+                task.status = VerificationTaskStatus.RUNNING
+                claimed.append(task)
+                if len(claimed) >= limit:
+                    break
+            return claimed
+
+    @staticmethod
+    def _broken_priority(chain: AttackChain) -> int:
+        blocked_priorities = [
+            g.priority if g.priority is not None else g.stage.default_priority
+            for g in chain.gates
+            if g.verdict == GateVerdict.BLOCKED
+        ]
+        return min(blocked_priorities) if blocked_priorities else 1
+
+    def _cancel_single_task_locked(self, task: VerificationTask, reason: str) -> bool:
+        if task.status in (
+            VerificationTaskStatus.CANCELLED,
+            VerificationTaskStatus.COMPLETED,
+            VerificationTaskStatus.FAILED,
+        ):
+            return False
+        was_running = task.status == VerificationTaskStatus.RUNNING
+        task.status = VerificationTaskStatus.CANCELLED
+        if was_running:
+            self._cancelled_in_flight.add(task.task_id)
+        if task.task_id not in self.cancelled_task_ids:
+            self.cancelled_task_ids.append(task.task_id)
+        self.cancellation_reasons[task.task_id] = self._redactor.redact_text(reason)
+        return True
+
+    def cancel_chain_tasks(
+        self,
+        chain_id: str,
+        reason: str,
+        min_priority: int = 1,
+    ) -> list[str]:
+        """Cancel PENDING or RUNNING tasks on ``chain_id`` with ``priority >= min_priority``."""
+        with self._lock:
+            newly_cancelled: list[str] = []
+            ordered_tasks = sorted(
+                self.tasks.values(), key=lambda t: self._task_order.get(t.task_id, 0)
+            )
+            for task in ordered_tasks:
+                if task.chain_id != chain_id:
+                    continue
+                task_priority = (
+                    task.priority if task.priority is not None else task.stage.default_priority
+                )
+                if task_priority < min_priority:
+                    continue
+                if self._cancel_single_task_locked(task, reason=reason):
+                    newly_cancelled.append(task.task_id)
+            return newly_cancelled
+
+    def is_task_cancelled(self, task_id: str) -> bool:
+        """Return True if ``task_id`` has been cancelled."""
+        with self._lock:
+            task = self.tasks.get(task_id)
+            if task is not None and task.status == VerificationTaskStatus.CANCELLED:
+                return True
+            return task_id in self._cancelled_in_flight
+
+    def record_observation(self, obs: ExecutionObservation) -> bool:
+        """Persist a Verifier observation unless its task was already cancelled."""
+        with self._lock:
+            task = self.tasks.get(obs.task_id)
+            if task is not None and (
+                task.status == VerificationTaskStatus.CANCELLED
+                or obs.task_id in self._cancelled_in_flight
+            ):
+                return False
+            if task is not None:
+                task.status = (
+                    VerificationTaskStatus.FAILED
+                    if obs.outcome == ObservationOutcome.ENV_ERROR
+                    else VerificationTaskStatus.COMPLETED
+                )
+            self.observations.append(obs)
+            gate_key = (obs.chain_id, obs.gate_id)
+            self._obs_by_gate.setdefault(gate_key, []).append(obs)
+            if obs.outcome in (ObservationOutcome.INCONCLUSIVE, ObservationOutcome.ENV_ERROR):
+                self.consecutive_inconclusive[gate_key] = (
+                    self.consecutive_inconclusive.get(gate_key, 0) + 1
+                )
+            else:
+                self.consecutive_inconclusive[gate_key] = 0
+            return True
+
+    def has_matching_sandbox_observation(
+        self,
+        chain_id: str,
+        gate_id: str,
+        verdict: GateVerdict,
+    ) -> ExecutionObservation | None:
+        """Return latest ExecutionObservation justifying ``verdict`` with non-empty evidences."""
+        with self._lock:
+            candidates = self._obs_by_gate.get((chain_id, gate_id), [])
+            expected_outcome = (
+                ObservationOutcome.TRIGGERED
+                if verdict == GateVerdict.BYPASSED
+                else (
+                    ObservationOutcome.BLOCKED
+                    if verdict == GateVerdict.BLOCKED
+                    else None
+                )
+            )
+            if expected_outcome is None:
+                return None
+            for obs in reversed(candidates):
+                if obs.outcome == expected_outcome and obs.evidences:
+                    return obs
+            return None
+
+    def apply_verified_gate(
+        self,
+        chain_id: str,
+        gate: ControlGate,
+        save_to_store: bool = True,
+    ) -> tuple[AttackChain, list[str]]:
+        """Apply an evidence-verified ControlGate update and prune lower-priority tasks if blocked."""
+        enforce_verdict_evidence(gate)
+        with self._lock:
+            chain = self.chains.get(chain_id)
+            if chain is None:
+                raise ToolInputError(
+                    f"AttackChain '{chain_id}' is not registered on collaboration blackboard."
+                )
+            replaced = False
+            for idx, existing in enumerate(chain.gates):
+                if existing.gate_id == gate.gate_id:
+                    chain.gates[idx] = gate
+                    replaced = True
+                    break
+            if not replaced:
+                chain.gates.append(gate)
+
+            if gate.verification_level == VerificationLevel.SANDBOX_CONFIRMED:
+                chain.verification_level = VerificationLevel.SANDBOX_CONFIRMED
+            chain.refresh_status()
+            if save_to_store:
+                self._store.save_chain(chain)
+
+            auto_cancelled: list[str] = []
+            if chain.is_blocked:
+                broken_pri = self._broken_priority(chain)
+                stage_label = chain.broken_stage.value if chain.broken_stage else gate.stage.value
+                auto_cancelled = self.cancel_chain_tasks(
+                    chain_id,
+                    reason=f"Chain blocked at stage '{stage_label}' (priority {broken_pri})",
+                    min_priority=broken_pri + 1,
+                )
+            return chain, auto_cancelled
+
+    def snapshot_rounds_by_gate(self) -> dict[str, int]:
+        """Return string-keyed per-gate round counts for reporting."""
+        with self._lock:
+            return {f"{cid}::{gid}": count for (cid, gid), count in sorted(self.rounds_by_gate.items())}
+
+    def snapshot_tasks(self) -> tuple[VerificationTask, ...]:
+        """Return tasks ordered by creation sequence."""
+        with self._lock:
+            ordered = sorted(self.tasks.values(), key=lambda t: self._task_order.get(t.task_id, 0))
+            return tuple(ordered)
+
+    def snapshot_observations(self) -> tuple[ExecutionObservation, ...]:
+        """Return recorded observations in chronological order."""
+        with self._lock:
+            return tuple(self.observations)
+
+
+class VerificationExecutorAgent:
+    """Isolated verification worker owning only the VerificationSandbox (no LLM or workspace tools)."""
+
+    def __init__(
+        self,
+        sandbox: VerificationSandbox | None,
+        redactor: Redactor | None = None,
+        max_local_retries: int = 1,
+    ) -> None:
+        self.sandbox = sandbox
+        self.redactor: Redactor = redactor if redactor is not None else RegexRedactor()
+        self.max_local_retries = max(0, max_local_retries)
+
+    def execute_task(self, chain: AttackChain, task: VerificationTask) -> ExecutionObservation:
+        """Execute ``task`` inside the isolated sandbox with bounded local retries on transient errors."""
+        if self.sandbox is None:
+            return ExecutionObservation(
+                task_id=task.task_id,
+                chain_id=task.chain_id,
+                gate_id=task.gate_id,
+                outcome=ObservationOutcome.ENV_ERROR,
+                round_index=task.round_index,
+                error_message="No VerificationSandbox configured.",
+                evidences=(
+                    Evidence(
+                        source="verification-executor",
+                        location=f"task:{task.task_id}",
+                        summary="VerificationSandbox unavailable in executor",
+                    ),
+                ),
+                project_id=task.project_id,
+            )
+
+        last_exc: Exception | None = None
+        for attempt in range(1, self.max_local_retries + 2):
+            try:
+                if hasattr(self.sandbox, "replay_task"):
+                    obs = self.sandbox.replay_task(chain, task)  # type: ignore[attr-defined]
+                else:
+                    temp_chain = AttackChain(
+                        chain_id=chain.chain_id,
+                        target_node_id=chain.target_node_id,
+                        path_node_ids=list(chain.path_node_ids),
+                        gates=list(chain.gates),
+                        status=chain.status,
+                        remediations=list(chain.remediations),
+                        project_id=chain.project_id,
+                        anchor_node_id=chain.anchor_node_id,
+                        exploit_hypothesis=task.hypothesis or chain.exploit_hypothesis,
+                        blast_radius_node_ids=list(chain.blast_radius_node_ids),
+                        verification_level=chain.verification_level,
+                        closure_evidences=list(chain.closure_evidences),
+                    )
+                    replay = self.sandbox.replay_chain(temp_chain)
+                    outcome = (
+                        ObservationOutcome.BLOCKED
+                        if (replay.waf_blocked or not replay.sink_triggered)
+                        else ObservationOutcome.TRIGGERED
+                    )
+                    active_hyp = task.hypothesis or chain.exploit_hypothesis
+                    obs = ExecutionObservation(
+                        task_id=task.task_id,
+                        chain_id=chain.chain_id,
+                        gate_id=task.gate_id or replay.gate_id,
+                        outcome=outcome,
+                        replay_result=replay,
+                        runtime_artifacts={
+                            "http_status": replay.http_status,
+                            "matched_rule_ids": list(replay.matched_rule_ids),
+                            "waf_blocked": replay.waf_blocked,
+                            "sink_triggered": replay.sink_triggered,
+                            "entry_point": active_hyp.entry_point if active_hyp else "/",
+                            "vuln_type": active_hyp.vuln_type if active_hyp else "SQLi",
+                            "payload_tested": active_hyp.minimal_payload if active_hyp else "",
+                        },
+                        evidences=replay.evidences,
+                        round_index=task.round_index,
+                        project_id=task.project_id,
+                    )
+                return replace(
+                    obs,
+                    runtime_artifacts=self.redactor.redact_mapping(dict(obs.runtime_artifacts)),
+                    error_message=self.redactor.redact_text(obs.error_message),
+                )
+            except (TimeoutError, ConnectionError, OSError) as exc:
+                last_exc = exc
+                if attempt <= self.max_local_retries:
+                    continue
+            except (ValueError, RuntimeError) as exc:
+                last_exc = exc
+                break
+
+        err_msg = self.redactor.redact_text(str(last_exc or "Unknown sandbox execution failure"))
+        return ExecutionObservation(
+            task_id=task.task_id,
+            chain_id=task.chain_id,
+            gate_id=task.gate_id,
+            outcome=ObservationOutcome.ENV_ERROR,
+            round_index=task.round_index,
+            error_message=err_msg,
+            evidences=(
+                Evidence(
+                    source="verification-executor",
+                    location=f"task:{task.task_id}",
+                    summary=f"Sandbox execution failed: {err_msg}",
+                ),
+            ),
+            project_id=task.project_id,
+        )
+
+
+class ThreatStrategistAgent:
+    """White-box Threat Strategist planning verification probes and digesting runtime feedback."""
+
+    def __init__(
+        self,
+        llm_client: LLMClient,
+        blackboard: CollaborationBlackboard,
+        workspace_root: str | Path = ".",
+        allowed_roots: Sequence[str | Path] | None = None,
+        agent_budget: AgentBudget | None = None,
+        redactor: Redactor | None = None,
+        deduction_engine: WallbreakerDeductionEngine | None = None,
+    ) -> None:
+        self.llm_client = llm_client
+        self.blackboard = blackboard
+        self.workspace_root = workspace_root
+        self.allowed_roots = tuple(allowed_roots) if allowed_roots is not None else ()
+        self.agent_budget = agent_budget
+        self.redactor: Redactor = redactor if redactor is not None else RegexRedactor()
+        self._engine = deduction_engine or WallbreakerDeductionEngine()
+        tools = build_strategist_tools(
+            blackboard=blackboard,
+            workspace_root=workspace_root,
+            redactor=self.redactor,
+            allowed_roots=self.allowed_roots,
+            expand_anchor_fn=lambda anchor_id: self._engine.deduce_chains(
+                blackboard.store, anchor_id, project_id=blackboard.project_id
+            ),
+        )
+        self._harness = AgentHarness(
+            llm_client=llm_client,
+            tools=tools,
+            redactor=self.redactor,
+            budget=agent_budget,
+        )
+
+    def plan_initial(self, chains: Sequence[AttackChain]) -> AgentRunResult:
+        """Analyze uncertain chains and dispatch initial P1->P3 verification tasks."""
+        payload = {
+            "phase": "initial_planning",
+            "project_id": self.blackboard.project_id,
+            "budget": {
+                "max_rounds_per_gate": self.blackboard.budget.max_rounds_per_gate,
+                "max_total_tasks": self.blackboard.budget.max_total_tasks,
+            },
+            "chains": [self._summarize_chain(c) for c in chains],
+        }
+        prompt = (
+            "Analyze these uncertain AttackChains (and/or inspect graph anchors via query_graph / "
+            "expand_chain_anchor) and dispatch Round-1 VerificationTasks via dispatch_verification_task:\n"
+            + json.dumps(self.redactor.redact_mapping(payload), ensure_ascii=False)
+        )
+        return self._harness.run(_STRATEGIST_SYSTEM_PROMPT, prompt)
+
+    def react_to_observations(
+        self, observations: Sequence[ExecutionObservation]
+    ) -> AgentRunResult:
+        """Inspect sandbox observations and refine hypotheses, expand pivots, or finalize blocks."""
+        serialized_obs = []
+        for obs in observations:
+            chain = self.blackboard.get_chain(obs.chain_id)
+            serialized_obs.append(
+                {
+                    "task_id": obs.task_id,
+                    "chain_id": obs.chain_id,
+                    "gate_id": obs.gate_id,
+                    "round_index": obs.round_index,
+                    "remaining_rounds": max(
+                        0, self.blackboard.budget.max_rounds_per_gate - obs.round_index
+                    ),
+                    "outcome": obs.outcome.value,
+                    "runtime_artifacts": dict(obs.runtime_artifacts),
+                    "error_message": obs.error_message,
+                    "chain_status": chain.status.value if chain else None,
+                    "evidences": [
+                        {"source": e.source, "location": e.location, "summary": e.summary}
+                        for e in obs.evidences
+                    ],
+                }
+            )
+        payload = {
+            "phase": "observation_reaction",
+            "project_id": self.blackboard.project_id,
+            "observations": serialized_obs,
+        }
+        prompt = (
+            "Review these ExecutionObservations from VerificationExecutorAgent. For BLOCKED WAF probes, "
+            "inspect the matched rule(s) or code context to either dispatch a refined next-round "
+            "VerificationTask OR record_verified_gate_verdict(verdict='blocked', verification_level='sandbox_confirmed'). "
+            "For pivot signals, call expand_chain_anchor if new blast-radius paths become reachable:\n"
+            + json.dumps(self.redactor.redact_mapping(payload), ensure_ascii=False)
+        )
+        return self._harness.run(_STRATEGIST_SYSTEM_PROMPT, prompt)
+
+    @staticmethod
+    def _summarize_chain(chain: AttackChain) -> dict[str, Any]:
+        return {
+            "chain_id": chain.chain_id,
+            "target_node_id": chain.target_node_id,
+            "status": chain.status.value,
+            "path_node_ids": list(chain.path_node_ids),
+            "blast_radius_node_ids": list(chain.blast_radius_node_ids),
+            "exploit_hypothesis": (
+                {
+                    "vuln_type": chain.exploit_hypothesis.vuln_type,
+                    "vector": chain.exploit_hypothesis.vector,
+                    "entry_point": chain.exploit_hypothesis.entry_point,
+                    "minimal_payload": chain.exploit_hypothesis.minimal_payload,
+                    "expected_indicator": chain.exploit_hypothesis.expected_indicator,
+                }
+                if chain.exploit_hypothesis
+                else None
+            ),
+            "gates": [
+                {
+                    "gate_id": g.gate_id,
+                    "stage": g.stage.value,
+                    "layer": g.layer.value,
+                    "priority": g.priority if g.priority is not None else g.stage.default_priority,
+                    "verdict": g.verdict.value,
+                    "node_id": g.node_id,
+                    "description": g.description,
+                }
+                for g in chain.ordered_gates()
+            ],
+        }
+
+
+class DeterministicStrategist:
+    """Zero-LLM rule-based strategist queuing P1->P3 checks for uncertain gates."""
+
+    def __init__(self, blackboard: CollaborationBlackboard) -> None:
+        self.blackboard = blackboard
+
+    def plan_initial(self, chains: Sequence[AttackChain]) -> None:
+        """Enqueue one Round-1 task for each PARTIAL/UNKNOWN gate ordered P1->P2->P3."""
+        for chain in chains:
+            if chain.status != ChainStatus.NEEDS_SANDBOX_CHECK:
+                continue
+            for gate in chain.ordered_gates():
+                if gate.verdict not in (GateVerdict.PARTIAL, GateVerdict.UNKNOWN):
+                    continue
+                self.blackboard.enqueue_task(
+                    chain_id=chain.chain_id,
+                    gate_id=gate.gate_id,
+                    stage=gate.stage,
+                    kind=VerificationTaskKind.GATE_VERIFY,
+                    hypothesis=chain.exploit_hypothesis,
+                    priority=gate.priority,
+                    rationale=f"Deterministic Round-1 verification for {gate.gate_id}",
+                )
+
+
+@dataclass(frozen=True, slots=True)
+class CollaborationReport:
+    """Complete audit bundle returned by AsyncCollaborationCoordinator."""
+
+    chains: tuple[AttackChain, ...]
+    tasks: tuple[VerificationTask, ...] = ()
+    observations: tuple[ExecutionObservation, ...] = ()
+    cancelled_task_ids: tuple[str, ...] = ()
+    agent_runs: dict[str, AgentRunResult] = field(default_factory=dict)
+    rounds_by_gate: dict[str, int] = field(default_factory=dict)
+    budget_exhausted_reason: str | None = None
+    errors: tuple[str, ...] = ()
+
+
+class AsyncCollaborationCoordinator:
+    """Event-driven async coordinator orchestrating ThreatStrategistAgent and VerificationExecutorAgent."""
+
+    def __init__(
+        self,
+        store: GraphStore,
+        project_id: str = "default",
+        sandbox: VerificationSandbox | None = None,
+        llm_client: LLMClient | None = None,
+        workspace_root: str | Path = ".",
+        allowed_roots: Sequence[str | Path] | None = None,
+        budget: CollaborationBudget | None = None,
+        agent_budget: AgentBudget | None = None,
+        min_confidence: float = 0.75,
+        max_local_retries: int = 1,
+        deduction_engine: WallbreakerDeductionEngine | None = None,
+    ) -> None:
+        self.store = store
+        self.project_id = project_id
+        self.sandbox = sandbox
+        self.llm_client = llm_client
+        self.workspace_root = Path(workspace_root)
+        self.allowed_roots = tuple(allowed_roots) if allowed_roots is not None else ()
+        self.budget = budget if budget is not None else CollaborationBudget()
+        self.agent_budget = agent_budget
+        self.min_confidence = min_confidence
+        self.max_local_retries = max(0, max_local_retries)
+        self._engine = deduction_engine or WallbreakerDeductionEngine(min_confidence=min_confidence)
+
+    def run_sync(
+        self,
+        anchor_node_id: str | None = None,
+        initial_chains: Sequence[AttackChain] | None = None,
+    ) -> CollaborationReport:
+        """Synchronous wrapper executing ``run()`` cleanly even inside an active event loop."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(
+                self.run(anchor_node_id=anchor_node_id, initial_chains=initial_chains)
+            )
+
+        holder: dict[str, Any] = {}
+
+        def _runner() -> None:
+            try:
+                holder["report"] = asyncio.run(
+                    self.run(anchor_node_id=anchor_node_id, initial_chains=initial_chains)
+                )
+            except Exception as exc:  # pragma: no cover - propagated below
+                holder["error"] = exc
+
+        thread = threading.Thread(target=_runner, daemon=True)
+        thread.start()
+        thread.join()
+        if "error" in holder:
+            raise holder["error"]
+        return holder["report"]
+
+    async def run(
+        self,
+        anchor_node_id: str | None = None,
+        initial_chains: Sequence[AttackChain] | None = None,
+    ) -> CollaborationReport:
+        """Execute async blackboard collaboration loop bounded by ``self.budget``."""
+        redactor = RegexRedactor()
+        blackboard = CollaborationBlackboard(
+            store=self.store,
+            project_id=self.project_id,
+            budget=self.budget,
+            redactor=redactor,
+        )
+
+        if initial_chains is not None:
+            seeded_chains = list(initial_chains)
+        elif anchor_node_id is not None:
+            seeded_chains = self._engine.deduce_chains(
+                self.store, anchor_node_id, project_id=self.project_id
+            )
+        else:
+            seeded_chains = self._engine.deduce_all_sinks(self.store, project_id=self.project_id)
+
+        for chain in seeded_chains:
+            blackboard.register_chain(chain)
+
+        uncertain_chains = [
+            c for c in seeded_chains if c.status == ChainStatus.NEEDS_SANDBOX_CHECK
+        ]
+
+        executor = VerificationExecutorAgent(
+            sandbox=self.sandbox,
+            redactor=redactor,
+            max_local_retries=self.max_local_retries,
+        )
+        strategist: ThreatStrategistAgent | None = (
+            ThreatStrategistAgent(
+                llm_client=self.llm_client,
+                blackboard=blackboard,
+                workspace_root=self.workspace_root,
+                allowed_roots=self.allowed_roots,
+                agent_budget=self.agent_budget,
+                redactor=redactor,
+                deduction_engine=self._engine,
+            )
+            if self.llm_client is not None
+            else None
+        )
+        det_strategist = DeterministicStrategist(blackboard)
+
+        agent_runs: dict[str, AgentRunResult] = {}
+        errors: list[str] = []
+        budget_exhausted_reason: str | None = None
+
+        # Initial planning turn
+        if strategist is not None and (uncertain_chains or not seeded_chains):
+            try:
+                init_result = await asyncio.to_thread(strategist.plan_initial, uncertain_chains)
+                agent_runs["strategist:initial"] = init_result
+            except AgentGuardrailError as exc:
+                errors.append(f"strategist:initial: {exc}")
+        elif strategist is None and uncertain_chains:
+            det_strategist.plan_initial(uncertain_chains)
+
+        deadline = time.monotonic() + self.budget.max_wall_clock_seconds
+        verifier_futures: dict[asyncio.Task[ExecutionObservation], VerificationTask] = {}
+        strategist_future: asyncio.Task[AgentRunResult] | None = None
+        strategist_turn_idx = 0
+        active_reaction_gates: set[tuple[str, str]] = set()
+        pending_observations: list[ExecutionObservation] = []
+        deferred_blocked_obs: dict[tuple[str, str], ExecutionObservation] = {}
+
+        def _sync_cancelled_verifier_futures() -> None:
+            for fut, task in list(verifier_futures.items()):
+                if blackboard.is_task_cancelled(task.task_id) and not fut.done():
+                    fut.cancel()
+
+        def _finalize_blocked_observation(obs: ExecutionObservation) -> None:
+            chain = blackboard.get_chain(obs.chain_id)
+            if chain is None:
+                return
+            existing_gate = next((g for g in chain.gates if g.gate_id == obs.gate_id), None)
+            if existing_gate is not None and existing_gate.verdict == GateVerdict.BLOCKED:
+                return
+            stage = existing_gate.stage if existing_gate else KillChainStage.WAF_BYPASS
+            layer = existing_gate.layer if existing_gate else ControlLayer.WAF
+            priority = existing_gate.priority if existing_gate else stage.default_priority
+            node_id = existing_gate.node_id if existing_gate else None
+            evidences = list(existing_gate.evidences) if existing_gate else []
+            seen = {(e.source, e.location, e.summary) for e in evidences}
+            for ev in obs.evidences:
+                key = (ev.source, ev.location, ev.summary)
+                if key not in seen:
+                    evidences.append(ev)
+                    seen.add(key)
+            gate = ControlGate(
+                gate_id=obs.gate_id,
+                layer=layer,
+                stage=stage,
+                priority=priority,
+                node_id=node_id,
+                description=(
+                    f"Sandbox confirmed control gate '{obs.gate_id}' blocked execution "
+                    f"(round {obs.round_index})."
+                ),
+                verdict=GateVerdict.BLOCKED,
+                verification_level=VerificationLevel.SANDBOX_CONFIRMED,
+                evidences=evidences,
+            )
+            blackboard.apply_verified_gate(obs.chain_id, gate, save_to_store=True)
+            _sync_cancelled_verifier_futures()
+
+        def _finalize_triggered_observation(
+            obs: ExecutionObservation,
+            task_kind: VerificationTaskKind,
+        ) -> bool:
+            chain = blackboard.get_chain(obs.chain_id)
+            if chain is None:
+                return False
+            existing_gate = next((g for g in chain.gates if g.gate_id == obs.gate_id), None)
+            stage = existing_gate.stage if existing_gate else KillChainStage.WAF_BYPASS
+            layer = existing_gate.layer if existing_gate else ControlLayer.WAF
+            priority = existing_gate.priority if existing_gate else stage.default_priority
+            node_id = existing_gate.node_id if existing_gate else None
+            evidences = list(existing_gate.evidences) if existing_gate else []
+            seen = {(e.source, e.location, e.summary) for e in evidences}
+            for ev in obs.evidences:
+                key = (ev.source, ev.location, ev.summary)
+                if key not in seen:
+                    evidences.append(ev)
+                    seen.add(key)
+            gate = ControlGate(
+                gate_id=obs.gate_id,
+                layer=layer,
+                stage=stage,
+                priority=priority,
+                node_id=node_id,
+                description=(
+                    f"Sandbox confirmed exploit payload bypassed '{obs.gate_id}' "
+                    f"(round {obs.round_index})."
+                ),
+                verdict=GateVerdict.BYPASSED,
+                verification_level=VerificationLevel.SANDBOX_CONFIRMED,
+                evidences=evidences,
+            )
+            updated_chain, _ = blackboard.apply_verified_gate(obs.chain_id, gate, save_to_store=True)
+            if task_kind == VerificationTaskKind.PIVOT_PROBE:
+                return True
+            remaining_uncertain = any(
+                g.verdict in (GateVerdict.PARTIAL, GateVerdict.UNKNOWN)
+                and not blackboard.has_active_tasks_for_gate(updated_chain.chain_id, g.gate_id)
+                for g in updated_chain.gates
+            )
+            return remaining_uncertain
+
+        def _finalize_inconclusive_observation(obs: ExecutionObservation) -> None:
+            chain = blackboard.get_chain(obs.chain_id)
+            if chain is None:
+                return
+            existing_gate = next((g for g in chain.gates if g.gate_id == obs.gate_id), None)
+            stage = existing_gate.stage if existing_gate else KillChainStage.WAF_BYPASS
+            layer = existing_gate.layer if existing_gate else ControlLayer.WAF
+            priority = existing_gate.priority if existing_gate else stage.default_priority
+            node_id = existing_gate.node_id if existing_gate else None
+            evidences = list(existing_gate.evidences) if existing_gate else []
+            seen = {(e.source, e.location, e.summary) for e in evidences}
+            for ev in obs.evidences:
+                key = (ev.source, ev.location, ev.summary)
+                if key not in seen:
+                    evidences.append(ev)
+                    seen.add(key)
+            gate = ControlGate(
+                gate_id=obs.gate_id,
+                layer=layer,
+                stage=stage,
+                priority=priority,
+                node_id=node_id,
+                description=(
+                    f"Gate '{obs.gate_id}' remained inconclusive after round {obs.round_index}"
+                    + (f": {obs.error_message}" if obs.error_message else "")
+                ),
+                verdict=GateVerdict.UNKNOWN,
+                verification_level=(
+                    existing_gate.verification_level
+                    if existing_gate
+                    else VerificationLevel.STATIC_ANALYSIS
+                ),
+                evidences=evidences,
+            )
+            blackboard.apply_verified_gate(obs.chain_id, gate, save_to_store=True)
+
+        while True:
+            _sync_cancelled_verifier_futures()
+            avail = self.budget.max_concurrent_verifications - len(verifier_futures)
+            if avail > 0:
+                for task in blackboard.pop_next_pending_tasks(avail):
+                    chain = blackboard.get_chain(task.chain_id)
+                    if chain is None:
+                        continue
+                    chain_snapshot = AttackChain(
+                        chain_id=chain.chain_id,
+                        target_node_id=chain.target_node_id,
+                        path_node_ids=list(chain.path_node_ids),
+                        gates=list(chain.gates),
+                        status=chain.status,
+                        remediations=list(chain.remediations),
+                        project_id=chain.project_id,
+                        anchor_node_id=chain.anchor_node_id,
+                        exploit_hypothesis=chain.exploit_hypothesis,
+                        blast_radius_node_ids=list(chain.blast_radius_node_ids),
+                        verification_level=chain.verification_level,
+                        closure_evidences=list(chain.closure_evidences),
+                    )
+                    fut = asyncio.create_task(
+                        asyncio.to_thread(executor.execute_task, chain_snapshot, task)
+                    )
+                    verifier_futures[fut] = task
+
+            if strategist is not None and strategist_future is None and pending_observations:
+                batch_obs = list(pending_observations)
+                pending_observations.clear()
+                active_reaction_gates = {(o.chain_id, o.gate_id) for o in batch_obs}
+                strategist_turn_idx += 1
+                strategist_future = asyncio.create_task(
+                    asyncio.to_thread(strategist.react_to_observations, batch_obs)
+                )
+
+            if (
+                not verifier_futures
+                and strategist_future is None
+                and not pending_observations
+                and not blackboard.has_pending_tasks()
+            ):
+                break
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                budget_exhausted_reason = (
+                    f"Wall-clock budget of {self.budget.max_wall_clock_seconds}s exceeded."
+                )
+                break
+
+            active_futures: set[asyncio.Task[Any]] = set(verifier_futures.keys())
+            if strategist_future is not None:
+                active_futures.add(strategist_future)
+
+            done, _ = await asyncio.wait(
+                active_futures,
+                timeout=remaining,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not done:
+                budget_exhausted_reason = (
+                    f"Wall-clock budget of {self.budget.max_wall_clock_seconds}s exceeded."
+                )
+                break
+
+            for fut in done:
+                if strategist_future is not None and fut is strategist_future:
+                    strategist_future = None
+                    run_key = f"strategist:react:{strategist_turn_idx}"
+                    try:
+                        agent_runs[run_key] = fut.result()
+                    except AgentGuardrailError as exc:
+                        errors.append(f"{run_key}: {exc}")
+
+                    for gate_key in list(active_reaction_gates):
+                        deferred_obs = deferred_blocked_obs.get(gate_key)
+                        if deferred_obs is None:
+                            continue
+                        cid, gid = gate_key
+                        chain = blackboard.get_chain(cid)
+                        if chain is not None and not chain.is_blocked:
+                            if not blackboard.has_active_tasks_for_gate(cid, gid):
+                                deferred_blocked_obs.pop(gate_key, None)
+                                _finalize_blocked_observation(deferred_obs)
+                        else:
+                            deferred_blocked_obs.pop(gate_key, None)
+                    active_reaction_gates.clear()
+                elif fut in verifier_futures:
+                    task = verifier_futures.pop(fut)
+                    if fut.cancelled() or blackboard.is_task_cancelled(task.task_id):
+                        continue
+                    obs = fut.result()
+                    if not blackboard.record_observation(obs):
+                        continue
+                    gate_key = (obs.chain_id, obs.gate_id)
+                    if obs.outcome == ObservationOutcome.TRIGGERED:
+                        deferred_blocked_obs.pop(gate_key, None)
+                        needs_wake = _finalize_triggered_observation(obs, task.kind)
+                        if strategist is not None and needs_wake:
+                            pending_observations.append(obs)
+                    elif obs.outcome == ObservationOutcome.BLOCKED:
+                        if strategist is None or obs.round_index >= self.budget.max_rounds_per_gate:
+                            deferred_blocked_obs.pop(gate_key, None)
+                            _finalize_blocked_observation(obs)
+                        else:
+                            deferred_blocked_obs[gate_key] = obs
+                            pending_observations.append(obs)
+                    else:
+                        inconc_count = blackboard.consecutive_inconclusive.get(gate_key, 0)
+                        if (
+                            strategist is None
+                            or inconc_count >= self.budget.max_consecutive_inconclusive
+                            or obs.round_index >= self.budget.max_rounds_per_gate
+                        ):
+                            _finalize_inconclusive_observation(obs)
+                        else:
+                            pending_observations.append(obs)
+
+        if budget_exhausted_reason is not None:
+            for fut, task in list(verifier_futures.items()):
+                blackboard.cancel_chain_tasks(
+                    task.chain_id,
+                    reason=budget_exhausted_reason,
+                    min_priority=1,
+                )
+                if not fut.done():
+                    fut.cancel()
+            if strategist_future is not None and not strategist_future.done():
+                strategist_future.cancel()
+            for chain in blackboard.list_chains():
+                blackboard.cancel_chain_tasks(
+                    chain.chain_id,
+                    reason=budget_exhausted_reason,
+                    min_priority=1,
+                )
+
+        # Flush any remaining deferred BLOCKED observations if strategist never dispatched a follow-up
+        for gate_key, deferred_obs in list(deferred_blocked_obs.items()):
+            _finalize_blocked_observation(deferred_obs)
+            deferred_blocked_obs.pop(gate_key, None)
+
+        return CollaborationReport(
+            chains=tuple(blackboard.list_chains()),
+            tasks=blackboard.snapshot_tasks(),
+            observations=blackboard.snapshot_observations(),
+            cancelled_task_ids=tuple(blackboard.cancelled_task_ids),
+            agent_runs=agent_runs,
+            rounds_by_gate=blackboard.snapshot_rounds_by_gate(),
+            budget_exhausted_reason=budget_exhausted_reason,
+            errors=tuple(errors),
+        )
+
+
+__all__ = [
+    "AsyncCollaborationCoordinator",
+    "CollaborationBlackboard",
+    "CollaborationReport",
+    "DeterministicStrategist",
+    "ThreatStrategistAgent",
+    "VerificationExecutorAgent",
+]

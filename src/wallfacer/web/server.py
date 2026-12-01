@@ -15,6 +15,7 @@ from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.collectors import default_connector_registry
 from wallfacer.deduction import (
+    AsyncCollaborationCoordinator,
     CodeAuditAgent,
     WallbreakerDeductionEngine,
     resolve_workspace_code_roots,
@@ -29,6 +30,7 @@ from wallfacer.graph import (
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
+    CollaborationBudget,
     ConnectorMode,
     ControlLayer,
     DataSourceConfig,
@@ -496,6 +498,68 @@ class WorkbenchState:
                 "chains": [_serialize_chain(c) for c in chains],
             }
 
+    def collaborate(
+        self,
+        project_id: str,
+        target_node_id: str | None = None,
+        llm_client: LLMClient | None = None,
+        budget: CollaborationBudget | None = None,
+    ) -> dict[str, Any]:
+        """Execute async dual-agent blackboard collaboration (Strategist <-> Verifier)."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+            sandbox = self.sandboxes.setdefault(
+                project_id, LocalRuleSandbox(self.store, project_id=project_id)
+            )
+            coordinator = AsyncCollaborationCoordinator(
+                store=self.store,
+                project_id=project_id,
+                sandbox=sandbox,
+                llm_client=llm_client,
+                workspace_root=ws.root_dir,
+                allowed_roots=resolve_workspace_code_roots(ws),
+                budget=budget,
+            )
+            report = coordinator.run_sync(anchor_node_id=target_node_id)
+            status = self.manager.get_status(ws, store=self.store)
+            return {
+                "workspace": _serialize_status(status),
+                "chains": [_serialize_chain(c) for c in report.chains],
+                "tasks": [
+                    {
+                        "task_id": t.task_id,
+                        "chain_id": t.chain_id,
+                        "gate_id": t.gate_id,
+                        "stage": t.stage.value,
+                        "kind": t.kind.value,
+                        "round_index": t.round_index,
+                        "priority": t.priority,
+                        "status": t.status.value,
+                    }
+                    for t in report.tasks
+                ],
+                "observations": [
+                    {
+                        "task_id": o.task_id,
+                        "chain_id": o.chain_id,
+                        "gate_id": o.gate_id,
+                        "outcome": o.outcome.value,
+                        "round_index": o.round_index,
+                        "runtime_artifacts": dict(o.runtime_artifacts),
+                        "error_message": o.error_message,
+                        "evidences": [
+                            {"source": e.source, "location": e.location, "summary": e.summary}
+                            for e in o.evidences
+                        ],
+                    }
+                    for o in report.observations
+                ],
+                "cancelled_task_ids": list(report.cancelled_task_ids),
+                "rounds_by_gate": dict(report.rounds_by_gate),
+                "budget_exhausted_reason": report.budget_exhausted_reason,
+                "errors": list(report.errors),
+            }
+
     def verify(self, project_id: str, chain_id: str | None = None) -> dict[str, Any]:
         """Verify candidate attack chains inside ``LocalRuleSandbox``."""
         with self._lock:
@@ -743,6 +807,32 @@ def create_workbench_server(
                         return
                     if action == "deduce":
                         self._send_json(200, state.deduce(project_id, body.get("target_node_id")))
+                        return
+                    if action == "collaborate":
+                        budget_obj: CollaborationBudget | None = None
+                        if any(
+                            k in body
+                            for k in (
+                                "max_rounds_per_gate",
+                                "max_total_tasks",
+                                "max_concurrent_verifications",
+                            )
+                        ):
+                            budget_obj = CollaborationBudget(
+                                max_rounds_per_gate=int(body.get("max_rounds_per_gate", 3)),
+                                max_total_tasks=int(body.get("max_total_tasks", 24)),
+                                max_concurrent_verifications=int(
+                                    body.get("max_concurrent_verifications", 4)
+                                ),
+                            )
+                        self._send_json(
+                            200,
+                            state.collaborate(
+                                project_id,
+                                target_node_id=body.get("target_node_id"),
+                                budget=budget_obj,
+                            ),
+                        )
                         return
                     if action == "verify":
                         self._send_json(200, state.verify(project_id, body.get("chain_id")))

@@ -149,6 +149,33 @@ class ChainStatus(str, Enum):
     CLOSED = "closed"
 
 
+class VerificationTaskStatus(str, Enum):
+    """Lifecycle status of an asynchronous sandbox verification task."""
+
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+
+class VerificationTaskKind(str, Enum):
+    """Purpose classification for a VerificationTask dispatched via the blackboard."""
+
+    GATE_VERIFY = "gate_verify"
+    PIVOT_PROBE = "pivot_probe"
+    CLOSURE_REGRESSION = "closure_regression"
+
+
+class ObservationOutcome(str, Enum):
+    """Deterministic runtime outcome returned by the isolated verification executor."""
+
+    TRIGGERED = "triggered"
+    BLOCKED = "blocked"
+    INCONCLUSIVE = "inconclusive"
+    ENV_ERROR = "env_error"
+
+
 def _validate_confidence(confidence: float, owner: str) -> None:
     if not (0.0 <= confidence <= 1.0):
         raise ValueError(f"{owner} confidence must be between 0.0 and 1.0, got {confidence!r}.")
@@ -311,6 +338,77 @@ class ProofOfClosureResult:
 
 
 @dataclass(slots=True)
+class VerificationTask:
+    """Task unit dispatched by ThreatStrategistAgent to VerificationExecutorAgent."""
+
+    task_id: str
+    chain_id: str
+    gate_id: str
+    stage: KillChainStage = KillChainStage.WAF_BYPASS
+    kind: VerificationTaskKind = VerificationTaskKind.GATE_VERIFY
+    hypothesis: ExploitHypothesis | None = None
+    round_index: int = 1
+    priority: int | None = None
+    rationale: str = ""
+    probe_overrides: dict[str, Any] = field(default_factory=dict)
+    status: VerificationTaskStatus = VerificationTaskStatus.PENDING
+    project_id: str = "default"
+
+    def __post_init__(self) -> None:
+        if self.priority is None:
+            self.priority = self.stage.default_priority
+        if self.priority < 1:
+            raise ValueError(f"VerificationTask priority must be >= 1, got {self.priority!r}.")
+        if self.round_index < 1:
+            raise ValueError(
+                f"VerificationTask round_index must be >= 1, got {self.round_index!r}."
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionObservation:
+    """Deterministic runtime observation written back to the collaboration blackboard."""
+
+    task_id: str
+    chain_id: str
+    gate_id: str
+    outcome: ObservationOutcome
+    replay_result: SandboxReplayResult | None = None
+    runtime_artifacts: dict[str, Any] = field(default_factory=dict)
+    evidences: tuple[Evidence, ...] = ()
+    round_index: int = 1
+    error_message: str = ""
+    project_id: str = "default"
+
+
+@dataclass(frozen=True, slots=True)
+class CollaborationBudget:
+    """Execution bounds preventing strategist-verifier ping-pong loops or resource exhaustion."""
+
+    max_rounds_per_gate: int = 3
+    max_total_tasks: int = 24
+    max_concurrent_verifications: int = 4
+    max_consecutive_inconclusive: int = 2
+    max_wall_clock_seconds: float = 120.0
+
+    def __post_init__(self) -> None:
+        for field_name in (
+            "max_rounds_per_gate",
+            "max_total_tasks",
+            "max_concurrent_verifications",
+            "max_consecutive_inconclusive",
+        ):
+            val = getattr(self, field_name)
+            if val < 1:
+                raise ValueError(f"CollaborationBudget.{field_name} must be >= 1, got {val!r}.")
+        if self.max_wall_clock_seconds <= 0:
+            raise ValueError(
+                "CollaborationBudget.max_wall_clock_seconds must be > 0, "
+                f"got {self.max_wall_clock_seconds!r}."
+            )
+
+
+@dataclass(slots=True)
 class AttackChain:
     """A reverse-deduced path from code anchor through Kill Chain gates to impact."""
 
@@ -380,6 +478,7 @@ class AttackChain:
 __all__ = [
     "AttackChain",
     "ChainStatus",
+    "CollaborationBudget",
     "ConnectorMode",
     "ConnectorStatus",
     "ControlGate",
@@ -388,10 +487,12 @@ __all__ = [
     "DeploymentBinding",
     "EdgeOrigin",
     "Evidence",
+    "ExecutionObservation",
     "ExploitHypothesis",
     "GateVerdict",
     "KillChainStage",
     "NodeType",
+    "ObservationOutcome",
     "ProofOfClosureResult",
     "RelationType",
     "RemediationOption",
@@ -399,5 +500,8 @@ __all__ = [
     "SecurityEdge",
     "SecurityNode",
     "VerificationLevel",
+    "VerificationTask",
+    "VerificationTaskKind",
+    "VerificationTaskStatus",
     "WorkspaceConfig",
 ]
