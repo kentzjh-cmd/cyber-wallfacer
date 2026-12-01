@@ -30,7 +30,11 @@ from wallfacer.agentcore import (
 )
 from wallfacer.cli import main as cli_main
 from wallfacer.collectors import CodeCollector
-from wallfacer.deduction import CodeAuditAgent, WallbreakerDeductionEngine, resolve_workspace_code_roots
+from wallfacer.deduction import (
+    CodeAuditAgent,
+    WallbreakerDeductionEngine,
+    resolve_workspace_code_roots,
+)
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
 from wallfacer.models import (
     ChainStatus,
