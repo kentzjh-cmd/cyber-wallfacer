@@ -8,13 +8,14 @@ This file defines the project conventions, architecture boundaries, and safety r
 
 **Cyber Wallfacer（面壁者）** is a **blue-team-first, white-box AI security agent platform**.
 
-Unlike pure red-team black-box pentesting agents that probe externally without context, Cyber Wallfacer operates with **full defender transparency** across:
-- **Code & API Routes** (SAST findings, source-to-sink dataflow, auth middleware)
-- **Hosts & Containers** (installed packages, open ports, runtime CVEs)
-- **Cloud & IaC** (Terraform/K8s manifests, security groups, ALB/Ingress, IAM roles)
-- **Perimeter & WAF Rules** (ModSecurity/Coraza `SecRule`, Nginx/Gateway rules, cloud WAF policies)
+Unlike pure red-team black-box pentesting agents that probe externally without context, Cyber Wallfacer operates with **full defender transparency** inside a unified **Project Workspace** across:
+- **Code & API Routes** (local cloned repos, SAST SARIF findings, source-to-sink dataflow, auth middleware)
+- **Hosts & Baselines** (Microsoft Defender / Qualys / Trivy host & container baselines, OS/package CVEs)
+- **EDR & Runtime Telemetry** (agent coverage, enforcement mode `block` vs. `detect_only`, behavioral detection gaps)
+- **Cloud & IaC** (read-only AWS/Aliyun/GCP configs, Terraform/K8s manifests, security groups, ALB/Ingress, IAM roles)
+- **Perimeter & WAF Rules** (WAF control-plane policies, ModSecurity/Coraza `SecRule`, Nginx/Gateway rules)
 
-Its core engine (**Wallbreaker / 破壁人**) performs **backward-chaining attack-path deduction** from vulnerabilities or crown-jewel assets back through each defensive control, verifies unblocked gaps in an **isolated sandbox**, and produces **minimal-cost remediation + proof-of-closure**.
+Its core engine (**Wallbreaker / 破壁人**) performs **Cyber Kill Chain tail-first local reverse deduction**: anchored at code sinks or exposed workloads, it prioritizes verifying **P1 (Lateral Movement / Impact & EDR Evasion)**, then **P2 (Persistence & Privilege Escalation)**, and finally **P3 (Code Initial Access, WAF Bypass & Perimeter Exposure)** inside an **isolated dual-container sandbox**, producing **minimal-cost remediation + proof-of-closure**.
 
 ---
 
@@ -23,16 +24,17 @@ Its core engine (**Wallbreaker / 破壁人**) performs **backward-chaining attac
 When designing, implementing, or running agents in this repository:
 
 1. **Never Attack Production Directly**
-   - Production collectors (code, cloud, host, WAF) MUST remain **read-only**.
-   - Active PoC / payload replay MUST run strictly inside isolated sandboxes (`src/wallfacer/sandbox/`) against cloned configs or staging replicas.
+   - Production collectors (code, cloud, baseline, EDR, WAF) MUST remain **read-only**.
+   - Active PoC / payload replay MUST run strictly inside isolated sandboxes (`src/wallfacer/sandbox/`, `internal: true` network) against cloned configs or staging replicas.
 2. **Evidence-Backed Conclusions Only**
-   - Every claimed vulnerability, bypass, or "blocked" conclusion MUST attach verifiable evidence: file path + line range, config/IAM policy snapshot, WAF rule ID, or sandbox execution trace.
-   - Never rely purely on LLM intuition to declare a WAF rule bypassed or safe without deterministic rule matching or sandbox replay.
+   - Every claimed vulnerability, bypass, gate verdict, or closure claim MUST attach verifiable `Evidence`: file path + line range, config/IAM/EDR policy snapshot, WAF rule ID, or sandbox execution trace.
+   - Never rely purely on LLM intuition to declare a WAF rule bypassed/blocked or close an attack chain without deterministic rule matching or sandbox replay (`enforce_verdict_evidence` and `AttackChain.mark_closed` enforce this mechanically).
 3. **Secret & Credential Hygiene**
-   - Never hardcode, commit, or log API keys, AK/SK, `.env` secrets, or internal target tokens.
-   - Redact sensitive values before passing telemetry or configs to LLM prompts.
+   - Never hardcode, commit, or log API keys, AK/SK, `.env.local` secrets, or internal target tokens.
+   - Workspace manifests (`wallfacer.yaml`) may reference secret environment variable names (`secret_env_keys`) ONLY—never plaintext credentials.
+   - All telemetry, source snippets, and configs MUST pass through `agentcore.Redactor` before entering LLM prompts.
 4. **Minimal-Privilege Collectors**
-   - Cloud and host connectors must document exact read-only IAM permissions required (e.g., `SecurityAudit` / `Describe*` / `Get*`).
+   - Cloud, baseline, EDR, and WAF connectors must document exact read-only permissions required (e.g., `SecurityAudit` / `Describe*` / `Get*`).
 
 ---
 
@@ -40,21 +42,27 @@ When designing, implementing, or running agents in this repository:
 
 ```text
 .
-├── AGENTS.md                 # Agent collaboration guide & safety guardrails
-├── README.md                 # Project overview & quick navigation
-├── LICENSE                   # Apache License 2.0
-├── pyproject.toml            # Python package & tooling configuration
+├── AGENTS.md                   # Agent collaboration guide & safety guardrails
+├── README.md                   # Project overview & quick navigation
+├── LICENSE                     # Apache License 2.0
+├── pyproject.toml              # Python package & tooling configuration
 ├── docs/
-│   └── ARCHITECTURE.md       # System design, graph schema, & phased roadmap
+│   ├── PRD.md                  # Product requirements, workspace UX, & milestones
+│   ├── ARCHITECTURE.md         # System design, Neo4j schema, & Kill Chain reverse flow
+│   └── TABLETOP_SIMULATION.md  # Logic tabletop scenarios & feasibility verification
 ├── src/wallfacer/
 │   ├── __init__.py
-│   ├── models.py             # Core domain models (Graph nodes/edges, ControlGate, AttackChain)
-│   ├── collectors/           # Read-only collectors: code, host, cloud/IaC, WAF rules
-│   ├── graph/                # Unified security graph & cross-layer entity resolution
-│   ├── deduction/            # Wallbreaker backward-chaining deduction & pruning engine
-│   ├── sandbox/              # Isolated verification sandbox (Coraza/Nginx/app replay)
-│   └── closure/              # Remediation planner & proof-of-closure regression
-└── tests/                    # Unit & integration tests
+│   ├── models.py               # Zero-dependency core domain models & enums
+│   ├── workspace/              # Project workspace manifest, credential isolation, & sync
+│   ├── collectors/             # Dual-mode read-only collectors (code, host/baseline, EDR, cloud, WAF)
+│   ├── graph/                  # GraphStore protocol, Neo4j adapter, InMemory SecurityGraph, & alignment
+│   ├── agentcore/              # ARTEX-inspired lightweight kernel (Redactor, budget, evidence guardrails)
+│   ├── deduction/              # Wallbreaker P1->P2->P3 Cyber Kill Chain reverse-deduction engine
+│   ├── sandbox/                # Isolated dual-container verification sandbox (WAF + Target App + Canary)
+│   ├── closure/                # Minimal-cost remediation ranking & proof-of-closure regression
+│   ├── cli/                    # Modular CLI commands sharing WorkspaceManager service layer
+│   └── web/                    # Localhost (127.0.0.1) Project Workspace workbench API & UI
+└── tests/                      # Unit tests & executable logic tabletop simulation suite
 ```
 
 ---
@@ -62,11 +70,16 @@ When designing, implementing, or running agents in this repository:
 ## 4. Engineering & Code Quality Standards
 
 - **Language & Style**: Python 3.10+, strict type hints (`from __future__ import annotations`), concise docstrings on every public class/function.
-- **No Premature Complexity**: Keep core domain models dependency-light (stdlib `dataclasses` / `typing` where practical) before introducing heavy external dependencies.
+- **Dependency Layering**:
+  - `models.py` and core subpackage `__init__.py` contracts MUST remain pure Python stdlib (`dataclasses` / `enum` / `typing`) with zero third-party runtime imports.
+  - External drivers/SDKs (`neo4j`, HTTP LLM clients, Docker control) MUST stay isolated behind their respective adapter modules (`graph/`, `agentcore/`, `sandbox/`), with in-memory/mock substitutes available for fast offline unit testing.
 - **Separation of Concerns**:
-  - `collectors/` only normalize raw artifacts into structured observations—never perform cross-layer deduction inside a collector.
-  - `graph/` owns entity alignment (`repo/route <-> workload <-> cloud <-> waf`) and graph traversal.
-  - `deduction/` evaluates control gates along candidate chains and decides pruning vs. verification.
-  - `sandbox/` executes isolated deterministic checks; it never alters external state.
-  - `closure/` proposes minimal-cost fixes (Code PR / WAF virtual patch / SG or IAM tightening) and re-verifies chain breakage.
-- **Testing**: Every parser, graph alignment rule, and backward-chaining pruning rule must have unit tests in `tests/`. Run `pytest` before pushing changes.
+  - `workspace/` owns project workspace lifecycle, `.env.local` isolation, source registration, and unified sync state.
+  - `collectors/` only normalize online/offline artifacts into snapshots and `SecurityNode`/`SecurityEdge` observations—never perform cross-layer deduction inside a collector.
+  - `graph/` owns `project_id`-scoped persistence (`Neo4jGraphStore` / `SecurityGraph`), entity alignment (`origin` & `confidence`), and backward/blast-radius traversal.
+  - `agentcore/` enforces redaction (`Redactor`), execution budgets (`AgentBudget`), tool auditing, and `enforce_verdict_evidence`.
+  - `deduction/` evaluates P1 → P2 → P3 Kill Chain control gates and decides pruning vs. sandbox verification.
+  - `sandbox/` executes isolated dual-container checks; it never alters external state.
+  - `closure/` ranks minimal-cost fixes across layers and requires sandbox proof before calling `AttackChain.mark_closed()`.
+  - `cli/` and `web/` are thin UX layers delegating all business operations to the shared workspace and engine services.
+- **Testing**: Every parser, graph alignment rule, guardrail, and Kill Chain pruning rule must have unit tests in `tests/`. Run `unittest` (and `pytest` when installed) before pushing changes.

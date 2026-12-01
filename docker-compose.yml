@@ -1,0 +1,24 @@
+# Optional local Neo4j service for persistent security graph storage and browser visualization.
+# Note: Pure-Python unit tests and CLI memory mode do NOT require Docker or Neo4j to be running.
+
+services:
+  neo4j:
+    image: neo4j:5-community
+    container_name: wallfacer-neo4j
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    environment:
+      NEO4J_AUTH: "${NEO4J_AUTH:-neo4j/wallfacer_dev_only}"
+    volumes:
+      - wallfacer_neo4j_data:/data
+      - wallfacer_neo4j_logs:/logs
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:7474 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  wallfacer_neo4j_data:
+  wallfacer_neo4j_logs:
