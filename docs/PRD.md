@@ -1,6 +1,6 @@
 # Cyber Wallfacer（面壁者）产品需求文档（PRD）
 
-> **文档状态**：基线定稿（v0.2）  
+> **文档状态**：演进设计基线（v0.3）  
 > **核心定位**：站在甲方/蓝队全知视角，围绕 **项目工作空间（Project Workspace）** 承载多维防御上下文，以 **Cyber Kill Chain 尾部优先局部逆推** 为核心引擎的 AI 安全治理与风险闭环平台。
 
 ---
@@ -48,7 +48,7 @@ my-app-workspace/                   # 每个项目对应独立 Workspace 目录�
 **用户核心操作流**：
 1. **建空间**：在本地 Web 工作台或 CLI 创建项目空间，挂载本地 `git clone` 源码目录并标注核心资产（Crown Jewels）。
 2. **接数据源**：通过工作台表单或 CLI 配置 5 类数据源（支持只读 API 在线拉取或离线快照导入），本地敏感凭据仅写入 `.env.local`，并通过一键连通性检测验证最小只读权限。
-3. **同步建图与对齐**：把 5 类数据标准化写入 `sources/<layer>/`，建图并存入 Neo4j（按 `project_id` 隔离）；运行“确定性锚点 + 模型（LLM）辅助”跨层实体对齐，模型推断边带置信度与理由，支持人工覆写确认。
+3. **双轨深度审计、同步建图与对齐**：把 5 类数据标准化写入 `sources/<layer>/` 存入 Neo4j（按 `project_id` 隔离）；由确定性 AST/调用链与局部源码代理 `CodeAuditAgent` 补齐代码侧 Sink 与调用链，由确定性锚点与多轮自主配置摸排代理 `ConfigReconAgent`（对等能力级别，通过翻阅 Terraform/K8s/Ingress/Compose/Nginx/WAF 配置并附带 `file:line` 证据）完成跨层图谱缝合与配置缺陷识别，并支持工作台/CLI 人工覆写确认（`manual_override`）。
 4. **Kill Chain 局部逆推（Wallbreaker）**：从代码锚点出发，按 **P1 → P2 → P3** 优先级评估控制门；若 P1/P2 已确认不存在横向空间且 EDR 处于强阻断状态，可直接剪枝降噪，避免把昂贵的 Agent/沙箱算力浪费在低价值噪音上。
 5. **全栈双容器沙箱验证**：对 P1/P2 未断链的高价值路径，在无外网隔离的 **WAF + Target App + Canary** 沙箱中重放最小验证载荷，实证 WAF 是否绕过以及后端 Sink 是否被触发。
 6. **最小代价闭环与回归**：按成本排序输出修复选项（WAF 虚拟补丁 / 代码修复 / SG·IAM·基线·EDR 策略收敛），支持在沙箱内加载补丁重放同一 PoC 证明链条已 `CLOSED`。
@@ -65,17 +65,18 @@ my-app-workspace/                   # 每个项目对应独立 Workspace 目录�
 | :--- | :--- | :--- |
 | `wallfacer workspace` | `init` / `status` / `list` | 初始化项目空间目录与 `wallfacer.yaml`、查看数据源健康/图谱覆盖率/风险统计 |
 | `wallfacer source` | `add` / `check` / `sync` | 注册 5 类数据源、执行只读连通性/快照检验、拉取并同步入 Neo4j |
-| `wallfacer align` | `--project <id>` / `--no-llm` | 执行确定性跨层锚点对齐与模型辅助实体对齐，写入带 `origin`/`confidence` 的边 |
-| `wallfacer deduce` | `--target <node_id>` | 启动 Wallbreaker Agent 执行 P1 → P2 → P3 Kill Chain 局部逆推并记录控制门 |
+| `wallfacer audit` | `--target-file ... --use-llm` | 运行 Python AST/调用链扫描与受控多轮源码审计代理 `CodeAuditAgent`，将带证据 Sink 写入图谱 |
+| `wallfacer align` | `--use-llm` / `--store neo4j` | 执行确定性跨层锚点对齐，并在 `--use-llm` 下启用多轮自主配置摸排代理 `ConfigReconAgent`（及单轮快筛回退）写入带 `origin`/`confidence`/文件证据的跨层边 |
+| `wallfacer deduce` | `--target <node_id> --use-llm` | 启动 Wallbreaker 引擎执行 P1 → P2 → P3 Kill Chain 局部逆推；仅对未剪枝的不确定链唤醒多轮核验 Agent |
 | `wallfacer verify` | `--chain <chain_id>` | 拉起全栈双容器隔离沙箱，重放验证载荷并写回 `SANDBOX_CONFIRMED` 证据 |
 | `wallfacer close` | `--chain <id> --apply-sandbox` | 生成跨层最小代价修复建议，并在沙箱加载补丁验证 Proof-of-Closure（`CLOSED`） |
-| `wallfacer run` | `--format md\|json\|sarif` | 一键串联 `sync → align → deduce → verify → close` 并输出结构化报告 |
+| `wallfacer run` | `--audit-code --use-llm --save-run --format sarif` | 一键串联 `sync → audit → align → deduce → verify → close` 并导出文本/Markdown/JSON/SARIF 2.1.0 及脱敏 `runs/` 审计包 |
 | `wallfacer serve` | `--port 8765` | 启动本地 `localhost` Web 工作台（仅绑定 `127.0.0.1`） |
 
 ### 3.2 本地 Web 工作台核心视图（`wallfacer serve`）
 1. **工作空间总览（Workspace Overview）**：5 类数据源连通状态卡片（`unconfigured` / `connected` / `synced` / `error`）、图谱覆盖率与未对齐孤岛提醒。
 2. **数据源接入表单（Connector Hub）**：支持为每个源切换 `online_readonly` / `offline_snapshot` 模式、填写只读凭据环境变量引用（仅写入 `.env.local`）及执行一键只读测试。
-3. **跨层图谱与对齐审核（Graph & Alignment）**：展示 `Code ↔ Host/Baseline ↔ EDR ↔ Cloud/IAM ↔ WAF` 链路，突出显示 `LLM_INFERRED` 低置信度边供人工一键确认/驳回。
+3. **双轨审计与跨层对齐审核（Code Audit, Config Recon & Alignment）**：支持在工作台触发 `Audit Code`（源码 AST/调用链与 `CodeAuditAgent`）及配置摸排与实体对齐，展示 `Code ↔ Host/Baseline ↔ EDR ↔ Cloud/IAM ↔ WAF` 链路并突出 `LLM_INFERRED` 边及其 `file:line` 证据，支持人工一键覆写为 `manual_override`。
 4. **Kill Chain 逆推与沙箱面板（Wallbreaker & Sandbox）**：按 **P1 → P2 → P3** 优先序展示每条攻击链的控制门状态、断链阶段（`broken_stage`）、IAM 爆炸半径与沙箱审计日志。
 5. **修复与断链证明中心（Closure Center）**：对比 Code / WAF / Host·EDR / Cloud·IAM 修复成本与生效时间，触发沙箱补丁重放并导出 Proof-of-Closure 报告。
 

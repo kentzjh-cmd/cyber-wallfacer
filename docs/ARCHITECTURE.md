@@ -1,6 +1,6 @@
 # Cyber Wallfacer（面壁者）架构设计文档
 
-> **架构基线**：v0.2（对接 [PRD.md](./PRD.md) 与 [AGENTS.md](../AGENTS.md)）
+> **架构基线**：v0.3（对接 [PRD.md](./PRD.md) 与 [AGENTS.md](../AGENTS.md)）
 
 ---
 
@@ -32,11 +32,16 @@ flowchart TD
     C4 --> SNAP
     C5 --> SNAP
 
-    SNAP --> GRAPH["统一安全图谱层 (graph/ -> Neo4j + InMemory)"]
-    ALIGN["跨层实体对齐 (确定性锚点 + LLM 辅助)"] --> GRAPH
+    SNAP --> GRAPH["统一安全图谱层 (graph/: Neo4j 与 InMemory 黑板)"]
+    CODE_AGENT["源码审查代理 (CodeAuditAgent: 多轮 AST/调用链审计)"] --> GRAPH
+    CONFIG_AGENT["配置摸排与对齐代理 (ConfigReconAgent + 确定性锚点)"] --> GRAPH
+    GRAPH --> CODE_AGENT
+    GRAPH --> CONFIG_AGENT
 
-    GRAPH --> AGENT["Wallbreaker 逆推引擎 (deduction/ + agentcore/)"]
-    AGENT --> GUARD["ARTEX 风格守卫: Redactor 脱敏 + Budget + Evidence Gate"]
+    GRAPH --> AGENT["破壁核验代理 (WallbreakerAgentEngine: P1->P2->P3 逆推)"]
+    AGENT --> GUARD["ARTEX 风格守卫 (agentcore/: Redactor + Budget + Evidence Gate)"]
+    CODE_AGENT --> GUARD
+    CONFIG_AGENT --> GUARD
     AGENT --> SBX["全栈双容器隔离沙箱 (sandbox/: WAF + Target App + Canary)"]
     SBX --> GUARD
     AGENT --> CLOSE["闭环规划与回归 (closure/)"]
@@ -130,22 +135,53 @@ RETURN [n IN nodes(p) | n.node_id] AS path_node_ids
 
 ---
 
-## 5. 跨层实体对齐与 Wallbreaker Agent 内核 (`agentcore/` + `deduction/`)
+## 5. 双轨局部自主审查、多阶段协同与轻量内核 (`agentcore/` + `deduction/` + `graph/`)
 
-### 5.1 两段式跨层实体对齐（Entity Resolution）
-1. **确定性锚点阶段**：依据镜像 Digest、Git Commit SHA、K8s Service / Ingress Path、Terraform ARN/标签自动建立 `origin = deterministic, confidence = 1.0` 边。
-2. **模型（LLM）判断阶段**：针对尚未对齐的孤立节点（如代码路由前缀与 Ingress Rewrite 规则名称不一致、或 Trivy 容器名与云上任务定义命名差异），由 LLM 结合脱敏后的文件片段与配置摘要提出跨层映射，写入 `origin = llm_inferred, confidence = <score>` 的边并附理由 `Evidence`；支持用户通过工作台/CLI 转为 `manual_override`（`confidence = 1.0`）。
+### 5.1 双轨对等的局部自主审查代理（`CodeAuditAgent` ↔ `ConfigReconAgent`）
 
-### 5.2 借鉴 ARTEX 的轻量 `agentcore/` 架构
+Cyber Wallfacer 将“源码纵深审计”与“运行环境配置摸排 + 跨层图谱整合”置于**完全对等的能力等级**：二者共享同一套 `AgentHarness` 多轮工具调用循环、工作空间文件隔离（禁止越界与读取 `.env*` 密钥）、`RegexRedactor` 自动脱敏、资源熔断与磁盘证据写入护栏。
+
+| 能力维度 | 源码审查代理 (`CodeAuditAgent`) | 配置摸排与整合代理 (`ConfigReconAgent`) |
+| :--- | :--- | :--- |
+| **执行内核与熔断** | `AgentHarness` + `AgentBudget` + `RegexRedactor` | 完全一致：`AgentHarness` + `AgentBudget` + `RegexRedactor` |
+| **确定性基线底座** | `CodeCollector`（SARIF 摄入 + 零依赖 Python AST Sink 扫描 + 路由/Router 鉴权 + 跨文件 BFS 调用链） | 4 类环境采集器（Cloud/Baseline/EDR/WAF）+ `DeterministicEntityAligner`（6 类确定性跨层边） |
+| **多轮自主摸排范围** | 隐式/自定义 Sink、跨函数/跨文件数据流、装饰器或局部鉴权绕过、业务逻辑隐患 | Nginx/Envoy/Ingress `rewrite-target`、Helm/Compose/Dockerfile 镜像与服务绑定、Terraform 变量解析、IAM 条件/通配符、K8s NetworkPolicy/RBAC、EDR 排除目录与 WAF 作用域缺口 |
+| **只读探索工具集** | `list_workspace_files`、`search_code`、`read_code_context`、`find_callers`、`query_graph`、`get_backward_paths` | `list_workspace_files`、`search_code`、`read_code_context`、`query_graph`、`get_blast_radius`、`inspect_waf_rules` + 专项工具 `inspect_config_section`、`find_config_references` |
+| **图谱写工具与护栏** | `record_code_finding`：落盘前校验工作空间路径、真实文件与行号范围及端点存在性，写入 `CODE_SINK`/`VULNERABILITY`/`CALLS`（`origin=llm_inferred`） | `record_alignment_edge` & `record_config_finding`：落盘前校验跨层节点存在性与磁盘 `file:start-end` 证据，写入跨层边及配置缺陷（`origin=llm_inferred` + `confidence` 门控，支持 `manual_override`） |
+| **轻量快速退化路径** | `llm_client=None` 时退化为确定性 SARIF + AST/调用链汇总（0 Token） | 保留单轮 `LLMEntityAligner` 作为无多轮探查需求的快速对齐路径，深度整合默认由多轮 `ConfigReconAgent` 承担 |
+
+### 5.2 多阶段子 Agent 协同形态（Graph-as-Blackboard 与最小权限分权）
+
+各阶段局部子 Agent **不采用自由群聊或对话上下文接力**，而是以按 `project_id` 隔离的 `GraphStore` 作为唯一共享黑板（Blackboard），通过“短生命周期独立 `AgentHarness` + 最小写权限分权 + 溯源置信度传递（`origin` / `confidence`）”实现零串扰接力：
+
+```mermaid
+flowchart LR
+    COL["Stage 0: 五类只读 Collector (deterministic / 1.0)"] -->|"写入基础实体"| BB["共享黑板 GraphStore (project_id 隔离)"]
+    BB -->|"读端点与已有 Sink"| CA["Stage 1: CodeAuditAgent (仅写 CODE_SINK / CALLS)"]
+    CA -->|"file:line 实证写入"| BB
+    BB -->|"读未对齐孤岛与候选资产"| CR["Stage 2: ConfigReconAgent (仅写跨层对齐边与配置发现)"]
+    CR -->|"file:line 实证写入"| BB
+    BB -->|"过滤 confidence >= 0.75"| DET["Stage 3: Wallbreaker P1->P2->P3 确定性剪枝"]
+    DET -->|"P1 剪枝 -> MITIGATED (0 LLM)"| BB
+    DET -->|"待核验链 NEEDS_SANDBOX_CHECK"| WA["Stage 3: WallbreakerAgentEngine (仅写 ControlGate 结论)"]
+    WA -->|"enforce_verdict_evidence + 沙箱重放"| BB
+    BB -->|"EXPLOITABLE"| CL["Stage 4: ClosurePlanner + Sandbox (Proof-of-Closure -> CLOSED)"]
+```
+
+* **上下文零串扰**：下游 Agent 不继承上游模型的长对话历史，仅接收图谱当前状态摘要；所有阶段产出的 `AgentRunResult` 经 CLI 聚合后通过 `save_run_audit` 统一脱敏落盘至 `runs/`。
+* **越权写保护**：`CodeAuditAgent` 无法篡改 `AttackChain` 或闭环状态；`ConfigReconAgent` 仅能整合跨层拓扑与配置发现，不能跳过逆推直接下结论；`WallbreakerAgentEngine` 无法篡改底层图谱拓扑，且任何 Agent 均无法绕过沙箱证据直接标记 `CLOSED`。
+
+### 5.3 借鉴 ARTEX 的轻量 `agentcore/` 内核
+
 不引入 LangChain/LangGraph 等重型黑盒编排框架，借鉴 ARTEX 的 `agentcore / tool / permission / harness` 模式实现约 200~300 行可完全审计的内核（定义在 [`src/wallfacer/agentcore/__init__.py`](../src/wallfacer/agentcore/__init__.py)）：
 
 | 组件 | 核心职责 | 安全与防幻觉护栏 |
 | :--- | :--- | :--- |
 | **`LLMClient`** | 统一对话/Tool-Calling 适配协议 | 支持 OpenAI 兼容 / Anthropic / Ollama / Mock，不绑定单一模型厂商 |
-| **`RegexRedactor` (`Redactor`)** | 入模前自动脱敏中间件 | 拦截 AWS `AKIA*`、Aliyun `LTAI*`、Bearer JWT、私钥块与 `password/secret/token=` 字段 |
+| **`RegexRedactor` (`Redactor`)** | 入模前自动脱敏中间件 | 拦截 AWS `AKIA*`、Aliyun `LTAI*`、Bearer JWT、私钥块与 `password/secret/token=` 字段，并强制拦截敏感 `.env*` 文件读取 |
 | **`AgentBudget`** | 资源熔断边界 | 强制 `max_steps`、`max_tool_calls`、`max_tokens` 上限，超限抛出 `AgentGuardrailError` |
 | **`enforce_verdict_evidence`** | 结论证据门禁 | 无 `Evidence` 禁止将控制门标记为 `BLOCKED`/`BYPASSED`；WAF 层禁止纯 `LLM_DEDUCED` 结论 |
-| **Wallbreaker 受控工具集** | `query_graph` / `get_backward_paths` / `get_blast_radius` / `read_code_context` / `inspect_waf_rules` / `replay_in_sandbox` / `record_gate_verdict` | 所有工具入参/出参均经 `ToolCallRecord` 审计落盘，且预留 MCP Tool 扩展位 |
+| **受控工具集（分阶段授权）** | 1. **破壁核验（10 工具）**：`query_graph` / `get_backward_paths` / `get_blast_radius` / `list_workspace_files` / `search_code` / `read_code_context` / `find_callers` / `inspect_waf_rules` / `replay_in_sandbox` / `record_gate_verdict`<br>2. **源码审查（7 工具）**：`list_workspace_files` / `search_code` / `read_code_context` / `find_callers` / `query_graph` / `get_backward_paths` / `record_code_finding`<br>3. **配置摸排（v0.3 规划）**：共用文件检索/图谱只读工具 + `inspect_config_section` / `find_config_references` / `record_alignment_edge` / `record_config_finding` | 所有工具入参/出参均经 `ToolCallRecord` 审计落盘，写入型工具均强制磁盘位置与图谱引用双校验 |
 
 ---
 
@@ -176,17 +212,15 @@ RETURN [n IN nodes(p) | n.node_id] AS path_node_ids
 
 ## 8. 演进路线图 (Roadmap)
 
-### Phase 1 — 项目空间 + 五层薄切片 + Kill Chain 局部逆推闭环（M0~M4）
-- **M0（当前基线）**：完成 `PRD.md` / `ARCHITECTURE.md` / `TABLETOP_SIMULATION.md`、核心领域模型与接口契约、纯 Python 沙盘推演测试集。
-- **M1**：实现 `WorkspaceManager`、`Neo4jGraphStore`（Docker Compose）与 5 类离线快照采集器（Code/SARIF、Terraform/K8s、Defender/Qualys/Trivy、EDR、Coraza/ModSecurity）。
-- **M2**：实现 `agentcore/` 内核、LLM 辅助实体对齐、Wallbreaker P1→P2→P3 逆推引擎，以及首批云只读（AWS/阿里云）+ WAF 控制面在线连接器。
-- **M3**：实现全栈双容器隔离沙箱（WAF + Target App + Canary）与 `closure/` 补丁排序 + 沙箱 Proof-of-Closure。
-- **M4**：交付模块化 CLI 与本地 Web 工作台（`127.0.0.1`），通过内置五层靶场全部验收场景。
+### 已交付基线（v0.1.0 ~ v0.2.0+）
+- **Workspace 与统一图谱层**：完成 `LocalWorkspaceManager`（`.env.local` 凭据隔离）、5 类只读离线采集器、`Neo4jGraphStore`（Neo4j 5 Community CI 验证）与 `DeterministicEntityAligner`。
+- **源码纵深审计升级**：交付 Python AST 主动 Sink 扫描（SQLi/CMD/SSRF/PathTraversal/CodeExec）、路由器级鉴权继承、跨文件 BFS 调用链追踪、受控代码检索/写回工具与 `CodeAuditAgent`（CLI `audit` / Web `POST .../audit`）。
+- **Kill Chain 逆推与闭环工程化**：交付 P1→P2→P3 确定性剪枝、`WallbreakerAgentEngine`、`LocalRuleSandbox`、`MinimalCostClosurePlanner`、SARIF 2.1.0 导出及 `runs/` 全量脱敏审计包。
 
-### Phase 2 — SaaS 在线连接器扩展与多生态适配
-- 补齐 Microsoft Defender、Qualys、主流 EDR 与多云（GCP）的在线只读 API 连接器。
-- 扩展多语言 Web 框架路由/鉴权 AST 提取器（Python / Go / Java / Node.js）与 MCP 外部安全工具桥接。
+### 下一阶段核心演进（v0.3.0）
+- **配置摸排与实体整合 Agent 对等化（`ConfigReconAgent`）**：实现与 `CodeAuditAgent` 同等能力的多轮自主配置摸排代理，打通 Rewrite/Ingress、Terraform 变量、IAM 条件、Helm/Compose 映射及 `record_alignment_edge` / `record_config_finding` 实证写回。
+- **Neo4j 一等证据图谱化模型**：将 `AttackChain -> TARGETS -> SecurityNode`、`AttackChain -> HAS_GATE -> ControlGate -> SUPPORTED_BY -> Evidence` 物化为一等图节点与关系，支持原生 Cypher 证据反查。
+- **全栈双容器真实隔离沙箱与在线只读连接器**：落地 Coraza/ModSecurity + Target App + Canary 的 `internal: true` 容器执行器，并扩展 AWS/阿里云、Defender/Qualys、主流 EDR 与多语言（Go/Java/TS）AST 提取器。
 
-### Phase 3 — 企业级协同与 Open Core 治理
-- 支持自动化 Git PR 创建、云 WAF 策略下发审批流与周期性回归监控。
-- 维持核心图谱 Schema、采集器协议与 Kill Chain 逆推引擎 MIT 开源；企业多租户权限、商业 WAF 适配器与合规审计大盘作为上层扩展。
+### 后续企业级扩展
+- 自动化修复 PR 创建、云 WAF 策略审批流下发与周期性回归监控；维持核心图谱 Schema、采集器协议与 Kill Chain 逆推引擎 MIT 开源。
