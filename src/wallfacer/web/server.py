@@ -13,6 +13,7 @@ from typing import Any
 from wallfacer.agentcore import LLMClient
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.closure import MinimalCostClosurePlanner
+from wallfacer.collectors import default_connector_registry
 from wallfacer.deduction import (
     CodeAuditAgent,
     WallbreakerDeductionEngine,
@@ -31,6 +32,7 @@ from wallfacer.models import (
     ConnectorMode,
     ControlLayer,
     DataSourceConfig,
+    DeploymentBinding,
     KillChainStage,
     WorkspaceConfig,
 )
@@ -315,6 +317,71 @@ class WorkbenchState:
             self.manager.register_source(ws, src)
             return self.get_status(project_id)
 
+    def get_connector_catalog(self, layer: str | None = None) -> dict[str, Any]:
+        """Return registered multi-provider connector catalog metadata."""
+        layer_enum = ControlLayer(layer) if layer else None
+        specs = default_connector_registry().list_specs(layer=layer_enum)
+        return {
+            "connectors": [
+                {
+                    "layer": s.layer.value,
+                    "provider": s.provider,
+                    "description": s.description,
+                    "supported_modes": [m.value for m in s.supported_modes],
+                    "expected_inputs": list(s.expected_inputs),
+                    "required_permissions": list(s.required_permissions),
+                    "recommended_options": list(s.recommended_options),
+                    "produces_node_types": list(s.produces_node_types),
+                }
+                for s in specs
+            ]
+        }
+
+    def add_binding(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Register or update a declarative DeploymentBinding inside the workspace manifest."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+            binding_id = str(payload.get("binding_id") or "").strip()
+            if not binding_id:
+                raise ValueError("'binding_id' is required.")
+            binding = DeploymentBinding(
+                binding_id=binding_id,
+                service=str(payload.get("service", "")),
+                repo_path=str(payload.get("repo_path", "")),
+                network_scope=str(payload.get("network_scope", "")),
+                deployment_kind=str(payload.get("deployment_kind", "")),
+                ingress_ids=tuple(str(v) for v in payload.get("ingress_ids", ())),
+                proxy_host=str(payload.get("proxy_host", "")),
+                container_ids=tuple(str(v) for v in payload.get("container_ids", ())),
+                host_ids=tuple(str(v) for v in payload.get("host_ids", ())),
+                image=str(payload.get("image", "")),
+                cluster=str(payload.get("cluster", "")),
+                namespace=str(payload.get("namespace", "")),
+                iam_role_id=str(payload.get("iam_role_id", "")),
+                notes=str(payload.get("notes", "")),
+            )
+            self.manager.register_binding(ws, binding)
+            status = self.manager.get_status(ws, store=self.store)
+            return {
+                "binding": {
+                    "binding_id": binding.binding_id,
+                    "service": binding.service,
+                    "repo_path": binding.repo_path,
+                    "network_scope": binding.network_scope,
+                    "deployment_kind": binding.deployment_kind,
+                    "ingress_ids": list(binding.ingress_ids),
+                    "proxy_host": binding.proxy_host,
+                    "container_ids": list(binding.container_ids),
+                    "host_ids": list(binding.host_ids),
+                    "image": binding.image,
+                    "cluster": binding.cluster,
+                    "namespace": binding.namespace,
+                    "iam_role_id": binding.iam_role_id,
+                    "notes": binding.notes,
+                },
+                "workspace": _serialize_status(status),
+            }
+
     def check_sources(self, project_id: str) -> dict[str, Any]:
         """Validate source connectivity/readability non-destructively."""
         with self._lock:
@@ -330,7 +397,9 @@ class WorkbenchState:
         with self._lock:
             ws = self._require_ws(project_id)
             self.manager.sync_sources(ws, store=self.store, persist=False)
-            aligned = self.aligner.align(self.store, project_id=project_id)
+            aligned = self.aligner.align(
+                self.store, project_id=project_id, bindings=ws.deployment_bindings
+            )
             payload = self.get_status(project_id)
             payload["aligned_edges_count"] = len(aligned)
             return payload
@@ -344,14 +413,16 @@ class WorkbenchState:
         """Execute deterministic and optional local-agent code audit on the project workspace."""
         with self._lock:
             ws = self._require_ws(project_id)
-            self.aligner.align(self.store, project_id=project_id)
+            self.aligner.align(self.store, project_id=project_id, bindings=ws.deployment_bindings)
             report = CodeAuditAgent(
                 llm_client=llm_client,
                 workspace_root=ws.root_dir,
                 allowed_roots=resolve_workspace_code_roots(ws),
             ).audit(self.store, project_id=project_id, target_files=target_files)
             if report.discovered_sink_ids:
-                self.aligner.align(self.store, project_id=project_id)
+                self.aligner.align(
+                    self.store, project_id=project_id, bindings=ws.deployment_bindings
+                )
             status = self.manager.get_status(ws, store=self.store)
             return {
                 "workspace": _serialize_status(status),
@@ -382,6 +453,7 @@ class WorkbenchState:
                 workspace_root=ws.root_dir,
                 allowed_roots=resolve_workspace_config_roots(ws),
                 run_deterministic=True,
+                bindings=ws.deployment_bindings,
             ).recon(self.store, project_id=project_id, target_files=target_files)
             status = self.manager.get_status(ws, store=self.store)
             return {
@@ -587,6 +659,17 @@ def create_workbench_server(
             if path == "/":
                 self._send_html(200, _WORKBENCH_HTML)
                 return
+            if path == "/api/connectors/catalog":
+                query = urllib.parse.parse_qs(parsed_url.query)
+                layer_vals = query.get("layer")
+                try:
+                    self._send_json(
+                        200,
+                        state.get_connector_catalog(layer=layer_vals[0] if layer_vals else None),
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
             if path == "/api/workspaces":
                 self._send_json(200, {"workspaces": state.list_workspaces()})
                 return
@@ -624,6 +707,9 @@ def create_workbench_server(
                     action = "/".join(parts[3:])
                     if action == "sources":
                         self._send_json(200, state.add_source(project_id, body))
+                        return
+                    if action == "bindings":
+                        self._send_json(200, state.add_binding(project_id, body))
                         return
                     if action == "sources/check":
                         self._send_json(200, state.check_sources(project_id))

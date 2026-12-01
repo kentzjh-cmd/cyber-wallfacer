@@ -24,6 +24,20 @@ class CollectorHealth:
     mode: ConnectorMode
 
 
+@dataclass(frozen=True, slots=True)
+class ConnectorSpec:
+    """Catalog metadata describing a collector's supported modes, inputs, and output entities."""
+
+    layer: ControlLayer
+    provider: str
+    description: str
+    supported_modes: tuple[ConnectorMode, ...] = (ConnectorMode.OFFLINE_SNAPSHOT,)
+    expected_inputs: tuple[str, ...] = ()
+    required_permissions: tuple[str, ...] = ()
+    recommended_options: tuple[str, ...] = ()
+    produces_node_types: tuple[str, ...] = ()
+
+
 class BaseCollector(Protocol):
     """Contract for read-only telemetry, baseline, and configuration collectors."""
 
@@ -46,7 +60,12 @@ from wallfacer.collectors.baseline import BaselineCollector  # noqa: E402
 from wallfacer.collectors.cloud import CloudCollector  # noqa: E402
 from wallfacer.collectors.code import CodeCollector  # noqa: E402
 from wallfacer.collectors.edr import EdrCollector  # noqa: E402
-from wallfacer.collectors.registry import default_collector_registry  # noqa: E402
+from wallfacer.collectors.nginx import NginxProxyCollector  # noqa: E402
+from wallfacer.collectors.registry import (  # noqa: E402
+    CollectorRegistry,
+    default_collector_registry,
+    default_connector_registry,
+)
 from wallfacer.collectors.waf import WafCollector  # noqa: E402
 
 __all__ = [
@@ -55,7 +74,11 @@ __all__ = [
     "CloudCollector",
     "CodeCollector",
     "CollectorHealth",
+    "CollectorRegistry",
+    "ConnectorSpec",
     "EdrCollector",
+    "NginxProxyCollector",
     "WafCollector",
     "default_collector_registry",
+    "default_connector_registry",
 ]

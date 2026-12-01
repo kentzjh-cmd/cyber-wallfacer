@@ -9,8 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer._yaml_fallback import load_yaml_or_json
-from wallfacer.collectors import BaseCollector
-from wallfacer.collectors.registry import default_collector_registry
+from wallfacer.collectors import BaseCollector, CollectorRegistry, default_connector_registry
 from wallfacer.graph import GraphStore, SecurityGraph
 from wallfacer.graph.aligner import find_unaligned_nodes
 from wallfacer.models import (
@@ -19,6 +18,7 @@ from wallfacer.models import (
     ConnectorStatus,
     ControlLayer,
     DataSourceConfig,
+    DeploymentBinding,
     WorkspaceConfig,
 )
 from wallfacer.workspace import WorkspaceStatus
@@ -96,15 +96,24 @@ def load_env_local(root_dir: str | Path) -> dict[str, str]:
 class LocalWorkspaceManager:
     """Filesystem-backed ``WorkspaceManager`` managing manifests, snapshots, and graph sync."""
 
-    def __init__(self, collectors: dict[ControlLayer, BaseCollector] | None = None) -> None:
+    def __init__(
+        self,
+        collectors: CollectorRegistry | dict[ControlLayer, BaseCollector] | None = None,
+    ) -> None:
         self._collectors = collectors
 
     @property
-    def collectors(self) -> dict[ControlLayer, BaseCollector]:
-        """Lazily resolve default collector registry."""
+    def collectors(self) -> CollectorRegistry | dict[ControlLayer, BaseCollector]:
+        """Lazily resolve default multi-provider collector registry."""
         if self._collectors is None:
-            self._collectors = default_collector_registry()
+            self._collectors = default_connector_registry()
         return self._collectors
+
+    def _resolve_collector(self, source: DataSourceConfig) -> BaseCollector | None:
+        registry = self.collectors
+        if isinstance(registry, CollectorRegistry):
+            return registry.resolve(source.layer, source.provider)
+        return registry.get(source.layer)
 
     def init_workspace(self, root_dir: str, name: str, project_id: str) -> WorkspaceConfig:
         """Create workspace directory layout and manifest without storing plaintext secrets."""
@@ -153,6 +162,27 @@ class LocalWorkspaceManager:
             _validate_source_security(src)
             sources.append(src)
 
+        bindings: list[DeploymentBinding] = []
+        for item in raw.get("deployment_bindings", []):
+            bindings.append(
+                DeploymentBinding(
+                    binding_id=str(item["binding_id"]),
+                    service=str(item.get("service", "")),
+                    repo_path=str(item.get("repo_path", "")),
+                    network_scope=str(item.get("network_scope", "")),
+                    deployment_kind=str(item.get("deployment_kind", "")),
+                    ingress_ids=tuple(str(v) for v in item.get("ingress_ids", ())),
+                    proxy_host=str(item.get("proxy_host", "")),
+                    container_ids=tuple(str(v) for v in item.get("container_ids", ())),
+                    host_ids=tuple(str(v) for v in item.get("host_ids", ())),
+                    image=str(item.get("image", "")),
+                    cluster=str(item.get("cluster", "")),
+                    namespace=str(item.get("namespace", "")),
+                    iam_role_id=str(item.get("iam_role_id", "")),
+                    notes=str(item.get("notes", "")),
+                )
+            )
+
         return WorkspaceConfig(
             project_id=str(raw["project_id"]),
             name=str(raw["name"]),
@@ -160,7 +190,25 @@ class LocalWorkspaceManager:
             repo_paths=[str(p) for p in raw.get("repo_paths", [])],
             sources=sources,
             crown_jewel_ids=[str(cid) for cid in raw.get("crown_jewel_ids", [])],
+            deployment_bindings=bindings,
         )
+
+    def register_binding(
+        self,
+        workspace: WorkspaceConfig,
+        binding: DeploymentBinding,
+    ) -> WorkspaceConfig:
+        """Attach or update a declarative deployment binding inside the workspace manifest."""
+        replaced = False
+        for idx, existing in enumerate(workspace.deployment_bindings):
+            if existing.binding_id == binding.binding_id:
+                workspace.deployment_bindings[idx] = binding
+                replaced = True
+                break
+        if not replaced:
+            workspace.deployment_bindings.append(binding)
+        self._save_manifest(workspace)
+        return workspace
 
     def register_source(
         self,
@@ -191,7 +239,7 @@ class LocalWorkspaceManager:
         env_local = load_env_local(workspace.root_dir)
         for source in workspace.sources:
             resolved = self._resolve_source_config(workspace, source)
-            collector = self.collectors.get(source.layer)
+            collector = self._resolve_collector(source)
             if collector is None:
                 source.status = ConnectorStatus.ERROR
                 statuses[source.source_id] = source.status
@@ -225,7 +273,7 @@ class LocalWorkspaceManager:
         """Collect normalized snapshots from all sources and persist them into ``store``."""
         target_store: GraphStore = store if store is not None else SecurityGraph()
         for source in workspace.sources:
-            collector = self.collectors.get(source.layer)
+            collector = self._resolve_collector(source)
             if collector is None:
                 source.status = ConnectorStatus.ERROR
                 continue
@@ -325,6 +373,26 @@ class LocalWorkspaceManager:
                     "options": dict(src.options),
                 }
             )
+        if workspace.deployment_bindings:
+            payload["deployment_bindings"] = [
+                {
+                    "binding_id": b.binding_id,
+                    "service": b.service,
+                    "repo_path": b.repo_path,
+                    "network_scope": b.network_scope,
+                    "deployment_kind": b.deployment_kind,
+                    "ingress_ids": list(b.ingress_ids),
+                    "proxy_host": b.proxy_host,
+                    "container_ids": list(b.container_ids),
+                    "host_ids": list(b.host_ids),
+                    "image": b.image,
+                    "cluster": b.cluster,
+                    "namespace": b.namespace,
+                    "iam_role_id": b.iam_role_id,
+                    "notes": b.notes,
+                }
+                for b in workspace.deployment_bindings
+            ]
         manifest_path.write_text(_dump_manifest(payload), encoding="utf-8")
 
     def _write_env_example(self, workspace: WorkspaceConfig) -> None:

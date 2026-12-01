@@ -22,7 +22,13 @@ from wallfacer.agentcore import (
 from wallfacer.agentcore.tools import DEFAULT_MAX_FILE_BYTES
 from wallfacer.graph import GraphStore
 from wallfacer.graph.aligner import DeterministicEntityAligner, find_unaligned_nodes
-from wallfacer.models import NodeType, RelationType, SecurityEdge, WorkspaceConfig
+from wallfacer.models import (
+    DeploymentBinding,
+    NodeType,
+    RelationType,
+    SecurityEdge,
+    WorkspaceConfig,
+)
 
 _CONFIG_RECON_SYSTEM_PROMPT = (
     "You are Cyber Wallfacer's blue-team configuration & infrastructure reconnaissance agent. "
@@ -107,6 +113,7 @@ class ConfigReconAgent:
         run_deterministic: bool = True,
         max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
         max_candidate_nodes: int = 64,
+        bindings: Sequence[DeploymentBinding] = (),
     ) -> None:
         self.llm_client = llm_client
         self.workspace_root = Path(workspace_root)
@@ -117,6 +124,7 @@ class ConfigReconAgent:
         self.run_deterministic = run_deterministic
         self.max_file_bytes = max(1, max_file_bytes)
         self.max_candidate_nodes = max(1, max_candidate_nodes)
+        self.bindings = tuple(bindings)
 
     def recon(
         self,
@@ -133,7 +141,7 @@ class ConfigReconAgent:
         before_edge_sigs = self._snapshot_edges(store, project_id=project_id)
 
         if self.run_deterministic:
-            DeterministicEntityAligner().align(store, project_id=project_id)
+            DeterministicEntityAligner().align(store, project_id=project_id, bindings=self.bindings)
 
         normalized_targets = tuple(_normalize_target(t) for t in (target_files or ()) if t.strip())
         scored_targets = self._build_recon_targets(store, project_id, normalized_targets)
@@ -223,7 +231,9 @@ class ConfigReconAgent:
                     for n in post_nodes
                 )
                 if has_graph_node_updates and self.run_deterministic:
-                    DeterministicEntityAligner().align(store, project_id=project_id)
+                    DeterministicEntityAligner().align(
+                        store, project_id=project_id, bindings=self.bindings
+                    )
 
         after_nodes = {
             n.node_id: n.attributes
