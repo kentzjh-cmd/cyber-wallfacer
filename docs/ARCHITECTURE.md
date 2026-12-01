@@ -206,18 +206,20 @@ flowchart LR
 
 ### 5.4 共享黑板 + 双 Agent 异步协作推演（`ThreatStrategistAgent` ↔ `VerificationExecutorAgent`）
 
-为解决单向管道（分析完再一次性验证）在真实攻防中的失真与延迟瓶颈，[`src/wallfacer/deduction/collaboration.py`](../src/wallfacer/deduction/collaboration.py) 在保留单向权限隔离的前提下，引入了基于 `asyncio` 与线程安全 **`CollaborationBlackboard`** 的双向异步协作机制（兼容 `--collaborate` CLI 与 `/collaborate` Web 接口）：
+为解决单向管道（分析完再一次性验证）在真实攻防中的失真与延迟瓶颈，[`src/wallfacer/deduction/collaboration.py`](../src/wallfacer/deduction/collaboration.py) 在保留单向权限隔离的前提下，引入了基于 `asyncio` 与线程安全 **`CollaborationBlackboard`**（底层 [`SecurityGraph`](../src/wallfacer/graph/__init__.py) 与链快照均受 `RLock` 保护）的双向异步协作机制，并将 Stage 3 验真与 Stage 4 闭环回归收编为统一流式异步流水线（兼容 `--collaborate` / `--close` CLI 与 `/collaborate` / `/runs` Web 接口）：
 
 1. **职责与权限严格隔离**：
-   - **`ThreatStrategistAgent`**（威胁分析与规划 Agent）：拥有全量白盒只读视角（图谱、源码、WAF/IaC 配置），**无任何沙箱或网络执行工具**；负责初始 P1→P3 任务拆解、消费运行时回执并修正后续轮次假设，以及在发现横向/跳板信号时调用 `expand_chain_anchor` 动态扩链。
-   - **`VerificationExecutorAgent`**（沙箱执行与验证 Agent）：**零 LLM、零工作区文件或图谱写权限**，仅持有隔离沙箱 `VerificationSandbox`；按 `VerificationTask` 并发执行确定性重放（含瞬态网络/容器超时本地静默重试 `max_local_retries`），输出带精确运行时工件（`http_status`、`matched_rule_ids`、`evidences`）的 `ExecutionObservation`。
-2. **异步契约与实时协调（`AsyncCollaborationCoordinator`）**：
-   - 基于 [`VerificationTask`](../src/wallfacer/models.py) ↔ [`ExecutionObservation`](../src/wallfacer/models.py) 强类型契约与 `asyncio.wait(..., FIRST_COMPLETED)` 驱动；支持多链并发沙箱验证，同时在部分沙箱仍在执行期间即异步唤醒 `ThreatStrategistAgent` 消化早期回执。
+   - **`ThreatStrategistAgent`**（威胁分析与规划 Agent）：拥有全量白盒只读视角（图谱、源码、WAF/IaC 配置），**无任何沙箱或网络执行工具**；初始规划支持按门控优先级分批（`max_chains_per_batch`）并发重叠推演，消费运行时回执并修正后续轮次假设（确认 `TRIGGERED` 绕过后自动将绕过 `ExploitHypothesis` 写回攻击链与持久化图谱），以及在发现横向/跳板信号时调用 `expand_chain_anchor` 动态扩链。
+   - **`VerificationExecutorAgent`**（沙箱执行与验证 Agent）：**零 LLM、零工作区文件或图谱写权限**，仅持有隔离沙箱 `VerificationSandbox`；校验沙箱支持阶段（`supported_stages`，`LocalRuleSandbox` 仅裁决 WAF/代码入口层，非支持层返回 `INCONCLUSIVE`），消费 `probe_overrides`（编码/请求头/载荷覆盖）与无状态任务级补丁（`CLOSURE_REGRESSION`），支持基于 `threading.Event` 取消令牌（`cancel_event`）的协作式提前中止与瞬态错误本地重试。
+2. **异步契约、实时协调与 Stage 4 事件驱动流式闭环**：
+   - 基于 [`VerificationTask`](../src/wallfacer/models.py) ↔ [`ExecutionObservation`](../src/wallfacer/models.py) 强类型契约与 `asyncio.wait(..., FIRST_COMPLETED)` 驱动；多链并发执行期间即可异步唤醒 `ThreatStrategistAgent` 消化早期回执。
+   - **链级流式闭环（`auto_close=True`）**：任一链一旦确认为 `EXPLOITABLE`，无需等待其他慢链收敛，立即调用 `MinimalCostClosurePlanner` 生成成本排序补丁，按 `priority=4` 派发 `VerificationTaskKind.CLOSURE_REGRESSION` 任务；Stage 3 高优任务（P1–P3）天然抢占闭环回归，若 `options[0]` 回归未阻断则自动按成本顺序回退验证下一候选方案直至 `CLOSED`。
 3. **P1→P2→P3 异步早剪枝取消**：
-   - 任务队列按 `KillChainStage.default_priority`（P1 → P2 → P3）调度；一旦某条链的 P1/P2 门控被确认为 `BLOCKED`，黑板自动取消该链尚未执行或正在飞行的低优先级任务，并丢弃迟到回执。
-4. **防乒乓硬预算与确定性证据门禁**：
+   - 任务队列按 `KillChainStage.default_priority`（P1 → P2 → P3）调度；一旦某条链任一门控被确认为 `BLOCKED`，黑板自动取消该链同级及更低优先级（`min_priority=broken_pri`）的待执行/飞行中任务并置位 `cancel_event`，同时丢弃迟到回执。
+4. **防乒乓硬预算、版本门禁与非阻塞 Web 异步作业**：
    - [`CollaborationBudget`](../src/wallfacer/models.py) 强制 `max_rounds_per_gate`、`max_total_tasks`、`max_concurrent_verifications`、`max_consecutive_inconclusive` 与 `max_wall_clock_seconds`。
-   - `record_verified_gate_verdict` 禁止 `ThreatStrategistAgent` 凭空伪造 `sandbox_confirmed` 结论，必须有对应 `ExecutionObservation` 的 `TRIGGERED`/`BLOCKED` 实证背书，并经 `enforce_verdict_evidence` 持久化至 `GraphStore`。
+   - `has_matching_sandbox_observation` 与门控版本号机制严禁过时 `BLOCKED` 回执反向覆写最新 `TRIGGERED` 绕过实证、无结论 `UNKNOWN` 终态或 Strategist 显式改判结论，并强制 `enforce_verdict_evidence` 持久化至 `GraphStore`。
+   - Web 工作台 `POST /api/workspaces/{project_id}/collaborate` 已解除长耗时全局锁占用，支持 `async=true` 立即返回 `202 Accepted` 并通过 `GET /api/workspaces/{project_id}/runs/{run_id}` 轮询实时进度。
 
 ---
 
