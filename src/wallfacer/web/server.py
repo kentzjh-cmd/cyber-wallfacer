@@ -13,7 +13,11 @@ from typing import Any
 from wallfacer.agentcore import LLMClient
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.closure import MinimalCostClosurePlanner
-from wallfacer.deduction import CodeAuditAgent, WallbreakerDeductionEngine
+from wallfacer.deduction import (
+    CodeAuditAgent,
+    WallbreakerDeductionEngine,
+    resolve_workspace_code_roots,
+)
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph, apply_manual_override
 from wallfacer.models import (
     AttackChain,
@@ -336,6 +340,7 @@ class WorkbenchState:
             report = CodeAuditAgent(
                 llm_client=llm_client,
                 workspace_root=ws.root_dir,
+                allowed_roots=resolve_workspace_code_roots(ws),
             ).audit(self.store, project_id=project_id, target_files=target_files)
             if report.discovered_sink_ids:
                 self.aligner.align(self.store, project_id=project_id)
@@ -349,6 +354,7 @@ class WorkbenchState:
                     "total_sink_count": report.total_sink_count,
                     "linked_call_edges": report.linked_call_edges,
                     "agent_runs_count": len(report.agent_runs),
+                    "batch_errors": dict(report.batch_errors),
                 },
             }
 

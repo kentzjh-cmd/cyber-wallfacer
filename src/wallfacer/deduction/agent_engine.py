@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -21,9 +22,9 @@ from wallfacer.sandbox import VerificationSandbox
 
 _AGENT_SYSTEM_PROMPT = (
     "You are Wallbreaker (破壁人), Cyber Wallfacer's blue-team Kill Chain reverse-deduction agent. "
-    "For chains requiring sandbox verification, use search_code, find_callers, read_code_context, "
-    "and inspect_waf_rules if needed, execute replay_in_sandbox, and persist an evidence-backed "
-    "verdict via record_gate_verdict. "
+    "For chains requiring sandbox verification, use get_file_outline, search_code, find_callers, "
+    "read_code_context, and inspect_waf_rules if needed, execute replay_in_sandbox, and persist an "
+    "evidence-backed verdict via record_gate_verdict. "
     "Never declare a WAF gate BLOCKED or BYPASSED without sandbox or deterministic rule evidence."
 )
 
@@ -46,12 +47,14 @@ class WallbreakerAgentEngine:
         workspace_root: str | Path = ".",
         budget: AgentBudget | None = None,
         min_confidence: float = 0.75,
+        allowed_roots: Sequence[str | Path] | None = None,
     ) -> None:
         self.llm_client = llm_client
         self.sandbox = sandbox
         self.workspace_root = Path(workspace_root)
         self.budget = budget
         self.min_confidence = min_confidence
+        self.allowed_roots = tuple(allowed_roots) if allowed_roots is not None else ()
         self._deterministic = WallbreakerDeductionEngine(min_confidence=min_confidence)
 
     def deduce_chains(
@@ -99,6 +102,7 @@ class WallbreakerAgentEngine:
             workspace_root=self.workspace_root,
             sandbox=self.sandbox,
             redactor=redactor,
+            allowed_roots=self.allowed_roots,
         )
         harness = AgentHarness(
             llm_client=self.llm_client,

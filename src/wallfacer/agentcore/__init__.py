@@ -13,6 +13,10 @@ class AgentGuardrailError(RuntimeError):
     """Raised when an agent action violates evidence, redaction, or budget guardrails."""
 
 
+class ToolInputError(AgentGuardrailError):
+    """Recoverable tool argument or lookup error returned to the LLM for self-correction."""
+
+
 @dataclass(frozen=True, slots=True)
 class AgentBudget:
     """Execution bounds preventing runaway token or tool-call loops."""
@@ -148,9 +152,11 @@ def enforce_verdict_evidence(gate: ControlGate) -> None:
 from wallfacer.agentcore.harness import AgentHarness, AgentRunResult  # noqa: E402
 from wallfacer.agentcore.llm import OpenAICompatibleClient, ScriptedLLMClient  # noqa: E402
 from wallfacer.agentcore.tools import (  # noqa: E402
+    CodeAuditSessionState,
     FindCallersTool,
     GetBackwardPathsTool,
     GetBlastRadiusTool,
+    GetFileOutlineTool,
     InspectWafRulesTool,
     ListWorkspaceFilesTool,
     QueryGraphTool,
@@ -158,6 +164,7 @@ from wallfacer.agentcore.tools import (  # noqa: E402
     RecordCodeFindingTool,
     RecordGateVerdictTool,
     ReplayInSandboxTool,
+    ReviewAstFindingTool,
     SearchCodeTool,
     build_code_audit_tools,
     build_wallbreaker_tools,
@@ -169,9 +176,11 @@ __all__ = [
     "AgentHarness",
     "AgentRunResult",
     "AgentTool",
+    "CodeAuditSessionState",
     "FindCallersTool",
     "GetBackwardPathsTool",
     "GetBlastRadiusTool",
+    "GetFileOutlineTool",
     "InspectWafRulesTool",
     "LLMClient",
     "ListWorkspaceFilesTool",
@@ -183,9 +192,11 @@ __all__ = [
     "Redactor",
     "RegexRedactor",
     "ReplayInSandboxTool",
+    "ReviewAstFindingTool",
     "ScriptedLLMClient",
     "SearchCodeTool",
     "ToolCallRecord",
+    "ToolInputError",
     "build_code_audit_tools",
     "build_wallbreaker_tools",
     "enforce_verdict_evidence",

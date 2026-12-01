@@ -15,6 +15,7 @@ from wallfacer.agentcore import (
     Redactor,
     RegexRedactor,
     ToolCallRecord,
+    ToolInputError,
 )
 
 
@@ -71,11 +72,13 @@ class AgentHarness:
         tools: Sequence[AgentTool],
         redactor: Redactor | None = None,
         budget: AgentBudget | None = None,
+        max_consecutive_tool_errors: int = 3,
     ) -> None:
         self.llm_client = llm_client
         self._tools: dict[str, AgentTool] = {tool.name: tool for tool in tools}
         self.redactor: Redactor = redactor if redactor is not None else RegexRedactor()
         self.budget: AgentBudget = budget if budget is not None else AgentBudget()
+        self.max_consecutive_tool_errors = max(1, max_consecutive_tool_errors)
 
     def run(self, system_prompt: str, user_prompt: str) -> AgentRunResult:
         """Execute multi-turn tool calling within ``self.budget`` and return audit records."""
@@ -87,6 +90,7 @@ class AgentHarness:
         audit_log: list[ToolCallRecord] = []
         tool_calls_used = 0
         tokens_used = 0
+        consecutive_tool_errors = 0
 
         for step in range(1, self.budget.max_steps + 1):
             response = self.llm_client.complete(messages, tools=schemas)
@@ -129,11 +133,29 @@ class AgentHarness:
                     raise AgentGuardrailError(f"Unknown or unauthorized Wallbreaker tool: {tool_name!r}")
 
                 sanitized_args = self.redactor.redact_mapping(args)
-                raw_output = tool.execute(sanitized_args)
-                redacted_output = self.redactor.redact_mapping(raw_output)
+                try:
+                    raw_output = tool.execute(sanitized_args)
+                except ToolInputError as exc:
+                    consecutive_tool_errors += 1
+                    if consecutive_tool_errors >= self.max_consecutive_tool_errors:
+                        raise AgentGuardrailError(
+                            f"Consecutive recoverable tool errors reached limit "
+                            f"({consecutive_tool_errors}): {exc}"
+                        ) from exc
+                    redacted_output = self.redactor.redact_mapping(
+                        {"error": str(exc), "recoverable": True}
+                    )
+                    ev_count = 0
+                else:
+                    consecutive_tool_errors = 0
+                    redacted_output = self.redactor.redact_mapping(raw_output)
+                    evidences = redacted_output.get("evidences")
+                    ev_count = (
+                        len(evidences)
+                        if isinstance(evidences, list)
+                        else int(redacted_output.get("evidence_count") or 0)
+                    )
 
-                evidences = redacted_output.get("evidences")
-                ev_count = len(evidences) if isinstance(evidences, list) else int(redacted_output.get("evidence_count") or 0)
                 args_summary = self.redactor.redact_text(json.dumps(sanitized_args, ensure_ascii=False))
                 result_summary = self.redactor.redact_text(json.dumps(redacted_output, ensure_ascii=False))[:500]
                 audit_log.append(

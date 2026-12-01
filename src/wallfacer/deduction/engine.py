@@ -53,7 +53,11 @@ class WallbreakerDeductionEngine:
     ) -> list[AttackChain]:
         """Run reverse deduction anchored at every ``CODE_SINK`` in ``project_id``."""
         sinks = sorted(
-            (n for n in store.list_nodes(project_id=project_id) if n.node_type == NodeType.CODE_SINK),
+            (
+                n
+                for n in store.list_nodes(project_id=project_id)
+                if n.node_type == NodeType.CODE_SINK and not n.attributes.get("false_positive")
+            ),
             key=lambda n: n.node_id,
         )
         all_chains: list[AttackChain] = []
@@ -552,13 +556,28 @@ class WallbreakerDeductionEngine:
                     ],
                 )
 
-        hypothesis = ExploitHypothesis(
-            vuln_type=vuln_type,
-            vector=f"HTTP probe to {entry_path}",
-            entry_point=entry_path,
-            minimal_payload="{\"id\":\"1\\u0027 OR 1=1--\"}" if "sql" in vuln_type.lower() else "",
-            expected_indicator="sink_execution_canary",
-        )
+        custom_hyp = anchor.attributes.get("exploit_hypothesis")
+        default_payload = "{\"id\":\"1\\u0027 OR 1=1--\"}" if "sql" in vuln_type.lower() else ""
+        if isinstance(custom_hyp, dict) and custom_hyp:
+            param_hint = str(custom_hyp.get("parameter") or "").strip()
+            vector_text = str(custom_hyp.get("vector") or f"HTTP probe to {entry_path}")
+            if param_hint and param_hint not in vector_text:
+                vector_text = f"{vector_text} (param={param_hint})"
+            hypothesis = ExploitHypothesis(
+                vuln_type=str(custom_hyp.get("vuln_type") or vuln_type),
+                vector=vector_text,
+                entry_point=str(custom_hyp.get("entry_point") or entry_path),
+                minimal_payload=str(custom_hyp.get("minimal_payload") or default_payload),
+                expected_indicator=str(custom_hyp.get("expected_indicator") or "sink_execution_canary"),
+            )
+        else:
+            hypothesis = ExploitHypothesis(
+                vuln_type=vuln_type,
+                vector=f"HTTP probe to {entry_path}",
+                entry_point=entry_path,
+                minimal_payload=default_payload,
+                expected_indicator="sink_execution_canary",
+            )
         return [auth_gate, waf_gate, perim_gate], hypothesis
 
     @staticmethod
