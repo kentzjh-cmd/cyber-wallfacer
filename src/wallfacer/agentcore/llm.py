@@ -77,7 +77,7 @@ class OpenAICompatibleClient:
         if not endpoint.startswith(("http://", "https://")):
             raise ValueError(f"Unsupported LLM endpoint scheme: {endpoint!r}")
 
-        req = urllib.request.Request(
+        req = urllib.request.Request(  # noqa: S310
             endpoint,
             data=json.dumps(payload).encode("utf-8"),
             headers=headers,

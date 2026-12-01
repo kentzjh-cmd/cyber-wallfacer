@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from wallfacer._yaml_fallback import load_all_yaml_or_json
 from wallfacer.collectors import CollectorHealth
 from wallfacer.models import (
     ControlLayer,
@@ -29,8 +30,7 @@ def _load_structured_docs(file_path: Path) -> list[dict[str, Any]]:
 
         return [doc for doc in yaml.safe_load_all(text) if isinstance(doc, dict)]
     except ImportError:
-        loaded = json.loads(text)
-        return loaded if isinstance(loaded, list) else [loaded]
+        return [doc for doc in load_all_yaml_or_json(text) if isinstance(doc, dict)]
 
 
 class CloudCollector:

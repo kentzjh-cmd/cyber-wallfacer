@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from wallfacer._yaml_fallback import load_yaml_or_json
 from wallfacer.collectors import BaseCollector
 from wallfacer.collectors.registry import default_collector_registry
 from wallfacer.graph import GraphStore, SecurityGraph
@@ -53,7 +54,7 @@ def _load_manifest(raw_text: str) -> dict[str, Any]:
 
         loaded = yaml.safe_load(raw_text)
     except ImportError:
-        loaded = json.loads(raw_text)
+        loaded = load_yaml_or_json(raw_text)
     if not isinstance(loaded, dict):
         raise ValueError("Workspace manifest 'wallfacer.yaml' must deserialize to a mapping.")
     return loaded

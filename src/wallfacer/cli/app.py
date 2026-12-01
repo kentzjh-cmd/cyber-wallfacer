@@ -341,7 +341,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             workspace_dirs=args.workspace,
             config=WebServerConfig(host=args.host, port=args.port, open_browser=False),
         )
-        host, port = server.server_address[:2]
+        host_raw, port = server.server_address[:2]
+        host = host_raw.decode("utf-8") if isinstance(host_raw, bytes) else host_raw
         print(f"Cyber Wallfacer workbench listening on http://{host}:{port}")
         try:
             server.serve_forever()
