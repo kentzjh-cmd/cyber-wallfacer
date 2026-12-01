@@ -18,7 +18,13 @@ from wallfacer.deduction import (
     WallbreakerDeductionEngine,
     resolve_workspace_code_roots,
 )
-from wallfacer.graph import DeterministicEntityAligner, SecurityGraph, apply_manual_override
+from wallfacer.graph import (
+    ConfigReconAgent,
+    DeterministicEntityAligner,
+    SecurityGraph,
+    apply_manual_override,
+    resolve_workspace_config_roots,
+)
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -72,6 +78,7 @@ _WORKBENCH_HTML = """<!DOCTYPE html>
       <select id="wsSelect"></select>
       <button class="secondary" onclick="runAction('sources/check')">Check Sources</button>
       <button onclick="runAction('sync')">Sync &amp; Align</button>
+      <button onclick="runAction('align')">Recon &amp; Align</button>
       <button onclick="runAction('audit')">Audit Code</button>
       <button onclick="runAction('deduce')">Deduce (P1→P3)</button>
       <button onclick="runAction('verify')">Verify Sandbox</button>
@@ -361,6 +368,38 @@ class WorkbenchState:
                 },
             }
 
+    def align_config(
+        self,
+        project_id: str,
+        target_files: Sequence[str] | None = None,
+        llm_client: LLMClient | None = None,
+    ) -> dict[str, Any]:
+        """Run deterministic and optional multi-turn ConfigReconAgent alignment on the workspace."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+            report = ConfigReconAgent(
+                llm_client=llm_client,
+                workspace_root=ws.root_dir,
+                allowed_roots=resolve_workspace_config_roots(ws),
+                run_deterministic=True,
+            ).recon(self.store, project_id=project_id, target_files=target_files)
+            status = self.manager.get_status(ws, store=self.store)
+            return {
+                "workspace": _serialize_status(status),
+                "aligned_edges_count": len(report.created_edges),
+                "recon": {
+                    "project_id": report.project_id,
+                    "inspected_targets": list(report.inspected_targets),
+                    "unaligned_before": list(report.unaligned_before),
+                    "unaligned_after": list(report.unaligned_after),
+                    "created_edges_count": len(report.created_edges),
+                    "discovered_node_ids": list(report.discovered_node_ids),
+                    "enriched_node_ids": list(report.enriched_node_ids),
+                    "agent_runs_count": len(report.agent_runs),
+                    "batch_errors": dict(report.batch_errors),
+                },
+            }
+
     def deduce(self, project_id: str, target_node_id: str | None = None) -> dict[str, Any]:
         """Execute P1->P2->P3 reverse deduction on the project graph."""
         with self._lock:
@@ -591,6 +630,13 @@ def create_workbench_server(
                         return
                     if action == "sync":
                         self._send_json(200, state.sync(project_id))
+                        return
+                    if action == "align":
+                        raw_targets = body.get("target_files")
+                        if raw_targets is not None and not isinstance(raw_targets, list):
+                            raise ValueError("'target_files' must be an array of file paths.")
+                        targets = [str(item) for item in raw_targets] if raw_targets else None
+                        self._send_json(200, state.align_config(project_id, target_files=targets))
                         return
                     if action == "audit":
                         raw_targets = body.get("target_files")
