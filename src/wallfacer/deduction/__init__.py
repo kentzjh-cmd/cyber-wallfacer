@@ -25,10 +25,16 @@ from wallfacer.deduction.agent_engine import (  # noqa: E402
     AgentDeductionReport,
     WallbreakerAgentEngine,
 )
+from wallfacer.deduction.code_audit import (  # noqa: E402
+    CodeAuditAgent,
+    CodeAuditReport,
+)
 from wallfacer.deduction.engine import WallbreakerDeductionEngine  # noqa: E402
 
 __all__ = [
     "AgentDeductionReport",
+    "CodeAuditAgent",
+    "CodeAuditReport",
     "DeductionEngine",
     "WallbreakerAgentEngine",
     "WallbreakerDeductionEngine",

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import ast
+import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -16,14 +19,95 @@ from wallfacer.graph import GraphStore
 from wallfacer.models import (
     ControlGate,
     ControlLayer,
+    EdgeOrigin,
     Evidence,
     GateVerdict,
     KillChainStage,
     NodeType,
     RelationType,
+    SecurityEdge,
+    SecurityNode,
     VerificationLevel,
 )
 from wallfacer.sandbox import VerificationSandbox
+
+_SKIP_DIRS = frozenset(
+    {".git", "__pycache__", ".venv", "venv", "node_modules", ".mypy_cache", ".ruff_cache"}
+)
+
+
+def _is_secret_env_file(path: Path) -> bool:
+    name = path.name
+    return name == ".env" or (name.startswith(".env.") and not name.endswith(".example"))
+
+
+def _resolve_confined_path(root: Path, raw_path: str | None) -> Path:
+    resolved_root = root.resolve()
+    if raw_path is None or not str(raw_path).strip():
+        return resolved_root
+    rel = Path(str(raw_path))
+    candidate = rel.resolve() if rel.is_absolute() else (resolved_root / rel).resolve()
+    if not candidate.is_relative_to(resolved_root):
+        raise AgentGuardrailError(
+            f"Path escape blocked: {raw_path!r} is outside workspace root {resolved_root}."
+        )
+    if _is_secret_env_file(candidate):
+        raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
+    return candidate
+
+
+def _normalize_extensions(raw_exts: Any) -> set[str] | None:
+    if not raw_exts:
+        return None
+    normalized: set[str] = set()
+    for ext in raw_exts:
+        text = str(ext).strip().lower()
+        if not text:
+            continue
+        normalized.add(text if text.startswith(".") else f".{text}")
+    return normalized or None
+
+
+def _iter_confined_files(
+    root: Path,
+    subdir: str | None = None,
+    extensions: set[str] | None = None,
+) -> list[tuple[Path, str]]:
+    resolved_root = root.resolve()
+    base = _resolve_confined_path(resolved_root, subdir)
+    if not base.exists():
+        raise AgentGuardrailError(f"Workspace path not found: {subdir!r}.")
+    if base.is_file():
+        if extensions and base.suffix.lower() not in extensions:
+            return []
+        return [(base, str(base.relative_to(resolved_root)).replace("\\", "/"))]
+
+    collected: list[tuple[Path, str]] = []
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
+        cur = Path(dirpath)
+        for fname in sorted(filenames):
+            fpath = cur / fname
+            if _is_secret_env_file(fpath):
+                continue
+            resolved = fpath.resolve()
+            if not resolved.is_relative_to(resolved_root):
+                continue
+            if extensions and resolved.suffix.lower() not in extensions:
+                continue
+            collected.append((resolved, str(resolved.relative_to(resolved_root)).replace("\\", "/")))
+    return collected
+
+
+def _call_dotted_name(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        prefix = _call_dotted_name(node.value)
+        return f"{prefix}.{node.attr}" if prefix else node.attr
+    if isinstance(node, ast.Call):
+        return _call_dotted_name(node.func)
+    return ""
 
 
 class QueryGraphTool:
@@ -165,12 +249,7 @@ class ReadCodeContextTool:
         self._redactor = redactor
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
-        rel_path = Path(str(args["path"]))
-        candidate = rel_path.resolve() if rel_path.is_absolute() else (self._root / rel_path).resolve()
-        if not candidate.is_relative_to(self._root):
-            raise AgentGuardrailError(
-                f"Path escape blocked: {args['path']!r} is outside workspace root {self._root}."
-            )
+        candidate = _resolve_confined_path(self._root, str(args["path"]))
         if not candidate.is_file():
             raise AgentGuardrailError(f"Source file not found inside workspace: {args['path']!r}")
 
@@ -363,6 +442,421 @@ class RecordGateVerdictTool:
         }
 
 
+class ListWorkspaceFilesTool:
+    """List source and configuration files confined inside the project workspace."""
+
+    name = "list_workspace_files"
+    description = "List files inside the workspace directory excluding caches and secret .env files."
+    input_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "subdir": {"type": "string"},
+            "extensions": {"type": "array", "items": {"type": "string"}},
+            "max_results": {"type": "integer", "default": 100},
+        },
+    }
+
+    def __init__(self, workspace_root: str | Path) -> None:
+        self._root = Path(workspace_root).resolve()
+
+    def execute(self, args: dict[str, Any]) -> dict[str, Any]:
+        subdir = str(args["subdir"]) if args.get("subdir") is not None else None
+        extensions = _normalize_extensions(args.get("extensions"))
+        max_results = min(200, max(1, int(args.get("max_results", 100))))
+        all_files = _iter_confined_files(self._root, subdir=subdir, extensions=extensions)
+        selected = [rel for _, rel in all_files[:max_results]]
+        return {
+            "count": len(selected),
+            "truncated": len(all_files) > max_results,
+            "files": selected,
+        }
+
+
+class SearchCodeTool:
+    """Search confined workspace files with literal or regex matching and automatic secret redaction."""
+
+    name = "search_code"
+    description = "Search source files inside the workspace for a literal or regex pattern."
+    input_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "pattern": {"type": "string"},
+            "subdir": {"type": "string"},
+            "extensions": {"type": "array", "items": {"type": "string"}},
+            "is_regex": {"type": "boolean", "default": False},
+            "max_matches": {"type": "integer", "default": 50},
+        },
+        "required": ["pattern"],
+    }
+
+    def __init__(self, workspace_root: str | Path, redactor: Redactor) -> None:
+        self._root = Path(workspace_root).resolve()
+        self._redactor = redactor
+
+    def execute(self, args: dict[str, Any]) -> dict[str, Any]:
+        pattern = str(args["pattern"])
+        if not pattern.strip():
+            raise AgentGuardrailError("Search pattern must be non-empty.")
+        is_regex = bool(args.get("is_regex", False))
+        compiled: re.Pattern[str] | None = None
+        if is_regex:
+            try:
+                compiled = re.compile(pattern)
+            except re.error as exc:
+                raise AgentGuardrailError(f"Invalid search regex {pattern!r}: {exc}") from exc
+
+        subdir = str(args["subdir"]) if args.get("subdir") is not None else None
+        extensions = _normalize_extensions(args.get("extensions"))
+        max_matches = min(200, max(1, int(args.get("max_matches", 50))))
+
+        matches: list[dict[str, Any]] = []
+        evidences: list[dict[str, str]] = []
+        for fpath, rel in _iter_confined_files(self._root, subdir=subdir, extensions=extensions):
+            try:
+                raw = fpath.read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError):
+                continue
+            if "\x00" in raw:
+                continue
+            for idx, line in enumerate(raw.splitlines(), start=1):
+                matched = bool(compiled.search(line)) if compiled is not None else (pattern in line)
+                if not matched:
+                    continue
+                redacted = self._redactor.redact_text(line.strip())
+                matches.append({"path": rel, "line": idx, "snippet": redacted})
+                if len(evidences) < 25:
+                    evidences.append(
+                        {
+                            "source": "workspace-code-search",
+                            "location": f"{rel}:{idx}",
+                            "summary": redacted[:160],
+                        }
+                    )
+                if len(matches) >= max_matches:
+                    return {
+                        "pattern": pattern,
+                        "count": len(matches),
+                        "matches": matches,
+                        "evidences": evidences,
+                    }
+
+        return {
+            "pattern": pattern,
+            "count": len(matches),
+            "matches": matches,
+            "evidences": evidences,
+        }
+
+
+class FindCallersTool:
+    """Locate callers of a target function or method symbol across workspace files."""
+
+    name = "find_callers"
+    description = "Find callers of a function or method symbol across files in the workspace."
+    input_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "symbol": {"type": "string"},
+            "subdir": {"type": "string"},
+            "max_results": {"type": "integer", "default": 50},
+        },
+        "required": ["symbol"],
+    }
+
+    def __init__(self, workspace_root: str | Path, redactor: Redactor) -> None:
+        self._root = Path(workspace_root).resolve()
+        self._redactor = redactor
+
+    def execute(self, args: dict[str, Any]) -> dict[str, Any]:
+        raw_symbol = str(args["symbol"]).strip().removesuffix("()")
+        if not raw_symbol:
+            raise AgentGuardrailError("Target symbol for find_callers must be non-empty.")
+        short_symbol = raw_symbol.split(".")[-1]
+        subdir = str(args["subdir"]) if args.get("subdir") is not None else None
+        max_results = min(200, max(1, int(args.get("max_results", 50))))
+        fallback_re = re.compile(rf"\b{re.escape(short_symbol)}\s*\(")
+
+        callers: list[dict[str, Any]] = []
+        evidences: list[dict[str, str]] = []
+
+        for fpath, rel in _iter_confined_files(self._root, subdir=subdir):
+            try:
+                text = fpath.read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError):
+                continue
+            if "\x00" in text:
+                continue
+            lines = text.splitlines()
+
+            if fpath.suffix.lower() == ".py":
+                try:
+                    tree = ast.parse(text, filename=str(fpath))
+                except SyntaxError:
+                    tree = None
+                if tree is not None:
+                    self._collect_python_callers(
+                        tree=tree,
+                        lines=lines,
+                        rel=rel,
+                        raw_symbol=raw_symbol,
+                        short_symbol=short_symbol,
+                        callers=callers,
+                        evidences=evidences,
+                        max_results=max_results,
+                    )
+                    if len(callers) >= max_results:
+                        break
+                    continue
+
+            for idx, line in enumerate(lines, start=1):
+                if fallback_re.search(line):
+                    snippet = self._redactor.redact_text(line.strip())
+                    callers.append(
+                        {
+                            "path": rel,
+                            "enclosing_function": "<file>",
+                            "line": idx,
+                            "snippet": snippet,
+                        }
+                    )
+                    if len(evidences) < 25:
+                        evidences.append(
+                            {
+                                "source": "workspace-callgraph",
+                                "location": f"{rel}:{idx}",
+                                "summary": f"Call pattern matching '{raw_symbol}'",
+                            }
+                        )
+                    if len(callers) >= max_results:
+                        break
+            if len(callers) >= max_results:
+                break
+
+        return {
+            "symbol": raw_symbol,
+            "count": len(callers),
+            "callers": callers,
+            "evidences": evidences,
+        }
+
+    def _collect_python_callers(
+        self,
+        tree: ast.Module,
+        lines: list[str],
+        rel: str,
+        raw_symbol: str,
+        short_symbol: str,
+        callers: list[dict[str, Any]],
+        evidences: list[dict[str, str]],
+        max_results: int,
+    ) -> None:
+        def _walk(node: ast.AST, enclosing: str) -> None:
+            if len(callers) >= max_results:
+                return
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                next_enclosing = node.name
+                for child in ast.iter_child_nodes(node):
+                    _walk(child, next_enclosing)
+                return
+            if isinstance(node, ast.Call):
+                dotted = _call_dotted_name(node.func)
+                if dotted and (
+                    dotted == raw_symbol
+                    or dotted.endswith(f".{raw_symbol}")
+                    or ("." not in raw_symbol and dotted.split(".")[-1] == short_symbol)
+                ):
+                    lineno = node.lineno
+                    raw_line = lines[lineno - 1].strip() if 1 <= lineno <= len(lines) else dotted
+                    snippet = self._redactor.redact_text(raw_line)
+                    callers.append(
+                        {
+                            "path": rel,
+                            "enclosing_function": enclosing,
+                            "line": lineno,
+                            "snippet": snippet,
+                        }
+                    )
+                    if len(evidences) < 25:
+                        evidences.append(
+                            {
+                                "source": "workspace-callgraph",
+                                "location": f"{rel}:{lineno}",
+                                "summary": f"Caller '{enclosing}' invokes '{dotted}'",
+                            }
+                        )
+            for child in ast.iter_child_nodes(node):
+                _walk(child, enclosing)
+
+        _walk(tree, "<module>")
+
+
+class RecordCodeFindingTool:
+    """Persist an evidence-backed discovered CODE_SINK and optional CALLS link in the graph."""
+
+    name = "record_code_finding"
+    description = (
+        "Persist a verified code sink finding (CODE_SINK, VULNERABILITY, and optional endpoint CALLS edge) "
+        "after verifying file path and line range on disk."
+    )
+    input_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "file_path": {"type": "string"},
+            "start_line": {"type": "integer"},
+            "end_line": {"type": "integer"},
+            "vuln_type": {"type": "string"},
+            "sink_name": {"type": "string"},
+            "summary": {"type": "string"},
+            "service": {"type": "string"},
+            "endpoint_node_id": {"type": "string"},
+            "sink_id": {"type": "string"},
+            "confidence": {"type": "number", "default": 0.85},
+        },
+        "required": ["file_path", "start_line", "vuln_type", "sink_name", "summary"],
+    }
+
+    def __init__(
+        self,
+        store: GraphStore,
+        project_id: str,
+        workspace_root: str | Path,
+        redactor: Redactor,
+    ) -> None:
+        self._store = store
+        self._project_id = project_id
+        self._root = Path(workspace_root).resolve()
+        self._redactor = redactor
+
+    def execute(self, args: dict[str, Any]) -> dict[str, Any]:
+        candidate = _resolve_confined_path(self._root, str(args["file_path"]))
+        if not candidate.is_file():
+            raise AgentGuardrailError(
+                f"Verified source file does not exist inside workspace: {args['file_path']!r}."
+            )
+        lines = candidate.read_text(encoding="utf-8").splitlines()
+        start_line = int(args["start_line"])
+        if start_line < 1 or start_line > len(lines):
+            raise AgentGuardrailError(
+                f"start_line {start_line} out of range (1..{len(lines)}) for {args['file_path']!r}."
+            )
+        end_line = int(args.get("end_line", start_line))
+        if end_line < start_line or end_line > len(lines):
+            raise AgentGuardrailError(
+                f"end_line {end_line} out of range ({start_line}..{len(lines)}) for {args['file_path']!r}."
+            )
+
+        vuln_type = str(args["vuln_type"]).strip()
+        sink_name = self._redactor.redact_text(str(args["sink_name"]).strip())
+        summary = self._redactor.redact_text(str(args["summary"]).strip())
+        if not vuln_type or not sink_name or not summary:
+            raise AgentGuardrailError("vuln_type, sink_name, and summary must all be non-empty.")
+
+        confidence = float(args.get("confidence", 0.85))
+        if not (0.0 <= confidence <= 1.0):
+            raise AgentGuardrailError(f"confidence must be between 0.0 and 1.0, got {confidence!r}.")
+
+        endpoint_node_id = str(args.get("endpoint_node_id") or "").strip() or None
+        if endpoint_node_id is not None:
+            ep_node = self._store.get_node(endpoint_node_id, project_id=self._project_id)
+            if ep_node is None:
+                raise AgentGuardrailError(
+                    f"endpoint_node_id '{endpoint_node_id}' not found in project '{self._project_id}'."
+                )
+        else:
+            ep_node = None
+
+        rel_path = str(candidate.relative_to(self._root)).replace("\\", "/")
+        raw_snippet = "\n".join(lines[start_line - 1 : end_line])
+        redacted_snippet = self._redactor.redact_text(raw_snippet)
+        service = str(
+            args.get("service")
+            or (ep_node.attributes.get("service", "") if ep_node is not None else "")
+        )
+        sink_id = str(
+            args.get("sink_id") or f"sink:agent:{vuln_type.lower()}:{rel_path}:{start_line}"
+        )
+        vuln_id = f"vuln:{sink_id}"
+        rule_id = f"agent.code-audit.{vuln_type.lower()}"
+        ev = Evidence(
+            source="code-audit-agent",
+            location=f"{rel_path}:{start_line}-{end_line}",
+            summary=summary,
+        )
+
+        sink_node = SecurityNode(
+            node_id=sink_id,
+            node_type=NodeType.CODE_SINK,
+            layer=ControlLayer.CODE,
+            name=sink_name,
+            attributes={
+                "rule_id": rule_id,
+                "file": rel_path,
+                "line": start_line,
+                "end_line": end_line,
+                "vuln_type": vuln_type,
+                "service": service,
+                "message": summary,
+                "snippet": redacted_snippet,
+                "detector": "code-audit-agent",
+            },
+            project_id=self._project_id,
+        )
+        vuln_node = SecurityNode(
+            node_id=vuln_id,
+            node_type=NodeType.VULNERABILITY,
+            layer=ControlLayer.CODE,
+            name=f"{vuln_type} ({rule_id})",
+            attributes={
+                "rule_id": rule_id,
+                "vuln_type": vuln_type,
+                "file": rel_path,
+                "line": start_line,
+                "detector": "code-audit-agent",
+            },
+            project_id=self._project_id,
+        )
+        self._store.upsert_node(sink_node)
+        self._store.upsert_node(vuln_node)
+        self._store.upsert_edge(
+            SecurityEdge(
+                source_id=sink_id,
+                target_id=vuln_id,
+                relation=RelationType.HAS_VULNERABILITY,
+                evidence=(ev,),
+                origin=EdgeOrigin.LLM_INFERRED,
+                confidence=confidence,
+                project_id=self._project_id,
+            )
+        )
+        if endpoint_node_id is not None:
+            self._store.upsert_edge(
+                SecurityEdge(
+                    source_id=endpoint_node_id,
+                    target_id=sink_id,
+                    relation=RelationType.CALLS,
+                    evidence=(ev,),
+                    origin=EdgeOrigin.LLM_INFERRED,
+                    confidence=confidence,
+                    project_id=self._project_id,
+                )
+            )
+
+        return {
+            "sink_id": sink_id,
+            "vuln_id": vuln_id,
+            "endpoint_node_id": endpoint_node_id,
+            "origin": EdgeOrigin.LLM_INFERRED.value,
+            "confidence": confidence,
+            "evidences": [
+                {
+                    "source": ev.source,
+                    "location": ev.location,
+                    "summary": ev.summary,
+                }
+            ],
+        }
+
+
 def build_wallbreaker_tools(
     store: GraphStore,
     project_id: str,
@@ -370,26 +864,53 @@ def build_wallbreaker_tools(
     sandbox: VerificationSandbox | None = None,
     redactor: Redactor | None = None,
 ) -> list[AgentTool]:
-    """Build the standard 7 controlled Wallbreaker tools for a workspace."""
+    """Build the standard 10 controlled Wallbreaker tools for a workspace."""
     active_redactor = redactor if redactor is not None else RegexRedactor()
     return [
         QueryGraphTool(store, project_id, active_redactor),
         GetBackwardPathsTool(store, project_id),
         GetBlastRadiusTool(store, project_id, active_redactor),
+        ListWorkspaceFilesTool(workspace_root),
+        SearchCodeTool(workspace_root, active_redactor),
         ReadCodeContextTool(workspace_root, active_redactor),
+        FindCallersTool(workspace_root, active_redactor),
         InspectWafRulesTool(store, project_id, active_redactor),
         ReplayInSandboxTool(store, project_id, sandbox),
         RecordGateVerdictTool(store, project_id),
     ]
 
 
+def build_code_audit_tools(
+    store: GraphStore,
+    project_id: str,
+    workspace_root: str | Path,
+    redactor: Redactor | None = None,
+) -> list[AgentTool]:
+    """Build the 7 controlled source-code audit tools for a local workspace."""
+    active_redactor = redactor if redactor is not None else RegexRedactor()
+    return [
+        ListWorkspaceFilesTool(workspace_root),
+        SearchCodeTool(workspace_root, active_redactor),
+        ReadCodeContextTool(workspace_root, active_redactor),
+        FindCallersTool(workspace_root, active_redactor),
+        QueryGraphTool(store, project_id, active_redactor),
+        GetBackwardPathsTool(store, project_id),
+        RecordCodeFindingTool(store, project_id, workspace_root, active_redactor),
+    ]
+
+
 __all__ = [
+    "FindCallersTool",
     "GetBackwardPathsTool",
     "GetBlastRadiusTool",
     "InspectWafRulesTool",
+    "ListWorkspaceFilesTool",
     "QueryGraphTool",
     "ReadCodeContextTool",
+    "RecordCodeFindingTool",
     "RecordGateVerdictTool",
     "ReplayInSandboxTool",
+    "SearchCodeTool",
+    "build_code_audit_tools",
     "build_wallbreaker_tools",
 ]
