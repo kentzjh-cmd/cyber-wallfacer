@@ -41,7 +41,13 @@ PYTHONPATH=src python3 -m wallfacer.cli run \
   --workspace examples/orders-benchmark \
   --verify --close --format markdown
 
-# 3. 启动本地 Project Workspace Web 工作台 (仅绑定 127.0.0.1)
+# 3. 导出标准 SARIF 2.1.0 报告并保存全量脱敏审计包（runs/）
+PYTHONPATH=src python3 -m wallfacer.cli run \
+  --workspace examples/orders-benchmark \
+  --verify --close --format sarif \
+  --save-run --runs-dir /tmp/wallfacer-runs > /tmp/orders-benchmark.sarif.json
+
+# 4. 启动本地 Project Workspace Web 工作台 (仅绑定 127.0.0.1)
 PYTHONPATH=src python3 -m wallfacer.cli serve --workspace examples/orders-benchmark
 ```
 

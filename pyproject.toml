@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cyber-wallfacer"
-version = "0.1.0"
+version = "0.2.0"
 description = "Blue-team-first, white-box AI security agent for reverse attack-chain deduction, multi-layer verification, and risk closure."
 readme = "README.md"
 license = { text = "MIT" }
