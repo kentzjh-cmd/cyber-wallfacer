@@ -268,6 +268,8 @@ def _serialize_collaboration_report(report: CollaborationReport) -> dict[str, An
         "tasks_count": len(report.tasks),
         "observations_count": len(report.observations),
         "cancelled_task_ids": list(report.cancelled_task_ids),
+        "closure_proofs_count": len(report.closure_proofs),
+        "closed_chains_count": sum(1 for p in report.closure_proofs if p.closed),
         "rounds_by_gate": dict(report.rounds_by_gate),
         "budget_exhausted_reason": report.budget_exhausted_reason,
         "errors": list(report.errors),
@@ -418,7 +420,10 @@ def _close_chains(
             continue
         options = planner.plan_remediations(chain)
         if apply_sandbox and options:
-            planner.close_chain(chain, options[0], sandbox)
+            for opt in options:
+                proof = planner.close_chain(chain, opt, sandbox)
+                if proof.closed:
+                    break
         store.save_chain(chain)
     return selected
 
@@ -940,6 +945,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         workspace_root=ws.root_dir,
                         allowed_roots=code_roots,
                         budget=collab_budget,
+                        auto_close=(args.command == "run" and bool(getattr(args, "close", False))),
                     ).run_sync(anchor_node_id=target_arg)
                     chains = list(collab_report.chains)
                     agent_runs.update(collab_report.agent_runs)
@@ -998,7 +1004,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             elif args.command == "run":
                 if (args.verify or args.close) and not use_collaborate:
                     _verify_chains(store, ws.project_id, chains)
-                if args.close:
+                if args.close and not use_collaborate:
                     _close_chains(store, ws.project_id, chains, apply_sandbox=True)
 
             status = manager.get_status(ws, store=store)

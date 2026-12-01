@@ -17,6 +17,7 @@ from wallfacer.collectors import default_connector_registry
 from wallfacer.deduction import (
     AsyncCollaborationCoordinator,
     CodeAuditAgent,
+    CollaborationReport,
     WallbreakerDeductionEngine,
     resolve_workspace_code_roots,
 )
@@ -86,6 +87,7 @@ _WORKBENCH_HTML = """<!DOCTYPE html>
       <button onclick="runAction('audit')">Audit Code</button>
       <button onclick="runAction('deduce')">Deduce (P1→P3)</button>
       <button onclick="runAction('verify')">Verify Sandbox</button>
+      <button onclick="runCollaborateAndClose()">Collaborate &amp; Close</button>
       <button onclick="runAction('close')">Close &amp; Proof</button>
       <button class="secondary" onclick="exportSarif()">Export SARIF</button>
     </div>
@@ -134,6 +136,24 @@ _WORKBENCH_HTML = """<!DOCTYPE html>
       const data = await api(`/api/workspaces/${currentProject}/${action}`, 'POST', {});
       await refreshStatus();
       if (data.chains) render({ workspace: data.workspace, chains: data.chains });
+    }
+    async function runCollaborateAndClose() {
+      if (!currentProject) return;
+      const job = await api(`/api/workspaces/${currentProject}/collaborate`, 'POST', { async: true, auto_close: true });
+      if (!job.run_id) {
+        await refreshStatus();
+        return;
+      }
+      for (let i = 0; i < 60; i++) {
+        await new Promise(r => setTimeout(r, 500));
+        const run = await api(job.poll_url);
+        if (run.status === 'completed' && run.result) {
+          render({ workspace: run.result.workspace, chains: run.result.chains });
+          return;
+        }
+        if (run.status === 'failed') break;
+      }
+      await refreshStatus();
     }
     async function exportSarif() {
       if (!currentProject) return;
@@ -239,11 +259,69 @@ def _require_str_tuple(payload: dict[str, Any], field_name: str) -> tuple[str, .
     return tuple(str(v) for v in raw)
 
 
+def _serialize_collab_payload(
+    status: WorkspaceStatus,
+    report: CollaborationReport,
+) -> dict[str, Any]:
+    return {
+        "workspace": _serialize_status(status),
+        "chains": [_serialize_chain(c) for c in report.chains],
+        "tasks": [
+            {
+                "task_id": t.task_id,
+                "chain_id": t.chain_id,
+                "gate_id": t.gate_id,
+                "stage": t.stage.value,
+                "kind": t.kind.value,
+                "round_index": t.round_index,
+                "priority": t.priority,
+                "status": t.status.value,
+            }
+            for t in report.tasks
+        ],
+        "observations": [
+            {
+                "task_id": o.task_id,
+                "chain_id": o.chain_id,
+                "gate_id": o.gate_id,
+                "outcome": o.outcome.value,
+                "round_index": o.round_index,
+                "runtime_artifacts": dict(o.runtime_artifacts),
+                "error_message": o.error_message,
+                "evidences": [
+                    {"source": e.source, "location": e.location, "summary": e.summary}
+                    for e in o.evidences
+                ],
+            }
+            for o in report.observations
+        ],
+        "closure_proofs": [
+            {
+                "chain_id": p.chain_id,
+                "closed": p.closed,
+                "remediation": p.remediation.action_type,
+                "evidences": [
+                    {"source": e.source, "location": e.location, "summary": e.summary}
+                    for e in p.evidences
+                ],
+            }
+            for p in report.closure_proofs
+        ],
+        "cancelled_task_ids": list(report.cancelled_task_ids),
+        "rounds_by_gate": dict(report.rounds_by_gate),
+        "budget_exhausted_reason": report.budget_exhausted_reason,
+        "errors": list(report.errors),
+    }
+
+
 class WorkbenchState:
     """Thread-safe in-process service state backing the localhost Web workbench."""
 
     def __init__(self, workspace_dirs: Sequence[str] = ()) -> None:
         self._lock = threading.RLock()
+        self._runs_lock = threading.RLock()
+        self._runs: dict[str, dict[str, Any]] = {}
+        self._run_seq = 0
         self.manager = LocalWorkspaceManager()
         self.store = SecurityGraph()
         self.aligner = DeterministicEntityAligner()
@@ -504,61 +582,129 @@ class WorkbenchState:
         target_node_id: str | None = None,
         llm_client: LLMClient | None = None,
         budget: CollaborationBudget | None = None,
+        auto_close: bool = False,
     ) -> dict[str, Any]:
-        """Execute async dual-agent blackboard collaboration (Strategist <-> Verifier)."""
+        """Execute async dual-agent blackboard collaboration without blocking other API reads."""
         with self._lock:
             ws = self._require_ws(project_id)
             sandbox = self.sandboxes.setdefault(
                 project_id, LocalRuleSandbox(self.store, project_id=project_id)
             )
-            coordinator = AsyncCollaborationCoordinator(
-                store=self.store,
-                project_id=project_id,
-                sandbox=sandbox,
-                llm_client=llm_client,
-                workspace_root=ws.root_dir,
-                allowed_roots=resolve_workspace_code_roots(ws),
-                budget=budget,
+            allowed_roots = resolve_workspace_code_roots(ws)
+            root_dir = ws.root_dir
+
+        coordinator = AsyncCollaborationCoordinator(
+            store=self.store,
+            project_id=project_id,
+            sandbox=sandbox,
+            llm_client=llm_client,
+            workspace_root=root_dir,
+            allowed_roots=allowed_roots,
+            budget=budget,
+            auto_close=auto_close,
+        )
+        report = coordinator.run_sync(anchor_node_id=target_node_id)
+        with self._lock:
+            ws_latest = self._require_ws(project_id)
+            status = self.manager.get_status(ws_latest, store=self.store)
+        return _serialize_collab_payload(status, report)
+
+    def start_collaborate_job(
+        self,
+        project_id: str,
+        target_node_id: str | None = None,
+        llm_client: LLMClient | None = None,
+        budget: CollaborationBudget | None = None,
+        auto_close: bool = False,
+    ) -> dict[str, Any]:
+        """Submit an asynchronous background collaboration job and return a pollable run handle."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+            sandbox = self.sandboxes.setdefault(
+                project_id, LocalRuleSandbox(self.store, project_id=project_id)
             )
-            report = coordinator.run_sync(anchor_node_id=target_node_id)
-            status = self.manager.get_status(ws, store=self.store)
-            return {
-                "workspace": _serialize_status(status),
-                "chains": [_serialize_chain(c) for c in report.chains],
-                "tasks": [
-                    {
-                        "task_id": t.task_id,
-                        "chain_id": t.chain_id,
-                        "gate_id": t.gate_id,
-                        "stage": t.stage.value,
-                        "kind": t.kind.value,
-                        "round_index": t.round_index,
-                        "priority": t.priority,
-                        "status": t.status.value,
-                    }
-                    for t in report.tasks
-                ],
-                "observations": [
-                    {
-                        "task_id": o.task_id,
-                        "chain_id": o.chain_id,
-                        "gate_id": o.gate_id,
-                        "outcome": o.outcome.value,
-                        "round_index": o.round_index,
-                        "runtime_artifacts": dict(o.runtime_artifacts),
-                        "error_message": o.error_message,
-                        "evidences": [
-                            {"source": e.source, "location": e.location, "summary": e.summary}
-                            for e in o.evidences
-                        ],
-                    }
-                    for o in report.observations
-                ],
-                "cancelled_task_ids": list(report.cancelled_task_ids),
-                "rounds_by_gate": dict(report.rounds_by_gate),
-                "budget_exhausted_reason": report.budget_exhausted_reason,
-                "errors": list(report.errors),
+            allowed_roots = resolve_workspace_code_roots(ws)
+            root_dir = ws.root_dir
+
+        with self._runs_lock:
+            self._run_seq += 1
+            run_id = f"run-{self._run_seq:04d}"
+            job: dict[str, Any] = {
+                "run_id": run_id,
+                "project_id": project_id,
+                "status": "running",
+                "target_node_id": target_node_id,
+                "auto_close": auto_close,
+                "progress": {},
+                "result": None,
+                "error": None,
             }
+            self._runs[run_id] = job
+
+        def _on_progress(progress: dict[str, Any]) -> None:
+            with self._runs_lock:
+                if run_id in self._runs:
+                    self._runs[run_id]["progress"] = dict(progress)
+
+        def _worker() -> None:
+            try:
+                coordinator = AsyncCollaborationCoordinator(
+                    store=self.store,
+                    project_id=project_id,
+                    sandbox=sandbox,
+                    llm_client=llm_client,
+                    workspace_root=root_dir,
+                    allowed_roots=allowed_roots,
+                    budget=budget,
+                    auto_close=auto_close,
+                    on_progress=_on_progress,
+                )
+                report = coordinator.run_sync(anchor_node_id=target_node_id)
+                with self._lock:
+                    ws_latest = self._require_ws(project_id)
+                    status = self.manager.get_status(ws_latest, store=self.store)
+                payload = _serialize_collab_payload(status, report)
+                with self._runs_lock:
+                    self._runs[run_id]["status"] = "completed"
+                    self._runs[run_id]["result"] = payload
+            except Exception as exc:  # pragma: no cover - defensive job failure path
+                with self._runs_lock:
+                    self._runs[run_id]["status"] = "failed"
+                    self._runs[run_id]["error"] = str(exc)
+
+        thread = threading.Thread(target=_worker, daemon=True)
+        thread.start()
+        return self.get_run(project_id, run_id)
+
+    def get_run(self, project_id: str, run_id: str) -> dict[str, Any]:
+        """Return live status and result snapshot for background run ``run_id``."""
+        with self._lock:
+            self._require_ws(project_id)
+        with self._runs_lock:
+            job = self._runs.get(run_id)
+            if job is None or job.get("project_id") != project_id:
+                raise KeyError(f"Run {run_id!r} not found in workspace {project_id!r}.")
+            return {
+                "run_id": job["run_id"],
+                "project_id": job["project_id"],
+                "status": job["status"],
+                "target_node_id": job["target_node_id"],
+                "auto_close": job["auto_close"],
+                "progress": dict(job["progress"]),
+                "result": job["result"],
+                "error": job["error"],
+            }
+
+    def list_runs(self, project_id: str) -> list[dict[str, Any]]:
+        """List all submitted background collaboration runs for ``project_id``."""
+        with self._lock:
+            self._require_ws(project_id)
+        with self._runs_lock:
+            return [
+                self.get_run(project_id, rid)
+                for rid, job in self._runs.items()
+                if job.get("project_id") == project_id
+            ]
 
     def verify(self, project_id: str, chain_id: str | None = None) -> dict[str, Any]:
         """Verify candidate attack chains inside ``LocalRuleSandbox``."""
@@ -625,13 +771,19 @@ class WorkbenchState:
                 options = self.planner.plan_remediations(chain)
                 if not options:
                     continue
-                proof = self.planner.close_chain(chain, options[0], sandbox)
+                selected_opt = options[0]
+                proof = self.planner.close_chain(chain, selected_opt, sandbox)
+                for candidate in options[1:]:
+                    if proof.closed:
+                        break
+                    selected_opt = candidate
+                    proof = self.planner.close_chain(chain, candidate, sandbox)
                 self.store.save_chain(chain)
                 proofs.append(
                     {
                         "chain_id": proof.chain_id,
                         "closed": proof.closed,
-                        "remediation": options[0].action_type,
+                        "remediation": selected_opt.action_type,
                         "evidences": [
                             {"source": e.source, "location": e.location, "summary": e.summary}
                             for e in proof.evidences
@@ -760,6 +912,23 @@ def create_workbench_server(
                 except KeyError as exc:
                     self._send_json(404, {"error": str(exc)})
                 return
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "workspaces" and parts[3] == "runs":
+                try:
+                    self._send_json(200, {"runs": state.list_runs(parts[2])})
+                except KeyError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                return
+            if (
+                len(parts) == 5
+                and parts[0] == "api"
+                and parts[1] == "workspaces"
+                and parts[3] == "runs"
+            ):
+                try:
+                    self._send_json(200, state.get_run(parts[2], parts[4]))
+                except KeyError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                return
             self._send_json(404, {"error": f"Unknown route: {path}"})
 
         def do_POST(self) -> None:
@@ -825,12 +994,27 @@ def create_workbench_server(
                                     body.get("max_concurrent_verifications", 4)
                                 ),
                             )
+                        query = urllib.parse.parse_qs(parsed_url.query)
+                        async_query = query.get("async", [""])[0].lower() in ("1", "true", "yes")
+                        run_async = bool(body.get("async", False)) or async_query
+                        auto_close = bool(body.get("auto_close", False))
+                        if run_async:
+                            job = state.start_collaborate_job(
+                                project_id,
+                                target_node_id=body.get("target_node_id"),
+                                budget=budget_obj,
+                                auto_close=auto_close,
+                            )
+                            job["poll_url"] = f"/api/workspaces/{project_id}/runs/{job['run_id']}"
+                            self._send_json(202, job)
+                            return
                         self._send_json(
                             200,
                             state.collaborate(
                                 project_id,
                                 target_node_id=body.get("target_node_id"),
                                 budget=budget_obj,
+                                auto_close=auto_close,
                             ),
                         )
                         return

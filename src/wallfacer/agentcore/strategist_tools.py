@@ -68,6 +68,10 @@ class CollaborationBlackboardProtocol(Protocol):
         """Return a tracked AttackChain by ``chain_id`` if registered."""
         ...
 
+    def get_task(self, task_id: str) -> VerificationTask | None:
+        """Return a tracked VerificationTask by ``task_id`` if registered."""
+        ...
+
     def register_chain(self, chain: AttackChain) -> AttackChain:
         """Register or update an AttackChain on the blackboard."""
         ...
@@ -109,6 +113,7 @@ class CollaborationBlackboardProtocol(Protocol):
         chain_id: str,
         gate: ControlGate,
         save_to_store: bool = True,
+        exploit_hypothesis: ExploitHypothesis | None = None,
     ) -> tuple[AttackChain, list[str]]:
         """Update a gate verdict on ``chain_id`` and cancel lower-priority tasks if blocked."""
         ...
@@ -366,6 +371,7 @@ class RecordVerifiedGateVerdictTool:
         except (KeyError, TypeError, ValueError) as exc:
             raise ToolInputError(f"Invalid ControlGate argument: {exc}") from exc
 
+        verified_hypothesis: ExploitHypothesis | None = None
         if gate.verification_level == VerificationLevel.SANDBOX_CONFIRMED:
             if gate.verdict not in (GateVerdict.BLOCKED, GateVerdict.BYPASSED):
                 raise AgentGuardrailError(
@@ -381,6 +387,10 @@ class RecordVerifiedGateVerdictTool:
                     f"sandbox_confirmed ({gate.verdict.value}) without a matching "
                     "ExecutionObservation with evidence from VerificationExecutorAgent."
                 )
+            if gate.verdict == GateVerdict.BYPASSED:
+                matching_task = self._blackboard.get_task(matching_obs.task_id)
+                if matching_task is not None and matching_task.hypothesis is not None:
+                    verified_hypothesis = matching_task.hypothesis
             seen_locs = {(e.source, e.location, e.summary) for e in gate.evidences}
             for obs_ev in matching_obs.evidences:
                 key = (obs_ev.source, obs_ev.location, obs_ev.summary)
@@ -390,7 +400,10 @@ class RecordVerifiedGateVerdictTool:
 
         enforce_verdict_evidence(gate)
         updated_chain, auto_cancelled = self._blackboard.apply_verified_gate(
-            chain_id, gate, save_to_store=True
+            chain_id,
+            gate,
+            save_to_store=True,
+            exploit_hypothesis=verified_hypothesis,
         )
         return {
             "chain_id": updated_chain.chain_id,

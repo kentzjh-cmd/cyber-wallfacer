@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import codecs
 import re
+import threading
 import urllib.parse
+from typing import Any
 
 from wallfacer.agentcore import enforce_verdict_evidence
 from wallfacer.graph import GraphStore
 from wallfacer.models import (
     AttackChain,
     ControlGate,
+    ControlLayer,
     Evidence,
     ExecutionObservation,
     ExploitHypothesis,
     GateVerdict,
+    KillChainStage,
     NodeType,
     ObservationOutcome,
     ProofOfClosureResult,
@@ -24,6 +28,7 @@ from wallfacer.models import (
     SecurityNode,
     VerificationLevel,
     VerificationTask,
+    VerificationTaskKind,
     WorkspaceConfig,
 )
 
@@ -55,6 +60,84 @@ def _rule_matches_vuln(rule: SecurityNode, vuln_type: str) -> bool:
     if "traversal" in vt or "path" in vt:
         return "lfi" in haystack or "traversal" in haystack or ".." in haystack
     return vt in haystack
+
+
+def _parse_remediation_override(raw: Any) -> RemediationOption | None:
+    if isinstance(raw, RemediationOption):
+        return raw
+    if not isinstance(raw, dict):
+        return None
+    try:
+        layer = ControlLayer(str(raw["layer"]).strip())
+        title = str(raw["title"]).strip()
+        action_type = str(raw["action_type"]).strip()
+        target_raw = raw.get("target_stage")
+        target_stage = KillChainStage(str(target_raw).strip()) if target_raw else None
+        return RemediationOption(
+            layer=layer,
+            title=title,
+            action_type=action_type,
+            estimated_cost=str(raw.get("estimated_cost", "medium")),
+            patch_preview=str(raw.get("patch_preview", "")),
+            target_stage=target_stage,
+            time_to_apply=str(raw.get("time_to_apply", "minutes")),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _apply_probe_overrides(
+    hypothesis: ExploitHypothesis | None,
+    overrides: dict[str, Any],
+) -> tuple[ExploitHypothesis | None, dict[str, str], str]:
+    raw_headers = overrides.get("headers")
+    headers: dict[str, str] = (
+        {str(k): str(v) for k, v in raw_headers.items()}
+        if isinstance(raw_headers, dict)
+        else {}
+    )
+    encoding = str(overrides.get("encoding") or "").strip().lower()
+    has_hyp_override = any(k in overrides for k in ("payload", "entry_point", "vuln_type", "vector"))
+    if hypothesis is None and not has_hyp_override and not encoding:
+        return None, headers, encoding
+
+    vuln_type = str(
+        overrides.get("vuln_type") or (hypothesis.vuln_type if hypothesis else "SQLi")
+    )
+    entry_point = str(
+        overrides.get("entry_point") or (hypothesis.entry_point if hypothesis else "/")
+    )
+    vector = str(
+        overrides.get("vector")
+        or (hypothesis.vector if hypothesis else f"HTTP probe to {entry_point}")
+    )
+    payload = str(
+        overrides["payload"]
+        if "payload" in overrides
+        else (hypothesis.minimal_payload if hypothesis else "")
+    )
+    if encoding == "unicode":
+        payload = payload.replace("'", "\\u0027").replace('"', "\\u0022")
+    elif encoding == "url":
+        payload = urllib.parse.quote(payload, safe="")
+    elif encoding == "double_url":
+        payload = urllib.parse.quote(urllib.parse.quote(payload, safe=""), safe="")
+
+    expected_indicator = str(
+        overrides.get("expected_indicator")
+        or (hypothesis.expected_indicator if hypothesis else "sink_execution_canary")
+    )
+    return (
+        ExploitHypothesis(
+            vuln_type=vuln_type,
+            vector=vector,
+            entry_point=entry_point,
+            minimal_payload=payload,
+            expected_indicator=expected_indicator,
+        ),
+        headers,
+        encoding,
+    )
 
 
 def generate_sandbox_compose(workspace: WorkspaceConfig, chain: AttackChain) -> str:
@@ -103,10 +186,20 @@ def generate_sandbox_compose(workspace: WorkspaceConfig, chain: AttackChain) -> 
 class LocalRuleSandbox:
     """Zero-dependency deterministic evaluator simulating WAF transforms, target sinks, and patches."""
 
+    SUPPORTED_STAGES: frozenset[KillChainStage] = frozenset(
+        {KillChainStage.WAF_BYPASS, KillChainStage.INITIAL_ACCESS}
+    )
+
     def __init__(self, store: GraphStore, project_id: str = "default") -> None:
         self._store = store
         self._project_id = project_id
+        self._lock = threading.RLock()
         self._chain_overlays: dict[str, list[RemediationOption]] = {}
+
+    @property
+    def supported_stages(self) -> frozenset[KillChainStage]:
+        """Return Kill Chain stages deterministically evaluable by LocalRuleSandbox."""
+        return self.SUPPORTED_STAGES
 
     def verify_gate(self, chain: AttackChain, gate: ControlGate) -> ControlGate:
         """Replay minimal probes for ``gate`` inside the local rule sandbox."""
@@ -127,23 +220,147 @@ class LocalRuleSandbox:
         """Evaluate WAF rules, parser transforms, and applied sandbox patches for ``chain``."""
         return self._replay_with_hypothesis(chain, chain.exploit_hypothesis)
 
-    def replay_task(self, chain: AttackChain, task: VerificationTask) -> ExecutionObservation:
+    def replay_task(
+        self,
+        chain: AttackChain,
+        task: VerificationTask,
+        cancel_event: threading.Event | None = None,
+    ) -> ExecutionObservation:
         """Execute a task-scoped probe without mutating ``chain.exploit_hypothesis``."""
-        active_hypothesis = task.hypothesis or chain.exploit_hypothesis
+        if cancel_event is not None and cancel_event.is_set():
+            return ExecutionObservation(
+                task_id=task.task_id,
+                chain_id=chain.chain_id,
+                gate_id=task.gate_id,
+                outcome=ObservationOutcome.INCONCLUSIVE,
+                runtime_artifacts={"cancelled": True, "stage": task.stage.value},
+                error_message="Verification task cancelled before execution.",
+                evidences=(
+                    Evidence(
+                        source="local-rule-sandbox",
+                        location=f"task:{task.task_id}",
+                        summary="Task cancelled via cooperative cancel_event before replay",
+                    ),
+                ),
+                round_index=task.round_index,
+                project_id=self._project_id,
+            )
+
+        overrides = dict(task.probe_overrides) if task.probe_overrides else {}
+        effective_hypothesis, headers, encoding = _apply_probe_overrides(
+            task.hypothesis or chain.exploit_hypothesis,
+            overrides,
+        )
+        entry_point = effective_hypothesis.entry_point if effective_hypothesis else "/"
+        vuln_type = effective_hypothesis.vuln_type if effective_hypothesis else "SQLi"
+        payload = effective_hypothesis.minimal_payload if effective_hypothesis else ""
+
+        if task.kind == VerificationTaskKind.CLOSURE_REGRESSION:
+            remediation = _parse_remediation_override(overrides.get("remediation"))
+            if remediation is None:
+                return ExecutionObservation(
+                    task_id=task.task_id,
+                    chain_id=chain.chain_id,
+                    gate_id=task.gate_id,
+                    outcome=ObservationOutcome.INCONCLUSIVE,
+                    runtime_artifacts={
+                        "reason": "missing_remediation_override",
+                        "headers": headers,
+                        "encoding": encoding,
+                    },
+                    error_message="CLOSURE_REGRESSION task missing valid remediation override.",
+                    evidences=(
+                        Evidence(
+                            source="local-rule-sandbox",
+                            location=f"task:{task.task_id}",
+                            summary="Missing or invalid remediation payload in CLOSURE_REGRESSION task",
+                        ),
+                    ),
+                    round_index=task.round_index,
+                    project_id=self._project_id,
+                )
+
+            gate_id_override = task.gate_id or f"closure:{remediation.action_type}"
+            replay = self._replay_with_hypothesis(
+                chain,
+                effective_hypothesis,
+                gate_id_override=gate_id_override,
+                remediation_override=remediation,
+                headers=headers,
+            )
+            closure_verified = replay.waf_blocked or not replay.sink_triggered
+            outcome = (
+                ObservationOutcome.BLOCKED
+                if closure_verified
+                else ObservationOutcome.TRIGGERED
+            )
+            return ExecutionObservation(
+                task_id=task.task_id,
+                chain_id=chain.chain_id,
+                gate_id=gate_id_override,
+                outcome=outcome,
+                replay_result=replay,
+                runtime_artifacts={
+                    "http_status": replay.http_status,
+                    "matched_rule_ids": list(replay.matched_rule_ids),
+                    "waf_blocked": replay.waf_blocked,
+                    "sink_triggered": replay.sink_triggered,
+                    "entry_point": entry_point,
+                    "vuln_type": vuln_type,
+                    "payload_tested": payload,
+                    "headers": headers,
+                    "encoding": encoding,
+                    "remediation_action_type": remediation.action_type,
+                    "remediation_title": remediation.title,
+                    "closure_verified": closure_verified,
+                },
+                evidences=replay.evidences,
+                round_index=task.round_index,
+                project_id=self._project_id,
+            )
+
+        if task.stage not in self.SUPPORTED_STAGES:
+            return ExecutionObservation(
+                task_id=task.task_id,
+                chain_id=chain.chain_id,
+                gate_id=task.gate_id,
+                outcome=ObservationOutcome.INCONCLUSIVE,
+                runtime_artifacts={
+                    "stage": task.stage.value,
+                    "gate_id": task.gate_id,
+                    "reason": "unsupported_stage_for_local_rule_sandbox",
+                    "headers": headers,
+                    "encoding": encoding,
+                    "entry_point": entry_point,
+                    "vuln_type": vuln_type,
+                },
+                evidences=(
+                    Evidence(
+                        source="local-rule-sandbox",
+                        location=f"task:{task.task_id}/{task.stage.value}",
+                        summary=(
+                            f"LocalRuleSandbox only verifies WAF/code-entry stages; stage "
+                            f"'{task.stage.value}' for gate '{task.gate_id}' requires topology/network "
+                            "or runtime container confirmation."
+                        ),
+                    ),
+                ),
+                round_index=task.round_index,
+                project_id=self._project_id,
+            )
+
         gate_id_override = task.gate_id or "gate-p3-waf"
         replay = self._replay_with_hypothesis(
             chain,
-            active_hypothesis,
+            effective_hypothesis,
             gate_id_override=gate_id_override,
+            headers=headers,
         )
         outcome = (
             ObservationOutcome.BLOCKED
             if (replay.waf_blocked or not replay.sink_triggered)
             else ObservationOutcome.TRIGGERED
         )
-        entry_point = active_hypothesis.entry_point if active_hypothesis else "/"
-        vuln_type = active_hypothesis.vuln_type if active_hypothesis else "SQLi"
-        payload = active_hypothesis.minimal_payload if active_hypothesis else ""
         return ExecutionObservation(
             task_id=task.task_id,
             chain_id=chain.chain_id,
@@ -158,6 +375,8 @@ class LocalRuleSandbox:
                 "entry_point": entry_point,
                 "vuln_type": vuln_type,
                 "payload_tested": payload,
+                "headers": headers,
+                "encoding": encoding,
             },
             evidences=replay.evidences,
             round_index=task.round_index,
@@ -169,13 +388,20 @@ class LocalRuleSandbox:
         chain: AttackChain,
         hypothesis: ExploitHypothesis | None,
         gate_id_override: str | None = None,
+        remediation_override: RemediationOption | None = None,
+        headers: dict[str, str] | None = None,
     ) -> SandboxReplayResult:
         """Evaluate WAF rules, parser transforms, and overlays using an explicit hypothesis."""
         entry_point = hypothesis.entry_point if hypothesis else "/"
         vuln_type = hypothesis.vuln_type if hypothesis else "SQLi"
         payload = hypothesis.minimal_payload if hypothesis else ""
         target_gate_id = gate_id_override or "gate-p3-waf"
-        overlays = self._chain_overlays.get(chain.chain_id, [])
+        if remediation_override is not None:
+            overlays = [remediation_override]
+        else:
+            with self._lock:
+                overlays = list(self._chain_overlays.get(chain.chain_id, []))
+        _ = headers  # Reserved for downstream L7/WAF request replay inspection
 
         # 1. Check virtual WAF patch overlay applied in sandbox
         for rem in overlays:
@@ -335,9 +561,12 @@ class LocalRuleSandbox:
         chain: AttackChain,
         remediation: RemediationOption,
     ) -> ProofOfClosureResult:
-        """Apply ``remediation`` in the isolated sandbox overlay and replay the probe."""
-        self._chain_overlays.setdefault(chain.chain_id, []).append(remediation)
-        replay = self.replay_chain(chain)
+        """Apply ``remediation`` in a stateless task-scoped overlay and replay the probe."""
+        replay = self._replay_with_hypothesis(
+            chain,
+            chain.exploit_hypothesis,
+            remediation_override=remediation,
+        )
         closed = replay.waf_blocked or not replay.sink_triggered
         return ProofOfClosureResult(
             chain_id=chain.chain_id,
