@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hardened local code auditing and `AgentHarness`: separated recoverable `ToolInputError` self-correction from hard security `AgentGuardrailError` boundaries, scoped Python call-graph callee resolution to prevent generic method false positives, refined AST taint/scope rules (`Path / input`, multi-step SQL / `text()`, constant URL SSRF filtering), enforced read-before-write & authoritative-edge preservation on `RecordCodeFindingTool`, added `GetFileOutlineTool` + `ReviewAstFindingTool` (`false_positive` filtering & `ExploitHypothesis` propagation), supported external `repo_paths` via `allowed_roots`, and upgraded `CodeAuditAgent` to blue-team graph-prioritized batched execution.
 - Updated `docs/ARCHITECTURE.md` and `docs/PRD.md` to `v0.3`, establishing full multi-turn autonomous capability parity between `CodeAuditAgent` and `ConfigReconAgent` (configuration reconnaissance & cross-layer graph integration) under the unified Graph-as-Blackboard collaboration model.
 
+### Fixed
+- Fixed `resolve_workspace_code_roots` (`src/wallfacer/deduction/code_audit.py`) to include top-level `ws.repo_paths` and resolve relative paths against `ws.root_dir` instead of the current working directory.
+- Aligned `CodeAuditAgent` prioritization (`src/wallfacer/deduction/code_audit.py`, `src/wallfacer/cli/app.py`, `src/wallfacer/web/server.py`) by running deterministic cross-layer entity alignment before code auditing, matching `policy_mode` / missing-EDR probe blind-spot semantics with `WallbreakerDeductionEngine`, and reporting separate `active_sink_count` and `suppressed_sink_count` fields.
+- Hardened `AgentHarness` (`src/wallfacer/agentcore/harness.py`) to treat malformed tool JSON (`JSONDecodeError`) and argument validation errors (`KeyError`, `TypeError`, `ValueError`) as recoverable LLM self-correction turns up to `max_consecutive_tool_errors`.
+- Enforced sink file-ownership validation on `ReviewAstFindingTool` and added configurable `max_file_bytes` (default 2 MiB) limits across workspace file-reading, AST outline, caller-lookup, and regex search tools (`src/wallfacer/agentcore/tools.py`).
+
 ## [0.2.0] - 2026-12-01
 
 ### Added

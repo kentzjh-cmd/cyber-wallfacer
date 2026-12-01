@@ -137,6 +137,8 @@ def _serialize_audit_report(report: CodeAuditReport) -> dict[str, Any]:
         "audited_endpoints": list(report.audited_endpoints),
         "discovered_sink_ids": list(report.discovered_sink_ids),
         "total_sink_count": report.total_sink_count,
+        "active_sink_count": report.active_sink_count,
+        "suppressed_sink_count": report.suppressed_sink_count,
         "linked_call_edges": report.linked_call_edges,
         "agent_runs_count": len(report.agent_runs),
         "batch_errors": dict(report.batch_errors),
@@ -163,7 +165,10 @@ def _render_audit_report(
             "",
             f"- Audited Endpoints: `{list(report.audited_endpoints)}`",
             f"- Newly Discovered Sinks: `{list(report.discovered_sink_ids)}`",
-            f"- Total Code Sinks: **{report.total_sink_count}** | Endpoint->Sink CALLS Edges: **{report.linked_call_edges}**",
+            (
+                f"- Code Sinks: **{report.active_sink_count}** active / **{report.suppressed_sink_count}** suppressed "
+                f"(total {report.total_sink_count}) | Endpoint->Sink CALLS Edges: **{report.linked_call_edges}**"
+            ),
             f"- Agent Runs Executed: **{len(report.agent_runs)}**",
         ]
         return "\n".join(lines)
@@ -172,7 +177,10 @@ def _render_audit_report(
             f"Workspace: {status.workspace_name} ({status.project_id})",
             f"Audited Endpoints ({len(report.audited_endpoints)}): {list(report.audited_endpoints)}",
             f"Discovered Sinks ({len(report.discovered_sink_ids)}): {list(report.discovered_sink_ids)}",
-            f"Total Code Sinks: {report.total_sink_count} | CALLS Edges: {report.linked_call_edges}",
+            (
+                f"Code Sinks: {report.active_sink_count} active / {report.suppressed_sink_count} suppressed "
+                f"(total {report.total_sink_count}) | CALLS Edges: {report.linked_call_edges}"
+            ),
         ]
     )
 
@@ -425,7 +433,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument(
         "--audit-code",
         action="store_true",
-        help="Run CodeAuditAgent before entity alignment and deduction",
+        help="Run CodeAuditAgent after initial alignment and before deduction",
     )
     run_p.add_argument("--use-llm", action="store_true", help="Use LLM alignment and WallbreakerAgentEngine")
     run_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
@@ -531,6 +539,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 manager.sync_sources(ws, store=store, persist=(args.store == "neo4j"))
 
             if args.command == "audit":
+                aligner.align(store, project_id=ws.project_id)
                 audit_report = CodeAuditAgent(
                     llm_client=llm_client,
                     workspace_root=ws.root_dir,
@@ -551,6 +560,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(_render_audit_report(status, audit_report, args.format))
                 return 0
 
+            if args.store == "memory" or args.command in ("align", "run"):
+                aligned_edges = aligner.align(store, project_id=ws.project_id)
+
             if args.command == "run" and getattr(args, "audit_code", False):
                 audit_report = CodeAuditAgent(
                     llm_client=llm_client,
@@ -558,9 +570,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     allowed_roots=code_roots,
                 ).audit(store, project_id=ws.project_id)
                 agent_runs.update(audit_report.agent_runs)
-
-            if args.store == "memory" or args.command in ("align", "run"):
-                aligned_edges = aligner.align(store, project_id=ws.project_id)
+                if audit_report.discovered_sink_ids:
+                    aligned_edges = aligner.align(store, project_id=ws.project_id)
 
             if llm_client is not None and args.command in ("align", "run"):
                 aligned_edges.extend(LLMEntityAligner(llm_client).align(store, project_id=ws.project_id))

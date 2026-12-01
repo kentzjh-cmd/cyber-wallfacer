@@ -337,6 +337,7 @@ class WorkbenchState:
         """Execute deterministic and optional local-agent code audit on the project workspace."""
         with self._lock:
             ws = self._require_ws(project_id)
+            self.aligner.align(self.store, project_id=project_id)
             report = CodeAuditAgent(
                 llm_client=llm_client,
                 workspace_root=ws.root_dir,
@@ -352,6 +353,8 @@ class WorkbenchState:
                     "audited_endpoints": list(report.audited_endpoints),
                     "discovered_sink_ids": list(report.discovered_sink_ids),
                     "total_sink_count": report.total_sink_count,
+                    "active_sink_count": report.active_sink_count,
+                    "suppressed_sink_count": report.suppressed_sink_count,
                     "linked_call_edges": report.linked_call_edges,
                     "agent_runs_count": len(report.agent_runs),
                     "batch_errors": dict(report.batch_errors),

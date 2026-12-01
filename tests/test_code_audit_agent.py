@@ -30,7 +30,7 @@ from wallfacer.agentcore import (
 )
 from wallfacer.cli import main as cli_main
 from wallfacer.collectors import CodeCollector
-from wallfacer.deduction import CodeAuditAgent, WallbreakerDeductionEngine
+from wallfacer.deduction import CodeAuditAgent, WallbreakerDeductionEngine, resolve_workspace_code_roots
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
 from wallfacer.models import (
     ChainStatus,
@@ -42,6 +42,7 @@ from wallfacer.models import (
     RelationType,
     SecurityEdge,
     SecurityNode,
+    WorkspaceConfig,
 )
 from wallfacer.web import WebServerConfig, create_workbench_server
 
@@ -844,6 +845,346 @@ class CodeAuditAndAgentTests(unittest.TestCase):
             self.assertIn("p:code-audit:batch-1", batched.batch_errors)
             self.assertIn("p:code-audit:batch-2", batched.agent_runs)
             self.assertEqual(batched.agent_runs["p:code-audit:batch-2"].final_answer, "Batch 2 completed cleanly.")
+
+    def test_resolve_workspace_code_roots_top_level_and_relative_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as ws_tmp, tempfile.TemporaryDirectory() as ext_tmp:
+            ws_root = Path(ws_tmp)
+            rel_repo = ws_root / "services" / "orders"
+            rel_repo.mkdir(parents=True)
+            ext_repo = Path(ext_tmp) / "shared-payments"
+            ext_repo.mkdir()
+            opt_repo = Path(ext_tmp) / "opt-repo"
+            opt_repo.mkdir()
+            sarif_file = ws_root / "semgrep.sarif.json"
+            sarif_file.write_text('{"runs": []}', encoding="utf-8")
+
+            ws = WorkspaceConfig(
+                project_id="roots-test",
+                name="Roots Test",
+                root_dir=str(ws_root),
+                repo_paths=["services/orders", str(ext_repo)],
+                sources=[
+                    DataSourceConfig(
+                        source_id="sarif",
+                        layer=ControlLayer.CODE,
+                        provider="semgrep",
+                        location="semgrep.sarif.json",
+                        options={"repo_paths": [str(opt_repo)]},
+                    )
+                ],
+            )
+            roots = resolve_workspace_code_roots(ws)
+            self.assertEqual(
+                roots,
+                (
+                    ws_root.resolve(),
+                    rel_repo.resolve(),
+                    ext_repo.resolve(),
+                    opt_repo.resolve(),
+                ),
+            )
+            self.assertNotIn(sarif_file.resolve(), roots)
+
+    def test_cli_audit_runs_alignment_before_risk_prioritization_and_reports_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as ws_tmp, tempfile.TemporaryDirectory() as ext_tmp:
+            ws_root = Path(ws_tmp)
+            ext_repo = Path(ext_tmp) / "ext-orders"
+            ext_repo.mkdir()
+            (ext_repo / "app.py").write_text(
+                "@app.get('/public')\n"
+                "def ep_public(cursor, oid):\n"
+                "    return cursor.execute(f\"SELECT * FROM t WHERE id='{oid}'\")\n\n"
+                "@app.get('/internal')\n"
+                "def ep_internal():\n"
+                "    return 'ok'\n",
+                encoding="utf-8",
+            )
+            (ws_root / "cloud.json").write_text(
+                json.dumps(
+                    {
+                        "network_entries": [{"node_id": "net:pub", "cidr": "0.0.0.0/0"}],
+                        "ingress_routes": [
+                            {
+                                "node_id": "ing:pub",
+                                "path": "/public",
+                                "service": "orders-api",
+                                "public": True,
+                            }
+                        ],
+                        "containers": [
+                            {
+                                "node_id": "ctr:orders",
+                                "name": "orders-ctr",
+                                "service": "orders-api",
+                                "host_id": "host:orders",
+                                "iam_role_id": "iam:orders",
+                            }
+                        ],
+                        "hosts": [{"node_id": "host:orders", "hostname": "orders-1"}],
+                        "iam_roles": [{"node_id": "iam:orders", "name": "OrdersRole"}],
+                        "crown_jewels": [{"node_id": "jewel:db", "name": "OrdersDB"}],
+                        "edges": [
+                            {"source_id": "net:pub", "target_id": "ing:pub", "relation": "EXPOSED_TO"},
+                            {"source_id": "ing:pub", "target_id": "ctr:orders", "relation": "ALLOWS_TRAFFIC"},
+                            {"source_id": "ctr:orders", "target_id": "host:orders", "relation": "DEPLOYED_ON"},
+                            {"source_id": "ctr:orders", "target_id": "iam:orders", "relation": "ASSUMES_ROLE"},
+                            {"source_id": "iam:orders", "target_id": "jewel:db", "relation": "CAN_ACCESS"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (ws_root / "wallfacer.yaml").write_text(
+                json.dumps(
+                    {
+                        "project_id": "cli-align",
+                        "name": "CLI Align",
+                        "repo_paths": [str(ext_repo)],
+                        "sources": [
+                            {
+                                "source_id": "code",
+                                "layer": "code",
+                                "provider": "python-ast",
+                                "location": str(ext_repo),
+                                "options": {"service": "orders-api"},
+                            },
+                            {
+                                "source_id": "cloud",
+                                "layer": "cloud",
+                                "provider": "json",
+                                "location": "cloud.json",
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli_main(["audit", "--workspace", str(ws_root), "--format", "json"])
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            audit = payload["audit"]
+            # Cross-layer alignment must have attached INGRESS_ROUTE -> CODE_ENDPOINT & DEPLOYED_ON first,
+            # giving /public higher risk score than /internal (even lexicographically ep:get:/internal < /public)
+            self.assertEqual(audit["audited_endpoints"][0], "ep:get:/public")
+            self.assertEqual(audit["total_sink_count"], 1)
+            self.assertEqual(audit["active_sink_count"], 1)
+            self.assertEqual(audit["suppressed_sink_count"], 0)
+
+    def test_edr_silent_matches_engine_policy_mode_and_missing_probe_blind_spot(self) -> None:
+        def _build_base_graph() -> SecurityGraph:
+            g = SecurityGraph()
+            g.upsert_node(
+                SecurityNode("ep:svc", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "GET /x", {"service": "svc"}, "p")
+            )
+            g.upsert_node(
+                SecurityNode("ctr:svc", NodeType.CONTAINER, ControlLayer.HOST, "svc", {"service": "svc"}, "p")
+            )
+            g.upsert_node(
+                SecurityNode("host:svc", NodeType.HOST, ControlLayer.HOST, "host", {}, "p")
+            )
+            g.upsert_edge(SecurityEdge("ep:svc", "ctr:svc", RelationType.DEPLOYED_ON, project_id="p"))
+            g.upsert_edge(SecurityEdge("ctr:svc", "host:svc", RelationType.DEPLOYED_ON, project_id="p"))
+            return g
+
+        # 1. Runtime workload with ZERO EDR agents/policies -> highest-risk blind spot (edr_silent=True)
+        g_missing = _build_base_graph()
+        ctx_missing = CodeAuditAgent._build_endpoint_context(
+            g_missing, "p", g_missing.get_node("ep:svc", "p")  # type: ignore[arg-type]
+        )
+        self.assertTrue(ctx_missing["edr_silent"])
+
+        # 2. Online EDR agent + policy_mode="block" -> enforced block (edr_silent=False)
+        g_block = _build_base_graph()
+        g_block.upsert_node(
+            SecurityNode("edr:agent", NodeType.EDR_AGENT, ControlLayer.EDR, "agent", {"agent_status": "online"}, "p")
+        )
+        g_block.upsert_node(
+            SecurityNode("edr:pol", NodeType.EDR_POLICY, ControlLayer.EDR, "pol", {"policy_mode": "block"}, "p")
+        )
+        g_block.upsert_edge(SecurityEdge("host:svc", "edr:agent", RelationType.DETECTED_BY, project_id="p"))
+        g_block.upsert_edge(SecurityEdge("edr:agent", "edr:pol", RelationType.DETECTED_BY, project_id="p"))
+        ctx_block = CodeAuditAgent._build_endpoint_context(
+            g_block, "p", g_block.get_node("ep:svc", "p")  # type: ignore[arg-type]
+        )
+        self.assertFalse(ctx_block["edr_silent"])
+
+        # 3. Online EDR agent + policy_mode="detect_only" -> edr_silent=True
+        g_detect = _build_base_graph()
+        g_detect.upsert_node(
+            SecurityNode("edr:agent", NodeType.EDR_AGENT, ControlLayer.EDR, "agent", {"agent_status": "online"}, "p")
+        )
+        g_detect.upsert_node(
+            SecurityNode("edr:pol", NodeType.EDR_POLICY, ControlLayer.EDR, "pol", {"policy_mode": "detect_only"}, "p")
+        )
+        g_detect.upsert_edge(SecurityEdge("host:svc", "edr:agent", RelationType.DETECTED_BY, project_id="p"))
+        g_detect.upsert_edge(SecurityEdge("edr:agent", "edr:pol", RelationType.DETECTED_BY, project_id="p"))
+        ctx_detect = CodeAuditAgent._build_endpoint_context(
+            g_detect, "p", g_detect.get_node("ep:svc", "p")  # type: ignore[arg-type]
+        )
+        self.assertTrue(ctx_detect["edr_silent"])
+
+        # 4. Offline EDR agent even with block policy -> edr_silent=True
+        g_offline = _build_base_graph()
+        g_offline.upsert_node(
+            SecurityNode("edr:agent", NodeType.EDR_AGENT, ControlLayer.EDR, "agent", {"agent_status": "offline"}, "p")
+        )
+        g_offline.upsert_node(
+            SecurityNode("edr:pol", NodeType.EDR_POLICY, ControlLayer.EDR, "pol", {"policy_mode": "block"}, "p")
+        )
+        g_offline.upsert_edge(SecurityEdge("host:svc", "edr:agent", RelationType.DETECTED_BY, project_id="p"))
+        g_offline.upsert_edge(SecurityEdge("edr:agent", "edr:pol", RelationType.DETECTED_BY, project_id="p"))
+        ctx_offline = CodeAuditAgent._build_endpoint_context(
+            g_offline, "p", g_offline.get_node("ep:svc", "p")  # type: ignore[arg-type]
+        )
+        self.assertTrue(ctx_offline["edr_silent"])
+
+    def test_harness_recovers_malformed_json_and_missing_or_bad_typed_args(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "ok.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+            graph = SecurityGraph()
+            tools = build_code_audit_tools(graph, "p", workspace_root=root)
+
+            llm = ScriptedLLMClient(
+                [
+                    # 1. Malformed truncated JSON string (JSONDecodeError)
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {"id": "c1", "function": {"name": "read_code_context", "arguments": '{"path": "ok.py"'}}
+                        ],
+                        "usage": {"total_tokens": 10},
+                    },
+                    # 2. Missing required argument (KeyError) + wrong integer type (ValueError)
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {"id": "c2", "function": {"name": "read_code_context", "arguments": {}}},
+                            {
+                                "id": "c3",
+                                "function": {
+                                    "name": "read_code_context",
+                                    "arguments": {"path": "ok.py", "start_line": "not-an-int"},
+                                },
+                            },
+                        ],
+                        "usage": {"total_tokens": 10},
+                    },
+                    # 3. Self-corrected valid call resets consecutive error count and succeeds
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "c4",
+                                "function": {
+                                    "name": "read_code_context",
+                                    "arguments": {"path": "ok.py", "start_line": 1, "end_line": 2},
+                                },
+                            }
+                        ],
+                        "usage": {"total_tokens": 10},
+                    },
+                    {"content": "Self-corrected all 3 errors.", "tool_calls": [], "usage": {"total_tokens": 10}},
+                ]
+            )
+            res = AgentHarness(llm, tools, max_consecutive_tool_errors=4).run("sys", "user")
+            self.assertEqual(res.final_answer, "Self-corrected all 3 errors.")
+            self.assertEqual(res.tool_calls_used, 4)
+
+            # Reaching consecutive error cap (3) aborts cleanly with AgentGuardrailError
+            llm_cap = ScriptedLLMClient(
+                [
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {"id": "1", "function": {"name": "read_code_context", "arguments": "{bad"}},
+                            {"id": "2", "function": {"name": "read_code_context", "arguments": {}}},
+                            {
+                                "id": "3",
+                                "function": {
+                                    "name": "read_code_context",
+                                    "arguments": {"path": "ok.py", "start_line": "nan"},
+                                },
+                            },
+                        ],
+                        "usage": {"total_tokens": 10},
+                    }
+                ]
+            )
+            with self.assertRaises(AgentGuardrailError):
+                AgentHarness(llm_cap, tools, max_consecutive_tool_errors=3).run("sys", "user")
+
+    def test_review_ast_finding_file_ownership_and_max_file_bytes_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "orders.py").write_text("x = 1\n", encoding="utf-8")
+            (root / "other.py").write_text("y = 2\n", encoding="utf-8")
+            (root / "small.py").write_text("needle = 'findme'\n", encoding="utf-8")
+            (root / "huge.min.js").write_text("findme " * 100, encoding="utf-8")
+
+            graph = SecurityGraph()
+            graph.upsert_node(
+                SecurityNode(
+                    "sink:orders:1",
+                    NodeType.CODE_SINK,
+                    ControlLayer.CODE,
+                    "exec",
+                    {"file": "orders.py", "line": 1, "vuln_type": "CMD_INJECTION"},
+                    "p",
+                )
+            )
+            session = CodeAuditSessionState()
+            redactor = RegexRedactor()
+
+            # Inspect other.py only, then try to suppress sink:orders:1 with file_path="other.py"
+            ReadCodeContextTool(root, redactor, session=session).execute({"path": "other.py"})
+            review_tool = ReviewAstFindingTool(graph, "p", root, redactor, session=session)
+            with self.assertRaises(ToolInputError):
+                review_tool.execute(
+                    {
+                        "sink_id": "sink:orders:1",
+                        "verdict": "false_positive",
+                        "file_path": "other.py",
+                        "start_line": 1,
+                        "reason": "Cross-file suppression should be rejected",
+                    }
+                )
+            sink_before = graph.get_node("sink:orders:1", "p")
+            assert sink_before is not None
+            self.assertFalse(bool(sink_before.attributes.get("false_positive")))
+
+            # Valid inspection + matching file succeeds, and CodeAuditAgent distinguishes active vs suppressed counts
+            ReadCodeContextTool(root, redactor, session=session).execute({"path": "orders.py"})
+            review_tool.execute(
+                {
+                    "sink_id": "sink:orders:1",
+                    "verdict": "false_positive",
+                    "file_path": "orders.py",
+                    "start_line": 1,
+                    "reason": "Confirmed safe test fixture",
+                }
+            )
+            report = CodeAuditAgent(llm_client=None, workspace_root=root).audit(graph, project_id="p")
+            self.assertEqual(report.total_sink_count, 1)
+            self.assertEqual(report.active_sink_count, 0)
+            self.assertEqual(report.suppressed_sink_count, 1)
+
+            # max_file_bytes guardrail skips huge.min.js in SearchCodeTool/FindCallersTool and blocks Read/Outline
+            search_res = SearchCodeTool(root, redactor, max_file_bytes=200).execute({"pattern": "findme"})
+            self.assertEqual(search_res["skipped_large_files"], 1)
+            self.assertEqual(search_res["count"], 1)
+            self.assertEqual(search_res["matches"][0]["path"], "small.py")
+
+            callers_res = FindCallersTool(root, redactor, max_file_bytes=200).execute({"symbol": "findme"})
+            self.assertEqual(callers_res["count"], 0)
+
+            with self.assertRaises(ToolInputError):
+                ReadCodeContextTool(root, redactor, max_file_bytes=200).execute({"path": "huge.min.js"})
+            with self.assertRaises(ToolInputError):
+                GetFileOutlineTool(root, redactor, max_file_bytes=200).execute({"path": "huge.min.js"})
 
 
 if __name__ == "__main__":

@@ -40,6 +40,25 @@ _SKIP_DIRS = frozenset(
 _OUTLINE_FALLBACK_RE = re.compile(
     r"^\s*(?:export\s+)?(?:async\s+)?(?:function|def|func|class|struct|type)\s+([A-Za-z_][A-Za-z0-9_]*)"
 )
+DEFAULT_MAX_FILE_BYTES: int = 2 * 1024 * 1024
+
+
+def _read_confined_text(path: Path, raw_name: str, max_file_bytes: int) -> str:
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise ToolInputError(f"Unable to stat source file {raw_name!r}: {exc}") from exc
+    if size > max_file_bytes:
+        raise ToolInputError(
+            f"File {raw_name!r} exceeds size limit ({size} > {max_file_bytes} bytes)."
+        )
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, OSError) as exc:
+        raise ToolInputError(f"File {raw_name!r} is binary or unreadable as UTF-8 text: {exc}") from exc
+    if "\x00" in text:
+        raise ToolInputError(f"File {raw_name!r} contains null bytes and appears binary.")
+    return text
 
 
 @dataclass(slots=True)
@@ -48,6 +67,7 @@ class CodeAuditSessionState:
 
     inspected_files: set[Path] = field(default_factory=set)
     ast_cache: dict[Path, tuple[list[str], ast.Module | None]] = field(default_factory=dict)
+    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES
 
     def mark_inspected(self, path: Path) -> None:
         """Record that ``path`` has been read/inspected by an agent tool."""
@@ -57,12 +77,19 @@ class CodeAuditSessionState:
         """Return whether ``path`` has been inspected during this audit session."""
         return path.resolve() in self.inspected_files
 
-    def load_python_ast(self, path: Path) -> tuple[list[str], ast.Module | None] | None:
-        """Load cached text lines and optional parsed AST for ``path``."""
+    def load_python_ast(
+        self,
+        path: Path,
+        max_file_bytes: int | None = None,
+    ) -> tuple[list[str], ast.Module | None] | None:
+        """Load cached text lines and optional parsed AST for ``path`` respecting size limits."""
         resolved = path.resolve()
         if resolved in self.ast_cache:
             return self.ast_cache[resolved]
+        limit = self.max_file_bytes if max_file_bytes is None else max_file_bytes
         try:
+            if resolved.stat().st_size > limit:
+                return None
             text = resolved.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             return None
@@ -412,17 +439,19 @@ class ReadCodeContextTool:
         redactor: Redactor,
         allowed_roots: Sequence[str | Path] | None = None,
         session: CodeAuditSessionState | None = None,
+        max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     ) -> None:
         self._roots = _normalize_roots(workspace_root, allowed_roots)
         self._redactor = redactor
         self._session = session
+        self._max_file_bytes = max(1, max_file_bytes)
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         candidate, matched_root = _resolve_confined_path(self._roots, str(args["path"]))
         if not candidate.is_file():
             raise ToolInputError(f"Source file not found inside workspace: {args['path']!r}")
 
-        lines = candidate.read_text(encoding="utf-8").splitlines()
+        lines = _read_confined_text(candidate, str(args["path"]), self._max_file_bytes).splitlines()
         if not lines:
             start, end = 0, 0
             redacted_snippet = ""
@@ -469,17 +498,28 @@ class GetFileOutlineTool:
         redactor: Redactor,
         allowed_roots: Sequence[str | Path] | None = None,
         session: CodeAuditSessionState | None = None,
+        max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     ) -> None:
         self._roots = _normalize_roots(workspace_root, allowed_roots)
         self._redactor = redactor
         self._session = session or CodeAuditSessionState()
+        self._max_file_bytes = max(1, max_file_bytes)
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         candidate, matched_root = _resolve_confined_path(self._roots, str(args["path"]))
         if not candidate.is_file():
             raise ToolInputError(f"Source file not found inside workspace: {args['path']!r}")
 
-        loaded = self._session.load_python_ast(candidate)
+        try:
+            size = candidate.stat().st_size
+        except OSError as exc:
+            raise ToolInputError(f"Unable to stat source file {args['path']!r}: {exc}") from exc
+        if size > self._max_file_bytes:
+            raise ToolInputError(
+                f"File {args['path']!r} exceeds size limit ({size} > {self._max_file_bytes} bytes)."
+            )
+
+        loaded = self._session.load_python_ast(candidate, max_file_bytes=self._max_file_bytes)
         if loaded is None:
             raise ToolInputError(f"File is binary or unreadable as UTF-8 text: {args['path']!r}")
         lines, tree = loaded
@@ -778,10 +818,12 @@ class SearchCodeTool:
         redactor: Redactor,
         allowed_roots: Sequence[str | Path] | None = None,
         session: CodeAuditSessionState | None = None,
+        max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     ) -> None:
         self._roots = _normalize_roots(workspace_root, allowed_roots)
         self._redactor = redactor
         self._session = session
+        self._max_file_bytes = max(1, max_file_bytes)
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         pattern = str(args["pattern"])
@@ -801,8 +843,12 @@ class SearchCodeTool:
 
         matches: list[dict[str, Any]] = []
         evidences: list[dict[str, str]] = []
+        skipped_large_files = 0
         for fpath, rel in _iter_confined_files(self._roots, subdir=subdir, extensions=extensions):
             try:
+                if fpath.stat().st_size > self._max_file_bytes:
+                    skipped_large_files += 1
+                    continue
                 raw = fpath.read_text(encoding="utf-8")
             except (UnicodeDecodeError, OSError):
                 continue
@@ -830,6 +876,7 @@ class SearchCodeTool:
                     return {
                         "pattern": pattern,
                         "count": len(matches),
+                        "skipped_large_files": skipped_large_files,
                         "matches": matches,
                         "evidences": evidences,
                     }
@@ -839,6 +886,7 @@ class SearchCodeTool:
         return {
             "pattern": pattern,
             "count": len(matches),
+            "skipped_large_files": skipped_large_files,
             "matches": matches,
             "evidences": evidences,
         }
@@ -865,10 +913,12 @@ class FindCallersTool:
         redactor: Redactor,
         allowed_roots: Sequence[str | Path] | None = None,
         session: CodeAuditSessionState | None = None,
+        max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     ) -> None:
         self._roots = _normalize_roots(workspace_root, allowed_roots)
         self._redactor = redactor
         self._session = session or CodeAuditSessionState()
+        self._max_file_bytes = max(1, max_file_bytes)
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         raw_symbol = str(args["symbol"]).strip().removesuffix("()")
@@ -883,7 +933,7 @@ class FindCallersTool:
         evidences: list[dict[str, str]] = []
 
         for fpath, rel in _iter_confined_files(self._roots, subdir=subdir):
-            loaded = self._session.load_python_ast(fpath)
+            loaded = self._session.load_python_ast(fpath, max_file_bytes=self._max_file_bytes)
             if loaded is None:
                 continue
             lines, tree = loaded
@@ -1021,12 +1071,14 @@ class RecordCodeFindingTool:
         redactor: Redactor,
         allowed_roots: Sequence[str | Path] | None = None,
         session: CodeAuditSessionState | None = None,
+        max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     ) -> None:
         self._store = store
         self._project_id = project_id
         self._roots = _normalize_roots(workspace_root, allowed_roots)
         self._redactor = redactor
         self._session = session
+        self._max_file_bytes = max(1, max_file_bytes)
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         candidate, matched_root = _resolve_confined_path(self._roots, str(args["file_path"]))
@@ -1040,7 +1092,7 @@ class RecordCodeFindingTool:
                 "before calling record_code_finding."
             )
 
-        lines = candidate.read_text(encoding="utf-8").splitlines()
+        lines = _read_confined_text(candidate, str(args["file_path"]), self._max_file_bytes).splitlines()
         start_line = int(args["start_line"])
         if start_line < 1 or start_line > len(lines):
             raise ToolInputError(
@@ -1248,12 +1300,14 @@ class ReviewAstFindingTool:
         redactor: Redactor,
         allowed_roots: Sequence[str | Path] | None = None,
         session: CodeAuditSessionState | None = None,
+        max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     ) -> None:
         self._store = store
         self._project_id = project_id
         self._roots = _normalize_roots(workspace_root, allowed_roots)
         self._redactor = redactor
         self._session = session
+        self._max_file_bytes = max(1, max_file_bytes)
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         sink_id = str(args["sink_id"]).strip()
@@ -1286,14 +1340,21 @@ class ReviewAstFindingTool:
                 "before calling review_ast_finding."
             )
 
-        lines = candidate.read_text(encoding="utf-8").splitlines()
+        rel_path = _display_path(candidate, matched_root, self._roots[0])
+        sink_file = str(sink_node.attributes.get("file") or "").strip()
+        if sink_file and not (
+            _paths_match(rel_path, sink_file) or _paths_match(str(candidate), sink_file)
+        ):
+            raise ToolInputError(
+                f"file_path {rel_path!r} does not match target CODE_SINK '{sink_id}' file {sink_file!r}."
+            )
+
+        lines = _read_confined_text(candidate, str(args["file_path"]), self._max_file_bytes).splitlines()
         start_line = int(args["start_line"])
         if start_line < 1 or start_line > len(lines):
             raise ToolInputError(
                 f"start_line {start_line} out of range (1..{len(lines)}) for {args['file_path']!r}."
             )
-
-        rel_path = _display_path(candidate, matched_root, self._roots[0])
         updated_attrs = dict(sink_node.attributes)
         updated_attrs["review_status"] = verdict
         updated_attrs["review_reason"] = reason
@@ -1373,10 +1434,11 @@ def build_wallbreaker_tools(
     redactor: Redactor | None = None,
     allowed_roots: Sequence[str | Path] | None = None,
     session: CodeAuditSessionState | None = None,
+    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
 ) -> list[AgentTool]:
     """Build the standard 11 controlled Wallbreaker tools for a workspace."""
     active_redactor = redactor if redactor is not None else RegexRedactor()
-    active_session = session if session is not None else CodeAuditSessionState()
+    active_session = session if session is not None else CodeAuditSessionState(max_file_bytes=max_file_bytes)
     return [
         QueryGraphTool(store, project_id, active_redactor),
         GetBackwardPathsTool(store, project_id),
@@ -1387,24 +1449,28 @@ def build_wallbreaker_tools(
             active_redactor,
             allowed_roots=allowed_roots,
             session=active_session,
+            max_file_bytes=max_file_bytes,
         ),
         SearchCodeTool(
             workspace_root,
             active_redactor,
             allowed_roots=allowed_roots,
             session=active_session,
+            max_file_bytes=max_file_bytes,
         ),
         ReadCodeContextTool(
             workspace_root,
             active_redactor,
             allowed_roots=allowed_roots,
             session=active_session,
+            max_file_bytes=max_file_bytes,
         ),
         FindCallersTool(
             workspace_root,
             active_redactor,
             allowed_roots=allowed_roots,
             session=active_session,
+            max_file_bytes=max_file_bytes,
         ),
         InspectWafRulesTool(store, project_id, active_redactor),
         ReplayInSandboxTool(store, project_id, sandbox),
@@ -1419,10 +1485,11 @@ def build_code_audit_tools(
     redactor: Redactor | None = None,
     allowed_roots: Sequence[str | Path] | None = None,
     session: CodeAuditSessionState | None = None,
+    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
 ) -> list[AgentTool]:
     """Build the 9 controlled source-code audit tools for a local workspace."""
     active_redactor = redactor if redactor is not None else RegexRedactor()
-    active_session = session if session is not None else CodeAuditSessionState()
+    active_session = session if session is not None else CodeAuditSessionState(max_file_bytes=max_file_bytes)
     return [
         ListWorkspaceFilesTool(workspace_root, allowed_roots=allowed_roots),
         GetFileOutlineTool(
@@ -1430,24 +1497,28 @@ def build_code_audit_tools(
             active_redactor,
             allowed_roots=allowed_roots,
             session=active_session,
+            max_file_bytes=max_file_bytes,
         ),
         SearchCodeTool(
             workspace_root,
             active_redactor,
             allowed_roots=allowed_roots,
             session=active_session,
+            max_file_bytes=max_file_bytes,
         ),
         ReadCodeContextTool(
             workspace_root,
             active_redactor,
             allowed_roots=allowed_roots,
             session=active_session,
+            max_file_bytes=max_file_bytes,
         ),
         FindCallersTool(
             workspace_root,
             active_redactor,
             allowed_roots=allowed_roots,
             session=active_session,
+            max_file_bytes=max_file_bytes,
         ),
         QueryGraphTool(store, project_id, active_redactor),
         GetBackwardPathsTool(store, project_id),
@@ -1458,6 +1529,7 @@ def build_code_audit_tools(
             active_redactor,
             allowed_roots=allowed_roots,
             session=active_session,
+            max_file_bytes=max_file_bytes,
         ),
         ReviewAstFindingTool(
             store,
@@ -1466,6 +1538,7 @@ def build_code_audit_tools(
             active_redactor,
             allowed_roots=allowed_roots,
             session=active_session,
+            max_file_bytes=max_file_bytes,
         ),
     ]
 
