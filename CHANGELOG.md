@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added controlled workspace code-audit tools (`ListWorkspaceFilesTool`, `SearchCodeTool`, `FindCallersTool`, `RecordCodeFindingTool`, and `build_code_audit_tools`) with `.env*` secret blocking, redaction, and verified file/line guardrails.
 - Added bounded local `CodeAuditAgent` (`src/wallfacer/deduction/code_audit.py`), CLI `audit` subcommand & `run --audit-code`, and Web workbench `POST /api/workspaces/{project_id}/audit`.
 
+### Changed
+- Updated `docs/ARCHITECTURE.md` and `docs/PRD.md` to `v0.3`, establishing full multi-turn autonomous capability parity between `CodeAuditAgent` and `ConfigReconAgent` (configuration reconnaissance & cross-layer graph integration) under the unified Graph-as-Blackboard collaboration model.
+
 ## [0.2.0] - 2026-12-01
 
 ### Added
