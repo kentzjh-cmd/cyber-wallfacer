@@ -22,7 +22,7 @@ from wallfacer.agentcore import (
 from wallfacer.agentcore.tools import DEFAULT_MAX_FILE_BYTES
 from wallfacer.graph import GraphStore
 from wallfacer.graph.aligner import DeterministicEntityAligner, find_unaligned_nodes
-from wallfacer.models import NodeType, RelationType, SecurityEdge, SecurityNode, WorkspaceConfig
+from wallfacer.models import NodeType, RelationType, SecurityEdge, WorkspaceConfig
 
 _CONFIG_RECON_SYSTEM_PROMPT = (
     "You are Cyber Wallfacer's blue-team configuration & infrastructure reconnaissance agent. "
