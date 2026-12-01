@@ -967,27 +967,27 @@ class AsyncCollaborationCoordinator:
             avail = self.budget.max_concurrent_verifications - len(verifier_futures)
             if avail > 0:
                 for task in blackboard.pop_next_pending_tasks(avail):
-                    chain = blackboard.get_chain(task.chain_id)
-                    if chain is None:
+                    queued_chain = blackboard.get_chain(task.chain_id)
+                    if queued_chain is None:
                         continue
                     chain_snapshot = AttackChain(
-                        chain_id=chain.chain_id,
-                        target_node_id=chain.target_node_id,
-                        path_node_ids=list(chain.path_node_ids),
-                        gates=list(chain.gates),
-                        status=chain.status,
-                        remediations=list(chain.remediations),
-                        project_id=chain.project_id,
-                        anchor_node_id=chain.anchor_node_id,
-                        exploit_hypothesis=chain.exploit_hypothesis,
-                        blast_radius_node_ids=list(chain.blast_radius_node_ids),
-                        verification_level=chain.verification_level,
-                        closure_evidences=list(chain.closure_evidences),
+                        chain_id=queued_chain.chain_id,
+                        target_node_id=queued_chain.target_node_id,
+                        path_node_ids=list(queued_chain.path_node_ids),
+                        gates=list(queued_chain.gates),
+                        status=queued_chain.status,
+                        remediations=list(queued_chain.remediations),
+                        project_id=queued_chain.project_id,
+                        anchor_node_id=queued_chain.anchor_node_id,
+                        exploit_hypothesis=queued_chain.exploit_hypothesis,
+                        blast_radius_node_ids=list(queued_chain.blast_radius_node_ids),
+                        verification_level=queued_chain.verification_level,
+                        closure_evidences=list(queued_chain.closure_evidences),
                     )
-                    fut = asyncio.create_task(
+                    ver_fut = asyncio.create_task(
                         asyncio.to_thread(executor.execute_task, chain_snapshot, task)
                     )
-                    verifier_futures[fut] = task
+                    verifier_futures[ver_fut] = task
 
             if strategist is not None and strategist_future is None and pending_observations:
                 batch_obs = list(pending_observations)
@@ -1028,12 +1028,13 @@ class AsyncCollaborationCoordinator:
                 )
                 break
 
-            for fut in done:
-                if strategist_future is not None and fut is strategist_future:
+            for done_fut in done:
+                if strategist_future is not None and done_fut is strategist_future:
+                    completed_strat_fut = strategist_future
                     strategist_future = None
                     run_key = f"strategist:react:{strategist_turn_idx}"
                     try:
-                        agent_runs[run_key] = fut.result()
+                        agent_runs[run_key] = completed_strat_fut.result()
                     except AgentGuardrailError as exc:
                         errors.append(f"{run_key}: {exc}")
 
@@ -1042,19 +1043,19 @@ class AsyncCollaborationCoordinator:
                         if deferred_obs is None:
                             continue
                         cid, gid = gate_key
-                        chain = blackboard.get_chain(cid)
-                        if chain is not None and not chain.is_blocked:
+                        reacted_chain = blackboard.get_chain(cid)
+                        if reacted_chain is not None and not reacted_chain.is_blocked:
                             if not blackboard.has_active_tasks_for_gate(cid, gid):
                                 deferred_blocked_obs.pop(gate_key, None)
                                 _finalize_blocked_observation(deferred_obs)
                         else:
                             deferred_blocked_obs.pop(gate_key, None)
                     active_reaction_gates.clear()
-                elif fut in verifier_futures:
-                    task = verifier_futures.pop(fut)
-                    if fut.cancelled() or blackboard.is_task_cancelled(task.task_id):
+                elif done_fut in verifier_futures:
+                    task = verifier_futures.pop(done_fut)
+                    if done_fut.cancelled() or blackboard.is_task_cancelled(task.task_id):
                         continue
-                    obs = fut.result()
+                    obs: ExecutionObservation = done_fut.result()
                     if not blackboard.record_observation(obs):
                         continue
                     gate_key = (obs.chain_id, obs.gate_id)
