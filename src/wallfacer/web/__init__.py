@@ -24,6 +24,8 @@ WEB_API_ROUTES: tuple[tuple[str, str, str], ...] = (
     ("POST", "/api/workspaces/{project_id}/deduce", "Trigger P1->P2->P3 Wallbreaker deduction"),
     ("POST", "/api/workspaces/{project_id}/verify", "Trigger dual-container sandbox verification"),
     ("POST", "/api/workspaces/{project_id}/close", "Plan remediations and run sandbox proof-of-closure"),
+    ("POST", "/api/workspaces/{project_id}/edges/override", "Apply manual cross-layer edge override"),
+    ("GET", "/api/workspaces/{project_id}/sarif", "Export deduced attack chains in SARIF 2.1.0 format"),
 )
 
 
