@@ -30,7 +30,7 @@ class AgentRunResult:
     audit_log: tuple[ToolCallRecord, ...]
 
 
-def _parse_tool_call(raw_call: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
+def _extract_tool_call_header(raw_call: dict[str, Any]) -> tuple[str, str, Any]:
     call_id = str(raw_call.get("id") or "call")
     fn = raw_call.get("function")
     if isinstance(fn, dict):
@@ -39,17 +39,23 @@ def _parse_tool_call(raw_call: dict[str, Any]) -> tuple[str, str, dict[str, Any]
     else:
         name = str(raw_call.get("name") or "")
         raw_args = raw_call.get("arguments", {})
+    return call_id, name, raw_args
 
+
+def _parse_tool_args(name: str, raw_args: Any) -> dict[str, Any]:
     if isinstance(raw_args, str):
-        args = json.loads(raw_args) if raw_args.strip() else {}
+        try:
+            args = json.loads(raw_args) if raw_args.strip() else {}
+        except json.JSONDecodeError as exc:
+            raise ToolInputError(f"Malformed JSON arguments for tool '{name}': {exc}") from exc
     elif isinstance(raw_args, dict):
         args = dict(raw_args)
     else:
-        raise AgentGuardrailError(f"Invalid tool arguments type for '{name}': {type(raw_args)!r}")
+        raise ToolInputError(f"Invalid tool arguments type for '{name}': {type(raw_args)!r}")
 
     if not isinstance(args, dict):
-        raise AgentGuardrailError(f"Tool '{name}' arguments must decode to an object.")
-    return call_id, name, args
+        raise ToolInputError(f"Tool '{name}' arguments must decode to an object.")
+    return args
 
 
 def _tool_schema(tool: AgentTool) -> dict[str, Any]:
@@ -127,23 +133,28 @@ class AgentHarness:
                         f"Agent tool-call budget exceeded: {tool_calls_used} > {self.budget.max_tool_calls}."
                     )
 
-                call_id, tool_name, args = _parse_tool_call(raw_call)
+                call_id, tool_name, raw_args = _extract_tool_call_header(raw_call)
                 tool = self._tools.get(tool_name)
                 if tool is None:
                     raise AgentGuardrailError(f"Unknown or unauthorized Wallbreaker tool: {tool_name!r}")
 
-                sanitized_args = self.redactor.redact_mapping(args)
+                sanitized_args: dict[str, Any] = {
+                    "raw_arguments": self.redactor.redact_text(str(raw_args)[:200])
+                }
                 try:
+                    parsed_args = _parse_tool_args(tool_name, raw_args)
+                    sanitized_args = self.redactor.redact_mapping(parsed_args)
                     raw_output = tool.execute(sanitized_args)
-                except ToolInputError as exc:
+                except (ToolInputError, KeyError, TypeError, ValueError) as exc:
                     consecutive_tool_errors += 1
+                    err_detail = f"Missing required argument: {exc}" if isinstance(exc, KeyError) else str(exc)
                     if consecutive_tool_errors >= self.max_consecutive_tool_errors:
                         raise AgentGuardrailError(
                             f"Consecutive recoverable tool errors reached limit "
-                            f"({consecutive_tool_errors}): {exc}"
+                            f"({consecutive_tool_errors}): {err_detail}"
                         ) from exc
                     redacted_output = self.redactor.redact_mapping(
-                        {"error": str(exc), "recoverable": True}
+                        {"error": err_detail, "recoverable": True}
                     )
                     ev_count = 0
                 else:

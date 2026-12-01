@@ -38,22 +38,34 @@ def _normalize_target(path_str: str) -> str:
 
 
 def resolve_workspace_code_roots(ws: WorkspaceConfig) -> tuple[Path, ...]:
-    """Collect ``ws.root_dir`` plus any configured external ``ControlLayer.CODE`` repo directories."""
-    roots: list[Path] = [Path(ws.root_dir).resolve()]
-    seen: set[Path] = {roots[0]}
+    """Collect ``ws.root_dir`` plus top-level and source ``ControlLayer.CODE`` repo directories."""
+    root_dir = Path(ws.root_dir).resolve()
+    roots: list[Path] = [root_dir]
+    seen: set[Path] = {root_dir}
+
+    def _resolve_root(raw: str) -> Path:
+        candidate = Path(raw)
+        return candidate.resolve() if candidate.is_absolute() else (root_dir / candidate).resolve()
+
+    def _add_candidate(raw: str, require_dir: bool = False) -> None:
+        resolved = _resolve_root(raw)
+        valid = resolved.is_dir() if require_dir else resolved.exists()
+        if valid and resolved not in seen:
+            seen.add(resolved)
+            roots.append(resolved)
+
+    for raw in ws.repo_paths:
+        if raw and str(raw).strip():
+            _add_candidate(str(raw).strip())
+
     for src in ws.sources:
         if src.layer != ControlLayer.CODE:
             continue
-        candidates: list[str] = [str(p) for p in src.options.get("repo_paths", []) if p]
-        if src.location:
-            loc_path = Path(src.location)
-            if loc_path.is_dir():
-                candidates.append(str(loc_path))
-        for raw in candidates:
-            resolved = Path(raw).resolve()
-            if resolved.exists() and resolved not in seen:
-                seen.add(resolved)
-                roots.append(resolved)
+        for raw in src.options.get("repo_paths", []):
+            if raw and str(raw).strip():
+                _add_candidate(str(raw).strip())
+        if src.location and str(src.location).strip():
+            _add_candidate(str(src.location).strip(), require_dir=True)
     return tuple(roots)
 
 
@@ -68,6 +80,8 @@ class CodeAuditReport:
     linked_call_edges: int
     agent_runs: dict[str, AgentRunResult] = field(default_factory=dict)
     batch_errors: dict[str, str] = field(default_factory=dict)
+    active_sink_count: int = 0
+    suppressed_sink_count: int = 0
 
 
 class CodeAuditAgent:
@@ -195,8 +209,11 @@ class CodeAuditAgent:
                     batch_errors[batch_key] = redactor.redact_text(str(exc))
 
         final_nodes = store.list_nodes(project_id=project_id)
-        after_sink_ids = {n.node_id for n in final_nodes if n.node_type == NodeType.CODE_SINK}
+        final_sinks = [n for n in final_nodes if n.node_type == NodeType.CODE_SINK]
+        after_sink_ids = {n.node_id for n in final_sinks}
         discovered_sink_ids = tuple(sorted(after_sink_ids - before_sink_ids))
+        suppressed_sink_count = sum(1 for n in final_sinks if n.attributes.get("false_positive"))
+        active_sink_count = len(after_sink_ids) - suppressed_sink_count
 
         linked_call_edges = 0
         for ep in matched_eps:
@@ -217,7 +234,14 @@ class CodeAuditAgent:
             linked_call_edges=linked_call_edges,
             agent_runs=agent_runs,
             batch_errors=batch_errors,
+            active_sink_count=active_sink_count,
+            suppressed_sink_count=suppressed_sink_count,
         )
+
+    @staticmethod
+    def _is_blocking_edr_policy(pol: SecurityNode) -> bool:
+        mode = str(pol.attributes.get("policy_mode") or pol.attributes.get("mode") or "").strip().lower()
+        return mode == "block"
 
     @staticmethod
     def _build_endpoint_context(
@@ -255,11 +279,31 @@ class CodeAuditAgent:
         )
         reaches_crown_jewel = any(n.node_type == NodeType.CROWN_JEWEL for n in blast)
         iam_roles = [n.node_id for n in blast if n.node_type == NodeType.IAM_ROLE]
-        edr_silent = any(
-            n.node_type == NodeType.EDR_POLICY
-            and str(n.attributes.get("mode", "")).lower() != "block"
-            for n in blast
-        )
+
+        has_runtime = any(n.node_type in (NodeType.HOST, NodeType.CONTAINER) for n in blast)
+        edr_agents = [n for n in blast if n.node_type == NodeType.EDR_AGENT]
+        edr_policies = [n for n in blast if n.node_type == NodeType.EDR_POLICY]
+
+        has_blocking_edr = False
+        if edr_agents:
+            for agent in edr_agents:
+                status = str(agent.attributes.get("agent_status", "online")).strip().lower()
+                if status != "online":
+                    continue
+                for edge in store.outgoing(agent.node_id, project_id=project_id):
+                    rel = edge.relation.value if isinstance(edge.relation, RelationType) else str(edge.relation)
+                    if rel != RelationType.DETECTED_BY.value:
+                        continue
+                    pol = store.get_node(edge.target_id, project_id=project_id)
+                    if pol is not None and CodeAuditAgent._is_blocking_edr_policy(pol):
+                        has_blocking_edr = True
+                        break
+                if has_blocking_edr:
+                    break
+        elif edr_policies:
+            has_blocking_edr = any(CodeAuditAgent._is_blocking_edr_policy(pol) for pol in edr_policies)
+
+        edr_silent = (has_runtime or bool(edr_agents) or bool(edr_policies)) and not has_blocking_edr
 
         risk_score = 0
         if external_exposure:
