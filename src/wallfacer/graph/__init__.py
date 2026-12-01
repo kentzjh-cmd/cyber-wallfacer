@@ -232,10 +232,17 @@ class SecurityGraph:
 
 
 from wallfacer.graph.aligner import DeterministicEntityAligner, find_unaligned_nodes  # noqa: E402
+from wallfacer.graph.config_recon import (  # noqa: E402
+    ConfigReconAgent,
+    ConfigReconReport,
+    resolve_workspace_config_roots,
+)
 from wallfacer.graph.llm_aligner import LLMEntityAligner, apply_manual_override  # noqa: E402
 from wallfacer.graph.neo4j_store import Neo4jGraphStore  # noqa: E402
 
 __all__ = [
+    "ConfigReconAgent",
+    "ConfigReconReport",
     "DeterministicEntityAligner",
     "EntityAligner",
     "GraphStore",
@@ -244,4 +251,5 @@ __all__ = [
     "SecurityGraph",
     "apply_manual_override",
     "find_unaligned_nodes",
+    "resolve_workspace_config_roots",
 ]

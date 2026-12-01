@@ -1,0 +1,367 @@
+"""Multi-turn autonomous configuration reconnaissance and cross-layer graph integration."""
+
+from __future__ import annotations
+
+import copy
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from wallfacer.agentcore import (
+    AgentBudget,
+    AgentGuardrailError,
+    AgentHarness,
+    AgentRunResult,
+    CodeAuditSessionState,
+    LLMClient,
+    RegexRedactor,
+    build_config_recon_tools,
+)
+from wallfacer.agentcore.tools import DEFAULT_MAX_FILE_BYTES
+from wallfacer.graph import GraphStore
+from wallfacer.graph.aligner import DeterministicEntityAligner, find_unaligned_nodes
+from wallfacer.models import NodeType, RelationType, SecurityEdge, SecurityNode, WorkspaceConfig
+
+_CONFIG_RECON_SYSTEM_PROMPT = (
+    "You are Cyber Wallfacer's blue-team configuration & infrastructure reconnaissance agent. "
+    "Use list_workspace_files, inspect_config_section, find_config_references, search_code, "
+    "read_code_context, query_graph, get_blast_radius, and inspect_waf_rules to verify how "
+    "Ingress/Nginx/Envoy rewrite rules, Compose/Helm/Dockerfile deployments, Terraform variables, "
+    "IAM trust/resource policies, baseline controls, EDR exclusions, and WAF policies bind together. "
+    "You MUST inspect a workspace config/source file first before calling record_alignment_edge "
+    "(with verified file_path and line range connecting existing nodes) or record_config_finding "
+    "(to record or enrich infrastructure/WAF/EDR/IAM entities with disk evidence)."
+)
+
+
+def _normalize_target(path_str: str) -> str:
+    return path_str.strip().removeprefix("./").replace("\\", "/")
+
+
+def _edge_rel_name(edge: SecurityEdge) -> str:
+    return edge.relation.value if isinstance(edge.relation, RelationType) else str(edge.relation)
+
+
+def resolve_workspace_config_roots(ws: WorkspaceConfig) -> tuple[Path, ...]:
+    """Collect ``ws.root_dir``, configured repos, and source configuration directories."""
+    root_dir = Path(ws.root_dir).resolve()
+    roots: list[Path] = [root_dir]
+    seen: set[Path] = {root_dir}
+
+    def _resolve_path(raw: str) -> Path:
+        candidate = Path(raw)
+        return candidate.resolve() if candidate.is_absolute() else (root_dir / candidate).resolve()
+
+    def _add_dir(path: Path) -> None:
+        if path.exists() and path.is_dir() and path not in seen:
+            seen.add(path)
+            roots.append(path)
+
+    for raw in ws.repo_paths:
+        if raw and str(raw).strip():
+            _add_dir(_resolve_path(str(raw).strip()))
+
+    for src in ws.sources:
+        for raw in src.options.get("repo_paths", []):
+            if raw and str(raw).strip():
+                _add_dir(_resolve_path(str(raw).strip()))
+        if src.location and str(src.location).strip():
+            resolved = _resolve_path(str(src.location).strip())
+            if resolved.is_dir():
+                _add_dir(resolved)
+            elif resolved.is_file():
+                if not any(resolved.is_relative_to(existing) for existing in seen):
+                    _add_dir(resolved.parent)
+
+    return tuple(roots)
+
+
+@dataclass(frozen=True, slots=True)
+class ConfigReconReport:
+    """Summary of deterministic alignment and optional batched ConfigReconAgent exploration."""
+
+    project_id: str
+    inspected_targets: tuple[str, ...]
+    unaligned_before: tuple[str, ...]
+    unaligned_after: tuple[str, ...]
+    created_edges: tuple[SecurityEdge, ...]
+    discovered_node_ids: tuple[str, ...]
+    enriched_node_ids: tuple[str, ...]
+    agent_runs: dict[str, AgentRunResult] = field(default_factory=dict)
+    batch_errors: dict[str, str] = field(default_factory=dict)
+
+
+class ConfigReconAgent:
+    """Autonomous multi-turn configuration reconnaissance and cross-layer entity integrator."""
+
+    def __init__(
+        self,
+        llm_client: LLMClient | None = None,
+        workspace_root: str | Path = ".",
+        budget: AgentBudget | None = None,
+        allowed_roots: Sequence[str | Path] | None = None,
+        batch_size: int = 4,
+        max_batches: int = 8,
+        run_deterministic: bool = True,
+        max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    ) -> None:
+        self.llm_client = llm_client
+        self.workspace_root = Path(workspace_root)
+        self.budget = budget
+        self.allowed_roots = tuple(allowed_roots) if allowed_roots is not None else ()
+        self.batch_size = max(1, batch_size)
+        self.max_batches = max(1, max_batches)
+        self.run_deterministic = run_deterministic
+        self.max_file_bytes = max(1, max_file_bytes)
+
+    def recon(
+        self,
+        store: GraphStore,
+        project_id: str = "default",
+        target_files: Sequence[str] | None = None,
+    ) -> ConfigReconReport:
+        """Analyze unaligned/gap entities and optionally run batched ConfigReconAgent sessions."""
+        unaligned_before = tuple(find_unaligned_nodes(store, project_id=project_id))
+        before_nodes = {
+            n.node_id: copy.deepcopy(n.attributes)
+            for n in store.list_nodes(project_id=project_id)
+        }
+        before_edge_sigs = self._snapshot_edges(store, project_id=project_id)
+
+        if self.run_deterministic:
+            DeterministicEntityAligner().align(store, project_id=project_id)
+
+        normalized_targets = tuple(_normalize_target(t) for t in (target_files or ()) if t.strip())
+        scored_targets = self._build_recon_targets(store, project_id, normalized_targets)
+        inspected_targets = tuple(str(item["node_id"]) for item in scored_targets)
+
+        agent_runs: dict[str, AgentRunResult] = {}
+        batch_errors: dict[str, str] = {}
+
+        if self.llm_client is not None:
+            batches: list[list[dict[str, Any]]] = []
+            if scored_targets:
+                batches = [
+                    scored_targets[idx : idx + self.batch_size]
+                    for idx in range(0, len(scored_targets), self.batch_size)
+                ][: self.max_batches]
+            elif normalized_targets:
+                batches = [[]]
+
+            if batches:
+                redactor = RegexRedactor()
+                session = CodeAuditSessionState(max_file_bytes=self.max_file_bytes)
+                tools = build_config_recon_tools(
+                    store=store,
+                    project_id=project_id,
+                    workspace_root=self.workspace_root,
+                    redactor=redactor,
+                    allowed_roots=self.allowed_roots,
+                    session=session,
+                    max_file_bytes=self.max_file_bytes,
+                )
+                candidate_catalog = [
+                    {
+                        "node_id": n.node_id,
+                        "node_type": n.node_type.value,
+                        "layer": n.layer.value,
+                        "name": redactor.redact_text(n.name),
+                        "service": n.attributes.get("service", ""),
+                        "path": n.attributes.get("path", n.attributes.get("path_prefix", "")),
+                        "host": n.attributes.get("host", ""),
+                        "image": n.attributes.get("image", ""),
+                    }
+                    for n in sorted(store.list_nodes(project_id=project_id), key=lambda item: item.node_id)
+                ]
+                mid_node_ids = {n.node_id for n in store.list_nodes(project_id=project_id)}
+                mid_attrs = {
+                    n.node_id: copy.deepcopy(n.attributes)
+                    for n in store.list_nodes(project_id=project_id)
+                }
+
+                for batch_idx, batch_targets in enumerate(batches, start=1):
+                    batch_key = (
+                        f"{project_id}:config-recon"
+                        if len(batches) == 1
+                        else f"{project_id}:config-recon:batch-{batch_idx}"
+                    )
+                    harness = AgentHarness(
+                        llm_client=self.llm_client,
+                        tools=tools,
+                        redactor=redactor,
+                        budget=self.budget,
+                    )
+                    payload = {
+                        "project_id": project_id,
+                        "batch_index": batch_idx,
+                        "total_batches": len(batches),
+                        "target_files": list(normalized_targets),
+                        "prioritized_targets": batch_targets,
+                        "candidate_nodes": candidate_catalog,
+                    }
+                    user_prompt = (
+                        "Inspect configuration/IaC files for this prioritized batch of unaligned or "
+                        "cross-layer gap nodes in the project workspace. Read matching config sections "
+                        "first, verify cross-file references, then persist evidence-backed cross-layer "
+                        "edges (record_alignment_edge) or config findings (record_config_finding):\n"
+                        + json.dumps(redactor.redact_mapping(payload), ensure_ascii=False)
+                    )
+                    try:
+                        agent_runs[batch_key] = harness.run(_CONFIG_RECON_SYSTEM_PROMPT, user_prompt)
+                    except AgentGuardrailError as exc:
+                        batch_errors[batch_key] = redactor.redact_text(str(exc))
+
+                post_nodes = store.list_nodes(project_id=project_id)
+                has_graph_node_updates = any(
+                    n.node_id not in mid_node_ids or n.attributes != mid_attrs.get(n.node_id)
+                    for n in post_nodes
+                )
+                if has_graph_node_updates and self.run_deterministic:
+                    DeterministicEntityAligner().align(store, project_id=project_id)
+
+        after_nodes = {
+            n.node_id: n.attributes
+            for n in store.list_nodes(project_id=project_id)
+        }
+        discovered_node_ids = tuple(sorted(set(after_nodes) - set(before_nodes)))
+        enriched_node_ids = tuple(
+            sorted(
+                nid
+                for nid in (set(after_nodes) & set(before_nodes))
+                if after_nodes[nid] != before_nodes[nid]
+            )
+        )
+
+        created_edges = self._diff_edges(store, project_id, before_edge_sigs)
+        unaligned_after = tuple(find_unaligned_nodes(store, project_id=project_id))
+
+        return ConfigReconReport(
+            project_id=project_id,
+            inspected_targets=inspected_targets,
+            unaligned_before=unaligned_before,
+            unaligned_after=unaligned_after,
+            created_edges=created_edges,
+            discovered_node_ids=discovered_node_ids,
+            enriched_node_ids=enriched_node_ids,
+            agent_runs=agent_runs,
+            batch_errors=batch_errors,
+        )
+
+    def align(self, store: GraphStore, project_id: str = "default") -> list[SecurityEdge]:
+        """Implement ``EntityAligner`` protocol returning newly created or enriched edges."""
+        return list(self.recon(store, project_id=project_id).created_edges)
+
+    @staticmethod
+    def _snapshot_edges(
+        store: GraphStore,
+        project_id: str,
+    ) -> dict[tuple[str, str, str], tuple[str, float, int]]:
+        sigs: dict[tuple[str, str, str], tuple[str, float, int]] = {}
+        for node in store.list_nodes(project_id=project_id):
+            for edge in store.outgoing(node.node_id, project_id=project_id):
+                key = (edge.source_id, edge.target_id, _edge_rel_name(edge))
+                sigs[key] = (edge.origin.value, edge.confidence, len(edge.evidence))
+        return sigs
+
+    @staticmethod
+    def _diff_edges(
+        store: GraphStore,
+        project_id: str,
+        before_sigs: dict[tuple[str, str, str], tuple[str, float, int]],
+    ) -> tuple[SecurityEdge, ...]:
+        created: list[SecurityEdge] = []
+        for node in sorted(store.list_nodes(project_id=project_id), key=lambda item: item.node_id):
+            for edge in store.outgoing(node.node_id, project_id=project_id):
+                key = (edge.source_id, edge.target_id, _edge_rel_name(edge))
+                sig = (edge.origin.value, edge.confidence, len(edge.evidence))
+                if key not in before_sigs or before_sigs[key] != sig:
+                    created.append(edge)
+        return tuple(created)
+
+    @staticmethod
+    def _build_recon_targets(
+        store: GraphStore,
+        project_id: str,
+        normalized_targets: tuple[str, ...],
+    ) -> list[dict[str, Any]]:
+        nodes = sorted(store.list_nodes(project_id=project_id), key=lambda item: item.node_id)
+        isolated_ids = set(find_unaligned_nodes(store, project_id=project_id))
+
+        candidates: list[dict[str, Any]] = []
+        for node in nodes:
+            if normalized_targets:
+                node_file = _normalize_target(str(node.attributes.get("file") or ""))
+                if not node_file or not any(
+                    node_file == t or node_file.endswith("/" + t) or t.endswith("/" + node_file)
+                    for t in normalized_targets
+                ):
+                    continue
+
+            incoming = store.incoming(node.node_id, project_id=project_id)
+            outgoing = store.outgoing(node.node_id, project_id=project_id)
+            in_rels = {_edge_rel_name(e) for e in incoming}
+            out_rels = {_edge_rel_name(e) for e in outgoing}
+
+            gap_reasons: list[str] = []
+            score = 0
+            if node.node_id in isolated_ids:
+                gap_reasons.append("isolated_unaligned_node")
+                score += 45
+
+            if node.node_type == NodeType.INGRESS_ROUTE and RelationType.EXPOSES.value not in out_rels:
+                gap_reasons.append("ingress_missing_exposes_endpoint")
+                score += 40
+            elif node.node_type == NodeType.CODE_ENDPOINT and (
+                RelationType.EXPOSES.value not in in_rels
+                or RelationType.DEPLOYED_ON.value not in out_rels
+            ):
+                gap_reasons.append("endpoint_missing_ingress_or_runtime_binding")
+                score += 35
+            elif node.node_type in (NodeType.CONTAINER, NodeType.HOST) and (
+                (
+                    RelationType.MONITORED_BY.value not in out_rels
+                    and RelationType.DETECTED_BY.value not in out_rels
+                )
+                or (
+                    RelationType.ASSUMES_ROLE.value not in out_rels
+                    and RelationType.HAS_BASELINE.value not in out_rels
+                )
+            ):
+                gap_reasons.append("runtime_missing_edr_iam_or_baseline")
+                score += 30
+            elif node.node_type == NodeType.WAF_POLICY and RelationType.PROTECTED_BY.value not in out_rels:
+                gap_reasons.append("waf_policy_unattached_to_ingress")
+                score += 25
+            elif node.node_type == NodeType.IAM_ROLE and (
+                RelationType.ASSUMES_ROLE.value not in in_rels
+                or RelationType.CAN_ACCESS.value not in out_rels
+            ):
+                gap_reasons.append("iam_role_missing_workload_or_resource_link")
+                score += 25
+            elif node.node_type == NodeType.CROWN_JEWEL and not incoming:
+                gap_reasons.append("crown_jewel_unreachable_from_graph")
+                score += 25
+
+            if not gap_reasons:
+                continue
+
+            candidates.append(
+                {
+                    "node_id": node.node_id,
+                    "node_type": node.node_type.value,
+                    "layer": node.layer.value,
+                    "name": node.name,
+                    "file": node.attributes.get("file", ""),
+                    "service": node.attributes.get("service", ""),
+                    "gap_reasons": gap_reasons,
+                    "priority_score": score,
+                }
+            )
+
+        candidates.sort(key=lambda item: (-int(item["priority_score"]), str(item["node_id"])))
+        return candidates
+
+
+__all__ = ["ConfigReconAgent", "ConfigReconReport", "resolve_workspace_config_roots"]

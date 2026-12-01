@@ -8,7 +8,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from wallfacer.agentcore import (
     AgentGuardrailError,
@@ -18,7 +18,6 @@ from wallfacer.agentcore import (
     ToolInputError,
     enforce_verdict_evidence,
 )
-from wallfacer.graph import GraphStore
 from wallfacer.models import (
     ControlGate,
     ControlLayer,
@@ -32,7 +31,10 @@ from wallfacer.models import (
     SecurityNode,
     VerificationLevel,
 )
-from wallfacer.sandbox import VerificationSandbox
+
+if TYPE_CHECKING:
+    from wallfacer.graph import GraphStore
+    from wallfacer.sandbox import VerificationSandbox
 
 _SKIP_DIRS = frozenset(
     {".git", "__pycache__", ".venv", "venv", "node_modules", ".mypy_cache", ".ruff_cache"}

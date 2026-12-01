@@ -20,11 +20,14 @@ from wallfacer.deduction import (
     resolve_workspace_code_roots,
 )
 from wallfacer.graph import (
+    ConfigReconAgent,
+    ConfigReconReport,
     DeterministicEntityAligner,
     GraphStore,
     LLMEntityAligner,
     Neo4jGraphStore,
     SecurityGraph,
+    resolve_workspace_config_roots,
 )
 from wallfacer.models import (
     AttackChain,
@@ -143,6 +146,58 @@ def _serialize_audit_report(report: CodeAuditReport) -> dict[str, Any]:
         "agent_runs_count": len(report.agent_runs),
         "batch_errors": dict(report.batch_errors),
     }
+
+
+def _serialize_recon_report(report: ConfigReconReport) -> dict[str, Any]:
+    return {
+        "project_id": report.project_id,
+        "inspected_targets": list(report.inspected_targets),
+        "unaligned_before": list(report.unaligned_before),
+        "unaligned_after": list(report.unaligned_after),
+        "created_edges_count": len(report.created_edges),
+        "discovered_node_ids": list(report.discovered_node_ids),
+        "enriched_node_ids": list(report.enriched_node_ids),
+        "agent_runs_count": len(report.agent_runs),
+        "batch_errors": dict(report.batch_errors),
+    }
+
+
+def _render_recon_report(
+    status: WorkspaceStatus,
+    report: ConfigReconReport,
+    aligned_edges_count: int,
+    fmt: str,
+) -> str:
+    if fmt == "json":
+        return json.dumps(
+            {
+                "aligned_edges_count": aligned_edges_count,
+                "workspace": _serialize_status(status),
+                "recon": _serialize_recon_report(report),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    if fmt == "markdown":
+        lines = [
+            f"# Cyber Wallfacer Config Recon & Alignment: {status.workspace_name} (`{status.project_id}`)",
+            "",
+            f"- Aligned Cross-Layer Edges: **{aligned_edges_count}** | Recon Edges Added: **{len(report.created_edges)}**",
+            f"- Inspected Gap Targets: `{list(report.inspected_targets)}`",
+            f"- Discovered Nodes: `{list(report.discovered_node_ids)}` | Enriched Nodes: `{list(report.enriched_node_ids)}`",
+            f"- Unaligned Before -> After: `{len(report.unaligned_before)}` -> `{len(report.unaligned_after)}`",
+            f"- Agent Runs Executed: **{len(report.agent_runs)}**",
+        ]
+        return "\n".join(lines)
+    return "\n".join(
+        [
+            f"Workspace: {status.workspace_name} ({status.project_id})",
+            f"Aligned Cross-Layer Edges: {aligned_edges_count} (recon +{len(report.created_edges)})",
+            f"Inspected Gap Targets ({len(report.inspected_targets)}): {list(report.inspected_targets)}",
+            f"Discovered Nodes: {list(report.discovered_node_ids)} | Enriched: {list(report.enriched_node_ids)}",
+            f"Unaligned Nodes: {list(report.unaligned_after)}",
+        ]
+    )
 
 
 def _render_audit_report(
@@ -374,9 +429,24 @@ def _build_parser() -> argparse.ArgumentParser:
     src_sync.add_argument("--store", choices=("memory", "neo4j"), default="memory")
 
     # align
-    align_p = sub.add_parser("align", help="Run cross-layer deterministic entity alignment")
+    align_p = sub.add_parser("align", help="Run cross-layer entity alignment and optional ConfigReconAgent")
     align_p.add_argument("--workspace", required=True)
-    align_p.add_argument("--use-llm", action="store_true", help="Augment alignment with LLMEntityAligner")
+    align_p.add_argument(
+        "--target-file",
+        action="append",
+        default=[],
+        dest="target_files",
+        help="Optional relative config/IaC file path to scope recon (repeatable)",
+    )
+    align_p.add_argument("--use-llm", action="store_true", help="Augment alignment with ConfigReconAgent")
+    align_p.add_argument(
+        "--fast-align",
+        action="store_true",
+        help="Use single-turn LLMEntityAligner fast path instead of multi-turn ConfigReconAgent",
+    )
+    align_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
+    align_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
+    align_p.add_argument("--format", choices=("json", "text", "markdown"), default="json")
     align_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
 
     # audit
@@ -435,7 +505,17 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run CodeAuditAgent after initial alignment and before deduction",
     )
-    run_p.add_argument("--use-llm", action="store_true", help="Use LLM alignment and WallbreakerAgentEngine")
+    run_p.add_argument(
+        "--recon-config",
+        action="store_true",
+        help="Run ConfigReconAgent multi-turn config reconnaissance before deduction",
+    )
+    run_p.add_argument(
+        "--fast-align",
+        action="store_true",
+        help="Use single-turn LLMEntityAligner fast path when --use-llm is set without --recon-config",
+    )
+    run_p.add_argument("--use-llm", action="store_true", help="Use ConfigReconAgent and WallbreakerAgentEngine")
     run_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
     run_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
     run_p.add_argument("--format", choices=("text", "json", "markdown", "sarif"), default="text")
@@ -535,6 +615,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             agent_runs: dict[str, AgentRunResult] = {}
 
             code_roots = resolve_workspace_code_roots(ws)
+            config_roots = resolve_workspace_config_roots(ws)
             if args.store == "memory" or args.command == "run":
                 manager.sync_sources(ws, store=store, persist=(args.store == "neo4j"))
 
@@ -573,22 +654,78 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if audit_report.discovered_sink_ids:
                     aligned_edges = aligner.align(store, project_id=ws.project_id)
 
-            if llm_client is not None and args.command in ("align", "run"):
-                aligned_edges.extend(LLMEntityAligner(llm_client).align(store, project_id=ws.project_id))
-
             if args.command == "align":
+                if llm_client is not None and getattr(args, "fast_align", False):
+                    aligned_edges.extend(
+                        LLMEntityAligner(llm_client).align(store, project_id=ws.project_id)
+                    )
+                    recon_report = ConfigReconAgent(
+                        llm_client=None,
+                        workspace_root=ws.root_dir,
+                        allowed_roots=config_roots,
+                        run_deterministic=False,
+                    ).recon(
+                        store,
+                        project_id=ws.project_id,
+                        target_files=getattr(args, "target_files", ()),
+                    )
+                else:
+                    recon_report = ConfigReconAgent(
+                        llm_client=llm_client,
+                        workspace_root=ws.root_dir,
+                        allowed_roots=config_roots,
+                        run_deterministic=False,
+                    ).recon(
+                        store,
+                        project_id=ws.project_id,
+                        target_files=getattr(args, "target_files", ()),
+                    )
+                    aligned_edges.extend(recon_report.created_edges)
+                    agent_runs.update(recon_report.agent_runs)
+                    if recon_report.discovered_node_ids or recon_report.enriched_node_ids:
+                        aligned_edges.extend(aligner.align(store, project_id=ws.project_id))
+
                 status = manager.get_status(ws, store=store)
+                if getattr(args, "save_run", False):
+                    save_run_audit(
+                        ws.root_dir,
+                        status=status,
+                        chains=store.list_chains(project_id=ws.project_id),
+                        agent_runs=agent_runs,
+                        runs_dir=getattr(args, "runs_dir", None),
+                    )
                 print(
-                    json.dumps(
-                        {
-                            "aligned_edges_count": len(aligned_edges),
-                            "workspace": _serialize_status(status),
-                        },
-                        indent=2,
-                        ensure_ascii=False,
+                    _render_recon_report(
+                        status,
+                        recon_report,
+                        len(aligned_edges),
+                        getattr(args, "format", "json"),
                     )
                 )
                 return 0
+
+            if args.command == "run" and (
+                getattr(args, "recon_config", False) or llm_client is not None
+            ):
+                if (
+                    getattr(args, "fast_align", False)
+                    and llm_client is not None
+                    and not getattr(args, "recon_config", False)
+                ):
+                    aligned_edges.extend(
+                        LLMEntityAligner(llm_client).align(store, project_id=ws.project_id)
+                    )
+                else:
+                    recon_report = ConfigReconAgent(
+                        llm_client=llm_client,
+                        workspace_root=ws.root_dir,
+                        allowed_roots=config_roots,
+                        run_deterministic=False,
+                    ).recon(store, project_id=ws.project_id)
+                    aligned_edges.extend(recon_report.created_edges)
+                    agent_runs.update(recon_report.agent_runs)
+                    if recon_report.discovered_node_ids or recon_report.enriched_node_ids:
+                        aligned_edges.extend(aligner.align(store, project_id=ws.project_id))
 
             target_arg = getattr(args, "target", None)
             if args.command in ("deduce", "run") or args.store == "memory":
