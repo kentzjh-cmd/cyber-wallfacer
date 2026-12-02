@@ -174,7 +174,7 @@ class WebWorkbenchTests(unittest.TestCase):
             for bad_headers in (
                 {"Origin": "https://evil.example"},
                 {"Origin": "null"},
-                {"Origin": f"http://127.0.0.1:1"},
+                {"Origin": "http://127.0.0.1:1"},
                 {"Sec-Fetch-Site": "cross-site"},
                 {"Referer": "https://evil.example/page"},
             ):
@@ -207,7 +207,7 @@ class WebWorkbenchTests(unittest.TestCase):
             def do_GET(self) -> None:
                 seen_paths.append(self.path)
                 if self.headers.get("Host") == "waf.lab.local":
-                    body = "<title id='slg-title'>blocked</title>".encode("utf-8")
+                    body = b"<title id='slg-title'>blocked</title>"
                     self.send_response(403)
                     self.send_header("Content-Type", "text/html")
                     self.send_header("Content-Length", str(len(body)))

@@ -1793,7 +1793,7 @@ class AsyncCollaborationTests(unittest.TestCase):
             server.server_close()
 
     def test_custom_minimal_sandbox_uses_verify_closure_fallback(self) -> None:
-        from wallfacer.models import ProofOfClosureResult, RemediationOption, SandboxReplayResult
+        from wallfacer.models import ProofOfClosureResult, SandboxReplayResult
 
         class _MinimalCustomSandbox:
             def __init__(self) -> None:
