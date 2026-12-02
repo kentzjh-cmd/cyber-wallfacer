@@ -207,29 +207,25 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 only_exploitable=True,
             )
         elif args.command == "run" and not use_unified_stage3:
-            active_sandbox = (
-                _build_sandbox(store, ws, args.sandbox)
-                if (args.verify or args.close)
-                else None
-            )
             if args.verify or args.close:
+                run_sandbox = _build_sandbox(store, ws, args.sandbox)
                 service.verify_chains(
                     ws,
                     store,
                     chains,
-                    sandbox=active_sandbox,
+                    sandbox=run_sandbox,
                     skip_mitigated=False,
                     skip_sandbox_confirmed=True,
                 )
-            if args.close:
-                service.close_chains(
-                    ws,
-                    store,
-                    chains,
-                    apply_sandbox=True,
-                    sandbox=active_sandbox,
-                    only_exploitable=True,
-                )
+                if args.close:
+                    service.close_chains(
+                        ws,
+                        store,
+                        chains,
+                        apply_sandbox=True,
+                        sandbox=run_sandbox,
+                        only_exploitable=True,
+                    )
 
         status = manager.get_status(ws, store=store)
         if getattr(args, "save_run", False):

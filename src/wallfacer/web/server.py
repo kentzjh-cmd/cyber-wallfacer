@@ -992,7 +992,8 @@ def create_workbench_server(
             self.wfile.write(body)
 
         def _validate_request_headers(self, *, is_mutating: bool) -> bool:
-            server_port = int(self.server.server_address[1])
+            addr = self.server.server_address
+            server_port = int(addr[1]) if isinstance(addr, tuple) and len(addr) >= 2 else cfg.port
             if not allow_non_loopback:
                 raw_host = self.headers.get("Host") or ""
                 hostname, _ = _parse_host_header(raw_host)
