@@ -29,7 +29,6 @@ import os
 import shutil
 import ssl
 import subprocess
-import tempfile
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -180,36 +179,26 @@ def encrypt_safeline_password(password: str, aes_key: str) -> str:
     if openssl is None:
         raise RuntimeError("openssl is required to encrypt the SafeLine console password")
 
-    with tempfile.TemporaryDirectory(prefix="safeline-aes-") as tmpdir:
-        plain_path = Path(tmpdir) / "plain.bin"
-        cipher_path = Path(tmpdir) / "cipher.bin"
-        plain_path.write_bytes(password.encode("utf-8"))
-        # Fixed argv list, never a shell string: the helper path is resolved
-        # from PATH and the key material is passed as an argument.
-        proc = subprocess.run(  # noqa: S603
-            [
-                openssl,
-                "enc",
-                f"-{cipher}",
-                "-K",
-                key_bytes.hex(),
-                "-iv",
-                iv_bytes.hex(),
-                "-in",
-                str(plain_path),
-                "-out",
-                str(cipher_path),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(
-                f"openssl encryption failed: {proc.stderr.strip() or proc.returncode}"
-            )
-        ciphertext = cipher_path.read_bytes()
-    return base64.b64encode(iv_bytes + ciphertext).decode("ascii")
+    # The plaintext is piped through stdin and the ciphertext comes back on
+    # stdout, so the console password never touches the filesystem.
+    proc = subprocess.run(  # noqa: S603
+        [
+            openssl,
+            "enc",
+            f"-{cipher}",
+            "-K",
+            key_bytes.hex(),
+            "-iv",
+            iv_bytes.hex(),
+        ],
+        input=password.encode("utf-8"),
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or b"").decode("utf-8", "replace").strip()
+        raise RuntimeError(f"openssl encryption failed: {detail or proc.returncode}")
+    return base64.b64encode(iv_bytes + proc.stdout).decode("ascii")
 
 
 @dataclass
