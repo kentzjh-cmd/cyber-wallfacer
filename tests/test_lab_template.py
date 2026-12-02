@@ -443,6 +443,71 @@ class RepositoryTemplateTests(unittest.TestCase):
         self.assertGreater(checked, 0, "no template was found to validate")
 
 
+class LabInitCommandTests(unittest.TestCase):
+    """``wallfacer lab init`` seeds a project-local environment document.
+
+    The scaffold resolution reaches for the packaged template directory and the
+    repository root. A broken import on that path turns the command into a
+    ``NameError`` that no other test would notice, because the builder tests
+    never go through the CLI.
+    """
+
+    def _workspace(self, root: Path) -> Path:
+        workspace = root / "ws"
+        workspace.mkdir()
+        return workspace
+
+    def test_init_seeds_the_packaged_default_template(self) -> None:
+        from wallfacer.cli import main as cli_main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = self._workspace(Path(tmp))
+            code = cli_main(["lab", "init", "--workspace", str(workspace)])
+            self.assertEqual(code, 0)
+            document = _read_yaml(workspace / "environment.yaml")
+            self.assertEqual(document.get("kind"), "VerificationEnvironment")
+            target = document.get("spec", {}).get("target", {})
+            self.assertEqual(target.get("kind"), "kvm")
+
+    def test_init_resolves_a_repository_relative_template(self) -> None:
+        from wallfacer.cli import main as cli_main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = self._workspace(Path(tmp))
+            code = cli_main(
+                [
+                    "lab",
+                    "init",
+                    "--workspace",
+                    str(workspace),
+                    "--template",
+                    "templates/juice-shop-container.yaml",
+                ]
+            )
+            self.assertEqual(code, 0)
+            document = _read_yaml(workspace / "environment.yaml")
+            target = document.get("spec", {}).get("target", {})
+            self.assertEqual(target.get("kind"), "container")
+
+    def test_init_reports_an_unknown_template(self) -> None:
+        from wallfacer.cli import main as cli_main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = self._workspace(Path(tmp))
+            code = cli_main(
+                [
+                    "lab",
+                    "init",
+                    "--workspace",
+                    str(workspace),
+                    "--template",
+                    "does-not-exist.yaml",
+                ]
+            )
+            self.assertEqual(code, 2)
+            self.assertFalse((workspace / "environment.yaml").exists())
+
+
 def _read_yaml(path: Path) -> dict:
     """Parse a YAML document with the repository fallback parser."""
     from wallfacer._yaml_fallback import load_yaml_or_json

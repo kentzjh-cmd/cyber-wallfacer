@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.lab.render import (
-    component_env,
     render_bootstrap,
     render_cloud_init,
     render_component_env,
@@ -32,7 +31,6 @@ from wallfacer.lab.render import (
 from wallfacer.lab.target import ContainerTarget
 from wallfacer.lab.template import (
     TemplateError,
-    locate_document,
     repository_root,
     validate_document,
 )
@@ -75,7 +73,7 @@ def _run(
     capture: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     """Run a command without a shell."""
-    completed = subprocess.run(
+    completed = subprocess.run(  # noqa: S603
         arguments,
         cwd=str(cwd) if cwd else None,
         env=env,
@@ -535,7 +533,7 @@ class LabBuilder:
         arguments = render_qemu_args(self.document, paths)
         _require_tool("qemu-system-x86_64")
         with paths["log"].open("a", encoding="utf-8") as log_file:
-            completed = subprocess.run(
+            completed = subprocess.run(  # noqa: S603
                 arguments,
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
@@ -624,7 +622,9 @@ class LabBuilder:
 
         expected = int((self.target.get("health") or {}).get("expect_status", 200))
         try:
-            with urllib.request.urlopen(self.health_url(), timeout=5) as response:
+            with urllib.request.urlopen(  # noqa: S310
+                self.health_url(), timeout=5
+            ) as response:
                 return int(response.status) == expected
         except urllib.error.HTTPError as exc:
             return int(exc.code) == expected

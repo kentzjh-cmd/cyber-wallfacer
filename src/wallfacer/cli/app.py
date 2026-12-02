@@ -445,14 +445,14 @@ def _pull_live_source(
         base_url = str(options.get("api_base_url") or "")
         if not base_url:
             return [], "options.api_base_url is required for the wazuh provider"
-        client = WazuhClient(
+        wazuh_client = WazuhClient(
             base_url=base_url,
             username=str(options.get("username") or "wazuh-wui"),
             password=password,
             timeout=int(options.get("timeout") or 30),
         )
-        client.login()
-        written = WazuhSnapshotExporter(client=client, out_dir=target).export()
+        wazuh_client.login()
+        written = WazuhSnapshotExporter(client=wazuh_client, out_dir=target).export()
         return [str(path) for path in written], f"wazuh snapshot refreshed ({len(written)} files)"
 
     return [], f"provider '{provider}' has no live pull adapter"
@@ -839,6 +839,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _lab_scaffold_path(template: str, workspace_dir: Path) -> Path:
     """Resolve the template used to seed a project-local environment document."""
+    from wallfacer.lab.template import package_template_dir, repository_root
+
     if template:
         candidate = Path(template).expanduser()
         if candidate.is_absolute():
@@ -854,7 +856,7 @@ def _lab_scaffold_path(template: str, workspace_dir: Path) -> Path:
 def _run_lab_command(manager: LocalWorkspaceManager, args: Any) -> int:
     """Execute a ``wallfacer lab`` subcommand."""
     from wallfacer.lab import LabBuildError, TemplateError, describe_status, load_builder
-    from wallfacer.lab.template import package_template_dir, read_document, repository_root
+    from wallfacer.lab.template import read_document
     from wallfacer.workspace import load_env_local
 
     workspace_dir = Path(args.workspace).expanduser().resolve()
@@ -1432,13 +1434,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                         workspace_root=ws.root_dir,
                         allowed_roots=code_roots,
                     )
-                    report = agent_engine.deduce_with_report(
+                    agent_report = agent_engine.deduce_with_report(
                         store,
                         project_id=ws.project_id,
                         anchor_node_id=target_arg,
                     )
-                    chains = list(report.chains)
-                    agent_runs.update(report.agent_runs)
+                    chains = list(agent_report.chains)
+                    agent_runs.update(agent_report.agent_runs)
                 else:
                     engine = WallbreakerDeductionEngine()
                     chains = (
@@ -1451,7 +1453,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             if args.command == "verify":
                 if use_collaborate:
-                    selected = [
+                    selected_chains = [
                         c for c in chains if args.chain is None or c.chain_id == args.chain
                     ]
                     collab_report = AsyncCollaborationCoordinator(
@@ -1462,7 +1464,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         workspace_root=ws.root_dir,
                         allowed_roots=code_roots,
                         budget=collab_budget,
-                    ).run_sync(initial_chains=selected)
+                    ).run_sync(initial_chains=selected_chains)
                     chains = list(collab_report.chains)
                     agent_runs.update(collab_report.agent_runs)
                 else:

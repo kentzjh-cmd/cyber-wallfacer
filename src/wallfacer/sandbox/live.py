@@ -300,7 +300,7 @@ class LiveHttpSandbox:
         if params:
             url = f"{url}?{urllib.parse.urlencode(params)}"
         data = body.encode("utf-8") if body else None
-        request = urllib.request.Request(url, data=data, method=method)
+        request = urllib.request.Request(url, data=data, method=method)  # noqa: S310
         request.add_header("Accept", "application/json, text/html;q=0.9")
         request.add_header("User-Agent", "wallfacer-live-sandbox/1.0")
         for key, value in headers.items():
@@ -308,7 +308,7 @@ class LiveHttpSandbox:
         if host_header:
             request.add_header("Host", host_header)
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
                 payload = response.read().decode("utf-8", "replace")
                 return ProbeResponse(
                     url=url,

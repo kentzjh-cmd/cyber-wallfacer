@@ -17,8 +17,8 @@ from __future__ import annotations
 
 from wallfacer.lab.builder import (
     ComponentStatus,
-    LabBuildError,
     LabBuilder,
+    LabBuildError,
     LabStatus,
     describe_status,
     load_builder,

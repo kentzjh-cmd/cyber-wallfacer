@@ -26,6 +26,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shutil
 import ssl
 import subprocess
 import tempfile
@@ -175,13 +176,19 @@ def encrypt_safeline_password(password: str, aes_key: str) -> str:
     iv_hex = os.urandom(8).hex()
     iv_bytes = iv_hex.encode("utf-8")
 
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        raise RuntimeError("openssl is required to encrypt the SafeLine console password")
+
     with tempfile.TemporaryDirectory(prefix="safeline-aes-") as tmpdir:
         plain_path = Path(tmpdir) / "plain.bin"
         cipher_path = Path(tmpdir) / "cipher.bin"
         plain_path.write_bytes(password.encode("utf-8"))
-        proc = subprocess.run(
+        # Fixed argv list, never a shell string: the helper path is resolved
+        # from PATH and the key material is passed as an argument.
+        proc = subprocess.run(  # noqa: S603
             [
-                "openssl",
+                openssl,
                 "enc",
                 f"-{cipher}",
                 "-K",
@@ -234,14 +241,14 @@ class SafeLineClient:
         """Perform one API call and return the decoded JSON body."""
         url = f"{self.base_url.rstrip('/')}/api/open/{path.lstrip('/')}"
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        request = urllib.request.Request(url, data=data, method=method)
+        request = urllib.request.Request(url, data=data, method=method)  # noqa: S310
         request.add_header("Content-Type", "application/json")
         request.add_header("Accept", "application/json")
         auth_token = token if token is not None else self.token
         if auth_token:
             request.add_header("Authorization", f"Bearer {auth_token}")
         try:
-            with urllib.request.urlopen(
+            with urllib.request.urlopen(  # noqa: S310
                 request, timeout=self.timeout, context=self._ssl_context()
             ) as response:
                 payload = response.read().decode("utf-8", "replace")

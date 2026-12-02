@@ -254,8 +254,8 @@ def collect_express_endpoints(
         The created endpoint nodes and the endpoint-to-sink edges.
     """
     by_name: dict[str, list[HandlerFunction]] = {}
-    for handler in handlers:
-        by_name.setdefault(handler.name, []).append(handler)
+    for fn in handlers:
+        by_name.setdefault(fn.name, []).append(fn)
 
     nodes: list[SecurityNode] = []
     edges: list[SecurityEdge] = []

@@ -49,7 +49,7 @@ def _run(
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     """Run a command without a shell."""
-    completed = subprocess.run(
+    completed = subprocess.run(  # noqa: S603
         arguments,
         capture_output=True,
         text=True,
@@ -95,7 +95,7 @@ def host_owns_address(address: str) -> bool:
 class ContainerTarget:
     """Docker container implementation of a verification environment target."""
 
-    def __init__(self, builder: "LabBuilder") -> None:
+    def __init__(self, builder: LabBuilder) -> None:
         self.builder = builder
 
     # -- layout ------------------------------------------------------------------

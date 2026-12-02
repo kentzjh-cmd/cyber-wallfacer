@@ -424,7 +424,6 @@ def container_publish_rules(document: dict[str, Any]) -> list[str]:
     target the same way it reaches a KVM guest.
     """
     target = document.get("spec", {}).get("target", {})
-    container = target.get("container") or {}
     app = target.get("app") or {}
     spec_network = document.get("spec", {}).get("network") or {}
 

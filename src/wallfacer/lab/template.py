@@ -204,8 +204,12 @@ def _parse_publish(entry: Any) -> tuple[str, int, int] | None:
     """
     if isinstance(entry, dict):
         host_ip = str(entry.get("host", "127.0.0.1"))
+        host_port = entry.get("host_port")
+        container_port = entry.get("container_port")
+        if host_port is None or container_port is None:
+            return None
         try:
-            return host_ip, int(entry.get("host_port")), int(entry.get("container_port"))
+            return host_ip, int(host_port), int(container_port)
         except (TypeError, ValueError):
             return None
     parts = [part for part in str(entry).split(":") if part]

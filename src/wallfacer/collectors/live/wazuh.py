@@ -93,18 +93,18 @@ class WazuhClient:
         """Perform one API call and return the decoded JSON body."""
         url = f"{self.base_url.rstrip('/')}/{path.lstrip('/')}"
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        request = urllib.request.Request(url, data=data, method=method)
+        request = urllib.request.Request(url, data=data, method=method)  # noqa: S310
         request.add_header("Content-Type", "application/json")
         request.add_header("Accept", "application/json")
         if basic_auth:
-            raw = f"{self.username}:{self.password}".encode("utf-8")
+            raw = f"{self.username}:{self.password}".encode()
             request.add_header("Authorization", "Basic " + base64.b64encode(raw).decode("ascii"))
         else:
             auth_token = token if token is not None else self.token
             if auth_token:
                 request.add_header("Authorization", f"Bearer {auth_token}")
         try:
-            with urllib.request.urlopen(
+            with urllib.request.urlopen(  # noqa: S310
                 request, timeout=self.timeout, context=self._ssl_context()
             ) as response:
                 payload = response.read().decode("utf-8", "replace")
@@ -284,9 +284,9 @@ def _covered_tactics(config: dict[str, Any], rule_ids: list[str]) -> list[str]:
                 if tactic not in tactics:
                     tactics.append(tactic)
     for rule_id in rule_ids:
-        tactic = WAZUH_RULE_TACTICS.get(rule_id)
-        if tactic and tactic not in tactics:
-            tactics.append(tactic)
+        rule_tactic = WAZUH_RULE_TACTICS.get(rule_id)
+        if rule_tactic and rule_tactic not in tactics:
+            tactics.append(rule_tactic)
     return sorted(tactics)
 
 
