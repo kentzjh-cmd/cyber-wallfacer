@@ -226,6 +226,21 @@ class DeploymentBinding:
 
 
 @dataclass(slots=True)
+class VerificationConfig:
+    """Declarative verification sandbox configuration for a project workspace.
+
+    ``sandbox`` selects the verification backend (``local_rule`` for the
+    deterministic rule sandbox, ``live`` for real HTTP probes against a lab
+    target), ``probe_profile`` points at the probe profile used by the live
+    sandbox.
+    """
+
+    sandbox: str = "local_rule"
+    probe_profile: str = ""
+    options: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
 class WorkspaceConfig:
     """Project workspace manifest binding source code, data sources, and crown jewels."""
 
@@ -236,6 +251,7 @@ class WorkspaceConfig:
     sources: list[DataSourceConfig] = field(default_factory=list)
     crown_jewel_ids: list[str] = field(default_factory=list)
     deployment_bindings: list[DeploymentBinding] = field(default_factory=list)
+    verification: VerificationConfig = field(default_factory=VerificationConfig)
 
 
 @dataclass(slots=True)
@@ -324,6 +340,9 @@ class SandboxReplayResult:
     http_status: int | None = None
     matched_rule_ids: tuple[str, ...] = ()
     evidences: tuple[Evidence, ...] = ()
+    # False when no probe could be executed at all. A missing probe carries no
+    # information about the control, so it must not be read as "not blocked".
+    probe_executed: bool = True
 
 
 @dataclass(frozen=True, slots=True)

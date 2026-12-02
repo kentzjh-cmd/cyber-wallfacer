@@ -1,0 +1,213 @@
+{
+  "policy_id": "waf-safeline-attack-events",
+  "name": "SafeLine observed attack events",
+  "mode": "detect_only",
+  "service": "safeline",
+  "scope_path": "/",
+  "rules": [
+    {
+      "rule_id": "safeline-event-3af98ecb8eea4ec296b1c604af4b60f2",
+      "msg": "检测到 0 攻击",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "attack_event",
+        "SQL Injection"
+      ],
+      "event_id": "3af98ecb8eea4ec296b1c604af4b60f2",
+      "attack_type": "SQL Injection",
+      "matched_rule_id": "m_sqli",
+      "matched_module": "m_sqli",
+      "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
+      "source_ip": "172.23.0.1",
+      "host": "juice.lab.local",
+      "created_at": "1796181111",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "safeline-event-1528127a9c854e459282fd6ede40f7b4",
+      "msg": "检测到 0 攻击",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "attack_event",
+        "SQL Injection"
+      ],
+      "event_id": "1528127a9c854e459282fd6ede40f7b4",
+      "attack_type": "SQL Injection",
+      "matched_rule_id": "m_sqli",
+      "matched_module": "m_sqli",
+      "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
+      "source_ip": "172.23.0.1",
+      "host": "juice.lab.local",
+      "created_at": "1796181111",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "safeline-event-9e1865ce08f04b24a151d677434c6760",
+      "msg": "检测到 0 攻击",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "attack_event",
+        "SQL Injection"
+      ],
+      "event_id": "9e1865ce08f04b24a151d677434c6760",
+      "attack_type": "SQL Injection",
+      "matched_rule_id": "m_sqli",
+      "matched_module": "m_sqli",
+      "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
+      "source_ip": "172.23.0.1",
+      "host": "juice.lab.local",
+      "created_at": "1796181111",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "safeline-event-45e59f0170ae4ca68fcb173c9106dc18",
+      "msg": "检测到 0 攻击",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "attack_event",
+        "SQL Injection"
+      ],
+      "event_id": "45e59f0170ae4ca68fcb173c9106dc18",
+      "attack_type": "SQL Injection",
+      "matched_rule_id": "m_sqli",
+      "matched_module": "m_sqli",
+      "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
+      "source_ip": "172.23.0.1",
+      "host": "juice.lab.local",
+      "created_at": "1796181111",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "safeline-event-451a7f3e00b0481997a7b8a8de5e4dbb",
+      "msg": "检测到 0 攻击",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "attack_event",
+        "SQL Injection"
+      ],
+      "event_id": "451a7f3e00b0481997a7b8a8de5e4dbb",
+      "attack_type": "SQL Injection",
+      "matched_rule_id": "m_sqli",
+      "matched_module": "m_sqli",
+      "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
+      "source_ip": "172.23.0.1",
+      "host": "juice.lab.local",
+      "created_at": "1796181111",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "safeline-event-3e218e64d18945aeb91a4d89ef8259e2",
+      "msg": "检测到 0 攻击",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "attack_event",
+        "SQL Injection"
+      ],
+      "event_id": "3e218e64d18945aeb91a4d89ef8259e2",
+      "attack_type": "SQL Injection",
+      "matched_rule_id": "m_sqli",
+      "matched_module": "m_sqli",
+      "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
+      "source_ip": "172.23.0.1",
+      "host": "juice.lab.local",
+      "created_at": "1796181111",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "safeline-event-dc1c98ddc8ee47afb3c5cb464534578f",
+      "msg": "检测到 0 攻击",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "attack_event",
+        "SQL Injection"
+      ],
+      "event_id": "dc1c98ddc8ee47afb3c5cb464534578f",
+      "attack_type": "SQL Injection",
+      "matched_rule_id": "m_sqli",
+      "matched_module": "m_sqli",
+      "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
+      "source_ip": "172.23.0.1",
+      "host": "juice.lab.local",
+      "created_at": "1796181111",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "safeline-event-b165f7cf88dd4e219845d0167ffa4f9a",
+      "msg": "检测到 0 攻击",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "attack_event",
+        "SQL Injection"
+      ],
+      "event_id": "b165f7cf88dd4e219845d0167ffa4f9a",
+      "attack_type": "SQL Injection",
+      "matched_rule_id": "m_sqli",
+      "matched_module": "m_sqli",
+      "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
+      "source_ip": "172.23.0.1",
+      "host": "juice.lab.local",
+      "created_at": "1796181111",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "safeline-event-35aaf0958c2a4136aeb7ecacc92ed30f",
+      "msg": "检测到 0 攻击",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "attack_event",
+        "SQL Injection"
+      ],
+      "event_id": "35aaf0958c2a4136aeb7ecacc92ed30f",
+      "attack_type": "SQL Injection",
+      "matched_rule_id": "m_sqli",
+      "matched_module": "m_sqli",
+      "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
+      "source_ip": "172.23.0.1",
+      "host": "juice.lab.local",
+      "created_at": "1796181111",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "safeline-event-eb13f65e4515406cb2e231a6710aafda",
+      "msg": "检测到 0 攻击",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "attack_event",
+        "SQL Injection"
+      ],
+      "event_id": "eb13f65e4515406cb2e231a6710aafda",
+      "attack_type": "SQL Injection",
+      "matched_rule_id": "m_sqli",
+      "matched_module": "m_sqli",
+      "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
+      "source_ip": "172.23.0.1",
+      "host": "juice.lab.local",
+      "created_at": "1796181111",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    }
+  ],
+  "attributes": {
+    "provider": "safeline",
+    "event_count": 10
+  }
+}

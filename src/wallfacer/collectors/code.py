@@ -12,6 +12,13 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.collectors import CollectorHealth
+from wallfacer.collectors.code_ts import (
+    ExpressRoute,
+    HandlerFunction,
+    collect_express_endpoints,
+    extract_express_routes,
+    extract_handler_functions,
+)
 from wallfacer.models import (
     ConnectorMode,
     ControlLayer,
@@ -778,6 +785,16 @@ class CodeCollector:
                     sinks.append((sink_node, uri, line))
                     sarif_keys.add((uri, line))
 
+        # TypeScript/Express targets: extract HTTP routes and bind the sinks of their handlers
+        ts_nodes, ts_edges = self._collect_express_endpoints(
+            config,
+            sinks,
+            default_service,
+            project_id,
+        )
+        nodes.extend(ts_nodes)
+        edges.extend(ts_edges)
+
         # Parse all Python files: AST sinks (deduped vs SARIF), function index, imports, router auth
         py_files = self._discover_python_files(config)
         parsed_files: list[tuple[str, ast.Module, dict[str, str], _FileImports]] = []
@@ -1121,5 +1138,60 @@ class CodeCollector:
                         results.append((resolved, f"{root.name}/{rel}"))
         return results
 
+
+    def _discover_typescript_files(self, config: DataSourceConfig) -> list[tuple[Path, str]]:
+        """Discover TypeScript/JavaScript sources of the analysed repositories."""
+        search_roots: list[Path] = [Path(p) for p in config.options.get("repo_paths", [])]
+        if config.location:
+            loc = Path(config.location)
+            if loc.is_dir():
+                search_roots.append(loc)
+        seen: set[Path] = set()
+        results: list[tuple[Path, str]] = []
+        for root in search_roots:
+            if not root.exists():
+                continue
+            if root.is_file() and root.suffix in (".ts", ".js"):
+                resolved = root.resolve()
+                if resolved not in seen:
+                    seen.add(resolved)
+                    results.append((resolved, root.name))
+            elif root.is_dir():
+                for src_file in sorted(
+                    list(root.rglob("*.ts")) + list(root.rglob("*.js")),
+                ):
+                    resolved = src_file.resolve()
+                    if resolved not in seen:
+                        seen.add(resolved)
+                        rel = str(src_file.relative_to(root)).replace("\\", "/")
+                        results.append((resolved, f"{root.name}/{rel}"))
+        return results
+
+    def _collect_express_endpoints(
+        self,
+        config: DataSourceConfig,
+        sinks: list[tuple[SecurityNode, str, int]],
+        service: str,
+        project_id: str,
+    ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
+        """Extract Express/TypeScript routes and bind the sinks of their handlers."""
+        routes: list[ExpressRoute] = []
+        handlers: list[HandlerFunction] = []
+        for src_file, rel_label in self._discover_typescript_files(config):
+            try:
+                text = src_file.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            routes.extend(extract_express_routes(text, rel_label))
+            handlers.extend(extract_handler_functions(text, rel_label))
+        if not routes:
+            return [], []
+        return collect_express_endpoints(
+            routes,
+            handlers,
+            sinks,
+            service=service,
+            project_id=project_id,
+        )
 
 __all__ = ["CodeCollector"]

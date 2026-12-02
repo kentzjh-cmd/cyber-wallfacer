@@ -8,4 +8,7 @@ paths = [
   '''^tests/test_agentcore\.py$''',
   '''^tests/test_tabletop_simulation\.py$''',
   '''^tests/test_workspace\.py$''',
+  # Vendored verbatim from the upstream wazuh/wazuh-docker repository: these are
+  # the published demo bcrypt hashes of "SecretPassword", never real credentials.
+  '''^dev/compose/wazuh/config/wazuh_indexer/internal_users\.yml$''',
 ]

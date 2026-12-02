@@ -1,0 +1,637 @@
+"""Unit tests for the live lab adapters, the Express extractor and the live sandbox.
+
+These cover the code that turns the running lab (SafeLine CE + Wazuh + KVM
+target) into graph facts:
+
+* :mod:`wallfacer.collectors.code_ts` - zero-dependency Express route extraction,
+* :mod:`wallfacer.collectors.live.safeline` - SafeLine control-plane snapshots,
+* :mod:`wallfacer.collectors.live.wazuh` - Wazuh manager snapshots,
+* :mod:`wallfacer.sandbox.live` - the real-target HTTP probe sandbox,
+* :mod:`wallfacer.graph.aligner` - host identity matching.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from wallfacer.collectors.code_ts import (
+    collect_express_endpoints,
+    extract_express_routes,
+    extract_handler_functions,
+)
+from wallfacer.collectors.live.safeline import (
+    SafeLineSnapshotExporter,
+    _event_action,
+    _semantic_rules,
+    encrypt_safeline_password,
+)
+from wallfacer.collectors.live.wazuh import WazuhSnapshotExporter
+from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
+from wallfacer.models import (
+    AttackChain,
+    ControlGate,
+    ControlLayer,
+    Evidence,
+    ExploitHypothesis,
+    GateVerdict,
+    KillChainStage,
+    NodeType,
+    RelationType,
+    SecurityEdge,
+    SecurityNode,
+    VerificationLevel,
+)
+from wallfacer.sandbox.live import (
+    LiveHttpSandbox,
+    LiveProbe,
+    LiveProbeProfile,
+    ProbeResponse,
+    evaluate_sink,
+    load_probe_profile,
+)
+
+_EXPRESS_SERVER = """
+import { type, Request, Response, NextFunction } from 'express'
+import * as utils from '../utils/asyncHandler'
+import { searchProducts } from '../routes/search'
+import { login } from '../routes/login'
+
+export function search (req: Request, res: Response, next: NextFunction) {
+  app.get('/rest/products/search', utils.asyncHandler(searchProducts()))
+  app.get('/rest/captcha', utils.asyncHandler(captchas()))
+  app.post('/rest/user/login', utils.asyncHandler(login()))
+  app.get('/rest/plain', plainHandler)
+}
+"""
+
+_SEARCH_ROUTE = """
+import * as sequelize from 'sequelize'
+import { db } from '../db'
+
+export async function searchProducts () {
+  const criteria = req.query.q
+  const products = await sequelize.query(
+    `SELECT * FROM Products WHERE name LIKE '%${criteria}%'`
+  )
+  return products
+}
+"""
+
+_CODEFIX_ROUTE = """
+export async function searchProducts () {
+  return 'challenge codefix stub'
+}
+"""
+
+
+def _sink_node(node_id: str, file: str, line: int, vuln_type: str = "SQLi") -> SecurityNode:
+    """Build a CODE_SINK node for the extractor tests."""
+    return SecurityNode(
+        node_id=node_id,
+        node_type=NodeType.CODE_SINK,
+        layer=ControlLayer.CODE,
+        name=vuln_type,
+        attributes={"file": file, "line": line, "vuln_type": vuln_type},
+        project_id="test",
+    )
+
+
+class ExpressRouteExtractionTests(unittest.TestCase):
+    """The TypeScript extractor must resolve the real handler behind a wrapper."""
+
+    def test_route_handler_resolution_skips_async_handler_wrapper(self) -> None:
+        routes = extract_express_routes(_EXPRESS_SERVER, "server.ts")
+        by_path = {route.path: route for route in routes}
+        self.assertEqual(by_path["/rest/products/search"].handler, "searchProducts")
+        self.assertEqual(by_path["/rest/user/login"].handler, "login")
+        self.assertEqual(by_path["/rest/plain"].handler, "plainHandler")
+
+    def test_handler_functions_carry_their_line_range(self) -> None:
+        handlers = extract_handler_functions(_SEARCH_ROUTE, "routes/search.ts")
+        self.assertEqual(len(handlers), 1)
+        handler = handlers[0]
+        self.assertEqual(handler.name, "searchProducts")
+        self.assertGreaterEqual(handler.end_line, handler.start_line)
+
+    def test_same_name_handler_collision_prefers_the_implementation_with_the_sink(self) -> None:
+        routes = extract_express_routes(_EXPRESS_SERVER, "server.ts")
+        handlers = extract_handler_functions(_SEARCH_ROUTE, "routes/search.ts")
+        handlers += extract_handler_functions(_CODEFIX_ROUTE, "data/static/codefixes/stub.ts")
+        sink = _sink_node("sink:sqli", "routes/search.ts", 6)
+
+        nodes, edges = collect_express_endpoints(
+            routes,
+            handlers,
+            [(sink, "routes/search.ts", 6)],
+            service="juice-shop",
+            project_id="test",
+        )
+
+        endpoints = {node.node_id: node for node in nodes}
+        target = endpoints["ep:get:/rest/products/search"]
+        self.assertEqual(target.attributes["handler_file"], "routes/search.ts")
+        self.assertEqual(len(edges), 1)
+        self.assertEqual(edges[0].source_id, "ep:get:/rest/products/search")
+        self.assertEqual(edges[0].target_id, "sink:sqli")
+        self.assertEqual(edges[0].relation, RelationType.CALLS)
+
+    def test_sink_outside_the_handler_body_is_not_bound(self) -> None:
+        routes = extract_express_routes(_EXPRESS_SERVER, "server.ts")
+        handlers = extract_handler_functions(_SEARCH_ROUTE, "routes/search.ts")
+        sink = _sink_node("sink:far", "routes/search.ts", 9999)
+
+        _nodes, edges = collect_express_endpoints(
+            routes,
+            handlers,
+            [(sink, "routes/search.ts", 9999)],
+            service="juice-shop",
+            project_id="test",
+        )
+        self.assertEqual(edges, [])
+
+
+class FakeSafeLineClient:
+    """Minimal SafeLine client double returning canned control-plane payloads."""
+
+    def __init__(self) -> None:
+        self.semantics = {
+            "m_sqli": "default",
+            "m_xss": "default",
+            "m_scanner": "disable",
+            "m_response": "disable",
+        }
+        self.sites = [
+            {
+                "id": "1",
+                "comment": "Juice Shop",
+                "server_names": ["juice.lab.local"],
+                "ports": ["80"],
+                "upstreams": ["http://172.21.0.1:18080"],
+                "is_enabled": True,
+                "mode": 0,
+            }
+        ]
+        self.library = {
+            "65681": {
+                "id": "65681",
+                "name": "VMware SSRF XSS",
+                "attack_type": 1,
+                "risk_level": 2,
+                "mode": "disable",
+            },
+            "70001": {
+                "id": "70001",
+                "name": "Spring RCE",
+                "attack_type": 7,
+                "risk_level": 3,
+                "mode": "deny",
+            },
+        }
+        self.records = [
+            {
+                "event_id": "3af98ecb8eea4ec296b1c604af4b60f2",
+                "module": "m_sqli",
+                "rule_id": "m_sqli",
+                "action": 1,
+                "risk_level": 3,
+                "url_path": "/rest/products/search?q=%27+OR+%271%27%3D%271",
+                "src_ip": "172.23.0.1",
+                "host": "juice.lab.local",
+                "created_at": 1796181111,
+                "reason": "检测到 0 攻击",
+            }
+        ]
+
+    def global_modes(self) -> dict[str, str]:
+        """Return the canned global semantics map."""
+        return dict(self.semantics)
+
+    def list_sites(self) -> list[dict[str, object]]:
+        """Return the canned protection apps."""
+        return list(self.sites)
+
+    def list_rule_library(self) -> dict[str, dict[str, object]]:
+        """Return the canned skynet rule library."""
+        return dict(self.library)
+
+    def attack_records(self, limit: int = 100) -> list[dict[str, object]]:
+        """Return the canned attack events."""
+        return list(self.records[:limit])
+
+
+class SafeLineSnapshotTests(unittest.TestCase):
+    """The SafeLine exporter must model the protection surface that really blocks."""
+
+    def test_password_encryption_matches_the_console_handshake(self) -> None:
+        aes_key = "0123456789abcdef"
+        encrypted = encrypt_safeline_password("s3cret", aes_key)
+        raw = base64.b64decode(encrypted)
+        # The console transmits the IV as 16 ASCII hex characters.
+        iv_hex = raw[:16].decode("ascii")
+        ciphertext = raw[16:]
+        plain = subprocess.run(
+            [
+                "openssl",
+                "enc",
+                "-aes-128-cbc",
+                "-d",
+                "-K",
+                aes_key.encode("utf-8").hex(),
+                "-iv",
+                iv_hex.encode("ascii").hex(),
+            ],
+            input=ciphertext,
+            capture_output=True,
+            check=True,
+        ).stdout
+        self.assertEqual(plain, b"s3cret")
+
+    def test_semantic_rules_cover_enabled_categories_only(self) -> None:
+        rules = _semantic_rules({"m_sqli": "default", "m_xss": "default", "m_scanner": "disable"})
+        ids = {rule["rule_id"] for rule in rules}
+        self.assertIn("safeline-global-m_sqli", ids)
+        self.assertIn("safeline-global-m_xss", ids)
+        self.assertNotIn("safeline-global-m_scanner", ids)
+        sqli = next(rule for rule in rules if rule["rule_id"] == "safeline-global-m_sqli")
+        self.assertIn("SQL Injection", sqli["tags"])
+
+    def test_event_action_mapping(self) -> None:
+        self.assertEqual(_event_action(1), "deny")
+        self.assertEqual(_event_action(0), "allow")
+        self.assertEqual(_event_action(None), "observed")
+
+    def test_export_writes_site_policy_with_effective_rules_and_events(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            exporter = SafeLineSnapshotExporter(
+                client=FakeSafeLineClient(),  # type: ignore[arg-type]
+                out_dir=Path(tmp),
+            )
+            written = exporter.export()
+            names = {path.name for path in written}
+            self.assertIn("safeline-site-1.json", names)
+            self.assertIn("safeline-rule-library.json", names)
+            self.assertIn("safeline-attack-events.json", names)
+
+            site = json.loads((Path(tmp) / "safeline-site-1.json").read_text(encoding="utf-8"))
+            self.assertEqual(site["mode"], "block")
+            rule_ids = {rule["rule_id"] for rule in site["rules"]}
+            # The built-in SQLi protection is not part of the skynet library.
+            self.assertIn("safeline-global-m_sqli", rule_ids)
+            # A disabled library rule must not become an effective rule.
+            self.assertNotIn("65681", rule_ids)
+            self.assertIn("70001", rule_ids)
+
+            events = json.loads(
+                (Path(tmp) / "safeline-attack-events.json").read_text(encoding="utf-8")
+            )
+            event = events["rules"][0]
+            self.assertEqual(event["matched_rule_id"], "m_sqli")
+            self.assertEqual(event["attack_type"], "SQL Injection")
+            self.assertEqual(event["action"], "deny")
+            self.assertEqual(event["event_id"], "3af98ecb8eea4ec296b1c604af4b60f2")
+
+    def test_export_is_read_only(self) -> None:
+        """The exporter must never call a mutating endpoint."""
+        client = FakeSafeLineClient()
+        with tempfile.TemporaryDirectory() as tmp:
+            SafeLineSnapshotExporter(
+                client=client,  # type: ignore[arg-type]
+                out_dir=Path(tmp),
+            ).export()
+        for forbidden in ("PUT", "POST", "DELETE"):
+            self.assertFalse(
+                hasattr(client, forbidden.lower()),
+                f"exporter must not issue {forbidden} requests",
+            )
+
+
+class FakeWazuhClient:
+    """Minimal Wazuh manager client double."""
+
+    def __init__(self) -> None:
+        self.agents = [
+            {
+                "id": "001",
+                "name": "wallfacer-target",
+                "ip": "192.168.56.10",
+                "status": "active",
+                "group": ["default"],
+                "node_name": "node01",
+                "version": "Wazuh v4.14.11",
+                "type": "agent",
+            },
+            {
+                "id": "000",
+                "name": "wazuh.manager",
+                "ip": "127.0.0.1",
+                "status": "active",
+                "type": "server",
+            },
+        ]
+        self.config = {
+            "client": {"disabled": "no"},
+            "syscheck": {"disabled": "no"},
+            "active-response": {"disabled": "no"},
+            "rules": {"disabled": "no"},
+        }
+
+    def list_agents(self, limit: int = 500) -> list[dict[str, object]]:
+        """Return the canned agent list."""
+        return list(self.agents)
+
+    def enabled_rules(self, limit: int = 500) -> list[str]:
+        """Return the canned enabled rule ids."""
+        return ["570", "571", "572"]
+
+    def agent_config_bundle(self, agent_id: str) -> dict[str, object]:
+        """Return the canned agent configuration bundle."""
+        return dict(self.config)
+
+
+class WazuhSnapshotTests(unittest.TestCase):
+    """The Wazuh exporter must reflect enforcement and coverage."""
+
+    def test_export_marks_the_agent_blocking_and_skips_the_manager(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            written = WazuhSnapshotExporter(
+                client=FakeWazuhClient(),  # type: ignore[arg-type]
+                out_dir=Path(tmp),
+            ).export()
+            self.assertEqual(len(written), 1)
+            snapshot = json.loads(written[0].read_text(encoding="utf-8"))
+
+        self.assertEqual(len(snapshot["agents"]), 1)
+        agent = snapshot["agents"][0]
+        self.assertEqual(agent["name"], "wallfacer-target")
+        self.assertEqual(agent["host"], "192.168.56.10")
+        self.assertEqual(agent["agent_status"], "online")
+        self.assertTrue(agent["active_response_enforcing"])
+        self.assertEqual(agent["policy_mode"], "block")
+
+        policy = snapshot["policies"][0]
+        self.assertEqual(policy["policy_mode"], "block")
+        self.assertTrue(policy["covered_tactics"])
+
+
+class SinkPredicateTests(unittest.TestCase):
+    """The sink predicate decides whether the vulnerable code actually fired."""
+
+    def _response(self, status: int, body: str) -> ProbeResponse:
+        return ProbeResponse(url="http://127.0.0.1:18080/x", status=status, body=body)
+
+    def test_json_min_items(self) -> None:
+        matched, reason = evaluate_sink(
+            {"type": "json_min_items", "path": "data", "value": 5},
+            self._response(200, json.dumps({"data": [1, 2, 3, 4, 5, 6]})),
+        )
+        self.assertTrue(matched)
+        self.assertIn("items=6", reason)
+
+    def test_json_min_items_below_threshold(self) -> None:
+        matched, _ = evaluate_sink(
+            {"type": "json_min_items", "path": "data", "value": 5},
+            self._response(200, json.dumps({"data": [1]})),
+        )
+        self.assertFalse(matched)
+
+    def test_json_contains(self) -> None:
+        matched, _ = evaluate_sink(
+            {"type": "json_contains", "path": "data.name", "value": "Apple Juice"},
+            self._response(200, json.dumps({"data": {"name": "Apple Juice"}})),
+        )
+        self.assertTrue(matched)
+
+    def test_status_in(self) -> None:
+        matched, _ = evaluate_sink(
+            {"type": "status_in", "value": [403, 406]},
+            self._response(403, "blocked"),
+        )
+        self.assertTrue(matched)
+
+    def test_body_regex(self) -> None:
+        matched, _ = evaluate_sink(
+            {"type": "body_regex", "value": "SQLITE_ERROR"},
+            self._response(500, "SQLITE_ERROR: near ';'"),
+        )
+        self.assertTrue(matched)
+
+    def test_non_json_body_is_reported(self) -> None:
+        matched, reason = evaluate_sink(
+            {"type": "json_min_items", "path": "data", "value": 1},
+            self._response(200, "<html>blocked</html>"),
+        )
+        self.assertFalse(matched)
+        self.assertIn("not valid JSON", reason)
+
+
+class LiveSandboxTests(unittest.TestCase):
+    """The live sandbox decides the WAF gate from a real WAF/target contrast."""
+
+    def _sandbox(self, waf_status: int, waf_body: str, direct_status: int, direct_body: str):
+        graph = SecurityGraph()
+        profile = LiveProbeProfile(
+            profile_id="test",
+            waf_base_url="http://127.0.0.1:8080",
+            direct_base_url="http://127.0.0.1:18080",
+            waf_host_header="juice.lab.local",
+            probes=(
+                LiveProbe(
+                    probe_id="sqli",
+                    vuln_type="SQLi",
+                    entry_point="/rest/products/search",
+                    params={"q": "' OR '1'='1"},
+                    block_markers=("slg-title",),
+                    sink={"type": "json_min_items", "path": "data", "value": 5},
+                ),
+            ),
+        )
+        sandbox = LiveHttpSandbox(graph, project_id="test", profile=profile)
+
+        def fake_request(method, base_url, entry_point, params, headers, body, **kwargs):
+            url = f"{base_url}{entry_point}"
+            if base_url.endswith(":8080"):
+                return ProbeResponse(url=url, status=waf_status, body=waf_body)
+            return ProbeResponse(url=url, status=direct_status, body=direct_body)
+
+        sandbox._request = fake_request  # type: ignore[method-assign]
+        return sandbox
+
+    def _chain(
+        self,
+        hypothesis: ExploitHypothesis | None = None,
+    ) -> AttackChain:
+        return AttackChain(
+            chain_id="test:chain:1",
+            target_node_id="sink:sqli",
+            anchor_node_id="sink:sqli",
+            path_node_ids=["sink:sqli"],
+            project_id="test",
+            exploit_hypothesis=hypothesis
+            or ExploitHypothesis(
+                entry_point="/rest/products/search",
+                vector="HTTP probe",
+                vuln_type="SQLi",
+            ),
+        )
+
+    def _gate(self) -> ControlGate:
+        return ControlGate(
+            gate_id="gate-p3-waf",
+            layer=ControlLayer.WAF,
+            stage=KillChainStage.WAF_BYPASS,
+            description="candidate rules matched",
+            verdict=GateVerdict.PARTIAL,
+            evidences=[
+                Evidence(
+                    source="waf-secrule",
+                    location="waf-safeline-1",
+                    summary="Matched candidate rules",
+                ),
+            ],
+        )
+
+    def test_blocked_waf_with_firing_sink_is_blocked(self) -> None:
+        sandbox = self._sandbox(
+            403,
+            "<title id='slg-title'></title>",
+            200,
+            json.dumps({"data": [1, 2, 3, 4, 5, 6]}),
+        )
+        chain = self._chain()
+        gate = self._gate()
+        sandbox.verify_gate(chain, gate)
+
+        self.assertEqual(gate.verdict, GateVerdict.BLOCKED)
+        self.assertEqual(gate.verification_level, VerificationLevel.SANDBOX_CONFIRMED)
+        sources = [e.source for e in gate.evidences]
+        self.assertIn("live-target-probe:waf", sources)
+        self.assertIn("live-target-probe:direct", sources)
+        self.assertIn("live-target-probe:compare", sources)
+
+    def test_passthrough_waf_with_firing_sink_is_bypassed(self) -> None:
+        sandbox = self._sandbox(
+            200,
+            json.dumps({"data": [1, 2, 3, 4, 5, 6]}),
+            200,
+            json.dumps({"data": [1, 2, 3, 4, 5, 6]}),
+        )
+        chain = self._chain()
+        gate = self._gate()
+        sandbox.verify_gate(chain, gate)
+        self.assertEqual(gate.verdict, GateVerdict.BYPASSED)
+
+    def test_unmatched_hypothesis_keeps_the_static_verdict(self) -> None:
+        """A chain without a matching probe must not be declared blocked."""
+        sandbox = self._sandbox(
+            403,
+            "<title id='slg-title'></title>",
+            200,
+            json.dumps({"data": [1, 2, 3, 4, 5, 6]}),
+        )
+        chain = self._chain(
+            ExploitHypothesis(
+                entry_point="/ftp/anything",
+                vector="path traversal probe",
+                vuln_type="Path Traversal",
+            )
+        )
+        gate = self._gate()
+        sandbox.verify_gate(chain, gate)
+
+        self.assertEqual(gate.verdict, GateVerdict.UNKNOWN)
+        self.assertEqual(gate.verification_level, VerificationLevel.STATIC_ANALYSIS)
+        self.assertTrue(
+            any("No live probe" in e.summary for e in gate.evidences),
+            "the missing probe must be stated in the evidence",
+        )
+
+    def test_probe_profile_loading_from_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "probes.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "profile_id": "juice-shop-lab",
+                        "waf": {"base_url": "http://127.0.0.1:8080", "host_header": "juice.lab.local"},
+                        "direct": {"base_url": "http://127.0.0.1:18080"},
+                        "probes": [
+                            {
+                                "probe_id": "p1",
+                                "vuln_type": "SQLi",
+                                "entry_point": "/rest/products/search",
+                                "params": {"q": "' OR '1'='1"},
+                                "sink": {"type": "json_min_items", "path": "data", "value": 5},
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            profile = load_probe_profile(path)
+
+        self.assertEqual(profile.profile_id, "juice-shop-lab")
+        self.assertEqual(profile.waf_host_header, "juice.lab.local")
+        self.assertEqual(len(profile.probes), 1)
+        self.assertEqual(profile.probes[0].params["q"], "' OR '1'='1")
+        self.assertEqual(profile.probes[0].sink["type"], "json_min_items")
+
+
+class HostIdentityAlignmentTests(unittest.TestCase):
+    """A host is identified by its address, not only by its hostname."""
+
+    def test_host_node_matches_edr_agent_reported_by_ip(self) -> None:
+        graph = SecurityGraph()
+        host = SecurityNode(
+            node_id="host-wallfacer-target",
+            node_type=NodeType.HOST,
+            layer=ControlLayer.HOST,
+            name="wallfacer-target (KVM guest)",
+            attributes={"ip": "192.168.56.10"},
+            project_id="test",
+        )
+        agent = SecurityNode(
+            node_id="wazuh-agent-001",
+            node_type=NodeType.EDR_AGENT,
+            layer=ControlLayer.EDR,
+            name="wallfacer-target",
+            attributes={"host": "192.168.56.10", "agent_status": "online"},
+            project_id="test",
+        )
+        policy = SecurityNode(
+            node_id="edr-wazuh-default",
+            node_type=NodeType.EDR_POLICY,
+            layer=ControlLayer.EDR,
+            name="Wazuh policy",
+            attributes={"policy_mode": "block"},
+            project_id="test",
+        )
+        graph.add_node(host)
+        graph.add_node(agent)
+        graph.add_node(policy)
+        graph.add_edge(
+            SecurityEdge(
+                source_id="wazuh-agent-001",
+                target_id="edr-wazuh-default",
+                relation=RelationType.DETECTED_BY,
+                project_id="test",
+            )
+        )
+
+        created = DeterministicEntityAligner().align(graph, project_id="test")
+        monitored = [
+            edge
+            for edge in created
+            if edge.source_id == "host-wallfacer-target"
+            and edge.target_id == "wazuh-agent-001"
+            and edge.relation == RelationType.MONITORED_BY
+        ]
+        self.assertEqual(len(monitored), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

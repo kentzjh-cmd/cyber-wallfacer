@@ -81,6 +81,29 @@ set -a && . ./.env.local && set +a && .venv/bin/pytest tests/test_neo4j_integrat
 
 ---
 
+## 真实靶场开发环境 (Live Target Lab)
+
+仓库内置 `dev/`，提供一套**真实运行**的白盒靶场：SafeLine CE（雷池 WAF）、Wazuh OSS
+（EDR）、KVM 虚拟机里以 systemd 托管的 OWASP Juice Shop 源码，以及 Wallfacer 专用
+Neo4j 5 实例。所有端口只绑 `127.0.0.1` 或 docker bridge 网关。
+
+```bash
+cd dev
+
+make up          # 启动 Neo4j + Wazuh + KVM 靶机
+make status      # 查看各组件状态与 WAF/直连对比
+make verify      # SAST → 图谱对齐 → 逆推 → 真实靶机直连探针
+make close       # 闭环并记录 proof-of-closure
+```
+
+实测：同一条 SQLi 载荷经 WAF 入口返回 **403**（雷池拦截页，附真实 `event_id`），
+直连靶机返回 **200** 且注入成立——引擎据此把 `gate-p3-waf` 从 `PARTIAL` 升级为
+`BLOCKED (sandbox_confirmed)`。
+
+拓扑、端口表、设计取舍与安全边界详见 [dev/README.md](dev/README.md)。
+
+---
+
 ## 文档与治理导航 (Documentation & Governance)
 
 * [产品需求文档（PRD）](docs/PRD.md) — 项目空间体验、本地 Web 工作台与 CLI 契约、5 类数据源规范、Hero Benchmark 与 M0~M4 里程碑

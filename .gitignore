@@ -57,6 +57,15 @@ logs/
 *.db
 tmp/
 
+# Local dev lab state (VM disk images, SSH keys, snapshots)
+/dev/.lab/
+
+# Vendored target sources (fetched by dev/target/clone-target.sh)
+/examples/juice-shop-lab/repos/
+
+# Workspace reports
+/examples/*/reports/
+
 # IDE & OS
 .vscode/
 .idea/
