@@ -952,6 +952,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             report: dict[str, Any] = {}
             failures = 0
             for src in selected:
+                # An offline snapshot source has no live control plane to pull
+                # from; reporting it as a failure would break every workspace
+                # that mixes live and snapshot sources.
+                if src.mode == ConnectorMode.OFFLINE_SNAPSHOT:
+                    report[src.source_id] = {
+                        "ok": True,
+                        "message": "offline snapshot source; no live pull adapter required",
+                        "files": [],
+                    }
+                    continue
                 try:
                     files, message = _pull_live_source(ws, src, env)
                 except Exception as exc:  # noqa: BLE001 - surfaced to the operator

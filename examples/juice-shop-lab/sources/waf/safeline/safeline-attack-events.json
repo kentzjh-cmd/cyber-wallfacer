@@ -6,7 +6,7 @@
   "scope_path": "/",
   "rules": [
     {
-      "rule_id": "safeline-event-3af98ecb8eea4ec296b1c604af4b60f2",
+      "rule_id": "safeline-event-381894baed1e4c75b919e5d1a502d95b",
       "msg": "检测到 0 攻击",
       "action": "deny",
       "tags": [
@@ -14,19 +14,19 @@
         "attack_event",
         "SQL Injection"
       ],
-      "event_id": "3af98ecb8eea4ec296b1c604af4b60f2",
+      "event_id": "381894baed1e4c75b919e5d1a502d95b",
       "attack_type": "SQL Injection",
       "matched_rule_id": "m_sqli",
       "matched_module": "m_sqli",
       "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
       "source_ip": "172.23.0.1",
       "host": "juice.lab.local",
-      "created_at": "1796181111",
+      "created_at": "1796182381",
       "risk_level": "high",
       "raw_risk_level": 3
     },
     {
-      "rule_id": "safeline-event-1528127a9c854e459282fd6ede40f7b4",
+      "rule_id": "safeline-event-ffd7f30b01e74f4ab1208953a3e5c4c8",
       "msg": "检测到 0 攻击",
       "action": "deny",
       "tags": [
@@ -34,19 +34,19 @@
         "attack_event",
         "SQL Injection"
       ],
-      "event_id": "1528127a9c854e459282fd6ede40f7b4",
+      "event_id": "ffd7f30b01e74f4ab1208953a3e5c4c8",
       "attack_type": "SQL Injection",
       "matched_rule_id": "m_sqli",
       "matched_module": "m_sqli",
       "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
       "source_ip": "172.23.0.1",
       "host": "juice.lab.local",
-      "created_at": "1796181111",
+      "created_at": "1796182381",
       "risk_level": "high",
       "raw_risk_level": 3
     },
     {
-      "rule_id": "safeline-event-9e1865ce08f04b24a151d677434c6760",
+      "rule_id": "safeline-event-cbab0d3137bc43fc9454b68d86c26f87",
       "msg": "检测到 0 攻击",
       "action": "deny",
       "tags": [
@@ -54,19 +54,19 @@
         "attack_event",
         "SQL Injection"
       ],
-      "event_id": "9e1865ce08f04b24a151d677434c6760",
+      "event_id": "cbab0d3137bc43fc9454b68d86c26f87",
       "attack_type": "SQL Injection",
       "matched_rule_id": "m_sqli",
       "matched_module": "m_sqli",
       "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
       "source_ip": "172.23.0.1",
       "host": "juice.lab.local",
-      "created_at": "1796181111",
+      "created_at": "1796182381",
       "risk_level": "high",
       "raw_risk_level": 3
     },
     {
-      "rule_id": "safeline-event-45e59f0170ae4ca68fcb173c9106dc18",
+      "rule_id": "safeline-event-1cae86034a5b403a91f331a90a16d37f",
       "msg": "检测到 0 攻击",
       "action": "deny",
       "tags": [
@@ -74,19 +74,19 @@
         "attack_event",
         "SQL Injection"
       ],
-      "event_id": "45e59f0170ae4ca68fcb173c9106dc18",
+      "event_id": "1cae86034a5b403a91f331a90a16d37f",
       "attack_type": "SQL Injection",
       "matched_rule_id": "m_sqli",
       "matched_module": "m_sqli",
       "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
       "source_ip": "172.23.0.1",
       "host": "juice.lab.local",
-      "created_at": "1796181111",
+      "created_at": "1796182132",
       "risk_level": "high",
       "raw_risk_level": 3
     },
     {
-      "rule_id": "safeline-event-451a7f3e00b0481997a7b8a8de5e4dbb",
+      "rule_id": "safeline-event-38f1f773953f4080aa7645776b2deba5",
       "msg": "检测到 0 攻击",
       "action": "deny",
       "tags": [
@@ -94,19 +94,19 @@
         "attack_event",
         "SQL Injection"
       ],
-      "event_id": "451a7f3e00b0481997a7b8a8de5e4dbb",
+      "event_id": "38f1f773953f4080aa7645776b2deba5",
       "attack_type": "SQL Injection",
       "matched_rule_id": "m_sqli",
       "matched_module": "m_sqli",
       "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
       "source_ip": "172.23.0.1",
       "host": "juice.lab.local",
-      "created_at": "1796181111",
+      "created_at": "1796182131",
       "risk_level": "high",
       "raw_risk_level": 3
     },
     {
-      "rule_id": "safeline-event-3e218e64d18945aeb91a4d89ef8259e2",
+      "rule_id": "safeline-event-bde9cf50834f4a80887f386ea7d70f0c",
       "msg": "检测到 0 攻击",
       "action": "deny",
       "tags": [
@@ -114,19 +114,19 @@
         "attack_event",
         "SQL Injection"
       ],
-      "event_id": "3e218e64d18945aeb91a4d89ef8259e2",
+      "event_id": "bde9cf50834f4a80887f386ea7d70f0c",
       "attack_type": "SQL Injection",
       "matched_rule_id": "m_sqli",
       "matched_module": "m_sqli",
       "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
       "source_ip": "172.23.0.1",
       "host": "juice.lab.local",
-      "created_at": "1796181111",
+      "created_at": "1796182131",
       "risk_level": "high",
       "raw_risk_level": 3
     },
     {
-      "rule_id": "safeline-event-dc1c98ddc8ee47afb3c5cb464534578f",
+      "rule_id": "safeline-event-d27ab5c7ebd54a65b8daa0430d53962d",
       "msg": "检测到 0 攻击",
       "action": "deny",
       "tags": [
@@ -134,19 +134,19 @@
         "attack_event",
         "SQL Injection"
       ],
-      "event_id": "dc1c98ddc8ee47afb3c5cb464534578f",
+      "event_id": "d27ab5c7ebd54a65b8daa0430d53962d",
       "attack_type": "SQL Injection",
       "matched_rule_id": "m_sqli",
       "matched_module": "m_sqli",
       "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
       "source_ip": "172.23.0.1",
       "host": "juice.lab.local",
-      "created_at": "1796181111",
+      "created_at": "1796182080",
       "risk_level": "high",
       "raw_risk_level": 3
     },
     {
-      "rule_id": "safeline-event-b165f7cf88dd4e219845d0167ffa4f9a",
+      "rule_id": "safeline-event-d8c0fcf5649144f89e9e178f1bd52146",
       "msg": "检测到 0 攻击",
       "action": "deny",
       "tags": [
@@ -154,19 +154,19 @@
         "attack_event",
         "SQL Injection"
       ],
-      "event_id": "b165f7cf88dd4e219845d0167ffa4f9a",
+      "event_id": "d8c0fcf5649144f89e9e178f1bd52146",
       "attack_type": "SQL Injection",
       "matched_rule_id": "m_sqli",
       "matched_module": "m_sqli",
       "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
       "source_ip": "172.23.0.1",
       "host": "juice.lab.local",
-      "created_at": "1796181111",
+      "created_at": "1796182080",
       "risk_level": "high",
       "raw_risk_level": 3
     },
     {
-      "rule_id": "safeline-event-35aaf0958c2a4136aeb7ecacc92ed30f",
+      "rule_id": "safeline-event-e1dff2f7d5dd483da5ea7e8bd47cf60b",
       "msg": "检测到 0 攻击",
       "action": "deny",
       "tags": [
@@ -174,19 +174,19 @@
         "attack_event",
         "SQL Injection"
       ],
-      "event_id": "35aaf0958c2a4136aeb7ecacc92ed30f",
+      "event_id": "e1dff2f7d5dd483da5ea7e8bd47cf60b",
       "attack_type": "SQL Injection",
       "matched_rule_id": "m_sqli",
       "matched_module": "m_sqli",
       "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
       "source_ip": "172.23.0.1",
       "host": "juice.lab.local",
-      "created_at": "1796181111",
+      "created_at": "1796182080",
       "risk_level": "high",
       "raw_risk_level": 3
     },
     {
-      "rule_id": "safeline-event-eb13f65e4515406cb2e231a6710aafda",
+      "rule_id": "safeline-event-26526a02836a4ebe8986137a55ad739b",
       "msg": "检测到 0 攻击",
       "action": "deny",
       "tags": [
@@ -194,14 +194,14 @@
         "attack_event",
         "SQL Injection"
       ],
-      "event_id": "eb13f65e4515406cb2e231a6710aafda",
+      "event_id": "26526a02836a4ebe8986137a55ad739b",
       "attack_type": "SQL Injection",
       "matched_rule_id": "m_sqli",
       "matched_module": "m_sqli",
       "uri": "/rest/products/search?q=%27+OR+%271%27%3D%271",
       "source_ip": "172.23.0.1",
       "host": "juice.lab.local",
-      "created_at": "1796181111",
+      "created_at": "1796181955",
       "risk_level": "high",
       "raw_risk_level": 3
     }

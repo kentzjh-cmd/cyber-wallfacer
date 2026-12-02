@@ -112,11 +112,13 @@ sync: ## Re-sync every workspace source into the security graph
 	$(PYTHON) -m wallfacer.cli source sync --workspace $(WORKSPACE)
 
 verify: scan pull sync ## Full white-box loop: SAST -> graph -> live probe
+	@mkdir -p $(dir $(REPORT))
 	$(PYTHON) -m wallfacer.cli run --workspace $(WORKSPACE) \
 		--verify --sandbox live --format json > $(REPORT)
 	@echo "report written to $(REPORT)"
 
 close: verify ## Verify and record a proof of closure for every chain
+	@mkdir -p $(dir $(REPORT))
 	$(PYTHON) -m wallfacer.cli run --workspace $(WORKSPACE) \
 		--verify --close --sandbox live --format json > $(REPORT)
 	@echo "closure report written to $(REPORT)"

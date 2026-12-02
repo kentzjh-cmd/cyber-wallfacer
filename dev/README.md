@@ -123,6 +123,20 @@ LiveHttpSandbox                    → gate-p3-waf = BLOCKED (sandbox_confirmed)
 | `q=' OR '1'='1` | **403**（雷池拦截页，`event_id=d8b427eb…`） | **200**，`data` 46 条 ≥ 阈值 5 | 注入成立，WAF 有效拦截 |
 | `q=';` | **403** | **500** `SQLITE_ERROR` | 报错注入直达数据库 |
 
+判定结果（`make verify`）：
+
+| 门 | 判定 | 说明 |
+| --- | --- | --- |
+| `gate-p3-waf` | 3 条 `BLOCKED / sandbox_confirmed`，43 条 `UNKNOWN` | 只有**探针覆盖到的**链才被实证；其余诚实留白，不拿别的探针冒充 |
+| `gate-p1-edr` | 12 条 `BLOCKED` | Wazuh agent 在线且 AR 强制（`policy_mode=block`） |
+| `gate-p1-lateral` | 12 条 `BYPASSED` | 爆炸半径可达皇冠珠宝 `juice-shop-db` |
+| `gate-p3-perimeter` | 12 条 `BLOCKED` | 网络入口 `net-lab-host` 仅 loopback，隔离 |
+
+> 这 43 条链之所以是 `UNKNOWN`，是因为它们对应的是 `express-res-sendfile`、
+> `eval-detected` 等**非 SQLi** 的 sink，而探针档案目前只定义了 SQLi 载荷。
+> 引擎不会为了凑满结论而借用不相干的探针——要覆盖它们，只需在
+> `probes/juice-shop.probes.json` 里补充对应载荷。
+
 ---
 
 ## 5. 关键设计说明

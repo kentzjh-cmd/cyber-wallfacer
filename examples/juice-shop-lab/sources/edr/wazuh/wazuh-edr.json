@@ -37,7 +37,7 @@
         "privilege_escalation"
       ],
       "active_response_enforcing": true,
-      "last_keep_alive": "2026-12-02T03:13:03+00:00",
+      "last_keep_alive": "2026-12-02T03:33:03+00:00",
       "enabled_rule_count": 500
     }
   ]

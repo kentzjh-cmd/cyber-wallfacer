@@ -658,7 +658,9 @@ class LiveHttpSandbox:
         sandbox only observes the new behaviour and never mutates the target.
         """
         replay = self.replay_chain(chain)
-        closed = bool(replay.waf_blocked or not replay.sink_triggered)
+        closed = (
+            bool(replay.waf_blocked or not replay.sink_triggered) if replay.probe_executed else False
+        )
         evidences = list(replay.evidences)
         evidences.append(
             Evidence(
@@ -668,6 +670,7 @@ class LiveHttpSandbox:
                     f"Replayed '{remediation.title}' probe after remediation: "
                     f"waf_blocked={replay.waf_blocked}, sink_triggered={replay.sink_triggered}, "
                     f"closure_verified={closed}"
+                    + ("" if replay.probe_executed else "; no probe executed, closure unverified")
                 ),
             )
         )

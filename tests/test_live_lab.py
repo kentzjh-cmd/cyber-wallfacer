@@ -42,6 +42,7 @@ from wallfacer.models import (
     KillChainStage,
     NodeType,
     RelationType,
+    RemediationOption,
     SecurityEdge,
     SecurityNode,
     VerificationLevel,
@@ -549,6 +550,32 @@ class LiveSandboxTests(unittest.TestCase):
             any("No live probe" in e.summary for e in gate.evidences),
             "the missing probe must be stated in the evidence",
         )
+
+    def test_unmatched_hypothesis_cannot_prove_closure(self) -> None:
+        """A chain without a matching probe must not be closed."""
+        sandbox = self._sandbox(
+            403,
+            "<title id='slg-title'></title>",
+            200,
+            json.dumps({"data": [1, 2, 3, 4, 5, 6]}),
+        )
+        chain = self._chain(
+            ExploitHypothesis(
+                entry_point="/ftp/anything",
+                vector="path traversal probe",
+                vuln_type="Path Traversal",
+            )
+        )
+        remediation = RemediationOption(
+            layer=ControlLayer.CODE,
+            title="Patch the file server",
+            action_type="code_patch",
+            estimated_cost="low",
+            target_stage=KillChainStage.INITIAL_ACCESS,
+        )
+        proof = sandbox.verify_closure(chain, remediation)
+        self.assertFalse(proof.closed)
+        self.assertTrue(any("no probe executed" in e.summary for e in proof.evidences))
 
     def test_probe_profile_loading_from_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
