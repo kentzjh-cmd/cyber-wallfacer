@@ -40,6 +40,7 @@ from wallfacer.sandbox.live import (  # noqa: E402
     load_probe_profile,
 )
 from wallfacer.sandbox.local import LocalRuleSandbox, generate_sandbox_compose  # noqa: E402
+from wallfacer.sandbox.factory import build_workspace_sandbox  # noqa: E402
 
 __all__ = [
     "LiveHttpSandbox",
@@ -47,6 +48,7 @@ __all__ = [
     "LiveProbeProfile",
     "LocalRuleSandbox",
     "VerificationSandbox",
+    "build_workspace_sandbox",
     "generate_sandbox_compose",
     "load_probe_profile",
 ]

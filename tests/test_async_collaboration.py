@@ -1792,6 +1792,86 @@ class AsyncCollaborationTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_custom_minimal_sandbox_uses_verify_closure_fallback(self) -> None:
+        from wallfacer.models import ProofOfClosureResult, RemediationOption, SandboxReplayResult
+
+        class _MinimalCustomSandbox:
+            def __init__(self) -> None:
+                self.closure_calls: list[str] = []
+
+            def verify_gate(self, chain: AttackChain, gate: ControlGate) -> ControlGate:
+                gate.verdict = GateVerdict.BYPASSED
+                gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
+                gate.evidences.append(Evidence("custom", "gate", "bypassed"))
+                chain.refresh_status()
+                return gate
+
+            def replay_chain(self, chain: AttackChain) -> SandboxReplayResult:
+                return SandboxReplayResult(
+                    chain_id=chain.chain_id,
+                    gate_id="gate-p3-waf",
+                    waf_blocked=False,
+                    sink_triggered=True,
+                    http_status=200,
+                    evidences=(Evidence("custom", "replay", "sink triggered"),),
+                )
+
+            def verify_closure(
+                self, chain: AttackChain, remediation: RemediationOption
+            ) -> ProofOfClosureResult:
+                self.closure_calls.append(remediation.action_type)
+                replay = SandboxReplayResult(
+                    chain_id=chain.chain_id,
+                    gate_id=f"closure:{remediation.action_type}",
+                    waf_blocked=True,
+                    sink_triggered=False,
+                    http_status=403,
+                    evidences=(Evidence("custom", "closure", "blocked after patch"),),
+                )
+                return ProofOfClosureResult(
+                    chain_id=chain.chain_id,
+                    remediation=remediation,
+                    closed=True,
+                    replay_result=replay,
+                    evidences=replay.evidences,
+                )
+
+        graph = SecurityGraph()
+        chain = AttackChain(
+            chain_id="custom:chain:1",
+            target_node_id="sink-1",
+            path_node_ids=["net", "waf", "ep", "sink-1"],
+            gates=[
+                ControlGate(
+                    gate_id="gate-p3-waf",
+                    layer=ControlLayer.WAF,
+                    stage=KillChainStage.WAF_BYPASS,
+                    description="Custom sandbox check",
+                    verdict=GateVerdict.UNKNOWN,
+                )
+            ],
+            project_id="custom-proj",
+            exploit_hypothesis=ExploitHypothesis(
+                vuln_type="SQLi",
+                vector="GET",
+                entry_point="/search",
+            ),
+        )
+        graph.save_chain(chain)
+        custom_sb = _MinimalCustomSandbox()
+
+        report = AsyncCollaborationCoordinator(
+            store=graph,
+            project_id="custom-proj",
+            sandbox=custom_sb,  # type: ignore[arg-type]
+            auto_close=True,
+        ).run_sync(initial_chains=[chain])
+
+        self.assertGreaterEqual(len(custom_sb.closure_calls), 1)
+        self.assertEqual(len(report.closure_proofs), 1)
+        self.assertTrue(report.closure_proofs[0].closed)
+        self.assertEqual(report.chains[0].status, ChainStatus.CLOSED)
+
 
 if __name__ == "__main__":
     unittest.main()

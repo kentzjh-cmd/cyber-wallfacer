@@ -84,10 +84,29 @@ class SecurityGraph:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self.nodes: dict[str, SecurityNode] = {}
-        self.edges: list[SecurityEdge] = []
         self._nodes_by_project: dict[str, dict[str, SecurityNode]] = {}
-        self._edges_by_project: dict[str, list[SecurityEdge]] = {}
+        self._edge_map_by_project: dict[str, dict[tuple[str, str, str], SecurityEdge]] = {}
+        self._outgoing_by_project: dict[str, dict[str, dict[tuple[str, str, str], SecurityEdge]]] = {}
+        self._incoming_by_project: dict[str, dict[str, dict[tuple[str, str, str], SecurityEdge]]] = {}
+        self._flat_edges_cache: list[SecurityEdge] | None = None
         self._chains_by_project: dict[str, dict[str, AttackChain]] = {}
+
+    @staticmethod
+    def _edge_key(edge: SecurityEdge) -> tuple[str, str, str]:
+        rel_value = edge.relation.value if hasattr(edge.relation, "value") else str(edge.relation)
+        return (edge.source_id, edge.target_id, rel_value)
+
+    @property
+    def edges(self) -> list[SecurityEdge]:
+        """Return a flat list of all edges across projects (lazily cached)."""
+        with self._lock:
+            if self._flat_edges_cache is None:
+                self._flat_edges_cache = [
+                    edge
+                    for project_edges in self._edge_map_by_project.values()
+                    for edge in project_edges.values()
+                ]
+            return list(self._flat_edges_cache)
 
     def add_node(self, node: SecurityNode) -> None:
         """Register or update a node in the security graph."""
@@ -106,33 +125,16 @@ class SecurityGraph:
                 self.nodes[node.node_id] = node
 
     def upsert_edge(self, edge: SecurityEdge) -> None:
-        """Insert or update a directed security edge scoped by ``edge.project_id``."""
+        """Insert or update a directed security edge scoped by ``edge.project_id`` in O(1)."""
         with self._lock:
-            project_edges = self._edges_by_project.setdefault(edge.project_id, [])
-            rel_value = edge.relation.value if hasattr(edge.relation, "value") else str(edge.relation)
-            for idx, existing in enumerate(project_edges):
-                existing_rel = (
-                    existing.relation.value
-                    if hasattr(existing.relation, "value")
-                    else str(existing.relation)
-                )
-                if (
-                    existing.source_id == edge.source_id
-                    and existing.target_id == edge.target_id
-                    and existing_rel == rel_value
-                ):
-                    project_edges[idx] = edge
-                    self._sync_flat_edges()
-                    return
-            project_edges.append(edge)
-            self.edges.append(edge)
-
-    def _sync_flat_edges(self) -> None:
-        self.edges = [
-            edge
-            for edges in self._edges_by_project.values()
-            for edge in edges
-        ]
+            key = self._edge_key(edge)
+            project_edges = self._edge_map_by_project.setdefault(edge.project_id, {})
+            project_edges[key] = edge
+            out_adj = self._outgoing_by_project.setdefault(edge.project_id, {})
+            out_adj.setdefault(edge.source_id, {})[key] = edge
+            in_adj = self._incoming_by_project.setdefault(edge.project_id, {})
+            in_adj.setdefault(edge.target_id, {})[key] = edge
+            self._flat_edges_cache = None
 
     def get_node(self, node_id: str, project_id: str = "default") -> SecurityNode | None:
         """Retrieve a node by ID within ``project_id``, or None if absent."""
@@ -161,25 +163,21 @@ class SecurityGraph:
     def list_edges(self, project_id: str = "default") -> list[SecurityEdge]:
         """List all directed edges belonging to ``project_id``."""
         with self._lock:
-            return list(self._edges_by_project.get(project_id, []))
+            return list(self._edge_map_by_project.get(project_id, {}).values())
 
     def incoming(self, target_id: str, project_id: str = "default") -> list[SecurityEdge]:
-        """Return all edges pointing into ``target_id`` within ``project_id``."""
+        """Return all edges pointing into ``target_id`` within ``project_id`` in O(deg_in)."""
         with self._lock:
-            return [
-                edge
-                for edge in self._edges_by_project.get(project_id, [])
-                if edge.target_id == target_id
-            ]
+            return list(
+                self._incoming_by_project.get(project_id, {}).get(target_id, {}).values()
+            )
 
     def outgoing(self, source_id: str, project_id: str = "default") -> list[SecurityEdge]:
-        """Return all edges originating from ``source_id`` within ``project_id``."""
+        """Return all edges originating from ``source_id`` within ``project_id`` in O(deg_out)."""
         with self._lock:
-            return [
-                edge
-                for edge in self._edges_by_project.get(project_id, [])
-                if edge.source_id == source_id
-            ]
+            return list(
+                self._outgoing_by_project.get(project_id, {}).get(source_id, {}).values()
+            )
 
     def find_backward_paths(
         self,
@@ -276,7 +274,10 @@ class SecurityGraph:
         """Delete all nodes, edges, and chains belonging to ``project_id``."""
         with self._lock:
             removed_nodes = self._nodes_by_project.pop(project_id, {})
-            self._edges_by_project.pop(project_id, None)
+            self._edge_map_by_project.pop(project_id, None)
+            self._outgoing_by_project.pop(project_id, None)
+            self._incoming_by_project.pop(project_id, None)
+            self._flat_edges_cache = None
             removed_chains = self._chains_by_project.pop(project_id, {})
             if project_id == "default":
                 for nid in removed_nodes:
@@ -286,7 +287,6 @@ class SecurityGraph:
                     existing = self.nodes.get(nid)
                     if existing is not None and existing.project_id == project_id:
                         self.nodes.pop(nid, None)
-            self._sync_flat_edges()
             return len(removed_nodes) + len(removed_chains)
 
     def get_project_stats(self, project_id: str = "default") -> dict[str, int]:
@@ -294,7 +294,7 @@ class SecurityGraph:
         with self._lock:
             return {
                 "node_count": len(self._nodes_by_project.get(project_id, {})),
-                "edge_count": len(self._edges_by_project.get(project_id, [])),
+                "edge_count": len(self._edge_map_by_project.get(project_id, {})),
                 "chain_count": len(self._chains_by_project.get(project_id, {})),
             }
 

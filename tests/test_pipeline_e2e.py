@@ -11,7 +11,7 @@ from pathlib import Path
 from wallfacer.cli import main as cli_main
 from wallfacer.deduction import WallbreakerDeductionEngine
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
-from wallfacer.models import ChainStatus, ConnectorStatus, KillChainStage
+from wallfacer.models import ChainStatus, ConnectorStatus, ImpactLevel, KillChainStage
 from wallfacer.workspace import LocalWorkspaceManager
 
 _BENCHMARK_DIR = Path(__file__).resolve().parent.parent / "examples" / "orders-benchmark"
@@ -54,15 +54,19 @@ class BenchmarkPipelineE2ETests(unittest.TestCase):
         )
         for c in sqli_chains:
             self.assertIn("rds-orders-prod", c.blast_radius_node_ids)
+            self.assertEqual(c.impact_level, ImpactLevel.CRITICAL)
+            self.assertEqual(c.crown_jewel_ids, ["rds-orders-prod"])
             priorities = [g.priority for g in c.ordered_gates()]
             self.assertEqual(priorities, sorted(priorities))
 
-        # 2. sink-diag-cmd: pruned at P1 (zero crown jewel + blocking EDR), zero P2/P3 gates evaluated
+        # 2. sink-diag-cmd: pruned at P1 (low impact + blocking EDR), zero P2/P3 gates evaluated
         diag_chains = by_target["sink-diag-cmd"]
         self.assertEqual(len(diag_chains), 1)
         diag_chain = diag_chains[0]
         self.assertEqual(diag_chain.status, ChainStatus.MITIGATED)
-        self.assertEqual(diag_chain.broken_stage, KillChainStage.LATERAL_MOVEMENT)
+        self.assertEqual(diag_chain.broken_stage, KillChainStage.EDR_EVASION)
+        self.assertEqual(diag_chain.impact_level, ImpactLevel.LOW)
+        self.assertEqual(diag_chain.crown_jewel_ids, [])
         self.assertTrue(all(g.priority == 1 for g in diag_chain.gates))
 
     def test_modular_cli_commands_on_benchmark(self) -> None:

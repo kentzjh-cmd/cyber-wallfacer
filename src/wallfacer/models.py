@@ -149,6 +149,15 @@ class ChainStatus(str, Enum):
     CLOSED = "closed"
 
 
+class ImpactLevel(str, Enum):
+    """Blast-radius impact tier of an attack chain, independent of blocking control gates."""
+
+    CRITICAL = "critical"
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+
 class VerificationTaskStatus(str, Enum):
     """Lifecycle status of an asynchronous sandbox verification task."""
 
@@ -462,6 +471,8 @@ class AttackChain:
     blast_radius_node_ids: list[str] = field(default_factory=list)
     verification_level: VerificationLevel = VerificationLevel.STATIC_ANALYSIS
     closure_evidences: list[Evidence] = field(default_factory=list)
+    crown_jewel_ids: list[str] = field(default_factory=list)
+    impact_level: ImpactLevel = ImpactLevel.LOW
 
     def __post_init__(self) -> None:
         if self.anchor_node_id is None:
@@ -528,6 +539,7 @@ __all__ = [
     "ExecutionObservation",
     "ExploitHypothesis",
     "GateVerdict",
+    "ImpactLevel",
     "KillChainStage",
     "NodeType",
     "ObservationOutcome",

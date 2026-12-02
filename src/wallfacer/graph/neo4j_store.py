@@ -18,6 +18,7 @@ from wallfacer.models import (
     Evidence,
     ExploitHypothesis,
     GateVerdict,
+    ImpactLevel,
     KillChainStage,
     NodeType,
     RelationType,
@@ -132,6 +133,8 @@ def _serialize_chain(chain: AttackChain) -> str:
         "path_node_ids": list(chain.path_node_ids),
         "status": chain.status.value,
         "blast_radius_node_ids": list(chain.blast_radius_node_ids),
+        "crown_jewel_ids": list(chain.crown_jewel_ids),
+        "impact_level": chain.impact_level.value,
         "verification_level": chain.verification_level.value,
         "exploit_hypothesis": (
             {
@@ -249,6 +252,8 @@ def _deserialize_chain(raw_json: str) -> AttackChain:
             data.get("verification_level", VerificationLevel.STATIC_ANALYSIS.value)
         ),
         closure_evidences=closure_evidences,
+        crown_jewel_ids=list(data.get("crown_jewel_ids", [])),
+        impact_level=ImpactLevel(data.get("impact_level", ImpactLevel.LOW.value)),
     )
 
 

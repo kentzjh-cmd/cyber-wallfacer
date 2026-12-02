@@ -102,6 +102,8 @@ def _clone_chain(chain: AttackChain) -> AttackChain:
         blast_radius_node_ids=list(chain.blast_radius_node_ids),
         verification_level=chain.verification_level,
         closure_evidences=list(chain.closure_evidences),
+        crown_jewel_ids=list(chain.crown_jewel_ids),
+        impact_level=chain.impact_level,
     )
 
 
@@ -714,32 +716,99 @@ class VerificationExecutorAgent:
                 else:
                     temp_chain = _clone_chain(chain)
                     temp_chain.exploit_hypothesis = task.hypothesis or chain.exploit_hypothesis
-                    replay = self.sandbox.replay_chain(temp_chain)
-                    outcome = (
-                        ObservationOutcome.BLOCKED
-                        if (replay.waf_blocked or not replay.sink_triggered)
-                        else ObservationOutcome.TRIGGERED
-                    )
-                    active_hyp = task.hypothesis or chain.exploit_hypothesis
-                    obs = ExecutionObservation(
-                        task_id=task.task_id,
-                        chain_id=chain.chain_id,
-                        gate_id=task.gate_id or replay.gate_id,
-                        outcome=outcome,
-                        replay_result=replay,
-                        runtime_artifacts={
-                            "http_status": replay.http_status,
-                            "matched_rule_ids": list(replay.matched_rule_ids),
-                            "waf_blocked": replay.waf_blocked,
-                            "sink_triggered": replay.sink_triggered,
-                            "entry_point": active_hyp.entry_point if active_hyp else "/",
-                            "vuln_type": active_hyp.vuln_type if active_hyp else "SQLi",
-                            "payload_tested": active_hyp.minimal_payload if active_hyp else "",
-                        },
-                        evidences=replay.evidences,
-                        round_index=task.round_index,
-                        project_id=task.project_id,
-                    )
+                    if task.kind == VerificationTaskKind.CLOSURE_REGRESSION:
+                        remediation = _parse_remediation(
+                            (task.probe_overrides or {}).get("remediation")
+                        )
+                        if remediation is None:
+                            obs = ExecutionObservation(
+                                task_id=task.task_id,
+                                chain_id=chain.chain_id,
+                                gate_id=task.gate_id,
+                                outcome=ObservationOutcome.INCONCLUSIVE,
+                                runtime_artifacts={"reason": "missing_remediation_override"},
+                                error_message="CLOSURE_REGRESSION task missing valid remediation override.",
+                                evidences=(
+                                    Evidence(
+                                        source="verification-executor:closure",
+                                        location=f"task:{task.task_id}",
+                                        summary="Missing or invalid remediation payload in CLOSURE_REGRESSION task",
+                                    ),
+                                ),
+                                round_index=task.round_index,
+                                project_id=task.project_id,
+                            )
+                        else:
+                            proof = self.sandbox.verify_closure(temp_chain, remediation)
+                            if (
+                                proof.replay_result is not None
+                                and not proof.replay_result.probe_executed
+                            ):
+                                outcome = ObservationOutcome.INCONCLUSIVE
+                            elif proof.closed:
+                                outcome = ObservationOutcome.BLOCKED
+                            else:
+                                outcome = ObservationOutcome.TRIGGERED
+                            evidences = proof.evidences or (
+                                Evidence(
+                                    source="verification-executor:closure",
+                                    location=f"remediation:{remediation.action_type}",
+                                    summary=f"verify_closure returned closed={proof.closed}",
+                                ),
+                            )
+                            obs = ExecutionObservation(
+                                task_id=task.task_id,
+                                chain_id=chain.chain_id,
+                                gate_id=task.gate_id or f"closure:{remediation.action_type}",
+                                outcome=outcome,
+                                replay_result=proof.replay_result,
+                                runtime_artifacts={
+                                    "remediation_action_type": remediation.action_type,
+                                    "remediation_title": remediation.title,
+                                    "closure_verified": bool(proof.closed),
+                                    "waf_blocked": (
+                                        bool(proof.replay_result.waf_blocked)
+                                        if proof.replay_result is not None
+                                        else bool(proof.closed)
+                                    ),
+                                    "sink_triggered": (
+                                        bool(proof.replay_result.sink_triggered)
+                                        if proof.replay_result is not None
+                                        else not bool(proof.closed)
+                                    ),
+                                },
+                                evidences=evidences,
+                                round_index=task.round_index,
+                                project_id=task.project_id,
+                            )
+                    else:
+                        replay = self.sandbox.replay_chain(temp_chain)
+                        if not replay.probe_executed:
+                            outcome = ObservationOutcome.INCONCLUSIVE
+                        elif replay.waf_blocked or not replay.sink_triggered:
+                            outcome = ObservationOutcome.BLOCKED
+                        else:
+                            outcome = ObservationOutcome.TRIGGERED
+                        active_hyp = task.hypothesis or chain.exploit_hypothesis
+                        obs = ExecutionObservation(
+                            task_id=task.task_id,
+                            chain_id=chain.chain_id,
+                            gate_id=task.gate_id or replay.gate_id,
+                            outcome=outcome,
+                            replay_result=replay,
+                            runtime_artifacts={
+                                "http_status": replay.http_status,
+                                "matched_rule_ids": list(replay.matched_rule_ids),
+                                "waf_blocked": replay.waf_blocked,
+                                "sink_triggered": replay.sink_triggered,
+                                "entry_point": active_hyp.entry_point if active_hyp else "/",
+                                "vuln_type": active_hyp.vuln_type if active_hyp else "SQLi",
+                                "payload_tested": active_hyp.minimal_payload if active_hyp else "",
+                            },
+                            evidences=replay.evidences,
+                            round_index=task.round_index,
+                            project_id=task.project_id,
+                        )
                 return replace(
                     obs,
                     runtime_artifacts=self.redactor.redact_mapping(dict(obs.runtime_artifacts)),
@@ -897,6 +966,8 @@ class ThreatStrategistAgent:
             "status": chain.status.value,
             "path_node_ids": list(chain.path_node_ids),
             "blast_radius_node_ids": list(chain.blast_radius_node_ids),
+            "impact_level": chain.impact_level.value,
+            "crown_jewel_ids": list(chain.crown_jewel_ids),
             "exploit_hypothesis": (
                 {
                     "vuln_type": chain.exploit_hypothesis.vuln_type,

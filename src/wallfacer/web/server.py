@@ -15,37 +15,72 @@ from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.collectors import default_connector_registry
 from wallfacer.deduction import (
-    AsyncCollaborationCoordinator,
-    CodeAuditAgent,
     CollaborationReport,
     WallbreakerDeductionEngine,
-    resolve_workspace_code_roots,
 )
 from wallfacer.graph import (
-    ConfigReconAgent,
     DeterministicEntityAligner,
     GraphStore,
     Neo4jGraphStore,
     SecurityGraph,
     apply_manual_override,
-    resolve_workspace_config_roots,
 )
 from wallfacer.models import (
     AttackChain,
-    ChainStatus,
     CollaborationBudget,
     ConnectorMode,
     ControlLayer,
     DataSourceConfig,
     DeploymentBinding,
-    KillChainStage,
     WorkspaceConfig,
 )
-from wallfacer.sandbox import LocalRuleSandbox
+from wallfacer.sandbox import VerificationSandbox, build_workspace_sandbox
+from wallfacer.service import WorkspacePipelineService
 from wallfacer.web import WebServerConfig
 from wallfacer.workspace import LocalWorkspaceManager, WorkspaceStatus
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _parse_host_header(raw_host: str) -> tuple[str | None, int | None]:
+    """Parse an HTTP Host header into ``(lowercase_hostname, port)`` or ``(None, None)``."""
+    stripped = raw_host.strip()
+    if not stripped:
+        return None, None
+    try:
+        parsed = urllib.parse.urlsplit(f"//{stripped}")
+        port = parsed.port
+    except ValueError:
+        return None, None
+    if (
+        parsed.username is not None
+        or parsed.password is not None
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+        or not parsed.hostname
+    ):
+        return None, None
+    return parsed.hostname.lower(), port
+
+
+def _is_allowed_origin(raw_url: str, allowed_hosts: frozenset[str], server_port: int) -> bool:
+    """Return True if ``raw_url`` (Origin or Referer) matches an allowed host and server port."""
+    stripped = raw_url.strip()
+    if not stripped or stripped.lower() == "null":
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(stripped)
+        port = parsed.port
+    except ValueError:
+        return False
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    if parsed.hostname.lower() not in allowed_hosts:
+        return False
+    effective_port = port if port is not None else (80 if scheme == "http" else 443)
+    return effective_port == server_port
 
 _WORKBENCH_HTML = """<!DOCTYPE html>
 <html lang="zh-CN">
@@ -68,9 +103,10 @@ _WORKBENCH_HTML = """<!DOCTYPE html>
     button.secondary { background: #223055; color: var(--text); }
     select { background: #0e1426; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
     .badge { padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
-    .badge.exploitable { background: rgba(255,92,108,.18); color: var(--danger); }
-    .badge.mitigated, .badge.closed, .badge.synced, .badge.connected { background: rgba(46,204,113,.18); color: var(--ok); }
-    .badge.needs_sandbox_check, .badge.unconfigured { background: rgba(241,196,15,.18); color: var(--warn); }
+    .badge.exploitable, .badge.critical { background: rgba(255,92,108,.18); color: var(--danger); }
+    .badge.high { background: rgba(255,159,67,.18); color: #ff9f43; }
+    .badge.mitigated, .badge.closed, .badge.synced, .badge.connected, .badge.low { background: rgba(46,204,113,.18); color: var(--ok); }
+    .badge.needs_sandbox_check, .badge.unconfigured, .badge.medium { background: rgba(241,196,15,.18); color: var(--warn); }
     pre { background: #0a0f1d; border: 1px solid var(--border); border-radius: 6px; padding: 10px; overflow-x: auto; font-size: 12px; color: #cfe0ff; }
     .muted { color: var(--muted); font-size: 13px; }
   </style>
@@ -106,6 +142,29 @@ _WORKBENCH_HTML = """<!DOCTYPE html>
   </main>
   <script>
     let currentProject = null;
+    function safeToken(val) {
+      const text = String(val || '');
+      return /^[a-z0-9_-]+$/i.test(text) ? text : '';
+    }
+    function el(tag, attrs, ...children) {
+      const node = document.createElement(tag);
+      if (attrs) {
+        Object.entries(attrs).forEach(([k, v]) => {
+          if (k === 'className') node.className = v;
+          else if (k === 'style') node.setAttribute('style', v);
+          else node.setAttribute(k, String(v));
+        });
+      }
+      children.forEach(child => {
+        if (child === null || child === undefined) return;
+        if (typeof child === 'string' || typeof child === 'number') {
+          node.appendChild(document.createTextNode(String(child)));
+        } else {
+          node.appendChild(child);
+        }
+      });
+      return node;
+    }
     async function api(path, method='GET', body=null) {
       const opts = { method, headers: { 'Content-Type': 'application/json' } };
       if (body !== null) opts.body = JSON.stringify(body);
@@ -115,7 +174,7 @@ _WORKBENCH_HTML = """<!DOCTYPE html>
     async function loadWorkspaces() {
       const data = await api('/api/workspaces');
       const sel = document.getElementById('wsSelect');
-      sel.innerHTML = '';
+      sel.replaceChildren();
       (data.workspaces || []).forEach(w => {
         const opt = document.createElement('option');
         opt.value = w.project_id;
@@ -130,18 +189,18 @@ _WORKBENCH_HTML = """<!DOCTYPE html>
     }
     async function refreshStatus() {
       if (!currentProject) return;
-      const data = await api(`/api/workspaces/${currentProject}/status`);
+      const data = await api(`/api/workspaces/${encodeURIComponent(currentProject)}/status`);
       render(data);
     }
     async function runAction(action) {
       if (!currentProject) return;
-      const data = await api(`/api/workspaces/${currentProject}/${action}`, 'POST', {});
+      const data = await api(`/api/workspaces/${encodeURIComponent(currentProject)}/${action}`, 'POST', {});
       await refreshStatus();
       if (data.chains) render({ workspace: data.workspace, chains: data.chains });
     }
     async function runCollaborateAndClose() {
       if (!currentProject) return;
-      const job = await api(`/api/workspaces/${currentProject}/collaborate`, 'POST', { async: true, auto_close: true });
+      const job = await api(`/api/workspaces/${encodeURIComponent(currentProject)}/collaborate`, 'POST', { async: true, auto_close: true });
       if (!job.run_id) {
         await refreshStatus();
         return;
@@ -159,7 +218,7 @@ _WORKBENCH_HTML = """<!DOCTYPE html>
     }
     async function exportSarif() {
       if (!currentProject) return;
-      const sarif = await api(`/api/workspaces/${currentProject}/sarif`);
+      const sarif = await api(`/api/workspaces/${encodeURIComponent(currentProject)}/sarif`);
       const blob = new Blob([JSON.stringify(sarif, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -170,22 +229,85 @@ _WORKBENCH_HTML = """<!DOCTYPE html>
     }
     function render(data) {
       const ws = data.workspace || {};
-      const srcEntries = Object.entries(ws.source_statuses || {}).map(([k, v]) => `<span class="badge ${v}">${k}: ${v}</span>`).join(' ');
-      document.getElementById('statusBox').innerHTML =
-        `<p>Nodes: <b>${ws.node_count ?? 0}</b> | Edges: <b>${ws.edge_count ?? 0}</b> | Unaligned: <code>${JSON.stringify(ws.unaligned_node_ids || [])}</code></p><div>${srcEntries}</div>`;
+      const statusBox = document.getElementById('statusBox');
+      const statusSummary = el(
+        'p',
+        null,
+        'Nodes: ',
+        el('b', null, ws.node_count ?? 0),
+        ' | Edges: ',
+        el('b', null, ws.edge_count ?? 0),
+        ' | Unaligned: ',
+        el('code', null, JSON.stringify(ws.unaligned_node_ids || []))
+      );
+      const srcRow = el('div', { className: 'row' });
+      Object.entries(ws.source_statuses || {}).forEach(([k, v]) => {
+        const cls = safeToken(v);
+        srcRow.appendChild(el('span', { className: cls ? `badge ${cls}` : 'badge' }, `${k}: ${v}`));
+      });
+      statusBox.replaceChildren(statusSummary, srcRow);
+
+      const chainsBox = document.getElementById('chainsBox');
       const chains = data.chains || [];
       if (!chains.length) {
-        document.getElementById('chainsBox').innerHTML = '<span class="muted">No deduced chains yet.</span>';
+        chainsBox.replaceChildren(el('span', { className: 'muted' }, 'No deduced chains yet.'));
         return;
       }
-      document.getElementById('chainsBox').innerHTML = chains.map(c => {
-        const gates = (c.gates || []).map(g => `<li><code>P${g.priority} ${g.stage}</code> (${g.layer}): <b>${g.verdict}</b> — ${g.description}</li>`).join('');
-        const rems = (c.remediations || []).map(r => `<div><b>[${r.estimated_cost}]</b> ${r.title}<pre>${r.patch_preview || ''}</pre></div>`).join('');
-        return `<div style="margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid var(--border)">
-          <div class="row"><strong>${c.chain_id}</strong><span class="badge ${c.status}">${c.status}</span><span class="muted">broken_stage=${c.broken_stage || 'none'}</span></div>
-          <div class="muted">Path: <code>${(c.path_node_ids || []).join(' → ')}</code> | Blast Radius: <code>${JSON.stringify(c.blast_radius_node_ids || [])}</code></div>
-          <ul>${gates}</ul>${rems}</div>`;
-      }).join('');
+      const cards = chains.map(c => {
+        const statusCls = safeToken(c.status);
+        const impactVal = c.impact_level || 'low';
+        const impactCls = safeToken(impactVal);
+        const header = el(
+          'div',
+          { className: 'row' },
+          el('strong', null, c.chain_id || ''),
+          el('span', { className: statusCls ? `badge ${statusCls}` : 'badge' }, c.status || ''),
+          el('span', { className: impactCls ? `badge ${impactCls}` : 'badge' }, `impact=${impactVal}`),
+          el('span', { className: 'muted' }, `broken_stage=${c.broken_stage || 'none'}`)
+        );
+        const pathChildren = [
+          'Path: ',
+          el('code', null, (c.path_node_ids || []).join(' → ')),
+          ' | Blast Radius: ',
+          el('code', null, JSON.stringify(c.blast_radius_node_ids || []))
+        ];
+        if ((c.crown_jewel_ids || []).length) {
+          pathChildren.push(' | Crown Jewels: ', el('code', null, JSON.stringify(c.crown_jewel_ids)));
+        }
+        const pathRow = el('div', { className: 'muted' }, ...pathChildren);
+        const gateList = el(
+          'ul',
+          null,
+          ...(c.gates || []).map(g =>
+            el(
+              'li',
+              null,
+              el('code', null, `P${g.priority} ${g.stage}`),
+              ` (${g.layer}): `,
+              el('b', null, g.verdict || ''),
+              ` — ${g.description || ''}`
+            )
+          )
+        );
+        const remNodes = (c.remediations || []).map(r =>
+          el(
+            'div',
+            null,
+            el('b', null, `[${r.estimated_cost || ''}]`),
+            ` ${r.title || ''}`,
+            el('pre', null, r.patch_preview || '')
+          )
+        );
+        return el(
+          'div',
+          { style: 'margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid var(--border)' },
+          header,
+          pathRow,
+          gateList,
+          ...remNodes
+        );
+      });
+      chainsBox.replaceChildren(...cards);
     }
     loadWorkspaces();
   </script>
@@ -217,6 +339,8 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
         "verification_level": chain.verification_level.value,
         "path_node_ids": list(chain.path_node_ids),
         "blast_radius_node_ids": list(chain.blast_radius_node_ids),
+        "impact_level": chain.impact_level.value,
+        "crown_jewel_ids": list(chain.crown_jewel_ids),
         "gates": [
             {
                 "gate_id": g.gate_id,
@@ -334,18 +458,42 @@ class WorkbenchState:
         self.aligner = DeterministicEntityAligner()
         self.engine = WallbreakerDeductionEngine()
         self.planner = MinimalCostClosurePlanner()
+        self.service = WorkspacePipelineService(
+            manager=self.manager,
+            aligner=self.aligner,
+            engine=self.engine,
+            planner=self.planner,
+        )
         self.workspaces: dict[str, WorkspaceConfig] = {}
-        self.sandboxes: dict[str, LocalRuleSandbox] = {}
+        self.sandboxes: dict[str, VerificationSandbox] = {}
 
         for ws_dir in workspace_dirs:
             self.register_workspace_dir(ws_dir)
+
+    def _try_init_sandbox(self, ws: WorkspaceConfig) -> None:
+        if ws.project_id in self.sandboxes:
+            return
+        try:
+            self.sandboxes[ws.project_id] = build_workspace_sandbox(self.store, ws)
+        except (ValueError, FileNotFoundError):
+            # Defer configuration errors until a verification/closure action runs so an
+            # unready live workspace can still be registered and inspected in the UI.
+            return
+
+    def _get_sandbox(self, ws: WorkspaceConfig) -> VerificationSandbox:
+        existing = self.sandboxes.get(ws.project_id)
+        if existing is not None:
+            return existing
+        sandbox = build_workspace_sandbox(self.store, ws)
+        self.sandboxes[ws.project_id] = sandbox
+        return sandbox
 
     def register_workspace_dir(self, workspace_dir: str) -> WorkspaceConfig:
         """Load an existing workspace directory into the workbench."""
         with self._lock:
             ws = self.manager.load_workspace(workspace_dir)
             self.workspaces[ws.project_id] = ws
-            self.sandboxes.setdefault(ws.project_id, LocalRuleSandbox(self.store, project_id=ws.project_id))
+            self._try_init_sandbox(ws)
             return ws
 
     def create_or_load_workspace(self, payload: dict[str, Any]) -> WorkspaceConfig:
@@ -364,7 +512,7 @@ class WorkbenchState:
                     raise ValueError("'name' and 'project_id' are required to initialize a workspace.")
                 ws = self.manager.init_workspace(root_dir, name=name, project_id=project_id)
             self.workspaces[ws.project_id] = ws
-            self.sandboxes.setdefault(ws.project_id, LocalRuleSandbox(self.store, project_id=ws.project_id))
+            self._try_init_sandbox(ws)
             return ws
 
     def _require_ws(self, project_id: str) -> WorkspaceConfig:
@@ -382,6 +530,7 @@ class WorkbenchState:
                     "name": ws.name,
                     "root_dir": ws.root_dir,
                     "source_count": len(ws.sources),
+                    "sandbox": ws.verification.sandbox or "local_rule",
                 }
                 for ws in self.workspaces.values()
             ]
@@ -493,10 +642,7 @@ class WorkbenchState:
         """Synchronize sources into the graph store and run deterministic entity alignment."""
         with self._lock:
             ws = self._require_ws(project_id)
-            self.manager.sync_sources(ws, store=self.store, persist=False)
-            aligned = self.aligner.align(
-                self.store, project_id=project_id, bindings=ws.deployment_bindings
-            )
+            _, aligned = self.service.sync_and_align(ws, self.store, persist=False)
             payload = self.get_status(project_id)
             payload["aligned_edges_count"] = len(aligned)
             return payload
@@ -510,16 +656,13 @@ class WorkbenchState:
         """Execute deterministic and optional local-agent code audit on the project workspace."""
         with self._lock:
             ws = self._require_ws(project_id)
-            self.aligner.align(self.store, project_id=project_id, bindings=ws.deployment_bindings)
-            report = CodeAuditAgent(
+            report, _ = self.service.audit_code(
+                ws,
+                self.store,
                 llm_client=llm_client,
-                workspace_root=ws.root_dir,
-                allowed_roots=resolve_workspace_code_roots(ws),
-            ).audit(self.store, project_id=project_id, target_files=target_files)
-            if report.discovered_sink_ids:
-                self.aligner.align(
-                    self.store, project_id=project_id, bindings=ws.deployment_bindings
-                )
+                target_files=target_files,
+                pre_align=True,
+            )
             status = self.manager.get_status(ws, store=self.store)
             return {
                 "workspace": _serialize_status(status),
@@ -545,13 +688,14 @@ class WorkbenchState:
         """Run deterministic and optional multi-turn ConfigReconAgent alignment on the workspace."""
         with self._lock:
             ws = self._require_ws(project_id)
-            report = ConfigReconAgent(
+            report, _ = self.service.recon_config(
+                ws,
+                self.store,
                 llm_client=llm_client,
-                workspace_root=ws.root_dir,
-                allowed_roots=resolve_workspace_config_roots(ws),
+                target_files=target_files,
                 run_deterministic=True,
-                bindings=ws.deployment_bindings,
-            ).recon(self.store, project_id=project_id, target_files=target_files)
+                fast_align=False,
+            )
             status = self.manager.get_status(ws, store=self.store)
             return {
                 "workspace": _serialize_status(status),
@@ -572,12 +716,9 @@ class WorkbenchState:
     def deduce(self, project_id: str, target_node_id: str | None = None) -> dict[str, Any]:
         """Execute P1->P2->P3 reverse deduction on the project graph."""
         with self._lock:
-            self._require_ws(project_id)
-            if target_node_id:
-                chains = self.engine.deduce_chains(self.store, target_node_id, project_id=project_id)
-            else:
-                chains = self.engine.deduce_all_sinks(self.store, project_id=project_id)
-            status = self.manager.get_status(self._require_ws(project_id), store=self.store)
+            ws = self._require_ws(project_id)
+            chains = self.service.deduce(ws, self.store, target_node_id=target_node_id)
+            status = self.manager.get_status(ws, store=self.store)
             return {
                 "workspace": _serialize_status(status),
                 "chains": [_serialize_chain(c) for c in chains],
@@ -594,23 +735,17 @@ class WorkbenchState:
         """Execute async dual-agent blackboard collaboration without blocking other API reads."""
         with self._lock:
             ws = self._require_ws(project_id)
-            sandbox = self.sandboxes.setdefault(
-                project_id, LocalRuleSandbox(self.store, project_id=project_id)
-            )
-            allowed_roots = resolve_workspace_code_roots(ws)
-            root_dir = ws.root_dir
+            sandbox = self._get_sandbox(ws)
 
-        coordinator = AsyncCollaborationCoordinator(
-            store=self.store,
-            project_id=project_id,
+        report = self.service.collaborate(
+            ws,
+            self.store,
             sandbox=sandbox,
+            target_node_id=target_node_id,
             llm_client=llm_client,
-            workspace_root=root_dir,
-            allowed_roots=allowed_roots,
             budget=budget,
             auto_close=auto_close,
         )
-        report = coordinator.run_sync(anchor_node_id=target_node_id)
         with self._lock:
             ws_latest = self._require_ws(project_id)
             status = self.manager.get_status(ws_latest, store=self.store)
@@ -627,11 +762,7 @@ class WorkbenchState:
         """Submit an asynchronous background collaboration job and return a pollable run handle."""
         with self._lock:
             ws = self._require_ws(project_id)
-            sandbox = self.sandboxes.setdefault(
-                project_id, LocalRuleSandbox(self.store, project_id=project_id)
-            )
-            allowed_roots = resolve_workspace_code_roots(ws)
-            root_dir = ws.root_dir
+            sandbox = self._get_sandbox(ws)
 
         with self._runs_lock:
             self._run_seq += 1
@@ -655,18 +786,16 @@ class WorkbenchState:
 
         def _worker() -> None:
             try:
-                coordinator = AsyncCollaborationCoordinator(
-                    store=self.store,
-                    project_id=project_id,
+                report = self.service.collaborate(
+                    ws,
+                    self.store,
                     sandbox=sandbox,
+                    target_node_id=target_node_id,
                     llm_client=llm_client,
-                    workspace_root=root_dir,
-                    allowed_roots=allowed_roots,
                     budget=budget,
                     auto_close=auto_close,
                     on_progress=_on_progress,
                 )
-                report = coordinator.run_sync(anchor_node_id=target_node_id)
                 with self._lock:
                     ws_latest = self._require_ws(project_id)
                     status = self.manager.get_status(ws_latest, store=self.store)
@@ -683,6 +812,19 @@ class WorkbenchState:
         thread.start()
         return self.get_run(project_id, run_id)
 
+    @staticmethod
+    def _snapshot_run(job: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "run_id": job["run_id"],
+            "project_id": job["project_id"],
+            "status": job["status"],
+            "target_node_id": job["target_node_id"],
+            "auto_close": job["auto_close"],
+            "progress": dict(job["progress"]),
+            "result": job["result"],
+            "error": job["error"],
+        }
+
     def get_run(self, project_id: str, run_id: str) -> dict[str, Any]:
         """Return live status and result snapshot for background run ``run_id``."""
         with self._lock:
@@ -691,16 +833,7 @@ class WorkbenchState:
             job = self._runs.get(run_id)
             if job is None or job.get("project_id") != project_id:
                 raise KeyError(f"Run {run_id!r} not found in workspace {project_id!r}.")
-            return {
-                "run_id": job["run_id"],
-                "project_id": job["project_id"],
-                "status": job["status"],
-                "target_node_id": job["target_node_id"],
-                "auto_close": job["auto_close"],
-                "progress": dict(job["progress"]),
-                "result": job["result"],
-                "error": job["error"],
-            }
+            return self._snapshot_run(job)
 
     def list_runs(self, project_id: str) -> list[dict[str, Any]]:
         """List all submitted background collaboration runs for ``project_id``."""
@@ -708,48 +841,27 @@ class WorkbenchState:
             self._require_ws(project_id)
         with self._runs_lock:
             return [
-                self.get_run(project_id, rid)
-                for rid, job in self._runs.items()
+                self._snapshot_run(job)
+                for job in self._runs.values()
                 if job.get("project_id") == project_id
             ]
 
     def verify(self, project_id: str, chain_id: str | None = None) -> dict[str, Any]:
-        """Verify candidate attack chains inside ``LocalRuleSandbox``."""
+        """Verify candidate attack chains inside the configured workspace sandbox."""
         with self._lock:
             ws = self._require_ws(project_id)
-            sandbox = self.sandboxes.setdefault(
-                project_id, LocalRuleSandbox(self.store, project_id=project_id)
-            )
+            sandbox = self._get_sandbox(ws)
             chains = self.store.list_chains(project_id=project_id)
-            if chain_id:
-                chains = [c for c in chains if c.chain_id == chain_id]
-                if not chains:
-                    raise KeyError(f"Chain {chain_id!r} not found.")
-
-            replay_results: list[dict[str, Any]] = []
-            for chain in chains:
-                if chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
-                    continue
-                target_gate = next(
-                    (g for g in chain.ordered_gates() if g.stage == KillChainStage.WAF_BYPASS),
-                    None,
-                )
-                if target_gate is None:
-                    target_gate = next(
-                        (g for g in chain.ordered_gates() if g.stage == KillChainStage.INITIAL_ACCESS),
-                        None,
-                    )
-                if target_gate is not None:
-                    sandbox.verify_gate(chain, target_gate)
-                    self.store.save_chain(chain)
-                    replay_results.append(
-                        {
-                            "chain_id": chain.chain_id,
-                            "gate_id": target_gate.gate_id,
-                            "verdict": target_gate.verdict.value,
-                            "chain_status": chain.status.value,
-                        }
-                    )
+            _, replay_results = self.service.verify_chains(
+                ws,
+                self.store,
+                chains,
+                chain_id=chain_id,
+                sandbox=sandbox,
+                skip_mitigated=True,
+                skip_sandbox_confirmed=False,
+                raise_if_missing=True,
+            )
 
             status = self.manager.get_status(ws, store=self.store)
             return {
@@ -762,41 +874,30 @@ class WorkbenchState:
         """Plan minimal-cost remediations and run sandbox proof-of-closure."""
         with self._lock:
             ws = self._require_ws(project_id)
-            sandbox = self.sandboxes.setdefault(
-                project_id, LocalRuleSandbox(self.store, project_id=project_id)
-            )
+            sandbox = self._get_sandbox(ws)
             chains = self.store.list_chains(project_id=project_id)
-            if chain_id:
-                chains = [c for c in chains if c.chain_id == chain_id]
-                if not chains:
-                    raise KeyError(f"Chain {chain_id!r} not found.")
-
-            proofs: list[dict[str, Any]] = []
-            for chain in chains:
-                if chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
-                    continue
-                options = self.planner.plan_remediations(chain)
-                if not options:
-                    continue
-                selected_opt = options[0]
-                proof = self.planner.close_chain(chain, selected_opt, sandbox)
-                for candidate in options[1:]:
-                    if proof.closed:
-                        break
-                    selected_opt = candidate
-                    proof = self.planner.close_chain(chain, candidate, sandbox)
-                self.store.save_chain(chain)
-                proofs.append(
-                    {
-                        "chain_id": proof.chain_id,
-                        "closed": proof.closed,
-                        "remediation": selected_opt.action_type,
-                        "evidences": [
-                            {"source": e.source, "location": e.location, "summary": e.summary}
-                            for e in proof.evidences
-                        ],
-                    }
-                )
+            _, proof_objs = self.service.close_chains(
+                ws,
+                self.store,
+                chains,
+                chain_id=chain_id,
+                apply_sandbox=True,
+                sandbox=sandbox,
+                only_exploitable=False,
+                raise_if_missing=True,
+            )
+            proofs = [
+                {
+                    "chain_id": proof.chain_id,
+                    "closed": proof.closed,
+                    "remediation": proof.remediation.action_type,
+                    "evidences": [
+                        {"source": e.source, "location": e.location, "summary": e.summary}
+                        for e in proof.evidences
+                    ],
+                }
+                for proof in proof_objs
+            ]
 
             status = self.manager.get_status(ws, store=self.store)
             return {
@@ -854,6 +955,11 @@ def create_workbench_server(
         )
 
     state = WorkbenchState(workspace_dirs=workspace_dirs, store=store)
+    allowed_hosts = (
+        _LOOPBACK_HOSTS
+        if not allow_non_loopback
+        else (_LOOPBACK_HOSTS | {cfg.host.lower()})
+    )
 
     class _Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -864,6 +970,8 @@ def create_workbench_server(
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
 
@@ -872,8 +980,50 @@ def create_workbench_server(
             self.send_response(code)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                "object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            )
             self.end_headers()
             self.wfile.write(body)
+
+        def _validate_request_headers(self, *, is_mutating: bool) -> bool:
+            server_port = int(self.server.server_address[1])
+            if not allow_non_loopback:
+                raw_host = self.headers.get("Host") or ""
+                hostname, _ = _parse_host_header(raw_host)
+                if hostname is None or hostname not in _LOOPBACK_HOSTS:
+                    self._send_json(403, {"error": "Forbidden: invalid Host header."})
+                    return False
+
+            origin = self.headers.get("Origin")
+            if origin is not None:
+                if origin.strip().lower() == "null" or not _is_allowed_origin(
+                    origin, allowed_hosts, server_port
+                ):
+                    self._send_json(403, {"error": "Forbidden: cross-origin request rejected."})
+                    return False
+
+            if is_mutating and origin is None:
+                sec_fetch_site = self.headers.get("Sec-Fetch-Site")
+                if sec_fetch_site is not None and sec_fetch_site.strip().lower() not in (
+                    "same-origin",
+                    "none",
+                ):
+                    self._send_json(403, {"error": "Forbidden: cross-site request rejected."})
+                    return False
+                referer = self.headers.get("Referer")
+                if referer is not None and not _is_allowed_origin(
+                    referer, allowed_hosts, server_port
+                ):
+                    self._send_json(403, {"error": "Forbidden: cross-origin Referer rejected."})
+                    return False
+
+            return True
 
         def _read_json_body(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length") or "0")
@@ -888,6 +1038,8 @@ def create_workbench_server(
             return parsed
 
         def do_GET(self) -> None:
+            if not self._validate_request_headers(is_mutating=False):
+                return
             parsed_url = urllib.parse.urlparse(self.path)
             path = parsed_url.path
             if path == "/":
@@ -946,6 +1098,8 @@ def create_workbench_server(
             self._send_json(404, {"error": f"Unknown route: {path}"})
 
         def do_POST(self) -> None:
+            if not self._validate_request_headers(is_mutating=True):
+                return
             parsed_url = urllib.parse.urlparse(self.path)
             path = parsed_url.path
             try:
@@ -1045,7 +1199,7 @@ def create_workbench_server(
                 self._send_json(404, {"error": f"Unknown route: {path}"})
             except KeyError as exc:
                 self._send_json(404, {"error": str(exc)})
-            except (ValueError, json.JSONDecodeError) as exc:
+            except (ValueError, FileNotFoundError, json.JSONDecodeError) as exc:
                 self._send_json(400, {"error": str(exc)})
 
     return ThreadingHTTPServer((cfg.host, cfg.port), _Handler)

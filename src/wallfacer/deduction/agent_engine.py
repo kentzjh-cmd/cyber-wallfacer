@@ -1,32 +1,17 @@
-"""Wallbreaker Agent deduction engine combining P1-P3 pruning with bounded AgentHarness."""
+"""Wallbreaker Agent deduction engine backed by unified AsyncCollaborationCoordinator."""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from wallfacer.agentcore import (
-    AgentBudget,
-    AgentHarness,
-    AgentRunResult,
-    LLMClient,
-    RegexRedactor,
-    build_wallbreaker_tools,
-)
+from wallfacer.agentcore import AgentBudget, AgentRunResult, LLMClient
+from wallfacer.deduction.collaboration import AsyncCollaborationCoordinator
 from wallfacer.deduction.engine import WallbreakerDeductionEngine
 from wallfacer.graph import GraphStore
-from wallfacer.models import AttackChain, ChainStatus
+from wallfacer.models import AttackChain, CollaborationBudget
 from wallfacer.sandbox import VerificationSandbox
-
-_AGENT_SYSTEM_PROMPT = (
-    "You are Wallbreaker (破壁人), Cyber Wallfacer's blue-team Kill Chain reverse-deduction agent. "
-    "For chains requiring sandbox verification, use get_file_outline, search_code, find_callers, "
-    "read_code_context, and inspect_waf_rules if needed, execute replay_in_sandbox, and persist an "
-    "evidence-backed verdict via record_gate_verdict. "
-    "Never declare a WAF gate BLOCKED or BYPASSED without sandbox or deterministic rule evidence."
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,7 +23,7 @@ class AgentDeductionReport:
 
 
 class WallbreakerAgentEngine:
-    """Hybrid deduction engine: P1->P3 deterministic pruning + AgentHarness on uncertain chains."""
+    """Hybrid deduction engine delegating Stage 3 checks to ``AsyncCollaborationCoordinator``."""
 
     def __init__(
         self,
@@ -63,7 +48,7 @@ class WallbreakerAgentEngine:
         anchor_node_id: str,
         project_id: str = "default",
     ) -> list[AttackChain]:
-        """Deduce chains from ``anchor_node_id`` and refine uncertain chains via AgentHarness."""
+        """Deduce chains from ``anchor_node_id`` and refine uncertain chains."""
         report = self.deduce_with_report(
             store, project_id=project_id, anchor_node_id=anchor_node_id
         )
@@ -74,7 +59,7 @@ class WallbreakerAgentEngine:
         store: GraphStore,
         project_id: str = "default",
     ) -> list[AttackChain]:
-        """Deduce chains for all ``CODE_SINK`` anchors and refine uncertain chains via AgentHarness."""
+        """Deduce chains for all ``CODE_SINK`` anchors and refine uncertain chains."""
         report = self.deduce_with_report(store, project_id=project_id, anchor_node_id=None)
         return list(report.chains)
 
@@ -84,68 +69,36 @@ class WallbreakerAgentEngine:
         project_id: str = "default",
         anchor_node_id: str | None = None,
     ) -> AgentDeductionReport:
-        """Run deterministic P1->P3 deduction and invoke AgentHarness on ``NEEDS_SANDBOX_CHECK``."""
-        if anchor_node_id is not None:
-            initial_chains = self._deterministic.deduce_chains(
-                store, anchor_node_id, project_id=project_id
-            )
-        else:
-            initial_chains = self._deterministic.deduce_all_sinks(store, project_id=project_id)
-
+        """Run deterministic P1->P3 deduction and single-round bounded Stage 3 verification."""
         if self.llm_client is None:
+            initial_chains = (
+                self._deterministic.deduce_chains(store, anchor_node_id, project_id=project_id)
+                if anchor_node_id is not None
+                else self._deterministic.deduce_all_sinks(store, project_id=project_id)
+            )
             return AgentDeductionReport(chains=tuple(initial_chains), agent_runs={})
 
-        redactor = RegexRedactor()
-        tools = build_wallbreaker_tools(
+        coordinator = AsyncCollaborationCoordinator(
             store=store,
             project_id=project_id,
-            workspace_root=self.workspace_root,
             sandbox=self.sandbox,
-            redactor=redactor,
-            allowed_roots=self.allowed_roots,
-        )
-        harness = AgentHarness(
             llm_client=self.llm_client,
-            tools=tools,
-            redactor=redactor,
-            budget=self.budget,
+            workspace_root=self.workspace_root,
+            allowed_roots=self.allowed_roots,
+            budget=CollaborationBudget(
+                max_rounds_per_gate=1,
+                max_concurrent_verifications=1,
+            ),
+            agent_budget=self.budget,
+            min_confidence=self.min_confidence,
+            deduction_engine=self._deterministic,
+            auto_close=False,
         )
-
-        agent_runs: dict[str, AgentRunResult] = {}
-        updated_chains: list[AttackChain] = []
-        for chain in initial_chains:
-            if chain.status != ChainStatus.NEEDS_SANDBOX_CHECK:
-                updated_chains.append(chain)
-                continue
-
-            chain_summary = {
-                "chain_id": chain.chain_id,
-                "project_id": chain.project_id,
-                "target_node_id": chain.target_node_id,
-                "path_node_ids": chain.path_node_ids,
-                "blast_radius_node_ids": chain.blast_radius_node_ids,
-                "gates": [
-                    {
-                        "gate_id": g.gate_id,
-                        "stage": g.stage.value,
-                        "layer": g.layer.value,
-                        "verdict": g.verdict.value,
-                        "node_id": g.node_id,
-                    }
-                    for g in chain.ordered_gates()
-                ],
-            }
-            user_prompt = (
-                "Verify the uncertain control gate(s) for this AttackChain and record an "
-                "evidence-backed verdict:\n"
-                + json.dumps(redactor.redact_mapping(chain_summary), ensure_ascii=False)
-            )
-            run_result = harness.run(_AGENT_SYSTEM_PROMPT, user_prompt)
-            agent_runs[chain.chain_id] = run_result
-            refreshed = store.get_chain(chain.chain_id, project_id=project_id)
-            updated_chains.append(refreshed if refreshed is not None else chain)
-
-        return AgentDeductionReport(chains=tuple(updated_chains), agent_runs=agent_runs)
+        report = coordinator.run_sync(anchor_node_id=anchor_node_id)
+        return AgentDeductionReport(
+            chains=report.chains,
+            agent_runs=dict(report.agent_runs),
+        )
 
 
 __all__ = ["AgentDeductionReport", "WallbreakerAgentEngine"]
