@@ -8,8 +8,8 @@
 #   * the dashboard is optional (compose profile "dashboard").
 #
 # Usage:
-#   docker compose -f dev/compose/wazuh.compose.yml up -d
-#   docker compose -f dev/compose/wazuh.compose.yml --profile dashboard up -d
+#   docker compose -f src/wallfacer/lab/assets/compose/wazuh.compose.yml up -d
+#   docker compose -f src/wallfacer/lab/assets/compose/wazuh.compose.yml --profile dashboard up -d
 #
 services:
   wazuh.manager:
@@ -119,8 +119,12 @@ services:
       - wazuh
 
 networks:
+  # The network is managed by the lab builder (it is declared external so
+  # that several projects can share one stack) and is never removed by
+  # `docker compose down`.
   wazuh:
-    name: wallfacer-wazuh
+    name: ${WAZUH_NETWORK_NAME:-wallfacer-wazuh}
+    external: true
 
 volumes:
   wazuh_api_configuration:

@@ -1,0 +1,80 @@
+# Built-in verification environment template: a Node.js workload in a KVM guest.
+#
+# This template is shipped with the package and is the seed of a
+# project-local environment document:
+#
+#   wallfacer lab init --workspace <project>
+#
+# It describes the smallest useful environment: one target workload and no
+# managed control-plane components. The workload is the OWASP Juice Shop, the
+# canonical training target, so the scaffolded environment runs out of the box;
+# a project replaces `source.repo` and patches the target through the same
+# document.
+#
+# Projects that need the full stack (WAF, EDR and a graph) reference the
+# repository template `templates/juice-shop-node.yaml` instead.
+apiVersion: wallfacer.dev/v1
+kind: VerificationEnvironment
+metadata:
+  name: kvm-node
+  description: A Node.js workload served from its git sources inside a KVM guest.
+
+spec:
+  network:
+    name: lab-shared
+    subnet: 172.21.0.0/16
+    gateway: 172.21.0.1
+
+  components: []
+
+  target:
+    kind: kvm
+    name: wallfacer-target
+    hostname: wallfacer-target.lab.local
+    image:
+      url: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+      os: ubuntu-24.04
+    vcpu: 2
+    memory_mb: 4096
+    disk_gb: 20
+    network:
+      subnet: 192.168.56.0/24
+      gateway: 192.168.56.1
+      ip: 192.168.56.10
+    ssh:
+      port: 18022
+      user: wallfacer
+    app:
+      port: 3000
+      host_port: 18080
+    source:
+      repo: https://github.com/juice-shop/juice-shop.git
+      commit: ""
+      dir: juice-shop
+    runtime:
+      kind: node
+      version: v22.22.3
+      mirror: https://npmmirror.com/mirrors/node
+      registry: https://registry.npmmirror.com
+      install: npm ci --include=dev --no-audit --no-fund
+      start: node build/app
+      env:
+        NODE_ENV: production
+        PORT: "3000"
+    service:
+      user: app
+      unit: wallfacer-target
+      working_dir: /srv/app
+    health:
+      path: /
+      expect_status: 200
+      timeout_seconds: 300
+    packages:
+      - ca-certificates
+      - curl
+      - git
+      - jq
+      - build-essential
+      - python3
+      - net-tools
+      - iproute2

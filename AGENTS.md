@@ -66,6 +66,9 @@ When designing, implementing, or running agents in this repository:
 ├── examples/
 │   ├── orders-benchmark/           # Built-in 5-layer zero-secret benchmark workspace
 │   └── juice-shop-lab/             # Live target workspace (KVM Juice Shop + SafeLine CE + Wazuh)
+├── templates/                      # Shared verification environment templates (repository library)
+│   ├── juice-shop-node.yaml        # Full-stack KVM target + SafeLine CE + Wazuh + Neo4j
+│   └── juice-shop-container.yaml   # Full-stack container target + SafeLine CE + Wazuh + Neo4j
 ├── dev/                            # Local dev lab (never shipped in the wheel)
 │   ├── env.sh                      # Single source of truth for ports, paths & images
 │   ├── Makefile                    # Orchestration: up/down/status/scan/pull/sync/verify/close
@@ -86,6 +89,13 @@ When designing, implementing, or running agents in this repository:
 │   ├── sandbox/                    # Isolated dual-container verification sandbox (WAF + Target App + Canary)
 │   │   └── live.py                 # LiveHttpSandbox: real WAF entry vs. direct target probe
 │   ├── closure/                    # Minimal-cost remediation ranking & proof-of-closure regression
+│   ├── lab/                        # Templated verification environments (schema, render, target drivers, WAF)
+│   │   ├── template.py             # Locate / override / validate a VerificationEnvironment document
+│   │   ├── render.py               # Render cloud-init, bootstrap, container run & env artifacts
+│   │   ├── target.py               # Target drivers: KVM guest & docker container lifecycles
+│   │   ├── builder.py              # Orchestrate build / up / down / status / destroy
+│   │   ├── waf.py                  # The single place that may mutate the declared WAF protection app
+│   │   └── assets/                 # Compose files & built-in templates shipped with the wheel
 │   ├── cli/                        # Modular CLI commands sharing WorkspaceManager service layer
 │   └── web/                        # Localhost (127.0.0.1) Project Workspace workbench API & UI
 └── tests/                          # Unit, architecture guard, tabletop, web, CLI, live-lab, & Neo4j CI tests
@@ -109,6 +119,12 @@ When designing, implementing, or running agents in this repository:
   - `sandbox/` executes isolated checks; it never alters external state. `sandbox/live.py` replays **predefined** probe payloads against a real WAF entry point and the real target; remediation is always applied by the operator, never by the sandbox.
   - `closure/` ranks minimal-cost fixes across layers and requires sandbox proof before calling `AttackChain.mark_closed()`.
   - `cli/` and `web/` are thin UX layers delegating all business operations to the shared workspace and engine services.
+- **Verification Environments (`lab/`, `templates/`)**: A *verification environment* is a declarative document (`apiVersion: wallfacer.dev/v1`, `kind: VerificationEnvironment`) that describes the target workload plus the control-plane components (graph, WAF, EDR) and the network they share.
+  - `lab/template.py` locates the document (shared template in `templates/`, project-owned `environment.yaml`, or a built-in asset), applies dotted-path overrides (lists are addressed by `id`, never by index) and validates it **before** anything is built. Published host ports may only bind `127.0.0.1` or the lab gateway.
+  - `lab/render.py` renders every artifact from the resolved document; no template value is ever evaluated by a shell.
+  - `lab/target.py` owns the target runtimes: a **KVM guest** (`qemu-system-x86_64` + cloud-init seed + source CD) and a **container target** (`docker run` with a generated provisioning script and a read-only source mount). Both expose the same lifecycle, so the builder and the CLI stay runtime agnostic.
+  - `lab/waf.py` is the ONLY place that may mutate a control plane, and only the protection app the project itself declared.
+  - Secrets never appear in a template: a component declares `secret_env_keys` and the builder resolves the values from the workspace `.env.local` into a `0600` env file.
 - **Live Lab (`dev/`)**: The `dev/` directory is a local-only lab (KVM target, SafeLine CE, Wazuh, dedicated Neo4j). It is excluded from the wheel, every listener binds to `127.0.0.1` or the docker bridge gateway, and runtime state (`dev/.lab/`) plus vendored target checkouts MUST stay out of version control.
 - **Testing**: Every parser, graph alignment rule, guardrail, and Kill Chain pruning rule must have unit tests in `tests/`.
 

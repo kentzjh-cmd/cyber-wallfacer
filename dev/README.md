@@ -49,10 +49,6 @@
 dev/
 ├── env.sh                     # 所有变量（端口/路径/镜像）的唯一来源
 ├── Makefile                   # 统一编排入口
-├── compose/
-│   ├── neo4j.compose.yml      # Wallfacer 专用 Neo4j
-│   ├── wazuh.compose.yml      # Wazuh manager + indexer（端口绑 127.0.0.1）
-│   └── wazuh/                 # indexer 证书生成 + vendor 配置
 ├── vm/
 │   ├── build-vm.sh            # 下载 cloud image、建 overlay、cloud-init seed、源码 CD
 │   ├── bootstrap-vm.sh        # 靶机内：Node v22、npm ci、systemd juice-shop
@@ -61,7 +57,15 @@ dev/
 │   ├── lab.rules.yaml         # 靶场专用规则（4 条）
 │   └── run-semgrep.sh         # semgrep 扫描 + SARIF URI 归一化
 └── .lab/                      # 运行期状态（磁盘镜像、SSH 密钥、快照），不入库
+
+src/wallfacer/lab/assets/compose/   # 控制面 compose 栈（随 wheel 一起发布）
+├── neo4j.compose.yml          # Wallfacer 专用 Neo4j
+├── wazuh.compose.yml          # Wazuh manager + indexer（端口绑 127.0.0.1）
+└── wazuh/                     # indexer 证书生成 + vendor 配置
 ```
+
+> compose 栈随包发布在 `src/wallfacer/lab/assets/compose/`，`wallfacer lab` 与
+> `dev/Makefile` 都从这里取；装好 wheel 也能直接把控制面拉起来。
 
 ---
 
@@ -188,7 +192,7 @@ dev/vm/vmctl.sh console             # 串口控制台
 docker exec safeline-mgt resetadmin  # 重置管理员密码
 
 # Wazuh
-docker compose -f dev/compose/wazuh.compose.yml logs -f wazuh.manager
+docker compose -f src/wallfacer/lab/assets/compose/wazuh.compose.yml logs -f wazuh.manager
 curl -k -u wazuh-wui:$WAZUH_API_PASSWORD https://127.0.0.1:55000/agents
 
 # 引擎
@@ -200,14 +204,41 @@ PYTHONPATH=src python3 -m wallfacer.cli run --workspace examples/juice-shop-lab 
 
 ---
 
-## 7. 安全边界
+## 7. 换一种靶机形态：容器靶机
+
+`dev/` 里的 KVM 靶机适合「EDR agent 需要观察真实操作系统」的场景；如果只是要把业务
+负载与 WAF/EDR 控制面联动起来，用**容器靶机**更快也更可复现——不需要磁盘镜像，
+不需要引导等待，依赖装完即可用。
+
+```bash
+# 用容器模板建一份环境文档（或直接改 verification.environment.template）
+PYTHONPATH=src python3 -m wallfacer.cli lab render --workspace examples/juice-shop-lab
+PYTHONPATH=src python3 -m wallfacer.cli lab build  --workspace examples/juice-shop-lab
+PYTHONPATH=src python3 -m wallfacer.cli lab up     --workspace examples/juice-shop-lab
+```
+
+要点：
+
+- 靶机是一个 `ubuntu:24.04` 容器，源码通过**只读挂载**投送，生成的 provisioning 脚本
+  负责装运行时 → 解包源码 → `npm ci` → 拉起业务，容器主进程即业务进程；
+- 宿主端口只发布到 `127.0.0.1` 与实验网网关（`172.21.0.1`），与 KVM 靶机语义一致，
+  因此 WAF 上游地址、探针直连地址、探针 profile 都不用改；
+- 容器靶机默认**不装 SSH**（模板里不声明 `target.ssh` 即可）；需要 SSH 时再声明，
+  builder 会生成密钥、装 `openssh-server` 并发布端口；
+- KVM 靶机与容器靶机**共用同一组端口**，同一时间只能跑一个；
+- `dev/` 里的脚本（`vmctl.sh` 等）只认 KVM 靶机；容器靶机请用 `wallfacer lab` 系列命令。
+
+---
+
+## 8. 安全边界
 
 - 采集器 **只读**：SafeLine / Wazuh 只发 `GET` + 一次登录；
 - 探针只发**已定义**的载荷（`probes/juice-shop.probes.json`），不修改目标；
 - 修复动作由操作者在靶机上手工执行，沙箱只负责**复现观测**；
 - 凭据只以环境变量名出现在 `wallfacer.yaml`（`secret_env_keys`），
   明文值只落在 `.env.local`（已被 `.gitignore` 排除）；
-- 所有端口绑 `127.0.0.1` 或 docker bridge 网关。
+- 所有端口绑 `127.0.0.1` 或 docker bridge 网关；
+- 模板里不出现明文密钥；`wallfacer lab` 只改**项目自己声明**的那条 WAF 保护应用。
 
 ### 本地演示凭据（非生产）
 

@@ -3,7 +3,7 @@
 # The host already runs another Neo4j on 7474/7687 (PentAGI stack), so this
 # instance uses a dedicated port pair to keep both security graphs isolated.
 #
-#   docker compose -f dev/compose/neo4j.compose.yml up -d
+#   docker compose -f src/wallfacer/lab/assets/compose/neo4j.compose.yml up -d
 #
 services:
   neo4j:

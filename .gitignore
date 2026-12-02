@@ -60,6 +60,9 @@ tmp/
 # Local dev lab state (VM disk images, SSH keys, snapshots)
 /dev/.lab/
 
+# Generated verification environment state (VM disks, source archives, SSH keys)
+/examples/*/.lab/
+
 # Vendored target sources (fetched by dev/target/clone-target.sh)
 /examples/juice-shop-lab/repos/
 

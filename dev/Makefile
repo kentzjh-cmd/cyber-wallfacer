@@ -36,9 +36,13 @@ COMPOSE ?= $(call envval,COMPOSE)
 SEMGREP_OUT := $(WORKSPACE)/sources/code/semgrep.sarif.json
 REPORT ?= $(WORKSPACE)/reports/wallfacer-report.json
 
-NEO4J_COMPOSE := $(COMPOSE) -f $(DEV_ROOT)/compose/neo4j.compose.yml
-WAZUH_COMPOSE := $(COMPOSE) -f $(DEV_ROOT)/compose/wazuh.compose.yml
-WAZUH_CERTS := $(DEV_ROOT)/compose/wazuh/generate-indexer-certs.yml
+COMPOSE_ASSETS := $(REPO_ROOT)/src/wallfacer/lab/assets/compose
+# The project names match the ones the verification environment templates
+# declare, so `make neo4j-up` and `wallfacer lab up` operate on the same
+# stacks instead of fighting over the same container names.
+NEO4J_COMPOSE := $(COMPOSE) -f $(COMPOSE_ASSETS)/neo4j.compose.yml -p wallfacer-neo4j
+WAZUH_COMPOSE := $(COMPOSE) -f $(COMPOSE_ASSETS)/wazuh.compose.yml -p wallfacer-wazuh
+WAZUH_CERTS := $(COMPOSE_ASSETS)/wazuh/generate-indexer-certs.yml
 
 .PHONY: help up down status neo4j-up neo4j-down wazuh-up wazuh-down wazuh-certs \
         vm-build vm-up vm-down vm-status vm-ssh target-clone scan pull sync verify close \

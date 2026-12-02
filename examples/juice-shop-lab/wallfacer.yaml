@@ -64,6 +64,12 @@ verification:
   sandbox: live
   probe_profile: probes/juice-shop.probes.json
   options: {}
+  environment:
+    # Swap in templates/juice-shop-container.yaml to run the same lab with a
+    # container target instead of the KVM guest; both publish the same ports,
+    # so the probe profile and the WAF upstream stay unchanged.
+    template: templates/juice-shop-node.yaml
+    overrides: {}
 deployment_bindings:
 - binding_id: bind-juice-shop
   service: juice-shop

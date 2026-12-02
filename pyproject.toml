@@ -38,6 +38,16 @@ wallfacer = "wallfacer.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+# The lab package ships the compose stacks and the built-in verification
+# environment templates so a wheel install can build a lab without a checkout.
+"wallfacer.lab" = [
+    "assets/compose/*.yml",
+    "assets/compose/**/*.yml",
+    "assets/compose/**/*",
+    "assets/templates/*.yaml",
+]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]

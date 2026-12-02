@@ -19,6 +19,7 @@ from wallfacer.models import (
     ControlLayer,
     DataSourceConfig,
     DeploymentBinding,
+    LabEnvironmentRef,
     VerificationConfig,
     WorkspaceConfig,
 )
@@ -185,10 +186,17 @@ class LocalWorkspaceManager:
             )
 
         raw_verification = raw.get("verification") or {}
+        raw_environment = raw_verification.get("environment") or {}
         verification = VerificationConfig(
             sandbox=str(raw_verification.get("sandbox") or "local_rule"),
             probe_profile=str(raw_verification.get("probe_profile") or ""),
             options=dict(raw_verification.get("options") or {}),
+            environment=LabEnvironmentRef(
+                template=str(raw_environment.get("template") or ""),
+                file=str(raw_environment.get("file") or ""),
+                overrides=dict(raw_environment.get("overrides") or {}),
+                state_dir=str(raw_environment.get("state_dir") or ""),
+            ),
         )
 
         return WorkspaceConfig(
@@ -385,6 +393,15 @@ class LocalWorkspaceManager:
                 "sandbox": workspace.verification.sandbox,
                 "probe_profile": workspace.verification.probe_profile,
                 "options": dict(workspace.verification.options),
+            }
+        environment = workspace.verification.environment
+        if environment.template or environment.file or environment.overrides:
+            payload.setdefault("verification", {})
+            payload["verification"]["environment"] = {
+                "template": environment.template,
+                "file": environment.file,
+                "overrides": dict(environment.overrides),
+                "state_dir": environment.state_dir,
             }
         for src in workspace.sources:
             _validate_source_security(src)

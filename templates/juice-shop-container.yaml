@@ -1,0 +1,139 @@
+# Shared verification environment template: OWASP Juice Shop in a container.
+#
+# A *verification environment* describes everything the Wallfacer needs to
+# build a real, runnable verification target. Projects reference this template
+# from their workspace manifest and patch it with dotted-path overrides:
+#
+#   verification:
+#     sandbox: live
+#     probe_profile: probes/juice-shop.probes.json
+#     environment:
+#       template: templates/juice-shop-container.yaml
+#       overrides:
+#         target.name: my-target
+#         app.host_port: "18090"
+#
+# The target runs as a plain Ubuntu container instead of a virtual machine:
+# the image carries the base system, the generated provisioning script
+# installs the runtime and the dependencies, and the source arrives through a
+# read-only mount. That keeps the environment reproducible and starts it in
+# seconds - use `templates/juice-shop-node.yaml` when a real guest is needed
+# (for example when an EDR agent has to observe a full operating system).
+#
+# Every listener binds to 127.0.0.1 or the docker bridge gateway; the lab is
+# never reachable from the LAN.
+apiVersion: wallfacer.dev/v1
+kind: VerificationEnvironment
+metadata:
+  name: juice-shop-container
+  description: >-
+    OWASP Juice Shop served from its git sources inside an Ubuntu container,
+    guarded by SafeLine CE (WAF) and Wazuh (EDR), with a dedicated Neo4j graph.
+
+spec:
+  network:
+    name: lab-shared
+    subnet: 172.21.0.0/16
+    gateway: 172.21.0.1
+
+  components:
+    - id: neo4j
+      kind: graph
+      compose:
+        file: compose/neo4j.compose.yml
+        project: wallfacer-neo4j
+        env:
+          NEO4J_IMAGE: neo4j:5.26.2
+          NEO4J_AUTH: neo4j/wallfacer_dev_only
+          NEO4J_HTTP_PORT: "7475"
+          NEO4J_BOLT_PORT: "7688"
+          NEO4J_HEAP_INITIAL: 512m
+          NEO4J_HEAP_MAX: 1g
+          NEO4J_PAGECACHE: 512m
+
+    - id: wazuh
+      kind: edr
+      compose:
+        file: compose/wazuh.compose.yml
+        project: wallfacer-wazuh
+        networks:
+          - wallfacer-wazuh
+        env:
+          WAZUH_IMAGE_TAG: 4.14.11
+          WAZUH_API_USER: wazuh-wui
+          WAZUH_MANAGER_API_PORT: "55000"
+          WAZUH_AGENT_EVENT_PORT: "1514"
+          WAZUH_AGENT_AUTH_PORT: "1515"
+          WAZUH_INDEXER_PORT: "9200"
+          WAZUH_DASHBOARD_PORT: "9445"
+          LAB_NETWORK_GATEWAY: "172.21.0.1"
+      secret_env_keys:
+        - WAZUH_API_PASSWORD
+
+    # The SafeLine console is reused from the machine level lab instead of
+    # being rebuilt here; the builder only (re-)points its protection app at
+    # the verification target.
+    - id: safeline
+      kind: waf
+      external: true
+      api_base_url: https://127.0.0.1:9444
+      username: admin
+      secret_env_keys:
+        - SAFELINE_PASSWORD
+      site:
+        server_names:
+          - juice.lab.local
+        ports:
+          - "80"
+        upstream: "http://{lab_gateway}:{target_host_port}"
+        comment: Juice Shop via WAF (container verification target)
+
+  target:
+    kind: container
+    name: wallfacer-target
+    hostname: wallfacer-target.lab.local
+    image:
+      url: ubuntu:24.04
+      os: ubuntu-24.04
+    container:
+      network: lab-shared
+      workdir: /srv/app
+      restart: unless-stopped
+    app:
+      port: 3000
+      host_port: 18080
+    source:
+      repo: https://github.com/juice-shop/juice-shop.git
+      commit: ""
+      dir: juice-shop
+    runtime:
+      kind: node
+      version: v22.22.3
+      mirror: https://npmmirror.com/mirrors/node
+      registry: https://registry.npmmirror.com
+      install: npm ci --include=dev --no-audit --no-fund
+      start: node build/app
+      env:
+        NODE_ENV: production
+        PORT: "3000"
+        # The workload has to listen on every interface of the container so
+        # the published port can reach it.
+        HOST: 0.0.0.0
+        PROTECT_FRESH_JUICE_SHOP_DB: "1"
+    health:
+      path: /rest/products/search?q=
+      expect_status: 200
+      timeout_seconds: 600
+    packages:
+      - ca-certificates
+      - curl
+      - git
+      - jq
+      - build-essential
+      - python3
+      - python3-venv
+      - sqlite3
+      - libsqlite3-0
+      - net-tools
+      - iproute2
+      - xz-utils

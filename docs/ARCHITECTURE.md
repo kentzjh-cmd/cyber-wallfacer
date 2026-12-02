@@ -281,6 +281,59 @@ Wazuh OSS ───┴─► 快照 JSON ──► 采集器 ──► 图谱对
 
 ---
 
+## 6.6 可模板化的沙箱验证环境 (`lab/` + `templates/`)
+
+真实靶场是**逐项目**的：靶机形态、WAF/EDR 组合、网络拓扑各不相同。若每个项目都手写
+一套构建脚本，「造一个能验的环境」本身就会变成项目成本。因此验证环境被建模成一份
+**声明式文档**，工具链负责把它变成可运行、可观测的靶场。
+
+### 6.6.1 文档模型与解析顺序
+
+```yaml
+apiVersion: wallfacer.dev/v1
+kind: VerificationEnvironment
+metadata: { name: juice-shop-container }
+spec:
+  network:    { name: lab-shared, subnet: 172.21.0.0/16, gateway: 172.21.0.1 }
+  components: [ { id: neo4j, kind: graph, compose: {...} },
+                { id: wazuh, kind: edr,  compose: {...}, secret_env_keys: [...] },
+                { id: safeline, kind: waf, external: true, site: { upstream: ... } } ]
+  target:     { kind: kvm | container, image: {...}, runtime: {...}, app: {...}, health: {...} }
+```
+
+解析固定为三步（[`lab/template.py`](../src/wallfacer/lab/template.py)）：
+
+1. **定位**：`template:` → 仓库根 `templates/` 共享库 → 包内置 `assets/templates/`；
+   或 `file:` → 项目自带的 `environment.yaml`。
+2. **覆盖**：点号路径深合并，列表按 `id` 寻址（`components.wazuh.env.X`），
+   因此项目可以复用模板而无需改写模板本身。
+3. **校验**：在**任何构建动作之前**完成结构校验——组件必须自洽、靶机必备字段齐全、
+   端口在合法区间、**宿主发布地址只能是 `127.0.0.1` 或实验网网关**。
+
+### 6.6.2 两种靶机运行时
+
+| | `kind: kvm` | `kind: container` |
+|---|---|---|
+| 载体 | QEMU guest（Ubuntu cloud image） | 一个 Ubuntu 镜像的 docker 容器 |
+| 交付 | cloud-init seed + 源码 CD（ISO 9660 + Rock Ridge） | 只读挂载源码包 + 生成的 provisioning 脚本 |
+| 供给 | cloud-init → systemd unit | apt + runtime 安装 → 后台工作负载 |
+| 成本 | 磁盘构建分钟级，首次引导数分钟 | 构建秒级，依赖装完即可用 |
+| 适用 | 需要真实 OS 语义（EDR agent、内核、systemd） | 只需要业务负载与控制面联动 |
+
+两者对上层暴露**同一套生命周期**（`build / start / stop / status`），
+[`lab/target.py`](../src/wallfacer/lab/target.py) 持有各自实现，builder 与 CLI 与运行时无关。
+
+### 6.6.3 边界
+
+- 模板值**从不经过 shell 求值**：`subprocess` 一律使用显式参数列表；
+- 明文密钥**永不进模板**：组件只声明 `secret_env_keys`，值由工作区 `.env.local`
+  解析后注入 `0600` 权限的 env 文件；
+- 采集器依旧只读；**唯一**允许改动控制面的位置是 [`lab/waf.py`](../src/wallfacer/lab/waf.py)，
+  且只改项目自己声明的那条保护应用（上游地址与监听名）；
+- 沙箱不复现修复动作，修复始终由操作者执行。
+
+---
+
 ## 7. 本地低资源开发与完整运行时分层
 
 为兼顾本地轻量开发与生产级完整部署，系统采用**双运行档案（Runtime Profiles）**：
