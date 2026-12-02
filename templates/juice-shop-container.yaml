@@ -120,6 +120,11 @@ spec:
         # the published port can reach it.
         HOST: 0.0.0.0
         PROTECT_FRESH_JUICE_SHOP_DB: "1"
+        # The lab only runs the Juice Shop server. The Cypress e2e browser
+        # binary is a dev dependency of the target and its download stalls on
+        # networks that cannot reach download.cypress.io, which would hang the
+        # dependency installation forever.
+        CYPRESS_INSTALL_BINARY: "0"
     health:
       path: /rest/products/search?q=
       expect_status: 200
