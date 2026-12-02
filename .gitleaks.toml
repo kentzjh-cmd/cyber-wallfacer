@@ -2,10 +2,19 @@
 useDefault = true
 
 [allowlist]
-description = "Allow synthetic mock credentials strictly inside redaction and guardrail unit tests"
+description = "Allow synthetic mock credentials strictly inside redaction and guardrail unit tests, plus the vendored upstream wazuh demo hashes"
 paths = [
   '''^tests/test_models\.py$''',
   '''^tests/test_agentcore\.py$''',
   '''^tests/test_tabletop_simulation\.py$''',
   '''^tests/test_workspace\.py$''',
+  # Synthetic fixtures only: a fake SafeLine AES key ("0123456789abcdef") and a
+  # fake nginx upstream credential that the agents must redact and parse.
+  # Never real credentials.
+  '''^tests/test_live_lab\.py$''',
+  '''^tests/test_config_recon_agent\.py$''',
+  # Vendored verbatim from the upstream wazuh/wazuh-docker repository: these are
+  # the published demo bcrypt hashes of "SecretPassword", never real credentials.
+  # The compose stack now ships inside the package, so the path moved with it.
+  '''^src/wallfacer/lab/assets/compose/wazuh/config/wazuh_indexer/internal_users\.yml$''',
 ]

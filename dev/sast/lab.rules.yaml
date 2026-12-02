@@ -1,0 +1,88 @@
+# Lab SAST rules for the Wallfacer local dev environment.
+#
+# The registry packs (p/default) do not flag the ORM raw-query pattern used by
+# the Juice Shop target, so the lab ships focused rules that map the real
+# source-to-sink paths of the target onto CWE/OWASP metadata the Wallfacer code
+# collector can normalise into CODE_SINK and VULNERABILITY nodes.
+#
+# Run with:
+#   semgrep scan --sarif --config p/default --config dev/sast/lab.rules.yaml <target>
+rules:
+  - id: wallfacer-sequelize-raw-query-interpolation
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      Raw SQL query built by interpolating a value into a template literal.
+      Untrusted input reaches the database without parameterisation.
+    metadata:
+      category: security
+      cwe: "CWE-89: Improper Neutralization of Special Elements used in an SQL Command"
+      owasp: "A03:2021 - Injection"
+      confidence: HIGH
+      impact: HIGH
+      likelihood: HIGH
+      subcategory: [vuln]
+    patterns:
+      - pattern: $MODEL.sequelize.query($SQL)
+      - metavariable-regex:
+          metavariable: $SQL
+          regex: (?s).*\$\{.*
+
+  - id: wallfacer-express-request-value-in-sql
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: A request value is interpolated into a raw SQL statement.
+    metadata:
+      category: security
+      cwe: "CWE-89: Improper Neutralization of Special Elements used in an SQL Command"
+      owasp: "A03:2021 - Injection"
+      confidence: HIGH
+      impact: HIGH
+      likelihood: HIGH
+      subcategory: [vuln]
+    patterns:
+      - pattern: $X.query($SQL)
+      - metavariable-regex:
+          metavariable: $SQL
+          regex: (?s).*(req\.(body|query|params)).*
+
+  - id: wallfacer-fs-read-concatenated-path
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: >-
+      File content is read from a concatenated path, which allows path traversal
+      when the path contains request controlled data.
+    metadata:
+      category: security
+      cwe: "CWE-22: Improper Limitation of a Pathname to a Restricted Directory"
+      owasp: "A01:2021 - Broken Access Control"
+      confidence: MEDIUM
+      impact: MEDIUM
+      likelihood: MEDIUM
+      subcategory: [audit]
+    patterns:
+      - pattern-either:
+          - pattern: fs.readFileSync($X + $Y, ...)
+          - pattern: fs.createReadStream($X + $Y, ...)
+          - pattern: fs.readFileSync($P, ...)
+          - pattern: fs.createReadStream($P, ...)
+
+  - id: wallfacer-child-process-non-literal
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: >-
+      A child process is started with a non-literal argument, which allows
+      command injection when the argument is request controlled.
+    metadata:
+      category: security
+      cwe: "CWE-78: Improper Neutralization of Special Elements used in an OS Command"
+      owasp: "A03:2021 - Injection"
+      confidence: MEDIUM
+      impact: HIGH
+      likelihood: MEDIUM
+      subcategory: [audit]
+    patterns:
+      - pattern-either:
+          - pattern: $CP.exec($X, ...)
+          - pattern: $CP.execSync($X, ...)
+          - pattern: $CP.spawn($X, ...)

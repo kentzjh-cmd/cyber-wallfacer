@@ -24,10 +24,29 @@ def _match_service(a: SecurityNode, b: SecurityNode) -> bool:
     return bool(svc_a and svc_b and svc_a == svc_b)
 
 
+def _host_identities(node: SecurityNode) -> set[str]:
+    """Return the set of names/addresses that identify ``node``'s machine.
+
+    A host is identified by its hostname *or* by its address: an EDR agent
+    reports the monitored machine by IP while the topology snapshot records the
+    same address in the ``ip`` attribute. Comparing only the ``host``
+    attribute therefore leaves the agent unaligned with its own workload.
+    """
+    tokens: set[str] = set()
+    for key in ("host", "hostname", "ip", "private_ip", "address"):
+        value = str(node.attributes.get(key) or "").strip().lower()
+        if value:
+            tokens.add(value)
+    if node.node_type == NodeType.HOST:
+        name = str(node.name or "").strip().lower()
+        if name:
+            tokens.add(name)
+    return tokens
+
+
 def _match_host(a: SecurityNode, b: SecurityNode) -> bool:
-    host_a = str(a.attributes.get("host") or (a.name if a.node_type == NodeType.HOST else "")).strip()
-    host_b = str(b.attributes.get("host") or (b.name if b.node_type == NodeType.HOST else "")).strip()
-    return bool(host_a and host_b and host_a == host_b)
+    """Return whether two nodes describe the same machine."""
+    return bool(_host_identities(a) & _host_identities(b))
 
 
 def _network_scopes_compatible(a: SecurityNode, b: SecurityNode) -> bool:

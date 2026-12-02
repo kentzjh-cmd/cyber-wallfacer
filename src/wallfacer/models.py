@@ -226,6 +226,40 @@ class DeploymentBinding:
 
 
 @dataclass(slots=True)
+class LabEnvironmentRef:
+    """Reference to the sandbox verification environment a project provides.
+
+    ``template`` points at a shared template of the repository template library
+    (resolved against the workspace, the repository root, or the built-in
+    package assets), ``file`` points at a complete environment description that
+    the project ships itself. ``overrides`` are dotted-path patches applied on
+    top of the resolved document.
+    """
+
+    template: str = ""
+    file: str = ""
+    overrides: dict[str, Any] = field(default_factory=dict)
+    state_dir: str = ""
+
+
+@dataclass(slots=True)
+class VerificationConfig:
+    """Declarative verification sandbox configuration for a project workspace.
+
+    ``sandbox`` selects the verification backend (``local_rule`` for the
+    deterministic rule sandbox, ``live`` for real HTTP probes against a lab
+    target), ``probe_profile`` points at the probe profile used by the live
+    sandbox and ``environment`` references the sandbox verification
+    environment that the project provides.
+    """
+
+    sandbox: str = "local_rule"
+    probe_profile: str = ""
+    options: dict[str, Any] = field(default_factory=dict)
+    environment: LabEnvironmentRef = field(default_factory=LabEnvironmentRef)
+
+
+@dataclass(slots=True)
 class WorkspaceConfig:
     """Project workspace manifest binding source code, data sources, and crown jewels."""
 
@@ -236,6 +270,7 @@ class WorkspaceConfig:
     sources: list[DataSourceConfig] = field(default_factory=list)
     crown_jewel_ids: list[str] = field(default_factory=list)
     deployment_bindings: list[DeploymentBinding] = field(default_factory=list)
+    verification: VerificationConfig = field(default_factory=VerificationConfig)
 
 
 @dataclass(slots=True)
@@ -324,6 +359,9 @@ class SandboxReplayResult:
     http_status: int | None = None
     matched_rule_ids: tuple[str, ...] = ()
     evidences: tuple[Evidence, ...] = ()
+    # False when no probe could be executed at all. A missing probe carries no
+    # information about the control, so it must not be read as "not blocked".
+    probe_executed: bool = True
 
 
 @dataclass(frozen=True, slots=True)

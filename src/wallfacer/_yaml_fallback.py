@@ -9,11 +9,129 @@ from typing import Any
 _INT_RE = re.compile(r"^-?\d+$")
 _FLOAT_RE = re.compile(r"^-?\d+\.\d+$")
 
+#: A mapping key whose value is a literal (``|``) or folded (``>``) block scalar.
+_BLOCK_SCALAR_RE = re.compile(
+    r"^(?P<indent>[ ]*)(?P<key>\"[^\"]*\"|'[^']*'|[^:#]+?):[ ]*(?P<style>[|>])(?P<chomp>[-+]?)[ ]*$"
+)
+
+_DOUBLE_ESCAPES = {
+    "n": "\n",
+    "t": "\t",
+    "r": "\r",
+    "b": "\b",
+    "f": "\f",
+    "0": "\0",
+    "\\": "\\",
+    '"': '"',
+    "/": "/",
+}
+
+
+def _unescape_double_quoted(text: str) -> str:
+    """Resolve the escape sequences of a double quoted YAML scalar."""
+    out: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char == "\\" and index + 1 < length:
+            nxt = text[index + 1]
+            if nxt in _DOUBLE_ESCAPES:
+                out.append(_DOUBLE_ESCAPES[nxt])
+                index += 2
+                continue
+            if nxt == "u" and index + 6 <= length:
+                try:
+                    out.append(chr(int(text[index + 2 : index + 6], 16)))
+                except ValueError:
+                    out.append(char)
+                    index += 1
+                    continue
+                index += 6
+                continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
+def _fold_lines(lines: list[str]) -> str:
+    """Fold a block scalar body the way the YAML ``>`` style does."""
+    folded: list[str] = []
+    for entry in lines:
+        if not entry.strip():
+            folded.append("\n")
+            continue
+        if folded and folded[-1] not in ("\n", ""):
+            folded.append(" ")
+        folded.append(entry.strip())
+    text = "".join(folded)
+    return text.replace("\n ", "\n")
+
+
+def _expand_block_scalars(text: str) -> str:
+    """Rewrite literal and folded block scalars into quoted single line values.
+
+    The line based parser below has no notion of indentation-only content, so
+    block scalars are folded into a quoted scalar before parsing. This keeps
+    multi-line descriptions and embedded scripts available without a
+    third-party YAML implementation.
+    """
+    lines = text.splitlines()
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        match = _BLOCK_SCALAR_RE.match(line)
+        if match is None:
+            out.append(line)
+            index += 1
+            continue
+
+        indent = len(match.group("indent"))
+        body: list[str] = []
+        index += 1
+        while index < len(lines):
+            candidate = lines[index]
+            if not candidate.strip():
+                body.append("")
+                index += 1
+                continue
+            candidate_indent = len(candidate) - len(candidate.lstrip(" "))
+            if candidate_indent <= indent:
+                break
+            body.append(candidate)
+            index += 1
+        while body and not body[-1].strip():
+            body.pop()
+
+        block_indent = indent + 2
+        for entry in body:
+            if entry.strip():
+                block_indent = len(entry) - len(entry.lstrip(" "))
+                break
+        stripped = [entry[block_indent:] if entry.strip() else "" for entry in body]
+
+        if match.group("style") == ">":
+            value = _fold_lines(stripped)
+        else:
+            value = "\n".join(stripped)
+        if match.group("chomp") != "-":
+            value += "\n"
+        out.append(f"{match.group('indent')}{match.group('key')}: {json.dumps(value)}")
+    return "\n".join(out)
+
 
 def _strip_comment(line: str) -> str:
     in_single = False
     in_double = False
+    escaped = False
     for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if in_double and ch == "\\":
+            escaped = True
+            continue
         if ch == "'" and not in_double:
             in_single = not in_single
         elif ch == '"' and not in_single:
@@ -24,17 +142,34 @@ def _strip_comment(line: str) -> str:
     return line
 
 
+def _unquote_key(raw: str) -> str:
+    """Return the key of a mapping entry without its optional quotes."""
+    key = raw.strip()
+    if len(key) >= 2 and key[0] == key[-1] and key[0] == '"':
+        return _unescape_double_quoted(key[1:-1])
+    if len(key) >= 2 and key[0] == key[-1] and key[0] == "'":
+        return key[1:-1]
+    return key
+
+
 def _split_kv(text: str) -> tuple[str, str] | None:
     in_single = False
     in_double = False
+    escaped = False
     for idx, ch in enumerate(text):
+        if escaped:
+            escaped = False
+            continue
+        if in_double and ch == "\\":
+            escaped = True
+            continue
         if ch == "'" and not in_double:
             in_single = not in_single
         elif ch == '"' and not in_single:
             in_double = not in_double
         elif ch == ":" and not in_single and not in_double:
             if idx + 1 == len(text) or text[idx + 1].isspace():
-                key = text[:idx].strip().strip("'").strip('"')
+                key = _unquote_key(text[:idx])
                 val = text[idx + 1 :].strip()
                 return key, val
     return None
@@ -52,10 +187,10 @@ def _parse_scalar(raw: str) -> Any:
         return True
     if text in ("false", "False", "FALSE"):
         return False
-    if (text.startswith('"') and text.endswith('"')) or (
-        text.startswith("'") and text.endswith("'")
-    ):
-        return text[1:-1]
+    if text.startswith('"') and text.endswith('"') and len(text) >= 2:
+        return _unescape_double_quoted(text[1:-1])
+    if text.startswith("'") and text.endswith("'") and len(text) >= 2:
+        return text[1:-1].replace("''", "'")
     if _INT_RE.match(text):
         return int(text)
     if _FLOAT_RE.match(text):
@@ -188,7 +323,8 @@ def load_yaml_or_json(text: str) -> Any:
         return {}
     if stripped[0] in ("{", "["):
         return json.loads(stripped)
-    lines = _preprocess_lines(stripped)
+    expanded = _expand_block_scalars(stripped)
+    lines = _preprocess_lines(expanded)
     if lines and lines[0][1] == "---":
         lines = lines[1:]
     if not lines:

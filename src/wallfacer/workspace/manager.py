@@ -19,6 +19,8 @@ from wallfacer.models import (
     ControlLayer,
     DataSourceConfig,
     DeploymentBinding,
+    LabEnvironmentRef,
+    VerificationConfig,
     WorkspaceConfig,
 )
 from wallfacer.workspace import WorkspaceStatus
@@ -183,6 +185,20 @@ class LocalWorkspaceManager:
                 )
             )
 
+        raw_verification = raw.get("verification") or {}
+        raw_environment = raw_verification.get("environment") or {}
+        verification = VerificationConfig(
+            sandbox=str(raw_verification.get("sandbox") or "local_rule"),
+            probe_profile=str(raw_verification.get("probe_profile") or ""),
+            options=dict(raw_verification.get("options") or {}),
+            environment=LabEnvironmentRef(
+                template=str(raw_environment.get("template") or ""),
+                file=str(raw_environment.get("file") or ""),
+                overrides=dict(raw_environment.get("overrides") or {}),
+                state_dir=str(raw_environment.get("state_dir") or ""),
+            ),
+        )
+
         return WorkspaceConfig(
             project_id=str(raw["project_id"]),
             name=str(raw["name"]),
@@ -191,6 +207,7 @@ class LocalWorkspaceManager:
             sources=sources,
             crown_jewel_ids=[str(cid) for cid in raw.get("crown_jewel_ids", [])],
             deployment_bindings=bindings,
+            verification=verification,
         )
 
     def register_binding(
@@ -371,6 +388,21 @@ class LocalWorkspaceManager:
             "crown_jewel_ids": list(workspace.crown_jewel_ids),
             "sources": [],
         }
+        if workspace.verification.sandbox != "local_rule" or workspace.verification.probe_profile:
+            payload["verification"] = {
+                "sandbox": workspace.verification.sandbox,
+                "probe_profile": workspace.verification.probe_profile,
+                "options": dict(workspace.verification.options),
+            }
+        environment = workspace.verification.environment
+        if environment.template or environment.file or environment.overrides:
+            payload.setdefault("verification", {})
+            payload["verification"]["environment"] = {
+                "template": environment.template,
+                "file": environment.file,
+                "overrides": dict(environment.overrides),
+                "state_dir": environment.state_dir,
+            }
         for src in workspace.sources:
             _validate_source_security(src)
             payload["sources"].append(

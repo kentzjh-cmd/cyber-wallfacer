@@ -1,0 +1,44 @@
+{
+  "provider": "wazuh",
+  "policies": [
+    {
+      "policy_id": "edr-wazuh-default",
+      "name": "Wazuh policy for group default",
+      "policy_mode": "block",
+      "covered_tactics": [
+        "credential_access",
+        "defense_evasion",
+        "execution",
+        "persistence",
+        "privilege_escalation"
+      ],
+      "provider": "wazuh"
+    }
+  ],
+  "agents": [
+    {
+      "agent_id": "wazuh-agent-001",
+      "name": "wallfacer-target",
+      "agent_status": "online",
+      "host": "192.168.56.10",
+      "service": "default",
+      "cluster": "node01",
+      "version": "Wazuh v4.14.11",
+      "policy_id": "edr-wazuh-default",
+      "policy_mode": "block",
+      "wazuh_agent_id": "001",
+      "wazuh_status": "active",
+      "wazuh_status_code": 0,
+      "covered_tactics": [
+        "credential_access",
+        "defense_evasion",
+        "execution",
+        "persistence",
+        "privilege_escalation"
+      ],
+      "active_response_enforcing": true,
+      "last_keep_alive": "2026-12-02T03:35:03+00:00",
+      "enabled_rule_count": 500
+    }
+  ]
+}

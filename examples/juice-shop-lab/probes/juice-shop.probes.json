@@ -1,0 +1,49 @@
+{
+  "profile_id": "juice-shop-lab",
+  "description": "OWASP Juice Shop behind SafeLine CE. The WAF entry and the direct target are probed with the same payload so the deduction engine can tell a blocked request from a reachable sink.",
+  "timeout": 15,
+  "waf": {
+    "base_url": "http://127.0.0.1:8080",
+    "host_header": "juice.lab.local"
+  },
+  "direct": {
+    "base_url": "http://127.0.0.1:18080"
+  },
+  "probes": [
+    {
+      "probe_id": "juice-shop-search-sqli-tautology",
+      "vuln_type": "SQLi",
+      "entry_point": "/rest/products/search",
+      "method": "GET",
+      "params": {
+        "q": "' OR '1'='1"
+      },
+      "blocked_status": [403, 406, 302],
+      "block_markers": ["safeline", "slg-title", "slg-box"],
+      "event_id_pattern": "event_id:\\s*([a-f0-9]{8,})",
+      "sink": {
+        "type": "json_min_items",
+        "path": "data",
+        "value": 5
+      },
+      "description": "Tautology in the product search filter. routes/search.ts interpolates the query into `name LIKE '%<q>%'`, so `' OR '1'='1` returns the whole catalogue instead of an empty result set."
+    },
+    {
+      "probe_id": "juice-shop-search-sqli-error",
+      "vuln_type": "SQLi",
+      "entry_point": "/rest/products/search",
+      "method": "GET",
+      "params": {
+        "q": "';"
+      },
+      "blocked_status": [403, 406, 302],
+      "block_markers": ["safeline", "slg-title", "slg-box"],
+      "event_id_pattern": "event_id:\\s*([a-f0-9]{8,})",
+      "sink": {
+        "type": "body_regex",
+        "value": "SQLITE_ERROR"
+      },
+      "description": "Error based injection: the broken statement makes the target answer 500 with a SQLITE_ERROR page, which proves the payload reached the database."
+    }
+  ]
+}

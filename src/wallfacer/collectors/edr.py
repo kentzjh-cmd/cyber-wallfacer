@@ -24,6 +24,24 @@ class EdrCollector:
 
     layer: ControlLayer = ControlLayer.EDR
 
+    # Fields that are mapped explicitly; every other key of a policy or agent
+    # entry is preserved verbatim as extra node attributes so live adapters can
+    # carry additional runtime telemetry (detection coverage, keep-alive, ...).
+    _KNOWN_POLICY_KEYS = frozenset({"policy_id", "name", "policy_mode", "covered_tactics"})
+    _KNOWN_AGENT_KEYS = frozenset(
+        {
+            "agent_id",
+            "name",
+            "agent_status",
+            "host",
+            "service",
+            "cluster",
+            "version",
+            "policy_id",
+            "policy_mode",
+        }
+    )
+
     def health_check(self, config: DataSourceConfig) -> CollectorHealth:
         """Verify EDR snapshot file or directory exists."""
         loc = Path(config.location) if config.location else None
@@ -59,17 +77,21 @@ class EdrCollector:
             policies_by_id: dict[str, SecurityNode] = {}
             for pol in data.get("policies", []):
                 pol_id = str(pol["policy_id"])
+                pol_attrs: dict[str, Any] = {
+                    "policy_id": pol_id,
+                    "policy_mode": str(pol.get("policy_mode", "detect_only")),
+                    "covered_tactics": list(pol.get("covered_tactics", [])),
+                    "provider": provider,
+                }
+                for extra_key, extra_value in pol.items():
+                    if extra_key not in self._KNOWN_POLICY_KEYS:
+                        pol_attrs[extra_key] = extra_value
                 pol_node = SecurityNode(
                     node_id=pol_id,
                     node_type=NodeType.EDR_POLICY,
                     layer=ControlLayer.EDR,
                     name=str(pol.get("name") or pol_id),
-                    attributes={
-                        "policy_id": pol_id,
-                        "policy_mode": str(pol.get("policy_mode", "detect_only")),
-                        "covered_tactics": list(pol.get("covered_tactics", [])),
-                        "provider": provider,
-                    },
+                    attributes=pol_attrs,
                     project_id=project_id,
                 )
                 policies_by_id[pol_id] = pol_node
@@ -77,20 +99,24 @@ class EdrCollector:
 
             for agent in data.get("agents", []):
                 agent_id = str(agent["agent_id"])
+                agent_attrs: dict[str, Any] = {
+                    "agent_id": agent_id,
+                    "agent_status": str(agent.get("agent_status", "online")),
+                    "host": str(agent.get("host", "")),
+                    "service": str(agent.get("service", "")),
+                    "cluster": str(agent.get("cluster", "")),
+                    "version": str(agent.get("version", "")),
+                    "provider": provider,
+                }
+                for extra_key, extra_value in agent.items():
+                    if extra_key not in self._KNOWN_AGENT_KEYS:
+                        agent_attrs[extra_key] = extra_value
                 agent_node = SecurityNode(
                     node_id=agent_id,
                     node_type=NodeType.EDR_AGENT,
                     layer=ControlLayer.EDR,
                     name=str(agent.get("name") or agent_id),
-                    attributes={
-                        "agent_id": agent_id,
-                        "agent_status": str(agent.get("agent_status", "online")),
-                        "host": str(agent.get("host", "")),
-                        "service": str(agent.get("service", "")),
-                        "cluster": str(agent.get("cluster", "")),
-                        "version": str(agent.get("version", "")),
-                        "provider": provider,
-                    },
+                    attributes=agent_attrs,
                     project_id=project_id,
                 )
                 nodes.append(agent_node)
@@ -98,16 +124,20 @@ class EdrCollector:
                 pol_id = str(agent.get("policy_id") or "")
                 if pol_id:
                     if pol_id not in policies_by_id and "policy_mode" in agent:
+                        implicit_attrs: dict[str, Any] = {
+                            "policy_id": pol_id,
+                            "policy_mode": str(agent["policy_mode"]),
+                            "provider": provider,
+                        }
+                        for extra_key, extra_value in agent.items():
+                            if extra_key not in self._KNOWN_AGENT_KEYS:
+                                implicit_attrs.setdefault(extra_key, extra_value)
                         pol_node = SecurityNode(
                             node_id=pol_id,
                             node_type=NodeType.EDR_POLICY,
                             layer=ControlLayer.EDR,
                             name=pol_id,
-                            attributes={
-                                "policy_id": pol_id,
-                                "policy_mode": str(agent["policy_mode"]),
-                                "provider": provider,
-                            },
+                            attributes=implicit_attrs,
                             project_id=project_id,
                         )
                         policies_by_id[pol_id] = pol_node

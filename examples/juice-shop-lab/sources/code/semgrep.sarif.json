@@ -1,0 +1,1702 @@
+{
+  "version": "2.1.0",
+  "runs": [
+    {
+      "invocations": [
+        {
+          "executionSuccessful": true,
+          "toolExecutionNotifications": []
+        }
+      ],
+      "results": [
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lib/antiCheat.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 72,
+                  "endLine": 202,
+                  "snippet": {
+                    "text": "    const content = fs.readFileSync(path.resolve(relativePath), 'utf8')"
+                  },
+                  "startColumn": 21,
+                  "startLine": 202
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "File content is read from a concatenated path, which allows path traversal when the path contains request controlled data."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-fs-read-concatenated-path"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lib/antiCheat.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 62,
+                  "endLine": 202,
+                  "snippet": {
+                    "text": "    const content = fs.readFileSync(path.resolve(relativePath), 'utf8')"
+                  },
+                  "startColumn": 50,
+                  "startLine": 202
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Detected possible user input going into a `path.join` or `path.resolve` function. This could possibly lead to a path traversal vulnerability,  where the attacker can access arbitrary files stored in the file system. Instead, be sure to sanitize or validate user input first."
+          },
+          "properties": {},
+          "ruleId": "javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lib/codingChallenges.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 67,
+                  "endLine": 77,
+                  "snippet": {
+                    "text": "    if (new RegExp(`vuln-code-snippet vuln-line.*${challengeKey}`).exec(lines[i]) != null) {"
+                  },
+                  "startColumn": 9,
+                  "startLine": 77
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "RegExp() called with a `challengeKey` function argument, this might allow an attacker to cause a Regular Expression Denial-of-Service (ReDoS) within your application as RegExP blocks the main thread. For this reason, it is recommended to use hardcoded regexes instead. If your regex is run on user-controlled input, consider performing input validation or use a regex checking/sanitization library such as https://www.npmjs.com/package/recheck to verify that the regex does not appear vulnerable to ReDoS."
+          },
+          "properties": {},
+          "ruleId": "javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lib/codingChallenges.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 82,
+                  "endLine": 77,
+                  "snippet": {
+                    "text": "    if (new RegExp(`vuln-code-snippet vuln-line.*${challengeKey}`).exec(lines[i]) != null) {"
+                  },
+                  "startColumn": 9,
+                  "startLine": 77
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "A child process is started with a non-literal argument, which allows command injection when the argument is request controlled."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-child-process-non-literal"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lib/codingChallenges.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 77,
+                  "endLine": 79,
+                  "snippet": {
+                    "text": "    } else if (new RegExp(`vuln-code-snippet neutral-line.*${challengeKey}`).exec(lines[i]) != null) {"
+                  },
+                  "startColumn": 16,
+                  "startLine": 79
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "RegExp() called with a `challengeKey` function argument, this might allow an attacker to cause a Regular Expression Denial-of-Service (ReDoS) within your application as RegExP blocks the main thread. For this reason, it is recommended to use hardcoded regexes instead. If your regex is run on user-controlled input, consider performing input validation or use a regex checking/sanitization library such as https://www.npmjs.com/package/recheck to verify that the regex does not appear vulnerable to ReDoS."
+          },
+          "properties": {},
+          "ruleId": "javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lib/codingChallenges.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 92,
+                  "endLine": 79,
+                  "snippet": {
+                    "text": "    } else if (new RegExp(`vuln-code-snippet neutral-line.*${challengeKey}`).exec(lines[i]) != null) {"
+                  },
+                  "startColumn": 16,
+                  "startLine": 79
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "A child process is started with a non-literal argument, which allows command injection when the argument is request controlled."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-child-process-non-literal"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lib/insecurity.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 80,
+                  "endLine": 20,
+                  "snippet": {
+                    "text": "export const publicKey = fs ? fs.readFileSync('encryptionkeys/jwt.pub', 'utf8') : 'placeholder-public-key'"
+                  },
+                  "startColumn": 31,
+                  "startLine": 20
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "File content is read from a concatenated path, which allows path traversal when the path contains request controlled data."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-fs-read-concatenated-path"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lib/insecurity.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 94,
+                  "endLine": 42,
+                  "snippet": {
+                    "text": "export const hmac = (data: string) => crypto.createHmac('sha256', 'pa4qacea4VK9t9nGv7yZtwmj').update(data).digest('hex')"
+                  },
+                  "startColumn": 39,
+                  "startLine": 42
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Detected a hardcoded hmac key. Avoid hardcoding secrets and consider using an alternate option such as reading the secret from a config file or using an environment variable."
+          },
+          "properties": {},
+          "ruleId": "javascript.lang.security.audit.hardcoded-hmac-key.hardcoded-hmac-key"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lib/insecurity.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 66,
+                  "endLine": 54,
+                  "snippet": {
+                    "text": "export const authorize = (user = {}) => jwt.sign(user, privateKey, { expiresIn: '6h', algorithm: 'RS256' })"
+                  },
+                  "startColumn": 56,
+                  "startLine": 54
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "A hard-coded credential was detected. It is not recommended to store credentials in source-code, as this risks secrets being leaked and used by either an internal or external malicious adversary. It is recommended to use environment variables to securely provide credentials or retrieve credentials from a secure vault or HSM (Hardware Security Module)."
+          },
+          "properties": {},
+          "ruleId": "javascript.jsonwebtoken.security.jwt-hardcode.hardcoded-jwt-secret"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lib/insecurity.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 55,
+                  "endLine": 150,
+                  "snippet": {
+                    "text": "  const hmac = crypto.createHmac('sha256', privateKey)"
+                  },
+                  "startColumn": 16,
+                  "startLine": 150
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Detected a hardcoded hmac key. Avoid hardcoding secrets and consider using an alternate option such as reading the secret from a config file or using an environment variable."
+          },
+          "properties": {},
+          "ruleId": "javascript.lang.security.audit.hardcoded-hmac-key.hardcoded-hmac-key"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lib/is-docker.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 56,
+                  "endLine": 19,
+                  "snippet": {
+                    "text": "    return fs.readFileSync('/proc/self/cgroup', 'utf8').includes('docker')"
+                  },
+                  "startColumn": 12,
+                  "startLine": 19
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "File content is read from a concatenated path, which allows path traversal when the path contains request controlled data."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-fs-read-concatenated-path"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lib/is-docker.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 59,
+                  "endLine": 27,
+                  "snippet": {
+                    "text": "    return fs.readFileSync('/proc/self/mountinfo', 'utf8').includes('/docker/containers/')"
+                  },
+                  "startColumn": 12,
+                  "startLine": 27
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "File content is read from a concatenated path, which allows path traversal when the path contains request controlled data."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-fs-read-concatenated-path"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lib/utils.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 54,
+                  "endLine": 76,
+                  "snippet": {
+                    "text": "      const data = fs.readFileSync('ctf.key', 'utf8')"
+                  },
+                  "startColumn": 20,
+                  "startLine": 76
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "File content is read from a concatenated path, which allows path traversal when the path contains request controlled data."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-fs-read-concatenated-path"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lib/utils.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 48,
+                  "endLine": 141,
+                  "snippet": {
+                    "text": "  const content = fs.readFileSync(file, 'utf8')"
+                  },
+                  "startColumn": 19,
+                  "startLine": 141
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "File content is read from a concatenated path, which allows path traversal when the path contains request controlled data."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-fs-read-concatenated-path"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lib/utils.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 59,
+                  "endLine": 142,
+                  "snippet": {
+                    "text": "  const replaced = content.replace(new RegExp(regex, 'gm'), replacement)"
+                  },
+                  "startColumn": 36,
+                  "startLine": 142
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "RegExp() called with a `regex` function argument, this might allow an attacker to cause a Regular Expression Denial-of-Service (ReDoS) within your application as RegExP blocks the main thread. For this reason, it is recommended to use hardcoded regexes instead. If your regex is run on user-controlled input, consider performing input validation or use a regex checking/sanitization library such as https://www.npmjs.com/package/recheck to verify that the regex does not appear vulnerable to ReDoS."
+          },
+          "properties": {},
+          "ruleId": "javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "routes/captcha.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 36,
+                  "endLine": 22,
+                  "snippet": {
+                    "text": "    const answer = eval(expression).toString() // eslint-disable-line no-eval"
+                  },
+                  "startColumn": 20,
+                  "startLine": 22
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Detected the use of eval(). eval() can be dangerous if used to evaluate dynamic content. If this content can be input from outside the program, this may be a code injection vulnerability. Ensure evaluated content is not definable by external sources."
+          },
+          "properties": {},
+          "ruleId": "javascript.browser.security.eval-detected.eval-detected"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "routes/currentUser.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 76,
+                  "endLine": 31,
+                  "snippet": {
+                    "text": "              baseUser[field] = user?.data[field as keyof typeof user.data]"
+                  },
+                  "startColumn": 15,
+                  "startLine": 31
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Bracket object notation with user input is present, this might allow an attacker to access all properties of the object and even it's prototype. Use literal values for object properties."
+          },
+          "properties": {},
+          "ruleId": "javascript.express.security.audit.remote-property-injection.remote-property-injection"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "routes/fileServer.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 46,
+                  "endLine": 32,
+                  "snippet": {
+                    "text": "      res.sendFile(path.resolve('ftp/', file))"
+                  },
+                  "startColumn": 20,
+                  "startLine": 32
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "The application processes user-input, this is passed to res.sendFile which can allow an attacker to arbitrarily read files on the system through path traversal. It is recommended to perform input validation in addition to canonicalizing the path. This allows you to validate the path against the intended directory it should be accessing."
+          },
+          "properties": {},
+          "ruleId": "javascript.express.security.audit.express-res-sendfile.express-res-sendfile"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "routes/keyServer.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 57,
+                  "endLine": 14,
+                  "snippet": {
+                    "text": "      res.sendFile(path.resolve('encryptionkeys/', file))"
+                  },
+                  "startColumn": 20,
+                  "startLine": 14
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "The application processes user-input, this is passed to res.sendFile which can allow an attacker to arbitrarily read files on the system through path traversal. It is recommended to perform input validation in addition to canonicalizing the path. This allows you to validate the path against the intended directory it should be accessing."
+          },
+          "properties": {},
+          "ruleId": "javascript.express.security.audit.express-res-sendfile.express-res-sendfile"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "routes/logfileServer.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 47,
+                  "endLine": 14,
+                  "snippet": {
+                    "text": "      res.sendFile(path.resolve('logs/', file))"
+                  },
+                  "startColumn": 20,
+                  "startLine": 14
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "The application processes user-input, this is passed to res.sendFile which can allow an attacker to arbitrarily read files on the system through path traversal. It is recommended to perform input validation in addition to canonicalizing the path. This allows you to validate the path against the intended directory it should be accessing."
+          },
+          "properties": {},
+          "ruleId": "javascript.express.security.audit.express-res-sendfile.express-res-sendfile"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "routes/login.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 169,
+                  "endLine": 34,
+                  "snippet": {
+                    "text": "    models.sequelize.query(`SELECT * FROM Users WHERE email = '${req.body.email || ''}' AND password = '${security.hash(req.body.password || '')}' AND deletedAt IS NULL`, { model: UserModel, plain: true }) // vuln-code-snippet vuln-line loginAdminChallenge loginBenderChallenge loginJimChallenge"
+                  },
+                  "startColumn": 28,
+                  "startLine": 34
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Detected a sequelize statement that is tainted by user-input. This could lead to SQL injection if the variable is user-controlled and is not properly sanitized. In order to prevent SQL injection, it is recommended to use parameterized queries or prepared statements."
+          },
+          "properties": {},
+          "ruleId": "javascript.sequelize.security.audit.sequelize-injection-express.express-sequelize-injection"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "routes/quarantineServer.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 57,
+                  "endLine": 14,
+                  "snippet": {
+                    "text": "      res.sendFile(path.resolve('ftp/quarantine/', file))"
+                  },
+                  "startColumn": 20,
+                  "startLine": 14
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "The application processes user-input, this is passed to res.sendFile which can allow an attacker to arbitrarily read files on the system through path traversal. It is recommended to perform input validation in addition to canonicalizing the path. This allows you to validate the path against the intended directory it should be accessing."
+          },
+          "properties": {},
+          "ruleId": "javascript.express.security.audit.express-res-sendfile.express-res-sendfile"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "routes/redirect.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 25,
+                  "endLine": 18,
+                  "snippet": {
+                    "text": "      res.redirect(toUrl)"
+                  },
+                  "startColumn": 20,
+                  "startLine": 18
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "The application redirects to a URL specified by user-supplied input `query` that is not validated. This could redirect users to malicious locations. Consider using an allow-list approach to validate URLs, or warn users they are being redirected to a third-party website."
+          },
+          "properties": {},
+          "ruleId": "javascript.express.security.audit.express-open-redirect.express-open-redirect"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "routes/search.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 161,
+                  "endLine": 23,
+                  "snippet": {
+                    "text": "    models.sequelize.query(`SELECT * FROM Products WHERE ((name LIKE '%${criteria}%' OR description LIKE '%${criteria}%') AND deletedAt IS NULL) ORDER BY name`) // vuln-code-snippet vuln-line unionSqlInjectionChallenge dbSchemaChallenge"
+                  },
+                  "startColumn": 5,
+                  "startLine": 23
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Raw SQL query built by interpolating a value into a template literal. Untrusted input reaches the database without parameterisation."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-sequelize-raw-query-interpolation"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "routes/search.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 159,
+                  "endLine": 23,
+                  "snippet": {
+                    "text": "    models.sequelize.query(`SELECT * FROM Products WHERE ((name LIKE '%${criteria}%' OR description LIKE '%${criteria}%') AND deletedAt IS NULL) ORDER BY name`) // vuln-code-snippet vuln-line unionSqlInjectionChallenge dbSchemaChallenge"
+                  },
+                  "startColumn": 28,
+                  "startLine": 23
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Detected a sequelize statement that is tainted by user-input. This could lead to SQL injection if the variable is user-controlled and is not properly sanitized. In order to prevent SQL injection, it is recommended to use parameterized queries or prepared statements."
+          },
+          "properties": {},
+          "ruleId": "javascript.sequelize.security.audit.sequelize-injection-express.express-sequelize-injection"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "routes/userProfile.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 32,
+                  "endLine": 65,
+                  "snippet": {
+                    "text": "          username = eval(code) // eslint-disable-line no-eval"
+                  },
+                  "startColumn": 22,
+                  "startLine": 65
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Detected the use of eval(). eval() can be dangerous if used to evaluate dynamic content. If this content can be input from outside the program, this may be a code injection vulnerability. Ensure evaluated content is not definable by external sources."
+          },
+          "properties": {},
+          "ruleId": "javascript.browser.security.eval-detected.eval-detected"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "routes/userProfile.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 32,
+                  "endLine": 65,
+                  "snippet": {
+                    "text": "          username = eval(code) // eslint-disable-line no-eval"
+                  },
+                  "startColumn": 22,
+                  "startLine": 65
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Found data from an Express or Next web request flowing to `eval`. If this data is user-controllable this can lead to execution of arbitrary system commands in the context of your application process. Avoid `eval` whenever possible."
+          },
+          "properties": {},
+          "ruleId": "javascript.lang.security.audit.code-string-concat.code-string-concat"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "routes/videoHandler.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 61,
+                  "endLine": 29,
+                  "snippet": {
+                    "text": "      const file = fs.createReadStream(path, { start, end })"
+                  },
+                  "startColumn": 20,
+                  "startLine": 29
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "File content is read from a concatenated path, which allows path traversal when the path contains request controlled data."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-fs-read-concatenated-path"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "routes/videoHandler.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 32,
+                  "endLine": 45,
+                  "snippet": {
+                    "text": "      fs.createReadStream(path).pipe(res)"
+                  },
+                  "startColumn": 7,
+                  "startLine": 45
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "File content is read from a concatenated path, which allows path traversal when the path contains request controlled data."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-fs-read-concatenated-path"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "routes/videoHandler.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 169,
+                  "endLine": 71,
+                  "snippet": {
+                    "text": "      compiledTemplate = compiledTemplate.replace('<script id=\"subtitle\"></script>', '<script id=\"subtitle\" type=\"text/vtt\" data-label=\"English\" data-lang=\"en\">' + subs + '</script>')"
+                  },
+                  "startColumn": 165,
+                  "startLine": 71
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Cannot determine what 'subs' is and it is used with a '<script>' tag. This could be susceptible to cross-site scripting (XSS). Ensure 'subs' is not externally controlled, or sanitize this data."
+          },
+          "properties": {},
+          "ruleId": "javascript.lang.security.audit.unknown-value-with-script-tag.unknown-value-with-script-tag"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "routes/videoHandler.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 99,
+                  "endLine": 82,
+                  "snippet": {
+                    "text": "  const data = fs.readFileSync('frontend/dist/frontend/assets/public/videos/' + subtitles, 'utf8')"
+                  },
+                  "startColumn": 16,
+                  "startLine": 82
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "File content is read from a concatenated path, which allows path traversal when the path contains request controlled data."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-fs-read-concatenated-path"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "routes/vulnCodeFixes.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 61,
+                  "endLine": 30,
+                  "snippet": {
+                    "text": "      const content = fs.readFileSync(`${FixesDir}/${file}`).toString()"
+                  },
+                  "startColumn": 23,
+                  "startLine": 30
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "File content is read from a concatenated path, which allows path traversal when the path contains request controlled data."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-fs-read-concatenated-path"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "routes/vulnCodeFixes.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 117,
+                  "endLine": 83,
+                  "snippet": {
+                    "text": "      const codingChallengeInfos = yaml.load(fs.readFileSync('./data/static/codefixes/' + key + '.info.yml', 'utf8'))"
+                  },
+                  "startColumn": 46,
+                  "startLine": 83
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "File content is read from a concatenated path, which allows path traversal when the path contains request controlled data."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-fs-read-concatenated-path"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "rsn/rsnUtil.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 42,
+                  "endLine": 43,
+                  "snippet": {
+                    "text": "  const data = fs.readFileSync(cacheFile).toString()"
+                  },
+                  "startColumn": 16,
+                  "startLine": 43
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "File content is read from a concatenated path, which allows path traversal when the path contains request controlled data."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-fs-read-concatenated-path"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "rsn/rsnUtil.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 62,
+                  "endLine": 66,
+                  "snippet": {
+                    "text": "      const fileData = fs.readFileSync(fixesPath + '/' + val).toString()"
+                  },
+                  "startColumn": 24,
+                  "startLine": 66
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "File content is read from a concatenated path, which allows path traversal when the path contains request controlled data."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-fs-read-concatenated-path"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "rsn/rsnUtil.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 53,
+                  "endLine": 134,
+                  "snippet": {
+                    "text": "  const content = fs.readFileSync(infoPath, 'utf-8')"
+                  },
+                  "startColumn": 19,
+                  "startLine": 134
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "File content is read from a concatenated path, which allows path traversal when the path contains request controlled data."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-fs-read-concatenated-path"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "rsn/rsnUtil.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 59,
+                  "endLine": 155,
+                  "snippet": {
+                    "text": "  const fileData = fs.readFileSync(fixesPath + '/' + file).toString()"
+                  },
+                  "startColumn": 20,
+                  "startLine": 155
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "File content is read from a concatenated path, which allows path traversal when the path contains request controlled data."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-fs-read-concatenated-path"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "scripts/package.mjs",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 69,
+                  "endLine": 19,
+                  "snippet": {
+                    "text": "    const globalRoot = execSync('npm root -g', { encoding: 'utf8' }).trim()"
+                  },
+                  "startColumn": 24,
+                  "startLine": 19
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "A child process is started with a non-literal argument, which allows command injection when the argument is request controlled."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-child-process-non-literal"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "server.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 75,
+                  "endLine": 140,
+                  "snippet": {
+                    "text": "const swaggerDocument = yaml.load(fs.readFileSync('./swagger.yml', 'utf8'))"
+                  },
+                  "startColumn": 35,
+                  "startLine": 140
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "File content is read from a concatenated path, which allows path traversal when the path contains request controlled data."
+          },
+          "properties": {},
+          "ruleId": "rules.wallfacer-fs-read-concatenated-path"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "server.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 63,
+                  "endLine": 158,
+                  "snippet": {
+                    "text": "      console.error('Error in timed startup function: ' + name, err)"
+                  },
+                  "startColumn": 21,
+                  "startLine": 158
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Detected string concatenation with a non-literal variable in a util.format / console.log function. If an attacker injects a format specifier in the string, it will forge the log message. Try to use constant values for the format string."
+          },
+          "properties": {},
+          "ruleId": "javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "server.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 163,
+                  "endLine": 271,
+                  "snippet": {
+                    "text": "  app.use('/infrastructure', serveIndexMiddleware, serveIndex('infrastructure', { icons: true, view: 'details', filter: (filename) => filename !== 'README.md' }))"
+                  },
+                  "startColumn": 3,
+                  "startLine": 271
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Directory listing/indexing is enabled, which may lead to disclosure of sensitive directories and files. It is recommended to disable directory listing unless it is a public resource. If you need directory listing, ensure that sensitive files are inaccessible when querying the resource."
+          },
+          "properties": {},
+          "ruleId": "javascript.express.security.audit.express-check-directory-listing.express-check-directory-listing"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "server.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 76,
+                  "endLine": 292,
+                  "snippet": {
+                    "text": "  app.use('/ftp', serveIndexMiddleware, serveIndex('ftp', { icons: true })) // vuln-code-snippet vuln-line directoryListingChallenge"
+                  },
+                  "startColumn": 3,
+                  "startLine": 292
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Directory listing/indexing is enabled, which may lead to disclosure of sensitive directories and files. It is recommended to disable directory listing unless it is a public resource. If you need directory listing, ensure that sensitive files are inaccessible when querying the resource."
+          },
+          "properties": {},
+          "ruleId": "javascript.express.security.audit.express-check-directory-listing.express-check-directory-listing"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "server.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 109,
+                  "endLine": 296,
+                  "snippet": {
+                    "text": "  app.use('/.well-known', serveIndexMiddleware, serveIndex('.well-known', { icons: true, view: 'details' }))"
+                  },
+                  "startColumn": 3,
+                  "startLine": 296
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Directory listing/indexing is enabled, which may lead to disclosure of sensitive directories and files. It is recommended to disable directory listing unless it is a public resource. If you need directory listing, ensure that sensitive files are inaccessible when querying the resource."
+          },
+          "properties": {},
+          "ruleId": "javascript.express.security.audit.express-check-directory-listing.express-check-directory-listing"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "server.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 115,
+                  "endLine": 300,
+                  "snippet": {
+                    "text": "  app.use('/encryptionkeys', serveIndexMiddleware, serveIndex('encryptionkeys', { icons: true, view: 'details' }))"
+                  },
+                  "startColumn": 3,
+                  "startLine": 300
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Directory listing/indexing is enabled, which may lead to disclosure of sensitive directories and files. It is recommended to disable directory listing unless it is a public resource. If you need directory listing, ensure that sensitive files are inaccessible when querying the resource."
+          },
+          "properties": {},
+          "ruleId": "javascript.express.security.audit.express-check-directory-listing.express-check-directory-listing"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "server.ts",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 103,
+                  "endLine": 304,
+                  "snippet": {
+                    "text": "  app.use('/support/logs', serveIndexMiddleware, serveIndex('logs', { icons: true, view: 'details' })) // vuln-code-snippet vuln-line accessLogDisclosureChallenge"
+                  },
+                  "startColumn": 3,
+                  "startLine": 304
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Directory listing/indexing is enabled, which may lead to disclosure of sensitive directories and files. It is recommended to disable directory listing unless it is a public resource. If you need directory listing, ensure that sensitive files are inaccessible when querying the resource."
+          },
+          "properties": {},
+          "ruleId": "javascript.express.security.audit.express-check-directory-listing.express-check-directory-listing"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "views/promotionVideo.pug",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 40,
+                  "endLine": 75,
+                  "snippet": {
+                    "text": "            if (splitted.length != 2) {"
+                  },
+                  "startColumn": 13,
+                  "startLine": 75
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Detected an explicit unescape in a Pug template, using either '!=' or '!{...}'. If external data can reach these locations, your application is exposed to a cross-site scripting (XSS) vulnerability. If you must do this, ensure no external data can reach this location."
+          },
+          "properties": {},
+          "ruleId": "javascript.express.security.audit.xss.pug.explicit-unescape.template-explicit-unescape"
+        }
+      ],
+      "tool": {
+        "driver": {
+          "name": "Semgrep OSS",
+          "rules": [
+            {
+              "id": "javascript.browser.security.eval-detected.eval-detected",
+              "name": "javascript.browser.security.eval-detected.eval-detected",
+              "shortDescription": {
+                "text": "Semgrep Finding: javascript.browser.security.eval-detected.eval-detected"
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "precision": "very-high",
+                "tags": [
+                  "CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code ('Eval Injection')",
+                  "LOW CONFIDENCE",
+                  "OWASP-A03:2021 - Injection",
+                  "OWASP-A05:2025 - Injection",
+                  "security"
+                ]
+              }
+            },
+            {
+              "id": "javascript.express.security.audit.express-check-directory-listing.express-check-directory-listing",
+              "name": "javascript.express.security.audit.express-check-directory-listing.express-check-directory-listing",
+              "shortDescription": {
+                "text": "Semgrep Finding: javascript.express.security.audit.express-check-directory-listing.express-check-directory-listing"
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "precision": "very-high",
+                "tags": [
+                  "CWE-548: Exposure of Information Through Directory Listing",
+                  "MEDIUM CONFIDENCE",
+                  "OWASP-A01:2021 - Broken Access Control",
+                  "OWASP-A01:2025 - Broken Access Control",
+                  "OWASP-A06:2017 - Security Misconfiguration",
+                  "security"
+                ]
+              }
+            },
+            {
+              "id": "javascript.express.security.audit.express-open-redirect.express-open-redirect",
+              "name": "javascript.express.security.audit.express-open-redirect.express-open-redirect",
+              "shortDescription": {
+                "text": "Semgrep Finding: javascript.express.security.audit.express-open-redirect.express-open-redirect"
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "precision": "very-high",
+                "tags": [
+                  "CWE-601: URL Redirection to Untrusted Site ('Open Redirect')",
+                  "HIGH CONFIDENCE",
+                  "OWASP-A01:2021 - Broken Access Control",
+                  "OWASP-A01:2025 - Broken Access Control",
+                  "security"
+                ]
+              }
+            },
+            {
+              "id": "javascript.express.security.audit.express-res-sendfile.express-res-sendfile",
+              "name": "javascript.express.security.audit.express-res-sendfile.express-res-sendfile",
+              "shortDescription": {
+                "text": "Semgrep Finding: javascript.express.security.audit.express-res-sendfile.express-res-sendfile"
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "precision": "very-high",
+                "tags": [
+                  "CWE-73: External Control of File Name or Path",
+                  "MEDIUM CONFIDENCE",
+                  "OWASP-A04:2021 - Insecure Design",
+                  "OWASP-A06:2025 - Insecure Design",
+                  "security"
+                ]
+              }
+            },
+            {
+              "id": "javascript.express.security.audit.remote-property-injection.remote-property-injection",
+              "name": "javascript.express.security.audit.remote-property-injection.remote-property-injection",
+              "shortDescription": {
+                "text": "Semgrep Finding: javascript.express.security.audit.remote-property-injection.remote-property-injection"
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "precision": "very-high",
+                "tags": [
+                  "CWE-522: Insufficiently Protected Credentials",
+                  "LOW CONFIDENCE",
+                  "OWASP-A02:2017 - Broken Authentication",
+                  "OWASP-A04:2021 - Insecure Design",
+                  "OWASP-A06:2025 - Insecure Design",
+                  "security"
+                ]
+              }
+            },
+            {
+              "id": "javascript.express.security.audit.xss.pug.explicit-unescape.template-explicit-unescape",
+              "name": "javascript.express.security.audit.xss.pug.explicit-unescape.template-explicit-unescape",
+              "shortDescription": {
+                "text": "Semgrep Finding: javascript.express.security.audit.xss.pug.explicit-unescape.template-explicit-unescape"
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "precision": "very-high",
+                "tags": [
+                  "CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')",
+                  "LOW CONFIDENCE",
+                  "OWASP-A03:2021 - Injection",
+                  "OWASP-A05:2025 - Injection",
+                  "OWASP-A07:2017 - Cross-Site Scripting (XSS)",
+                  "security"
+                ]
+              }
+            },
+            {
+              "id": "javascript.jsonwebtoken.security.jwt-hardcode.hardcoded-jwt-secret",
+              "name": "javascript.jsonwebtoken.security.jwt-hardcode.hardcoded-jwt-secret",
+              "shortDescription": {
+                "text": "Semgrep Finding: javascript.jsonwebtoken.security.jwt-hardcode.hardcoded-jwt-secret"
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "precision": "very-high",
+                "tags": [
+                  "CWE-798: Use of Hard-coded Credentials",
+                  "HIGH CONFIDENCE",
+                  "OWASP-A07:2021 - Identification and Authentication Failures",
+                  "OWASP-A07:2025 - Authentication Failures",
+                  "security"
+                ]
+              }
+            },
+            {
+              "id": "javascript.lang.security.audit.code-string-concat.code-string-concat",
+              "name": "javascript.lang.security.audit.code-string-concat.code-string-concat",
+              "shortDescription": {
+                "text": "Semgrep Finding: javascript.lang.security.audit.code-string-concat.code-string-concat"
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "precision": "very-high",
+                "tags": [
+                  "CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code ('Eval Injection')",
+                  "HIGH CONFIDENCE",
+                  "OWASP-A03:2021 - Injection",
+                  "OWASP-A05:2025 - Injection",
+                  "security"
+                ]
+              }
+            },
+            {
+              "id": "javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp",
+              "name": "javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp",
+              "shortDescription": {
+                "text": "Semgrep Finding: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp"
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "precision": "very-high",
+                "tags": [
+                  "CWE-1333: Inefficient Regular Expression Complexity",
+                  "LOW CONFIDENCE",
+                  "OWASP-A02:2025 - Security Misconfiguration",
+                  "OWASP-A05:2021 - Security Misconfiguration",
+                  "OWASP-A06:2017 - Security Misconfiguration",
+                  "security"
+                ]
+              }
+            },
+            {
+              "id": "javascript.lang.security.audit.hardcoded-hmac-key.hardcoded-hmac-key",
+              "name": "javascript.lang.security.audit.hardcoded-hmac-key.hardcoded-hmac-key",
+              "shortDescription": {
+                "text": "Semgrep Finding: javascript.lang.security.audit.hardcoded-hmac-key.hardcoded-hmac-key"
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "precision": "very-high",
+                "tags": [
+                  "CWE-798: Use of Hard-coded Credentials",
+                  "LOW CONFIDENCE",
+                  "OWASP-A07:2021 - Identification and Authentication Failures",
+                  "OWASP-A07:2025 - Authentication Failures",
+                  "security"
+                ]
+              }
+            },
+            {
+              "id": "javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal",
+              "name": "javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal",
+              "shortDescription": {
+                "text": "Semgrep Finding: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal"
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "precision": "very-high",
+                "tags": [
+                  "CWE-22: Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')",
+                  "LOW CONFIDENCE",
+                  "OWASP-A01:2021 - Broken Access Control",
+                  "OWASP-A01:2025 - Broken Access Control",
+                  "OWASP-A05:2017 - Broken Access Control",
+                  "security"
+                ]
+              }
+            },
+            {
+              "id": "javascript.lang.security.audit.unknown-value-with-script-tag.unknown-value-with-script-tag",
+              "name": "javascript.lang.security.audit.unknown-value-with-script-tag.unknown-value-with-script-tag",
+              "shortDescription": {
+                "text": "Semgrep Finding: javascript.lang.security.audit.unknown-value-with-script-tag.unknown-value-with-script-tag"
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "precision": "very-high",
+                "tags": [
+                  "CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')",
+                  "LOW CONFIDENCE",
+                  "OWASP-A03:2021 - Injection",
+                  "OWASP-A05:2025 - Injection",
+                  "OWASP-A07:2017 - Cross-Site Scripting (XSS)",
+                  "security"
+                ]
+              }
+            },
+            {
+              "id": "javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring",
+              "name": "javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring",
+              "shortDescription": {
+                "text": "Semgrep Finding: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring"
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "properties": {
+                "precision": "very-high",
+                "tags": [
+                  "CWE-134: Use of Externally-Controlled Format String",
+                  "LOW CONFIDENCE",
+                  "OWASP-A01:2021 - Broken Access Control",
+                  "OWASP-A01:2025 - Broken Access Control",
+                  "security"
+                ]
+              }
+            },
+            {
+              "id": "javascript.sequelize.security.audit.sequelize-injection-express.express-sequelize-injection",
+              "name": "javascript.sequelize.security.audit.sequelize-injection-express.express-sequelize-injection",
+              "shortDescription": {
+                "text": "Semgrep Finding: javascript.sequelize.security.audit.sequelize-injection-express.express-sequelize-injection"
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "precision": "very-high",
+                "tags": [
+                  "CWE-89: Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')",
+                  "HIGH CONFIDENCE",
+                  "OWASP-A01:2017 - Injection",
+                  "OWASP-A03:2021 - Injection",
+                  "OWASP-A05:2025 - Injection",
+                  "security"
+                ]
+              }
+            },
+            {
+              "id": "rules.wallfacer-child-process-non-literal",
+              "name": "rules.wallfacer-child-process-non-literal",
+              "shortDescription": {
+                "text": "Semgrep Finding: rules.wallfacer-child-process-non-literal"
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "precision": "very-high",
+                "tags": [
+                  "CWE-78: Improper Neutralization of Special Elements used in an OS Command",
+                  "MEDIUM CONFIDENCE",
+                  "OWASP-A03:2021 - Injection",
+                  "security"
+                ]
+              }
+            },
+            {
+              "id": "rules.wallfacer-fs-read-concatenated-path",
+              "name": "rules.wallfacer-fs-read-concatenated-path",
+              "shortDescription": {
+                "text": "Semgrep Finding: rules.wallfacer-fs-read-concatenated-path"
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "precision": "very-high",
+                "tags": [
+                  "CWE-22: Improper Limitation of a Pathname to a Restricted Directory",
+                  "MEDIUM CONFIDENCE",
+                  "OWASP-A01:2021 - Broken Access Control",
+                  "security"
+                ]
+              }
+            },
+            {
+              "id": "rules.wallfacer-sequelize-raw-query-interpolation",
+              "name": "rules.wallfacer-sequelize-raw-query-interpolation",
+              "shortDescription": {
+                "text": "Semgrep Finding: rules.wallfacer-sequelize-raw-query-interpolation"
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "precision": "very-high",
+                "tags": [
+                  "CWE-89: Improper Neutralization of Special Elements used in an SQL Command",
+                  "HIGH CONFIDENCE",
+                  "OWASP-A03:2021 - Injection",
+                  "security"
+                ]
+              }
+            }
+          ],
+          "semanticVersion": "1.186.0"
+        }
+      }
+    }
+  ],
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json"
+}

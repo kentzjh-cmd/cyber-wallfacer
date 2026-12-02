@@ -108,6 +108,31 @@ def default_connector_registry() -> CollectorRegistry:
     for alias in waf_aliases:
         registry.register(ControlLayer.WAF, alias, waf_col)
 
+    registry.register(
+        ControlLayer.WAF,
+        "safeline",
+        waf_col,
+        ConnectorSpec(
+            layer=ControlLayer.WAF,
+            provider="safeline",
+            description=(
+                "SafeLine CE (雷池) console adapter: protection apps, rule library and "
+                "attack events exported into WAF policy snapshots"
+            ),
+            aliases=("safeline-ce", "chaitin"),
+            supported_modes=(
+                ConnectorMode.ONLINE_READONLY,
+                ConnectorMode.OFFLINE_SNAPSHOT,
+            ),
+            expected_inputs=("SafeLine console base URL and read-only console credentials",),
+            required_permissions=("SafeLine console read access (protection apps and events)",),
+            recommended_options=("api_base_url", "username", "policy_id"),
+            produces_node_types=("waf_policy", "waf_rule"),
+        ),
+    )
+    for alias in ("safeline-ce", "chaitin"):
+        registry.register(ControlLayer.WAF, alias, waf_col)
+
     host_aliases = ("trivy", "defender", "qualys")
     registry.register(
         ControlLayer.HOST,
@@ -144,6 +169,31 @@ def default_connector_registry() -> CollectorRegistry:
         ),
     )
     for alias in edr_aliases:
+        registry.register(ControlLayer.EDR, alias, edr_col)
+
+    registry.register(
+        ControlLayer.EDR,
+        "wazuh",
+        edr_col,
+        ConnectorSpec(
+            layer=ControlLayer.EDR,
+            provider="wazuh",
+            description=(
+                "Wazuh manager adapter: agent inventory, monitoring coverage and "
+                "active-response enforcement mode exported into EDR snapshots"
+            ),
+            aliases=("wazuh-manager", "oss-edr"),
+            supported_modes=(
+                ConnectorMode.ONLINE_READONLY,
+                ConnectorMode.OFFLINE_SNAPSHOT,
+            ),
+            expected_inputs=("Wazuh manager API base URL and read-only API credentials",),
+            required_permissions=("Wazuh API read access (agents, configuration, rules)",),
+            recommended_options=("api_base_url", "username", "policy_id"),
+            produces_node_types=("edr_agent", "edr_policy"),
+        ),
+    )
+    for alias in ("wazuh-manager", "oss-edr"):
         registry.register(ControlLayer.EDR, alias, edr_col)
 
     cloud_aliases = ("json", "terraform", "k8s", "kubernetes", "aws", "aliyun", "gcp")

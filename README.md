@@ -81,6 +81,70 @@ set -a && . ./.env.local && set +a && .venv/bin/pytest tests/test_neo4j_integrat
 
 ---
 
+## 真实靶场开发环境 (Live Target Lab)
+
+仓库内置 `dev/`，提供一套**真实运行**的白盒靶场：SafeLine CE（雷池 WAF）、Wazuh OSS
+（EDR）、KVM 虚拟机里以 systemd 托管的 OWASP Juice Shop 源码，以及 Wallfacer 专用
+Neo4j 5 实例。所有端口只绑 `127.0.0.1` 或 docker bridge 网关。
+
+```bash
+cd dev
+
+make up          # 启动 Neo4j + Wazuh + KVM 靶机
+make status      # 查看各组件状态与 WAF/直连对比
+make verify      # SAST → 图谱对齐 → 逆推 → 真实靶机直连探针
+make close       # 闭环并记录 proof-of-closure
+```
+
+实测：同一条 SQLi 载荷经 WAF 入口返回 **403**（雷池拦截页，附真实 `event_id`），
+直连靶机返回 **200** 且注入成立——引擎据此把 `gate-p3-waf` 从 `PARTIAL` 升级为
+`BLOCKED (sandbox_confirmed)`。
+
+拓扑、端口表、设计取舍与安全边界详见 [dev/README.md](dev/README.md)。
+
+---
+
+## 可模板化的沙箱验证环境 (Templated Verification Environments)
+
+靶场不再只能手搓：`src/wallfacer/lab/` 把「一个项目需要的沙箱验证环境」抽象成一份
+**声明式文档**（`apiVersion: wallfacer.dev/v1` / `kind: VerificationEnvironment`），
+由工具链负责定位、覆盖、校验、渲染、构建、启动与观测。
+
+```text
+spec:
+  network:    { name: lab-shared, gateway: 172.21.0.1 }
+  components: [ neo4j(graph) · wazuh(edr) · safeline(waf) ]
+  target:     { kind: kvm | container, image, runtime, app, health }
+```
+
+* **两种靶机形态**：`kind: kvm` 走 QEMU + cloud-init + 源码 CD；`kind: container` 直接用
+  一个 Ubuntu 镜像起容器，生成的 provisioning 脚本负责装运行时、投源码、装依赖、拉起
+  业务，**构建只需数秒、启动无需等待引导**。
+* **共享模板库**：仓库根 `templates/` 提供全栈模板（`juice-shop-node.yaml` 虚拟机版 /
+  `juice-shop-container.yaml` 容器版）；包内置 `container-node.yaml`、`kvm-node.yaml`
+  作为最小可用环境。
+* **项目自带环境**：项目也可以在 `environment.yaml` 里自带完整描述，manifest 里用
+  `verification.environment.file` 引用；两者都支持点号路径覆盖（列表按 `id` 寻址）。
+
+```bash
+# 在项目工作区里生成一份本地环境文档
+PYTHONPATH=src python3 -m wallfacer.cli lab init --workspace <project>
+
+# 渲染 -> 构建 -> 启动 -> 查看 -> 关闭
+PYTHONPATH=src python3 -m wallfacer.cli lab render --workspace <project>
+PYTHONPATH=src python3 -m wallfacer.cli lab build  --workspace <project>
+PYTHONPATH=src python3 -m wallfacer.cli lab up     --workspace <project>
+PYTHONPATH=src python3 -m wallfacer.cli lab status --workspace <project>
+PYTHONPATH=src python3 -m wallfacer.cli lab down   --workspace <project>
+```
+
+安全边界不变：宿主端口只允许绑 `127.0.0.1` 或 docker bridge 网关（模板校验会拒绝
+其它地址）；模板里**不出现明文密钥**，组件只声明 `secret_env_keys`，值由工作区
+`.env.local` 解析后注入 `0600` 的 env 文件；采集器依旧只读，唯一允许改动控制面的
+地方是 `lab/waf.py`，且只改项目自己声明的那条保护应用。
+
+---
+
 ## 文档与治理导航 (Documentation & Governance)
 
 * [产品需求文档（PRD）](docs/PRD.md) — 项目空间体验、本地 Web 工作台与 CLI 契约、5 类数据源规范、Hero Benchmark 与 M0~M4 里程碑

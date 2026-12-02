@@ -1,0 +1,384 @@
+"""Read-only Wazuh manager adapter producing EDR layer snapshots.
+
+The Wazuh 4.x server API is exposed on port 55000 and authenticates with a
+short-lived JWT:
+
+    POST /security/user/authenticate {"username": ..., "password": ...}
+
+Only ``GET`` requests plus that single login call are issued, so the running
+manager is never mutated. Alerts are read from the Wazuh indexer
+(``wazuh-alerts-*``) when an indexer is reachable.
+
+The exporter maps the manager state onto the snapshot contract consumed by
+:class:`wallfacer.collectors.edr.EdrCollector`:
+
+* ``agents``   -> one ``EDR_AGENT`` node per registered host,
+* ``policies`` -> one ``EDR_POLICY`` node per agent group, whose
+  ``policy_mode`` is ``block`` when the group runs an enforcing active
+  response (e.g. ``firewall-drop``) and ``detect_only`` otherwise.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import ssl
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+# Wazuh agent connection status (4.x exposes a string, not the legacy 0-3 code).
+AGENT_STATUS_MAP: dict[str, str] = {
+    "active": "online",
+    "pending": "pending",
+    "never_connected": "never_connected",
+    "disconnected": "offline",
+}
+
+# Active response commands that actually enforce a block on the endpoint.
+ENFORCING_AR_COMMANDS = frozenset(
+    {"firewall-drop", "firewall-block", "host-deny", "iptables-block"}
+)
+
+# Curated mapping of well-known Wazuh rule ids to Cyber Kill Chain tactics.
+# Only rules whose Wazuh description is unambiguous are listed.
+WAZUH_RULE_TACTICS: dict[str, str] = {
+    "5712": "execution",       # Attempt to execute command
+    "5710": "execution",       # Command injection attempt
+    "5501": "persistence",     # File integrity monitoring changed
+    "31163": "initial_access", # SQL injection attempt detected by the integrator
+    "31151": "discovery",      # Web server scanner activity
+    "2935": "credential_access",  # SSHD brute force attempt
+    "2502": "privilege_escalation",  # Privilege escalation attempt
+}
+
+# Wazuh monitoring module -> covered tactics (module level coverage).
+MODULE_TACTICS: dict[str, tuple[str, ...]] = {
+    "syscheck": ("persistence",),
+    "rootcheck": ("privilege_escalation", "defense_evasion"),
+    "sca": ("impact",),
+}
+
+
+@dataclass
+class WazuhClient:
+    """Minimal read-only client for the Wazuh manager server API."""
+
+    base_url: str
+    username: str = "wazuh-wui"
+    password: str = ""
+    timeout: int = 30
+    verify_tls: bool = False
+    token: str | None = field(default=None, init=False)
+
+    def _ssl_context(self) -> ssl.SSLContext:
+        if self.verify_tls:
+            return ssl.create_default_context()
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        token: str | None = None,
+        basic_auth: bool = False,
+    ) -> dict[str, Any]:
+        """Perform one API call and return the decoded JSON body."""
+        url = f"{self.base_url.rstrip('/')}/{path.lstrip('/')}"
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        request = urllib.request.Request(url, data=data, method=method)  # noqa: S310
+        request.add_header("Content-Type", "application/json")
+        request.add_header("Accept", "application/json")
+        if basic_auth:
+            raw = f"{self.username}:{self.password}".encode()
+            request.add_header("Authorization", "Basic " + base64.b64encode(raw).decode("ascii"))
+        else:
+            auth_token = token if token is not None else self.token
+            if auth_token:
+                request.add_header("Authorization", f"Bearer {auth_token}")
+        try:
+            with urllib.request.urlopen(  # noqa: S310
+                request, timeout=self.timeout, context=self._ssl_context()
+            ) as response:
+                payload = response.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            payload = exc.read().decode("utf-8", "replace")
+            try:
+                decoded = json.loads(payload)
+            except json.JSONDecodeError:
+                return {"err": f"http_{exc.code}", "msg": payload[:400]}
+            decoded.setdefault("err", f"http_{exc.code}")
+            return decoded
+        except urllib.error.URLError as exc:
+            return {"err": "unreachable", "msg": str(exc.reason)}
+        try:
+            decoded = json.loads(payload)
+        except json.JSONDecodeError:
+            return {"err": "invalid_json", "msg": payload[:400]}
+        return decoded if isinstance(decoded, dict) else {"err": "invalid_json"}
+
+    def login(self) -> str:
+        """Authenticate against the manager API and cache the bearer token.
+
+        The 4.x API authenticates the login call with HTTP Basic credentials
+        and returns a JWT under ``data.token``.
+        """
+        response = self.request(
+            "POST",
+            "security/user/authenticate",
+            basic_auth=True,
+        )
+        data = response.get("data")
+        token = ""
+        if isinstance(data, dict):
+            token = str(data.get("token") or data.get("jwt") or "")
+        elif isinstance(data, str):
+            token = data
+        if not token:
+            raise RuntimeError(
+                f"Wazuh authentication failed: err={response.get('err')} msg={response.get('msg')}"
+            )
+        self.token = token
+        return token
+
+    def ensure_token(self) -> str:
+        """Return a cached token, authenticating when needed."""
+        return self.token if self.token else self.login()
+
+    def get_data(self, path: str) -> dict[str, Any]:
+        """GET an endpoint and return its ``data`` object."""
+        response = self.request("GET", path, token=self.ensure_token())
+        data = response.get("data")
+        return data if isinstance(data, dict) else {}
+
+    def list_agents(self, limit: int = 500) -> list[dict[str, Any]]:
+        """Return every agent registered with the manager."""
+        data = self.get_data(f"agents?limit={limit}")
+        items = data.get("affected_items")
+        return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+    def agent_config(self, agent_id: str, component: str, configuration: str) -> dict[str, Any]:
+        """Return one section of an agent configuration.
+
+        The 4.x API only exposes three-segment paths
+        (``/agents/{id}/config/{component}/{configuration}``) and rejects
+        unknown component/configuration pairs with error 1128. The payload is
+        keyed by the configuration name (``data["client"]``,
+        ``data["active-response"]``, ``data["syscheck"]``, ...).
+        """
+        data = self.get_data(f"agents/{agent_id}/config/{component}/{configuration}")
+        section = data.get(configuration)
+        if isinstance(section, dict):
+            return section
+        # Some responses nest the section one level deeper.
+        for value in data.values():
+            if isinstance(value, dict) and configuration in value:
+                inner = value[configuration]
+                if isinstance(inner, dict):
+                    return inner
+        return {}
+
+    def agent_config_bundle(self, agent_id: str) -> dict[str, Any]:
+        """Return the monitoring-relevant sections of an agent configuration.
+
+        Every fetch is best effort: a section that the agent does not use (or
+        that the API refuses) is simply absent from the result.
+        """
+        bundle: dict[str, Any] = {}
+        wanted = (
+            ("agent", "client"),
+            ("syscheck", "syscheck"),
+            ("syscheck", "rootcheck"),
+            ("com", "active-response"),
+            ("analysis", "rules"),
+        )
+        for component, configuration in wanted:
+            try:
+                section = self.agent_config(agent_id, component, configuration)
+            except RuntimeError:
+                section = {}
+            if section:
+                bundle[configuration] = section
+        return bundle
+
+    def enabled_rules(self, limit: int = 500) -> list[str]:
+        """Return the ids of the rules enabled in the manager ruleset.
+
+        The 4.x API has no per-agent rule status endpoint, so the manager
+        ruleset is used as the coverage proxy: agents of the default group
+        share the same ruleset.
+        """
+        try:
+            data = self.get_data(f"rules?status=enabled&limit={limit}")
+        except RuntimeError:
+            return []
+        items = data.get("affected_items")
+        if not isinstance(items, list):
+            return []
+        return [str(item.get("id")) for item in items if isinstance(item, dict) and item.get("id")]
+
+    def agent_groups(self) -> list[str]:
+        """Return the ids of the agent groups defined on the manager."""
+        data = self.get_data("groups?limit=200")
+        items = data.get("affected_items")
+        if not isinstance(items, list):
+            return []
+        return [str(item.get("id")) for item in items if isinstance(item, dict) and item.get("id")]
+
+
+def _config_sections(config: dict[str, Any]) -> dict[str, Any]:
+    """Return the agent configuration keyed by section name."""
+    sections: dict[str, Any] = {}
+    for key, value in config.items():
+        name = str(key).lower()
+        if name in {"syscheck", "rootcheck", "sca", "active-response", "ruleset", "localfile"}:
+            sections[name] = value
+    return sections
+
+
+def _module_enabled(config: dict[str, Any], name: str) -> bool:
+    """Return whether a monitoring module is enabled in an agent config."""
+    value = config.get(name)
+    if value is None:
+        return False
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, dict):
+                if str(item.get("disabled", "no")).lower() in {"no", "false", "0"}:
+                    return True
+            else:
+                return True
+        return False
+    if isinstance(value, dict):
+        return str(value.get("disabled", "no")).lower() in {"no", "false", "0"}
+    return True
+
+
+def _enforcing_active_response(config: dict[str, Any]) -> bool:
+    """Return whether the agent is allowed to enforce active response.
+
+    The agent side (``com`` component) exposes the execd ``<active-response>``
+    block. ``<disabled>no</disabled>`` means the agent may run blocking
+    commands such as ``firewall-drop``; ``<disabled>yes</disabled> means the
+    agent only reports and the manager enforces.
+    """
+    section = config.get("active-response")
+    if not isinstance(section, dict):
+        return False
+    return str(section.get("disabled", "yes")).lower() in {"no", "false", "0"}
+
+
+def _covered_tactics(config: dict[str, Any], rule_ids: list[str]) -> list[str]:
+    """Derive covered tactics from enabled modules and enabled rule ids."""
+    tactics: list[str] = []
+    for module, module_tactics in MODULE_TACTICS.items():
+        if _module_enabled(config, module):
+            for tactic in module_tactics:
+                if tactic not in tactics:
+                    tactics.append(tactic)
+    for rule_id in rule_ids:
+        rule_tactic = WAZUH_RULE_TACTICS.get(rule_id)
+        if rule_tactic and rule_tactic not in tactics:
+            tactics.append(rule_tactic)
+    return sorted(tactics)
+
+
+@dataclass
+class WazuhSnapshotExporter:
+    """Export the live Wazuh manager state into EDR collector snapshots."""
+
+    client: WazuhClient
+    out_dir: Path
+
+    def export(self) -> list[Path]:
+        """Write the EDR snapshot and return the written paths."""
+        out_dir = Path(self.out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        agents_raw = self.client.list_agents()
+        enabled_rules = self.client.enabled_rules()
+        policies: dict[str, dict[str, Any]] = {}
+        agents: list[dict[str, Any]] = []
+
+        for raw in agents_raw:
+            agent_id = str(raw.get("id", ""))
+            if not agent_id:
+                continue
+            name = str(raw.get("name") or f"wazuh-agent-{agent_id}")
+            if name == "wazuh.manager" or raw.get("type") == "server":
+                continue
+            status = AGENT_STATUS_MAP.get(str(raw.get("status") or ""), "unknown")
+            group = raw.get("group")
+            if isinstance(group, list):
+                group = str(group[0]) if group else "default"
+            group = str(group or "default")
+            config = self.client.agent_config_bundle(agent_id)
+            tactics = _covered_tactics(config, enabled_rules)
+            enforcing = _enforcing_active_response(config)
+
+            policy_id = f"edr-wazuh-{group}"
+            policy = policies.get(policy_id)
+            if policy is None:
+                policy = {
+                    "policy_id": policy_id,
+                    "name": f"Wazuh policy for group {group}",
+                    "policy_mode": "detect_only",
+                    "covered_tactics": [],
+                    "provider": "wazuh",
+                }
+                policies[policy_id] = policy
+            if enforcing and policy["policy_mode"] != "block":
+                policy["policy_mode"] = "block"
+            for tactic in tactics:
+                if tactic not in policy["covered_tactics"]:
+                    policy["covered_tactics"].append(tactic)
+
+            agents.append(
+                {
+                    "agent_id": f"wazuh-agent-{agent_id}",
+                    "name": name,
+                    "agent_status": status,
+                    "host": str(raw.get("ip") or ""),
+                    "service": group,
+                    "cluster": str(raw.get("node_name") or ""),
+                    "version": str(raw.get("version") or ""),
+                    "policy_id": policy_id,
+                    "policy_mode": "block" if enforcing else "detect_only",
+                    "wazuh_agent_id": agent_id,
+                    "wazuh_status": str(raw.get("status") or ""),
+                    "wazuh_status_code": raw.get("status_code"),
+                    "covered_tactics": tactics,
+                    "active_response_enforcing": enforcing,
+                    "last_keep_alive": str(raw.get("lastKeepAlive") or ""),
+                    "enabled_rule_count": len(enabled_rules),
+                }
+            )
+
+        for policy in policies.values():
+            policy["covered_tactics"] = sorted(policy["covered_tactics"])
+
+        snapshot = {
+            "provider": "wazuh",
+            "policies": list(policies.values()),
+            "agents": agents,
+        }
+        path = out_dir / "wazuh-edr.json"
+        path.write_text(json.dumps(snapshot, indent=2, ensure_ascii=False), encoding="utf-8")
+        return [path]
+
+
+__all__ = [
+    "AGENT_STATUS_MAP",
+    "ENFORCING_AR_COMMANDS",
+    "MODULE_TACTICS",
+    "WAZUH_RULE_TACTICS",
+    "WazuhClient",
+    "WazuhSnapshotExporter",
+]

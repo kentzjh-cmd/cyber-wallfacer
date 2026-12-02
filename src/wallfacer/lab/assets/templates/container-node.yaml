@@ -1,0 +1,80 @@
+# Built-in verification environment template: a Node.js workload in a container.
+#
+# This template is shipped with the package and is the seed of a
+# project-local environment document:
+#
+#   wallfacer lab init --workspace <project> --template container-node.yaml
+#
+# It describes the smallest useful environment: one target workload and no
+# managed control-plane components. The workload is the OWASP Juice Shop, the
+# canonical training target, so the scaffolded environment runs out of the box;
+# a project replaces `source.repo` and patches the target through the same
+# document.
+#
+# A container target needs far less than a guest: the image carries the base
+# system, the provisioning script installs the runtime and the dependencies,
+# and the source arrives through a read-only mount. There is no disk image, no
+# cloud-init seed and no boot wait - the container is ready in seconds.
+#
+# Projects that need the full stack (WAF, EDR and a graph) reference the
+# repository template `templates/juice-shop-container.yaml` instead.
+apiVersion: wallfacer.dev/v1
+kind: VerificationEnvironment
+metadata:
+  name: container-node
+  description: A Node.js workload served from its git sources inside a container.
+
+spec:
+  network:
+    name: lab-shared
+    subnet: 172.21.0.0/16
+    gateway: 172.21.0.1
+
+  components: []
+
+  target:
+    kind: container
+    name: wallfacer-target
+    hostname: wallfacer-target.lab.local
+    image:
+      url: ubuntu:24.04
+      os: ubuntu-24.04
+    container:
+      network: lab-shared
+      workdir: /srv/app
+      restart: unless-stopped
+    app:
+      port: 3000
+      host_port: 18080
+    source:
+      repo: https://github.com/juice-shop/juice-shop.git
+      commit: ""
+      dir: juice-shop
+    runtime:
+      kind: node
+      version: v22.22.3
+      mirror: https://npmmirror.com/mirrors/node
+      registry: https://registry.npmmirror.com
+      install: npm ci --include=dev --no-audit --no-fund
+      start: node build/app
+      env:
+        NODE_ENV: production
+        PORT: "3000"
+        # The workload has to listen on every interface of the container so
+        # the published port can reach it.
+        HOST: 0.0.0.0
+        PROTECT_FRESH_JUICE_SHOP_DB: "1"
+    health:
+      path: /rest/products/search?q=
+      expect_status: 200
+      timeout_seconds: 600
+    packages:
+      - ca-certificates
+      - curl
+      - git
+      - jq
+      - build-essential
+      - python3
+      - net-tools
+      - iproute2
+      - xz-utils

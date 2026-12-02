@@ -1,0 +1,160 @@
+{
+  "SchemaVersion": 2,
+  "Trivy": {
+    "Version": "0.77.0"
+  },
+  "ReportID": "01a234a9-0783-7102-b277-ede12f472fa4",
+  "CreatedAt": "2026-12-02T02:50:22.467069499Z",
+  "ArtifactID": "sha256:8d284ec3115766129d3ea97e7ea3ebf0b045ae5fa7b8622059bc62b1b943d5f0",
+  "ArtifactName": "/srv/juice-shop",
+  "ArtifactType": "repository",
+  "Metadata": {
+    "RepoURL": "https://github.com/juice-shop/juice-shop.git",
+    "Branch": "master",
+    "Commit": "bbcf269708853b5b0456566e66f812e9104117cc",
+    "CommitMsg": "📸 Update bundle analysis screenshot\n\nSigned-off-by: GitHub Action <action@github.com>",
+    "Author": "GitHub Action <action@github.com>",
+    "Committer": "GitHub Action <action@github.com>"
+  },
+  "Results": [
+    {
+      "Target": "frontend/package-lock.json",
+      "Class": "lang-pkgs",
+      "Type": "npm",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2026-112942",
+          "PkgName": "vite",
+          "InstalledVersion": "8.3.0",
+          "FixedVersion": "8.3.3, 8.2.4, 8.1.6, 7.3.7, 6.4.4",
+          "Severity": "HIGH",
+          "Title": "launch-editor: launch-editor: Command injection via improper file path validation",
+          "Status": "fixed"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-140009",
+          "PkgName": "ws",
+          "InstalledVersion": "8.18.0",
+          "FixedVersion": "5.2.8, 6.2.7, 7.5.14, 8.23.0",
+          "Severity": "HIGH",
+          "Title": "ws: Memory exhaustion DoS via unbounded automatic pong responses",
+          "Status": "fixed"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-48779",
+          "PkgName": "ws",
+          "InstalledVersion": "8.18.0",
+          "FixedVersion": "5.2.5, 6.2.4, 7.5.11, 8.21.0",
+          "Severity": "HIGH",
+          "Title": "ws: ws: Denial of Service via memory exhaustion from small WebSocket fragments",
+          "Status": "fixed"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-140009",
+          "PkgName": "ws",
+          "InstalledVersion": "8.21.3",
+          "FixedVersion": "5.2.8, 6.2.7, 7.5.14, 8.23.0",
+          "Severity": "HIGH",
+          "Title": "ws: Memory exhaustion DoS via unbounded automatic pong responses",
+          "Status": "fixed"
+        }
+      ]
+    },
+    {
+      "Target": "package-lock.json",
+      "Class": "lang-pkgs",
+      "Type": "npm",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2023-46233",
+          "PkgName": "crypto-js",
+          "InstalledVersion": "3.3.0",
+          "FixedVersion": "4.2.0",
+          "Severity": "CRITICAL",
+          "Title": "crypto-js: PBKDF2 1,000 times weaker than specified in 1993 and 1.3M times weaker than current standard",
+          "Status": "fixed"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-71851",
+          "PkgName": "crypto-js",
+          "InstalledVersion": "3.3.0",
+          "FixedVersion": "4.0.0",
+          "Severity": "CRITICAL",
+          "Title": "crypto-js: crypto-js: Insufficient Entropy in Cryptographic Secret Generation via Vulnerable CryptoJS Dependency Chain",
+          "Status": "fixed"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-106445",
+          "PkgName": "handlebars",
+          "InstalledVersion": "4.7.9",
+          "FixedVersion": "4.7.10",
+          "Severity": "CRITICAL",
+          "Title": "handlebars: Handlebars: JavaScript Injection via Own Property Check Bypass",
+          "Status": "fixed"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-106446",
+          "PkgName": "handlebars",
+          "InstalledVersion": "4.7.9",
+          "FixedVersion": "4.7.10",
+          "Severity": "CRITICAL",
+          "Title": "handlebars: Handlebars: JavaScript Injection via AST Type Confusion in compile (Program.blockParams)",
+          "Status": "fixed"
+        },
+        {
+          "VulnerabilityID": "CVE-2015-9235",
+          "PkgName": "jsonwebtoken",
+          "InstalledVersion": "0.1.0",
+          "FixedVersion": "4.2.2",
+          "Severity": "CRITICAL",
+          "Title": "nodejs-jsonwebtoken: verification step bypass with an altered token",
+          "Status": "fixed"
+        },
+        {
+          "VulnerabilityID": "CVE-2015-9235",
+          "PkgName": "jsonwebtoken",
+          "InstalledVersion": "0.4.0",
+          "FixedVersion": "4.2.2",
+          "Severity": "CRITICAL",
+          "Title": "nodejs-jsonwebtoken: verification step bypass with an altered token",
+          "Status": "fixed"
+        },
+        {
+          "VulnerabilityID": "CVE-2019-10744",
+          "PkgName": "lodash",
+          "InstalledVersion": "2.4.2",
+          "FixedVersion": "4.17.12",
+          "Severity": "CRITICAL",
+          "Title": "nodejs-lodash: prototype pollution in defaultsDeep function leading to modifying properties",
+          "Status": "fixed"
+        },
+        {
+          "VulnerabilityID": "GHSA-5mrr-rgp6-x4gr",
+          "PkgName": "marsdb",
+          "InstalledVersion": "0.6.11",
+          "Severity": "CRITICAL",
+          "Title": "Command Injection in marsdb",
+          "Status": "affected"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-90711",
+          "PkgName": "proxy-addr",
+          "InstalledVersion": "2.0.7",
+          "FixedVersion": "2.0.8",
+          "Severity": "CRITICAL",
+          "Title": "proxy-addr: proxy-addr vulnerable to IP spoofing via IPv4-mapped IPv6 trust subnet",
+          "Status": "fixed"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-59873",
+          "PkgName": "tar",
+          "InstalledVersion": "6.2.1",
+          "FixedVersion": "7.5.19",
+          "Severity": "CRITICAL",
+          "Title": "tar: node-tar: Denial of Service via crafted gzip bomb",
+          "Status": "fixed"
+        }
+      ]
+    }
+  ]
+}

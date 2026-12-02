@@ -1,0 +1,90 @@
+project_id: juice-shop-lab
+name: Juice Shop Lab (KVM target + SafeLine CE + Wazuh)
+repo_paths:
+- repos/juice-shop
+crown_jewel_ids:
+- juice-shop-db
+sources:
+- source_id: src-code
+  layer: code
+  provider: semgrep-sarif
+  mode: offline_snapshot
+  location: sources/code/semgrep.sarif.json
+  secret_env_keys: []
+  status: synced
+  options:
+    service: juice-shop
+- source_id: src-waf
+  layer: waf
+  provider: safeline
+  mode: online_readonly
+  location: sources/waf/safeline
+  secret_env_keys:
+  - SAFELINE_PASSWORD
+  status: synced
+  options:
+    api_base_url: https://127.0.0.1:9444
+    username: admin
+    service: juice-shop
+- source_id: src-edr
+  layer: edr
+  provider: wazuh
+  mode: online_readonly
+  location: sources/edr/wazuh
+  secret_env_keys:
+  - WAZUH_API_PASSWORD
+  status: synced
+  options:
+    api_base_url: https://127.0.0.1:55000
+    username: wazuh-wui
+    service: juice-shop
+- source_id: src-baseline
+  layer: host
+  provider: trivy
+  mode: offline_snapshot
+  location: sources/baseline/trivy_target.json
+  secret_env_keys: []
+  status: synced
+  options:
+    host: wallfacer-target
+    service: juice-shop
+    network_scope: lab-vm
+- source_id: src-cloud
+  layer: cloud
+  provider: json
+  mode: offline_snapshot
+  location: sources/cloud/lab-topology.json
+  secret_env_keys: []
+  status: synced
+  options:
+    network_scope: lab
+    crown_jewel_ids:
+    - juice-shop-db
+verification:
+  sandbox: live
+  probe_profile: probes/juice-shop.probes.json
+  options: {}
+  environment:
+    # Swap in templates/juice-shop-container.yaml to run the same lab with a
+    # container target instead of the KVM guest; both publish the same ports,
+    # so the probe profile and the WAF upstream stay unchanged.
+    template: templates/juice-shop-node.yaml
+    overrides: {}
+deployment_bindings:
+- binding_id: bind-juice-shop
+  service: juice-shop
+  repo_path: repos/juice-shop
+  network_scope: lab
+  deployment_kind: kvm-vm
+  ingress_ids:
+  - ingress-safeline-juice
+  proxy_host: juice.lab.local
+  container_ids: []
+  host_ids:
+  - host-wallfacer-target
+  image: ubuntu-24.04-cloudimg
+  cluster: lab
+  namespace: juice-shop-lab
+  iam_role_id: ''
+  notes: Source repository and the running KVM target host share the same git commit;
+    the WAF upstream points at the target host.

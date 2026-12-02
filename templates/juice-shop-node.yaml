@@ -1,0 +1,139 @@
+# Shared verification environment template: OWASP Juice Shop on Node.js.
+#
+# A *verification environment* describes everything the Wallfacer needs to
+# build a real, runnable verification target. Projects reference this template
+# from their workspace manifest and patch it with dotted-path overrides:
+#
+#   verification:
+#     sandbox: live
+#     probe_profile: probes/juice-shop.probes.json
+#     environment:
+#       template: templates/juice-shop-node.yaml
+#       overrides:
+#         target.name: my-target
+#         target.ssh.port: "18032"
+#
+# Every listener binds to 127.0.0.1 or the docker bridge gateway; the lab is
+# never reachable from the LAN.
+apiVersion: wallfacer.dev/v1
+kind: VerificationEnvironment
+metadata:
+  name: juice-shop-node
+  description: >-
+    OWASP Juice Shop served from its git sources inside a KVM guest, guarded by
+    SafeLine CE (WAF) and Wazuh (EDR), with a dedicated Neo4j graph.
+
+spec:
+  network:
+    name: lab-shared
+    subnet: 172.21.0.0/16
+    gateway: 172.21.0.1
+
+  components:
+    - id: neo4j
+      kind: graph
+      compose:
+        file: compose/neo4j.compose.yml
+        project: wallfacer-neo4j
+        env:
+          NEO4J_IMAGE: neo4j:5.26.2
+          NEO4J_AUTH: neo4j/wallfacer_dev_only
+          NEO4J_HTTP_PORT: "7475"
+          NEO4J_BOLT_PORT: "7688"
+          NEO4J_HEAP_INITIAL: 512m
+          NEO4J_HEAP_MAX: 1g
+          NEO4J_PAGECACHE: 512m
+
+    - id: wazuh
+      kind: edr
+      compose:
+        file: compose/wazuh.compose.yml
+        project: wallfacer-wazuh
+        networks:
+          - wallfacer-wazuh
+        env:
+          WAZUH_IMAGE_TAG: 4.14.11
+          WAZUH_API_USER: wazuh-wui
+          WAZUH_MANAGER_API_PORT: "55000"
+          WAZUH_AGENT_EVENT_PORT: "1514"
+          WAZUH_AGENT_AUTH_PORT: "1515"
+          WAZUH_INDEXER_PORT: "9200"
+          WAZUH_DASHBOARD_PORT: "9445"
+          LAB_NETWORK_GATEWAY: "172.21.0.1"
+      secret_env_keys:
+        - WAZUH_API_PASSWORD
+
+    # The SafeLine console is reused from the machine level lab instead of
+    # being rebuilt here; the builder only (re-)points its protection app at
+    # the verification target.
+    - id: safeline
+      kind: waf
+      external: true
+      api_base_url: https://127.0.0.1:9444
+      username: admin
+      secret_env_keys:
+        - SAFELINE_PASSWORD
+      site:
+        server_names:
+          - juice.lab.local
+        ports:
+          - "80"
+        upstream: "http://{lab_gateway}:{target_host_port}"
+        comment: Juice Shop via WAF (KVM verification target)
+
+  target:
+    kind: kvm
+    name: wallfacer-target
+    hostname: wallfacer-target.lab.local
+    image:
+      url: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+      os: ubuntu-24.04
+    vcpu: 2
+    memory_mb: 6144
+    disk_gb: 20
+    network:
+      subnet: 192.168.56.0/24
+      gateway: 192.168.56.1
+      ip: 192.168.56.10
+    ssh:
+      port: 18022
+      user: wallfacer
+    app:
+      port: 3000
+      host_port: 18080
+    source:
+      repo: https://github.com/juice-shop/juice-shop.git
+      commit: ""
+      dir: juice-shop
+    runtime:
+      kind: node
+      version: v22.22.3
+      mirror: https://npmmirror.com/mirrors/node
+      registry: https://registry.npmmirror.com
+      install: npm ci --include=dev --no-audit --no-fund
+      start: node build/app
+      env:
+        NODE_ENV: production
+        PORT: "3000"
+        HOST: 127.0.0.1
+        PROTECT_FRESH_JUICE_SHOP_DB: "1"
+    service:
+      user: juiceshop
+      unit: juice-shop
+      working_dir: /srv/juice-shop
+    health:
+      path: /rest/products/search?q=
+      expect_status: 200
+      timeout_seconds: 300
+    packages:
+      - ca-certificates
+      - curl
+      - git
+      - jq
+      - build-essential
+      - python3
+      - python3-venv
+      - sqlite3
+      - libsqlite3-0
+      - net-tools
+      - iproute2

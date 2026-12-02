@@ -64,20 +64,41 @@ When designing, implementing, or running agents in this repository:
 │   ├── ARCHITECTURE.md             # System design, Neo4j schema, & Kill Chain reverse flow
 │   └── TABLETOP_SIMULATION.md      # Logic tabletop scenarios & feasibility verification
 ├── examples/
-│   └── orders-benchmark/           # Built-in 5-layer zero-secret benchmark workspace
+│   ├── orders-benchmark/           # Built-in 5-layer zero-secret benchmark workspace
+│   └── juice-shop-lab/             # Live target workspace (KVM Juice Shop + SafeLine CE + Wazuh)
+├── templates/                      # Shared verification environment templates (repository library)
+│   ├── juice-shop-node.yaml        # Full-stack KVM target + SafeLine CE + Wazuh + Neo4j
+│   └── juice-shop-container.yaml   # Full-stack container target + SafeLine CE + Wazuh + Neo4j
+├── dev/                            # Local dev lab (never shipped in the wheel)
+│   ├── env.sh                      # Single source of truth for ports, paths & images
+│   ├── Makefile                    # Orchestration: up/down/status/scan/pull/sync/verify/close
+│   ├── compose/                    # Wallfacer-dedicated Neo4j + Wazuh manager/indexer
+│   ├── vm/                         # QEMU/cloud-init KVM target builder & lifecycle control
+│   ├── sast/                       # semgrep runner + lab rules, SARIF URI normalisation
+│   └── target/                     # Target source checkout helper
 ├── src/wallfacer/
 │   ├── __init__.py
 │   ├── models.py                   # Zero-dependency core domain models & enums
 │   ├── workspace/                  # Project workspace manifest, credential isolation, & sync
 │   ├── collectors/                 # Dual-mode read-only collectors (code, host/baseline, EDR, cloud, WAF)
+│   │   ├── code_ts.py              # Zero-dependency Express/TypeScript route & handler extraction
+│   │   └── live/                   # Read-only SafeLine CE & Wazuh control-plane adapters
 │   ├── graph/                      # GraphStore protocol, Neo4j adapter, InMemory SecurityGraph, & alignment
 │   ├── agentcore/                  # ARTEX-inspired lightweight kernel (Redactor, budget, evidence guardrails)
 │   ├── deduction/                  # Wallbreaker P1->P2->P3 Cyber Kill Chain reverse-deduction engine
 │   ├── sandbox/                    # Isolated dual-container verification sandbox (WAF + Target App + Canary)
+│   │   └── live.py                 # LiveHttpSandbox: real WAF entry vs. direct target probe
 │   ├── closure/                    # Minimal-cost remediation ranking & proof-of-closure regression
+│   ├── lab/                        # Templated verification environments (schema, render, target drivers, WAF)
+│   │   ├── template.py             # Locate / override / validate a VerificationEnvironment document
+│   │   ├── render.py               # Render cloud-init, bootstrap, container run & env artifacts
+│   │   ├── target.py               # Target drivers: KVM guest & docker container lifecycles
+│   │   ├── builder.py              # Orchestrate build / up / down / status / destroy
+│   │   ├── waf.py                  # The single place that may mutate the declared WAF protection app
+│   │   └── assets/                 # Compose files & built-in templates shipped with the wheel
 │   ├── cli/                        # Modular CLI commands sharing WorkspaceManager service layer
 │   └── web/                        # Localhost (127.0.0.1) Project Workspace workbench API & UI
-└── tests/                          # Unit, architecture guard, tabletop, web, CLI, & Neo4j CI tests
+└── tests/                          # Unit, architecture guard, tabletop, web, CLI, live-lab, & Neo4j CI tests
 ```
 
 ---
@@ -91,12 +112,20 @@ When designing, implementing, or running agents in this repository:
 - **Separation of Concerns**:
   - `workspace/` owns project workspace lifecycle, `.env.local` isolation, source registration, and unified sync state.
   - `collectors/` only normalize online/offline artifacts into snapshots and `SecurityNode`/`SecurityEdge` observations—never perform cross-layer deduction inside a collector.
+  - `collectors/live/` holds **read-only** control-plane adapters (SafeLine CE, Wazuh). They may issue `GET` requests plus the single login call required to obtain a token; they MUST NOT mutate the remote control plane.
   - `graph/` owns `project_id`-scoped persistence (`Neo4jGraphStore` / `SecurityGraph`), entity alignment (`origin` & `confidence`), and backward/blast-radius traversal.
   - `agentcore/` enforces redaction (`Redactor`), execution budgets (`AgentBudget`), workspace file confinement, tool auditing, and `enforce_verdict_evidence`.
   - `deduction/` evaluates P1 → P2 → P3 Kill Chain control gates and decides pruning vs. sandbox verification.
-  - `sandbox/` executes isolated checks; it never alters external state.
+  - `sandbox/` executes isolated checks; it never alters external state. `sandbox/live.py` replays **predefined** probe payloads against a real WAF entry point and the real target; remediation is always applied by the operator, never by the sandbox.
   - `closure/` ranks minimal-cost fixes across layers and requires sandbox proof before calling `AttackChain.mark_closed()`.
   - `cli/` and `web/` are thin UX layers delegating all business operations to the shared workspace and engine services.
+- **Verification Environments (`lab/`, `templates/`)**: A *verification environment* is a declarative document (`apiVersion: wallfacer.dev/v1`, `kind: VerificationEnvironment`) that describes the target workload plus the control-plane components (graph, WAF, EDR) and the network they share.
+  - `lab/template.py` locates the document (shared template in `templates/`, project-owned `environment.yaml`, or a built-in asset), applies dotted-path overrides (lists are addressed by `id`, never by index) and validates it **before** anything is built. Published host ports may only bind `127.0.0.1` or the lab gateway.
+  - `lab/render.py` renders every artifact from the resolved document; no template value is ever evaluated by a shell.
+  - `lab/target.py` owns the target runtimes: a **KVM guest** (`qemu-system-x86_64` + cloud-init seed + source CD) and a **container target** (`docker run` with a generated provisioning script and a read-only source mount). Both expose the same lifecycle, so the builder and the CLI stay runtime agnostic.
+  - `lab/waf.py` is the ONLY place that may mutate a control plane, and only the protection app the project itself declared.
+  - Secrets never appear in a template: a component declares `secret_env_keys` and the builder resolves the values from the workspace `.env.local` into a `0600` env file.
+- **Live Lab (`dev/`)**: The `dev/` directory is a local-only lab (KVM target, SafeLine CE, Wazuh, dedicated Neo4j). It is excluded from the wheel, every listener binds to `127.0.0.1` or the docker bridge gateway, and runtime state (`dev/.lab/`) plus vendored target checkouts MUST stay out of version control.
 - **Testing**: Every parser, graph alignment rule, guardrail, and Kill Chain pruning rule must have unit tests in `tests/`.
 
 ---

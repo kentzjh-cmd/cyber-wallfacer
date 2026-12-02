@@ -1,0 +1,5268 @@
+{
+  "policy_id": "waf-safeline-rule-library",
+  "name": "SafeLine rule library (skynet)",
+  "mode": "block",
+  "service": "safeline",
+  "scope_path": "/",
+  "rules": [
+    {
+      "rule_id": "131073",
+      "msg": "Spring 框架漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "131074",
+      "msg": "Spring 框架漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "131075",
+      "msg": "Jackson 反序列化 (CVE-2017-7525)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Deserialization"
+      ],
+      "operator": "",
+      "attack_type": "Java Deserialization",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "131076",
+      "msg": "Jackson 反序列化 (CVE-2017-17485)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Deserialization"
+      ],
+      "operator": "",
+      "attack_type": "Java Deserialization",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "131077",
+      "msg": "Jackson-databind 反序列化 (CVE-2020-35790/CVE-2020-35491)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Deserialization"
+      ],
+      "operator": "",
+      "attack_type": "Java Deserialization",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "131078",
+      "msg": "Jackson-databind 反序列化 (CVE-2020-36179~CVE-2020-36189)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Deserialization"
+      ],
+      "operator": "",
+      "attack_type": "Java Deserialization",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "131079",
+      "msg": "XML 实体注入漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "XML Entity Injection"
+      ],
+      "operator": "",
+      "attack_type": "XML Entity Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "131080",
+      "msg": "WebLogic wls9-async 和 wls-wsat 反序列化 (CNVD-C-2019-48814)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "131081",
+      "msg": "Java 代码注入漏洞 (针对 Struts 2 漏洞的通用防御)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "131082",
+      "msg": "路径穿越攻击",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "20"
+      ],
+      "operator": "",
+      "attack_type": "20",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "131083",
+      "msg": "路径穿越攻击",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "20"
+      ],
+      "operator": "",
+      "attack_type": "20",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "131084",
+      "msg": "路径穿越攻击",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "20"
+      ],
+      "operator": "",
+      "attack_type": "20",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "131085",
+      "msg": "ghostscript 任意文件读写 (CVE-2018-17961)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "24"
+      ],
+      "operator": "",
+      "attack_type": "24",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "131086",
+      "msg": "ghostscript 命令执行 (CVE-2018-19475)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Scanner"
+      ],
+      "operator": "",
+      "attack_type": "Scanner",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "131087",
+      "msg": "访问敏感文件的请求",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "131088",
+      "msg": "PHP FastCGI 解析漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "HTTP Protocol Attack"
+      ],
+      "operator": "",
+      "attack_type": "HTTP Protocol Attack",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "131089",
+      "msg": "访问管理后台的请求",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "131090",
+      "msg": "访问 Git 仓库的请求",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "131091",
+      "msg": "访问 Git 仓库的请求",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "131092",
+      "msg": "Java 代码注入",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "131094",
+      "msg": "Apache Log4j 远程命令执行漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "131095",
+      "msg": "访问 Git 仓库的请求",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "131096",
+      "msg": "访问敏感文件的请求",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "131097",
+      "msg": "深层路径穿越攻击",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "20"
+      ],
+      "operator": "",
+      "attack_type": "20",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "131098",
+      "msg": "深层路径穿越攻击",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "20"
+      ],
+      "operator": "",
+      "attack_type": "20",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "131099",
+      "msg": "shiro 权限绕过",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "22"
+      ],
+      "operator": "",
+      "attack_type": "22",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65537",
+      "msg": "蓝凌OA漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65545",
+      "msg": "[HW2020] JIRA OAuth SSRF (CVE-2017-9506)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65546",
+      "msg": "[HW2020] JIRA SSRF (CVE-2019-8451)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65547",
+      "msg": "[HW2020] WebLogic 弱口令",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Exploit"
+      ],
+      "operator": "",
+      "attack_type": "Java Exploit",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65548",
+      "msg": "[HW2020] ImageMagick RCE (CVE-2016-3714)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65549",
+      "msg": "[HW2020] S2-005 (1) (CVE-2010-1870)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65550",
+      "msg": "[HW2020] S2-005 (2) (CVE-2010-1870)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65552",
+      "msg": "[HW2020] Spring Data Rest RCE (CVE-2017-8046)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65553",
+      "msg": "[HW2020] Spring RCE (CVE-2018-1270)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65554",
+      "msg": "[HW2020] ElasticSearch 未授权访问",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65555",
+      "msg": "[HW2020] ElasticSearch 命令执行 (CVE-2015-1427)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65556",
+      "msg": "[HW2020] ActiveMQ 任意文件写入漏洞 (CVE-2016-3088)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "24"
+      ],
+      "operator": "",
+      "attack_type": "24",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65557",
+      "msg": "[HW2020] Couchdb 垂直越权 (1) (CVE-2017-12635)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65558",
+      "msg": "[HW2020] Couchdb 垂直越权 (1) (CVE-2017-12635)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65559",
+      "msg": "[HW2020] Couchdb 垂直越权 (2) (CVE-2017-12635)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65560",
+      "msg": "[HW2020] Couchdb 命令执行 (CVE-2017-12636)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65561",
+      "msg": "[HW2020] ffmpeg 文件读取 (CVE-2016-1897)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "24"
+      ],
+      "operator": "",
+      "attack_type": "24",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65562",
+      "msg": "[HW2020] ffmpeg SSRF (CVE-2016-1898)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65563",
+      "msg": "[HW2020] GoAhead RCE (CVE-2017-17562)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65564",
+      "msg": "[HW2020] Nexus 后台表达式注入 (CVE-2020-10199, CVE-2019-7238)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65565",
+      "msg": "[HW2020] Apache Spark 未授权访问",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65566",
+      "msg": "[HW2020] PHP FPM RCE (CVE-2019-11043)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65567",
+      "msg": "[HW2020] Apache Shiro 反序列化攻击 (CVE-2016-4437)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Deserialization"
+      ],
+      "operator": "",
+      "attack_type": "Java Deserialization",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65568",
+      "msg": "[HW2020] PHPStudy 命令执行",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65569",
+      "msg": "[HW2020] MetInfo 前台 SQL 注入 (CNVD-2018-20024)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "0"
+      ],
+      "operator": "",
+      "attack_type": "0",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65570",
+      "msg": "[HW2020] Webmin RCE (CVE-2019-15107)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65571",
+      "msg": "[HW2020] DedeCMS 密码重置漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "HTTP Protocol Attack"
+      ],
+      "operator": "",
+      "attack_type": "HTTP Protocol Attack",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65572",
+      "msg": "[HW2020] GitLab 文件读写 (CVE-2017-0915, CVE-2016-9086)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "24"
+      ],
+      "operator": "",
+      "attack_type": "24",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65573",
+      "msg": "[HW2020] Gitea LFS RCE",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65574",
+      "msg": "[HW2020] JeeCMS SSRF",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65575",
+      "msg": "[HW2020] Kibana远程代码执行(CVE-2019-7609)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65576",
+      "msg": "[HW2020] HFS RCE",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65577",
+      "msg": "[HW2020] Palo Alto GlobalProtect SSL RCE (CVE-2019-1579)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65578",
+      "msg": "[HW2020] 通达OA 前台任意用户登录",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "23"
+      ],
+      "operator": "",
+      "attack_type": "23",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65579",
+      "msg": "[HW2020] Zimbra RCE",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65580",
+      "msg": "[HW2020] Druid 未授权访问",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65581",
+      "msg": "[HW2020] Tomcat RCE (CVE-2019-0232)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65582",
+      "msg": "[HW2020] Kibana远程代码执行(CVE-2019-7609)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65583",
+      "msg": "[HW2020] Horde Groupware Webmail Edition 远程命令执行漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65584",
+      "msg": "[HW2020] ShardingShpere远程命令执行漏洞 (CVE-2020-1947)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65585",
+      "msg": "[HW2020] Nginx range filter overflow (CVE-2017-7529)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "32"
+      ],
+      "operator": "",
+      "attack_type": "32",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65586",
+      "msg": "ActiveMQ 任意文件写入漏洞 (CVE-2016-3088)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "24"
+      ],
+      "operator": "",
+      "attack_type": "24",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65587",
+      "msg": "DEDECMS add suffix",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65588",
+      "msg": "DEDECMS add suffix",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65589",
+      "msg": "DEDECMS SQL 注入漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "0"
+      ],
+      "operator": "",
+      "attack_type": "0",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65590",
+      "msg": "Nexus Repository Manager 3 远程代码执行漏洞(CVE-2019-7238)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65591",
+      "msg": "DEDECMS SQL 注入漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "0"
+      ],
+      "operator": "",
+      "attack_type": "0",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65592",
+      "msg": "dedecms 5.7 升级时间泄露",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65593",
+      "msg": "ThinkPHP5 任意代码执行漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65594",
+      "msg": "ThinkPHP 5.0.x _method 代码注入",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65595",
+      "msg": "后门",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Server Side Request Forgery"
+      ],
+      "operator": "",
+      "attack_type": "Server Side Request Forgery",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65596",
+      "msg": "PHPSpy 后门",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Server Side Request Forgery"
+      ],
+      "operator": "",
+      "attack_type": "Server Side Request Forgery",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65597",
+      "msg": "后门",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65598",
+      "msg": "fastjson 反序列化代码执行",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65599",
+      "msg": "Gogs、Gitea 远程代码执行漏洞 (CVE-2018-18925)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "22"
+      ],
+      "operator": "",
+      "attack_type": "22",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65600",
+      "msg": "扫描 IIS 短文件名 / 文件夹",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65601",
+      "msg": "访问 IIS 短文件名 / 文件夹",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65602",
+      "msg": "IIS 扩展名漏洞 (CVE-2009-4444)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65603",
+      "msg": "骑士 CMS 远程代码执行",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65604",
+      "msg": "CVE-2012-1823 PHP FastCGI 远程代码执行漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65605",
+      "msg": "[HW2021] Apache Shiro 权限绕过漏洞(CVE-2020-13933)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Exploit"
+      ],
+      "operator": "",
+      "attack_type": "Java Exploit",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65606",
+      "msg": "[HW2021] Apache Shiro身份认证绕过漏洞(CVE-2020-17523)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65607",
+      "msg": "[HW2021] Drupal任意PHP代码执行漏洞(CVE-2020-28948/28949)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65608",
+      "msg": "[HW2021] F5 BIG-IP 远程代码执行漏洞(CVE-2020-5902)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65609",
+      "msg": "[HW2021] 通达OA权限提升漏洞(11.5.200417 之前的版本)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65610",
+      "msg": "[HW2021] 深信服终端检测平台远程命令执行漏洞(CNVD-2020-46552)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65611",
+      "msg": "[HW2021] phpStudy nginx 解析漏洞(phptsuy8.1.07的Nginx1.5.11版本)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65612",
+      "msg": "[HW2021] SAP NetWeaver AS JAVA 高危漏洞(CVE-2020-6287)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65613",
+      "msg": "[HW2021] 深信服终端检测平台任意用户登录(CNVD-2020-46552)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65614",
+      "msg": "[HW2021] Microsoft Exchange远程代码执行漏洞(CVE-2020-16875)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65615",
+      "msg": "[HW2021] WebSphere 权限提升漏洞(CVE-2020-4276)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65616",
+      "msg": "[HW2021] 微软 SQL Server 报表服务远程代码执行漏洞(CVE-2020-0618)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65617",
+      "msg": "[HW2021] 宝塔面板数据库管理未授权访问漏洞(Linux正式版7.4.2、Linux测试版7.5.13、Windows正式版6.8)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65618",
+      "msg": "[HW2021] 致远OA 文件上传漏洞(V8.0、V7.1、V7.1SP1、V7.0、V7.0SP1、V7.0SP2、V7.0SP3、V6.0、V6.1SP1、V6.1SP2、V5.x)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65619",
+      "msg": "[HW2021] SaltStack多个高危漏洞(CVE-2020-16846,CVE-2020-17490,CVE-2020-25592)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65620",
+      "msg": "[HW2021] SolarWinds 远程代码执行漏洞(CVE-2020-10148)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65621",
+      "msg": "[HW2021] GoAhead Server 环境变量注入漏洞(CVE-2021-42342)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65622",
+      "msg": "[HW2021] VMware vCenter Server 远程代码执行漏洞(CVE-2021-21985)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65623",
+      "msg": "[HW2021] Zabbix 5.0.17-Remote Code Execution (RCE) (Authenticated)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65624",
+      "msg": "[HW2021] Total.js框架远程代码执行漏洞(CVE-2021-23389)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65625",
+      "msg": "[HW2021] Sitecore XP远程代码执行漏洞(CVE-2021-42237)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65626",
+      "msg": "[HW2021] 用友ERP-NC 任意文件读取漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65627",
+      "msg": "[HW2022] Oracle Access Manager RCE (CVE-2021-35587)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65628",
+      "msg": "Nginx code 解析漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "HTTP Protocol Attack"
+      ],
+      "operator": "",
+      "attack_type": "HTTP Protocol Attack",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65629",
+      "msg": "Apache Druid 远程命令执行漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65630",
+      "msg": "coremail 信息泄露",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65631",
+      "msg": "科蓝反序列化漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Deserialization"
+      ],
+      "operator": "",
+      "attack_type": "Java Deserialization",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65632",
+      "msg": "科蓝反序列化漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Deserialization"
+      ],
+      "operator": "",
+      "attack_type": "Java Deserialization",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65633",
+      "msg": "可疑远程调用协议",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65634",
+      "msg": "南方数据管理员添加未授权访问漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65635",
+      "msg": "Struts2 S2-020",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65636",
+      "msg": "Java 代码注入漏洞 (针对 Struts 2 漏洞的通用防御)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65637",
+      "msg": "Java 代码注入漏洞 (针对 Struts 2 漏洞的通用防御)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65638",
+      "msg": "Java 畸形 double 数据 DOS 漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Command Injection"
+      ],
+      "operator": "",
+      "attack_type": "Command Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65639",
+      "msg": "XML 实体注入漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "XML Entity Injection"
+      ],
+      "operator": "",
+      "attack_type": "XML Entity Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65640",
+      "msg": "XML 实体注入漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "XML Entity Injection"
+      ],
+      "operator": "",
+      "attack_type": "XML Entity Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65641",
+      "msg": "Apache Log4j 远程命令执行漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65642",
+      "msg": "fastjson 反序列化代码执行",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65643",
+      "msg": "Struts2 S2-005",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65644",
+      "msg": "Struts2 S2-016",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65645",
+      "msg": "Struts2 Java 代码注入漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65646",
+      "msg": "PHP168 代码执行漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65647",
+      "msg": "访问 SVN 仓库的请求",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65648",
+      "msg": "访问 SVN 仓库的请求",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65649",
+      "msg": "Seacms php代码注入",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65650",
+      "msg": "Java 代码注入",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65651",
+      "msg": "Java 代码注入漏洞 (针对 Struts 2 漏洞的通用防御)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65652",
+      "msg": "Atlassian 漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65653",
+      "msg": "Atlassian Jira 服务端请求伪造漏洞 (CVE-2022-26135)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65654",
+      "msg": "Jenkins 非预期方法调用漏洞(SECURITY-595)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65655",
+      "msg": "jenkins 管理员权限开放 (CVE-2018-1999001)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "22"
+      ],
+      "operator": "",
+      "attack_type": "22",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65656",
+      "msg": "Jenkins 远程代码执行漏洞 (CVE-2018-1000861)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65657",
+      "msg": "蓝凌OA漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65658",
+      "msg": "蓝凌OA漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65659",
+      "msg": "Jackson 反序列化",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65660",
+      "msg": "spring 目录遍历 (cve-2014-3625)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65661",
+      "msg": "Spring 框架漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65662",
+      "msg": "Spring 框架漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65663",
+      "msg": "Spring 框架漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65664",
+      "msg": "Spring 框架漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65665",
+      "msg": "Spring 框架漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65666",
+      "msg": "Spring 框架漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65667",
+      "msg": "Spring Cloud Config 路径穿越漏洞 (CVE-2020-5405)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "20"
+      ],
+      "operator": "",
+      "attack_type": "20",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65668",
+      "msg": "VMware Workspace ONE UEM SSRF (CVE-2021-22054)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65669",
+      "msg": "访问备份或临时文件的请求",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65670",
+      "msg": "[HW2022] 360天擎SQL注入漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "0"
+      ],
+      "operator": "",
+      "attack_type": "0",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65671",
+      "msg": "[HW2022] 360天擎信息泄露",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65672",
+      "msg": "[HW2022] Alibaba Nacos认证绕过",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Exploit"
+      ],
+      "operator": "",
+      "attack_type": "Java Exploit",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65673",
+      "msg": "[HW2022] Apache Solr SSRF漏洞 (CVE-2021-27905)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65674",
+      "msg": "[HW2022] Zyxel NBG2105 身份验证绕过 (CVE-2021-3297)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Exploit"
+      ],
+      "operator": "",
+      "attack_type": "Java Exploit",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65675",
+      "msg": "[HW2022] 三星 WLAN AP WEA453e路由器 RCE (query)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Exploit"
+      ],
+      "operator": "",
+      "attack_type": "Java Exploit",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65676",
+      "msg": "[HW2022] 三星 WLAN AP WEA453e路由器 RCE (form)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Exploit"
+      ],
+      "operator": "",
+      "attack_type": "Java Exploit",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65677",
+      "msg": "[HW2022] Gitlab exiftool 远程命令执行漏洞 (CVE-2021-22205)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65678",
+      "msg": "[HW2022] Gitlab exiftool 远程命令执行漏洞 (CVE-2021-22205)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65679",
+      "msg": "泛微 E-cology OA远程代码执行",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65680",
+      "msg": "[HW2022] VMware 任意文件读取",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65681",
+      "msg": "[HW2022] VMware SSRF XSS)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "SQL Injection"
+      ],
+      "operator": "",
+      "attack_type": "SQL Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65682",
+      "msg": "[HW2022] VMware vRealize SSRF (CVE-2021-21975)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65683",
+      "msg": "[HW2022] AVTECH监控后台命令注入漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Scanner"
+      ],
+      "operator": "",
+      "attack_type": "Scanner",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65684",
+      "msg": "[HW2022] 齐治堡垒机任意用户登录漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "23"
+      ],
+      "operator": "",
+      "attack_type": "23",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65685",
+      "msg": "[HW2022] H3C SecPath运维审计系统任意用户登录漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "23"
+      ],
+      "operator": "",
+      "attack_type": "23",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65686",
+      "msg": "[HW2022] VMware 服务端模板注入漏洞(CVE-2022-22954)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65687",
+      "msg": "[HW2022] VMware 服务端模板注入漏洞(CVE-2022-22954)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65688",
+      "msg": "[HW2022] Weblogic Server 信息泄漏漏洞利用 (CVE-2022-21371)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65689",
+      "msg": "[HW2022] Weblogic Server 信息泄漏漏洞利用",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65690",
+      "msg": "[HW2022] Sunlogin-11.0.0.33-RCE-1_获取token",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65691",
+      "msg": "[HW2022] VMware 认证绕过漏洞 (CVE-2022-22972)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "23"
+      ],
+      "operator": "",
+      "attack_type": "23",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65692",
+      "msg": "F5 BIG-IP漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65693",
+      "msg": "F5 BIG-IP漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65694",
+      "msg": "F5 BIG-IP 远程代码执行漏洞 (CVE-2021-22986)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65695",
+      "msg": "joomla 远程代码执行",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65696",
+      "msg": "joomla 远程代码执行",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65697",
+      "msg": "Jenkins Accept-Language 信息泄露 (CVE-2018-1999002)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65698",
+      "msg": "TBK DVR 验证绕过漏洞 (CVE-2018-9995)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "22"
+      ],
+      "operator": "",
+      "attack_type": "22",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65699",
+      "msg": "Apache Solr 远程代码执行漏洞 (CVE-2019-0193)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65700",
+      "msg": "Apache Solr 远程代码执行漏洞 (CVE-2019-0192)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65701",
+      "msg": "Laravel Debug 远程代码执行 (CVE-2021-3129)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65702",
+      "msg": "访问系统文件的请求",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65703",
+      "msg": "访问系统文件的请求",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65704",
+      "msg": "访问系统文件的请求",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65705",
+      "msg": "访问敏感文件的请求",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65706",
+      "msg": "Drupal 内核远程代码执行漏洞 (CVE-2018-7602)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65707",
+      "msg": "Drupal Mail 命令注入",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Scanner"
+      ],
+      "operator": "",
+      "attack_type": "Scanner",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65708",
+      "msg": "Drupalgeddon2 - Drupal核心远程代码执行",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65709",
+      "msg": "Drupalgeddon2 - Drupal核心远程代码执行",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65710",
+      "msg": "Drupalgeddon2 - Drupal核心远程代码执行",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65711",
+      "msg": "Apache AXIS 远程命令执行漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65712",
+      "msg": "利用 Apache 解析漏洞来执行 PHP 脚本",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "HTTP Protocol Attack"
+      ],
+      "operator": "",
+      "attack_type": "HTTP Protocol Attack",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65713",
+      "msg": "Apache HTTPD SSRF (CVE-2021-40438)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65714",
+      "msg": "Apache APISIX lua 远程代码执行",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65715",
+      "msg": "WebLogic console 远程代码执行漏洞 (CVE-2020-14882)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65716",
+      "msg": "PHPCMS v9.6.0 任意文件上传",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Server Side Template Injection"
+      ],
+      "operator": "",
+      "attack_type": "Server Side Template Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65718",
+      "msg": "访问测试文件的请求",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65719",
+      "msg": "phpinfo 泄露",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65720",
+      "msg": "代码注入漏洞 (针对 WordPress)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65721",
+      "msg": "通达OA V11.x远程代码执行漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65722",
+      "msg": "Apache Kylin 未授权配置 (CVE-2020-13937)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65723",
+      "msg": "快排CMS 未授权访问 ",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65724",
+      "msg": "Apache DolphinScheduler 远程代码执行 (CVE-2020-11974)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65725",
+      "msg": "Microsoft Exchange 远程代码执行 (CVE-2020-0688)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65726",
+      "msg": "PbootCms v3.1.2 远程代码执行 ",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65727",
+      "msg": "Citrix 未授权访问 ",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65728",
+      "msg": "XStream 反序列化代码执行 (CVE-2021-29505)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65729",
+      "msg": "Microsoft SharePoint 远程代码执行 (CVE-2020-1181)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65730",
+      "msg": "Microsoft Exchange ProxyLogon SSRF (CVE-2021-26855)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65731",
+      "msg": "Microsoft Exchange ProxyShell 远程代码执行 (CVE-2021-34473)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65732",
+      "msg": "Microsoft Exchange Server 远程代码执行 (CVE-2021-28482)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65733",
+      "msg": "Microsoft Exchange  远程代码执行 (CVE-2020-16875)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65734",
+      "msg": "Microsoft Exchange Server 远程代码执行 (CVE-2021-42321)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65735",
+      "msg": "Jackson 反序列化代码执行 (CVE-2020-36188)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65736",
+      "msg": "LDAP注入",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "19"
+      ],
+      "operator": "",
+      "attack_type": "19",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65737",
+      "msg": "Microsoft PowerShell 远程代码执行 (CVE-2022-41076)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65738",
+      "msg": "Apache Kafka 远程代码执行 (CVE-2023-25194)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65739",
+      "msg": "ImageMagick Dos 攻击 (CVE-2022-44267)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Command Injection"
+      ],
+      "operator": "",
+      "attack_type": "Command Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65740",
+      "msg": "Apache Unomi 远程代码执行 (CVE-2020-13942)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65741",
+      "msg": "Nexus Repository Manager 3 远程命令执行 (CVE-2022-10204)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65742",
+      "msg": "F5 BIG-IP 字符串格式化漏洞 (CVE-2023-22374)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "33"
+      ],
+      "operator": "",
+      "attack_type": "33",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65743",
+      "msg": "ECShop 2.x/3.x SQL注入/远程代码执行",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65744",
+      "msg": "Joomla 未授权访问 (CVE-2023-23752)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65745",
+      "msg": "Atlassian Jira 受限的文件读取或包含 (CVE-2021-26086)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65746",
+      "msg": "OpenTSDB 2.4.0 远程代码执行(CVE-2020-35476)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65747",
+      "msg": "RichFaces 远程代码执行 (CVE-2018-14667)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65748",
+      "msg": "fuelcms 远程代码执行 (CVE-2018-16763)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65749",
+      "msg": "Python 危险函数",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65750",
+      "msg": "Apache apisix 默认密钥漏洞 (CVE-2020-13945)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "HTTP Protocol Attack"
+      ],
+      "operator": "",
+      "attack_type": "HTTP Protocol Attack",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65751",
+      "msg": "Microsoft ProxyNotShell 服务端请求伪造 (CVE-2022-41040)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65752",
+      "msg": "可疑远程调用协议",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65753",
+      "msg": "Dedecms 远程代码注入 (CVE-2018-7700)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65754",
+      "msg": "XML 实体注入漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "XML Entity Injection"
+      ],
+      "operator": "",
+      "attack_type": "XML Entity Injection",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65755",
+      "msg": "Seacms V5.45/V5.54/V5.55代码注入",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65756",
+      "msg": "低危的命令执行",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65757",
+      "msg": "CRLF 注入",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "28"
+      ],
+      "operator": "",
+      "attack_type": "28",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65758",
+      "msg": "CRLF 注入",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "28"
+      ],
+      "operator": "",
+      "attack_type": "28",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65759",
+      "msg": "Struts2-046 远程命令执行 (CVE-2017-5638)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65760",
+      "msg": "Maccms 8.x 远程代码执行 (CVE-2017-17733)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65761",
+      "msg": "Atlassian Crowd 未授权访问 (CVE-2019-11580)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65762",
+      "msg": "Draytek 命令注入 (CVE-2020-8515)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65763",
+      "msg": "异常的文件上传",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Server Side Template Injection"
+      ],
+      "operator": "",
+      "attack_type": "Server Side Template Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65764",
+      "msg": "访问 Windows 敏感文件的请求",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65765",
+      "msg": "[HW2023] Gogs 未授权访问",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65766",
+      "msg": "[HW2023] 金蝶OA server_file 目录遍历漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "20"
+      ],
+      "operator": "",
+      "attack_type": "20",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65767",
+      "msg": "[HW2023] GenieACS 命令注入 (CVE-2021-46704)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Scanner"
+      ],
+      "operator": "",
+      "attack_type": "Scanner",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65768",
+      "msg": "[HW2023] eQ-3 Homematic 远程代码执行漏洞 (CVE-2019-14985)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65769",
+      "msg": "[HW2023] eQ-3 Homematic 远程代码执行漏洞 (CVE-2021-33032)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65770",
+      "msg": "[HW2023] IceWarp WebClient 命令执行",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65771",
+      "msg": "[HW2023] IPFire 命令执行",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65772",
+      "msg": "[HW2023] Pentaho BA 服务器远程代码执行漏洞 (CVE-2022-43769)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65773",
+      "msg": "[HW2023] Hoteldruid 文件读取",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "25"
+      ],
+      "operator": "",
+      "attack_type": "25",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65774",
+      "msg": "[HW2023] thinksns category 远程代码执行漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65775",
+      "msg": "[HW2023] oscommerce 命令执行",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65776",
+      "msg": "[HW2023] pbootcms CNVD-2021-32163 SQL 注入",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "0"
+      ],
+      "operator": "",
+      "attack_type": "0",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65777",
+      "msg": "[HW2023] Advantech WebAccess SQL 注入",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "0"
+      ],
+      "operator": "",
+      "attack_type": "0",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65778",
+      "msg": "[HW2023] Adobe coldfusion 反序列化攻击 (CVE-2023-26359)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65779",
+      "msg": "[HW2023] Yongyou 命令执行 by actionhandlerservlet",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65780",
+      "msg": "[HW2023] 用友 命令执行 by ncmessageservlet",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65781",
+      "msg": "[HW2023] TPLINK WR941N V2 后门",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Server Side Request Forgery"
+      ],
+      "operator": "",
+      "attack_type": "Server Side Request Forgery",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65782",
+      "msg": "[HW2023] 用友 命令执行 by uploadservlet",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65783",
+      "msg": "[HW2023] 通达OA 命令执行",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65784",
+      "msg": "[HW2023] Seacms V5.45/V5.54/V5.55代码注入",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65785",
+      "msg": "[HW2023] Discuz 代码注入",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65786",
+      "msg": "蓝凌OA漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65787",
+      "msg": "Kentico CMS 远程代码执行漏洞 (CVE-2019-10068)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65788",
+      "msg": "WebUI 远程代码执行",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65789",
+      "msg": "异常的文件上传 (Content-Type)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Server Side Template Injection"
+      ],
+      "operator": "",
+      "attack_type": "Server Side Template Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65790",
+      "msg": "畅捷通 T+ 远程命令执行",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65791",
+      "msg": "jdbc协议调用",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65792",
+      "msg": "企业微信信息泄露",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65793",
+      "msg": "蓝凌OA sysUiExtend.do 任意文件上传",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Server Side Template Injection"
+      ],
+      "operator": "",
+      "attack_type": "Server Side Template Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65794",
+      "msg": "服务端包含注入",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Scanner"
+      ],
+      "operator": "",
+      "attack_type": "Scanner",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65795",
+      "msg": "[HW2023] 飞致云1Panel任意文件读取",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65796",
+      "msg": "[HW2023] 华测监测预警系统 Config.xml 未授权访问",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65797",
+      "msg": "[HW2023] 安恒明御堡垒机任意用户注册",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Exploit"
+      ],
+      "operator": "",
+      "attack_type": "Java Exploit",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65798",
+      "msg": "[HW2023] 大华智慧园区综合管理平台任意密码读取漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Exploit"
+      ],
+      "operator": "",
+      "attack_type": "Java Exploit",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65799",
+      "msg": "[HW2023] 深信服应用交付AD系统命令执行漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65800",
+      "msg": "[HW2023] 金蝶云星空远程代码执行漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65801",
+      "msg": "jeecgboot jimureport queryfieldbysql 模板注入漏洞(CVE-2023-4450)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "29"
+      ],
+      "operator": "",
+      "attack_type": "29",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65802",
+      "msg": "[HW2023] 金盘 微信管理平台 getsysteminfo 未授权访问漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65803",
+      "msg": "[HW2023] LiveBOS 远程代码执行漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65804",
+      "msg": "[HW2023] Jeecg-Boot JDBC 远程代码执行漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65805",
+      "msg": "[HW2023] 用友TurboCRM /getemaildata.php 任意文件下载漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65806",
+      "msg": "[HW2023] Jeecg-Boot Freemarker 模版注入漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65807",
+      "msg": "[HW2023] 帆软报表channel反序列化漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Deserialization"
+      ],
+      "operator": "",
+      "attack_type": "Java Deserialization",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65808",
+      "msg": "MobileIron 未授权访问 (CVE-2020-15506)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65809",
+      "msg": "致远 OA 远程代码执行漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65810",
+      "msg": "用友NC/NC Cloud IMetaWebService4BqCloud SQL注入漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "0"
+      ],
+      "operator": "",
+      "attack_type": "0",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65811",
+      "msg": "[HW2023] 新开普智慧校园系统任意代码执行漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65812",
+      "msg": "锐捷交换机WEB管理系统EXCU_SHELL命令执行",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65813",
+      "msg": "TerraMaster TOS 远程命令执行漏洞(CVE-2020-15568)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65814",
+      "msg": "畅捷通 T+ dll 路由反序列化 远程命令执行漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65815",
+      "msg": "睿因Wavlink WLWNJ575A3 远程命令执行漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65816",
+      "msg": "zzzcms 命令注入漏洞 (CVE-2022-23881)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65817",
+      "msg": "蓝凌OA sysUiComponent 文件上传漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Server Side Template Injection"
+      ],
+      "operator": "",
+      "attack_type": "Server Side Template Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65818",
+      "msg": "后门",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Cross Site Request Forgery"
+      ],
+      "operator": "",
+      "attack_type": "Cross Site Request Forgery",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65819",
+      "msg": "DedeCMS 5.7 远程代码注入 (CVE-2018-9174)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65820",
+      "msg": "访问配置文件的请求",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65821",
+      "msg": "访问配置文件的请求 (Form)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65822",
+      "msg": "访问配置文件的请求 (Query)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65823",
+      "msg": "MinIO信息泄露漏洞(CVE-2023-28432)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65824",
+      "msg": "Milesight路由器信息泄露漏洞(CVE-2023-43261)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65825",
+      "msg": "Oracle E-Business Suite /OA_HTML/jtfwrepo.xml 敏感信息泄漏漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65826",
+      "msg": "多款路由器命令操作系统命令注入漏洞(CVE-2019-3929)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65827",
+      "msg": "D-Link远程代码执行(CVE-2019-16920)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65828",
+      "msg": "齐治运维堡垒机后台命令执行漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65829",
+      "msg": "致远OA syncConfigManager 远程代码执行漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65830",
+      "msg": "XML 实体注入漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "XML Entity Injection"
+      ],
+      "operator": "",
+      "attack_type": "XML Entity Injection",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65831",
+      "msg": "PbootCms 模板注入绕过 ",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65832",
+      "msg": "Kafka-UI Messages 远程代码执行 (CVE-2023-52251)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65833",
+      "msg": "Jeecg-boot v2.1.2-v3.0.0 后台未授权SQL注入漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "0"
+      ],
+      "operator": "",
+      "attack_type": "0",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65834",
+      "msg": "访问dnslog的请求",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65835",
+      "msg": "F5 BIG-IP漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65836",
+      "msg": "F5 BIG-IP漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65837",
+      "msg": "F5 BIG-IP漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65838",
+      "msg": "PHPCMS /type.php代码注入漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65839",
+      "msg": "[HW2023] 宏景人力系统 SQL注入漏洞(CNVD-2023-08743)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "0"
+      ],
+      "operator": "",
+      "attack_type": "0",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65840",
+      "msg": "Maccms 8.x 远程代码执行 (CVE-2017-17733)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65841",
+      "msg": "apache solr XML 实体注入漏洞 (CVE-2017-12629)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "XML Entity Injection"
+      ],
+      "operator": "",
+      "attack_type": "XML Entity Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65842",
+      "msg": "XML 实体注入漏洞 (UTF-7)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "XML Entity Injection"
+      ],
+      "operator": "",
+      "attack_type": "XML Entity Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65843",
+      "msg": "XML 实体注入漏洞 (UTF-16)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "XML Entity Injection"
+      ],
+      "operator": "",
+      "attack_type": "XML Entity Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65844",
+      "msg": "XML 实体注入漏洞 (UTF-16)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "XML Entity Injection"
+      ],
+      "operator": "",
+      "attack_type": "XML Entity Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65845",
+      "msg": "XStream 反序列化漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65846",
+      "msg": "Apache Ofbiz 任意文件读取漏洞(CVE-2023-50968)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65847",
+      "msg": "D-Link D-View 8 v2.0.1.28 未授权访问 (CVE-2023-5074)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65848",
+      "msg": "Spring Boot Actuator敏感信息泄露漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65849",
+      "msg": "[HW2024] PHP-CGI Windows平台远程代码执行漏洞(cve-2024-4577)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65850",
+      "msg": "[HW2024] 蓝凌OA dataxml.jsp 前台绕过RCE漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65851",
+      "msg": "[HW2024] 蓝凌OA dataxml.jsp 前台绕过RCE漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65852",
+      "msg": "[HW2024] 蓝凌OA dataxml.jsp 前台绕过RCE漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65853",
+      "msg": "[HW2024] 赛蓝企业管理系统 ReadTxtLog 任意文件读取漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65854",
+      "msg": "[HW2024] joomla 3.4.6远程代码执行漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65855",
+      "msg": "[HW2024] 海康威视综合安防系统 detection接口 远程代码执行漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65856",
+      "msg": "[HW2024] 浪潮GSP企业管理软件 bizintegrationwebservice.asmx 远程代码执行漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65857",
+      "msg": "[HW2024] 帆软报表 /view/ReportServer 远程代码执行漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65858",
+      "msg": "[HW2024] 赛蓝企业管理系统 GetJSFile 任意文件读取漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65859",
+      "msg": "[HW2024] 赛蓝企业管理系统 DownloadBuilder 任意文件读取漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65860",
+      "msg": "[HW2024] 浪潮GSP企业管理软件 xtdysrv.asmx 存在命令执行漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65861",
+      "msg": "[HW2024] 天问物业ERP系统 OwnerVacantDownLoad 任意文件读取漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65862",
+      "msg": "[HW2024] RAISECOM网关设备 list_base_config.php 远程命令执行漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65863",
+      "msg": "[HW2024] 满客宝智慧食堂系统 downloadWebFile 任意文件读取漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65864",
+      "msg": "[HW2024] 汇智ERP filehandle.aspx 路径遍历漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65865",
+      "msg": "[HW2024] Apache OFBiz 授权不当致远程代码执行漏洞(CVE-2024-38856)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65866",
+      "msg": "[HW2024] 泛微 e-cology-10.0 远程代码执行漏洞-query",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65867",
+      "msg": "[HW2024] 泛微 e-cology-10.0 远程代码执行漏洞-form",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65868",
+      "msg": "[HW2024] 天问物业ERP 系统 ContractDownLoad.aspx 任意文件读取漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Code Injection"
+      ],
+      "operator": "",
+      "attack_type": "Code Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65869",
+      "msg": "Roxy-Wi 代码执行漏洞(CVE-2022-31126)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65870",
+      "msg": "JeecgBoot v3.5.1 SQL注入漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "0"
+      ],
+      "operator": "",
+      "attack_type": "0",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65871",
+      "msg": "JeecgBoot v3.5.4 SQL注入漏洞",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "0"
+      ],
+      "operator": "",
+      "attack_type": "0",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65872",
+      "msg": "file协议调用",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Inclusion"
+      ],
+      "operator": "",
+      "attack_type": "File Inclusion",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65873",
+      "msg": "Pulse Secure SSL VPN命令注入漏洞(CVE-2019-11539)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65874",
+      "msg": "Gitlab 任意文件读取漏洞 (CVE-2020-10977)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65875",
+      "msg": "mongodb nosql 注入-query",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "0"
+      ],
+      "operator": "",
+      "attack_type": "0",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65876",
+      "msg": "mongodb nosql 注入-form",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "0"
+      ],
+      "operator": "",
+      "attack_type": "0",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65877",
+      "msg": "mongodb nosql 注入-json key",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "0"
+      ],
+      "operator": "",
+      "attack_type": "0",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65878",
+      "msg": "SQL 内置函数",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "0"
+      ],
+      "operator": "",
+      "attack_type": "0",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65879",
+      "msg": "ThinkPHP5 远程代码执行漏洞-path",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Framework Vulnerability"
+      ],
+      "operator": "",
+      "attack_type": "Framework Vulnerability",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65880",
+      "msg": "ThinkPHP Debug模式日志信息泄露漏洞",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65881",
+      "msg": "Vite 任意文件读取漏洞(CVE-2025-30208)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65882",
+      "msg": "Vite 任意文件读取漏洞(CVE-2025-31125)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65883",
+      "msg": "raspap命令注入漏洞(CVE-2022-39986)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65884",
+      "msg": "多款TP-Link产品操作系统命令注入漏洞 (CVE-2020-12109)",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "low",
+      "raw_risk_level": 1
+    },
+    {
+      "rule_id": "65885",
+      "msg": "Apache Kafka Connect 任意文件读取漏洞(CVE-2025-27817)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "PHP Object Injection"
+      ],
+      "operator": "",
+      "attack_type": "PHP Object Injection",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65886",
+      "msg": ".Net 反序列化 - Json.Net",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Deserialization"
+      ],
+      "operator": "",
+      "attack_type": "Java Deserialization",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65887",
+      "msg": ".Net 反序列化 - ObjectDataProvider - FastJson",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Deserialization"
+      ],
+      "operator": "",
+      "attack_type": "Java Deserialization",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65888",
+      "msg": ".Net 反序列化 - XML",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Deserialization"
+      ],
+      "operator": "",
+      "attack_type": "Java Deserialization",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65889",
+      "msg": ".Net 反序列化 - NetDataContractSerializer",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Deserialization"
+      ],
+      "operator": "",
+      "attack_type": "Java Deserialization",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65890",
+      "msg": ".Net 反序列化 - GetterSettingsPropertyValue - Xaml",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Deserialization"
+      ],
+      "operator": "",
+      "attack_type": "Java Deserialization",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65891",
+      "msg": ".Net 反序列化 - ObjectDataProvider - Xaml",
+      "action": "disable",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Deserialization"
+      ],
+      "operator": "",
+      "attack_type": "Java Deserialization",
+      "risk_level": "medium",
+      "raw_risk_level": 2
+    },
+    {
+      "rule_id": "65892",
+      "msg": ".Net 反序列化 - BinaryFormatter",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "Java Deserialization"
+      ],
+      "operator": "",
+      "attack_type": "Java Deserialization",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    },
+    {
+      "rule_id": "65893",
+      "msg": "DedeCMS 5.7.2 远程代码注入 (CVE-2025-6335)",
+      "action": "deny",
+      "tags": [
+        "safeline",
+        "rule_library",
+        "File Upload"
+      ],
+      "operator": "",
+      "attack_type": "File Upload",
+      "risk_level": "high",
+      "raw_risk_level": 3
+    }
+  ],
+  "attributes": {
+    "provider": "safeline",
+    "rule_count": 374,
+    "global_semantics": {
+      "m_asp_code_injection": "default",
+      "m_cmd_injection": "default",
+      "m_csrf": "default",
+      "m_file_include": "default",
+      "m_file_upload": "default",
+      "m_http": "default",
+      "m_java": "default",
+      "m_java_unserialize": "default",
+      "m_php_code_injection": "default",
+      "m_php_unserialize": "default",
+      "m_response": "disable",
+      "m_rule": "default",
+      "m_scanner": "disable",
+      "m_sqli": "default",
+      "m_ssrf": "default",
+      "m_ssti": "default",
+      "m_xss": "default"
+    }
+  }
+}

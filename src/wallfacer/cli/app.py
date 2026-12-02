@@ -45,8 +45,14 @@ from wallfacer.models import (
     KillChainStage,
     RelationType,
     SecurityEdge,
+    VerificationLevel,
 )
-from wallfacer.sandbox import LocalRuleSandbox
+from wallfacer.sandbox import (
+    LiveHttpSandbox,
+    LocalRuleSandbox,
+    VerificationSandbox,
+    load_probe_profile,
+)
 from wallfacer.web import WebServerConfig, create_workbench_server
 from wallfacer.workspace import (
     LocalWorkspaceManager,
@@ -389,16 +395,129 @@ def _render_report(
     return "\n".join(lines).rstrip()
 
 
+def _resolve_secret(env: dict[str, str], source: DataSourceConfig) -> str:
+    """Return the first non-empty secret value bound to a data source."""
+    for key in source.secret_env_keys:
+        value = env.get(key) or os.environ.get(key)
+        if value:
+            return value
+    return ""
+
+
+def _pull_live_source(
+    ws: Any,
+    source: DataSourceConfig,
+    env: dict[str, str],
+) -> tuple[list[str], str]:
+    """Materialise a fresh snapshot for one online data source.
+
+    Returns the written file paths and a short status message.
+    """
+    provider = source.provider.strip().lower()
+    location = source.location or ""
+    if not location:
+        return [], "no location configured"
+    target = Path(location)
+    if not target.is_absolute():
+        target = Path(ws.root_dir) / location
+    options = dict(source.options)
+    password = _resolve_secret(env, source)
+
+    if provider in ("safeline", "safeline-ce", "chaitin"):
+        from wallfacer.collectors.live import SafeLineClient, SafeLineSnapshotExporter
+
+        base_url = str(options.get("api_base_url") or os.environ.get("SAFELINE_CONSOLE") or "")
+        if not base_url:
+            return [], "options.api_base_url is required for the safeline provider"
+        client = SafeLineClient(
+            base_url=base_url,
+            username=str(options.get("username") or "admin"),
+            password=password,
+            timeout=int(options.get("timeout") or 30),
+        )
+        client.login()
+        written = SafeLineSnapshotExporter(client=client, out_dir=target).export()
+        return [str(path) for path in written], f"safeline snapshot refreshed ({len(written)} files)"
+
+    if provider in ("wazuh", "wazuh-manager", "oss-edr"):
+        from wallfacer.collectors.live import WazuhClient, WazuhSnapshotExporter
+
+        base_url = str(options.get("api_base_url") or "")
+        if not base_url:
+            return [], "options.api_base_url is required for the wazuh provider"
+        wazuh_client = WazuhClient(
+            base_url=base_url,
+            username=str(options.get("username") or "wazuh-wui"),
+            password=password,
+            timeout=int(options.get("timeout") or 30),
+        )
+        wazuh_client.login()
+        written = WazuhSnapshotExporter(client=wazuh_client, out_dir=target).export()
+        return [str(path) for path in written], f"wazuh snapshot refreshed ({len(written)} files)"
+
+    return [], f"provider '{provider}' has no live pull adapter"
+
+
+def _build_sandbox(
+    store: GraphStore,
+    workspace: Any,
+    sandbox_kind: str | None = None,
+) -> VerificationSandbox:
+    """Instantiate the verification sandbox declared by the workspace manifest.
+
+    ``verification.sandbox: live`` selects the real-target HTTP probe sandbox
+    and requires ``verification.probe_profile`` to point at a probe profile
+    inside the workspace directory.
+    """
+    kind = sandbox_kind or getattr(getattr(workspace, "verification", None), "sandbox", "")
+    if kind == "live":
+        profile_rel = getattr(getattr(workspace, "verification", None), "probe_profile", "")
+        if not profile_rel:
+            print(
+                "Error: verification.sandbox is 'live' but verification.probe_profile is empty.",
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
+        profile_path = Path(profile_rel)
+        if not profile_path.is_absolute():
+            profile_path = Path(workspace.root_dir) / profile_rel
+        if not profile_path.is_file():
+            print(f"Error: probe profile not found: {profile_path}", file=sys.stderr)
+            raise SystemExit(2)
+        options = getattr(getattr(workspace, "verification", None), "options", None) or {}
+        allow_remote = bool(options.get("allow_remote", False))
+        try:
+            profile = load_probe_profile(profile_path, allow_remote=allow_remote)
+            return LiveHttpSandbox(
+                store,
+                project_id=workspace.project_id,
+                profile=profile,
+                allow_remote=allow_remote,
+            )
+        except ValueError as exc:
+            print(f"Error: unsafe or invalid probe profile: {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+    return LocalRuleSandbox(store, project_id=workspace.project_id)
+
+
 def _verify_chains(
     store: GraphStore,
     project_id: str,
     chains: list[AttackChain],
     chain_id: str | None = None,
+    sandbox: VerificationSandbox | None = None,
 ) -> list[AttackChain]:
-    sandbox = LocalRuleSandbox(store, project_id=project_id)
+    """Replay the WAF / initial-access gate of every chain that still needs it.
+
+    A chain is skipped when it is closed or when its target gate already carries
+    a sandbox-confirmed verdict. A chain that is merely *mitigated* still needs
+    verification: the WAF gate is ``PARTIAL`` exactly when candidate rules were
+    matched and only a replay can decide whether the parser differential bites.
+    """
+    verifier = sandbox or LocalRuleSandbox(store, project_id=project_id)
     selected = [c for c in chains if chain_id is None or c.chain_id == chain_id]
     for chain in selected:
-        if chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
+        if chain.status == ChainStatus.CLOSED:
             continue
         target_gate = next(
             (g for g in chain.ordered_gates() if g.stage == KillChainStage.WAF_BYPASS),
@@ -409,9 +528,12 @@ def _verify_chains(
                 (g for g in chain.ordered_gates() if g.stage == KillChainStage.INITIAL_ACCESS),
                 None,
             )
-        if target_gate is not None:
-            sandbox.verify_gate(chain, target_gate)
-            store.save_chain(chain)
+        if target_gate is None:
+            continue
+        if target_gate.verification_level == VerificationLevel.SANDBOX_CONFIRMED:
+            continue
+        verifier.verify_gate(chain, target_gate)
+        store.save_chain(chain)
     return selected
 
 
@@ -421,17 +543,24 @@ def _close_chains(
     chains: list[AttackChain],
     chain_id: str | None = None,
     apply_sandbox: bool = False,
+    sandbox: VerificationSandbox | None = None,
 ) -> list[AttackChain]:
-    sandbox = LocalRuleSandbox(store, project_id=project_id)
+    """Plan minimal-cost remediations and optionally verify closure for exploitable chains.
+
+    Chains that are already ``MITIGATED``, ``NEEDS_SANDBOX_CHECK``, or ``CLOSED``
+    are skipped so closure never re-labels a merely mitigated or unverified chain
+    as ``CLOSED``.
+    """
+    closer = sandbox or LocalRuleSandbox(store, project_id=project_id)
     planner = MinimalCostClosurePlanner()
     selected = [c for c in chains if chain_id is None or c.chain_id == chain_id]
     for chain in selected:
-        if chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
+        if chain.status != ChainStatus.EXPLOITABLE:
             continue
         options = planner.plan_remediations(chain)
         if apply_sandbox and options:
             for opt in options:
-                proof = planner.close_chain(chain, opt, sandbox)
+                proof = planner.close_chain(chain, opt, closer)
                 if proof.closed:
                     break
         store.save_chain(chain)
@@ -495,6 +624,13 @@ def _build_parser() -> argparse.ArgumentParser:
     src_sync = src_sub.add_parser("sync", help="Collect snapshots and sync into graph store")
     src_sync.add_argument("--workspace", required=True)
     src_sync.add_argument("--store", choices=("memory", "neo4j"), default="memory")
+
+    src_pull = src_sub.add_parser(
+        "pull",
+        help="Pull fresh snapshots from live control planes (SafeLine, Wazuh)",
+    )
+    src_pull.add_argument("--workspace", required=True)
+    src_pull.add_argument("--source", default=None, help="Optional source_id filter")
 
     src_cat = src_sub.add_parser("catalog", help="List supported multi-provider connectors & required inputs")
     src_cat.add_argument("--layer", choices=[layer.value for layer in ControlLayer], default=None)
@@ -576,6 +712,12 @@ def _build_parser() -> argparse.ArgumentParser:
     ded_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
     ded_p.add_argument("--format", choices=("text", "json", "markdown", "sarif"), default="text")
     ded_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
+    ded_p.add_argument(
+        "--sandbox",
+        choices=("local_rule", "live"),
+        default=None,
+        help="Verification backend; defaults to the workspace manifest setting",
+    )
 
     # verify
     ver_p = sub.add_parser("verify", help="Verify exploitable candidates in local rule sandbox")
@@ -593,6 +735,12 @@ def _build_parser() -> argparse.ArgumentParser:
     ver_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
     ver_p.add_argument("--format", choices=("text", "json", "markdown", "sarif"), default="text")
     ver_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
+    ver_p.add_argument(
+        "--sandbox",
+        choices=("local_rule", "live"),
+        default=None,
+        help="Verification backend; defaults to the workspace manifest setting",
+    )
 
     # close
     cls_p = sub.add_parser("close", help="Plan minimal-cost patches and run proof-of-closure")
@@ -603,6 +751,12 @@ def _build_parser() -> argparse.ArgumentParser:
     cls_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
     cls_p.add_argument("--format", choices=("text", "json", "markdown", "sarif"), default="text")
     cls_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
+    cls_p.add_argument(
+        "--sandbox",
+        choices=("local_rule", "live"),
+        default=None,
+        help="Verification backend; defaults to the workspace manifest setting",
+    )
 
     # run
     run_p = sub.add_parser("run", help="Sync, align, and deduce all sinks end-to-end")
@@ -637,6 +791,55 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
     run_p.add_argument("--format", choices=("text", "json", "markdown", "sarif"), default="text")
     run_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
+    run_p.add_argument(
+        "--sandbox",
+        choices=("local_rule", "live"),
+        default=None,
+        help="Verification backend; defaults to the workspace manifest setting",
+    )
+
+    # lab
+    lab_p = sub.add_parser(
+        "lab",
+        help="Build and operate the templated sandbox verification environment",
+    )
+    lab_sub = lab_p.add_subparsers(dest="subcommand", required=True)
+    lab_init = lab_sub.add_parser(
+        "init",
+        help="Scaffold a project-local verification environment document",
+    )
+    lab_init.add_argument("--workspace", required=True, help="Workspace directory")
+    lab_init.add_argument(
+        "--template",
+        default="",
+        help="Template to seed from (defaults to the built-in KVM/Node template)",
+    )
+    lab_init.add_argument("--force", action="store_true", help="Overwrite an existing document")
+    for name, help_text in (
+        ("render", "Render the build artifacts of the environment"),
+        ("build", "Materialise the target disk, seed image and source CD"),
+        ("up", "Start the components and boot the verification target"),
+        ("down", "Stop the verification target and the components"),
+        ("status", "Show the state of the verification environment"),
+        ("destroy", "Stop everything and remove the generated state"),
+    ):
+        lab_cmd = lab_sub.add_parser(name, help=help_text)
+        lab_cmd.add_argument("--workspace", required=True, help="Workspace directory")
+        lab_cmd.add_argument(
+            "--state-dir",
+            default="",
+            help="Directory holding the generated state (default <workspace>/.lab)",
+        )
+        if name == "up":
+            lab_cmd.add_argument(
+                "--no-wait",
+                action="store_true",
+                help="Do not wait for SSH and the target health endpoint",
+            )
+        if name in ("render", "build"):
+            lab_cmd.add_argument(
+                "--json", action="store_true", help="Emit machine readable output"
+            )
 
     # serve
     srv_p = sub.add_parser("serve", help="Launch local localhost Web workbench")
@@ -648,11 +851,171 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _lab_scaffold_path(template: str, workspace_dir: Path) -> Path:
+    """Resolve the template used to seed a project-local environment document."""
+    from wallfacer.lab.template import package_template_dir, repository_root
+
+    if template:
+        candidate = Path(template).expanduser()
+        if candidate.is_absolute():
+            return candidate
+        for root in (workspace_dir, repository_root(), package_template_dir().parent):
+            resolved = root / candidate
+            if resolved.is_file():
+                return resolved
+        raise FileNotFoundError(f"template {template!r} not found")
+    return package_template_dir() / "kvm-node.yaml"
+
+
+def _run_lab_command(manager: LocalWorkspaceManager, args: Any) -> int:
+    """Execute a ``wallfacer lab`` subcommand."""
+    from wallfacer.lab import LabBuildError, TemplateError, describe_status, load_builder
+    from wallfacer.lab.template import read_document
+    from wallfacer.workspace import load_env_local
+
+    workspace_dir = Path(args.workspace).expanduser().resolve()
+    if not workspace_dir.is_dir():
+        print(f"Error: workspace not found: {workspace_dir}", file=sys.stderr)
+        return 2
+
+    if args.subcommand == "init":
+        target_file = workspace_dir / "environment.yaml"
+        if target_file.exists() and not args.force:
+            print(
+                f"Error: {target_file} already exists (use --force to overwrite)",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            source = _lab_scaffold_path(args.template, workspace_dir)
+        except FileNotFoundError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        if not source.is_file():
+            print(f"Error: template not found: {source}", file=sys.stderr)
+            return 2
+        document = read_document(source)
+        target_file.write_text(
+            json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        print(f"verification environment written to {target_file}")
+        print("reference it from wallfacer.yaml:")
+        print("  verification:")
+        print("    environment:")
+        print("      file: environment.yaml")
+        return 0
+
+    try:
+        ws = manager.load_workspace(str(workspace_dir))
+    except (OSError, ValueError) as exc:
+        print(f"Error: cannot load the workspace manifest: {exc}", file=sys.stderr)
+        return 2
+
+    reference = ws.verification.environment
+    if not reference.template and not reference.file:
+        print(
+            "Error: the workspace manifest declares no verification.environment.\n"
+            "Add it under 'verification:' in wallfacer.yaml, for example:\n"
+            "  verification:\n"
+            "    environment:\n"
+            "      template: templates/juice-shop-node.yaml",
+            file=sys.stderr,
+        )
+        return 2
+
+    secrets = load_env_local(ws.root_dir)
+    state_dir = Path(args.state_dir).expanduser() if getattr(args, "state_dir", "") else None
+    if state_dir is None and reference.state_dir:
+        state_dir = Path(reference.state_dir).expanduser()
+        if not state_dir.is_absolute():
+            state_dir = Path(ws.root_dir) / state_dir
+
+    try:
+        builder, document_path = load_builder(
+            reference,
+            Path(ws.root_dir),
+            state_dir=state_dir,
+            secrets=secrets,
+        )
+    except (TemplateError, LabBuildError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        if args.subcommand == "render":
+            written = builder.render()
+            if getattr(args, "json", False):
+                print(
+                    json.dumps(
+                        {
+                            "template": str(document_path),
+                            "state_dir": str(builder.state_dir),
+                            "artifacts": [str(path) for path in written],
+                        },
+                        indent=2,
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                print(f"template : {document_path}")
+                print(f"state    : {builder.state_dir}")
+                for path in written:
+                    print(f"  {path}")
+            return 0
+        if args.subcommand == "build":
+            paths = builder.build()
+            if getattr(args, "json", False):
+                print(
+                    json.dumps(
+                        {key: str(value) for key, value in paths.items()},
+                        indent=2,
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                labels = {
+                    "disk": "target disk",
+                    "seed": "seed image",
+                    "source": "source cd",
+                    "ssh_key": "ssh key",
+                    "bootstrap": "bootstrap",
+                    "cloud_image": "cloud image",
+                    "image": "image",
+                    "container": "container",
+                }
+                for key, value in paths.items():
+                    print(f"{labels.get(key, key):<12} : {value}")
+            return 0
+        if args.subcommand == "up":
+            status = builder.up(wait=not getattr(args, "no_wait", False))
+            print(describe_status(status))
+            return 0 if status.state == "running" else 1
+        if args.subcommand == "down":
+            print(describe_status(builder.down()))
+            return 0
+        if args.subcommand == "status":
+            print(describe_status(builder.status()))
+            return 0
+        if args.subcommand == "destroy":
+            builder.destroy()
+            print(f"removed the generated state of {builder.state_dir}")
+            return 0
+    except LabBuildError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"Error: unknown lab subcommand {args.subcommand!r}", file=sys.stderr)
+    return 2
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Execute a modular Cyber Wallfacer CLI command."""
     parser = _build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     manager = LocalWorkspaceManager()
+
+    if args.command == "lab":
+        return _run_lab_command(manager, args)
 
     if args.command == "serve":
         ws_dir = args.workspace[0] if args.workspace else None
@@ -793,6 +1156,40 @@ def main(argv: Sequence[str] | None = None) -> int:
             statuses = manager.check_sources(ws, persist=False)
             print(json.dumps({k: v.value for k, v in statuses.items()}, indent=2))
             return 0 if all(v.value != "error" for v in statuses.values()) else 1
+        if args.subcommand == "pull":
+            env = load_env_local(ws.root_dir)
+            selected = [
+                src
+                for src in ws.sources
+                if args.source is None or src.source_id == args.source
+            ]
+            if not selected:
+                print(f"No data source matched: {args.source!r}", file=sys.stderr)
+                return 2
+            report: dict[str, Any] = {}
+            failures = 0
+            for src in selected:
+                # An offline snapshot source has no live control plane to pull
+                # from; reporting it as a failure would break every workspace
+                # that mixes live and snapshot sources.
+                if src.mode == ConnectorMode.OFFLINE_SNAPSHOT:
+                    report[src.source_id] = {
+                        "ok": True,
+                        "message": "offline snapshot source; no live pull adapter required",
+                        "files": [],
+                    }
+                    continue
+                try:
+                    files, message = _pull_live_source(ws, src, env)
+                except Exception as exc:  # noqa: BLE001 - surfaced to the operator
+                    report[src.source_id] = {"ok": False, "error": str(exc)}
+                    failures += 1
+                    continue
+                report[src.source_id] = {"ok": bool(files), "message": message, "files": files}
+                if not files:
+                    failures += 1
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+            return 0 if failures == 0 else 1
         if args.subcommand == "sync":
             try:
                 store, should_close = _build_store(args.store, ws.root_dir)
@@ -1035,7 +1432,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     collab_report = AsyncCollaborationCoordinator(
                         store=store,
                         project_id=ws.project_id,
-                        sandbox=LocalRuleSandbox(store, project_id=ws.project_id),
+                        sandbox=_build_sandbox(store, ws, args.sandbox),
                         llm_client=llm_client,
                         workspace_root=ws.root_dir,
                         allowed_roots=code_roots,
@@ -1047,17 +1444,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 elif llm_client is not None and args.command in ("deduce", "run"):
                     agent_engine = WallbreakerAgentEngine(
                         llm_client=llm_client,
-                        sandbox=LocalRuleSandbox(store, project_id=ws.project_id),
+                        sandbox=_build_sandbox(store, ws, args.sandbox),
                         workspace_root=ws.root_dir,
                         allowed_roots=code_roots,
                     )
-                    report = agent_engine.deduce_with_report(
+                    agent_report = agent_engine.deduce_with_report(
                         store,
                         project_id=ws.project_id,
                         anchor_node_id=target_arg,
                     )
-                    chains = list(report.chains)
-                    agent_runs.update(report.agent_runs)
+                    chains = list(agent_report.chains)
+                    agent_runs.update(agent_report.agent_runs)
                 else:
                     engine = WallbreakerDeductionEngine()
                     chains = (
@@ -1070,37 +1467,61 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             if args.command == "verify":
                 if use_collaborate:
-                    selected = [
+                    selected_chains = [
                         c for c in chains if args.chain is None or c.chain_id == args.chain
                     ]
                     collab_report = AsyncCollaborationCoordinator(
                         store=store,
                         project_id=ws.project_id,
-                        sandbox=LocalRuleSandbox(store, project_id=ws.project_id),
+                        sandbox=_build_sandbox(store, ws, args.sandbox),
                         llm_client=llm_client,
                         workspace_root=ws.root_dir,
                         allowed_roots=code_roots,
                         budget=collab_budget,
-                    ).run_sync(initial_chains=selected)
+                    ).run_sync(initial_chains=selected_chains)
                     chains = list(collab_report.chains)
                     agent_runs.update(collab_report.agent_runs)
                 else:
-                    chains = _verify_chains(store, ws.project_id, chains, chain_id=args.chain)
+                    chains = _verify_chains(
+                        store,
+                        ws.project_id,
+                        chains,
+                        chain_id=args.chain,
+                        sandbox=_build_sandbox(store, ws, args.sandbox),
+                    )
             elif args.command == "close":
                 if args.apply_sandbox:
-                    _verify_chains(store, ws.project_id, chains, chain_id=args.chain)
+                    _verify_chains(
+                        store,
+                        ws.project_id,
+                        chains,
+                        chain_id=args.chain,
+                        sandbox=_build_sandbox(store, ws, args.sandbox),
+                    )
                 chains = _close_chains(
                     store,
                     ws.project_id,
                     chains,
                     chain_id=args.chain,
                     apply_sandbox=args.apply_sandbox,
+                    sandbox=_build_sandbox(store, ws, args.sandbox),
                 )
             elif args.command == "run":
                 if (args.verify or args.close) and not use_collaborate:
-                    _verify_chains(store, ws.project_id, chains)
+                    _verify_chains(
+                        store,
+                        ws.project_id,
+                        chains,
+                        sandbox=_build_sandbox(store, ws, args.sandbox),
+                    )
                 if args.close and not use_collaborate:
-                    _close_chains(store, ws.project_id, chains, apply_sandbox=True)
+                    _close_chains(
+                        store,
+                        ws.project_id,
+                        chains,
+                        apply_sandbox=True,
+                        sandbox=_build_sandbox(store, ws, args.sandbox),
+                    )
 
             status = manager.get_status(ws, store=store)
             if getattr(args, "save_run", False):

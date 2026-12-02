@@ -1,0 +1,38 @@
+# Wallfacer-dedicated Neo4j 5 Community instance.
+#
+# The host already runs another Neo4j on 7474/7687 (PentAGI stack), so this
+# instance uses a dedicated port pair to keep both security graphs isolated.
+#
+#   docker compose -f src/wallfacer/lab/assets/compose/neo4j.compose.yml up -d
+#
+services:
+  neo4j:
+    image: ${NEO4J_IMAGE:-neo4j:5.26.2}
+    container_name: wallfacer-neo4j
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${NEO4J_HTTP_PORT:-7475}:7474"
+      - "127.0.0.1:${NEO4J_BOLT_PORT:-7688}:7687"
+    environment:
+      NEO4J_AUTH: "${NEO4J_AUTH:-neo4j/wallfacer_dev_only}"
+      NEO4J_server_memory_heap_initial__size: "${NEO4J_HEAP_INITIAL:-512m}"
+      NEO4J_server_memory_heap_max__size: "${NEO4J_HEAP_MAX:-1g}"
+      NEO4J_server_memory_pagecache_size: "${NEO4J_PAGECACHE:-512m}"
+      NEO4J_server_default__listen__address: 0.0.0.0
+    volumes:
+      - wallfacer_neo4j_data:/data
+      - wallfacer_neo4j_logs:/logs
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "if [ \"$$NEO4J_AUTH\" = \"none\" ]; then cypher-shell -a bolt://localhost:7687 \"RETURN 1;\" >/dev/null 2>&1 || exit 1; else u=\"$${NEO4J_AUTH%%/*}\"; p=\"$${NEO4J_AUTH#*/}\"; cypher-shell -a bolt://localhost:7687 -u \"$$u\" -p \"$$p\" \"RETURN 1;\" >/dev/null 2>&1 || exit 1; fi",
+        ]
+      interval: 5s
+      timeout: 10s
+      retries: 24
+      start_period: 15s
+
+volumes:
+  wallfacer_neo4j_data:
+  wallfacer_neo4j_logs:
