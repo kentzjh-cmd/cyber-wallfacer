@@ -484,11 +484,19 @@ def _build_sandbox(
         if not profile_path.is_file():
             print(f"Error: probe profile not found: {profile_path}", file=sys.stderr)
             raise SystemExit(2)
-        return LiveHttpSandbox(
-            store,
-            project_id=workspace.project_id,
-            profile=load_probe_profile(profile_path),
-        )
+        options = getattr(getattr(workspace, "verification", None), "options", None) or {}
+        allow_remote = bool(options.get("allow_remote", False))
+        try:
+            profile = load_probe_profile(profile_path, allow_remote=allow_remote)
+            return LiveHttpSandbox(
+                store,
+                project_id=workspace.project_id,
+                profile=profile,
+                allow_remote=allow_remote,
+            )
+        except ValueError as exc:
+            print(f"Error: unsafe or invalid probe profile: {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
     return LocalRuleSandbox(store, project_id=workspace.project_id)
 
 
@@ -537,11 +545,17 @@ def _close_chains(
     apply_sandbox: bool = False,
     sandbox: VerificationSandbox | None = None,
 ) -> list[AttackChain]:
+    """Plan minimal-cost remediations and optionally verify closure for exploitable chains.
+
+    Chains that are already ``MITIGATED``, ``NEEDS_SANDBOX_CHECK``, or ``CLOSED``
+    are skipped so closure never re-labels a merely mitigated or unverified chain
+    as ``CLOSED``.
+    """
     closer = sandbox or LocalRuleSandbox(store, project_id=project_id)
     planner = MinimalCostClosurePlanner()
     selected = [c for c in chains if chain_id is None or c.chain_id == chain_id]
     for chain in selected:
-        if chain.status == ChainStatus.CLOSED:
+        if chain.status != ChainStatus.EXPLOITABLE:
             continue
         options = planner.plan_remediations(chain)
         if apply_sandbox and options:

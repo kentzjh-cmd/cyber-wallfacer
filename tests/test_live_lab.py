@@ -19,6 +19,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from wallfacer.cli.app import _close_chains
 from wallfacer.collectors.code_ts import (
     collect_express_endpoints,
     extract_express_routes,
@@ -34,6 +35,7 @@ from wallfacer.collectors.live.wazuh import WazuhSnapshotExporter
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
 from wallfacer.models import (
     AttackChain,
+    ChainStatus,
     ControlGate,
     ControlLayer,
     Evidence,
@@ -41,19 +43,25 @@ from wallfacer.models import (
     GateVerdict,
     KillChainStage,
     NodeType,
+    ObservationOutcome,
+    ProofOfClosureResult,
     RelationType,
     RemediationOption,
+    SandboxReplayResult,
     SecurityEdge,
     SecurityNode,
     VerificationLevel,
+    VerificationTask,
 )
 from wallfacer.sandbox.live import (
     LiveHttpSandbox,
     LiveProbe,
     LiveProbeProfile,
     ProbeResponse,
+    UnsafeTargetURLError,
     evaluate_sink,
     load_probe_profile,
+    validate_target_url,
 )
 
 _EXPRESS_SERVER = """
@@ -111,6 +119,16 @@ class ExpressRouteExtractionTests(unittest.TestCase):
         self.assertEqual(by_path["/rest/products/search"].handler, "searchProducts")
         self.assertEqual(by_path["/rest/user/login"].handler, "login")
         self.assertEqual(by_path["/rest/plain"].handler, "plainHandler")
+
+    def test_route_handler_resolution_skips_preceding_middleware_calls(self) -> None:
+        src = """
+        app.get('/x', authMiddleware(), searchProducts())
+        app.post('/y', rateLimit(), utils.asyncHandler(login()))
+        """
+        routes = extract_express_routes(src, "server.ts")
+        by_path = {route.path: route for route in routes}
+        self.assertEqual(by_path["/x"].handler, "searchProducts")
+        self.assertEqual(by_path["/y"].handler, "login")
 
     def test_handler_functions_carry_their_line_range(self) -> None:
         handlers = extract_handler_functions(_SEARCH_ROUTE, "routes/search.ts")
@@ -606,6 +624,320 @@ class LiveSandboxTests(unittest.TestCase):
         self.assertEqual(len(profile.probes), 1)
         self.assertEqual(profile.probes[0].params["q"], "' OR '1'='1")
         self.assertEqual(profile.probes[0].sink["type"], "json_min_items")
+
+    def test_unreachable_waf_or_direct_returns_env_error_unknown_and_not_closed(self) -> None:
+        for scenario, waf_err, direct_err in (
+            ("waf_down", "connection refused", ""),
+            ("direct_down", "", "timed out"),
+        ):
+            with self.subTest(scenario=scenario):
+                graph = SecurityGraph()
+                profile = LiveProbeProfile(
+                    profile_id="test",
+                    waf_base_url="http://127.0.0.1:8080",
+                    direct_base_url="http://127.0.0.1:18080",
+                    probes=(
+                        LiveProbe(
+                            probe_id="sqli",
+                            vuln_type="SQLi",
+                            entry_point="/rest/products/search",
+                            params={"q": "' OR '1'='1"},
+                            sink={"type": "json_min_items", "path": "data", "value": 5},
+                        ),
+                    ),
+                )
+                sandbox = LiveHttpSandbox(graph, project_id="test", profile=profile)
+
+                def fake_request(
+                    method: str,
+                    base_url: str,
+                    entry_point: str,
+                    params: dict[str, str],
+                    headers: dict[str, str],
+                    body: str | None,
+                    *,
+                    _waf_err: str = waf_err,
+                    _direct_err: str = direct_err,
+                    **kwargs: object,
+                ) -> ProbeResponse:
+                    url = f"{base_url}{entry_point}"
+                    if base_url.endswith(":8080"):
+                        if _waf_err:
+                            return ProbeResponse(url=url, status=0, body="", error=_waf_err)
+                        return ProbeResponse(url=url, status=200, body=json.dumps({"data": [1]}))
+                    if _direct_err:
+                        return ProbeResponse(url=url, status=0, body="", error=_direct_err)
+                    return ProbeResponse(
+                        url=url,
+                        status=200,
+                        body=json.dumps({"data": [1, 2, 3, 4, 5, 6]}),
+                    )
+
+                sandbox._request = fake_request  # type: ignore[method-assign]
+
+                replay = sandbox.replay_chain(self._chain())
+                self.assertFalse(replay.probe_executed)
+
+                gate = self._gate()
+                sandbox.verify_gate(self._chain(), gate)
+                self.assertEqual(gate.verdict, GateVerdict.UNKNOWN)
+                self.assertEqual(gate.verification_level, VerificationLevel.STATIC_ANALYSIS)
+
+                remediation = RemediationOption(
+                    layer=ControlLayer.WAF,
+                    title="Enable SQLi rule",
+                    action_type="waf_virtual_patch",
+                    estimated_cost="low",
+                    target_stage=KillChainStage.WAF_BYPASS,
+                )
+                proof = sandbox.verify_closure(self._chain(), remediation)
+                self.assertFalse(proof.closed)
+                self.assertFalse(proof.replay_result.probe_executed)
+
+                task = VerificationTask(
+                    task_id="t1",
+                    chain_id="test:chain:1",
+                    gate_id="gate-p3-waf",
+                    stage=KillChainStage.WAF_BYPASS,
+                )
+                obs = sandbox.replay_task(self._chain(), task)
+                self.assertEqual(obs.outcome, ObservationOutcome.ENV_ERROR)
+                self.assertTrue(obs.error_message)
+
+    def test_target_url_guardrail_allows_loopback_and_rfc1918(self) -> None:
+        safe_urls = (
+            "http://127.0.0.1:8080",
+            "http://localhost:8080",
+            "http://[::1]:8080",
+            "http://10.0.0.5:8080",
+            "http://172.21.0.1:18080",
+            "https://192.168.56.10:8443",
+        )
+        for url in safe_urls:
+            with self.subTest(url=url):
+                self.assertEqual(validate_target_url(url), url)
+
+    def test_target_url_guardrail_rejects_public_imds_and_bad_schemes(self) -> None:
+        unsafe_urls = (
+            "https://prod.example.com",
+            "http://8.8.8.8:80",
+            "http://169.254.169.254/latest/meta-data",
+            "http://0.0.0.0:8080",
+            "http://[::ffff:8.8.8.8]:80",
+            "file:///etc/passwd",
+            "ftp://127.0.0.1/x",
+        )
+        for url in unsafe_urls:
+            with self.subTest(url=url):
+                with self.assertRaises(UnsafeTargetURLError):
+                    validate_target_url(url)
+
+        profile = LiveProbeProfile(
+            profile_id="remote",
+            waf_base_url="https://staging.example.com",
+            direct_base_url="http://127.0.0.1:18080",
+        )
+        with self.assertRaises(UnsafeTargetURLError):
+            LiveHttpSandbox(SecurityGraph(), project_id="test", profile=profile)
+
+        allowed_sandbox = LiveHttpSandbox(
+            SecurityGraph(),
+            project_id="test",
+            profile=profile,
+            allow_remote=True,
+        )
+        self.assertTrue(allowed_sandbox.allow_remote)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "probes.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "profile_id": "remote-json",
+                        "waf": {"base_url": "https://staging.example.com"},
+                        "direct": {"base_url": "http://127.0.0.1:18080"},
+                        "probes": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(UnsafeTargetURLError):
+                load_probe_profile(path)
+            loaded = load_probe_profile(path, allow_remote=True)
+            self.assertEqual(loaded.waf_base_url, "https://staging.example.com")
+
+        with self.assertRaises(UnsafeTargetURLError):
+            validate_target_url("file:///etc/passwd", allow_remote=True)
+
+    def test_request_rejects_entry_point_authority_injection(self) -> None:
+        profile = LiveProbeProfile(
+            profile_id="local",
+            waf_base_url="http://127.0.0.1:8080",
+            direct_base_url="http://127.0.0.1:18080",
+        )
+        sandbox = LiveHttpSandbox(SecurityGraph(), project_id="test", profile=profile)
+        with self.assertRaises(UnsafeTargetURLError):
+            sandbox._request("GET", "http://127.0.0.1:8080", "@evil.com/x", {}, {}, None)
+        with self.assertRaises(UnsafeTargetURLError):
+            sandbox._request("GET", "http://127.0.0.1:8080", "//evil.com/x", {}, {}, None)
+
+    def test_select_does_not_cross_attribute_same_vuln_type_across_endpoints(self) -> None:
+        sandbox = self._sandbox(
+            403,
+            "<title id='slg-title'></title>",
+            200,
+            json.dumps({"data": [1, 2, 3, 4, 5, 6]}),
+        )
+        chain = self._chain(
+            ExploitHypothesis(
+                entry_point="/api/orders",
+                vector="HTTP probe",
+                vuln_type="SQLi",
+            )
+        )
+        self.assertIsNone(sandbox.profile.select(chain.exploit_hypothesis))  # type: ignore[union-attr]
+        gate = self._gate()
+        sandbox.verify_gate(chain, gate)
+        self.assertEqual(gate.verdict, GateVerdict.UNKNOWN)
+        self.assertEqual(gate.verification_level, VerificationLevel.STATIC_ANALYSIS)
+
+        remediation = RemediationOption(
+            layer=ControlLayer.WAF,
+            title="Patch SQLi",
+            action_type="waf_virtual_patch",
+            estimated_cost="low",
+            target_stage=KillChainStage.WAF_BYPASS,
+        )
+        proof = sandbox.verify_closure(chain, remediation)
+        self.assertFalse(proof.closed)
+        self.assertFalse(proof.replay_result.probe_executed)
+
+    def test_select_supports_explicit_wildcard_probe(self) -> None:
+        graph = SecurityGraph()
+        profile = LiveProbeProfile(
+            profile_id="wildcard-test",
+            waf_base_url="http://127.0.0.1:8080",
+            direct_base_url="http://127.0.0.1:18080",
+            probes=(
+                LiveProbe(
+                    probe_id="sqli-generic",
+                    vuln_type="SQLi",
+                    entry_point="*",
+                    params={"q": "' OR '1'='1"},
+                    block_markers=("slg-title",),
+                    sink={"type": "json_min_items", "path": "data", "value": 5},
+                    wildcard=True,
+                ),
+            ),
+        )
+        sandbox = LiveHttpSandbox(graph, project_id="test", profile=profile)
+        requested_paths: list[str] = []
+
+        def fake_request(
+            method: str,
+            base_url: str,
+            entry_point: str,
+            params: dict[str, str],
+            headers: dict[str, str],
+            body: str | None,
+            **kwargs: object,
+        ) -> ProbeResponse:
+            requested_paths.append(entry_point)
+            url = f"{base_url}{entry_point}"
+            if base_url.endswith(":8080"):
+                return ProbeResponse(url=url, status=403, body="<title id='slg-title'></title>")
+            return ProbeResponse(url=url, status=200, body=json.dumps({"data": [1, 2, 3, 4, 5, 6]}))
+
+        sandbox._request = fake_request  # type: ignore[method-assign]
+
+        sqli_chain = self._chain(
+            ExploitHypothesis(entry_point="/api/orders", vector="SQLi probe", vuln_type="SQLi")
+        )
+        gate = self._gate()
+        sandbox.verify_gate(sqli_chain, gate)
+        self.assertEqual(gate.verdict, GateVerdict.BLOCKED)
+        self.assertEqual(requested_paths, ["/api/orders", "/api/orders"])
+
+        traversal_hyp = ExploitHypothesis(
+            entry_point="/api/files",
+            vector="traversal",
+            vuln_type="Path Traversal",
+        )
+        self.assertIsNone(profile.select(traversal_hyp))
+
+    def test_close_chains_skips_mitigated_and_uncertain_chains(self) -> None:
+        graph = SecurityGraph()
+
+        def _make_chain(chain_id: str, gate_verdict: GateVerdict) -> AttackChain:
+            chain = AttackChain(
+                chain_id=chain_id,
+                target_node_id="sink-1",
+                anchor_node_id="sink-1",
+                path_node_ids=["net", "waf", "ing", "ep", "sink-1"],
+                gates=[
+                    ControlGate(
+                        gate_id="gate-p3-waf",
+                        layer=ControlLayer.WAF,
+                        stage=KillChainStage.WAF_BYPASS,
+                        description="waf gate",
+                        verdict=gate_verdict,
+                        evidences=[Evidence(source="test", location="waf", summary="seed")],
+                    )
+                ],
+                exploit_hypothesis=ExploitHypothesis(
+                    entry_point="/orders",
+                    vector="sqli",
+                    vuln_type="SQLi",
+                ),
+                project_id="test",
+            )
+            chain.refresh_status()
+            graph.save_chain(chain)
+            return chain
+
+        class _AlwaysCloseSandbox:
+            def verify_gate(self, chain: AttackChain, gate: ControlGate) -> ControlGate:
+                return gate
+
+            def replay_chain(self, chain: AttackChain) -> SandboxReplayResult:
+                raise AssertionError("not expected")
+
+            def verify_closure(
+                self, chain: AttackChain, remediation: RemediationOption
+            ) -> ProofOfClosureResult:
+                return ProofOfClosureResult(
+                    chain_id=chain.chain_id,
+                    remediation=remediation,
+                    closed=True,
+                    replay_result=SandboxReplayResult(
+                        chain_id=chain.chain_id,
+                        gate_id="gate-p3-waf",
+                        waf_blocked=True,
+                        sink_triggered=False,
+                    ),
+                    evidences=(Evidence(source="mock", location="waf", summary="closed"),),
+                )
+
+        c_mitigated = _make_chain("c-mitigated", GateVerdict.BLOCKED)
+        c_unverified = _make_chain("c-unverified", GateVerdict.UNKNOWN)
+        c_exploitable = _make_chain("c-exploitable", GateVerdict.BYPASSED)
+        self.assertEqual(c_mitigated.status, ChainStatus.MITIGATED)
+        self.assertEqual(c_unverified.status, ChainStatus.NEEDS_SANDBOX_CHECK)
+        self.assertEqual(c_exploitable.status, ChainStatus.EXPLOITABLE)
+
+        result = _close_chains(
+            graph,
+            "test",
+            [c_mitigated, c_unverified, c_exploitable],
+            apply_sandbox=True,
+            sandbox=_AlwaysCloseSandbox(),
+        )
+        by_id = {c.chain_id: c for c in result}
+        self.assertEqual(by_id["c-mitigated"].status, ChainStatus.MITIGATED)
+        self.assertEqual(by_id["c-mitigated"].remediations, [])
+        self.assertEqual(by_id["c-unverified"].status, ChainStatus.NEEDS_SANDBOX_CHECK)
+        self.assertEqual(by_id["c-unverified"].remediations, [])
+        self.assertEqual(by_id["c-exploitable"].status, ChainStatus.CLOSED)
 
 
 class HostIdentityAlignmentTests(unittest.TestCase):

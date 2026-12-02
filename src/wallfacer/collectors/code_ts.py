@@ -139,7 +139,7 @@ def _resolve_handler(text: str, match_end: int) -> str:
     """
     tail = _argument_list(text, match_end)
     calls = [call.group("name") for call in _CALL_RE.finditer(tail)]
-    for name in calls:
+    for name in reversed(calls):
         if name.lower() not in _HANDLER_WRAPPERS:
             return name
     identifier = _IDENT_RE.search(tail)

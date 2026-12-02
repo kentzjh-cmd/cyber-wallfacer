@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -462,8 +464,12 @@ class LabInitCommandTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             workspace = self._workspace(Path(tmp))
-            code = cli_main(["lab", "init", "--workspace", str(workspace)])
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli_main(["lab", "init", "--workspace", str(workspace)])
             self.assertEqual(code, 0)
+            self.assertIn("verification environment written to", out.getvalue())
+            self.assertEqual(err.getvalue(), "")
             document = _read_yaml(workspace / "environment.yaml")
             self.assertEqual(document.get("kind"), "VerificationEnvironment")
             target = document.get("spec", {}).get("target", {})
@@ -474,17 +480,21 @@ class LabInitCommandTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             workspace = self._workspace(Path(tmp))
-            code = cli_main(
-                [
-                    "lab",
-                    "init",
-                    "--workspace",
-                    str(workspace),
-                    "--template",
-                    "templates/juice-shop-container.yaml",
-                ]
-            )
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli_main(
+                    [
+                        "lab",
+                        "init",
+                        "--workspace",
+                        str(workspace),
+                        "--template",
+                        "templates/juice-shop-container.yaml",
+                    ]
+                )
             self.assertEqual(code, 0)
+            self.assertIn("verification environment written to", out.getvalue())
+            self.assertEqual(err.getvalue(), "")
             document = _read_yaml(workspace / "environment.yaml")
             target = document.get("spec", {}).get("target", {})
             self.assertEqual(target.get("kind"), "container")
@@ -494,17 +504,20 @@ class LabInitCommandTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             workspace = self._workspace(Path(tmp))
-            code = cli_main(
-                [
-                    "lab",
-                    "init",
-                    "--workspace",
-                    str(workspace),
-                    "--template",
-                    "does-not-exist.yaml",
-                ]
-            )
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli_main(
+                    [
+                        "lab",
+                        "init",
+                        "--workspace",
+                        str(workspace),
+                        "--template",
+                        "does-not-exist.yaml",
+                    ]
+                )
             self.assertEqual(code, 2)
+            self.assertIn("does-not-exist.yaml", err.getvalue())
             self.assertFalse((workspace / "environment.yaml").exists())
 
 
