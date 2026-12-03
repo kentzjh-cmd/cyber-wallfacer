@@ -174,7 +174,7 @@ class CollectorCoordinateTests(unittest.TestCase):
             repo = root / "orders-api"
             repo.mkdir()
             (repo / "modern.py").write_text(
-                "def handler(data):\n    return f\"value {data['key']}\"\n", encoding="utf-8"
+                "def handler(data):\n    return f'value {data['key']}'\n", encoding="utf-8"
             )
             collector = CodeCollector()
             collector.collect(self._config(root, root, [str(repo)]), project_id="p")
