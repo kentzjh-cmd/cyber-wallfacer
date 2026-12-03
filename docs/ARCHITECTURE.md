@@ -239,7 +239,7 @@ Cyber Wallfacer 将“源码纵深审计”与“运行环境配置摸排 + 跨�
 | **确定性基线底座** | `CodeCollector`（SARIF 摄入 + 零依赖 Python AST Sink 扫描 + 路由/Router 鉴权 + 跨文件 BFS 调用链） | 4 类环境采集器（Cloud/Baseline/EDR/WAF）+ `DeterministicEntityAligner`（6 类确定性跨层边） |
 | **多轮自主摸排范围** | 隐式/自定义 Sink、跨函数/跨文件数据流、装饰器或局部鉴权绕过、业务逻辑隐患 | Nginx/Envoy/Ingress `rewrite-target`、Helm/Compose/Dockerfile 镜像与服务绑定、Terraform 变量解析、IAM 条件/通配符、K8s NetworkPolicy/RBAC、EDR 排除目录与 WAF 作用域缺口 |
 | **只读探索工具集** | `list_workspace_files`、`search_code`、`read_code_context`、`find_callers`、`query_graph`、`get_backward_paths` | `list_workspace_files`、`search_code`、`read_code_context`、`query_graph`、`get_blast_radius`、`inspect_waf_rules` + 专项工具 `inspect_config_section`、`find_config_references` |
-| **图谱写工具与护栏** | `record_code_finding`：落盘前校验工作空间路径、真实文件与行号范围及端点存在性，写入 `CODE_SINK`/`VULNERABILITY`/`CALLS`（`origin=llm_inferred`） | `record_alignment_edge` & `record_config_finding`：落盘前校验跨层节点存在性与磁盘 `file:start-end` 证据，写入跨层边及配置缺陷（`origin=llm_inferred` + `confidence` 门控，支持 `manual_override`） |
+| **图谱写工具与护栏** | `record_code_finding`：落盘前校验工作空间路径、真实文件与行号范围及端点存在性，**并要求 `evidence_refs` 机器可验**（引用必须落在工作区内、指向真实且在范围内的行、且由 `read_code_context` 实际读过并覆盖待写区间；`search_code` 命中不算读过），写入 `CODE_SINK`/`VULNERABILITY`/`CALLS`（`origin=llm_inferred`） | `record_alignment_edge` & `record_config_finding`：落盘前校验跨层节点存在性与磁盘 `file:start-end` 证据，写入跨层边及配置缺陷（`origin=llm_inferred` + `confidence` 门控，支持 `manual_override`） |
 | **轻量快速退化路径** | `llm_client=None` 时退化为确定性 SARIF + AST/调用链汇总（0 Token） | 保留单轮 `LLMEntityAligner` 作为无多轮探查需求的快速对齐路径，深度整合默认由多轮 `ConfigReconAgent` 承担 |
 
 ### 5.2 多阶段子 Agent 协同形态（Graph-as-Blackboard 与最小权限分权）
