@@ -255,6 +255,7 @@ class ToolLayeringTests(unittest.TestCase):
                     "sink_name": "subprocess.run",
                     "summary": "Command built from request data",
                     "confidence": 0.9,
+                    "evidence_refs": ["app.py:5-5"],
                 }
             )
             reviewed = graph.get_node(sink.node_id, project_id="p")
@@ -291,6 +292,7 @@ class ToolLayeringTests(unittest.TestCase):
                     "start_line": 5,
                     "verdict": "false_positive",
                     "reason": "command is a constant allow-list",
+                    "evidence_refs": ["app.py:5-5"],
                 }
             )
             node = graph.get_node(sink.node_id, project_id="p")

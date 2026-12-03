@@ -76,6 +76,10 @@ def _serialize_audit_report(report: CodeAuditReport) -> dict[str, Any]:
     return {
         "project_id": report.project_id,
         "audited_endpoints": list(report.audited_endpoints),
+        "audited_targets": list(report.audited_targets),
+        "target_counts": dict(report.target_counts),
+        "llm_skipped": report.llm_skipped,
+        "skip_reason": report.skip_reason,
         "discovered_sink_ids": list(report.discovered_sink_ids),
         "total_sink_count": report.total_sink_count,
         "active_sink_count": report.active_sink_count,
