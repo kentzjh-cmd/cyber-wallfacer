@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
@@ -36,7 +38,7 @@ CATEGORY_TO_VULN_TYPE: dict[str, str] = {
     "cmdi": "CMD_INJECTION",
     "pathtraver": "PATH_TRAVERSAL",
     "codeinj": "CODE_EXEC",
-    "deserialization": "CODE_EXEC",
+    "deserialization": "DESERIALIZATION",
 }
 
 #: Categories outside the deterministic auditor's claimed coverage (reported separately).
@@ -146,16 +148,48 @@ def _relation_name(relation: RelationType | str) -> str:
     return relation.value if isinstance(relation, RelationType) else str(relation)
 
 
+SEMGREP_CONFIG = "p/default"
+"""Semgrep rule set used as the primary detection engine for the benchmark harness."""
+
+SEMGREP_BIN = os.environ.get("SEMGREP_BIN", "semgrep")
+"""Semgrep executable; override when it lives outside PATH (e.g. a dedicated venv)."""
+
+
+def _ensure_sarif(benchmark_root: Path) -> Path:
+    """Return the benchmark SARIF, running Semgrep once if it has not been generated yet."""
+    sarif = benchmark_root / "semgrep.sarif.json"
+    if sarif.is_file():
+        return sarif
+    testcode = benchmark_root / "testcode"
+    subprocess.run(
+        [
+            SEMGREP_BIN,
+            "scan",
+            "--config",
+            SEMGREP_CONFIG,
+            "--sarif",
+            "--output",
+            str(sarif),
+            str(testcode),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=1800,
+    )
+    return sarif
+
+
 def run_static_audit(benchmark_root: Path, project_id: str) -> tuple[dict[str, set[str]], dict[str, Any]]:
-    """Run the deterministic collector over the benchmark corpus and collect detections."""
+    """Run the SARIF ingestion pipeline over the benchmark corpus and collect detections."""
     source_root = benchmark_root / "testcode"
+    sarif = _ensure_sarif(benchmark_root)
     config = DataSourceConfig(
         source_id="benchmark-code",
         layer=ControlLayer.CODE,
         provider="semgrep-sarif",
         mode=ConnectorMode.OFFLINE_SNAPSHOT,
-        location=str(source_root),
-        options={"repo_paths": [str(source_root)], "ast_scan": True},
+        location=str(sarif),
+        options={"repo_paths": [str(source_root)]},
     )
     started = time.perf_counter()
     collector = CodeCollector()
@@ -163,12 +197,19 @@ def run_static_audit(benchmark_root: Path, project_id: str) -> tuple[dict[str, s
     elapsed = time.perf_counter() - started
 
     detections: dict[str, set[str]] = {}
+    status_counts: dict[str, int] = {}
     for node in nodes:
         if node.node_type != NodeType.CODE_SINK:
             continue
         file_attr = str(node.attributes.get("file", ""))
         vuln_type = str(node.attributes.get("vuln_type", ""))
         if not file_attr or not vuln_type:
+            continue
+        status = str(node.attributes.get("finding_status") or "candidate")
+        status_counts[status] = status_counts.get(status, 0) + 1
+        if status != "candidate":
+            # Only findings that survived taint analysis and mitigation checks
+            # are scored as detections; the rest are tracked separately.
             continue
         detections.setdefault(Path(file_attr).stem, set()).add(vuln_type)
 
@@ -187,6 +228,7 @@ def run_static_audit(benchmark_root: Path, project_id: str) -> tuple[dict[str, s
         "unparsed_file_count": len(collector.unparsed_files),
         "unparsed_file_examples": [name for name, _ in collector.unparsed_files[:5]],
         "vuln_type_distribution": dict(sorted(vuln_distribution.items())),
+        "finding_status_distribution": dict(sorted(status_counts.items())),
         "vocabulary_coverage": round(
             1.0 - (unclassified / len(sink_nodes)) if sink_nodes else 0.0, 4
         ),
@@ -267,7 +309,12 @@ def build_report(cache_dir: Path) -> dict[str, Any]:
     facts.pop("node_signatures", None)
     facts.pop("edge_signatures", None)
     return {
-        "harness": "phase0-static-audit",
+        "harness": "phase0-sast-v2-semgrep",
+        "engine": {
+            "name": "semgrep",
+            "config": SEMGREP_CONFIG,
+            "bin": SEMGREP_BIN,
+        },
         "corpus": {
             "name": "OWASP Benchmark for Python",
             "commit": "f1291485808b66e20ddb6b01b10dc71b3df8c8ba",
@@ -408,6 +455,7 @@ def main(argv: list[str] | None = None) -> int:
         f"  vocabulary  : coverage={runtime.get('vocabulary_coverage')} "
         f"distribution={runtime.get('vuln_type_distribution')}"
     )
+    print(f"  finding status: {runtime.get('finding_status_distribution')}")
 
     if args.json:
         Path(args.json).write_text(

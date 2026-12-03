@@ -10,8 +10,6 @@ from pathlib import Path
 from wallfacer.collectors.code import CodeCollector
 from wallfacer.models import ControlLayer, DataSourceConfig, NodeType, VulnType
 from wallfacer.vulns import (
-    AST_RULESET,
-    AST_RULESET_VERSION,
     classify_vuln_type,
     extract_cwes,
     normalize_vuln_type,
@@ -199,29 +197,62 @@ class CollectorVocabularyTests(unittest.TestCase):
             sinks = [n for n in self._collect(root) if n.node_type == NodeType.CODE_SINK]
             self.assertEqual(sinks[0].attributes["vuln_type"], VulnType.SSTI.value)
 
-    def test_ast_sink_records_ast_ruleset_version(self) -> None:
+    def test_sarif_driver_identity_is_recorded_on_the_sink(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            repo = root / "svc"
-            repo.mkdir()
-            (repo / "app.py").write_text(
-                "import subprocess\n\n\ndef run(cmd):\n    subprocess.run(cmd, shell=True)\n",
+            sarif_dir = root / ".wallfacer" / "sarif"
+            sarif_dir.mkdir(parents=True)
+            (sarif_dir / "semgrep.sarif.json").write_text(
+                json.dumps(
+                    {
+                        "runs": [
+                            {
+                                "tool": {
+                                    "driver": {
+                                        "name": "Semgrep OSS",
+                                        "semanticVersion": "1.188.0",
+                                        "rules": [
+                                            {
+                                                "id": "python.lang.security.audit.subprocess-shell-true",
+                                                "properties": {"tags": ["CWE-78: OS Command Injection"]},
+                                            }
+                                        ],
+                                    }
+                                },
+                                "results": [
+                                    {
+                                        "ruleId": "python.lang.security.audit.subprocess-shell-true",
+                                        "message": {"text": "subprocess with shell=True"},
+                                        "locations": [
+                                            {
+                                                "physicalLocation": {
+                                                    "artifactLocation": {"uri": "app.py"},
+                                                    "region": {"startLine": 5},
+                                                }
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                ),
                 encoding="utf-8",
             )
             config = DataSourceConfig(
                 source_id="code",
                 layer=ControlLayer.CODE,
-                provider="python-ast",
+                provider="semgrep-sarif",
                 mode="offline_snapshot",
-                location=str(repo),
-                options={"repo_paths": [str(repo)], "ast_scan": True},
+                location=str(root),
+                options={"repo_paths": [str(root)]},
             )
             nodes, _ = CodeCollector().collect(config, project_id="p")
             sinks = [n for n in nodes if n.node_type == NodeType.CODE_SINK]
             self.assertEqual(len(sinks), 1)
             self.assertEqual(sinks[0].attributes["vuln_type"], VulnType.CMD_INJECTION.value)
-            self.assertEqual(sinks[0].attributes["ruleset"], AST_RULESET)
-            self.assertEqual(sinks[0].attributes["ruleset_version"], AST_RULESET_VERSION)
+            self.assertEqual(sinks[0].attributes["ruleset"], "Semgrep OSS")
+            self.assertEqual(sinks[0].attributes["ruleset_version"], "1.188.0")
 
 
 if __name__ == "__main__":

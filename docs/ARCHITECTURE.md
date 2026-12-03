@@ -139,7 +139,8 @@ DESERIALIZATION | OPEN_REDIRECT | UNKNOWN
 配套约束：
 - **双字段、不丢信息**：节点属性 `vuln_type` 恒为词表类别，原始标签保留在 `vuln_type_raw`；`UNKNOWN` 意味着“当前词表不覆盖该类”，而不是“没有漏洞”。
 - **文本启发式必须按词序列匹配**，不得用裸子串：`rce` 会命中 `source`（硬编码凭据 → 误判为代码执行）。真实 Semgrep 规则集上验证过这一点。
-- **规则集必须版本化**：每个结论都带 `ruleset` / `ruleset_version`（SARIF 取 `tool.driver.name` + `semanticVersion`；AST 取 `wallfacer-ast` / `v1`；Agent 取 `wallfacer-code-audit` / `v1`），指标才能归因到具体规则集版本。
+- **规则集必须版本化**：每个结论都带 `ruleset` / `ruleset_version`（SARIF 取 `tool.driver.name` + `semanticVersion`，如 `Semgrep OSS / 1.188.0`；Agent 取 `wallfacer-code-audit` / `v1`），指标才能归因到具体规则集版本。
+- **检测外包给开源引擎**：sink 检测由外部 SAST（Semgrep / CodeQL，任何 SARIF 生产者）承担，wallfacer 自身只做 SARIF 归一化 + 路由/鉴权/调用图结构分析——自研检测规则在单一语料上必然过拟合，已被移除。
 - **词表覆盖率是 Phase 0 指标**：`scripts/eval_phase0.py` 报告 `vocabulary_coverage` 并纳入基线棘轮，分类能力的退化会被 CI 拦住。
 
 ---

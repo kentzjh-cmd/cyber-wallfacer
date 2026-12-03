@@ -78,10 +78,10 @@ def default_connector_registry() -> CollectorRegistry:
         ConnectorSpec(
             layer=ControlLayer.CODE,
             provider="*",
-            description="SARIF 2.1.0 + zero-dep Python AST sink/auth/call-graph collector",
+            description="SARIF 2.1.0 ingestion + Python route/auth/call-graph structure analysis",
             aliases=code_aliases,
             supported_modes=(ConnectorMode.OFFLINE_SNAPSHOT,),
-            expected_inputs=("SAST SARIF JSON report and/or local source repository directories",),
+            expected_inputs=("SAST SARIF JSON report (Semgrep / CodeQL / any SARIF producer) and/or local source repository directories",),
             recommended_options=("service", "repo_paths"),
             produces_node_types=("code_endpoint", "code_sink", "auth_middleware", "vulnerability"),
         ),

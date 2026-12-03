@@ -28,8 +28,6 @@ from typing import Any
 from wallfacer.models import VulnType
 
 __all__ = [
-    "AST_RULESET",
-    "AST_RULESET_VERSION",
     "AGENT_RULESET",
     "AGENT_RULESET_VERSION",
     "CWE_TO_VULN_TYPE",
@@ -38,12 +36,6 @@ __all__ = [
     "normalize_vuln_type",
     "vuln_type_from_cwes",
 ]
-
-AST_RULESET = "wallfacer-ast"
-"""Rule-set identifier for the built-in Python AST detectors."""
-
-AST_RULESET_VERSION = "v1"
-"""Version of the built-in Python AST detector rule set."""
 
 AGENT_RULESET = "wallfacer-code-audit"
 """Rule-set identifier for findings written by the LLM code-audit agent."""

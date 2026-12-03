@@ -142,11 +142,35 @@ class CollectorCoordinateTests(unittest.TestCase):
             root = Path(tmp)
             first = root / "orders-api"
             second = root / "diag-svc"
-            first.mkdir()
-            second.mkdir()
-            for repo in (first, second):
-                (repo / "app.py").write_text(
-                    "def handler():\n    import os\n    os.system(cmd)\n", encoding="utf-8"
+            (first / ".wallfacer" / "sarif").mkdir(parents=True)
+            (second / ".wallfacer" / "sarif").mkdir(parents=True)
+            for repo, rule in ((first, "sql-rule-one"), (second, "sql-rule-two")):
+                (repo / ".wallfacer" / "sarif" / "scan.sarif.json").write_text(
+                    json.dumps(
+                        {
+                            "runs": [
+                                {
+                                    "results": [
+                                        {
+                                            "ruleId": rule,
+                                            "message": {"text": "SQLi"},
+                                            "locations": [
+                                                {
+                                                    "physicalLocation": {
+                                                        "artifactLocation": {
+                                                            "uri": f"{repo.name}/app.py"
+                                                        },
+                                                        "region": {"startLine": 3},
+                                                    }
+                                                }
+                                            ],
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ),
+                    encoding="utf-8",
                 )
             nodes, _ = CodeCollector().collect(
                 self._config(root, root, [str(first), str(second)]), project_id="p"

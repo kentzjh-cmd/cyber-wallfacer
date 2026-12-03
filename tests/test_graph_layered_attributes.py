@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,14 +23,57 @@ from wallfacer.models import (
 from wallfacer.workspace.manager import LocalWorkspaceManager
 
 
-def _code_config(root: Path) -> DataSourceConfig:
+def _seed_sarif(repo: Path, line: int = 5) -> None:
+    """Drop a Semgrep-style SARIF finding into ``repo`` so the collector has a deterministic sink."""
+    sarif_dir = repo / ".wallfacer" / "sarif"
+    sarif_dir.mkdir(parents=True, exist_ok=True)
+    (sarif_dir / "semgrep.sarif.json").write_text(
+        json.dumps(
+            {
+                "runs": [
+                    {
+                        "tool": {
+                            "driver": {
+                                "name": "Semgrep OSS",
+                                "semanticVersion": "1.188.0",
+                                "rules": [
+                                    {
+                                        "id": "python.lang.security.audit.subprocess-shell-true",
+                                        "properties": {"tags": ["CWE-78: OS Command Injection"]},
+                                    }
+                                ],
+                            }
+                        },
+                        "results": [
+                            {
+                                "ruleId": "python.lang.security.audit.subprocess-shell-true",
+                                "message": {"text": "subprocess with shell=True"},
+                                "locations": [
+                                    {
+                                        "physicalLocation": {
+                                            "artifactLocation": {"uri": "orders-api/app.py"},
+                                            "region": {"startLine": line},
+                                        }
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _code_config(repo: Path) -> DataSourceConfig:
     return DataSourceConfig(
         source_id="code",
         layer=ControlLayer.CODE,
-        provider="python-ast",
+        provider="semgrep-sarif",
         mode="offline_snapshot",
-        location=str(root),
-        options={"repo_paths": [str(root)], "ast_scan": True},
+        location=str(repo),
+        options={"repo_paths": [str(repo)]},
     )
 
 
@@ -195,12 +239,14 @@ class ToolLayeringTests(unittest.TestCase):
     def test_agent_finding_survives_a_collector_resync(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root, graph, source = self._workspace(tmp)
-            nodes, _ = CodeCollector().collect(_code_config(root / "orders-api"), project_id="p")
+            repo = root / "orders-api"
+            _seed_sarif(repo)
+            nodes, _ = CodeCollector().collect(_code_config(repo), project_id="p")
             for node in nodes:
                 graph.upsert_node(node)
             sink = next(n for n in nodes if n.node_type == NodeType.CODE_SINK)
 
-            tool = RecordCodeFindingTool(graph, "p", root / "orders-api", RegexRedactor())
+            tool = RecordCodeFindingTool(graph, "p", repo, RegexRedactor())
             tool.execute(
                 {
                     "file_path": "app.py",
@@ -230,12 +276,14 @@ class ToolLayeringTests(unittest.TestCase):
     def test_review_verdict_is_written_as_an_explicit_suppression(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root, graph, source = self._workspace(tmp)
-            nodes, _ = CodeCollector().collect(_code_config(root / "orders-api"), project_id="p")
+            repo = root / "orders-api"
+            _seed_sarif(repo)
+            nodes, _ = CodeCollector().collect(_code_config(repo), project_id="p")
             for node in nodes:
                 graph.upsert_node(node)
             sink = next(n for n in nodes if n.node_type == NodeType.CODE_SINK)
 
-            review = ReviewAstFindingTool(graph, "p", root / "orders-api", RegexRedactor())
+            review = ReviewAstFindingTool(graph, "p", repo, RegexRedactor())
             review.execute(
                 {
                     "sink_id": sink.node_id,
@@ -262,11 +310,7 @@ class SnapshotFingerprintTests(unittest.TestCase):
             root = Path(tmp)
             repo = root / "orders-api"
             repo.mkdir(parents=True, exist_ok=True)
-            app = repo / "app.py"
-            app.write_text(
-                "import subprocess\n\n\ndef handler(cmd):\n    subprocess.run(cmd, shell=True)\n",
-                encoding="utf-8",
-            )
+            _seed_sarif(repo)
             manager = LocalWorkspaceManager()
             workspace = WorkspaceConfig(
                 project_id="p",
@@ -277,10 +321,10 @@ class SnapshotFingerprintTests(unittest.TestCase):
                     DataSourceConfig(
                         source_id="code",
                         layer=ControlLayer.CODE,
-                        provider="python-ast",
+                        provider="semgrep-sarif",
                         mode="offline_snapshot",
                         location=str(repo),
-                        options={"repo_paths": [str(repo)], "ast_scan": True},
+                        options={"repo_paths": [str(repo)]},
                     )
                 ],
             )
@@ -291,10 +335,7 @@ class SnapshotFingerprintTests(unittest.TestCase):
             self.assertTrue(sinks[0].attributes.get("snapshot_id"))
 
             # the finding is fixed: the next scan no longer reports it
-            app.write_text(
-                "def handler():\n    return {'ok': True}\n",
-                encoding="utf-8",
-            )
+            (repo / ".wallfacer" / "sarif" / "semgrep.sarif.json").unlink()
             manager.sync_sources(workspace, store=graph, persist=False)
             stale = [
                 n
