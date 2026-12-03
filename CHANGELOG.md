@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Declarative entity-alignment rule registry (`S2-4`)**: Refactored [`DeterministicEntityAligner.align`](src/wallfacer/graph/aligner.py) (from CC 191 down to CC 4; module max CC 18) into `AlignmentContext`, `AlignmentMatch`, `AlignmentRule`, and the 9-rule `DEFAULT_ALIGNMENT_RULES` registry with per-rule edge persistence, backed by [`tests/test_aligner_rules.py`](tests/test_aligner_rules.py) boundary, `orders-benchmark` 12-edge golden, and fixed-seed property tests.
+- **Explicit FSM for async collaboration coordinator (`S2-5`)**: Refactored [`AsyncCollaborationCoordinator.run`](src/wallfacer/deduction/collaboration.py) (from CC 78 down to CC 4; coordinator/session methods `<= 11`) into `CollaborationPhase`, `COLLABORATION_TRANSITIONS`, shared `_build_gate_from_observation`, and `_CoordinatorSession`, backed by [`tests/test_collaboration_fsm.py`](tests/test_collaboration_fsm.py) transition, monotonic gate-version, priority-pruning, and multi-thread/async interleaving invariant tests.
 
 ## [0.3.0] - 2026-12-03
 

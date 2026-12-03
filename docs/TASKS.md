@@ -1,7 +1,7 @@
 # 执行任务看板（Live Task Board）
 
-> 当前基线：`main` @ `50b7048`（2026-12-03，CI + Security 9/9 全绿）  
-> 当前聚焦：**Sprint 2 / M2（Issue `#9`）收尾 → Sprint 3 / M3（Issue `#10`）上下文精确对齐**  
+> 当前基线：`main` @ `16a8d7c` + `S2-5`（CI + Security 全绿）  
+> 当前聚焦：**Sprint 2 / M2（Issue `#9`）收官 → 启动 Sprint 3 / M3（Issue `#10`）上下文精确对齐**  
 > 真源分工：[docs/ITERATION_PLAN.md](ITERATION_PLAN.md) 承载战略原则、架构诊断与长期路线；本文档承载**日常可核对的实时任务进度、依赖与验收状态**。
 
 状态图例：`✅ Done`（已合入 `main`） · `🔜 Next`（下一优先） · `📋 Planned`（已排期） · `❄️ Frozen / Dropped`（明确冻结/放弃）
@@ -13,8 +13,8 @@
 | 里程碑 | 覆盖 Sprint | 目标版本 | GitHub Issue | 进度 | 状态 | 关键交付 / 出口判据 |
 | --- | --- | --- | --- | --- | --- | --- |
 | **M1 质量门禁与遥测底座** | Sprint 1 | `v0.3.0` | [#8](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/8) | `6 / 6` (`100%`) | `✅ Done` | PR [#12](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/12)（`a090d6a`）+ `815c787`；`mypy --strict` 0 error、`85%` 核心覆盖率棘轮、`lab/waf.py` 单测、Token/探测遥测 |
-| **M2 评测基准与精准热点重构** | Sprint 2 | `v0.3.1` | [#9](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/9) | `5 / 6` (`83%`) | `🚧 In Progress` | 已合入 PR [#13](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/13)、PR [#14](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/14) 与 `S2-4` 规则表化重构；仅剩 `S2-5` (`collaboration.run` 状态机拆解) |
-| **M3 静态审计 ↔ 运行时上下文精确对齐** | Sprint 3 | `v0.4.0` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `0 / 6` (`0%`) | `📋 Planned` | `VerificationContextCompiler` + Pre-flight 拦截 + 参数化探针，在 `≥2` 个 LLM 模型上跑赢 M2 基线 |
+| **M2 评测基准与精准热点重构** | Sprint 2 | `v0.3.1` | [#9](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/9) | `6 / 6` (`100%`) | `✅ Done` | 20 用例评测基线、正交遥测口径、`observability.py`、`make check` 与 `align` / `run` 两处 rank F 清零全部完成 |
+| **M3 静态审计 ↔ 运行时上下文精确对齐** | Sprint 3 | `v0.4.0` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `0 / 6` (`0%`) | `🔜 Next` | `VerificationContextCompiler` + Pre-flight 拦截 + 参数化探针，在 `≥2` 个 LLM 模型上跑赢 M2 基线 |
 | **M4 轻量化 Agent 入口闭环** | Sprint 4 | `v0.5.0` | [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) | `0 / 4` (`0%`) | `📋 Planned` | `gaps --json` + `discover --dry-run` + 零依赖 `wallfacer mcp` + `SKILL.md` + CI SARIF |
 
 ---
@@ -27,8 +27,8 @@
 | **S2-2** | `✅ Done` | P0 | 20 用例回归评测集（4 类场景） | S2-1 | `benchmarks/eval/cases.json` | 覆盖 TP(6)/TN(6)/WAF拦截(4)/漂移改写(4)，20/20 PASS | PR [#13](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/13) (`e9abfe8`) |
 | **S2-3** | `✅ Done` | P0 | 固化评测基线与 CI 回归检查 | S2-2 | `benchmarks/eval/baseline.json`、`docs/BENCHMARK.md`、`.github/workflows/ci.yml` | 固化基线 JSON、Markdown 报告与 `--fail-on-regression` CI 门禁 | PR [#13](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/13) (`e9abfe8`) |
 | **S2-3b** | `✅ Done` | P0 | 遥测语义修正、纯 stdlib 日志与发布收口 | S2-3 | `deduction/collaboration.py`、`observability.py`、`scripts/run_eval.py`、`Makefile`、`.github/workflows/release.yml`、`py.typed` | 拆清 `probes_sent`/`wasted_probes`/`unexecuted_probes` 与 `waf_blocked` 口径，重算基线；上线 `wallfacer.observability`；补 `make check`、`py.typed` 与 `SHA256SUMS`/provenance | PR [#14](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/14) (`50b7048`) |
-| **S2-4** | `✅ Done` | P0 | 精准重构 #1：`aligner.align` 规则表化 | S2-3b | `src/wallfacer/graph/aligner.py`、`tests/test_aligner_rules.py` | 抽出 `AlignmentRule` 与 `DEFAULT_ALIGNMENT_RULES` 9 条规则表；`align` 从 CC 191 降至 **CC 4**（全模块最高 CC 18，`< 25`）；补全规则边界用例、固定种子不变量与 `orders-benchmark` 12 条对齐边黄金回归；`run_eval` 零退化 | `refactor/sprint2-aligner-rules` (`S2-4`) |
-| **S2-5** | `🔜 Next` | P0 | 精准重构 #2：`collaboration.run` 状态机显式化 | S2-4 | `src/wallfacer/deduction/collaboration.py`、`tests/` | 抽出显式阶段枚举与转移表，`run`（当前 CC 78）降至 **CC < 25**；补并发交错与“过期观察不覆盖新观察 / 同优先级兄弟不误取消”表驱动不变量测试；基线零退化 | — |
+| **S2-4** | `✅ Done` | P0 | 精准重构 #1：`aligner.align` 规则表化 | S2-3b | `src/wallfacer/graph/aligner.py`、`tests/test_aligner_rules.py` | 抽出 `AlignmentRule` 与 `DEFAULT_ALIGNMENT_RULES` 9 条规则表；`align` 从 CC 191 降至 **CC 4**（全模块最高 CC 18，`< 25`）；补全规则边界用例、固定种子不变量与 `orders-benchmark` 12 条对齐边黄金回归；`run_eval` 零退化 | PR [#16](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/16) (`16a8d7c`) |
+| **S2-5** | `✅ Done` | P0 | 精准重构 #2：`collaboration.run` 状态机显式化 | S2-4 | `src/wallfacer/deduction/collaboration.py`、`tests/test_collaboration_fsm.py` | 抽出 `CollaborationPhase`、`COLLABORATION_TRANSITIONS` 转移表与 `_CoordinatorSession` 处理器；`run` 从 CC 78 降至 **CC 4**（会话处理器最高 CC 11，`< 25`）；补表驱动状态机/版本/优先级裁剪与并发交错不变量测试；`run_eval` 零退化 | `refactor/sprint2-collaboration-fsm` (`S2-5`) |
 
 **Sprint 2 出口检验命令**：
 ```bash
@@ -44,7 +44,7 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 
 | ID | 状态 | 优先级 | 任务 | 依赖 | 目标文件 | 验收标准 |
 | --- | --- | --- | --- | --- | --- | --- |
-| **S3-1** | `📋 Planned` | P0 | 修复协作阶段配置根断层 | S2-5 | `src/wallfacer/service/pipeline.py` (L205) | `collaborate()` 传入 `resolve_workspace_code_roots(ws) + resolve_workspace_config_roots(ws)` |
+| **S3-1** | `🔜 Next` | P0 | 修复协作阶段配置根断层 | S2-5 | `src/wallfacer/service/pipeline.py` (L205) | `collaborate()` 传入 `resolve_workspace_code_roots(ws) + resolve_workspace_config_roots(ws)` |
 | **S3-2** | `📋 Planned` | P0 | 实现确定性 `VerificationContextCompiler` | S3-1 | `src/wallfacer/deduction/context_compiler.py` | 零 LLM Token 沿 `AttackChain` 编译入口契约（rewrite/Method/参数位/鉴权）、防线画像（WAF/EDR 模式与规则特征）与 Sink 判据 |
 | **S3-3** | `📋 Planned` | P0 | `ThreatStrategistAgent` 首轮约束注入 | S3-2 | `src/wallfacer/deduction/collaboration.py`、`agentcore/strategist_tools.py` | `plan_initial()` / `react_to_observations()` 自动注入编译后的 `VerificationContext` |
 | **S3-4** | `📋 Planned` | P0 | `dispatch_verification_task` Pre-flight 约束校验 | S3-2 | `src/wallfacer/agentcore/strategist_tools.py`、`deduction/collaboration.py` | 入队前确定性拦截偏离路由表 / 非法 Method / 重复撞击已知阻断规则的请求并返回结构化原因 |
