@@ -107,6 +107,41 @@ class EdgeOrigin(str, Enum):
     MANUAL_OVERRIDE = "manual_override"
 
 
+class VulnType(str, Enum):
+    """Controlled vocabulary for code-level vulnerability classes.
+
+    Every code finding carries a canonical class drawn from this vocabulary so
+    that metrics, WAF rule matching, and sandbox payload selection all reason
+    about the same identifiers. The original, unnormalised label is always kept
+    alongside it in the ``vuln_type_raw`` attribute.
+    """
+
+    SQLI = "SQLi"
+    CMD_INJECTION = "CMD_INJECTION"
+    PATH_TRAVERSAL = "PATH_TRAVERSAL"
+    CODE_EXEC = "CODE_EXEC"
+    SSRF = "SSRF"
+    XSS = "XSS"
+    SSTI = "SSTI"
+    XXE = "XXE"
+    DESERIALIZATION = "DESERIALIZATION"
+    OPEN_REDIRECT = "OPEN_REDIRECT"
+    UNKNOWN = "UNKNOWN"
+
+
+class AttrLayer(str, Enum):
+    """Provenance layer that owns a node attribute.
+
+    Attribute ownership decides who may overwrite what: a deterministic
+    re-scan may only refresh the facts it owns, while an LLM review or a
+    human verdict keeps its own conclusions even after the scanner re-runs.
+    """
+
+    DETERMINISTIC = "deterministic"
+    AGENT = "agent"
+    MANUAL = "manual"
+
+
 class VerificationLevel(str, Enum):
     """Confidence tier of a gate verdict or attack-chain conclusion."""
 
@@ -292,6 +327,10 @@ class SecurityNode:
     name: str
     attributes: dict[str, Any] = field(default_factory=dict)
     project_id: str = "default"
+    attr_owners: dict[str, str] = field(default_factory=dict)
+    """Per-attribute provenance layer (see :class:`AttrLayer`)."""
+    evidence: tuple[Evidence, ...] = ()
+    """Node-level evidence; multiple sources may contribute to the same node."""
 
 
 @dataclass(frozen=True, slots=True)

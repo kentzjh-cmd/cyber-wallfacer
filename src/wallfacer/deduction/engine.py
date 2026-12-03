@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from wallfacer.agentcore import enforce_verdict_evidence
 from wallfacer.graph import GraphStore
+from wallfacer.graph.attributes import is_suppressed
 from wallfacer.models import (
     AttackChain,
     ControlGate,
@@ -89,7 +90,7 @@ class WallbreakerDeductionEngine:
             (
                 n
                 for n in store.list_nodes(project_id=project_id)
-                if n.node_type == NodeType.CODE_SINK and not n.attributes.get("false_positive")
+                if n.node_type == NodeType.CODE_SINK and not is_suppressed(n)
             ),
             key=lambda n: n.node_id,
         )
@@ -107,6 +108,9 @@ class WallbreakerDeductionEngine:
         """Trace and prioritize chains from ``anchor_node_id`` evaluating P1->P2->P3 gates."""
         anchor = store.get_node(anchor_node_id, project_id=project_id)
         if anchor is None:
+            return []
+        if anchor.node_type == NodeType.CODE_SINK and is_suppressed(anchor):
+            # An explicitly dismissed finding must not enter the kill chain.
             return []
 
         blast_nodes = self._collect_blast_radius(store, anchor_node_id, project_id)

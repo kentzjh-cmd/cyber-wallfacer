@@ -19,6 +19,7 @@ from wallfacer.agentcore import (
     build_code_audit_tools,
 )
 from wallfacer.graph import GraphStore
+from wallfacer.graph.attributes import is_suppressed
 from wallfacer.models import ControlLayer, NodeType, RelationType, SecurityNode, WorkspaceConfig
 
 _CODE_AUDIT_SYSTEM_PROMPT = (
@@ -150,7 +151,7 @@ class CodeAuditAgent:
                 "detector": n.attributes.get("detector", ""),
             }
             for n in sorted(nodes, key=lambda x: x.node_id)
-            if n.node_type == NodeType.CODE_SINK and not n.attributes.get("false_positive")
+            if n.node_type == NodeType.CODE_SINK and not is_suppressed(n)
         ]
 
         agent_runs: dict[str, AgentRunResult] = {}
@@ -212,7 +213,7 @@ class CodeAuditAgent:
         final_sinks = [n for n in final_nodes if n.node_type == NodeType.CODE_SINK]
         after_sink_ids = {n.node_id for n in final_sinks}
         discovered_sink_ids = tuple(sorted(after_sink_ids - before_sink_ids))
-        suppressed_sink_count = sum(1 for n in final_sinks if n.attributes.get("false_positive"))
+        suppressed_sink_count = sum(1 for n in final_sinks if is_suppressed(n))
         active_sink_count = len(after_sink_ids) - suppressed_sink_count
 
         linked_call_edges = 0

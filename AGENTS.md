@@ -83,11 +83,15 @@ When designing, implementing, or running agents in this repository:
 ├── src/wallfacer/
 │   ├── __init__.py
 │   ├── models.py                   # Zero-dependency core domain models & enums
+│   ├── paths.py                    # Canonical `{repo_id}/{rel_path}` source coordinates & finding identity
+│   ├── vulns.py                    # Controlled vulnerability vocabulary, CWE-first classification & rule-set versioning
+│   ├── paths.py                    # Canonical source coordinates ({repo_id}/{rel_path}) & finding fingerprints
 │   ├── workspace/                  # Project workspace manifest, credential isolation, & sync
 │   ├── collectors/                 # Dual-mode read-only collectors (code, host/baseline, EDR, cloud, WAF)
 │   │   ├── code_ts.py              # Zero-dependency Express/TypeScript route & handler extraction
 │   │   └── live/                   # Read-only SafeLine CE & Wazuh control-plane adapters
 │   ├── graph/                      # GraphStore protocol, Neo4j adapter, InMemory SecurityGraph, & alignment
+│   │   └── attributes.py           # Layer-aware attribute ownership & node-level evidence merge policy
 │   ├── agentcore/                  # ARTEX-inspired lightweight kernel (Redactor, budget, evidence guardrails)
 │   ├── deduction/                  # Wallbreaker P1->P2->P3 Cyber Kill Chain reverse-deduction engine
 │   ├── sandbox/                    # Isolated dual-container verification sandbox (WAF + Target App + Canary)
@@ -102,6 +106,13 @@ When designing, implementing, or running agents in this repository:
 │   │   └── assets/                 # Compose files & built-in templates shipped with the wheel
 │   ├── cli/                        # Modular CLI commands sharing WorkspaceManager service layer
 │   └── web/                        # Localhost (127.0.0.1) Project Workspace workbench API & UI
+├── scripts/                         # Developer tooling (eval runners, corpus materialisers)
+│   ├── run_eval.py                 # Chain-level quantitative regression runner (wallfacer-core-eval-v1)
+│   ├── eval_phase0.py              # Phase 0 static-audit evaluator (wallfacer-phase0-sast-v1)
+│   └── fetch_owasp_benchmark.py    # Materialise the pinned OWASP Benchmark corpus (no vendored source)
+├── benchmarks/
+│   ├── eval/                       # Chain-level suite + baseline (wallfacer-core-eval-v1)
+│   └── phase0/                     # Phase 0 baseline on OWASP Benchmark (wallfacer-phase0-sast-v1)
 └── tests/                          # Unit, architecture guard, tabletop, web, CLI, live-lab, & Neo4j CI tests
 ```
 
@@ -131,6 +142,7 @@ When designing, implementing, or running agents in this repository:
   - Secrets never appear in a template: a component declares `secret_env_keys` and the builder resolves the values from the workspace `.env.local` into a `0600` env file.
 - **Live Lab (`dev/`)**: The `dev/` directory is a local-only lab (KVM target, SafeLine CE, Wazuh, dedicated Neo4j). It is excluded from the wheel, every listener binds to `127.0.0.1` or the docker bridge gateway, and runtime state (`dev/.lab/`) plus vendored target checkouts MUST stay out of version control.
 - **Testing**: Every parser, graph alignment rule, guardrail, and Kill Chain pruning rule must have unit tests in `tests/`.
+- **Phase 0 measurement discipline**: The deterministic static audit MUST be measured against a real corpus with ground truth (OWASP Benchmark, pinned commit, **never vendored** because it is GPL-3.0) before any detection rule changes land. `make phase0-eval` is a **ratchet**: a metric may improve silently, but a regression fails CI and must be justified in Issue `#18` before the baseline is refreshed.
 
 ---
 

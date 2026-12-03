@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -83,6 +84,24 @@ jobs:
 
       - name: Run quantitative eval benchmark regression check
         run: PYTHONPATH=src python3 scripts/run_eval.py --baseline benchmarks/eval/baseline.json --fail-on-regression
+
+      - name: Fetch OWASP Benchmark corpus for Phase 0 evaluation
+        if: matrix.python-version == '3.12'
+        run: python3 scripts/fetch_owasp_benchmark.py --cache-dir .cache/owasp-benchmark
+
+      - name: Install Semgrep (Phase 0 detection engine)
+        if: matrix.python-version == '3.12'
+        run: pipx install semgrep
+
+      - name: Run Phase 0 static audit regression check
+        # Detection is outsourced to Semgrep; wallfacer ingests its SARIF.
+        # The gate runs on 3.12 only (see fetch step above for the PEP 701 note).
+        if: matrix.python-version == '3.12'
+        run: |
+          PYTHONPATH=src python3 scripts/eval_phase0.py \
+            --cache-dir .cache/owasp-benchmark \
+            --baseline benchmarks/phase0/baseline.json \
+            --fail-on-regression
 
   neo4j-integration:
     name: Neo4j 5 Community Integration

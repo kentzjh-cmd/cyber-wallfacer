@@ -176,7 +176,7 @@ class ConfigReconAndAgentTests(unittest.TestCase):
             self.assertEqual(res["skipped_large_files"], 1)
             self.assertTrue(session.has_inspected(root / "k8s.yaml"))
             self.assertTrue(session.has_inspected(root / "terraform" / "main.tf"))
-            tf_match = next(m for m in res["matches"] if m["path"] == "terraform/main.tf")
+            tf_match = next(m for m in res["matches"] if m["path"].endswith("terraform/main.tf"))
             self.assertNotIn("AKIAIOSFODNN7EXAMPLE", tf_match["snippet"])
             self.assertIn("[REDACTED_AWS_ACCESS_KEY]", tf_match["snippet"])
 
@@ -355,7 +355,7 @@ class ConfigReconAndAgentTests(unittest.TestCase):
                     NodeType.EDR_POLICY,
                     ControlLayer.EDR,
                     "ProdPolicy",
-                    {"policy_mode": "detect_only", "file": "edr.json", "line": 2},
+                    {"policy_mode": "detect_only", "file": f"{root.name}/edr.json", "line": 2},
                     "p",
                 )
             )

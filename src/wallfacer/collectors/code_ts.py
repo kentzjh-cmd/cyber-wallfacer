@@ -32,6 +32,7 @@ from wallfacer.models import (
     SecurityEdge,
     SecurityNode,
 )
+from wallfacer.paths import files_match
 
 _ROUTE_RE = re.compile(
     r"(?P<obj>\b(?:app|router|api)\b)\s*\.\s*"
@@ -68,10 +69,8 @@ def _normalize_path(path: str) -> str:
 
 
 def _paths_match(candidate: str, target: str) -> bool:
-    """Return whether two source paths point at the same file."""
-    left = _normalize_path(candidate)
-    right = _normalize_path(target)
-    return left == right or left.endswith("/" + right) or right.endswith("/" + left)
+    """Return whether two source paths point at the same canonical coordinate."""
+    return files_match(candidate, target)
 
 
 @dataclass(frozen=True)

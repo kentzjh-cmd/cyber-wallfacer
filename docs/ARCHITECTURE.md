@@ -97,6 +97,77 @@ flowchart TD
 | `edr` | `EDR_AGENT`, `EDR_POLICY` | `agent_status`, `version`, `policy_mode` (`block`/`detect_only`/`disabled`) |
 | `cloud` / `identity` | `NETWORK_ENTRY`, `INGRESS_ROUTE`, `CLOUD_RESOURCE`, `IAM_ROLE`, `CROWN_JEWEL` | `cidr`, `port`, `public_exposed`, `deployment_kind` (`managed_lb`/`self_hosted_proxy`/`k8s_ingress`), `network_scope`, `upstream_targets`, `role_arn`, `permissions`, `sensitivity` |
 
+### 4.1.1 Phase 0 规范源码坐标（`paths.py`）
+
+Phase 0 的两块审查（确定性静态审查 / LLM 分析审查）会把**不同来源**的结论写回同一张图：SARIF 结果、AST 命中、Agent 复核。因此所有指向源码文件的引用必须落在**同一个坐标系**内，否则同一个缺陷会被重复计数、或完全对不上。
+
+规范形式（[`src/wallfacer/paths.py`](../src/wallfacer/paths.py)）：
+
+```text
+{repo_id}/{rel_path}          # repo_id = 仓库根目录名；rel_path = 相对该根的 POSIX 路径
+```
+
+| 原语 | 职责 |
+| :--- | :--- |
+| `normalize_rel_path` | 剥离 `file://` / `./` 前缀、统一 `\\` → `/` |
+| `canonical_path` | 由 `repo_id` + 相对路径拼装规范坐标 |
+| `canonicalize_uri` | 把扫描器 artifact URI 映射进规范空间（已规范则保留；单仓库则加前缀；多仓库时以 `repo_id` 路径段锚定，**绝不猜测**） |
+| `files_match` | **严格相等**比较（旧实现是后缀匹配，会让 `a/app.py` 命中 `app.py`，导致跨仓库串扰） |
+| `finding_fingerprint` | 位置指纹 `sha1(canonical_file|start_line|end_line)[:16]`，与来源无关 |
+| `sink_node_id` | `sink:{finding_key}:{vuln_type}`，使 SARIF / AST / Agent 三条线的同一位置收敛为同一节点 |
+
+配套约束：
+- **Agent 工具与采集器必须用同一套坐标**：`agentcore/code_tools.py` 的 `_display_path` 恒定输出规范坐标；`_iter_confined_files` 按**最具体的根**遍历，因此嵌套在 workspace 下的仓库文件归属于仓库根而非 workspace 根。
+- **属性写入方向不对称**：采集器写节点属性是全量替换，Agent 工具写节点属性是增量合并（`{**base_attrs, ...}`）。二者的差异由 Issue `#18` 的 L4 层（属性分层写入）收口。
+
+### 4.1.2 Phase 0 漏洞词表与规则集版本（`vulns.py`）
+
+Phase 0 要回答的问题只有一个：**这条结论属于哪一类弱点？** 自由格式标签（`python.lang.security.audit.templates-injection`、`RCE`、`"path traversal"`）无法度量，也无法让 WAF 规则匹配与沙箱载荷选择对齐。因此所有代码类结论都归一到受控词表 [`src/wallfacer/vulns.py`](../src/wallfacer/vulns.py) / `models.VulnType`：
+
+```text
+SQLi | CMD_INJECTION | PATH_TRAVERSAL | CODE_EXEC | SSRF | XSS | SSTI | XXE
+DESERIALIZATION | OPEN_REDIRECT | UNKNOWN
+```
+
+| 原语 | 职责 |
+| :--- | :--- |
+| `extract_cwes` | 从 `properties.cwe`（`[95]` 或 `["CWE-95"]`）、`properties.tags`（`"CWE-95: ..."`）等形态中提取 `CWE-<n>` |
+| `vuln_type_from_cwes` | **CWE → 类**权威映射（`CWE-95` → `CODE_EXEC`，`CWE-1336` → `SSTI`） |
+| `normalize_vuln_type` | 任意标签 → 词表；无法识别时返回 `UNKNOWN`（**绝不冒充**某个真实类别） |
+| `classify_vuln_type` | 分层分类：**CWE → 显式标签 → rule_id / message 词序列**，返回 `(类别, 原始标签)` |
+
+配套约束：
+- **双字段、不丢信息**：节点属性 `vuln_type` 恒为词表类别，原始标签保留在 `vuln_type_raw`；`UNKNOWN` 意味着“当前词表不覆盖该类”，而不是“没有漏洞”。
+- **文本启发式必须按词序列匹配**，不得用裸子串：`rce` 会命中 `source`（硬编码凭据 → 误判为代码执行）。真实 Semgrep 规则集上验证过这一点。
+- **规则集必须版本化**：每个结论都带 `ruleset` / `ruleset_version`（SARIF 取 `tool.driver.name` + `semanticVersion`，如 `Semgrep OSS / 1.188.0`；Agent 取 `wallfacer-code-audit` / `v1`），指标才能归因到具体规则集版本。
+- **检测外包给开源引擎**：sink 检测由外部 SAST（Semgrep / CodeQL，任何 SARIF 生产者）承担，wallfacer 自身只做 SARIF 归一化 + 路由/鉴权/调用图结构分析——自研检测规则在单一语料上必然过拟合，已被移除。
+- **词表覆盖率是 Phase 0 指标**：`scripts/eval_phase0.py` 报告 `vocabulary_coverage` 并纳入基线棘轮，分类能力的退化会被 CI 拦住。
+
+---
+
+### 4.1.3 Phase 0 分层属性写入与节点级证据（`graph/attributes.py`）
+
+Phase 0 的两块审查写回同一张图：**确定性扫描**会反复重跑，而 **Agent 复核**与**人工裁定**是稀疏事件。如果扫描器的写回是“整块替换”，一次 `source sync` 就会抹掉复核结论（`review_status` / `false_positive` / `exploit_hypothesis`），反之如果完全不替换，过期事实又会永远残留。因此属性写入按**归属层**划分（[`src/wallfacer/graph/attributes.py`](../src/wallfacer/graph/attributes.py)）：
+
+| 层 | 写入方 | 语义 |
+| :--- | :--- | :--- |
+| `deterministic` | 采集器（SARIF / AST） | 扫描事实，可被下一次扫描刷新 |
+| `agent` | `agentcore/code_tools.py` | 复核结论、假设、摘要、证据 |
+| `manual` | 人工裁定 | 人工优先结论 |
+
+| 原语 | 职责 |
+| :--- | :--- |
+| `merge_attributes` | **归属感知**合并：写入方只能改写自己拥有的键；他人拥有的键原样保留 |
+| `merge_evidence` | 证据**累加**（按 source/location/summary 去重），同一 sink 可同时展示 SARIF / AST / Agent 三类证据 |
+| `is_suppressed` | 显式抑制信号（`suppressed`，兼容旧 `false_positive`），被抑制的 sink 不进入攻击链 |
+| `resolve_owners` | 为未显式声明归属的键补齐默认归属 |
+
+配套约束：
+- **节点也带证据**：`SecurityNode.evidence` 与 `attr_owners` 一并持久化（Neo4j 为 `evidence_json` / `attr_owners_json`），图写入前先读回旧值再合并。
+- **Agent 不覆盖扫描器的话**：`record_code_finding` 把自己的结论写进 `agent_summary`，而 `message` / `vuln_type` 等扫描器字段保持原样。
+- **快照指纹**：每次 `source sync` 计算一个 `snapshot_id` 并盖在被写入的节点上；同层中不再被新快照报告的节点会被标记 `stale_snapshot`（**标记而非删除**，避免误删人工节点）。
+- **判定词表与属性层正交**：`vuln_type` 是**类别**，`vuln_type_raw` 是**原始标签**，两者都随节点持久化。
+
 ---
 
 ### 4.4 多云/混合环境连接器架构与用户声明式串联（`collectors/` + `workspace/`）

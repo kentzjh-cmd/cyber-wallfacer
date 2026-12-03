@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from wallfacer.graph.attributes import DEFAULT_LAYER, merge_attributes
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -30,6 +31,42 @@ from wallfacer.models import (
 
 _ALLOWED_NODE_LABELS: frozenset[str] = frozenset(nt.name for nt in NodeType)
 _ALLOWED_REL_TYPES: frozenset[str] = frozenset(rt.value for rt in RelationType)
+
+
+def _evidence_to_dict(item: Evidence) -> dict[str, Any]:
+    """Convert an evidence item into its persisted JSON representation."""
+    return {
+        "source": str(item.source),
+        "location": str(item.location),
+        "summary": str(item.summary),
+        "raw_ref": item.raw_ref,
+    }
+
+
+def _load_json_object(raw: Any) -> dict[str, Any]:
+    """Decode a persisted JSON object, tolerating missing or malformed payloads."""
+    if isinstance(raw, dict):
+        return dict(raw)
+    if not raw:
+        return {}
+    try:
+        decoded = json.loads(str(raw))
+    except (TypeError, ValueError):
+        return {}
+    return dict(decoded) if isinstance(decoded, dict) else {}
+
+
+def _load_json_list(raw: Any) -> list[dict[str, Any]]:
+    """Decode a persisted JSON array of objects, tolerating missing or malformed payloads."""
+    if isinstance(raw, list):
+        return [dict(item) for item in raw if isinstance(item, dict)]
+    if not raw:
+        return []
+    try:
+        decoded = json.loads(str(raw))
+    except (TypeError, ValueError):
+        return []
+    return [dict(item) for item in decoded if isinstance(item, dict)] if isinstance(decoded, list) else []
 
 
 @dataclass(frozen=True, slots=True)
@@ -360,15 +397,81 @@ class Neo4jGraphStore:
             "FOR (c:AttackChain) ON (c.project_id, c.chain_id)"
         )
 
+    def _load_existing_nodes(self, scoped_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """Load the persisted attribute, owner, and evidence payloads for the given nodes."""
+        if not scoped_ids:
+            return {}
+        rows = self._run(
+            "UNWIND $scoped_ids AS sid "
+            "MATCH (n:SecurityNode {scoped_id: sid}) "
+            "RETURN n.scoped_id AS scoped_id, n.attributes_json AS attributes_json, "
+            "n.attr_owners_json AS attr_owners_json, n.evidence_json AS evidence_json",
+            scoped_ids=list(scoped_ids),
+        )
+        existing: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            existing[str(row.get("scoped_id"))] = {
+                "attributes": _load_json_object(row.get("attributes_json")),
+                "attr_owners": _load_json_object(row.get("attr_owners_json")),
+                "evidence": _load_json_list(row.get("evidence_json")),
+            }
+        return existing
+
+    def _merge_node_payloads(
+        self,
+        node: SecurityNode,
+        existing: dict[str, Any] | None,
+    ) -> tuple[dict[str, Any], dict[str, str], list[dict[str, Any]]]:
+        """Merge an incoming node with its persisted counterpart, respecting ownership."""
+        if existing is None:
+            attributes = dict(node.attributes)
+            owners = dict(node.attr_owners)
+            for key in attributes:
+                owners.setdefault(key, DEFAULT_LAYER)
+            evidence = [_evidence_to_dict(item) for item in node.evidence]
+            return attributes, owners, evidence
+        attributes, owners = merge_attributes(
+            existing.get("attributes", {}),
+            existing.get("attr_owners", {}),
+            node.attributes,
+            node.attr_owners,
+        )
+        incoming_evidence = [_evidence_to_dict(item) for item in node.evidence]
+        merged_evidence = [
+            {
+                "source": str(item.get("source", "")),
+                "location": str(item.get("location", "")),
+                "summary": str(item.get("summary", "")),
+            }
+            for item in (*existing.get("evidence", []), *incoming_evidence)
+        ]
+        deduped: list[dict[str, Any]] = []
+        seen: set[tuple[str, str, str]] = set()
+        for item in merged_evidence:
+            evidence_key = (item["source"], item["location"], item["summary"])
+            if evidence_key in seen:
+                continue
+            seen.add(evidence_key)
+            deduped.append(item)
+        return attributes, owners, deduped
+
     def upsert_node(self, node: SecurityNode) -> None:
-        """Insert or update a security node scoped by ``node.project_id``."""
+        """Insert or update a security node scoped by ``node.project_id``.
+
+        The write is **layer aware**: attributes owned by another provenance
+        layer (an LLM review, a human verdict) survive a deterministic re-scan,
+        and node-level evidence accumulates instead of being replaced.
+        """
         label = _validate_node_label(node.node_type)
         scoped_id = f"{node.project_id}:{node.node_id}"
+        existing = self._load_existing_nodes([scoped_id]).get(scoped_id)
+        attributes, owners, evidence = self._merge_node_payloads(node, existing)
         query = (
             "MERGE (n:SecurityNode {scoped_id: $scoped_id}) "
             f"SET n:{label}, n.project_id = $project_id, n.node_id = $node_id, "
             "n.name = $name, n.node_type = $node_type, n.layer = $layer, "
-            "n.attributes_json = $attributes_json"
+            "n.attributes_json = $attributes_json, n.attr_owners_json = $attr_owners_json, "
+            "n.evidence_json = $evidence_json"
         )
         self._run(
             query,
@@ -378,25 +481,35 @@ class Neo4jGraphStore:
             name=node.name,
             node_type=node.node_type.value,
             layer=node.layer.value,
-            attributes_json=json.dumps(node.attributes, ensure_ascii=False),
+            attributes_json=json.dumps(attributes, ensure_ascii=False),
+            attr_owners_json=json.dumps(owners, ensure_ascii=False),
+            evidence_json=json.dumps(evidence, ensure_ascii=False),
         )
 
     def upsert_nodes_batch(self, nodes: Sequence[SecurityNode]) -> int:
         """Bulk-upsert security nodes grouped by label using parameterized ``UNWIND``."""
         if not nodes:
             return 0
+        scoped_ids = [f"{node.project_id}:{node.node_id}" for node in nodes]
+        existing_nodes = self._load_existing_nodes(scoped_ids)
         grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for node in nodes:
             label = _validate_node_label(node.node_type)
+            scoped_id = f"{node.project_id}:{node.node_id}"
+            attributes, owners, evidence = self._merge_node_payloads(
+                node, existing_nodes.get(scoped_id)
+            )
             grouped[label].append(
                 {
-                    "scoped_id": f"{node.project_id}:{node.node_id}",
+                    "scoped_id": scoped_id,
                     "project_id": node.project_id,
                     "node_id": node.node_id,
                     "name": node.name,
                     "node_type": node.node_type.value,
                     "layer": node.layer.value,
-                    "attributes_json": json.dumps(node.attributes, ensure_ascii=False),
+                    "attributes_json": json.dumps(attributes, ensure_ascii=False),
+                    "attr_owners_json": json.dumps(owners, ensure_ascii=False),
+                    "evidence_json": json.dumps(evidence, ensure_ascii=False),
                 }
             )
         for label, rows in grouped.items():
@@ -409,7 +522,9 @@ class Neo4jGraphStore:
                 "n.name = row.name, "
                 "n.node_type = row.node_type, "
                 "n.layer = row.layer, "
-                "n.attributes_json = row.attributes_json"
+                "n.attributes_json = row.attributes_json, "
+                "n.attr_owners_json = row.attr_owners_json, "
+                "n.evidence_json = row.evidence_json"
             )
             self._run(query, rows=rows)
         return len(nodes)

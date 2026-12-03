@@ -16,6 +16,7 @@
 | **M2 评测基准与精准热点重构** | Sprint 2 | `v0.3.1` | [#9](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/9) | `6 / 6` (`100%`) | `✅ Done` | 20 用例评测基线、正交遥测口径、`observability.py`、`make check` 与 `align` / `run` 两处 rank F 清零全部完成 |
 | **M3 静态审计 ↔ 运行时上下文精确对齐** | Sprint 3 | `v0.4.0` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `0 / 6` (`0%`) | `🔜 Next` | `VerificationContextCompiler` + Pre-flight 拦截 + 参数化探针，在 `≥2` 个 LLM 模型上跑赢 M2 基线 |
 | **M4 轻量化 Agent 入口闭环** | Sprint 4 | `v0.5.0` | [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) | `0 / 4` (`0%`) | `📋 Planned` | `gaps --json` + `discover --dry-run` + 零依赖 `wallfacer mcp` + `SKILL.md` + CI SARIF |
+| **P0 Phase 0 静态审查双块稳固** | Phase 0 Track | `v0.3.2` | [#18](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/18) | `7 / 10` (`70%`) | `🚧 In Progress` | OWASP Benchmark 度量基线 + 坐标/身份统一（L1）+ 解析失败可观测性 + 漏洞词表与 CWE 优先分类（L2）+ 分层属性写入与节点级证据（L4）已落地；精确率（污点源，L3）、LLM 块契约（L5）、端到端验收（L6）待做 |
 
 ---
 
@@ -38,9 +39,30 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 
 ---
 
-## 3. 计划中任务（Sprint 3 & Sprint 4）
+## 3. Phase 0 静态审查双块稳固（Issue `#18`）
 
-### 3.1 Sprint 3 / M3（Issue `#10`）— 静态审计与运行时上下文精确对齐（`v0.4.0`）
+> 背景：Phase 0（确定性静态审查 + LLM 分析审查）**从未在真实源码上跑过完整流程**；仅在合成样例 `examples/orders-benchmark`（3 端点 / 2 规则）上验证过。  
+> 本轨道以 **OWASP Benchmark**（官方 ground truth）建立度量基线，再按 L0→L6 逐层稳固。  
+> 基线报告：[`docs/BENCHMARK.md`](BENCHMARK.md) 的 `wallfacer-phase0-sast-v1` 章节；基线数字：[`benchmarks/phase0/baseline.json`](../benchmarks/phase0/baseline.json)。
+
+| ID | 状态 | 优先级 | 任务 | 依赖 | 目标文件 | 验收标准 | 交付记录 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **P0-1** | `✅ Done` | P0 | 引入 OWASP Benchmark 固定 commit 固化件（不 vendor GPL 源码，仅派生标注） | — | `scripts/fetch_owasp_benchmark.py` | 1 230 用例物化成功，产出 `annotations.jsonl` + `manifest.json`；缓存不入库 | 本分支 |
+| **P0-2** | `✅ Done` | P0 | Phase 0 量化评测运行器（分类 P/R/F1 + 耗时 + 幂等性） | P0-1 | `scripts/eval_phase0.py` | 在 311 个 in-scope 用例上输出分类指标与总体指标，幂等检查通过 | 本分支 |
+| **P0-3** | `✅ Done` | P0 | 基线入库 + CI 回归门禁（棘轮） | P0-2 | `benchmarks/phase0/baseline.json`、`docs/BENCHMARK.md`、`.github/workflows/ci.yml`、`Makefile` | 基线：**P=0.4247 R=0.6529 F1=0.5147**；CI 检出任何指标退化即失败 | 本分支 |
+| **P0-4** | `✅ Done` | P0 | L1 坐标与身份统一（`{repo_id}/{rel_path}` + 指纹化 node_id + 严格匹配） | P0-2 | `src/wallfacer/paths.py`、`collectors/code.py`、`collectors/code_ts.py`、`agentcore/code_tools.py`、`tests/test_paths_coordinates.py` | 跨仓库同名文件不再串扰；SARIF↔AST 同一位置只产 1 个 sink；Phase 0 指标零退化 | 本分支 |
+| **P0-4b** | `✅ Done` | P0 | 解析失败可观测性（不再静默跳过无法解析的文件） | P0-4 | `collectors/code.py`、`scripts/eval_phase0.py` | `CodeCollector.unparsed_files` + 基线含 `unparsed_file_count`；CI 首次运行即靠此发现 3.10/3.11 盲区 | 本分支 |
+| **P0-5** | `✅ Done` | P0 | L2 词表与规则：`VulnType` 枚举 + CWE 优先映射 + 规则集版本化 | P0-4 | `src/wallfacer/vulns.py`、`src/wallfacer/models.py`、`collectors/code.py`、`agentcore/code_tools.py`、`tests/test_vuln_vocabulary.py` | `vuln_type` 100% 落在受控词表内；`CWE-95` / `CWE-1336` 不再退化为 rule_id 字符串；真实 Semgrep 规则集上 `rce`⊂`source` 误判已消除 | 本分支 |
+| **P0-6** | `✅ Done` | P1 | L4 证据与写入语义：属性分层写入 + 节点级 evidence + FP 显式 `suppressed` + 快照指纹 | P0-5 | `graph/attributes.py`、`graph/__init__.py`、`graph/neo4j_store.py`、`agentcore/code_tools.py`、`workspace/manager.py`、`tests/test_graph_layered_attributes.py` | `source sync` 不再抹掉 Agent 复核结论；一个 sink 可同时展示多来源证据；被抑制的 sink 不再进入攻击链；快照指纹标记已消失的结论 | 本分支 |
+| **P0-7** | `🔜 Next` | P1 | L3 精确率：污点源约束（参数/体/头/query 可追溯才报） | P0-6 | `collectors/code.py` | in-scope 精确率 ≥ 0.6（当前 0.4247）；FP 降级为 `needs_review` | — |
+| **P0-8** | `📋 Planned` | P1 | L5 LLM 块契约：入口多样化 + 空转不发请求 + 写回证据校验 + 读过的严格定义 | P0-6 | `deduction/code_audit.py`、`agentcore/code_tools.py` | 无 endpoint 的仓库不再空转烧 Token；写回必须带机器可验 `evidence_refs` | — |
+| **P0-9** | `📋 Planned` | P2 | L6 端到端验收：真实项目链质量指标 + CI 门禁收紧 | P0-7, P0-8 | `docs/BENCHMARK.md`、`.github/workflows/ci.yml` | 噪声链比例 / 闸门正确率 / 复现率入基线 | — |
+
+---
+
+## 4. 计划中任务（Sprint 3 & Sprint 4）
+
+### 4.1 Sprint 3 / M3（Issue `#10`）— 静态审计与运行时上下文精确对齐（`v0.4.0`）
 
 | ID | 状态 | 优先级 | 任务 | 依赖 | 目标文件 | 验收标准 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -51,7 +73,7 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 | **S3-5** | `📋 Planned` | P1 | `LiveHttpSandbox` 参数化受控探针合成 + Live 只读契约单测 | S3-2 | `src/wallfacer/sandbox/live.py`、`tests/` | 严守 loopback/RFC1918 与无破坏性 canary，支持从 `VerificationContext` 合成探针；补 `collectors/live/{safeline,wazuh}.py` 只读契约单测 |
 | **S3-6** | `📋 Planned` | P0 | 多模型评测对比与基线刷新 | S3-3..S3-5 | `docs/BENCHMARK.md`、`benchmarks/eval/` | 在评测集（至少 `≥2` 个不同 LLM 模型）验证 FPR、无效探测率与单次 Token/轮次均优于 M2 基线 |
 
-### 3.2 Sprint 4 / M4（Issue `#11`）— 轻量化 Agent 入口暴露（`v0.5.0`）
+### 4.2 Sprint 4 / M4（Issue `#11`）— 轻量化 Agent 入口暴露（`v0.5.0`）
 
 | ID | 状态 | 优先级 | 任务 | 依赖 | 目标文件 | 验收标准 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -62,7 +84,7 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 
 ---
 
-## 4. 已完成归档（Sprint 1 / M1 — Issue `#8`）
+## 5. 已完成归档（Sprint 1 / M1 — Issue `#8`）
 
 | ID | 状态 | 任务 | 交付记录 |
 | --- | --- | --- | --- |
@@ -75,7 +97,7 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 
 ---
 
-## 5. 明确冻结与放弃清单（严禁回流范围）
+## 6. 明确冻结与放弃清单（严禁回流范围）
 
 | 类别 | 范围 | 处置结论 | 原因 |
 | --- | --- | --- | --- |
@@ -85,7 +107,7 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 
 ---
 
-## 6. 看板维护纪律
+## 7. 看板维护纪律
 
 1. 每个功能 PR 合入 `main` 前，同步更新本文件对应任务状态、交付 PR/Commit 与 [CHANGELOG.md](../CHANGELOG.md) `[Unreleased]`；
 2. 同步勾选对应 GitHub Milestone Issue（`#9` / `#10` / `#11`）的任务复选框并在收官时附实测结果关闭 Issue；

@@ -1,0 +1,99 @@
+{
+  "harness": "phase0-sast-v2-semgrep",
+  "corpus": {
+    "name": "OWASP Benchmark for Python",
+    "commit": "f1291485808b66e20ddb6b01b10dc71b3df8c8ba",
+    "license": "GPL-3.0",
+    "vendored": false
+  },
+  "runtime": {
+    "node_count": 3384,
+    "edge_count": 462,
+    "sink_node_count": 462,
+    "endpoint_node_count": 2460,
+    "unparsed_file_count": 0,
+    "unparsed_file_examples": [],
+    "vuln_type_distribution": {
+      "CMD_INJECTION": 18,
+      "CODE_EXEC": 53,
+      "DESERIALIZATION": 66,
+      "OPEN_REDIRECT": 2,
+      "PATH_TRAVERSAL": 4,
+      "SQLi": 12,
+      "UNKNOWN": 163,
+      "XSS": 87,
+      "XXE": 57
+    },
+    "finding_status_distribution": {
+      "candidate": 462
+    },
+    "vocabulary_coverage": 0.6472
+  },
+  "idempotent": true,
+  "metrics": {
+    "in_scope_cases": 311,
+    "out_of_scope_files": 919,
+    "out_of_scope_detections": 214,
+    "per_type": {
+      "CMD_INJECTION": {
+        "true_positives": 7,
+        "false_positives": 7,
+        "false_negatives": 6,
+        "wrong_type_detections": 0,
+        "precision": 0.5,
+        "recall": 0.5385,
+        "f1": 0.5185
+      },
+      "CODE_EXEC": {
+        "true_positives": 20,
+        "false_positives": 33,
+        "false_negatives": 0,
+        "wrong_type_detections": 0,
+        "precision": 0.3774,
+        "recall": 1.0,
+        "f1": 0.5479
+      },
+      "DESERIALIZATION": {
+        "true_positives": 18,
+        "false_positives": 15,
+        "false_negatives": 0,
+        "wrong_type_detections": 0,
+        "precision": 0.5455,
+        "recall": 1.0,
+        "f1": 0.7059
+      },
+      "PATH_TRAVERSAL": {
+        "true_positives": 2,
+        "false_positives": 8,
+        "false_negatives": 63,
+        "wrong_type_detections": 4,
+        "precision": 0.2,
+        "recall": 0.0308,
+        "f1": 0.0533
+      },
+      "SQLi": {
+        "true_positives": 5,
+        "false_positives": 2,
+        "false_negatives": 0,
+        "wrong_type_detections": 0,
+        "precision": 0.7143,
+        "recall": 1.0,
+        "f1": 0.8333
+      }
+    },
+    "overall": {
+      "true_positives": 52,
+      "false_positives": 65,
+      "false_negatives": 69,
+      "wrong_type_detections": 4,
+      "precision": 0.4444,
+      "recall": 0.4298,
+      "f1": 0.437
+    }
+  },
+  "engine": {
+    "name": "semgrep",
+    "config": "p/default",
+    "note": "detection outsourced to Semgrep OSS; wallfacer ingests SARIF"
+  }
+}

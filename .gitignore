@@ -76,3 +76,6 @@ tmp/
 *.swo
 .DS_Store
 Thumbs.db
+
+# Phase 0 evaluation cache (OWASP Benchmark checkout, derived annotations)
+.cache/

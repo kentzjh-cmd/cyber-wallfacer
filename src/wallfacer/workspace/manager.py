@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +61,21 @@ def _load_manifest(raw_text: str) -> dict[str, Any]:
     if not isinstance(loaded, dict):
         raise ValueError("Workspace manifest 'wallfacer.yaml' must deserialize to a mapping.")
     return loaded
+
+
+def _snapshot_fingerprint(
+    collected: list[tuple[DataSourceConfig, list[Any], list[Any]]],
+) -> str:
+    """Compute a stable fingerprint for one synchronisation pass."""
+    import hashlib
+
+    parts = sorted(
+        f"{source.source_id}:{getattr(node, 'node_id', '')}"
+        for source, nodes, _edges in collected
+        for node in nodes
+    )
+    digest = hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+    return digest[:16]
 
 
 def _validate_source_security(source: DataSourceConfig) -> None:
@@ -287,8 +303,16 @@ class LocalWorkspaceManager:
         store: GraphStore | None = None,
         persist: bool = True,
     ) -> WorkspaceStatus:
-        """Collect normalized snapshots from all sources and persist them into ``store``."""
+        """Collect normalized snapshots from all sources and persist them into ``store``.
+
+        Every synchronisation stamps a **snapshot fingerprint** on the nodes it
+        wrote. Nodes of a synchronised layer that the new snapshot no longer
+        reports are marked ``stale_snapshot`` instead of silently lingering, so
+        a fixed finding cannot masquerade as a live one.
+        """
         target_store: GraphStore = store if store is not None else SecurityGraph()
+        collected: list[tuple[DataSourceConfig, list[Any], list[Any]]] = []
+        synced_layers: set[ControlLayer] = set()
         for source in workspace.sources:
             collector = self._resolve_collector(source)
             if collector is None:
@@ -300,11 +324,26 @@ class LocalWorkspaceManager:
                 source.status = ConnectorStatus.ERROR
                 continue
             nodes, edges = collector.collect(resolved, project_id=workspace.project_id)
+            collected.append((source, nodes, edges))
+            synced_layers.add(source.layer)
+            source.status = ConnectorStatus.SYNCED
+
+        snapshot_id = _snapshot_fingerprint(collected)
+        seen_node_ids: set[str] = set()
+        for _source, nodes, _edges in collected:
+            for node in nodes:
+                seen_node_ids.add(node.node_id)
+
+        for _source, nodes, edges in collected:
+            stamped = [
+                replace(node, attributes={**node.attributes, "snapshot_id": snapshot_id})
+                for node in nodes
+            ]
             batch_nodes = getattr(target_store, "upsert_nodes_batch", None)
             if callable(batch_nodes):
-                batch_nodes(nodes)
+                batch_nodes(stamped)
             else:
-                for node in nodes:
+                for node in stamped:
                     target_store.upsert_node(node)
             batch_edges = getattr(target_store, "upsert_edges_batch", None)
             if callable(batch_edges):
@@ -312,11 +351,35 @@ class LocalWorkspaceManager:
             else:
                 for edge in edges:
                     target_store.upsert_edge(edge)
-            source.status = ConnectorStatus.SYNCED
+
+        self._mark_stale_nodes(target_store, workspace, synced_layers, seen_node_ids, snapshot_id)
 
         if persist:
             self._save_manifest(workspace)
         return self.get_status(workspace, store=target_store)
+
+    def _mark_stale_nodes(
+        self,
+        store: GraphStore,
+        workspace: WorkspaceConfig,
+        synced_layers: set[ControlLayer],
+        seen_node_ids: set[str],
+        snapshot_id: str,
+    ) -> None:
+        """Flag nodes of synchronised layers that the current snapshot no longer reports."""
+        if not synced_layers:
+            return
+        for node in store.list_nodes(project_id=workspace.project_id):
+            if node.layer not in synced_layers or node.node_id in seen_node_ids:
+                continue
+            if node.attributes.get("stale_snapshot"):
+                continue
+            attributes = dict(node.attributes)
+            attributes["stale_snapshot"] = True
+            attributes["stale_since_snapshot"] = snapshot_id
+            store.upsert_node(
+                replace(node, attributes=attributes, attr_owners=dict(node.attr_owners))
+            )
 
     def get_status(
         self,

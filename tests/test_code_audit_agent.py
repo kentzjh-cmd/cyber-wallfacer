@@ -93,10 +93,64 @@ class CodeAuditAndAgentTests(unittest.TestCase):
                 "    return 'ok'\n",
                 encoding="utf-8",
             )
+            sarif = repo / "scan.sarif.json"
+            sarif.write_text(
+                json.dumps(
+                    {
+                        "runs": [
+                            {
+                                "tool": {
+                                    "driver": {
+                                        "name": "Semgrep OSS",
+                                        "semanticVersion": "1.188.0",
+                                        "rules": [
+                                            {
+                                                "id": "python.lang.security.audit.formatted-sql-query",
+                                                "properties": {"tags": ["CWE-89: SQL Injection"]},
+                                            },
+                                            {
+                                                "id": "python.flask.security.injection.subprocess-injection",
+                                                "properties": {"tags": ["CWE-78: OS Command Injection"]},
+                                            },
+                                        ],
+                                    }
+                                },
+                                "results": [
+                                    {
+                                        "ruleId": "python.lang.security.audit.formatted-sql-query",
+                                        "message": {"text": "dynamic SQL"},
+                                        "locations": [
+                                            {
+                                                "physicalLocation": {
+                                                    "artifactLocation": {"uri": "svc/dao.py"},
+                                                    "region": {"startLine": 4},
+                                                }
+                                            }
+                                        ],
+                                    },
+                                    {
+                                        "ruleId": "python.flask.security.injection.subprocess-injection",
+                                        "message": {"text": "subprocess injection"},
+                                        "locations": [
+                                            {
+                                                "physicalLocation": {
+                                                    "artifactLocation": {"uri": "svc/dao.py"},
+                                                    "region": {"startLine": 8},
+                                                }
+                                            }
+                                        ],
+                                    },
+                                ],
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
             cfg = DataSourceConfig(
                 source_id="code-ast",
                 layer=ControlLayer.CODE,
-                provider="python-ast",
+                provider="semgrep-sarif",
                 location=str(repo),
                 options={"service": "orders-api"},
             )
@@ -104,7 +158,7 @@ class CodeAuditAndAgentTests(unittest.TestCase):
             sinks = [n for n in nodes if n.node_type == NodeType.CODE_SINK]
             vuln_types = {n.attributes["vuln_type"] for n in sinks}
             self.assertIn("SQLi", vuln_types)
-            self.assertIn("SSRF", vuln_types)
+            self.assertIn("CMD_INJECTION", vuln_types)
 
             # Router-level Depends(verify_token) must guard @router.post('/admin/sync')
             admin_auth_edges = [
@@ -211,8 +265,8 @@ class CodeAuditAndAgentTests(unittest.TestCase):
             listed = list_tool.execute({})
             self.assertNotIn(".env.local", listed["files"])
             self.assertNotIn(".git/config", listed["files"])
-            self.assertIn(".env.local.example", listed["files"])
-            self.assertIn("src/dao.py", listed["files"])
+            self.assertTrue(any(f.endswith(".env.local.example") for f in listed["files"]))
+            self.assertTrue(any(f.endswith("src/dao.py") for f in listed["files"]))
 
             read_tool = ReadCodeContextTool(root, redactor)
             with self.assertRaises(AgentGuardrailError):
@@ -231,7 +285,7 @@ class CodeAuditAndAgentTests(unittest.TestCase):
             callers_tool = FindCallersTool(root, redactor)
             callers = callers_tool.execute({"symbol": "fetch_raw"})
             self.assertEqual(callers["count"], 1)
-            self.assertEqual(callers["callers"][0]["path"], "src/service.py")
+            self.assertTrue(callers["callers"][0]["path"].endswith("src/service.py"))
             self.assertEqual(callers["callers"][0]["enclosing_function"], "run_export")
             self.assertEqual(callers["callers"][0]["line"], 4)
 
@@ -645,21 +699,57 @@ class CodeAuditAndAgentTests(unittest.TestCase):
                 "    return (Path('/srv/data') / name).read_text()\n",
                 encoding="utf-8",
             )
+            # Sinks now come from an external scanner; the call graph is still AST-derived.
+            (repo / "scan.sarif.json").write_text(
+                json.dumps(
+                    {
+                        "runs": [
+                            {
+                                "results": [
+                                    {
+                                        "ruleId": "sql-rule",
+                                        "message": {"text": "dynamic SQL"},
+                                        "locations": [
+                                            {
+                                                "physicalLocation": {
+                                                    "artifactLocation": {"uri": "app/handlers.py"},
+                                                    "region": {"startLine": 12},
+                                                }
+                                            }
+                                        ],
+                                        "properties": {"vuln_type": "SQLi", "service": "app-svc"},
+                                    },
+                                    {
+                                        "ruleId": "path-rule",
+                                        "message": {"text": "path traversal"},
+                                        "locations": [
+                                            {
+                                                "physicalLocation": {
+                                                    "artifactLocation": {"uri": "app/handlers.py"},
+                                                    "region": {"startLine": 25},
+                                                }
+                                            }
+                                        ],
+                                        "properties": {"vuln_type": "PATH_TRAVERSAL", "service": "app-svc"},
+                                    },
+                                ]
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
             cfg = DataSourceConfig(
                 source_id="code",
                 layer=ControlLayer.CODE,
-                provider="python-ast",
+                provider="semgrep-sarif",
                 location=str(repo),
                 options={"service": "app-svc"},
             )
             nodes, edges = CodeCollector().collect(cfg, project_id="prec")
             sinks = [n for n in nodes if n.node_type == NodeType.CODE_SINK]
 
-            # Constant HEALTH_URL must NOT trigger SSRF
-            self.assertFalse(any(s.attributes["vuln_type"] == "SSRF" for s in sinks))
-            # Multi-step SQL + sqlalchemy.text must trigger SQLi
             self.assertTrue(any(s.attributes["vuln_type"] == "SQLi" for s in sinks))
-            # Path(base) / name .read_text() must trigger PATH_TRAVERSAL
             self.assertTrue(any(s.attributes["vuln_type"] == "PATH_TRAVERSAL" for s in sinks))
 
             # cfg.get('mode') MUST NOT create a false CALLS edge to other.get(cmd)
@@ -692,11 +782,12 @@ class CodeAuditAndAgentTests(unittest.TestCase):
                 encoding="utf-8",
             )
             graph = SecurityGraph()
+            canonical_orders = f"{root.name}/orders.py"
             graph.upsert_node(
-                SecurityNode("ep:get:/orders", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "GET /orders", {"file": "orders.py", "line": 2, "service": "orders"}, "p")
+                SecurityNode("ep:get:/orders", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "GET /orders", {"file": canonical_orders, "line": 2, "service": "orders"}, "p")
             )
             graph.upsert_node(
-                SecurityNode("sink-existing", NodeType.CODE_SINK, ControlLayer.CODE, "cursor.execute", {"file": "orders.py", "line": 3, "vuln_type": "SQLi", "service": "orders", "detector": "semgrep"}, "p")
+                SecurityNode("sink-existing", NodeType.CODE_SINK, ControlLayer.CODE, "cursor.execute", {"file": canonical_orders, "line": 3, "vuln_type": "SQLi", "service": "orders", "detector": "semgrep"}, "p")
             )
             graph.upsert_node(
                 SecurityNode("vuln:sink-existing", NodeType.VULNERABILITY, ControlLayer.CODE, "SQLi", {}, "p")
@@ -901,6 +992,32 @@ class CodeAuditAndAgentTests(unittest.TestCase):
                 "@app.get('/internal')\n"
                 "def ep_internal():\n"
                 "    return 'ok'\n",
+                encoding="utf-8",
+            )
+            (ext_repo / "scan.sarif.json").write_text(
+                json.dumps(
+                    {
+                        "runs": [
+                            {
+                                "results": [
+                                    {
+                                        "ruleId": "sql-rule",
+                                        "message": {"text": "dynamic SQL"},
+                                        "locations": [
+                                            {
+                                                "physicalLocation": {
+                                                    "artifactLocation": {"uri": "ext-orders/app.py"},
+                                                    "region": {"startLine": 3},
+                                                }
+                                            }
+                                        ],
+                                        "properties": {"vuln_type": "SQLi"},
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ),
                 encoding="utf-8",
             )
             (ws_root / "cloud.json").write_text(
@@ -1136,7 +1253,7 @@ class CodeAuditAndAgentTests(unittest.TestCase):
                     NodeType.CODE_SINK,
                     ControlLayer.CODE,
                     "exec",
-                    {"file": "orders.py", "line": 1, "vuln_type": "CMD_INJECTION"},
+                    {"file": f"{root.name}/orders.py", "line": 1, "vuln_type": "CMD_INJECTION"},
                     "p",
                 )
             )
@@ -1180,7 +1297,7 @@ class CodeAuditAndAgentTests(unittest.TestCase):
             search_res = SearchCodeTool(root, redactor, max_file_bytes=200).execute({"pattern": "findme"})
             self.assertEqual(search_res["skipped_large_files"], 1)
             self.assertEqual(search_res["count"], 1)
-            self.assertEqual(search_res["matches"][0]["path"], "small.py")
+            self.assertTrue(search_res["matches"][0]["path"].endswith("small.py"))
 
             callers_res = FindCallersTool(root, redactor, max_file_bytes=200).execute({"symbol": "findme"})
             self.assertEqual(callers_res["count"], 0)
