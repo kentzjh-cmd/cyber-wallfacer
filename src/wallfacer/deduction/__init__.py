@@ -31,8 +31,10 @@ from wallfacer.deduction.code_audit import (  # noqa: E402
     resolve_workspace_code_roots,
 )
 from wallfacer.deduction.collaboration import (  # noqa: E402
+    COLLABORATION_TRANSITIONS,
     AsyncCollaborationCoordinator,
     CollaborationBlackboard,
+    CollaborationPhase,
     CollaborationReport,
     CollaborationTelemetry,
     DeterministicStrategist,
@@ -42,11 +44,13 @@ from wallfacer.deduction.collaboration import (  # noqa: E402
 from wallfacer.deduction.engine import WallbreakerDeductionEngine  # noqa: E402
 
 __all__ = [
+    "COLLABORATION_TRANSITIONS",
     "AgentDeductionReport",
     "AsyncCollaborationCoordinator",
     "CodeAuditAgent",
     "CodeAuditReport",
     "CollaborationBlackboard",
+    "CollaborationPhase",
     "CollaborationReport",
     "CollaborationTelemetry",
     "DeductionEngine",
