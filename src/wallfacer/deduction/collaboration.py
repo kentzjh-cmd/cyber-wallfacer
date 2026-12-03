@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from wallfacer.agentcore import (
     AgentBudget,
@@ -644,9 +644,10 @@ class VerificationExecutorAgent:
         self.redactor: Redactor = redactor if redactor is not None else RegexRedactor()
         self.max_local_retries = max(0, max_local_retries)
         self._replay_task_accepts_cancel = False
-        if sandbox is not None and hasattr(sandbox, "replay_task"):
+        replay_task = getattr(sandbox, "replay_task", None)
+        if callable(replay_task):
             try:
-                sig = inspect.signature(sandbox.replay_task)  # type: ignore[attr-defined]
+                sig = inspect.signature(replay_task)
                 self._replay_task_accepts_cancel = "cancel_event" in sig.parameters or any(
                     p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
                 )
@@ -706,13 +707,15 @@ class VerificationExecutorAgent:
             if cancel_event is not None and cancel_event.is_set():
                 return self._cancelled_observation(task)
             try:
-                if hasattr(self.sandbox, "replay_task"):
+                replay_task = getattr(self.sandbox, "replay_task", None)
+                if callable(replay_task):
                     if self._replay_task_accepts_cancel:
-                        obs = self.sandbox.replay_task(  # type: ignore[attr-defined]
-                            chain, task, cancel_event=cancel_event
+                        obs = cast(
+                            ExecutionObservation,
+                            replay_task(chain, task, cancel_event=cancel_event),
                         )
                     else:
-                        obs = self.sandbox.replay_task(chain, task)  # type: ignore[attr-defined]
+                        obs = cast(ExecutionObservation, replay_task(chain, task))
                 else:
                     temp_chain = _clone_chain(chain)
                     temp_chain.exploit_hypothesis = task.hypothesis or chain.exploit_hypothesis
@@ -1026,6 +1029,68 @@ class DeterministicStrategist:
                 )
 
 
+_UNEXECUTED_PROBE_REASONS = frozenset(
+    {
+        "no_probe_match",
+        "missing_probe_profile",
+        "unsupported_stage_for_live_sandbox",
+        "missing_remediation_override",
+    }
+)
+_WASTED_HTTP_STATUSES = frozenset({401, 404, 405})
+
+
+@dataclass(frozen=True, slots=True)
+class CollaborationTelemetry:
+    """Aggregated token, latency, probe, and WAF telemetry for a collaboration run."""
+
+    elapsed_ms: float = 0.0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    probes_sent: int = 0
+    waf_triggered: int = 0
+    wasted_probes: int = 0
+
+
+def _compute_collaboration_telemetry(
+    elapsed_ms: float,
+    agent_runs: dict[str, AgentRunResult],
+    observations: Sequence[ExecutionObservation],
+) -> CollaborationTelemetry:
+    prompt_tokens = sum(r.prompt_tokens for r in agent_runs.values())
+    completion_tokens = sum(r.completion_tokens for r in agent_runs.values())
+    total_tokens = sum(r.tokens_used for r in agent_runs.values())
+    probes_sent = 0
+    waf_triggered = 0
+    wasted_probes = 0
+    for obs in observations:
+        artifacts = obs.runtime_artifacts or {}
+        if bool(artifacts.get("cancelled")):
+            continue
+        reason = str(artifacts.get("reason") or "")
+        if reason not in _UNEXECUTED_PROBE_REASONS:
+            probes_sent += 1
+        if obs.outcome == ObservationOutcome.BLOCKED or bool(artifacts.get("waf_blocked")):
+            waf_triggered += 1
+        http_status = artifacts.get("http_status")
+        is_wasted_status = isinstance(http_status, int) and http_status in _WASTED_HTTP_STATUSES
+        if (
+            obs.outcome in (ObservationOutcome.INCONCLUSIVE, ObservationOutcome.ENV_ERROR)
+            or is_wasted_status
+        ):
+            wasted_probes += 1
+    return CollaborationTelemetry(
+        elapsed_ms=round(max(0.0, elapsed_ms), 2),
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total_tokens,
+        probes_sent=probes_sent,
+        waf_triggered=waf_triggered,
+        wasted_probes=wasted_probes,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class CollaborationReport:
     """Complete audit bundle returned by AsyncCollaborationCoordinator."""
@@ -1039,6 +1104,7 @@ class CollaborationReport:
     rounds_by_gate: dict[str, int] = field(default_factory=dict)
     budget_exhausted_reason: str | None = None
     errors: tuple[str, ...] = ()
+    telemetry: CollaborationTelemetry = field(default_factory=CollaborationTelemetry)
 
 
 def _resolve_triggered_hypothesis(
@@ -1124,22 +1190,25 @@ class AsyncCollaborationCoordinator:
                 self.run(anchor_node_id=anchor_node_id, initial_chains=initial_chains)
             )
 
-        holder: dict[str, Any] = {}
+        report_holder: list[CollaborationReport] = []
+        error_holder: list[BaseException] = []
 
         def _runner() -> None:
             try:
-                holder["report"] = asyncio.run(
-                    self.run(anchor_node_id=anchor_node_id, initial_chains=initial_chains)
+                report_holder.append(
+                    asyncio.run(
+                        self.run(anchor_node_id=anchor_node_id, initial_chains=initial_chains)
+                    )
                 )
             except Exception as exc:  # pragma: no cover - propagated below
-                holder["error"] = exc
+                error_holder.append(exc)
 
         thread = threading.Thread(target=_runner, daemon=True)
         thread.start()
         thread.join()
-        if "error" in holder:
-            raise holder["error"]
-        return holder["report"]
+        if error_holder:
+            raise error_holder[0]
+        return report_holder[0]
 
     async def run(
         self,
@@ -1147,6 +1216,7 @@ class AsyncCollaborationCoordinator:
         initial_chains: Sequence[AttackChain] | None = None,
     ) -> CollaborationReport:
         """Execute async blackboard collaboration loop bounded by ``self.budget``."""
+        run_started = time.perf_counter()
         redactor = RegexRedactor()
         blackboard = CollaborationBlackboard(
             store=self.store,
@@ -1633,16 +1703,23 @@ class AsyncCollaborationCoordinator:
             ):
                 _finalize_blocked_observation(deferred_obs)
 
+        observations = blackboard.snapshot_observations()
+        telemetry = _compute_collaboration_telemetry(
+            elapsed_ms=(time.perf_counter() - run_started) * 1000.0,
+            agent_runs=agent_runs,
+            observations=observations,
+        )
         return CollaborationReport(
             chains=tuple(blackboard.list_chains()),
             tasks=blackboard.snapshot_tasks(),
-            observations=blackboard.snapshot_observations(),
+            observations=observations,
             cancelled_task_ids=tuple(blackboard.cancelled_task_ids),
             closure_proofs=blackboard.snapshot_closure_proofs(),
             agent_runs=agent_runs,
             rounds_by_gate=blackboard.snapshot_rounds_by_gate(),
             budget_exhausted_reason=budget_exhausted_reason,
             errors=tuple(errors),
+            telemetry=telemetry,
         )
 
 
@@ -1650,6 +1727,7 @@ __all__ = [
     "AsyncCollaborationCoordinator",
     "CollaborationBlackboard",
     "CollaborationReport",
+    "CollaborationTelemetry",
     "DeterministicStrategist",
     "ThreatStrategistAgent",
     "VerificationExecutorAgent",

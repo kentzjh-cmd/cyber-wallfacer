@@ -26,7 +26,7 @@ def _load_structured_docs(file_path: Path) -> list[dict[str, Any]]:
         loaded = json.loads(text)
         return loaded if isinstance(loaded, list) else [loaded]
     try:
-        import yaml  # type: ignore[import-untyped]
+        import yaml
 
         return [doc for doc in yaml.safe_load_all(text) if isinstance(doc, dict)]
     except ImportError:

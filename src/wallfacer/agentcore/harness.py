@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -28,6 +29,9 @@ class AgentRunResult:
     tool_calls_used: int
     tokens_used: int
     audit_log: tuple[ToolCallRecord, ...]
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    elapsed_ms: float = 0.0
 
 
 def _extract_tool_call_header(raw_call: dict[str, Any]) -> tuple[str, str, Any]:
@@ -93,15 +97,26 @@ class AgentHarness:
             {"role": "user", "content": self.redactor.redact_text(user_prompt)},
         ]
         schemas = [_tool_schema(tool) for tool in self._tools.values()]
+        started_at = time.perf_counter()
         audit_log: list[ToolCallRecord] = []
         tool_calls_used = 0
+        prompt_tokens = 0
+        completion_tokens = 0
         tokens_used = 0
         consecutive_tool_errors = 0
 
         for step in range(1, self.budget.max_steps + 1):
             response = self.llm_client.complete(messages, tools=schemas)
             usage = response.get("usage") or {}
-            tokens_used += int(usage.get("total_tokens") or 0)
+            step_prompt = int(usage.get("prompt_tokens") or 0)
+            step_completion = int(usage.get("completion_tokens") or 0)
+            raw_total = usage.get("total_tokens")
+            step_total = (
+                int(raw_total) if raw_total is not None else (step_prompt + step_completion)
+            )
+            prompt_tokens += step_prompt
+            completion_tokens += step_completion
+            tokens_used += step_total
             if tokens_used > self.budget.max_tokens:
                 raise AgentGuardrailError(
                     f"Agent token budget exceeded: {tokens_used} > {self.budget.max_tokens}."
@@ -116,6 +131,9 @@ class AgentHarness:
                     tool_calls_used=tool_calls_used,
                     tokens_used=tokens_used,
                     audit_log=tuple(audit_log),
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    elapsed_ms=round((time.perf_counter() - started_at) * 1000.0, 2),
                 )
 
             messages.append(

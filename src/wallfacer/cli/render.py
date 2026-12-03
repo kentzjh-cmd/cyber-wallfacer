@@ -188,6 +188,15 @@ def _serialize_collaboration_report(report: CollaborationReport) -> dict[str, An
         "rounds_by_gate": dict(report.rounds_by_gate),
         "budget_exhausted_reason": report.budget_exhausted_reason,
         "errors": list(report.errors),
+        "telemetry": {
+            "elapsed_ms": report.telemetry.elapsed_ms,
+            "prompt_tokens": report.telemetry.prompt_tokens,
+            "completion_tokens": report.telemetry.completion_tokens,
+            "total_tokens": report.telemetry.total_tokens,
+            "probes_sent": report.telemetry.probes_sent,
+            "waf_triggered": report.telemetry.waf_triggered,
+            "wasted_probes": report.telemetry.wasted_probes,
+        },
     }
 
 

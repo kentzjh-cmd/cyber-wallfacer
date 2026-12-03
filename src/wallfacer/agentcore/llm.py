@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import urllib.request
 from collections.abc import Sequence
 from typing import Any
@@ -77,6 +78,7 @@ class OpenAICompatibleClient:
         if not endpoint.startswith(("http://", "https://")):
             raise ValueError(f"Unsupported LLM endpoint scheme: {endpoint!r}")
 
+        started_at = time.perf_counter()
         req = urllib.request.Request(  # noqa: S310
             endpoint,
             data=json.dumps(payload).encode("utf-8"),
@@ -85,14 +87,26 @@ class OpenAICompatibleClient:
         )
         with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:  # noqa: S310
             raw = json.loads(resp.read().decode("utf-8"))
+        elapsed_ms = round((time.perf_counter() - started_at) * 1000.0, 2)
 
         choice = (raw.get("choices") or [{}])[0]
         message = choice.get("message") or {}
         usage = raw.get("usage") or {}
+        prompt_tokens = int(usage.get("prompt_tokens") or 0)
+        completion_tokens = int(usage.get("completion_tokens") or 0)
+        raw_total = usage.get("total_tokens")
+        total_tokens = (
+            int(raw_total) if raw_total is not None else (prompt_tokens + completion_tokens)
+        )
         return {
             "content": message.get("content") or "",
             "tool_calls": list(message.get("tool_calls") or []),
-            "usage": {"total_tokens": int(usage.get("total_tokens") or 0)},
+            "usage": {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": total_tokens,
+            },
+            "elapsed_ms": elapsed_ms,
         }
 
 

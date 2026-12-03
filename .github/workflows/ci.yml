@@ -55,10 +55,20 @@ jobs:
       - name: Verify zero-dependency stdlib unit tests
         run: PYTHONPATH=src python -m unittest discover -s tests -v
 
-      - name: Install test extras and run pytest with coverage
+      - name: Install test extras and run pytest with core coverage gate
         run: |
           pip install -e ".[dev,yaml]"
           pytest -v --cov=wallfacer --cov-report=term-missing
+          pytest -q \
+            --cov=wallfacer.models \
+            --cov=wallfacer.graph \
+            --cov=wallfacer.deduction \
+            --cov=wallfacer.agentcore \
+            --cov=wallfacer.sandbox \
+            --cov=wallfacer.closure \
+            --cov=wallfacer.service \
+            --cov-report=term \
+            --cov-fail-under=85
 
       - name: Run CLI end-to-end benchmark & verify clean manifest
         run: |

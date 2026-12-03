@@ -105,7 +105,7 @@ When designing, implementing, or running agents in this repository:
 
 ## 4. Engineering & Code Quality Standards
 
-- **Language & Style**: Python 3.10+, strict type hints (`from __future__ import annotations`), concise docstrings on every public class/function, Ruff (`E`, `F`, `I`, `B`, `UP`, `S`) and Mypy (`disallow_untyped_defs = true`) compliant.
+- **Language & Style**: Python 3.10+, strict type hints (`from __future__ import annotations`), concise docstrings on every public class/function, Ruff (`E`, `F`, `I`, `B`, `UP` across `src/` and `tests/`, plus `S` security rules enforced on `src/` in `.github/workflows/security.yml`) and Mypy (`strict = true`) compliant.
 - **Dependency Layering**:
   - `models.py` and core subpackage `__init__.py` contracts MUST remain pure Python stdlib (`dataclasses` / `enum` / `typing`) with zero third-party top-level imports (`tests/test_architecture_guard.py` enforces this mechanically).
   - External drivers/SDKs (`neo4j`, HTTP LLM clients, Docker control) MUST stay isolated behind their respective adapter modules (`graph/`, `agentcore/`, `sandbox/`), with in-memory/mock substitutes available for fast offline unit testing.
