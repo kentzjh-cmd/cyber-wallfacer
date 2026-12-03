@@ -363,6 +363,7 @@ class CodeAuditAndAgentTests(unittest.TestCase):
                     "summary": "Reachable sink AKIAIOSFODNN7EXAMPLE",
                     "endpoint_node_id": "ep:get:/api/orders",
                     "confidence": 0.9,
+                    "evidence_refs": ["app.py:2-2"],
                 }
             )
             sink = graph.get_node(result["sink_id"], project_id="proj")
@@ -457,6 +458,17 @@ class CodeAuditAndAgentTests(unittest.TestCase):
                                     "arguments": {"symbol": "run_template_eval"},
                                 },
                             },
+                            {
+                                "id": "3b",
+                                "function": {
+                                    "name": "read_code_context",
+                                    "arguments": {
+                                        "path": "repos/billing/helper.py",
+                                        "start_line": 1,
+                                        "end_line": 2,
+                                    },
+                                },
+                            },
                         ],
                         "usage": {"total_tokens": 50},
                     },
@@ -476,6 +488,7 @@ class CodeAuditAndAgentTests(unittest.TestCase):
                                         "endpoint_node_id": "ep:get:/reports/export",
                                         "sink_id": "sink:agent:ssti-billing",
                                         "service": "billing-api",
+                                        "evidence_refs": ["repos/billing/helper.py:1-2"],
                                     },
                                 },
                             }
@@ -867,6 +880,7 @@ class CodeAuditAndAgentTests(unittest.TestCase):
                         "minimal_payload": "{\"oid\": \"1' OR 1=1--\"}",
                     },
                     "confidence": 0.85,
+                    "evidence_refs": ["orders.py:3-3"],
                 }
             )
             self.assertTrue(res["deduplicated"])
@@ -890,6 +904,7 @@ class CodeAuditAndAgentTests(unittest.TestCase):
                     "file_path": "orders.py",
                     "start_line": 3,
                     "reason": "Validated constant query in staging test",
+                    "evidence_refs": ["orders.py:3-3"],
                 }
             )
             self.assertTrue(rev["false_positive"])
@@ -1299,6 +1314,7 @@ class CodeAuditAndAgentTests(unittest.TestCase):
                     "file_path": "orders.py",
                     "start_line": 1,
                     "reason": "Confirmed safe test fixture",
+                    "evidence_refs": ["orders.py:1-1"],
                 }
             )
             report = CodeAuditAgent(llm_client=None, workspace_root=root).audit(graph, project_id="p")

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from wallfacer.agentcore import (
@@ -18,24 +18,68 @@ from wallfacer.agentcore import (
     RegexRedactor,
     build_code_audit_tools,
 )
+from wallfacer.agentcore import code_tools as code_tool_helpers
 from wallfacer.graph import GraphStore
 from wallfacer.graph.attributes import is_suppressed
-from wallfacer.models import ControlLayer, NodeType, RelationType, SecurityNode, WorkspaceConfig
+from wallfacer.models import (
+    ControlLayer,
+    NodeType,
+    RelationType,
+    SecurityNode,
+    VulnType,
+    WorkspaceConfig,
+)
+
+AUDIT_TARGET_KINDS: tuple[str, ...] = ("changed_file", "endpoint", "sink", "high_risk_dir")
+"""Entry kinds that may open an LLM audit batch, in documentation order."""
+
+_HIGH_SEVERITY_VULN_TYPES: frozenset[str] = frozenset(
+    {
+        VulnType.SQLI.value,
+        VulnType.CMD_INJECTION.value,
+        VulnType.CODE_EXEC.value,
+        VulnType.SSTI.value,
+        VulnType.PATH_TRAVERSAL.value,
+        VulnType.SSRF.value,
+        VulnType.DESERIALIZATION.value,
+        VulnType.XXE.value,
+    }
+)
+
+_CHANGED_FILE_RISK = 70
+_SINK_BASE_RISK = 55
+_SINK_HIGH_SEVERITY_BONUS = 15
+_SINK_UNANCHORED_BONUS = 10
+_HIGH_RISK_DIR_BASE = 40
+_HIGH_RISK_DIR_PER_FILE = 5
+_HIGH_RISK_DIR_FILE_CAP = 6
+_MAX_DIR_TARGETS = 5
+_MAX_DIR_FILES = 10
 
 _CODE_AUDIT_SYSTEM_PROMPT = (
     "You are Cyber Wallfacer's blue-team white-box source-code auditor. "
     "Use list_workspace_files, get_file_outline, search_code, find_callers, and read_code_context "
     "to trace prioritized entrypoints across functions and files into dangerous sinks "
     "(SQLi, SSRF, CMD_INJECTION, PATH_TRAVERSAL, CODE_EXEC, SSTI). "
-    "You MUST read/inspect a source file via read_code_context or search_code before calling "
-    "record_code_finding (with verified file_path, line range, optional call_chain, and "
-    "exploit_hypothesis) or review_ast_finding (to confirm true positives or suppress noisy "
-    "false positives from static AST rules)."
+    "Write-back contract: read_code_context is the ONLY way to unlock a write. A search_code hit "
+    "does NOT count as having read those lines. Before record_code_finding or "
+    "review_ast_finding you MUST read the exact lines you are about to cite, and pass "
+    "evidence_refs as 'path:start-end' entries covering that range; refs that were not read, do "
+    "not exist, or fall outside the file are rejected. Use record_code_finding for new sinks "
+    "(verified file_path, line range, optional call_chain and exploit_hypothesis) and "
+    "review_ast_finding to confirm or suppress noisy static AST/SARIF candidates. If a target "
+    "cannot be verified from source you actually read, report it in your final answer instead of "
+    "writing a finding."
 )
 
 
 def _normalize_target(path_str: str) -> str:
     return path_str.strip().removeprefix("./").replace("\\", "/")
+
+
+def _parent_rel(rel: str) -> str:
+    """Return the canonical parent directory coordinate of a canonical file path."""
+    return PurePosixPath(rel).parent.as_posix()
 
 
 def resolve_workspace_code_roots(ws: WorkspaceConfig) -> tuple[Path, ...]:
@@ -83,6 +127,10 @@ class CodeAuditReport:
     batch_errors: dict[str, str] = field(default_factory=dict)
     active_sink_count: int = 0
     suppressed_sink_count: int = 0
+    audited_targets: tuple[str, ...] = ()
+    target_counts: dict[str, int] = field(default_factory=dict)
+    llm_skipped: bool = False
+    skip_reason: str = ""
 
 
 class CodeAuditAgent:
@@ -156,8 +204,28 @@ class CodeAuditAgent:
 
         agent_runs: dict[str, AgentRunResult] = {}
         batch_errors: dict[str, str] = {}
+        llm_skipped = False
+        skip_reason = ""
 
-        if self.llm_client is not None:
+        targets = self._build_audit_targets(
+            nodes=nodes,
+            scored_endpoints=scored_eps,
+            normalized_targets=normalized_targets,
+        )
+        target_counts = {
+            kind: sum(1 for item in targets if item["kind"] == kind)
+            for kind in AUDIT_TARGET_KINDS
+        }
+        audited_targets = tuple(str(item["target_id"]) for item in targets)
+
+        if self.llm_client is None:
+            llm_skipped = True
+            skip_reason = "no llm client configured"
+        elif not targets:
+            # An empty batch would still burn one LLM request for zero audit work.
+            llm_skipped = True
+            skip_reason = "no audit targets"
+        else:
             redactor = RegexRedactor()
             session = CodeAuditSessionState()
             tools = build_code_audit_tools(
@@ -169,15 +237,12 @@ class CodeAuditAgent:
                 session=session,
             )
 
-            if scored_eps:
-                batches: list[list[dict[str, Any]]] = [
-                    scored_eps[idx : idx + self.batch_size]
-                    for idx in range(0, len(scored_eps), self.batch_size)
-                ][: self.max_batches]
-            else:
-                batches = [[]]
+            batches: list[list[dict[str, Any]]] = [
+                targets[idx : idx + self.batch_size]
+                for idx in range(0, len(targets), self.batch_size)
+            ][: self.max_batches]
 
-            for batch_idx, batch_eps in enumerate(batches, start=1):
+            for batch_idx, batch_targets in enumerate(batches, start=1):
                 batch_key = (
                     f"{project_id}:code-audit"
                     if len(batches) == 1
@@ -194,14 +259,19 @@ class CodeAuditAgent:
                     "batch_index": batch_idx,
                     "total_batches": len(batches),
                     "target_files": list(normalized_targets),
-                    "prioritized_endpoints": batch_eps,
+                    "audit_targets": batch_targets,
+                    "prioritized_endpoints": [
+                        item for item in batch_targets if item["kind"] == "endpoint"
+                    ],
                     "existing_sinks": existing_sinks_summary,
                 }
                 user_prompt = (
-                    "Audit this prioritized batch of endpoints/files in the project workspace. "
-                    "Inspect files before writing findings, trace cross-file callers, record confirmed "
-                    "sinks with optional call_chain/exploit_hypothesis via record_code_finding, or "
-                    "suppress false positives via review_ast_finding:\n"
+                    "Audit this prioritized batch of targets in the project workspace. "
+                    "Read the exact lines you cite with read_code_context before any write-back, "
+                    "and pass evidence_refs covering them. Record confirmed sinks with optional "
+                    "call_chain/exploit_hypothesis via record_code_finding, adjudicate existing "
+                    "static candidates via review_ast_finding, and report anything you cannot "
+                    "verify from source you actually read:\n"
                     + json.dumps(redactor.redact_mapping(context_payload), ensure_ascii=False)
                 )
                 try:
@@ -237,7 +307,155 @@ class CodeAuditAgent:
             batch_errors=batch_errors,
             active_sink_count=active_sink_count,
             suppressed_sink_count=suppressed_sink_count,
+            audited_targets=audited_targets,
+            target_counts=target_counts,
+            llm_skipped=llm_skipped,
+            skip_reason=skip_reason,
         )
+
+    def _build_audit_targets(
+        self,
+        *,
+        nodes: Sequence[SecurityNode],
+        scored_endpoints: Sequence[dict[str, Any]],
+        normalized_targets: Sequence[str],
+    ) -> list[dict[str, Any]]:
+        """Build the prioritized audit entries from every supported entry kind.
+
+        Endpoints are no longer the only way into an audit: explicit changed files,
+        unadjudicated static sinks, and high-risk directories that still contain
+        uninstrumented code all produce targets. An empty result means there is
+        genuinely nothing to audit and no LLM request may be issued.
+        """
+        targets: list[dict[str, Any]] = []
+        endpoint_files = {str(item.get("file") or "") for item in scored_endpoints}
+        covered_rel: set[str] = set()
+
+        roots = code_tool_helpers._normalize_roots(self.workspace_root, self.allowed_roots)
+
+        for raw in normalized_targets:
+            try:
+                candidate, matched_root = code_tool_helpers._resolve_confined_path(roots, raw)
+            except AgentGuardrailError:
+                continue
+            if not candidate.is_file():
+                continue
+            rel = code_tool_helpers._display_path(candidate, matched_root)
+            covered_rel.add(rel)
+            targets.append(
+                {
+                    "kind": "changed_file",
+                    "target_id": f"file:{rel}",
+                    "file": rel,
+                    "risk_score": _CHANGED_FILE_RISK,
+                }
+            )
+
+        for item in scored_endpoints:
+            targets.append(
+                {
+                    "kind": "endpoint",
+                    "target_id": str(item["node_id"]),
+                    "risk_score": int(item["risk_score"]),
+                    **item,
+                }
+            )
+            file_attr = str(item.get("file") or "")
+            if file_attr:
+                rel = self._canonical_rel(roots, file_attr)
+                if rel:
+                    covered_rel.add(rel)
+
+        active_sinks = sorted(
+            (n for n in nodes if n.node_type == NodeType.CODE_SINK and not is_suppressed(n)),
+            key=lambda n: n.node_id,
+        )
+        sink_dir_rels: set[str] = set()
+        for node in active_sinks:
+            if node.attributes.get("review_status"):
+                # Already adjudicated by a previous review layer; re-auditing burns tokens.
+                continue
+            file_attr = str(node.attributes.get("file") or "")
+            line = int(node.attributes.get("line") or 1)
+            risk = _SINK_BASE_RISK
+            if str(node.attributes.get("vuln_type") or "") in _HIGH_SEVERITY_VULN_TYPES:
+                risk += _SINK_HIGH_SEVERITY_BONUS
+            if file_attr not in endpoint_files:
+                risk += _SINK_UNANCHORED_BONUS
+            targets.append(
+                {
+                    "kind": "sink",
+                    "target_id": node.node_id,
+                    "node_id": node.node_id,
+                    "name": node.name,
+                    "file": file_attr,
+                    "line": line,
+                    "end_line": int(node.attributes.get("end_line") or line),
+                    "vuln_type": str(node.attributes.get("vuln_type") or ""),
+                    "detector": str(node.attributes.get("detector") or ""),
+                    "ruleset": str(node.attributes.get("ruleset") or ""),
+                    "message": str(node.attributes.get("message") or "")[:400],
+                    "risk_score": risk,
+                }
+            )
+            rel = self._canonical_rel(roots, file_attr)
+            if rel:
+                covered_rel.add(rel)
+                sink_dir_rels.add(_parent_rel(rel))
+
+        targets.extend(self._build_high_risk_dir_targets(roots, sink_dir_rels, covered_rel))
+
+        return sorted(
+            targets,
+            key=lambda item: (-int(item["risk_score"]), str(item["target_id"])),
+        )
+
+    def _build_high_risk_dir_targets(
+        self,
+        roots: Sequence[Path],
+        sink_dir_rels: set[str],
+        covered_rel: set[str],
+    ) -> list[dict[str, Any]]:
+        """Emit directory entries for sink-bearing dirs that still hold uninstrumented code."""
+        if not sink_dir_rels:
+            return []
+
+        files_by_dir: dict[str, list[str]] = {}
+        for _fpath, rel in code_tool_helpers._iter_confined_files(roots):
+            dir_rel = _parent_rel(rel)
+            if dir_rel not in sink_dir_rels or rel in covered_rel:
+                continue
+            files_by_dir.setdefault(dir_rel, []).append(rel)
+
+        dir_targets: list[dict[str, Any]] = []
+        for dir_rel in sorted(files_by_dir):
+            uncovered = sorted(files_by_dir[dir_rel])[:_MAX_DIR_FILES]
+            if not uncovered:
+                continue
+            dir_targets.append(
+                {
+                    "kind": "high_risk_dir",
+                    "target_id": f"dir:{dir_rel}",
+                    "directory": dir_rel,
+                    "uninstrumented_files": uncovered,
+                    "risk_score": _HIGH_RISK_DIR_BASE
+                    + _HIGH_RISK_DIR_PER_FILE * min(len(uncovered), _HIGH_RISK_DIR_FILE_CAP),
+                }
+            )
+        return dir_targets[:_MAX_DIR_TARGETS]
+
+    @staticmethod
+    def _canonical_rel(roots: Sequence[Path], file_attr: str) -> str:
+        """Return the canonical ``{repo_id}/{rel_path}`` coordinate of ``file_attr``."""
+        if not file_attr.strip():
+            return ""
+        try:
+            candidate, matched_root = code_tool_helpers._resolve_confined_path(roots, file_attr)
+        except AgentGuardrailError:
+            return ""
+        if not candidate.is_file():
+            return ""
+        return code_tool_helpers._display_path(candidate, matched_root)
 
     @staticmethod
     def _is_blocking_edr_policy(pol: SecurityNode) -> bool:

@@ -52,6 +52,7 @@ AGENT_OWNED_ATTRIBUTES = frozenset(
         "false_positive",
         "suppressed",
         "review_evidence",
+        "evidence_refs",
     }
 )
 """Attribute keys owned by the LLM review layer.
@@ -90,13 +91,34 @@ def _read_confined_text(path: Path, raw_name: str, max_file_bytes: int) -> str:
     return text
 
 
+def _merge_line_ranges(ranges: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Merge overlapping or adjacent inclusive line ranges into a sorted minimal list."""
+    merged: list[tuple[int, int]] = []
+    for low, high in sorted(ranges):
+        if merged and low <= merged[-1][1] + 1:
+            prev_low, prev_high = merged[-1]
+            merged[-1] = (prev_low, max(prev_high, high))
+            continue
+        merged.append((low, high))
+    return merged
+
+
 @dataclass(slots=True)
 class CodeAuditSessionState:
-    """Shared per-session state tracking inspected files and parsed Python AST caches."""
+    """Shared per-session state tracking inspected files, read ranges, and parsed AST caches.
+
+    ``inspected_files`` is the file-level "a tool looked at this" set kept for the
+    configuration-recon tools. The code-audit write-back contract is stricter: it
+    only trusts :meth:`mark_read`, which records the exact line ranges actually
+    returned by ``read_code_context``. A ``search_code`` hit is recorded in
+    ``searched_files`` and deliberately does **not** unlock a write-back.
+    """
 
     inspected_files: set[Path] = field(default_factory=set)
     ast_cache: dict[Path, tuple[list[str], ast.Module | None]] = field(default_factory=dict)
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES
+    read_ranges: dict[Path, list[tuple[int, int]]] = field(default_factory=dict)
+    searched_files: set[Path] = field(default_factory=set)
 
     def mark_inspected(self, path: Path) -> None:
         """Record that ``path`` has been read/inspected by an agent tool."""
@@ -105,6 +127,48 @@ class CodeAuditSessionState:
     def has_inspected(self, path: Path) -> bool:
         """Return whether ``path`` has been inspected during this audit session."""
         return path.resolve() in self.inspected_files
+
+    def mark_read(self, path: Path, start_line: int, end_line: int) -> None:
+        """Record that inclusive lines ``start_line..end_line`` of ``path`` were actually read."""
+        resolved = path.resolve()
+        self.inspected_files.add(resolved)
+        if start_line < 1:
+            return
+        end = max(start_line, end_line)
+        self.read_ranges[resolved] = _merge_line_ranges(
+            [*(self.read_ranges.get(resolved) or []), (start_line, end)]
+        )
+
+    def mark_searched(self, path: Path) -> None:
+        """Record that ``path`` produced a search hit without its lines being read."""
+        self.searched_files.add(path.resolve())
+
+    def has_searched(self, path: Path) -> bool:
+        """Return whether ``path`` produced a search hit in this session."""
+        return path.resolve() in self.searched_files
+
+    def has_read(self, path: Path) -> bool:
+        """Return whether any line of ``path`` was actually read in this session."""
+        return path.resolve() in self.read_ranges
+
+    def read_ranges_for(self, path: Path) -> tuple[tuple[int, int], ...]:
+        """Return the merged inclusive line ranges actually read from ``path``."""
+        return tuple(self.read_ranges.get(path.resolve()) or ())
+
+    def has_read_range(self, path: Path, start_line: int, end_line: int) -> bool:
+        """Return whether ``start_line..end_line`` is fully covered by actual reads."""
+        if start_line < 1 or end_line < start_line:
+            return False
+        cursor = start_line
+        for low, high in self.read_ranges.get(path.resolve()) or ():
+            if high < cursor:
+                continue
+            if low > cursor:
+                return False
+            cursor = high + 1
+            if cursor > end_line:
+                return True
+        return cursor > end_line
 
     def load_python_ast(
         self,
@@ -301,6 +365,117 @@ def _call_dotted_name(node: ast.AST) -> str:
     return ""
 
 
+EVIDENCE_REFS_HINT = (
+    "evidence_refs must be a non-empty list of references to source you actually read, "
+    "each as 'path:start-end' (or {'path': ..., 'start_line': ..., 'end_line': ...})."
+)
+
+
+def parse_evidence_ref(raw: Any) -> tuple[str, int, int]:
+    """Parse one evidence reference into ``(path, start_line, end_line)``."""
+    if isinstance(raw, dict):
+        path = str(raw.get("path") or raw.get("file_path") or "").strip()
+        if not path:
+            raise ToolInputError(f"evidence_refs entry is missing 'path': {raw!r}.")
+        try:
+            start = int(raw["start_line"])
+            end = int(raw.get("end_line", start))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ToolInputError(
+                f"evidence_refs entry needs integer 'start_line'/'end_line': {raw!r}."
+            ) from exc
+        return path, start, end
+
+    text = str(raw).strip()
+    if not text:
+        raise ToolInputError("evidence_refs entries must be non-empty.")
+    path, sep, span = text.rpartition(":")
+    if not sep or not path.strip():
+        raise ToolInputError(f"evidence_refs entry must look like 'path:start-end': {raw!r}.")
+    start_text, dash, end_text = span.partition("-")
+    try:
+        start = int(start_text)
+        end = int(end_text) if dash and end_text.strip() else start
+    except ValueError as exc:
+        raise ToolInputError(f"evidence_refs entry has a non-integer line span: {raw!r}.") from exc
+    return path.strip(), start, end
+
+
+def verify_evidence_refs(
+    raw_refs: Any,
+    *,
+    roots: Sequence[Path],
+    session: CodeAuditSessionState | None,
+    max_file_bytes: int,
+    anchor_path: Path,
+    anchor_display: str,
+    anchor_start: int,
+    anchor_end: int,
+    tool_name: str,
+) -> tuple[tuple[str, ...], tuple[Evidence, ...]]:
+    """Validate machine-checkable ``evidence_refs`` for a write-back tool call.
+
+    Every reference must resolve inside the confined workspace, point at a real file
+    with an in-range line span, and — when a session is present — be covered by lines
+    the agent actually read through ``read_code_context``. At least one reference must
+    cover the anchor range being written back, so a finding can never be justified by
+    unrelated evidence.
+
+    Returns the canonical ``path:start-end`` references and matching :class:`Evidence`.
+    """
+    if not isinstance(raw_refs, (list, tuple)) or not raw_refs:
+        raise ToolInputError(f"{tool_name} requires evidence_refs. {EVIDENCE_REFS_HINT}")
+
+    canonical: list[str] = []
+    evidences: list[Evidence] = []
+    seen: set[str] = set()
+    anchor_resolved = anchor_path.resolve()
+    anchor_covered = False
+
+    for raw in raw_refs:
+        ref_path, start, end = parse_evidence_ref(raw)
+        try:
+            candidate, matched_root = _resolve_confined_path(roots, ref_path)
+        except AgentGuardrailError as exc:
+            raise ToolInputError(f"evidence_refs entry rejected: {exc}") from exc
+        if not candidate.is_file():
+            raise ToolInputError(f"evidence_refs entry points at a missing file: {ref_path!r}.")
+        lines = _read_confined_text(candidate, ref_path, max_file_bytes).splitlines()
+        if start < 1 or end < start or end > len(lines):
+            raise ToolInputError(
+                f"evidence_refs entry {ref_path}:{start}-{end} is out of range (1..{len(lines)})."
+            )
+        if session is not None and not session.has_read_range(candidate, start, end):
+            raise ToolInputError(
+                f"evidence_refs entry {ref_path}:{start}-{end} was not read via read_code_context; "
+                "a search_code hit does not count as reading those lines."
+            )
+
+        rel = _display_path(candidate, matched_root)
+        ref = f"{rel}:{start}-{end}"
+        if candidate.resolve() == anchor_resolved and start <= anchor_start and end >= anchor_end:
+            anchor_covered = True
+        if ref in seen:
+            continue
+        seen.add(ref)
+        canonical.append(ref)
+        evidences.append(
+            Evidence(
+                source="code-audit-read",
+                location=ref,
+                summary=f"Agent read {rel} lines {start}-{end} before write-back",
+                raw_ref=ref,
+            )
+        )
+
+    if not anchor_covered:
+        raise ToolInputError(
+            f"{tool_name} requires an evidence_refs entry covering the written range "
+            f"{anchor_display}:{anchor_start}-{anchor_end}."
+        )
+    return tuple(canonical), tuple(evidences)
+
+
 class ReadCodeContextTool:
     """Read redacted source code lines strictly confined within allowed workspace roots."""
 
@@ -345,7 +520,7 @@ class ReadCodeContextTool:
             redacted_snippet = self._redactor.redact_text(snippet)
 
         if self._session is not None:
-            self._session.mark_inspected(candidate)
+            self._session.mark_read(candidate, start, end)
 
         rel_display = _display_path(candidate, matched_root)
         return {
@@ -584,7 +759,7 @@ class SearchCodeTool:
                     )
                 if len(matches) >= max_matches:
                     if self._session is not None:
-                        self._session.mark_inspected(fpath)
+                        self._session.mark_searched(fpath)
                     return {
                         "pattern": pattern,
                         "count": len(matches),
@@ -593,7 +768,7 @@ class SearchCodeTool:
                         "evidences": evidences,
                     }
             if file_matched and self._session is not None:
-                self._session.mark_inspected(fpath)
+                self._session.mark_searched(fpath)
 
         return {
             "pattern": pattern,
@@ -771,8 +946,23 @@ class RecordCodeFindingTool:
             "call_chain": {"type": "array", "items": {"type": "string"}},
             "exploit_hypothesis": {"type": "object"},
             "auth_bypass_summary": {"type": "string"},
+            "evidence_refs": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "Source ranges actually read via read_code_context, as 'path:start-end'. "
+                    "At least one entry must cover the recorded line range."
+                ),
+            },
         },
-        "required": ["file_path", "start_line", "vuln_type", "sink_name", "summary"],
+        "required": [
+            "file_path",
+            "start_line",
+            "vuln_type",
+            "sink_name",
+            "summary",
+            "evidence_refs",
+        ],
     }
 
     def __init__(
@@ -798,11 +988,6 @@ class RecordCodeFindingTool:
             raise ToolInputError(
                 f"Verified source file does not exist inside workspace: {args['file_path']!r}."
             )
-        if self._session is not None and not self._session.has_inspected(candidate):
-            raise ToolInputError(
-                f"File {args['file_path']!r} must be inspected via read_code_context or search_code "
-                "before calling record_code_finding."
-            )
 
         lines = _read_confined_text(candidate, str(args["file_path"]), self._max_file_bytes).splitlines()
         start_line = int(args["start_line"])
@@ -814,6 +999,14 @@ class RecordCodeFindingTool:
         if end_line < start_line or end_line > len(lines):
             raise ToolInputError(
                 f"end_line {end_line} out of range ({start_line}..{len(lines)}) for {args['file_path']!r}."
+            )
+        if self._session is not None and not self._session.has_read_range(
+            candidate, start_line, end_line
+        ):
+            raise ToolInputError(
+                f"Lines {start_line}-{end_line} of {args['file_path']!r} must be read via "
+                "read_code_context before calling record_code_finding; a search_code hit does "
+                "not count as reading those lines."
             )
 
         vuln_type_raw = str(args["vuln_type"]).strip()
@@ -842,6 +1035,17 @@ class RecordCodeFindingTool:
                 )
 
         rel_path = _display_path(candidate, matched_root)
+        evidence_refs, ref_evidences = verify_evidence_refs(
+            args.get("evidence_refs"),
+            roots=self._roots,
+            session=self._session,
+            max_file_bytes=self._max_file_bytes,
+            anchor_path=candidate,
+            anchor_display=rel_path,
+            anchor_start=start_line,
+            anchor_end=end_line,
+            tool_name="record_code_finding",
+        )
         raw_snippet = "\n".join(lines[start_line - 1 : end_line])
         redacted_snippet = self._redactor.redact_text(raw_snippet)
         service = str(
@@ -899,6 +1103,7 @@ class RecordCodeFindingTool:
             "ruleset": str(base_attrs.get("ruleset") or AGENT_RULESET),
             "ruleset_version": str(base_attrs.get("ruleset_version") or AGENT_RULESET_VERSION),
             "agent_reviewed": True,
+            "evidence_refs": list(evidence_refs),
         }
         raw_call_chain = args.get("call_chain")
         if isinstance(raw_call_chain, list) and raw_call_chain:
@@ -920,7 +1125,7 @@ class RecordCodeFindingTool:
             attributes=merged_attrs,
             project_id=self._project_id,
             attr_owners={key: "agent" for key in AGENT_OWNED_ATTRIBUTES if key in merged_attrs},
-            evidence=(ev,),
+            evidence=(ev, *ref_evidences),
         )
         vuln_node = SecurityNode(
             node_id=vuln_id,
@@ -983,12 +1188,14 @@ class RecordCodeFindingTool:
             "deduplicated": deduplicated,
             "origin": final_origin.value,
             "confidence": final_confidence,
+            "evidence_refs": list(evidence_refs),
             "evidences": [
                 {
-                    "source": ev.source,
-                    "location": ev.location,
-                    "summary": ev.summary,
+                    "source": item.source,
+                    "location": item.location,
+                    "summary": item.summary,
                 }
+                for item in (ev, *ref_evidences)
             ],
         }
 
@@ -1011,8 +1218,23 @@ class ReviewAstFindingTool:
             "reason": {"type": "string"},
             "confidence": {"type": "number"},
             "exploit_hypothesis": {"type": "object"},
+            "evidence_refs": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "Source ranges actually read via read_code_context, as 'path:start-end'. "
+                    "At least one entry must cover the reviewed line."
+                ),
+            },
         },
-        "required": ["sink_id", "verdict", "file_path", "start_line", "reason"],
+        "required": [
+            "sink_id",
+            "verdict",
+            "file_path",
+            "start_line",
+            "reason",
+            "evidence_refs",
+        ],
     }
 
     _VALID_VERDICTS = frozenset({"confirmed", "false_positive", "needs_review"})
@@ -1059,11 +1281,6 @@ class ReviewAstFindingTool:
             raise ToolInputError(
                 f"Source file does not exist inside workspace: {args['file_path']!r}."
             )
-        if self._session is not None and not self._session.has_inspected(candidate):
-            raise ToolInputError(
-                f"File {args['file_path']!r} must be inspected via read_code_context or search_code "
-                "before calling review_ast_finding."
-            )
 
         rel_path = _display_path(candidate, matched_root)
         sink_file = str(sink_node.attributes.get("file") or "").strip()
@@ -1080,12 +1297,32 @@ class ReviewAstFindingTool:
             raise ToolInputError(
                 f"start_line {start_line} out of range (1..{len(lines)}) for {args['file_path']!r}."
             )
+        if self._session is not None and not self._session.has_read_range(
+            candidate, start_line, start_line
+        ):
+            raise ToolInputError(
+                f"Line {start_line} of {args['file_path']!r} must be read via read_code_context "
+                "before calling review_ast_finding; a search_code hit does not count as reading "
+                "that line."
+            )
+        evidence_refs, ref_evidences = verify_evidence_refs(
+            args.get("evidence_refs"),
+            roots=self._roots,
+            session=self._session,
+            max_file_bytes=self._max_file_bytes,
+            anchor_path=candidate,
+            anchor_display=rel_path,
+            anchor_start=start_line,
+            anchor_end=start_line,
+            tool_name="review_ast_finding",
+        )
         updated_attrs = dict(sink_node.attributes)
         updated_attrs["review_status"] = verdict
         updated_attrs["review_reason"] = reason
         updated_attrs["review_location"] = f"{rel_path}:{start_line}"
         updated_attrs["false_positive"] = verdict == "false_positive"
         updated_attrs["suppressed"] = verdict == "false_positive"
+        updated_attrs["evidence_refs"] = list(evidence_refs)
 
         raw_hyp = args.get("exploit_hypothesis")
         if verdict == "confirmed" and isinstance(raw_hyp, dict) and raw_hyp:
@@ -1115,7 +1352,7 @@ class ReviewAstFindingTool:
                     for key in AGENT_OWNED_ATTRIBUTES
                     if key in updated_attrs
                 },
-                evidence=(ev,),
+                evidence=(ev, *ref_evidences),
             )
         )
 
@@ -1159,18 +1396,21 @@ class ReviewAstFindingTool:
             "verdict": verdict,
             "false_positive": verdict == "false_positive",
             "confidence": target_conf,
+            "evidence_refs": list(evidence_refs),
             "evidences": [
                 {
-                    "source": ev.source,
-                    "location": ev.location,
-                    "summary": ev.summary,
+                    "source": item.source,
+                    "location": item.location,
+                    "summary": item.summary,
                 }
+                for item in (ev, *ref_evidences)
             ],
         }
 
 
 __all__ = [
     "DEFAULT_MAX_FILE_BYTES",
+    "EVIDENCE_REFS_HINT",
     "CodeAuditSessionState",
     "FindCallersTool",
     "GetFileOutlineTool",
@@ -1183,9 +1423,12 @@ __all__ = [
     "_display_path",
     "_is_secret_env_file",
     "_iter_confined_files",
+    "_merge_line_ranges",
     "_normalize_extensions",
     "_normalize_roots",
     "_paths_match",
     "_read_confined_text",
     "_resolve_confined_path",
+    "parse_evidence_ref",
+    "verify_evidence_refs",
 ]
