@@ -1,7 +1,7 @@
 # 执行任务看板（Live Task Board）
 
-> 当前基线：`main` @ `0d23588`（CI + Security 全绿）+ Phase 0 轨道 `feat/phase0-sast-solidify` @ `bd965e1`（PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19)）  
-> 当前聚焦：**Phase 0 轨道收尾 —— `P0-9`（L6 端到端验收）**；L5 LLM 块契约已交付于 PR [#21](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/21)（`feat/phase0-llm-contract`，基线 `feat/phase0-sast-solidify`）  
+> 当前基线：`main` @ `436b0d7`（Phase 0 轨道 P0-1~P0-6 与评审修复 [#20](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/20) 已合入；CI + Security 全绿）  
+> 当前聚焦：**Phase 0 轨道 `P0-7`（外部 SAST 规则集增强 + LLM 研判）→ `P0-9`（L6 端到端验收）**；L5 LLM 块契约已交付于 PR [#21](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/21)  
 > 真源分工：[docs/ITERATION_PLAN.md](ITERATION_PLAN.md) 承载战略原则、架构诊断与长期路线；本文档承载**日常可核对的实时任务进度、依赖与验收状态**。
 
 状态图例：`✅ Done`（已合入 `main`） · `🔜 Next`（下一优先） · `📋 Planned`（已排期） · `❄️ Frozen / Dropped`（明确冻结/放弃）
@@ -16,7 +16,7 @@
 | **M2 评测基准与精准热点重构** | Sprint 2 | `v0.3.1` | [#9](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/9) | `6 / 6` (`100%`) | `✅ Done` | 20 用例评测基线、正交遥测口径、`observability.py`、`make check` 与 `align` / `run` 两处 rank F 清零全部完成 |
 | **M3 静态审计 ↔ 运行时上下文精确对齐** | Sprint 3 | `v0.4.0` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `0 / 6` (`0%`) | `🔜 Next` | `VerificationContextCompiler` + Pre-flight 拦截 + 参数化探针，在 `≥2` 个 LLM 模型上跑赢 M2 基线 |
 | **M4 轻量化 Agent 入口闭环** | Sprint 4 | `v0.5.0` | [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) | `0 / 4` (`0%`) | `📋 Planned` | `gaps --json` + `discover --dry-run` + 零依赖 `wallfacer mcp` + `SKILL.md` + CI SARIF |
-| **P0 Phase 0 静态审查双块稳固** | Phase 0 Track | `v0.3.2` | [#18](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/18) | `8 / 10` (`80%`) | `🚧 In Progress` | OWASP Benchmark 度量基线 + 坐标/身份统一（L1）+ 解析失败可观测性 + 漏洞词表与 CWE 优先分类（L2）+ 分层属性写入与节点级证据（L4）+ LLM 块契约（L5）已落地；端到端验收（L6）待做 |
+| **P0 Phase 0 静态审查双块稳固** | Phase 0 Track | `v0.3.2` | [#18](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/18) | `8 / 10` (`80%`) | `🚧 In Progress` | OWASP Benchmark 度量基线 + 坐标/身份统一（L1）+ 解析失败可观测性 + 漏洞词表与 CWE 优先分类（L2）+ 分层属性写入与节点级证据（L4）+ LLM 块契约（L5）已落地；精确率与召回补齐（L3）、端到端验收（L6）待做 |
 
 ---
 
@@ -43,20 +43,20 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 
 > 背景：Phase 0（确定性静态审查 + LLM 分析审查）**从未在真实源码上跑过完整流程**；仅在合成样例 `examples/orders-benchmark`（3 端点 / 2 规则）上验证过。  
 > 本轨道以 **OWASP Benchmark**（官方 ground truth）建立度量基线，再按 L0→L6 逐层稳固。  
-> 基线报告：[`docs/BENCHMARK.md`](BENCHMARK.md) 的 `wallfacer-phase0-sast-v1` 章节；基线数字：[`benchmarks/phase0/baseline.json`](../benchmarks/phase0/baseline.json)。
+> 基线报告：[`docs/BENCHMARK.md`](BENCHMARK.md) 的 `phase0-sast-v2-semgrep` 章节；基线数字：[`benchmarks/phase0/baseline.json`](../benchmarks/phase0/baseline.json)；评审修复追踪：[#20](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/20)。
 
 | ID | 状态 | 优先级 | 任务 | 依赖 | 目标文件 | 验收标准 | 交付记录 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **P0-1** | `✅ Done` | P0 | 引入 OWASP Benchmark 固定 commit 固化件（不 vendor GPL 源码，仅派生标注） | — | `scripts/fetch_owasp_benchmark.py` | 1 230 用例物化成功，产出 `annotations.jsonl` + `manifest.json`；缓存不入库 | 本分支 |
-| **P0-2** | `✅ Done` | P0 | Phase 0 量化评测运行器（分类 P/R/F1 + 耗时 + 幂等性） | P0-1 | `scripts/eval_phase0.py` | 在 311 个 in-scope 用例上输出分类指标与总体指标，幂等检查通过 | 本分支 |
-| **P0-3** | `✅ Done` | P0 | 基线入库 + CI 回归门禁（棘轮） | P0-2 | `benchmarks/phase0/baseline.json`、`docs/BENCHMARK.md`、`.github/workflows/ci.yml`、`Makefile` | 基线：**P=0.4247 R=0.6529 F1=0.5147**；CI 检出任何指标退化即失败 | 本分支 |
-| **P0-4** | `✅ Done` | P0 | L1 坐标与身份统一（`{repo_id}/{rel_path}` + 指纹化 node_id + 严格匹配） | P0-2 | `src/wallfacer/paths.py`、`collectors/code.py`、`collectors/code_ts.py`、`agentcore/code_tools.py`、`tests/test_paths_coordinates.py` | 跨仓库同名文件不再串扰；SARIF↔AST 同一位置只产 1 个 sink；Phase 0 指标零退化 | 本分支 |
-| **P0-4b** | `✅ Done` | P0 | 解析失败可观测性（不再静默跳过无法解析的文件） | P0-4 | `collectors/code.py`、`scripts/eval_phase0.py` | `CodeCollector.unparsed_files` + 基线含 `unparsed_file_count`；CI 首次运行即靠此发现 3.10/3.11 盲区 | 本分支 |
-| **P0-5** | `✅ Done` | P0 | L2 词表与规则：`VulnType` 枚举 + CWE 优先映射 + 规则集版本化 | P0-4 | `src/wallfacer/vulns.py`、`src/wallfacer/models.py`、`collectors/code.py`、`agentcore/code_tools.py`、`tests/test_vuln_vocabulary.py` | `vuln_type` 100% 落在受控词表内；`CWE-95` / `CWE-1336` 不再退化为 rule_id 字符串；真实 Semgrep 规则集上 `rce`⊂`source` 误判已消除 | 本分支 |
-| **P0-6** | `✅ Done` | P1 | L4 证据与写入语义：属性分层写入 + 节点级 evidence + FP 显式 `suppressed` + 快照指纹 | P0-5 | `graph/attributes.py`、`graph/__init__.py`、`graph/neo4j_store.py`、`agentcore/code_tools.py`、`workspace/manager.py`、`tests/test_graph_layered_attributes.py` | `source sync` 不再抹掉 Agent 复核结论；一个 sink 可同时展示多来源证据；被抑制的 sink 不再进入攻击链；快照指纹标记已消失的结论 | 本分支 |
-| **P0-7** | `❄️ Dropped` | — | L3 精确率：自研污点源约束（方向已被剪枝） | P0-6 | — | 三引擎同口径对照后，自研规则即使调参到峰值（F1 0.5533）也不如 Semgrep（0.4581）与 CodeQL（0.5567），且每条规则都要在单一语料上调参——过拟合风险大于收益。检测规则整体下放给开源 SAST，`taint.py` 与 `code.py` 的 14 条启发式规则已删除（`5ee12b9`）。精确率的下一根杠杆改由 LLM 裁决层承担 | `5ee12b9`（方向修正） |
-| **P0-8** | `✅ Done` | P1 | L5 LLM 块契约：入口多样化 + 空转不发请求 + 写回证据校验 + 读过的严格定义 | P0-6 | `deduction/code_audit.py`、`agentcore/code_tools.py`、`tests/test_code_audit_llm_contract.py` | 无 endpoint 的仓库不再空转烧 Token；写回必须带机器可验 `evidence_refs` | 本分支 PR [#21](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/21)（`feat/phase0-llm-contract`，基线 `feat/phase0-sast-solidify`）：入口扩到 `endpoint`/`sink`/`changed_file`/`high_risk_dir` 四类；无审计目标时 **0 次** LLM 请求（报告给出 `llm_skipped` + `skip_reason`）；`record_code_finding`/`review_ast_finding` 强制 `evidence_refs`（必须落在工作区内、指向真实在范围行、被 `read_code_context` 实际读过、且覆盖待写区间），校验通过后写入节点 `evidence_refs` 与 `code-audit-read` 节点证据；`search_code` 命中不再解锁写回。验收：278 单测全绿（新增 8 例契约单测）、覆盖率 89.93%、链路级 eval 20/20 零 delta、Phase 0 基线无回归（3.12）、`orders-benchmark` 3 链零回退；CI [run 47136737260](https://github.com/kentzjh-cmd/cyber-wallfacer/actions/runs/47136737260) 5 job 全绿 |
-| **P0-9** | `🔜 Next` | P2 | L6 端到端验收：真实项目链质量指标 + CI 门禁收紧 | P0-8（P0-7 已剪枝，依赖解除） | `docs/BENCHMARK.md`、`.github/workflows/ci.yml` | 噪声链比例 / 闸门正确率 / 复现率入基线 | — |
+| **P0-1** | `✅ Done` | P0 | 引入 OWASP Benchmark 固定 commit 固化件（不 vendor GPL 源码，仅派生标注） | — | `scripts/fetch_owasp_benchmark.py` | 1 230 用例物化成功，产出 `annotations.jsonl` + `manifest.json`；缓存不入库 | PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19) |
+| **P0-2** | `✅ Done` | P0 | Phase 0 量化评测运行器（分类 P/R/F1 + 耗时 + 幂等性） | P0-1 | `scripts/eval_phase0.py` | 在 311 个 in-scope 用例上输出分类指标与总体指标，幂等检查通过 | PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19) |
+| **P0-3** | `✅ Done` | P0 | 基线入库 + 外包开源 SAST（Semgrep OSS `1.188.0`）+ CI 回归门禁 | P0-2 | `benchmarks/phase0/baseline.json`、`docs/BENCHMARK.md`、`.github/workflows/ci.yml`、`Makefile` | 基线：**P=0.4906 R=0.4298 F1=0.4581**（`777 CALLS` 边 / `400` 连通 sink）；CI 检出指标或连通率退化即失败 | PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19) + [#20](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/20) |
+| **P0-4** | `✅ Done` | P0 | L1 坐标与身份统一（`{repo_id}/{rel_path}` + 绝对 URI 归一化 + 严格匹配） | P0-2 | `src/wallfacer/paths.py`、`collectors/code.py`、`collectors/code_ts.py`、`agentcore/code_tools.py`、`tests/test_paths_coordinates.py` | 跨仓库同名文件不串扰；绝对路径 SARIF URI 正常绑定 `CALLS` 边；Phase 0 指标零退化 | PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19) + [#20](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/20) |
+| **P0-4b** | `✅ Done` | P0 | 解析失败可观测性（不再静默跳过无法解析的文件） | P0-4 | `collectors/code.py`、`scripts/eval_phase0.py` | `CodeCollector.unparsed_files` + 基线含 `unparsed_file_count`；CI 首次运行即靠此发现 3.10/3.11 盲区 | PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19) |
+| **P0-5** | `✅ Done` | P0 | L2 词表与规则：`VulnType` 枚举 + CWE 优先映射 + 规则集版本化 | P0-4 | `src/wallfacer/vulns.py`、`src/wallfacer/models.py`、`collectors/code.py`、`agentcore/code_tools.py`、`tests/test_vuln_vocabulary.py` | `vuln_type` 100% 落在受控词表内；`CWE-95` / `CWE-1336` 不再退化为 rule_id 字符串；真实 Semgrep 规则集上 `rce`⊂`source` 误判已消除 | PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19) |
+| **P0-6** | `✅ Done` | P1 | L4 证据与写入语义：属性分层写入 + 节点级 evidence + FP 显式 `suppressed` + 快照指纹 | P0-5 | `graph/attributes.py`、`graph/__init__.py`、`graph/neo4j_store.py`、`agentcore/code_tools.py`、`workspace/manager.py`、`tests/test_graph_layered_attributes.py` | `source sync` 不再抹掉 Agent 复核结论；一个 sink 可同时展示多来源证据；被抑制的 sink 不再进入攻击链；快照指纹标记已消失的结论 | PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19) |
+| **P0-7** | `🔜 Next` | P1 | L3 精确率与召回补齐：外部 SAST 规则集增强（`PATH_TRAVERSAL`）+ LLM 污点/缓解研判 | P0-6 | `dev/sast/`、`deduction/code_audit.py` | in-scope 精确率 ≥ 0.6（当前 0.4906）且补齐 `PATH_TRAVERSAL` 召回；FP 显式标记 `suppressed` | — |
+| **P0-8** | `✅ Done` | P1 | L5 LLM 块契约：入口多样化 + 空转不发请求 + 写回证据校验 + 读过的严格定义 | P0-6 | `deduction/code_audit.py`、`agentcore/code_tools.py`、`tests/test_code_audit_llm_contract.py` | 无 endpoint 的仓库不再空转烧 Token；写回必须带机器可验 `evidence_refs` | PR [#21](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/21)（`feat/phase0-llm-contract`）：入口扩到 `endpoint`/`sink`/`changed_file`/`high_risk_dir` 四类；无审计目标时 **0 次** LLM 请求（报告给出 `llm_skipped` + `skip_reason`）；`record_code_finding`/`review_ast_finding` 强制 `evidence_refs`（必须落在工作区内、指向真实在范围行、被 `read_code_context` 实际读过、且覆盖待写区间），校验通过后写入节点 `evidence_refs` 与 `code-audit-read` 节点证据；`search_code` 命中不再解锁写回。验收：278 单测全绿（新增 8 例契约单测）、覆盖率 89.93%、链路级 eval 20/20 零 delta、Phase 0 基线无回归（3.12）、`orders-benchmark` 3 链零回退；CI [run 47137303571](https://github.com/kentzjh-cmd/cyber-wallfacer/actions/runs/47137303571) 5 job 全绿 |
+| **P0-9** | `📋 Planned` | P2 | L6 端到端验收：真实项目链质量指标 + CI 门禁收紧 | P0-7, P0-8 | `docs/BENCHMARK.md`、`.github/workflows/ci.yml` | 噪声链比例 / 闸门正确率 / 复现率入基线 | — |
 
 ---
 

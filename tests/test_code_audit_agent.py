@@ -109,8 +109,8 @@ class CodeAuditAndAgentTests(unittest.TestCase):
                                                 "properties": {"tags": ["CWE-89: SQL Injection"]},
                                             },
                                             {
-                                                "id": "python.flask.security.injection.subprocess-injection",
-                                                "properties": {"tags": ["CWE-78: OS Command Injection"]},
+                                                "id": "python.requests.security.disabled-cert-validation",
+                                                "properties": {"tags": ["CWE-918: Server-Side Request Forgery (SSRF)"]},
                                             },
                                         ],
                                     }
@@ -129,8 +129,8 @@ class CodeAuditAndAgentTests(unittest.TestCase):
                                         ],
                                     },
                                     {
-                                        "ruleId": "python.flask.security.injection.subprocess-injection",
-                                        "message": {"text": "subprocess injection"},
+                                        "ruleId": "python.requests.security.disabled-cert-validation",
+                                        "message": {"text": "outbound request with user-controlled URL"},
                                         "locations": [
                                             {
                                                 "physicalLocation": {
@@ -158,7 +158,7 @@ class CodeAuditAndAgentTests(unittest.TestCase):
             sinks = [n for n in nodes if n.node_type == NodeType.CODE_SINK]
             vuln_types = {n.attributes["vuln_type"] for n in sinks}
             self.assertIn("SQLi", vuln_types)
-            self.assertIn("CMD_INJECTION", vuln_types)
+            self.assertIn("SSRF", vuln_types)
 
             # Router-level Depends(verify_token) must guard @router.post('/admin/sync')
             admin_auth_edges = [
@@ -184,7 +184,7 @@ class CodeAuditAndAgentTests(unittest.TestCase):
                 any("ep_search -> search_orders -> query_orders" in e.evidence[0].summary for e in ep_calls)
             )
 
-    def test_code_collector_deduplicates_ast_sinks_against_sarif(self) -> None:
+    def test_code_collector_binds_sarif_sink_to_python_route(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo = root / "app"
@@ -744,6 +744,19 @@ class CodeAuditAndAgentTests(unittest.TestCase):
                                             }
                                         ],
                                         "properties": {"vuln_type": "PATH_TRAVERSAL", "service": "app-svc"},
+                                    },
+                                    {
+                                        "ruleId": "cmd-rule",
+                                        "message": {"text": "command injection"},
+                                        "locations": [
+                                            {
+                                                "physicalLocation": {
+                                                    "artifactLocation": {"uri": "app/other.py"},
+                                                    "region": {"startLine": 4},
+                                                }
+                                            }
+                                        ],
+                                        "properties": {"vuln_type": "CMD_INJECTION", "service": "app-svc"},
                                     },
                                 ]
                             }

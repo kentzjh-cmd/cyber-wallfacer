@@ -151,38 +151,60 @@ def _relation_name(relation: RelationType | str) -> str:
 SEMGREP_CONFIG = "p/default"
 """Semgrep rule set used as the primary detection engine for the benchmark harness."""
 
+SEMGREP_VERSION = "1.188.0"
+"""Pinned Semgrep release expected by CI for reproducible Phase 0 scoring."""
+
 SEMGREP_BIN = os.environ.get("SEMGREP_BIN", "semgrep")
 """Semgrep executable; override when it lives outside PATH (e.g. a dedicated venv)."""
 
 
-def _ensure_sarif(benchmark_root: Path) -> Path:
+def _ensure_sarif(cache_dir: Path, benchmark_root: Path, rescan: bool = False) -> Path:
     """Return the benchmark SARIF, running Semgrep once if it has not been generated yet."""
-    sarif = benchmark_root / "semgrep.sarif.json"
-    if sarif.is_file():
+    sarif = cache_dir / "semgrep.sarif.json"
+    if sarif.is_file() and not rescan:
         return sarif
+    sarif.parent.mkdir(parents=True, exist_ok=True)
     testcode = benchmark_root / "testcode"
-    subprocess.run(
+    proc = subprocess.run(
         [
             SEMGREP_BIN,
             "scan",
             "--config",
             SEMGREP_CONFIG,
+            "--metrics",
+            "off",
+            "--disable-version-check",
             "--sarif",
             "--output",
             str(sarif),
-            str(testcode),
+            ".",
         ],
-        check=True,
+        cwd=testcode,
+        check=False,
         capture_output=True,
+        text=True,
         timeout=1800,
     )
+    if proc.returncode != 0:
+        sarif.unlink(missing_ok=True)
+        detail = (proc.stderr or proc.stdout or "").strip()
+        if len(detail) > 600:
+            detail = detail[-600:]
+        raise RuntimeError(
+            f"Semgrep scan failed with exit code {proc.returncode}: {detail}"
+        )
     return sarif
 
 
-def run_static_audit(benchmark_root: Path, project_id: str) -> tuple[dict[str, set[str]], dict[str, Any]]:
+def run_static_audit(
+    cache_dir: Path,
+    benchmark_root: Path,
+    project_id: str,
+    rescan: bool = False,
+) -> tuple[dict[str, set[str]], dict[str, Any]]:
     """Run the SARIF ingestion pipeline over the benchmark corpus and collect detections."""
     source_root = benchmark_root / "testcode"
-    sarif = _ensure_sarif(benchmark_root)
+    sarif = _ensure_sarif(cache_dir, benchmark_root, rescan=rescan)
     config = DataSourceConfig(
         source_id="benchmark-code",
         layer=ControlLayer.CODE,
@@ -197,7 +219,6 @@ def run_static_audit(benchmark_root: Path, project_id: str) -> tuple[dict[str, s
     elapsed = time.perf_counter() - started
 
     detections: dict[str, set[str]] = {}
-    status_counts: dict[str, int] = {}
     for node in nodes:
         if node.node_type != NodeType.CODE_SINK:
             continue
@@ -205,15 +226,21 @@ def run_static_audit(benchmark_root: Path, project_id: str) -> tuple[dict[str, s
         vuln_type = str(node.attributes.get("vuln_type", ""))
         if not file_attr or not vuln_type:
             continue
-        status = str(node.attributes.get("finding_status") or "candidate")
-        status_counts[status] = status_counts.get(status, 0) + 1
-        if status != "candidate":
-            # Only findings that survived taint analysis and mitigation checks
-            # are scored as detections; the rest are tracked separately.
-            continue
         detections.setdefault(Path(file_attr).stem, set()).add(vuln_type)
 
     sink_nodes = [n for n in nodes if n.node_type == NodeType.CODE_SINK]
+    calls_edges = [e for e in edges if _relation_name(e.relation) == RelationType.CALLS.value]
+    linked_sink_ids = {e.target_id for e in calls_edges}
+    engine_name = (
+        str(sink_nodes[0].attributes.get("ruleset") or "semgrep")
+        if sink_nodes
+        else "semgrep"
+    )
+    engine_version = (
+        str(sink_nodes[0].attributes.get("ruleset_version") or SEMGREP_VERSION)
+        if sink_nodes
+        else SEMGREP_VERSION
+    )
     vuln_distribution: dict[str, int] = {}
     for node in sink_nodes:
         key = str(node.attributes.get("vuln_type", "UNKNOWN"))
@@ -223,15 +250,18 @@ def run_static_audit(benchmark_root: Path, project_id: str) -> tuple[dict[str, s
         "elapsed_sec": round(elapsed, 3),
         "node_count": len(nodes),
         "edge_count": len(edges),
+        "calls_edge_count": len(calls_edges),
+        "linked_sink_count": len(linked_sink_ids),
         "sink_node_count": len(sink_nodes),
         "endpoint_node_count": sum(1 for n in nodes if n.node_type == NodeType.CODE_ENDPOINT),
         "unparsed_file_count": len(collector.unparsed_files),
         "unparsed_file_examples": [name for name, _ in collector.unparsed_files[:5]],
         "vuln_type_distribution": dict(sorted(vuln_distribution.items())),
-        "finding_status_distribution": dict(sorted(status_counts.items())),
         "vocabulary_coverage": round(
             1.0 - (unclassified / len(sink_nodes)) if sink_nodes else 0.0, 4
         ),
+        "engine_name": engine_name,
+        "engine_version": engine_version,
         "edge_signatures": sorted(
             f"{e.source_id}|{_relation_name(e.relation)}|{e.target_id}" for e in edges
         ),
@@ -264,14 +294,14 @@ def evaluate(annotations: list[Annotation], detections: dict[str, set[str]]) -> 
         if annotation.is_true_positive:
             if expected_type in detected:
                 metrics.true_positives += 1
-            elif detected:
-                metrics.false_negatives += 1
-                metrics.wrong_type_detections += 1
-                metrics.examples.append(f"{annotation.test_id}->{sorted(detected)}")
             else:
                 metrics.false_negatives += 1
+                known_other = detected - {"UNKNOWN"}
+                if known_other:
+                    metrics.wrong_type_detections += 1
+                    metrics.examples.append(f"{annotation.test_id}->{sorted(known_other)}")
         else:
-            if detected:
+            if expected_type in detected:
                 metrics.false_positives += 1
                 metrics.examples.append(f"{annotation.test_id}->{sorted(detected)}")
 
@@ -292,15 +322,21 @@ def evaluate(annotations: list[Annotation], detections: dict[str, set[str]]) -> 
     }
 
 
-def build_report(cache_dir: Path) -> dict[str, Any]:
+def build_report(cache_dir: Path, rescan: bool = False) -> dict[str, Any]:
     """Run the whole evaluation and return the report payload."""
     benchmark_root = _benchmark_root(cache_dir)
     annotations = load_annotations(cache_dir)
-    detections, facts = run_static_audit(benchmark_root, project_id="phase0-benchmark")
+    detections, facts = run_static_audit(
+        cache_dir, benchmark_root, project_id="phase0-benchmark", rescan=rescan
+    )
     metrics = evaluate(annotations, detections)
     edge_signatures = facts.pop("edge_signatures")
     node_signatures = facts.pop("node_signatures")
-    second_detections, second_facts = run_static_audit(benchmark_root, project_id="phase0-benchmark")
+    engine_name = str(facts.pop("engine_name", "semgrep"))
+    engine_version = str(facts.pop("engine_version", SEMGREP_VERSION))
+    second_detections, second_facts = run_static_audit(
+        cache_dir, benchmark_root, project_id="phase0-benchmark", rescan=False
+    )
     idempotent = (
         second_detections == detections
         and second_facts["node_signatures"] == node_signatures
@@ -311,9 +347,9 @@ def build_report(cache_dir: Path) -> dict[str, Any]:
     return {
         "harness": "phase0-sast-v2-semgrep",
         "engine": {
-            "name": "semgrep",
+            "name": engine_name,
+            "version": engine_version,
             "config": SEMGREP_CONFIG,
-            "bin": SEMGREP_BIN,
         },
         "corpus": {
             "name": "OWASP Benchmark for Python",
@@ -339,6 +375,7 @@ def build_baseline(report: dict[str, Any]) -> dict[str, Any]:
     overall = {key: value for key, value in metrics.get("overall", {}).items() if key != "examples"}
     return {
         "harness": report.get("harness"),
+        "engine": report.get("engine"),
         "corpus": report.get("corpus"),
         "runtime": runtime,
         "idempotent": report.get("idempotent"),
@@ -355,13 +392,22 @@ def build_baseline(report: dict[str, Any]) -> dict[str, Any]:
 def compare_to_baseline(report: dict[str, Any], baseline: dict[str, Any]) -> list[str]:
     """Return human-readable regression descriptions (empty when no regression)."""
     regressions: list[str] = []
-    unparsed = int(report.get("runtime", {}).get("unparsed_file_count", 0))
+    runtime = report.get("runtime", {})
+    baseline_runtime = baseline.get("runtime", {})
+    unparsed = int(runtime.get("unparsed_file_count", 0))
     if unparsed:
         regressions.append(
             f"runtime.unparsed_file_count regressed: {unparsed} files could not be analysed"
         )
-    coverage = float(report.get("runtime", {}).get("vocabulary_coverage", 0.0))
-    baseline_coverage = float(baseline.get("runtime", {}).get("vocabulary_coverage", 0.0))
+    for key in ("linked_sink_count", "calls_edge_count"):
+        expected_count = int(baseline_runtime.get(key, 0))
+        actual_count = int(runtime.get(key, 0))
+        if expected_count > 0 and actual_count < expected_count:
+            regressions.append(
+                f"runtime.{key} regressed: {actual_count} < baseline {expected_count}"
+            )
+    coverage = float(runtime.get("vocabulary_coverage", 0.0))
+    baseline_coverage = float(baseline_runtime.get("vocabulary_coverage", 0.0))
     if coverage + 1e-9 < baseline_coverage:
         regressions.append(
             f"runtime.vocabulary_coverage regressed: {coverage} < baseline {baseline_coverage}"
@@ -405,6 +451,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Write the stable baseline subset of this report to the given path",
     )
     parser.add_argument(
+        "--rescan",
+        action="store_true",
+        help="Force re-running Semgrep instead of reusing cached SARIF output",
+    )
+    parser.add_argument(
         "--fail-on-regression",
         action="store_true",
         help="Exit non-zero when the report regresses against the baseline",
@@ -413,8 +464,8 @@ def main(argv: list[str] | None = None) -> int:
 
     cache_dir = Path(args.cache_dir).resolve()
     try:
-        report = build_report(cache_dir)
-    except (FileNotFoundError, ValueError) as exc:
+        report = build_report(cache_dir, rescan=args.rescan)
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
@@ -426,7 +477,8 @@ def main(argv: list[str] | None = None) -> int:
         f"({report['metrics']['out_of_scope_files']} out-of-scope files)"
     )
     print(
-        f"  detections  : {runtime['sink_node_count']} sinks / "
+        f"  detections  : {runtime['sink_node_count']} sinks ({runtime['linked_sink_count']} linked, "
+        f"{runtime['calls_edge_count']} CALLS edges) / "
         f"{runtime['endpoint_node_count']} endpoints / {runtime['node_count']} nodes"
     )
     print(f"  elapsed     : {runtime['elapsed_sec']}s  idempotent: {report['idempotent']}")
@@ -455,7 +507,6 @@ def main(argv: list[str] | None = None) -> int:
         f"  vocabulary  : coverage={runtime.get('vocabulary_coverage')} "
         f"distribution={runtime.get('vuln_type_distribution')}"
     )
-    print(f"  finding status: {runtime.get('finding_status_distribution')}")
 
     if args.json:
         Path(args.json).write_text(
