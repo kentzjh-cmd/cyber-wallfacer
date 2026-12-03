@@ -81,6 +81,9 @@ jobs:
           "
           git diff --exit-code examples/orders-benchmark/wallfacer.yaml
 
+      - name: Run quantitative eval benchmark regression check
+        run: PYTHONPATH=src python3 scripts/run_eval.py --baseline benchmarks/eval/baseline.json --fail-on-regression
+
   neo4j-integration:
     name: Neo4j 5 Community Integration
     runs-on: ubuntu-latest
