@@ -150,6 +150,37 @@ python3 -m pip install --user --break-system-packages \
 
 **Sprint 3 出口条件**：在 `docs/BENCHMARK.md` 上证明对齐增强版在 2 个不同模型上均显著优于 Sprint 2 基线（FPR、无效探测率、Token 成本三项正向改善），且 `juice-shop-container` 实弹冒烟无需手写专属新探针即可覆盖目标路径。
 
+### 4.1 Sprint 3 增补 — 运行时仿真沙箱（Runtime Emulation Sandbox）
+
+> 目标：把当前「纸面」的全栈双容器编排（`generate_sandbox_compose` 仅渲染 YAML 字符串、无执行器）落地为一个**自包含、确定性、可进 CI 的运行时仿真环境**，实证三类门控：**运行时环境配置检查**、**系统漏洞分析**、**WAF 规则分析**，并首次将 **EDR 静默（`EDR_EVASION`）从静态快照推断升级为沙箱实测证据**。
+> 定位：与 `S3-5`（参数化探针合成）互补——S3-5 解决「探针怎么来」，本节解决「探针打到哪里、打完看什么」。不触碰已冻结的 `lab/` 模板体系。
+
+#### 拓扑（单 compose，`internal: true`，发布端口仅绑定 `127.0.0.1`）
+
+```text
+sandbox-net (internal)
+├─ waf-nginx        nginx + modsecurity (CRS)，audit log 挂出供 event_id 解析
+│    └─→ target      Ubuntu 容器：web app + SQLite（DB 合并在目标容器内，零额外容器）
+│                     ├─ provisioning → runtime-config.json（真实路由/nginx 改写/鉴权/env 快照）
+│                     └─ trivy 扫描 → baseline.json（系统漏洞基线快照）
+├─ edr-manager      EDR 控制平面（CI 档：纯 stdlib MockEdrControlPlane）
+│    └─← edr-agent   目标容器内 agent 桩（心跳 + 按策略上报告警）
+└─ canary-imds      真 Mock IMDS（169.254.169.254 路径 + 固定 credential 响应）
+```
+
+关键取舍：**DB 使用 SQLite 合并在目标容器内**（与 `orders-benchmark` 语义一致、少一个容器）；`wazuh-manager` 单容器验收档（复用 `collectors/live/wazuh.py` 只读适配器）作为 optional profile 延后交付，不进 CI。
+
+| ID | 状态 | 优先级 | 任务 | 文件 | 验收标准 | 工时 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **SB-1** | `📋 Planned` | P1 | compose 拓扑硬化：真 Mock IMDS（169.254 路径 + canary credential）、coraza audit log 挂载、healthcheck、镜像 pin、资源限制与只读挂载 | `src/wallfacer/sandbox/local.py`（`generate_sandbox_compose`）、`templates/` | 渲染出的 compose 具备有语义的 canary 响应；audit log 可被 `event_id_pattern` 解析；全部镜像 pin tag、无 `latest`；模板单测覆盖新语义 | 1d |
+| **SB-2** | `📋 Planned` | P1 | `MockEdrControlPlane`（纯 stdlib HTTP 控制平面）：agent 注册/心跳（`agent_status: online/offline`）、策略分发（`policy_mode: block/detect_only`）、告警查询 API + 目标容器内 agent 桩（心跳 + 按策略规则上报告警） | 新增 `src/wallfacer/sandbox/edr_plane.py` | 对上层暴露与 `EdrCollector` 相同的只读快照契约；零第三方依赖；`policy_mode` 切换即时生效；单测覆盖心跳/策略/告警三面 | 2d |
+| **SB-3** | `📋 Planned` | P1 | 沙箱内快照生产者：provisioning 产出 `runtime-config.json`（真实路由/nginx 改写/Method/鉴权/env）+ trivy 产出 `baseline.json` → 挂载到 `sandbox/artifacts/` 并原样喂现有 `collectors/{nginx,baseline}.py` 离线管道进图谱 | `sandbox/` provisioning 脚本、`src/wallfacer/sandbox/` | 配置漂移检测（静态审计 vs 运行时快照）与 P2 门控判定消费沙箱实测快照；零新判定代码，仅快照生成 | 1.5d |
+| **SB-4** | `📋 Planned` | P1 | EDR 静默实测：沙箱 `SUPPORTED_STAGES` 扩展 `EDR_EVASION`，新增 `observe_edr(chain, window)` 协议方法；探针重放后按相关性窗口查询控制面告警（复用 `WAZUH_RULE_TACTICS` tactics 映射） | `src/wallfacer/sandbox/{__init__,local,live}.py`、`src/wallfacer/deduction/engine.py` | sink 触发 + 窗口内无告警 → `edr_silent_observed` 证据 + `BYPASSED`；sink 触发 + 仅 detect_only 告警 → 「可见不可阻断」证据；`gate-p1-edr` 可选消费实测证据（保留静态快照推断为降级路径） | 2d |
+| **SB-5** | `📋 Planned` | P2 | factory 第三档 `kind: compose` 执行器（`up → health → replay → down`，subprocess 显式参数列表）+ docker 不可用/超时优雅降级到 L0 并记录 `sandbox_backend=downgraded` 遥测；`benchmarks/eval` 增加 L1 冒烟用例（CI 无 docker 时 skip） | `src/wallfacer/sandbox/factory.py`、`benchmarks/` | 降级路径结论为 `INCONCLUSIVE` 而非假成功；eval 冒烟在无 docker 环境 skip 不红 | 2d |
+| **SB-6** | `📋 Planned` | P3 | `wazuh-manager` 单容器验收档（仅 55000/1514/1515，不拉 indexer/dashboard）对接 `collectors/live/wazuh.py` 冒烟 | `templates/`、`docs/` | manual-only optional profile；`EdrCollector` 快照契约与 Mock 档一致，factory 开关切换 | 延后 |
+
+**SB 出口条件**：E2E 起一套内存 ≤ 512MB（wazuh 验收档另计）；CI 仅跑 Mock 档；EDR 静默场景产出可落盘 `Evidence`（无证据禁写结论护栏不变）；不新增任何 Python 第三方依赖。
+
 ---
 
 ## 5. Sprint 4 — 轻量化 Agent 入口暴露（Issue `#11`，已排期）
@@ -173,7 +204,7 @@ python3 -m pip install --user --break-system-packages \
 | --- | --- | --- | --- | --- | --- |
 | **M1 门禁与遥测** | S1 | `#8` | `v0.3.0` | `✅ 6/6 (100%)` | 核心包覆盖率与 `mypy --strict` 门禁生效；`lab/waf.py` 补测；细粒度 Token/耗时/探测遥测上线；版本号对齐 |
 | **M2 评测与精准清偿** | S2 | `#9` | `v0.3.1` | `✅ 6/6 (100%)` | 20 案例评测集、正交遥测口径、stdlib 日志、`docs/BENCHMARK.md` 与 `aligner.align` / `collaboration.run` rank F 清零全部完成，评测零退化 |
-| **M3 上下文精确对齐** | S3 | `#10` | `v0.4.0` | `📋 0/6 (0%)` | `VerificationContextCompiler` + Pre-flight 校验 + 参数化探针上线；在 ≥2 个 LLM 模型上跑赢 M2 基线指标 |
+| **M3 上下文精确对齐** | S3 | `#10` | `v0.4.0` | `📋 0/12 (0%)` | `VerificationContextCompiler` + Pre-flight 校验 + 参数化探针上线；运行时仿真沙箱（SB-1~SB-5，含 EDR 静默实测）交付；在 ≥2 个 LLM 模型上跑赢 M2 基线指标 |
 | **M4 Agent 入口闭环** | S4 | `#11` | `v0.5.0` | `📋 0/4 (0%)` | `gaps --json` + `discover` + `mcp` + `SKILL.md` 齐备，外部 Agent 闭环与证据护栏负测通过 |
 
 ---
@@ -205,6 +236,7 @@ python3 -m pip install --user --break-system-packages \
 
 1. **M2 收官 & `v0.3.1`**：合入 `S2-5` 并关闭 GitHub Issue `#9`，准备 Sprint 3 上下文精确对齐；
 2. **`S3-1`（`🔜 Next`）**：在 `src/wallfacer/service/pipeline.py:205` 修复 `collaborate()` 配置根断层，传入合并后的 `resolve_workspace_config_roots(ws)`；
-3. **`S3-2`（`📋 Planned`）**：设计并实现零 LLM Token 的确定性 `VerificationContextCompiler`（`src/wallfacer/deduction/context_compiler.py`），打通 Stage 3/4 上下文约束对齐。
+3. **`SB-1`（`📋 Planned`）**：运行时仿真沙箱增补启动（见 §4.1）——compose 拓扑硬化：真 Mock IMDS、coraza audit log 挂载、healthcheck、镜像 pin；
+4. **`S3-2`（`📋 Planned`）**：设计并实现零 LLM Token 的确定性 `VerificationContextCompiler`（`src/wallfacer/deduction/context_compiler.py`），打通 Stage 3/4 上下文约束对齐。
 
 > 完整实时状态与逐项依赖追踪请随时查看 [docs/TASKS.md](TASKS.md)。
