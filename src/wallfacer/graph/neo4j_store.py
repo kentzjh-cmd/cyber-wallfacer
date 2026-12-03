@@ -276,7 +276,7 @@ class Neo4jGraphStore:
     ) -> Neo4jGraphStore:
         """Create a ``Neo4jGraphStore`` using lazy ``neo4j`` driver initialization."""
         try:
-            from neo4j import GraphDatabase  # type: ignore[import-not-found]
+            from neo4j import GraphDatabase
         except ImportError as exc:
             raise RuntimeError(
                 "The 'neo4j' Python package is required for Neo4jGraphStore.from_uri(); "

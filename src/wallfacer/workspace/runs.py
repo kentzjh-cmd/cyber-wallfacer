@@ -81,6 +81,7 @@ def save_run_audit(
     agent_runs: dict[str, AgentRunResult] | None = None,
     run_id: str | None = None,
     runs_dir: str | Path | None = None,
+    telemetry: dict[str, Any] | None = None,
 ) -> Path:
     """Persist redacted ``summary.json``, ``chains.json``, ``audit_log.json``, and ``report.sarif.json``."""
     redactor = RegexRedactor()
@@ -89,11 +90,24 @@ def save_run_audit(
     run_dir = base_runs / effective_run_id
     run_dir.mkdir(parents=True, exist_ok=True)
 
+    runs_map = agent_runs or {}
+    summary_telemetry = (
+        dict(telemetry)
+        if telemetry is not None
+        else {
+            "prompt_tokens": sum(res.prompt_tokens for res in runs_map.values()),
+            "completion_tokens": sum(res.completion_tokens for res in runs_map.values()),
+            "total_tokens": sum(res.tokens_used for res in runs_map.values()),
+            "elapsed_ms": round(sum(res.elapsed_ms for res in runs_map.values()), 2),
+        }
+    )
+
     summary_payload = redactor.redact_mapping(
         {
             "run_id": effective_run_id,
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "workspace": _serialize_status(status),
+            "telemetry": summary_telemetry,
         }
     )
     chains_payload = redactor.redact_mapping(
@@ -110,7 +124,10 @@ def save_run_audit(
                     "final_answer": res.final_answer,
                     "steps_used": res.steps_used,
                     "tool_calls_used": res.tool_calls_used,
+                    "prompt_tokens": res.prompt_tokens,
+                    "completion_tokens": res.completion_tokens,
                     "tokens_used": res.tokens_used,
+                    "elapsed_ms": res.elapsed_ms,
                     "audit_log": [
                         {
                             "step": rec.step,
@@ -122,7 +139,7 @@ def save_run_audit(
                         for rec in res.audit_log
                     ],
                 }
-                for cid, res in (agent_runs or {}).items()
+                for cid, res in runs_map.items()
             },
         }
     )

@@ -66,7 +66,5 @@ ignore = ["E501"]
 
 [tool.mypy]
 python_version = "3.10"
-disallow_untyped_defs = true
-check_untyped_defs = true
-warn_unused_ignores = false
+strict = true
 ignore_missing_imports = true

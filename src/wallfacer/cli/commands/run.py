@@ -7,7 +7,12 @@ from typing import Any
 
 from wallfacer.agentcore import AgentRunResult, OpenAICompatibleClient
 from wallfacer.cli.commands.common import _build_llm_client, _build_sandbox, _build_store
-from wallfacer.cli.render import _render_audit_report, _render_recon_report, _render_report
+from wallfacer.cli.render import (
+    _render_audit_report,
+    _render_recon_report,
+    _render_report,
+    _serialize_collaboration_report,
+)
 from wallfacer.deduction import CollaborationReport
 from wallfacer.models import CollaborationBudget, SecurityEdge
 from wallfacer.service import WorkspacePipelineService, merge_unique_edges
@@ -229,12 +234,18 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
 
         status = manager.get_status(ws, store=store)
         if getattr(args, "save_run", False):
+            telemetry_payload = (
+                _serialize_collaboration_report(collab_report)["telemetry"]
+                if collab_report is not None
+                else None
+            )
             save_run_audit(
                 ws.root_dir,
                 status=status,
                 chains=chains,
                 agent_runs=agent_runs,
                 runs_dir=getattr(args, "runs_dir", None),
+                telemetry=telemetry_payload,
             )
         print(
             _render_report(
@@ -247,8 +258,9 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         )
         return 0
     finally:
-        if should_close and hasattr(store, "close"):
-            store.close()  # type: ignore[attr-defined]
+        close_fn = getattr(store, "close", None)
+        if should_close and callable(close_fn):
+            close_fn()
 
 
 __all__ = ["handle_pipeline"]

@@ -39,8 +39,9 @@ def handle_serve(args: Any) -> int:
             server.server_close()
         return 0
     finally:
-        if should_close and hasattr(store, "close"):
-            store.close()  # type: ignore[attr-defined]
+        close_fn = getattr(store, "close", None)
+        if should_close and callable(close_fn):
+            close_fn()
 
 
 def handle_graph(manager: LocalWorkspaceManager, args: Any) -> int:
@@ -72,8 +73,9 @@ def handle_graph(manager: LocalWorkspaceManager, args: Any) -> int:
             print(json.dumps(payload, indent=2, ensure_ascii=False))
             return 0
         finally:
-            if should_close and hasattr(store, "close"):
-                store.close()  # type: ignore[attr-defined]
+            close_fn = getattr(store, "close", None)
+            if should_close and callable(close_fn):
+                close_fn()
     return 2
 
 
@@ -113,8 +115,9 @@ def handle_workspace(manager: LocalWorkspaceManager, args: Any) -> int:
         print(json.dumps(_serialize_status(status), indent=2, ensure_ascii=False))
         return 0
     finally:
-        if should_close and hasattr(store, "close"):
-            store.close()  # type: ignore[attr-defined]
+        close_fn = getattr(store, "close", None)
+        if should_close and callable(close_fn):
+            close_fn()
 
 
 def handle_binding(manager: LocalWorkspaceManager, args: Any) -> int:

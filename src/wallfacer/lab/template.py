@@ -50,7 +50,7 @@ class TemplateError(ValueError):
 def _parse_document(text: str) -> Any:
     """Parse a YAML or JSON template document."""
     try:
-        import yaml  # type: ignore[import-untyped]
+        import yaml
 
         loaded = yaml.safe_load(text)
     except ImportError:
@@ -143,7 +143,7 @@ def apply_overrides(document: dict[str, Any], overrides: dict[str, Any]) -> dict
     Returns:
         A patched copy of the document.
     """
-    result = json.loads(json.dumps(document))
+    result: dict[str, Any] = json.loads(json.dumps(document))
     for raw_path, value in overrides.items():
         parts = [part for part in str(raw_path).split(".") if part]
         if not parts:

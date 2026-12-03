@@ -43,16 +43,16 @@ _WORKSPACE_SUBDIRS: tuple[str, ...] = (
 
 def _dump_manifest(data: dict[str, Any]) -> str:
     try:
-        import yaml  # type: ignore[import-untyped]
+        import yaml
 
-        return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+        return str(yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
     except ImportError:
         return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
 def _load_manifest(raw_text: str) -> dict[str, Any]:
     try:
-        import yaml  # type: ignore[import-untyped]
+        import yaml
 
         loaded = yaml.safe_load(raw_text)
     except ImportError:

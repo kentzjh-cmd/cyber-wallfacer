@@ -254,7 +254,7 @@ class SafeLineClient:
             except json.JSONDecodeError:
                 return {"err": f"http_{exc.code}", "msg": payload[:400]}
             decoded.setdefault("err", f"http_{exc.code}")
-            return decoded
+            return dict(decoded)
         try:
             decoded = json.loads(payload)
         except json.JSONDecodeError:
