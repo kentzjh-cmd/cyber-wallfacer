@@ -19,6 +19,7 @@ from wallfacer.cli.commands import (
     handle_workspace,
 )
 from wallfacer.models import ConnectorMode, ControlLayer
+from wallfacer.observability import configure_logging_from_env
 from wallfacer.service import merge_unique_edges
 from wallfacer.workspace import LocalWorkspaceManager
 
@@ -319,6 +320,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Execute a modular Cyber Wallfacer CLI command."""
+    configure_logging_from_env()
     parser = _build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     manager = LocalWorkspaceManager()

@@ -228,6 +228,7 @@ def _evaluate_case(
         probes_sent = collab.telemetry.probes_sent
         waf_triggered = collab.telemetry.waf_triggered
         wasted_probes = collab.telemetry.wasted_probes
+        unexecuted_probes = collab.telemetry.unexecuted_probes
         prompt_tokens = collab.telemetry.prompt_tokens
         completion_tokens = collab.telemetry.completion_tokens
         total_tokens = collab.telemetry.total_tokens
@@ -236,6 +237,7 @@ def _evaluate_case(
         probes_sent = 0
         waf_triggered = 0
         wasted_probes = 0
+        unexecuted_probes = 0
         prompt_tokens = 0
         completion_tokens = 0
         total_tokens = 0
@@ -293,6 +295,18 @@ def _evaluate_case(
         failures.append(
             f"wasted_probes={wasted_probes} > max={expected['max_wasted_probes']}"
         )
+    if "min_unexecuted_probes" in expected and unexecuted_probes < int(
+        expected["min_unexecuted_probes"]
+    ):
+        failures.append(
+            f"unexecuted_probes={unexecuted_probes} < min={expected['min_unexecuted_probes']}"
+        )
+    if "max_unexecuted_probes" in expected and unexecuted_probes > int(
+        expected["max_unexecuted_probes"]
+    ):
+        failures.append(
+            f"unexecuted_probes={unexecuted_probes} > max={expected['max_unexecuted_probes']}"
+        )
 
     return {
         "case_id": case_id,
@@ -309,6 +323,7 @@ def _evaluate_case(
         "probes_sent": probes_sent,
         "waf_triggered": waf_triggered,
         "wasted_probes": wasted_probes,
+        "unexecuted_probes": unexecuted_probes,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "total_tokens": total_tokens,
@@ -335,9 +350,9 @@ def _aggregate_metrics(suite_id: str, results: list[dict[str, Any]]) -> dict[str
     probes_sent = sum(int(r["probes_sent"]) for r in results)
     waf_triggered = sum(int(r["waf_triggered"]) for r in results)
     wasted_probes = sum(int(r["wasted_probes"]) for r in results)
-    probe_events = probes_sent + wasted_probes
+    unexecuted_probes = sum(int(r["unexecuted_probes"]) for r in results)
     waf_trigger_rate = round(waf_triggered / probes_sent, 4) if probes_sent else 0.0
-    wasted_probe_rate = round(wasted_probes / probe_events, 4) if probe_events else 0.0
+    wasted_probe_rate = round(wasted_probes / probes_sent, 4) if probes_sent else 0.0
 
     latencies = [float(r["elapsed_ms"]) for r in results]
 
@@ -350,6 +365,7 @@ def _aggregate_metrics(suite_id: str, results: list[dict[str, Any]]) -> dict[str
             "probes_sent": sum(int(r["probes_sent"]) for r in sub),
             "waf_triggered": sum(int(r["waf_triggered"]) for r in sub),
             "wasted_probes": sum(int(r["wasted_probes"]) for r in sub),
+            "unexecuted_probes": sum(int(r["unexecuted_probes"]) for r in sub),
             "elapsed_ms_p50": _percentile([float(r["elapsed_ms"]) for r in sub], 0.50),
         }
 
@@ -374,6 +390,7 @@ def _aggregate_metrics(suite_id: str, results: list[dict[str, Any]]) -> dict[str
             "waf_trigger_rate": waf_trigger_rate,
             "wasted_probes": wasted_probes,
             "wasted_probe_rate": wasted_probe_rate,
+            "unexecuted_probes": unexecuted_probes,
             "prompt_tokens": sum(int(r["prompt_tokens"]) for r in results),
             "completion_tokens": sum(int(r["completion_tokens"]) for r in results),
             "total_tokens": sum(int(r["total_tokens"]) for r in results),
@@ -434,6 +451,9 @@ def compare_against_baseline(
             float(cur.get("wasted_probe_rate", 0.0)) - float(base.get("wasted_probe_rate", 0.0)),
             4,
         ),
+        "unexecuted_probes_delta": (
+            int(cur.get("unexecuted_probes", 0)) - int(base.get("unexecuted_probes", 0))
+        ),
         "total_tokens_delta": int(cur.get("total_tokens", 0)) - int(base.get("total_tokens", 0)),
     }
     return (not regressions), regressions, deltas
@@ -454,18 +474,19 @@ def _render_markdown(report: dict[str, Any], diff_info: dict[str, Any] | None = 
         f"| Gate Verdict Accuracy | {s['gate_verdict_matched']} / {s['gate_verdict_checked']} ({s['gate_verdict_accuracy']:.4f}) |",
         f"| Probes Sent / WAF Triggered | {s['probes_sent']} / {s['waf_triggered']} ({s['waf_trigger_rate'] * 100:.1f}%) |",
         f"| Wasted Probes | {s['wasted_probes']} ({s['wasted_probe_rate'] * 100:.1f}%) |",
+        f"| Unexecuted Probes | {s['unexecuted_probes']} |",
         f"| Tokens (prompt / completion / total) | {s['prompt_tokens']} / {s['completion_tokens']} / {s['total_tokens']} |",
         f"| Latency (total / P50 / P95 ms) | {s['elapsed_ms_total']} / {s['elapsed_ms_p50']} / {s['elapsed_ms_p95']} |",
         "",
         "## Category Breakdown",
         "",
-        "| Category | Passed | Probes Sent | WAF Triggered | Wasted Probes | P50 (ms) |",
-        "| --- | --- | --- | --- | --- | --- |",
+        "| Category | Passed | Probes Sent | WAF Triggered | Wasted Probes | Unexecuted Probes | P50 (ms) |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
     ]
     for cat, item in report["by_category"].items():
         lines.append(
             f"| `{cat}` | {item['passed']}/{item['total']} | {item['probes_sent']} | "
-            f"{item['waf_triggered']} | {item['wasted_probes']} | {item['elapsed_ms_p50']} |"
+            f"{item['waf_triggered']} | {item['wasted_probes']} | {item['unexecuted_probes']} | {item['elapsed_ms_p50']} |"
         )
     failed = [c for c in report["cases"] if not c["passed"]]
     if failed:

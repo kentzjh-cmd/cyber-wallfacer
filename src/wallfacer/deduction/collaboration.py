@@ -46,7 +46,10 @@ from wallfacer.models import (
     VerificationTaskKind,
     VerificationTaskStatus,
 )
+from wallfacer.observability import get_logger
 from wallfacer.sandbox import VerificationSandbox
+
+_logger = get_logger(__name__)
 
 _STAGE_PRIORITY_ORDER: dict[KillChainStage, int] = {
     KillChainStage.OBJECTIVE_IMPACT: 0,
@@ -1051,6 +1054,7 @@ class CollaborationTelemetry:
     probes_sent: int = 0
     waf_triggered: int = 0
     wasted_probes: int = 0
+    unexecuted_probes: int = 0
 
 
 def _compute_collaboration_telemetry(
@@ -1064,16 +1068,33 @@ def _compute_collaboration_telemetry(
     probes_sent = 0
     waf_triggered = 0
     wasted_probes = 0
+    unexecuted_probes = 0
     for obs in observations:
         artifacts = obs.runtime_artifacts or {}
         if bool(artifacts.get("cancelled")):
             continue
         reason = str(artifacts.get("reason") or "")
-        if reason not in _UNEXECUTED_PROBE_REASONS:
-            probes_sent += 1
-        if obs.outcome == ObservationOutcome.BLOCKED or bool(artifacts.get("waf_blocked")):
+        if obs.replay_result is not None:
+            executed = bool(obs.replay_result.probe_executed)
+        else:
+            executed = reason not in _UNEXECUTED_PROBE_REASONS
+        if not executed:
+            unexecuted_probes += 1
+            continue
+
+        probes_sent += 1
+        waf_blocked = (
+            bool(obs.replay_result.waf_blocked)
+            if obs.replay_result is not None
+            else bool(artifacts.get("waf_blocked"))
+        )
+        if waf_blocked:
             waf_triggered += 1
-        http_status = artifacts.get("http_status")
+        http_status = (
+            obs.replay_result.http_status
+            if obs.replay_result is not None and obs.replay_result.http_status is not None
+            else artifacts.get("http_status")
+        )
         is_wasted_status = isinstance(http_status, int) and http_status in _WASTED_HTTP_STATUSES
         if (
             obs.outcome in (ObservationOutcome.INCONCLUSIVE, ObservationOutcome.ENV_ERROR)
@@ -1088,6 +1109,7 @@ def _compute_collaboration_telemetry(
         probes_sent=probes_sent,
         waf_triggered=waf_triggered,
         wasted_probes=wasted_probes,
+        unexecuted_probes=unexecuted_probes,
     )
 
 
@@ -1240,6 +1262,19 @@ class AsyncCollaborationCoordinator:
         uncertain_chains = [
             c for c in seeded_chains if c.status == ChainStatus.NEEDS_SANDBOX_CHECK
         ]
+        _logger.info(
+            "Collaboration loop started",
+            extra={
+                "event": "collaboration.start",
+                "fields": {
+                    "project_id": self.project_id,
+                    "seeded_chains": len(seeded_chains),
+                    "uncertain_chains": len(uncertain_chains),
+                    "has_llm": self.llm_client is not None,
+                    "auto_close": self.auto_close,
+                },
+            },
+        )
 
         executor = VerificationExecutorAgent(
             sandbox=self.sandbox,
@@ -1576,6 +1611,13 @@ class AsyncCollaborationCoordinator:
                         agent_runs[run_key] = completed_strat_fut.result()
                     except AgentGuardrailError as exc:
                         errors.append(f"{run_key}: {exc}")
+                        _logger.warning(
+                            "Strategist agent guardrail error",
+                            extra={
+                                "event": "collaboration.guardrail_error",
+                                "fields": {"run_key": run_key, "error": str(exc)},
+                            },
+                        )
 
                     if finished_kind == "react":
                         for gate_key in list(active_reaction_gates):
@@ -1673,6 +1715,13 @@ class AsyncCollaborationCoordinator:
                     _emit_progress(f"task:{task.task_id}")
 
         if budget_exhausted_reason is not None:
+            _logger.warning(
+                "Collaboration budget exhausted",
+                extra={
+                    "event": "collaboration.budget_exhausted",
+                    "fields": {"project_id": self.project_id, "reason": budget_exhausted_reason},
+                },
+            )
             for fut, task in list(verifier_futures.items()):
                 blackboard.cancel_chain_tasks(
                     task.chain_id,
@@ -1708,6 +1757,24 @@ class AsyncCollaborationCoordinator:
             elapsed_ms=(time.perf_counter() - run_started) * 1000.0,
             agent_runs=agent_runs,
             observations=observations,
+        )
+        _logger.info(
+            "Collaboration loop completed",
+            extra={
+                "event": "collaboration.complete",
+                "fields": {
+                    "project_id": self.project_id,
+                    "tasks": len(blackboard.snapshot_tasks()),
+                    "observations": len(observations),
+                    "probes_sent": telemetry.probes_sent,
+                    "waf_triggered": telemetry.waf_triggered,
+                    "wasted_probes": telemetry.wasted_probes,
+                    "unexecuted_probes": telemetry.unexecuted_probes,
+                    "total_tokens": telemetry.total_tokens,
+                    "elapsed_ms": telemetry.elapsed_ms,
+                    "errors": len(errors),
+                },
+            },
         )
         return CollaborationReport(
             chains=tuple(blackboard.list_chains()),

@@ -30,10 +30,15 @@ import shutil
 import ssl
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from wallfacer.observability import get_logger
+
+_logger = get_logger(__name__)
 
 # SafeLine protection modes as exposed by the console API.
 # 0 = 防护 (defense, attacks are blocked), 1 = 观察 (audit, detect only).
@@ -248,6 +253,18 @@ class SafeLineClient:
             ) as response:
                 payload = response.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
+            parsed_url = urllib.parse.urlsplit(url)
+            _logger.warning(
+                "SafeLine API HTTP error",
+                extra={
+                    "event": "collectors.safeline.http_error",
+                    "fields": {
+                        "host": parsed_url.netloc,
+                        "path": parsed_url.path,
+                        "status": exc.code,
+                    },
+                },
+            )
             payload = exc.read().decode("utf-8", "replace")
             try:
                 decoded = json.loads(payload)
@@ -258,6 +275,14 @@ class SafeLineClient:
         try:
             decoded = json.loads(payload)
         except json.JSONDecodeError:
+            parsed_url = urllib.parse.urlsplit(url)
+            _logger.warning(
+                "SafeLine API returned invalid JSON",
+                extra={
+                    "event": "collectors.safeline.invalid_json",
+                    "fields": {"host": parsed_url.netloc, "path": parsed_url.path},
+                },
+            )
             return {"err": "invalid_json", "msg": payload[:400]}
         return decoded if isinstance(decoded, dict) else {"err": "invalid_json"}
 
@@ -424,6 +449,13 @@ class SafeLineSnapshotExporter:
         out_dir = Path(self.out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         written: list[Path] = []
+        _logger.info(
+            "Starting SafeLine snapshot export",
+            extra={
+                "event": "collectors.safeline.export_start",
+                "fields": {"out_dir": str(out_dir)},
+            },
+        )
 
         modes = self.client.global_modes()
         sites = self.client.list_sites()
@@ -537,6 +569,18 @@ class SafeLineSnapshotExporter:
             )
             written.append(path)
 
+        _logger.info(
+            "Completed SafeLine snapshot export",
+            extra={
+                "event": "collectors.safeline.export_complete",
+                "fields": {
+                    "sites": len(sites),
+                    "library_rules": len(library_rules),
+                    "attack_events": len(records),
+                    "files_written": len(written),
+                },
+            },
+        )
         return written
 
 

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Quantitative evaluation benchmark (`wallfacer-core-eval-v1`)**: Added zero-dependency 20-case regression suite ([`benchmarks/eval/cases.json`](benchmarks/eval/cases.json)), deterministic runner ([`scripts/run_eval.py`](scripts/run_eval.py)), machine-readable baseline ([`benchmarks/eval/baseline.json`](benchmarks/eval/baseline.json)), [`docs/BENCHMARK.md`](docs/BENCHMARK.md), and CI regression enforcement.
+- **Pure-stdlib structured observability**: Added [`wallfacer.observability`](src/wallfacer/observability.py) (`JsonLineFormatter`, `log_context` via `contextvars`, `WALLFACER_LOG_LEVEL` opt-in) wired into CLI, pipeline service, collaboration coordinator, SafeLine/Wazuh live adapters, and workbench server.
+- **Packaging & release hygiene**: Added PEP 561 [`src/wallfacer/py.typed`](src/wallfacer/py.typed) marker, top-level [`Makefile`](Makefile) (`make check`), and `SHA256SUMS` + GitHub build provenance attestation in `.github/workflows/release.yml`.
+
+### Fixed
+- **Orthogonal probe telemetry semantics**: Updated `_compute_collaboration_telemetry` and `scripts/run_eval.py` to separate `unexecuted_probes` (via `SandboxReplayResult.probe_executed` / unexecuted reasons) from `probes_sent`, count `waf_triggered` strictly on actual WAF blocks (`waf_blocked=True`), compute `wasted_probe_rate = wasted_probes / probes_sent`, and recompute [`benchmarks/eval/baseline.json`](benchmarks/eval/baseline.json).
+
 ## [0.3.0] - 2026-12-03
 
 ### Added

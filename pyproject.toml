@@ -39,8 +39,8 @@ wallfacer = "wallfacer.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-# The lab package ships the compose stacks and the built-in verification
-# environment templates so a wheel install can build a lab without a checkout.
+# Ship PEP 561 type marker plus built-in lab compose stacks and templates.
+"wallfacer" = ["py.typed"]
 "wallfacer.lab" = [
     "assets/compose/*.yml",
     "assets/compose/**/*.yml",

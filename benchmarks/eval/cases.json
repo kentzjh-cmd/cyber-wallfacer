@@ -542,7 +542,7 @@
     {
       "case_id": "drift-04-live-http-route-mismatch-wasted",
       "category": "drift",
-      "description": "Route-mismatch baseline case: unaligned external path /wrong/search misses static probe /rest/products/search, incurring wasted_probes=1.",
+      "description": "Route-mismatch baseline case: unaligned external path /wrong/search misses static probe /rest/products/search, incurring unexecuted_probes=1 (probe_executed=False / no_probe_match).",
       "sandbox_mode": "live_http",
       "nodes": [
         {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "internet-gw", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
@@ -576,7 +576,7 @@
         "expected_status": "needs_sandbox_check",
         "expected_gate_id": "gate-p3-waf",
         "expected_gate_verdict": "unknown",
-        "min_wasted_probes": 1
+        "min_unexecuted_probes": 1
       }
     }
   ]

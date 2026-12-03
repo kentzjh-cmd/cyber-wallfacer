@@ -196,6 +196,7 @@ def _serialize_collaboration_report(report: CollaborationReport) -> dict[str, An
             "probes_sent": report.telemetry.probes_sent,
             "waf_triggered": report.telemetry.waf_triggered,
             "wasted_probes": report.telemetry.wasted_probes,
+            "unexecuted_probes": report.telemetry.unexecuted_probes,
         },
     }
 

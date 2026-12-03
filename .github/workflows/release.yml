@@ -8,6 +8,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build-and-release:
@@ -33,6 +35,15 @@ jobs:
         run: |
           pip install dist/*.whl
           wallfacer --help
+
+      - name: Generate SHA256SUMS
+        run: sha256sum dist/*.whl dist/*.tar.gz > dist/SHA256SUMS
+
+      - name: Attest build provenance
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/*"
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
