@@ -144,6 +144,31 @@ DESERIALIZATION | OPEN_REDIRECT | UNKNOWN
 
 ---
 
+### 4.1.3 Phase 0 分层属性写入与节点级证据（`graph/attributes.py`）
+
+Phase 0 的两块审查写回同一张图：**确定性扫描**会反复重跑，而 **Agent 复核**与**人工裁定**是稀疏事件。如果扫描器的写回是“整块替换”，一次 `source sync` 就会抹掉复核结论（`review_status` / `false_positive` / `exploit_hypothesis`），反之如果完全不替换，过期事实又会永远残留。因此属性写入按**归属层**划分（[`src/wallfacer/graph/attributes.py`](../src/wallfacer/graph/attributes.py)）：
+
+| 层 | 写入方 | 语义 |
+| :--- | :--- | :--- |
+| `deterministic` | 采集器（SARIF / AST） | 扫描事实，可被下一次扫描刷新 |
+| `agent` | `agentcore/code_tools.py` | 复核结论、假设、摘要、证据 |
+| `manual` | 人工裁定 | 人工优先结论 |
+
+| 原语 | 职责 |
+| :--- | :--- |
+| `merge_attributes` | **归属感知**合并：写入方只能改写自己拥有的键；他人拥有的键原样保留 |
+| `merge_evidence` | 证据**累加**（按 source/location/summary 去重），同一 sink 可同时展示 SARIF / AST / Agent 三类证据 |
+| `is_suppressed` | 显式抑制信号（`suppressed`，兼容旧 `false_positive`），被抑制的 sink 不进入攻击链 |
+| `resolve_owners` | 为未显式声明归属的键补齐默认归属 |
+
+配套约束：
+- **节点也带证据**：`SecurityNode.evidence` 与 `attr_owners` 一并持久化（Neo4j 为 `evidence_json` / `attr_owners_json`），图写入前先读回旧值再合并。
+- **Agent 不覆盖扫描器的话**：`record_code_finding` 把自己的结论写进 `agent_summary`，而 `message` / `vuln_type` 等扫描器字段保持原样。
+- **快照指纹**：每次 `source sync` 计算一个 `snapshot_id` 并盖在被写入的节点上；同层中不再被新快照报告的节点会被标记 `stale_snapshot`（**标记而非删除**，避免误删人工节点）。
+- **判定词表与属性层正交**：`vuln_type` 是**类别**，`vuln_type_raw` 是**原始标签**，两者都随节点持久化。
+
+---
+
 ### 4.4 多云/混合环境连接器架构与用户声明式串联（`collectors/` + `workspace/`）
 
 为应对生产环境中**多云并发接入、云托管 LB 与云主机自建 Nginx 混部**的异构场景，系统采用“**双维路由注册表 + 规范连接键 + 四阶渐进串联**”：

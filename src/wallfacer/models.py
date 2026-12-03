@@ -129,6 +129,19 @@ class VulnType(str, Enum):
     UNKNOWN = "UNKNOWN"
 
 
+class AttrLayer(str, Enum):
+    """Provenance layer that owns a node attribute.
+
+    Attribute ownership decides who may overwrite what: a deterministic
+    re-scan may only refresh the facts it owns, while an LLM review or a
+    human verdict keeps its own conclusions even after the scanner re-runs.
+    """
+
+    DETERMINISTIC = "deterministic"
+    AGENT = "agent"
+    MANUAL = "manual"
+
+
 class VerificationLevel(str, Enum):
     """Confidence tier of a gate verdict or attack-chain conclusion."""
 
@@ -314,6 +327,10 @@ class SecurityNode:
     name: str
     attributes: dict[str, Any] = field(default_factory=dict)
     project_id: str = "default"
+    attr_owners: dict[str, str] = field(default_factory=dict)
+    """Per-attribute provenance layer (see :class:`AttrLayer`)."""
+    evidence: tuple[Evidence, ...] = ()
+    """Node-level evidence; multiple sources may contribute to the same node."""
 
 
 @dataclass(frozen=True, slots=True)

@@ -7,6 +7,7 @@ from collections import deque
 from collections.abc import Sequence
 from typing import Protocol
 
+from wallfacer.graph.attributes import merge_attributes, merge_evidence
 from wallfacer.models import AttackChain, SecurityEdge, SecurityNode
 
 
@@ -117,12 +118,37 @@ class SecurityGraph:
         self.upsert_edge(edge)
 
     def upsert_node(self, node: SecurityNode) -> None:
-        """Insert or update a security node scoped by ``node.project_id``."""
+        """Insert or update a security node scoped by ``node.project_id``.
+
+        The write is **layer aware**: attributes owned by another provenance
+        layer (an LLM review, a human verdict) are preserved, while the facts
+        this writer owns are refreshed. Node-level evidence accumulates.
+        """
         with self._lock:
             project_nodes = self._nodes_by_project.setdefault(node.project_id, {})
-            project_nodes[node.node_id] = node
+            existing = project_nodes.get(node.node_id)
+            if existing is None:
+                stored = node
+            else:
+                attributes, owners = merge_attributes(
+                    existing.attributes,
+                    existing.attr_owners,
+                    node.attributes,
+                    node.attr_owners,
+                )
+                stored = SecurityNode(
+                    node_id=node.node_id,
+                    node_type=node.node_type,
+                    layer=node.layer,
+                    name=node.name,
+                    attributes=attributes,
+                    project_id=node.project_id,
+                    attr_owners=owners,
+                    evidence=merge_evidence(existing.evidence, node.evidence),
+                )
+            project_nodes[node.node_id] = stored
             if node.project_id == "default" or node.node_id not in self.nodes:
-                self.nodes[node.node_id] = node
+                self.nodes[node.node_id] = stored
 
     def upsert_edge(self, edge: SecurityEdge) -> None:
         """Insert or update a directed security edge scoped by ``edge.project_id`` in O(1)."""

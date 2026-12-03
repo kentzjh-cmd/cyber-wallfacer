@@ -570,6 +570,11 @@ def _scan_scope_sinks(
 
         finding_key = finding_fingerprint(rel_label, lineno, lineno)
         sink_id = sink_node_id(finding_key, vuln_type)
+        ev = Evidence(
+            source="python-ast-sast",
+            location=f"{rel_label}:{lineno}",
+            summary=msg,
+        )
         sink_node = SecurityNode(
             node_id=sink_id,
             node_type=NodeType.CODE_SINK,
@@ -589,6 +594,7 @@ def _scan_scope_sinks(
                 "ruleset_version": AST_RULESET_VERSION,
             },
             project_id=project_id,
+            evidence=(ev,),
         )
         vuln_id = f"vuln:{sink_id}"
         vuln_node = SecurityNode(
@@ -607,11 +613,7 @@ def _scan_scope_sinks(
                 "ruleset_version": AST_RULESET_VERSION,
             },
             project_id=project_id,
-        )
-        ev = Evidence(
-            source="python-ast-sast",
-            location=f"{rel_label}:{lineno}",
-            summary=msg,
+            evidence=(ev,),
         )
         nodes.extend([sink_node, vuln_node])
         edges.append(
@@ -773,6 +775,11 @@ class CodeCollector:
                     line = int(region.get("startLine", 1))
                     end_line = int(region.get("endLine", line) or line)
                     finding_key = finding_fingerprint(uri, line, end_line)
+                    ev = Evidence(
+                        source=f"sarif:{sarif_file.name}",
+                        location=f"{uri}:{line}",
+                        summary=msg,
+                    )
                     rule_info = rules_meta.get(rule_id, {})
                     rule_props = rule_info.get("properties", {})
                     cwes = extract_cwes(props, rule_props)
@@ -801,6 +808,7 @@ class CodeCollector:
                             "ruleset_version": ruleset_version,
                         },
                         project_id=project_id,
+                        evidence=(ev,),
                     )
                     vuln_id = f"vuln:{sink_id}"
                     vuln_node = SecurityNode(
@@ -818,11 +826,7 @@ class CodeCollector:
                             "ruleset_version": ruleset_version,
                         },
                         project_id=project_id,
-                    )
-                    ev = Evidence(
-                        source=f"sarif:{sarif_file.name}",
-                        location=f"{uri}:{line}",
-                        summary=msg,
+                        evidence=(ev,),
                     )
                     nodes.extend([sink_node, vuln_node])
                     edges.append(

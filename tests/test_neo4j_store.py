@@ -50,6 +50,21 @@ class _FakeSession:
         if query.strip() == "RETURN 1 AS ok":
             return _FakeResult([{"ok": 1}])
 
+        if "UNWIND $scoped_ids AS sid MATCH (n:SecurityNode {scoped_id: sid})" in query:
+            rows = []
+            for sid in params["scoped_ids"]:
+                for node in self._state.nodes.values():
+                    if f"{node['project_id']}:{node['node_id']}" == sid:
+                        rows.append(
+                            {
+                                "scoped_id": sid,
+                                "attributes_json": node.get("attributes_json"),
+                                "attr_owners_json": node.get("attr_owners_json"),
+                                "evidence_json": node.get("evidence_json"),
+                            }
+                        )
+            return _FakeResult(rows)
+
         if "UNWIND $rows AS row MERGE (n:SecurityNode" in query:
             for row in params["rows"]:
                 key = (row["project_id"], row["node_id"])
@@ -60,6 +75,8 @@ class _FakeSession:
                     "node_type": row["node_type"],
                     "layer": row["layer"],
                     "attributes_json": row["attributes_json"],
+                    "attr_owners_json": row.get("attr_owners_json"),
+                    "evidence_json": row.get("evidence_json"),
                 }
             return _FakeResult([])
 
@@ -87,6 +104,8 @@ class _FakeSession:
                 "node_type": params["node_type"],
                 "layer": params["layer"],
                 "attributes_json": params["attributes_json"],
+                "attr_owners_json": params.get("attr_owners_json"),
+                "evidence_json": params.get("evidence_json"),
             }
             return _FakeResult([])
 
@@ -333,7 +352,8 @@ class Neo4jGraphStoreTests(unittest.TestCase):
             SecurityNode("sink-1", NodeType.CODE_SINK, ControlLayer.CODE, "exec", project_id="p1"),
         ]
         self.assertEqual(store.upsert_nodes_batch(nodes), 3)
-        self.assertEqual(len(driver.executed), 2)
+        # one read (merge base) + one grouped write per node label
+        self.assertEqual(len(driver.executed), 3)
         self.assertEqual(len(store.list_nodes("p1")), 3)
 
         edges = [

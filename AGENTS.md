@@ -91,6 +91,7 @@ When designing, implementing, or running agents in this repository:
 │   │   ├── code_ts.py              # Zero-dependency Express/TypeScript route & handler extraction
 │   │   └── live/                   # Read-only SafeLine CE & Wazuh control-plane adapters
 │   ├── graph/                      # GraphStore protocol, Neo4j adapter, InMemory SecurityGraph, & alignment
+│   │   └── attributes.py           # Layer-aware attribute ownership & node-level evidence merge policy
 │   ├── agentcore/                  # ARTEX-inspired lightweight kernel (Redactor, budget, evidence guardrails)
 │   ├── deduction/                  # Wallbreaker P1->P2->P3 Cyber Kill Chain reverse-deduction engine
 │   ├── sandbox/                    # Isolated dual-container verification sandbox (WAF + Target App + Canary)

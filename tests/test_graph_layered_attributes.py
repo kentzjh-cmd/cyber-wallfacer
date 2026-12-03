@@ -1,0 +1,308 @@
+"""Layered attribute ownership, node-level evidence, and snapshot fingerprints (Phase 0 / L4)."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from wallfacer.agentcore import RecordCodeFindingTool, RegexRedactor, ReviewAstFindingTool
+from wallfacer.collectors import CodeCollector
+from wallfacer.deduction import WallbreakerDeductionEngine
+from wallfacer.graph import SecurityGraph
+from wallfacer.graph.attributes import is_suppressed, merge_attributes, merge_evidence
+from wallfacer.models import (
+    ControlLayer,
+    DataSourceConfig,
+    Evidence,
+    NodeType,
+    SecurityNode,
+    WorkspaceConfig,
+)
+from wallfacer.workspace.manager import LocalWorkspaceManager
+
+
+def _code_config(root: Path) -> DataSourceConfig:
+    return DataSourceConfig(
+        source_id="code",
+        layer=ControlLayer.CODE,
+        provider="python-ast",
+        mode="offline_snapshot",
+        location=str(root),
+        options={"repo_paths": [str(root)], "ast_scan": True},
+    )
+
+
+class AttributeMergeTests(unittest.TestCase):
+    """The merge policy is the contract that keeps review verdicts alive."""
+
+    def test_deterministic_write_refreshes_its_own_keys(self) -> None:
+        merged, owners = merge_attributes(
+            {"vuln_type": "SQLi", "message": "old"},
+            {"vuln_type": "deterministic", "message": "deterministic"},
+            {"vuln_type": "SQLi", "message": "new"},
+            {},
+        )
+        self.assertEqual(merged["message"], "new")
+        self.assertEqual(owners["message"], "deterministic")
+
+    def test_agent_write_cannot_overwrite_deterministic_facts(self) -> None:
+        merged, owners = merge_attributes(
+            {"message": "scanner text", "vuln_type": "SQLi"},
+            {"message": "deterministic", "vuln_type": "deterministic"},
+            {"message": "agent text", "vuln_type": "PATH_TRAVERSAL"},
+            {"message": "agent", "vuln_type": "agent"},
+        )
+        self.assertEqual(merged["message"], "scanner text")
+        self.assertEqual(merged["vuln_type"], "SQLi")
+
+    def test_agent_owned_keys_survive_a_deterministic_rewrite(self) -> None:
+        merged, _ = merge_attributes(
+            {"review_status": "false_positive", "suppressed": True},
+            {"review_status": "agent", "suppressed": "agent"},
+            {"review_status": "deterministic", "suppressed": False},
+            {},
+        )
+        self.assertEqual(merged["review_status"], "false_positive")
+        self.assertTrue(merged["suppressed"])
+
+    def test_unowned_keys_are_claimed_by_the_first_writer(self) -> None:
+        merged, owners = merge_attributes({}, {}, {"x": 1}, {})
+        self.assertEqual(merged["x"], 1)
+        self.assertEqual(owners["x"], "deterministic")
+
+    def test_evidence_is_additive_and_deduplicated(self) -> None:
+        first = Evidence(source="sarif", location="a.py:1", summary="from sarif")
+        second = Evidence(source="agent", location="a.py:1", summary="from agent")
+        merged = merge_evidence((first,), (first, second))
+        self.assertEqual(len(merged), 2)
+        self.assertEqual({e.source for e in merged}, {"sarif", "agent"})
+
+
+class StoreLayeringTests(unittest.TestCase):
+    """The graph store must apply the merge policy, not blind replacement."""
+
+    def test_resync_keeps_agent_conclusions(self) -> None:
+        graph = SecurityGraph()
+        graph.upsert_node(
+            SecurityNode(
+                node_id="sink-1",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="cursor.execute",
+                attributes={"vuln_type": "SQLi", "message": "scanner text"},
+                project_id="p",
+            )
+        )
+        graph.upsert_node(
+            SecurityNode(
+                node_id="sink-1",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="cursor.execute",
+                attributes={
+                    "vuln_type": "SQLi",
+                    "message": "scanner text",
+                    "review_status": "false_positive",
+                    "suppressed": True,
+                    "exploit_hypothesis": {"vector": "union"},
+                },
+                project_id="p",
+                attr_owners={
+                    "review_status": "agent",
+                    "suppressed": "agent",
+                    "exploit_hypothesis": "agent",
+                },
+            )
+        )
+        # deterministic re-scan
+        graph.upsert_node(
+            SecurityNode(
+                node_id="sink-1",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="cursor.execute",
+                attributes={"vuln_type": "SQLi", "message": "scanner text v2"},
+                project_id="p",
+            )
+        )
+        node = graph.get_node("sink-1", project_id="p")
+        assert node is not None
+        self.assertEqual(node.attributes["message"], "scanner text v2")
+        self.assertEqual(node.attributes["review_status"], "false_positive")
+        self.assertTrue(node.attributes["suppressed"])
+        self.assertEqual(node.attributes["exploit_hypothesis"], {"vector": "union"})
+
+    def test_node_evidence_accumulates_across_sources(self) -> None:
+        graph = SecurityGraph()
+        graph.upsert_node(
+            SecurityNode(
+                node_id="sink-1",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="cursor.execute",
+                attributes={"vuln_type": "SQLi"},
+                project_id="p",
+                evidence=(Evidence(source="sarif", location="a.py:3", summary="sarif hit"),),
+            )
+        )
+        graph.upsert_node(
+            SecurityNode(
+                node_id="sink-1",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="cursor.execute",
+                attributes={"vuln_type": "SQLi"},
+                project_id="p",
+                evidence=(Evidence(source="agent", location="a.py:3", summary="agent review"),),
+            )
+        )
+        node = graph.get_node("sink-1", project_id="p")
+        assert node is not None
+        self.assertEqual({e.source for e in node.evidence}, {"sarif", "agent"})
+
+    def test_suppressed_sink_is_excluded_from_deduction(self) -> None:
+        graph = SecurityGraph()
+        graph.upsert_node(
+            SecurityNode(
+                node_id="sink-1",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="cursor.execute",
+                attributes={"vuln_type": "SQLi", "suppressed": True},
+                project_id="p",
+            )
+        )
+        self.assertTrue(is_suppressed(graph.get_node("sink-1", project_id="p")))  # type: ignore[arg-type]
+        self.assertEqual(WallbreakerDeductionEngine().deduce_chains(graph, "sink-1", "p"), [])
+
+
+class ToolLayeringTests(unittest.TestCase):
+    """Agent tooling writes into the agent layer and survives a re-scan."""
+
+    def _workspace(self, tmp: str) -> tuple[Path, SecurityGraph, Path]:
+        root = Path(tmp)
+        repo = root / "orders-api"
+        repo.mkdir(parents=True, exist_ok=True)
+        source = repo / "app.py"
+        source.write_text(
+            "import subprocess\n\n\ndef handler(cmd):\n    subprocess.run(cmd, shell=True)\n",
+            encoding="utf-8",
+        )
+        graph = SecurityGraph()
+        return root, graph, source
+
+    def test_agent_finding_survives_a_collector_resync(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root, graph, source = self._workspace(tmp)
+            nodes, _ = CodeCollector().collect(_code_config(root / "orders-api"), project_id="p")
+            for node in nodes:
+                graph.upsert_node(node)
+            sink = next(n for n in nodes if n.node_type == NodeType.CODE_SINK)
+
+            tool = RecordCodeFindingTool(graph, "p", root / "orders-api", RegexRedactor())
+            tool.execute(
+                {
+                    "file_path": "app.py",
+                    "start_line": 5,
+                    "vuln_type": "CMD_INJECTION",
+                    "sink_name": "subprocess.run",
+                    "summary": "Command built from request data",
+                    "confidence": 0.9,
+                }
+            )
+            reviewed = graph.get_node(sink.node_id, project_id="p")
+            assert reviewed is not None
+            self.assertTrue(reviewed.attributes.get("agent_reviewed"))
+            self.assertIn("agent_summary", reviewed.attributes)
+
+            # deterministic re-scan of the same tree
+            for node in nodes:
+                graph.upsert_node(node)
+            after = graph.get_node(sink.node_id, project_id="p")
+            assert after is not None
+            self.assertTrue(after.attributes.get("agent_reviewed"))
+            self.assertEqual(
+                after.attributes.get("agent_summary"),
+                "Command built from request data",
+            )
+
+    def test_review_verdict_is_written_as_an_explicit_suppression(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root, graph, source = self._workspace(tmp)
+            nodes, _ = CodeCollector().collect(_code_config(root / "orders-api"), project_id="p")
+            for node in nodes:
+                graph.upsert_node(node)
+            sink = next(n for n in nodes if n.node_type == NodeType.CODE_SINK)
+
+            review = ReviewAstFindingTool(graph, "p", root / "orders-api", RegexRedactor())
+            review.execute(
+                {
+                    "sink_id": sink.node_id,
+                    "file_path": "app.py",
+                    "start_line": 5,
+                    "verdict": "false_positive",
+                    "reason": "command is a constant allow-list",
+                }
+            )
+            node = graph.get_node(sink.node_id, project_id="p")
+            assert node is not None
+            self.assertEqual(node.attributes.get("review_status"), "false_positive")
+            self.assertTrue(node.attributes.get("false_positive"))
+            self.assertTrue(node.attributes.get("suppressed"))
+            self.assertIn("review_evidence", node.attributes)
+            self.assertTrue(node.evidence)
+
+
+class SnapshotFingerprintTests(unittest.TestCase):
+    """A synchronisation stamps a fingerprint and flags findings that vanished."""
+
+    def test_sync_stamps_snapshot_and_marks_vanished_findings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "orders-api"
+            repo.mkdir(parents=True, exist_ok=True)
+            app = repo / "app.py"
+            app.write_text(
+                "import subprocess\n\n\ndef handler(cmd):\n    subprocess.run(cmd, shell=True)\n",
+                encoding="utf-8",
+            )
+            manager = LocalWorkspaceManager()
+            workspace = WorkspaceConfig(
+                project_id="p",
+                name="Layered",
+                root_dir=str(root),
+                repo_paths=[str(repo)],
+                sources=[
+                    DataSourceConfig(
+                        source_id="code",
+                        layer=ControlLayer.CODE,
+                        provider="python-ast",
+                        mode="offline_snapshot",
+                        location=str(repo),
+                        options={"repo_paths": [str(repo)], "ast_scan": True},
+                    )
+                ],
+            )
+            graph = SecurityGraph()
+            manager.sync_sources(workspace, store=graph, persist=False)
+            sinks = [n for n in graph.list_nodes(project_id=workspace.project_id) if n.node_type == NodeType.CODE_SINK]
+            self.assertEqual(len(sinks), 1)
+            self.assertTrue(sinks[0].attributes.get("snapshot_id"))
+
+            # the finding is fixed: the next scan no longer reports it
+            app.write_text(
+                "def handler():\n    return {'ok': True}\n",
+                encoding="utf-8",
+            )
+            manager.sync_sources(workspace, store=graph, persist=False)
+            stale = [
+                n
+                for n in graph.list_nodes(project_id=workspace.project_id)
+                if n.node_type == NodeType.CODE_SINK and n.attributes.get("stale_snapshot")
+            ]
+            self.assertEqual(len(stale), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -37,6 +37,29 @@ from wallfacer.vulns import (
     normalize_vuln_type,
 )
 
+AGENT_OWNED_ATTRIBUTES = frozenset(
+    {
+        "agent_reviewed",
+        "agent_summary",
+        "agent_confidence",
+        "snippet",
+        "call_chain",
+        "auth_bypass_summary",
+        "exploit_hypothesis",
+        "review_status",
+        "review_reason",
+        "review_location",
+        "false_positive",
+        "suppressed",
+        "review_evidence",
+    }
+)
+"""Attribute keys owned by the LLM review layer.
+
+A deterministic re-scan refreshes the facts it owns but must never erase a
+review verdict, a hypothesis, or the evidence trail that explains it.
+"""
+
 if TYPE_CHECKING:
     from wallfacer.graph import GraphStore
 
@@ -869,7 +892,8 @@ class RecordCodeFindingTool:
             "vuln_type": str(base_attrs.get("vuln_type") or vuln_type),
             "vuln_type_raw": str(base_attrs.get("vuln_type_raw") or vuln_type_raw),
             "service": service or str(base_attrs.get("service") or ""),
-            "message": summary,
+            "message": str(base_attrs.get("message") or summary),
+            "agent_summary": summary,
             "snippet": redacted_snippet,
             "detector": str(base_attrs.get("detector") or "code-audit-agent"),
             "ruleset": str(base_attrs.get("ruleset") or AGENT_RULESET),
@@ -895,6 +919,8 @@ class RecordCodeFindingTool:
             name=(existing_same_loc.name if deduplicated and existing_same_loc else sink_name),
             attributes=merged_attrs,
             project_id=self._project_id,
+            attr_owners={key: "agent" for key in AGENT_OWNED_ATTRIBUTES if key in merged_attrs},
+            evidence=(ev,),
         )
         vuln_node = SecurityNode(
             node_id=vuln_id,
@@ -912,6 +938,7 @@ class RecordCodeFindingTool:
                 "ruleset_version": merged_attrs["ruleset_version"],
             },
             project_id=self._project_id,
+            evidence=(ev,),
         )
         self._store.upsert_node(sink_node)
         self._store.upsert_node(vuln_node)
@@ -1058,10 +1085,22 @@ class ReviewAstFindingTool:
         updated_attrs["review_reason"] = reason
         updated_attrs["review_location"] = f"{rel_path}:{start_line}"
         updated_attrs["false_positive"] = verdict == "false_positive"
+        updated_attrs["suppressed"] = verdict == "false_positive"
 
         raw_hyp = args.get("exploit_hypothesis")
         if verdict == "confirmed" and isinstance(raw_hyp, dict) and raw_hyp:
             updated_attrs["exploit_hypothesis"] = self._redactor.redact_mapping(raw_hyp)
+
+        ev = Evidence(
+            source="code-audit-review",
+            location=f"{rel_path}:{start_line}",
+            summary=f"[{verdict}] {reason}",
+        )
+        updated_attrs["review_evidence"] = {
+            "source": ev.source,
+            "location": ev.location,
+            "summary": ev.summary,
+        }
 
         self._store.upsert_node(
             SecurityNode(
@@ -1071,6 +1110,12 @@ class ReviewAstFindingTool:
                 name=sink_node.name,
                 attributes=updated_attrs,
                 project_id=self._project_id,
+                attr_owners={
+                    key: "agent"
+                    for key in AGENT_OWNED_ATTRIBUTES
+                    if key in updated_attrs
+                },
+                evidence=(ev,),
             )
         )
 
