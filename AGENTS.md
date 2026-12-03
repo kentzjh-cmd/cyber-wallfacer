@@ -48,6 +48,7 @@ When designing, implementing, or running agents in this repository:
 ├── SECURITY.md                     # Vulnerability disclosure & safety boundaries
 ├── CONTRIBUTING.md                 # Branching, Conventional Commits, & PR checklist
 ├── CHANGELOG.md                    # Keep-a-Changelog release history
+├── Makefile                        # Local unified check & eval targets (`make check`)
 ├── pyproject.toml                  # Package metadata, Ruff, & Mypy configuration
 ├── docker-compose.yml              # Optional local Neo4j 5 Community service
 ├── .gitleaks.toml                  # Secret scanner allowlist for synthetic test fixtures
@@ -62,7 +63,10 @@ When designing, implementing, or running agents in this repository:
 ├── docs/
 │   ├── PRD.md                      # Product requirements, workspace UX, & milestones
 │   ├── ARCHITECTURE.md             # System design, Neo4j schema, & Kill Chain reverse flow
-│   └── TABLETOP_SIMULATION.md      # Logic tabletop scenarios & feasibility verification
+│   ├── TABLETOP_SIMULATION.md      # Logic tabletop scenarios & feasibility verification
+│   ├── ITERATION_PLAN.md           # Authoritative Sprint M1-M4 roadmap & freeze boundaries
+│   ├── TASKS.md                    # Live milestone & sprint execution task board
+│   └── BENCHMARK.md                # Quantitative regression benchmark report & commands
 ├── examples/
 │   ├── orders-benchmark/           # Built-in 5-layer zero-secret benchmark workspace
 │   └── juice-shop-lab/             # Live target workspace (KVM Juice Shop + SafeLine CE + Wazuh)
@@ -145,6 +149,7 @@ To maintain clean history and leverage GitHub Actions on resource-constrained lo
    - **`security.yml`**: Runs CodeQL Python SAST, Ruff `S` security rules on `src/`, `.env.local` tracking check, and Gitleaks secret scanning.
    - Always monitor CI status after pushing (`gh run list` / `gh run watch`) before considering a milestone complete.
 4. **Pre-Commit / Pre-Push Local Checklist**
-   - Run `PYTHONPATH=src python3 -m unittest discover -s tests -v` (zero-dep stdlib suite).
+   - Run `make check` (or manually run `PYTHONPATH=src python3 -m unittest discover -s tests -v`, `ruff`, `mypy`, core coverage, `scripts/run_eval.py`, and the benchmark CLI smoke test).
    - Run `PYTHONPATH=src python3 -m wallfacer.cli run --workspace examples/orders-benchmark --verify --close --format json > /dev/null`.
+   - Keep `docs/TASKS.md` and the corresponding GitHub Issue checklist (`#9`–`#11`) synchronized when completing tasks.
    - Confirm `git status -s` shows no `.env.local`, `.db`, or unintended diffs on `examples/orders-benchmark/wallfacer.yaml`.
