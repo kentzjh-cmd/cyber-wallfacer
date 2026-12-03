@@ -83,6 +83,8 @@ When designing, implementing, or running agents in this repository:
 ├── src/wallfacer/
 │   ├── __init__.py
 │   ├── models.py                   # Zero-dependency core domain models & enums
+│   ├── paths.py                    # Canonical `{repo_id}/{rel_path}` source coordinates & finding identity
+│   ├── vulns.py                    # Controlled vulnerability vocabulary, CWE-first classification & rule-set versioning
 │   ├── paths.py                    # Canonical source coordinates ({repo_id}/{rel_path}) & finding fingerprints
 │   ├── workspace/                  # Project workspace manifest, credential isolation, & sync
 │   ├── collectors/                 # Dual-mode read-only collectors (code, host/baseline, EDR, cloud, WAF)

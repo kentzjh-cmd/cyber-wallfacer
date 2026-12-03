@@ -12,7 +12,13 @@
     "sink_node_count": 466,
     "endpoint_node_count": 2460,
     "unparsed_file_count": 0,
-    "unparsed_file_examples": []
+    "unparsed_file_examples": [],
+    "vuln_type_distribution": {
+      "CODE_EXEC": 83,
+      "PATH_TRAVERSAL": 367,
+      "SQLi": 16
+    },
+    "vocabulary_coverage": 1.0
   },
   "idempotent": true,
   "metrics": {

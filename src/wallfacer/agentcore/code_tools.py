@@ -31,6 +31,11 @@ from wallfacer.paths import (
     normalize_rel_path,
     sink_node_id,
 )
+from wallfacer.vulns import (
+    AGENT_RULESET,
+    AGENT_RULESET_VERSION,
+    normalize_vuln_type,
+)
 
 if TYPE_CHECKING:
     from wallfacer.graph import GraphStore
@@ -788,10 +793,11 @@ class RecordCodeFindingTool:
                 f"end_line {end_line} out of range ({start_line}..{len(lines)}) for {args['file_path']!r}."
             )
 
-        vuln_type = str(args["vuln_type"]).strip()
+        vuln_type_raw = str(args["vuln_type"]).strip()
+        vuln_type = normalize_vuln_type(vuln_type_raw)
         sink_name = self._redactor.redact_text(str(args["sink_name"]).strip())
         summary = self._redactor.redact_text(str(args["summary"]).strip())
-        if not vuln_type or not sink_name or not summary:
+        if not vuln_type_raw or not sink_name or not summary:
             raise ToolInputError("vuln_type, sink_name, and summary must all be non-empty.")
 
         confidence = float(args.get("confidence", 0.85))
@@ -861,10 +867,13 @@ class RecordCodeFindingTool:
             "line": int(base_attrs.get("line") or start_line),
             "end_line": end_line,
             "vuln_type": str(base_attrs.get("vuln_type") or vuln_type),
+            "vuln_type_raw": str(base_attrs.get("vuln_type_raw") or vuln_type_raw),
             "service": service or str(base_attrs.get("service") or ""),
             "message": summary,
             "snippet": redacted_snippet,
             "detector": str(base_attrs.get("detector") or "code-audit-agent"),
+            "ruleset": str(base_attrs.get("ruleset") or AGENT_RULESET),
+            "ruleset_version": str(base_attrs.get("ruleset_version") or AGENT_RULESET_VERSION),
             "agent_reviewed": True,
         }
         raw_call_chain = args.get("call_chain")
@@ -895,9 +904,12 @@ class RecordCodeFindingTool:
             attributes={
                 "rule_id": rule_id,
                 "vuln_type": merged_attrs["vuln_type"],
+                "vuln_type_raw": merged_attrs["vuln_type_raw"],
                 "file": merged_attrs["file"],
                 "line": merged_attrs["line"],
                 "detector": merged_attrs["detector"],
+                "ruleset": merged_attrs["ruleset"],
+                "ruleset_version": merged_attrs["ruleset_version"],
             },
             project_id=self._project_id,
         )

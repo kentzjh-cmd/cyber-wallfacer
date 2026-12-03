@@ -107,6 +107,28 @@ class EdgeOrigin(str, Enum):
     MANUAL_OVERRIDE = "manual_override"
 
 
+class VulnType(str, Enum):
+    """Controlled vocabulary for code-level vulnerability classes.
+
+    Every code finding carries a canonical class drawn from this vocabulary so
+    that metrics, WAF rule matching, and sandbox payload selection all reason
+    about the same identifiers. The original, unnormalised label is always kept
+    alongside it in the ``vuln_type_raw`` attribute.
+    """
+
+    SQLI = "SQLi"
+    CMD_INJECTION = "CMD_INJECTION"
+    PATH_TRAVERSAL = "PATH_TRAVERSAL"
+    CODE_EXEC = "CODE_EXEC"
+    SSRF = "SSRF"
+    XSS = "XSS"
+    SSTI = "SSTI"
+    XXE = "XXE"
+    DESERIALIZATION = "DESERIALIZATION"
+    OPEN_REDIRECT = "OPEN_REDIRECT"
+    UNKNOWN = "UNKNOWN"
+
+
 class VerificationLevel(str, Enum):
     """Confidence tier of a gate verdict or attack-chain conclusion."""
 

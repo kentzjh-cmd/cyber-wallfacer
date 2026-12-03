@@ -120,6 +120,28 @@ Phase 0 的两块审查（确定性静态审查 / LLM 分析审查）会把**不
 - **Agent 工具与采集器必须用同一套坐标**：`agentcore/code_tools.py` 的 `_display_path` 恒定输出规范坐标；`_iter_confined_files` 按**最具体的根**遍历，因此嵌套在 workspace 下的仓库文件归属于仓库根而非 workspace 根。
 - **属性写入方向不对称**：采集器写节点属性是全量替换，Agent 工具写节点属性是增量合并（`{**base_attrs, ...}`）。二者的差异由 Issue `#18` 的 L4 层（属性分层写入）收口。
 
+### 4.1.2 Phase 0 漏洞词表与规则集版本（`vulns.py`）
+
+Phase 0 要回答的问题只有一个：**这条结论属于哪一类弱点？** 自由格式标签（`python.lang.security.audit.templates-injection`、`RCE`、`"path traversal"`）无法度量，也无法让 WAF 规则匹配与沙箱载荷选择对齐。因此所有代码类结论都归一到受控词表 [`src/wallfacer/vulns.py`](../src/wallfacer/vulns.py) / `models.VulnType`：
+
+```text
+SQLi | CMD_INJECTION | PATH_TRAVERSAL | CODE_EXEC | SSRF | XSS | SSTI | XXE
+DESERIALIZATION | OPEN_REDIRECT | UNKNOWN
+```
+
+| 原语 | 职责 |
+| :--- | :--- |
+| `extract_cwes` | 从 `properties.cwe`（`[95]` 或 `["CWE-95"]`）、`properties.tags`（`"CWE-95: ..."`）等形态中提取 `CWE-<n>` |
+| `vuln_type_from_cwes` | **CWE → 类**权威映射（`CWE-95` → `CODE_EXEC`，`CWE-1336` → `SSTI`） |
+| `normalize_vuln_type` | 任意标签 → 词表；无法识别时返回 `UNKNOWN`（**绝不冒充**某个真实类别） |
+| `classify_vuln_type` | 分层分类：**CWE → 显式标签 → rule_id / message 词序列**，返回 `(类别, 原始标签)` |
+
+配套约束：
+- **双字段、不丢信息**：节点属性 `vuln_type` 恒为词表类别，原始标签保留在 `vuln_type_raw`；`UNKNOWN` 意味着“当前词表不覆盖该类”，而不是“没有漏洞”。
+- **文本启发式必须按词序列匹配**，不得用裸子串：`rce` 会命中 `source`（硬编码凭据 → 误判为代码执行）。真实 Semgrep 规则集上验证过这一点。
+- **规则集必须版本化**：每个结论都带 `ruleset` / `ruleset_version`（SARIF 取 `tool.driver.name` + `semanticVersion`；AST 取 `wallfacer-ast` / `v1`；Agent 取 `wallfacer-code-audit` / `v1`），指标才能归因到具体规则集版本。
+- **词表覆盖率是 Phase 0 指标**：`scripts/eval_phase0.py` 报告 `vocabulary_coverage` 并纳入基线棘轮，分类能力的退化会被 CI 拦住。
+
 ---
 
 ### 4.4 多云/混合环境连接器架构与用户声明式串联（`collectors/` + `workspace/`）

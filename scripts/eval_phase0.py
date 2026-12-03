@@ -172,14 +172,24 @@ def run_static_audit(benchmark_root: Path, project_id: str) -> tuple[dict[str, s
             continue
         detections.setdefault(Path(file_attr).stem, set()).add(vuln_type)
 
+    sink_nodes = [n for n in nodes if n.node_type == NodeType.CODE_SINK]
+    vuln_distribution: dict[str, int] = {}
+    for node in sink_nodes:
+        key = str(node.attributes.get("vuln_type", "UNKNOWN"))
+        vuln_distribution[key] = vuln_distribution.get(key, 0) + 1
+    unclassified = vuln_distribution.get("UNKNOWN", 0)
     facts = {
         "elapsed_sec": round(elapsed, 3),
         "node_count": len(nodes),
         "edge_count": len(edges),
-        "sink_node_count": sum(1 for n in nodes if n.node_type == NodeType.CODE_SINK),
+        "sink_node_count": len(sink_nodes),
         "endpoint_node_count": sum(1 for n in nodes if n.node_type == NodeType.CODE_ENDPOINT),
         "unparsed_file_count": len(collector.unparsed_files),
         "unparsed_file_examples": [name for name, _ in collector.unparsed_files[:5]],
+        "vuln_type_distribution": dict(sorted(vuln_distribution.items())),
+        "vocabulary_coverage": round(
+            1.0 - (unclassified / len(sink_nodes)) if sink_nodes else 0.0, 4
+        ),
         "edge_signatures": sorted(
             f"{e.source_id}|{_relation_name(e.relation)}|{e.target_id}" for e in edges
         ),
@@ -303,6 +313,12 @@ def compare_to_baseline(report: dict[str, Any], baseline: dict[str, Any]) -> lis
         regressions.append(
             f"runtime.unparsed_file_count regressed: {unparsed} files could not be analysed"
         )
+    coverage = float(report.get("runtime", {}).get("vocabulary_coverage", 0.0))
+    baseline_coverage = float(baseline.get("runtime", {}).get("vocabulary_coverage", 0.0))
+    if coverage + 1e-9 < baseline_coverage:
+        regressions.append(
+            f"runtime.vocabulary_coverage regressed: {coverage} < baseline {baseline_coverage}"
+        )
     current = report.get("metrics", {}).get("overall", {})
     expected = baseline.get("metrics", {}).get("overall", {})
     for key in ("precision", "recall", "f1"):
@@ -388,6 +404,10 @@ def main(argv: list[str] | None = None) -> int:
             f"  WARNING: {unparsed} corpus files could not be parsed by this interpreter "
             f"(examples: {runtime.get('unparsed_file_examples')})",
         )
+    print(
+        f"  vocabulary  : coverage={runtime.get('vocabulary_coverage')} "
+        f"distribution={runtime.get('vuln_type_distribution')}"
+    )
 
     if args.json:
         Path(args.json).write_text(

@@ -97,8 +97,10 @@ case contains a *real* vulnerability).
 * **Granularity** — file level (the ground truth is per test case): a file counts as
   detected when the auditor reports a sink of the expected class in it.
 * **Metrics** — per-class and overall precision / recall / F1, plus runtime, node and edge
-  counts, the number of **files the auditor could not parse** (`unparsed_file_count`), and
-  an **idempotency** check (two consecutive runs must yield identical node and edge sets).
+  counts, the number of **files the auditor could not parse** (`unparsed_file_count`), the
+  **vocabulary coverage** (`vocabulary_coverage`, i.e. the share of findings that landed in a
+  known vulnerability class), and an **idempotency** check (two consecutive runs must yield
+  identical node and edge sets).
 
 > **Interpreter requirement.** The corpus targets **Python 3.12+**: 472 of the 1 230 files use
 > PEP 701 f-strings (nested same-type quotes), which are a `SyntaxError` before 3.12. On
@@ -120,6 +122,7 @@ case contains a *real* vulnerability).
 | Runtime | ≈ 6 s (single pass, 1 230 files) |
 | Idempotent | **true** |
 | Unparsable files | **0** (blind-spot counter, must stay 0) |
+| Vocabulary coverage | **1.0** (`CODE_EXEC` 83 / `PATH_TRAVERSAL` 367 / `SQLi` 16) |
 | Out-of-scope detections | 280 (not scored) |
 
 ### Per-class Breakdown
@@ -141,6 +144,38 @@ case contains a *real* vulnerability).
 | 4 | `PATH_TRAVERSAL` misses `codecs.open(...)` and only fires inside functions that declare parameters | rule shape is `open` + `has_params` |
 | 5 | The auditor has **no taint-source notion**: "non-constant argument" is treated as "attacker controlled" | L3 (taint sources) is not implemented yet |
 | 6 | Files that cannot be parsed were **silently skipped**, hiding an analysis blind spot (38 % of this corpus on Python < 3.12) | fixed in this PR: `CodeCollector.unparsed_files` + `unparsed_file_count` in the baseline |
+| 7 | The vulnerability class was guessed from the **rule id text**, ignoring the CWE carried by the rule, and the guess used **bare substring matching** (`rce` matched inside `source`, so a hardcoded-credential rule was classified as code execution) | fixed in this PR: `wallfacer.vulns` vocabulary with CWE-first classification and word-sequence matching; see the L2 section |
+
+## P2.1 L2 Vocabulary — Classification Quality on a Real Semgrep Rule Set
+
+The OWASP Benchmark corpus exercises the **AST** detectors only. To validate the
+classification layer (L2) the same collector was pointed at the **real Semgrep
+OSS 1.186.0 rule set** shipped with the Juice Shop lab
+(`examples/juice-shop-lab/sources/code/semgrep.sarif.json`, 46 sinks):
+
+| Class | Count | Rules (CWE) |
+| --- | --- | --- |
+| `PATH_TRAVERSAL` | 21 | `path-join-resolve-traversal` (CWE-22), `fs-read-concatenated-path` (CWE-22), `express-res-sendfile` (CWE-73) |
+| `UNKNOWN` | 13 | `hardcoded-hmac-key` (CWE-798), `jwt-hardcode` (CWE-798), `directory-listing` (CWE-548), `remote-property-injection` (CWE-522), `detect-non-literal-regexp` (CWE-1333), `unsafe-formatstring` (CWE-134) |
+| `CMD_INJECTION` | 3 | `child-process-non-literal` (CWE-78) |
+| `CODE_EXEC` | 3 | `eval-detected` (CWE-95), `code-string-concat` (CWE-95) |
+| `SQLi` | 3 | `sequelize-injection-express` (CWE-89), `sequelize-raw-query-interpolation` (CWE-89) |
+| `XSS` | 2 | `xss.pug.explicit-unescape`, `unknown-value-with-script-tag` (CWE-79) |
+| `OPEN_REDIRECT` | 1 | `express-open-redirect` (CWE-601) |
+
+Two lessons are baked into the implementation:
+
+1. **CWE must win.** `python.lang.security.audit.templates-injection` (CWE-1336) was
+   previously classified as the literal rule id, and `dynamic-eval-detected` (CWE-95) was
+   not recognised as code execution at all.
+2. **Substring matching is not acceptable.** The first implementation of the text
+   fallback matched the bare token `rce`, which also occurs inside `source` — every
+   hardcoded-credential rule was therefore classified as `CODE_EXEC`. The fallback now
+   matches **word sequences** (`("rce",)`, `("eval", "detected")`, `("child", "process")`).
+
+`UNKNOWN` is an honest answer, not a bug: it marks findings whose weakness class the
+vocabulary does not cover yet (hardcoded secrets, ReDoS, format strings). The
+`vocabulary_coverage` metric tracks that gap and is part of the baseline ratchet.
 
 ## P3. Reproduction & Regression Diff Commands
 

@@ -37,6 +37,13 @@ from wallfacer.paths import (
     finding_fingerprint,
     sink_node_id,
 )
+from wallfacer.vulns import (
+    AST_RULESET,
+    AST_RULESET_VERSION,
+    classify_vuln_type,
+    extract_cwes,
+    normalize_vuln_type,
+)
 
 _ROUTE_METHODS = frozenset({"get", "post", "put", "delete", "patch", "route", "options", "head"})
 _AUTH_HINT_TOKENS = (
@@ -84,19 +91,20 @@ class _FileImports:
     symbol_aliases: dict[str, tuple[str, str]]
 
 
-def _infer_vuln_type(rule_id: str, message: str, explicit: str | None = None) -> str:
-    if explicit:
-        return explicit
-    combined = f"{rule_id} {message}".lower()
-    if "sql" in combined or "sqli" in combined or "cwe-89" in combined:
-        return "SQLi"
-    if "ssrf" in combined or "cwe-918" in combined:
-        return "SSRF"
-    if "command" in combined or "subprocess" in combined or "os.system" in combined or "cwe-78" in combined:
-        return "CMD_INJECTION"
-    if "traversal" in combined or "path" in combined or "cwe-22" in combined:
-        return "PATH_TRAVERSAL"
-    return rule_id or "UNKNOWN"
+def _infer_vuln_type(
+    rule_id: str,
+    message: str,
+    explicit: str | None = None,
+    cwes: Sequence[str] = (),
+) -> tuple[str, str]:
+    """Classify a finding into ``(canonical_vuln_type, raw_label)``.
+
+    The canonical value comes from the controlled vocabulary (see
+    :mod:`wallfacer.vulns`); CWE identifiers take precedence over the
+    producer-supplied label, which takes precedence over rule id / message
+    token heuristics.
+    """
+    return classify_vuln_type(rule_id, message, cwes, explicit)
 
 
 def _normalize_uri(uri: str) -> str:
@@ -544,6 +552,7 @@ def _scan_scope_sinks(
         if finding is None:
             continue
         vuln_type, rule_id, sink_name, msg = finding
+        vuln_type = normalize_vuln_type(vuln_type)
         lineno = node.lineno
         if any(
             _path_matches(rel_label, sarif_uri) and sarif_line == lineno
@@ -572,9 +581,12 @@ def _scan_scope_sinks(
                 "file": rel_label,
                 "line": lineno,
                 "vuln_type": vuln_type,
+                "vuln_type_raw": vuln_type,
                 "service": default_service,
                 "message": msg,
                 "detector": "python-ast-sast",
+                "ruleset": AST_RULESET,
+                "ruleset_version": AST_RULESET_VERSION,
             },
             project_id=project_id,
         )
@@ -587,9 +599,12 @@ def _scan_scope_sinks(
             attributes={
                 "rule_id": rule_id,
                 "vuln_type": vuln_type,
+                "vuln_type_raw": vuln_type,
                 "file": rel_label,
                 "line": lineno,
                 "detector": "python-ast-sast",
+                "ruleset": AST_RULESET,
+                "ruleset_version": AST_RULESET_VERSION,
             },
             project_id=project_id,
         )
@@ -741,6 +756,11 @@ class CodeCollector:
                     for rule in run.get("tool", {}).get("driver", {}).get("rules", [])
                     if rule.get("id")
                 }
+                driver = run.get("tool", {}).get("driver", {})
+                ruleset = str(driver.get("name") or "sarif")
+                ruleset_version = str(
+                    driver.get("semanticVersion") or driver.get("version") or "unknown"
+                )
                 for idx, res in enumerate(run.get("results", []), start=1):
                     rule_id = str(res.get("ruleId", f"rule-{idx}"))
                     msg = str(res.get("message", {}).get("text", rule_id))
@@ -753,10 +773,14 @@ class CodeCollector:
                     line = int(region.get("startLine", 1))
                     end_line = int(region.get("endLine", line) or line)
                     finding_key = finding_fingerprint(uri, line, end_line)
-                    vuln_type = _infer_vuln_type(rule_id, msg, props.get("vuln_type"))
+                    rule_info = rules_meta.get(rule_id, {})
+                    rule_props = rule_info.get("properties", {})
+                    cwes = extract_cwes(props, rule_props)
+                    vuln_type, vuln_type_raw = _infer_vuln_type(
+                        rule_id, msg, props.get("vuln_type"), cwes
+                    )
                     sink_id = str(props.get("node_id") or sink_node_id(finding_key, vuln_type))
                     service = str(props.get("service") or default_service)
-                    rule_info = rules_meta.get(rule_id, {})
                     sink_node = SecurityNode(
                         node_id=sink_id,
                         node_type=NodeType.CODE_SINK,
@@ -769,9 +793,12 @@ class CodeCollector:
                             "line": line,
                             "end_line": end_line,
                             "vuln_type": vuln_type,
+                            "vuln_type_raw": vuln_type_raw,
                             "service": service,
                             "message": msg,
-                            "cwe": props.get("cwe") or rule_info.get("properties", {}).get("cwe", []),
+                            "cwe": cwes or props.get("cwe") or rule_props.get("cwe", []),
+                            "ruleset": ruleset,
+                            "ruleset_version": ruleset_version,
                         },
                         project_id=project_id,
                     )
@@ -781,7 +808,15 @@ class CodeCollector:
                         node_type=NodeType.VULNERABILITY,
                         layer=ControlLayer.CODE,
                         name=f"{vuln_type} ({rule_id})",
-                        attributes={"rule_id": rule_id, "vuln_type": vuln_type, "file": uri, "line": line},
+                        attributes={
+                            "rule_id": rule_id,
+                            "vuln_type": vuln_type,
+                            "vuln_type_raw": vuln_type_raw,
+                            "file": uri,
+                            "line": line,
+                            "ruleset": ruleset,
+                            "ruleset_version": ruleset_version,
+                        },
                         project_id=project_id,
                     )
                     ev = Evidence(
