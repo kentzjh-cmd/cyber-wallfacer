@@ -65,3 +65,98 @@ PYTHONPATH=src python3 scripts/run_eval.py \
   --baseline benchmarks/eval/baseline.json \
   --output /tmp/eval-candidate.json
 ```
+
+---
+
+# Phase 0 Static Audit Benchmark (`wallfacer-phase0-sast-v1`)
+
+> Tracking issue: [#18](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/18)  
+> Corpus: **OWASP Benchmark for Python v0.1** (GPL-3.0, **not vendored** — cloned at a pinned commit)  
+> Machine-readable baseline: [`benchmarks/phase0/baseline.json`](../benchmarks/phase0/baseline.json)  
+> Materialiser: [`scripts/fetch_owasp_benchmark.py`](../scripts/fetch_owasp_benchmark.py)  
+> Runner: [`scripts/eval_phase0.py`](../scripts/eval_phase0.py)
+
+## P1. Purpose & Methodology
+
+`wallfacer-core-eval-v1` measures the **chain-level** engine. It cannot measure **Phase 0**
+(the deterministic static audit and the LLM analysis audit), because that stage had never
+been exercised against real source code: the only fixture was the synthetic
+`examples/orders-benchmark` workspace (3 endpoints, 2 SARIF rules).
+
+`wallfacer-phase0-sast-v1` closes that gap with the OWASP Benchmark, which ships an
+official ground truth (`expectedresults-0.1.csv`: category, CWE, and whether each test
+case contains a *real* vulnerability).
+
+* **Corpus** — 1 230 Flask test cases (452 true-positive / 778 false-positive-labelled).
+* **Scored subset** — the four vulnerability classes the deterministic auditor claims:
+  `sqli` (CWE-89), `cmdi` (CWE-78), `pathtraver` (CWE-22), `codeinj` (CWE-94) and
+  `deserialization` (CWE-502) → **311 in-scope cases**.
+* **Out-of-scope files** — `xss`, `xxe`, `ldapi`, `xpathi`, `weakrand`, `hash`,
+  `securecookie`, `trustbound`, `redirect` (919 files). Detections there are reported
+  separately and are **not** scored, because the auditor does not claim those classes.
+* **Granularity** — file level (the ground truth is per test case): a file counts as
+  detected when the auditor reports a sink of the expected class in it.
+* **Metrics** — per-class and overall precision / recall / F1, plus runtime, node and edge
+  counts, and an **idempotency** check (two consecutive runs must yield identical node
+  and edge sets).
+
+## P2. Deterministic Baseline
+
+| Metric | Baseline Value |
+| --- | --- |
+| In-scope cases | **311** (of 1 230 corpus files) |
+| Overall Precision | **0.4247** |
+| Overall Recall | **0.6529** |
+| Overall F1 | **0.5147** |
+| TP / FP / FN | **79 / 107 / 42** |
+| Detections | 466 sinks, 2 460 endpoints, 3 392 nodes, 1 398 edges |
+| Runtime | ≈ 6 s (single pass, 1 230 files) |
+| Idempotent | **true** |
+| Out-of-scope detections | 280 (not scored) |
+
+### Per-class Breakdown
+
+| Class | TP | FP | FN | Precision | Recall | F1 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `SQLi` | 5 | 11 | 0 | 0.3125 | 1.0000 | 0.4762 |
+| `CMD_INJECTION` | 0 | 0 | 13 | 0.0000 | 0.0000 | 0.0000 |
+| `PATH_TRAVERSAL` | 36 | 51 | 29 | 0.4138 | 0.5538 | 0.4737 |
+| `CODE_EXEC` | 38 | 45 | 0 | 0.4578 | 1.0000 | 0.6281 |
+
+### Known Baseline Defects (targets for the follow-up layers)
+
+| # | Defect | Evidence |
+| --- | --- | --- |
+| 1 | `CMD_INJECTION` recall is **zero**: the rule only fires on `shell=True`, while the benchmark passes an argument list (`subprocess.run(argList)`) | `collectors/code.py` `_detect_call_vuln` |
+| 2 | `SQLi` precision is low: an f-string **without** any placeholder is still treated as dynamic | `_is_dynamic_expr` treats every `JoinedStr` as dynamic |
+| 3 | `CODE_EXEC` precision is low: `eval` / `exec` / `pickle.loads` are flagged regardless of the argument provenance | `_EXEC_FUNCS` is matched unconditionally |
+| 4 | `PATH_TRAVERSAL` misses `codecs.open(...)` and only fires inside functions that declare parameters | rule shape is `open` + `has_params` |
+| 5 | The auditor has **no taint-source notion**: "non-constant argument" is treated as "attacker controlled" | L3 (taint sources) is not implemented yet |
+
+## P3. Reproduction & Regression Diff Commands
+
+Materialise the corpus (network required, results are cached in `.cache/`), then evaluate:
+
+```bash
+make phase0-fetch
+make phase0-eval          # fails on any metric regression against the baseline
+```
+
+Manual invocation with a full JSON report:
+
+```bash
+PYTHONPATH=src python3 scripts/eval_phase0.py \
+  --cache-dir .cache/owasp-benchmark \
+  --baseline benchmarks/phase0/baseline.json \
+  --fail-on-regression \
+  --json /tmp/phase0-report.json
+```
+
+Refresh the baseline (only with an explicit justification in the tracking issue — the
+gate is a ratchet, so a deliberate precision-first trade-off must be recorded there):
+
+```bash
+PYTHONPATH=src python3 scripts/eval_phase0.py \
+  --cache-dir .cache/owasp-benchmark \
+  --write-baseline benchmarks/phase0/baseline.json
+```

@@ -24,6 +24,13 @@ from wallfacer.models import (
     SecurityEdge,
     SecurityNode,
 )
+from wallfacer.paths import (
+    canonical_path,
+    files_match,
+    finding_fingerprint,
+    normalize_rel_path,
+    sink_node_id,
+)
 
 if TYPE_CHECKING:
     from wallfacer.graph import GraphStore
@@ -120,17 +127,17 @@ def _normalize_roots(
     return tuple(roots)
 
 
-def _display_path(candidate: Path, matched_root: Path, primary_root: Path) -> str:
+def _display_path(candidate: Path, matched_root: Path) -> str:
+    """Return the canonical ``{repo_id}/{rel_path}`` coordinate of ``candidate``."""
     rel = candidate.relative_to(matched_root).as_posix()
-    if matched_root == primary_root:
-        return rel
-    return f"{matched_root.name}/{rel}" if rel != "." else matched_root.name
+    if rel == ".":
+        return matched_root.name
+    return canonical_path(matched_root.name, rel)
 
 
 def _paths_match(a: str, b: str) -> bool:
-    ca = a.removeprefix("file://").lstrip("./").replace("\\", "/")
-    cb = b.removeprefix("file://").lstrip("./").replace("\\", "/")
-    return bool(ca and cb and (ca == cb or ca.endswith("/" + cb) or cb.endswith("/" + ca)))
+    """Return whether two file references denote the same canonical coordinate."""
+    return files_match(a, b)
 
 
 def _resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[Path, Path]:
@@ -161,11 +168,25 @@ def _resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple
         )
     if _is_secret_env_file(primary_candidate):
         raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
+
+    # Canonical coordinates '{repo_id}/{rel_path}' resolve against the owning root.
+    normalized_posix = normalize_rel_path(raw_str)
+    for root in roots:
+        prefix = f"{root.name}/"
+        if not normalized_posix.startswith(prefix):
+            continue
+        candidate = (root / normalized_posix[len(prefix) :]).resolve()
+        if not candidate.is_relative_to(root):
+            continue
+        if _is_secret_env_file(candidate):
+            raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
+        if candidate.exists():
+            return candidate, root
+
     if primary_candidate.exists():
         return primary_candidate, primary_root
 
     # Check additional repo_paths roots (matching either '<repo_name>/<rel>' or '<rel>')
-    normalized_posix = raw_str.lstrip("./").replace("\\", "/")
     for ext_root in roots[1:]:
         prefix = f"{ext_root.name}/"
         sub_raw = normalized_posix[len(prefix) :] if normalized_posix.startswith(prefix) else normalized_posix
@@ -197,7 +218,6 @@ def _iter_confined_files(
     subdir: str | None = None,
     extensions: set[str] | None = None,
 ) -> list[tuple[Path, str]]:
-    primary_root = roots[0]
     seen_files: set[Path] = set()
     collected: list[tuple[Path, str]] = []
 
@@ -207,8 +227,13 @@ def _iter_confined_files(
             raise ToolInputError(f"Workspace path not found: {subdir!r}.")
         targets: list[tuple[Path, Path]] = [(base, matched_root)]
     else:
-        targets = [(root, root) for root in roots if root.exists()]
-
+        # Walk the most specific root first so a nested repository owns its files
+        # (the collector attributes them to the repository root, not the workspace).
+        targets = [
+            (root, root)
+            for root in sorted(roots, key=lambda r: len(str(r)), reverse=True)
+            if root.exists()
+        ]
     for base, matched_root in targets:
         if base.is_file():
             resolved = base.resolve()
@@ -217,7 +242,7 @@ def _iter_confined_files(
             if extensions and resolved.suffix.lower() not in extensions:
                 continue
             seen_files.add(resolved)
-            collected.append((resolved, _display_path(resolved, matched_root, primary_root)))
+            collected.append((resolved, _display_path(resolved, matched_root)))
             continue
 
         for dirpath, dirnames, filenames in os.walk(base):
@@ -233,7 +258,7 @@ def _iter_confined_files(
                 if extensions and resolved.suffix.lower() not in extensions:
                     continue
                 seen_files.add(resolved)
-                collected.append((resolved, _display_path(resolved, matched_root, primary_root)))
+                collected.append((resolved, _display_path(resolved, matched_root)))
     return collected
 
 
@@ -294,7 +319,7 @@ class ReadCodeContextTool:
         if self._session is not None:
             self._session.mark_inspected(candidate)
 
-        rel_display = _display_path(candidate, matched_root, self._roots[0])
+        rel_display = _display_path(candidate, matched_root)
         return {
             "path": rel_display,
             "start_line": start,
@@ -353,7 +378,7 @@ class GetFileOutlineTool:
         if loaded is None:
             raise ToolInputError(f"File is binary or unreadable as UTF-8 text: {args['path']!r}")
         lines, tree = loaded
-        rel_display = _display_path(candidate, matched_root, self._roots[0])
+        rel_display = _display_path(candidate, matched_root)
 
         symbols: list[dict[str, Any]] = []
         if tree is not None:
@@ -787,7 +812,7 @@ class RecordCodeFindingTool:
                     "expected 'code_endpoint'."
                 )
 
-        rel_path = _display_path(candidate, matched_root, self._roots[0])
+        rel_path = _display_path(candidate, matched_root)
         raw_snippet = "\n".join(lines[start_line - 1 : end_line])
         redacted_snippet = self._redactor.redact_text(raw_snippet)
         service = str(
@@ -815,7 +840,8 @@ class RecordCodeFindingTool:
             base_attrs = dict(existing_same_loc.attributes)
             deduplicated = True
         else:
-            sink_id = requested_sink_id or f"sink:agent:{vuln_type.lower()}:{rel_path}:{start_line}"
+            finding_key = finding_fingerprint(rel_path, start_line, end_line)
+            sink_id = requested_sink_id or sink_node_id(finding_key, vuln_type)
             existing_by_id = self._store.get_node(sink_id, project_id=self._project_id)
             base_attrs = dict(existing_by_id.attributes) if existing_by_id is not None else {}
 
@@ -830,6 +856,7 @@ class RecordCodeFindingTool:
         merged_attrs = {
             **base_attrs,
             "rule_id": rule_id,
+            "finding_key": str(base_attrs.get("finding_key") or finding_fingerprint(rel_path, start_line, end_line)),
             "file": str(base_attrs.get("file") or rel_path),
             "line": int(base_attrs.get("line") or start_line),
             "end_line": end_line,
@@ -999,7 +1026,7 @@ class ReviewAstFindingTool:
                 "before calling review_ast_finding."
             )
 
-        rel_path = _display_path(candidate, matched_root, self._roots[0])
+        rel_path = _display_path(candidate, matched_root)
         sink_file = str(sink_node.attributes.get("file") or "").strip()
         if sink_file and not (
             _paths_match(rel_path, sink_file) or _paths_match(str(candidate), sink_file)

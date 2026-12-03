@@ -1,0 +1,68 @@
+{
+  "harness": "phase0-static-audit",
+  "corpus": {
+    "name": "OWASP Benchmark for Python",
+    "commit": "f1291485808b66e20ddb6b01b10dc71b3df8c8ba",
+    "license": "GPL-3.0",
+    "vendored": false
+  },
+  "runtime": {
+    "node_count": 3392,
+    "edge_count": 1398,
+    "sink_node_count": 466,
+    "endpoint_node_count": 2460
+  },
+  "idempotent": true,
+  "metrics": {
+    "in_scope_cases": 311,
+    "out_of_scope_files": 919,
+    "out_of_scope_detections": 280,
+    "per_type": {
+      "CMD_INJECTION": {
+        "true_positives": 0,
+        "false_positives": 0,
+        "false_negatives": 13,
+        "wrong_type_detections": 0,
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0
+      },
+      "CODE_EXEC": {
+        "true_positives": 38,
+        "false_positives": 45,
+        "false_negatives": 0,
+        "wrong_type_detections": 0,
+        "precision": 0.4578,
+        "recall": 1.0,
+        "f1": 0.6281
+      },
+      "PATH_TRAVERSAL": {
+        "true_positives": 36,
+        "false_positives": 51,
+        "false_negatives": 29,
+        "wrong_type_detections": 0,
+        "precision": 0.4138,
+        "recall": 0.5538,
+        "f1": 0.4737
+      },
+      "SQLi": {
+        "true_positives": 5,
+        "false_positives": 11,
+        "false_negatives": 0,
+        "wrong_type_detections": 0,
+        "precision": 0.3125,
+        "recall": 1.0,
+        "f1": 0.4762
+      }
+    },
+    "overall": {
+      "true_positives": 79,
+      "false_positives": 107,
+      "false_negatives": 42,
+      "wrong_type_detections": 0,
+      "precision": 0.4247,
+      "recall": 0.6529,
+      "f1": 0.5147
+    }
+  }
+}

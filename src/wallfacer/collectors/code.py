@@ -30,6 +30,13 @@ from wallfacer.models import (
     SecurityEdge,
     SecurityNode,
 )
+from wallfacer.paths import (
+    canonical_path,
+    canonicalize_uri,
+    files_match,
+    finding_fingerprint,
+    sink_node_id,
+)
 
 _ROUTE_METHODS = frozenset({"get", "post", "put", "delete", "patch", "route", "options", "head"})
 _AUTH_HINT_TOKENS = (
@@ -98,9 +105,8 @@ def _normalize_uri(uri: str) -> str:
 
 
 def _path_matches(candidate: str, target: str) -> bool:
-    c = _normalize_uri(candidate)
-    t = _normalize_uri(target)
-    return c == t or c.endswith("/" + t) or t.endswith("/" + c)
+    """Strict canonical-coordinate comparison (no cross-repository suffix matching)."""
+    return files_match(candidate, target)
 
 
 def _decorator_name(node: ast.AST) -> str:
@@ -553,7 +559,8 @@ def _scan_scope_sinks(
             continue
         seen_lines.add((lineno, vuln_type))
 
-        sink_id = f"sink:ast:{vuln_type.lower()}:{rel_label}:{lineno}"
+        finding_key = finding_fingerprint(rel_label, lineno, lineno)
+        sink_id = sink_node_id(finding_key, vuln_type)
         sink_node = SecurityNode(
             node_id=sink_id,
             node_type=NodeType.CODE_SINK,
@@ -561,6 +568,7 @@ def _scan_scope_sinks(
             name=sink_name,
             attributes={
                 "rule_id": rule_id,
+                "finding_key": finding_key,
                 "file": rel_label,
                 "line": lineno,
                 "vuln_type": vuln_type,
@@ -716,6 +724,7 @@ class CodeCollector:
         ast_scan_enabled = bool(config.options.get("ast_scan", True))
 
         sarif_files = self._discover_sarif_files(config)
+        repo_ids = self._repo_ids(config)
         sinks: list[tuple[SecurityNode, str, int]] = []
         sarif_keys: set[tuple[str, int]] = set()
 
@@ -733,11 +742,14 @@ class CodeCollector:
                     props = dict(res.get("properties", {}))
                     locs = res.get("locations", [])
                     phys = locs[0].get("physicalLocation", {}) if locs else {}
-                    uri = _normalize_uri(str(phys.get("artifactLocation", {}).get("uri", "unknown.py")))
+                    raw_uri = str(phys.get("artifactLocation", {}).get("uri", "unknown.py"))
+                    uri = canonicalize_uri(raw_uri, repo_ids)
                     region = phys.get("region", {})
                     line = int(region.get("startLine", 1))
-                    sink_id = str(props.get("node_id") or f"sink:{rule_id}:{uri}:{line}")
+                    end_line = int(region.get("endLine", line) or line)
+                    finding_key = finding_fingerprint(uri, line, end_line)
                     vuln_type = _infer_vuln_type(rule_id, msg, props.get("vuln_type"))
+                    sink_id = str(props.get("node_id") or sink_node_id(finding_key, vuln_type))
                     service = str(props.get("service") or default_service)
                     rule_info = rules_meta.get(rule_id, {})
                     sink_node = SecurityNode(
@@ -747,8 +759,10 @@ class CodeCollector:
                         name=str(props.get("sink_name") or rule_id),
                         attributes={
                             "rule_id": rule_id,
+                            "finding_key": finding_key,
                             "file": uri,
                             "line": line,
+                            "end_line": end_line,
                             "vuln_type": vuln_type,
                             "service": service,
                             "message": msg,
@@ -1101,6 +1115,16 @@ class CodeCollector:
                 return [c for c in candidates if cls._matches_module(c.file_label, resolved_mod)]
         return []
 
+    @staticmethod
+    def _repo_ids(config: DataSourceConfig) -> list[str]:
+        """Return the repository identifiers that own the scanned artefacts."""
+        repo_ids: list[str] = []
+        for raw in config.options.get("repo_paths", []):
+            name = Path(str(raw)).name
+            if name and name not in repo_ids:
+                repo_ids.append(name)
+        return repo_ids
+
     def _discover_sarif_files(self, config: DataSourceConfig) -> list[Path]:
         if not config.location:
             return []
@@ -1135,7 +1159,7 @@ class CodeCollector:
                     if resolved not in seen:
                         seen.add(resolved)
                         rel = str(py_file.relative_to(root)).replace("\\", "/")
-                        results.append((resolved, f"{root.name}/{rel}"))
+                        results.append((resolved, canonical_path(root.name, rel)))
         return results
 
 
@@ -1164,7 +1188,7 @@ class CodeCollector:
                     if resolved not in seen:
                         seen.add(resolved)
                         rel = str(src_file.relative_to(root)).replace("\\", "/")
-                        results.append((resolved, f"{root.name}/{rel}"))
+                        results.append((resolved, canonical_path(root.name, rel)))
         return results
 
     def _collect_express_endpoints(

@@ -211,8 +211,8 @@ class CodeAuditAndAgentTests(unittest.TestCase):
             listed = list_tool.execute({})
             self.assertNotIn(".env.local", listed["files"])
             self.assertNotIn(".git/config", listed["files"])
-            self.assertIn(".env.local.example", listed["files"])
-            self.assertIn("src/dao.py", listed["files"])
+            self.assertTrue(any(f.endswith(".env.local.example") for f in listed["files"]))
+            self.assertTrue(any(f.endswith("src/dao.py") for f in listed["files"]))
 
             read_tool = ReadCodeContextTool(root, redactor)
             with self.assertRaises(AgentGuardrailError):
@@ -231,7 +231,7 @@ class CodeAuditAndAgentTests(unittest.TestCase):
             callers_tool = FindCallersTool(root, redactor)
             callers = callers_tool.execute({"symbol": "fetch_raw"})
             self.assertEqual(callers["count"], 1)
-            self.assertEqual(callers["callers"][0]["path"], "src/service.py")
+            self.assertTrue(callers["callers"][0]["path"].endswith("src/service.py"))
             self.assertEqual(callers["callers"][0]["enclosing_function"], "run_export")
             self.assertEqual(callers["callers"][0]["line"], 4)
 
@@ -692,11 +692,12 @@ class CodeAuditAndAgentTests(unittest.TestCase):
                 encoding="utf-8",
             )
             graph = SecurityGraph()
+            canonical_orders = f"{root.name}/orders.py"
             graph.upsert_node(
-                SecurityNode("ep:get:/orders", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "GET /orders", {"file": "orders.py", "line": 2, "service": "orders"}, "p")
+                SecurityNode("ep:get:/orders", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "GET /orders", {"file": canonical_orders, "line": 2, "service": "orders"}, "p")
             )
             graph.upsert_node(
-                SecurityNode("sink-existing", NodeType.CODE_SINK, ControlLayer.CODE, "cursor.execute", {"file": "orders.py", "line": 3, "vuln_type": "SQLi", "service": "orders", "detector": "semgrep"}, "p")
+                SecurityNode("sink-existing", NodeType.CODE_SINK, ControlLayer.CODE, "cursor.execute", {"file": canonical_orders, "line": 3, "vuln_type": "SQLi", "service": "orders", "detector": "semgrep"}, "p")
             )
             graph.upsert_node(
                 SecurityNode("vuln:sink-existing", NodeType.VULNERABILITY, ControlLayer.CODE, "SQLi", {}, "p")
@@ -1136,7 +1137,7 @@ class CodeAuditAndAgentTests(unittest.TestCase):
                     NodeType.CODE_SINK,
                     ControlLayer.CODE,
                     "exec",
-                    {"file": "orders.py", "line": 1, "vuln_type": "CMD_INJECTION"},
+                    {"file": f"{root.name}/orders.py", "line": 1, "vuln_type": "CMD_INJECTION"},
                     "p",
                 )
             )
@@ -1180,7 +1181,7 @@ class CodeAuditAndAgentTests(unittest.TestCase):
             search_res = SearchCodeTool(root, redactor, max_file_bytes=200).execute({"pattern": "findme"})
             self.assertEqual(search_res["skipped_large_files"], 1)
             self.assertEqual(search_res["count"], 1)
-            self.assertEqual(search_res["matches"][0]["path"], "small.py")
+            self.assertTrue(search_res["matches"][0]["path"].endswith("small.py"))
 
             callers_res = FindCallersTool(root, redactor, max_file_bytes=200).execute({"symbol": "findme"})
             self.assertEqual(callers_res["count"], 0)

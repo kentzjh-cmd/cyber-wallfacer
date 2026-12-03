@@ -603,7 +603,7 @@ class InspectConfigSectionTool:
 
         text = _read_confined_text(candidate, raw_path, self._max_file_bytes)
         lines = text.splitlines()
-        rel_display = _display_path(candidate, matched_root, self._roots[0])
+        rel_display = _display_path(candidate, matched_root)
         max_sections = min(200, max(1, int(args.get("max_sections", 60))))
 
         all_sections = _extract_config_sections(candidate, lines)
@@ -881,7 +881,7 @@ class RecordAlignmentEdgeTool:
         if not (0.0 <= confidence <= 1.0):
             raise ToolInputError(f"confidence must be between 0.0 and 1.0, got {confidence!r}.")
 
-        rel_path = _display_path(candidate, matched_root, self._roots[0])
+        rel_path = _display_path(candidate, matched_root)
         ev = Evidence(
             source="config-recon-agent",
             location=f"{rel_path}:{start_line}-{end_line}",
@@ -1052,7 +1052,7 @@ class RecordConfigFindingTool:
                     f"link_direction must be 'outgoing' or 'incoming', got {link_direction!r}."
                 )
 
-        rel_path = _display_path(candidate, matched_root, self._roots[0])
+        rel_path = _display_path(candidate, matched_root)
         requested_node_id = str(args.get("node_id") or "").strip() or None
 
         existing_node: SecurityNode | None = None

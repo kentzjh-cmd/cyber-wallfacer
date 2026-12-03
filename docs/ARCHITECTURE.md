@@ -97,6 +97,29 @@ flowchart TD
 | `edr` | `EDR_AGENT`, `EDR_POLICY` | `agent_status`, `version`, `policy_mode` (`block`/`detect_only`/`disabled`) |
 | `cloud` / `identity` | `NETWORK_ENTRY`, `INGRESS_ROUTE`, `CLOUD_RESOURCE`, `IAM_ROLE`, `CROWN_JEWEL` | `cidr`, `port`, `public_exposed`, `deployment_kind` (`managed_lb`/`self_hosted_proxy`/`k8s_ingress`), `network_scope`, `upstream_targets`, `role_arn`, `permissions`, `sensitivity` |
 
+### 4.1.1 Phase 0 规范源码坐标（`paths.py`）
+
+Phase 0 的两块审查（确定性静态审查 / LLM 分析审查）会把**不同来源**的结论写回同一张图：SARIF 结果、AST 命中、Agent 复核。因此所有指向源码文件的引用必须落在**同一个坐标系**内，否则同一个缺陷会被重复计数、或完全对不上。
+
+规范形式（[`src/wallfacer/paths.py`](../src/wallfacer/paths.py)）：
+
+```text
+{repo_id}/{rel_path}          # repo_id = 仓库根目录名；rel_path = 相对该根的 POSIX 路径
+```
+
+| 原语 | 职责 |
+| :--- | :--- |
+| `normalize_rel_path` | 剥离 `file://` / `./` 前缀、统一 `\\` → `/` |
+| `canonical_path` | 由 `repo_id` + 相对路径拼装规范坐标 |
+| `canonicalize_uri` | 把扫描器 artifact URI 映射进规范空间（已规范则保留；单仓库则加前缀；多仓库时以 `repo_id` 路径段锚定，**绝不猜测**） |
+| `files_match` | **严格相等**比较（旧实现是后缀匹配，会让 `a/app.py` 命中 `app.py`，导致跨仓库串扰） |
+| `finding_fingerprint` | 位置指纹 `sha1(canonical_file|start_line|end_line)[:16]`，与来源无关 |
+| `sink_node_id` | `sink:{finding_key}:{vuln_type}`，使 SARIF / AST / Agent 三条线的同一位置收敛为同一节点 |
+
+配套约束：
+- **Agent 工具与采集器必须用同一套坐标**：`agentcore/code_tools.py` 的 `_display_path` 恒定输出规范坐标；`_iter_confined_files` 按**最具体的根**遍历，因此嵌套在 workspace 下的仓库文件归属于仓库根而非 workspace 根。
+- **属性写入方向不对称**：采集器写节点属性是全量替换，Agent 工具写节点属性是增量合并（`{**base_attrs, ...}`）。二者的差异由 Issue `#18` 的 L4 层（属性分层写入）收口。
+
 ---
 
 ### 4.4 多云/混合环境连接器架构与用户声明式串联（`collectors/` + `workspace/`）
