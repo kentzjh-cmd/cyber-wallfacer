@@ -58,40 +58,24 @@ class AgentLoopSarifAndAuditTests(unittest.TestCase):
                     "tool_calls": [
                         {
                             "id": "call-2",
-                            "name": "replay_in_sandbox",
-                            "arguments": {"chain_id": "orders-benchmark:sink-sqli-orders:2"},
+                            "name": "dispatch_verification_task",
+                            "arguments": {
+                                "chain_id": "orders-benchmark:sink-sqli-orders:2",
+                                "gate_id": "gate-p3-waf",
+                                "stage": "waf_bypass",
+                                "hypothesis": {
+                                    "vuln_type": "SQLi",
+                                    "entry_point": "/api/v1/orders",
+                                    "minimal_payload": "{\"id\":\"1\\u0027 OR 1=1--\"}",
+                                },
+                                "rationale": "Test Unicode bypass against Rule 942100",
+                            },
                         }
                     ],
                     "usage": {"total_tokens": 80},
                 },
                 {
-                    "content": "",
-                    "tool_calls": [
-                        {
-                            "id": "call-3",
-                            "name": "record_gate_verdict",
-                            "arguments": {
-                                "chain_id": "orders-benchmark:sink-sqli-orders:2",
-                                "gate_id": "gate-p3-waf",
-                                "layer": "waf",
-                                "stage": "waf_bypass",
-                                "verdict": "bypassed",
-                                "verification_level": "sandbox_confirmed",
-                                "description": "Sandbox confirmed Unicode parser-differential bypass",
-                                "evidences": [
-                                    {
-                                        "source": "local-rule-sandbox",
-                                        "location": "waf-orders:parser-diff",
-                                        "summary": "Rule 942100 bypassed",
-                                    }
-                                ],
-                            },
-                        }
-                    ],
-                    "usage": {"total_tokens": 70},
-                },
-                {
-                    "content": "Verified WAF bypass on orders-benchmark:sink-sqli-orders:2.",
+                    "content": "Dispatched Unicode bypass probe on orders-benchmark:sink-sqli-orders:2.",
                     "tool_calls": [],
                     "usage": {"total_tokens": 40},
                 },
@@ -106,15 +90,15 @@ class AgentLoopSarifAndAuditTests(unittest.TestCase):
         )
         report = engine.deduce_with_report(graph, project_id=ws.project_id)
 
-        # Only the NEEDS_SANDBOX_CHECK chain triggered AgentHarness; P1-pruned & WAF-less chains did not
-        self.assertEqual(list(report.agent_runs.keys()), ["orders-benchmark:sink-sqli-orders:2"])
-        self.assertNotIn("orders-benchmark:sink-diag-cmd:pruned-p1", report.agent_runs)
-        agent_run = report.agent_runs["orders-benchmark:sink-sqli-orders:2"]
-        self.assertEqual(len(agent_run.audit_log), 3)
+        # Unified Stage 3 engine runs bounded strategist planning only on NEEDS_SANDBOX_CHECK chains
+        self.assertIn("strategist:initial", report.agent_runs)
+        agent_run = report.agent_runs["strategist:initial"]
+        self.assertEqual(len(agent_run.audit_log), 2)
         self.assertEqual(
             [rec.tool_name for rec in agent_run.audit_log],
-            ["inspect_waf_rules", "replay_in_sandbox", "record_gate_verdict"],
+            ["inspect_waf_rules", "dispatch_verification_task"],
         )
+        self.assertNotIn("orders-benchmark:sink-diag-cmd:pruned-p1", report.agent_runs)
 
         statuses = {c.chain_id: c.status for c in report.chains}
         self.assertEqual(statuses["orders-benchmark:sink-diag-cmd:pruned-p1"], ChainStatus.MITIGATED)

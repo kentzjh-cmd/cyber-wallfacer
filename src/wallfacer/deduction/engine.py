@@ -11,6 +11,7 @@ from wallfacer.models import (
     Evidence,
     ExploitHypothesis,
     GateVerdict,
+    ImpactLevel,
     KillChainStage,
     NodeType,
     RelationType,
@@ -21,6 +22,38 @@ from wallfacer.models import (
 
 def _edge_rel_name(rel: RelationType | str) -> str:
     return rel.value if isinstance(rel, RelationType) else str(rel)
+
+
+def _is_privileged_iam(node: SecurityNode) -> bool:
+    """Return True if an IAM_ROLE node grants admin or wildcard privileges."""
+    if bool(node.attributes.get("is_admin")):
+        return True
+    perms = node.attributes.get("permissions", [])
+    if isinstance(perms, (list, tuple, set)):
+        for perm in perms:
+            if isinstance(perm, str) and ("*" in perm or "admin" in perm.lower()):
+                return True
+    return False
+
+
+def _assess_impact(blast_nodes: list[SecurityNode]) -> tuple[ImpactLevel, list[str]]:
+    """Compute blast-radius ImpactLevel and reachable CROWN_JEWEL IDs."""
+    crown_jewels = sorted(
+        n.node_id for n in blast_nodes if n.node_type == NodeType.CROWN_JEWEL
+    )
+    if crown_jewels:
+        return ImpactLevel.CRITICAL, crown_jewels
+
+    cloud_resources = [n for n in blast_nodes if n.node_type == NodeType.CLOUD_RESOURCE]
+    iam_roles = [n for n in blast_nodes if n.node_type == NodeType.IAM_ROLE]
+    if cloud_resources or any(_is_privileged_iam(r) for r in iam_roles):
+        return ImpactLevel.HIGH, []
+
+    runtimes = [n for n in blast_nodes if n.node_type in (NodeType.CONTAINER, NodeType.HOST)]
+    if any(bool(rt.attributes.get("privileged")) for rt in runtimes):
+        return ImpactLevel.MEDIUM, []
+
+    return ImpactLevel.LOW, []
 
 
 def _rule_matches_vuln(rule: SecurityNode, vuln_type: str) -> bool:
@@ -77,49 +110,76 @@ class WallbreakerDeductionEngine:
             return []
 
         blast_nodes = self._collect_blast_radius(store, anchor_node_id, project_id)
-        crown_jewels = sorted(
-            n.node_id for n in blast_nodes if n.node_type == NodeType.CROWN_JEWEL
-        )
+        impact_level, crown_jewels = _assess_impact(blast_nodes)
         iam_roles = sorted(
             n.node_id for n in blast_nodes if n.node_type == NodeType.IAM_ROLE
         )
-
-        # P1-A: Lateral movement & objective impact
-        lateral_gate = ControlGate(
-            gate_id="gate-p1-lateral",
-            layer=ControlLayer.IDENTITY,
-            stage=KillChainStage.LATERAL_MOVEMENT,
-            node_id=crown_jewels[0] if crown_jewels else (iam_roles[0] if iam_roles else None),
-            description=(
-                f"Lateral blast radius reaches crown jewels {crown_jewels}"
-                if crown_jewels
-                else f"No crown jewel reachable (iam_roles={iam_roles})"
-            ),
-            verdict=GateVerdict.BYPASSED if crown_jewels else GateVerdict.BLOCKED,
-            evidences=[
-                Evidence(
-                    source="graph-p1-blast-radius",
-                    location=f"project:{project_id}/anchor:{anchor_node_id}",
-                    summary=f"crown_jewels={crown_jewels}, iam_roles={iam_roles}",
-                )
-            ],
+        cloud_resources = sorted(
+            n.node_id for n in blast_nodes if n.node_type == NodeType.CLOUD_RESOURCE
         )
-        enforce_verdict_evidence(lateral_gate)
+
+        # P1-A: Lateral movement & objective impact (never marks missing crown jewel as BLOCKED)
+        lateral_gate: ControlGate | None = None
+        if crown_jewels:
+            lateral_gate = ControlGate(
+                gate_id="gate-p1-lateral",
+                layer=ControlLayer.IDENTITY,
+                stage=KillChainStage.LATERAL_MOVEMENT,
+                node_id=crown_jewels[0],
+                description=f"Lateral blast radius reaches crown jewels {crown_jewels}",
+                verdict=GateVerdict.BYPASSED,
+                evidences=[
+                    Evidence(
+                        source="graph-p1-blast-radius",
+                        location=f"project:{project_id}/anchor:{anchor_node_id}",
+                        summary=(
+                            f"impact={impact_level.value}, crown_jewels={crown_jewels}, "
+                            f"iam_roles={iam_roles}"
+                        ),
+                    )
+                ],
+            )
+            enforce_verdict_evidence(lateral_gate)
+        elif impact_level == ImpactLevel.HIGH:
+            lateral_gate = ControlGate(
+                gate_id="gate-p1-lateral",
+                layer=ControlLayer.IDENTITY,
+                stage=KillChainStage.LATERAL_MOVEMENT,
+                node_id=cloud_resources[0] if cloud_resources else (iam_roles[0] if iam_roles else None),
+                description=(
+                    "Lateral blast radius reaches high-impact cloud resources or privileged IAM roles "
+                    f"(cloud_resources={cloud_resources}, iam_roles={iam_roles})"
+                ),
+                verdict=GateVerdict.BYPASSED,
+                evidences=[
+                    Evidence(
+                        source="graph-p1-blast-radius",
+                        location=f"project:{project_id}/anchor:{anchor_node_id}",
+                        summary=(
+                            f"impact={impact_level.value}, cloud_resources={cloud_resources}, "
+                            f"iam_roles={iam_roles}"
+                        ),
+                    )
+                ],
+            )
+            enforce_verdict_evidence(lateral_gate)
 
         # P1-B: EDR silent/evasion status
         edr_gate = self._evaluate_edr_gate(store, anchor_node_id, blast_nodes, project_id)
         enforce_verdict_evidence(edr_gate)
 
-        # P1 Early Pruning: no crown jewel reachable AND EDR is online in block mode
-        if not crown_jewels and edr_gate.verdict == GateVerdict.BLOCKED:
+        # P1 Early Pruning: confirmed low impact AND EDR is online in block mode
+        if impact_level == ImpactLevel.LOW and edr_gate.verdict == GateVerdict.BLOCKED:
             pruned = AttackChain(
                 chain_id=f"{project_id}:{anchor_node_id}:pruned-p1",
                 target_node_id=anchor_node_id,
                 anchor_node_id=anchor_node_id,
                 path_node_ids=[anchor_node_id],
-                gates=[lateral_gate, edr_gate],
+                gates=[edr_gate],
                 project_id=project_id,
                 blast_radius_node_ids=[n.node_id for n in blast_nodes],
+                crown_jewel_ids=[],
+                impact_level=impact_level,
             )
             pruned.refresh_status()
             store.save_chain(pruned)
@@ -152,20 +212,24 @@ class WallbreakerDeductionEngine:
             for gate in p3_gates:
                 enforce_verdict_evidence(gate)
 
+            p1_gates = (
+                [self._clone_gate(lateral_gate)] if lateral_gate is not None else []
+            ) + [self._clone_gate(edr_gate)]
             chain = AttackChain(
                 chain_id=chain_id,
                 target_node_id=anchor_node_id,
                 anchor_node_id=anchor_node_id,
                 path_node_ids=path,
                 gates=[
-                    self._clone_gate(lateral_gate),
-                    self._clone_gate(edr_gate),
+                    *p1_gates,
                     *(self._clone_gate(g) for g in p2_gates),
                     *p3_gates,
                 ],
                 project_id=project_id,
                 exploit_hypothesis=hypothesis,
                 blast_radius_node_ids=[n.node_id for n in blast_nodes],
+                crown_jewel_ids=list(crown_jewels),
+                impact_level=impact_level,
             )
             chain.refresh_status()
             store.save_chain(chain)

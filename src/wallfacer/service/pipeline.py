@@ -1,0 +1,310 @@
+"""Shared workspace pipeline application service unifying CLI and Web workflows."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from typing import Any
+
+from wallfacer.agentcore import LLMClient
+from wallfacer.closure import MinimalCostClosurePlanner
+from wallfacer.deduction import (
+    AsyncCollaborationCoordinator,
+    CodeAuditAgent,
+    CodeAuditReport,
+    CollaborationReport,
+    WallbreakerDeductionEngine,
+    resolve_workspace_code_roots,
+)
+from wallfacer.graph import (
+    ConfigReconAgent,
+    ConfigReconReport,
+    DeterministicEntityAligner,
+    GraphStore,
+    LLMEntityAligner,
+    resolve_workspace_config_roots,
+)
+from wallfacer.models import (
+    AttackChain,
+    ChainStatus,
+    CollaborationBudget,
+    KillChainStage,
+    ProofOfClosureResult,
+    RelationType,
+    SecurityEdge,
+    VerificationLevel,
+    WorkspaceConfig,
+)
+from wallfacer.sandbox import VerificationSandbox, build_workspace_sandbox
+from wallfacer.workspace import LocalWorkspaceManager, WorkspaceStatus
+
+
+def merge_unique_edges(
+    existing: Sequence[SecurityEdge],
+    incoming: Sequence[SecurityEdge],
+) -> list[SecurityEdge]:
+    """Deduplicate edges by ``(source_id, target_id, relation)`` keeping the latest edge."""
+    by_key: dict[tuple[str, str, str], SecurityEdge] = {}
+    for edge in (*existing, *incoming):
+        rel_val = (
+            edge.relation.value
+            if isinstance(edge.relation, RelationType)
+            else str(edge.relation)
+        )
+        by_key[(edge.source_id, edge.target_id, rel_val)] = edge
+    return list(by_key.values())
+
+
+class WorkspacePipelineService:
+    """Shared application service orchestrating sync, align, audit, deduce, verify, and close."""
+
+    def __init__(
+        self,
+        manager: LocalWorkspaceManager | None = None,
+        aligner: DeterministicEntityAligner | None = None,
+        engine: WallbreakerDeductionEngine | None = None,
+        planner: MinimalCostClosurePlanner | None = None,
+    ) -> None:
+        self.manager = manager or LocalWorkspaceManager()
+        self.aligner = aligner or DeterministicEntityAligner()
+        self.engine = engine or WallbreakerDeductionEngine()
+        self.planner = planner or MinimalCostClosurePlanner()
+
+    def sync_and_align(
+        self,
+        ws: WorkspaceConfig,
+        store: GraphStore,
+        *,
+        persist: bool = False,
+    ) -> tuple[WorkspaceStatus, list[SecurityEdge]]:
+        """Synchronize all configured sources into ``store`` and run deterministic alignment."""
+        self.manager.sync_sources(ws, store=store, persist=persist)
+        aligned = self.aligner.align(
+            store, project_id=ws.project_id, bindings=ws.deployment_bindings
+        )
+        status = self.manager.get_status(ws, store=store)
+        return status, aligned
+
+    def recon_config(
+        self,
+        ws: WorkspaceConfig,
+        store: GraphStore,
+        *,
+        llm_client: LLMClient | None = None,
+        target_files: Sequence[str] | None = None,
+        run_deterministic: bool = True,
+        fast_align: bool = False,
+    ) -> tuple[ConfigReconReport, list[SecurityEdge]]:
+        """Run deterministic and optional ConfigReconAgent / LLMEntityAligner cross-layer alignment."""
+        aligned_edges: list[SecurityEdge] = []
+        if run_deterministic:
+            aligned_edges = merge_unique_edges(
+                aligned_edges,
+                self.aligner.align(
+                    store, project_id=ws.project_id, bindings=ws.deployment_bindings
+                ),
+            )
+
+        config_roots = resolve_workspace_config_roots(ws)
+        effective_llm = llm_client
+        if fast_align and llm_client is not None:
+            aligned_edges = merge_unique_edges(
+                aligned_edges,
+                LLMEntityAligner(llm_client).align(store, project_id=ws.project_id),
+            )
+            effective_llm = None
+
+        report = ConfigReconAgent(
+            llm_client=effective_llm,
+            workspace_root=ws.root_dir,
+            allowed_roots=config_roots,
+            run_deterministic=False,
+            bindings=ws.deployment_bindings,
+        ).recon(
+            store,
+            project_id=ws.project_id,
+            target_files=target_files,
+        )
+        aligned_edges = merge_unique_edges(aligned_edges, report.created_edges)
+        if report.discovered_node_ids or report.enriched_node_ids:
+            aligned_edges = merge_unique_edges(
+                aligned_edges,
+                self.aligner.align(
+                    store, project_id=ws.project_id, bindings=ws.deployment_bindings
+                ),
+            )
+        return report, aligned_edges
+
+    def audit_code(
+        self,
+        ws: WorkspaceConfig,
+        store: GraphStore,
+        *,
+        llm_client: LLMClient | None = None,
+        target_files: Sequence[str] | None = None,
+        pre_align: bool = True,
+    ) -> tuple[CodeAuditReport, list[SecurityEdge]]:
+        """Execute deterministic and optional CodeAuditAgent inspection on workspace code."""
+        aligned_edges: list[SecurityEdge] = []
+        if pre_align:
+            aligned_edges = merge_unique_edges(
+                aligned_edges,
+                self.aligner.align(
+                    store, project_id=ws.project_id, bindings=ws.deployment_bindings
+                ),
+            )
+        report = CodeAuditAgent(
+            llm_client=llm_client,
+            workspace_root=ws.root_dir,
+            allowed_roots=resolve_workspace_code_roots(ws),
+        ).audit(store, project_id=ws.project_id, target_files=target_files)
+        if report.discovered_sink_ids:
+            aligned_edges = merge_unique_edges(
+                aligned_edges,
+                self.aligner.align(
+                    store, project_id=ws.project_id, bindings=ws.deployment_bindings
+                ),
+            )
+        return report, aligned_edges
+
+    def deduce(
+        self,
+        ws: WorkspaceConfig,
+        store: GraphStore,
+        *,
+        target_node_id: str | None = None,
+    ) -> list[AttackChain]:
+        """Run deterministic P1->P2->P3 reverse deduction on ``ws.project_id``."""
+        if target_node_id:
+            return self.engine.deduce_chains(store, target_node_id, project_id=ws.project_id)
+        return self.engine.deduce_all_sinks(store, project_id=ws.project_id)
+
+    def collaborate(
+        self,
+        ws: WorkspaceConfig,
+        store: GraphStore,
+        *,
+        sandbox: VerificationSandbox | None = None,
+        sandbox_kind: str | None = None,
+        target_node_id: str | None = None,
+        initial_chains: Sequence[AttackChain] | None = None,
+        llm_client: LLMClient | None = None,
+        budget: CollaborationBudget | None = None,
+        auto_close: bool = False,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
+    ) -> CollaborationReport:
+        """Run unified Stage 3+4 verification and optional closure via AsyncCollaborationCoordinator."""
+        active_sandbox = sandbox or build_workspace_sandbox(
+            store, ws, sandbox_kind=sandbox_kind
+        )
+        coordinator = AsyncCollaborationCoordinator(
+            store=store,
+            project_id=ws.project_id,
+            sandbox=active_sandbox,
+            llm_client=llm_client,
+            workspace_root=ws.root_dir,
+            allowed_roots=resolve_workspace_code_roots(ws),
+            budget=budget,
+            deduction_engine=self.engine,
+            auto_close=auto_close,
+            closure_planner=self.planner,
+            on_progress=on_progress,
+        )
+        return coordinator.run_sync(
+            anchor_node_id=target_node_id,
+            initial_chains=initial_chains,
+        )
+
+    def verify_chains(
+        self,
+        ws: WorkspaceConfig,
+        store: GraphStore,
+        chains: Sequence[AttackChain],
+        *,
+        chain_id: str | None = None,
+        sandbox: VerificationSandbox | None = None,
+        sandbox_kind: str | None = None,
+        skip_mitigated: bool = False,
+        skip_sandbox_confirmed: bool = True,
+        raise_if_missing: bool = False,
+    ) -> tuple[list[AttackChain], list[dict[str, Any]]]:
+        """Replay WAF / initial-access gates for selected chains inside the workspace sandbox."""
+        verifier = sandbox or build_workspace_sandbox(store, ws, sandbox_kind=sandbox_kind)
+        selected = [c for c in chains if chain_id is None or c.chain_id == chain_id]
+        if raise_if_missing and chain_id is not None and not selected:
+            raise KeyError(f"Chain {chain_id!r} not found.")
+
+        replay_results: list[dict[str, Any]] = []
+        for chain in selected:
+            if chain.status == ChainStatus.CLOSED:
+                continue
+            if skip_mitigated and chain.status == ChainStatus.MITIGATED:
+                continue
+            target_gate = next(
+                (g for g in chain.ordered_gates() if g.stage == KillChainStage.WAF_BYPASS),
+                None,
+            )
+            if target_gate is None:
+                target_gate = next(
+                    (g for g in chain.ordered_gates() if g.stage == KillChainStage.INITIAL_ACCESS),
+                    None,
+                )
+            if target_gate is None:
+                continue
+            if (
+                skip_sandbox_confirmed
+                and target_gate.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+            ):
+                continue
+            verifier.verify_gate(chain, target_gate)
+            store.save_chain(chain)
+            replay_results.append(
+                {
+                    "chain_id": chain.chain_id,
+                    "gate_id": target_gate.gate_id,
+                    "verdict": target_gate.verdict.value,
+                    "chain_status": chain.status.value,
+                }
+            )
+        return selected, replay_results
+
+    def close_chains(
+        self,
+        ws: WorkspaceConfig,
+        store: GraphStore,
+        chains: Sequence[AttackChain],
+        *,
+        chain_id: str | None = None,
+        apply_sandbox: bool = False,
+        sandbox: VerificationSandbox | None = None,
+        sandbox_kind: str | None = None,
+        only_exploitable: bool = True,
+        raise_if_missing: bool = False,
+    ) -> tuple[list[AttackChain], list[ProofOfClosureResult]]:
+        """Plan minimal-cost remediations and optionally verify closure inside the sandbox."""
+        closer = sandbox or build_workspace_sandbox(store, ws, sandbox_kind=sandbox_kind)
+        selected = [c for c in chains if chain_id is None or c.chain_id == chain_id]
+        if raise_if_missing and chain_id is not None and not selected:
+            raise KeyError(f"Chain {chain_id!r} not found.")
+
+        proofs: list[ProofOfClosureResult] = []
+        for chain in selected:
+            if only_exploitable:
+                if chain.status != ChainStatus.EXPLOITABLE:
+                    continue
+            elif chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
+                continue
+
+            options = self.planner.plan_remediations(chain)
+            if apply_sandbox and options:
+                last_proof: ProofOfClosureResult | None = None
+                for opt in options:
+                    last_proof = self.planner.close_chain(chain, opt, closer)
+                    if last_proof.closed:
+                        break
+                if last_proof is not None:
+                    proofs.append(last_proof)
+            store.save_chain(chain)
+        return selected, proofs
+
+
+__all__ = ["WorkspacePipelineService", "merge_unique_edges"]

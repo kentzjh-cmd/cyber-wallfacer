@@ -19,7 +19,7 @@
       "name": "Docker lab bridge (SafeLine <-> target containers)",
       "public_exposed": false,
       "isolated": true,
-      "cidr": "172.21.0.0/16"
+      "cidr": "172.28.0.0/16"
     }
   ],
   "ingress_routes": [
@@ -88,9 +88,9 @@
   "hosts": [
     {
       "node_id": "host-wallfacer-target",
-      "name": "wallfacer-target (KVM guest)",
+      "name": "wallfacer-target (container target)",
       "os": "Ubuntu 24.04 LTS",
-      "ip": "192.168.56.10",
+      "ip": "172.28.0.2",
       "public_exposed": false,
       "isolated": true
     }
@@ -121,7 +121,7 @@
       "source_id": "ingress-safeline-juice",
       "target_id": "host-wallfacer-target",
       "relation": "ALLOWS_TRAFFIC",
-      "note": "SafeLine upstream http://172.21.0.1:18080 is hostfwd to the KVM guest 192.168.56.10:3000"
+      "note": "SafeLine upstream http://172.28.0.1:18080 is hostfwd to the container target 172.28.0.2:3000"
     },
     {
       "source_id": "host-wallfacer-target",

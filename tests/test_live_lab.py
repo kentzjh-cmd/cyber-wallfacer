@@ -992,5 +992,288 @@ class HostIdentityAlignmentTests(unittest.TestCase):
         self.assertEqual(len(monitored), 1)
 
 
+class LiveSandboxClosureRegressionTests(unittest.TestCase):
+    """LiveHttpSandbox handles CLOSURE_REGRESSION tasks across any target stage."""
+
+    def _sandbox(
+        self,
+        waf_status: int,
+        waf_body: str,
+        direct_status: int,
+        direct_body: str,
+        graph: SecurityGraph | None = None,
+    ) -> LiveHttpSandbox:
+        store = graph if graph is not None else SecurityGraph()
+        profile = LiveProbeProfile(
+            profile_id="test-closure",
+            waf_base_url="http://127.0.0.1:8080",
+            direct_base_url="http://127.0.0.1:18080",
+            waf_host_header="juice.lab.local",
+            probes=(
+                LiveProbe(
+                    probe_id="sqli",
+                    vuln_type="SQLi",
+                    entry_point="/rest/products/search",
+                    params={"q": "' OR '1'='1"},
+                    block_markers=("slg-title",),
+                    sink={"type": "json_min_items", "path": "data", "value": 5},
+                ),
+            ),
+        )
+        sandbox = LiveHttpSandbox(store, project_id="test", profile=profile)
+
+        def fake_request(method, base_url, entry_point, params, headers, body, **kwargs):
+            url = f"{base_url}{entry_point}"
+            if base_url.endswith(":8080"):
+                return ProbeResponse(url=url, status=waf_status, body=waf_body)
+            return ProbeResponse(url=url, status=direct_status, body=direct_body)
+
+        sandbox._request = fake_request  # type: ignore[method-assign]
+        return sandbox
+
+    def test_replay_task_closure_regression_on_non_waf_stage(self) -> None:
+        from wallfacer.models import ObservationOutcome, VerificationTask, VerificationTaskKind
+
+        chain = AttackChain(
+            chain_id="test:chain:1",
+            target_node_id="sink:sqli",
+            anchor_node_id="sink:sqli",
+            path_node_ids=["net", "ep", "sink:sqli"],
+            project_id="test",
+            exploit_hypothesis=ExploitHypothesis(
+                entry_point="/rest/products/search",
+                vector="HTTP probe",
+                vuln_type="SQLi",
+            ),
+        )
+        remediation_dict = {
+            "layer": "cloud",
+            "title": "Tighten security group ingress",
+            "action_type": "sg_tighten",
+            "estimated_cost": "low",
+            "target_stage": "perimeter_exposure",
+            "time_to_apply": "minutes",
+        }
+        task = VerificationTask(
+            task_id="closure-1",
+            chain_id=chain.chain_id,
+            gate_id="closure:0:sg_tighten",
+            stage=KillChainStage.PERIMETER_EXPOSURE,
+            kind=VerificationTaskKind.CLOSURE_REGRESSION,
+            hypothesis=chain.exploit_hypothesis,
+            probe_overrides={"remediation": remediation_dict},
+        )
+
+        # 1. Blocked at WAF while direct sink still fires -> closure verified
+        sb_blocked = self._sandbox(
+            403,
+            "<title id='slg-title'></title>",
+            200,
+            json.dumps({"data": [1, 2, 3, 4, 5, 6]}),
+        )
+        obs_ok = sb_blocked.replay_task(chain, task)
+        self.assertEqual(obs_ok.outcome, ObservationOutcome.BLOCKED)
+        self.assertIsNotNone(obs_ok.replay_result)
+        self.assertTrue(obs_ok.runtime_artifacts["closure_verified"])
+        self.assertTrue(any(e.source == "live-target-probe:closure" for e in obs_ok.evidences))
+
+        # 2. Pass-through + firing sink -> closure failed (TRIGGERED)
+        sb_open = self._sandbox(
+            200,
+            json.dumps({"data": [1, 2, 3, 4, 5, 6]}),
+            200,
+            json.dumps({"data": [1, 2, 3, 4, 5, 6]}),
+        )
+        obs_fail = sb_open.replay_task(chain, task)
+        self.assertEqual(obs_fail.outcome, ObservationOutcome.TRIGGERED)
+        self.assertFalse(obs_fail.runtime_artifacts["closure_verified"])
+
+        # 3. Missing remediation override -> INCONCLUSIVE
+        bad_task = VerificationTask(
+            task_id="closure-missing",
+            chain_id=chain.chain_id,
+            gate_id="closure:0:sg_tighten",
+            stage=KillChainStage.PERIMETER_EXPOSURE,
+            kind=VerificationTaskKind.CLOSURE_REGRESSION,
+            hypothesis=chain.exploit_hypothesis,
+        )
+        obs_missing = sb_blocked.replay_task(chain, bad_task)
+        self.assertEqual(obs_missing.outcome, ObservationOutcome.INCONCLUSIVE)
+        self.assertEqual(obs_missing.runtime_artifacts["reason"], "missing_remediation_override")
+
+    def test_async_collaboration_auto_close_with_live_http_sandbox(self) -> None:
+        from wallfacer.deduction import AsyncCollaborationCoordinator
+
+        graph = SecurityGraph()
+        chain = AttackChain(
+            chain_id="test:chain:1",
+            target_node_id="sink:sqli",
+            anchor_node_id="sink:sqli",
+            path_node_ids=["net", "waf", "ep", "sink:sqli"],
+            gates=[
+                ControlGate(
+                    gate_id="gate-p3-waf",
+                    layer=ControlLayer.WAF,
+                    stage=KillChainStage.WAF_BYPASS,
+                    description="WAF rules need live replay",
+                    verdict=GateVerdict.UNKNOWN,
+                )
+            ],
+            project_id="test",
+            exploit_hypothesis=ExploitHypothesis(
+                entry_point="/rest/products/search",
+                vector="HTTP probe",
+                vuln_type="SQLi",
+            ),
+        )
+        graph.save_chain(chain)
+
+        # First call passes through (stage 3 discovers exploitable), second call blocks (stage 4 closure proof)
+        call_counter = {"waf": 0}
+        sandbox = self._sandbox(200, "", 200, json.dumps({"data": [1, 2, 3, 4, 5, 6]}), graph=graph)
+
+        def staged_request(method, base_url, entry_point, params, headers, body, **kwargs):
+            url = f"{base_url}{entry_point}"
+            if base_url.endswith(":8080"):
+                call_counter["waf"] += 1
+                if call_counter["waf"] == 1:
+                    return ProbeResponse(url=url, status=200, body=json.dumps({"data": [1, 2, 3, 4, 5, 6]}))
+                return ProbeResponse(url=url, status=403, body="<title id='slg-title'></title>")
+            return ProbeResponse(url=url, status=200, body=json.dumps({"data": [1, 2, 3, 4, 5, 6]}))
+
+        sandbox._request = staged_request  # type: ignore[method-assign]
+
+        report = AsyncCollaborationCoordinator(
+            store=graph,
+            project_id="test",
+            sandbox=sandbox,
+            auto_close=True,
+        ).run_sync(initial_chains=[chain])
+
+        self.assertEqual(len(report.closure_proofs), 1)
+        self.assertTrue(report.closure_proofs[0].closed)
+        self.assertEqual(report.chains[0].status, ChainStatus.CLOSED)
+
+
+class LiveAdapterTlsTests(unittest.TestCase):
+    """Online adapters honor verify_tls and ca_bundle options end-to-end."""
+
+    def test_client_ssl_context_modes_and_missing_ca_bundle(self) -> None:
+        import ssl
+
+        from wallfacer.collectors.live import SafeLineClient, WazuhClient
+
+        for client_cls in (SafeLineClient, WazuhClient):
+            insecure = client_cls("https://127.0.0.1:9443")
+            ctx_insecure = insecure._ssl_context()
+            self.assertEqual(ctx_insecure.verify_mode, ssl.CERT_NONE)
+            self.assertFalse(ctx_insecure.check_hostname)
+
+            verified = client_cls("https://127.0.0.1:9443", verify_tls=True)
+            ctx_verified = verified._ssl_context()
+            self.assertEqual(ctx_verified.verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(ctx_verified.check_hostname)
+
+            with self.assertRaises(FileNotFoundError):
+                client_cls(
+                    "https://127.0.0.1:9443",
+                    verify_tls=True,
+                    ca_bundle="/nonexistent/ca-bundle.pem",
+                )._ssl_context()
+
+    def test_pull_live_source_forwards_verify_tls_and_resolved_ca_bundle(self) -> None:
+        from unittest import mock
+
+        from wallfacer.cli.commands.source import _pull_live_source, _resolve_tls_options
+        from wallfacer.models import ConnectorMode, DataSourceConfig, WorkspaceConfig
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ca_file = root / "certs" / "corp-ca.pem"
+            ca_file.parent.mkdir(parents=True)
+            ca_file.write_text("dummy", encoding="utf-8")
+
+            ws = WorkspaceConfig(project_id="tls-test", name="TLS Test", root_dir=str(root))
+            v_tls, ca_path = _resolve_tls_options(ws, {"ca_bundle": "certs/corp-ca.pem"})
+            self.assertTrue(v_tls)
+            self.assertEqual(ca_path, str(ca_file))
+
+            v_str_false, _ = _resolve_tls_options(ws, {"verify_tls": "false"})
+            self.assertFalse(v_str_false)
+            v_str_true, _ = _resolve_tls_options(ws, {"verify_tls": "true"})
+            self.assertTrue(v_str_true)
+
+            captured_sl: list[dict] = []
+            captured_wz: list[dict] = []
+
+            class _FakeSLClient:
+                def __init__(self, **kwargs) -> None:
+                    captured_sl.append(kwargs)
+
+                def login(self) -> str:
+                    return "tok"
+
+            class _FakeSLExporter:
+                def __init__(self, client, out_dir) -> None:
+                    self.out_dir = out_dir
+
+                def export(self) -> list[Path]:
+                    return [Path(self.out_dir) / "waf.json"]
+
+            class _FakeWZClient:
+                def __init__(self, **kwargs) -> None:
+                    captured_wz.append(kwargs)
+
+                def login(self) -> str:
+                    return "tok"
+
+            class _FakeWZExporter:
+                def __init__(self, client, out_dir) -> None:
+                    self.out_dir = out_dir
+
+                def export(self) -> list[Path]:
+                    return [Path(self.out_dir) / "wazuh-edr.json"]
+
+            sl_source = DataSourceConfig(
+                source_id="sl-1",
+                layer=ControlLayer.WAF,
+                provider="safeline",
+                mode=ConnectorMode.ONLINE_READONLY,
+                location="sources/waf",
+                options={
+                    "api_base_url": "https://waf.corp.internal:9443",
+                    "ca_bundle": "certs/corp-ca.pem",
+                },
+            )
+            wz_source = DataSourceConfig(
+                source_id="wz-1",
+                layer=ControlLayer.EDR,
+                provider="wazuh",
+                mode=ConnectorMode.ONLINE_READONLY,
+                location="sources/edr",
+                options={
+                    "api_base_url": "https://wazuh.corp.internal:55000",
+                    "verify_tls": True,
+                },
+            )
+
+            with (
+                mock.patch("wallfacer.collectors.live.SafeLineClient", _FakeSLClient),
+                mock.patch("wallfacer.collectors.live.SafeLineSnapshotExporter", _FakeSLExporter),
+                mock.patch("wallfacer.collectors.live.WazuhClient", _FakeWZClient),
+                mock.patch("wallfacer.collectors.live.WazuhSnapshotExporter", _FakeWZExporter),
+            ):
+                _pull_live_source(ws, sl_source, {})
+                _pull_live_source(ws, wz_source, {})
+
+            self.assertEqual(len(captured_sl), 1)
+            self.assertTrue(captured_sl[0]["verify_tls"])
+            self.assertEqual(captured_sl[0]["ca_bundle"], str(ca_file))
+
+            self.assertEqual(len(captured_wz), 1)
+            self.assertTrue(captured_wz[0]["verify_tls"])
+            self.assertEqual(captured_wz[0]["ca_bundle"], "")
+
+
 if __name__ == "__main__":
     unittest.main()

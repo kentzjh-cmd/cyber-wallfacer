@@ -39,6 +39,7 @@ from wallfacer.graph import GraphStore
 from wallfacer.models import (
     AttackChain,
     ControlGate,
+    ControlLayer,
     Evidence,
     ExecutionObservation,
     ExploitHypothesis,
@@ -50,6 +51,7 @@ from wallfacer.models import (
     SandboxReplayResult,
     VerificationLevel,
     VerificationTask,
+    VerificationTaskKind,
 )
 
 DEFAULT_BLOCKED_STATUS: tuple[int, ...] = (403, 406, 302)
@@ -65,6 +67,26 @@ _RFC1918_NETWORKS: tuple[ipaddress.IPv4Network, ...] = (
 
 class UnsafeTargetURLError(ValueError):
     """Raised when a live sandbox target URL violates local/private safety guardrails."""
+
+
+def _parse_remediation_override(raw: Any) -> RemediationOption | None:
+    if isinstance(raw, RemediationOption):
+        return raw
+    if not isinstance(raw, dict):
+        return None
+    try:
+        target_raw = raw.get("target_stage")
+        return RemediationOption(
+            layer=ControlLayer(str(raw["layer"]).strip()),
+            title=str(raw["title"]).strip(),
+            action_type=str(raw["action_type"]).strip(),
+            estimated_cost=str(raw.get("estimated_cost", "medium")),
+            patch_preview=str(raw.get("patch_preview", "")),
+            target_stage=KillChainStage(str(target_raw).strip()) if target_raw else None,
+            time_to_apply=str(raw.get("time_to_apply", "minutes")),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def validate_target_url(
@@ -766,7 +788,31 @@ class LiveHttpSandbox:
                 project_id=self._project_id,
             )
 
-        if task.stage not in self.SUPPORTED_STAGES:
+        is_closure = task.kind == VerificationTaskKind.CLOSURE_REGRESSION
+        remediation: RemediationOption | None = None
+        overrides = dict(task.probe_overrides or {})
+        if is_closure:
+            remediation = _parse_remediation_override(overrides.get("remediation"))
+            if remediation is None:
+                return ExecutionObservation(
+                    task_id=task.task_id,
+                    chain_id=chain.chain_id,
+                    gate_id=task.gate_id,
+                    outcome=ObservationOutcome.INCONCLUSIVE,
+                    runtime_artifacts={"reason": "missing_remediation_override"},
+                    error_message="CLOSURE_REGRESSION task missing valid remediation override.",
+                    evidences=(
+                        Evidence(
+                            source="live-target-probe",
+                            location=f"task:{task.task_id}",
+                            summary="Missing or invalid remediation payload in CLOSURE_REGRESSION task",
+                        ),
+                    ),
+                    round_index=task.round_index,
+                    project_id=self._project_id,
+                )
+
+        if not is_closure and task.stage not in self.SUPPORTED_STAGES:
             return ExecutionObservation(
                 task_id=task.task_id,
                 chain_id=chain.chain_id,
@@ -835,7 +881,6 @@ class LiveHttpSandbox:
                 project_id=self._project_id,
             )
 
-        overrides = dict(task.probe_overrides or {})
         payload = str(overrides["payload"]) if "payload" in overrides else None
         entry_point = str(overrides["entry_point"]) if "entry_point" in overrides else None
         if entry_point is None and probe.is_wildcard and hypothesis is not None:
@@ -879,6 +924,55 @@ class LiveHttpSandbox:
                 project_id=self._project_id,
             )
 
+        matched = (f"event:{result['event_id']}",) if result["event_id"] else ()
+        base_evidences = self._evidences(result)
+        effective_gate_id = task.gate_id or (
+            f"closure:{remediation.action_type}" if is_closure and remediation is not None else "gate-p3-waf"
+        )
+        replay = SandboxReplayResult(
+            chain_id=chain.chain_id,
+            gate_id=effective_gate_id,
+            waf_blocked=bool(result["waf_blocked"]),
+            sink_triggered=bool(result["sink_triggered"]),
+            http_status=waf_response.status,
+            matched_rule_ids=matched,
+            evidences=base_evidences,
+            probe_executed=True,
+        )
+        evidences = list(base_evidences)
+        artifacts: dict[str, Any] = {
+            "http_status": waf_response.status,
+            "waf_blocked": result["waf_blocked"],
+            "sink_triggered": result["sink_triggered"],
+            "block_reason": result["block_reason"],
+            "sink_reason": result["sink_reason"],
+            "entry_point": effective.entry_point,
+            "vuln_type": effective.vuln_type,
+            "payload_tested": effective.params,
+            "event_id": result["event_id"],
+            "profile_id": profile.profile_id,
+        }
+        if is_closure and remediation is not None:
+            closure_verified = bool(result["waf_blocked"] or not result["sink_triggered"])
+            evidences.append(
+                Evidence(
+                    source="live-target-probe:closure",
+                    location=f"remediation:{remediation.action_type}",
+                    summary=(
+                        f"Replayed '{remediation.title}' probe after remediation: "
+                        f"waf_blocked={replay.waf_blocked}, sink_triggered={replay.sink_triggered}, "
+                        f"closure_verified={closure_verified}"
+                    ),
+                )
+            )
+            artifacts.update(
+                {
+                    "remediation_action_type": remediation.action_type,
+                    "remediation_title": remediation.title,
+                    "closure_verified": closure_verified,
+                }
+            )
+
         outcome = (
             ObservationOutcome.BLOCKED
             if (result["waf_blocked"] or not result["sink_triggered"])
@@ -887,21 +981,11 @@ class LiveHttpSandbox:
         return ExecutionObservation(
             task_id=task.task_id,
             chain_id=chain.chain_id,
-            gate_id=task.gate_id,
+            gate_id=effective_gate_id,
             outcome=outcome,
-            runtime_artifacts={
-                "http_status": waf_response.status,
-                "waf_blocked": result["waf_blocked"],
-                "sink_triggered": result["sink_triggered"],
-                "block_reason": result["block_reason"],
-                "sink_reason": result["sink_reason"],
-                "entry_point": effective.entry_point,
-                "vuln_type": effective.vuln_type,
-                "payload_tested": effective.params,
-                "event_id": result["event_id"],
-                "profile_id": profile.profile_id,
-            },
-            evidences=self._evidences(result),
+            replay_result=replay,
+            runtime_artifacts=artifacts,
+            evidences=tuple(evidences),
             round_index=task.round_index,
             project_id=self._project_id,
         )

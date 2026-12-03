@@ -78,7 +78,8 @@ def chains_to_sarif(
                 "message": {
                     "text": (
                         f"Chain '{chain.chain_id}' status={chain.status.value} "
-                        f"(broken_stage={broken}, path={' -> '.join(chain.path_node_ids)}, "
+                        f"(impact={chain.impact_level.value}, broken_stage={broken}, "
+                        f"path={' -> '.join(chain.path_node_ids)}, "
                         f"blast_radius={chain.blast_radius_node_ids})."
                     )
                 },
@@ -98,6 +99,8 @@ def chains_to_sarif(
                     "verification_level": chain.verification_level.value,
                     "path_node_ids": list(chain.path_node_ids),
                     "blast_radius_node_ids": list(chain.blast_radius_node_ids),
+                    "impact_level": chain.impact_level.value,
+                    "crown_jewel_ids": list(chain.crown_jewel_ids),
                     "evidences": gate_evidences,
                     "closure_evidences": closure_evidences,
                 },

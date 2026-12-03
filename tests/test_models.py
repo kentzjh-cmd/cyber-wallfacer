@@ -251,5 +251,179 @@ class CoreModelTests(unittest.TestCase):
             enforce_verdict_evidence(llm_waf_gate)
 
 
+class ImpactDecouplingTests(unittest.TestCase):
+    def test_unannotated_public_sqli_without_crown_jewel_is_exploitable(self) -> None:
+        from wallfacer.deduction import WallbreakerDeductionEngine
+        from wallfacer.models import ImpactLevel
+
+        graph = SecurityGraph()
+        for node in [
+            SecurityNode("net-pub", NodeType.NETWORK_ENTRY, ControlLayer.CLOUD, "Internet", {"public_exposed": True}),
+            SecurityNode("ep-search", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "/api/search", {"path": "/api/search", "auth_required": False}),
+            SecurityNode(
+                "sink-sqli",
+                NodeType.CODE_SINK,
+                ControlLayer.CODE,
+                "cursor.execute",
+                {"vuln_type": "sqli", "file_path": "app.py", "line": 42},
+            ),
+            SecurityNode("ctr-app", NodeType.CONTAINER, ControlLayer.HOST, "app-pod"),
+        ]:
+            graph.upsert_node(node)
+
+        for edge in [
+            SecurityEdge("net-pub", "ep-search", RelationType.EXPOSES),
+            SecurityEdge("ep-search", "sink-sqli", RelationType.CALLS),
+            SecurityEdge("sink-sqli", "ctr-app", RelationType.DEPLOYED_ON),
+        ]:
+            graph.upsert_edge(edge)
+
+        chains = WallbreakerDeductionEngine().deduce_all_sinks(graph)
+        self.assertEqual(len(chains), 1)
+        chain = chains[0]
+        self.assertEqual(chain.status, ChainStatus.EXPLOITABLE)
+        self.assertEqual(chain.impact_level, ImpactLevel.LOW)
+        self.assertEqual(chain.crown_jewel_ids, [])
+        self.assertFalse(
+            any(
+                g.stage == KillChainStage.LATERAL_MOVEMENT and g.verdict == GateVerdict.BLOCKED
+                for g in chain.gates
+            )
+        )
+
+    def test_high_impact_without_crown_jewel_does_not_early_prune(self) -> None:
+        from wallfacer.deduction import WallbreakerDeductionEngine
+        from wallfacer.models import ImpactLevel
+
+        graph = SecurityGraph()
+        for node in [
+            SecurityNode("net-pub", NodeType.NETWORK_ENTRY, ControlLayer.CLOUD, "Internet", {"public_exposed": True}),
+            SecurityNode("ep-admin", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "/api/admin", {"path": "/api/admin", "auth_required": False}),
+            SecurityNode(
+                "sink-cmd",
+                NodeType.CODE_SINK,
+                ControlLayer.CODE,
+                "subprocess.run",
+                {"vuln_type": "command_injection", "file_path": "app.py", "line": 88},
+            ),
+            SecurityNode("ctr-app", NodeType.CONTAINER, ControlLayer.HOST, "app-pod"),
+            SecurityNode("edr-a", NodeType.EDR_AGENT, ControlLayer.EDR, "edr-agent", {"agent_status": "online"}),
+            SecurityNode("edr-p", NodeType.EDR_POLICY, ControlLayer.EDR, "edr-block", {"policy_mode": "block"}),
+            SecurityNode(
+                "iam-admin",
+                NodeType.IAM_ROLE,
+                ControlLayer.IDENTITY,
+                "AdminRole",
+                {"permissions": ["*"]},
+            ),
+        ]:
+            graph.upsert_node(node)
+
+        for edge in [
+            SecurityEdge("net-pub", "ep-admin", RelationType.EXPOSES),
+            SecurityEdge("ep-admin", "sink-cmd", RelationType.CALLS),
+            SecurityEdge("sink-cmd", "ctr-app", RelationType.DEPLOYED_ON),
+            SecurityEdge("ctr-app", "edr-a", RelationType.MONITORED_BY),
+            SecurityEdge("edr-a", "edr-p", RelationType.DETECTED_BY),
+            SecurityEdge("ctr-app", "iam-admin", RelationType.ASSUMES_ROLE),
+        ]:
+            graph.upsert_edge(edge)
+
+        chains = WallbreakerDeductionEngine().deduce_all_sinks(graph)
+        self.assertEqual(len(chains), 1)
+        chain = chains[0]
+        self.assertNotEqual(chain.chain_id, "default:sink-cmd:pruned-p1")
+        self.assertEqual(chain.impact_level, ImpactLevel.HIGH)
+        self.assertEqual(chain.crown_jewel_ids, [])
+        self.assertEqual(chain.status, ChainStatus.MITIGATED)
+        self.assertEqual(chain.broken_stage, KillChainStage.EDR_EVASION)
+        self.assertTrue(any(g.stage == KillChainStage.INITIAL_ACCESS for g in chain.gates))
+
+    def test_neo4j_chain_serialization_roundtrip_and_legacy_defaults(self) -> None:
+        import json
+
+        from wallfacer.graph.neo4j_store import _deserialize_chain, _serialize_chain
+        from wallfacer.models import ImpactLevel
+
+        chain = AttackChain(
+            chain_id="proj:sink:1",
+            target_node_id="sink",
+            path_node_ids=["net", "ep", "sink"],
+            project_id="proj",
+            crown_jewel_ids=["rds-1"],
+            impact_level=ImpactLevel.CRITICAL,
+        )
+        raw = _serialize_chain(chain)
+        restored = _deserialize_chain(raw)
+        self.assertEqual(restored.impact_level, ImpactLevel.CRITICAL)
+        self.assertEqual(restored.crown_jewel_ids, ["rds-1"])
+
+        legacy_payload = json.loads(raw)
+        legacy_payload.pop("impact_level", None)
+        legacy_payload.pop("crown_jewel_ids", None)
+        legacy_restored = _deserialize_chain(json.dumps(legacy_payload))
+        self.assertEqual(legacy_restored.impact_level, ImpactLevel.LOW)
+        self.assertEqual(legacy_restored.crown_jewel_ids, [])
+
+    def test_security_graph_o1_adjacency_index_dedup_isolation_and_scale(self) -> None:
+        import time
+
+        graph = SecurityGraph()
+        graph.upsert_node(SecurityNode("n0", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "root", project_id="p1"))
+        graph.upsert_node(SecurityNode("n1", NodeType.CODE_SINK, ControlLayer.CODE, "sink", project_id="p1"))
+        graph.upsert_edge(SecurityEdge("n0", "n1", RelationType.CALLS, confidence=0.5, project_id="p1"))
+        graph.upsert_edge(SecurityEdge("n0", "n1", RelationType.CALLS, confidence=0.95, project_id="p1"))
+        graph.upsert_edge(SecurityEdge("n0", "n1", RelationType.CALLS, confidence=0.8, project_id="p2"))
+
+        self.assertEqual(len(graph.list_edges("p1")), 1)
+        self.assertEqual(graph.outgoing("n0", "p1")[0].confidence, 0.95)
+        self.assertEqual(graph.incoming("n1", "p1")[0].confidence, 0.95)
+        self.assertEqual(len(graph.edges), 2)
+
+        t0 = time.monotonic()
+        for idx in range(2500):
+            src = f"node-{idx}"
+            dst = f"node-{idx + 1}"
+            graph.upsert_node(SecurityNode(src, NodeType.CODE_ENDPOINT, ControlLayer.CODE, src, project_id="scale"))
+            graph.upsert_node(SecurityNode(dst, NodeType.CODE_SINK, ControlLayer.CODE, dst, project_id="scale"))
+            graph.upsert_edge(SecurityEdge(src, dst, RelationType.CALLS, project_id="scale"))
+        for idx in range(2500):
+            self.assertEqual(len(graph.outgoing(f"node-{idx}", "scale")), 1)
+            self.assertEqual(len(graph.incoming(f"node-{idx + 1}", "scale")), 1)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 2.0)
+
+        self.assertEqual(graph.get_project_stats("scale")["edge_count"], 2500)
+        graph.clear_project("scale")
+        self.assertEqual(graph.get_project_stats("scale")["edge_count"], 0)
+        self.assertEqual(graph.outgoing("node-0", "scale"), [])
+        self.assertEqual(len(graph.edges), 2)
+
+    def test_workspace_pipeline_service_end_to_end(self) -> None:
+        from pathlib import Path
+
+        from wallfacer.service import WorkspacePipelineService
+        from wallfacer.workspace import LocalWorkspaceManager
+
+        benchmark_dir = Path(__file__).resolve().parent.parent / "examples" / "orders-benchmark"
+        ws = LocalWorkspaceManager().load_workspace(str(benchmark_dir))
+        store = SecurityGraph()
+        service = WorkspacePipelineService()
+
+        status, aligned = service.sync_and_align(ws, store, persist=False)
+        self.assertGreaterEqual(status.node_count, 15)
+        self.assertGreaterEqual(len(aligned), 6)
+
+        chains = service.deduce(ws, store)
+        self.assertEqual(len(chains), 3)
+
+        _, replay_results = service.verify_chains(ws, store, chains)
+        self.assertGreaterEqual(len(replay_results), 1)
+
+        _, proofs = service.close_chains(ws, store, chains, apply_sandbox=True)
+        self.assertEqual(len(proofs), 2)
+        self.assertTrue(all(p.closed for p in proofs))
+
+
 if __name__ == "__main__":
     unittest.main()

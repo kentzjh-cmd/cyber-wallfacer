@@ -210,6 +210,9 @@ PYTHONPATH=src python3 -m wallfacer.cli run --workspace examples/juice-shop-lab 
 负载与 WAF/EDR 控制面联动起来，用**容器靶机**更快也更可复现——不需要磁盘镜像，
 不需要引导等待，依赖装完即可用。
 
+> 容器靶机在真实机器上的完整复现步骤、踩坑记录与根因分析见
+> [`docs/LAB_ENV_REPRODUCTION.md`](../docs/LAB_ENV_REPRODUCTION.md)。
+
 ```bash
 # 用容器模板建一份环境文档（或直接改 verification.environment.template）
 PYTHONPATH=src python3 -m wallfacer.cli lab render --workspace examples/juice-shop-lab

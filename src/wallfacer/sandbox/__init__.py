@@ -33,6 +33,7 @@ class VerificationSandbox(Protocol):
         ...
 
 
+from wallfacer.sandbox.factory import build_workspace_sandbox  # noqa: E402
 from wallfacer.sandbox.live import (  # noqa: E402
     LiveHttpSandbox,
     LiveProbe,
@@ -47,6 +48,7 @@ __all__ = [
     "LiveProbeProfile",
     "LocalRuleSandbox",
     "VerificationSandbox",
+    "build_workspace_sandbox",
     "generate_sandbox_compose",
     "load_probe_profile",
 ]

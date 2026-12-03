@@ -210,9 +210,15 @@ class SafeLineClient:
     password: str = ""
     timeout: int = 30
     verify_tls: bool = False
+    ca_bundle: str = ""
     token: str | None = field(default=None, init=False)
 
     def _ssl_context(self) -> ssl.SSLContext:
+        if self.ca_bundle:
+            ca_path = Path(self.ca_bundle)
+            if not ca_path.is_file():
+                raise FileNotFoundError(f"CA bundle not found: {ca_path}")
+            return ssl.create_default_context(cafile=str(ca_path))
         if self.verify_tls:
             return ssl.create_default_context()
         ctx = ssl.create_default_context()

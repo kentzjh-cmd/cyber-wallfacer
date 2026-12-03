@@ -37,6 +37,8 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
         "verification_level": chain.verification_level.value,
         "path_node_ids": list(chain.path_node_ids),
         "blast_radius_node_ids": list(chain.blast_radius_node_ids),
+        "impact_level": chain.impact_level.value,
+        "crown_jewel_ids": list(chain.crown_jewel_ids),
         "gates": [
             {
                 "gate_id": g.gate_id,
