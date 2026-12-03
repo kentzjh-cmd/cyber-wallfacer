@@ -481,6 +481,9 @@ class _MultiChainInterleavingSandbox:
 class AsyncCoordinatorFSMIntegrationTests(unittest.TestCase):
     def test_cross_chain_blocking_never_cancels_sibling_chain(self) -> None:
         graph = SecurityGraph()
+        # Both chains start with a P1 gate and a P3 gate; with max_concurrent_verifications=2,
+        # the P1 tasks run concurrently first so P3 tasks remain deterministically queued until
+        # chain-A's P1 BLOCKED cancels chain-A:g-p3-waf while leaving chain-B:g-p3-waf intact.
         chain_a = AttackChain(
             chain_id="chain-A",
             target_node_id="sink-a",
@@ -496,6 +499,7 @@ class AsyncCoordinatorFSMIntegrationTests(unittest.TestCase):
             target_node_id="sink-b",
             path_node_ids=["waf-b", "sink-b"],
             gates=[
+                _gate("g-p1-lat", KillChainStage.LATERAL_MOVEMENT, 1, layer=ControlLayer.IDENTITY),
                 _gate("g-p3-waf", KillChainStage.WAF_BYPASS, 3, layer=ControlLayer.WAF),
             ],
             status=ChainStatus.NEEDS_SANDBOX_CHECK,
@@ -516,10 +520,12 @@ class AsyncCoordinatorFSMIntegrationTests(unittest.TestCase):
         self.assertEqual(by_id["chain-A"].status, ChainStatus.MITIGATED)
         self.assertEqual(by_id["chain-B"].status, ChainStatus.EXPLOITABLE)
         self.assertEqual(events[0], "initialized")
-        cancelled_chains = {
-            t.chain_id for t in report.tasks if t.status == VerificationTaskStatus.CANCELLED
-        }
-        self.assertEqual(cancelled_chains, {"chain-A"})
+        cancelled_gates = [
+            (t.chain_id, t.gate_id)
+            for t in report.tasks
+            if t.status == VerificationTaskStatus.CANCELLED
+        ]
+        self.assertEqual(cancelled_gates, [("chain-A", "g-p3-waf")])
 
     def test_wall_clock_budget_exhaustion_cancels_in_flight_tasks_cleanly(self) -> None:
         graph = SecurityGraph()
