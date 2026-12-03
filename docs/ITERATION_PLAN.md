@@ -117,7 +117,7 @@ python3 -m pip install --user --break-system-packages \
 
 ---
 
-## 3. Sprint 2 — 量化评测基准 + 精准热点重构（Issue `#9`，4/6 完成）
+## 3. Sprint 2 — 量化评测基准 + 精准热点重构（Issue `#9`，5/6 完成）
 
 > 目标：建立不依赖重型容器/KVM 的量化评测体系，为后续 Prompt 调优、模型切换和上下文对齐提供硬指标锚点；并在此护航下只拆解直接影响审计精准度的 2 个核心复杂度热点。
 > 注：**明确砍掉原规划 `S2-7`（`lab/builder.py` / `lab/target.py` 生命周期补测）以及与核心推理无关的批量 CC 清偿。**
@@ -128,8 +128,8 @@ python3 -m pip install --user --break-system-packages \
 | **S2-2** | `✅ Done` | 20 用例回归评测样本集 | `benchmarks/eval/cases.json` | 覆盖 **TP(6) / TN(6) / WAF 拦截(4) / 配置漂移与路由改写(4)**，20/20 PASS（PR `#13` / `e9abfe8`） | 4d |
 | **S2-3** | `✅ Done` | 固化评测基线与 CI 回归 | `docs/BENCHMARK.md`、`benchmarks/eval/baseline.json`、`.github/workflows/ci.yml` | 产出基线并接入 `--baseline` diff 与 `--fail-on-regression` CI 检查（PR `#13` / `e9abfe8`） | 1d |
 | **S2-3b** | `✅ Done` | 遥测语义修正、纯 stdlib 结构化日志与发布工程收敛 | `deduction/collaboration.py`、`observability.py`、`py.typed`、`Makefile`、`.github/workflows/release.yml` | 1) 按 `probe_executed` 拆清 `probes_sent` / `wasted_probes` / `unexecuted_probes` 并修正 `waf_triggered` 判据与评测分母，重算 `baseline.json`；2) 新增纯 stdlib `wallfacer.observability`（`contextvars` + JSON line）接入执行链；3) 补 `src/wallfacer/py.typed`、顶层 `Makefile`（`make check`）与 `release.yml` `SHA256SUMS` + provenance attestation（PR `#14` / `50b7048`） | 0.5d |
-| **S2-4** | `🔜 Next` | 精准重构 #1：`aligner.align` 规则表化 | `src/wallfacer/graph/aligner.py:176`（449 行 / CC 191） | 抽出 `AlignmentRule` 数据类（predicate + relation + confidence + reason + evidence source），`align` 降至 CC < 25；补每条规则 ≥2 个边界用例，且 **Sprint 2 评测基线与 `orders-benchmark` 12 条对齐边零退化** | 3d |
-| **S2-5** | `📋 Planned` | 精准重构 #2：`collaboration.run` 状态机显式化 | `src/wallfacer/deduction/collaboration.py`（CC 78） | 抽出显式阶段枚举 + 状态转移表 + 不变量断言（覆盖“过期观察不覆盖新观察”“同优先级兄弟任务不误取消”），CC < 25；配表驱动并发交错属性测试，**评测基线零退化** | 3d |
+| **S2-4** | `✅ Done` | 精准重构 #1：`aligner.align` 规则表化 | `src/wallfacer/graph/aligner.py`、`tests/test_aligner_rules.py` | 抽出 `AlignmentRule` / `AlignmentContext` / `AlignmentMatch` 与 `DEFAULT_ALIGNMENT_RULES` 9 条规则表，`align` 由 CC 191 降至 **CC 4**（全模块最高 CC 18）；补全每条规则边界测试、固定种子不变量与 `orders-benchmark` 12 条对齐边黄金回归，评测基线零退化 | 3d |
+| **S2-5** | `🔜 Next` | 精准重构 #2：`collaboration.run` 状态机显式化 | `src/wallfacer/deduction/collaboration.py`（CC 78） | 抽出显式阶段枚举 + 状态转移表 + 不变量断言（覆盖“过期观察不覆盖新观察”“同优先级兄弟任务不误取消”），CC < 25；配表驱动并发交错属性测试，**评测基线零退化** | 3d |
 
 **Sprint 2 出口条件**：一条命令完成全量评测并生成 `docs/BENCHMARK.md` 基线；`aligner.align` 与 `collaboration.run` 两处 rank F 热点清零且评测分数无退化；形成“改 Prompt/换模型/改引擎先跑 eval diff”的铁律。
 
@@ -172,7 +172,7 @@ python3 -m pip install --user --break-system-packages \
 | 里程碑 | 覆盖 Sprint | Issue | 版本 | 当前进度 | 发布判据 |
 | --- | --- | --- | --- | --- | --- |
 | **M1 门禁与遥测** | S1 | `#8` | `v0.3.0` | `✅ 6/6 (100%)` | 核心包覆盖率与 `mypy --strict` 门禁生效；`lab/waf.py` 补测；细粒度 Token/耗时/探测遥测上线；版本号对齐 |
-| **M2 评测与精准清偿** | S2 | `#9` | `v0.3.1` | `🚧 4/6 (67%)` | 20 案例评测集、正交遥测口径、stdlib 日志与 `docs/BENCHMARK.md` 已合入；待 `aligner.align` 与 `collaboration.run` rank F 清零且评测零退化 |
+| **M2 评测与精准清偿** | S2 | `#9` | `v0.3.1` | `🚧 5/6 (83%)` | 20 案例评测集、正交遥测口径、stdlib 日志、`docs/BENCHMARK.md` 与 `aligner.align` 规则表化已就绪；仅剩 `collaboration.run` rank F 清零且评测零退化 |
 | **M3 上下文精确对齐** | S3 | `#10` | `v0.4.0` | `📋 0/6 (0%)` | `VerificationContextCompiler` + Pre-flight 校验 + 参数化探针上线；在 ≥2 个 LLM 模型上跑赢 M2 基线指标 |
 | **M4 Agent 入口闭环** | S4 | `#11` | `v0.5.0` | `📋 0/4 (0%)` | `gaps --json` + `discover` + `mcp` + `SKILL.md` 齐备，外部 Agent 闭环与证据护栏负测通过 |
 
@@ -203,10 +203,9 @@ python3 -m pip install --user --break-system-packages \
 
 ## 9. 当前可执行队列（Sprint 2 收官 → Sprint 3 启动）
 
-1. **`S2-4`（`🔜 Next`）**：将 `src/wallfacer/graph/aligner.py` 中的 `align`（449 行 / CC 191）拆解为 `AlignmentRule` 规则表与纯谓词函数，降至 **CC < 25**，每条规则补 `≥2` 边界/固定种子用例，保证 `orders-benchmark` 12 条对齐边与 `run_eval` 零退化；
-2. **`S2-5`（`📋 Planned`）**：将 `src/wallfacer/deduction/collaboration.py` 中的 `run`（CC 78）显式拆分为阶段状态机与转移表，降至 **CC < 25**，补充表驱动并发交错与版本不变量单测；
-3. **M2 收官 & `v0.3.1`**：同步更新 [docs/TASKS.md](TASKS.md)、关闭 GitHub Issue `#9`、确认 `make check` 全绿后按 `v0.3.1` 发版；
-4. **`S3-1`（`📋 Planned`）**：在 `src/wallfacer/service/pipeline.py:205` 修复 `collaborate()` 配置根断层，传入合并后的 `resolve_workspace_config_roots(ws)`；
-5. **`S3-2`（`📋 Planned`）**：设计并实现零 LLM Token 的确定性 `VerificationContextCompiler`（`src/wallfacer/deduction/context_compiler.py`），打通 Stage 3/4 上下文约束对齐。
+1. **`S2-5`（`🔜 Next`）**：将 `src/wallfacer/deduction/collaboration.py` 中的 `run`（CC 78）显式拆分为阶段状态机与转移表，降至 **CC < 25**，补充表驱动并发交错与版本不变量单测；
+2. **M2 收官 & `v0.3.1`**：同步更新 [docs/TASKS.md](TASKS.md)、关闭 GitHub Issue `#9`、确认 `make check` 全绿后按 `v0.3.1` 发版；
+3. **`S3-1`（`📋 Planned`）**：在 `src/wallfacer/service/pipeline.py:205` 修复 `collaborate()` 配置根断层，传入合并后的 `resolve_workspace_config_roots(ws)`；
+4. **`S3-2`（`📋 Planned`）**：设计并实现零 LLM Token 的确定性 `VerificationContextCompiler`（`src/wallfacer/deduction/context_compiler.py`），打通 Stage 3/4 上下文约束对齐。
 
 > 完整实时状态与逐项依赖追踪请随时查看 [docs/TASKS.md](TASKS.md)。

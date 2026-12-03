@@ -13,7 +13,7 @@
 | 里程碑 | 覆盖 Sprint | 目标版本 | GitHub Issue | 进度 | 状态 | 关键交付 / 出口判据 |
 | --- | --- | --- | --- | --- | --- | --- |
 | **M1 质量门禁与遥测底座** | Sprint 1 | `v0.3.0` | [#8](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/8) | `6 / 6` (`100%`) | `✅ Done` | PR [#12](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/12)（`a090d6a`）+ `815c787`；`mypy --strict` 0 error、`85%` 核心覆盖率棘轮、`lab/waf.py` 单测、Token/探测遥测 |
-| **M2 评测基准与精准热点重构** | Sprint 2 | `v0.3.1` | [#9](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/9) | `4 / 6` (`67%`) | `🚧 In Progress` | 已合入 PR [#13](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/13)（`e9abfe8`）与 PR [#14](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/14)（`50b7048`）；剩余 `S2-4` 与 `S2-5` 两处 rank F 清零 |
+| **M2 评测基准与精准热点重构** | Sprint 2 | `v0.3.1` | [#9](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/9) | `5 / 6` (`83%`) | `🚧 In Progress` | 已合入 PR [#13](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/13)、PR [#14](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/14) 与 `S2-4` 规则表化重构；仅剩 `S2-5` (`collaboration.run` 状态机拆解) |
 | **M3 静态审计 ↔ 运行时上下文精确对齐** | Sprint 3 | `v0.4.0` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `0 / 6` (`0%`) | `📋 Planned` | `VerificationContextCompiler` + Pre-flight 拦截 + 参数化探针，在 `≥2` 个 LLM 模型上跑赢 M2 基线 |
 | **M4 轻量化 Agent 入口闭环** | Sprint 4 | `v0.5.0` | [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) | `0 / 4` (`0%`) | `📋 Planned` | `gaps --json` + `discover --dry-run` + 零依赖 `wallfacer mcp` + `SKILL.md` + CI SARIF |
 
@@ -27,8 +27,8 @@
 | **S2-2** | `✅ Done` | P0 | 20 用例回归评测集（4 类场景） | S2-1 | `benchmarks/eval/cases.json` | 覆盖 TP(6)/TN(6)/WAF拦截(4)/漂移改写(4)，20/20 PASS | PR [#13](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/13) (`e9abfe8`) |
 | **S2-3** | `✅ Done` | P0 | 固化评测基线与 CI 回归检查 | S2-2 | `benchmarks/eval/baseline.json`、`docs/BENCHMARK.md`、`.github/workflows/ci.yml` | 固化基线 JSON、Markdown 报告与 `--fail-on-regression` CI 门禁 | PR [#13](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/13) (`e9abfe8`) |
 | **S2-3b** | `✅ Done` | P0 | 遥测语义修正、纯 stdlib 日志与发布收口 | S2-3 | `deduction/collaboration.py`、`observability.py`、`scripts/run_eval.py`、`Makefile`、`.github/workflows/release.yml`、`py.typed` | 拆清 `probes_sent`/`wasted_probes`/`unexecuted_probes` 与 `waf_blocked` 口径，重算基线；上线 `wallfacer.observability`；补 `make check`、`py.typed` 与 `SHA256SUMS`/provenance | PR [#14](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/14) (`50b7048`) |
-| **S2-4** | `🔜 Next` | P0 | 精准重构 #1：`aligner.align` 规则表化 | S2-3b | `src/wallfacer/graph/aligner.py`、`tests/` | 抽出 `AlignmentRule` 与规则注册表，`align`（当前 449 行 / CC 191）降至 **CC < 25**；每条规则 `≥2` 边界用例；`orders-benchmark` 12 条对齐边与 `run_eval` 基线零退化 | — |
-| **S2-5** | `📋 Planned` | P0 | 精准重构 #2：`collaboration.run` 状态机显式化 | S2-4 | `src/wallfacer/deduction/collaboration.py`、`tests/` | 抽出显式阶段枚举与转移表，`run`（当前 CC 78）降至 **CC < 25**；补并发交错与“过期观察不覆盖新观察 / 同优先级兄弟不误取消”表驱动不变量测试；基线零退化 | — |
+| **S2-4** | `✅ Done` | P0 | 精准重构 #1：`aligner.align` 规则表化 | S2-3b | `src/wallfacer/graph/aligner.py`、`tests/test_aligner_rules.py` | 抽出 `AlignmentRule` 与 `DEFAULT_ALIGNMENT_RULES` 9 条规则表；`align` 从 CC 191 降至 **CC 4**（全模块最高 CC 18，`< 25`）；补全规则边界用例、固定种子不变量与 `orders-benchmark` 12 条对齐边黄金回归；`run_eval` 零退化 | `refactor/sprint2-aligner-rules` (`S2-4`) |
+| **S2-5** | `🔜 Next` | P0 | 精准重构 #2：`collaboration.run` 状态机显式化 | S2-4 | `src/wallfacer/deduction/collaboration.py`、`tests/` | 抽出显式阶段枚举与转移表，`run`（当前 CC 78）降至 **CC < 25**；补并发交错与“过期观察不覆盖新观察 / 同优先级兄弟不误取消”表驱动不变量测试；基线零退化 | — |
 
 **Sprint 2 出口检验命令**：
 ```bash
