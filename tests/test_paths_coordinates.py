@@ -15,7 +15,7 @@ from wallfacer.agentcore.code_tools import (
     _display_path,
 )
 from wallfacer.collectors.code import CodeCollector
-from wallfacer.models import ConnectorMode, ControlLayer, DataSourceConfig, NodeType
+from wallfacer.models import ConnectorMode, ControlLayer, DataSourceConfig, NodeType, RelationType
 from wallfacer.paths import (
     SourceCoord,
     canonical_path,
@@ -66,6 +66,32 @@ class CanonicalPathTests(unittest.TestCase):
     def test_canonicalize_uri_does_not_guess_when_ambiguous(self) -> None:
         self.assertEqual(
             canonicalize_uri("src/app.py", ["orders-api", "diag-svc"]), "src/app.py"
+        )
+
+    def test_canonicalize_uri_resolves_absolute_paths_against_repo_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "orders-api"
+            (repo / "src").mkdir(parents=True)
+            target = repo / "src" / "app.py"
+            self.assertEqual(
+                canonicalize_uri(str(target), ["orders-api"], repo_roots=[repo]),
+                "orders-api/src/app.py",
+            )
+            self.assertEqual(
+                canonicalize_uri(target.as_uri(), ["orders-api"], repo_roots=[repo]),
+                "orders-api/src/app.py",
+            )
+
+    def test_canonicalize_uri_anchors_foreign_absolute_path_on_single_repo(self) -> None:
+        self.assertEqual(
+            canonicalize_uri("/workspace/orders-api/src/app.py", ["orders-api"]),
+            "orders-api/src/app.py",
+        )
+
+    def test_canonicalize_uri_preserves_nested_same_name_subdir_for_relative_uri(self) -> None:
+        self.assertEqual(
+            canonicalize_uri("src/app/handler.py", ["app"]),
+            "app/src/app/handler.py",
         )
 
     def test_files_match_is_strict_and_rejects_cross_repository_aliases(self) -> None:
@@ -251,6 +277,58 @@ class CollectorCoordinateTests(unittest.TestCase):
             sinks = [n for n in nodes if n.node_type == NodeType.CODE_SINK]
             self.assertEqual(len(sinks), 1, [s.node_id for s in sinks])
             self.assertEqual(sinks[0].attributes["file"], "orders-api/app.py")
+
+    def test_absolute_sarif_uri_still_binds_endpoint_calls_edge(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "orders-api"
+            repo.mkdir()
+            app_file = repo / "app.py"
+            app_file.write_text(
+                "@app.get('/items')\n"
+                "def get_items(cmd):\n"
+                "    import os\n"
+                "    return os.system(cmd)\n",
+                encoding="utf-8",
+            )
+            sarif = root / "semgrep.sarif.json"
+            sarif.write_text(
+                json.dumps(
+                    {
+                        "runs": [
+                            {
+                                "tool": {"driver": {"name": "Semgrep OSS", "rules": []}},
+                                "results": [
+                                    {
+                                        "ruleId": "python.lang.security.audit.dangerous-subprocess-use",
+                                        "message": {"text": "Detected os.system"},
+                                        "locations": [
+                                            {
+                                                "physicalLocation": {
+                                                    "artifactLocation": {"uri": str(app_file)},
+                                                    "region": {"startLine": 4},
+                                                }
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            nodes, edges = CodeCollector().collect(
+                self._config(root, sarif, [str(repo)]), project_id="p"
+            )
+            sinks = [n for n in nodes if n.node_type == NodeType.CODE_SINK]
+            self.assertEqual(len(sinks), 1)
+            self.assertEqual(sinks[0].attributes["file"], "orders-api/app.py")
+            calls = [e for e in edges if e.relation == RelationType.CALLS]
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0].source_id, "ep:get:/items")
+            self.assertEqual(calls[0].target_id, sinks[0].node_id)
 
 
 class AgentToolCoordinateTests(unittest.TestCase):

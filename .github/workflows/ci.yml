@@ -91,7 +91,7 @@ jobs:
 
       - name: Install Semgrep (Phase 0 detection engine)
         if: matrix.python-version == '3.12'
-        run: pipx install semgrep
+        run: pipx install semgrep==1.188.0
 
       - name: Run Phase 0 static audit regression check
         # Detection is outsourced to Semgrep; wallfacer ingests its SARIF.
