@@ -97,8 +97,15 @@ case contains a *real* vulnerability).
 * **Granularity** — file level (the ground truth is per test case): a file counts as
   detected when the auditor reports a sink of the expected class in it.
 * **Metrics** — per-class and overall precision / recall / F1, plus runtime, node and edge
-  counts, and an **idempotency** check (two consecutive runs must yield identical node
-  and edge sets).
+  counts, the number of **files the auditor could not parse** (`unparsed_file_count`), and
+  an **idempotency** check (two consecutive runs must yield identical node and edge sets).
+
+> **Interpreter requirement.** The corpus targets **Python 3.12+**: 472 of the 1 230 files use
+> PEP 701 f-strings (nested same-type quotes), which are a `SyntaxError` before 3.12. On
+> Python 3.10 / 3.11 the auditor silently lost 38 % of the corpus and the metrics collapsed to
+> P=0.4296 / R=0.4793 / F1=0.4531. The gate therefore runs on **3.12 only** in CI, and
+> `unparsed_file_count` is now part of the baseline so a blind spot can never be silent again
+> (the collector records every file it could not analyse instead of skipping it).
 
 ## P2. Deterministic Baseline
 
@@ -112,6 +119,7 @@ case contains a *real* vulnerability).
 | Detections | 466 sinks, 2 460 endpoints, 3 392 nodes, 1 398 edges |
 | Runtime | ≈ 6 s (single pass, 1 230 files) |
 | Idempotent | **true** |
+| Unparsable files | **0** (blind-spot counter, must stay 0) |
 | Out-of-scope detections | 280 (not scored) |
 
 ### Per-class Breakdown
@@ -132,6 +140,7 @@ case contains a *real* vulnerability).
 | 3 | `CODE_EXEC` precision is low: `eval` / `exec` / `pickle.loads` are flagged regardless of the argument provenance | `_EXEC_FUNCS` is matched unconditionally |
 | 4 | `PATH_TRAVERSAL` misses `codecs.open(...)` and only fires inside functions that declare parameters | rule shape is `open` + `has_params` |
 | 5 | The auditor has **no taint-source notion**: "non-constant argument" is treated as "attacker controlled" | L3 (taint sources) is not implemented yet |
+| 6 | Files that cannot be parsed were **silently skipped**, hiding an analysis blind spot (38 % of this corpus on Python < 3.12) | fixed in this PR: `CodeCollector.unparsed_files` + `unparsed_file_count` in the baseline |
 
 ## P3. Reproduction & Regression Diff Commands
 

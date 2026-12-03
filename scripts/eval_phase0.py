@@ -158,7 +158,8 @@ def run_static_audit(benchmark_root: Path, project_id: str) -> tuple[dict[str, s
         options={"repo_paths": [str(source_root)], "ast_scan": True},
     )
     started = time.perf_counter()
-    nodes, edges = CodeCollector().collect(config, project_id=project_id)
+    collector = CodeCollector()
+    nodes, edges = collector.collect(config, project_id=project_id)
     elapsed = time.perf_counter() - started
 
     detections: dict[str, set[str]] = {}
@@ -177,6 +178,8 @@ def run_static_audit(benchmark_root: Path, project_id: str) -> tuple[dict[str, s
         "edge_count": len(edges),
         "sink_node_count": sum(1 for n in nodes if n.node_type == NodeType.CODE_SINK),
         "endpoint_node_count": sum(1 for n in nodes if n.node_type == NodeType.CODE_ENDPOINT),
+        "unparsed_file_count": len(collector.unparsed_files),
+        "unparsed_file_examples": [name for name, _ in collector.unparsed_files[:5]],
         "edge_signatures": sorted(
             f"{e.source_id}|{_relation_name(e.relation)}|{e.target_id}" for e in edges
         ),
@@ -295,6 +298,11 @@ def build_baseline(report: dict[str, Any]) -> dict[str, Any]:
 def compare_to_baseline(report: dict[str, Any], baseline: dict[str, Any]) -> list[str]:
     """Return human-readable regression descriptions (empty when no regression)."""
     regressions: list[str] = []
+    unparsed = int(report.get("runtime", {}).get("unparsed_file_count", 0))
+    if unparsed:
+        regressions.append(
+            f"runtime.unparsed_file_count regressed: {unparsed} files could not be analysed"
+        )
     current = report.get("metrics", {}).get("overall", {})
     expected = baseline.get("metrics", {}).get("overall", {})
     for key in ("precision", "recall", "f1"):
@@ -374,6 +382,12 @@ def main(argv: list[str] | None = None) -> int:
         f"  out-of-scope detections: {report['metrics']['out_of_scope_detections']} "
         f"(not scored)"
     )
+    unparsed = int(runtime.get("unparsed_file_count", 0))
+    if unparsed:
+        print(
+            f"  WARNING: {unparsed} corpus files could not be parsed by this interpreter "
+            f"(examples: {runtime.get('unparsed_file_examples')})",
+        )
 
     if args.json:
         Path(args.json).write_text(

@@ -687,6 +687,10 @@ class CodeCollector:
 
     layer: ControlLayer = ControlLayer.CODE
 
+    def __init__(self) -> None:
+        self.unparsed_files: list[tuple[str, str]] = []
+        """Files that could not be analysed, as ``(canonical_file, reason)`` pairs."""
+
     def health_check(self, config: DataSourceConfig) -> CollectorHealth:
         """Verify SARIF/snapshot path or configured local repo paths exist."""
         loc = Path(config.location) if config.location else None
@@ -725,6 +729,7 @@ class CodeCollector:
 
         sarif_files = self._discover_sarif_files(config)
         repo_ids = self._repo_ids(config)
+        self.unparsed_files = []
         sinks: list[tuple[SecurityNode, str, int]] = []
         sarif_keys: set[tuple[str, int]] = set()
 
@@ -818,7 +823,12 @@ class CodeCollector:
         for py_file, rel_label in py_files:
             try:
                 tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-            except SyntaxError:
+            except SyntaxError as exc:
+                # Never drop a file silently: an unparsable file is an analysis blind spot.
+                self.unparsed_files.append((rel_label, f"SyntaxError: {exc.msg}"))
+                continue
+            except (OSError, UnicodeDecodeError) as exc:
+                self.unparsed_files.append((rel_label, f"Unreadable: {exc}"))
                 continue
 
             if ast_scan_enabled:

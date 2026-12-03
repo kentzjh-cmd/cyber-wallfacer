@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -154,6 +155,35 @@ class CollectorCoordinateTests(unittest.TestCase):
             files = {str(s.attributes["file"]) for s in sinks}
             self.assertEqual(files, {"orders-api/app.py", "diag-svc/app.py"})
             self.assertEqual(len({s.node_id for s in sinks}), 2)
+
+    def test_unparsable_files_are_reported_not_silently_skipped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "orders-api"
+            repo.mkdir()
+            (repo / "broken.py").write_text("def handler(:\n    return 1\n", encoding="utf-8")
+            collector = CodeCollector()
+            collector.collect(self._config(root, root, [str(repo)]), project_id="p")
+            self.assertEqual(len(collector.unparsed_files), 1)
+            self.assertEqual(collector.unparsed_files[0][0], "orders-api/broken.py")
+            self.assertIn("SyntaxError", collector.unparsed_files[0][1])
+
+    def test_pep701_fstring_is_only_analysed_by_modern_interpreters(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "orders-api"
+            repo.mkdir()
+            (repo / "modern.py").write_text(
+                "def handler(data):\n    return f\"value {data['key']}\"\n", encoding="utf-8"
+            )
+            collector = CodeCollector()
+            collector.collect(self._config(root, root, [str(repo)]), project_id="p")
+            if sys.version_info >= (3, 12):
+                self.assertEqual(collector.unparsed_files, [])
+            else:
+                # Before PEP 701 the file is a syntax error and must surface as a blind spot.
+                self.assertEqual(len(collector.unparsed_files), 1)
+                self.assertIn("SyntaxError", collector.unparsed_files[0][1])
 
     def test_ast_and_sarif_at_same_location_share_one_sink_node(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -10,7 +10,9 @@
     "node_count": 3392,
     "edge_count": 1398,
     "sink_node_count": 466,
-    "endpoint_node_count": 2460
+    "endpoint_node_count": 2460,
+    "unparsed_file_count": 0,
+    "unparsed_file_examples": []
   },
   "idempotent": true,
   "metrics": {
