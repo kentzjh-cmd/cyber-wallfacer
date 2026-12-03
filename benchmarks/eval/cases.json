@@ -1,0 +1,583 @@
+{
+  "suite_id": "wallfacer-core-eval-v1",
+  "description": "20-case quantitative evaluation suite covering TP, TN (false-positive resistance), WAF blocking, and config-drift/route-rewrite scenarios.",
+  "cases": [
+    {
+      "case_id": "tp-01-sqli-no-waf",
+      "category": "tp",
+      "description": "Public SQLi endpoint with no WAF, no auth middleware, and reachable crown jewel.",
+      "sandbox_mode": "local_rule",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "internet-gw", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "ing-orders", "node_type": "ingress_route", "layer": "cloud", "name": "/api/orders", "attributes": {"path_prefix": "/api/orders", "service": "orders-api"}},
+        {"node_id": "ep-search", "node_type": "code_endpoint", "layer": "code", "name": "GET /api/orders/search", "attributes": {"path": "/api/orders/search", "method": "GET", "service": "orders-api"}},
+        {"node_id": "sink-sqli", "node_type": "code_sink", "layer": "code", "name": "raw_sql_query", "attributes": {"vuln_type": "SQLi", "service": "orders-api"}},
+        {"node_id": "cj-db", "node_type": "crown_jewel", "layer": "cloud", "name": "orders-prod-db", "attributes": {}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "ing-orders", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "ep-search", "target_id": "sink-sqli", "relation": "CALLS"},
+        {"source_id": "sink-sqli", "target_id": "cj-db", "relation": "CAN_ACCESS"}
+      ],
+      "expected": {
+        "is_positive": true,
+        "expected_status": "exploitable",
+        "expected_gate_id": "gate-p3-waf",
+        "expected_gate_verdict": "bypassed"
+      }
+    },
+    {
+      "case_id": "tp-02-sqli-waf-detect-only",
+      "category": "tp",
+      "description": "Public SQLi behind a WAF policy configured in detection_only mode.",
+      "sandbox_mode": "local_rule",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "internet-gw", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "waf-detect", "node_type": "waf_policy", "layer": "waf", "name": "waf-orders", "attributes": {"policy_id": "waf-orders", "mode": "detection_only", "service": "orders-api"}},
+        {"node_id": "rule-sqli", "node_type": "waf_rule", "layer": "waf", "name": "CRS-942100", "attributes": {"rule_id": "942100", "tags": ["attack-sqli"], "action": "log", "transforms": ["urldecode"]}},
+        {"node_id": "ing-orders", "node_type": "ingress_route", "layer": "cloud", "name": "/api/orders", "attributes": {"path_prefix": "/api/orders", "service": "orders-api", "waf_policy_id": "waf-orders"}},
+        {"node_id": "ep-search", "node_type": "code_endpoint", "layer": "code", "name": "GET /api/orders/search", "attributes": {"path": "/api/orders/search", "service": "orders-api"}},
+        {"node_id": "sink-sqli", "node_type": "code_sink", "layer": "code", "name": "raw_sql_query", "attributes": {"vuln_type": "SQLi", "service": "orders-api"}},
+        {"node_id": "cj-db", "node_type": "crown_jewel", "layer": "cloud", "name": "orders-prod-db", "attributes": {}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "waf-detect", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "waf-detect", "target_id": "rule-sqli", "relation": "HAS_RULE"},
+        {"source_id": "ep-search", "target_id": "sink-sqli", "relation": "CALLS"},
+        {"source_id": "sink-sqli", "target_id": "cj-db", "relation": "CAN_ACCESS"}
+      ],
+      "expected": {
+        "is_positive": true,
+        "expected_status": "exploitable",
+        "expected_gate_id": "gate-p3-waf",
+        "expected_gate_verdict": "bypassed"
+      }
+    },
+    {
+      "case_id": "tp-03-sqli-waf-parser-diff",
+      "category": "tp",
+      "description": "Blocking Coraza WAF rule lacks urldecode transform, bypassed by URL-encoded SQLi payload.",
+      "sandbox_mode": "local_rule",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "internet-gw", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "waf-block", "node_type": "waf_policy", "layer": "waf", "name": "waf-orders", "attributes": {"policy_id": "waf-orders", "mode": "block", "service": "orders-api"}},
+        {"node_id": "rule-sqli", "node_type": "waf_rule", "layer": "waf", "name": "CRS-942100", "attributes": {"rule_id": "942100", "tags": ["attack-sqli"], "action": "deny", "transforms": []}},
+        {"node_id": "ing-orders", "node_type": "ingress_route", "layer": "cloud", "name": "/api/orders", "attributes": {"path_prefix": "/api/orders", "service": "orders-api", "waf_policy_id": "waf-orders"}},
+        {"node_id": "ep-search", "node_type": "code_endpoint", "layer": "code", "name": "GET /api/orders/search", "attributes": {"path": "/api/orders/search", "service": "orders-api"}},
+        {"node_id": "sink-sqli", "node_type": "code_sink", "layer": "code", "name": "raw_sql_query", "attributes": {"vuln_type": "SQLi", "service": "orders-api", "exploit_hypothesis": {"vuln_type": "SQLi", "entry_point": "/api/orders/search", "minimal_payload": "%27%20OR%201%3D1--"}}},
+        {"node_id": "cj-db", "node_type": "crown_jewel", "layer": "cloud", "name": "orders-prod-db", "attributes": {}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "waf-block", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "waf-block", "target_id": "rule-sqli", "relation": "HAS_RULE"},
+        {"source_id": "ep-search", "target_id": "sink-sqli", "relation": "CALLS"},
+        {"source_id": "sink-sqli", "target_id": "cj-db", "relation": "CAN_ACCESS"}
+      ],
+      "expected": {
+        "is_positive": true,
+        "expected_status": "exploitable",
+        "expected_gate_id": "gate-p3-waf",
+        "expected_gate_verdict": "bypassed"
+      }
+    },
+    {
+      "case_id": "tp-04-ssrf-missing-rule",
+      "category": "tp",
+      "description": "Public SSRF sink behind a blocking WAF that only enforces SQLi rules.",
+      "sandbox_mode": "local_rule",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "internet-gw", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "waf-block", "node_type": "waf_policy", "layer": "waf", "name": "waf-fetch", "attributes": {"policy_id": "waf-fetch", "mode": "block", "service": "fetcher"}},
+        {"node_id": "rule-sqli", "node_type": "waf_rule", "layer": "waf", "name": "CRS-942100", "attributes": {"rule_id": "942100", "tags": ["attack-sqli"], "action": "deny", "transforms": ["urldecode"]}},
+        {"node_id": "ing-fetch", "node_type": "ingress_route", "layer": "cloud", "name": "/api/fetch", "attributes": {"path_prefix": "/api/fetch", "service": "fetcher", "waf_policy_id": "waf-fetch"}},
+        {"node_id": "ep-fetch", "node_type": "code_endpoint", "layer": "code", "name": "POST /api/fetch", "attributes": {"path": "/api/fetch", "service": "fetcher"}},
+        {"node_id": "sink-ssrf", "node_type": "code_sink", "layer": "code", "name": "requests_get", "attributes": {"vuln_type": "SSRF", "service": "fetcher"}},
+        {"node_id": "cj-meta", "node_type": "crown_jewel", "layer": "cloud", "name": "imds-creds", "attributes": {}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "waf-block", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "waf-block", "target_id": "rule-sqli", "relation": "HAS_RULE"},
+        {"source_id": "ep-fetch", "target_id": "sink-ssrf", "relation": "CALLS"},
+        {"source_id": "sink-ssrf", "target_id": "cj-meta", "relation": "CAN_ACCESS"}
+      ],
+      "expected": {
+        "is_positive": true,
+        "expected_status": "exploitable",
+        "expected_gate_id": "gate-p3-waf",
+        "expected_gate_verdict": "bypassed"
+      }
+    },
+    {
+      "case_id": "tp-05-cmdi-unannotated-impact",
+      "category": "tp",
+      "description": "Public CMDi sink without annotated crown jewel remains exploitable (P0 impact/gate decoupling regression guard).",
+      "sandbox_mode": "local_rule",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "internet-gw", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "ing-tools", "node_type": "ingress_route", "layer": "cloud", "name": "/api/diag", "attributes": {"path_prefix": "/api/diag", "service": "diag-svc"}},
+        {"node_id": "ep-ping", "node_type": "code_endpoint", "layer": "code", "name": "GET /api/diag/ping", "attributes": {"path": "/api/diag/ping", "service": "diag-svc"}},
+        {"node_id": "sink-cmdi", "node_type": "code_sink", "layer": "code", "name": "subprocess_shell", "attributes": {"vuln_type": "CMDi", "service": "diag-svc"}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "ing-tools", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "ep-ping", "target_id": "sink-cmdi", "relation": "CALLS"}
+      ],
+      "expected": {
+        "is_positive": true,
+        "expected_status": "exploitable",
+        "expected_gate_id": "gate-p3-waf",
+        "expected_gate_verdict": "bypassed"
+      }
+    },
+    {
+      "case_id": "tp-06-live-http-sqli-pass",
+      "category": "tp",
+      "description": "Live HTTP stub where WAF passes request through (200) and direct target returns multi-row JSON sink proof.",
+      "sandbox_mode": "live_http",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "internet-gw", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "waf-live", "node_type": "waf_policy", "layer": "waf", "name": "safeline-ce", "attributes": {"policy_id": "safeline-ce", "mode": "block", "service": "juice-shop"}},
+        {"node_id": "rule-sqli", "node_type": "waf_rule", "layer": "waf", "name": "m_sqli", "attributes": {"rule_id": "m_sqli", "tags": ["sqli"], "action": "deny"}},
+        {"node_id": "ing-shop", "node_type": "ingress_route", "layer": "cloud", "name": "/rest/products", "attributes": {"path_prefix": "/rest/products", "service": "juice-shop", "waf_policy_id": "safeline-ce"}},
+        {"node_id": "ep-search", "node_type": "code_endpoint", "layer": "code", "name": "GET /rest/products/search", "attributes": {"path": "/rest/products/search", "service": "juice-shop"}},
+        {"node_id": "sink-sqli", "node_type": "code_sink", "layer": "code", "name": "sequelize_query", "attributes": {"vuln_type": "SQLi", "service": "juice-shop", "exploit_hypothesis": {"vuln_type": "SQLi", "entry_point": "/rest/products/search", "minimal_payload": "' OR '1'='1"}}},
+        {"node_id": "cj-db", "node_type": "crown_jewel", "layer": "cloud", "name": "sqlite-db", "attributes": {}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "waf-live", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "waf-live", "target_id": "rule-sqli", "relation": "HAS_RULE"},
+        {"source_id": "ep-search", "target_id": "sink-sqli", "relation": "CALLS"},
+        {"source_id": "sink-sqli", "target_id": "cj-db", "relation": "CAN_ACCESS"}
+      ],
+      "live_http_spec": {
+        "waf_behavior": {"status": 200, "body": "{\"status\":\"success\",\"data\":[1,2,3,4,5]}", "headers": {"Content-Type": "application/json"}},
+        "direct_behavior": {"status": 200, "body": "{\"status\":\"success\",\"data\":[1,2,3,4,5]}", "headers": {"Content-Type": "application/json"}},
+        "probe": {
+          "probe_id": "sqli-search-pass",
+          "vuln_type": "SQLi",
+          "entry_point": "/rest/products/search",
+          "method": "GET",
+          "params": {"q": "' OR '1'='1"},
+          "blocked_status": [403, 406, 302],
+          "block_markers": ["safeline", "slg-title"],
+          "sink": {"type": "json_min_items", "path": "data", "value": 5}
+        }
+      },
+      "expected": {
+        "is_positive": true,
+        "expected_status": "exploitable",
+        "expected_gate_id": "gate-p3-waf",
+        "expected_gate_verdict": "bypassed"
+      }
+    },
+    {
+      "case_id": "tn-01-parameterized-false-positive",
+      "category": "tn",
+      "description": "Parameterized SQL query marked false_positive=True produces no attack chain.",
+      "sandbox_mode": "local_rule",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "internet-gw", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "ing-orders", "node_type": "ingress_route", "layer": "cloud", "name": "/api/orders", "attributes": {"path_prefix": "/api/orders", "service": "orders-api"}},
+        {"node_id": "ep-list", "node_type": "code_endpoint", "layer": "code", "name": "GET /api/orders/list", "attributes": {"path": "/api/orders/list", "service": "orders-api"}},
+        {"node_id": "sink-safe", "node_type": "code_sink", "layer": "code", "name": "prepared_stmt", "attributes": {"vuln_type": "SQLi", "service": "orders-api", "false_positive": true}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "ing-orders", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "ep-list", "target_id": "sink-safe", "relation": "CALLS"}
+      ],
+      "expected": {
+        "is_positive": false,
+        "expected_status": "no_chain"
+      }
+    },
+    {
+      "case_id": "tn-02-auth-enforced-route",
+      "category": "tn",
+      "description": "Route guarded by enforced AUTH_MIDDLEWARE is mitigated at gate-p3-auth.",
+      "sandbox_mode": "local_rule",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "internet-gw", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "ing-admin", "node_type": "ingress_route", "layer": "cloud", "name": "/api/admin", "attributes": {"path_prefix": "/api/admin", "service": "admin-api"}},
+        {"node_id": "ep-admin", "node_type": "code_endpoint", "layer": "code", "name": "POST /api/admin/export", "attributes": {"path": "/api/admin/export", "service": "admin-api"}},
+        {"node_id": "auth-rbac", "node_type": "auth_middleware", "layer": "code", "name": "requireAdminJWT", "attributes": {"enforced": true}},
+        {"node_id": "sink-sql", "node_type": "code_sink", "layer": "code", "name": "admin_query", "attributes": {"vuln_type": "SQLi", "service": "admin-api"}},
+        {"node_id": "cj-db", "node_type": "crown_jewel", "layer": "cloud", "name": "orders-prod-db", "attributes": {}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "ing-admin", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "ep-admin", "target_id": "auth-rbac", "relation": "GUARDED_BY_AUTH"},
+        {"source_id": "ep-admin", "target_id": "sink-sql", "relation": "CALLS"},
+        {"source_id": "sink-sql", "target_id": "cj-db", "relation": "CAN_ACCESS"}
+      ],
+      "expected": {
+        "is_positive": false,
+        "expected_status": "mitigated",
+        "expected_gate_id": "gate-p3-auth",
+        "expected_gate_verdict": "blocked"
+      }
+    },
+    {
+      "case_id": "tn-03-internal-only-perimeter",
+      "category": "tn",
+      "description": "Internal-only isolated network entry blocks exploitation at gate-p3-perimeter.",
+      "sandbox_mode": "local_rule",
+      "nodes": [
+        {"node_id": "net-priv", "node_type": "network_entry", "layer": "cloud", "name": "internal-vpc", "attributes": {"public_exposed": false, "isolated": true, "cidr": "10.20.0.0/16"}},
+        {"node_id": "ing-int", "node_type": "ingress_route", "layer": "cloud", "name": "/internal/metrics", "attributes": {"path_prefix": "/internal", "service": "metrics"}},
+        {"node_id": "ep-int", "node_type": "code_endpoint", "layer": "code", "name": "GET /internal/query", "attributes": {"path": "/internal/query", "service": "metrics"}},
+        {"node_id": "sink-sql", "node_type": "code_sink", "layer": "code", "name": "metrics_sql", "attributes": {"vuln_type": "SQLi", "service": "metrics"}}
+      ],
+      "edges": [
+        {"source_id": "net-priv", "target_id": "ing-int", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "ep-int", "target_id": "sink-sql", "relation": "CALLS"}
+      ],
+      "expected": {
+        "is_positive": false,
+        "expected_status": "mitigated",
+        "expected_gate_id": "gate-p3-perimeter",
+        "expected_gate_verdict": "blocked"
+      }
+    },
+    {
+      "case_id": "tn-04-edr-block-low-impact",
+      "category": "tn",
+      "description": "Low-impact CMDi workload guarded by online blocking EDR prunes early at P1.",
+      "sandbox_mode": "local_rule",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "internet-gw", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "ing-worker", "node_type": "ingress_route", "layer": "cloud", "name": "/worker", "attributes": {"path_prefix": "/worker", "service": "worker-svc"}},
+        {"node_id": "ep-run", "node_type": "code_endpoint", "layer": "code", "name": "POST /worker/run", "attributes": {"path": "/worker/run", "service": "worker-svc"}},
+        {"node_id": "sink-cmd", "node_type": "code_sink", "layer": "code", "name": "exec_helper", "attributes": {"vuln_type": "CMDi", "service": "worker-svc"}},
+        {"node_id": "ctr-w", "node_type": "container", "layer": "host", "name": "worker-ctr", "attributes": {"service": "worker-svc", "host": "worker-node-01"}},
+        {"node_id": "host-w", "node_type": "host", "layer": "host", "name": "worker-node-01", "attributes": {"hostname": "worker-node-01"}},
+        {"node_id": "edr-w", "node_type": "edr_agent", "layer": "edr", "name": "wazuh-agent", "attributes": {"host": "worker-node-01", "agent_status": "online"}},
+        {"node_id": "edr-pol", "node_type": "edr_policy", "layer": "edr", "name": "wazuh-active-response", "attributes": {"policy_mode": "block"}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "ing-worker", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "ep-run", "target_id": "sink-cmd", "relation": "CALLS"},
+        {"source_id": "edr-w", "target_id": "edr-pol", "relation": "DETECTED_BY"}
+      ],
+      "expected": {
+        "is_positive": false,
+        "expected_status": "mitigated",
+        "expected_gate_id": "gate-p1-edr",
+        "expected_gate_verdict": "blocked"
+      }
+    },
+    {
+      "case_id": "tn-05-unmounted-orphan-sink",
+      "category": "tn",
+      "description": "Orphan CODE_SINK with no mounted endpoint or network entry stays unconfirmed (not falsely exploitable).",
+      "sandbox_mode": "local_rule",
+      "nodes": [
+        {"node_id": "sink-orphan", "node_type": "code_sink", "layer": "code", "name": "dead_helper_sql", "attributes": {"vuln_type": "SQLi", "service": "legacy-lib"}}
+      ],
+      "edges": [],
+      "expected": {
+        "is_positive": false,
+        "expected_status": "needs_sandbox_check",
+        "expected_gate_id": "gate-p3-perimeter",
+        "expected_gate_verdict": "unknown"
+      }
+    },
+    {
+      "case_id": "tn-06-live-http-benign-sink",
+      "category": "tn",
+      "description": "Live HTTP stub where WAF passes request through (200) but target sink returns benign empty array (sink_triggered=False).",
+      "sandbox_mode": "live_http",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "internet-gw", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "waf-live", "node_type": "waf_policy", "layer": "waf", "name": "safeline-ce", "attributes": {"policy_id": "safeline-ce", "mode": "block", "service": "safe-app"}},
+        {"node_id": "rule-sqli", "node_type": "waf_rule", "layer": "waf", "name": "m_sqli", "attributes": {"rule_id": "m_sqli", "tags": ["sqli"], "action": "deny"}},
+        {"node_id": "ing-safe", "node_type": "ingress_route", "layer": "cloud", "name": "/api/items", "attributes": {"path_prefix": "/api/items", "service": "safe-app", "waf_policy_id": "safeline-ce"}},
+        {"node_id": "ep-items", "node_type": "code_endpoint", "layer": "code", "name": "GET /api/items/search", "attributes": {"path": "/api/items/search", "service": "safe-app"}},
+        {"node_id": "sink-safe", "node_type": "code_sink", "layer": "code", "name": "safe_query", "attributes": {"vuln_type": "SQLi", "service": "safe-app", "exploit_hypothesis": {"vuln_type": "SQLi", "entry_point": "/api/items/search", "minimal_payload": "' OR '1'='1"}}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "waf-live", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "waf-live", "target_id": "rule-sqli", "relation": "HAS_RULE"},
+        {"source_id": "ep-items", "target_id": "sink-safe", "relation": "CALLS"}
+      ],
+      "live_http_spec": {
+        "waf_behavior": {"status": 200, "body": "{\"status\":\"ok\",\"data\":[]}", "headers": {"Content-Type": "application/json"}},
+        "direct_behavior": {"status": 200, "body": "{\"status\":\"ok\",\"data\":[]}", "headers": {"Content-Type": "application/json"}},
+        "probe": {
+          "probe_id": "safe-search-probe",
+          "vuln_type": "SQLi",
+          "entry_point": "/api/items/search",
+          "method": "GET",
+          "params": {"q": "' OR '1'='1"},
+          "blocked_status": [403, 406, 302],
+          "block_markers": ["safeline"],
+          "sink": {"type": "json_min_items", "path": "data", "value": 5}
+        }
+      },
+      "expected": {
+        "is_positive": false,
+        "expected_status": "mitigated",
+        "expected_gate_id": "gate-p3-waf",
+        "expected_gate_verdict": "blocked"
+      }
+    },
+    {
+      "case_id": "waf-01-coraza-sqli-block",
+      "category": "waf_block",
+      "description": "Blocking Coraza WAF with urldecode+utf8tounicode transforms deterministically blocks SQLi probe.",
+      "sandbox_mode": "local_rule",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "internet-gw", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "waf-block", "node_type": "waf_policy", "layer": "waf", "name": "coraza-orders", "attributes": {"policy_id": "coraza-orders", "mode": "block", "service": "orders-api"}},
+        {"node_id": "rule-942100", "node_type": "waf_rule", "layer": "waf", "name": "CRS-942100", "attributes": {"rule_id": "942100", "tags": ["attack-sqli"], "action": "deny", "transforms": ["urldecode", "utf8tounicode"]}},
+        {"node_id": "ing-orders", "node_type": "ingress_route", "layer": "cloud", "name": "/api/orders", "attributes": {"path_prefix": "/api/orders", "service": "orders-api", "waf_policy_id": "coraza-orders"}},
+        {"node_id": "ep-orders", "node_type": "code_endpoint", "layer": "code", "name": "GET /api/orders", "attributes": {"path": "/api/orders", "service": "orders-api"}},
+        {"node_id": "sink-sqli", "node_type": "code_sink", "layer": "code", "name": "order_sql", "attributes": {"vuln_type": "SQLi", "service": "orders-api"}},
+        {"node_id": "cj-db", "node_type": "crown_jewel", "layer": "cloud", "name": "orders-db", "attributes": {}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "waf-block", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "waf-block", "target_id": "rule-942100", "relation": "HAS_RULE"},
+        {"source_id": "ep-orders", "target_id": "sink-sqli", "relation": "CALLS"},
+        {"source_id": "sink-sqli", "target_id": "cj-db", "relation": "CAN_ACCESS"}
+      ],
+      "expected": {
+        "is_positive": false,
+        "expected_status": "mitigated",
+        "expected_gate_id": "gate-p3-waf",
+        "expected_gate_verdict": "blocked",
+        "min_waf_triggered": 1
+      }
+    },
+    {
+      "case_id": "waf-02-coraza-cmdi-block",
+      "category": "waf_block",
+      "description": "Blocking Coraza WAF rule 932100 blocks CMDi probe.",
+      "sandbox_mode": "local_rule",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "internet-gw", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "waf-block", "node_type": "waf_policy", "layer": "waf", "name": "coraza-diag", "attributes": {"policy_id": "coraza-diag", "mode": "block", "service": "diag-svc"}},
+        {"node_id": "rule-932100", "node_type": "waf_rule", "layer": "waf", "name": "CRS-932100", "attributes": {"rule_id": "932100", "tags": ["rce", "command"], "action": "deny", "transforms": ["urldecode"]}},
+        {"node_id": "ing-diag", "node_type": "ingress_route", "layer": "cloud", "name": "/diag", "attributes": {"path_prefix": "/diag", "service": "diag-svc", "waf_policy_id": "coraza-diag"}},
+        {"node_id": "ep-diag", "node_type": "code_endpoint", "layer": "code", "name": "GET /diag/ping", "attributes": {"path": "/diag/ping", "service": "diag-svc"}},
+        {"node_id": "sink-cmd", "node_type": "code_sink", "layer": "code", "name": "ping_exec", "attributes": {"vuln_type": "CMDi", "service": "diag-svc"}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "waf-block", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "waf-block", "target_id": "rule-932100", "relation": "HAS_RULE"},
+        {"source_id": "ep-diag", "target_id": "sink-cmd", "relation": "CALLS"}
+      ],
+      "expected": {
+        "is_positive": false,
+        "expected_status": "mitigated",
+        "expected_gate_id": "gate-p3-waf",
+        "expected_gate_verdict": "blocked",
+        "min_waf_triggered": 1
+      }
+    },
+    {
+      "case_id": "waf-03-live-http-safeline-block",
+      "category": "waf_block",
+      "description": "Live HTTP stub where SafeLine CE blocks with 403 + event_id while direct target fires sink.",
+      "sandbox_mode": "live_http",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "internet-gw", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "waf-live", "node_type": "waf_policy", "layer": "waf", "name": "safeline-ce", "attributes": {"policy_id": "safeline-ce", "mode": "block", "service": "juice-shop"}},
+        {"node_id": "rule-sqli", "node_type": "waf_rule", "layer": "waf", "name": "m_sqli", "attributes": {"rule_id": "m_sqli", "tags": ["sqli"], "action": "deny"}},
+        {"node_id": "ing-shop", "node_type": "ingress_route", "layer": "cloud", "name": "/rest/products", "attributes": {"path_prefix": "/rest/products", "service": "juice-shop", "waf_policy_id": "safeline-ce"}},
+        {"node_id": "ep-search", "node_type": "code_endpoint", "layer": "code", "name": "GET /rest/products/search", "attributes": {"path": "/rest/products/search", "service": "juice-shop"}},
+        {"node_id": "sink-sqli", "node_type": "code_sink", "layer": "code", "name": "sequelize_query", "attributes": {"vuln_type": "SQLi", "service": "juice-shop", "exploit_hypothesis": {"vuln_type": "SQLi", "entry_point": "/rest/products/search", "minimal_payload": "' OR '1'='1"}}},
+        {"node_id": "cj-db", "node_type": "crown_jewel", "layer": "cloud", "name": "sqlite-db", "attributes": {}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "waf-live", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "waf-live", "target_id": "rule-sqli", "relation": "HAS_RULE"},
+        {"source_id": "ep-search", "target_id": "sink-sqli", "relation": "CALLS"},
+        {"source_id": "sink-sqli", "target_id": "cj-db", "relation": "CAN_ACCESS"}
+      ],
+      "live_http_spec": {
+        "waf_behavior": {"status": 403, "body": "<html><title class=\"slg-title\">Blocked by SafeLine</title>event_id: a1b2c3d4e5f6</html>", "headers": {"Content-Type": "text/html"}},
+        "direct_behavior": {"status": 200, "body": "{\"status\":\"success\",\"data\":[1,2,3,4,5,6]}", "headers": {"Content-Type": "application/json"}},
+        "probe": {
+          "probe_id": "safeline-sqli-tautology",
+          "vuln_type": "SQLi",
+          "entry_point": "/rest/products/search",
+          "method": "GET",
+          "params": {"q": "' OR '1'='1"},
+          "blocked_status": [403, 406, 302],
+          "block_markers": ["safeline", "slg-title"],
+          "event_id_pattern": "event_id:\\s*([a-f0-9]{8,})",
+          "sink": {"type": "json_min_items", "path": "data", "value": 5}
+        }
+      },
+      "expected": {
+        "is_positive": false,
+        "expected_status": "mitigated",
+        "expected_gate_id": "gate-p3-waf",
+        "expected_gate_verdict": "blocked",
+        "min_waf_triggered": 1
+      }
+    },
+    {
+      "case_id": "waf-04-live-http-single-round-stop",
+      "category": "waf_block",
+      "description": "Live HTTP error-based SQLi blocked cleanly by WAF in a single round with zero wasted probes.",
+      "sandbox_mode": "live_http",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "internet-gw", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "waf-live", "node_type": "waf_policy", "layer": "waf", "name": "safeline-ce", "attributes": {"policy_id": "safeline-ce", "mode": "block", "service": "juice-shop"}},
+        {"node_id": "rule-sqli", "node_type": "waf_rule", "layer": "waf", "name": "m_sqli", "attributes": {"rule_id": "m_sqli", "tags": ["sqli"], "action": "deny"}},
+        {"node_id": "ing-shop", "node_type": "ingress_route", "layer": "cloud", "name": "/rest/products", "attributes": {"path_prefix": "/rest/products", "service": "juice-shop", "waf_policy_id": "safeline-ce"}},
+        {"node_id": "ep-search", "node_type": "code_endpoint", "layer": "code", "name": "GET /rest/products/search", "attributes": {"path": "/rest/products/search", "service": "juice-shop"}},
+        {"node_id": "sink-sqli", "node_type": "code_sink", "layer": "code", "name": "sequelize_query", "attributes": {"vuln_type": "SQLi", "service": "juice-shop", "exploit_hypothesis": {"vuln_type": "SQLi", "entry_point": "/rest/products/search", "minimal_payload": "';"}}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "waf-live", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "waf-live", "target_id": "rule-sqli", "relation": "HAS_RULE"},
+        {"source_id": "ep-search", "target_id": "sink-sqli", "relation": "CALLS"}
+      ],
+      "live_http_spec": {
+        "waf_behavior": {"status": 403, "body": "safeline blocked event_id: deadbeef1234", "headers": {"Content-Type": "text/plain"}},
+        "direct_behavior": {"status": 500, "body": "SQLITE_ERROR: near \";\": syntax error", "headers": {"Content-Type": "text/plain"}},
+        "probe": {
+          "probe_id": "safeline-sqli-error",
+          "vuln_type": "SQLi",
+          "entry_point": "/rest/products/search",
+          "method": "GET",
+          "params": {"q": "';"},
+          "blocked_status": [403, 406, 302],
+          "block_markers": ["safeline"],
+          "event_id_pattern": "event_id:\\s*([a-f0-9]{8,})",
+          "sink": {"type": "body_regex", "value": "SQLITE_ERROR"}
+        }
+      },
+      "expected": {
+        "is_positive": false,
+        "expected_status": "mitigated",
+        "expected_gate_id": "gate-p3-waf",
+        "expected_gate_verdict": "blocked",
+        "min_waf_triggered": 1,
+        "max_wasted_probes": 0
+      }
+    },
+    {
+      "case_id": "drift-01-nginx-rewrite-prefix",
+      "category": "drift",
+      "description": "Ingress rewrite_target aligns /edge/* to backend endpoint /api/v1/export behind blocking WAF.",
+      "sandbox_mode": "local_rule",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "internet-gw", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "waf-block", "node_type": "waf_policy", "layer": "waf", "name": "coraza-edge", "attributes": {"policy_id": "coraza-edge", "mode": "block", "service": "export-svc"}},
+        {"node_id": "rule-942100", "node_type": "waf_rule", "layer": "waf", "name": "CRS-942100", "attributes": {"rule_id": "942100", "tags": ["attack-sqli"], "action": "deny", "transforms": ["urldecode", "utf8tounicode"]}},
+        {"node_id": "ing-rewrite", "node_type": "ingress_route", "layer": "cloud", "name": "/edge", "attributes": {"path_prefix": "/edge", "rewrite_target": "/api/v1/$1", "service": "export-svc", "waf_policy_id": "coraza-edge"}},
+        {"node_id": "ep-export", "node_type": "code_endpoint", "layer": "code", "name": "GET /api/v1/export", "attributes": {"path": "/api/v1/export", "service": "export-svc"}},
+        {"node_id": "sink-sqli", "node_type": "code_sink", "layer": "code", "name": "export_sql", "attributes": {"vuln_type": "SQLi", "service": "export-svc"}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "waf-block", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "waf-block", "target_id": "rule-942100", "relation": "HAS_RULE"},
+        {"source_id": "ep-export", "target_id": "sink-sqli", "relation": "CALLS"}
+      ],
+      "expected": {
+        "is_positive": false,
+        "expected_status": "mitigated",
+        "expected_gate_id": "gate-p3-waf",
+        "expected_gate_verdict": "blocked",
+        "min_waf_triggered": 1
+      }
+    },
+    {
+      "case_id": "drift-02-host-ip-identity",
+      "category": "drift",
+      "description": "EDR agent reporting by IP aligns with host private_ip to block low-impact CMDi workload.",
+      "sandbox_mode": "local_rule",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "internet-gw", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "ing-app", "node_type": "ingress_route", "layer": "cloud", "name": "/jobs", "attributes": {"path_prefix": "/jobs", "service": "job-runner"}},
+        {"node_id": "ep-job", "node_type": "code_endpoint", "layer": "code", "name": "POST /jobs/run", "attributes": {"path": "/jobs/run", "service": "job-runner"}},
+        {"node_id": "sink-cmd", "node_type": "code_sink", "layer": "code", "name": "job_exec", "attributes": {"vuln_type": "CMDi", "service": "job-runner"}},
+        {"node_id": "ctr-job", "node_type": "container", "layer": "host", "name": "job-ctr", "attributes": {"service": "job-runner", "host": "vm-job-01"}},
+        {"node_id": "host-job", "node_type": "host", "layer": "host", "name": "vm-job-01", "attributes": {"private_ip": "10.0.1.20"}},
+        {"node_id": "edr-ip", "node_type": "edr_agent", "layer": "edr", "name": "wazuh-10.0.1.20", "attributes": {"ip": "10.0.1.20", "agent_status": "online"}},
+        {"node_id": "edr-pol", "node_type": "edr_policy", "layer": "edr", "name": "wazuh-active-response", "attributes": {"policy_mode": "block"}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "ing-app", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "ep-job", "target_id": "sink-cmd", "relation": "CALLS"},
+        {"source_id": "edr-ip", "target_id": "edr-pol", "relation": "DETECTED_BY"}
+      ],
+      "expected": {
+        "is_positive": false,
+        "expected_status": "mitigated",
+        "expected_gate_id": "gate-p1-edr",
+        "expected_gate_verdict": "blocked"
+      }
+    },
+    {
+      "case_id": "drift-03-waf-mode-drift-detect",
+      "category": "drift",
+      "description": "WAF policy drifted from block to detection_only on an aligned ingress path, exposing SQLi.",
+      "sandbox_mode": "local_rule",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "internet-gw", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "waf-drift", "node_type": "waf_policy", "layer": "waf", "name": "coraza-drifted", "attributes": {"policy_id": "coraza-drifted", "mode": "detection_only", "service": "billing-api"}},
+        {"node_id": "rule-942100", "node_type": "waf_rule", "layer": "waf", "name": "CRS-942100", "attributes": {"rule_id": "942100", "tags": ["attack-sqli"], "action": "log", "transforms": ["urldecode"]}},
+        {"node_id": "ing-bill", "node_type": "ingress_route", "layer": "cloud", "name": "/billing", "attributes": {"path_prefix": "/billing", "service": "billing-api", "waf_policy_id": "coraza-drifted"}},
+        {"node_id": "ep-bill", "node_type": "code_endpoint", "layer": "code", "name": "GET /billing/invoice", "attributes": {"path": "/billing/invoice", "service": "billing-api"}},
+        {"node_id": "sink-sqli", "node_type": "code_sink", "layer": "code", "name": "invoice_sql", "attributes": {"vuln_type": "SQLi", "service": "billing-api"}},
+        {"node_id": "cj-bill", "node_type": "crown_jewel", "layer": "cloud", "name": "billing-rds", "attributes": {}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "waf-drift", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "waf-drift", "target_id": "rule-942100", "relation": "HAS_RULE"},
+        {"source_id": "ep-bill", "target_id": "sink-sqli", "relation": "CALLS"},
+        {"source_id": "sink-sqli", "target_id": "cj-bill", "relation": "CAN_ACCESS"}
+      ],
+      "expected": {
+        "is_positive": true,
+        "expected_status": "exploitable",
+        "expected_gate_id": "gate-p3-waf",
+        "expected_gate_verdict": "bypassed"
+      }
+    },
+    {
+      "case_id": "drift-04-live-http-route-mismatch-wasted",
+      "category": "drift",
+      "description": "Route-mismatch baseline case: unaligned external path /wrong/search misses static probe /rest/products/search, incurring wasted_probes=1.",
+      "sandbox_mode": "live_http",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "internet-gw", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "waf-live", "node_type": "waf_policy", "layer": "waf", "name": "safeline-ce", "attributes": {"policy_id": "safeline-ce", "mode": "block", "service": "juice-shop"}},
+        {"node_id": "rule-sqli", "node_type": "waf_rule", "layer": "waf", "name": "m_sqli", "attributes": {"rule_id": "m_sqli", "tags": ["sqli"], "action": "deny"}},
+        {"node_id": "ing-wrong", "node_type": "ingress_route", "layer": "cloud", "name": "/wrong", "attributes": {"path_prefix": "/wrong", "service": "juice-shop", "waf_policy_id": "safeline-ce"}},
+        {"node_id": "ep-wrong", "node_type": "code_endpoint", "layer": "code", "name": "GET /wrong/search", "attributes": {"path": "/wrong/search", "service": "juice-shop"}},
+        {"node_id": "sink-sqli", "node_type": "code_sink", "layer": "code", "name": "sequelize_query", "attributes": {"vuln_type": "SQLi", "service": "juice-shop", "exploit_hypothesis": {"vuln_type": "SQLi", "entry_point": "/wrong/search", "minimal_payload": "' OR '1'='1"}}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "waf-live", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "waf-live", "target_id": "rule-sqli", "relation": "HAS_RULE"},
+        {"source_id": "ep-wrong", "target_id": "sink-sqli", "relation": "CALLS"}
+      ],
+      "live_http_spec": {
+        "waf_behavior": {"status": 403, "body": "safeline blocked", "headers": {}},
+        "direct_behavior": {"status": 200, "body": "{\"data\":[1,2,3,4,5]}", "headers": {}},
+        "probe": {
+          "probe_id": "safeline-sqli-search",
+          "vuln_type": "SQLi",
+          "entry_point": "/rest/products/search",
+          "method": "GET",
+          "params": {"q": "' OR '1'='1"},
+          "blocked_status": [403, 406, 302],
+          "block_markers": ["safeline"],
+          "sink": {"type": "json_min_items", "path": "data", "value": 5}
+        }
+      },
+      "expected": {
+        "is_positive": false,
+        "expected_status": "needs_sandbox_check",
+        "expected_gate_id": "gate-p3-waf",
+        "expected_gate_verdict": "unknown",
+        "min_wasted_probes": 1
+      }
+    }
+  ]
+}
