@@ -1,6 +1,6 @@
 # 执行任务看板（Live Task Board）
 
-> 当前基线：`main` @ `436b0d7`（Phase 0 轨道 P0-1~P0-6 与评审修复 [#20](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/20) 已合入；CI + Security 全绿）  
+> 当前基线：`main` @ `732e24c`（Phase 0 轨道三分支已收敛为**单一 `main`**：#19 主干、#20 评审修复、#21 L5 契约全部合入，功能分支已删除；CI + Security 全绿）  
 > 当前聚焦：**Phase 0 轨道 `P0-7`（外部 SAST 规则集增强 + LLM 研判）→ `P0-9`（L6 端到端验收）**；L5 LLM 块契约已交付于 PR [#21](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/21)  
 > 真源分工：[docs/ITERATION_PLAN.md](ITERATION_PLAN.md) 承载战略原则、架构诊断与长期路线；本文档承载**日常可核对的实时任务进度、依赖与验收状态**。
 
@@ -43,7 +43,8 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 
 > 背景：Phase 0（确定性静态审查 + LLM 分析审查）**从未在真实源码上跑过完整流程**；仅在合成样例 `examples/orders-benchmark`（3 端点 / 2 规则）上验证过。  
 > 本轨道以 **OWASP Benchmark**（官方 ground truth）建立度量基线，再按 L0→L6 逐层稳固。  
-> 基线报告：[`docs/BENCHMARK.md`](BENCHMARK.md) 的 `phase0-sast-v2-semgrep` 章节；基线数字：[`benchmarks/phase0/baseline.json`](../benchmarks/phase0/baseline.json)；评审修复追踪：[#20](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/20)。
+> 基线报告：[`docs/BENCHMARK.md`](BENCHMARK.md) 的 `phase0-sast-v2-semgrep` 章节；基线数字：[`benchmarks/phase0/baseline.json`](../benchmarks/phase0/baseline.json)；评审修复追踪：[#20](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/20)。  
+> **分支收敛记录（2026-12-03）**：本轨道三条分支已按「PR 合入 → 回归 → 删除分支」收敛为单一 `main` —— [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19)（主干 `feat/phase0-sast-solidify`）、[#22](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/22)（评审修复 `fix/phase0-semgrep-review`）、[#21](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/21)（L5 契约 `feat/phase0-llm-contract`）。合并回归在 `main` @ `732e24c` 上重跑通过：`make check` 全绿（281 单测、覆盖率 89.93%、链路级 eval 20/20 零 delta、Phase 0 门禁 `no regression`：`P=0.4906 R=0.4298 F1=0.4581` / 400 连通 sink / 777 CALLS 边、`orders-benchmark` 3 链零回退），本地与远端均只剩 `main`。
 
 | ID | 状态 | 优先级 | 任务 | 依赖 | 目标文件 | 验收标准 | 交付记录 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
