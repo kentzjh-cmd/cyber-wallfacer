@@ -1,8 +1,8 @@
 # 下一步迭代规划（Sprint 路线图 — 战略重构版）
 
-> 基线：`main` @ `4c54ca9`（PR #7 已 squash 合入，CI + Security 双绿）
+> 当前基线：`main` @ `50b7048`（2026-12-03，PR #14 已 squash 合入，CI + Security 9/9 全绿；原策略重构起点为 `4c54ca9`）
 > 上游依据：[docs/RETROSPECTIVE.md](RETROSPECTIVE.md)（阶段复盘）及靶场成本 / Neo4j ROI / 量化评测 / 上下文对齐四项战略评估
-> 本文档为后续迭代的**唯一执行真源**：每项均包含精确文件定位、验收标准与工时估算。
+> 真源分工：本文档为路线图与架构取舍真源；日常实时进度与任务状态看板见 [docs/TASKS.md](TASKS.md)（对齐 GitHub Issue `#8`–`#11`）。
 
 ---
 
@@ -40,16 +40,16 @@
 
 ## 1. 实测基线与结构诊断
 
-### 1.1 工程指标实测基线
+### 1.1 工程指标实测对比（收敛起点 `4c54ca9` → 当前基线 `50b7048`）
 
-| 指标 | 实测值 | 采集命令 |
-| --- | --- | --- |
-| 行覆盖率 | **81%**（9497 stmts / 1844 miss） | `pytest -q --cov=wallfacer --cov-report=term-missing` |
-| 用例 | 185 passed / 4 skipped / 15 subtests | 同上 |
-| ruff | **All checks passed**（0 issue） | `ruff check src tests` |
-| mypy（现行配置） | Success, 63 files | `mypy src` |
-| **mypy --strict** | **19 errors / 10 files** | `mypy --strict src` |
-| **radon 圈复杂度** | 785 blocks，平均 CC 6.36；CC≥11 **115** 个、CC≥16 **66** 个、CC≥21 **40** 个 | `radon cc src/wallfacer -s` |
+| 指标 | 起点值 (`4c54ca9`) | 当前基线 (`50b7048`) | 采集命令 |
+| --- | --- | --- | --- |
+| 核心 7 包行覆盖率 | —（全仓 81%） | **89.96%**（门禁 `--cov-fail-under=85`） | `make coverage` |
+| 单测通过数 | 185 passed / 4 skipped | **205 tests OK**（skipped=4） | `make test` |
+| Ruff (`src/tests/scripts` + `S`) | All checks passed | **0 issue**（含 `--select S`） | `make lint && make security-lint` |
+| `mypy --strict` | **19 errors / 10 files** | **0 error（65 files，`strict = true`）** | `make typecheck` |
+| 量化评测 (`wallfacer-core-eval-v1`) | 未建（依赖重型单靶烟测） | **20/20 (100.0%)**；Recall `1.0000` / FPR `0.0000` / Gate `19/19` / `probes_sent=8` / `waf_triggered=5 (62.5%)` / `wasted_probes=0` / `unexecuted_probes=1` | `make eval` |
+| **radon 圈复杂度** | 785 blocks，平均 CC 6.36；`align` CC 191 / `run` CC 78 | 同左（待 `S2-4` / `S2-5` 清零 rank F） | `radon cc src/wallfacer -s` |
 
 ### 1.2 结构成本与断层实测表
 
@@ -100,68 +100,68 @@ python3 -m pip install --user --break-system-packages \
 
 ---
 
-## 2. Sprint 1 — 质量门禁收口与遥测底座（3 天）
+## 2. Sprint 1 — 质量门禁收口与遥测底座（Issue `#8`，已完成）
 
 > 目标：在冻结重型基建的前提下，将工程门禁锁死，并补齐 Sprint 2 量化评测必需的细粒度成本与行为遥测。
 
-| ID | 任务 | 文件 | 验收标准 | 工时 |
-| --- | --- | --- | --- | --- |
-| **S1-1** | 核心包覆盖率门禁与棘轮 | `.github/workflows/ci.yml`、`pyproject.toml` | CI 对核心引擎包（`models/graph/deduction/agentcore/sandbox/closure/service`）执行 `--cov-fail-under=85`（或当前实测棘轮值），避免被冻结的 `lab/` 拉低；仍产出全仓报告供观测 | 0.5d |
-| **S1-2** | `mypy --strict` 19 处错误收敛与分批严格开关 | `pyproject.toml`、`deduction/collaboration.py`(5)、`workspace/manager.py`(3)、`cli/commands/workspace.py`(3)、`lab/template.py`(2) 等 10 文件 | 依次启用 `disallow_any_generics` → `warn_return_any` → `no_implicit_reexport` → `strict`，`mypy --strict src` 达到 **0 error**（不允许 blanket ignore） | 1d |
-| **S1-3** | Ruff 口径归一 | `pyproject.toml:49`、`AGENTS.md` §4 | 明确 `S` 安全规则口径并保持本地 `ruff check` 与 CI 一致 | 0.2d |
-| **S1-4** | `lab/waf.py` 唯一控制面写路径安全单测 | 新增 `tests/test_lab_waf.py` | 覆盖：非声明应用必须拒绝、越权目标必须拒绝、只读路径零写操作；`lab/waf.py` 覆盖率 ≥ 80% | 0.5d |
-| **S1-5** | 细粒度成本与行为遥测埋点 | `agentcore/llm.py`、`agentcore/harness.py`、`deduction/collaboration.py`、`workspace/runs.py` | 1) 拆分 `prompt_tokens` / `completion_tokens` / `total_tokens`；2) 记录分阶段耗时 `elapsed_ms`；3) 统计 `probes_sent`、`waf_triggered`、`wasted_probes`（404/405/401/重复撞规则）并写入 `--save-run` 审计包 | 1d |
-| **S1-6** | 版本口径对齐与冻结边界声明 | `pyproject.toml`、`CHANGELOG.md`、`AGENTS.md` | `pyproject.toml` 升至 `0.3.0`，`CHANGELOG.md` 补 `[0.3.0]` 段；明确标注 KVM 靶场/多模板与 Neo4j 增量开发的冻结边界 | 0.2d |
+| ID | 状态 | 任务 | 文件 | 验收标准 | 工时 |
+| --- | --- | --- | --- | --- | --- |
+| **S1-1** | `✅ Done` | 核心包覆盖率门禁与棘轮 | `.github/workflows/ci.yml`、`pyproject.toml` | CI 对核心引擎包（`models/graph/deduction/agentcore/sandbox/closure/service`）执行 `--cov-fail-under=85`，避免被冻结的 `lab/` 拉低（PR `#12` / `a090d6a`） | 0.5d |
+| **S1-2** | `✅ Done` | `mypy --strict` 19 处错误收敛与开关启用 | `pyproject.toml`、`deduction/collaboration.py` 等 10 文件 | `strict = true` 达到 **0 error**，无 blanket ignore（PR `#12` / `a090d6a`） | 1d |
+| **S1-3** | `✅ Done` | Ruff 口径归一 | `pyproject.toml:49`、`AGENTS.md` §4 | 明确 `S` 安全规则口径并保持本地与 CI 一致（PR `#12` / `a090d6a`） | 0.2d |
+| **S1-4** | `✅ Done` | `lab/waf.py` 唯一控制面写路径安全单测 | `tests/test_lab_waf.py` | 覆盖非声明应用/越权目标拒绝与零写操作；`lab/waf.py` **100%** 覆盖（PR `#12` / `a090d6a`） | 0.5d |
+| **S1-5** | `✅ Done` | 细粒度成本与行为遥测埋点 | `agentcore/llm.py`、`agentcore/harness.py`、`deduction/collaboration.py`、`workspace/runs.py` | 拆分 `prompt_tokens` / `completion_tokens`，记录 `elapsed_ms`、`probes_sent` / `waf_triggered` / `wasted_probes` 并持久化 `--save-run`（PR `#12` / `a090d6a`） | 1d |
+| **S1-6** | `✅ Done` | 版本口径对齐与冻结边界声明 | `pyproject.toml`、`CHANGELOG.md`、`AGENTS.md` | `0.3.0` 与 `[0.3.0]` CHANGELOG 对齐（`815c787`） | 0.2d |
 
-**Sprint 1 出口条件**：CI 核心包覆盖率门禁与 `mypy --strict src`（0 error）全绿；`tests/test_lab_waf.py` 通过；每次 `run`/`collaborate` 可输出完整的 Token 拆分、耗时与探测/WAF 遥测 JSON；发布 `v0.3.0`。
+**Sprint 1 出口条件**：CI 核心包覆盖率门禁与 `mypy --strict src`（0 error）全绿；`tests/test_lab_waf.py` 通过；遥测 JSON 落盘可用（Issue `#8` 已关闭）。
 
 ---
 
-## 3. Sprint 2 — 量化评测基准 + 精准热点重构（1.5–2 周）
+## 3. Sprint 2 — 量化评测基准 + 精准热点重构（Issue `#9`，4/6 完成）
 
 > 目标：建立不依赖重型容器/KVM 的量化评测体系，为后续 Prompt 调优、模型切换和上下文对齐提供硬指标锚点；并在此护航下只拆解直接影响审计精准度的 2 个核心复杂度热点。
 > 注：**明确砍掉原规划 `S2-7`（`lab/builder.py` / `lab/target.py` 生命周期补测）以及与核心推理无关的批量 CC 清偿。**
 
-| ID | 任务 | 文件 / 载体 | 验收标准 | 工时 |
-| --- | --- | --- | --- | --- |
-| **S2-1** | 轻量评测运行器与指标面板 | 新增 `benchmarks/eval/`、`scripts/run_eval.py`（或 `wallfacer eval`） | 纯 stdlib + 本地轻量 HTTP 靶桩 + `LocalRuleSandbox`，零 Docker/KVM 依赖，单次全量跑完 < 30s；自动聚合 Recall / FPR / Gate 准确率 / WAF 触发率 / 无效探测率 / Token / 耗时 P50 & P95 | 3d |
-| **S2-2** | 15–25 个回归评测样本集 | `benchmarks/eval/cases/*.json` + 对应靶桩 fixture | 必须覆盖四类样本：**① TP 真阳性**（可达且可触发 sink）；**② TN 负样本**（已参数化、死路由、强鉴权拦截、不可达内网）；**③ WAF 有效拦截**（验证判 `MITIGATED` 且及时止损）；**④ 配置漂移/路由改写**（Nginx `rewrite`/Method 限制/WAF `detect_only` vs `block`） | 4d |
-| **S2-3** | 固化评测基线与 CI 回归 | `docs/BENCHMARK.md`、`.github/workflows/ci.yml` | 产出基线分数表并固化对比脚本（支持 `--baseline` diff）；确定性评测子集接入 CI | 1d |
-| **S2-3b** | 遥测语义修正、纯 stdlib 结构化日志与发布工程收敛 | `deduction/collaboration.py`、`observability.py`、`py.typed`、`Makefile`、`.github/workflows/release.yml` | 1) 按 `probe_executed` 拆清 `probes_sent` / `wasted_probes` / `unexecuted_probes` 并修正 `waf_triggered` 判据与评测分母，重算 `baseline.json`；2) 新增纯 stdlib `wallfacer.observability`（`contextvars` + JSON line）接入执行链；3) 补 `src/wallfacer/py.typed`、顶层 `Makefile`（`make check`）与 `release.yml` `SHA256SUMS` + provenance attestation | 0.5d |
-| **S2-4** | 精准重构 #1：`aligner.align` 规则表化 | `src/wallfacer/graph/aligner.py:176`（449 行 / CC 191） | 抽出 `AlignmentRule` 数据类（predicate + relation + confidence + reason + evidence source），`align` 降至 CC < 25；补每条规则 ≥2 个边界用例，且 **Sprint 2 评测基线与 `orders-benchmark` 12 条对齐边零退化** | 3d |
-| **S2-5** | 精准重构 #2：`collaboration.run` 状态机显式化 | `src/wallfacer/deduction/collaboration.py:1144`（CC 78） | 抽出显式阶段枚举 + 状态转移表 + 不变量断言（覆盖“过期观察不覆盖新观察”“同优先级兄弟任务不误取消”），CC < 25；配表驱动并发交错属性测试，**评测基线零退化** | 3d |
+| ID | 状态 | 任务 | 文件 / 载体 | 验收标准 | 工时 |
+| --- | --- | --- | --- | --- | --- |
+| **S2-1** | `✅ Done` | 轻量评测运行器与指标面板 | `benchmarks/eval/`、`scripts/run_eval.py` | 纯 stdlib + 本地轻量 HTTP 靶桩 + `LocalRuleSandbox`，零 Docker/KVM 依赖，聚合 Recall / FPR / Gate / WAF / Token / P50 & P95（PR `#13` / `e9abfe8`） | 3d |
+| **S2-2** | `✅ Done` | 20 用例回归评测样本集 | `benchmarks/eval/cases.json` | 覆盖 **TP(6) / TN(6) / WAF 拦截(4) / 配置漂移与路由改写(4)**，20/20 PASS（PR `#13` / `e9abfe8`） | 4d |
+| **S2-3** | `✅ Done` | 固化评测基线与 CI 回归 | `docs/BENCHMARK.md`、`benchmarks/eval/baseline.json`、`.github/workflows/ci.yml` | 产出基线并接入 `--baseline` diff 与 `--fail-on-regression` CI 检查（PR `#13` / `e9abfe8`） | 1d |
+| **S2-3b** | `✅ Done` | 遥测语义修正、纯 stdlib 结构化日志与发布工程收敛 | `deduction/collaboration.py`、`observability.py`、`py.typed`、`Makefile`、`.github/workflows/release.yml` | 1) 按 `probe_executed` 拆清 `probes_sent` / `wasted_probes` / `unexecuted_probes` 并修正 `waf_triggered` 判据与评测分母，重算 `baseline.json`；2) 新增纯 stdlib `wallfacer.observability`（`contextvars` + JSON line）接入执行链；3) 补 `src/wallfacer/py.typed`、顶层 `Makefile`（`make check`）与 `release.yml` `SHA256SUMS` + provenance attestation（PR `#14` / `50b7048`） | 0.5d |
+| **S2-4** | `🔜 Next` | 精准重构 #1：`aligner.align` 规则表化 | `src/wallfacer/graph/aligner.py:176`（449 行 / CC 191） | 抽出 `AlignmentRule` 数据类（predicate + relation + confidence + reason + evidence source），`align` 降至 CC < 25；补每条规则 ≥2 个边界用例，且 **Sprint 2 评测基线与 `orders-benchmark` 12 条对齐边零退化** | 3d |
+| **S2-5** | `📋 Planned` | 精准重构 #2：`collaboration.run` 状态机显式化 | `src/wallfacer/deduction/collaboration.py`（CC 78） | 抽出显式阶段枚举 + 状态转移表 + 不变量断言（覆盖“过期观察不覆盖新观察”“同优先级兄弟任务不误取消”），CC < 25；配表驱动并发交错属性测试，**评测基线零退化** | 3d |
 
 **Sprint 2 出口条件**：一条命令完成全量评测并生成 `docs/BENCHMARK.md` 基线；`aligner.align` 与 `collaboration.run` 两处 rank F 热点清零且评测分数无退化；形成“改 Prompt/换模型/改引擎先跑 eval diff”的铁律。
 
 ---
 
-## 4. Sprint 3 — 核心深水区：静态审计与运行时上下文精确对齐（2–3 周）
+## 4. Sprint 3 — 核心深水区：静态审计与运行时上下文精确对齐（Issue `#10`，已排期）
 
 > 目标：打通 `ConfigReconAgent` / 只读 live collectors 与 Stage 3/4 载荷验证之间的数据断层，用精确的静态+运行时约束驱动探测，显著降低误报率、无效探测率与 Token 消耗。
 
-| ID | 任务 | 文件 | 验收标准 | 工时 |
-| --- | --- | --- | --- | --- |
-| **S3-1** | 修复协作阶段配置根断层 | `src/wallfacer/service/pipeline.py:181-215`（L205） | `collaborate()` 向 `AsyncCollaborationCoordinator` 传入合并后的 `resolve_workspace_code_roots(ws) + resolve_workspace_config_roots(ws)`，使 Stage 3/4 可读取 Nginx/Compose/WAF 配置文件 | 0.5d |
-| **S3-2** | 确定性 `VerificationContextCompiler` | 新增 `src/wallfacer/deduction/context_compiler.py` | 零 LLM Token 成本，沿 `AttackChain` 编译强类型 `VerificationContext`：1) **入口契约**（叠加 Nginx/Ingress `location`/`rewrite` 后的真实外部路径、HTTP Method、参数载体、鉴权前提）；2) **防线画像**（WAF `block`/`detect_only`、生效规则族/正则摘要、EDR 策略）；3) **Sink 判据**（漏洞类型与无害触发特征） | 4d |
-| **S3-3** | `ThreatStrategistAgent` 首轮约束注入 | `src/wallfacer/deduction/collaboration.py:903-980`、`agentcore/strategist_tools.py` | `plan_initial()` 与 `react_to_observations()` 自动携带编译后的 `VerificationContext`；LLM 无需耗费多轮工具调用重新摸索路由与规则，减少首轮盲测 | 2d |
-| **S3-4** | `dispatch_verification_task` Pre-flight 约束校验 | `src/wallfacer/agentcore/strategist_tools.py`、`deduction/collaboration.py` | 在入队前对探测请求做确定性拦截：偏离已对齐路由表、HTTP Method/参数位不匹配、或重复撞击已被同一规则明确阻断的载荷时，直接拒绝入队并返回结构化原因（不计入发包，算入拦截收益） | 3d |
-| **S3-5** | `LiveHttpSandbox` 参数化受控探针合成 | `src/wallfacer/sandbox/live.py:863-900` | 在严守 loopback/RFC1918、无破坏性 canary、预算熔断边界的前提下，支持从 `VerificationContext` + `ExploitHypothesis` 自动实例化请求，摆脱对静态手写 `probe.json` 的强绑定；补 `collectors/live/{safeline,wazuh}.py` 只读契约单测 | 4d |
-| **S3-6** | 多模型评测对比与回归验收 | `docs/BENCHMARK.md` | 在 Sprint 2 同一套评测集（至少覆盖 **2 个不同 LLM 模型**）跑出前后对比：验证 **FPR 下降、无效探测率下降、WAF 拦截判准率上升、单次审计 Token 与平均轮次下降** | 2d |
+| ID | 状态 | 任务 | 文件 | 验收标准 | 工时 |
+| --- | --- | --- | --- | --- | --- |
+| **S3-1** | `📋 Planned` | 修复协作阶段配置根断层 | `src/wallfacer/service/pipeline.py` (L205) | `collaborate()` 向 `AsyncCollaborationCoordinator` 传入合并后的 `resolve_workspace_code_roots(ws) + resolve_workspace_config_roots(ws)`，使 Stage 3/4 可读取 Nginx/Compose/WAF 配置文件 | 0.5d |
+| **S3-2** | `📋 Planned` | 确定性 `VerificationContextCompiler` | 新增 `src/wallfacer/deduction/context_compiler.py` | 零 LLM Token 成本，沿 `AttackChain` 编译强类型 `VerificationContext`：1) **入口契约**（叠加 Nginx/Ingress `location`/`rewrite` 后的真实外部路径、HTTP Method、参数载体、鉴权前提）；2) **防线画像**（WAF `block`/`detect_only`、生效规则族/正则摘要、EDR 策略）；3) **Sink 判据**（漏洞类型与无害触发特征） | 4d |
+| **S3-3** | `📋 Planned` | `ThreatStrategistAgent` 首轮约束注入 | `src/wallfacer/deduction/collaboration.py:903-980`、`agentcore/strategist_tools.py` | `plan_initial()` 与 `react_to_observations()` 自动携带编译后的 `VerificationContext`；LLM 无需耗费多轮工具调用重新摸索路由与规则，减少首轮盲测 | 2d |
+| **S3-4** | `📋 Planned` | `dispatch_verification_task` Pre-flight 约束校验 | `src/wallfacer/agentcore/strategist_tools.py`、`deduction/collaboration.py` | 在入队前对探测请求做确定性拦截：偏离已对齐路由表、HTTP Method/参数位不匹配、或重复撞击已被同一规则明确阻断的载荷时，直接拒绝入队并返回结构化原因（不计入发包，算入拦截收益） | 3d |
+| **S3-5** | `📋 Planned` | `LiveHttpSandbox` 参数化受控探针合成 | `src/wallfacer/sandbox/live.py:863-900` | 在严守 loopback/RFC1918、无破坏性 canary、预算熔断边界的前提下，支持从 `VerificationContext` + `ExploitHypothesis` 自动实例化请求，摆脱对静态手写 `probe.json` 的强绑定；补 `collectors/live/{safeline,wazuh}.py` 只读契约单测 | 4d |
+| **S3-6** | `📋 Planned` | 多模型评测对比与回归验收 | `docs/BENCHMARK.md` | 在 Sprint 2 同一套评测集（至少覆盖 **2 个不同 LLM 模型**）跑出前后对比：验证 **FPR 下降、无效探测率下降、WAF 拦截判准率上升、单次审计 Token 与平均轮次下降** | 2d |
 
 **Sprint 3 出口条件**：在 `docs/BENCHMARK.md` 上证明对齐增强版在 2 个不同模型上均显著优于 Sprint 2 基线（FPR、无效探测率、Token 成本三项正向改善），且 `juice-shop-container` 实弹冒烟无需手写专属新探针即可覆盖目标路径。
 
 ---
 
-## 5. Sprint 4 — 轻量化 Agent 入口暴露（2–3 周）
+## 5. Sprint 4 — 轻量化 Agent 入口暴露（Issue `#11`，已排期）
 
 > 目标：在审计内核与评测指标过硬之后，将能力以最小摩擦暴露给外部 Coding Agent 与 CI 流水线。Web 工作台深度美化与复杂连接器延后。
 
-| ID | 任务 | 验收标准 | 工时 |
-| --- | --- | --- | --- |
-| **S4-1** | `wallfacer gaps --json` | 输出带版本号的稳定结构化缺口清单（`{gap_type, evidence, impacted_chains, suggested_action}`），动作与 `agentcore` 工具一一对应 | 3d |
-| **S4-2** | manifest 轻量 Schema 校验 + `wallfacer discover --dry-run` | stdlib 实现 `wallfacer.yaml` 与 `options` 校验（精确报错路径）；`discover` 自动嗅探源码/IaC/代理配置产出候选 manifest diff，**默认不写盘**，需 `--write` | 5d |
-| **S4-3** | 零依赖 `wallfacer mcp`（stdio MCP Server）+ 越权测试 | 暴露 `record_gate_verdict` / `query_graph` / `replay_in_sandbox` / `read_code_context`，**全部复用 `agentcore` 证据与权限护栏**；必含外部 Agent 尝试无证据写 `CLOSED` 被拦截的负向单测 | 5d |
-| **S4-4** | `skills/wallfacer/SKILL.md` + 本仓 CI 无人值守 | 提供面向 Claude Code / Codex 的标准剧本；本仓库 CI 接入 `wallfacer run --format sarif` 产出 SARIF 扫描结果 | 2d |
+| ID | 状态 | 任务 | 验收标准 | 工时 |
+| --- | --- | --- | --- | --- |
+| **S4-1** | `📋 Planned` | `wallfacer gaps --json` | 输出带版本号的稳定结构化缺口清单（`{gap_type, evidence, impacted_chains, suggested_action}`），动作与 `agentcore` 工具一一对应 | 3d |
+| **S4-2** | `📋 Planned` | manifest 轻量 Schema 校验 + `wallfacer discover --dry-run` | stdlib 实现 `wallfacer.yaml` 与 `options` 校验（精确报错路径）；`discover` 自动嗅探源码/IaC/代理配置产出候选 manifest diff，**默认不写盘**，需 `--write` | 5d |
+| **S4-3** | `📋 Planned` | 零依赖 `wallfacer mcp`（stdio MCP Server）+ 越权测试 | 暴露 `record_gate_verdict` / `query_graph` / `replay_in_sandbox` / `read_code_context`，**全部复用 `agentcore` 证据与权限护栏**；必含外部 Agent 尝试无证据写 `CLOSED` 被拦截的负向单测 | 5d |
+| **S4-4** | `📋 Planned` | `skills/wallfacer/SKILL.md` + 本仓 CI 无人值守 | 提供面向 Claude Code / Codex 的标准剧本；本仓库 CI 接入 `wallfacer run --format sarif` 产出 SARIF 扫描结果 | 2d |
 
 **Sprint 4 出口条件**：外部 Coding Agent 可通过 `discover` → `gaps --json` → `mcp` 完成端到端验证与修复闭环，且机制上无法绕过 `enforce_verdict_evidence`。
 
@@ -169,12 +169,12 @@ python3 -m pip install --user --break-system-packages \
 
 ## 6. 里程碑与发布
 
-| 里程碑 | 覆盖 Sprint | 版本 | 发布判据 |
-| --- | --- | --- | --- |
-| **M1 门禁与遥测** | S1 | `v0.3.0` | 核心包覆盖率与 `mypy --strict` 门禁生效；`lab/waf.py` 补测；细粒度 Token/耗时/探测遥测上线；版本号对齐打 tag |
-| **M2 评测与精准清偿** | S2 | `v0.3.1` | 15–25 案例评测集与 `docs/BENCHMARK.md` 基线固化；`aligner.align` 与 `collaboration.run` rank F 清零且评测零退化 |
-| **M3 上下文精确对齐** | S3 | `v0.4.0` | `VerificationContextCompiler` + Pre-flight 校验 + 参数化探针上线；在 ≥2 个 LLM 模型上跑赢 M2 基线指标 |
-| **M4 Agent 入口闭环** | S4 | `v0.5.0` | `gaps --json` + `discover` + `mcp` + `SKILL.md` 齐备，外部 Agent 闭环与证据护栏负测通过 |
+| 里程碑 | 覆盖 Sprint | Issue | 版本 | 当前进度 | 发布判据 |
+| --- | --- | --- | --- | --- | --- |
+| **M1 门禁与遥测** | S1 | `#8` | `v0.3.0` | `✅ 6/6 (100%)` | 核心包覆盖率与 `mypy --strict` 门禁生效；`lab/waf.py` 补测；细粒度 Token/耗时/探测遥测上线；版本号对齐 |
+| **M2 评测与精准清偿** | S2 | `#9` | `v0.3.1` | `🚧 4/6 (67%)` | 20 案例评测集、正交遥测口径、stdlib 日志与 `docs/BENCHMARK.md` 已合入；待 `aligner.align` 与 `collaboration.run` rank F 清零且评测零退化 |
+| **M3 上下文精确对齐** | S3 | `#10` | `v0.4.0` | `📋 0/6 (0%)` | `VerificationContextCompiler` + Pre-flight 校验 + 参数化探针上线；在 ≥2 个 LLM 模型上跑赢 M2 基线指标 |
+| **M4 Agent 入口闭环** | S4 | `#11` | `v0.5.0` | `📋 0/4 (0%)` | `gaps --json` + `discover` + `mcp` + `SKILL.md` 齐备，外部 Agent 闭环与证据护栏负测通过 |
 
 ---
 
@@ -201,13 +201,12 @@ python3 -m pip install --user --break-system-packages \
 
 ---
 
-## 9. 本周可立即执行的 8 项（对齐新 Sprint 1）
+## 9. 当前可执行队列（Sprint 2 收官 → Sprint 3 启动）
 
-1. 在 `.github/workflows/ci.yml` 与 `pyproject.toml` 为核心引擎包配置 `--cov-fail-under` 棘轮（S1-1）
-2. 逐条收敛 `mypy --strict src` 的 19 处错误并分批开启 `pyproject.toml` 严格开关（S1-2）
-3. 对齐 `pyproject.toml` 与 `AGENTS.md` 中的 Ruff `S` 规则集口径（S1-3）
-4. 新增 `tests/test_lab_waf.py`，锁死控制面唯一写路径的越权边界（S1-4）
-5. 在 `agentcore/llm.py` 与 `agentcore/harness.py` 拆分 `prompt_tokens` / `completion_tokens` 并记录分阶段 `elapsed_ms`（S1-5 前半）
-6. 在 `deduction/collaboration.py` 与 `workspace/runs.py` 增加 `probes_sent` / `waf_triggered` / `wasted_probes` 统计并落入 `--save-run`（S1-5 后半）
-7. 版本号 `0.2.0 → 0.3.0`，补全 `CHANGELOG.md` `[0.3.0]` 段并记录冻结边界（S1-6）
-8. 起草 `benchmarks/eval/` 的目录结构与首批 5 个正/负/WAF 样本格式（为 Sprint 2 预热）
+1. **`S2-4`（`🔜 Next`）**：将 `src/wallfacer/graph/aligner.py` 中的 `align`（449 行 / CC 191）拆解为 `AlignmentRule` 规则表与纯谓词函数，降至 **CC < 25**，每条规则补 `≥2` 边界/固定种子用例，保证 `orders-benchmark` 12 条对齐边与 `run_eval` 零退化；
+2. **`S2-5`（`📋 Planned`）**：将 `src/wallfacer/deduction/collaboration.py` 中的 `run`（CC 78）显式拆分为阶段状态机与转移表，降至 **CC < 25**，补充表驱动并发交错与版本不变量单测；
+3. **M2 收官 & `v0.3.1`**：同步更新 [docs/TASKS.md](TASKS.md)、关闭 GitHub Issue `#9`、确认 `make check` 全绿后按 `v0.3.1` 发版；
+4. **`S3-1`（`📋 Planned`）**：在 `src/wallfacer/service/pipeline.py:205` 修复 `collaborate()` 配置根断层，传入合并后的 `resolve_workspace_config_roots(ws)`；
+5. **`S3-2`（`📋 Planned`）**：设计并实现零 LLM Token 的确定性 `VerificationContextCompiler`（`src/wallfacer/deduction/context_compiler.py`），打通 Stage 3/4 上下文约束对齐。
+
+> 完整实时状态与逐项依赖追踪请随时查看 [docs/TASKS.md](TASKS.md)。

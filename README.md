@@ -145,8 +145,24 @@ PYTHONPATH=src python3 -m wallfacer.cli lab down   --workspace <project>
 
 ---
 
+## 迭代路线图与任务进度 (Roadmap & Tasks)
+
+项目当前的迭代重点是**量化评测回归护航 + 复杂热点重构 + 静态/运行时上下文精确对齐**（冻结重型靶场与 Neo4j 增量特性，不做跨 run 记忆库或 Web SSE 等非核心基建）。完整设计与实时看板见 [迭代规划](docs/ITERATION_PLAN.md) 与 [执行任务看板](docs/TASKS.md)：
+
+| 里程碑 | 目标版本 | GitHub Issue | 当前状态 | 核心焦点 |
+| --- | --- | --- | --- | --- |
+| **M1 门禁与遥测** | `v0.3.0` | [#8](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/8) | `✅ 6/6 Done` | `mypy --strict`、`85%` 核心覆盖率棘轮、`lab/waf.py` 单测、Token/探测遥测 |
+| **M2 评测与精准清偿** | `v0.3.1` | [#9](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/9) | `🚧 4/6 In Progress` | 20 用例回归评测集（已完成）、stdlib 结构化日志（已完成）、`aligner.align` & `collaboration.run` 拆解 |
+| **M3 上下文精确对齐** | `v0.4.0` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `📋 0/6 Planned` | `VerificationContextCompiler` + Pre-flight 校验 + 参数化受控探针 + 多模型对比 |
+| **M4 Agent 入口闭环** | `v0.5.0` | [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) | `📋 0/4 Planned` | `gaps --json` + `discover --dry-run` + 零依赖 `wallfacer mcp` + `SKILL.md` |
+
+---
+
 ## 文档与治理导航 (Documentation & Governance)
 
+* [迭代规划（ITERATION_PLAN）](docs/ITERATION_PLAN.md) — 战略收口原则、实测指标对比、M1~M4 阶段规划与冻结边界
+* [执行任务看板（TASKS）](docs/TASKS.md) — 按里程碑/冲刺组织的实时任务表、依赖关系、验收标准与交付记录
+* [量化评测基线（BENCHMARK）](docs/BENCHMARK.md) — `wallfacer-core-eval-v1` 20 用例回归基准与复现命令
 * [产品需求文档（PRD）](docs/PRD.md) — 项目空间体验、本地 Web 工作台与 CLI 契约、5 类数据源规范、Hero Benchmark 与 M0~M4 里程碑
 * [系统架构设计（ARCHITECTURE）](docs/ARCHITECTURE.md) — 5 层架构、Kill Chain P1→P2→P3 流程图、Neo4j Schema、ARTEX 风格 `agentcore` 与双容器隔离沙箱
 * [逻辑沙盘推演报告（TABLETOP_SIMULATION）](docs/TABLETOP_SIMULATION.md) — 4 大核心与对抗性推演场景及可执行验证矩阵
