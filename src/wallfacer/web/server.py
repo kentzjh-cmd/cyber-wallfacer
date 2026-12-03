@@ -34,10 +34,13 @@ from wallfacer.models import (
     DeploymentBinding,
     WorkspaceConfig,
 )
+from wallfacer.observability import get_logger
 from wallfacer.sandbox import VerificationSandbox, build_workspace_sandbox
 from wallfacer.service import WorkspacePipelineService
 from wallfacer.web import WebServerConfig
 from wallfacer.workspace import LocalWorkspaceManager, WorkspaceStatus
+
+_logger = get_logger(__name__)
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -998,6 +1001,10 @@ def create_workbench_server(
                 raw_host = self.headers.get("Host") or ""
                 hostname, _ = _parse_host_header(raw_host)
                 if hostname is None or hostname not in _LOOPBACK_HOSTS:
+                    _logger.warning(
+                        "Rejected request with non-loopback Host header",
+                        extra={"event": "web.reject_host", "fields": {"path": self.path}},
+                    )
                     self._send_json(403, {"error": "Forbidden: invalid Host header."})
                     return False
 
@@ -1006,6 +1013,10 @@ def create_workbench_server(
                 if origin.strip().lower() == "null" or not _is_allowed_origin(
                     origin, allowed_hosts, server_port
                 ):
+                    _logger.warning(
+                        "Rejected cross-origin request",
+                        extra={"event": "web.reject_origin", "fields": {"path": self.path}},
+                    )
                     self._send_json(403, {"error": "Forbidden: cross-origin request rejected."})
                     return False
 
@@ -1015,12 +1026,20 @@ def create_workbench_server(
                     "same-origin",
                     "none",
                 ):
+                    _logger.warning(
+                        "Rejected cross-site mutating request",
+                        extra={"event": "web.reject_sec_fetch_site", "fields": {"path": self.path}},
+                    )
                     self._send_json(403, {"error": "Forbidden: cross-site request rejected."})
                     return False
                 referer = self.headers.get("Referer")
                 if referer is not None and not _is_allowed_origin(
                     referer, allowed_hosts, server_port
                 ):
+                    _logger.warning(
+                        "Rejected cross-origin Referer on mutating request",
+                        extra={"event": "web.reject_referer", "fields": {"path": self.path}},
+                    )
                     self._send_json(403, {"error": "Forbidden: cross-origin Referer rejected."})
                     return False
 
@@ -1199,11 +1218,32 @@ def create_workbench_server(
 
                 self._send_json(404, {"error": f"Unknown route: {path}"})
             except KeyError as exc:
+                _logger.warning(
+                    "Workbench resource not found",
+                    extra={"event": "web.api_not_found", "fields": {"path": path, "error": str(exc)}},
+                )
                 self._send_json(404, {"error": str(exc)})
             except (ValueError, FileNotFoundError, json.JSONDecodeError) as exc:
+                _logger.warning(
+                    "Workbench API request error",
+                    extra={"event": "web.api_error", "fields": {"path": path, "error": str(exc)}},
+                )
                 self._send_json(400, {"error": str(exc)})
 
-    return ThreadingHTTPServer((cfg.host, cfg.port), _Handler)
+    server = ThreadingHTTPServer((cfg.host, cfg.port), _Handler)
+    _logger.info(
+        "Workbench server bound",
+        extra={
+            "event": "web.server_bound",
+            "fields": {
+                "host": cfg.host,
+                "port": server.server_address[1],
+                "workspaces": len(workspace_dirs),
+                "store_backend": state.store_backend,
+            },
+        },
+    )
+    return server
 
 
 __all__ = ["WorkbenchState", "create_workbench_server"]

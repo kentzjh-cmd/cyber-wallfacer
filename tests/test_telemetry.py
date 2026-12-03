@@ -226,6 +226,35 @@ class TestTelemetry(unittest.TestCase):
                 runtime_artifacts={"cancelled": True},
                 evidences=ev,
             ),
+            ExecutionObservation(
+                task_id="t6",
+                chain_id="c1",
+                gate_id="gate-p3-waf",
+                outcome=ObservationOutcome.INCONCLUSIVE,
+                replay_result=SandboxReplayResult(
+                    chain_id="c1",
+                    gate_id="gate-p3-waf",
+                    waf_blocked=False,
+                    sink_triggered=False,
+                    probe_executed=False,
+                ),
+                evidences=ev,
+            ),
+            ExecutionObservation(
+                task_id="t7",
+                chain_id="c1",
+                gate_id="gate-p3-waf",
+                outcome=ObservationOutcome.BLOCKED,
+                replay_result=SandboxReplayResult(
+                    chain_id="c1",
+                    gate_id="gate-p3-waf",
+                    waf_blocked=False,
+                    sink_triggered=False,
+                    http_status=200,
+                    probe_executed=True,
+                ),
+                evidences=ev,
+            ),
         )
 
         telemetry = _compute_collaboration_telemetry(45.678, agent_runs, observations)
@@ -233,9 +262,11 @@ class TestTelemetry(unittest.TestCase):
         self.assertEqual(telemetry.prompt_tokens, 150)
         self.assertEqual(telemetry.completion_tokens, 50)
         self.assertEqual(telemetry.total_tokens, 200)
-        self.assertEqual(telemetry.probes_sent, 3)  # t1, t2, t3 (t4 unexecuted, t5 cancelled)
-        self.assertEqual(telemetry.waf_triggered, 1)  # t1
-        self.assertEqual(telemetry.wasted_probes, 2)  # t3 (inconclusive+404), t4 (inconclusive)
+        self.assertEqual(telemetry.probes_sent, 4)  # t1, t2, t3, t7 (t4/t6 unexecuted, t5 cancelled)
+        self.assertEqual(telemetry.waf_triggered, 1)  # t1 only (t7 has waf_blocked=False)
+        self.assertEqual(telemetry.wasted_probes, 1)  # t3 only (inconclusive+404)
+        self.assertEqual(telemetry.unexecuted_probes, 2)  # t4 (no_probe_match), t6 (probe_executed=False)
+        self.assertLessEqual(telemetry.wasted_probes, telemetry.probes_sent)
 
     def test_coordinator_populates_report_telemetry_and_save_run_persists_it(self) -> None:
         store = SecurityGraph()

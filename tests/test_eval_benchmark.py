@@ -37,7 +37,8 @@ class TestEvalBenchmark(unittest.TestCase):
         self.assertEqual(summary["fpr"], 0.0)
         self.assertEqual(summary["gate_verdict_accuracy"], 1.0)
         self.assertGreaterEqual(summary["waf_triggered"], 4)
-        self.assertGreaterEqual(summary["wasted_probes"], 1)
+        self.assertGreaterEqual(summary["unexecuted_probes"], 1)
+        self.assertLessEqual(summary["wasted_probes"], summary["probes_sent"])
 
         with tempfile.TemporaryDirectory() as tmp:
             exit_code = run_eval.main(

@@ -30,6 +30,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from wallfacer.observability import get_logger
+
+_logger = get_logger(__name__)
+
 # Wazuh agent connection status (4.x exposes a string, not the legacy 0-3 code).
 AGENT_STATUS_MAP: dict[str, str] = {
     "active": "online",
@@ -115,6 +119,18 @@ class WazuhClient:
             ) as response:
                 payload = response.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
+            parsed_url = urllib.parse.urlsplit(url)
+            _logger.warning(
+                "Wazuh API HTTP error",
+                extra={
+                    "event": "collectors.wazuh.http_error",
+                    "fields": {
+                        "host": parsed_url.netloc,
+                        "path": parsed_url.path,
+                        "status": exc.code,
+                    },
+                },
+            )
             payload = exc.read().decode("utf-8", "replace")
             try:
                 decoded = json.loads(payload)
@@ -123,10 +139,30 @@ class WazuhClient:
             decoded.setdefault("err", f"http_{exc.code}")
             return dict(decoded)
         except urllib.error.URLError as exc:
+            parsed_url = urllib.parse.urlsplit(url)
+            _logger.warning(
+                "Wazuh API unreachable",
+                extra={
+                    "event": "collectors.wazuh.unreachable",
+                    "fields": {
+                        "host": parsed_url.netloc,
+                        "path": parsed_url.path,
+                        "reason": str(exc.reason),
+                    },
+                },
+            )
             return {"err": "unreachable", "msg": str(exc.reason)}
         try:
             decoded = json.loads(payload)
         except json.JSONDecodeError:
+            parsed_url = urllib.parse.urlsplit(url)
+            _logger.warning(
+                "Wazuh API returned invalid JSON",
+                extra={
+                    "event": "collectors.wazuh.invalid_json",
+                    "fields": {"host": parsed_url.netloc, "path": parsed_url.path},
+                },
+            )
             return {"err": "invalid_json", "msg": payload[:400]}
         return decoded if isinstance(decoded, dict) else {"err": "invalid_json"}
 
@@ -307,6 +343,13 @@ class WazuhSnapshotExporter:
         """Write the EDR snapshot and return the written paths."""
         out_dir = Path(self.out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
+        _logger.info(
+            "Starting Wazuh snapshot export",
+            extra={
+                "event": "collectors.wazuh.export_start",
+                "fields": {"out_dir": str(out_dir)},
+            },
+        )
 
         agents_raw = self.client.list_agents()
         enabled_rules = self.client.enabled_rules()
@@ -377,6 +420,17 @@ class WazuhSnapshotExporter:
         }
         path = out_dir / "wazuh-edr.json"
         path.write_text(json.dumps(snapshot, indent=2, ensure_ascii=False), encoding="utf-8")
+        _logger.info(
+            "Completed Wazuh snapshot export",
+            extra={
+                "event": "collectors.wazuh.export_complete",
+                "fields": {
+                    "agents": len(agents),
+                    "policies": len(policies),
+                    "enabled_rules": len(enabled_rules),
+                },
+            },
+        )
         return [path]
 
 

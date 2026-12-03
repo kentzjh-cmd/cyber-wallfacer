@@ -127,6 +127,7 @@ python3 -m pip install --user --break-system-packages \
 | **S2-1** | 轻量评测运行器与指标面板 | 新增 `benchmarks/eval/`、`scripts/run_eval.py`（或 `wallfacer eval`） | 纯 stdlib + 本地轻量 HTTP 靶桩 + `LocalRuleSandbox`，零 Docker/KVM 依赖，单次全量跑完 < 30s；自动聚合 Recall / FPR / Gate 准确率 / WAF 触发率 / 无效探测率 / Token / 耗时 P50 & P95 | 3d |
 | **S2-2** | 15–25 个回归评测样本集 | `benchmarks/eval/cases/*.json` + 对应靶桩 fixture | 必须覆盖四类样本：**① TP 真阳性**（可达且可触发 sink）；**② TN 负样本**（已参数化、死路由、强鉴权拦截、不可达内网）；**③ WAF 有效拦截**（验证判 `MITIGATED` 且及时止损）；**④ 配置漂移/路由改写**（Nginx `rewrite`/Method 限制/WAF `detect_only` vs `block`） | 4d |
 | **S2-3** | 固化评测基线与 CI 回归 | `docs/BENCHMARK.md`、`.github/workflows/ci.yml` | 产出基线分数表并固化对比脚本（支持 `--baseline` diff）；确定性评测子集接入 CI | 1d |
+| **S2-3b** | 遥测语义修正、纯 stdlib 结构化日志与发布工程收敛 | `deduction/collaboration.py`、`observability.py`、`py.typed`、`Makefile`、`.github/workflows/release.yml` | 1) 按 `probe_executed` 拆清 `probes_sent` / `wasted_probes` / `unexecuted_probes` 并修正 `waf_triggered` 判据与评测分母，重算 `baseline.json`；2) 新增纯 stdlib `wallfacer.observability`（`contextvars` + JSON line）接入执行链；3) 补 `src/wallfacer/py.typed`、顶层 `Makefile`（`make check`）与 `release.yml` `SHA256SUMS` + provenance attestation | 0.5d |
 | **S2-4** | 精准重构 #1：`aligner.align` 规则表化 | `src/wallfacer/graph/aligner.py:176`（449 行 / CC 191） | 抽出 `AlignmentRule` 数据类（predicate + relation + confidence + reason + evidence source），`align` 降至 CC < 25；补每条规则 ≥2 个边界用例，且 **Sprint 2 评测基线与 `orders-benchmark` 12 条对齐边零退化** | 3d |
 | **S2-5** | 精准重构 #2：`collaboration.run` 状态机显式化 | `src/wallfacer/deduction/collaboration.py:1144`（CC 78） | 抽出显式阶段枚举 + 状态转移表 + 不变量断言（覆盖“过期观察不覆盖新观察”“同优先级兄弟任务不误取消”），CC < 25；配表驱动并发交错属性测试，**评测基线零退化** | 3d |
 
@@ -196,6 +197,7 @@ python3 -m pip install --user --break-system-packages \
 - ❌ **不引入新的运行时第三方依赖**：保持 `models.py` 及核心路径纯 Python stdlib 可移植性；
 - ❌ **不做全面降 CC 运动**：除 `aligner.align` 与 `collaboration.run` 外，其余高 CC 函数仅登记 `docs/TECHDEBT.md` 按需重构；
 - ❌ **延后低杠杆功能**：Web 工作台 UI 深度美化、Go/Java AST 抽取器、AWS/阿里云/Defender 在线连接器、多租户与审批流，全部待 M3/M4 验证核心准确率后再启动。
+- ❌ **明确放弃核心流程之外的重型平台基建（ARTEX 对标收敛）**：跨 run 持久化记忆库 / 通用 Agent Memory DB、Web SSE / OpenAPI 契约、进程级 worker 并发重写、独立 ADR 目录与贡献者扩展手册，均不纳入本轮 Sprint，确保单人迭代聚焦在 M2 重构与 M3 静态-运行时上下文对齐。
 
 ---
 

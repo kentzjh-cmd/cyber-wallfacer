@@ -30,19 +30,20 @@ Single-target live labs (such as OWASP Juice Shop behind SafeLine CE) validate e
 | Precision | **1.0000** |
 | False Positive Rate (FPR) | **0.0000** |
 | Gate Verdict Accuracy | **19 / 19 (1.0000)** |
-| Probes Sent / WAF Triggered | **8 / 6 (75.0%)** |
-| Wasted Probes | **1 (11.11%)** |
+| Probes Sent / WAF Triggered | **8 / 5 (62.5%)** |
+| Wasted Probes | **0 (0.0%)** |
+| Unexecuted Probes | **1** (`no_probe_match` / `probe_executed=False`) |
 | Tokens (`prompt` / `completion` / `total`) | **0 / 0 / 0** (deterministic zero-LLM baseline) |
-| Latency (`total` / `P50` / `P95` ms) | **267.08 / 0.81 / 62.08** |
+| Latency (`total` / `P50` / `P95` ms) | **296.86 / 0.73 / 72.74** |
 
 ### Category Breakdown
 
-| Category | Passed | Probes Sent | WAF Triggered | Wasted Probes | P50 (ms) |
-| --- | --- | --- | --- | --- | --- |
-| `tp` | 6 / 6 | 2 | 0 | 0 | 0.81 |
-| `tn` | 6 / 6 | 1 | 1 | 0 | 0.47 |
-| `waf_block` | 4 / 4 | 4 | 4 | 0 | 3.27 |
-| `drift` | 4 / 4 | 1 | 1 | 1 | 0.58 |
+| Category | Passed | Probes Sent | WAF Triggered | Wasted Probes | Unexecuted Probes | P50 (ms) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `tp` | 6 / 6 | 2 | 0 | 0 | 0 | 0.73 |
+| `tn` | 6 / 6 | 1 | 0 | 0 | 0 | 0.49 |
+| `waf_block` | 4 / 4 | 4 | 4 | 0 | 0 | 3.38 |
+| `drift` | 4 / 4 | 1 | 1 | 0 | 1 | 0.61 |
 
 ---
 

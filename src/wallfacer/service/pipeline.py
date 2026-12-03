@@ -34,8 +34,11 @@ from wallfacer.models import (
     VerificationLevel,
     WorkspaceConfig,
 )
+from wallfacer.observability import get_logger, log_context
 from wallfacer.sandbox import VerificationSandbox, build_workspace_sandbox
 from wallfacer.workspace import LocalWorkspaceManager, WorkspaceStatus
+
+_logger = get_logger(__name__)
 
 
 def merge_unique_edges(
@@ -77,12 +80,24 @@ class WorkspacePipelineService:
         persist: bool = False,
     ) -> tuple[WorkspaceStatus, list[SecurityEdge]]:
         """Synchronize all configured sources into ``store`` and run deterministic alignment."""
-        self.manager.sync_sources(ws, store=store, persist=persist)
-        aligned = self.aligner.align(
-            store, project_id=ws.project_id, bindings=ws.deployment_bindings
-        )
-        status = self.manager.get_status(ws, store=store)
-        return status, aligned
+        with log_context(project_id=ws.project_id):
+            self.manager.sync_sources(ws, store=store, persist=persist)
+            aligned = self.aligner.align(
+                store, project_id=ws.project_id, bindings=ws.deployment_bindings
+            )
+            status = self.manager.get_status(ws, store=store)
+            _logger.info(
+                "Workspace synchronized and aligned",
+                extra={
+                    "event": "pipeline.sync_and_align",
+                    "fields": {
+                        "nodes": status.node_count,
+                        "edges": status.edge_count,
+                        "aligned_edges": len(aligned),
+                    },
+                },
+            )
+            return status, aligned
 
     def recon_config(
         self,
@@ -174,9 +189,23 @@ class WorkspacePipelineService:
         target_node_id: str | None = None,
     ) -> list[AttackChain]:
         """Run deterministic P1->P2->P3 reverse deduction on ``ws.project_id``."""
-        if target_node_id:
-            return self.engine.deduce_chains(store, target_node_id, project_id=ws.project_id)
-        return self.engine.deduce_all_sinks(store, project_id=ws.project_id)
+        with log_context(project_id=ws.project_id):
+            chains = (
+                self.engine.deduce_chains(store, target_node_id, project_id=ws.project_id)
+                if target_node_id
+                else self.engine.deduce_all_sinks(store, project_id=ws.project_id)
+            )
+            _logger.info(
+                "Reverse deduction finished",
+                extra={
+                    "event": "pipeline.deduce",
+                    "fields": {
+                        "target_node_id": target_node_id or "",
+                        "chains": len(chains),
+                    },
+                },
+            )
+            return chains
 
     def collaborate(
         self,
@@ -193,26 +222,43 @@ class WorkspacePipelineService:
         on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> CollaborationReport:
         """Run unified Stage 3+4 verification and optional closure via AsyncCollaborationCoordinator."""
-        active_sandbox = sandbox or build_workspace_sandbox(
-            store, ws, sandbox_kind=sandbox_kind
-        )
-        coordinator = AsyncCollaborationCoordinator(
-            store=store,
-            project_id=ws.project_id,
-            sandbox=active_sandbox,
-            llm_client=llm_client,
-            workspace_root=ws.root_dir,
-            allowed_roots=resolve_workspace_code_roots(ws),
-            budget=budget,
-            deduction_engine=self.engine,
-            auto_close=auto_close,
-            closure_planner=self.planner,
-            on_progress=on_progress,
-        )
-        return coordinator.run_sync(
-            anchor_node_id=target_node_id,
-            initial_chains=initial_chains,
-        )
+        with log_context(project_id=ws.project_id):
+            active_sandbox = sandbox or build_workspace_sandbox(
+                store, ws, sandbox_kind=sandbox_kind
+            )
+            coordinator = AsyncCollaborationCoordinator(
+                store=store,
+                project_id=ws.project_id,
+                sandbox=active_sandbox,
+                llm_client=llm_client,
+                workspace_root=ws.root_dir,
+                allowed_roots=resolve_workspace_code_roots(ws),
+                budget=budget,
+                deduction_engine=self.engine,
+                auto_close=auto_close,
+                closure_planner=self.planner,
+                on_progress=on_progress,
+            )
+            report = coordinator.run_sync(
+                anchor_node_id=target_node_id,
+                initial_chains=initial_chains,
+            )
+            _logger.info(
+                "Collaboration pipeline finished",
+                extra={
+                    "event": "pipeline.collaborate",
+                    "fields": {
+                        "chains": len(report.chains),
+                        "probes_sent": report.telemetry.probes_sent,
+                        "waf_triggered": report.telemetry.waf_triggered,
+                        "wasted_probes": report.telemetry.wasted_probes,
+                        "unexecuted_probes": report.telemetry.unexecuted_probes,
+                        "total_tokens": report.telemetry.total_tokens,
+                        "elapsed_ms": report.telemetry.elapsed_ms,
+                    },
+                },
+            )
+            return report
 
     def verify_chains(
         self,
