@@ -299,7 +299,12 @@ class SecurityGraph:
             }
 
 
-from wallfacer.graph.aligner import DeterministicEntityAligner, find_unaligned_nodes  # noqa: E402
+from wallfacer.graph.aligner import (  # noqa: E402
+    DEFAULT_ALIGNMENT_RULES,
+    AlignmentRule,
+    DeterministicEntityAligner,
+    find_unaligned_nodes,
+)
 from wallfacer.graph.config_recon import (  # noqa: E402
     ConfigReconAgent,
     ConfigReconReport,
@@ -313,8 +318,10 @@ from wallfacer.graph.neo4j_store import (  # noqa: E402
 )
 
 __all__ = [
+    "AlignmentRule",
     "ConfigReconAgent",
     "ConfigReconReport",
+    "DEFAULT_ALIGNMENT_RULES",
     "DeterministicEntityAligner",
     "EntityAligner",
     "GraphStore",

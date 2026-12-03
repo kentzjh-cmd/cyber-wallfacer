@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **Orthogonal probe telemetry semantics**: Updated `_compute_collaboration_telemetry` and `scripts/run_eval.py` to separate `unexecuted_probes` (via `SandboxReplayResult.probe_executed` / unexecuted reasons) from `probes_sent`, count `waf_triggered` strictly on actual WAF blocks (`waf_blocked=True`), compute `wasted_probe_rate = wasted_probes / probes_sent`, and recompute [`benchmarks/eval/baseline.json`](benchmarks/eval/baseline.json).
 
+### Changed
+- **Declarative entity-alignment rule registry (`S2-4`)**: Refactored [`DeterministicEntityAligner.align`](src/wallfacer/graph/aligner.py) (from CC 191 down to CC 4; module max CC 18) into `AlignmentContext`, `AlignmentMatch`, `AlignmentRule`, and the 9-rule `DEFAULT_ALIGNMENT_RULES` registry with per-rule edge persistence, backed by [`tests/test_aligner_rules.py`](tests/test_aligner_rules.py) boundary, `orders-benchmark` 12-edge golden, and fixed-seed property tests.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added
