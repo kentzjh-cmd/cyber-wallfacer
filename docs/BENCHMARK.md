@@ -68,10 +68,11 @@ PYTHONPATH=src python3 scripts/run_eval.py \
 
 ---
 
-# Phase 0 Static Audit Benchmark (`wallfacer-phase0-sast-v1`)
+# Phase 0 Static Audit Benchmark (`phase0-sast-v2-semgrep`)
 
-> Tracking issue: [#18](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/18)  
+> Tracking issues: [#18](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/18), [#20](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/20)  
 > Corpus: **OWASP Benchmark for Python v0.1** (GPL-3.0, **not vendored** — cloned at a pinned commit)  
+> Engine: **Semgrep OSS `1.188.0`** (`--config p/default`, SARIF 2.1.0 ingested by `CodeCollector`)  
 > Machine-readable baseline: [`benchmarks/phase0/baseline.json`](../benchmarks/phase0/baseline.json)  
 > Materialiser: [`scripts/fetch_owasp_benchmark.py`](../scripts/fetch_owasp_benchmark.py)  
 > Runner: [`scripts/eval_phase0.py`](../scripts/eval_phase0.py)
@@ -79,78 +80,82 @@ PYTHONPATH=src python3 scripts/run_eval.py \
 ## P1. Purpose & Methodology
 
 `wallfacer-core-eval-v1` measures the **chain-level** engine. It cannot measure **Phase 0**
-(the deterministic static audit and the LLM analysis audit), because that stage had never
-been exercised against real source code: the only fixture was the synthetic
-`examples/orders-benchmark` workspace (3 endpoints, 2 SARIF rules).
+(external SAST ingestion + structural route/auth/call-graph analysis and the LLM analysis
+audit), because that stage had never been exercised against real source code: the only
+fixture was the synthetic `examples/orders-benchmark` workspace (3 endpoints, 2 SARIF rules).
 
-`wallfacer-phase0-sast-v1` closes that gap with the OWASP Benchmark, which ships an
+`phase0-sast-v2-semgrep` closes that gap with the OWASP Benchmark, which ships an
 official ground truth (`expectedresults-0.1.csv`: category, CWE, and whether each test
-case contains a *real* vulnerability).
+case contains a *real* vulnerability). Sink detection is outsourced to Semgrep OSS
+(`p/default`), while Wallfacer normalises SARIF findings into `VulnType` via CWE-first
+classification, canonicalises source coordinates, and extracts Python routes, auth guards,
+and `CODE_ENDPOINT -[:CALLS]-> CODE_SINK` edges.
 
 * **Corpus** — 1 230 Flask test cases (452 true-positive / 778 false-positive-labelled).
-* **Scored subset** — the four vulnerability classes the deterministic auditor claims:
-  `sqli` (CWE-89), `cmdi` (CWE-78), `pathtraver` (CWE-22), `codeinj` (CWE-94) and
+* **Scored subset** — the five in-scope vulnerability classes:
+  `sqli` (CWE-89), `cmdi` (CWE-78), `pathtraver` (CWE-22), `codeinj` (CWE-94/95) and
   `deserialization` (CWE-502) → **311 in-scope cases**.
 * **Out-of-scope files** — `xss`, `xxe`, `ldapi`, `xpathi`, `weakrand`, `hash`,
   `securecookie`, `trustbound`, `redirect` (919 files). Detections there are reported
-  separately and are **not** scored, because the auditor does not claim those classes.
+  separately and are **not** scored.
 * **Granularity** — file level (the ground truth is per test case): a file counts as
-  detected when the auditor reports a sink of the expected class in it.
+  detected for class `C` when the collector emits at least one `CODE_SINK` with
+  `vuln_type == C` in that file. Unrelated `UNKNOWN` findings (such as Flask
+  `CWE-614` `secure-set-cookie` alerts) do not count as false positives for `C`.
 * **Metrics** — per-class and overall precision / recall / F1, plus runtime, node and edge
-  counts, the number of **files the auditor could not parse** (`unparsed_file_count`), the
+  counts, **route-to-sink wiring** (`calls_edge_count` and `linked_sink_count`), the
+  number of **files the structural parser could not parse** (`unparsed_file_count`), the
   **vocabulary coverage** (`vocabulary_coverage`, i.e. the share of findings that landed in a
   known vulnerability class), and an **idempotency** check (two consecutive runs must yield
   identical node and edge sets).
 
 > **Interpreter requirement.** The corpus targets **Python 3.12+**: 472 of the 1 230 files use
 > PEP 701 f-strings (nested same-type quotes), which are a `SyntaxError` before 3.12. On
-> Python 3.10 / 3.11 the auditor silently lost 38 % of the corpus and the metrics collapsed to
-> P=0.4296 / R=0.4793 / F1=0.4531. The gate therefore runs on **3.12 only** in CI, and
-> `unparsed_file_count` is now part of the baseline so a blind spot can never be silent again
-> (the collector records every file it could not analyse instead of skipping it).
+> Python 3.10 / 3.11 the structural route/call-graph parser silently lost 38 % of the corpus.
+> The gate therefore runs on **3.12 only** in CI, and `unparsed_file_count` is part of the
+> baseline so a blind spot can never be silent again.
 
-## P2. Deterministic Baseline
+## P2. Deterministic Baseline (`Semgrep OSS 1.188.0`, `p/default`)
 
 | Metric | Baseline Value |
 | --- | --- |
 | In-scope cases | **311** (of 1 230 corpus files) |
-| Overall Precision | **0.4247** |
-| Overall Recall | **0.6529** |
-| Overall F1 | **0.5147** |
-| TP / FP / FN | **79 / 107 / 42** |
-| Detections | 466 sinks, 2 460 endpoints, 3 392 nodes, 1 398 edges |
-| Runtime | ≈ 6 s (single pass, 1 230 files) |
+| Overall Precision | **0.4906** |
+| Overall Recall | **0.4298** |
+| Overall F1 | **0.4581** |
+| TP / FP / FN | **52 / 54 / 69** (`wrong_type_detections = 0`) |
+| Detections | 462 sinks (400 linked, 777 `CALLS` edges), 2 460 endpoints, 3 384 nodes, 1 239 edges |
+| Runtime | ≈ 5 s (SARIF ingestion + AST route/call-graph pass, 1 230 files) |
 | Idempotent | **true** |
 | Unparsable files | **0** (blind-spot counter, must stay 0) |
-| Vocabulary coverage | **1.0** (`CODE_EXEC` 83 / `PATH_TRAVERSAL` 367 / `SQLi` 16) |
-| Out-of-scope detections | 280 (not scored) |
+| Vocabulary coverage | **0.6472** (`CMD_INJECTION` 18 / `CODE_EXEC` 53 / `DESERIALIZATION` 66 / `OPEN_REDIRECT` 2 / `PATH_TRAVERSAL` 4 / `SQLi` 12 / `XSS` 87 / `XXE` 57 / `UNKNOWN` 163) |
+| Out-of-scope detections | 214 (not scored) |
 
 ### Per-class Breakdown
 
 | Class | TP | FP | FN | Precision | Recall | F1 |
 | --- | --- | --- | --- | --- | --- | --- |
-| `SQLi` | 5 | 11 | 0 | 0.3125 | 1.0000 | 0.4762 |
-| `CMD_INJECTION` | 0 | 0 | 13 | 0.0000 | 0.0000 | 0.0000 |
-| `PATH_TRAVERSAL` | 36 | 51 | 29 | 0.4138 | 0.5538 | 0.4737 |
-| `CODE_EXEC` | 38 | 45 | 0 | 0.4578 | 1.0000 | 0.6281 |
+| `SQLi` | 5 | 0 | 0 | 1.0000 | 1.0000 | 1.0000 |
+| `CMD_INJECTION` | 7 | 7 | 6 | 0.5000 | 0.5385 | 0.5185 |
+| `PATH_TRAVERSAL` | 2 | 2 | 63 | 0.5000 | 0.0308 | 0.0580 |
+| `CODE_EXEC` | 20 | 33 | 0 | 0.3774 | 1.0000 | 0.5479 |
+| `DESERIALIZATION` | 18 | 12 | 0 | 0.6000 | 1.0000 | 0.7500 |
 
-### Known Baseline Defects (targets for the follow-up layers)
+### Known Baseline Gaps (targets for the follow-up layers)
 
-| # | Defect | Evidence |
+| # | Gap | Evidence |
 | --- | --- | --- |
-| 1 | `CMD_INJECTION` recall is **zero**: the rule only fires on `shell=True`, while the benchmark passes an argument list (`subprocess.run(argList)`) | `collectors/code.py` `_detect_call_vuln` |
-| 2 | `SQLi` precision is low: an f-string **without** any placeholder is still treated as dynamic | `_is_dynamic_expr` treats every `JoinedStr` as dynamic |
-| 3 | `CODE_EXEC` precision is low: `eval` / `exec` / `pickle.loads` are flagged regardless of the argument provenance | `_EXEC_FUNCS` is matched unconditionally |
-| 4 | `PATH_TRAVERSAL` misses `codecs.open(...)` and only fires inside functions that declare parameters | rule shape is `open` + `has_params` |
-| 5 | The auditor has **no taint-source notion**: "non-constant argument" is treated as "attacker controlled" | L3 (taint sources) is not implemented yet |
-| 6 | Files that cannot be parsed were **silently skipped**, hiding an analysis blind spot (38 % of this corpus on Python < 3.12) | fixed in this PR: `CodeCollector.unparsed_files` + `unparsed_file_count` in the baseline |
-| 7 | The vulnerability class was guessed from the **rule id text**, ignoring the CWE carried by the rule, and the guess used **bare substring matching** (`rce` matched inside `source`, so a hardcoded-credential rule was classified as code execution) | fixed in this PR: `wallfacer.vulns` vocabulary with CWE-first classification and word-sequence matching; see the L2 section |
+| 1 | `PATH_TRAVERSAL` recall under `p/default` is **0.0308** (63 FN): `p/default` rarely flags dynamic `open()` / `codecs.open()` paths | `benchmarks/phase0/baseline.json`; target for custom Semgrep packs (`dev/sast/lab.rules.yaml`) & LLM audit |
+| 2 | `CODE_EXEC` (P=0.3774) and `DESERIALIZATION` (P=0.6000) still include intra-procedural sanitised/constant cases | Target for L5 LLM adjudication (`CodeAuditAgent` + `ReviewAstFindingTool`) |
+| 3 | `UNKNOWN` accounts for 163 / 462 sinks (`CWE-614` `secure-set-cookie` x124, `CWE-327` insecure hash x37, `CWE-93` x2) | Outside current `VulnType` scope; tracked via `vocabulary_coverage` |
+| 4 | Semgrep already emits `XSS` (87), `XXE` (57), and `OPEN_REDIRECT` (2) on the corpus | Currently counted under `out_of_scope_detections` until Phase 0 scoring expands |
+| 5 | Files that cannot be parsed were **silently skipped** before `P0-4b` | Fixed: `CodeCollector.unparsed_files` + `unparsed_file_count` ratchet |
+| 6 | Absolute SARIF URIs previously broke `CODE_ENDPOINT -[:CALLS]-> CODE_SINK` binding (`0` `CALLS` edges) | Fixed in `#20`: `canonicalize_uri(..., repo_roots=...)` + `calls_edge_count`/`linked_sink_count` ratchet |
 
 ## P2.1 L2 Vocabulary — Classification Quality on a Real Semgrep Rule Set
 
-The OWASP Benchmark corpus exercises the **AST** detectors only. To validate the
-classification layer (L2) the same collector was pointed at the **real Semgrep
-OSS 1.186.0 rule set** shipped with the Juice Shop lab
+To validate the classification layer (L2) on non-Python rules as well, the collector was
+pointed at the **real Semgrep OSS 1.186.0 rule set** shipped with the Juice Shop lab
 (`examples/juice-shop-lab/sources/code/semgrep.sarif.json`, 46 sinks):
 
 | Class | Count | Rules (CWE) |
@@ -174,25 +179,27 @@ Two lessons are baked into the implementation:
    matches **word sequences** (`("rce",)`, `("eval", "detected")`, `("child", "process")`).
 
 `UNKNOWN` is an honest answer, not a bug: it marks findings whose weakness class the
-vocabulary does not cover yet (hardcoded secrets, ReDoS, format strings). The
+vocabulary does not cover yet (cookie flags, weak hashes, hardcoded secrets, ReDoS). The
 `vocabulary_coverage` metric tracks that gap and is part of the baseline ratchet.
 
 ## P3. Reproduction & Regression Diff Commands
 
-Materialise the corpus (network required, results are cached in `.cache/`), then evaluate:
+Materialise the corpus (network required; results are cached in `.cache/`), then evaluate
+(requires `semgrep` 1.188.0 in `PATH` or `SEMGREP_BIN`):
 
 ```bash
 make phase0-fetch
-make phase0-eval          # fails on any metric regression against the baseline
+make phase0-eval          # fails on any metric or CALLS-edge regression against the baseline
 ```
 
-Manual invocation with a full JSON report:
+Manual invocation with a full JSON report or forced Semgrep re-scan:
 
 ```bash
-PYTHONPATH=src python3 scripts/eval_phase0.py \
+SEMGREP_BIN=/path/to/semgrep PYTHONPATH=src python3 scripts/eval_phase0.py \
   --cache-dir .cache/owasp-benchmark \
   --baseline benchmarks/phase0/baseline.json \
   --fail-on-regression \
+  --rescan \
   --json /tmp/phase0-report.json
 ```
 

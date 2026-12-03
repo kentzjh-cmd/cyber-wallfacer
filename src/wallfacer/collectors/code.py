@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import json
-import re
 from collections import deque
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -52,18 +51,6 @@ _AUTH_HINT_TOKENS = (
     "current_user",
     "verify_token",
 )
-_SQL_KEYWORD_RE = re.compile(r"\b(select|insert|update|delete|where|from)\b", re.IGNORECASE)
-_HTTP_CLIENT_METHODS = frozenset({"get", "post", "put", "delete", "head", "patch", "request"})
-_SUBPROCESS_FUNCS = frozenset(
-    {
-        "subprocess.run",
-        "subprocess.Popen",
-        "subprocess.call",
-        "subprocess.check_output",
-        "subprocess.check_call",
-    }
-)
-_EXEC_FUNCS = frozenset({"eval", "exec", "pickle.loads"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,11 +89,6 @@ def _infer_vuln_type(
     token heuristics.
     """
     return classify_vuln_type(rule_id, message, cwes, explicit)
-
-
-def _normalize_uri(uri: str) -> str:
-    cleaned = uri.removeprefix("file://").lstrip("./")
-    return cleaned.replace("\\", "/")
 
 
 def _path_matches(candidate: str, target: str) -> bool:
@@ -203,13 +185,6 @@ def _has_auth_guard(func: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
     return None
 
 
-def _get_kwarg(call: ast.Call, name: str) -> ast.AST | None:
-    for kw in call.keywords:
-        if kw.arg == name:
-            return kw.value
-    return None
-
-
 def _iter_scope_nodes(stmts: Sequence[ast.stmt]) -> Iterator[ast.AST]:
     """Yield AST nodes within the current lexical scope without entering nested defs/classes."""
     stack: list[ast.AST] = list(reversed(stmts))
@@ -280,7 +255,7 @@ def _collect_function_records(tree: ast.Module, rel_label: str) -> list[_Functio
 
 
 class CodeCollector:
-    """Read-only collector parsing SARIF findings, Python AST sinks, auth guards, and call graphs."""
+    """Read-only collector parsing SARIF findings alongside Python/Express routes, auth guards, and call graphs."""
 
     layer: ControlLayer = ControlLayer.CODE
 
@@ -324,10 +299,10 @@ class CodeCollector:
         default_service = str(config.options.get("service") or "")
 
         sarif_files = self._discover_sarif_files(config)
+        repo_roots = self._repo_roots(config)
         repo_ids = self._repo_ids(config)
         self.unparsed_files = []
         sinks: list[tuple[SecurityNode, str, int]] = []
-        sarif_keys: set[tuple[str, int]] = set()
 
         for sarif_file in sarif_files:
             data = json.loads(sarif_file.read_text(encoding="utf-8"))
@@ -349,7 +324,7 @@ class CodeCollector:
                     locs = res.get("locations", [])
                     phys = locs[0].get("physicalLocation", {}) if locs else {}
                     raw_uri = str(phys.get("artifactLocation", {}).get("uri", "unknown.py"))
-                    uri = canonicalize_uri(raw_uri, repo_ids)
+                    uri = canonicalize_uri(raw_uri, repo_ids, repo_roots=repo_roots)
                     region = phys.get("region", {})
                     line = int(region.get("startLine", 1))
                     end_line = int(region.get("endLine", line) or line)
@@ -420,7 +395,6 @@ class CodeCollector:
                         )
                     )
                     sinks.append((sink_node, uri, line))
-                    sarif_keys.add((uri, line))
 
         # TypeScript/Express targets: extract HTTP routes and bind the sinks of their handlers
         ts_nodes, ts_edges = self._collect_express_endpoints(
@@ -432,7 +406,7 @@ class CodeCollector:
         nodes.extend(ts_nodes)
         edges.extend(ts_edges)
 
-        # Parse all Python files: AST sinks (deduped vs SARIF), function index, imports, router auth
+        # Parse all Python files: routes, function index, imports, and router auth guards
         py_files = self._discover_python_files(config)
         parsed_files: list[tuple[str, ast.Module, dict[str, str], _FileImports]] = []
         funcs_by_name: dict[str, list[_FunctionRecord]] = {}
@@ -731,11 +705,25 @@ class CodeCollector:
         return []
 
     @staticmethod
-    def _repo_ids(config: DataSourceConfig) -> list[str]:
+    def _repo_roots(config: DataSourceConfig) -> list[Path]:
+        """Return configured local repository root paths for URI canonicalisation."""
+        roots = [
+            Path(str(raw))
+            for raw in config.options.get("repo_paths", [])
+            if str(raw).strip()
+        ]
+        if not roots and config.location:
+            loc = Path(config.location)
+            if loc.is_dir():
+                roots.append(loc)
+        return roots
+
+    @classmethod
+    def _repo_ids(cls, config: DataSourceConfig) -> list[str]:
         """Return the repository identifiers that own the scanned artefacts."""
         repo_ids: list[str] = []
-        for raw in config.options.get("repo_paths", []):
-            name = Path(str(raw)).name
+        for root in cls._repo_roots(config):
+            name = root.name
             if name and name not in repo_ids:
                 repo_ids.append(name)
         return repo_ids

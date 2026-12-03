@@ -1,7 +1,7 @@
 """Controlled vulnerability vocabulary, CWE extraction, and rule classification.
 
-Phase 0 has to answer one question consistently across three finding sources
-(SARIF, Python AST, LLM agent): *what kind of weakness is this?* Free-form
+Phase 0 has to answer one question consistently across its finding sources
+(SARIF from external SAST engines, LLM agent): *what kind of weakness is this?* Free-form
 labels (``python.lang.security.audit.templates-injection``, ``RCE``, ``"path
 traversal"``) make that impossible to measure, so every finding is mapped onto
 the :class:`~wallfacer.models.VulnType` vocabulary.

@@ -1,0 +1,119 @@
+"""Unit tests for the Phase 0 evaluation harness (scoring, baseline, and ratchets)."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+from typing import Any
+
+_SCRIPT_PATH = Path(__file__).resolve().parent.parent / "scripts" / "eval_phase0.py"
+
+
+def _load_eval_phase0() -> Any:
+    spec = importlib.util.spec_from_file_location("eval_phase0_under_test", _SCRIPT_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+eval_phase0 = _load_eval_phase0()
+
+
+class Phase0EvaluateTests(unittest.TestCase):
+    """Verify per-class scoring isolates unrelated UNKNOWN findings."""
+
+    def test_unknown_findings_do_not_inflate_fp_or_wrong_type(self) -> None:
+        annotations = [
+            eval_phase0.Annotation("Test001", "sqli", 89, True, "testcode/Test001.py"),
+            eval_phase0.Annotation("Test002", "sqli", 89, False, "testcode/Test002.py"),
+            eval_phase0.Annotation("Test003", "pathtraver", 22, True, "testcode/Test003.py"),
+            eval_phase0.Annotation("Test004", "pathtraver", 22, True, "testcode/Test004.py"),
+            eval_phase0.Annotation("Test005", "cmdi", 78, False, "testcode/Test005.py"),
+        ]
+        detections = {
+            "Test001": {"SQLi"},
+            "Test002": {"UNKNOWN"},  # e.g. secure-set-cookie on a SQLi negative case
+            "Test003": {"UNKNOWN"},  # missed PATH_TRAVERSAL, only cookie rule fired
+            "Test004": {"CMD_INJECTION"},  # genuine wrong-type detection
+            "Test005": {"CMD_INJECTION"},  # genuine same-type FP
+        }
+        result = eval_phase0.evaluate(annotations, detections)
+        per_type = result["per_type"]
+
+        self.assertEqual(per_type["SQLi"]["true_positives"], 1)
+        self.assertEqual(per_type["SQLi"]["false_positives"], 0)
+        self.assertEqual(per_type["SQLi"]["precision"], 1.0)
+
+        self.assertEqual(per_type["PATH_TRAVERSAL"]["false_negatives"], 2)
+        self.assertEqual(per_type["PATH_TRAVERSAL"]["wrong_type_detections"], 1)
+
+        self.assertEqual(per_type["CMD_INJECTION"]["false_positives"], 1)
+        self.assertEqual(result["overall"]["false_positives"], 1)
+
+
+class Phase0RatchetTests(unittest.TestCase):
+    """Verify baseline serialization and CALLS-edge / metric regression checks."""
+
+    def _sample_report(self) -> dict[str, Any]:
+        return {
+            "harness": "phase0-sast-v2-semgrep",
+            "engine": {"name": "Semgrep OSS", "version": "1.188.0", "config": "p/default"},
+            "corpus": {"name": "OWASP Benchmark for Python"},
+            "runtime": {
+                "elapsed_sec": 4.2,
+                "unparsed_file_count": 0,
+                "vocabulary_coverage": 0.65,
+                "linked_sink_count": 462,
+                "calls_edge_count": 920,
+            },
+            "idempotent": True,
+            "metrics": {
+                "in_scope_cases": 311,
+                "out_of_scope_files": 919,
+                "out_of_scope_detections": 214,
+                "per_type": {
+                    "SQLi": {
+                        "precision": 1.0,
+                        "recall": 1.0,
+                        "f1": 1.0,
+                        "examples": ["x"],
+                    }
+                },
+                "overall": {
+                    "precision": 0.5,
+                    "recall": 0.43,
+                    "f1": 0.46,
+                    "examples": ["y"],
+                },
+            },
+        }
+
+    def test_build_baseline_preserves_engine_and_strips_volatile_fields(self) -> None:
+        baseline = eval_phase0.build_baseline(self._sample_report())
+        self.assertEqual(
+            baseline["engine"],
+            {"name": "Semgrep OSS", "version": "1.188.0", "config": "p/default"},
+        )
+        self.assertNotIn("elapsed_sec", baseline["runtime"])
+        self.assertNotIn("examples", baseline["metrics"]["overall"])
+        self.assertNotIn("examples", baseline["metrics"]["per_type"]["SQLi"])
+
+    def test_compare_to_baseline_catches_broken_calls_edges(self) -> None:
+        report = self._sample_report()
+        baseline = eval_phase0.build_baseline(report)
+        self.assertEqual(eval_phase0.compare_to_baseline(report, baseline), [])
+
+        broken = self._sample_report()
+        broken["runtime"]["calls_edge_count"] = 0
+        broken["runtime"]["linked_sink_count"] = 0
+        regressions = eval_phase0.compare_to_baseline(broken, baseline)
+        self.assertTrue(any("calls_edge_count" in item for item in regressions))
+        self.assertTrue(any("linked_sink_count" in item for item in regressions))
+
+
+if __name__ == "__main__":
+    unittest.main()

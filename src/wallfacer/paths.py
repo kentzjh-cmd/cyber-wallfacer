@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 __all__ = [
     "SourceCoord",
@@ -86,14 +87,67 @@ def canonical_path(repo_id: str, rel_path: str) -> str:
     return f"{clean_repo}/{normalized}"
 
 
-def canonicalize_uri(uri: str, repo_ids: Sequence[str]) -> str:
+def _is_absolute_uri(uri: str) -> bool:
+    raw = str(uri).strip()
+    raw_no_scheme = raw[len("file://") :] if raw.startswith("file://") else raw
+    return raw_no_scheme.startswith("/") or (
+        len(raw_no_scheme) >= 3 and raw_no_scheme[1] == ":" and raw_no_scheme[2] in ("/", "\\")
+    )
+
+
+def _strip_uri_scheme(uri: str) -> str:
+    raw = str(uri).strip()
+    return raw[len("file://") :] if raw.startswith("file://") else raw
+
+
+def _try_relative_to_roots(uri: str, repo_roots: Sequence[str | Path]) -> str | None:
+    raw_path = Path(_strip_uri_scheme(uri))
+    try:
+        resolved_path = raw_path.resolve()
+    except OSError:
+        resolved_path = raw_path
+    ordered_roots = sorted(
+        (Path(r) for r in repo_roots if str(r).strip()),
+        key=lambda p: len(str(p)),
+        reverse=True,
+    )
+    for root in ordered_roots:
+        repo_id = root.name.strip().strip("/")
+        if not repo_id:
+            continue
+        try:
+            resolved_root = root.resolve()
+        except OSError:
+            resolved_root = root
+        for cand_path, cand_root in ((resolved_path, resolved_root), (raw_path, root)):
+            try:
+                rel = cand_path.relative_to(cand_root)
+            except ValueError:
+                continue
+            return canonical_path(repo_id, rel.as_posix())
+    return None
+
+
+def canonicalize_uri(
+    uri: str,
+    repo_ids: Sequence[str],
+    repo_roots: Sequence[str | Path] = (),
+) -> str:
     """Map a scanner artifact URI onto the canonical coordinate space.
 
+    * An absolute URI matching one of ``repo_roots`` is converted via ``relative_to`` into
+      ``{repo_id}/{rel_path}`` (most specific root wins).
     * A URI that already starts with a known ``repo_id`` is kept as-is.
     * A repository-relative URI is prefixed with the only configured ``repo_id``.
-    * With several repositories, a ``repo_id`` occurring as a path segment anchors the
-      mapping; otherwise the URI stays untouched (ambiguous attribution is never guessed).
+    * With several repositories, or an absolute URI from another host/container, a
+      ``repo_id`` occurring as a path segment anchors the mapping; otherwise the URI stays
+      untouched (ambiguous attribution is never guessed).
     """
+    is_absolute = _is_absolute_uri(uri)
+    if is_absolute and repo_roots:
+        resolved = _try_relative_to_roots(uri, repo_roots)
+        if resolved is not None:
+            return resolved
     normalized = normalize_rel_path(uri)
     if not normalized:
         return normalized
@@ -103,7 +157,7 @@ def canonicalize_uri(uri: str, repo_ids: Sequence[str]) -> str:
     head = normalized.split("/", 1)[0]
     if head in candidates:
         return normalized
-    if len(candidates) == 1:
+    if len(candidates) == 1 and not is_absolute:
         return canonical_path(candidates[0], normalized)
     parts = normalized.split("/")
     for repo_id in sorted(candidates, key=len, reverse=True):
