@@ -30,6 +30,7 @@ _BRACE_PARAM_RE = re.compile(r"\{([A-Za-z0-9_.-]+)\}")
 _ANGLE_PARAM_RE = re.compile(r"<(?:[A-Za-z0-9_]+:)?([A-Za-z0-9_.-]+)>")
 _COLON_PARAM_RE = re.compile(r"(?:^|/)\:([A-Za-z0-9_.-]+)(?=/|$)")
 _VECTOR_PARAM_RE = re.compile(r"param=([A-Za-z0-9_.-]+)")
+_TOKEN_SEP_RE = re.compile(r"[^a-z0-9]+")
 
 _WAF_MODE_PRECEDENCE: dict[str, int] = {
     "block": 4,
@@ -102,42 +103,69 @@ def _normalize_waf_mode(raw: Any) -> str:
     return "unknown"
 
 
+def _tokenize(text: str) -> list[str]:
+    return [tok for tok in _TOKEN_SEP_RE.split(text.lower()) if tok]
+
+
+def _has_phrase(tokens: Sequence[str], phrase: tuple[str, ...]) -> bool:
+    size = len(phrase)
+    if size == 0 or size > len(tokens):
+        return False
+    for index in range(len(tokens) - size + 1):
+        if tuple(tokens[index : index + size]) == phrase:
+            return True
+    return False
+
+
+_WAF_SINGLE_TOKENS: dict[str, frozenset[str]] = {
+    VulnType.SQLI.value: frozenset({"sql", "sqli", "detectsqli"}),
+    VulnType.SSRF.value: frozenset({"ssrf"}),
+    VulnType.CMD_INJECTION.value: frozenset({"rce", "cmd", "cmdi", "command", "exec", "shell"}),
+    VulnType.PATH_TRAVERSAL.value: frozenset({"lfi", "traversal", "pathtraversal"}),
+    VulnType.XSS.value: frozenset({"xss", "detectxss"}),
+    VulnType.XXE.value: frozenset({"xxe", "xml"}),
+    VulnType.SSTI.value: frozenset({"ssti", "template", "templates"}),
+    VulnType.CODE_EXEC.value: frozenset({"rce", "eval"}),
+    VulnType.DESERIALIZATION.value: frozenset(
+        {"deserialization", "deserialize", "deserial", "unserialize", "pickle"}
+    ),
+    VulnType.OPEN_REDIRECT.value: frozenset({"redirect", "redirection"}),
+}
+
+_WAF_PHRASES: dict[str, tuple[tuple[str, ...], ...]] = {
+    VulnType.SSRF.value: (("request", "forgery"),),
+    VulnType.CMD_INJECTION.value: (("os", "command"), ("command", "injection")),
+    VulnType.PATH_TRAVERSAL.value: (("path", "traversal"), ("directory", "traversal")),
+    VulnType.XSS.value: (("cross", "site"),),
+    VulnType.CODE_EXEC.value: (
+        ("code", "exec"),
+        ("code", "execution"),
+        ("code", "injection"),
+    ),
+}
+
+
 def _rule_matches_vuln(rule: SecurityNode, vuln_type: str) -> bool:
-    vt = vuln_type.strip().lower()
-    if not vt or vt == VulnType.UNKNOWN.value.lower():
+    vt = normalize_vuln_type(vuln_type)
+    if vt == VulnType.UNKNOWN.value:
         return False
     tags = " ".join(_as_str_tuple(rule.attributes.get("tags"))).lower()
     msg = str(rule.attributes.get("msg", "")).lower()
     op = str(rule.attributes.get("operator", "")).lower()
     rule_id = str(rule.attributes.get("rule_id", "")).lower()
     haystack = f"{rule_id} {tags} {msg} {op}"
+    tokens = _tokenize(haystack)
+    token_set = set(tokens)
 
-    if "sqli" in vt or "sql" in vt:
-        return "sql" in haystack or "sqli" in haystack
-    if "ssrf" in vt:
-        return "ssrf" in haystack or "169.254" in haystack
-    if "cmd" in vt or "command" in vt:
-        return "rce" in haystack or "command" in haystack or "cmd" in haystack or "exec" in haystack
-    if "traversal" in vt or "path" in vt or vt == "lfi":
-        return (
-            "lfi" in haystack
-            or "traversal" in haystack
-            or "path_traversal" in haystack
-            or ".." in haystack
-        )
-    if "xss" in vt:
-        return "xss" in haystack or "cross-site" in haystack
-    if "xxe" in vt:
-        return "xxe" in haystack or "xml" in haystack
-    if "ssti" in vt:
-        return "ssti" in haystack or "template" in haystack
-    if "code_exec" in vt or vt == "rce":
-        return "rce" in haystack or "code_exec" in haystack or "eval" in haystack
-    if "deserial" in vt:
-        return "deserial" in haystack or "pickle" in haystack
-    if "redirect" in vt:
-        return "redirect" in haystack
-    return vt in haystack
+    if token_set & _WAF_SINGLE_TOKENS.get(vt, frozenset()):
+        return True
+    if any(_has_phrase(tokens, phrase) for phrase in _WAF_PHRASES.get(vt, ())):
+        return True
+    if vt == VulnType.SSRF.value and "169.254" in haystack:
+        return True
+    if vt == VulnType.PATH_TRAVERSAL.value and ".." in op:
+        return True
+    return False
 
 
 def _extract_path_params(path: str) -> list[str]:
@@ -263,7 +291,7 @@ def _compose_external_path(
 
         if path_prefix and path_prefix != "/" and current:
             trimmed_prefix = path_prefix.rstrip("/")
-            if not (current.startswith(path_prefix) or current == trimmed_prefix):
+            if not (current == trimmed_prefix or current.startswith(trimmed_prefix + "/")):
                 warnings.append("ingress_prefix_mismatch")
     return current
 
@@ -612,6 +640,8 @@ class VerificationContextCompiler:
         policies_by_id: dict[str, SecurityNode] = {}
         tactics: list[str] = []
         has_online_block = False
+        has_online_detect = False
+        has_online_off = False
 
         for agent in agents:
             source_node_ids.add(agent.node_id)
@@ -628,13 +658,23 @@ class VerificationContextCompiler:
                 source_node_ids.add(pol.node_id)
                 policies_by_id[pol.node_id] = pol
                 tactics.extend(_as_str_tuple(pol.attributes.get("covered_tactics")))
-                if is_online and str(pol.attributes.get("policy_mode", "")).lower() == "block":
-                    has_online_block = True
+                if is_online:
+                    mode = str(pol.attributes.get("policy_mode", "")).strip().lower()
+                    if mode in ("block", "blocking", "enforce", "enforcing"):
+                        has_online_block = True
+                    elif mode in ("detect_only", "detect", "detection_only", "alert", "monitor", "audit"):
+                        has_online_detect = True
+                    elif mode in ("off", "disabled", "none"):
+                        has_online_off = True
 
         if has_online_block:
             enforcement_mode = "block"
-        elif online_agent_ids:
+        elif has_online_detect:
             enforcement_mode = "detect_only"
+        elif has_online_off:
+            enforcement_mode = "off"
+        elif online_agent_ids:
+            enforcement_mode = "unconfigured"
         else:
             enforcement_mode = "offline"
 
@@ -658,12 +698,7 @@ class VerificationContextCompiler:
             hyp_raw = chain.exploit_hypothesis.vuln_type
 
         if sink is None:
-            normalized = normalize_vuln_type(hyp_raw)
-            vuln_type = (
-                normalized
-                if normalized != VulnType.UNKNOWN.value
-                else (hyp_raw or VulnType.UNKNOWN.value)
-            )
+            vuln_type = normalize_vuln_type(hyp_raw)
             expected_indicator = (
                 chain.exploit_hypothesis.expected_indicator
                 if chain.exploit_hypothesis is not None and chain.exploit_hypothesis.expected_indicator
@@ -681,11 +716,7 @@ class VerificationContextCompiler:
             attrs.get("vuln_type_raw") or attrs.get("vuln_type") or hyp_raw or ""
         ).strip()
         candidate_for_norm = str(attrs.get("vuln_type") or vuln_type_raw).strip()
-        normalized = normalize_vuln_type(candidate_for_norm)
-        if normalized != VulnType.UNKNOWN.value:
-            vuln_type = normalized
-        else:
-            vuln_type = candidate_for_norm or vuln_type_raw or VulnType.UNKNOWN.value
+        vuln_type = normalize_vuln_type(candidate_for_norm)
 
         try:
             line = int(attrs.get("line") or 0)

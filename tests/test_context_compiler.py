@@ -751,6 +751,281 @@ class VerificationContextCompilerTests(unittest.TestCase):
             elif case_id == "drift-03-waf-mode-drift-detect":
                 self.assertEqual(ctx.waf.effective_mode, "detection_only")
 
+    def test_waf_rule_matching_uses_word_boundaries_not_substrings(self) -> None:
+        """Words like source/resource/force/enforce/evaluate/interval/executive must not match rce/eval/exec."""
+        graph = SecurityGraph()
+        graph.upsert_node(
+            _node(
+                "ep-1",
+                NodeType.CODE_ENDPOINT,
+                ControlLayer.CODE,
+                "POST /run",
+                attributes={"path": "/run", "method": "POST"},
+            )
+        )
+        graph.upsert_node(
+            _node(
+                "waf-1",
+                NodeType.WAF_POLICY,
+                ControlLayer.WAF,
+                "waf-block",
+                attributes={"mode": "block"},
+            )
+        )
+        # Rule whose text contains misleading stem substrings only
+        graph.upsert_node(
+            _node(
+                "rule-stem-fp",
+                NodeType.WAF_RULE,
+                ControlLayer.WAF,
+                "900001",
+                attributes={
+                    "rule_id": "900001",
+                    "action": "deny",
+                    "tags": ["source-policy", "resource-limit"],
+                    "msg": "Enforce interval executive evaluation and force resource check",
+                },
+            )
+        )
+        graph.upsert_node(
+            _node(
+                "rule-real-rce",
+                NodeType.WAF_RULE,
+                ControlLayer.WAF,
+                "932100",
+                attributes={
+                    "rule_id": "932100",
+                    "action": "deny",
+                    "tags": ["attack-rce"],
+                    "msg": "Remote Command Execution detected",
+                },
+            )
+        )
+        graph.upsert_edge(_edge("ep-1", "waf-1", RelationType.PROTECTED_BY))
+        graph.upsert_edge(_edge("waf-1", "rule-stem-fp", RelationType.HAS_RULE))
+
+        for vuln_label in ("CODE_EXEC", "CMD_INJECTION"):
+            sink_id = f"sink-{vuln_label.lower()}"
+            graph.upsert_node(
+                _node(
+                    sink_id,
+                    NodeType.CODE_SINK,
+                    ControlLayer.CODE,
+                    "run_sink",
+                    attributes={"vuln_type": vuln_label},
+                )
+            )
+            chain = AttackChain(
+                chain_id=f"c-stem-{vuln_label}",
+                target_node_id=sink_id,
+                anchor_node_id=sink_id,
+                path_node_ids=["ep-1", sink_id],
+                project_id="p",
+            )
+            ctx = VerificationContextCompiler().compile(graph, chain)
+            self.assertEqual(ctx.waf.matching_rule_ids, ())
+            self.assertFalse(ctx.waf.rules[0].covers_target_vuln)
+
+        # Genuine attack-rce rule matches both CODE_EXEC and CMD_INJECTION
+        graph.upsert_edge(_edge("waf-1", "rule-real-rce", RelationType.HAS_RULE))
+        ctx_exec = VerificationContextCompiler().compile(
+            graph,
+            AttackChain(
+                chain_id="c-real-exec",
+                target_node_id="sink-code_exec",
+                anchor_node_id="sink-code_exec",
+                path_node_ids=["ep-1", "sink-code_exec"],
+                project_id="p",
+            ),
+        )
+        self.assertEqual(ctx_exec.waf.matching_rule_ids, ("932100",))
+
+    def test_edr_profile_distinguishes_off_and_unconfigured_online_agents(self) -> None:
+        # Case 1: Online agent with policy_mode="off" -> "off" (not "detect_only")
+        graph_off = SecurityGraph()
+        graph_off.upsert_node(
+            _node("sink-1", NodeType.CODE_SINK, ControlLayer.CODE, "os.system", attributes={"vuln_type": "CMD_INJECTION"})
+        )
+        graph_off.upsert_node(_node("ctr-1", NodeType.CONTAINER, ControlLayer.HOST, "app"))
+        graph_off.upsert_node(
+            _node("edr-1", NodeType.EDR_AGENT, ControlLayer.EDR, "agent", attributes={"agent_status": "online"})
+        )
+        graph_off.upsert_node(
+            _node("pol-off", NodeType.EDR_POLICY, ControlLayer.EDR, "pol-off", attributes={"policy_mode": "off"})
+        )
+        graph_off.upsert_edge(_edge("sink-1", "ctr-1", RelationType.DEPLOYED_ON))
+        graph_off.upsert_edge(_edge("ctr-1", "edr-1", RelationType.MONITORED_BY))
+        graph_off.upsert_edge(_edge("edr-1", "pol-off", RelationType.DETECTED_BY))
+
+        ctx_off = VerificationContextCompiler().compile(
+            graph_off,
+            AttackChain(
+                chain_id="c-edr-off",
+                target_node_id="sink-1",
+                anchor_node_id="sink-1",
+                path_node_ids=["sink-1"],
+                project_id="p",
+            ),
+        )
+        self.assertEqual(ctx_off.edr.enforcement_mode, "off")
+        self.assertEqual(ctx_off.edr.online_agent_ids, ("edr-1",))
+
+        # Case 2: Online agent with no EDR_POLICY attached -> "unconfigured"
+        graph_unconf = SecurityGraph()
+        graph_unconf.upsert_node(
+            _node("sink-1", NodeType.CODE_SINK, ControlLayer.CODE, "os.system", attributes={"vuln_type": "CMD_INJECTION"})
+        )
+        graph_unconf.upsert_node(_node("ctr-1", NodeType.CONTAINER, ControlLayer.HOST, "app"))
+        graph_unconf.upsert_node(
+            _node("edr-1", NodeType.EDR_AGENT, ControlLayer.EDR, "agent", attributes={"agent_status": "online"})
+        )
+        graph_unconf.upsert_edge(_edge("sink-1", "ctr-1", RelationType.DEPLOYED_ON))
+        graph_unconf.upsert_edge(_edge("ctr-1", "edr-1", RelationType.MONITORED_BY))
+
+        ctx_unconf = VerificationContextCompiler().compile(
+            graph_unconf,
+            AttackChain(
+                chain_id="c-edr-unconf",
+                target_node_id="sink-1",
+                anchor_node_id="sink-1",
+                path_node_ids=["sink-1"],
+                project_id="p",
+            ),
+        )
+        self.assertEqual(ctx_unconf.edr.enforcement_mode, "unconfigured")
+        self.assertEqual(ctx_unconf.edr.policy_ids, ())
+
+    def test_ingress_prefix_boundary_rejects_sibling_prefix(self) -> None:
+        graph = SecurityGraph()
+        graph.upsert_node(
+            _node(
+                "ing-api",
+                NodeType.INGRESS_ROUTE,
+                ControlLayer.CLOUD,
+                "/api",
+                attributes={"path_prefix": "/api"},
+            )
+        )
+        graph.upsert_node(
+            _node(
+                "ep-sibling",
+                NodeType.CODE_ENDPOINT,
+                ControlLayer.CODE,
+                "GET /api-v2/orders",
+                attributes={"path": "/api-v2/orders", "method": "GET"},
+            )
+        )
+        graph.upsert_node(
+            _node(
+                "ep-child",
+                NodeType.CODE_ENDPOINT,
+                ControlLayer.CODE,
+                "GET /api/orders",
+                attributes={"path": "/api/orders", "method": "GET"},
+            )
+        )
+        graph.upsert_node(
+            _node("sink-1", NodeType.CODE_SINK, ControlLayer.CODE, "q", attributes={"vuln_type": "SQLi"})
+        )
+
+        sibling_ctx = VerificationContextCompiler().compile(
+            graph,
+            AttackChain(
+                chain_id="c-sibling",
+                target_node_id="sink-1",
+                anchor_node_id="sink-1",
+                path_node_ids=["ing-api", "ep-sibling", "sink-1"],
+                project_id="p",
+            ),
+        )
+        self.assertIn("ingress_prefix_mismatch", sibling_ctx.warnings)
+
+        child_ctx = VerificationContextCompiler().compile(
+            graph,
+            AttackChain(
+                chain_id="c-child",
+                target_node_id="sink-1",
+                anchor_node_id="sink-1",
+                path_node_ids=["ing-api", "ep-child", "sink-1"],
+                project_id="p",
+            ),
+        )
+        self.assertNotIn("ingress_prefix_mismatch", child_ctx.warnings)
+
+    def test_sink_criteria_strictly_uses_controlled_vuln_vocabulary(self) -> None:
+        graph = SecurityGraph()
+        graph.upsert_node(
+            _node(
+                "ep-1",
+                NodeType.CODE_ENDPOINT,
+                ControlLayer.CODE,
+                "POST /custom",
+                attributes={"path": "/custom", "method": "POST"},
+            )
+        )
+        graph.upsert_node(
+            _node(
+                "sink-custom",
+                NodeType.CODE_SINK,
+                ControlLayer.CODE,
+                "custom_sink",
+                attributes={"vuln_type": "custom_business_logic"},
+            )
+        )
+        graph.upsert_node(
+            _node(
+                "sink-cmdi",
+                NodeType.CODE_SINK,
+                ControlLayer.CODE,
+                "exec_helper",
+                attributes={"vuln_type": "CMDi"},
+            )
+        )
+
+        custom_ctx = VerificationContextCompiler().compile(
+            graph,
+            AttackChain(
+                chain_id="c-custom",
+                target_node_id="sink-custom",
+                anchor_node_id="sink-custom",
+                path_node_ids=["ep-1", "sink-custom"],
+                project_id="p",
+            ),
+        )
+        self.assertEqual(custom_ctx.sink.vuln_type, "UNKNOWN")
+        self.assertEqual(custom_ctx.sink.vuln_type_raw, "custom_business_logic")
+
+        missing_sink_ctx = VerificationContextCompiler().compile(
+            graph,
+            AttackChain(
+                chain_id="c-missing",
+                target_node_id="sink-does-not-exist",
+                anchor_node_id="sink-does-not-exist",
+                path_node_ids=["ep-1"],
+                exploit_hypothesis=ExploitHypothesis(
+                    vuln_type="unrecognized_vendor_class",
+                    vector="HTTP POST /custom",
+                    entry_point="/custom",
+                ),
+                project_id="p",
+            ),
+        )
+        self.assertEqual(missing_sink_ctx.sink.vuln_type, "UNKNOWN")
+        self.assertEqual(missing_sink_ctx.sink.vuln_type_raw, "unrecognized_vendor_class")
+
+        cmdi_ctx = VerificationContextCompiler().compile(
+            graph,
+            AttackChain(
+                chain_id="c-cmdi",
+                target_node_id="sink-cmdi",
+                anchor_node_id="sink-cmdi",
+                path_node_ids=["ep-1", "sink-cmdi"],
+                project_id="p",
+            ),
+        )
+        self.assertEqual(cmdi_ctx.sink.vuln_type, "CMD_INJECTION")
+        self.assertEqual(cmdi_ctx.sink.vuln_type_raw, "CMDi")
+
 
 if __name__ == "__main__":
     unittest.main()
