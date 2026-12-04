@@ -1,6 +1,6 @@
 # 下一步迭代规划（Sprint 路线图 — 战略重构版）
 
-> 当前基线：`main` @ `50b7048`（2026-12-03，PR #14 已 squash 合入，CI + Security 9/9 全绿；原策略重构起点为 `4c54ca9`）
+> 当前基线：`main` @ `379e92a`（2026-12-04，PR #26 已合入；沙箱方向另见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)，本文 §4.2 已被其收敛替代；原策略重构起点为 `4c54ca9`）
 > 上游依据：[docs/RETROSPECTIVE.md](RETROSPECTIVE.md)（阶段复盘）及靶场成本 / Neo4j ROI / 量化评测 / 上下文对齐四项战略评估
 > 真源分工：本文档为路线图与架构取舍真源；日常实时进度与任务状态看板见 [docs/TASKS.md](TASKS.md)（对齐 GitHub Issue `#8`–`#11`）。
 
@@ -158,6 +158,10 @@ python3 -m pip install --user --break-system-packages \
 
 ### 4.2 M3-B — 运行时仿真沙箱（Runtime Emulation Sandbox，`SB-1..SB-6`）
 
+> **⚠️ 已被 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) 收敛替代（2026-12-04）**：本节 `SB-1`..`SB-6` 保留为历史立项依据，
+> 实际执行以 SANDBOX_PLAN 的 `S0`..`S5`（里程碑 `SB-A`/`SB-B`/`SB-C`）为准。差异：新增 **L1 契约靶标（零 Docker）**
+> 与**结论强度分层**、**trivy 移出 CI**，并新增**真实实验对接约束**（SANDBOX_PLAN §11）。逐项映射见 SANDBOX_PLAN §9。
+
 > 目标：把当前「纸面」的全栈双容器编排（`generate_sandbox_compose` 仅渲染 YAML 字符串、无执行器）落地为一个**自包含、确定性、可进 CI 的运行时仿真环境**，实证三类门控：**运行时环境配置检查**、**系统漏洞分析**、**WAF 规则分析**，并首次将 **EDR 静默（`EDR_EVASION`）从静态快照推断升级为沙箱实测证据**。
 > 定位：与 `S3-5`（参数化探针合成）互补——S3-5 解决「探针怎么来」，本节解决「探针打到哪里、打完看什么」。不触碰已冻结的 `lab/` 模板体系。
 
@@ -211,7 +215,7 @@ sandbox-net (internal)
 | **M1 门禁与遥测** | S1 | `#8` | `v0.3.0` | `✅ 6/6 (100%)` | 核心包覆盖率与 `mypy --strict` 门禁生效；`lab/waf.py` 补测；细粒度 Token/耗时/探测遥测上线；版本号对齐 |
 | **M2 评测与精准清偿** | S2 | `#9` | `v0.3.1` | `✅ 6/6 (100%)` | 20 案例评测集、正交遥测口径、stdlib 日志、`docs/BENCHMARK.md` 与 `aligner.align` / `collaboration.run` rank F 清零全部完成，评测零退化 |
 | **M3-A 上下文精确对齐** | S3 (主线) | `#10` | `v0.4.0-rc1` | `📋 0/6 (0%)` | `VerificationContextCompiler` + Pre-flight 校验 + 参数化探针上线；在 ≥2 个 LLM 模型上跑赢 M2 基线指标 |
-| **M3-B 运行时仿真沙箱** | S3 (增补) | `#10` | `v0.4.0` | `📋 0/6 (0%)` | 运行时仿真沙箱（SB-1~SB-5，含 EDR 静默实测）交付，CI Mock 档绿灯（SB-6 延后） |
+| **M3-B 运行时仿真沙箱** | S3 (增补) | `#10` | `v0.4.0` | `📋 0/6 (0%)` | 按 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) 的 `SB-A`/`SB-B`/`SB-C` 交付：L1 契约靶标（零 Docker）+ L2 真实最小闭环 + EDR 静默实测 + 结论强度分层；真实实验对接约束（G1–G6）满足，`SB-6` 延后 |
 | **M4 Agent 入口闭环** | S4 | `#11` | `v0.5.0` | `📋 0/4 (0%)` | `gaps --json` + `discover` + `mcp` + `SKILL.md` 齐备，外部 Agent 闭环与证据护栏负测通过 |
 
 ---
@@ -244,6 +248,6 @@ sandbox-net (internal)
 1. **M2 收官 & `v0.3.1`**：合入 `S2-5`（PR `#17`）并关闭 GitHub Issue `#9`，启动 Sprint 3 M3-A 主线；
 2. **`S3-1`（`🔜 Next`）**：在 `src/wallfacer/service/pipeline.py` 修复 `collaborate()` 配置根断层，传入合并后的 `resolve_workspace_config_roots(ws)`；
 3. **`S3-2`（`📋 Planned`）**：设计并实现零 LLM Token 的确定性 `VerificationContextCompiler`（`src/wallfacer/deduction/context_compiler.py`），打通 Stage 3/4 上下文约束对齐；
-4. **`S3-3`..`S3-6`（`📋 Planned`）**：完成首轮注入、Pre-flight 拦截、参数化探针与 ≥2 模型评测闭环（达成 **M3-A** 出口），再启动 **M3-B**（`SB-1`..`SB-5`）。
+4. **`S3-3`..`S3-6`（`📋 Planned`）**：完成首轮注入、Pre-flight 拦截、参数化探针与 ≥2 模型评测闭环（达成 **M3-A** 出口），再启动 **M3-B**——按 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) 的 `SB-A`（与 M3-A 并行）→ `SB-B` → `SB-C` 推进。
 
 > 完整实时状态与逐项依赖追踪请随时查看 [docs/TASKS.md](TASKS.md)。
