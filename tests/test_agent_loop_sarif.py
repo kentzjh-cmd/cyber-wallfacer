@@ -65,7 +65,7 @@ class AgentLoopSarifAndAuditTests(unittest.TestCase):
                                 "stage": "waf_bypass",
                                 "hypothesis": {
                                     "vuln_type": "SQLi",
-                                    "entry_point": "/api/v1/orders",
+                                    "entry_point": "/api/v1/orders/export",
                                     "minimal_payload": "{\"id\":\"1\\u0027 OR 1=1--\"}",
                                 },
                                 "rationale": "Test Unicode bypass against Rule 942100",

@@ -270,6 +270,7 @@ class WorkspacePipelineService:
                         "waf_triggered": report.telemetry.waf_triggered,
                         "wasted_probes": report.telemetry.wasted_probes,
                         "unexecuted_probes": report.telemetry.unexecuted_probes,
+                        "preflight_rejections": report.telemetry.preflight_rejections,
                         "total_tokens": report.telemetry.total_tokens,
                         "elapsed_ms": report.telemetry.elapsed_ms,
                     },

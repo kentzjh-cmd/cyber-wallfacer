@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
+from urllib.parse import urlsplit
 
 from wallfacer.agentcore import (
     AgentGuardrailError,
@@ -37,6 +40,8 @@ from wallfacer.models import (
     ExploitHypothesis,
     GateVerdict,
     KillChainStage,
+    ObservationOutcome,
+    VerificationContext,
     VerificationLevel,
     VerificationTask,
     VerificationTaskKind,
@@ -122,6 +127,309 @@ class CollaborationBlackboardProtocol(Protocol):
         """Attempt to reserve an expansion slot for ``anchor_node_id``."""
         ...
 
+    def get_verification_context(self, chain_id: str) -> VerificationContext | None:
+        """Return pre-compiled ``VerificationContext`` for ``chain_id``, if registered."""
+        ...
+
+    def get_gate_observations(
+        self, chain_id: str, gate_id: str
+    ) -> tuple[ExecutionObservation, ...]:
+        """Return chronological ExecutionObservations recorded for ``(chain_id, gate_id)``."""
+        ...
+
+    def record_preflight_rejection(
+        self, chain_id: str, gate_id: str, reason_code: str, message: str
+    ) -> None:
+        """Record a pre-flight validation rejection for telemetry reporting."""
+        ...
+
+
+_HTTP_VERB_RE = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b", re.IGNORECASE)
+_HTTP_VERBS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
+_CARRIER_FINGERPRINT_KEYS = frozenset(
+    {"carrier", "param", "parameter", "header", "headers", "body", "content_type"}
+)
+
+
+def _normalize_request_path(raw: str) -> str:
+    text = raw.strip()
+    if not text:
+        return ""
+    parsed_path = urlsplit(text).path.strip()
+    if not parsed_path:
+        return "/"
+    collapsed = re.sub(r"/{2,}", "/", parsed_path)
+    if not collapsed.startswith("/"):
+        collapsed = "/" + collapsed
+    if len(collapsed) > 1:
+        collapsed = collapsed.rstrip("/")
+    return collapsed
+
+
+def _is_route_param_segment(segment: str) -> bool:
+    return (
+        segment == "*"
+        or segment.startswith(":")
+        or (segment.startswith("<") and segment.endswith(">"))
+        or (segment.startswith("{") and segment.endswith("}"))
+    )
+
+
+def _path_matches_template(requested_path: str, template_path: str) -> bool:
+    req = _normalize_request_path(requested_path)
+    tpl = _normalize_request_path(template_path)
+    if not req or not tpl or req == tpl:
+        return True
+    req_parts = [part for part in req.split("/") if part]
+    tpl_parts = [part for part in tpl.split("/") if part]
+    for idx, tpl_seg in enumerate(tpl_parts):
+        if idx == len(tpl_parts) - 1:
+            if tpl_seg == "*":
+                return len(req_parts) >= idx
+            if tpl_seg.startswith("<path:") and tpl_seg.endswith(">"):
+                return len(req_parts) > idx
+    if len(req_parts) != len(tpl_parts):
+        return False
+    return all(
+        _is_route_param_segment(tpl_seg) or req_seg == tpl_seg
+        for req_seg, tpl_seg in zip(req_parts, tpl_parts, strict=True)
+    )
+
+
+def _extract_requested_method(
+    raw_hypothesis: dict[str, Any] | None,
+    probe_overrides: dict[str, Any],
+) -> str | None:
+    raw_method = probe_overrides.get("method") or probe_overrides.get("http_method")
+    if raw_method is None and isinstance(raw_hypothesis, dict):
+        raw_method = raw_hypothesis.get("method") or raw_hypothesis.get("http_method")
+        if raw_method is None and "vector" in raw_hypothesis and raw_hypothesis.get("vector"):
+            match = _HTTP_VERB_RE.search(str(raw_hypothesis["vector"]))
+            if match is not None:
+                raw_method = match.group(1)
+    if raw_method is None:
+        return None
+    normalized = str(raw_method).strip().upper()
+    return normalized if normalized in _HTTP_VERBS else None
+
+
+def _extract_blocked_rule_ids(obs: ExecutionObservation) -> tuple[str, ...]:
+    rules: set[str] = set()
+    if obs.replay_result is not None:
+        for rule_id in obs.replay_result.matched_rule_ids:
+            cleaned = str(rule_id).strip()
+            if cleaned:
+                rules.add(cleaned)
+    raw_rules = obs.runtime_artifacts.get("matched_rule_ids")
+    if isinstance(raw_rules, (list, tuple, set)):
+        for rule_id in raw_rules:
+            cleaned = str(rule_id).strip()
+            if cleaned:
+                rules.add(cleaned)
+    return tuple(sorted(rules))
+
+
+def _request_fingerprint(
+    payload: str,
+    overrides: dict[str, Any],
+    method: str | None,
+    norm_path: str,
+) -> tuple[str, str, str, str, str]:
+    clean_payload = payload.strip()
+    encoding = str(overrides.get("encoding") or "").strip().lower()
+    carrier_subset = {
+        k: overrides[k] for k in sorted(overrides) if k in _CARRIER_FINGERPRINT_KEYS
+    }
+    carrier_key = json.dumps(carrier_subset, sort_keys=True, ensure_ascii=False)
+    return (clean_payload, encoding, method or "", norm_path, carrier_key)
+
+
+def _resolve_prior_method(
+    obs: ExecutionObservation,
+    prior_task: VerificationTask | None,
+    prior_overrides: dict[str, Any],
+) -> str | None:
+    raw_method = (
+        prior_overrides.get("method")
+        or prior_overrides.get("http_method")
+        or obs.runtime_artifacts.get("method")
+    )
+    if raw_method is not None:
+        normalized = str(raw_method).strip().upper()
+        if normalized in _HTTP_VERBS:
+            return normalized
+    if prior_task is not None and prior_task.hypothesis is not None and prior_task.hypothesis.vector:
+        match = _HTTP_VERB_RE.search(prior_task.hypothesis.vector)
+        if match is not None:
+            return match.group(1).upper()
+    return None
+
+
+def validate_dispatch_preflight(
+    chain: AttackChain,
+    gate_id: str,
+    kind: VerificationTaskKind,
+    context: VerificationContext | None,
+    hypothesis: ExploitHypothesis | None,
+    raw_hypothesis: dict[str, Any] | None,
+    probe_overrides: dict[str, Any],
+    prior_observations: Sequence[ExecutionObservation],
+    get_task_fn: Callable[[str], VerificationTask | None],
+) -> dict[str, Any] | None:
+    """Reject only deterministic route, method, or duplicate-rule-block conflicts pre-enqueue."""
+    if kind == VerificationTaskKind.CLOSURE_REGRESSION:
+        return None
+
+    raw_override_path = (
+        probe_overrides.get("entry_point")
+        or probe_overrides.get("path")
+        or probe_overrides.get("url")
+    )
+    raw_hyp_path = raw_hypothesis.get("entry_point") if isinstance(raw_hypothesis, dict) else None
+    base_hyp_path = chain.exploit_hypothesis.entry_point if chain.exploit_hypothesis is not None else None
+    requested_path_raw = raw_override_path or raw_hyp_path or base_hyp_path
+    norm_req_path = _normalize_request_path(str(requested_path_raw)) if requested_path_raw else ""
+
+    if (
+        context is not None
+        and context.entry.endpoint_node_id is not None
+        and context.entry.external_path
+        and norm_req_path
+        and not _path_matches_template(norm_req_path, context.entry.external_path)
+    ):
+        backend_path = context.entry.backend_path
+        external_path = context.entry.external_path
+        if (
+            backend_path
+            and backend_path != external_path
+            and _path_matches_template(norm_req_path, backend_path)
+        ):
+            reason = (
+                f"Requested entry_point '{norm_req_path}' matches unrewritten backend path "
+                f"'{backend_path}', but ingress exposes '{external_path}'."
+            )
+        else:
+            reason = (
+                f"Requested entry_point '{norm_req_path}' does not match aligned external route "
+                f"'{external_path}'."
+            )
+        return {
+            "accepted": False,
+            "preflight_rejected": True,
+            "status": "rejected",
+            "chain_id": chain.chain_id,
+            "gate_id": gate_id,
+            "reason_code": "route_mismatch",
+            "reason": reason,
+            "expected": {
+                "external_path": external_path,
+                "backend_path": backend_path,
+                "requested_path": norm_req_path,
+                "allowed_methods": list(context.entry.allowed_methods),
+            },
+        }
+
+    requested_method = _extract_requested_method(raw_hypothesis, probe_overrides)
+    if (
+        context is not None
+        and context.entry.allowed_methods
+        and requested_method is not None
+    ):
+        allowed_set = {m.upper() for m in context.entry.allowed_methods}
+        if requested_method not in allowed_set:
+            return {
+                "accepted": False,
+                "preflight_rejected": True,
+                "status": "rejected",
+                "chain_id": chain.chain_id,
+                "gate_id": gate_id,
+                "reason_code": "method_not_allowed",
+                "reason": (
+                    f"HTTP method '{requested_method}' is not allowed on route "
+                    f"'{context.entry.external_path}'; expected one of "
+                    f"{list(context.entry.allowed_methods)}."
+                ),
+                "expected": {
+                    "allowed_methods": list(context.entry.allowed_methods),
+                    "requested_method": requested_method,
+                    "external_path": context.entry.external_path,
+                },
+            }
+
+    cand_payload = (
+        str(probe_overrides["payload"])
+        if "payload" in probe_overrides
+        else (hypothesis.minimal_payload if hypothesis is not None else "")
+    )
+    if cand_payload.strip():
+        cand_method = requested_method
+        if cand_method is None and hypothesis is not None and hypothesis.vector:
+            match = _HTTP_VERB_RE.search(hypothesis.vector)
+            if match is not None:
+                cand_method = match.group(1).upper()
+        cand_fp = _request_fingerprint(cand_payload, probe_overrides, cand_method, norm_req_path)
+        for obs in prior_observations:
+            if obs.outcome != ObservationOutcome.BLOCKED:
+                continue
+            blocked_rules = _extract_blocked_rule_ids(obs)
+            if not blocked_rules:
+                continue
+            prior_task = get_task_fn(obs.task_id)
+            prior_overrides = dict(prior_task.probe_overrides) if prior_task is not None else {}
+            raw_prior_payload = (
+                obs.runtime_artifacts.get("payload_tested")
+                or prior_overrides.get("payload")
+                or (
+                    prior_task.hypothesis.minimal_payload
+                    if prior_task is not None and prior_task.hypothesis is not None
+                    else ""
+                )
+            )
+            prior_payload = str(raw_prior_payload or "")
+            if not prior_payload.strip():
+                continue
+            prior_method = _resolve_prior_method(obs, prior_task, prior_overrides)
+            prior_path_raw = (
+                obs.runtime_artifacts.get("entry_point")
+                or prior_overrides.get("entry_point")
+                or prior_overrides.get("path")
+                or (
+                    prior_task.hypothesis.entry_point
+                    if prior_task is not None and prior_task.hypothesis is not None
+                    else ""
+                )
+            )
+            prior_norm_path = (
+                _normalize_request_path(str(prior_path_raw)) if prior_path_raw else ""
+            )
+            prior_fp = _request_fingerprint(
+                prior_payload, prior_overrides, prior_method, prior_norm_path
+            )
+            if cand_fp == prior_fp:
+                return {
+                    "accepted": False,
+                    "preflight_rejected": True,
+                    "status": "rejected",
+                    "chain_id": chain.chain_id,
+                    "gate_id": gate_id,
+                    "reason_code": "duplicate_blocked_payload",
+                    "reason": (
+                        f"Equivalent probe was already blocked in round {obs.round_index} "
+                        f"by WAF rule(s) {list(blocked_rules)}; mutate encoding/carrier or confirm the block."
+                    ),
+                    "expected": {
+                        "blocked_rule_ids": list(blocked_rules),
+                        "previous_task_id": obs.task_id,
+                        "previous_round_index": obs.round_index,
+                        "suggestion": (
+                            "Mutate payload encoding/transform/carrier or confirm the block via "
+                            "record_verified_gate_verdict."
+                        ),
+                    },
+                }
+
+    return None
+
 
 def _merge_hypothesis(
     base: ExploitHypothesis | None,
@@ -159,8 +467,8 @@ class DispatchVerificationTaskTool:
 
     name = "dispatch_verification_task"
     description = (
-        "Dispatch a VerificationTask with a refined ExploitHypothesis to the isolated "
-        "VerificationExecutorAgent via the shared blackboard."
+        "Validate probe constraints pre-flight against VerificationContext and dispatch a "
+        "VerificationTask with a refined ExploitHypothesis to VerificationExecutorAgent."
     )
     input_schema: dict[str, Any] = {
         "type": "object",
@@ -217,7 +525,8 @@ class DispatchVerificationTaskTool:
 
         priority_raw = args.get("priority")
         priority = int(priority_raw) if priority_raw is not None else None
-        hypothesis = _merge_hypothesis(chain.exploit_hypothesis, args.get("hypothesis"), self._redactor)
+        raw_hypothesis = args.get("hypothesis")
+        hypothesis = _merge_hypothesis(chain.exploit_hypothesis, raw_hypothesis, self._redactor)
         rationale = self._redactor.redact_text(str(args.get("rationale") or "").strip())
         probe_overrides_raw = args.get("probe_overrides")
         if probe_overrides_raw is not None and not isinstance(probe_overrides_raw, dict):
@@ -227,6 +536,28 @@ class DispatchVerificationTaskTool:
             if isinstance(probe_overrides_raw, dict)
             else {}
         )
+
+        context = self._blackboard.get_verification_context(chain_id)
+        prior_obs = self._blackboard.get_gate_observations(chain_id, gate_id)
+        rejection = validate_dispatch_preflight(
+            chain=chain,
+            gate_id=gate_id,
+            kind=kind,
+            context=context,
+            hypothesis=hypothesis,
+            raw_hypothesis=raw_hypothesis if isinstance(raw_hypothesis, dict) else None,
+            probe_overrides=probe_overrides,
+            prior_observations=prior_obs,
+            get_task_fn=self._blackboard.get_task,
+        )
+        if rejection is not None:
+            self._blackboard.record_preflight_rejection(
+                chain_id=chain_id,
+                gate_id=gate_id,
+                reason_code=str(rejection["reason_code"]),
+                message=str(rejection["reason"]),
+            )
+            return self._redactor.redact_mapping(rejection)
 
         task = self._blackboard.enqueue_task(
             chain_id=chain_id,
@@ -239,6 +570,8 @@ class DispatchVerificationTaskTool:
             probe_overrides=probe_overrides,
         )
         return {
+            "accepted": True,
+            "preflight_rejected": False,
             "task_id": task.task_id,
             "chain_id": task.chain_id,
             "gate_id": task.gate_id,
@@ -477,11 +810,13 @@ class ExpandChainAnchorTool:
             registered = self._blackboard.register_chain(chain)
             if not existed:
                 new_chain_ids.append(registered.chain_id)
+            ctx = self._blackboard.get_verification_context(registered.chain_id)
             serialized.append(
                 {
                     "chain_id": registered.chain_id,
                     "status": registered.status.value,
                     "path_node_ids": list(registered.path_node_ids),
+                    "verification_context": ctx.to_dict() if ctx is not None else None,
                     "gates": [
                         {
                             "gate_id": g.gate_id,
@@ -565,4 +900,5 @@ __all__ = [
     "ExpandChainAnchorTool",
     "RecordVerifiedGateVerdictTool",
     "build_strategist_tools",
+    "validate_dispatch_preflight",
 ]

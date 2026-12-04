@@ -306,7 +306,7 @@ class AsyncCollaborationTests(unittest.TestCase):
                                 "stage": "waf_bypass",
                                 "hypothesis": {
                                     "vuln_type": "SQLi",
-                                    "entry_point": "/api/v1/orders",
+                                    "entry_point": "/api/v1/orders/export",
                                     "minimal_payload": "{\"id\":\"1' OR 1=1--\"}",
                                 },
                                 "rationale": "Baseline plain SQLi probe",
@@ -340,7 +340,7 @@ class AsyncCollaborationTests(unittest.TestCase):
                                 "stage": "waf_bypass",
                                 "hypothesis": {
                                     "vuln_type": "SQLi",
-                                    "entry_point": "/api/v1/orders",
+                                    "entry_point": "/api/v1/orders/export",
                                     "minimal_payload": "{\"id\":\"1\\u0027 OR 1=1--\"}",
                                 },
                                 "rationale": "Rule 942100 lacks jsDecode/utf8toUnicode normalization",
@@ -894,7 +894,7 @@ class AsyncCollaborationTests(unittest.TestCase):
                                 "stage": "waf_bypass",
                                 "hypothesis": {
                                     "vuln_type": "SQLi",
-                                    "entry_point": "/api/v1/orders",
+                                    "entry_point": "/api/v1/orders/export",
                                     "minimal_payload": '{"id":"1\' OR 1=1--"}',
                                 },
                             },
@@ -915,7 +915,7 @@ class AsyncCollaborationTests(unittest.TestCase):
                                 "stage": "waf_bypass",
                                 "hypothesis": {
                                     "vuln_type": "SQLi",
-                                    "entry_point": "/api/v1/orders",
+                                    "entry_point": "/api/v1/orders/export",
                                     "minimal_payload": bypass_payload,
                                 },
                             },

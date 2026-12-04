@@ -27,6 +27,7 @@ from wallfacer.agentcore import (
     enforce_verdict_evidence,
 )
 from wallfacer.closure import MinimalCostClosurePlanner
+from wallfacer.deduction.context_compiler import VerificationContextCompiler
 from wallfacer.deduction.engine import WallbreakerDeductionEngine
 from wallfacer.graph import GraphStore
 from wallfacer.models import (
@@ -43,6 +44,7 @@ from wallfacer.models import (
     ObservationOutcome,
     ProofOfClosureResult,
     RemediationOption,
+    VerificationContext,
     VerificationLevel,
     VerificationTask,
     VerificationTaskKind,
@@ -68,8 +70,14 @@ _STRATEGIST_SYSTEM_PROMPT = (
     "You are Cyber Wallfacer's Threat Strategist Agent (威胁分析与推演规划 Agent). "
     "You have read-only white-box visibility over the security graph, source code, and WAF/config rules, "
     "but you CANNOT execute sandbox probes directly. "
+    "Each chain and observation payload includes a pre-compiled verification_context describing "
+    "entry.external_path, entry.allowed_methods, entry.parameter_hints, entry.auth_required, waf, edr, and sink. "
+    "Honor verification_context.entry (especially external_path and allowed_methods) and avoid re-sending a payload "
+    "already blocked by the same WAF rule. "
     "To verify any gate or test a payload, call dispatch_verification_task so the isolated "
     "VerificationExecutorAgent executes it inside the internal sandbox and returns an ExecutionObservation. "
+    "If dispatch_verification_task returns preflight_rejected=true, adjust your probe according to its structured "
+    "constraints instead of repeating the rejected call unchanged. "
     "When a BLOCKED observation returns matched_rule_ids or http_status, inspect the matched WAF rule "
     "(inspect_waf_rules) and source context (read_code_context) to either dispatch a refined hypothesis "
     "for the next round OR confirm the block via record_verified_gate_verdict (which cancels lower-priority "
@@ -154,11 +162,15 @@ class CollaborationBlackboard:
         budget: CollaborationBudget | None = None,
         redactor: Redactor | None = None,
         max_expanded_anchors: int = 8,
+        context_compiler: VerificationContextCompiler | None = None,
     ) -> None:
         self._store = store
         self._project_id = project_id
         self._budget = budget if budget is not None else CollaborationBudget()
         self._redactor: Redactor = redactor if redactor is not None else RegexRedactor()
+        self._context_compiler = (
+            context_compiler if context_compiler is not None else VerificationContextCompiler()
+        )
         self._lock = threading.RLock()
         self.chains: dict[str, AttackChain] = {}
         self.tasks: dict[str, VerificationTask] = {}
@@ -169,6 +181,8 @@ class CollaborationBlackboard:
         self.observations: list[ExecutionObservation] = []
         self._obs_by_gate: dict[tuple[str, str], list[ExecutionObservation]] = {}
         self._gate_versions: dict[tuple[str, str], int] = {}
+        self._contexts: dict[str, VerificationContext] = {}
+        self._preflight_rejections: list[dict[str, Any]] = []
         self._closure_proofs: list[ProofOfClosureResult] = []
         self.rounds_by_gate: dict[tuple[str, str], int] = {}
         self.consecutive_inconclusive: dict[tuple[str, str], int] = {}
@@ -194,6 +208,7 @@ class CollaborationBlackboard:
         with self._lock:
             stored = _clone_chain(chain)
             self.chains[chain.chain_id] = stored
+            self._contexts.pop(chain.chain_id, None)
             return _clone_chain(stored)
 
     def get_chain(self, chain_id: str) -> AttackChain | None:
@@ -201,6 +216,47 @@ class CollaborationBlackboard:
         with self._lock:
             chain = self.chains.get(chain_id)
             return _clone_chain(chain) if chain is not None else None
+
+    def get_verification_context(self, chain_id: str) -> VerificationContext | None:
+        """Return cached or freshly compiled ``VerificationContext`` for ``chain_id``."""
+        with self._lock:
+            cached = self._contexts.get(chain_id)
+            if cached is not None:
+                return cached
+            chain = self.chains.get(chain_id)
+            if chain is None:
+                return None
+            compiled = self._context_compiler.compile(
+                self._store, chain, project_id=self._project_id
+            )
+            self._contexts[chain_id] = compiled
+            return compiled
+
+    def get_gate_observations(
+        self, chain_id: str, gate_id: str
+    ) -> tuple[ExecutionObservation, ...]:
+        """Return chronological ExecutionObservations recorded for ``(chain_id, gate_id)``."""
+        with self._lock:
+            return tuple(self._obs_by_gate.get((chain_id, gate_id), ()))
+
+    def record_preflight_rejection(
+        self, chain_id: str, gate_id: str, reason_code: str, message: str
+    ) -> None:
+        """Record a pre-flight validation rejection for audit telemetry."""
+        with self._lock:
+            self._preflight_rejections.append(
+                {
+                    "chain_id": chain_id,
+                    "gate_id": gate_id,
+                    "reason_code": reason_code,
+                    "message": self._redactor.redact_text(message),
+                }
+            )
+
+    def snapshot_preflight_rejections(self) -> tuple[dict[str, Any], ...]:
+        """Return recorded pre-flight rejections in chronological order."""
+        with self._lock:
+            return tuple(dict(item) for item in self._preflight_rejections)
 
     def get_task(self, task_id: str) -> VerificationTask | None:
         """Return the tracked VerificationTask for ``task_id``, if any."""
@@ -547,6 +603,7 @@ class CollaborationBlackboard:
             if incoming_gate.verification_level == VerificationLevel.SANDBOX_CONFIRMED:
                 chain.verification_level = VerificationLevel.SANDBOX_CONFIRMED
             chain.refresh_status()
+            self._contexts.pop(chain_id, None)
             gate_key = (chain_id, incoming_gate.gate_id)
             self._gate_versions[gate_key] = self._gate_versions.get(gate_key, 0) + 1
             if save_to_store:
@@ -917,6 +974,14 @@ class ThreatStrategistAgent:
             for idx in range(0, len(ordered), self.max_chains_per_batch)
         ]
 
+    def _resolve_verification_context(self, chain: AttackChain) -> VerificationContext:
+        ctx = self.blackboard.get_verification_context(chain.chain_id)
+        if ctx is not None:
+            return ctx
+        return VerificationContextCompiler().compile(
+            self.blackboard.store, chain, project_id=self.blackboard.project_id
+        )
+
     def plan_initial(self, chains: Sequence[AttackChain]) -> AgentRunResult:
         """Analyze uncertain chains and dispatch initial P1->P3 verification tasks."""
         payload = {
@@ -926,11 +991,18 @@ class ThreatStrategistAgent:
                 "max_rounds_per_gate": self.blackboard.budget.max_rounds_per_gate,
                 "max_total_tasks": self.blackboard.budget.max_total_tasks,
             },
-            "chains": [self._summarize_chain(c) for c in chains],
+            "chains": [
+                self._summarize_chain(
+                    c, verification_context=self._resolve_verification_context(c)
+                )
+                for c in chains
+            ],
         }
         prompt = (
-            "Analyze these uncertain AttackChains (and/or inspect graph anchors via query_graph / "
-            "expand_chain_anchor) and dispatch Round-1 VerificationTasks via dispatch_verification_task:\n"
+            "Analyze these uncertain AttackChains (using each chain's pre-compiled verification_context "
+            "for exact external_path, allowed_methods, parameter_hints, WAF rules, EDR posture, and sink criteria; "
+            "and/or inspect graph anchors via query_graph / expand_chain_anchor) and dispatch Round-1 "
+            "VerificationTasks via dispatch_verification_task:\n"
             + json.dumps(self.redactor.redact_mapping(payload), ensure_ascii=False)
         )
         return self._harness.run(_STRATEGIST_SYSTEM_PROMPT, prompt)
@@ -940,8 +1012,13 @@ class ThreatStrategistAgent:
     ) -> AgentRunResult:
         """Inspect sandbox observations and refine hypotheses, expand pivots, or finalize blocks."""
         serialized_obs = []
+        verification_contexts: dict[str, dict[str, Any]] = {}
         for obs in observations:
             chain = self.blackboard.get_chain(obs.chain_id)
+            if obs.chain_id not in verification_contexts:
+                ctx = self.blackboard.get_verification_context(obs.chain_id)
+                if ctx is not None:
+                    verification_contexts[obs.chain_id] = ctx.to_dict()
             serialized_obs.append(
                 {
                     "task_id": obs.task_id,
@@ -964,10 +1041,12 @@ class ThreatStrategistAgent:
         payload = {
             "phase": "observation_reaction",
             "project_id": self.blackboard.project_id,
+            "verification_contexts": verification_contexts,
             "observations": serialized_obs,
         }
         prompt = (
-            "Review these ExecutionObservations from VerificationExecutorAgent. For BLOCKED WAF probes, "
+            "Review these ExecutionObservations from VerificationExecutorAgent (refer to verification_contexts "
+            "by chain_id for aligned external_path, allowed_methods, and WAF rules). For BLOCKED WAF probes, "
             "inspect the matched rule(s) or code context to either dispatch a refined next-round "
             "VerificationTask OR record_verified_gate_verdict(verdict='blocked', verification_level='sandbox_confirmed'). "
             "For pivot signals, call expand_chain_anchor if new blast-radius paths become reachable:\n"
@@ -976,7 +1055,10 @@ class ThreatStrategistAgent:
         return self._harness.run(_STRATEGIST_SYSTEM_PROMPT, prompt)
 
     @staticmethod
-    def _summarize_chain(chain: AttackChain) -> dict[str, Any]:
+    def _summarize_chain(
+        chain: AttackChain,
+        verification_context: VerificationContext | None = None,
+    ) -> dict[str, Any]:
         return {
             "chain_id": chain.chain_id,
             "target_node_id": chain.target_node_id,
@@ -995,6 +1077,9 @@ class ThreatStrategistAgent:
                 }
                 if chain.exploit_hypothesis
                 else None
+            ),
+            "verification_context": (
+                verification_context.to_dict() if verification_context is not None else None
             ),
             "gates": [
                 {
@@ -1066,12 +1151,14 @@ class CollaborationTelemetry:
     waf_triggered: int = 0
     wasted_probes: int = 0
     unexecuted_probes: int = 0
+    preflight_rejections: int = 0
 
 
 def _compute_collaboration_telemetry(
     elapsed_ms: float,
     agent_runs: dict[str, AgentRunResult],
     observations: Sequence[ExecutionObservation],
+    preflight_rejections: int = 0,
 ) -> CollaborationTelemetry:
     prompt_tokens = sum(r.prompt_tokens for r in agent_runs.values())
     completion_tokens = sum(r.completion_tokens for r in agent_runs.values())
@@ -1121,6 +1208,7 @@ def _compute_collaboration_telemetry(
         waf_triggered=waf_triggered,
         wasted_probes=wasted_probes,
         unexecuted_probes=unexecuted_probes,
+        preflight_rejections=max(0, int(preflight_rejections)),
     )
 
 
@@ -1138,6 +1226,7 @@ class CollaborationReport:
     budget_exhausted_reason: str | None = None
     errors: tuple[str, ...] = ()
     telemetry: CollaborationTelemetry = field(default_factory=CollaborationTelemetry)
+    preflight_rejections: tuple[dict[str, Any], ...] = ()
 
 
 def _resolve_triggered_hypothesis(
@@ -1749,10 +1838,12 @@ class _CoordinatorSession:
 
     def build_report(self) -> CollaborationReport:
         observations = self.blackboard.snapshot_observations()
+        preflight_rejections = self.blackboard.snapshot_preflight_rejections()
         telemetry = _compute_collaboration_telemetry(
             elapsed_ms=(time.perf_counter() - self.run_started) * 1000.0,
             agent_runs=self.agent_runs,
             observations=observations,
+            preflight_rejections=len(preflight_rejections),
         )
         _logger.info(
             "Collaboration loop completed",
@@ -1766,6 +1857,7 @@ class _CoordinatorSession:
                     "waf_triggered": telemetry.waf_triggered,
                     "wasted_probes": telemetry.wasted_probes,
                     "unexecuted_probes": telemetry.unexecuted_probes,
+                    "preflight_rejections": telemetry.preflight_rejections,
                     "total_tokens": telemetry.total_tokens,
                     "elapsed_ms": telemetry.elapsed_ms,
                     "errors": len(self.errors),
@@ -1783,6 +1875,7 @@ class _CoordinatorSession:
             budget_exhausted_reason=self.budget_exhausted_reason,
             errors=tuple(self.errors),
             telemetry=telemetry,
+            preflight_rejections=preflight_rejections,
         )
 
 
