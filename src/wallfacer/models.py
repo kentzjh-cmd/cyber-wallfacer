@@ -563,6 +563,177 @@ class AttackChain:
         return self.status
 
 
+@dataclass(frozen=True, slots=True)
+class IngressRewriteStep:
+    """Single ingress/proxy hop describing path prefix, rewrite, and listener exposure."""
+
+    ingress_node_id: str
+    path_prefix: str
+    rewrite_target: str = ""
+    server_names: tuple[str, ...] = ()
+    listen_ports: tuple[int, ...] = ()
+    upstream_targets: tuple[str, ...] = ()
+    public: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class EntryContract:
+    """Compiled HTTP entry contract across ingress rewrites, endpoint methods, and auth guards."""
+
+    external_path: str
+    backend_path: str
+    allowed_methods: tuple[str, ...] = ()
+    parameter_hints: tuple[str, ...] = ()
+    auth_required: bool = False
+    auth_middlewares: tuple[str, ...] = ()
+    public_exposed: bool = False
+    isolated: bool = False
+    network_cidr: str = ""
+    ingress_hops: tuple[IngressRewriteStep, ...] = ()
+    endpoint_node_id: str | None = None
+    service: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class WafRuleSummary:
+    """Normalized summary of one WAF rule inspected along the ingress/endpoint path."""
+
+    rule_id: str
+    node_id: str
+    action: str = ""
+    variables: str = ""
+    operator: str = ""
+    transforms: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()
+    msg: str = ""
+    covers_target_vuln: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class WafProfile:
+    """Compiled WAF posture and ruleset summary attached to an attack chain."""
+
+    policy_ids: tuple[str, ...] = ()
+    effective_mode: str = "none"
+    rules: tuple[WafRuleSummary, ...] = ()
+    matching_rule_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class EdrProfile:
+    """Compiled EDR agent and enforcement posture reachable from the target workload."""
+
+    agent_ids: tuple[str, ...] = ()
+    online_agent_ids: tuple[str, ...] = ()
+    policy_ids: tuple[str, ...] = ()
+    enforcement_mode: str = "none"
+    covered_tactics: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class SinkCriteria:
+    """Compiled target sink identity, vulnerability class, and verification indicator."""
+
+    sink_node_id: str
+    vuln_type: str
+    vuln_type_raw: str = ""
+    file: str = ""
+    line: int = 0
+    end_line: int = 0
+    name: str = ""
+    detector: str = ""
+    expected_indicator: str = "sink_execution_canary"
+    evidence_locations: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class VerificationContext:
+    """Deterministic pre-compiled verification context for one AttackChain."""
+
+    chain_id: str
+    project_id: str
+    entry: EntryContract
+    waf: WafProfile
+    edr: EdrProfile
+    sink: SinkCriteria
+    open_gate_ids: tuple[str, ...] = ()
+    source_node_ids: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize into a deterministic JSON-compatible mapping."""
+        return {
+            "chain_id": self.chain_id,
+            "project_id": self.project_id,
+            "entry": {
+                "external_path": self.entry.external_path,
+                "backend_path": self.entry.backend_path,
+                "allowed_methods": list(self.entry.allowed_methods),
+                "parameter_hints": list(self.entry.parameter_hints),
+                "auth_required": self.entry.auth_required,
+                "auth_middlewares": list(self.entry.auth_middlewares),
+                "public_exposed": self.entry.public_exposed,
+                "isolated": self.entry.isolated,
+                "network_cidr": self.entry.network_cidr,
+                "endpoint_node_id": self.entry.endpoint_node_id,
+                "service": self.entry.service,
+                "ingress_hops": [
+                    {
+                        "ingress_node_id": hop.ingress_node_id,
+                        "path_prefix": hop.path_prefix,
+                        "rewrite_target": hop.rewrite_target,
+                        "server_names": list(hop.server_names),
+                        "listen_ports": list(hop.listen_ports),
+                        "upstream_targets": list(hop.upstream_targets),
+                        "public": hop.public,
+                    }
+                    for hop in self.entry.ingress_hops
+                ],
+            },
+            "waf": {
+                "policy_ids": list(self.waf.policy_ids),
+                "effective_mode": self.waf.effective_mode,
+                "matching_rule_ids": list(self.waf.matching_rule_ids),
+                "rules": [
+                    {
+                        "rule_id": rule.rule_id,
+                        "node_id": rule.node_id,
+                        "action": rule.action,
+                        "variables": rule.variables,
+                        "operator": rule.operator,
+                        "transforms": list(rule.transforms),
+                        "tags": list(rule.tags),
+                        "msg": rule.msg,
+                        "covers_target_vuln": rule.covers_target_vuln,
+                    }
+                    for rule in self.waf.rules
+                ],
+            },
+            "edr": {
+                "agent_ids": list(self.edr.agent_ids),
+                "online_agent_ids": list(self.edr.online_agent_ids),
+                "policy_ids": list(self.edr.policy_ids),
+                "enforcement_mode": self.edr.enforcement_mode,
+                "covered_tactics": list(self.edr.covered_tactics),
+            },
+            "sink": {
+                "sink_node_id": self.sink.sink_node_id,
+                "vuln_type": self.sink.vuln_type,
+                "vuln_type_raw": self.sink.vuln_type_raw,
+                "file": self.sink.file,
+                "line": self.sink.line,
+                "end_line": self.sink.end_line,
+                "name": self.sink.name,
+                "detector": self.sink.detector,
+                "expected_indicator": self.sink.expected_indicator,
+                "evidence_locations": list(self.sink.evidence_locations),
+            },
+            "open_gate_ids": list(self.open_gate_ids),
+            "source_node_ids": list(self.source_node_ids),
+            "warnings": list(self.warnings),
+        }
+
+
 __all__ = [
     "AttackChain",
     "ChainStatus",
@@ -574,11 +745,14 @@ __all__ = [
     "DataSourceConfig",
     "DeploymentBinding",
     "EdgeOrigin",
+    "EdrProfile",
+    "EntryContract",
     "Evidence",
     "ExecutionObservation",
     "ExploitHypothesis",
     "GateVerdict",
     "ImpactLevel",
+    "IngressRewriteStep",
     "KillChainStage",
     "NodeType",
     "ObservationOutcome",
@@ -588,9 +762,13 @@ __all__ = [
     "SandboxReplayResult",
     "SecurityEdge",
     "SecurityNode",
+    "SinkCriteria",
+    "VerificationContext",
     "VerificationLevel",
     "VerificationTask",
     "VerificationTaskKind",
     "VerificationTaskStatus",
+    "WafProfile",
+    "WafRuleSummary",
     "WorkspaceConfig",
 ]
