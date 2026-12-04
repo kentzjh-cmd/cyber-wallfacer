@@ -680,6 +680,7 @@ class WorkbenchState:
                     "total_sink_count": report.total_sink_count,
                     "active_sink_count": report.active_sink_count,
                     "suppressed_sink_count": report.suppressed_sink_count,
+                    "stale_sink_count": report.stale_sink_count,
                     "linked_call_edges": report.linked_call_edges,
                     "agent_runs_count": len(report.agent_runs),
                     "batch_errors": dict(report.batch_errors),

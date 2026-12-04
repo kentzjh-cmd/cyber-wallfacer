@@ -142,6 +142,9 @@ def canonicalize_uri(
     * With several repositories, or an absolute URI from another host/container, a
       ``repo_id`` occurring as a path segment anchors the mapping; otherwise the URI stays
       untouched (ambiguous attribution is never guessed).
+    * When the ``repo_id`` segment occurs several times, the **deepest** occurrence anchors
+      the mapping: a container path such as ``/workspace/app/repos/app/src/main.py`` repeats
+      the repository name, and only the last one is the repository root.
     """
     is_absolute = _is_absolute_uri(uri)
     if is_absolute and repo_roots:
@@ -161,8 +164,12 @@ def canonicalize_uri(
         return canonical_path(candidates[0], normalized)
     parts = normalized.split("/")
     for repo_id in sorted(candidates, key=len, reverse=True):
-        if repo_id in parts:
-            index = parts.index(repo_id)
+        # Anchor on the deepest matching segment: an outer container directory
+        # may repeat the repository name, and only the last occurrence is the
+        # repository root itself.
+        for index in range(len(parts) - 1, -1, -1):
+            if parts[index] != repo_id:
+                continue
             rest = "/".join(parts[index + 1 :])
             return canonical_path(repo_id, rest)
     return normalized

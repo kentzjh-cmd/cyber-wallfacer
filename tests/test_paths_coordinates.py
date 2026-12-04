@@ -94,6 +94,30 @@ class CanonicalPathTests(unittest.TestCase):
             "app/src/app/handler.py",
         )
 
+    def test_canonicalize_uri_anchors_on_the_deepest_repository_segment(self) -> None:
+        # A container path repeats the repository name: only the deepest
+        # occurrence is the repository root, the outer one is a mount point.
+        self.assertEqual(
+            canonicalize_uri("/workspace/app/repos/app/src/main.py", ["app"]),
+            "app/src/main.py",
+        )
+        self.assertEqual(
+            canonicalize_uri("/workspace/app/repos/app/src/main.py", ["app", "diag-svc"]),
+            "app/src/main.py",
+        )
+        self.assertEqual(
+            canonicalize_uri("/srv/orders-api/repos/orders-api/src/app.py", ["orders-api"]),
+            "orders-api/src/app.py",
+        )
+
+    def test_canonicalize_uri_keeps_single_relative_uri_anchored_on_the_repository_root(self) -> None:
+        # A relative URI has no absolute anchor, so the repository root stays
+        # the prefix even when a subdirectory repeats the repository name.
+        self.assertEqual(
+            canonicalize_uri("repos/app/src/main.py", ["app"]),
+            "app/repos/app/src/main.py",
+        )
+
     def test_files_match_is_strict_and_rejects_cross_repository_aliases(self) -> None:
         self.assertTrue(files_match("orders-api/app.py", "orders-api/app.py"))
         self.assertTrue(files_match("./orders-api/app.py", "orders-api/app.py"))

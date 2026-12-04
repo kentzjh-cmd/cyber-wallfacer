@@ -368,6 +368,7 @@ class SnapshotFingerprintTests(unittest.TestCase):
                 graph, project_id=workspace.project_id
             )
             self.assertEqual(audit_report.active_sink_count, 0)
+            self.assertEqual(audit_report.stale_sink_count, 1)
             self.assertEqual(audit_report.audited_targets, ())
 
             # Re-introducing the finding clears stale_snapshot and re-enables deduction

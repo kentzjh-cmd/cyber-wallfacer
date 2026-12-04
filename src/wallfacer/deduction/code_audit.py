@@ -20,7 +20,7 @@ from wallfacer.agentcore import (
 )
 from wallfacer.agentcore import code_tools as code_tool_helpers
 from wallfacer.graph import GraphStore
-from wallfacer.graph.attributes import is_active_sink, is_suppressed
+from wallfacer.graph.attributes import is_active_sink, is_stale_snapshot, is_suppressed
 from wallfacer.models import (
     ControlLayer,
     NodeType,
@@ -127,6 +127,7 @@ class CodeAuditReport:
     batch_errors: dict[str, str] = field(default_factory=dict)
     active_sink_count: int = 0
     suppressed_sink_count: int = 0
+    stale_sink_count: int = 0
     audited_targets: tuple[str, ...] = ()
     target_counts: dict[str, int] = field(default_factory=dict)
     llm_skipped: bool = False
@@ -284,6 +285,7 @@ class CodeAuditAgent:
         after_sink_ids = {n.node_id for n in final_sinks}
         discovered_sink_ids = tuple(sorted(after_sink_ids - before_sink_ids))
         suppressed_sink_count = sum(1 for n in final_sinks if is_suppressed(n))
+        stale_sink_count = sum(1 for n in final_sinks if is_stale_snapshot(n))
         active_sink_count = sum(1 for n in final_sinks if is_active_sink(n))
 
         linked_call_edges = 0
@@ -307,6 +309,7 @@ class CodeAuditAgent:
             batch_errors=batch_errors,
             active_sink_count=active_sink_count,
             suppressed_sink_count=suppressed_sink_count,
+            stale_sink_count=stale_sink_count,
             audited_targets=audited_targets,
             target_counts=target_counts,
             llm_skipped=llm_skipped,
