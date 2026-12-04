@@ -1,6 +1,6 @@
 {
-  "policy_id": "waf-safeline-1",
-  "name": "OWASP Juice Shop via WAF (KVM target host)",
+  "policy_id": "waf-safeline-5",
+  "name": "Juice Shop via WAF (container verification target)",
   "mode": "block",
   "service": "juice.lab.local",
   "scope_path": "/",
@@ -2710,7 +2710,7 @@
   ],
   "attributes": {
     "provider": "safeline",
-    "site_id": "1",
+    "site_id": "5",
     "server_names": [
       "juice.lab.local"
     ],
@@ -2718,7 +2718,7 @@
       "80"
     ],
     "upstreams": [
-      "http://172.21.0.1:18080"
+      "http://172.28.0.1:18080"
     ],
     "is_enabled": true,
     "raw_mode": 0,

@@ -28,14 +28,7 @@
       "name": "SafeLine CE ingress for juice.lab.local",
       "path_prefix": "/",
       "service": "juice-shop",
-      "waf_policy_id": "waf-safeline-1"
-    },
-    {
-      "node_id": "ingress-safeline-dvwa",
-      "name": "SafeLine CE ingress for dvwa.lab.local",
-      "path_prefix": "/",
-      "service": "dvwa",
-      "waf_policy_id": "waf-safeline-2"
+      "waf_policy_id": "waf-safeline-5"
     }
   ],
   "containers": [
@@ -107,15 +100,9 @@
   "edges": [
     {
       "source_id": "net-lab-host",
-      "target_id": "waf-safeline-1",
+      "target_id": "waf-safeline-5",
       "relation": "EXPOSES",
       "note": "SafeLine tengine listens on 127.0.0.1:8080 and serves juice.lab.local"
-    },
-    {
-      "source_id": "net-lab-host",
-      "target_id": "waf-safeline-2",
-      "relation": "EXPOSES",
-      "note": "SafeLine tengine listens on 127.0.0.1:8080 and serves dvwa.lab.local"
     },
     {
       "source_id": "ingress-safeline-juice",

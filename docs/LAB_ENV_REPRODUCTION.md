@@ -18,6 +18,7 @@
 | Juice Shop 容器靶机 | ✅ 运行中 | `wallfacer-target`，`127.0.0.1:18080` → 容器 `3000` |
 | 图谱 Neo4j 5.26.2 | ✅ running (healthy) | `127.0.0.1:7475` / `7688` |
 | SafeLine CE 9.x（真实 WAF） | ✅ 7 容器运行 | 控制台 `https://127.0.0.1:9444`，tengine `127.0.0.1:8080` |
+| ModSecurity/CRS（轻量 WAF 后端） | ✅ 运行中 | `wallfacer-waf-crs`，`127.0.0.1:8081` |
 | Wazuh 4.14.11（真实 EDR） | ⏳ **未完成** | 镜像下载受阻，见 §3.9 |
 
 靶机行为与上游实验室记录完全一致：
@@ -31,10 +32,31 @@
 
 | 门 | 判定 | 说明 |
 | --- | --- | --- |
-| `gate-p3-waf` | 2 条 `BLOCKED / sandbox_confirmed`，44 条 `UNKNOWN` | 只有探针覆盖到的链才被实证 |
-| `gate-p1-edr` | 12 条 `BLOCKED`（静态） | 来自仓库自带的 Wazuh 离线快照 |
-| `gate-p1-lateral` | 12 条 `BYPASSED` | 爆炸半径可达皇冠珠宝 `juice-shop-db` |
-| `gate-p3-perimeter` | 12 条 `BLOCKED` | 网络入口仅 loopback |
+| `gate-p3-waf` | 1 条 `BLOCKED / sandbox_confirmed`，42 条 `UNKNOWN` | 只有探针覆盖到的链才被实证 |
+| `gate-p1-edr` | 43 条 `BLOCKED`（静态） | 来自仓库自带的 Wazuh 离线快照 |
+| `gate-p1-lateral` | 43 条 `BYPASSED` | 爆炸半径可达皇冠珠宝 `juice-shop-db` |
+| `gate-p3-perimeter` | 10 条 `BLOCKED`，33 条 `UNKNOWN` | 路径以 `net-lab-host` 为根的链判定为隔离 |
+
+> 上游实验室（KVM 靶机）是 46 条链、`gate-p3-waf` 3 条 `BLOCKED`、43 条 `UNKNOWN`。
+> 容器靶机的链数与分布不同，因为 WAF 层只有一个防护应用（上游有 juice + dvwa 两个），
+> 且靶机形态不同；**关键性质一致**：只有探针覆盖到的链才被实证，其余诚实留白。
+
+### 1.1 两个 WAF 后端判定完全同构（对应 SANDBOX_PLAN 的 G1/G2）
+
+仓库的新沙箱方向（`docs/SANDBOX_PLAN.md`）要求 WAF 后端**可插拔**：判据全部由
+profile 声明，CRS 与 SafeLine 语义可换，且**无需起 SafeLine** 也能得到同构结论。
+
+本机用同一份图谱、同一批载荷，跑两个后端：
+
+| WAF 后端 | 入口 | 结论 |
+| --- | --- | --- |
+| SafeLine CE（L3 实弹） | `http://127.0.0.1:8080` + `Host: juice.lab.local` | 403 + `slg-title` 拦截页 + 真实 `event_id` |
+| ModSecurity/CRS（L2 预演） | `http://127.0.0.1:8081` | 403（nginx 默认拦截页） |
+
+**六个门（`gate-p1-edr` / `gate-p1-lateral` / `gate-p2-persistence` /
+`gate-p2-priv-esc` / `gate-p3-auth` / `gate-p3-perimeter` / `gate-p3-waf`）
+逐链对比：差异 0 条。** 两份 profile 的载荷、sink 判据与 WAF 判据语义完全一致，
+只有 `waf.base_url` 与 `block_markers` 不同——这正是 S2-5「判据由 profile 声明」的要求。
 
 证据形态与上游一致，例如：
 
@@ -131,7 +153,38 @@ print(builder.provision_waf())
 PY
 ```
 
-### 2.5 闭环
+### 2.5 轻量 WAF 后端（ModSecurity/CRS）
+
+真实 SafeLine 是 7 容器、2GB 镜像；仓库的新沙箱方向（L2 预演层）要求
+**≤3 容器 / ≤512MB / ≤90s / 镜像 pin digest**，因此 WAF 侧用 ModSecurity/CRS
+顶替（与 `src/wallfacer/sandbox/local.py` 生成器同款产品族）：
+
+```bash
+docker run -d --name wallfacer-waf-crs --network lab-shared --restart unless-stopped \
+  -e BACKEND=http://172.28.0.1:18080 \
+  -e HTTP_PORT=8080 -e HTTPS_PORT=8443 \
+  -e MODSEC_RULE_ENGINE=On -e MODSEC_AUDIT_ENGINE=On -e MODSEC_AUDIT_LOG_FORMAT=JSON \
+  -p 127.0.0.1:8081:8080 \
+  owasp/modsecurity-crs:nginx
+```
+
+实测：`q=test` → 200；`q=' OR '1'='1` → 403；`q=';` → 403。
+
+配套 profile：`examples/juice-shop-lab/probes/juice-shop-crs.probes.json`
+（与 SafeLine profile **同载荷、同 sink 判据**，只换 `waf.base_url` 与 `block_markers`）。
+
+切换到 CRS 后端跑同一套验证：
+
+```bash
+# 临时切换 profile（跑完还原）
+sed -i 's|probes/juice-shop.probes.json|probes/juice-shop-crs.probes.json|' \
+  examples/juice-shop-lab/wallfacer.yaml
+PYTHONPATH=src python3 -m wallfacer.cli run --workspace examples/juice-shop-lab \
+  --verify --sandbox live --format json > /tmp/crs-report.json
+git checkout -- examples/juice-shop-lab/wallfacer.yaml
+```
+
+### 2.6 闭环
 
 ```bash
 PYTHONPATH=src python3 -m wallfacer.cli source sync --workspace examples/juice-shop-lab
@@ -305,7 +358,66 @@ MGT_LICENSE_INTEGRITY_KEY=
 证书尚未生成，栈尚未启动，因此 `source pull` 的 EDR 源目前仍是仓库自带的
 离线快照（已把 agent host 对齐到 `172.28.0.2`）。
 
-### 3.10 GitHub clone 不稳定
+#### 3.9.1 镜像源逐个实测（2026-12-04 晚）
+
+| 源 | 结果 |
+| --- | --- |
+| `swr.cn-east-3.myhuaweicloud.com/chaitin-safeline/*` | ✅ **9 MB/s**（SafeLine 全家桶首选） |
+| `docker.m.daocloud.io` | ❌ 明确拒绝：`这镜像不在白名单` |
+| `registry.cn-hangzhou.aliyuncs.com` | ❌ `UNAUTHORIZED`（公共代理不含第三方仓库） |
+| `docker.1ms.run` | ⚠️ 能拉，但**约 60 KB/s**（Wazuh manager 1010MB ≈ 5 小时） |
+| `registry-1.docker.io` 直连 | ❌ DNS 被劫持到 `31.13.106.4`，不可达 |
+| `auth.docker.io` / `production.cloudfront.docker.com` | ⚠️ DNS 也被劫持；用 `--resolve` 可拿到签名 URL，但 CDN 直连超时 |
+| 华为源上的 wazuh 命名空间 | ❌ 不存在（`ddn-k8s`、`wazuh` 等路径均 404） |
+
+**结论**：本机没有能快速拿到 Wazuh 镜像的源。这与 `docs/SANDBOX_PLAN.md`
+的 **G4**（"真实 EDR 实验被外部依赖阻塞"）登记一致——它被显式登记为外部依赖，
+**不阻塞主线**；在跑通之前只出静态/Mock 结论并标 tier，不要用 Mock 掩盖。
+
+其余准备已就绪，等镜像到位即可接上：
+
+- 宿主机重启后 `vm.max_map_count` 会回到 65530，用特权容器重设（见上）；
+- 靶机容器内已装好 Wazuh agent 4.14.11（`packages.wazuh.com` 可达，178 KB/s）：
+  ```bash
+  docker exec wallfacer-target bash -c '
+    curl -fsSL -o /tmp/wazuh-agent.deb \
+      https://packages.wazuh.com/4.x/apt/pool/main/w/wazuh-agent/wazuh-agent_4.14.11-1_amd64.deb
+    dpkg -i /tmp/wazuh-agent.deb || apt-get install -y -f
+  '
+  ```
+- agent 的 `ossec.conf` 已指向实验网关并开启免密注册（manager 的 `authd` 是
+  `<use_password>no</use_password>`）：
+  ```xml
+  <client><server><address>172.28.0.1</address><port>1514</port>…</server></client>
+  <enrollment><enabled>yes</enabled><groups>no</groups>
+    <addresses><address>172.28.0.1</address></addresses></enrollment>
+  ```
+
+### 3.11 `source pull` 不会清理已删除的防护应用快照 → 图谱被污染
+
+实弹的 SafeLine 实例里只有**一个**防护应用（`juice.lab.local`，site id 5）。
+但 `source pull` 只写新快照，**不删除**工作区里旧的文件，于是
+`safeline-site-1.json`（上游 KVM 实验的 juice 应用）和 `safeline-site-2.json`
+（dvwa）继续留在目录里被离线采集器读进图谱。
+
+后果实测：图谱多出两个 WAF 策略节点 → 链数从 43 变成 46、`gate-p1-edr` 与
+`gate-p3-perimeter` 的分布被改写。
+
+**解法**：让工作区的 WAF 目录与实况一致——删掉已不存在的防护应用快照，
+只保留实时导出的 `safeline-site-5.json` + `safeline-rule-library.json` +
+`safeline-attack-events.json`。
+
+### 3.12 拓扑快照的边必须指向**实时**的 policy id
+
+删除旧站点快照后，`lab-topology.json` 里的 `EXPOSES` 边仍指向
+`waf-safeline-1/2`，于是 `NETWORK_ENTRY → WAF_POLICY` 这一段路径断掉，
+`gate-p3-perimeter` 变成全 `UNKNOWN`（"Path lacks NETWORK_ENTRY origin node"）。
+
+**解法**：把 `EXPOSES` 边与 `ingress_routes[].waf_policy_id` 改成实时的
+`waf-safeline-5`，并移除不属于本实验的 dvwa 入口。修好后 perimeter 门恢复
+`10 blocked / 33 unknown`。
+
+### 3.13 GitHub clone 不稳定
 
 `git clone --depth 1 https://github.com/juice-shop/juice-shop.git` 出现过
 `fetch-pack: unexpected disconnect while reading sideband packet / fatal: early EOF`。
@@ -318,8 +430,12 @@ MGT_LICENSE_INTEGRITY_KEY=
 | 文件 | 改动 |
 | --- | --- |
 | `examples/juice-shop-lab/wallfacer.yaml` | 切到容器模板 + 网段覆盖 |
-| `examples/juice-shop-lab/sources/cloud/lab-topology.json` | 主机改为容器靶机（`172.28.0.2`）、实验网段改为 `172.28.0.0/16`、上游注释同步 |
+| `examples/juice-shop-lab/probes/juice-shop-crs.probes.json` | **新增**：CRS 后端的同构 profile（轻量 WAF 后端） |
+| `examples/juice-shop-lab/sources/cloud/lab-topology.json` | 主机改为容器靶机（`172.28.0.2`）、实验网段改为 `172.28.0.0/16`、`EXPOSES` 边与 `waf_policy_id` 指向实时 `waf-safeline-5`、移除 dvwa 入口 |
 | `examples/juice-shop-lab/sources/edr/wazuh/wazuh-edr.json` | agent host 对齐到 `172.28.0.2` |
+| `examples/juice-shop-lab/sources/waf/safeline/safeline-site-5.json` | **新增**：实时 SafeLine 导出的防护应用（实弹 WAF 层） |
+| `examples/juice-shop-lab/sources/waf/safeline/safeline-site-{1,2}.json` | **删除**：上游 KVM 实验的 juice / dvwa 应用，已不存在于实况控制面（§3.11） |
+| `examples/juice-shop-lab/sources/waf/safeline/safeline-attack-events.json` | 实时刷新的攻击事件 |
 | `templates/juice-shop-container.yaml` | `runtime.env` 增加 `CYPRESS_INSTALL_BINARY: "0"` |
 
 运行时产物（SafeLine 编排、`.env`、容器状态、报告）都在被 gitignore 的
@@ -329,11 +445,14 @@ MGT_LICENSE_INTEGRITY_KEY=
 
 ## 5. 下一步
 
-1. 解决 Wazuh 镜像下载（换镜像源或换 tag），生成 indexer 证书，启动
-   manager + indexer，并在 Juice Shop 容器里装 agent，让 `gate-p1-edr`
-   从"离线快照"升级为"实测"。
-2. `source pull` 打通 SafeLine 实时采集（站点、语义开关、攻击事件），
-   注意**不要**用空的站点列表覆盖仓库自带的 WAF 快照。
-3. `dev/sast/run-semgrep.sh` 重跑 SAST，确认 46 条 findings 与运行靶机同源。
+1. **Wazuh 镜像**（G4 外部依赖）：本机没有可用的高速源，`docker.1ms.run`
+   约 60 KB/s，需要数小时。可选路径：换一台有 Docker Hub 直连的机器拉镜像后
+   `docker save` / `docker load` 过来；或在 CI/服务器上跑 L3 验收。
+2. 镜像到位后：`wazuh-certs` → `wazuh-up` → 起 agent → `source pull` 拿实时
+   EDR 快照（当前 agent 已装好、`ossec.conf` 已指向实验网关并开启免密注册）。
+3. `dev/sast/run-semgrep.sh` 重跑 SAST，确认 findings 与运行靶机同源。
 4. 把 §3 里仍然有效的修复（apt 源、Cypress 跳过、SafeLine 令牌、tengine 端口）
    固化进 `dev/` 脚本与模板，让 `make up` 一条命令复现。
+5. 按 `docs/SANDBOX_PLAN.md` 的 **S2-5**（WAF 后端可插拔）把本轮验证固化成
+   单测：同一 profile 在 CRS 与 SafeLine 两套判据下结论可切换，且无需起 SafeLine。
+
