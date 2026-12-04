@@ -74,6 +74,51 @@ class AlignmentRegistryTests(unittest.TestCase):
         self.assertEqual((edges[0].source_id, edges[0].relation, edges[0].target_id), ("ep", RelationType.DEPLOYED_ON, "ctr"))
         self.assertIsInstance(only_rule3[0], AlignmentRule)
 
+    def test_binding_declared_deployed_on_feeds_loopback_resolution_in_single_align(self) -> None:
+        graph = SecurityGraph()
+        for n in (
+            _node(
+                "ing-proxy",
+                NodeType.INGRESS_ROUTE,
+                ControlLayer.CLOUD,
+                upstream_targets=["http://127.0.0.1:8080"],
+                network_scope="prod",
+            ),
+            _node(
+                "host-1",
+                NodeType.HOST,
+                ControlLayer.HOST,
+                name="proxy-host",
+                ip="10.0.0.5",
+                ports=[8080],
+                network_scope="prod",
+            ),
+            _node(
+                "ctr-1",
+                NodeType.CONTAINER,
+                ControlLayer.HOST,
+                name="orders-container",
+                ports=[8080],
+                network_scope="prod",
+            ),
+        ):
+            graph.upsert_node(n)
+
+        binding = DeploymentBinding(
+            binding_id="b-loopback",
+            container_ids=("ctr-1",),
+            host_ids=("host-1",),
+            proxy_host="10.0.0.5",
+            ingress_ids=("ing-proxy",),
+            network_scope="prod",
+        )
+        edges = DeterministicEntityAligner().align(graph, project_id="p", bindings=(binding,))
+        sigs = {(e.source_id, e.relation, e.target_id) for e in edges}
+        self.assertIn(("ing-proxy", RelationType.DEPLOYED_ON, "host-1"), sigs)
+        self.assertIn(("ctr-1", RelationType.DEPLOYED_ON, "host-1"), sigs)
+        self.assertIn(("ing-proxy", RelationType.ALLOWS_TRAFFIC, "ctr-1"), sigs)
+        self.assertIn(("ing-proxy", RelationType.ALLOWS_TRAFFIC, "host-1"), sigs)
+
 
 class AlignmentPerRuleBoundaryTests(unittest.TestCase):
     # Rule 1: ingress_exposes_endpoint

@@ -135,7 +135,13 @@ python3 -m pip install --user --break-system-packages \
 
 ---
 
-## 4. Sprint 3 — 核心深水区：静态审计与运行时上下文精确对齐（Issue `#10`，已排期）
+## 4. Sprint 3 — 核心深水区（Issue `#10`，两段式交付）
+
+> 为防止 12 项任务在同一迭代周期内并行导致主线失焦，Sprint 3 明确拆分为两段连续交付：
+> - **M3-A（主线上下文对齐 · `v0.4.0-rc1`）**：`S3-1`..`S3-6` 优先闭环，不被容器仿真基础设施阻塞；
+> - **M3-B（运行时仿真沙箱 · `v0.4.0`）**：`SB-1`..`SB-5` 在 M3-A 主线指标验证后接续交付（`SB-6` 保持 P3 延后）。
+
+### 4.1 M3-A — 静态审计与运行时上下文精确对齐（`S3-1..S3-6`）
 
 > 目标：打通 `ConfigReconAgent` / 只读 live collectors 与 Stage 3/4 载荷验证之间的数据断层，用精确的静态+运行时约束驱动探测，显著降低误报率、无效探测率与 Token 消耗。
 
@@ -148,9 +154,9 @@ python3 -m pip install --user --break-system-packages \
 | **S3-5** | `📋 Planned` | `LiveHttpSandbox` 参数化受控探针合成 | `src/wallfacer/sandbox/live.py:863-900` | 在严守 loopback/RFC1918、无破坏性 canary、预算熔断边界的前提下，支持从 `VerificationContext` + `ExploitHypothesis` 自动实例化请求，摆脱对静态手写 `probe.json` 的强绑定；补 `collectors/live/{safeline,wazuh}.py` 只读契约单测 | 4d |
 | **S3-6** | `📋 Planned` | 多模型评测对比与回归验收 | `docs/BENCHMARK.md` | 在 Sprint 2 同一套评测集（至少覆盖 **2 个不同 LLM 模型**）跑出前后对比：验证 **FPR 下降、无效探测率下降、WAF 拦截判准率上升、单次审计 Token 与平均轮次下降** | 2d |
 
-**Sprint 3 出口条件**：在 `docs/BENCHMARK.md` 上证明对齐增强版在 2 个不同模型上均显著优于 Sprint 2 基线（FPR、无效探测率、Token 成本三项正向改善），且 `juice-shop-container` 实弹冒烟无需手写专属新探针即可覆盖目标路径。
+**M3-A 出口条件**：在 `docs/BENCHMARK.md` 上证明对齐增强版在 2 个不同模型上均显著优于 Sprint 2 基线（FPR、无效探测率、Token 成本三项正向改善），且 `juice-shop-container` 实弹冒烟无需手写专属新探针即可覆盖目标路径。
 
-### 4.1 Sprint 3 增补 — 运行时仿真沙箱（Runtime Emulation Sandbox）
+### 4.2 M3-B — 运行时仿真沙箱（Runtime Emulation Sandbox，`SB-1..SB-6`）
 
 > 目标：把当前「纸面」的全栈双容器编排（`generate_sandbox_compose` 仅渲染 YAML 字符串、无执行器）落地为一个**自包含、确定性、可进 CI 的运行时仿真环境**，实证三类门控：**运行时环境配置检查**、**系统漏洞分析**、**WAF 规则分析**，并首次将 **EDR 静默（`EDR_EVASION`）从静态快照推断升级为沙箱实测证据**。
 > 定位：与 `S3-5`（参数化探针合成）互补——S3-5 解决「探针怎么来」，本节解决「探针打到哪里、打完看什么」。不触碰已冻结的 `lab/` 模板体系。
@@ -204,7 +210,8 @@ sandbox-net (internal)
 | --- | --- | --- | --- | --- | --- |
 | **M1 门禁与遥测** | S1 | `#8` | `v0.3.0` | `✅ 6/6 (100%)` | 核心包覆盖率与 `mypy --strict` 门禁生效；`lab/waf.py` 补测；细粒度 Token/耗时/探测遥测上线；版本号对齐 |
 | **M2 评测与精准清偿** | S2 | `#9` | `v0.3.1` | `✅ 6/6 (100%)` | 20 案例评测集、正交遥测口径、stdlib 日志、`docs/BENCHMARK.md` 与 `aligner.align` / `collaboration.run` rank F 清零全部完成，评测零退化 |
-| **M3 上下文精确对齐** | S3 | `#10` | `v0.4.0` | `📋 0/12 (0%)` | `VerificationContextCompiler` + Pre-flight 校验 + 参数化探针上线；运行时仿真沙箱（SB-1~SB-5，含 EDR 静默实测）交付；在 ≥2 个 LLM 模型上跑赢 M2 基线指标 |
+| **M3-A 上下文精确对齐** | S3 (主线) | `#10` | `v0.4.0-rc1` | `📋 0/6 (0%)` | `VerificationContextCompiler` + Pre-flight 校验 + 参数化探针上线；在 ≥2 个 LLM 模型上跑赢 M2 基线指标 |
+| **M3-B 运行时仿真沙箱** | S3 (增补) | `#10` | `v0.4.0` | `📋 0/6 (0%)` | 运行时仿真沙箱（SB-1~SB-5，含 EDR 静默实测）交付，CI Mock 档绿灯（SB-6 延后） |
 | **M4 Agent 入口闭环** | S4 | `#11` | `v0.5.0` | `📋 0/4 (0%)` | `gaps --json` + `discover` + `mcp` + `SKILL.md` 齐备，外部 Agent 闭环与证据护栏负测通过 |
 
 ---
@@ -234,9 +241,9 @@ sandbox-net (internal)
 
 ## 9. 当前可执行队列（Sprint 2 收官 → Sprint 3 启动）
 
-1. **M2 收官 & `v0.3.1`**：合入 `S2-5` 并关闭 GitHub Issue `#9`，准备 Sprint 3 上下文精确对齐；
-2. **`S3-1`（`🔜 Next`）**：在 `src/wallfacer/service/pipeline.py:205` 修复 `collaborate()` 配置根断层，传入合并后的 `resolve_workspace_config_roots(ws)`；
-3. **`SB-1`（`📋 Planned`）**：运行时仿真沙箱增补启动（见 §4.1）——compose 拓扑硬化：真 Mock IMDS、coraza audit log 挂载、healthcheck、镜像 pin；
-4. **`S3-2`（`📋 Planned`）**：设计并实现零 LLM Token 的确定性 `VerificationContextCompiler`（`src/wallfacer/deduction/context_compiler.py`），打通 Stage 3/4 上下文约束对齐。
+1. **M2 收官 & `v0.3.1`**：合入 `S2-5`（PR `#17`）并关闭 GitHub Issue `#9`，启动 Sprint 3 M3-A 主线；
+2. **`S3-1`（`🔜 Next`）**：在 `src/wallfacer/service/pipeline.py` 修复 `collaborate()` 配置根断层，传入合并后的 `resolve_workspace_config_roots(ws)`；
+3. **`S3-2`（`📋 Planned`）**：设计并实现零 LLM Token 的确定性 `VerificationContextCompiler`（`src/wallfacer/deduction/context_compiler.py`），打通 Stage 3/4 上下文约束对齐；
+4. **`S3-3`..`S3-6`（`📋 Planned`）**：完成首轮注入、Pre-flight 拦截、参数化探针与 ≥2 模型评测闭环（达成 **M3-A** 出口），再启动 **M3-B**（`SB-1`..`SB-5`）。
 
 > 完整实时状态与逐项依赖追踪请随时查看 [docs/TASKS.md](TASKS.md)。

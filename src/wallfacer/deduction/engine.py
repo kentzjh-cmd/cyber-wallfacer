@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from wallfacer.agentcore import enforce_verdict_evidence
 from wallfacer.graph import GraphStore
-from wallfacer.graph.attributes import is_suppressed
+from wallfacer.graph.attributes import is_active_sink
 from wallfacer.models import (
     AttackChain,
     ControlGate,
@@ -90,7 +90,7 @@ class WallbreakerDeductionEngine:
             (
                 n
                 for n in store.list_nodes(project_id=project_id)
-                if n.node_type == NodeType.CODE_SINK and not is_suppressed(n)
+                if n.node_type == NodeType.CODE_SINK and is_active_sink(n)
             ),
             key=lambda n: n.node_id,
         )
@@ -109,8 +109,8 @@ class WallbreakerDeductionEngine:
         anchor = store.get_node(anchor_node_id, project_id=project_id)
         if anchor is None:
             return []
-        if anchor.node_type == NodeType.CODE_SINK and is_suppressed(anchor):
-            # An explicitly dismissed finding must not enter the kill chain.
+        if anchor.node_type == NodeType.CODE_SINK and not is_active_sink(anchor):
+            # Dismissed or stale findings must not enter the kill chain.
             return []
 
         blast_nodes = self._collect_blast_radius(store, anchor_node_id, project_id)

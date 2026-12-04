@@ -20,7 +20,7 @@ from wallfacer.agentcore import (
 )
 from wallfacer.agentcore import code_tools as code_tool_helpers
 from wallfacer.graph import GraphStore
-from wallfacer.graph.attributes import is_suppressed
+from wallfacer.graph.attributes import is_active_sink, is_stale_snapshot, is_suppressed
 from wallfacer.models import (
     ControlLayer,
     NodeType,
@@ -127,6 +127,7 @@ class CodeAuditReport:
     batch_errors: dict[str, str] = field(default_factory=dict)
     active_sink_count: int = 0
     suppressed_sink_count: int = 0
+    stale_sink_count: int = 0
     audited_targets: tuple[str, ...] = ()
     target_counts: dict[str, int] = field(default_factory=dict)
     llm_skipped: bool = False
@@ -199,7 +200,7 @@ class CodeAuditAgent:
                 "detector": n.attributes.get("detector", ""),
             }
             for n in sorted(nodes, key=lambda x: x.node_id)
-            if n.node_type == NodeType.CODE_SINK and not is_suppressed(n)
+            if n.node_type == NodeType.CODE_SINK and is_active_sink(n)
         ]
 
         agent_runs: dict[str, AgentRunResult] = {}
@@ -284,7 +285,8 @@ class CodeAuditAgent:
         after_sink_ids = {n.node_id for n in final_sinks}
         discovered_sink_ids = tuple(sorted(after_sink_ids - before_sink_ids))
         suppressed_sink_count = sum(1 for n in final_sinks if is_suppressed(n))
-        active_sink_count = len(after_sink_ids) - suppressed_sink_count
+        stale_sink_count = sum(1 for n in final_sinks if is_stale_snapshot(n))
+        active_sink_count = sum(1 for n in final_sinks if is_active_sink(n))
 
         linked_call_edges = 0
         for ep in matched_eps:
@@ -307,6 +309,7 @@ class CodeAuditAgent:
             batch_errors=batch_errors,
             active_sink_count=active_sink_count,
             suppressed_sink_count=suppressed_sink_count,
+            stale_sink_count=stale_sink_count,
             audited_targets=audited_targets,
             target_counts=target_counts,
             llm_skipped=llm_skipped,
@@ -331,16 +334,16 @@ class CodeAuditAgent:
         endpoint_files = {str(item.get("file") or "") for item in scored_endpoints}
         covered_rel: set[str] = set()
 
-        roots = code_tool_helpers._normalize_roots(self.workspace_root, self.allowed_roots)
+        roots = code_tool_helpers.normalize_roots(self.workspace_root, self.allowed_roots)
 
         for raw in normalized_targets:
             try:
-                candidate, matched_root = code_tool_helpers._resolve_confined_path(roots, raw)
+                candidate, matched_root = code_tool_helpers.resolve_confined_path(roots, raw)
             except AgentGuardrailError:
                 continue
             if not candidate.is_file():
                 continue
-            rel = code_tool_helpers._display_path(candidate, matched_root)
+            rel = code_tool_helpers.display_path(candidate, matched_root)
             covered_rel.add(rel)
             targets.append(
                 {
@@ -367,7 +370,7 @@ class CodeAuditAgent:
                     covered_rel.add(rel)
 
         active_sinks = sorted(
-            (n for n in nodes if n.node_type == NodeType.CODE_SINK and not is_suppressed(n)),
+            (n for n in nodes if n.node_type == NodeType.CODE_SINK and is_active_sink(n)),
             key=lambda n: n.node_id,
         )
         sink_dir_rels: set[str] = set()
@@ -421,7 +424,7 @@ class CodeAuditAgent:
             return []
 
         files_by_dir: dict[str, list[str]] = {}
-        for _fpath, rel in code_tool_helpers._iter_confined_files(roots):
+        for _fpath, rel in code_tool_helpers.iter_confined_files(roots):
             dir_rel = _parent_rel(rel)
             if dir_rel not in sink_dir_rels or rel in covered_rel:
                 continue
@@ -450,12 +453,12 @@ class CodeAuditAgent:
         if not file_attr.strip():
             return ""
         try:
-            candidate, matched_root = code_tool_helpers._resolve_confined_path(roots, file_attr)
+            candidate, matched_root = code_tool_helpers.resolve_confined_path(roots, file_attr)
         except AgentGuardrailError:
             return ""
         if not candidate.is_file():
             return ""
-        return code_tool_helpers._display_path(candidate, matched_root)
+        return code_tool_helpers.display_path(candidate, matched_root)
 
     @staticmethod
     def _is_blocking_edr_policy(pol: SecurityNode) -> bool:

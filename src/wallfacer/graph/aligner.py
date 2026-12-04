@@ -783,14 +783,6 @@ DEFAULT_ALIGNMENT_RULES: tuple[AlignmentRule, ...] = (
         predicate=_match_proxy_to_host,
     ),
     AlignmentRule(
-        rule_id="ingress_upstream_traffic",
-        description="Resolve ingress upstream_targets (including loopback co-location) to downstream nodes.",
-        source_types=(NodeType.INGRESS_ROUTE,),
-        target_types=(NodeType.HOST, NodeType.CONTAINER, NodeType.INGRESS_ROUTE),
-        relation=RelationType.ALLOWS_TRAFFIC,
-        evaluate=_rule_ingress_upstream_traffic,
-    ),
-    AlignmentRule(
         rule_id="deployment_binding_stitching",
         description="Apply declarative DeploymentBinding overrides from workspace configuration.",
         source_types=(
@@ -808,6 +800,14 @@ DEFAULT_ALIGNMENT_RULES: tuple[AlignmentRule, ...] = (
         ),
         relation=None,
         evaluate=_rule_deployment_bindings,
+    ),
+    AlignmentRule(
+        rule_id="ingress_upstream_traffic",
+        description="Resolve ingress upstream_targets (including loopback co-location) to downstream nodes.",
+        source_types=(NodeType.INGRESS_ROUTE,),
+        target_types=(NodeType.HOST, NodeType.CONTAINER, NodeType.INGRESS_ROUTE),
+        relation=RelationType.ALLOWS_TRAFFIC,
+        evaluate=_rule_ingress_upstream_traffic,
     ),
 )
 

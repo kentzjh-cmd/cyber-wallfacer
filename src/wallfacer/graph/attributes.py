@@ -70,12 +70,20 @@ def merge_evidence(
 ) -> tuple[Evidence, ...]:
     """Union two evidence collections, de-duplicated by source, location, and summary."""
     merged: list[Evidence] = []
-    seen: set[tuple[str, str, str]] = set()
+    seen_index: dict[tuple[str, str, str], int] = {}
     for item in (*tuple(existing), *tuple(incoming)):
         key = (item.source, item.location, item.summary)
-        if key in seen:
+        existing_idx = seen_index.get(key)
+        if existing_idx is not None:
+            if merged[existing_idx].raw_ref is None and item.raw_ref is not None:
+                merged[existing_idx] = Evidence(
+                    source=merged[existing_idx].source,
+                    location=merged[existing_idx].location,
+                    summary=merged[existing_idx].summary,
+                    raw_ref=item.raw_ref,
+                )
             continue
-        seen.add(key)
+        seen_index[key] = len(merged)
         merged.append(item)
     return tuple(merged)
 
@@ -90,8 +98,20 @@ def is_suppressed(node: SecurityNode) -> bool:
     return bool(attributes.get("suppressed") or attributes.get("false_positive"))
 
 
+def is_stale_snapshot(node: SecurityNode) -> bool:
+    """Return True when a collector node vanished in a subsequent source sync."""
+    return bool(node.attributes.get("stale_snapshot"))
+
+
+def is_active_sink(node: SecurityNode) -> bool:
+    """Return True when a sink is neither review-suppressed nor stale from an older snapshot."""
+    return not is_suppressed(node) and not is_stale_snapshot(node)
+
+
 __all__ = [
     "DEFAULT_LAYER",
+    "is_active_sink",
+    "is_stale_snapshot",
     "is_suppressed",
     "merge_attributes",
     "merge_evidence",

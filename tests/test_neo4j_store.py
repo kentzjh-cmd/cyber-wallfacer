@@ -444,6 +444,122 @@ class Neo4jGraphStoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             store.find_blast_radius("sink-1", max_depth=0)
 
+    def test_node_reads_deserialize_attr_owners_and_evidence_with_raw_ref(self) -> None:
+        driver = _FakeNeo4jDriver()
+        store = Neo4jGraphStore(driver)
+        sink = SecurityNode(
+            "sink-1",
+            NodeType.CODE_SINK,
+            ControlLayer.CODE,
+            "exec",
+            attributes={"file": "orders/app.py", "line": 10, "review_status": "confirmed"},
+            project_id="p1",
+            attr_owners={"file": "deterministic", "line": "deterministic", "review_status": "agent"},
+            evidence=(
+                Evidence(
+                    source="code-audit-read",
+                    location="orders/app.py:8-12",
+                    summary="read snippet",
+                    raw_ref="orders/app.py:8-12",
+                ),
+            ),
+        )
+        store.upsert_node(sink)
+
+        fetched = store.get_node("sink-1", project_id="p1")
+        assert fetched is not None
+        self.assertEqual(fetched.attr_owners, sink.attr_owners)
+        self.assertEqual(fetched.evidence, sink.evidence)
+        self.assertEqual(fetched.evidence[0].raw_ref, "orders/app.py:8-12")
+
+        listed = store.list_nodes("p1")
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(listed[0].attr_owners, sink.attr_owners)
+        self.assertEqual(listed[0].evidence[0].raw_ref, "orders/app.py:8-12")
+
+        driver.canned_blast_nodes = [driver.nodes[("p1", "sink-1")]]
+        blast = store.find_blast_radius("ep-1", project_id="p1")
+        self.assertEqual(len(blast), 1)
+        self.assertEqual(blast[0].attr_owners, sink.attr_owners)
+        self.assertEqual(blast[0].evidence[0].raw_ref, "orders/app.py:8-12")
+
+        read_queries = [q for q, _ in driver.executed if "RETURN" in q and "n.node_id AS node_id" in q]
+        self.assertEqual(len(read_queries), 3)
+        for q in read_queries:
+            self.assertIn("n.attr_owners_json AS attr_owners_json", q)
+            self.assertIn("n.evidence_json AS evidence_json", q)
+
+    def test_merge_preserves_and_backfills_raw_ref_on_secondary_upsert(self) -> None:
+        driver = _FakeNeo4jDriver()
+        store = Neo4jGraphStore(driver)
+        first = SecurityNode(
+            "sink-1",
+            NodeType.CODE_SINK,
+            ControlLayer.CODE,
+            "exec",
+            attributes={"file": "orders/app.py"},
+            project_id="p1",
+            evidence=(
+                Evidence("code-audit-read", "orders/app.py:1-5", "read", raw_ref="orders/app.py:1-5"),
+                Evidence("sarif", "orders/app.py:3", "sql"),
+            ),
+        )
+        store.upsert_node(first)
+        second = SecurityNode(
+            "sink-1",
+            NodeType.CODE_SINK,
+            ControlLayer.CODE,
+            "exec",
+            attributes={"line": 3},
+            project_id="p1",
+            evidence=(
+                Evidence("sarif", "orders/app.py:3", "sql", raw_ref="sarif:0"),
+                Evidence("code-audit-agent", "orders/app.py:3", "confirmed", raw_ref="orders/app.py:1-5"),
+            ),
+        )
+        store.upsert_node(second)
+
+        fetched = store.get_node("sink-1", project_id="p1")
+        assert fetched is not None
+        by_src = {ev.source: ev for ev in fetched.evidence}
+        self.assertEqual(by_src["code-audit-read"].raw_ref, "orders/app.py:1-5")
+        self.assertEqual(by_src["sarif"].raw_ref, "sarif:0")
+        self.assertEqual(by_src["code-audit-agent"].raw_ref, "orders/app.py:1-5")
+
+    def test_upsert_nodes_batch_accumulates_duplicate_scoped_ids(self) -> None:
+        driver = _FakeNeo4jDriver()
+        store = Neo4jGraphStore(driver)
+        first = SecurityNode(
+            "sink-dup",
+            NodeType.CODE_SINK,
+            ControlLayer.CODE,
+            "exec",
+            attributes={"file": "orders/app.py", "review_status": "confirmed"},
+            project_id="p1",
+            attr_owners={"file": "deterministic", "review_status": "agent"},
+            evidence=(Evidence("code-audit-read", "orders/app.py:1-5", "read", raw_ref="orders/app.py:1-5"),),
+        )
+        second = SecurityNode(
+            "sink-dup",
+            NodeType.CODE_SINK,
+            ControlLayer.CODE,
+            "exec",
+            attributes={"file": "orders/app.py", "line": 4, "review_status": "overwritten"},
+            project_id="p1",
+            attr_owners={"file": "deterministic", "line": "deterministic", "review_status": "deterministic"},
+            evidence=(Evidence("sarif", "orders/app.py:4", "sql"),),
+        )
+        store.upsert_nodes_batch([first, second])
+        fetched = store.get_node("sink-dup", project_id="p1")
+        assert fetched is not None
+        self.assertEqual(fetched.attributes["review_status"], "confirmed")
+        self.assertEqual(fetched.attributes["line"], 4)
+        self.assertEqual(fetched.attr_owners["review_status"], "agent")
+        self.assertEqual(
+            {ev.source for ev in fetched.evidence},
+            {"code-audit-read", "sarif"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
