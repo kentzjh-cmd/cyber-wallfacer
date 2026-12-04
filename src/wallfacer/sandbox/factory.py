@@ -39,12 +39,22 @@ def build_workspace_sandbox(
             raise FileNotFoundError(f"Probe profile not found: {profile_path}")
         options = getattr(verification, "options", None) or {}
         allow_remote = bool(options.get("allow_remote", False))
+        allow_synthesis = (
+            bool(options["allow_synthesis"]) if "allow_synthesis" in options else None
+        )
+        max_synthesized_probes = (
+            int(options["max_synthesized_probes"])
+            if "max_synthesized_probes" in options and options["max_synthesized_probes"] is not None
+            else None
+        )
         profile = load_probe_profile(profile_path, allow_remote=allow_remote)
         return LiveHttpSandbox(
             store,
             project_id=workspace.project_id,
             profile=profile,
             allow_remote=allow_remote,
+            allow_synthesis=allow_synthesis,
+            max_synthesized_probes=max_synthesized_probes,
         )
 
     if kind in ("", "local_rule"):

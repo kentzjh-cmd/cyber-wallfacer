@@ -24,15 +24,17 @@ operator and ``verify_closure`` only re-runs the probe to observe the effect.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import re
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from wallfacer.agentcore import RegexRedactor, enforce_verdict_evidence
 from wallfacer.graph import GraphStore
@@ -49,20 +51,215 @@ from wallfacer.models import (
     ProofOfClosureResult,
     RemediationOption,
     SandboxReplayResult,
+    VerificationContext,
     VerificationLevel,
     VerificationTask,
     VerificationTaskKind,
+    VulnType,
 )
+from wallfacer.vulns import normalize_vuln_type
 
 DEFAULT_BLOCKED_STATUS: tuple[int, ...] = (403, 406, 302)
 DEFAULT_EVENT_PATTERN = r"event_id:\s*([a-f0-9]{8,})"
+DEFAULT_MAX_SYNTHESIZED_PROBES = 20
 BODY_SNIPPET_LIMIT = 400
+SYNTHESIS_CANARY_TOKEN = "wallfacer_canary_9f3a2c"  # noqa: S105 - benign canary marker, not a credential
+SAFE_SYNTHESIS_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH"})
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
+_VALID_SINK_TYPES = frozenset({"status_in", "body_regex", "json_min_items", "json_contains"})
 _RFC1918_NETWORKS: tuple[ipaddress.IPv4Network, ...] = (
     ipaddress.IPv4Network("10.0.0.0/8"),
     ipaddress.IPv4Network("172.16.0.0/12"),
     ipaddress.IPv4Network("192.168.0.0/16"),
 )
+
+_DESTRUCTIVE_PAYLOAD_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b(?:drop|truncate)\s+(?:table|database|schema)\b", re.IGNORECASE),
+    re.compile(r"\bdelete\s+from\b", re.IGNORECASE),
+    re.compile(r"""\bupdate\s+[a-z0-9_."`]+\s+set\b""", re.IGNORECASE),
+    re.compile(r"\balter\s+table\b", re.IGNORECASE),
+    re.compile(r"\binto\s+outfile\b", re.IGNORECASE),
+    re.compile(r"\brm\s+-[a-z]*[rf]", re.IGNORECASE),
+    re.compile(r"\bmkfs(?:\.[a-z0-9]+)?\b", re.IGNORECASE),
+    re.compile(r"\b(?:shutdown|reboot|poweroff|halt)\b", re.IGNORECASE),
+    re.compile(r"\bdd\s+if=", re.IGNORECASE),
+    re.compile(r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:", re.IGNORECASE),
+    re.compile(r"\bkill\s+-9\b", re.IGNORECASE),
+    re.compile(r"\bchmod\s+-[a-z]*r", re.IGNORECASE),
+    re.compile(r">\s*/dev/sd[a-z]", re.IGNORECASE),
+)
+
+_STRICT_PATH_PLACEHOLDER_RE = re.compile(
+    r"\{([A-Za-z0-9_.-]+)\}"
+    r"|<([A-Za-z0-9_]+:)?([A-Za-z0-9_.-]+)>"
+    r"|(?<=/):([A-Za-z0-9_.-]+)(?=/|$)"
+)
+
+_SYNTHESIS_TEMPLATES: dict[str, dict[str, Any]] = {
+    VulnType.SQLI.value: {
+        "payload": "' OR '1'='1",
+        "param": "q",
+        "carrier": "query",
+        "sink": {
+            "type": "body_regex",
+            "value": r"SQLITE_ERROR|SQL syntax|PG::SyntaxError|mysql_fetch|ORA-\d{4}|sqlstate",
+        },
+    },
+    VulnType.XSS.value: {
+        "payload": f"<svg/{SYNTHESIS_CANARY_TOKEN}>",
+        "param": "q",
+        "carrier": "query",
+        "sink": {
+            "type": "body_regex",
+            "value": rf"<svg/{re.escape(SYNTHESIS_CANARY_TOKEN)}>",
+        },
+    },
+    VulnType.PATH_TRAVERSAL.value: {
+        "payload": "../../../etc/passwd",
+        "param": "file",
+        "carrier": "query",
+        "sink": {
+            "type": "body_regex",
+            "value": r"root:.*:0:0:",
+        },
+    },
+    VulnType.SSRF.value: {
+        "payload": "http://127.0.0.1:80/",
+        "param": "url",
+        "carrier": "query",
+        "sink": {
+            "type": "body_regex",
+            "value": rf"{re.escape(SYNTHESIS_CANARY_TOKEN)}|127\.0\.0\.1",
+        },
+    },
+    VulnType.CMD_INJECTION.value: {
+        "payload": f";echo {SYNTHESIS_CANARY_TOKEN}",
+        "param": "cmd",
+        "carrier": "query",
+        "sink": {
+            "type": "body_regex",
+            "value": re.escape(SYNTHESIS_CANARY_TOKEN),
+        },
+    },
+    VulnType.SSTI.value: {
+        "payload": "{{7*7}}",
+        "param": "name",
+        "carrier": "query",
+        "sink": {
+            "type": "body_regex",
+            "value": r"\b49\b",
+        },
+    },
+    VulnType.CODE_EXEC.value: {
+        "payload": f"__import__('builtins').print('{SYNTHESIS_CANARY_TOKEN}')",
+        "param": "expr",
+        "carrier": "query",
+        "sink": {
+            "type": "body_regex",
+            "value": re.escape(SYNTHESIS_CANARY_TOKEN),
+        },
+    },
+    VulnType.XXE.value: {
+        "payload": (
+            f'<!DOCTYPE foo [<!ENTITY xxe "{SYNTHESIS_CANARY_TOKEN}">]><foo>&xxe;</foo>'
+        ),
+        "param": "xml",
+        "carrier": "body",
+        "content_type": "application/xml",
+        "sink": {
+            "type": "body_regex",
+            "value": re.escape(SYNTHESIS_CANARY_TOKEN),
+        },
+    },
+    VulnType.OPEN_REDIRECT.value: {
+        "payload": "http://127.0.0.1/",
+        "param": "next",
+        "carrier": "query",
+        "sink": {
+            "type": "status_in",
+            "value": [301, 302, 303, 307, 308],
+        },
+    },
+}
+
+
+def is_destructive_payload(payload: str) -> str | None:
+    """Return a rejection reason if ``payload`` contains a destructive pattern."""
+    raw = str(payload or "")
+    if not raw.strip():
+        return None
+    once = urllib.parse.unquote(raw)
+    twice = urllib.parse.unquote(once)
+    candidates = dict.fromkeys((raw, once, twice))
+    for candidate in candidates:
+        for pattern in _DESTRUCTIVE_PAYLOAD_PATTERNS:
+            if pattern.search(candidate):
+                return f"matched destructive pattern {pattern.pattern!r}"
+    return None
+
+
+def _apply_payload_encoding(payload: str, encoding: str) -> str:
+    """Apply optional evasion encoding for probe execution."""
+    enc = encoding.strip().lower()
+    if enc == "unicode":
+        return payload.replace("'", "\\u0027").replace('"', "\\u0022")
+    if enc == "url":
+        return urllib.parse.quote(payload, safe="")
+    if enc == "double_url":
+        return urllib.parse.quote(urllib.parse.quote(payload, safe=""), safe="")
+    return payload
+
+
+def _iter_strings(value: Any) -> list[str]:
+    """Collect leaf string values from nested dicts/lists for safety inspection."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        collected: list[str] = []
+        for k, v in value.items():
+            collected.append(str(k))
+            collected.extend(_iter_strings(v))
+        return collected
+    if isinstance(value, (list, tuple, set)):
+        collected = []
+        for item in value:
+            collected.extend(_iter_strings(item))
+        return collected
+    return [str(value)]
+
+
+def _check_overrides_destructive(overrides: dict[str, Any]) -> str | None:
+    """Check payload-bearing override fields against destructive payload patterns."""
+    for key in ("payload", "body", "params", "json"):
+        if key not in overrides or overrides[key] is None:
+            continue
+        for text in _iter_strings(overrides[key]):
+            reason = is_destructive_payload(text)
+            if reason is not None:
+                return f"{key}: {reason}"
+    return None
+
+
+def _validate_entry_path(entry_point: str) -> str | None:
+    """Validate that an entry path starts with ``/`` and does not inject scheme/authority."""
+    cleaned = entry_point.strip()
+    if not cleaned or not cleaned.startswith("/"):
+        return f"entry_point must start with '/' (got {entry_point!r})"
+    if cleaned.startswith(("//", "@")) or "://" in cleaned.split("?", 1)[0]:
+        return f"unsafe entry_point {entry_point!r}: must not override scheme or authority"
+    return None
+
+
+def _validate_headers(headers: dict[str, str]) -> str | None:
+    """Reject header keys or values containing CR/LF characters."""
+    for key, value in headers.items():
+        if "\r" in key or "\n" in key:
+            return key
+        if "\r" in value or "\n" in value:
+            return key
+    return None
 
 
 class UnsafeTargetURLError(ValueError):
@@ -211,26 +408,34 @@ class LiveProbe:
         payload: str | None = None,
         entry_point: str | None = None,
         headers: dict[str, str] | None = None,
+        *,
+        method: str | None = None,
+        params: dict[str, str] | None = None,
+        body: str | None = None,
+        sink: dict[str, Any] | None = None,
     ) -> LiveProbe:
         """Return a copy of this probe with replay overrides applied."""
-        params = dict(self.params)
+        merged_params = dict(self.params)
+        if params:
+            merged_params.update({str(k): str(v) for k, v in params.items()})
         if payload is not None:
-            if "q" in params:
-                params["q"] = payload
+            if "q" in merged_params:
+                merged_params["q"] = payload
             else:
-                params["payload"] = payload
+                merged_params["payload"] = payload
+        effective_method = method.strip().upper() if method and method.strip() else self.method
         return LiveProbe(
             probe_id=self.probe_id,
             vuln_type=self.vuln_type,
             entry_point=entry_point or self.entry_point,
-            method=self.method,
-            params=params,
+            method=effective_method,
+            params=merged_params,
             headers={**self.headers, **(headers or {})},
-            body=self.body,
+            body=body if body is not None else self.body,
             blocked_status=self.blocked_status,
             block_markers=self.block_markers,
             event_id_pattern=self.event_id_pattern,
-            sink=dict(self.sink),
+            sink=dict(sink) if sink is not None else dict(self.sink),
             description=self.description,
             wildcard=self.wildcard,
         )
@@ -246,6 +451,30 @@ class LiveProbeProfile:
     waf_host_header: str = ""
     timeout: int = 15
     probes: tuple[LiveProbe, ...] = ()
+    default_blocked_status: tuple[int, ...] = DEFAULT_BLOCKED_STATUS
+    default_block_markers: tuple[str, ...] = ()
+    default_event_id_pattern: str = DEFAULT_EVENT_PATTERN
+    allow_synthesis: bool = False
+    max_synthesized_probes: int = DEFAULT_MAX_SYNTHESIZED_PROBES
+
+    def effective_waf_defaults(self) -> tuple[tuple[int, ...], tuple[str, ...], str]:
+        """Return default ``(blocked_status, block_markers, event_id_pattern)`` for synthesized probes."""
+        blocked_status = self.default_blocked_status or DEFAULT_BLOCKED_STATUS
+        if self.default_block_markers:
+            block_markers = self.default_block_markers
+        else:
+            collected_markers: list[str] = []
+            for probe in self.probes:
+                collected_markers.extend(probe.block_markers)
+            block_markers = tuple(dict.fromkeys(m for m in collected_markers if m))
+
+        event_pattern = self.default_event_id_pattern or DEFAULT_EVENT_PATTERN
+        if event_pattern == DEFAULT_EVENT_PATTERN:
+            for probe in self.probes:
+                if probe.event_id_pattern and probe.event_id_pattern != DEFAULT_EVENT_PATTERN:
+                    event_pattern = probe.event_id_pattern
+                    break
+        return blocked_status, block_markers, event_pattern
 
     def select(self, hypothesis: ExploitHypothesis | None) -> LiveProbe | None:
         """Pick the probe matching a hypothesis without cross-endpoint misattribution.
@@ -342,6 +571,22 @@ def load_probe_profile(path: str | Path, *, allow_remote: bool = False) -> LiveP
                 wildcard=bool(item.get("wildcard", False)),
             )
         )
+    waf_blocked = waf.get("blocked_status") if "blocked_status" in waf else raw.get("blocked_status")
+    default_blocked_status = (
+        tuple(int(v) for v in waf_blocked) if isinstance(waf_blocked, list) else DEFAULT_BLOCKED_STATUS
+    )
+    waf_markers = waf.get("block_markers") if "block_markers" in waf else raw.get("block_markers")
+    default_block_markers = (
+        tuple(str(v) for v in waf_markers) if isinstance(waf_markers, list) else ()
+    )
+    default_event_pattern = str(
+        waf.get("event_id_pattern") or raw.get("event_id_pattern") or DEFAULT_EVENT_PATTERN
+    )
+    max_synth_raw = raw.get("max_synthesized_probes", DEFAULT_MAX_SYNTHESIZED_PROBES)
+    max_synthesized_probes = max(
+        0,
+        int(DEFAULT_MAX_SYNTHESIZED_PROBES if max_synth_raw is None else max_synth_raw),
+    )
     return LiveProbeProfile(
         profile_id=str(raw.get("profile_id") or Path(path).stem),
         waf_base_url=waf_base_url,
@@ -349,6 +594,425 @@ def load_probe_profile(path: str | Path, *, allow_remote: bool = False) -> LiveP
         waf_host_header=str(waf.get("host_header") or ""),
         timeout=int(raw.get("timeout") or 15),
         probes=tuple(probes),
+        default_blocked_status=default_blocked_status,
+        default_block_markers=default_block_markers,
+        default_event_id_pattern=default_event_pattern,
+        allow_synthesis=bool(raw.get("allow_synthesis", False)),
+        max_synthesized_probes=max_synthesized_probes,
+    )
+
+
+@dataclass(frozen=True)
+class ProbeSynthesisResult:
+    """Result of deterministic controlled probe synthesis for an unmatched chain."""
+
+    probe: LiveProbe | None
+    reason: str = ""
+    details: dict[str, Any] = field(default_factory=dict)
+
+
+def _normalize_carrier_name(raw: str) -> str:
+    cleaned = raw.strip().lower()
+    if cleaned in ("params", "param", "query"):
+        return "query"
+    if cleaned in ("cookies", "cookie"):
+        return "cookie"
+    if cleaned in ("headers", "header"):
+        return "header"
+    if cleaned in ("body", "form", "xml"):
+        return "body"
+    if cleaned == "json":
+        return "json"
+    if cleaned == "path":
+        return "path"
+    return cleaned
+
+
+def _parse_param_hints(hints: tuple[str, ...]) -> list[tuple[str, str]]:
+    parsed: list[tuple[str, str]] = []
+    for raw in hints:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        if ":" in text:
+            prefix, name = text.split(":", 1)
+            prefix_clean = prefix.strip().lower()
+            name_clean = name.strip()
+            if name_clean:
+                parsed.append((prefix_clean, name_clean))
+        else:
+            parsed.append(("param", text))
+    return parsed
+
+
+def _resolve_carrier_and_param(
+    hints: list[tuple[str, str]],
+    overrides: dict[str, Any],
+    template: dict[str, Any] | None,
+) -> tuple[str, str]:
+    concrete_carriers = ("query", "body", "json", "header", "path", "cookie")
+    raw_carrier = str(overrides.get("carrier") or "").strip()
+    if raw_carrier:
+        carrier = _normalize_carrier_name(raw_carrier)
+    elif isinstance(overrides.get("json"), dict):
+        carrier = "json"
+    elif overrides.get("body") is not None:
+        carrier = "body"
+    elif overrides.get("cookies"):
+        carrier = "cookie"
+    else:
+        carrier = ""
+        for prefix, _name in hints:
+            norm_prefix = _normalize_carrier_name(prefix) if prefix != "param" else ""
+            if norm_prefix in concrete_carriers:
+                carrier = norm_prefix
+                break
+        if not carrier:
+            carrier = str((template or {}).get("carrier") or "query")
+
+    explicit_param = str(overrides.get("param") or overrides.get("parameter") or "").strip()
+    if explicit_param:
+        param_name = explicit_param
+    else:
+        param_name = ""
+        for prefix, name in hints:
+            norm_prefix = _normalize_carrier_name(prefix) if prefix != "param" else "param"
+            if norm_prefix in (carrier, "param"):
+                param_name = name
+                break
+        if not param_name and hints:
+            param_name = hints[0][1]
+        if not param_name:
+            param_name = str((template or {}).get("param") or "payload")
+    return carrier, param_name
+
+
+def _resolve_synthesis_method(
+    allowed_methods: tuple[str, ...],
+    carrier: str,
+    overrides: dict[str, Any],
+) -> tuple[str, str, dict[str, Any]]:
+    allowed = tuple(dict.fromkeys(m.strip().upper() for m in allowed_methods if m.strip()))
+    override_method = str(overrides.get("method") or overrides.get("http_method") or "").strip().upper()
+    if override_method:
+        method = override_method
+    elif allowed:
+        preferred = "POST" if carrier in ("body", "json") else "GET"
+        if preferred in allowed:
+            method = preferred
+        else:
+            safe_allowed = [m for m in allowed if m in SAFE_SYNTHESIS_METHODS]
+            method = safe_allowed[0] if safe_allowed else allowed[0]
+    else:
+        method = "POST" if carrier in ("body", "json") else "GET"
+
+    if method not in SAFE_SYNTHESIS_METHODS:
+        return "", "unsafe_method_for_synthesis", {"method": method}
+    if allowed and method not in allowed:
+        return "", "method_not_allowed", {"method": method, "allowed_methods": list(allowed)}
+    return method, "", {}
+
+
+def _substitute_path_params(
+    path_template: str,
+    *,
+    carrier: str,
+    param_name: str,
+    encoded_payload: str,
+    canonical_vuln: str,
+    overrides: dict[str, Any],
+) -> str:
+    matches = list(_STRICT_PATH_PLACEHOLDER_RE.finditer(path_template))
+    if not matches:
+        return path_template
+
+    names: list[str] = []
+    for match in matches:
+        name = match.group(1) or match.group(3) or match.group(4) or ""
+        if name:
+            names.append(name)
+
+    raw_path_params = overrides.get("path_params")
+    override_path_params: dict[str, Any] = (
+        raw_path_params if isinstance(raw_path_params, dict) else {}
+    )
+
+    def _replace(match: re.Match[str]) -> str:
+        name = match.group(1) or match.group(3) or match.group(4) or ""
+        if carrier == "path" and (name == param_name or len(names) == 1):
+            if canonical_vuln == VulnType.PATH_TRAVERSAL.value:
+                return encoded_payload
+            return urllib.parse.quote(encoded_payload, safe="")
+        if name in override_path_params:
+            return urllib.parse.quote(str(override_path_params[name]), safe="")
+        return "1"
+
+    return _STRICT_PATH_PLACEHOLDER_RE.sub(_replace, path_template)
+
+
+def _has_header_ci(headers: dict[str, str], target_key: str) -> bool:
+    lowered = target_key.lower()
+    return any(key.lower() == lowered for key in headers)
+
+
+def _merge_cookie_header(
+    existing: str,
+    cookies_override: Any,
+    extra_pair: tuple[str, str] | None = None,
+) -> str:
+    pairs: dict[str, str] = {}
+    if existing.strip():
+        for chunk in existing.split(";"):
+            part = chunk.strip()
+            if "=" in part:
+                k, v = part.split("=", 1)
+                pairs[k.strip()] = v.strip()
+    if isinstance(cookies_override, dict):
+        for k, v in cookies_override.items():
+            pairs[str(k).strip()] = str(v)
+    elif isinstance(cookies_override, str) and cookies_override.strip():
+        for chunk in cookies_override.split(";"):
+            part = chunk.strip()
+            if "=" in part:
+                k, v = part.split("=", 1)
+                pairs[k.strip()] = v.strip()
+    if extra_pair is not None:
+        pairs[extra_pair[0]] = extra_pair[1]
+    return "; ".join(f"{k}={v}" for k, v in pairs.items() if k)
+
+
+def _resolve_sink_predicate(
+    context: VerificationContext,
+    template: dict[str, Any] | None,
+    overrides: dict[str, Any],
+    raw_payload: str,
+    encoded_payload: str,
+) -> dict[str, Any]:
+    override_sink = overrides.get("sink")
+    if isinstance(override_sink, dict) and str(override_sink.get("type") or "") in _VALID_SINK_TYPES:
+        return dict(override_sink)
+    indicator = context.sink.expected_indicator.strip()
+    if indicator and indicator != "sink_execution_canary":
+        return {"type": "body_regex", "value": re.escape(indicator)}
+    if template is not None and isinstance(template.get("sink"), dict):
+        return dict(template["sink"])
+    if SYNTHESIS_CANARY_TOKEN in raw_payload or SYNTHESIS_CANARY_TOKEN in encoded_payload:
+        return {"type": "body_regex", "value": re.escape(SYNTHESIS_CANARY_TOKEN)}
+    return {}
+
+
+def synthesize_live_probe(
+    *,
+    context: VerificationContext,
+    profile: LiveProbeProfile,
+    hypothesis: ExploitHypothesis | None = None,
+    overrides: dict[str, Any] | None = None,
+) -> ProbeSynthesisResult:
+    """Synthesize a controlled, non-destructive ``LiveProbe`` from ``VerificationContext``."""
+    eff_overrides = dict(overrides or {})
+    raw_entry = str(
+        eff_overrides.get("entry_point")
+        or context.entry.external_path
+        or (hypothesis.entry_point if hypothesis is not None else "")
+        or context.entry.backend_path
+        or ""
+    ).strip()
+    entry_err = _validate_entry_path(raw_entry)
+    if entry_err is not None:
+        return ProbeSynthesisResult(
+            probe=None,
+            reason="invalid_entry_point",
+            details={"entry_point": raw_entry, "detail": entry_err},
+        )
+
+    raw_vuln = str(
+        eff_overrides.get("vuln_type")
+        or (hypothesis.vuln_type if hypothesis is not None else "")
+        or context.sink.vuln_type
+        or ""
+    ).strip()
+    canonical_vuln = normalize_vuln_type(raw_vuln)
+    template = _SYNTHESIS_TEMPLATES.get(canonical_vuln)
+
+    override_payload = (
+        str(eff_overrides.get("payload") or "") if "payload" in eff_overrides else ""
+    )
+    hyp_payload = str(hypothesis.minimal_payload or "") if hypothesis is not None else ""
+    template_payload = str(template.get("payload") or "") if template is not None else ""
+    raw_payload = override_payload or hyp_payload or template_payload
+    if not raw_payload:
+        return ProbeSynthesisResult(
+            probe=None,
+            reason="unsupported_vuln_type_for_synthesis",
+            details={"vuln_type": raw_vuln or canonical_vuln},
+        )
+
+    destructive_reason = is_destructive_payload(raw_payload) or _check_overrides_destructive(
+        eff_overrides
+    )
+    if destructive_reason is not None:
+        return ProbeSynthesisResult(
+            probe=None,
+            reason="destructive_payload_rejected",
+            details={"detail": destructive_reason},
+        )
+
+    encoding = str(eff_overrides.get("encoding") or "").strip().lower()
+    encoded_payload = _apply_payload_encoding(raw_payload, encoding) if encoding else raw_payload
+
+    hints = _parse_param_hints(context.entry.parameter_hints)
+    carrier, param_name = _resolve_carrier_and_param(hints, eff_overrides, template)
+    method, method_err, method_details = _resolve_synthesis_method(
+        context.entry.allowed_methods,
+        carrier,
+        eff_overrides,
+    )
+    if method_err:
+        return ProbeSynthesisResult(probe=None, reason=method_err, details=method_details)
+
+    path_only, _sep, raw_query = raw_entry.partition("?")
+    final_entry_point = _substitute_path_params(
+        path_only,
+        carrier=carrier,
+        param_name=param_name,
+        encoded_payload=encoded_payload,
+        canonical_vuln=canonical_vuln,
+        overrides=eff_overrides,
+    )
+    final_entry_err = _validate_entry_path(final_entry_point)
+    if final_entry_err is not None:
+        return ProbeSynthesisResult(
+            probe=None,
+            reason="invalid_entry_point",
+            details={"entry_point": final_entry_point, "detail": final_entry_err},
+        )
+
+    raw_headers = eff_overrides.get("headers")
+    headers: dict[str, str] = (
+        {str(k): str(v) for k, v in raw_headers.items()}
+        if isinstance(raw_headers, dict)
+        else {}
+    )
+    params: dict[str, str] = {}
+    if raw_query:
+        for k, v in urllib.parse.parse_qsl(raw_query, keep_blank_values=True):
+            params[k] = v
+    raw_params = eff_overrides.get("params")
+    if isinstance(raw_params, dict) and carrier != "body":
+        for k, v in raw_params.items():
+            params[str(k)] = str(v)
+
+    body: str | None = None
+    if carrier == "query":
+        params[param_name] = encoded_payload
+    elif carrier == "json":
+        json_payload: dict[str, Any] = (
+            dict(eff_overrides["json"]) if isinstance(eff_overrides.get("json"), dict) else {}
+        )
+        json_payload[param_name] = encoded_payload
+        body = json.dumps(json_payload)
+        if not _has_header_ci(headers, "Content-Type"):
+            headers["Content-Type"] = "application/json"
+    elif carrier == "body":
+        raw_body = eff_overrides.get("body")
+        is_xml = (
+            canonical_vuln == VulnType.XXE.value
+            or (template is not None and template.get("content_type") == "application/xml")
+        )
+        if isinstance(raw_body, dict):
+            form_data = {str(k): str(v) for k, v in raw_body.items()}
+            form_data[param_name] = encoded_payload
+            body = urllib.parse.urlencode(form_data)
+            if not _has_header_ci(headers, "Content-Type"):
+                headers["Content-Type"] = "application/x-www-form-urlencoded"
+        elif is_xml:
+            body = (
+                raw_body
+                if isinstance(raw_body, str) and raw_body and "payload" not in eff_overrides
+                else encoded_payload
+            )
+            if not _has_header_ci(headers, "Content-Type"):
+                headers["Content-Type"] = "application/xml"
+        elif isinstance(raw_body, str) and raw_body and "payload" not in eff_overrides:
+            body = raw_body
+            if not _has_header_ci(headers, "Content-Type"):
+                headers["Content-Type"] = "application/x-www-form-urlencoded"
+        else:
+            form_data = (
+                {str(k): str(v) for k, v in raw_params.items()}
+                if isinstance(raw_params, dict)
+                else {}
+            )
+            form_data[param_name] = encoded_payload
+            body = urllib.parse.urlencode(form_data)
+            if not _has_header_ci(headers, "Content-Type"):
+                headers["Content-Type"] = "application/x-www-form-urlencoded"
+    elif carrier == "header":
+        headers[param_name] = encoded_payload
+    elif carrier == "cookie":
+        existing_cookie = ""
+        for k in list(headers):
+            if k.lower() == "cookie":
+                existing_cookie = headers.pop(k)
+        headers["Cookie"] = _merge_cookie_header(
+            existing_cookie,
+            eff_overrides.get("cookies"),
+            extra_pair=(param_name, encoded_payload),
+        )
+    elif carrier != "path":
+        params[param_name] = encoded_payload
+
+    if eff_overrides.get("cookies") and carrier != "cookie":
+        existing_cookie = ""
+        for k in list(headers):
+            if k.lower() == "cookie":
+                existing_cookie = headers.pop(k)
+        merged_cookie = _merge_cookie_header(existing_cookie, eff_overrides.get("cookies"))
+        if merged_cookie:
+            headers["Cookie"] = merged_cookie
+
+    bad_header = _validate_headers(headers)
+    if bad_header is not None:
+        return ProbeSynthesisResult(
+            probe=None,
+            reason="invalid_header_value",
+            details={"header": bad_header},
+        )
+
+    blocked_status, block_markers, event_pattern = profile.effective_waf_defaults()
+    sink = _resolve_sink_predicate(context, template, eff_overrides, raw_payload, encoded_payload)
+    vuln_label = canonical_vuln if canonical_vuln != VulnType.UNKNOWN.value else (raw_vuln or "unknown")
+    slug = re.sub(r"[^a-z0-9]+", "-", vuln_label.lower()).strip("-") or "probe"
+    digest_src = f"{context.chain_id}|{method}|{final_entry_point}|{param_name}|{carrier}".encode()
+    probe_id = f"synth:{slug}:{hashlib.sha256(digest_src).hexdigest()[:8]}"
+
+    probe = LiveProbe(
+        probe_id=probe_id,
+        vuln_type=vuln_label,
+        entry_point=final_entry_point,
+        method=method,
+        params=params,
+        headers=headers,
+        body=body,
+        blocked_status=blocked_status,
+        block_markers=block_markers,
+        event_id_pattern=event_pattern,
+        sink=sink,
+        description=(
+            f"Synthesized controlled probe from VerificationContext "
+            f"(carrier={carrier}, param={param_name}, vuln={vuln_label})"
+        ),
+    )
+    return ProbeSynthesisResult(
+        probe=probe,
+        details={
+            "carrier": carrier,
+            "param": param_name,
+            "method": method,
+            "entry_point": final_entry_point,
+            "vuln_type": vuln_label,
+            "encoding": encoding,
+        },
     )
 
 
@@ -416,6 +1080,17 @@ def evaluate_sink(spec: dict[str, Any], response: ProbeResponse) -> tuple[bool, 
     return False, f"unsupported sink predicate '{kind}'"
 
 
+class _ContextCompilerProtocol(Protocol):
+    """Minimal structural protocol for compiling chain verification contexts."""
+
+    def compile(
+        self,
+        store: GraphStore,
+        chain: AttackChain,
+        project_id: str | None = None,
+    ) -> VerificationContext: ...
+
+
 class LiveHttpSandbox:
     """Verification sandbox that replays probes against the live lab target."""
 
@@ -430,6 +1105,9 @@ class LiveHttpSandbox:
         profile: LiveProbeProfile | None = None,
         *,
         allow_remote: bool = False,
+        allow_synthesis: bool | None = None,
+        max_synthesized_probes: int | None = None,
+        context_compiler: _ContextCompilerProtocol | None = None,
     ) -> None:
         self._store = store
         self._project_id = project_id
@@ -446,6 +1124,23 @@ class LiveHttpSandbox:
                 label="direct.base_url",
             )
         self._profile = profile
+        self._allow_synthesis = (
+            bool(allow_synthesis)
+            if allow_synthesis is not None
+            else (profile.allow_synthesis if profile is not None else False)
+        )
+        self._max_synthesized_probes = (
+            max(0, int(max_synthesized_probes))
+            if max_synthesized_probes is not None
+            else (
+                max(0, int(profile.max_synthesized_probes))
+                if profile is not None
+                else DEFAULT_MAX_SYNTHESIZED_PROBES
+            )
+        )
+        self._context_compiler = context_compiler
+        self._lock = threading.RLock()
+        self._synthesized_probes_executed = 0
         self._redactor = RegexRedactor()
 
     @property
@@ -462,6 +1157,135 @@ class LiveHttpSandbox:
     def allow_remote(self) -> bool:
         """Return whether non-local/non-RFC1918 probe targets are permitted."""
         return self._allow_remote
+
+    @property
+    def allow_synthesis(self) -> bool:
+        """Return whether unmatched chains may synthesize controlled probes."""
+        return self._allow_synthesis
+
+    @property
+    def max_synthesized_probes(self) -> int:
+        """Return the maximum number of synthesized probes permitted for this sandbox."""
+        return self._max_synthesized_probes
+
+    @property
+    def synthesized_probes_executed(self) -> int:
+        """Return how many synthesized probes have been dispatched by this sandbox."""
+        with self._lock:
+            return self._synthesized_probes_executed
+
+    def _compile_context(self, chain: AttackChain) -> VerificationContext:
+        if self._context_compiler is not None:
+            return self._context_compiler.compile(self._store, chain, self._project_id)
+        from wallfacer.deduction.context_compiler import VerificationContextCompiler
+
+        return VerificationContextCompiler().compile(self._store, chain, self._project_id)
+
+    def _resolve_probe(
+        self,
+        chain: AttackChain,
+        hypothesis: ExploitHypothesis | None,
+        overrides: dict[str, Any],
+    ) -> tuple[LiveProbe | None, bool, str, dict[str, Any]]:
+        profile = self._profile
+        if profile is None:
+            return None, False, "missing_probe_profile", {}
+
+        destructive_reason = _check_overrides_destructive(overrides)
+        static_probe = profile.select(hypothesis)
+        if static_probe is not None:
+            if destructive_reason is not None:
+                return (
+                    None,
+                    False,
+                    "destructive_payload_rejected",
+                    {"detail": destructive_reason, "probe_id": static_probe.probe_id},
+                )
+            payload = str(overrides["payload"]) if "payload" in overrides else None
+            encoding = str(overrides.get("encoding") or "").strip().lower()
+            if payload is not None and encoding:
+                payload = _apply_payload_encoding(payload, encoding)
+            entry_point = str(overrides["entry_point"]) if "entry_point" in overrides else None
+            if entry_point is None and static_probe.is_wildcard and hypothesis is not None:
+                hyp_entry = hypothesis.entry_point.strip()
+                if hyp_entry.startswith("/"):
+                    entry_point = hyp_entry
+            raw_headers = overrides.get("headers")
+            headers = (
+                {str(k): str(v) for k, v in raw_headers.items()}
+                if isinstance(raw_headers, dict)
+                else {}
+            )
+            bad_header = _validate_headers(headers)
+            if bad_header is not None:
+                return (
+                    None,
+                    False,
+                    "invalid_header_value",
+                    {"header": bad_header, "probe_id": static_probe.probe_id},
+                )
+            raw_params = overrides.get("params")
+            params = (
+                {str(k): str(v) for k, v in raw_params.items()}
+                if isinstance(raw_params, dict)
+                else None
+            )
+            method = (
+                str(overrides.get("method") or overrides.get("http_method") or "").strip().upper()
+                or None
+            )
+            body = str(overrides["body"]) if overrides.get("body") is not None else None
+            sink = dict(overrides["sink"]) if isinstance(overrides.get("sink"), dict) else None
+            effective = static_probe.with_overrides(
+                payload=payload,
+                entry_point=entry_point,
+                headers=headers,
+                method=method,
+                params=params,
+                body=body,
+                sink=sink,
+            )
+            return effective, False, "", {"selected_wildcard": static_probe.is_wildcard}
+
+        if not self._allow_synthesis:
+            return None, False, "no_probe_match", {}
+
+        with self._lock:
+            if self._synthesized_probes_executed >= self._max_synthesized_probes:
+                return (
+                    None,
+                    True,
+                    "synthesis_budget_exhausted",
+                    {
+                        "synthesized_probes_executed": self._synthesized_probes_executed,
+                        "max_synthesized_probes": self._max_synthesized_probes,
+                    },
+                )
+
+        context = self._compile_context(chain)
+        synth = synthesize_live_probe(
+            context=context,
+            profile=profile,
+            hypothesis=hypothesis,
+            overrides=overrides,
+        )
+        if synth.probe is None:
+            return None, True, synth.reason or "synthesis_failed", dict(synth.details)
+
+        with self._lock:
+            if self._synthesized_probes_executed >= self._max_synthesized_probes:
+                return (
+                    None,
+                    True,
+                    "synthesis_budget_exhausted",
+                    {
+                        "synthesized_probes_executed": self._synthesized_probes_executed,
+                        "max_synthesized_probes": self._max_synthesized_probes,
+                    },
+                )
+            self._synthesized_probes_executed += 1
+
+        return synth.probe, True, "", dict(synth.details)
 
     # -- HTTP plumbing ---------------------------------------------------------
     def _request(
@@ -671,8 +1495,28 @@ class LiveHttpSandbox:
     def replay_chain(self, chain: AttackChain) -> SandboxReplayResult:
         """Replay the chain hypothesis against the live WAF and target."""
         hypothesis = chain.exploit_hypothesis
-        probe = self._profile.select(hypothesis) if self._profile else None
-        if probe is None:
+        executed_probe, synthesized, fail_reason, details = self._resolve_probe(
+            chain, hypothesis, {}
+        )
+        if executed_probe is None:
+            if fail_reason in ("no_probe_match", "missing_probe_profile"):
+                ev = Evidence(
+                    source="live-target-probe",
+                    location="probe-profile",
+                    summary=(
+                        "No live probe is configured for this chain; the WAF control "
+                        "stays unverified"
+                    ),
+                )
+            else:
+                ev = Evidence(
+                    source="live-target-probe",
+                    location="probe-synthesis",
+                    summary=(
+                        f"No live probe executed ({fail_reason}): synthesis did not "
+                        "produce a replayable probe"
+                    ),
+                )
             return SandboxReplayResult(
                 chain_id=chain.chain_id,
                 gate_id="gate-p3-waf",
@@ -680,30 +1524,29 @@ class LiveHttpSandbox:
                 sink_triggered=False,
                 http_status=None,
                 matched_rule_ids=(),
-                evidences=(
-                    Evidence(
-                        source="live-target-probe",
-                        location="probe-profile",
-                        summary=(
-                            "No live probe is configured for this chain; the WAF control "
-                            "stays unverified"
-                        ),
-                    ),
-                ),
+                evidences=(ev,),
                 probe_executed=False,
             )
-        selected_wildcard = probe.is_wildcard
+
+        selected_wildcard = bool(details.get("selected_wildcard"))
         hypothesis_entry = str(hypothesis.entry_point if hypothesis else "").strip()
-        executed_probe = (
-            probe.with_overrides(entry_point=hypothesis_entry)
-            if selected_wildcard and hypothesis_entry.startswith("/")
-            else probe
-        )
         result = self._execute(executed_probe)
         waf_response: ProbeResponse = result["waf_response"]
         matched = (f"event:{result['event_id']}",) if result["event_id"] else ()
         evidences = list(self._evidences(result))
-        if selected_wildcard or (
+        if synthesized:
+            evidences.append(
+                Evidence(
+                    source="live-target-probe:synthesized",
+                    location=f"{executed_probe.probe_id}@{executed_probe.entry_point}",
+                    summary=(
+                        f"Synthesized {executed_probe.method} probe '{executed_probe.probe_id}' "
+                        f"({executed_probe.vuln_type}) via carrier={details.get('carrier', 'query')} "
+                        f"param={details.get('param', 'payload')}"
+                    ),
+                )
+            )
+        elif selected_wildcard or (
             hypothesis_entry and hypothesis_entry != executed_probe.entry_point
         ):
             evidences.append(
@@ -861,43 +1704,52 @@ class LiveHttpSandbox:
             )
 
         hypothesis = task.hypothesis or chain.exploit_hypothesis
-        probe = profile.select(hypothesis)
-        if probe is None:
+        effective, synthesized, fail_reason, details = self._resolve_probe(
+            chain, hypothesis, overrides
+        )
+        if effective is None:
+            reason_code = fail_reason or "no_probe_match"
+            fail_evidences = (
+                Evidence(
+                    source="live-target-probe",
+                    location=f"task:{task.task_id}",
+                    summary=(
+                        "No live probe matches the hypothesis"
+                        if reason_code == "no_probe_match"
+                        else f"Live probe resolution failed ({reason_code})"
+                    ),
+                ),
+            )
+            fail_replay = (
+                None
+                if reason_code in ("no_probe_match", "missing_probe_profile")
+                else SandboxReplayResult(
+                    chain_id=chain.chain_id,
+                    gate_id=task.gate_id,
+                    waf_blocked=False,
+                    sink_triggered=False,
+                    http_status=None,
+                    matched_rule_ids=(),
+                    evidences=fail_evidences,
+                    probe_executed=False,
+                )
+            )
             return ExecutionObservation(
                 task_id=task.task_id,
                 chain_id=chain.chain_id,
                 gate_id=task.gate_id,
                 outcome=ObservationOutcome.INCONCLUSIVE,
-                runtime_artifacts={"reason": "no_probe_match"},
-                error_message="No live probe matches the task hypothesis.",
-                evidences=(
-                    Evidence(
-                        source="live-target-probe",
-                        location=f"task:{task.task_id}",
-                        summary="No live probe matches the hypothesis",
-                    ),
+                replay_result=fail_replay,
+                runtime_artifacts={"reason": reason_code, "probe_synthesized": False, **details},
+                error_message=(
+                    "No live probe matches the task hypothesis."
+                    if reason_code == "no_probe_match"
+                    else f"Live probe resolution failed: {reason_code}"
                 ),
+                evidences=fail_evidences,
                 round_index=task.round_index,
                 project_id=self._project_id,
             )
-
-        payload = str(overrides["payload"]) if "payload" in overrides else None
-        entry_point = str(overrides["entry_point"]) if "entry_point" in overrides else None
-        if entry_point is None and probe.is_wildcard and hypothesis is not None:
-            hyp_entry = hypothesis.entry_point.strip()
-            if hyp_entry.startswith("/"):
-                entry_point = hyp_entry
-        raw_headers = overrides.get("headers")
-        headers = (
-            {str(k): str(v) for k, v in raw_headers.items()}
-            if isinstance(raw_headers, dict)
-            else {}
-        )
-        effective = probe.with_overrides(
-            payload=payload,
-            entry_point=entry_point,
-            headers=headers,
-        )
 
         result = self._execute(effective)
         waf_response: ProbeResponse = result["waf_response"]
@@ -917,6 +1769,10 @@ class LiveHttpSandbox:
                     "entry_point": effective.entry_point,
                     "vuln_type": effective.vuln_type,
                     "profile_id": profile.profile_id,
+                    "probe_synthesized": synthesized,
+                    "probe_id": effective.probe_id,
+                    "method": effective.method,
+                    "synthesized_probes_executed": self.synthesized_probes_executed,
                 },
                 error_message=str(result["transport_error"]),
                 evidences=self._evidences(result),
@@ -926,6 +1782,19 @@ class LiveHttpSandbox:
 
         matched = (f"event:{result['event_id']}",) if result["event_id"] else ()
         base_evidences = self._evidences(result)
+        evidences = list(base_evidences)
+        if synthesized:
+            evidences.append(
+                Evidence(
+                    source="live-target-probe:synthesized",
+                    location=f"{effective.probe_id}@{effective.entry_point}",
+                    summary=(
+                        f"Synthesized {effective.method} probe '{effective.probe_id}' "
+                        f"({effective.vuln_type}) via carrier={details.get('carrier', 'query')} "
+                        f"param={details.get('param', 'payload')}"
+                    ),
+                )
+            )
         effective_gate_id = task.gate_id or (
             f"closure:{remediation.action_type}" if is_closure and remediation is not None else "gate-p3-waf"
         )
@@ -936,10 +1805,9 @@ class LiveHttpSandbox:
             sink_triggered=bool(result["sink_triggered"]),
             http_status=waf_response.status,
             matched_rule_ids=matched,
-            evidences=base_evidences,
+            evidences=tuple(evidences),
             probe_executed=True,
         )
-        evidences = list(base_evidences)
         artifacts: dict[str, Any] = {
             "http_status": waf_response.status,
             "waf_blocked": result["waf_blocked"],
@@ -951,6 +1819,10 @@ class LiveHttpSandbox:
             "payload_tested": effective.params,
             "event_id": result["event_id"],
             "profile_id": profile.profile_id,
+            "probe_synthesized": synthesized,
+            "probe_id": effective.probe_id,
+            "method": effective.method,
+            "synthesized_probes_executed": self.synthesized_probes_executed,
         }
         if is_closure and remediation is not None:
             closure_verified = bool(result["waf_blocked"] or not result["sink_triggered"])
@@ -1030,12 +1902,18 @@ class LiveHttpSandbox:
 __all__ = [
     "DEFAULT_BLOCKED_STATUS",
     "DEFAULT_EVENT_PATTERN",
+    "DEFAULT_MAX_SYNTHESIZED_PROBES",
     "LiveHttpSandbox",
     "LiveProbe",
     "LiveProbeProfile",
     "ProbeResponse",
+    "ProbeSynthesisResult",
+    "SAFE_SYNTHESIS_METHODS",
+    "SYNTHESIS_CANARY_TOKEN",
     "UnsafeTargetURLError",
     "evaluate_sink",
+    "is_destructive_payload",
     "load_probe_profile",
+    "synthesize_live_probe",
     "validate_target_url",
 ]

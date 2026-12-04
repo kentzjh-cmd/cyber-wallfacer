@@ -35,10 +35,14 @@ class VerificationSandbox(Protocol):
 
 from wallfacer.sandbox.factory import build_workspace_sandbox  # noqa: E402
 from wallfacer.sandbox.live import (  # noqa: E402
+    SAFE_SYNTHESIS_METHODS,
     LiveHttpSandbox,
     LiveProbe,
     LiveProbeProfile,
+    ProbeSynthesisResult,
+    is_destructive_payload,
     load_probe_profile,
+    synthesize_live_probe,
 )
 from wallfacer.sandbox.local import LocalRuleSandbox, generate_sandbox_compose  # noqa: E402
 
@@ -47,8 +51,12 @@ __all__ = [
     "LiveProbe",
     "LiveProbeProfile",
     "LocalRuleSandbox",
+    "ProbeSynthesisResult",
+    "SAFE_SYNTHESIS_METHODS",
     "VerificationSandbox",
     "build_workspace_sandbox",
     "generate_sandbox_compose",
+    "is_destructive_payload",
     "load_probe_profile",
+    "synthesize_live_probe",
 ]
