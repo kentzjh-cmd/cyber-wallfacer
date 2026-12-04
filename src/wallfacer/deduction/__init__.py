@@ -41,6 +41,7 @@ from wallfacer.deduction.collaboration import (  # noqa: E402
     ThreatStrategistAgent,
     VerificationExecutorAgent,
 )
+from wallfacer.deduction.context_compiler import VerificationContextCompiler  # noqa: E402
 from wallfacer.deduction.engine import WallbreakerDeductionEngine  # noqa: E402
 
 __all__ = [
@@ -56,6 +57,7 @@ __all__ = [
     "DeductionEngine",
     "DeterministicStrategist",
     "ThreatStrategistAgent",
+    "VerificationContextCompiler",
     "VerificationExecutorAgent",
     "WallbreakerAgentEngine",
     "WallbreakerDeductionEngine",

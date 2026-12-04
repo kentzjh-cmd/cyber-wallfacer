@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import LLMClient
@@ -56,6 +57,18 @@ def merge_unique_edges(
         )
         by_key[(edge.source_id, edge.target_id, rel_val)] = edge
     return list(by_key.values())
+
+
+def resolve_workspace_collaboration_roots(ws: WorkspaceConfig) -> tuple[Path, ...]:
+    """Merge workspace code roots and config roots for Stage 3/4 collaboration tools."""
+    return tuple(
+        dict.fromkeys(
+            (
+                *resolve_workspace_code_roots(ws),
+                *resolve_workspace_config_roots(ws),
+            )
+        )
+    )
 
 
 class WorkspacePipelineService:
@@ -236,7 +249,7 @@ class WorkspacePipelineService:
                 sandbox=active_sandbox,
                 llm_client=llm_client,
                 workspace_root=ws.root_dir,
-                allowed_roots=resolve_workspace_code_roots(ws),
+                allowed_roots=resolve_workspace_collaboration_roots(ws),
                 budget=budget,
                 deduction_engine=self.engine,
                 auto_close=auto_close,
@@ -357,4 +370,8 @@ class WorkspacePipelineService:
         return selected, proofs
 
 
-__all__ = ["WorkspacePipelineService", "merge_unique_edges"]
+__all__ = [
+    "WorkspacePipelineService",
+    "merge_unique_edges",
+    "resolve_workspace_collaboration_roots",
+]

@@ -64,6 +64,7 @@ _ALIASES: dict[str, VulnType] = {
     "sql_injection": VulnType.SQLI,
     "sql_query_injection": VulnType.SQLI,
     "cmd": VulnType.CMD_INJECTION,
+    "cmdi": VulnType.CMD_INJECTION,
     "cmd_injection": VulnType.CMD_INJECTION,
     "command_injection": VulnType.CMD_INJECTION,
     "os_command_injection": VulnType.CMD_INJECTION,

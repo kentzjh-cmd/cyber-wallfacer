@@ -1,6 +1,6 @@
 # 下一步迭代规划（Sprint 路线图 — 战略重构版）
 
-> 当前基线：`main` @ `379e92a`（2026-12-04，PR #26 已合入；沙箱方向另见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)，本文 §4.2 已被其收敛替代；原策略重构起点为 `4c54ca9`）
+> 当前基线：`main` @ `03edb27`（2026-12-04，M2 `#9`、Phase 0 `#18`、加固 PR `#26`/`#25` 与沙箱规划 PR `#27` 已合入 `main`，CI + Security 全绿；当前主线为 Sprint 3 / M3-A `#10`；沙箱方向另见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)，本文 §4.2 已被其收敛替代）
 > 上游依据：[docs/RETROSPECTIVE.md](RETROSPECTIVE.md)（阶段复盘）及靶场成本 / Neo4j ROI / 量化评测 / 上下文对齐四项战略评估
 > 真源分工：本文档为路线图与架构取舍真源；日常实时进度与任务状态看板见 [docs/TASKS.md](TASKS.md)（对齐 GitHub Issue `#8`–`#11`）。
 
@@ -147,9 +147,9 @@ python3 -m pip install --user --break-system-packages \
 
 | ID | 状态 | 任务 | 文件 | 验收标准 | 工时 |
 | --- | --- | --- | --- | --- | --- |
-| **S3-1** | `📋 Planned` | 修复协作阶段配置根断层 | `src/wallfacer/service/pipeline.py` (L205) | `collaborate()` 向 `AsyncCollaborationCoordinator` 传入合并后的 `resolve_workspace_code_roots(ws) + resolve_workspace_config_roots(ws)`，使 Stage 3/4 可读取 Nginx/Compose/WAF 配置文件 | 0.5d |
-| **S3-2** | `📋 Planned` | 确定性 `VerificationContextCompiler` | 新增 `src/wallfacer/deduction/context_compiler.py` | 零 LLM Token 成本，沿 `AttackChain` 编译强类型 `VerificationContext`：1) **入口契约**（叠加 Nginx/Ingress `location`/`rewrite` 后的真实外部路径、HTTP Method、参数载体、鉴权前提）；2) **防线画像**（WAF `block`/`detect_only`、生效规则族/正则摘要、EDR 策略）；3) **Sink 判据**（漏洞类型与无害触发特征） | 4d |
-| **S3-3** | `📋 Planned` | `ThreatStrategistAgent` 首轮约束注入 | `src/wallfacer/deduction/collaboration.py:903-980`、`agentcore/strategist_tools.py` | `plan_initial()` 与 `react_to_observations()` 自动携带编译后的 `VerificationContext`；LLM 无需耗费多轮工具调用重新摸索路由与规则，减少首轮盲测 | 2d |
+| **S3-1** | `✅ Done` | 修复协作阶段配置根断层 | `src/wallfacer/service/pipeline.py` (`resolve_workspace_collaboration_roots`) | `collaborate()` 向 `AsyncCollaborationCoordinator` 传入合并后的 `resolve_workspace_code_roots(ws) + resolve_workspace_config_roots(ws)`，使 Stage 3/4 可读取 Nginx/Compose/WAF 配置文件 | 0.5d |
+| **S3-2** | `✅ Done` | 确定性 `VerificationContextCompiler` | `src/wallfacer/models.py`、`src/wallfacer/deduction/context_compiler.py` | 零 LLM Token 成本，沿 `AttackChain` 编译强类型 `VerificationContext`：1) **入口契约**（叠加 Nginx/Ingress `location`/`rewrite` 后的真实外部路径、HTTP Method、参数载体、鉴权前提）；2) **防线画像**（WAF `block`/`detect_only`、生效规则族/正则摘要、EDR 策略）；3) **Sink 判据**（漏洞类型与无害触发特征） | 4d |
+| **S3-3** | `🔜 Next` | `ThreatStrategistAgent` 首轮约束注入 | `src/wallfacer/deduction/collaboration.py:903-980`、`agentcore/strategist_tools.py` | `plan_initial()` 与 `react_to_observations()` 自动携带编译后的 `VerificationContext`；LLM 无需耗费多轮工具调用重新摸索路由与规则，减少首轮盲测 | 2d |
 | **S3-4** | `📋 Planned` | `dispatch_verification_task` Pre-flight 约束校验 | `src/wallfacer/agentcore/strategist_tools.py`、`deduction/collaboration.py` | 在入队前对探测请求做确定性拦截：偏离已对齐路由表、HTTP Method/参数位不匹配、或重复撞击已被同一规则明确阻断的载荷时，直接拒绝入队并返回结构化原因（不计入发包，算入拦截收益） | 3d |
 | **S3-5** | `📋 Planned` | `LiveHttpSandbox` 参数化受控探针合成 | `src/wallfacer/sandbox/live.py:863-900` | 在严守 loopback/RFC1918、无破坏性 canary、预算熔断边界的前提下，支持从 `VerificationContext` + `ExploitHypothesis` 自动实例化请求，摆脱对静态手写 `probe.json` 的强绑定；补 `collectors/live/{safeline,wazuh}.py` 只读契约单测 | 4d |
 | **S3-6** | `📋 Planned` | 多模型评测对比与回归验收 | `docs/BENCHMARK.md` | 在 Sprint 2 同一套评测集（至少覆盖 **2 个不同 LLM 模型**）跑出前后对比：验证 **FPR 下降、无效探测率下降、WAF 拦截判准率上升、单次审计 Token 与平均轮次下降** | 2d |
@@ -214,7 +214,7 @@ sandbox-net (internal)
 | --- | --- | --- | --- | --- | --- |
 | **M1 门禁与遥测** | S1 | `#8` | `v0.3.0` | `✅ 6/6 (100%)` | 核心包覆盖率与 `mypy --strict` 门禁生效；`lab/waf.py` 补测；细粒度 Token/耗时/探测遥测上线；版本号对齐 |
 | **M2 评测与精准清偿** | S2 | `#9` | `v0.3.1` | `✅ 6/6 (100%)` | 20 案例评测集、正交遥测口径、stdlib 日志、`docs/BENCHMARK.md` 与 `aligner.align` / `collaboration.run` rank F 清零全部完成，评测零退化 |
-| **M3-A 上下文精确对齐** | S3 (主线) | `#10` | `v0.4.0-rc1` | `📋 0/6 (0%)` | `VerificationContextCompiler` + Pre-flight 校验 + 参数化探针上线；在 ≥2 个 LLM 模型上跑赢 M2 基线指标 |
+| **M3-A 上下文精确对齐** | S3 (主线) | `#10` | `v0.4.0-rc1` | `🚧 2/6 (33%)` | `VerificationContextCompiler` + Pre-flight 校验 + 参数化探针上线；在 ≥2 个 LLM 模型上跑赢 M2 基线指标 |
 | **M3-B 运行时仿真沙箱** | S3 (增补) | `#10` | `v0.4.0` | `📋 0/6 (0%)` | 按 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) 的 `SB-A`/`SB-B`/`SB-C` 交付：L1 契约靶标（零 Docker）+ L2 真实最小闭环 + EDR 静默实测 + 结论强度分层；真实实验对接约束（G1–G6）满足，`SB-6` 延后 |
 | **M4 Agent 入口闭环** | S4 | `#11` | `v0.5.0` | `📋 0/4 (0%)` | `gaps --json` + `discover` + `mcp` + `SKILL.md` 齐备，外部 Agent 闭环与证据护栏负测通过 |
 
@@ -243,11 +243,11 @@ sandbox-net (internal)
 
 ---
 
-## 9. 当前可执行队列（Sprint 2 收官 → Sprint 3 启动）
+## 9. 当前可执行队列（Sprint 3 / M3-A 主线）
 
-1. **M2 收官 & `v0.3.1`**：合入 `S2-5`（PR `#17`）并关闭 GitHub Issue `#9`，启动 Sprint 3 M3-A 主线；
-2. **`S3-1`（`🔜 Next`）**：在 `src/wallfacer/service/pipeline.py` 修复 `collaborate()` 配置根断层，传入合并后的 `resolve_workspace_config_roots(ws)`；
-3. **`S3-2`（`📋 Planned`）**：设计并实现零 LLM Token 的确定性 `VerificationContextCompiler`（`src/wallfacer/deduction/context_compiler.py`），打通 Stage 3/4 上下文约束对齐；
-4. **`S3-3`..`S3-6`（`📋 Planned`）**：完成首轮注入、Pre-flight 拦截、参数化探针与 ≥2 模型评测闭环（达成 **M3-A** 出口），再启动 **M3-B**——按 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) 的 `SB-A`（与 M3-A 并行）→ `SB-B` → `SB-C` 推进。
+1. **`S3-1` + `S3-2`（`✅ Done`）**：已修复 `collaborate()` 配置根断层并落地纯 stdlib 确定性 `VerificationContextCompiler`；
+2. **`S3-3`（`🔜 Next`）**：在 `ThreatStrategistAgent.plan_initial()` 与 `react_to_observations()` 自动注入编译后的 `VerificationContext`；
+3. **`S3-4`（`📋 Planned`）**：在 `dispatch_verification_task` 落地确定性 Pre-flight 约束校验（仅拦截确定性冲突，不确定时放行保 Recall）；
+4. **`S3-5`..`S3-6`（`📋 Planned`）**：`LiveHttpSandbox` 参数化受控探针合成 + 只读契约单测，末尾统一接入 `≥2` 模型对比验收（达成 **M3-A** 出口），再启动 **M3-B**——按 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) 的 `SB-A` → `SB-B` → `SB-C` 推进。
 
 > 完整实时状态与逐项依赖追踪请随时查看 [docs/TASKS.md](TASKS.md)。
