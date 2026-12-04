@@ -165,6 +165,7 @@ from wallfacer.agentcore.strategist_tools import (  # noqa: E402
     ExpandChainAnchorTool,
     RecordVerifiedGateVerdictTool,
     build_strategist_tools,
+    validate_dispatch_preflight,
 )
 from wallfacer.agentcore.tools import (  # noqa: E402
     CodeAuditSessionState,
@@ -226,4 +227,5 @@ __all__ = [
     "build_strategist_tools",
     "build_wallbreaker_tools",
     "enforce_verdict_evidence",
+    "validate_dispatch_preflight",
 ]

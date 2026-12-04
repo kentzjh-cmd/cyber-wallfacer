@@ -1,6 +1,6 @@
 # 执行任务看板（Live Task Board）
 
-> 当前基线：`main` @ `03edb27`（已含 Phase 0 收敛 PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19)/[#21](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/21)/[#22](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/22)/[#23](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/23)、Sprint 3 沙箱规划 PR [#24](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/24)/[#27](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/27) 与加固 PR [#26](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/26)；[#25](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/25) 已关闭）  
+> 当前基线：`main` @ `822e826`（已含 Phase 0 收敛 PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19)/[#21](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/21)/[#22](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/22)/[#23](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/23)、Sprint 3 沙箱规划 PR [#24](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/24)/[#27](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/27)、加固 PR [#26](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/26) 与上下文编译器 PR [#28](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/28)；[#25](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/25) 已关闭）  
 > 当前聚焦：**路线 A：唯一主线 M3-A（`S3-1` → `S3-6`，Issue `#10`，先纯确定性 + Mock LLM 后统一多模型验收）→ M3-B（运行时仿真沙箱，按 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) 的 `SB-A`/`SB-B`/`SB-C` 执行）**；Phase 0 `P0-7`/`P0-9` 暂挂为可选支线（保留 CI 棘轮防退化）  
 > 真源分工：[docs/ITERATION_PLAN.md](ITERATION_PLAN.md) 承载战略原则、架构诊断与长期路线；本文档承载**日常可核对的实时任务进度、依赖与验收状态**；沙箱方向的**专项计划与真实实验对接约束**见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)（§5 任务拆分 / §11 实弹对接）。
 
@@ -14,7 +14,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | **M1 质量门禁与遥测底座** | Sprint 1 | `v0.3.0` | [#8](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/8) | `6 / 6` (`100%`) | `✅ Done` | PR [#12](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/12)（`a090d6a`）+ `815c787`；`mypy --strict` 0 error、`85%` 核心覆盖率棘轮、`lab/waf.py` 单测、Token/探测遥测 |
 | **M2 评测基准与精准热点重构** | Sprint 2 | `v0.3.1` | [#9](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/9) | `6 / 6` (`100%`) | `✅ Done` | 20 用例评测基线、正交遥测口径、`observability.py`、`make check` 与 `align` / `run` 两处 rank F 清零全部完成 |
-| **M3-A 静态审计 ↔ 运行时上下文精确对齐** | Sprint 3 (主线) | `v0.4.0-rc1` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `2 / 6` (`33%`) | `🚧 In Progress` | `VerificationContextCompiler` + Pre-flight 拦截 + 参数化探针，在 `≥2` 个 LLM 模型上跑赢 M2 基线（不被 SB 阻塞） |
+| **M3-A 静态审计 ↔ 运行时上下文精确对齐** | Sprint 3 (主线) | `v0.4.0-rc1` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `4 / 6` (`67%`) | `🚧 In Progress` | `VerificationContextCompiler` + Pre-flight 拦截 + 参数化探针，在 `≥2` 个 LLM 模型上跑赢 M2 基线（不被 SB 阻塞） |
 | **M3-B 运行时仿真沙箱（EDR 静默实测）** | Sprint 3 (增补) | `v0.4.0` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `0 / 28` (`0%`) | `📋 Planned` | 按 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) 执行：`SB-A` 口径分层 + L1 契约靶标（零 Docker）→ `SB-B` L2 真实最小闭环（≤3 容器）→ `SB-C` EDR 静默实测 + 结论强度收紧；**真实实验对接约束 G1–G6 全部满足**（同一探针契约 / WAF 判据可插拔 / Mock↔Wazuh 字段同构）；原 `SB-1~SB-6` 已被收敛替代 |
 | **M4 轻量化 Agent 入口闭环** | Sprint 4 | `v0.5.0` | [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) | `0 / 4` (`0%`) | `📋 Planned` | `gaps --json` + `discover --dry-run` + 零依赖 `wallfacer mcp` + `SKILL.md` + CI SARIF |
 | **P0 Phase 0 静态审查双块稳固** | Phase 0 Track | `v0.3.2` | [#18](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/18) | `8 / 10` (`80%`) | `🚧 In Progress` | OWASP Benchmark 度量基线 + 坐标/身份统一（L1）+ 解析失败可观测性 + 漏洞词表与 CWE 优先分类（L2）+ 分层属性写入与节点级证据（L4）+ LLM 块契约（L5）已落地；精确率与召回补齐（L3）、端到端验收（L6）待做 |
@@ -70,11 +70,11 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 
 | ID | 状态 | 优先级 | 任务 | 依赖 | 目标文件 | 验收标准 |
 | --- | --- | --- | --- | --- | --- | --- |
-| **S3-1** | `✅ Done` | P0 | 修复协作阶段配置根断层 | S2-5 | `src/wallfacer/service/pipeline.py` (`resolve_workspace_collaboration_roots`) | `collaborate()` 传入 `resolve_workspace_code_roots(ws) + resolve_workspace_config_roots(ws)`（`feat/m3a-context-compiler`） |
-| **S3-2** | `✅ Done` | P0 | 实现确定性 `VerificationContextCompiler` | S3-1 | `src/wallfacer/models.py`、`src/wallfacer/deduction/context_compiler.py` | 零 LLM Token 沿 `AttackChain` 编译入口契约（rewrite/Method/参数位/鉴权）、防线画像（WAF/EDR 模式与规则特征）与 Sink 判据（`feat/m3a-context-compiler`） |
-| **S3-3** | `🔜 Next` | P0 | `ThreatStrategistAgent` 首轮约束注入 | S3-2 | `src/wallfacer/deduction/collaboration.py`、`agentcore/strategist_tools.py` | `plan_initial()` / `react_to_observations()` 自动注入编译后的 `VerificationContext` |
-| **S3-4** | `📋 Planned` | P0 | `dispatch_verification_task` Pre-flight 约束校验 | S3-2 | `src/wallfacer/agentcore/strategist_tools.py`、`deduction/collaboration.py` | 入队前确定性拦截偏离路由表 / 非法 Method / 重复撞击已知阻断规则的请求并返回结构化原因 |
-| **S3-5** | `📋 Planned` | P1 | `LiveHttpSandbox` 参数化受控探针合成 + Live 只读契约单测 | S3-2 | `src/wallfacer/sandbox/live.py`、`tests/` | 严守 loopback/RFC1918 与无破坏性 canary，支持从 `VerificationContext` 合成探针；补 `collectors/live/{safeline,wazuh}.py` 只读契约单测 |
+| **S3-1** | `✅ Done` | P0 | 修复协作阶段配置根断层 | S2-5 | `src/wallfacer/service/pipeline.py` (`resolve_workspace_collaboration_roots`) | `collaborate()` 传入 `resolve_workspace_code_roots(ws) + resolve_workspace_config_roots(ws)`（PR [#28](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/28) / `822e826`） |
+| **S3-2** | `✅ Done` | P0 | 实现确定性 `VerificationContextCompiler` | S3-1 | `src/wallfacer/models.py`、`src/wallfacer/deduction/context_compiler.py` | 零 LLM Token 沿 `AttackChain` 编译入口契约（rewrite/Method/参数位/鉴权）、防线画像（WAF/EDR 模式与规则特征）与 Sink 判据（PR [#28](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/28) / `822e826`） |
+| **S3-3** | `✅ Done` | P0 | `ThreatStrategistAgent` 首轮约束注入 | S3-2 | `src/wallfacer/deduction/collaboration.py`、`agentcore/strategist_tools.py` | `plan_initial()` / `react_to_observations()` / `expand_chain_anchor` 自动注入脱敏后的编译态 `VerificationContext`（`feat/m3a-strategist-preflight`） |
+| **S3-4** | `✅ Done` | P0 | `dispatch_verification_task` Pre-flight 约束校验 | S3-2 | `src/wallfacer/agentcore/strategist_tools.py`、`deduction/collaboration.py` | 入队前确定性拦截偏离路由表 / 非法 Method / 重复撞击已知阻断规则的请求并返回结构化原因；记录 `preflight_rejections` 遥测而不计入发包或消耗轮次（`feat/m3a-strategist-preflight`） |
+| **S3-5** | `🔜 Next` | P1 | `LiveHttpSandbox` 参数化受控探针合成 + Live 只读契约单测 | S3-2 | `src/wallfacer/sandbox/live.py`、`tests/` | 严守 loopback/RFC1918 与无破坏性 canary，支持从 `VerificationContext` 合成探针；补 `collectors/live/{safeline,wazuh}.py` 只读契约单测 |
 | **S3-6** | `📋 Planned` | P0 | 多模型评测对比与基线刷新 | S3-3..S3-5 | `docs/BENCHMARK.md`、`benchmarks/eval/` | 在评测集（至少 `≥2` 个不同 LLM 模型）验证 FPR、无效探测率与单次 Token/轮次均优于 M2 基线 |
 
 #### 4.1b M3-B：运行时仿真沙箱（`v0.4.0`，M3-A 收口后接续交付）

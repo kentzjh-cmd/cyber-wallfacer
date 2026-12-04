@@ -149,9 +149,9 @@ python3 -m pip install --user --break-system-packages \
 | --- | --- | --- | --- | --- | --- |
 | **S3-1** | `✅ Done` | 修复协作阶段配置根断层 | `src/wallfacer/service/pipeline.py` (`resolve_workspace_collaboration_roots`) | `collaborate()` 向 `AsyncCollaborationCoordinator` 传入合并后的 `resolve_workspace_code_roots(ws) + resolve_workspace_config_roots(ws)`，使 Stage 3/4 可读取 Nginx/Compose/WAF 配置文件 | 0.5d |
 | **S3-2** | `✅ Done` | 确定性 `VerificationContextCompiler` | `src/wallfacer/models.py`、`src/wallfacer/deduction/context_compiler.py` | 零 LLM Token 成本，沿 `AttackChain` 编译强类型 `VerificationContext`：1) **入口契约**（叠加 Nginx/Ingress `location`/`rewrite` 后的真实外部路径、HTTP Method、参数载体、鉴权前提）；2) **防线画像**（WAF `block`/`detect_only`、生效规则族/正则摘要、EDR 策略）；3) **Sink 判据**（漏洞类型与无害触发特征） | 4d |
-| **S3-3** | `🔜 Next` | `ThreatStrategistAgent` 首轮约束注入 | `src/wallfacer/deduction/collaboration.py:903-980`、`agentcore/strategist_tools.py` | `plan_initial()` 与 `react_to_observations()` 自动携带编译后的 `VerificationContext`；LLM 无需耗费多轮工具调用重新摸索路由与规则，减少首轮盲测 | 2d |
-| **S3-4** | `📋 Planned` | `dispatch_verification_task` Pre-flight 约束校验 | `src/wallfacer/agentcore/strategist_tools.py`、`deduction/collaboration.py` | 在入队前对探测请求做确定性拦截：偏离已对齐路由表、HTTP Method/参数位不匹配、或重复撞击已被同一规则明确阻断的载荷时，直接拒绝入队并返回结构化原因（不计入发包，算入拦截收益） | 3d |
-| **S3-5** | `📋 Planned` | `LiveHttpSandbox` 参数化受控探针合成 | `src/wallfacer/sandbox/live.py:863-900` | 在严守 loopback/RFC1918、无破坏性 canary、预算熔断边界的前提下，支持从 `VerificationContext` + `ExploitHypothesis` 自动实例化请求，摆脱对静态手写 `probe.json` 的强绑定；补 `collectors/live/{safeline,wazuh}.py` 只读契约单测 | 4d |
+| **S3-3** | `✅ Done` | `ThreatStrategistAgent` 首轮约束注入 | `src/wallfacer/deduction/collaboration.py`、`agentcore/strategist_tools.py` | `plan_initial()`、`react_to_observations()` 与 `expand_chain_anchor` 自动携带脱敏后的编译态 `VerificationContext`（`feat/m3a-strategist-preflight`） | 2d |
+| **S3-4** | `✅ Done` | `dispatch_verification_task` Pre-flight 约束校验 | `src/wallfacer/agentcore/strategist_tools.py`、`deduction/collaboration.py` | 在入队前对探测请求做确定性拦截（路由偏差 / Method 不匹配 / 重复撞击已阻断规则载荷）并返回结构化原因；不计入发包且记录 `preflight_rejections` 遥测（`feat/m3a-strategist-preflight`） | 3d |
+| **S3-5** | `🔜 Next` | `LiveHttpSandbox` 参数化受控探针合成 | `src/wallfacer/sandbox/live.py:863-900` | 在严守 loopback/RFC1918、无破坏性 canary、预算熔断边界的前提下，支持从 `VerificationContext` + `ExploitHypothesis` 自动实例化请求，摆脱对静态手写 `probe.json` 的强绑定；补 `collectors/live/{safeline,wazuh}.py` 只读契约单测 | 4d |
 | **S3-6** | `📋 Planned` | 多模型评测对比与回归验收 | `docs/BENCHMARK.md` | 在 Sprint 2 同一套评测集（至少覆盖 **2 个不同 LLM 模型**）跑出前后对比：验证 **FPR 下降、无效探测率下降、WAF 拦截判准率上升、单次审计 Token 与平均轮次下降** | 2d |
 
 **M3-A 出口条件**：在 `docs/BENCHMARK.md` 上证明对齐增强版在 2 个不同模型上均显著优于 Sprint 2 基线（FPR、无效探测率、Token 成本三项正向改善），且 `juice-shop-container` 实弹冒烟无需手写专属新探针即可覆盖目标路径。
@@ -214,7 +214,7 @@ sandbox-net (internal)
 | --- | --- | --- | --- | --- | --- |
 | **M1 门禁与遥测** | S1 | `#8` | `v0.3.0` | `✅ 6/6 (100%)` | 核心包覆盖率与 `mypy --strict` 门禁生效；`lab/waf.py` 补测；细粒度 Token/耗时/探测遥测上线；版本号对齐 |
 | **M2 评测与精准清偿** | S2 | `#9` | `v0.3.1` | `✅ 6/6 (100%)` | 20 案例评测集、正交遥测口径、stdlib 日志、`docs/BENCHMARK.md` 与 `aligner.align` / `collaboration.run` rank F 清零全部完成，评测零退化 |
-| **M3-A 上下文精确对齐** | S3 (主线) | `#10` | `v0.4.0-rc1` | `🚧 2/6 (33%)` | `VerificationContextCompiler` + Pre-flight 校验 + 参数化探针上线；在 ≥2 个 LLM 模型上跑赢 M2 基线指标 |
+| **M3-A 上下文精确对齐** | S3 (主线) | `#10` | `v0.4.0-rc1` | `🚧 4/6 (67%)` | `VerificationContextCompiler` + Pre-flight 校验 + 参数化探针上线；在 ≥2 个 LLM 模型上跑赢 M2 基线指标 |
 | **M3-B 运行时仿真沙箱** | S3 (增补) | `#10` | `v0.4.0` | `📋 0/6 (0%)` | 按 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) 的 `SB-A`/`SB-B`/`SB-C` 交付：L1 契约靶标（零 Docker）+ L2 真实最小闭环 + EDR 静默实测 + 结论强度分层；真实实验对接约束（G1–G6）满足，`SB-6` 延后 |
 | **M4 Agent 入口闭环** | S4 | `#11` | `v0.5.0` | `📋 0/4 (0%)` | `gaps --json` + `discover` + `mcp` + `SKILL.md` 齐备，外部 Agent 闭环与证据护栏负测通过 |
 
@@ -245,9 +245,9 @@ sandbox-net (internal)
 
 ## 9. 当前可执行队列（Sprint 3 / M3-A 主线）
 
-1. **`S3-1` + `S3-2`（`✅ Done`）**：已修复 `collaborate()` 配置根断层并落地纯 stdlib 确定性 `VerificationContextCompiler`；
-2. **`S3-3`（`🔜 Next`）**：在 `ThreatStrategistAgent.plan_initial()` 与 `react_to_observations()` 自动注入编译后的 `VerificationContext`；
-3. **`S3-4`（`📋 Planned`）**：在 `dispatch_verification_task` 落地确定性 Pre-flight 约束校验（仅拦截确定性冲突，不确定时放行保 Recall）；
-4. **`S3-5`..`S3-6`（`📋 Planned`）**：`LiveHttpSandbox` 参数化受控探针合成 + 只读契约单测，末尾统一接入 `≥2` 模型对比验收（达成 **M3-A** 出口），再启动 **M3-B**——按 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) 的 `SB-A` → `SB-B` → `SB-C` 推进。
+1. **`S3-1` + `S3-2`（`✅ Done`）**：已修复 `collaborate()` 配置根断层并落地纯 stdlib 确定性 `VerificationContextCompiler`（PR `#28`）；
+2. **`S3-3` + `S3-4`（`✅ Done`）**：已在 `ThreatStrategistAgent` 注入脱敏后的 `VerificationContext`，并在 `dispatch_verification_task` 落地确定性 Pre-flight 约束校验与 `preflight_rejections` 遥测；
+3. **`S3-5`（`🔜 Next`）**：`LiveHttpSandbox` 参数化受控探针合成 + `collectors/live/{safeline,wazuh}.py` 只读契约单测；
+4. **`S3-6`（`📋 Planned`）**：末尾统一接入 `≥2` 模型对比验收（达成 **M3-A** 出口），再启动 **M3-B**——按 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) 的 `SB-A` → `SB-B` → `SB-C` 推进。
 
 > 完整实时状态与逐项依赖追踪请随时查看 [docs/TASKS.md](TASKS.md)。
