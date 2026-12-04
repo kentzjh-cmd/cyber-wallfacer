@@ -530,6 +530,74 @@ class DispatchPreflightTests(unittest.TestCase):
         self.assertTrue(bad_res["preflight_rejected"])
         self.assertEqual(bad_res["reason_code"], "route_mismatch")
 
+    def test_wildcard_and_path_subpath_enforce_prefix_segments(self) -> None:
+        cases = (
+            (
+                "/api/v1/files/<path:subpath>",
+                ("/api/v1/files/a/b.txt",),
+                ("/wrong/other/route/secret.txt", "/api/v1/files"),
+            ),
+            (
+                "/admin/*",
+                ("/admin/users/42",),
+                ("/public/foo",),
+            ),
+        )
+        for idx, (tpl_path, accepted_paths, rejected_paths) in enumerate(cases):
+            graph = SecurityGraph()
+            graph.upsert_node(
+                _node(
+                    f"ep-wc-{idx}",
+                    NodeType.CODE_ENDPOINT,
+                    ControlLayer.CODE,
+                    f"GET {tpl_path}",
+                    attributes={"path": tpl_path, "method": "GET"},
+                )
+            )
+            graph.upsert_node(
+                _node(
+                    f"sink-wc-{idx}",
+                    NodeType.CODE_SINK,
+                    ControlLayer.CODE,
+                    "open",
+                    attributes={"vuln_type": "PATH_TRAVERSAL"},
+                )
+            )
+            graph.upsert_edge(_edge(f"ep-wc-{idx}", f"sink-wc-{idx}", RelationType.CALLS))
+            chain = AttackChain(
+                chain_id=f"chain-wc-{idx}",
+                target_node_id=f"sink-wc-{idx}",
+                anchor_node_id=f"sink-wc-{idx}",
+                path_node_ids=[f"ep-wc-{idx}", f"sink-wc-{idx}"],
+                project_id="p",
+            )
+            blackboard = CollaborationBlackboard(store=graph, project_id="p")
+            blackboard.register_chain(chain)
+            dispatch_tool = {
+                t.name: t for t in build_strategist_tools(blackboard, workspace_root=".")
+            }["dispatch_verification_task"]
+
+            for path in accepted_paths:
+                ok_res = dispatch_tool.execute(
+                    {
+                        "chain_id": chain.chain_id,
+                        "gate_id": "gate-p3-waf",
+                        "hypothesis": {"entry_point": path, "minimal_payload": "../../etc/passwd"},
+                    }
+                )
+                self.assertTrue(ok_res["accepted"], f"{tpl_path} should accept {path}")
+
+            for path in rejected_paths:
+                bad_res = dispatch_tool.execute(
+                    {
+                        "chain_id": chain.chain_id,
+                        "gate_id": "gate-p3-waf",
+                        "hypothesis": {"entry_point": path, "minimal_payload": "../../etc/passwd"},
+                    }
+                )
+                self.assertTrue(bad_res["preflight_rejected"], f"{tpl_path} should reject {path}")
+                self.assertEqual(bad_res["reason_code"], "route_mismatch")
+
     def test_method_not_allowed_checks_explicit_methods_and_passes_unconstrained(self) -> None:
         graph, chain = _build_rewritten_chain_fixture(allowed_methods=("GET",))
         blackboard = CollaborationBlackboard(store=graph, project_id="p")
@@ -701,6 +769,51 @@ class DispatchPreflightTests(unittest.TestCase):
             }
         )
         self.assertTrue(diff_carrier["accepted"])
+
+        # Same payload via distinct params / json / cookies overrides also passes Pre-flight
+        for override_variant in (
+            {"params": {"sort": "' OR 1=1--"}},
+            {"json": {"id": "' OR 1=1--"}},
+            {"cookies": {"filter": "' OR 1=1--"}},
+        ):
+            bb_var = CollaborationBlackboard(store=graph, project_id="p")
+            bb_var.register_chain(chain)
+            tool_var = {
+                t.name: t for t in build_strategist_tools(bb_var, workspace_root=".")
+            }["dispatch_verification_task"]
+            v1 = tool_var.execute(
+                {
+                    "chain_id": chain.chain_id,
+                    "gate_id": "gate-p3-waf",
+                    "hypothesis": {"entry_point": "/edge/export", "minimal_payload": "' OR 1=1--"},
+                    "probe_overrides": {"params": {"q": "' OR 1=1--"}},
+                }
+            )
+            bb_var.record_observation(
+                ExecutionObservation(
+                    task_id=v1["task_id"],
+                    chain_id=chain.chain_id,
+                    gate_id="gate-p3-waf",
+                    outcome=ObservationOutcome.BLOCKED,
+                    runtime_artifacts={
+                        "entry_point": "/edge/export",
+                        "payload_tested": "' OR 1=1--",
+                        "matched_rule_ids": ["942100"],
+                    },
+                    evidences=(Evidence(source="waf", location="942100", summary="blocked"),),
+                    round_index=1,
+                    project_id="p",
+                )
+            )
+            v2 = tool_var.execute(
+                {
+                    "chain_id": chain.chain_id,
+                    "gate_id": "gate-p3-waf",
+                    "hypothesis": {"entry_point": "/edge/export", "minimal_payload": "' OR 1=1--"},
+                    "probe_overrides": override_variant,
+                }
+            )
+            self.assertTrue(v2["accepted"], f"Expected override {override_variant} to bypass duplicate check")
 
         # Prior block without matched_rule_ids passes through (conservative)
         blackboard_norule = CollaborationBlackboard(store=graph, project_id="p")

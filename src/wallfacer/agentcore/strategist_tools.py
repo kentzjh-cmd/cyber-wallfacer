@@ -147,7 +147,19 @@ class CollaborationBlackboardProtocol(Protocol):
 _HTTP_VERB_RE = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b", re.IGNORECASE)
 _HTTP_VERBS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 _CARRIER_FINGERPRINT_KEYS = frozenset(
-    {"carrier", "param", "parameter", "header", "headers", "body", "content_type"}
+    {
+        "carrier",
+        "param",
+        "parameter",
+        "params",
+        "query",
+        "json",
+        "cookies",
+        "header",
+        "headers",
+        "body",
+        "content_type",
+    }
 )
 
 
@@ -188,12 +200,11 @@ def _path_matches_template(requested_path: str, template_path: str) -> bool:
                 return len(req_parts) >= idx
             if tpl_seg.startswith("<path:") and tpl_seg.endswith(">"):
                 return len(req_parts) > idx
-    if len(req_parts) != len(tpl_parts):
-        return False
-    return all(
-        _is_route_param_segment(tpl_seg) or req_seg == tpl_seg
-        for req_seg, tpl_seg in zip(req_parts, tpl_parts, strict=True)
-    )
+        if idx >= len(req_parts):
+            return False
+        if not (_is_route_param_segment(tpl_seg) or req_parts[idx] == tpl_seg):
+            return False
+    return len(req_parts) == len(tpl_parts)
 
 
 def _extract_requested_method(
