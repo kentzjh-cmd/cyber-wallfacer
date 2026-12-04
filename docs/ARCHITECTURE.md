@@ -296,6 +296,21 @@ flowchart LR
 
 ## 6. 全栈双容器隔离沙箱与闭环回归 (`sandbox/` + `closure/`)
 
+### 6.0 沙箱分层与结论强度
+
+沙箱按**最小真实度**分层，层与层共用同一套引擎语义与同一份探针契约（`LiveProbeProfile`），区别只在「证据由谁产生」以及**允许声明的结论强度**：
+
+| 层 | 形态 | 成本 | 可证明 | **不可**证明 |
+| --- | --- | --- | --- | --- |
+| **L0 `rule`** | 纯进程内确定性规则模拟（`LocalRuleSandbox`） | 0 容器 / 0 依赖 | 我方判定逻辑、overlay 语义、状态机与证据管道正确 | 真实 WAF 是否拦截、真实 sink 是否触发 |
+| **L1 `twin`** | 进程内 loopback 契约靶标 + 规则快照 WAF 垫片（规划中） | 0 容器 / 0 依赖 | 探针合成 / Pre-flight / 上下文编译 / 编排 FSM 与契约一致；回归确定性 | 同上（契约由人声明，非被测系统实测） |
+| **L2 `compose`** | 真实 `waf` + `target` + `canary`（≤3 容器，`internal` 网络） | 3 容器 / 0 依赖 | 真实 WAF 拦截、真实 sink 触发、真实路由改写与漂移、canary 凭证可达 | 生产等价性 |
+| **L3 `lab`** | KVM / SafeLine CE / Wazuh / Neo4j 全栈靶场（§6.5、§6.6） | 重 | 人工验收与全栈联调 | — |
+
+结论强度由 `Evidence.source` 与 `runtime_artifacts["sandbox_tier"]` 机器可判读地标出；**非 `compose`/`live` 层不得声明 `SANDBOX_CONFIRMED`**。分层预算、任务拆分与真实实验对接见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)。
+
+> 现状说明：§6.1 描述的是 **L2 目标态**；当前 `generate_sandbox_compose()` 只渲染编排 YAML、**尚无执行器**，canary 亦无 `169.254` 语义。落地计划见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) §5（`S2-1`..`S2-5`）。
+
 ### 6.1 隔离网络拓扑
 每个 Workspace 在 `sandbox/` 下生成受控 Docker Compose 编排文件，所有容器运行在 `internal: true`（零外网路由）的桥接网络中：
 1. **WAF 代理容器**：Coraza / ModSecurity + Nginx，加载当前 Workspace 同步下来的 `SecRule` 与策略模式。
@@ -315,6 +330,8 @@ flowchart LR
 
 第 6 节的隔离沙箱回答「补丁在受控环境里是否成立」；**真实靶场**回答「在真实部署里，
 这条链到底成不成立」。两者共用同一套引擎语义，区别只在于证据来自真实组件。
+本节即 §6.0 分层中的 **L3 `lab`** 层；它与 L1/L2 共用同一份探针契约（`LiveProbeProfile`），
+因此轻量层的预演结论可以外推到实弹（对接约束见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) §11）。
 
 ### 6.5.1 拓扑
 

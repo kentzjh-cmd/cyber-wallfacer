@@ -1,8 +1,8 @@
 # 执行任务看板（Live Task Board）
 
-> 当前基线：`main` @ `65a4ca2`（已含 Phase 0 收敛 PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19)/[#21](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/21)/[#22](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/22)/[#23](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/23) 与 Sprint 3 沙箱规划 PR [#24](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/24)；当前加固追踪 [#25](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/25)）  
-> 当前聚焦：**Phase 0 轨道 `P0-7`（外部 SAST 规则集增强 + LLM 研判）→ `P0-9`（L6 端到端验收）**，随后按 **M3-A（主线上下文对齐）→ M3-B（运行时仿真沙箱）** 两段推进 Sprint 3  
-> 真源分工：[docs/ITERATION_PLAN.md](ITERATION_PLAN.md) 承载战略原则、架构诊断与长期路线；本文档承载**日常可核对的实时任务进度、依赖与验收状态**。
+> 当前基线：`main` @ `379e92a`（已含 Phase 0 收敛 PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19)/[#21](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/21)/[#22](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/22)/[#23](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/23) 与 Sprint 3 沙箱规划 PR [#24](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/24)；当前加固追踪 [#25](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/25)）  
+> 当前聚焦：**Phase 0 轨道 `P0-7`（外部 SAST 规则集增强 + LLM 研判）→ `P0-9`（L6 端到端验收）**，随后按 **M3-A（主线上下文对齐）→ M3-B（运行时仿真沙箱，按 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) 的 `SB-A`/`SB-B`/`SB-C` 执行）** 两段推进 Sprint 3  
+> 真源分工：[docs/ITERATION_PLAN.md](ITERATION_PLAN.md) 承载战略原则、架构诊断与长期路线；本文档承载**日常可核对的实时任务进度、依赖与验收状态**；沙箱方向的**专项计划与真实实验对接约束**见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)（§5 任务拆分 / §11 实弹对接）。
 
 状态图例：`✅ Done`（已合入 `main`） · `🔜 Next`（下一优先） · `📋 Planned`（已排期） · `❄️ Frozen / Dropped`（明确冻结/放弃）
 
@@ -15,7 +15,7 @@
 | **M1 质量门禁与遥测底座** | Sprint 1 | `v0.3.0` | [#8](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/8) | `6 / 6` (`100%`) | `✅ Done` | PR [#12](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/12)（`a090d6a`）+ `815c787`；`mypy --strict` 0 error、`85%` 核心覆盖率棘轮、`lab/waf.py` 单测、Token/探测遥测 |
 | **M2 评测基准与精准热点重构** | Sprint 2 | `v0.3.1` | [#9](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/9) | `6 / 6` (`100%`) | `✅ Done` | 20 用例评测基线、正交遥测口径、`observability.py`、`make check` 与 `align` / `run` 两处 rank F 清零全部完成 |
 | **M3-A 静态审计 ↔ 运行时上下文精确对齐** | Sprint 3 (主线) | `v0.4.0-rc1` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `0 / 6` (`0%`) | `🔜 Next` | `VerificationContextCompiler` + Pre-flight 拦截 + 参数化探针，在 `≥2` 个 LLM 模型上跑赢 M2 基线（不被 SB 阻塞） |
-| **M3-B 运行时仿真沙箱（EDR 静默实测）** | Sprint 3 (增补) | `v0.4.0` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `0 / 6` (`0%`) | `📋 Planned` | compose 拓扑硬化 + `MockEdrControlPlane` + `runtime-config`/`baseline` 快照 + `EDR_EVASION` 实测（`SB-1~SB-5`，`SB-6` 延后） |
+| **M3-B 运行时仿真沙箱（EDR 静默实测）** | Sprint 3 (增补) | `v0.4.0` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `0 / 28` (`0%`) | `📋 Planned` | 按 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) 执行：`SB-A` 口径分层 + L1 契约靶标（零 Docker）→ `SB-B` L2 真实最小闭环（≤3 容器）→ `SB-C` EDR 静默实测 + 结论强度收紧；**真实实验对接约束 G1–G6 全部满足**（同一探针契约 / WAF 判据可插拔 / Mock↔Wazuh 字段同构）；原 `SB-1~SB-6` 已被收敛替代 |
 | **M4 轻量化 Agent 入口闭环** | Sprint 4 | `v0.5.0` | [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) | `0 / 4` (`0%`) | `📋 Planned` | `gaps --json` + `discover --dry-run` + 零依赖 `wallfacer mcp` + `SKILL.md` + CI SARIF |
 | **P0 Phase 0 静态审查双块稳固** | Phase 0 Track | `v0.3.2` | [#18](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/18) | `8 / 10` (`80%`) | `🚧 In Progress` | OWASP Benchmark 度量基线 + 坐标/身份统一（L1）+ 解析失败可观测性 + 漏洞词表与 CWE 优先分类（L2）+ 分层属性写入与节点级证据（L4）+ LLM 块契约（L5）已落地；精确率与召回补齐（L3）、端到端验收（L6）待做 |
 
@@ -88,7 +88,56 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 | **SB-5** | `📋 Planned` | P2 | factory `kind: compose` 执行器 + 优雅降级 | SB-1..SB-4 | `src/wallfacer/sandbox/factory.py`、`benchmarks/` | `up → health → replay → down` 生命周期（subprocess 显式参数）；docker 不可用时降级 L0 并记 `sandbox_backend=downgraded`，结论 `INCONCLUSIVE`；eval L1 冒烟无 docker skip |
 | **SB-6** | `📋 Planned` | P3 | `wazuh-manager` 单容器验收档 | SB-2 | `templates/`、`docs/` | manual-only optional profile；仅 55000/1514/1515；`EdrCollector` 快照契约与 Mock 档一致，factory 开关切换（延后） |
 
-> DB 取舍：沙箱目标容器内合并 SQLite（与 `orders-benchmark` 语义一致、零额外容器），不设独立 db service。SB 详见 [ITERATION_PLAN.md §4.1](ITERATION_PLAN.md)。
+> DB 取舍：沙箱目标容器内合并 SQLite（与 `orders-benchmark` 语义一致、零额外容器），不设独立 db service。原 SB 计划详见 [ITERATION_PLAN.md §4.2](ITERATION_PLAN.md)（已被 SANDBOX_PLAN 收敛替代）。
+
+#### 4.1b M3-B：运行时仿真沙箱（`v0.4.0`）——按 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) 执行
+
+> **执行口径（2026-12-04）**：原 `SB-1`..`SB-6` 已被 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) **收敛替代**（分层 + 轻量预算 + 真实实验对接），下表为其逐项映射，实际执行以 `S0`..`S5` 为准。
+
+| 原任务 | 新任务 | 处置 |
+| --- | --- | --- |
+| `SB-1` 拓扑硬化 | `S2-1` / `S2-5` | 收敛：新增 canary 语义、pin digest、healthcheck、资源限制、WAF 判据可插拔 |
+| `SB-2` `MockEdrControlPlane` | `S4-1` / `S4-2` / `S4-4` | 保留：纯 stdlib 零依赖，补 Mock↔Wazuh 字段级同构 |
+| `SB-3` 快照生产者 | `S3-1` / `S3-2` / `S3-3` | 保留：trivy 移出 CI，改预计算 fixture |
+| `SB-4` EDR 静默实测 | `S4-3` | 保留：`EDR_EVASION` + `observe_edr` 窗口取证 |
+| `SB-5` `kind: compose` 执行器 + 降级 | `S2-2` / `S2-3` / `S2-4` | 保留：生命周期执行器 + 优雅降级（结论 `INCONCLUSIVE`） |
+| `SB-6` wazuh 单容器验收档 | —— | 继续 **P3 延后**（L3 `lab` 手动档） |
+| （新增） | `S0-*` / `S1-*` / `S5-3` / `S5-4` | 层级标签与结论强度、L1 契约靶标、实弹验收清单 |
+
+#### 4.1c 沙箱任务明细（`S0`..`S5`，共 28 项 ≈ 12.5 人日）
+
+| ID | 状态 | 优先级 | 任务 | 依赖 | 目标文件 | 验收标准 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **S0-1** | 📋 Planned | P0 | 沙箱层级标签 `SandboxTier`（`rule`/`twin`/`compose`/`lab`）写入证据与遥测 | — | `models.py`、`sandbox/{local,live}.py` | 现有 20 用例 eval **零 delta**；产出可判读层级 |
+| **S0-2** | 📋 Planned | P1 | `sandbox_backend` 遥测落盘（`rule`/`live`/`downgraded`） | S0-1 | `sandbox/factory.py`、`workspace/runs.py` | `--save-run` JSON 含该字段 |
+| **S0-3** | 📋 Planned | P1 | 结论强度护栏（**先标签后收紧**） | S0-1 | `sandbox/local.py`、`docs/BENCHMARK.md` | 收紧前 eval 零退化；收紧在 `S5-3` 执行并刷新基线 |
+| **S0-4** | 📋 Planned | P1 | 沙箱契约文档化（分层 + 覆盖矩阵 + 结论强度） | S0-1 | `docs/ARCHITECTURE.md` §6.0 | 文档与代码标签一致 |
+| **S1-1** | 📋 Planned | P0 | 声明式 target 契约 schema（routes/method/参数载体/鉴权/sink/改写），纯 stdlib | S0-1 | 新增 `sandbox/twin/contract.py` | 错误定位到字段路径；非法契约拒绝启动 |
+| **S1-2** | 📋 Planned | P0 | 进程内 loopback twin server（复用 `run_eval.py` 靶桩范式） | S1-1 | `sandbox/twin/server.py` | 单进程、随机端口、仅 `127.0.0.1`、确定性应答 |
+| **S1-3** | 📋 Planned | P0 | WAF 垫片（规则快照驱动，证据源强制 `twin-*`） | S1-1 | `sandbox/twin/waf_shim.py` | 规则快照变更即改变判定；**不得**产出 `SANDBOX_CONFIRMED` |
+| **S1-4** | 📋 Planned | P0 | `TwinSandbox` 实现 `VerificationSandbox` 协议 | S1-2, S1-3 | `sandbox/twin/sandbox.py`、`sandbox/factory.py` | 与 L0/L2 同契约；未声明阶段 `INCONCLUSIVE` |
+| **S1-5** | 📋 Planned | P1 | eval 接入 twin 用例族（探针合成 / Pre-flight / 漂移改写） | S1-4 | `benchmarks/eval/`、`scripts/run_eval.py` | `make eval` 全绿；无 docker 环境 100% 可跑 |
+| **S1-6** | 📋 Planned | P1 | twin 单测（契约 / 应答 / 垫片 / 标签 / 越权拒绝） | S1-4 | `tests/test_sandbox_twin.py` | L1 分支全覆盖 |
+| **S1-7** | 📋 Planned | P0 | **探针契约唯一化**：复用 `LiveProbeProfile`，不另立 schema | S1-2 | `sandbox/twin/*`、`sandbox/live.py` | 实弹 profile `examples/juice-shop-lab/probes/juice-shop.probes.json` 原样驱动 twin |
+| **S2-1** | 📋 Planned | P1 | compose 生成器硬化（pin digest / healthcheck / 资源限制 / 只读挂载 / 真 169.254 canary + 凭证） | S0-1 | `sandbox/local.py` | 渲染单测：禁 `latest`、禁外网、canary 响应含凭证 |
+| **S2-2** | 📋 Planned | P1 | factory 新增 `kind: compose`（`up→health→replay→down`，显式参数列表） | S2-1 | `sandbox/factory.py`、新增 `sandbox/compose.py` | 失败/超时后无残留容器与网络 |
+| **S2-3** | 📋 Planned | P0 | 优雅降级：docker 缺失/超时 → 降级 L0 且结论 `INCONCLUSIVE` | S2-2 | `sandbox/factory.py` | 负向单测：不得产出假 `BLOCKED`/`TRIGGERED` |
+| **S2-4** | 📋 Planned | P2 | `wallfacer sandbox up/down/status` 薄 CLI | S2-2 | `cli/commands/` | 端口仅 `127.0.0.1`；`status` 输出健康与层级 |
+| **S2-5** | 📋 Planned | P0 | **WAF 后端可插拔**：判据全由 profile 声明，`matched_rule_ids` 归一（CRS ↔ SafeLine） | S1-7 | `sandbox/compose.py`、`sandbox/live.py` | 单测：同一 profile 在两套判据下结论可切换，且**无需起 SafeLine** |
+| **S3-1** | 📋 Planned | P1 | provisioning 产出 `runtime-config.json`（真实路由/改写/Method/鉴权/env） | S2-1 | `sandbox/` provisioning | **零新判定代码**，原样喂 `collectors/nginx.py` 离线管道 |
+| **S3-2** | 📋 Planned | P1 | 基线快照：CI 用预计算 fixture，手动档可选 trivy（不进 CI） | S2-1 | `sandbox/`、`templates/` | `collectors/baseline.py` 无改动消费 |
+| **S3-3** | 📋 Planned | P1 | 配置漂移门消费沙箱实测快照 | S3-1 | `deduction/engine.py` | 漂移用例可复现；缺快照保持原降级路径 |
+| **S4-1** | 📋 Planned | P1 | `MockEdrControlPlane`（注册/心跳/策略/告警查询，零依赖） | S0-1 | 新增 `sandbox/edr_plane.py` | 与 `EdrCollector` 同一只读快照契约；策略即时生效 |
+| **S4-2** | 📋 Planned | P1 | 目标侧 agent 桩（心跳 + 按策略上报告警） | S4-1 | `sandbox/` provisioning | 心跳/策略/告警三面单测 |
+| **S4-3** | 📋 Planned | P0 | `EDR_EVASION` 实测：`observe_edr(chain, window)` + `edr_silent_observed` 证据 | S4-1, S4-2 | `sandbox/*`、`deduction/engine.py` | 可落盘证据；保留静态快照降级路径；无证据禁写结论 |
+| **S4-4** | 📋 Planned | P0 | **Mock ↔ Wazuh 字段级对齐**（复用 `WAZUH_RULE_TACTICS`） | S4-1 | `sandbox/edr_plane.py`、`collectors/edr.py` | 以 `sources/edr/wazuh/wazuh-edr.json` 为夹具产出同构节点 |
+| **S5-1** | 📋 Planned | P1 | L2 闭环：虚拟补丁只读挂载到**沙箱自身** WAF 容器后重放 | S2-2 | `sandbox/compose.py`、`closure/planner.py` | L2 产出可落盘 `ProofOfClosureResult` |
+| **S5-2** | 📋 Planned | P2 | eval 增加 L2 冒烟用例（无 docker 时 **skip 不红**） | S5-1 | `benchmarks/eval/` | CI 在无 docker runner 上保持绿 |
+| **S5-3** | 📋 Planned | P0 | 结论强度收紧（非 `compose`/`live` 禁 `SANDBOX_CONFIRMED`）+ 基线刷新 | S0-3, S5-2 | `sandbox/local.py`、`docs/BENCHMARK.md` | diff 全部可解释；迁移说明入 CHANGELOG |
+| **S5-4** | 📋 Planned | P1 | **实弹验收清单固化** + 真实 EDR 外部依赖登记 | S1-7, S4-4 | `docs/LAB_ENV_REPRODUCTION.md`、`benchmarks/eval/` | 清单可逐条勾验；轻量层用例与实弹同构；Wazuh 镜像可达性登记为外部依赖 |
+
+> 沙箱轻量预算（硬约束）：**0 新增第三方依赖**；CI 必跑层级 = `rule` + `twin`；L2 **≤3 容器 / ≤512MB / ≤90s**；镜像全 pin digest；**不新增靶场模板**；探针契约**唯一**（`LiveProbeProfile`）。完整拆解与真实实验对接（R1–R8 / G1–G6）见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)。
+
 
 ### 4.2 Sprint 4 / M4（Issue `#11`）— 轻量化 Agent 入口暴露（`v0.5.0`）
 
@@ -121,6 +170,7 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 | 重型靶场扩展 | KVM 模板（`templates/juice-shop-node.yaml`、`dev/vm/`）、新增靶场模板、`lab/builder.py` / `target.py` 补测 | `❄️ Frozen` | 避免基础设施编排挤占核心审计推理精力 |
 | 图数据库扩展 | 单项目分析扩展重型 Neo4j Cypher 查询（保持现有 `GraphStore` 接口与 CI 基线不变） | `❄️ Frozen` | 单项目下纯 stdlib `SecurityGraph` 已覆盖核心遍历需求 |
 | 非核心平台基建 | 跨 run 持久化记忆库 / 通用 Agent Memory DB、Web SSE / OpenAPI / UI 深度美化、进程级 worker 并发重写、独立 ADR/扩展手册、新运行时三方依赖 | `❄️ Dropped` | 对标 ARTEX 后主动收敛，防止稀释 M2 重构与 M3 上下文对齐焦点 |
+| 沙箱形态扩张 | 原 `SB-1`..`SB-6`（纸面 compose + CRS 全量规则集 + CI 内 trivy）、新增靶场模板、另立探针契约 | `❄️ 收敛替代` | 改由 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) 的 L0/L1/L2/L3 分层执行：零 Docker 预演优先、探针契约唯一、CI 不跑 trivy |
 
 ---
 
