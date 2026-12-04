@@ -146,16 +146,14 @@ def _serialize_evidences(evidences: tuple[Evidence, ...] | list[Evidence]) -> st
     )
 
 
-def _deserialize_evidences(raw_json: str | None) -> list[Evidence]:
-    if not raw_json:
-        return []
-    items = json.loads(raw_json)
+def _deserialize_evidences(raw_json: Any) -> list[Evidence]:
+    items = _load_json_list(raw_json)
     return [
         Evidence(
-            source=item["source"],
-            location=item["location"],
-            summary=item["summary"],
-            raw_ref=item.get("raw_ref"),
+            source=str(item.get("source", "")),
+            location=str(item.get("location", "")),
+            summary=str(item.get("summary", "")),
+            raw_ref=str(item["raw_ref"]) if item.get("raw_ref") is not None else None,
         )
         for item in items
     ]
@@ -442,16 +440,20 @@ class Neo4jGraphStore:
                 "source": str(item.get("source", "")),
                 "location": str(item.get("location", "")),
                 "summary": str(item.get("summary", "")),
+                "raw_ref": item.get("raw_ref"),
             }
             for item in (*existing.get("evidence", []), *incoming_evidence)
         ]
         deduped: list[dict[str, Any]] = []
-        seen: set[tuple[str, str, str]] = set()
+        seen_index: dict[tuple[str, str, str], int] = {}
         for item in merged_evidence:
             evidence_key = (item["source"], item["location"], item["summary"])
-            if evidence_key in seen:
+            existing_idx = seen_index.get(evidence_key)
+            if existing_idx is not None:
+                if deduped[existing_idx].get("raw_ref") is None and item.get("raw_ref") is not None:
+                    deduped[existing_idx]["raw_ref"] = item["raw_ref"]
                 continue
-            seen.add(evidence_key)
+            seen_index[evidence_key] = len(deduped)
             deduped.append(item)
         return attributes, owners, deduped
 
@@ -499,6 +501,11 @@ class Neo4jGraphStore:
             attributes, owners, evidence = self._merge_node_payloads(
                 node, existing_nodes.get(scoped_id)
             )
+            existing_nodes[scoped_id] = {
+                "attributes": attributes,
+                "attr_owners": owners,
+                "evidence": evidence,
+            }
             grouped[label].append(
                 {
                     "scoped_id": scoped_id,
@@ -583,7 +590,9 @@ class Neo4jGraphStore:
         rows = self._run(
             "MATCH (n:SecurityNode {project_id: $project_id, node_id: $node_id}) "
             "RETURN n.node_id AS node_id, n.node_type AS node_type, n.layer AS layer, "
-            "n.name AS name, n.attributes_json AS attributes_json, n.project_id AS project_id",
+            "n.name AS name, n.attributes_json AS attributes_json, "
+            "n.attr_owners_json AS attr_owners_json, n.evidence_json AS evidence_json, "
+            "n.project_id AS project_id",
             project_id=project_id,
             node_id=node_id,
         )
@@ -596,7 +605,9 @@ class Neo4jGraphStore:
         rows = self._run(
             "MATCH (n:SecurityNode {project_id: $project_id}) "
             "RETURN n.node_id AS node_id, n.node_type AS node_type, n.layer AS layer, "
-            "n.name AS name, n.attributes_json AS attributes_json, n.project_id AS project_id",
+            "n.name AS name, n.attributes_json AS attributes_json, "
+            "n.attr_owners_json AS attr_owners_json, n.evidence_json AS evidence_json, "
+            "n.project_id AS project_id",
             project_id=project_id,
         )
         return [self._row_to_node(row) for row in rows]
@@ -688,7 +699,9 @@ class Neo4jGraphStore:
             "WHERE n.node_id <> $anchor_id "
             "AND ALL(rel IN r WHERE rel.project_id = $project_id AND rel.confidence >= $min_confidence) "
             "RETURN DISTINCT n.node_id AS node_id, n.node_type AS node_type, n.layer AS layer, "
-            "n.name AS name, n.attributes_json AS attributes_json, n.project_id AS project_id"
+            "n.name AS name, n.attributes_json AS attributes_json, "
+            "n.attr_owners_json AS attr_owners_json, n.evidence_json AS evidence_json, "
+            "n.project_id AS project_id"
         )
         rows = self._run(
             query,
@@ -784,7 +797,11 @@ class Neo4jGraphStore:
 
     @staticmethod
     def _row_to_node(row: dict[str, Any]) -> SecurityNode:
-        attrs = json.loads(row["attributes_json"]) if row.get("attributes_json") else {}
+        attrs = _load_json_object(row.get("attributes_json"))
+        attr_owners = {
+            str(k): str(v) for k, v in _load_json_object(row.get("attr_owners_json")).items()
+        }
+        evidence = tuple(_deserialize_evidences(row.get("evidence_json")))
         return SecurityNode(
             node_id=row["node_id"],
             node_type=NodeType(row["node_type"]),
@@ -792,6 +809,8 @@ class Neo4jGraphStore:
             name=row["name"],
             attributes=attrs,
             project_id=row.get("project_id", "default"),
+            attr_owners=attr_owners,
+            evidence=evidence,
         )
 
     @staticmethod

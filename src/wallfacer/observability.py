@@ -12,6 +12,8 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 from typing import Any, TextIO
 
+from wallfacer.agentcore import Redactor, RegexRedactor
+
 _ROOT_LOGGER_NAME = "wallfacer"
 _HANDLER_TAG = "_wallfacer_managed"
 
@@ -62,14 +64,18 @@ def log_context(
 
 
 class JsonLineFormatter(logging.Formatter):
-    """Format log records as single-line structured JSON objects."""
+    """Format log records as single-line structured JSON objects with secret redaction."""
+
+    def __init__(self, redactor: Redactor | None = None) -> None:
+        super().__init__()
+        self._redactor: Redactor = redactor or RegexRedactor()
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
             "ts": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
             "level": record.levelname,
             "logger": record.name,
-            "message": record.getMessage(),
+            "message": self._redactor.redact_text(record.getMessage()),
         }
         payload.update(current_log_context())
         event = record.__dict__.get("event")
@@ -77,10 +83,21 @@ class JsonLineFormatter(logging.Formatter):
             payload["event"] = event
         fields = record.__dict__.get("fields")
         if isinstance(fields, dict) and fields:
-            payload["fields"] = dict(fields)
+            payload["fields"] = self._redactor.redact_mapping(dict(fields))
         if record.exc_info is not None:
-            payload["exc_info"] = self.formatException(record.exc_info)
+            payload["exc_info"] = self._redactor.redact_text(self.formatException(record.exc_info))
         return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+class RedactingTextFormatter(logging.Formatter):
+    """Format plain-text log records with secret redaction."""
+
+    def __init__(self, fmt: str | None = None, redactor: Redactor | None = None) -> None:
+        super().__init__(fmt)
+        self._redactor: Redactor = redactor or RegexRedactor()
+
+    def format(self, record: logging.LogRecord) -> str:
+        return self._redactor.redact_text(super().format(record))
 
 
 def get_logger(name: str) -> logging.Logger:
@@ -120,7 +137,7 @@ def configure_logging(
     if json_format:
         handler.setFormatter(JsonLineFormatter())
     else:
-        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        handler.setFormatter(RedactingTextFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
 
     resolved = _resolve_level(level)
     handler.setLevel(resolved)
@@ -150,6 +167,7 @@ _ensure_null_handler()
 
 __all__ = [
     "JsonLineFormatter",
+    "RedactingTextFormatter",
     "configure_logging",
     "configure_logging_from_env",
     "current_log_context",

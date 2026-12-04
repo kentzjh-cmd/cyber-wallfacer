@@ -9,7 +9,7 @@ security-lint:
 	ruff check --select S src
 
 typecheck:
-	python3 -m mypy src scripts/run_eval.py
+	python3 -m mypy src scripts
 
 arch-guard:
 	PYTHONPATH=src python3 -m unittest tests/test_architecture_guard.py -v

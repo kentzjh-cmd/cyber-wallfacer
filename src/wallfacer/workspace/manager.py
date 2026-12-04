@@ -336,7 +336,15 @@ class LocalWorkspaceManager:
 
         for _source, nodes, edges in collected:
             stamped = [
-                replace(node, attributes={**node.attributes, "snapshot_id": snapshot_id})
+                replace(
+                    node,
+                    attributes={
+                        **node.attributes,
+                        "snapshot_id": snapshot_id,
+                        "stale_snapshot": False,
+                        "stale_since_snapshot": None,
+                    },
+                )
                 for node in nodes
             ]
             batch_nodes = getattr(target_store, "upsert_nodes_batch", None)
@@ -371,6 +379,10 @@ class LocalWorkspaceManager:
             return
         for node in store.list_nodes(project_id=workspace.project_id):
             if node.layer not in synced_layers or node.node_id in seen_node_ids:
+                continue
+            if not node.attributes.get("snapshot_id"):
+                # Independently discovered agent/manual nodes have no snapshot_id and must not be
+                # marked stale when deterministic sources re-sync.
                 continue
             if node.attributes.get("stale_snapshot"):
                 continue

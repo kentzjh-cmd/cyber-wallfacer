@@ -7,6 +7,7 @@ import inspect
 import json
 import threading
 import time
+import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -47,7 +48,7 @@ from wallfacer.models import (
     VerificationTaskKind,
     VerificationTaskStatus,
 )
-from wallfacer.observability import get_logger
+from wallfacer.observability import current_log_context, get_logger, log_context
 from wallfacer.sandbox import VerificationSandbox
 
 _logger = get_logger(__name__)
@@ -685,6 +686,15 @@ class VerificationExecutorAgent:
         cancel_event: threading.Event | None = None,
     ) -> ExecutionObservation:
         """Execute ``task`` inside the isolated sandbox with bounded local retries and cancellation."""
+        with log_context(chain_id=task.chain_id):
+            return self._execute_task_in_context(chain, task, cancel_event=cancel_event)
+
+    def _execute_task_in_context(
+        self,
+        chain: AttackChain,
+        task: VerificationTask,
+        cancel_event: threading.Event | None = None,
+    ) -> ExecutionObservation:
         if cancel_event is not None and cancel_event.is_set():
             return self._cancelled_observation(task)
 
@@ -1602,6 +1612,12 @@ class _CoordinatorSession:
         self.emit_progress(run_key)
 
     def handle_closure_observation(self, task: VerificationTask, obs: ExecutionObservation) -> None:
+        with log_context(chain_id=task.chain_id):
+            self._handle_closure_observation_in_context(task, obs)
+
+    def _handle_closure_observation_in_context(
+        self, task: VerificationTask, obs: ExecutionObservation
+    ) -> None:
         opt_idx = int(task.probe_overrides.get("option_index", 0))
         remediation = _parse_remediation(task.probe_overrides.get("remediation"))
         if remediation is None:
@@ -1631,6 +1647,12 @@ class _CoordinatorSession:
         self.emit_progress(f"closure:{obs.chain_id}")
 
     def handle_gate_observation(self, task: VerificationTask, obs: ExecutionObservation) -> None:
+        with log_context(chain_id=task.chain_id):
+            self._handle_gate_observation_in_context(task, obs)
+
+    def _handle_gate_observation_in_context(
+        self, task: VerificationTask, obs: ExecutionObservation
+    ) -> None:
         gate_key = (obs.chain_id, obs.gate_id)
         if obs.outcome == ObservationOutcome.TRIGGERED:
             self.deferred_blocked_obs.pop(gate_key, None)
@@ -1666,15 +1688,16 @@ class _CoordinatorSession:
 
     def handle_verifier_completion(self, done_fut: asyncio.Task[ExecutionObservation]) -> None:
         task = self.verifier_futures.pop(done_fut)
-        if done_fut.cancelled() or self.blackboard.is_task_cancelled(task.task_id):
-            return
-        obs = done_fut.result()
-        if not self.blackboard.record_observation(obs):
-            return
-        if task.kind == VerificationTaskKind.CLOSURE_REGRESSION:
-            self.handle_closure_observation(task, obs)
-        else:
-            self.handle_gate_observation(task, obs)
+        with log_context(chain_id=task.chain_id):
+            if done_fut.cancelled() or self.blackboard.is_task_cancelled(task.task_id):
+                return
+            obs = done_fut.result()
+            if not self.blackboard.record_observation(obs):
+                return
+            if task.kind == VerificationTaskKind.CLOSURE_REGRESSION:
+                self.handle_closure_observation(task, obs)
+            else:
+                self.handle_gate_observation(task, obs)
 
     def process_done_futures(self, done: set[asyncio.Task[Any]]) -> None:
         for done_fut in done:
@@ -1891,33 +1914,35 @@ class AsyncCollaborationCoordinator:
         initial_chains: Sequence[AttackChain] | None = None,
     ) -> CollaborationReport:
         """Execute explicit-FSM blackboard collaboration loop bounded by ``self.budget``."""
-        session = self._create_session()
-        seeded_chains, uncertain_chains = session.seed_chains(anchor_node_id, initial_chains)
+        effective_run_id = current_log_context().get("run_id") or f"run-{uuid.uuid4().hex[:12]}"
+        with log_context(project_id=self.project_id, run_id=effective_run_id):
+            session = self._create_session()
+            seeded_chains, uncertain_chains = session.seed_chains(anchor_node_id, initial_chains)
 
-        session.transition(CollaborationPhase.INITIAL_PLANNING)
-        await session.run_initial_planning(seeded_chains, uncertain_chains)
-        session.transition(CollaborationPhase.DISPATCHING)
-
-        while session.phase == CollaborationPhase.DISPATCHING:
-            session.dispatch_verifiers()
-            session.dispatch_strategist()
-            if session.is_idle():
-                session.transition(CollaborationPhase.FINALIZING)
-                break
-            session.transition(CollaborationPhase.WAITING)
-            done = await session.wait_for_events()
-            if done is None:
-                session.transition(CollaborationPhase.HANDLING_BUDGET)
-                session.handle_budget_exhaustion()
-                session.transition(CollaborationPhase.FINALIZING)
-                break
-            session.transition(CollaborationPhase.PROCESSING_EVENTS)
-            session.process_done_futures(done)
+            session.transition(CollaborationPhase.INITIAL_PLANNING)
+            await session.run_initial_planning(seeded_chains, uncertain_chains)
             session.transition(CollaborationPhase.DISPATCHING)
 
-        session.flush_deferred_blocked_observations()
-        session.transition(CollaborationPhase.COMPLETED)
-        return session.build_report()
+            while session.phase == CollaborationPhase.DISPATCHING:
+                session.dispatch_verifiers()
+                session.dispatch_strategist()
+                if session.is_idle():
+                    session.transition(CollaborationPhase.FINALIZING)
+                    break
+                session.transition(CollaborationPhase.WAITING)
+                done = await session.wait_for_events()
+                if done is None:
+                    session.transition(CollaborationPhase.HANDLING_BUDGET)
+                    session.handle_budget_exhaustion()
+                    session.transition(CollaborationPhase.FINALIZING)
+                    break
+                session.transition(CollaborationPhase.PROCESSING_EVENTS)
+                session.process_done_futures(done)
+                session.transition(CollaborationPhase.DISPATCHING)
+
+            session.flush_deferred_blocked_observations()
+            session.transition(CollaborationPhase.COMPLETED)
+            return session.build_report()
 
 
 __all__ = [

@@ -10,8 +10,19 @@ import sys
 import unittest
 from unittest.mock import patch
 
+from wallfacer.models import (
+    AttackChain,
+    ControlGate,
+    ControlLayer,
+    GateVerdict,
+    KillChainStage,
+    NodeType,
+    SecurityNode,
+    WorkspaceConfig,
+)
 from wallfacer.observability import (
     JsonLineFormatter,
+    RedactingTextFormatter,
     configure_logging,
     configure_logging_from_env,
     current_log_context,
@@ -119,6 +130,111 @@ class TestObservability(unittest.TestCase):
             self.assertIsNotNone(configured)
             if configured is not None:
                 self.assertEqual(configured.level, logging.DEBUG)
+
+    def test_formatters_redact_secrets_in_message_fields_and_traceback(self) -> None:
+        json_formatter = JsonLineFormatter()
+        text_formatter = RedactingTextFormatter("%(levelname)s %(message)s")
+        logger = get_logger("tests.redact")
+        secret_key = "AKIAIOSFODNN7EXAMPLE"
+        try:
+            raise RuntimeError(f"auth failed with Bearer topsecret123 and {secret_key}")
+        except RuntimeError:
+            record = logger.makeRecord(
+                logger.name,
+                logging.ERROR,
+                __file__,
+                1,
+                f"Call failed api_key=sk-test-9999 {secret_key}",
+                (),
+                sys.exc_info(),
+                extra={
+                    "event": "test.error",
+                    "fields": {"token": "raw-token-value", "nested": {"password": "pw"}},
+                },
+            )
+
+        json_payload = json.loads(json_formatter.format(record))
+        self.assertNotIn(secret_key, json_payload["message"])
+        self.assertNotIn("sk-test-9999", json_payload["message"])
+        self.assertNotIn("raw-token-value", json.dumps(json_payload["fields"]))
+        self.assertNotIn("topsecret123", json_payload["exc_info"])
+        self.assertNotIn(secret_key, json_payload["exc_info"])
+
+        text_line = text_formatter.format(record)
+        self.assertNotIn(secret_key, text_line)
+        self.assertNotIn("topsecret123", text_line)
+
+    def test_workbench_startup_configures_logging_and_pipeline_binds_run_and_chain_ids(self) -> None:
+        from wallfacer.deduction.collaboration import AsyncCollaborationCoordinator
+        from wallfacer.graph import SecurityGraph
+        from wallfacer.sandbox.local import LocalRuleSandbox
+        from wallfacer.service import WorkspacePipelineService
+        from wallfacer.web import WebServerConfig
+        from wallfacer.web.server import create_workbench_server
+
+        stream = io.StringIO()
+        with patch.dict(os.environ, {"WALLFACER_LOG_LEVEL": "INFO"}, clear=False):
+            with patch("sys.stderr", io.StringIO()):
+                srv = create_workbench_server((), config=WebServerConfig(port=0))
+                srv.server_close()
+            root = logging.getLogger("wallfacer")
+            self.assertEqual(root.level, logging.INFO)
+
+        configure_logging(level="INFO", stream=stream, json_format=True)
+
+        class _LoggingSandbox(LocalRuleSandbox):
+            def replay_task(self, chain, task, cancel_event=None):  # type: ignore[override]
+                get_logger("tests.sandbox").info("sandbox probe", extra={"event": "sandbox.probe"})
+                return super().replay_task(chain, task, cancel_event=cancel_event)
+
+        graph = SecurityGraph()
+        sink = SecurityNode(
+            "sink-1",
+            NodeType.CODE_SINK,
+            ControlLayer.CODE,
+            "exec",
+            attributes={"file": "app.py", "line": 1, "vuln_type": "CMD_INJECTION"},
+            project_id="proj-log",
+        )
+        graph.upsert_node(sink)
+        chain = AttackChain(
+            chain_id="chain-log-1",
+            target_node_id="sink-1",
+            anchor_node_id="sink-1",
+            path_node_ids=["ep-1", "sink-1"],
+            gates=[
+                ControlGate(
+                    gate_id="g-waf",
+                    layer=ControlLayer.WAF,
+                    stage=KillChainStage.WAF_BYPASS,
+                    node_id="waf-1",
+                    description="waf",
+                    verdict=GateVerdict.UNKNOWN,
+                )
+            ],
+            project_id="proj-log",
+        )
+        ws = WorkspaceConfig(project_id="proj-log", name="LogTest", root_dir=".")
+        WorkspacePipelineService().collaborate(
+            ws,
+            graph,
+            sandbox=_LoggingSandbox(graph),
+            initial_chains=[chain],
+        )
+        # Direct coordinator call also binds run_id & chain_id
+        AsyncCollaborationCoordinator(
+            store=graph,
+            project_id="proj-log",
+            sandbox=_LoggingSandbox(graph),
+        ).run_sync(initial_chains=[chain])
+
+        records = [json.loads(line) for line in stream.getvalue().splitlines() if line.strip()]
+        probe_records = [r for r in records if r.get("event") == "sandbox.probe"]
+        self.assertGreaterEqual(len(probe_records), 2)
+        for rec in probe_records:
+            self.assertEqual(rec.get("project_id"), "proj-log")
+            self.assertTrue(rec.get("run_id"))
+            self.assertTrue(rec.get("chain_id"))
 
 
 if __name__ == "__main__":

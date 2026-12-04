@@ -205,10 +205,11 @@ def _is_secret_env_file(path: Path) -> bool:
     return name == ".env" or (name.startswith(".env.") and not name.endswith(".example"))
 
 
-def _normalize_roots(
+def normalize_roots(
     workspace_root: str | Path,
     allowed_roots: Sequence[str | Path] | None = None,
 ) -> tuple[Path, ...]:
+    """Resolve and deduplicate workspace root and allowed code roots."""
     roots: list[Path] = []
     seen: set[Path] = set()
     for raw in (workspace_root, *(allowed_roots or ())):
@@ -219,7 +220,7 @@ def _normalize_roots(
     return tuple(roots)
 
 
-def _display_path(candidate: Path, matched_root: Path) -> str:
+def display_path(candidate: Path, matched_root: Path) -> str:
     """Return the canonical ``{repo_id}/{rel_path}`` coordinate of ``candidate``."""
     rel = candidate.relative_to(matched_root).as_posix()
     if rel == ".":
@@ -232,7 +233,7 @@ def _paths_match(a: str, b: str) -> bool:
     return files_match(a, b)
 
 
-def _resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[Path, Path]:
+def resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[Path, Path]:
     """Resolve ``raw_path`` inside ``roots`` blocking path escape and secret ``.env*`` files."""
     primary_root = roots[0]
     if raw_path is None or not str(raw_path).strip():
@@ -305,16 +306,17 @@ def _normalize_extensions(raw_exts: Any) -> set[str] | None:
     return normalized or None
 
 
-def _iter_confined_files(
+def iter_confined_files(
     roots: Sequence[Path],
     subdir: str | None = None,
     extensions: set[str] | None = None,
 ) -> list[tuple[Path, str]]:
+    """List workspace-confined source files under ``roots`` as ``(resolved_path, canonical_rel)``."""
     seen_files: set[Path] = set()
     collected: list[tuple[Path, str]] = []
 
     if subdir is not None and str(subdir).strip():
-        base, matched_root = _resolve_confined_path(roots, subdir)
+        base, matched_root = resolve_confined_path(roots, subdir)
         if not base.exists():
             raise ToolInputError(f"Workspace path not found: {subdir!r}.")
         targets: list[tuple[Path, Path]] = [(base, matched_root)]
@@ -334,7 +336,7 @@ def _iter_confined_files(
             if extensions and resolved.suffix.lower() not in extensions:
                 continue
             seen_files.add(resolved)
-            collected.append((resolved, _display_path(resolved, matched_root)))
+            collected.append((resolved, display_path(resolved, matched_root)))
             continue
 
         for dirpath, dirnames, filenames in os.walk(base):
@@ -350,8 +352,14 @@ def _iter_confined_files(
                 if extensions and resolved.suffix.lower() not in extensions:
                     continue
                 seen_files.add(resolved)
-                collected.append((resolved, _display_path(resolved, matched_root)))
+                collected.append((resolved, display_path(resolved, matched_root)))
     return collected
+
+
+_normalize_roots = normalize_roots
+_display_path = display_path
+_resolve_confined_path = resolve_confined_path
+_iter_confined_files = iter_confined_files
 
 
 def _call_dotted_name(node: ast.AST) -> str:
@@ -1429,6 +1437,10 @@ __all__ = [
     "_paths_match",
     "_read_confined_text",
     "_resolve_confined_path",
+    "display_path",
+    "iter_confined_files",
+    "normalize_roots",
     "parse_evidence_ref",
+    "resolve_confined_path",
     "verify_evidence_refs",
 ]

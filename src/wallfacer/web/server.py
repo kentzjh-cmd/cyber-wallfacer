@@ -34,7 +34,7 @@ from wallfacer.models import (
     DeploymentBinding,
     WorkspaceConfig,
 )
-from wallfacer.observability import get_logger
+from wallfacer.observability import configure_logging_from_env, get_logger, log_context
 from wallfacer.sandbox import VerificationSandbox, build_workspace_sandbox
 from wallfacer.service import WorkspacePipelineService
 from wallfacer.web import WebServerConfig
@@ -792,28 +792,29 @@ class WorkbenchState:
                     self._runs[run_id]["progress"] = dict(progress)
 
         def _worker() -> None:
-            try:
-                report = self.service.collaborate(
-                    ws,
-                    self.store,
-                    sandbox=sandbox,
-                    target_node_id=target_node_id,
-                    llm_client=llm_client,
-                    budget=budget,
-                    auto_close=auto_close,
-                    on_progress=_on_progress,
-                )
-                with self._lock:
-                    ws_latest = self._require_ws(project_id)
-                    status = self.manager.get_status(ws_latest, store=self.store)
-                payload = _serialize_collab_payload(status, report)
-                with self._runs_lock:
-                    self._runs[run_id]["status"] = "completed"
-                    self._runs[run_id]["result"] = payload
-            except Exception as exc:  # pragma: no cover - defensive job failure path
-                with self._runs_lock:
-                    self._runs[run_id]["status"] = "failed"
-                    self._runs[run_id]["error"] = str(exc)
+            with log_context(run_id=run_id, project_id=project_id):
+                try:
+                    report = self.service.collaborate(
+                        ws,
+                        self.store,
+                        sandbox=sandbox,
+                        target_node_id=target_node_id,
+                        llm_client=llm_client,
+                        budget=budget,
+                        auto_close=auto_close,
+                        on_progress=_on_progress,
+                    )
+                    with self._lock:
+                        ws_latest = self._require_ws(project_id)
+                        status = self.manager.get_status(ws_latest, store=self.store)
+                    payload = _serialize_collab_payload(status, report)
+                    with self._runs_lock:
+                        self._runs[run_id]["status"] = "completed"
+                        self._runs[run_id]["result"] = payload
+                except Exception as exc:  # pragma: no cover - defensive job failure path
+                    with self._runs_lock:
+                        self._runs[run_id]["status"] = "failed"
+                        self._runs[run_id]["error"] = str(exc)
 
         thread = threading.Thread(target=_worker, daemon=True)
         thread.start()
@@ -954,6 +955,7 @@ def create_workbench_server(
     store: GraphStore | None = None,
 ) -> ThreadingHTTPServer:
     """Create a localhost-bound ``ThreadingHTTPServer`` serving the workspace workbench."""
+    configure_logging_from_env()
     cfg = config if config is not None else WebServerConfig()
     if not allow_non_loopback and cfg.host not in _LOOPBACK_HOSTS:
         raise ValueError(

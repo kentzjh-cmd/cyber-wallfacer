@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -34,7 +35,7 @@ from wallfacer.models import (
     VerificationLevel,
     WorkspaceConfig,
 )
-from wallfacer.observability import get_logger, log_context
+from wallfacer.observability import current_log_context, get_logger, log_context
 from wallfacer.sandbox import VerificationSandbox, build_workspace_sandbox
 from wallfacer.workspace import LocalWorkspaceManager, WorkspaceStatus
 
@@ -80,7 +81,8 @@ class WorkspacePipelineService:
         persist: bool = False,
     ) -> tuple[WorkspaceStatus, list[SecurityEdge]]:
         """Synchronize all configured sources into ``store`` and run deterministic alignment."""
-        with log_context(project_id=ws.project_id):
+        effective_run_id = current_log_context().get("run_id") or f"run-{uuid.uuid4().hex[:12]}"
+        with log_context(project_id=ws.project_id, run_id=effective_run_id):
             self.manager.sync_sources(ws, store=store, persist=persist)
             aligned = self.aligner.align(
                 store, project_id=ws.project_id, bindings=ws.deployment_bindings
@@ -189,7 +191,8 @@ class WorkspacePipelineService:
         target_node_id: str | None = None,
     ) -> list[AttackChain]:
         """Run deterministic P1->P2->P3 reverse deduction on ``ws.project_id``."""
-        with log_context(project_id=ws.project_id):
+        effective_run_id = current_log_context().get("run_id") or f"run-{uuid.uuid4().hex[:12]}"
+        with log_context(project_id=ws.project_id, run_id=effective_run_id):
             chains = (
                 self.engine.deduce_chains(store, target_node_id, project_id=ws.project_id)
                 if target_node_id
@@ -222,7 +225,8 @@ class WorkspacePipelineService:
         on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> CollaborationReport:
         """Run unified Stage 3+4 verification and optional closure via AsyncCollaborationCoordinator."""
-        with log_context(project_id=ws.project_id):
+        effective_run_id = current_log_context().get("run_id") or f"run-{uuid.uuid4().hex[:12]}"
+        with log_context(project_id=ws.project_id, run_id=effective_run_id):
             active_sandbox = sandbox or build_workspace_sandbox(
                 store, ws, sandbox_kind=sandbox_kind
             )

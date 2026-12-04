@@ -7,11 +7,22 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from wallfacer.agentcore import RecordCodeFindingTool, RegexRedactor, ReviewAstFindingTool
+from wallfacer.agentcore import (
+    ReadCodeContextTool,
+    RecordCodeFindingTool,
+    RegexRedactor,
+    ReviewAstFindingTool,
+)
 from wallfacer.collectors import CodeCollector
-from wallfacer.deduction import WallbreakerDeductionEngine
+from wallfacer.deduction import CodeAuditAgent, WallbreakerDeductionEngine
 from wallfacer.graph import SecurityGraph
-from wallfacer.graph.attributes import is_suppressed, merge_attributes, merge_evidence
+from wallfacer.graph.attributes import (
+    is_active_sink,
+    is_stale_snapshot,
+    is_suppressed,
+    merge_attributes,
+    merge_evidence,
+)
 from wallfacer.models import (
     ControlLayer,
     DataSourceConfig,
@@ -345,6 +356,87 @@ class SnapshotFingerprintTests(unittest.TestCase):
                 if n.node_type == NodeType.CODE_SINK and n.attributes.get("stale_snapshot")
             ]
             self.assertEqual(len(stale), 1)
+            stale_sink = stale[0]
+            self.assertTrue(is_stale_snapshot(stale_sink))
+            self.assertFalse(is_active_sink(stale_sink))
+
+            # Stale sinks must not enter deduction or CodeAuditAgent targets
+            engine = WallbreakerDeductionEngine()
+            self.assertEqual(engine.deduce_all_sinks(graph, project_id=workspace.project_id), [])
+            self.assertEqual(engine.deduce_chains(graph, stale_sink.node_id, project_id=workspace.project_id), [])
+            audit_report = CodeAuditAgent(llm_client=None, workspace_root=root, allowed_roots=[repo]).audit(
+                graph, project_id=workspace.project_id
+            )
+            self.assertEqual(audit_report.active_sink_count, 0)
+            self.assertEqual(audit_report.audited_targets, ())
+
+            # Re-introducing the finding clears stale_snapshot and re-enables deduction
+            _seed_sarif(repo)
+            manager.sync_sources(workspace, store=graph, persist=False)
+            revived = graph.get_node(stale_sink.node_id, project_id=workspace.project_id)
+            assert revived is not None
+            self.assertFalse(is_stale_snapshot(revived))
+            self.assertIsNone(revived.attributes.get("stale_since_snapshot"))
+            self.assertTrue(is_active_sink(revived))
+            self.assertEqual(len(engine.deduce_all_sinks(graph, project_id=workspace.project_id)), 1)
+
+    def test_sync_does_not_mark_agent_discovered_sinks_as_stale(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "orders-api"
+            repo.mkdir(parents=True, exist_ok=True)
+            app = repo / "app.py"
+            app.write_text(
+                "import os\n\n\ndef run(cmd):\n    return os.system(cmd)\n",
+                encoding="utf-8",
+            )
+            _seed_sarif(repo, line=1)
+            manager = LocalWorkspaceManager()
+            workspace = WorkspaceConfig(
+                project_id="p",
+                name="AgentSink",
+                root_dir=str(root),
+                repo_paths=[str(repo)],
+                sources=[
+                    DataSourceConfig(
+                        source_id="code",
+                        layer=ControlLayer.CODE,
+                        provider="semgrep-sarif",
+                        mode="offline_snapshot",
+                        location=str(repo),
+                        options={"repo_paths": [str(repo)]},
+                    )
+                ],
+            )
+            graph = SecurityGraph()
+            manager.sync_sources(workspace, store=graph, persist=False)
+
+            from wallfacer.agentcore.code_tools import CodeAuditSessionState
+
+            session = CodeAuditSessionState()
+            ReadCodeContextTool(root, RegexRedactor(), allowed_roots=[repo], session=session).execute(
+                {"path": "orders-api/app.py", "start_line": 1, "end_line": 5}
+            )
+            recorded = RecordCodeFindingTool(
+                graph, "p", root, RegexRedactor(), allowed_roots=[repo], session=session
+            ).execute(
+                {
+                    "file_path": "orders-api/app.py",
+                    "start_line": 5,
+                    "vuln_type": "CMD_INJECTION",
+                    "sink_name": "os.system",
+                    "summary": "command injection",
+                    "evidence_refs": ["orders-api/app.py:4-5"],
+                }
+            )
+            agent_sink_id = str(recorded["sink_id"])
+
+            # Next deterministic sync omits the agent sink (SARIF only covers line 1)
+            manager.sync_sources(workspace, store=graph, persist=False)
+            agent_sink = graph.get_node(agent_sink_id, project_id="p")
+            assert agent_sink is not None
+            self.assertFalse(is_stale_snapshot(agent_sink))
+            self.assertTrue(is_active_sink(agent_sink))
 
 
 if __name__ == "__main__":
