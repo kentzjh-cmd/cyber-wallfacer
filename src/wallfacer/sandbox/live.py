@@ -198,14 +198,23 @@ def is_destructive_payload(payload: str) -> str | None:
     return None
 
 
-def _apply_payload_encoding(payload: str, encoding: str) -> str:
+def _apply_payload_encoding(
+    payload: str,
+    encoding: str,
+    *,
+    transport_url_encodes: bool = False,
+) -> str:
     """Apply optional evasion encoding for probe execution."""
     enc = encoding.strip().lower()
     if enc == "unicode":
         return payload.replace("'", "\\u0027").replace('"', "\\u0022")
     if enc == "url":
+        if transport_url_encodes:
+            return payload
         return urllib.parse.quote(payload, safe="")
     if enc == "double_url":
+        if transport_url_encodes:
+            return urllib.parse.quote(payload, safe="")
         return urllib.parse.quote(urllib.parse.quote(payload, safe=""), safe="")
     return payload
 
@@ -232,7 +241,7 @@ def _iter_strings(value: Any) -> list[str]:
 
 def _check_overrides_destructive(overrides: dict[str, Any]) -> str | None:
     """Check payload-bearing override fields against destructive payload patterns."""
-    for key in ("payload", "body", "params", "json"):
+    for key in ("payload", "body", "params", "json", "headers", "cookies", "path_params"):
         if key not in overrides or overrides[key] is None:
             continue
         for text in _iter_strings(overrides[key]):
@@ -857,9 +866,6 @@ def synthesize_live_probe(
             details={"detail": destructive_reason},
         )
 
-    encoding = str(eff_overrides.get("encoding") or "").strip().lower()
-    encoded_payload = _apply_payload_encoding(raw_payload, encoding) if encoding else raw_payload
-
     hints = _parse_param_hints(context.entry.parameter_hints)
     carrier, param_name = _resolve_carrier_and_param(hints, eff_overrides, template)
     method, method_err, method_details = _resolve_synthesis_method(
@@ -869,6 +875,26 @@ def synthesize_live_probe(
     )
     if method_err:
         return ProbeSynthesisResult(probe=None, reason=method_err, details=method_details)
+
+    raw_body = eff_overrides.get("body")
+    is_xml = (
+        canonical_vuln == VulnType.XXE.value
+        or (template is not None and template.get("content_type") == "application/xml")
+    )
+    is_form_body = carrier == "body" and (isinstance(raw_body, dict) or not is_xml)
+    transport_url_encodes = (
+        carrier == "query"
+        or is_form_body
+        or (carrier == "path" and canonical_vuln != VulnType.PATH_TRAVERSAL.value)
+        or carrier not in {"json", "body", "header", "cookie", "path"}
+    )
+
+    encoding = str(eff_overrides.get("encoding") or "").strip().lower()
+    encoded_payload = (
+        _apply_payload_encoding(raw_payload, encoding, transport_url_encodes=transport_url_encodes)
+        if encoding
+        else raw_payload
+    )
 
     path_only, _sep, raw_query = raw_entry.partition("?")
     final_entry_point = _substitute_path_params(
@@ -903,6 +929,7 @@ def synthesize_live_probe(
             params[str(k)] = str(v)
 
     body: str | None = None
+    injected_payload = encoded_payload
     if carrier == "query":
         params[param_name] = encoded_payload
     elif carrier == "json":
@@ -914,11 +941,6 @@ def synthesize_live_probe(
         if not _has_header_ci(headers, "Content-Type"):
             headers["Content-Type"] = "application/json"
     elif carrier == "body":
-        raw_body = eff_overrides.get("body")
-        is_xml = (
-            canonical_vuln == VulnType.XXE.value
-            or (template is not None and template.get("content_type") == "application/xml")
-        )
         if isinstance(raw_body, dict):
             form_data = {str(k): str(v) for k, v in raw_body.items()}
             form_data[param_name] = encoded_payload
@@ -926,15 +948,16 @@ def synthesize_live_probe(
             if not _has_header_ci(headers, "Content-Type"):
                 headers["Content-Type"] = "application/x-www-form-urlencoded"
         elif is_xml:
-            body = (
-                raw_body
-                if isinstance(raw_body, str) and raw_body and "payload" not in eff_overrides
-                else encoded_payload
-            )
+            if isinstance(raw_body, str) and raw_body and "payload" not in eff_overrides:
+                body = raw_body
+                injected_payload = body
+            else:
+                body = encoded_payload
             if not _has_header_ci(headers, "Content-Type"):
                 headers["Content-Type"] = "application/xml"
         elif isinstance(raw_body, str) and raw_body and "payload" not in eff_overrides:
             body = raw_body
+            injected_payload = body
             if not _has_header_ci(headers, "Content-Type"):
                 headers["Content-Type"] = "application/x-www-form-urlencoded"
         else:
@@ -1012,6 +1035,7 @@ def synthesize_live_probe(
             "entry_point": final_entry_point,
             "vuln_type": vuln_label,
             "encoding": encoding,
+            "injected_payload": injected_payload,
         },
     )
 
@@ -1181,6 +1205,21 @@ class LiveHttpSandbox:
 
         return VerificationContextCompiler().compile(self._store, chain, self._project_id)
 
+    def _summarize_payload_tested(
+        self,
+        effective: LiveProbe,
+        details: dict[str, Any],
+    ) -> dict[str, str] | str:
+        """Return redacted payload summary across query and non-query carriers."""
+        if effective.params:
+            return {k: self._redactor.redact_text(v) for k, v in effective.params.items()}
+        injected = details.get("injected_payload")
+        if injected:
+            return self._redactor.redact_text(str(injected))
+        if effective.body:
+            return self._redactor.redact_text(effective.body)
+        return ""
+
     def _resolve_probe(
         self,
         chain: AttackChain,
@@ -1204,11 +1243,39 @@ class LiveHttpSandbox:
             payload = str(overrides["payload"]) if "payload" in overrides else None
             encoding = str(overrides.get("encoding") or "").strip().lower()
             if payload is not None and encoding:
-                payload = _apply_payload_encoding(payload, encoding)
-            entry_point = str(overrides["entry_point"]) if "entry_point" in overrides else None
-            if entry_point is None and static_probe.is_wildcard and hypothesis is not None:
+                payload = _apply_payload_encoding(
+                    payload, encoding, transport_url_encodes=True
+                )
+            entry_point: str | None = None
+            if "entry_point" in overrides and overrides["entry_point"] is not None:
+                entry_point = str(overrides["entry_point"]).strip()
+                entry_err = _validate_entry_path(entry_point)
+                if entry_err is not None:
+                    return (
+                        None,
+                        False,
+                        "invalid_entry_point",
+                        {
+                            "entry_point": entry_point,
+                            "detail": entry_err,
+                            "probe_id": static_probe.probe_id,
+                        },
+                    )
+            elif static_probe.is_wildcard and hypothesis is not None:
                 hyp_entry = hypothesis.entry_point.strip()
-                if hyp_entry.startswith("/"):
+                if hyp_entry:
+                    entry_err = _validate_entry_path(hyp_entry)
+                    if entry_err is not None:
+                        return (
+                            None,
+                            False,
+                            "invalid_entry_point",
+                            {
+                                "entry_point": hyp_entry,
+                                "detail": entry_err,
+                                "probe_id": static_probe.probe_id,
+                            },
+                        )
                     entry_point = hyp_entry
             raw_headers = overrides.get("headers")
             headers = (
@@ -1234,6 +1301,13 @@ class LiveHttpSandbox:
                 str(overrides.get("method") or overrides.get("http_method") or "").strip().upper()
                 or None
             )
+            if method is not None and method not in SAFE_SYNTHESIS_METHODS:
+                return (
+                    None,
+                    False,
+                    "unsafe_method_for_synthesis",
+                    {"method": method, "probe_id": static_probe.probe_id},
+                )
             body = str(overrides["body"]) if overrides.get("body") is not None else None
             sink = dict(overrides["sink"]) if isinstance(overrides.get("sink"), dict) else None
             effective = static_probe.with_overrides(
@@ -1816,7 +1890,7 @@ class LiveHttpSandbox:
             "sink_reason": result["sink_reason"],
             "entry_point": effective.entry_point,
             "vuln_type": effective.vuln_type,
-            "payload_tested": effective.params,
+            "payload_tested": self._summarize_payload_tested(effective, details),
             "event_id": result["event_id"],
             "profile_id": profile.profile_id,
             "probe_synthesized": synthesized,

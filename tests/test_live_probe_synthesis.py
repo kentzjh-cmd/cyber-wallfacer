@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from wallfacer.agentcore.strategist_tools import validate_dispatch_preflight
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
     AttackChain,
@@ -709,6 +710,532 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
             direct_srv.shutdown()
             waf_srv.server_close()
             direct_srv.server_close()
+
+    def test_wire_bytes_url_and_double_url_encoding_across_carriers(self) -> None:
+        captured: list[dict[str, Any]] = []
+
+        class _CaptureHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def _handle(self, method: str) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                raw_body = self.rfile.read(length) if length > 0 else b""
+                captured.append(
+                    {
+                        "method": method,
+                        "path": self.path,
+                        "body": raw_body,
+                        "headers": {k.lower(): v for k, v in self.headers.items()},
+                    }
+                )
+                body = b"{}"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self) -> None:
+                self._handle("GET")
+
+            def do_POST(self) -> None:
+                self._handle("POST")
+
+        waf_srv = HTTPServer(("127.0.0.1", 0), _CaptureHandler)
+        direct_srv = HTTPServer(("127.0.0.1", 0), _CaptureHandler)
+        t_waf = threading.Thread(target=waf_srv.serve_forever, daemon=True)
+        t_direct = threading.Thread(target=direct_srv.serve_forever, daemon=True)
+        t_waf.start()
+        t_direct.start()
+        try:
+            base_kwargs = {
+                "waf_base_url": f"http://127.0.0.1:{waf_srv.server_port}",
+                "direct_base_url": f"http://127.0.0.1:{direct_srv.server_port}",
+                "allow_synthesis": True,
+                "max_synthesized_probes": 30,
+            }
+
+            def _run_synth(
+                *,
+                backend_path: str,
+                methods: list[str],
+                query_params: list[str] | None = None,
+                extra_attrs: dict[str, Any] | None = None,
+                vuln_type: str = "SQLi",
+                overrides: dict[str, Any],
+            ) -> dict[str, Any]:
+                captured.clear()
+                graph, chain = _chain_with_graph(
+                    external_prefix="/edge",
+                    rewrite_target="/",
+                    backend_path=backend_path,
+                    methods=methods,
+                    query_params=query_params or [],
+                    vuln_type=vuln_type,
+                )
+                if extra_attrs:
+                    ep = graph.get_node("ep:search", project_id="proj-synth")
+                    assert ep is not None
+                    ep.attributes.update(extra_attrs)
+                sandbox = LiveHttpSandbox(
+                    graph,
+                    project_id="proj-synth",
+                    profile=LiveProbeProfile(profile_id="wire-test", **base_kwargs),
+                )
+                task = VerificationTask(
+                    task_id="t-wire",
+                    chain_id=chain.chain_id,
+                    gate_id="gate-p3-waf",
+                    stage=KillChainStage.WAF_BYPASS,
+                    hypothesis=chain.exploit_hypothesis,
+                    probe_overrides=overrides,
+                )
+                sandbox.replay_task(chain, task)
+                self.assertGreaterEqual(len(captured), 1)
+                return captured[0]
+
+            # 1. Query carrier: single %27 for url, %2527 for double_url
+            q_url = _run_synth(
+                backend_path="/search",
+                methods=["GET"],
+                query_params=["q"],
+                overrides={"payload": "' OR 1=1", "encoding": "url"},
+            )
+            self.assertIn("%27", q_url["path"])
+            self.assertNotIn("%2527", q_url["path"])
+
+            q_dbl = _run_synth(
+                backend_path="/search",
+                methods=["GET"],
+                query_params=["q"],
+                overrides={"payload": "' OR 1=1", "encoding": "double_url"},
+            )
+            self.assertIn("%2527", q_dbl["path"])
+            self.assertNotIn("%252527", q_dbl["path"])
+
+            # 2. Form body carrier: urlencode once on transport
+            f_url = _run_synth(
+                backend_path="/login",
+                methods=["POST"],
+                extra_attrs={"body_params": ["username"]},
+                overrides={"carrier": "body", "payload": "' OR 1=1", "encoding": "url"},
+            )
+            self.assertIn(b"%27", f_url["body"])
+            self.assertNotIn(b"%2527", f_url["body"])
+
+            f_dbl = _run_synth(
+                backend_path="/login",
+                methods=["POST"],
+                extra_attrs={"body_params": ["username"]},
+                overrides={"carrier": "body", "payload": "' OR 1=1", "encoding": "double_url"},
+            )
+            self.assertIn(b"%2527", f_dbl["body"])
+            self.assertNotIn(b"%252527", f_dbl["body"])
+
+            # 3. Path carrier (non-path-traversal: SQLi quoted once in _substitute_path_params)
+            p_url = _run_synth(
+                backend_path="/users/:id/orders",
+                methods=["GET"],
+                extra_attrs={"path_params": ["id"]},
+                overrides={"carrier": "path", "param": "id", "payload": "' OR 1=1", "encoding": "url"},
+            )
+            self.assertIn("/users/%27", p_url["path"])
+            self.assertNotIn("%2527", p_url["path"])
+
+            p_dbl = _run_synth(
+                backend_path="/users/:id/orders",
+                methods=["GET"],
+                extra_attrs={"path_params": ["id"]},
+                overrides={"carrier": "path", "param": "id", "payload": "' OR 1=1", "encoding": "double_url"},
+            )
+            self.assertIn("/users/%2527", p_dbl["path"])
+            self.assertNotIn("%252527", p_dbl["path"])
+
+            # 4. Path carrier (Path Traversal: emitted verbatim by _substitute_path_params)
+            pt_url = _run_synth(
+                backend_path="/files/{subpath}",
+                methods=["GET"],
+                extra_attrs={"path_params": ["subpath"]},
+                vuln_type="Path Traversal",
+                overrides={"carrier": "path", "param": "subpath", "payload": "../etc/passwd", "encoding": "url"},
+            )
+            self.assertIn("..%2Fetc%2Fpasswd", pt_url["path"])
+            self.assertNotIn("%252F", pt_url["path"])
+
+            pt_dbl = _run_synth(
+                backend_path="/files/{subpath}",
+                methods=["GET"],
+                extra_attrs={"path_params": ["subpath"]},
+                vuln_type="Path Traversal",
+                overrides={"carrier": "path", "param": "subpath", "payload": "../etc/passwd", "encoding": "double_url"},
+            )
+            self.assertIn("..%252Fetc%252Fpasswd", pt_dbl["path"])
+            self.assertNotIn("%25252F", pt_dbl["path"])
+
+            # 5. JSON body, XML body, and Header carriers: pre-encoded once or twice
+            j_url = _run_synth(
+                backend_path="/api/orders",
+                methods=["POST"],
+                overrides={"carrier": "json", "param": "q", "payload": "' OR 1=1", "encoding": "url"},
+            )
+            self.assertEqual(json.loads(j_url["body"].decode("utf-8"))["q"], "%27%20OR%201%3D1")
+
+            j_dbl = _run_synth(
+                backend_path="/api/orders",
+                methods=["POST"],
+                overrides={"carrier": "json", "param": "q", "payload": "' OR 1=1", "encoding": "double_url"},
+            )
+            self.assertEqual(json.loads(j_dbl["body"].decode("utf-8"))["q"], "%2527%2520OR%25201%253D1")
+
+            x_url = _run_synth(
+                backend_path="/api/xml",
+                methods=["POST"],
+                vuln_type="XXE",
+                overrides={"carrier": "body", "payload": "' OR 1=1", "encoding": "url"},
+            )
+            self.assertEqual(x_url["body"], b"%27%20OR%201%3D1")
+
+            h_url = _run_synth(
+                backend_path="/api/hdr",
+                methods=["GET"],
+                extra_attrs={"header_params": ["X-Filter"]},
+                overrides={"carrier": "header", "param": "X-Filter", "payload": "' OR 1=1", "encoding": "url"},
+            )
+            self.assertEqual(h_url["headers"]["x-filter"], "%27%20OR%201%3D1")
+
+            # 6. Static probe override with encoding="url" / "double_url"
+            static_probe = LiveProbe(
+                probe_id="static-q",
+                vuln_type="SQLi",
+                entry_point="/edge/search",
+                params={"q": "test"},
+            )
+            graph, chain = _chain_with_graph(
+                external_prefix="/edge",
+                rewrite_target="/",
+                backend_path="/search",
+                query_params=["q"],
+            )
+            static_sandbox = LiveHttpSandbox(
+                graph,
+                project_id="proj-synth",
+                profile=LiveProbeProfile(
+                    profile_id="wire-static",
+                    probes=(static_probe,),
+                    **base_kwargs,
+                ),
+            )
+            captured.clear()
+            static_sandbox.replay_task(
+                chain,
+                VerificationTask(
+                    task_id="t-static-url",
+                    chain_id=chain.chain_id,
+                    gate_id="gate-p3-waf",
+                    stage=KillChainStage.WAF_BYPASS,
+                    hypothesis=ExploitHypothesis(entry_point="/edge/search", vector="HTTP", vuln_type="SQLi"),
+                    probe_overrides={"payload": "' OR 1=1", "encoding": "url"},
+                ),
+            )
+            self.assertIn("%27", captured[0]["path"])
+            self.assertNotIn("%2527", captured[0]["path"])
+
+            captured.clear()
+            static_sandbox.replay_task(
+                chain,
+                VerificationTask(
+                    task_id="t-static-dbl",
+                    chain_id=chain.chain_id,
+                    gate_id="gate-p3-waf",
+                    stage=KillChainStage.WAF_BYPASS,
+                    hypothesis=ExploitHypothesis(entry_point="/edge/search", vector="HTTP", vuln_type="SQLi"),
+                    probe_overrides={"payload": "' OR 1=1", "encoding": "double_url"},
+                ),
+            )
+            self.assertIn("%2527", captured[0]["path"])
+            self.assertNotIn("%252527", captured[0]["path"])
+        finally:
+            waf_srv.shutdown()
+            direct_srv.shutdown()
+            waf_srv.server_close()
+            direct_srv.server_close()
+
+    def test_static_probe_override_guardrails_aligned_with_synthesis(self) -> None:
+        graph, chain = _chain_with_graph(
+            external_prefix="/edge",
+            rewrite_target="/",
+            backend_path="/orders/search",
+        )
+        concrete_probe = LiveProbe(
+            probe_id="static-concrete",
+            vuln_type="SQLi",
+            entry_point="/edge/orders/search",
+            params={"q": "' OR '1'='1"},
+        )
+        wildcard_probe = LiveProbe(
+            probe_id="static-wildcard",
+            vuln_type="SQLi",
+            entry_point="*",
+            wildcard=True,
+            params={"q": "' OR '1'='1"},
+        )
+        called = 0
+
+        def fake_request(*args: Any, **kwargs: Any) -> ProbeResponse:
+            nonlocal called
+            called += 1
+            return ProbeResponse(url="http://127.0.0.1", status=200, body="ok")
+
+        # Concrete static probe checks method, entry_point, headers/cookies destructive payloads
+        sandbox = LiveHttpSandbox(
+            graph,
+            project_id="proj-synth",
+            profile=_profile(probes=(concrete_probe,), allow_synthesis=False),
+        )
+        sandbox._request = fake_request  # type: ignore[method-assign]
+
+        hyp = ExploitHypothesis(entry_point="/edge/orders/search", vector="HTTP", vuln_type="SQLi")
+        cases = (
+            ("unsafe_method", {"method": "DELETE"}, "unsafe_method_for_synthesis"),
+            ("authority_entry", {"entry_point": "//evil.com/pwn"}, "invalid_entry_point"),
+            ("scheme_entry", {"entry_point": "https://evil.com/pwn"}, "invalid_entry_point"),
+            ("relative_entry", {"entry_point": "relative/path"}, "invalid_entry_point"),
+            ("destructive_header", {"headers": {"X-Test": "'; DROP TABLE users;--"}}, "destructive_payload_rejected"),
+            ("destructive_cookie", {"cookies": {"pref": "$(rm -rf /tmp/x)"}}, "destructive_payload_rejected"),
+        )
+        for name, overrides, expected_reason in cases:
+            with self.subTest(case=name):
+                obs = sandbox.replay_task(
+                    chain,
+                    VerificationTask(
+                        task_id=f"t-{name}",
+                        chain_id=chain.chain_id,
+                        gate_id="gate-p3-waf",
+                        stage=KillChainStage.WAF_BYPASS,
+                        hypothesis=hyp,
+                        probe_overrides=overrides,
+                    ),
+                )
+                self.assertEqual(obs.outcome, ObservationOutcome.INCONCLUSIVE)
+                self.assertEqual(obs.runtime_artifacts["reason"], expected_reason)
+                assert obs.replay_result is not None
+                self.assertFalse(obs.replay_result.probe_executed)
+
+        # Wildcard static probe also rejects unsafe hypothesis.entry_point cleanly
+        wc_sandbox = LiveHttpSandbox(
+            graph,
+            project_id="proj-synth",
+            profile=_profile(probes=(wildcard_probe,), allow_synthesis=False),
+        )
+        wc_sandbox._request = fake_request  # type: ignore[method-assign]
+        obs_wc = wc_sandbox.replay_task(
+            chain,
+            VerificationTask(
+                task_id="t-wc-bad-entry",
+                chain_id=chain.chain_id,
+                gate_id="gate-p3-waf",
+                stage=KillChainStage.WAF_BYPASS,
+                hypothesis=ExploitHypothesis(entry_point="//evil.com/x", vector="HTTP", vuln_type="SQLi"),
+            ),
+        )
+        self.assertEqual(obs_wc.outcome, ObservationOutcome.INCONCLUSIVE)
+        self.assertEqual(obs_wc.runtime_artifacts["reason"], "invalid_entry_point")
+        assert obs_wc.replay_result is not None
+        self.assertFalse(obs_wc.replay_result.probe_executed)
+        self.assertEqual(called, 0)
+
+    def test_non_query_payload_tested_redaction_and_preflight_dedup(self) -> None:
+        graph, chain = _chain_with_graph(
+            external_prefix="/edge",
+            rewrite_target="/",
+            backend_path="/orders/search",
+            methods=["GET", "POST"],
+        )
+        profile = _profile(allow_synthesis=True, default_block_markers=("slg-title",))
+        sandbox = LiveHttpSandbox(graph, project_id="proj-synth", profile=profile)
+
+        def fake_waf_block(
+            method: str,
+            base_url: str,
+            entry_point: str,
+            params: dict[str, str],
+            headers: dict[str, str],
+            body: str | None,
+            **kwargs: Any,
+        ) -> ProbeResponse:
+            url = f"{base_url}{entry_point}"
+            if base_url.endswith(":8080"):
+                return ProbeResponse(
+                    url=url,
+                    status=403,
+                    body="<title id='slg-title'>blocked event_id: abcd1234</title>",
+                )
+            return ProbeResponse(url=url, status=500, body="SQLITE_ERROR near syntax")
+
+        sandbox._request = fake_waf_block  # type: ignore[method-assign]
+
+        # JSON carrier populates payload_tested and integrates cleanly with validate_dispatch_preflight
+        ep = graph.get_node("ep:search", project_id="proj-synth")
+        assert ep is not None
+        ep.attributes["body_params"] = []
+        ep.attributes["query_params"] = []
+
+        json_overrides = {"carrier": "json", "param": "filter", "payload": "' OR '1'='1", "method": "POST"}
+        json_task = VerificationTask(
+            task_id="t-json-1",
+            chain_id=chain.chain_id,
+            gate_id="gate-p3-waf",
+            stage=KillChainStage.WAF_BYPASS,
+            hypothesis=ExploitHypothesis(
+                entry_point="/edge/orders/search",
+                vector="POST HTTP probe",
+                vuln_type="SQLi",
+                minimal_payload="' OR '1'='1",
+            ),
+            probe_overrides=json_overrides,
+        )
+        obs_json = sandbox.replay_task(chain, json_task)
+        self.assertEqual(obs_json.outcome, ObservationOutcome.BLOCKED)
+        self.assertEqual(obs_json.runtime_artifacts["payload_tested"], "' OR '1'='1")
+
+        # Pre-flight sees prior blocked observation + event rule and rejects duplicate JSON dispatch
+        rejection = validate_dispatch_preflight(
+            chain=chain,
+            gate_id="gate-p3-waf",
+            kind=VerificationTaskKind.GATE_VERIFY,
+            context=sandbox._compile_context(chain),
+            hypothesis=json_task.hypothesis,
+            raw_hypothesis={"entry_point": "/edge/orders/search", "vector": "POST", "vuln_type": "SQLi"},
+            probe_overrides=json_overrides,
+            prior_observations=[obs_json],
+            get_task_fn=lambda tid: json_task if tid == json_task.task_id else None,
+        )
+        self.assertIsNotNone(rejection)
+        assert rejection is not None
+        self.assertEqual(rejection["reason_code"], "duplicate_blocked_payload")
+
+        # Header carrier populates redacted payload_tested and supports dedup too
+        hdr_overrides = {
+            "carrier": "header",
+            "param": "X-Probe",
+            "payload": "Bearer stub-token-aaa ' OR 1=1",
+            "method": "GET",
+        }
+        hdr_task = VerificationTask(
+            task_id="t-hdr-1",
+            chain_id=chain.chain_id,
+            gate_id="gate-p3-waf",
+            stage=KillChainStage.WAF_BYPASS,
+            hypothesis=ExploitHypothesis(
+                entry_point="/edge/orders/search",
+                vector="GET header probe",
+                vuln_type="SQLi",
+                minimal_payload="Bearer stub-token-aaa ' OR 1=1",
+            ),
+            probe_overrides=hdr_overrides,
+        )
+        obs_hdr = sandbox.replay_task(chain, hdr_task)
+        self.assertEqual(
+            obs_hdr.runtime_artifacts["payload_tested"],
+            "Bearer [REDACTED_TOKEN] ' OR 1=1",
+        )
+
+        # Form body, cookie, path, and static body-only probe also produce non-empty payload_tested
+        form_obs = sandbox.replay_task(
+            chain,
+            VerificationTask(
+                task_id="t-form",
+                chain_id=chain.chain_id,
+                gate_id="gate-p3-waf",
+                stage=KillChainStage.WAF_BYPASS,
+                hypothesis=ExploitHypothesis(entry_point="/edge/orders/search", vector="POST", vuln_type="SQLi"),
+                probe_overrides={"carrier": "body", "param": "user", "payload": "admin' --", "method": "POST"},
+            ),
+        )
+        self.assertEqual(form_obs.runtime_artifacts["payload_tested"], "admin' --")
+
+        raw_body_obs = sandbox.replay_task(
+            chain,
+            VerificationTask(
+                task_id="t-raw-body",
+                chain_id=chain.chain_id,
+                gate_id="gate-p3-waf",
+                stage=KillChainStage.WAF_BYPASS,
+                hypothesis=ExploitHypothesis(entry_point="/edge/orders/search", vector="POST", vuln_type="SQLi"),
+                probe_overrides={"carrier": "body", "body": "raw=Bearer stub-token-bbb", "method": "POST"},
+            ),
+        )
+        self.assertEqual(raw_body_obs.runtime_artifacts["payload_tested"], "raw=Bearer [REDACTED_TOKEN]")
+
+        cookie_obs = sandbox.replay_task(
+            chain,
+            VerificationTask(
+                task_id="t-cookie",
+                chain_id=chain.chain_id,
+                gate_id="gate-p3-waf",
+                stage=KillChainStage.WAF_BYPASS,
+                hypothesis=ExploitHypothesis(entry_point="/edge/orders/search", vector="GET", vuln_type="SQLi"),
+                probe_overrides={"carrier": "cookie", "param": "prefs", "payload": "' OR '2'='2", "method": "GET"},
+            ),
+        )
+        self.assertEqual(cookie_obs.runtime_artifacts["payload_tested"], "' OR '2'='2")
+
+        # Path carrier also records payload_tested
+        path_graph, path_chain = _chain_with_graph(
+            external_prefix="/edge",
+            rewrite_target="/",
+            backend_path="/items/{item_id}",
+            methods=["GET"],
+        )
+        path_ep = path_graph.get_node("ep:search", project_id="proj-synth")
+        assert path_ep is not None
+        path_ep.attributes["query_params"] = []
+        path_ep.attributes["path_params"] = ["item_id"]
+        path_sb = LiveHttpSandbox(path_graph, project_id="proj-synth", profile=profile)
+        path_sb._request = fake_waf_block  # type: ignore[method-assign]
+        path_obs = path_sb.replay_task(
+            path_chain,
+            VerificationTask(
+                task_id="t-path",
+                chain_id=path_chain.chain_id,
+                gate_id="gate-p3-waf",
+                stage=KillChainStage.WAF_BYPASS,
+                hypothesis=ExploitHypothesis(
+                    entry_point="/edge/items/{item_id}",
+                    vector="GET path",
+                    vuln_type="SQLi",
+                ),
+                probe_overrides={"carrier": "path", "param": "item_id", "payload": "' OR '3'='3"},
+            ),
+        )
+        self.assertEqual(path_obs.runtime_artifacts["payload_tested"], "' OR '3'='3")
+
+        static_body_probe = LiveProbe(
+            probe_id="static-body",
+            vuln_type="SQLi",
+            entry_point="/edge/orders/search",
+            method="POST",
+            params={},
+            body='{"q":"Bearer stub-token-ccc"}',
+        )
+        static_sb = LiveHttpSandbox(
+            graph,
+            project_id="proj-synth",
+            profile=_profile(probes=(static_body_probe,), allow_synthesis=False),
+        )
+        static_sb._request = fake_waf_block  # type: ignore[method-assign]
+        static_obs = static_sb.replay_task(
+            chain,
+            VerificationTask(
+                task_id="t-static-body",
+                chain_id=chain.chain_id,
+                gate_id="gate-p3-waf",
+                stage=KillChainStage.WAF_BYPASS,
+                hypothesis=ExploitHypothesis(entry_point="/edge/orders/search", vector="POST", vuln_type="SQLi"),
+            ),
+        )
+        self.assertEqual(static_obs.runtime_artifacts["payload_tested"], '{"q":"Bearer [REDACTED_TOKEN]"}')
 
 
 if __name__ == "__main__":
