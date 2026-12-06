@@ -715,6 +715,17 @@ class RecordVerifiedGateVerdictTool:
         except (KeyError, TypeError, ValueError) as exc:
             raise ToolInputError(f"Invalid ControlGate argument: {exc}") from exc
 
+        if (
+            gate.layer == ControlLayer.WAF
+            and gate.verdict in (GateVerdict.BLOCKED, GateVerdict.BYPASSED)
+            and gate.verification_level != VerificationLevel.SANDBOX_CONFIRMED
+        ):
+            raise AgentGuardrailError(
+                f"WAF ControlGate '{gate.gate_id}' verdict '{gate.verdict.value}' recorded by "
+                "strategist tool requires verification_level='sandbox_confirmed' backed by a "
+                "VerificationExecutorAgent ExecutionObservation."
+            )
+
         verified_hypothesis: ExploitHypothesis | None = None
         if gate.verification_level == VerificationLevel.SANDBOX_CONFIRMED:
             if gate.verdict not in (GateVerdict.BLOCKED, GateVerdict.BYPASSED):

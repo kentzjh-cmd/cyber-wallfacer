@@ -265,6 +265,12 @@ def resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[
     # Canonical coordinates '{repo_id}/{rel_path}' resolve against the owning root.
     normalized_posix = normalize_rel_path(raw_str)
     for root in roots:
+        if root.is_file():
+            if normalized_posix == root.name:
+                if _is_secret_env_file(root):
+                    raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
+                return root, root
+            continue
         prefix = f"{root.name}/"
         if not normalized_posix.startswith(prefix):
             continue
@@ -281,6 +287,12 @@ def resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[
 
     # Check additional repo_paths roots (matching either '<repo_name>/<rel>' or '<rel>')
     for ext_root in roots[1:]:
+        if ext_root.is_file():
+            if normalized_posix == ext_root.name:
+                if _is_secret_env_file(ext_root):
+                    raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
+                return ext_root, ext_root
+            continue
         prefix = f"{ext_root.name}/"
         sub_raw = normalized_posix[len(prefix) :] if normalized_posix.startswith(prefix) else normalized_posix
         ext_candidate = (ext_root / sub_raw).resolve()
@@ -347,7 +359,11 @@ def iter_confined_files(
                 if _is_secret_env_file(fpath):
                     continue
                 resolved = fpath.resolve()
-                if resolved in seen_files or not resolved.is_relative_to(matched_root):
+                if (
+                    resolved in seen_files
+                    or not resolved.is_relative_to(matched_root)
+                    or _is_secret_env_file(resolved)
+                ):
                     continue
                 if extensions and resolved.suffix.lower() not in extensions:
                     continue

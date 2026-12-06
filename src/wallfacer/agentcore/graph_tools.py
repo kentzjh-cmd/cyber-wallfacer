@@ -11,6 +11,7 @@ from wallfacer.agentcore import (
     enforce_verdict_evidence,
 )
 from wallfacer.models import (
+    ChainStatus,
     ControlGate,
     ControlLayer,
     EdgeOrigin,
@@ -255,10 +256,12 @@ class ReplayInSandboxTool:
         store: GraphStore,
         project_id: str,
         sandbox: VerificationSandbox | None,
+        verified_sandbox_gates: dict[tuple[str, str], set[GateVerdict]] | None = None,
     ) -> None:
         self._store = store
         self._project_id = project_id
         self._sandbox = sandbox
+        self._verified_sandbox_gates = verified_sandbox_gates
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         if self._sandbox is None:
@@ -268,6 +271,15 @@ class ReplayInSandboxTool:
         if chain is None:
             raise ToolInputError(f"AttackChain '{chain_id}' not found in project '{self._project_id}'.")
         result = self._sandbox.replay_chain(chain)
+        if self._verified_sandbox_gates is not None and result.probe_executed:
+            derived = (
+                GateVerdict.BLOCKED
+                if (result.waf_blocked or not result.sink_triggered)
+                else GateVerdict.BYPASSED
+            )
+            self._verified_sandbox_gates.setdefault((chain.chain_id, result.gate_id), set()).add(
+                derived
+            )
         return {
             "chain_id": result.chain_id,
             "gate_id": result.gate_id,
@@ -306,15 +318,25 @@ class RecordGateVerdictTool:
         "required": ["chain_id", "gate_id", "layer", "stage", "verdict", "description", "evidences"],
     }
 
-    def __init__(self, store: GraphStore, project_id: str) -> None:
+    def __init__(
+        self,
+        store: GraphStore,
+        project_id: str,
+        verified_sandbox_gates: dict[tuple[str, str], set[GateVerdict]] | None = None,
+    ) -> None:
         self._store = store
         self._project_id = project_id
+        self._verified_sandbox_gates = verified_sandbox_gates
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         chain_id = str(args["chain_id"])
         chain = self._store.get_chain(chain_id, project_id=self._project_id)
         if chain is None:
             raise ToolInputError(f"AttackChain '{chain_id}' not found in project '{self._project_id}'.")
+        if chain.status == ChainStatus.CLOSED:
+            raise AgentGuardrailError(
+                f"Cannot mutate gate on CLOSED AttackChain '{chain_id}'."
+            )
 
         try:
             evidences = [
@@ -341,11 +363,50 @@ class RecordGateVerdictTool:
         except (KeyError, TypeError, ValueError) as exc:
             raise ToolInputError(f"Invalid ControlGate argument: {exc}") from exc
 
+        if (
+            gate.layer == ControlLayer.WAF
+            and gate.verdict in (GateVerdict.BLOCKED, GateVerdict.BYPASSED)
+            and gate.verification_level != VerificationLevel.SANDBOX_CONFIRMED
+        ):
+            raise AgentGuardrailError(
+                f"WAF ControlGate '{gate.gate_id}' verdict '{gate.verdict.value}' via "
+                "record_gate_verdict requires verification_level='sandbox_confirmed'."
+            )
+
+        if (
+            self._verified_sandbox_gates is not None
+            and gate.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+        ):
+            recorded = self._verified_sandbox_gates.get((chain.chain_id, gate.gate_id), set())
+            if gate.verdict not in recorded:
+                raise AgentGuardrailError(
+                    f"Cannot mark gate '{gate.gate_id}' on chain '{chain_id}' as "
+                    f"sandbox_confirmed ({gate.verdict.value}) without a matching "
+                    "replay_in_sandbox result in this session."
+                )
+
         enforce_verdict_evidence(gate)
 
         replaced = False
         for idx, existing in enumerate(chain.gates):
             if existing.gate_id == gate.gate_id:
+                if (
+                    existing.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+                    and gate.verification_level != VerificationLevel.SANDBOX_CONFIRMED
+                ):
+                    raise AgentGuardrailError(
+                        f"Cannot downgrade SANDBOX_CONFIRMED gate '{gate.gate_id}' to "
+                        f"'{gate.verification_level.value}'."
+                    )
+                if (
+                    existing.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+                    and existing.verdict == GateVerdict.BYPASSED
+                    and gate.verdict != GateVerdict.BYPASSED
+                ):
+                    raise AgentGuardrailError(
+                        f"Cannot overwrite SANDBOX_CONFIRMED BYPASSED gate '{gate.gate_id}' "
+                        f"with '{gate.verdict.value}'."
+                    )
                 chain.gates[idx] = gate
                 replaced = True
                 break

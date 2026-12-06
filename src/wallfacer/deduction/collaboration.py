@@ -550,6 +550,10 @@ class CollaborationBlackboard:
                 return effective[-1]
             return None
 
+    def redact_text(self, text: str) -> str:
+        """Mask secrets in arbitrary diagnostic or exception text using the blackboard redactor."""
+        return self._redactor.redact_text(text)
+
     def apply_verified_gate(
         self,
         chain_id: str,
@@ -559,16 +563,44 @@ class CollaborationBlackboard:
     ) -> tuple[AttackChain, list[str]]:
         """Apply an evidence-verified ControlGate update and prune blocked chains."""
         enforce_verdict_evidence(gate)
+        ver_rank = {
+            VerificationLevel.LLM_DEDUCED: 0,
+            VerificationLevel.STATIC_ANALYSIS: 1,
+            VerificationLevel.SANDBOX_CONFIRMED: 2,
+        }
         with self._lock:
             chain = self.chains.get(chain_id)
             if chain is None:
                 raise ToolInputError(
                     f"AttackChain '{chain_id}' is not registered on collaboration blackboard."
                 )
+            if chain.status == ChainStatus.CLOSED:
+                raise AgentGuardrailError(
+                    f"Cannot mutate gate '{gate.gate_id}' on CLOSED AttackChain '{chain_id}'."
+                )
             incoming_gate = _clone_gate(gate)
             replaced = False
             for idx, existing in enumerate(chain.gates):
                 if existing.gate_id == incoming_gate.gate_id:
+                    if (
+                        existing.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+                        and ver_rank.get(incoming_gate.verification_level, 0)
+                        < ver_rank[VerificationLevel.SANDBOX_CONFIRMED]
+                    ):
+                        raise AgentGuardrailError(
+                            f"Cannot downgrade SANDBOX_CONFIRMED gate '{incoming_gate.gate_id}' "
+                            f"on chain '{chain_id}' to '{incoming_gate.verification_level.value}'."
+                        )
+                    if (
+                        existing.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+                        and existing.verdict == GateVerdict.BYPASSED
+                        and incoming_gate.verdict != GateVerdict.BYPASSED
+                    ):
+                        raise AgentGuardrailError(
+                            f"Cannot overwrite SANDBOX_CONFIRMED BYPASSED gate "
+                            f"'{incoming_gate.gate_id}' on chain '{chain_id}' with "
+                            f"'{incoming_gate.verdict.value}'."
+                        )
                     merged_evidences = list(existing.evidences)
                     seen_ev = {(e.source, e.location, e.summary) for e in merged_evidences}
                     for ev in incoming_gate.evidences:
@@ -1506,7 +1538,8 @@ class _CoordinatorSession:
                     )
                     self.agent_runs[run_key_init] = init_result
                 except AgentGuardrailError as exc:
-                    self.errors.append(f"{run_key_init}: {exc}")
+                    redacted_err = self.blackboard.redact_text(str(exc))
+                    self.errors.append(f"{run_key_init}: {redacted_err}")
                 self.pending_initial_batches = list(batches[1:])
         elif self.strategist is None and uncertain_chains:
             self.det_strategist.plan_initial(list(uncertain_chains))
@@ -1686,12 +1719,13 @@ class _CoordinatorSession:
         try:
             self.agent_runs[run_key] = completed_fut.result()
         except AgentGuardrailError as exc:
-            self.errors.append(f"{run_key}: {exc}")
+            redacted_err = self.blackboard.redact_text(str(exc))
+            self.errors.append(f"{run_key}: {redacted_err}")
             _logger.warning(
                 "Strategist agent guardrail error",
                 extra={
                     "event": "collaboration.guardrail_error",
-                    "fields": {"run_key": run_key, "error": str(exc)},
+                    "fields": {"run_key": run_key, "error": redacted_err},
                 },
             )
         if finished_kind == "react":

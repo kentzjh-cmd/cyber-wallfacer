@@ -65,6 +65,13 @@ def resolve_workspace_config_roots(ws: WorkspaceConfig) -> tuple[Path, ...]:
             seen.add(path)
             roots.append(path)
 
+    def _add_file(path: Path) -> None:
+        name = path.name
+        is_secret_env = name == ".env" or (name.startswith(".env.") and not name.endswith(".example"))
+        if path.exists() and path.is_file() and not is_secret_env and path not in seen:
+            seen.add(path)
+            roots.append(path)
+
     for raw in ws.repo_paths:
         if raw and str(raw).strip():
             _add_dir(_resolve_path(str(raw).strip()))
@@ -79,7 +86,7 @@ def resolve_workspace_config_roots(ws: WorkspaceConfig) -> tuple[Path, ...]:
                 _add_dir(resolved)
             elif resolved.is_file():
                 if not any(resolved.is_relative_to(existing) for existing in seen):
-                    _add_dir(resolved.parent)
+                    _add_file(resolved)
 
     return tuple(roots)
 

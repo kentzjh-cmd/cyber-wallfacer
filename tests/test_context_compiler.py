@@ -128,7 +128,8 @@ class CollaborationConfigRootTests(unittest.TestCase):
             self.assertIn(ws_root.resolve(), merged)
             self.assertIn(code_repo.resolve(), merged)
             self.assertIn(nginx_dir.resolve(), merged)
-            self.assertIn(waf_file.parent.resolve(), merged)
+            self.assertIn(waf_file.resolve(), merged)
+            self.assertNotIn(waf_file.parent.resolve(), merged)
 
     def test_collaborate_passes_merged_code_and_config_roots(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
