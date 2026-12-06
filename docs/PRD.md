@@ -87,7 +87,7 @@ my-app-workspace/                   # 每个项目对应独立 Workspace 目录�
 
 所有连接器均采用 **「多厂商 `(layer, provider)` 路由 + 统一离线快照/规范连接键边界（`online_readonly` 按需补采列为 v0.4+ 后续迭代）」**：
 
-> 用户默认通过 `wallfacer.yaml` 的 `sources`（声明 `layer`/`provider`/`location`/`options` 规范连接键如 `network_scope`/`host_id`）与可选 `deployment_bindings`（显式声明代码仓与云主机/自建 Nginx/K8s/IAM 绑定关系）完成配置串联，也可通过 `wallfacer source catalog` 或 `GET /api/connectors/catalog` 自查每个连接器所需输入文件与可选参数。
+> 用户默认通过 `wallfacer.yaml` 的 `sources`（声明 `layer`/`provider`/`location`/`options` 规范连接键如 `network_scope`/`host_id`）与可选 `deployment_bindings`（显式声明代码仓与云主机/自建 Nginx/K8s/IAM 绑定关系）完成配置串联，也可通过 `wallfacer source catalog` 或 `GET /api/connectors/catalog` 自查每个连接器所需输入文件与可选参数；面向 Agent / LLM 的逐字段输入 Schema 与最小示例见 [docs/INPUT_SPEC.md](INPUT_SPEC.md)。
 
 | 数据源层级 | `ControlLayer` | Phase 1 离线快照（Offline） | Phase 1 在线只读优先级（Online Read-Only） | 最小提取实体与控制门属性 |
 | :--- | :--- | :--- | :--- | :--- |

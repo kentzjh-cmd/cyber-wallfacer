@@ -63,6 +63,7 @@ When designing, implementing, or running agents in this repository:
 ├── docs/
 │   ├── PRD.md                      # Product requirements, workspace UX, & milestones
 │   ├── ARCHITECTURE.md             # System design, Neo4j schema, & Kill Chain reverse flow
+│   ├── INPUT_SPEC.md               # Agent/LLM-ready Phase 1 manifest, 5-layer schemas, & join keys
 │   ├── TABLETOP_SIMULATION.md      # Logic tabletop scenarios & feasibility verification
 │   ├── ITERATION_PLAN.md           # Authoritative Sprint M1-M4 roadmap & freeze boundaries
 │   ├── TASKS.md                    # Live milestone & sprint execution task board
