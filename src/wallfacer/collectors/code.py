@@ -875,11 +875,13 @@ class CodeCollector:
         """Extract Express/TypeScript routes and bind the sinks of their handlers."""
         routes: list[ExpressRoute] = []
         handlers: list[HandlerFunction] = []
+        source_texts: dict[str, str] = {}
         for src_file, rel_label in self._discover_typescript_files(config):
             try:
                 text = src_file.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
                 continue
+            source_texts[rel_label] = text
             routes.extend(extract_express_routes(text, rel_label))
             handlers.extend(extract_handler_functions(text, rel_label))
         if not routes:
@@ -890,6 +892,7 @@ class CodeCollector:
             sinks,
             service=service,
             project_id=project_id,
+            source_texts=source_texts,
         )
 
 __all__ = ["CodeCollector"]

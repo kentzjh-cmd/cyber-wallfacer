@@ -33,8 +33,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from wallfacer.agentcore import Redactor, RegexRedactor, enforce_verdict_evidence
 from wallfacer.graph import GraphStore
@@ -47,17 +48,23 @@ from wallfacer.models import (
     ExploitHypothesis,
     GateVerdict,
     KillChainStage,
+    NodeType,
     ObservationOutcome,
     ProofOfClosureResult,
     RemediationOption,
     SandboxReplayResult,
+    SandboxTier,
     VerificationContext,
     VerificationLevel,
     VerificationTask,
     VerificationTaskKind,
     VulnType,
 )
+from wallfacer.sandbox.payload import canonical_payload_match
 from wallfacer.vulns import normalize_vuln_type
+
+if TYPE_CHECKING:
+    from wallfacer.sandbox.edr_plane import EdrAlertObservation, EdrObserver
 
 DEFAULT_BLOCKED_STATUS: tuple[int, ...] = (403, 406, 302)
 DEFAULT_EVENT_PATTERN = r"event_id:\s*([a-f0-9]{8,})"
@@ -102,7 +109,10 @@ _SYNTHESIS_TEMPLATES: dict[str, dict[str, Any]] = {
         "carrier": "query",
         "sink": {
             "type": "body_regex",
-            "value": r"SQLITE_ERROR|SQL syntax|PG::SyntaxError|mysql_fetch|ORA-\d{4}|sqlstate",
+            "value": (
+                r"SQLITE_ERROR|SQL syntax|PG::SyntaxError|mysql_fetch|ORA-\d{4}|sqlstate"
+                r'|\"authentication\"\s*:\s*\{|\"token\"\s*:\s*\"eyJ'
+            ),
         },
     },
     VulnType.XSS.value: {
@@ -895,7 +905,10 @@ def synthesize_live_probe(
     )
     hyp_payload = str(hypothesis.minimal_payload or "") if hypothesis is not None else ""
     template_payload = str(template.get("payload") or "") if template is not None else ""
-    raw_payload = override_payload or hyp_payload or template_payload
+    is_generic_sqli_hyp = hyp_payload == '{"id":"1\\u0027 OR 1=1--"}'
+    raw_payload = override_payload or ("" if is_generic_sqli_hyp else hyp_payload) or template_payload
+    if not raw_payload and is_generic_sqli_hyp:
+        raw_payload = hyp_payload
     if not raw_payload:
         return ProbeSynthesisResult(
             probe=None,
@@ -915,6 +928,23 @@ def synthesize_live_probe(
 
     hints = _parse_param_hints(context.entry.parameter_hints)
     carrier, param_name = _resolve_carrier_and_param(hints, eff_overrides, template)
+    if (
+        not override_payload
+        and (not hyp_payload or hyp_payload == template_payload or is_generic_sqli_hyp)
+        and canonical_vuln == VulnType.SQLI.value
+        and (
+            carrier == "body"
+            or any(tok in raw_entry.lower() for tok in ("login", "signin", "auth"))
+        )
+    ):
+        raw_payload = "' OR '1'='1'--"
+        destructive_reason = is_destructive_payload(raw_payload)
+        if destructive_reason is not None:
+            return ProbeSynthesisResult(
+                probe=None,
+                reason="destructive_payload_rejected",
+                details={"detail": destructive_reason},
+            )
     method, method_err, method_details = _resolve_synthesis_method(
         context.entry.allowed_methods,
         carrier,
@@ -983,12 +1013,19 @@ def synthesize_live_probe(
 
     body: str | None = None
     injected_payload = encoded_payload
+    sibling_fields = [
+        name
+        for prefix, name in hints
+        if _normalize_carrier_name(prefix) == carrier and name and name != param_name
+    ]
     if carrier == "query":
         params[param_name] = encoded_payload
     elif carrier == "json":
         json_payload: dict[str, Any] = (
             dict(eff_overrides["json"]) if isinstance(eff_overrides.get("json"), dict) else {}
         )
+        for field_name in sibling_fields:
+            json_payload.setdefault(field_name, "wallfacer_probe")
         if encoding == "unicode":
             marker = f"__WF_UNI_{id(json_payload)}__"
             json_payload[param_name] = marker
@@ -1007,6 +1044,8 @@ def synthesize_live_probe(
     elif carrier == "body":
         if isinstance(raw_body, dict):
             form_data = {str(k): str(v) for k, v in raw_body.items()}
+            for field_name in sibling_fields:
+                form_data.setdefault(field_name, "wallfacer_probe")
             form_data[param_name] = encoded_payload
             body = urllib.parse.urlencode(form_data)
             if not _has_header_ci(headers, "Content-Type"):
@@ -1030,6 +1069,8 @@ def synthesize_live_probe(
                 if isinstance(raw_params, dict)
                 else {}
             )
+            for field_name in sibling_fields:
+                form_data.setdefault(field_name, "wallfacer_probe")
             form_data[param_name] = encoded_payload
             body = urllib.parse.urlencode(form_data)
             if not _has_header_ci(headers, "Content-Type"):
@@ -1279,6 +1320,8 @@ class _ContextCompilerProtocol(Protocol):
 class LiveHttpSandbox:
     """Verification sandbox that replays probes against the live lab target."""
 
+    SANDBOX_TIER: SandboxTier = SandboxTier.LAB
+    SANDBOX_BACKEND: str = "live"
     SUPPORTED_STAGES: frozenset[KillChainStage] = frozenset(
         {KillChainStage.WAF_BYPASS, KillChainStage.INITIAL_ACCESS}
     )
@@ -1293,6 +1336,7 @@ class LiveHttpSandbox:
         allow_synthesis: bool | None = None,
         max_synthesized_probes: int | None = None,
         context_compiler: _ContextCompilerProtocol | None = None,
+        edr_observer: EdrObserver | None = None,
     ) -> None:
         self._store = store
         self._project_id = project_id
@@ -1324,6 +1368,7 @@ class LiveHttpSandbox:
             )
         )
         self._context_compiler = context_compiler
+        self._edr_observer = edr_observer
         self._lock = threading.RLock()
         self._synthesized_probes_executed = 0
         self._redactor = RegexRedactor()
@@ -1331,7 +1376,122 @@ class LiveHttpSandbox:
     @property
     def supported_stages(self) -> frozenset[KillChainStage]:
         """Return Kill Chain stages deterministically evaluable by this sandbox."""
+        if self._edr_observer is not None:
+            return self.SUPPORTED_STAGES | {KillChainStage.EDR_EVASION}
         return self.SUPPORTED_STAGES
+
+    def _resolve_edr_target(self, chain: AttackChain) -> tuple[str, str]:
+        """Resolve ``(agent_id, host)`` from the chain's blast radius nodes."""
+        agent_id = ""
+        host = ""
+        for node_id in chain.blast_radius_node_ids:
+            node = self._store.get_node(node_id, project_id=chain.project_id)
+            if node is None:
+                continue
+            if node.node_type == NodeType.EDR_AGENT and not agent_id:
+                agent_id = str(node.attributes.get("agent_id") or node.node_id)
+                if not host:
+                    host = str(node.attributes.get("host") or node.name or "")
+            elif node.node_type in (NodeType.HOST, NodeType.CONTAINER) and not host:
+                host = str(node.attributes.get("ip") or node.attributes.get("host") or node.name or "")
+        return agent_id, host
+
+    def observe_edr(
+        self,
+        chain: AttackChain,
+        window_start: datetime | str,
+        window_end: datetime | str,
+        *,
+        sink_triggered: bool = False,
+    ) -> tuple[Evidence | None, EdrAlertObservation | None]:
+        """Query the attached ``EdrObserver`` for alerts inside the replay window."""
+        if self._edr_observer is None:
+            return None, None
+        agent_id, host = self._resolve_edr_target(chain)
+        obs = self._edr_observer.query_alerts(
+            window_start,
+            window_end,
+            agent_id=agent_id,
+            host=host,
+        )
+        loc = agent_id or host or f"chain:{chain.chain_id}"
+        if obs.query_error:
+            return (
+                Evidence(
+                    source="lab:live-edr-observer",
+                    location=loc,
+                    summary=f"edr_query_error: {self._redactor.redact_text(obs.query_error)}",
+                ),
+                obs,
+            )
+        if obs.alerts_found == 0:
+            if not sink_triggered:
+                return None, obs
+            return (
+                Evidence(
+                    source="lab:live-edr-observer",
+                    location=loc,
+                    summary=(
+                        f"edr_silent_observed: sink triggered during [{obs.window_start}, "
+                        f"{obs.window_end}] with 0 EDR alerts"
+                    ),
+                ),
+                obs,
+            )
+        if not obs.enforced:
+            return (
+                Evidence(
+                    source="lab:live-edr-observer",
+                    location=loc,
+                    summary=(
+                        f"edr_detect_only_observed: {obs.alerts_found} alert(s) "
+                        f"rules={list(obs.matched_rule_ids)} logged without block enforcement"
+                    ),
+                ),
+                obs,
+            )
+        return (
+            Evidence(
+                source="lab:live-edr-observer",
+                location=loc,
+                summary=(
+                    f"edr_block_observed: {obs.alerts_found} enforced alert(s) "
+                    f"rules={list(obs.matched_rule_ids)}"
+                ),
+            ),
+            obs,
+        )
+
+    def _apply_edr_observation(
+        self,
+        chain: AttackChain,
+        edr_gate: ControlGate,
+        window_start: datetime,
+        window_end: datetime,
+        *,
+        sink_triggered: bool,
+    ) -> EdrAlertObservation | None:
+        ev, obs = self.observe_edr(
+            chain,
+            window_start,
+            window_end,
+            sink_triggered=sink_triggered,
+        )
+        if ev is not None:
+            edr_gate.evidences.append(ev)
+        if obs is None or obs.query_error:
+            enforce_verdict_evidence(edr_gate)
+            return obs
+        if obs.alerts_found > 0 and obs.enforced:
+            edr_gate.verdict = GateVerdict.BLOCKED
+            edr_gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
+        elif (obs.alerts_found > 0 and not obs.enforced) or (
+            sink_triggered and obs.alerts_found == 0
+        ):
+            edr_gate.verdict = GateVerdict.BYPASSED
+            edr_gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
+        enforce_verdict_evidence(edr_gate)
+        return obs
 
     @property
     def profile(self) -> LiveProbeProfile | None:
@@ -1845,6 +2005,7 @@ class LiveHttpSandbox:
                 matched_rule_ids=(),
                 evidences=(ev,),
                 probe_executed=False,
+                sandbox_tier=self.SANDBOX_TIER,
             )
 
         selected_wildcard = bool(details.get("selected_wildcard"))
@@ -1888,6 +2049,7 @@ class LiveHttpSandbox:
                 matched_rule_ids=(),
                 evidences=tuple(evidences),
                 probe_executed=False,
+                sandbox_tier=self.SANDBOX_TIER,
             )
         if not result["waf_blocked"] and not result.get("sink_evaluated"):
             evidences.append(
@@ -1909,6 +2071,7 @@ class LiveHttpSandbox:
                 matched_rule_ids=matched,
                 evidences=tuple(evidences),
                 probe_executed=False,
+                sandbox_tier=self.SANDBOX_TIER,
             )
         return SandboxReplayResult(
             chain_id=chain.chain_id,
@@ -1918,16 +2081,36 @@ class LiveHttpSandbox:
             http_status=waf_response.status,
             matched_rule_ids=matched,
             evidences=tuple(evidences),
+            sandbox_tier=self.SANDBOX_TIER,
         )
 
     def verify_gate(self, chain: AttackChain, gate: ControlGate) -> ControlGate:
         """Replay the live probe for ``gate`` and record the verdict.
 
-        When no probe could be executed, already-confirmed or definitive verdicts
-        (``SANDBOX_CONFIRMED``, ``BLOCKED``, ``BYPASSED``) are preserved, while
-        unconfirmed verdicts are recorded as ``UNKNOWN`` under ``STATIC_ANALYSIS``.
+        When an ``edr_observer`` is attached, ``EDR_EVASION`` gates can be
+        evaluated directly via empirical alert-window observation, and P3 probe
+        replays that trigger the sink also enrich ``gate-p1-edr``.
         """
+        if gate.stage == KillChainStage.EDR_EVASION and self._edr_observer is not None:
+            t_start = datetime.now(timezone.utc) - timedelta(seconds=2)
+            replay = self.replay_chain(chain) if self._profile is not None else None
+            t_end = datetime.now(timezone.utc) + timedelta(seconds=2)
+            sink_triggered = bool(replay is not None and replay.probe_executed and replay.sink_triggered)
+            obs = self._apply_edr_observation(
+                chain,
+                gate,
+                t_start,
+                t_end,
+                sink_triggered=sink_triggered,
+            )
+            if obs is not None and not obs.query_error and (obs.alerts_found > 0 or sink_triggered):
+                chain.verification_level = VerificationLevel.SANDBOX_CONFIRMED
+                chain.refresh_status()
+            return gate
+
+        t_start = datetime.now(timezone.utc) - timedelta(seconds=2)
         replay = self.replay_chain(chain)
+        t_end = datetime.now(timezone.utc) + timedelta(seconds=2)
         if not replay.probe_executed:
             if (
                 gate.verification_level != VerificationLevel.SANDBOX_CONFIRMED
@@ -1946,6 +2129,17 @@ class LiveHttpSandbox:
         )
         gate.evidences.extend(replay.evidences)
         enforce_verdict_evidence(gate)
+        if self._edr_observer is not None and replay.sink_triggered:
+            for candidate_gate in chain.gates:
+                if candidate_gate.stage == KillChainStage.EDR_EVASION:
+                    self._apply_edr_observation(
+                        chain,
+                        candidate_gate,
+                        t_start,
+                        t_end,
+                        sink_triggered=True,
+                    )
+                    break
         chain.verification_level = VerificationLevel.SANDBOX_CONFIRMED
         chain.refresh_status()
         return gate
@@ -1963,7 +2157,11 @@ class LiveHttpSandbox:
                 chain_id=chain.chain_id,
                 gate_id=task.gate_id,
                 outcome=ObservationOutcome.INCONCLUSIVE,
-                runtime_artifacts={"cancelled": True, "stage": task.stage.value},
+                runtime_artifacts={
+                    "cancelled": True,
+                    "stage": task.stage.value,
+                    "sandbox_tier": self.SANDBOX_TIER.value,
+                },
                 error_message="Verification task cancelled before execution.",
                 evidences=(
                     Evidence(
@@ -1987,7 +2185,10 @@ class LiveHttpSandbox:
                     chain_id=chain.chain_id,
                     gate_id=task.gate_id,
                     outcome=ObservationOutcome.INCONCLUSIVE,
-                    runtime_artifacts={"reason": "missing_remediation_override"},
+                    runtime_artifacts={
+                        "reason": "missing_remediation_override",
+                        "sandbox_tier": self.SANDBOX_TIER.value,
+                    },
                     error_message="CLOSURE_REGRESSION task missing valid remediation override.",
                     evidences=(
                         Evidence(
@@ -2000,7 +2201,54 @@ class LiveHttpSandbox:
                     project_id=self._project_id,
                 )
 
-        if not is_closure and task.stage not in self.SUPPORTED_STAGES:
+        if (
+            not is_closure
+            and task.stage == KillChainStage.EDR_EVASION
+            and self._edr_observer is not None
+        ):
+            t_start = datetime.now(timezone.utc) - timedelta(seconds=2)
+            replay = self.replay_chain(chain) if self._profile is not None else None
+            t_end = datetime.now(timezone.utc) + timedelta(seconds=2)
+            sink_triggered = bool(replay is not None and replay.probe_executed and replay.sink_triggered)
+            ev, obs = self.observe_edr(
+                chain,
+                t_start,
+                t_end,
+                sink_triggered=sink_triggered,
+            )
+            edr_evidences: tuple[Evidence, ...] = (ev,) if ev is not None else (
+                Evidence(
+                    source="lab:live-edr-observer",
+                    location=f"task:{task.task_id}",
+                    summary="No EDR alerts and no triggered sink observed inside window",
+                ),
+            )
+            if obs is None or obs.query_error or (obs.alerts_found == 0 and not sink_triggered):
+                outcome = ObservationOutcome.INCONCLUSIVE
+            elif obs.alerts_found > 0 and obs.enforced:
+                outcome = ObservationOutcome.BLOCKED
+            else:
+                outcome = ObservationOutcome.TRIGGERED
+            return ExecutionObservation(
+                task_id=task.task_id,
+                chain_id=chain.chain_id,
+                gate_id=task.gate_id,
+                outcome=outcome,
+                runtime_artifacts={
+                    "stage": task.stage.value,
+                    "gate_id": task.gate_id,
+                    "sandbox_tier": self.SANDBOX_TIER.value,
+                    "alerts_found": obs.alerts_found if obs is not None else 0,
+                    "edr_enforced": obs.enforced if obs is not None else False,
+                    "matched_rule_ids": list(obs.matched_rule_ids) if obs is not None else [],
+                    "sink_triggered": sink_triggered,
+                },
+                evidences=edr_evidences,
+                round_index=task.round_index,
+                project_id=self._project_id,
+            )
+
+        if not is_closure and task.stage not in self.supported_stages:
             return ExecutionObservation(
                 task_id=task.task_id,
                 chain_id=chain.chain_id,
@@ -2010,6 +2258,7 @@ class LiveHttpSandbox:
                     "stage": task.stage.value,
                     "gate_id": task.gate_id,
                     "reason": "unsupported_stage_for_live_sandbox",
+                    "sandbox_tier": self.SANDBOX_TIER.value,
                 },
                 error_message=(
                     "LiveHttpSandbox verifies WAF and code-entry stages only; stage "
@@ -2035,7 +2284,10 @@ class LiveHttpSandbox:
                 chain_id=chain.chain_id,
                 gate_id=task.gate_id,
                 outcome=ObservationOutcome.INCONCLUSIVE,
-                runtime_artifacts={"reason": "missing_probe_profile"},
+                runtime_artifacts={
+                    "reason": "missing_probe_profile",
+                    "sandbox_tier": self.SANDBOX_TIER.value,
+                },
                 error_message="LiveHttpSandbox requires a probe profile.",
                 evidences=(
                     Evidence(
@@ -2077,6 +2329,7 @@ class LiveHttpSandbox:
                     matched_rule_ids=(),
                     evidences=fail_evidences,
                     probe_executed=False,
+                    sandbox_tier=self.SANDBOX_TIER,
                 )
             )
             redacted_details = self._redactor.redact_mapping(details) if details else {}
@@ -2086,7 +2339,12 @@ class LiveHttpSandbox:
                 gate_id=task.gate_id,
                 outcome=ObservationOutcome.INCONCLUSIVE,
                 replay_result=fail_replay,
-                runtime_artifacts={"reason": reason_code, "probe_synthesized": False, **redacted_details},
+                runtime_artifacts={
+                    "reason": reason_code,
+                    "probe_synthesized": False,
+                    "sandbox_tier": self.SANDBOX_TIER.value,
+                    **redacted_details,
+                },
                 error_message=(
                     "No live probe matches the task hypothesis."
                     if reason_code == "no_probe_match"
@@ -2119,6 +2377,7 @@ class LiveHttpSandbox:
                     "probe_id": effective.probe_id,
                     "method": effective.method,
                     "synthesized_probes_executed": self.synthesized_probes_executed,
+                    "sandbox_tier": self.SANDBOX_TIER.value,
                 },
                 error_message=self._redactor.redact_text(str(result["transport_error"])),
                 evidences=self._evidences(result),
@@ -2182,7 +2441,42 @@ class LiveHttpSandbox:
             matched_rule_ids=matched,
             evidences=tuple(evidences),
             probe_executed=not unverified_sink,
+            sandbox_tier=self.SANDBOX_TIER,
         )
+        payload_summary = self._summarize_payload_tested(effective, details)
+        canonical_payload = (
+            chain.exploit_hypothesis.minimal_payload
+            if chain.exploit_hypothesis is not None
+            else None
+        )
+        encoding = str(overrides.get("encoding") or "").strip()
+        agent_mutated_override = any(
+            k in overrides and overrides[k] is not None
+            for k in ("payload", "params", "body", "json")
+        )
+        task_hyp_payload = (
+            task.hypothesis.minimal_payload if task.hypothesis is not None else None
+        )
+        if (
+            (bool(result["waf_blocked"]) and bool(result["sink_triggered"]))
+            or (
+                not synthesized
+                and not agent_mutated_override
+                and (task_hyp_payload is None or task_hyp_payload == canonical_payload)
+            )
+        ):
+            canonical_match = True
+        else:
+            if "payload" in overrides and overrides["payload"] is not None:
+                tested_raw = str(overrides["payload"])
+            elif task_hyp_payload is not None:
+                tested_raw = task_hyp_payload
+            elif details.get("injected_payload"):
+                tested_raw = str(details["injected_payload"])
+            else:
+                tested_raw = str(payload_summary)
+            canonical_match = canonical_payload_match(tested_raw, canonical_payload, encoding)
+
         artifacts: dict[str, Any] = {
             "http_status": waf_response.status,
             "waf_blocked": result["waf_blocked"],
@@ -2192,13 +2486,15 @@ class LiveHttpSandbox:
             "sink_reason": result["sink_reason"],
             "entry_point": effective.entry_point,
             "vuln_type": effective.vuln_type,
-            "payload_tested": self._summarize_payload_tested(effective, details),
+            "payload_tested": payload_summary,
+            "canonical_payload_match": canonical_match,
             "event_id": result["event_id"],
             "profile_id": profile.profile_id,
             "probe_synthesized": synthesized,
             "probe_id": effective.probe_id,
             "method": effective.method,
             "synthesized_probes_executed": self.synthesized_probes_executed,
+            "sandbox_tier": self.SANDBOX_TIER.value,
         }
         if is_closure and remediation is not None:
             artifacts.update(

@@ -2,59 +2,157 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
+from wallfacer.collectors.live.wazuh import WazuhIndexerClient
 from wallfacer.graph import GraphStore
 from wallfacer.models import WorkspaceConfig
-from wallfacer.sandbox.live import LiveHttpSandbox, load_probe_profile
+from wallfacer.sandbox.edr_plane import EdrObserver
+from wallfacer.sandbox.live import (
+    DEFAULT_BLOCKED_STATUS,
+    DEFAULT_EVENT_PATTERN,
+    LiveHttpSandbox,
+    LiveProbeProfile,
+    load_probe_profile,
+    validate_target_url,
+)
 from wallfacer.sandbox.local import LocalRuleSandbox
+from wallfacer.workspace import load_env_local
+
+
+def _build_edr_observer(
+    workspace: WorkspaceConfig,
+    options: dict[str, object],
+    *,
+    allow_remote: bool,
+) -> EdrObserver | None:
+    env_local = load_env_local(workspace.root_dir) if workspace.root_dir else {}
+    indexer_url = str(
+        options.get("edr_indexer_url")
+        or os.environ.get("WAZUH_INDEXER_URL")
+        or env_local.get("WAZUH_INDEXER_URL")
+        or ""
+    ).strip()
+    if not indexer_url:
+        return None
+    validate_target_url(indexer_url, allow_remote=allow_remote, label="edr_indexer_url")
+    username = str(
+        options.get("edr_indexer_user")
+        or os.environ.get("WAZUH_INDEXER_USER")
+        or env_local.get("WAZUH_INDEXER_USER")
+        or "admin"
+    )
+    password = str(
+        os.environ.get("WAZUH_INDEXER_PASSWORD")
+        or env_local.get("WAZUH_INDEXER_PASSWORD")
+        or ""
+    )
+    return WazuhIndexerClient(
+        base_url=indexer_url,
+        username=username,
+        password=password,
+        verify_tls=bool(options.get("edr_verify_tls", False)),
+    )
+
+
+def resolve_sandbox_backend(sandbox: object | None) -> str:
+    """Return the normalized telemetry backend label for ``sandbox``."""
+    if sandbox is None:
+        return ""
+    explicit = getattr(sandbox, "sandbox_backend", None)
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    class_attr = getattr(sandbox, "SANDBOX_BACKEND", None)
+    if isinstance(class_attr, str) and class_attr.strip():
+        return class_attr.strip()
+    if isinstance(sandbox, LiveHttpSandbox):
+        return "live"
+    if isinstance(sandbox, LocalRuleSandbox):
+        return "rule"
+    return ""
 
 
 def build_workspace_sandbox(
     store: GraphStore,
     workspace: WorkspaceConfig,
     sandbox_kind: str | None = None,
+    *,
+    allow_synthesis: bool | None = None,
 ) -> LocalRuleSandbox | LiveHttpSandbox:
     """Instantiate the verification sandbox declared by ``workspace``.
 
     ``verification.sandbox == 'live'`` selects ``LiveHttpSandbox`` using the
-    workspace's ``probe_profile``; ``local_rule`` (the default) selects
-    ``LocalRuleSandbox``. Raises ``ValueError`` or ``FileNotFoundError`` when a
-    declared live sandbox is misconfigured.
+    workspace's ``probe_profile`` (or dynamic URL options when ``waf_base_url``
+    and ``target_base_url``/``direct_base_url`` are supplied); ``local_rule``
+    (the default) selects ``LocalRuleSandbox``.
     """
     verification = getattr(workspace, "verification", None)
     raw_kind = sandbox_kind if sandbox_kind is not None else getattr(verification, "sandbox", "")
     kind = str(raw_kind or "local_rule").strip()
 
     if kind == "live":
-        profile_rel = str(getattr(verification, "probe_profile", "") or "").strip()
-        if not profile_rel:
-            raise ValueError(
-                "verification.sandbox is 'live' but verification.probe_profile is empty."
-            )
-        profile_path = Path(profile_rel)
-        if not profile_path.is_absolute():
-            profile_path = Path(workspace.root_dir) / profile_rel
-        if not profile_path.is_file():
-            raise FileNotFoundError(f"Probe profile not found: {profile_path}")
         options = getattr(verification, "options", None) or {}
         allow_remote = bool(options.get("allow_remote", False))
-        allow_synthesis = (
-            bool(options["allow_synthesis"]) if "allow_synthesis" in options else None
+        eff_allow_synthesis = (
+            bool(allow_synthesis)
+            if allow_synthesis is not None
+            else (bool(options["allow_synthesis"]) if "allow_synthesis" in options else None)
         )
         max_synthesized_probes = (
             int(options["max_synthesized_probes"])
             if "max_synthesized_probes" in options and options["max_synthesized_probes"] is not None
             else None
         )
-        profile = load_probe_profile(profile_path, allow_remote=allow_remote)
+        profile_rel = str(getattr(verification, "probe_profile", "") or "").strip()
+        if profile_rel:
+            profile_path = Path(profile_rel)
+            if not profile_path.is_absolute():
+                profile_path = Path(workspace.root_dir) / profile_rel
+            if not profile_path.is_file():
+                raise FileNotFoundError(f"Probe profile not found: {profile_path}")
+            profile = load_probe_profile(profile_path, allow_remote=allow_remote)
+        else:
+            waf_url = str(options.get("waf_base_url") or "").strip()
+            direct_url = str(
+                options.get("direct_base_url") or options.get("target_base_url") or ""
+            ).strip()
+            if not (waf_url and direct_url):
+                raise ValueError(
+                    "verification.sandbox is 'live' but verification.probe_profile is empty."
+                )
+            validate_target_url(waf_url, allow_remote=allow_remote, label="waf_base_url")
+            validate_target_url(direct_url, allow_remote=allow_remote, label="direct_base_url")
+            raw_markers = options.get("default_block_markers") or ()
+            block_markers = (
+                tuple(str(m).strip() for m in raw_markers if str(m).strip())
+                if isinstance(raw_markers, (list, tuple))
+                else ()
+            )
+            profile = LiveProbeProfile(
+                profile_id=f"{workspace.project_id}-dynamic",
+                waf_base_url=waf_url,
+                direct_base_url=direct_url,
+                waf_host_header=str(options.get("waf_host_header") or ""),
+                probes=(),
+                default_blocked_status=DEFAULT_BLOCKED_STATUS,
+                default_block_markers=block_markers,
+                default_event_id_pattern=str(
+                    options.get("default_event_id_pattern") or DEFAULT_EVENT_PATTERN
+                ),
+                allow_synthesis=(
+                    bool(eff_allow_synthesis) if eff_allow_synthesis is not None else True
+                ),
+            )
+        edr_observer = _build_edr_observer(workspace, options, allow_remote=allow_remote)
         return LiveHttpSandbox(
             store,
             project_id=workspace.project_id,
             profile=profile,
             allow_remote=allow_remote,
-            allow_synthesis=allow_synthesis,
+            allow_synthesis=eff_allow_synthesis,
             max_synthesized_probes=max_synthesized_probes,
+            edr_observer=edr_observer,
         )
 
     if kind in ("", "local_rule"):
@@ -63,4 +161,4 @@ def build_workspace_sandbox(
     raise ValueError(f"Unsupported verification sandbox kind: {kind!r}")
 
 
-__all__ = ["build_workspace_sandbox"]
+__all__ = ["build_workspace_sandbox", "resolve_sandbox_backend"]

@@ -15,7 +15,7 @@
 | **M1 质量门禁与遥测底座** | Sprint 1 | `v0.3.0` | [#8](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/8) | `6 / 6` (`100%`) | `✅ Done` | PR [#12](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/12)（`a090d6a`）+ `815c787`；`mypy --strict` 0 error、`85%` 核心覆盖率棘轮、`lab/waf.py` 单测、Token/探测遥测 |
 | **M2 评测基准与精准热点重构** | Sprint 2 | `v0.3.1` | [#9](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/9) | `6 / 6` (`100%`) | `✅ Done` | 20 用例评测基线、正交遥测口径、`observability.py`、`make check` 与 `align` / `run` 两处 rank F 清零全部完成 |
 | **M3-A 静态审计 ↔ 运行时上下文精确对齐** | Sprint 3 (主线) | `v0.4.0-rc1` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `5 / 6` (`83%`) | `🚧 In Progress` | `VerificationContextCompiler` + Pre-flight 拦截 + 参数化探针，在 `≥2` 个 LLM 模型上跑赢 M2 基线（不被 SB 阻塞） |
-| **M3-B 运行时仿真沙箱（EDR 静默实测）** | Sprint 3 (增补) | `v0.4.0` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `0 / 28` (`0%`) | `📋 Planned` | 按 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) 执行：`SB-A` 口径分层 + L1 契约靶标（零 Docker）→ `SB-B` L2 真实最小闭环（≤3 容器）→ `SB-C` EDR 静默实测 + 结论强度收紧；**真实实验对接约束 G1–G6 全部满足**（同一探针契约 / WAF 判据可插拔 / Mock↔Wazuh 字段同构）；原 `SB-1~SB-6` 已被收敛替代；**实弹前置已就位（2026-12-07）**：容器档全栈环境（CRS WAF 代理 + Wazuh agent 预装进目标镜像 + 运行态 trivy 基线）并入主线 `examples/juice-shop-lab`，G4 的「Wazuh 镜像不可达」外部依赖解除 |
+| **M3-B 运行时仿真沙箱（EDR 静默实测）** | Sprint 3 (增补) | `v0.4.0` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `8 / 28` (`29%`) | `🚧 In Progress` | 按 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) 执行：`S0`（口径标签）与 **`S4`（EDR 动态观察：`MockEdrControlPlane` + `WazuhIndexerClient` + `observe_edr`）** 已落地；`SB-A`（L1 契约靶标，零 Docker）→ `SB-B`（L2 真实最小闭环，≤3 容器）→ `SB-C`（结论强度收紧）；**真实实验对接约束 G1–G6 全部满足**（同一探针契约 / WAF 判据可插拔 / Mock↔Wazuh 字段同构）；原 `SB-1~SB-6` 已被收敛替代；**实弹前置已就位（2026-12-07）**：容器档全栈环境（CRS WAF 代理 + Wazuh agent 预装进目标镜像 + 运行态 trivy 基线）并入主线 `examples/juice-shop-lab`，G4 的「Wazuh 镜像不可达」外部依赖解除 |
 | **M4 轻量化 Agent 入口闭环** | Sprint 4 | `v0.5.0` | [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) | `0 / 4` (`0%`) | `📋 Planned` | `gaps --json` + `discover --dry-run` + 零依赖 `wallfacer mcp` + `SKILL.md` + CI SARIF |
 | **P0 Phase 0 静态审查双块稳固** | Phase 0 Track | `v0.3.2` | [#18](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/18) | `8 / 10` (`80%`) | `🚧 In Progress` | OWASP Benchmark 度量基线 + 坐标/身份统一（L1）+ 解析失败可观测性 + 漏洞词表与 CWE 优先分类（L2）+ 分层属性写入与节点级证据（L4）+ LLM 块契约（L5）已落地；精确率与召回补齐（L3）、端到端验收（L6）待做 |
 | **Hardening 全仓 Review 批量加固** | Quality Track | `v0.4.0-rc1` | [#32](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/32) | `15 / 15` (`100%`) | `✅ Done` | Batch 1（PR [#33](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/33) `8935cf7`）与 Batch 2（PR [#34](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/34) `f213264`）已合入 `main`；Batch 3（Lab/Web/Sandbox/Parser/CLI `B3-1`–`B3-4`，PR [#35](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/35) `9c8b83f`）均已合入 `main` |
@@ -131,10 +131,10 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 
 | ID | 状态 | 优先级 | 任务 | 依赖 | 目标文件 | 验收标准 |
 | --- | --- | --- | --- | --- | --- | --- |
-| **S0-1** | 📋 Planned | P0 | 沙箱层级标签 `SandboxTier`（`rule`/`twin`/`compose`/`lab`）写入证据与遥测 | — | `models.py`、`sandbox/{local,live}.py` | 现有 20 用例 eval **零 delta**；产出可判读层级 |
-| **S0-2** | 📋 Planned | P1 | `sandbox_backend` 遥测落盘（`rule`/`live`/`downgraded`） | S0-1 | `sandbox/factory.py`、`workspace/runs.py` | `--save-run` JSON 含该字段 |
-| **S0-3** | 📋 Planned | P1 | 结论强度护栏（**先标签后收紧**） | S0-1 | `sandbox/local.py`、`docs/BENCHMARK.md` | 收紧前 eval 零退化；收紧在 `S5-3` 执行并刷新基线 |
-| **S0-4** | 📋 Planned | P1 | 沙箱契约文档化（分层 + 覆盖矩阵 + 结论强度） | S0-1 | `docs/ARCHITECTURE.md` §6.0 | 文档与代码标签一致 |
+| **S0-1** | ✅ Done | P0 | 沙箱层级标签 `SandboxTier`（`rule`/`twin`/`compose`/`lab`）写入证据与遥测 | — | `models.py`、`sandbox/{local,live}.py`、`cli/sarif.py` | 现有 20 用例 eval **零 delta**；产出可判读层级 |
+| **S0-2** | ✅ Done | P1 | `sandbox_backend` 遥测落盘（`rule`/`live`/`downgraded`） | S0-1 | `sandbox/factory.py`、`deduction/collaboration.py`、`cli/render.py`、`workspace/runs.py`、`cli/commands/run.py` | `--save-run` JSON 含该字段 |
+| **S0-3** | ✅ Done | P1 | 结论强度护栏（**先标签后收紧**） | S0-1 | `sandbox/local.py`、`docs/BENCHMARK.md` | 收紧前 eval 零退化；收紧在 `S5-3` 执行并刷新基线 |
+| **S0-4** | ✅ Done | P1 | 沙箱契约文档化（分层 + 覆盖矩阵 + 结论强度） | S0-1 | `docs/ARCHITECTURE.md` §6.0 | 文档与代码标签一致 |
 | **S1-1** | 📋 Planned | P0 | 声明式 target 契约 schema（routes/method/参数载体/鉴权/sink/改写），纯 stdlib | S0-1 | 新增 `sandbox/twin/contract.py` | 错误定位到字段路径；非法契约拒绝启动 |
 | **S1-2** | 📋 Planned | P0 | 进程内 loopback twin server（复用 `run_eval.py` 靶桩范式） | S1-1 | `sandbox/twin/server.py` | 单进程、随机端口、仅 `127.0.0.1`、确定性应答 |
 | **S1-3** | 📋 Planned | P0 | WAF 垫片（规则快照驱动，证据源强制 `twin-*`） | S1-1 | `sandbox/twin/waf_shim.py` | 规则快照变更即改变判定；**不得**产出 `SANDBOX_CONFIRMED` |
@@ -150,10 +150,10 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 | **S3-1** | 📋 Planned | P1 | provisioning 产出 `runtime-config.json`（真实路由/改写/Method/鉴权/env） | S2-1 | `sandbox/` provisioning | **零新判定代码**，原样喂 `collectors/nginx.py` 离线管道 |
 | **S3-2** | 📋 Planned | P1 | 基线快照：CI 用预计算 fixture，手动档可选 trivy（不进 CI） | S2-1 | `sandbox/`、`templates/` | `collectors/baseline.py` 无改动消费 |
 | **S3-3** | 📋 Planned | P1 | 配置漂移门消费沙箱实测快照 | S3-1 | `deduction/engine.py` | 漂移用例可复现；缺快照保持原降级路径 |
-| **S4-1** | 📋 Planned | P1 | `MockEdrControlPlane`（注册/心跳/策略/告警查询，零依赖） | S0-1 | 新增 `sandbox/edr_plane.py` | 与 `EdrCollector` 同一只读快照契约；策略即时生效 |
-| **S4-2** | 📋 Planned | P1 | 目标侧 agent 桩（心跳 + 按策略上报告警） | S4-1 | `sandbox/` provisioning | 心跳/策略/告警三面单测 |
-| **S4-3** | 📋 Planned | P0 | `EDR_EVASION` 实测：`observe_edr(chain, window)` + `edr_silent_observed` 证据 | S4-1, S4-2 | `sandbox/*`、`deduction/engine.py` | 可落盘证据；保留静态快照降级路径；无证据禁写结论 |
-| **S4-4** | 📋 Planned | P0 | **Mock ↔ Wazuh 字段级对齐**（复用 `WAZUH_RULE_TACTICS`） | S4-1 | `sandbox/edr_plane.py`、`collectors/edr.py` | 以 `sources/edr/wazuh/wazuh-edr.json` 为夹具产出同构节点；**夹具已就位**（真实 agent 快照：`online` / `policy_mode=block` / tactics 覆盖 5 / `active_response_enforcing=true`） |
+| **S4-1** | ✅ Done | P1 | `MockEdrControlPlane`（注册/心跳/策略/告警查询，零依赖） | S0-1 | `src/wallfacer/sandbox/edr_plane.py` | 与 `EdrCollector` 同一只读快照契约；策略即时生效 |
+| **S4-2** | ✅ Done | P1 | 目标侧 agent 桩 + 只读 `WazuhIndexerClient` 告警窗口查询 | S4-1 | `src/wallfacer/sandbox/edr_plane.py`、`src/wallfacer/collectors/live/wazuh.py` | 心跳/策略/告警三面单测 + `wazuh-alerts-*` 只读查询与失败降级 |
+| **S4-3** | ✅ Done | P0 | `EDR_EVASION` 实测：`observe_edr(chain, window)` + `edr_silent_observed` 证据 | S4-1, S4-2 | `src/wallfacer/sandbox/{__init__,factory,live}.py` | 可落盘证据；保留静态快照降级路径；无证据禁写结论 |
+| **S4-4** | ✅ Done | P0 | **Mock ↔ Wazuh 字段级对齐**（复用 `WAZUH_RULE_TACTICS`） | S4-1 | `src/wallfacer/sandbox/edr_plane.py`、`tests/test_edr_dynamic_verification.py` | 以 `examples/juice-shop-lab/sources/edr/wazuh/wazuh-edr.json` 为夹具产出同构节点（字段级 + 边级单测通过） |
 | **S5-1** | 📋 Planned | P1 | L2 闭环：虚拟补丁只读挂载到**沙箱自身** WAF 容器后重放 | S2-2 | `sandbox/compose.py`、`closure/planner.py` | L2 产出可落盘 `ProofOfClosureResult` |
 | **S5-2** | 📋 Planned | P2 | eval 增加 L2 冒烟用例（无 docker 时 **skip 不红**） | S5-1 | `benchmarks/eval/` | CI 在无 docker runner 上保持绿 |
 | **S5-3** | 📋 Planned | P0 | 结论强度收紧（非 `compose`/`live` 禁 `SANDBOX_CONFIRMED`）+ 基线刷新 | S0-3, S5-2 | `sandbox/local.py`、`docs/BENCHMARK.md` | diff 全部可解释；迁移说明入 CHANGELOG |

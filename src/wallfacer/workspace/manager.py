@@ -180,6 +180,45 @@ class LocalWorkspaceManager:
         self._write_env_example(workspace)
         return workspace
 
+    def init_auto_workspace(
+        self,
+        root_dir: str | Path,
+        *,
+        project_id: str = "",
+        name: str = "",
+        waf_url: str = "",
+        target_url: str = "",
+        waf_host_header: str = "",
+        edr_url: str = "",
+        edr_indexer_url: str = "",
+    ) -> WorkspaceConfig:
+        """Auto-discover local repos, snapshots, and optional live endpoints into a workspace."""
+        from wallfacer.workspace.discovery import discover_workspace
+
+        root = Path(root_dir).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        for rel_dir in _WORKSPACE_SUBDIRS:
+            (root / rel_dir).mkdir(parents=True, exist_ok=True)
+
+        workspace = discover_workspace(
+            root,
+            project_id=project_id,
+            name=name,
+            waf_url=waf_url,
+            target_url=target_url,
+            waf_host_header=waf_host_header,
+            edr_url=edr_url,
+            edr_indexer_url=edr_indexer_url,
+        )
+        self._save_manifest(workspace)
+
+        gitignore_path = root / ".gitignore"
+        if not gitignore_path.exists():
+            gitignore_path.write_text(".env.local\nruns/\nstate/\n", encoding="utf-8")
+
+        self._write_env_example(workspace)
+        return workspace
+
     def load_workspace(self, root_dir: str) -> WorkspaceConfig:
         """Load an existing workspace configuration from ``wallfacer.yaml``."""
         root = Path(root_dir).resolve()

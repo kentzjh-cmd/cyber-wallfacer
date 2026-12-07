@@ -33,7 +33,13 @@ class VerificationSandbox(Protocol):
         ...
 
 
-from wallfacer.sandbox.factory import build_workspace_sandbox  # noqa: E402
+from wallfacer.sandbox.edr_plane import (  # noqa: E402
+    EdrAlertObservation,
+    EdrAlertRecord,
+    EdrObserver,
+    MockEdrControlPlane,
+)
+from wallfacer.sandbox.factory import build_workspace_sandbox, resolve_sandbox_backend  # noqa: E402
 from wallfacer.sandbox.live import (  # noqa: E402
     SAFE_SYNTHESIS_METHODS,
     LiveHttpSandbox,
@@ -47,10 +53,14 @@ from wallfacer.sandbox.live import (  # noqa: E402
 from wallfacer.sandbox.local import LocalRuleSandbox, generate_sandbox_compose  # noqa: E402
 
 __all__ = [
+    "EdrAlertObservation",
+    "EdrAlertRecord",
+    "EdrObserver",
     "LiveHttpSandbox",
     "LiveProbe",
     "LiveProbeProfile",
     "LocalRuleSandbox",
+    "MockEdrControlPlane",
     "ProbeSynthesisResult",
     "SAFE_SYNTHESIS_METHODS",
     "VerificationSandbox",
@@ -58,5 +68,6 @@ __all__ = [
     "generate_sandbox_compose",
     "is_destructive_payload",
     "load_probe_profile",
+    "resolve_sandbox_backend",
     "synthesize_live_probe",
 ]

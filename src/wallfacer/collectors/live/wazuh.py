@@ -27,10 +27,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from wallfacer.observability import get_logger
+
+if TYPE_CHECKING:
+    from wallfacer.sandbox.edr_plane import EdrAlertObservation
 
 _logger = get_logger(__name__)
 _STDLIB_URLOPEN = urllib.request.urlopen
@@ -506,11 +510,226 @@ class WazuhSnapshotExporter:
         return [path]
 
 
+@dataclass
+class WazuhIndexerClient:
+    """Minimal read-only client for querying ``wazuh-alerts-*`` in Wazuh Indexer."""
+
+    base_url: str
+    username: str = "admin"
+    password: str = field(default="", repr=False)
+    timeout: int = 15
+    verify_tls: bool = False
+    ca_bundle: str = ""
+
+    def _ssl_context(self) -> ssl.SSLContext:
+        if self.ca_bundle:
+            ca_path = Path(self.ca_bundle)
+            if not ca_path.is_file():
+                raise FileNotFoundError(f"CA bundle not found: {ca_path}")
+            return ssl.create_default_context(cafile=str(ca_path))
+        if self.verify_tls:
+            return ssl.create_default_context()
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+
+    @staticmethod
+    def _to_iso_utc(value: datetime | str) -> str:
+        if isinstance(value, datetime):
+            dt = value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+            return dt.isoformat()
+        raw = str(value).strip()
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).isoformat()
+
+    def query_alerts(
+        self,
+        window_start: datetime | str,
+        window_end: datetime | str,
+        *,
+        agent_id: str = "",
+        host: str = "",
+        agent_name: str = "",
+        limit: int = 25,
+    ) -> EdrAlertObservation:
+        """Issue a read-only ``_search`` query on ``wazuh-alerts-*`` over the time window."""
+        from wallfacer.sandbox.edr_plane import EdrAlertObservation, EdrAlertRecord
+
+        start_iso = self._to_iso_utc(window_start)
+        end_iso = self._to_iso_utc(window_end)
+        must_filters: list[dict[str, Any]] = [
+            {"range": {"@timestamp": {"gte": start_iso, "lte": end_iso}}}
+        ]
+        if agent_id:
+            short_id = agent_id.removeprefix("wazuh-agent-")
+            must_filters.append(
+                {
+                    "bool": {
+                        "should": [
+                            {"term": {"agent.id": short_id}},
+                            {"term": {"agent.id": agent_id}},
+                        ],
+                        "minimum_should_match": 1,
+                    }
+                }
+            )
+        if host:
+            must_filters.append(
+                {
+                    "bool": {
+                        "should": [
+                            {"term": {"agent.ip": host}},
+                            {"term": {"agent.name": host}},
+                        ],
+                        "minimum_should_match": 1,
+                    }
+                }
+            )
+        if agent_name:
+            must_filters.append({"term": {"agent.name": agent_name}})
+
+        search_body = {
+            "size": max(1, min(int(limit), 100)),
+            "sort": [{"@timestamp": {"order": "desc"}}],
+            "query": {"bool": {"filter": must_filters}},
+        }
+        url = f"{self.base_url.rstrip('/')}/wazuh-alerts-*/_search"
+        parsed_url = urllib.parse.urlsplit(url)
+        if parsed_url.scheme.lower() not in ("http", "https") or not parsed_url.hostname:
+            return EdrAlertObservation(
+                window_start=start_iso,
+                window_end=end_iso,
+                alerts_found=0,
+                enforced=False,
+                source="live-wazuh-indexer",
+                query_error=f"Invalid Wazuh Indexer URL {url!r}",
+                summary="Wazuh indexer query skipped: invalid URL",
+            )
+
+        data = json.dumps(search_body).encode("utf-8")
+        request = urllib.request.Request(url, data=data, method="POST")  # noqa: S310
+        request.add_header("Content-Type", "application/json")
+        request.add_header("Accept", "application/json")
+        if self.username or self.password:
+            raw = f"{self.username}:{self.password}".encode()
+            request.add_header(
+                "Authorization",
+                "Basic " + base64.b64encode(raw).decode("ascii"),
+            )
+
+        try:
+            ssl_ctx = self._ssl_context()
+            if urllib.request.urlopen is not _STDLIB_URLOPEN:
+                with urllib.request.urlopen(  # noqa: S310
+                    request, timeout=self.timeout, context=ssl_ctx
+                ) as response:
+                    payload = response.read().decode("utf-8", "replace")
+            else:
+                opener = urllib.request.build_opener(
+                    _NoRedirectHandler(),
+                    urllib.request.ProxyHandler({}),
+                    urllib.request.HTTPSHandler(context=ssl_ctx),
+                )
+                with opener.open(request, timeout=self.timeout) as response:
+                    payload = response.read().decode("utf-8", "replace")
+            decoded = json.loads(payload)
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError, json.JSONDecodeError, ValueError) as exc:
+            host_label = _safe_host_label(parsed_url)
+            _logger.warning(
+                "Wazuh indexer alert query failed",
+                extra={
+                    "event": "collectors.wazuh.indexer_error",
+                    "fields": {"host": host_label, "reason": str(exc)[:200]},
+                },
+            )
+            return EdrAlertObservation(
+                window_start=start_iso,
+                window_end=end_iso,
+                alerts_found=0,
+                enforced=False,
+                source="live-wazuh-indexer",
+                query_error=f"{type(exc).__name__}: {str(exc)[:180]}",
+                summary=f"Wazuh indexer query failed ({type(exc).__name__})",
+            )
+
+        hits = decoded.get("hits", {}).get("hits", [])
+        if not isinstance(hits, list):
+            hits = []
+
+        records: list[EdrAlertRecord] = []
+        for hit in hits:
+            if not isinstance(hit, dict):
+                continue
+            src = hit.get("_source")
+            if not isinstance(src, dict):
+                continue
+            raw_rule = src.get("rule")
+            rule_obj: dict[str, Any] = raw_rule if isinstance(raw_rule, dict) else {}
+            raw_agent = src.get("agent")
+            agent_obj: dict[str, Any] = raw_agent if isinstance(raw_agent, dict) else {}
+            raw_mitre = rule_obj.get("mitre")
+            mitre_obj: dict[str, Any] = raw_mitre if isinstance(raw_mitre, dict) else {}
+            groups = rule_obj.get("groups")
+            group_list = [str(g).lower() for g in groups] if isinstance(groups, list) else []
+            raw_data = src.get("data")
+            data_obj: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
+            raw_decoder = src.get("decoder")
+            decoder_obj: dict[str, Any] = raw_decoder if isinstance(raw_decoder, dict) else {}
+            enforced = (
+                "active_response" in group_list
+                or bool(data_obj.get("active_response"))
+                or str(decoder_obj.get("name") or "").lower() == "ar"
+            )
+            raw_tactics = mitre_obj.get("tactic")
+            tactics = (
+                [str(t).strip() for t in raw_tactics if str(t).strip()]
+                if isinstance(raw_tactics, list)
+                else []
+            )
+            rule_id = str(rule_obj.get("id") or "")
+            mapped = WAZUH_RULE_TACTICS.get(rule_id)
+            if mapped and mapped not in tactics:
+                tactics.append(mapped)
+            records.append(
+                EdrAlertRecord(
+                    alert_id=str(hit.get("_id") or ""),
+                    timestamp=str(src.get("@timestamp") or start_iso),
+                    agent_id=str(agent_obj.get("id") or ""),
+                    host=str(agent_obj.get("ip") or agent_obj.get("name") or ""),
+                    rule_id=rule_id,
+                    rule_level=int(rule_obj.get("level") or 0),
+                    description=str(rule_obj.get("description") or ""),
+                    tactics=tuple(sorted(dict.fromkeys(tactics))),
+                    enforced=enforced,
+                    source="live-wazuh-indexer",
+                )
+            )
+
+        rule_ids = tuple(dict.fromkeys(r.rule_id for r in records if r.rule_id))
+        any_enforced = any(r.enforced for r in records)
+        return EdrAlertObservation(
+            window_start=start_iso,
+            window_end=end_iso,
+            alerts_found=len(records),
+            enforced=any_enforced,
+            matched_rule_ids=rule_ids,
+            alerts=tuple(records),
+            source="live-wazuh-indexer",
+            summary=f"{len(records)} alert(s) found in Wazuh Indexer (rules={list(rule_ids)})",
+        )
+
+
 __all__ = [
     "AGENT_STATUS_MAP",
     "ENFORCING_AR_COMMANDS",
     "MODULE_TACTICS",
     "WAZUH_RULE_TACTICS",
     "WazuhClient",
+    "WazuhIndexerClient",
     "WazuhSnapshotExporter",
 ]

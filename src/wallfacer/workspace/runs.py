@@ -96,8 +96,11 @@ def save_run_audit(
     run_id: str | None = None,
     runs_dir: str | Path | None = None,
     telemetry: dict[str, Any] | None = None,
+    sandbox_backend: str | None = None,
 ) -> Path:
-    """Persist redacted ``summary.json``, ``chains.json``, ``audit_log.json``, and ``report.sarif.json``."""
+    """Persist redacted ``summary.json``, ``chains.json``, ``audit_log.json``, ``report.sarif.json``, and ``report.md``."""
+    from wallfacer.cli.render import _render_report
+
     redactor = RegexRedactor()
     effective_run_id = run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     if (
@@ -112,16 +115,18 @@ def save_run_audit(
     run_dir.mkdir(parents=True, exist_ok=True)
 
     runs_map = agent_runs or {}
-    summary_telemetry = (
-        dict(telemetry)
-        if telemetry is not None
-        else {
+    if telemetry is not None:
+        summary_telemetry = dict(telemetry)
+        if not str(summary_telemetry.get("sandbox_backend") or "").strip():
+            summary_telemetry["sandbox_backend"] = str(sandbox_backend or "")
+    else:
+        summary_telemetry = {
             "prompt_tokens": sum(res.prompt_tokens for res in runs_map.values()),
             "completion_tokens": sum(res.completion_tokens for res in runs_map.values()),
             "total_tokens": sum(res.tokens_used for res in runs_map.values()),
             "elapsed_ms": round(sum(res.elapsed_ms for res in runs_map.values()), 2),
+            "sandbox_backend": str(sandbox_backend or ""),
         }
-    )
 
     summary_payload = redactor.redact_mapping(
         {
@@ -178,6 +183,10 @@ def save_run_audit(
     (run_dir / "report.sarif.json").write_text(
         json.dumps(sarif_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
+    markdown_report = redactor.redact_text(
+        _render_report(status, list(chains), fmt="markdown")
+    )
+    (run_dir / "report.md").write_text(markdown_report + "\n", encoding="utf-8")
     return run_dir
 
 

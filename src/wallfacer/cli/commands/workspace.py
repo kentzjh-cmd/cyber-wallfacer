@@ -82,6 +82,28 @@ def handle_graph(manager: LocalWorkspaceManager, args: Any) -> int:
 def handle_workspace(manager: LocalWorkspaceManager, args: Any) -> int:
     """Execute ``wallfacer workspace`` subcommands."""
     if args.subcommand == "init":
+        if getattr(args, "auto", False):
+            ws = manager.init_auto_workspace(
+                args.dir,
+                project_id=args.project_id or "",
+                name=args.name or "",
+                waf_url=getattr(args, "waf_url", ""),
+                target_url=getattr(args, "target_url", ""),
+                waf_host_header=getattr(args, "waf_host_header", ""),
+                edr_url=getattr(args, "edr_url", ""),
+                edr_indexer_url=getattr(args, "edr_indexer_url", ""),
+            )
+            print(
+                f"Auto-initialized workspace '{ws.name}' ({ws.project_id}) at {ws.root_dir} "
+                f"with {len(ws.sources)} source(s) (sandbox={ws.verification.sandbox})"
+            )
+            return 0
+        if not args.name or not args.project_id:
+            print(
+                "Error: --name and --project-id are required unless --auto is specified.",
+                file=sys.stderr,
+            )
+            return 2
         ws = manager.init_workspace(args.dir, name=args.name, project_id=args.project_id)
         print(f"Initialized workspace '{ws.name}' ({ws.project_id}) at {ws.root_dir}")
         return 0

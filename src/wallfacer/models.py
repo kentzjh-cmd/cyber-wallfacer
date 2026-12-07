@@ -150,6 +150,15 @@ class VerificationLevel(str, Enum):
     SANDBOX_CONFIRMED = "sandbox_confirmed"
 
 
+class SandboxTier(str, Enum):
+    """Realism tier of the sandbox backend producing verification evidence."""
+
+    RULE = "rule"
+    TWIN = "twin"
+    COMPOSE = "compose"
+    LAB = "lab"
+
+
 class ConnectorMode(str, Enum):
     """Data acquisition mode supported by a project workspace data source."""
 
@@ -410,6 +419,7 @@ class SandboxReplayResult:
     # False when no probe could be executed at all. A missing probe carries no
     # information about the control, so it must not be read as "not blocked".
     probe_executed: bool = True
+    sandbox_tier: SandboxTier | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -733,6 +743,60 @@ class VerificationContext:
             "warnings": list(self.warnings),
         }
 
+    def to_prompt_dict(
+        self,
+        *,
+        max_waf_rules: int = 12,
+        max_operator_chars: int = 120,
+        max_source_nodes: int = 24,
+    ) -> dict[str, Any]:
+        """Return a bounded, LLM-budget-friendly projection of this context.
+
+        ``to_dict()`` stays lossless for programmatic callers and tests, while
+        prompt serialization caps large CRS rule sets and source-node lists so
+        strategist prompts do not overflow model token budgets.
+        """
+        data = self.to_dict()
+
+        def _truncate(text: str, limit: int) -> str:
+            if limit <= 0 or len(text) <= limit:
+                return text
+            if limit <= 3:
+                return text[:limit]
+            return text[: limit - 3] + "..."
+
+        prioritized_rules = sorted(
+            self.waf.rules,
+            key=lambda r: not r.covers_target_vuln,
+        )
+        kept_rules = prioritized_rules[: max(0, max_waf_rules)]
+        compact_rules = [
+            {
+                "rule_id": rule.rule_id,
+                "node_id": rule.node_id,
+                "action": rule.action,
+                "variables": rule.variables,
+                "operator": _truncate(rule.operator, max_operator_chars),
+                "transforms": list(rule.transforms),
+                "tags": list(rule.tags[:4]),
+                "msg": _truncate(rule.msg, 120),
+                "covers_target_vuln": rule.covers_target_vuln,
+            }
+            for rule in kept_rules
+        ]
+        waf_section = dict(data["waf"])
+        waf_section["rules"] = compact_rules
+        waf_section["total_rules_count"] = len(self.waf.rules)
+        waf_section["omitted_rules_count"] = max(0, len(self.waf.rules) - len(compact_rules))
+        data["waf"] = waf_section
+
+        capped_sources = list(self.source_node_ids[: max(0, max_source_nodes)])
+        data["source_node_ids"] = capped_sources
+        data["omitted_source_nodes_count"] = max(
+            0, len(self.source_node_ids) - len(capped_sources)
+        )
+        return data
+
 
 __all__ = [
     "AttackChain",
@@ -762,6 +826,7 @@ __all__ = [
     "RelationType",
     "RemediationOption",
     "SandboxReplayResult",
+    "SandboxTier",
     "SecurityEdge",
     "SecurityNode",
     "SinkCriteria",

@@ -2,21 +2,32 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 from wallfacer.models import (
     AttackChain,
     ControlLayer,
     GateVerdict,
     KillChainStage,
+    NodeType,
     ProofOfClosureResult,
     RemediationOption,
+    SecurityNode,
+    VerificationContext,
     VulnType,
 )
 from wallfacer.sandbox import VerificationSandbox
 from wallfacer.vulns import normalize_vuln_type
 
+if TYPE_CHECKING:
+    from wallfacer.graph import GraphStore
+
 _VULN_MODSEC_OPERATOR: dict[str, str] = {
     VulnType.SQLI.value: "@detectSQLi",
     VulnType.XSS.value: "@detectXSS",
+    VulnType.PATH_TRAVERSAL.value: "@rx (?:\\.\\./|\\.\\.\\\\|%2e%2e)",
+    VulnType.OPEN_REDIRECT.value: "@rx ^https?://",
+    VulnType.CMD_INJECTION.value: "@rx [;|&`$()]",
 }
 
 _COST_ORDER = {"low": 0, "medium": 1, "high": 2}
@@ -31,10 +42,188 @@ _ACTION_TIEBREAK = {
 }
 
 
+def _strip_param_prefix(hint: str) -> str:
+    return hint.split(":", 1)[1].strip() if ":" in hint else hint.strip()
+
+
+def _extract_chain_context(
+    chain: AttackChain,
+    store: GraphStore | None,
+    context: VerificationContext | None,
+) -> dict[str, Any]:
+    """Gather provider, workload, parameter, and file/line metadata for tailored patches."""
+    info: dict[str, Any] = {
+        "waf_provider": "coraza",
+        "edr_provider": "",
+        "is_container": False,
+        "is_cloud_aws": False,
+        "param_name": "",
+        "framework": "",
+        "file": "",
+        "line": 0,
+        "handler": "",
+    }
+    if context is not None:
+        if context.entry.parameter_hints:
+            info["param_name"] = _strip_param_prefix(context.entry.parameter_hints[0])
+        if context.sink.file:
+            info["file"] = context.sink.file
+            info["line"] = context.sink.line
+
+    if store is None:
+        return info
+
+    pid = chain.project_id
+    sink_node = store.get_node(chain.target_node_id, project_id=pid)
+    if sink_node is not None:
+        info["file"] = str(sink_node.attributes.get("file") or info["file"])
+        info["line"] = int(sink_node.attributes.get("line") or info["line"] or 0)
+
+    for node_id in chain.path_node_ids:
+        node = store.get_node(node_id, project_id=pid)
+        if node is None:
+            continue
+        if node.node_type == NodeType.CODE_ENDPOINT:
+            info["framework"] = str(node.attributes.get("framework") or info["framework"])
+            info["handler"] = str(node.attributes.get("handler") or info["handler"])
+            if not info["param_name"]:
+                for attr_name in ("query_params", "body_params", "path_params", "header_params"):
+                    raw_params = node.attributes.get(attr_name)
+                    if isinstance(raw_params, (list, tuple)) and raw_params:
+                        info["param_name"] = str(raw_params[0]).strip()
+                        break
+        elif node.node_type in (NodeType.WAF_POLICY, NodeType.WAF_RULE):
+            prov = str(node.attributes.get("provider") or "").strip().lower()
+            if prov:
+                info["waf_provider"] = prov
+        elif node.node_type == NodeType.CONTAINER:
+            info["is_container"] = True
+
+    if chain.exploit_hypothesis is not None and not info["param_name"]:
+        vec = chain.exploit_hypothesis.vector or ""
+        if "param=" in vec:
+            info["param_name"] = vec.split("param=", 1)[1].split()[0].strip()
+
+    for gate in chain.gates:
+        if gate.stage == KillChainStage.WAF_BYPASS and gate.node_id:
+            wnode = store.get_node(gate.node_id, project_id=pid)
+            if wnode is not None and wnode.attributes.get("provider"):
+                info["waf_provider"] = str(wnode.attributes["provider"]).strip().lower()
+        elif gate.stage == KillChainStage.EDR_EVASION and gate.node_id:
+            enode = store.get_node(gate.node_id, project_id=pid)
+            if enode is not None and enode.attributes.get("provider"):
+                info["edr_provider"] = str(enode.attributes["provider"]).strip().lower()
+
+    for node_id in chain.blast_radius_node_ids:
+        blast_node: SecurityNode | None = store.get_node(node_id, project_id=pid)
+        if blast_node is None:
+            continue
+        if blast_node.node_type == NodeType.CONTAINER:
+            info["is_container"] = True
+        elif blast_node.node_type in (NodeType.EDR_AGENT, NodeType.EDR_POLICY):
+            prov = str(blast_node.attributes.get("provider") or "").strip().lower()
+            if prov:
+                info["edr_provider"] = prov
+        elif blast_node.node_type in (NodeType.CLOUD_RESOURCE, NodeType.IAM_ROLE):
+            prov = str(blast_node.attributes.get("provider") or "").strip().lower()
+            kind = str(blast_node.attributes.get("resource_type") or "").strip().lower()
+            if prov == "aws" or "aws" in kind or "iam" in kind:
+                info["is_cloud_aws"] = True
+    return info
+
+
+def _build_waf_patch(
+    *,
+    entry_point: str,
+    escaped_entry: str,
+    vuln_type: str,
+    waf_provider: str,
+    param_name: str,
+) -> str:
+    modsec_op = _VULN_MODSEC_OPERATOR.get(vuln_type, "@rx .*")
+    target_var = f"ARGS:{param_name}" if param_name else "ARGS"
+    if waf_provider == "safeline":
+        param_desc = f'"{param_name}"' if param_name else '"*"'
+        return (
+            "{\n"
+            f'  "action": "deny",\n'
+            f'  "path": "{escaped_entry}",\n'
+            f'  "param": {param_desc},\n'
+            f'  "vuln_type": "{vuln_type}"\n'
+            "}"
+        )
+    if waf_provider == "nginx":
+        return (
+            f"location = {entry_point} {{\n"
+            "  # Deny unvalidated inputs matching exploit pattern before upstream proxy\n"
+            "  return 403;\n"
+            "}"
+        )
+    return (
+        f'SecRule REQUEST_URI "@beginsWith {escaped_entry}" '
+        '"id:99001,phase:2,deny,status:403,t:urlDecodeUni,t:jsDecode,chain"\n'
+        f'SecRule {target_var} "{modsec_op}" "t:none"'
+    )
+
+
+def _build_code_patch(
+    *,
+    chain: AttackChain,
+    entry_point: str,
+    vuln_type: str,
+    ctx_info: dict[str, Any],
+) -> str:
+    file_loc = ctx_info["file"] or str(chain.target_node_id)
+    line = int(ctx_info["line"] or 0)
+    loc_label = f"{file_loc}:{line}" if line else file_loc
+    param = ctx_info["param_name"] or "input"
+    framework = ctx_info["framework"]
+    comment_prefix = "//" if framework in ("express", "typescript", "javascript") else "#"
+
+    if vuln_type == VulnType.SQLI.value and framework in ("express", "typescript", "javascript"):
+        return (
+            f"{comment_prefix} {loc_label} (handler={ctx_info['handler'] or 'route'})\n"
+            f"{comment_prefix} Replace template interpolation with parameterized binding on '{param}':\n"
+            "models.sequelize.query(\n"
+            "  'WHERE col = :val',\n"
+            f"  {{ replacements: {{ val: String({param}) }} }}\n"
+            ")"
+        )
+    if vuln_type == VulnType.OPEN_REDIRECT.value:
+        return (
+            f"{comment_prefix} {loc_label}\n"
+            "const ALLOWLIST = new Set(['example.com']);\n"
+            f"const parsed = new URL(String({param}));\n"
+            "if (!ALLOWLIST.has(parsed.hostname)) return res.status(403).end();"
+        )
+    if vuln_type == VulnType.PATH_TRAVERSAL.value:
+        return (
+            f"{comment_prefix} {loc_label}\n"
+            f"const safeName = path.basename(String({param}));\n"
+            "const targetPath = path.resolve(BASE_DIR, safeName);\n"
+            "if (!targetPath.startsWith(BASE_DIR + path.sep)) return res.status(403).end();"
+        )
+    if vuln_type == VulnType.XSS.value:
+        return (
+            f"{comment_prefix} {loc_label}\n"
+            "// Escape HTML/script context before template interpolation and enforce CSP"
+        )
+    return (
+        "@require_auth\n"
+        f"# Replace unsafe sink usage at {loc_label} (entry={entry_point}) with validated binding"
+    )
+
+
 class MinimalCostClosurePlanner:
     """Rank cross-layer fixes by cost/speed and verify breakage inside a sandbox."""
 
-    def plan_remediations(self, chain: AttackChain) -> list[RemediationOption]:
+    def plan_remediations(
+        self,
+        chain: AttackChain,
+        *,
+        store: GraphStore | None = None,
+        context: VerificationContext | None = None,
+    ) -> list[RemediationOption]:
         """Propose and rank minimal-cost remediations for open gates in ``chain``."""
         raw_entry = chain.exploit_hypothesis.entry_point if chain.exploit_hypothesis else "/"
         entry_point = raw_entry.replace("\r", " ").replace("\n", " ")
@@ -42,7 +231,7 @@ class MinimalCostClosurePlanner:
         vuln_type = normalize_vuln_type(
             chain.exploit_hypothesis.vuln_type if chain.exploit_hypothesis else ""
         )
-        modsec_op = _VULN_MODSEC_OPERATOR.get(vuln_type, "@rx .*")
+        ctx_info = _extract_chain_context(chain, store, context)
         by_key: dict[tuple[str, KillChainStage | None], RemediationOption] = {}
 
         for gate in chain.ordered_gates():
@@ -51,74 +240,118 @@ class MinimalCostClosurePlanner:
 
             if gate.stage == KillChainStage.WAF_BYPASS:
                 if gate.node_id is not None:
+                    patch = _build_waf_patch(
+                        entry_point=entry_point,
+                        escaped_entry=escaped_entry,
+                        vuln_type=vuln_type,
+                        waf_provider=ctx_info["waf_provider"],
+                        param_name=ctx_info["param_name"],
+                    )
                     opt = RemediationOption(
                         layer=ControlLayer.WAF,
-                        title=f"Deploy normalized WAF virtual patch on {entry_point}",
+                        title=f"Deploy {ctx_info['waf_provider']} virtual patch on {entry_point}",
                         action_type="waf_virtual_patch",
                         estimated_cost="low",
-                        patch_preview=(
-                            f'SecRule REQUEST_URI "@beginsWith {escaped_entry}" '
-                            '"id:99001,phase:2,deny,status:403,t:urlDecodeUni,t:jsDecode,chain"\n'
-                            f'SecRule ARGS "{modsec_op}" "t:none"'
-                        ),
+                        patch_preview=patch,
                         target_stage=KillChainStage.WAF_BYPASS,
                         time_to_apply="minutes",
                     )
                 else:
-                    opt = RemediationOption(
-                        layer=ControlLayer.CLOUD,
-                        title=f"Block WAF-bypass ingress and restrict {entry_point} to WAF/ALB SG",
-                        action_type="sg_tighten",
-                        estimated_cost="low",
-                        patch_preview=(
+                    if ctx_info["is_container"] and not ctx_info["is_cloud_aws"]:
+                        sg_patch = (
+                            "# Enforce internal-only proxy ingress to container port\n"
+                            "networks:\n  backend:\n    internal: true"
+                        )
+                        sg_title = f"Restrict {entry_point} container ingress exclusively to WAF proxy"
+                    else:
+                        sg_patch = (
                             'resource "aws_security_group_rule" "enforce_waf_only" {\n'
                             '  type = "ingress"\n'
                             '  source_security_group_id = aws_security_group.waf_alb.id\n'
                             "}"
-                        ),
+                        )
+                        sg_title = f"Block WAF-bypass ingress and restrict {entry_point} to WAF/ALB SG"
+                    opt = RemediationOption(
+                        layer=ControlLayer.CLOUD,
+                        title=sg_title,
+                        action_type="sg_tighten",
+                        estimated_cost="low",
+                        patch_preview=sg_patch,
                         target_stage=KillChainStage.WAF_BYPASS,
                         time_to_apply="minutes",
                     )
                 by_key.setdefault((opt.action_type, opt.target_stage), opt)
 
             elif gate.stage in (KillChainStage.PERIMETER_EXPOSURE, KillChainStage.PERSISTENCE):
-                opt = RemediationOption(
-                    layer=ControlLayer.CLOUD,
-                    title="Tighten security group ingress/egress boundaries",
-                    action_type="sg_tighten",
-                    estimated_cost="low",
-                    patch_preview=(
+                if ctx_info["is_container"] and not ctx_info["is_cloud_aws"]:
+                    perim_patch = (
+                        "# Bind host ports to loopback or private docker bridge only\n"
+                        'ports:\n  - "127.0.0.1:8080:8080"'
+                    )
+                    perim_title = "Restrict container listener bindings to 127.0.0.1 / internal bridge"
+                else:
+                    perim_patch = (
                         'resource "aws_security_group_rule" "restrict_cidr" {\n'
                         '  cidr_blocks = ["10.0.0.0/24"]\n'
                         "}"
-                    ),
+                    )
+                    perim_title = "Tighten security group ingress/egress boundaries"
+                opt = RemediationOption(
+                    layer=ControlLayer.CLOUD,
+                    title=perim_title,
+                    action_type="sg_tighten",
+                    estimated_cost="low",
+                    patch_preview=perim_patch,
                     target_stage=gate.stage,
                     time_to_apply="minutes",
                 )
                 by_key.setdefault((opt.action_type, opt.target_stage), opt)
 
             elif gate.stage == KillChainStage.EDR_EVASION:
+                if ctx_info["edr_provider"] == "wazuh":
+                    edr_patch = (
+                        "<ossec_config>\n"
+                        "  <active-response>\n"
+                        "    <disabled>no</disabled>\n"
+                        "    <command>firewall-drop</command>\n"
+                        "    <location>local</location>\n"
+                        "    <level>6</level>\n"
+                        "  </active-response>\n"
+                        "</ossec_config>"
+                    )
+                    edr_title = "Enable Wazuh active-response (block) on target agent group"
+                else:
+                    edr_patch = '{"policy_mode": "block", "prevent_shell_spawn": true}'
+                    edr_title = "Switch EDR runtime policy from detect_only to block"
                 opt = RemediationOption(
                     layer=ControlLayer.EDR,
-                    title="Switch EDR runtime policy from detect_only to block",
+                    title=edr_title,
                     action_type="edr_policy_harden",
                     estimated_cost="medium",
-                    patch_preview='{"policy_mode": "block", "prevent_shell_spawn": true}',
+                    patch_preview=edr_patch,
                     target_stage=KillChainStage.EDR_EVASION,
                     time_to_apply="minutes",
                 )
                 by_key.setdefault((opt.action_type, opt.target_stage), opt)
 
             elif gate.stage == KillChainStage.INITIAL_ACCESS:
+                code_patch = _build_code_patch(
+                    chain=chain,
+                    entry_point=entry_point,
+                    vuln_type=vuln_type,
+                    ctx_info=ctx_info,
+                )
+                target_label = (
+                    f"{ctx_info['file']}:{ctx_info['line']}"
+                    if ctx_info["file"] and ctx_info["line"]
+                    else entry_point
+                )
                 opt = RemediationOption(
                     layer=ControlLayer.CODE,
-                    title=f"Enforce auth middleware and parameterized sink on {entry_point}",
+                    title=f"Patch {vuln_type} sink and validate input at {target_label}",
                     action_type="code_patch",
                     estimated_cost="medium",
-                    patch_preview=(
-                        "@require_auth\n"
-                        f"# Replace string formatting on {chain.target_node_id} with parameterized binding"
-                    ),
+                    patch_preview=code_patch,
                     target_stage=KillChainStage.INITIAL_ACCESS,
                     time_to_apply="hours",
                 )
@@ -127,7 +360,7 @@ class MinimalCostClosurePlanner:
             elif gate.stage == KillChainStage.PRIVILEGE_ESCALATION:
                 opt = RemediationOption(
                     layer=ControlLayer.HOST,
-                    title="Remediate container privilege escalation and enforce IMDSv2",
+                    title="Remediate container privilege escalation and enforce least-privilege runtime",
                     action_type="baseline_harden",
                     estimated_cost="medium",
                     patch_preview="securityContext:\n  privileged: false\n  readOnlyRootFilesystem: true",
@@ -137,12 +370,21 @@ class MinimalCostClosurePlanner:
                 by_key.setdefault((opt.action_type, opt.target_stage), opt)
 
             elif gate.stage in (KillChainStage.LATERAL_MOVEMENT, KillChainStage.OBJECTIVE_IMPACT):
+                if ctx_info["is_container"] and not ctx_info["is_cloud_aws"]:
+                    lat_patch = (
+                        "# Isolate workload database credentials and block inter-container lateral traffic\n"
+                        "cap_drop:\n  - ALL"
+                    )
+                    lat_title = "Isolate container network segment and drop unused Linux capabilities"
+                else:
+                    lat_patch = '{"Effect": "Deny", "Action": "rds-data:*", "Resource": "*"}'
+                    lat_title = "Constrain workload IAM role to least-privilege read scope"
                 opt = RemediationOption(
                     layer=ControlLayer.IDENTITY,
-                    title="Constrain workload IAM role to least-privilege read scope",
+                    title=lat_title,
                     action_type="iam_least_privilege",
                     estimated_cost="high",
-                    patch_preview='{"Effect": "Deny", "Action": "rds-data:*", "Resource": "*"}',
+                    patch_preview=lat_patch,
                     target_stage=gate.stage,
                     time_to_apply="hours",
                 )
