@@ -44,6 +44,7 @@ from wallfacer.models import (
     ObservationOutcome,
     ProofOfClosureResult,
     RemediationOption,
+    SandboxTier,
     VerificationContext,
     VerificationLevel,
     VerificationTask,
@@ -1386,6 +1387,22 @@ COLLABORATION_TRANSITIONS: dict[CollaborationPhase, frozenset[CollaborationPhase
 }
 
 
+def _verification_level_for_observation(obs: ExecutionObservation) -> VerificationLevel:
+    """Return ``SANDBOX_CONFIRMED`` only for empirical container/live sandbox tiers (S5-3)."""
+    raw_tier = str(obs.runtime_artifacts.get("sandbox_tier") or "").strip().lower()
+    if not raw_tier:
+        return VerificationLevel.STATIC_ANALYSIS
+    try:
+        tier = SandboxTier(raw_tier)
+    except ValueError:
+        return VerificationLevel.STATIC_ANALYSIS
+    return (
+        VerificationLevel.SANDBOX_CONFIRMED
+        if tier.confirms_empirically
+        else VerificationLevel.STATIC_ANALYSIS
+    )
+
+
 def _build_gate_from_observation(
     chain: AttackChain,
     obs: ExecutionObservation,
@@ -1665,6 +1682,7 @@ class _CoordinatorSession:
             is None
         ):
             return
+        level = _verification_level_for_observation(obs)
         gate = _build_gate_from_observation(
             chain,
             obs,
@@ -1673,8 +1691,11 @@ class _CoordinatorSession:
             description=(
                 f"Sandbox confirmed control gate '{obs.gate_id}' blocked execution "
                 f"(round {obs.round_index})."
+                if level == VerificationLevel.SANDBOX_CONFIRMED
+                else f"Rule/twin sandbox evaluated control gate '{obs.gate_id}' as blocked "
+                f"(round {obs.round_index})."
             ),
-            verification_level=VerificationLevel.SANDBOX_CONFIRMED,
+            verification_level=level,
         )
         self.blackboard.apply_verified_gate(obs.chain_id, gate, save_to_store=True)
         self.sync_cancelled_verifier_futures()
@@ -1687,6 +1708,7 @@ class _CoordinatorSession:
         chain = self.blackboard.get_chain(obs.chain_id)
         if chain is None:
             return None, False
+        level = _verification_level_for_observation(obs)
         gate = _build_gate_from_observation(
             chain,
             obs,
@@ -1695,8 +1717,11 @@ class _CoordinatorSession:
             description=(
                 f"Sandbox confirmed exploit payload bypassed '{obs.gate_id}' "
                 f"(round {obs.round_index})."
+                if level == VerificationLevel.SANDBOX_CONFIRMED
+                else f"Rule/twin sandbox evaluated exploit payload as bypassing '{obs.gate_id}' "
+                f"(round {obs.round_index})."
             ),
-            verification_level=VerificationLevel.SANDBOX_CONFIRMED,
+            verification_level=level,
         )
         resolved_hyp = _resolve_triggered_hypothesis(obs, task, chain)
         updated_chain, _ = self.blackboard.apply_verified_gate(

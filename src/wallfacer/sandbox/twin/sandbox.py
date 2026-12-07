@@ -422,7 +422,7 @@ class TwinSandbox:
         """Replay an explicit ``LiveProbe`` directly against the in-process twin."""
         result = self._delegate._execute(probe)
         waf_response = result["waf_response"]
-        matched = (f"event:{result['event_id']}",) if result["event_id"] else ()
+        matched: tuple[str, ...] = tuple(result.get("matched_rule_ids") or ())
         evidences = _rewrite_evidence_for_twin(self._delegate._evidences(result))
         probe_executed = bool(result["transport_ok"]) and not bool(
             not result["waf_blocked"] and not result.get("sink_evaluated")

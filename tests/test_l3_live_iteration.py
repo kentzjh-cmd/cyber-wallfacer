@@ -373,7 +373,8 @@ class IncludeMitigatedCollaborationTests(unittest.TestCase):
         waf_gate = next(
             g for g in report_verify.chains[0].gates if g.gate_id == "gate-p3-waf"
         )
-        self.assertEqual(waf_gate.verification_level, VerificationLevel.SANDBOX_CONFIRMED)
+        # S5-3: LocalRuleSandbox (L0) MUST NOT emit SANDBOX_CONFIRMED.
+        self.assertEqual(waf_gate.verification_level, VerificationLevel.STATIC_ANALYSIS)
         self.assertEqual(waf_gate.verdict, GateVerdict.BYPASSED)
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 import threading
 import time
@@ -14,6 +15,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from wallfacer.agentcore import LLMClient
+from wallfacer.agentcore.llm import OpenAICompatibleClient
 from wallfacer.deduction import AsyncCollaborationCoordinator, WallbreakerDeductionEngine
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
 from wallfacer.models import (
@@ -25,6 +28,7 @@ from wallfacer.models import (
     RelationType,
     SecurityEdge,
     SecurityNode,
+    VerificationLevel,
 )
 from wallfacer.sandbox import (
     LiveHttpSandbox,
@@ -183,6 +187,8 @@ def _build_live_sandbox(
 def _evaluate_case(
     case: dict[str, Any],
     stub_server: _LocalEvalStubServer,
+    *,
+    llm_client: LLMClient | None = None,
 ) -> dict[str, Any]:
     case_id = str(case["case_id"])
     category = str(case["category"])
@@ -249,25 +255,29 @@ def _evaluate_case(
                 store=store,
                 project_id=project_id,
                 sandbox=sandbox,
-                llm_client=None,
+                llm_client=llm_client,
             ).run_sync(initial_chains=chains)
             final_chains: tuple[AttackChain, ...] = collab.chains
             probes_sent = collab.telemetry.probes_sent
             waf_triggered = collab.telemetry.waf_triggered
             wasted_probes = collab.telemetry.wasted_probes
             unexecuted_probes = collab.telemetry.unexecuted_probes
+            preflight_rejections = collab.telemetry.preflight_rejections
             prompt_tokens = collab.telemetry.prompt_tokens
             completion_tokens = collab.telemetry.completion_tokens
             total_tokens = collab.telemetry.total_tokens
+            agent_turns = sum(run.steps_used for run in collab.agent_runs.values())
         else:
             final_chains = ()
             probes_sent = 0
             waf_triggered = 0
             wasted_probes = 0
             unexecuted_probes = 0
+            preflight_rejections = 0
             prompt_tokens = 0
             completion_tokens = 0
             total_tokens = 0
+            agent_turns = 0
     finally:
         if isinstance(sandbox, TwinSandbox):
             sandbox.close()
@@ -338,10 +348,28 @@ def _evaluate_case(
             f"unexecuted_probes={unexecuted_probes} > max={expected['max_unexecuted_probes']}"
         )
 
+    # S5-3 guardrail: non-empirical tiers (L0 rule / L1 twin) MUST NEVER emit SANDBOX_CONFIRMED.
+    all_levels: list[VerificationLevel] = []
+    for chain in final_chains:
+        all_levels.append(chain.verification_level)
+        for gate in chain.gates:
+            all_levels.append(gate.verification_level)
+    if sandbox_mode in ("local_rule", "twin") and VerificationLevel.SANDBOX_CONFIRMED in all_levels:
+        failures.append(
+            f"S5-3 violation: non-empirical sandbox_mode={sandbox_mode!r} emitted sandbox_confirmed"
+        )
+    if VerificationLevel.SANDBOX_CONFIRMED in all_levels:
+        max_verification_level = VerificationLevel.SANDBOX_CONFIRMED.value
+    elif VerificationLevel.LLM_DEDUCED in all_levels:
+        max_verification_level = VerificationLevel.LLM_DEDUCED.value
+    else:
+        max_verification_level = VerificationLevel.STATIC_ANALYSIS.value
+
     return {
         "case_id": case_id,
         "category": category,
         "sandbox_mode": sandbox_mode,
+        "max_verification_level": max_verification_level,
         "passed": not failures,
         "failures": failures,
         "expected_positive": expected_positive,
@@ -354,6 +382,8 @@ def _evaluate_case(
         "waf_triggered": waf_triggered,
         "wasted_probes": wasted_probes,
         "unexecuted_probes": unexecuted_probes,
+        "preflight_rejections": preflight_rejections,
+        "agent_turns": agent_turns,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "total_tokens": total_tokens,
@@ -421,6 +451,8 @@ def _aggregate_metrics(suite_id: str, results: list[dict[str, Any]]) -> dict[str
             "wasted_probes": wasted_probes,
             "wasted_probe_rate": wasted_probe_rate,
             "unexecuted_probes": unexecuted_probes,
+            "preflight_rejections": sum(int(r.get("preflight_rejections", 0)) for r in results),
+            "agent_turns": sum(int(r.get("agent_turns", 0)) for r in results),
             "prompt_tokens": sum(int(r["prompt_tokens"]) for r in results),
             "completion_tokens": sum(int(r["completion_tokens"]) for r in results),
             "total_tokens": sum(int(r["total_tokens"]) for r in results),
@@ -433,7 +465,65 @@ def _aggregate_metrics(suite_id: str, results: list[dict[str, Any]]) -> dict[str
     }
 
 
-def run_suite(suite_path: Path) -> dict[str, Any]:
+def _load_env_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        values[k.strip()] = v.strip().strip('"').strip("'")
+    return values
+
+
+def _build_llm_client(
+    *,
+    model: str = "",
+    base_url: str = "",
+    env_file: str = ".env.local",
+) -> tuple[OpenAICompatibleClient, str]:
+    file_env = _load_env_file(Path(env_file)) if env_file else {}
+    resolved_url = (
+        base_url
+        or os.environ.get("WALLFACER_LLM_BASE_URL")
+        or file_env.get("WALLFACER_LLM_BASE_URL")
+        or ""
+    )
+    resolved_key = (
+        os.environ.get("WALLFACER_LLM_API_KEY")
+        or file_env.get("WALLFACER_LLM_API_KEY")
+        or ""
+    )
+    resolved_model = (
+        model
+        or os.environ.get("WALLFACER_LLM_MODEL")
+        or file_env.get("WALLFACER_LLM_MODEL")
+        or ""
+    )
+    if not resolved_url or not resolved_key or not resolved_model:
+        raise ValueError(
+            "LLM eval requires WALLFACER_LLM_BASE_URL, WALLFACER_LLM_API_KEY, and WALLFACER_LLM_MODEL "
+            "(via environment variables or --env-file)."
+        )
+    return (
+        OpenAICompatibleClient(
+            base_url=resolved_url,
+            api_key=resolved_key,
+            model=resolved_model,
+            timeout_seconds=60.0,
+        ),
+        resolved_model,
+    )
+
+
+def run_suite(
+    suite_path: Path,
+    *,
+    llm_client: LLMClient | None = None,
+    llm_model: str = "",
+) -> dict[str, Any]:
     """Execute all cases in ``suite_path`` and return structured metrics."""
     raw = json.loads(suite_path.read_text(encoding="utf-8"))
     suite_id = str(raw.get("suite_id") or suite_path.stem)
@@ -441,8 +531,11 @@ def run_suite(suite_path: Path) -> dict[str, Any]:
     results: list[dict[str, Any]] = []
     with _LocalEvalStubServer() as stub_server:
         for case in cases:
-            results.append(_evaluate_case(case, stub_server))
-    return _aggregate_metrics(suite_id, results)
+            results.append(_evaluate_case(case, stub_server, llm_client=llm_client))
+    report = _aggregate_metrics(suite_id, results)
+    if llm_model:
+        report["llm_model"] = llm_model
+    return report
 
 
 def compare_against_baseline(
@@ -559,10 +652,37 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Exit non-zero when any case fails or metrics regress below baseline.",
     )
+    parser.add_argument(
+        "--use-llm",
+        action="store_true",
+        help="Enable ThreatStrategistAgent LLM collaboration during evaluation (S3-6).",
+    )
+    parser.add_argument("--llm-model", default="", help="Override LLM model ID when --use-llm is set.")
+    parser.add_argument(
+        "--llm-base-url", default="", help="Override OpenAI-compatible base URL when --use-llm is set."
+    )
+    parser.add_argument(
+        "--env-file",
+        default=".env.local",
+        help="Optional dotenv file for LLM credentials (default: .env.local).",
+    )
     args = parser.parse_args(argv)
 
+    llm_client: LLMClient | None = None
+    llm_model = ""
+    if args.use_llm:
+        try:
+            llm_client, llm_model = _build_llm_client(
+                model=args.llm_model,
+                base_url=args.llm_base_url,
+                env_file=args.env_file,
+            )
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+
     try:
-        report = run_suite(Path(args.suite))
+        report = run_suite(Path(args.suite), llm_client=llm_client, llm_model=llm_model)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"Error: cannot run eval suite: {exc}", file=sys.stderr)
         return 2

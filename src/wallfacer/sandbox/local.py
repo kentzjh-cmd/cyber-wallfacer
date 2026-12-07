@@ -216,11 +216,14 @@ class LocalRuleSandbox:
         return self.SUPPORTED_STAGES
 
     def verify_gate(self, chain: AttackChain, gate: ControlGate) -> ControlGate:
-        """Replay minimal probes for ``gate`` inside the local rule sandbox."""
+        """Replay minimal probes for ``gate`` inside the local rule sandbox.
+
+        Per S5-3, non-empirical tiers (L0 ``rule`` and L1 ``twin``) MUST NOT
+        emit ``VerificationLevel.SANDBOX_CONFIRMED``.
+        """
         replay = self.replay_chain(chain)
-        # S0-3: tag tier only; conclusion-strength tightening (non-compose/live
-        # must not emit SANDBOX_CONFIRMED) is deferred to S5-3 with eval baseline refresh.
-        gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
+        if gate.verification_level != VerificationLevel.SANDBOX_CONFIRMED:
+            gate.verification_level = VerificationLevel.STATIC_ANALYSIS
         gate.verdict = (
             GateVerdict.BLOCKED
             if (replay.waf_blocked or not replay.sink_triggered)
@@ -228,7 +231,6 @@ class LocalRuleSandbox:
         )
         gate.evidences.extend(replay.evidences)
         enforce_verdict_evidence(gate)
-        chain.verification_level = VerificationLevel.SANDBOX_CONFIRMED
         chain.refresh_status()
         return gate
 

@@ -158,6 +158,11 @@ class SandboxTier(str, Enum):
     COMPOSE = "compose"
     LAB = "lab"
 
+    @property
+    def confirms_empirically(self) -> bool:
+        """Return True only for container/live tiers permitted to emit ``SANDBOX_CONFIRMED``."""
+        return self in (SandboxTier.COMPOSE, SandboxTier.LAB)
+
 
 class ConnectorMode(str, Enum):
     """Data acquisition mode supported by a project workspace data source."""

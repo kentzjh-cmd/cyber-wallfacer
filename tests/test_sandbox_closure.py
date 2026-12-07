@@ -16,6 +16,7 @@ from wallfacer.models import (
     KillChainStage,
     NodeType,
     RelationType,
+    SandboxTier,
     SecurityEdge,
     SecurityNode,
     VerificationLevel,
@@ -49,7 +50,9 @@ class SandboxAndClosureTests(unittest.TestCase):
             g for g in public_waf_chain.gates if g.stage == KillChainStage.WAF_BYPASS
         )
         sandbox.verify_gate(public_waf_chain, waf_gate)
-        self.assertEqual(public_waf_chain.verification_level, VerificationLevel.SANDBOX_CONFIRMED)
+        # S5-3: LocalRuleSandbox (L0) MUST NOT emit SANDBOX_CONFIRMED.
+        self.assertEqual(waf_gate.verification_level, VerificationLevel.STATIC_ANALYSIS)
+        self.assertEqual(public_waf_chain.verification_level, VerificationLevel.STATIC_ANALYSIS)
         self.assertEqual(public_waf_chain.status, ChainStatus.EXPLOITABLE)
 
         # Verify remediation cost ranking & Proof-of-Closure for both chains
@@ -122,6 +125,67 @@ class SandboxAndClosureTests(unittest.TestCase):
         self.assertFalse(replay.sink_triggered)
         self.assertEqual(replay.http_status, 403)
         self.assertEqual(replay.matched_rule_ids, ("942100",))
+
+    def test_s5_3_non_empirical_tiers_never_emit_sandbox_confirmed(self) -> None:
+        self.assertFalse(SandboxTier.RULE.confirms_empirically)
+        self.assertFalse(SandboxTier.TWIN.confirms_empirically)
+        self.assertTrue(SandboxTier.COMPOSE.confirms_empirically)
+        self.assertTrue(SandboxTier.LAB.confirms_empirically)
+
+        graph = SecurityGraph()
+        graph.upsert_node(
+            SecurityNode(
+                "waf-hardened",
+                NodeType.WAF_POLICY,
+                ControlLayer.WAF,
+                "Hardened WAF",
+                attributes={"mode": "block"},
+            )
+        )
+        graph.upsert_node(
+            SecurityNode(
+                "waf-rule:942100",
+                NodeType.WAF_RULE,
+                ControlLayer.WAF,
+                "SecRule 942100",
+                attributes={
+                    "rule_id": "942100",
+                    "action": "deny",
+                    "transforms": ["urlDecodeUni", "jsDecode"],
+                    "tags": ["attack-sqli"],
+                },
+            )
+        )
+        graph.upsert_edge(SecurityEdge("waf-hardened", "waf-rule:942100", RelationType.HAS_RULE))
+
+        from wallfacer.models import ControlGate, GateVerdict
+
+        gate = ControlGate(
+            gate_id="gate-p3-waf",
+            stage=KillChainStage.WAF_BYPASS,
+            layer=ControlLayer.WAF,
+            verdict=GateVerdict.PARTIAL,
+            description="Pending check",
+            verification_level=VerificationLevel.STATIC_ANALYSIS,
+        )
+        chain = AttackChain(
+            chain_id="c-s5-3",
+            target_node_id="sink-1",
+            path_node_ids=["waf-hardened", "sink-1"],
+            gates=[gate],
+            exploit_hypothesis=ExploitHypothesis(
+                vuln_type="SQLi",
+                vector="HTTP",
+                entry_point="/orders",
+                minimal_payload='{"id":"1\\u0027 OR 1=1--"}',
+            ),
+        )
+        sandbox = LocalRuleSandbox(graph)
+        sandbox.verify_gate(chain, gate)
+        self.assertEqual(gate.verdict, GateVerdict.BLOCKED)
+        self.assertEqual(gate.verification_level, VerificationLevel.STATIC_ANALYSIS)
+        self.assertEqual(chain.verification_level, VerificationLevel.STATIC_ANALYSIS)
+
 
 
 if __name__ == "__main__":

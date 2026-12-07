@@ -521,3 +521,42 @@ docker exec wallfacer-wazuh-manager /var/ossec/bin/manage_agents -l
 1. **拓扑的 `EXPOSES` 边必须指向 WAF 策略节点**（`waf-crs-942-sql`），不能指向 ingress 节点。判定是**反向遍历**，指向 ingress 时路径起点就成了策略节点，找不到 `NETWORK_ENTRY` 根，`gate-p3-perimeter` 会整片退化成 `unknown`。
 2. **`source pull` 会抓到 agent 首次上线前的快照**：容器刚起来时 agent 还是 `pending`，此时拉到的 `policy_mode=detect_only`，`gate-p1-edr` 会误判成 `bypassed`。等 agent 心跳上线后再 pull。
 3. **拓扑里的容器 IP 必须与 `docker inspect` 一致**：IP 会随重建漂移，不一致时 EDR agent 与主机的对齐会失配（`_match_runtime_to_edr` 靠 host 身份）。
+
+---
+
+## 7. 实弹验收清单与跨层对齐核验（S5-4）
+
+本节固化 **L0 / L1 / L3 跨层一致性与实弹验收清单**，用于发版前逐条勾验。
+
+### 7.1 安全边界与只读契约
+- [ ] 所有实验/验证端口仅绑定 `127.0.0.1` 或实验网桥网关，无 `0.0.0.0` 暴露。
+- [ ] `wallfacer.yaml` 与探针 profile 仅声明环境变量名（`secret_env_keys` / `auth_headers_env`），不含明文凭据；运行 `wallfacer discover --dry-run` 与 `validate_workspace_manifest` 0 错误。
+- [ ] 只读采集器（`collectors/live/{safeline,wazuh}.py`）仅执行登录与 `GET` 查询，不修改远程控制面；报告与证据经 `RegexRedactor` 脱敏，不泄露鉴权头与令牌。
+
+### 7.2 结论强度与执行层级严格绑定（S5-3）
+- [ ] **L0 (`rule` / `LocalRuleSandbox`)**：所有门控与链路结论均为 `static_analysis`，**严禁**产出 `sandbox_confirmed`（`wallfacer-core-eval-v1` 自动校验）。
+- [ ] **L1 (`twin` / `TwinSandbox`)**：复用同一 `LiveProbeProfile` 驱动进程内契约靶标与 WAF 垫片，所有证据源带 `twin-*` 标签，**严禁**产出 `sandbox_confirmed`（`wallfacer-twin-eval-v1` 3/3 PASS）。
+- [ ] **L3 (`live` / `LiveHttpSandbox`)**：仅在探针实际执行（`probe_executed=True`）且完成 WAF 入口 + 直连靶机双路对比后产出 `sandbox_confirmed`；未覆盖路由或未鉴权 `401/403` 保持 `UNKNOWN`/`INCONCLUSIVE`。
+
+### 7.3 WAF 后端可插拔与规则 ID 归一化（S2-5）
+- [ ] 同一份 `LiveProbeProfile` 通过 `waf.backend`（`crs` / `safeline` / `aws_waf` / `cloudflare`）或 `with_waf_criteria(...)` 可在不启动 SafeLine 的情况下切换阻断判据与 `matched_rule_ids` 归一化前缀（如 `crs:942100` ↔ `safeline:<event_id>`）。
+- [ ] `require_marker_or_header=True` 模式下，目标应用自身返回的 `403`（不含 WAF 标记/响应头）不会被误判为 WAF 拦截。
+- [ ] `WAF_RULE_ENGINE` 在 `On` ↔ `DetectionOnly` 间切换时，`gate-p3-waf` 判定可在 `blocked` ↔ `bypassed` 之间真实翻转（见 §6.3）。
+
+### 7.4 鉴权端点与 EDR 动态观察（S4-1..S4-4）
+- [ ] 未提供 `auth_headers_env` 访问受保护路由时，`LiveHttpSandbox` 返回 `INCONCLUSIVE` 且不把目标 `401/403` 误判为 WAF 拦截；注入 `auth_headers_env` 后可完成真实 sink 判定且鉴权头不落盘。
+- [ ] **Wazuh 外部依赖状态**：**已解除**（目标镜像预装 `wazuh-agent` + 具名卷持久化 `client.keys` + entrypoint 自动注册，见 §6.1）；离线/CI 环境由零依赖 `MockEdrControlPlane` 复用 `WAZUH_RULE_TACTICS` 保持字段级同构。
+- [ ] `observe_edr(chain, window)` 在静默窗口内产出 `edr_silent_observed` 证据，在 `detect_only` 告警窗口内产出「可见不可阻断」证据。
+
+### 7.5 一键验收命令
+```bash
+# 1. 全量静态门禁、单测、覆盖率棘轮、L0/L1 eval 与 Phase 0 门禁
+make check
+PYTHONPATH=src python3 scripts/run_eval.py --suite benchmarks/eval/twin_cases.json --fail-on-regression
+
+# 2. L3 实弹工作区闭环（需先启动 §6 容器栈）
+PYTHONPATH=src python3 -m wallfacer.cli source pull --workspace examples/juice-shop-lab
+PYTHONPATH=src python3 -m wallfacer.cli source sync --workspace examples/juice-shop-lab
+PYTHONPATH=src python3 -m wallfacer.cli run --workspace examples/juice-shop-lab \
+  --verify --sandbox live --format json > /tmp/juice-shop-live.json
+```

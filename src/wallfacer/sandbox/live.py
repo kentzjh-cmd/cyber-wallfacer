@@ -438,6 +438,175 @@ def _entry_point_prefix_match(probe_path: str, hypothesis_path: str) -> bool:
 
 
 @dataclass(frozen=True)
+class WafBackendCriteria:
+    """Pluggable WAF block and rule-ID extraction criteria declared by a probe profile (S2-5)."""
+
+    backend: str = "generic"
+    blocked_status: tuple[int, ...] = DEFAULT_BLOCKED_STATUS
+    block_markers: tuple[str, ...] = ()
+    block_headers: dict[str, str] = field(default_factory=dict)
+    rule_id_headers: tuple[str, ...] = ()
+    rule_id_patterns: tuple[str, ...] = ()
+    rule_id_prefix: str = ""
+    require_marker_or_header: bool = False
+
+
+WAF_BACKEND_PRESETS: dict[str, WafBackendCriteria] = {
+    "generic": WafBackendCriteria(
+        backend="generic",
+        blocked_status=DEFAULT_BLOCKED_STATUS,
+        block_markers=(),
+        block_headers={},
+        rule_id_headers=("x-waf-rule-id",),
+        rule_id_patterns=(DEFAULT_EVENT_PATTERN,),
+        rule_id_prefix="event",
+        require_marker_or_header=False,
+    ),
+    "safeline": WafBackendCriteria(
+        backend="safeline",
+        blocked_status=(403, 406, 302),
+        block_markers=("safeline", "slg-title", "slg-box"),
+        block_headers={"x-safeline-event-id": ""},
+        rule_id_headers=("x-safeline-event-id",),
+        rule_id_patterns=(r"event_id:\s*([a-f0-9]{8,})",),
+        rule_id_prefix="safeline",
+        require_marker_or_header=False,
+    ),
+    "crs": WafBackendCriteria(
+        backend="crs",
+        blocked_status=(403, 406),
+        block_markers=("403 forbidden", "modsecurity", "coraza"),
+        block_headers={
+            "x-crs-blocked": "",
+            "x-coraza-blocked": "",
+            "x-modsecurity-blocked": "",
+            "x-waf-action": "block",
+        },
+        rule_id_headers=(
+            "x-crs-rule-id",
+            "x-coraza-rule-id",
+            "x-modsecurity-rule-id",
+            "x-waf-rule-id",
+        ),
+        rule_id_patterns=(
+            r'\[id\s+"([0-9]{4,8})"\]',
+            r'(?:rule[_\s-]?id|ModSecurity\s+id)[:=\s]+"?([A-Za-z0-9._-]+)"?',
+        ),
+        rule_id_prefix="crs",
+        require_marker_or_header=False,
+    ),
+    "aws_waf": WafBackendCriteria(
+        backend="aws_waf",
+        blocked_status=(403,),
+        block_markers=("request blocked", "aws waf"),
+        block_headers={"x-amzn-waf-action": "block"},
+        rule_id_headers=("x-amzn-waf-rule-id", "x-amzn-requestid"),
+        rule_id_patterns=(r"Request ID:\s*([A-Za-z0-9_-]{8,})",),
+        rule_id_prefix="aws_waf",
+        require_marker_or_header=False,
+    ),
+    "cloudflare": WafBackendCriteria(
+        backend="cloudflare",
+        blocked_status=(403, 429),
+        block_markers=(
+            "attention required! | cloudflare",
+            "cf-error-details",
+            "sorry, you have been blocked",
+        ),
+        block_headers={"cf-mitigated": "challenge"},
+        rule_id_headers=("cf-ray", "x-waf-rule-id"),
+        rule_id_patterns=(r"Ray ID:\s*([a-f0-9-]{8,})",),
+        rule_id_prefix="cloudflare",
+        require_marker_or_header=False,
+    ),
+}
+WAF_BACKEND_PRESETS["modsecurity"] = WAF_BACKEND_PRESETS["crs"]
+WAF_BACKEND_PRESETS["coraza"] = WAF_BACKEND_PRESETS["crs"]
+
+
+def normalize_matched_rule_ids(
+    raw_ids: tuple[str, ...] | list[str],
+    *,
+    prefix: str = "",
+) -> tuple[str, ...]:
+    """Normalize extracted WAF rule/event identifiers across backends (CRS/SafeLine/cloud)."""
+    norm_prefix = prefix.strip().lower().rstrip(":")
+    result: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_ids:
+        for part in re.split(r"[,;\s]+", str(raw or "").strip()):
+            token = part.strip().strip('"').strip("'")
+            if not token:
+                continue
+            canonical = token if (":" in token or not norm_prefix) else f"{norm_prefix}:{token}"
+            if canonical not in seen:
+                seen.add(canonical)
+                result.append(canonical)
+    return tuple(result)
+
+
+def resolve_waf_criteria(
+    *,
+    backend: str = "",
+    raw: dict[str, Any] | None = None,
+) -> WafBackendCriteria:
+    """Resolve a ``WafBackendCriteria`` from a named preset plus explicit profile overrides."""
+    cfg = dict(raw or {})
+    backend_name = str(backend or cfg.get("backend") or "generic").strip().lower()
+    base = WAF_BACKEND_PRESETS.get(backend_name, WAF_BACKEND_PRESETS["generic"])
+
+    blocked_status = (
+        tuple(int(v) for v in cfg["blocked_status"])
+        if isinstance(cfg.get("blocked_status"), list)
+        else base.blocked_status
+    )
+    block_markers = (
+        tuple(str(v) for v in cfg["block_markers"] if str(v).strip())
+        if isinstance(cfg.get("block_markers"), list)
+        else base.block_markers
+    )
+    raw_headers = cfg.get("block_headers")
+    block_headers = (
+        {str(k).strip().lower(): str(v).strip() for k, v in raw_headers.items() if str(k).strip()}
+        if isinstance(raw_headers, dict)
+        else dict(base.block_headers)
+    )
+    rule_id_headers = (
+        tuple(str(v).strip().lower() for v in cfg["rule_id_headers"] if str(v).strip())
+        if isinstance(cfg.get("rule_id_headers"), list)
+        else base.rule_id_headers
+    )
+    rule_id_patterns = (
+        tuple(str(v) for v in cfg["rule_id_patterns"] if str(v).strip())
+        if isinstance(cfg.get("rule_id_patterns"), list)
+        else base.rule_id_patterns
+    )
+    if cfg.get("event_id_pattern") and str(cfg["event_id_pattern"]) not in rule_id_patterns:
+        rule_id_patterns = (*rule_id_patterns, str(cfg["event_id_pattern"]))
+
+    rule_id_prefix = (
+        str(cfg["rule_id_prefix"]).strip().lower()
+        if "rule_id_prefix" in cfg and cfg["rule_id_prefix"] is not None
+        else (base.rule_id_prefix if backend_name in WAF_BACKEND_PRESETS else backend_name or "event")
+    )
+    require_marker_or_header = (
+        bool(cfg["require_marker_or_header"])
+        if "require_marker_or_header" in cfg
+        else base.require_marker_or_header
+    )
+    return WafBackendCriteria(
+        backend=backend_name or base.backend,
+        blocked_status=blocked_status,
+        block_markers=block_markers,
+        block_headers=block_headers,
+        rule_id_headers=rule_id_headers,
+        rule_id_patterns=rule_id_patterns,
+        rule_id_prefix=rule_id_prefix,
+        require_marker_or_header=require_marker_or_header,
+    )
+
+
+@dataclass(frozen=True)
 class LiveProbe:
     """One replayable request against the live lab target."""
 
@@ -519,6 +688,50 @@ class LiveProbeProfile:
     default_event_id_pattern: str = DEFAULT_EVENT_PATTERN
     allow_synthesis: bool = False
     max_synthesized_probes: int = DEFAULT_MAX_SYNTHESIZED_PROBES
+    waf_criteria: WafBackendCriteria | None = None
+
+    def with_waf_criteria(self, criteria: WafBackendCriteria) -> LiveProbeProfile:
+        """Return a copy of this profile bound to ``criteria`` across all probes (S2-5)."""
+        rebound_probes = tuple(
+            LiveProbe(
+                probe_id=p.probe_id,
+                vuln_type=p.vuln_type,
+                entry_point=p.entry_point,
+                method=p.method,
+                params=dict(p.params),
+                headers=dict(p.headers),
+                body=p.body,
+                blocked_status=criteria.blocked_status,
+                block_markers=criteria.block_markers,
+                event_id_pattern=(
+                    criteria.rule_id_patterns[0]
+                    if criteria.rule_id_patterns
+                    else p.event_id_pattern
+                ),
+                sink=dict(p.sink),
+                description=p.description,
+                wildcard=p.wildcard,
+            )
+            for p in self.probes
+        )
+        return LiveProbeProfile(
+            profile_id=self.profile_id,
+            waf_base_url=self.waf_base_url,
+            direct_base_url=self.direct_base_url,
+            waf_host_header=self.waf_host_header,
+            timeout=self.timeout,
+            probes=rebound_probes,
+            default_blocked_status=criteria.blocked_status,
+            default_block_markers=criteria.block_markers,
+            default_event_id_pattern=(
+                criteria.rule_id_patterns[0]
+                if criteria.rule_id_patterns
+                else self.default_event_id_pattern
+            ),
+            allow_synthesis=self.allow_synthesis,
+            max_synthesized_probes=self.max_synthesized_probes,
+            waf_criteria=criteria,
+        )
 
     def effective_waf_defaults(self) -> tuple[tuple[int, ...], tuple[str, ...], str]:
         """Return default ``(blocked_status, block_markers, event_id_pattern)`` for synthesized probes."""
@@ -645,6 +858,24 @@ def load_probe_profile(path: str | Path, *, allow_remote: bool = False) -> LiveP
     default_event_pattern = str(
         waf.get("event_id_pattern") or raw.get("event_id_pattern") or DEFAULT_EVENT_PATTERN
     )
+    _waf_criteria_keys = (
+        "backend",
+        "block_headers",
+        "rule_id_headers",
+        "rule_id_patterns",
+        "rule_id_prefix",
+        "require_marker_or_header",
+    )
+    has_explicit_criteria = any(k in waf for k in _waf_criteria_keys)
+    waf_criteria = resolve_waf_criteria(raw=waf) if has_explicit_criteria else None
+    if waf_criteria is not None:
+        if "blocked_status" not in waf and "blocked_status" not in raw:
+            default_blocked_status = waf_criteria.blocked_status
+        if "block_markers" not in waf and "block_markers" not in raw:
+            default_block_markers = waf_criteria.block_markers
+        if "event_id_pattern" not in waf and "event_id_pattern" not in raw and waf_criteria.rule_id_patterns:
+            default_event_pattern = waf_criteria.rule_id_patterns[0]
+
     max_synth_raw = raw.get("max_synthesized_probes", DEFAULT_MAX_SYNTHESIZED_PROBES)
     max_synthesized_probes = max(
         0,
@@ -662,6 +893,7 @@ def load_probe_profile(path: str | Path, *, allow_remote: bool = False) -> LiveP
         default_event_id_pattern=default_event_pattern,
         allow_synthesis=bool(raw.get("allow_synthesis", False)),
         max_synthesized_probes=max_synthesized_probes,
+        waf_criteria=waf_criteria,
     )
 
 
@@ -1825,20 +2057,99 @@ class LiveHttpSandbox:
         except (urllib.error.URLError, OSError, ValueError) as exc:
             return ProbeResponse(url=url, status=0, body="", error=str(exc))
 
+    def _effective_waf_criteria(self, probe: LiveProbe) -> WafBackendCriteria | None:
+        """Return profile-level ``WafBackendCriteria`` if configured."""
+        return self._profile.waf_criteria if self._profile is not None else None
+
     def _classify(self, probe: LiveProbe, response: ProbeResponse) -> tuple[bool, str]:
         """Return whether a response was blocked by the WAF."""
-        if response.status in probe.blocked_status:
-            return True, f"http status {response.status} is a WAF block status"
+        criteria = self._effective_waf_criteria(probe)
+        blocked_status = probe.blocked_status
+        block_markers = probe.block_markers
+        block_headers: dict[str, str] = {}
+        require_marker_or_header = False
+        if criteria is not None:
+            if not block_markers and criteria.block_markers:
+                block_markers = criteria.block_markers
+            block_headers = criteria.block_headers
+            require_marker_or_header = criteria.require_marker_or_header
+
+        matched_header = ""
+        for hdr_name, expected_val in block_headers.items():
+            actual_val = response.headers.get(hdr_name.lower())
+            if actual_val is None:
+                continue
+            if not expected_val or expected_val.lower() in actual_val.lower():
+                matched_header = f"{hdr_name}={actual_val}" if expected_val else hdr_name
+                break
+
+        matched_marker = ""
         lowered = response.body.lower()
-        for marker in probe.block_markers:
+        for marker in block_markers:
             if marker.lower() in lowered:
-                return True, f"body contains WAF block marker {marker!r}"
+                matched_marker = marker
+                break
+
+        status_matched = response.status in blocked_status
+        if require_marker_or_header:
+            if status_matched and (matched_header or matched_marker):
+                detail = matched_header or f"marker {matched_marker!r}"
+                return True, f"http status {response.status} with WAF {detail}"
+            if matched_header:
+                return True, f"response header matches WAF block header {matched_header!r}"
+            if matched_marker:
+                return True, f"body contains WAF block marker {matched_marker!r}"
+            return False, (
+                f"http status {response.status} without required WAF block marker/header"
+            )
+
+        if matched_header:
+            return True, f"response header matches WAF block header {matched_header!r}"
+        if status_matched:
+            return True, f"http status {response.status} is a WAF block status"
+        if matched_marker:
+            return True, f"body contains WAF block marker {matched_marker!r}"
         return False, f"http status {response.status} without WAF block marker"
 
     @staticmethod
     def _event_id(probe: LiveProbe, response: ProbeResponse) -> str:
         match = re.search(probe.event_id_pattern, response.body)
         return match.group(1) if match else ""
+
+    def _extract_matched_rule_ids(
+        self,
+        probe: LiveProbe,
+        response: ProbeResponse,
+    ) -> tuple[str, tuple[str, ...]]:
+        """Extract and normalize WAF rule/event identifiers across backends (S2-5)."""
+        criteria = self._effective_waf_criteria(probe)
+        raw_ids: list[str] = []
+        event_id = self._event_id(probe, response)
+        if event_id:
+            raw_ids.append(event_id)
+
+        if criteria is not None:
+            for hdr_name in criteria.rule_id_headers:
+                hdr_val = response.headers.get(hdr_name.lower())
+                if hdr_val:
+                    raw_ids.append(hdr_val)
+            for pattern in criteria.rule_id_patterns:
+                try:
+                    for match in re.finditer(pattern, response.body):
+                        group_val = match.group(1) if match.lastindex else match.group(0)
+                        if group_val:
+                            raw_ids.append(group_val)
+                except re.error:
+                    continue
+            prefix = criteria.rule_id_prefix or criteria.backend or "event"
+            normalized = normalize_matched_rule_ids(raw_ids, prefix=prefix)
+            if not event_id and raw_ids:
+                first_token = re.split(r"[,;\s]+", raw_ids[0].strip())[0].strip()
+                event_id = first_token
+            return event_id, normalized
+
+        normalized = (f"event:{event_id}",) if event_id else ()
+        return event_id, normalized
 
     # -- probe execution -------------------------------------------------------
     def _execute(self, probe: LiveProbe) -> dict[str, Any]:
@@ -1879,9 +2190,10 @@ class LiveHttpSandbox:
             blocked = False
             block_reason = f"transport error: {reason}"
             event_id = ""
+            matched_rule_ids: tuple[str, ...] = ()
         else:
             blocked, block_reason = self._classify(probe, waf_response)
-            event_id = self._event_id(probe, waf_response)
+            event_id, matched_rule_ids = self._extract_matched_rule_ids(probe, waf_response)
 
         auth_required_unauthenticated = False
         sink_evaluated = False
@@ -1947,6 +2259,7 @@ class LiveHttpSandbox:
             "sink_evaluated": sink_evaluated,
             "auth_required_unauthenticated": auth_required_unauthenticated,
             "event_id": event_id,
+            "matched_rule_ids": matched_rule_ids,
         }
 
     def _evidences(self, result: dict[str, Any]) -> tuple[Evidence, ...]:
@@ -2050,7 +2363,7 @@ class LiveHttpSandbox:
         hypothesis_entry = str(hypothesis.entry_point if hypothesis else "").strip()
         result = self._execute(executed_probe)
         waf_response: ProbeResponse = result["waf_response"]
-        matched = (f"event:{result['event_id']}",) if result["event_id"] else ()
+        matched: tuple[str, ...] = tuple(result.get("matched_rule_ids") or ())
         evidences = list(self._evidences(result))
         if synthesized:
             evidences.append(
@@ -2423,7 +2736,7 @@ class LiveHttpSandbox:
                 project_id=self._project_id,
             )
 
-        matched = (f"event:{result['event_id']}",) if result["event_id"] else ()
+        matched: tuple[str, ...] = tuple(result.get("matched_rule_ids") or ())
         base_evidences = self._evidences(result)
         evidences = list(base_evidences)
         if synthesized:
@@ -2625,9 +2938,13 @@ __all__ = [
     "SAFE_SYNTHESIS_METHODS",
     "SYNTHESIS_CANARY_TOKEN",
     "UnsafeTargetURLError",
+    "WAF_BACKEND_PRESETS",
+    "WafBackendCriteria",
     "evaluate_sink",
     "is_destructive_payload",
     "load_probe_profile",
+    "normalize_matched_rule_ids",
+    "resolve_waf_criteria",
     "synthesize_live_probe",
     "validate_target_url",
 ]
