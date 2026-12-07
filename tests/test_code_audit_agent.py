@@ -48,6 +48,7 @@ from wallfacer.models import (
     SecurityNode,
     WorkspaceConfig,
 )
+from wallfacer.paths import canonical_path
 from wallfacer.web import WebServerConfig, create_workbench_server
 
 _BENCHMARK_DIR = Path(__file__).resolve().parent.parent / "examples" / "orders-benchmark"
@@ -377,6 +378,77 @@ class CodeAuditAndAgentTests(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertEqual(calls[0].origin, EdgeOrigin.LLM_INFERRED)
             self.assertEqual(calls[0].confidence, 0.9)
+
+    def test_record_code_finding_reuses_sink_with_overlapping_line_range(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app.py").write_text(
+                "\n".join(f"value_{idx} = {idx}" for idx in range(1, 31)) + "\n",
+                encoding="utf-8",
+            )
+            graph = SecurityGraph()
+            graph.upsert_node(
+                SecurityNode(
+                    node_id="sink:sqli-existing",
+                    node_type=NodeType.CODE_SINK,
+                    layer=ControlLayer.CODE,
+                    name="cursor.execute",
+                    attributes={
+                        "file": canonical_path(root.name, "app.py"),
+                        "line": 28,
+                        "end_line": 28,
+                        "vuln_type": "SQLi",
+                        "rule_id": "semgrep.python.lang.security.sql",
+                    },
+                    project_id="proj",
+                )
+            )
+            tool = RecordCodeFindingTool(graph, "proj", root, RegexRedactor())
+
+            # The agent re-reports the known sink with a wider line range: it must
+            # reuse the existing sink node instead of creating a duplicate chain.
+            overlap = tool.execute(
+                {
+                    "file_path": "app.py",
+                    "start_line": 25,
+                    "end_line": 28,
+                    "vuln_type": "SQLi",
+                    "sink_name": "cursor.execute",
+                    "summary": "Re-reported SQLi sink spanning the query builder",
+                    "confidence": 0.9,
+                    "evidence_refs": ["app.py:25-28"],
+                }
+            )
+            self.assertEqual(overlap["sink_id"], "sink:sqli-existing")
+            sinks = [
+                n
+                for n in graph.list_nodes(project_id="proj")
+                if n.node_type == NodeType.CODE_SINK
+            ]
+            self.assertEqual(len(sinks), 1)
+            self.assertEqual(sinks[0].attributes["line"], 28)
+            self.assertTrue(sinks[0].attributes.get("agent_reviewed"))
+
+            # A finding on a disjoint line range is a genuinely different sink.
+            distinct = tool.execute(
+                {
+                    "file_path": "app.py",
+                    "start_line": 10,
+                    "end_line": 12,
+                    "vuln_type": "SQLi",
+                    "sink_name": "cursor.execute",
+                    "summary": "Separate sink far away from the known one",
+                    "confidence": 0.9,
+                    "evidence_refs": ["app.py:10-12"],
+                }
+            )
+            self.assertNotEqual(distinct["sink_id"], "sink:sqli-existing")
+            sinks = [
+                n
+                for n in graph.list_nodes(project_id="proj")
+                if n.node_type == NodeType.CODE_SINK
+            ]
+            self.assertEqual(len(sinks), 2)
 
     def test_code_audit_agent_e2e_discovers_sink_and_feeds_wallbreaker_deduction(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
