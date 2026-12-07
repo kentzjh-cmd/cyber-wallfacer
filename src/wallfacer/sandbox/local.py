@@ -31,6 +31,7 @@ from wallfacer.models import (
     VerificationTaskKind,
     WorkspaceConfig,
 )
+from wallfacer.sandbox.payload import apply_payload_encoding, canonical_payload_match
 
 _UNICODE_ESCAPE_RE = re.compile(r"\\u[0-9a-fA-F]{4}|%u[0-9a-fA-F]{4}")
 _URL_ESCAPE_RE = re.compile(r"%[0-9a-fA-F]{2}")
@@ -118,12 +119,7 @@ def _apply_probe_overrides(
         if "payload" in overrides
         else (hypothesis.minimal_payload if hypothesis else "")
     )
-    if encoding == "unicode":
-        payload = payload.replace("'", "\\u0027").replace('"', "\\u0022")
-    elif encoding == "url":
-        payload = urllib.parse.quote(payload, safe="")
-    elif encoding == "double_url":
-        payload = urllib.parse.quote(urllib.parse.quote(payload, safe=""), safe="")
+    payload = apply_payload_encoding(payload, encoding)
 
     expected_indicator = str(
         overrides.get("expected_indicator")
@@ -271,6 +267,12 @@ class LocalRuleSandbox:
         payload = effective_hypothesis.minimal_payload if effective_hypothesis else ""
         redacted_headers = self._redactor.redact_mapping(headers)
         redacted_payload = self._redactor.redact_text(payload)
+        canonical_hypothesis = chain.exploit_hypothesis
+        canonical_match = canonical_payload_match(
+            payload,
+            canonical_hypothesis.minimal_payload if canonical_hypothesis else None,
+            encoding,
+        )
 
         if task.kind == VerificationTaskKind.CLOSURE_REGRESSION:
             remediation = _parse_remediation_override(overrides.get("remediation"))
@@ -327,6 +329,7 @@ class LocalRuleSandbox:
                     "payload_tested": redacted_payload,
                     "headers": redacted_headers,
                     "encoding": encoding,
+                    "canonical_payload_match": canonical_match,
                     "remediation_action_type": remediation.action_type,
                     "remediation_title": remediation.title,
                     "closure_verified": closure_verified,
@@ -394,6 +397,7 @@ class LocalRuleSandbox:
                 "payload_tested": redacted_payload,
                 "headers": redacted_headers,
                 "encoding": encoding,
+                "canonical_payload_match": canonical_match,
             },
             evidences=replay.evidences,
             round_index=task.round_index,
