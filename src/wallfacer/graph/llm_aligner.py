@@ -8,7 +8,7 @@ from typing import Any
 
 from wallfacer.agentcore import LLMClient, Redactor, RegexRedactor
 from wallfacer.graph import GraphStore
-from wallfacer.graph.aligner import find_unaligned_nodes
+from wallfacer.graph.aligner import _network_scopes_compatible, find_unaligned_nodes
 from wallfacer.models import EdgeOrigin, Evidence, RelationType, SecurityEdge
 
 _JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
@@ -109,17 +109,25 @@ class LLMEntityAligner:
         )
         parsed = _extract_json_payload(str(response.get("content") or ""))
 
+        raw_edges = parsed.get("edges", [])
+        if not isinstance(raw_edges, list):
+            return []
+
         created: list[SecurityEdge] = []
-        for item in parsed.get("edges", []):
+        for item in raw_edges:
             if not isinstance(item, dict):
                 continue
             source_id = str(item.get("source_id") or "")
             target_id = str(item.get("target_id") or "")
             if not source_id or not target_id or source_id == target_id:
                 continue
-            if store.get_node(source_id, project_id=project_id) is None:
+            if source_id not in unaligned_ids and target_id not in unaligned_ids:
                 continue
-            if store.get_node(target_id, project_id=project_id) is None:
+            src_node = store.get_node(source_id, project_id=project_id)
+            tgt_node = store.get_node(target_id, project_id=project_id)
+            if src_node is None or tgt_node is None:
+                continue
+            if not _network_scopes_compatible(src_node, tgt_node):
                 continue
             try:
                 rel = RelationType(str(item.get("relation") or ""))
@@ -127,6 +135,14 @@ class LLMEntityAligner:
             except (TypeError, ValueError):
                 continue
             if not (0.0 <= confidence <= 1.0) or confidence < self.min_confidence:
+                continue
+            existing_authoritative = any(
+                existing.target_id == target_id
+                and existing.relation == rel
+                and existing.origin in (EdgeOrigin.DETERMINISTIC, EdgeOrigin.MANUAL_OVERRIDE)
+                for existing in store.outgoing(source_id, project_id=project_id)
+            )
+            if existing_authoritative:
                 continue
 
             reason = self.redactor.redact_text(str(item.get("reason") or "LLM inferred alignment"))

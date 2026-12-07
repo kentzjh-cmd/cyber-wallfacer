@@ -7,7 +7,7 @@ from collections import deque
 from collections.abc import Sequence
 from typing import Protocol
 
-from wallfacer.graph.attributes import merge_attributes, merge_evidence
+from wallfacer.graph.attributes import merge_attributes, merge_evidence, resolve_owners
 from wallfacer.models import AttackChain, SecurityEdge, SecurityNode
 
 
@@ -128,7 +128,17 @@ class SecurityGraph:
             project_nodes = self._nodes_by_project.setdefault(node.project_id, {})
             existing = project_nodes.get(node.node_id)
             if existing is None:
-                stored = node
+                resolved_owners = resolve_owners(node.attributes, node.attr_owners)
+                stored = SecurityNode(
+                    node_id=node.node_id,
+                    node_type=node.node_type,
+                    layer=node.layer,
+                    name=node.name,
+                    attributes=dict(node.attributes),
+                    project_id=node.project_id,
+                    attr_owners=resolved_owners,
+                    evidence=tuple(node.evidence),
+                )
             else:
                 attributes, owners = merge_attributes(
                     existing.attributes,

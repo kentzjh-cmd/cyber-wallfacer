@@ -5,11 +5,11 @@ from __future__ import annotations
 import json
 import os
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar, cast
 
-from wallfacer.graph.attributes import DEFAULT_LAYER, merge_attributes
+from wallfacer.graph.attributes import merge_attributes, resolve_owners
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -31,6 +31,13 @@ from wallfacer.models import (
 
 _ALLOWED_NODE_LABELS: frozenset[str] = frozenset(nt.name for nt in NodeType)
 _ALLOWED_REL_TYPES: frozenset[str] = frozenset(rt.value for rt in RelationType)
+_T = TypeVar("_T")
+
+
+def _scoped_id(project_id: str, entity_id: str) -> str:
+    """Return a collision-free composite Neo4j key across arbitrary ``project_id`` strings."""
+    safe_project = project_id.replace("%", "%25").replace(":", "%3A")
+    return f"{safe_project}:{entity_id}"
 
 
 def _evidence_to_dict(item: Evidence) -> dict[str, Any]:
@@ -371,10 +378,20 @@ class Neo4jGraphStore:
 
     def _run(self, query: str, **params: Any) -> list[dict[str, Any]]:
         with self._driver.session(database=self._database) as session:
-            result = session.run(query, parameters=params)
-            if hasattr(result, "data"):
-                return list(result.data())
-            return [dict(row) for row in result]
+            return self._run_on(session, query, **params)
+
+    @staticmethod
+    def _run_on(runner: Any, query: str, **params: Any) -> list[dict[str, Any]]:
+        result = runner.run(query, parameters=params)
+        if hasattr(result, "data"):
+            return list(result.data())
+        return [dict(row) for row in result]
+
+    def _execute_write(self, fn: Callable[[Any], _T]) -> _T:
+        with self._driver.session(database=self._database) as session:
+            if hasattr(session, "execute_write"):
+                return cast(_T, session.execute_write(fn))
+            return fn(session)
 
     def ensure_constraints(self) -> None:
         """Create Neo4j 5 Community uniqueness constraints and composite lookup indexes."""
@@ -395,16 +412,25 @@ class Neo4jGraphStore:
             "FOR (c:AttackChain) ON (c.project_id, c.chain_id)"
         )
 
-    def _load_existing_nodes(self, scoped_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+    def _load_existing_nodes(
+        self,
+        scoped_ids: Sequence[str],
+        *,
+        tx: Any | None = None,
+    ) -> dict[str, dict[str, Any]]:
         """Load the persisted attribute, owner, and evidence payloads for the given nodes."""
         if not scoped_ids:
             return {}
-        rows = self._run(
+        query = (
             "UNWIND $scoped_ids AS sid "
             "MATCH (n:SecurityNode {scoped_id: sid}) "
             "RETURN n.scoped_id AS scoped_id, n.attributes_json AS attributes_json, "
-            "n.attr_owners_json AS attr_owners_json, n.evidence_json AS evidence_json",
-            scoped_ids=list(scoped_ids),
+            "n.attr_owners_json AS attr_owners_json, n.evidence_json AS evidence_json"
+        )
+        rows = (
+            self._run_on(tx, query, scoped_ids=list(scoped_ids))
+            if tx is not None
+            else self._run(query, scoped_ids=list(scoped_ids))
         )
         existing: dict[str, dict[str, Any]] = {}
         for row in rows:
@@ -423,9 +449,7 @@ class Neo4jGraphStore:
         """Merge an incoming node with its persisted counterpart, respecting ownership."""
         if existing is None:
             attributes = dict(node.attributes)
-            owners = dict(node.attr_owners)
-            for key in attributes:
-                owners.setdefault(key, DEFAULT_LAYER)
+            owners = resolve_owners(attributes, node.attr_owners)
             evidence = [_evidence_to_dict(item) for item in node.evidence]
             return attributes, owners, evidence
         attributes, owners = merge_attributes(
@@ -465,9 +489,7 @@ class Neo4jGraphStore:
         and node-level evidence accumulates instead of being replaced.
         """
         label = _validate_node_label(node.node_type)
-        scoped_id = f"{node.project_id}:{node.node_id}"
-        existing = self._load_existing_nodes([scoped_id]).get(scoped_id)
-        attributes, owners, evidence = self._merge_node_payloads(node, existing)
+        scoped_id = _scoped_id(node.project_id, node.node_id)
         query = (
             "MERGE (n:SecurityNode {scoped_id: $scoped_id}) "
             f"SET n:{label}, n.project_id = $project_id, n.node_id = $node_id, "
@@ -475,65 +497,76 @@ class Neo4jGraphStore:
             "n.attributes_json = $attributes_json, n.attr_owners_json = $attr_owners_json, "
             "n.evidence_json = $evidence_json"
         )
-        self._run(
-            query,
-            scoped_id=scoped_id,
-            project_id=node.project_id,
-            node_id=node.node_id,
-            name=node.name,
-            node_type=node.node_type.value,
-            layer=node.layer.value,
-            attributes_json=json.dumps(attributes, ensure_ascii=False),
-            attr_owners_json=json.dumps(owners, ensure_ascii=False),
-            evidence_json=json.dumps(evidence, ensure_ascii=False),
-        )
+
+        def _tx(tx: Any) -> None:
+            existing = self._load_existing_nodes([scoped_id], tx=tx).get(scoped_id)
+            attributes, owners, evidence = self._merge_node_payloads(node, existing)
+            self._run_on(
+                tx,
+                query,
+                scoped_id=scoped_id,
+                project_id=node.project_id,
+                node_id=node.node_id,
+                name=node.name,
+                node_type=node.node_type.value,
+                layer=node.layer.value,
+                attributes_json=json.dumps(attributes, ensure_ascii=False),
+                attr_owners_json=json.dumps(owners, ensure_ascii=False),
+                evidence_json=json.dumps(evidence, ensure_ascii=False),
+            )
+
+        self._execute_write(_tx)
 
     def upsert_nodes_batch(self, nodes: Sequence[SecurityNode]) -> int:
         """Bulk-upsert security nodes grouped by label using parameterized ``UNWIND``."""
         if not nodes:
             return 0
-        scoped_ids = [f"{node.project_id}:{node.node_id}" for node in nodes]
-        existing_nodes = self._load_existing_nodes(scoped_ids)
-        grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for node in nodes:
-            label = _validate_node_label(node.node_type)
-            scoped_id = f"{node.project_id}:{node.node_id}"
-            attributes, owners, evidence = self._merge_node_payloads(
-                node, existing_nodes.get(scoped_id)
-            )
-            existing_nodes[scoped_id] = {
-                "attributes": attributes,
-                "attr_owners": owners,
-                "evidence": evidence,
-            }
-            grouped[label].append(
-                {
-                    "scoped_id": scoped_id,
-                    "project_id": node.project_id,
-                    "node_id": node.node_id,
-                    "name": node.name,
-                    "node_type": node.node_type.value,
-                    "layer": node.layer.value,
-                    "attributes_json": json.dumps(attributes, ensure_ascii=False),
-                    "attr_owners_json": json.dumps(owners, ensure_ascii=False),
-                    "evidence_json": json.dumps(evidence, ensure_ascii=False),
+        scoped_ids = [_scoped_id(node.project_id, node.node_id) for node in nodes]
+
+        def _tx(tx: Any) -> None:
+            existing_nodes = self._load_existing_nodes(scoped_ids, tx=tx)
+            grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            for node in nodes:
+                label = _validate_node_label(node.node_type)
+                scoped_id = _scoped_id(node.project_id, node.node_id)
+                attributes, owners, evidence = self._merge_node_payloads(
+                    node, existing_nodes.get(scoped_id)
+                )
+                existing_nodes[scoped_id] = {
+                    "attributes": attributes,
+                    "attr_owners": owners,
+                    "evidence": evidence,
                 }
-            )
-        for label, rows in grouped.items():
-            query = (
-                "UNWIND $rows AS row "
-                "MERGE (n:SecurityNode {scoped_id: row.scoped_id}) "
-                f"SET n:{label}, "
-                "n.project_id = row.project_id, "
-                "n.node_id = row.node_id, "
-                "n.name = row.name, "
-                "n.node_type = row.node_type, "
-                "n.layer = row.layer, "
-                "n.attributes_json = row.attributes_json, "
-                "n.attr_owners_json = row.attr_owners_json, "
-                "n.evidence_json = row.evidence_json"
-            )
-            self._run(query, rows=rows)
+                grouped[label].append(
+                    {
+                        "scoped_id": scoped_id,
+                        "project_id": node.project_id,
+                        "node_id": node.node_id,
+                        "name": node.name,
+                        "node_type": node.node_type.value,
+                        "layer": node.layer.value,
+                        "attributes_json": json.dumps(attributes, ensure_ascii=False),
+                        "attr_owners_json": json.dumps(owners, ensure_ascii=False),
+                        "evidence_json": json.dumps(evidence, ensure_ascii=False),
+                    }
+                )
+            for label, rows in grouped.items():
+                query = (
+                    "UNWIND $rows AS row "
+                    "MERGE (n:SecurityNode {scoped_id: row.scoped_id}) "
+                    f"SET n:{label}, "
+                    "n.project_id = row.project_id, "
+                    "n.node_id = row.node_id, "
+                    "n.name = row.name, "
+                    "n.node_type = row.node_type, "
+                    "n.layer = row.layer, "
+                    "n.attributes_json = row.attributes_json, "
+                    "n.attr_owners_json = row.attr_owners_json, "
+                    "n.evidence_json = row.evidence_json"
+                )
+                self._run_on(tx, query, rows=rows)
+
+        self._execute_write(_tx)
         return len(nodes)
 
     def upsert_edge(self, edge: SecurityEdge) -> None:
@@ -572,17 +605,21 @@ class Neo4jGraphStore:
                     "evidence_json": _serialize_evidences(edge.evidence),
                 }
             )
-        for rel_type, rows in grouped.items():
-            query = (
-                "UNWIND $rows AS row "
-                "MATCH (a:SecurityNode {project_id: row.project_id, node_id: row.source_id}), "
-                "(b:SecurityNode {project_id: row.project_id, node_id: row.target_id}) "
-                f"MERGE (a)-[r:{rel_type} {{project_id: row.project_id}}]->(b) "
-                "SET r.origin = row.origin, "
-                "r.confidence = row.confidence, "
-                "r.evidence_json = row.evidence_json"
-            )
-            self._run(query, rows=rows)
+
+        def _tx(tx: Any) -> None:
+            for rel_type, rows in grouped.items():
+                query = (
+                    "UNWIND $rows AS row "
+                    "MATCH (a:SecurityNode {project_id: row.project_id, node_id: row.source_id}), "
+                    "(b:SecurityNode {project_id: row.project_id, node_id: row.target_id}) "
+                    f"MERGE (a)-[r:{rel_type} {{project_id: row.project_id}}]->(b) "
+                    "SET r.origin = row.origin, "
+                    "r.confidence = row.confidence, "
+                    "r.evidence_json = row.evidence_json"
+                )
+                self._run_on(tx, query, rows=rows)
+
+        self._execute_write(_tx)
         return len(edges)
 
     def get_node(self, node_id: str, project_id: str = "default") -> SecurityNode | None:
@@ -713,8 +750,8 @@ class Neo4jGraphStore:
 
     def save_chain(self, chain: AttackChain) -> None:
         """Persist or update an attack chain within ``chain.project_id``."""
-        scoped_id = f"{chain.project_id}:{chain.chain_id}"
-        target_scoped_id = f"{chain.project_id}:{chain.target_node_id}"
+        scoped_id = _scoped_id(chain.project_id, chain.chain_id)
+        target_scoped_id = _scoped_id(chain.project_id, chain.target_node_id)
         self._run(
             "MERGE (c:AttackChain {scoped_id: $scoped_id}) "
             "SET c.project_id = $project_id, c.chain_id = $chain_id, "

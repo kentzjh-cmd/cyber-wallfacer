@@ -304,17 +304,36 @@ def _module_enabled(config: dict[str, Any], name: str) -> bool:
 
 
 def _enforcing_active_response(config: dict[str, Any]) -> bool:
-    """Return whether the agent is allowed to enforce active response.
+    """Return whether the agent is allowed to enforce an active-response block.
 
-    The agent side (``com`` component) exposes the execd ``<active-response>``
-    block. ``<disabled>no</disabled>`` means the agent may run blocking
-    commands such as ``firewall-drop``; ``<disabled>yes</disabled> means the
-    agent only reports and the manager enforces.
+    The agent side (``com`` component) exposes execd ``<active-response>``
+    entries. An entry must be enabled (``disabled`` is ``no``/``false``/``0``)
+    and, when a ``command``/``commands`` field is present, at least one
+    configured command must belong to :data:`ENFORCING_AR_COMMANDS`.
     """
     section = config.get("active-response")
-    if not isinstance(section, dict):
+    if isinstance(section, dict):
+        entries = [section]
+    elif isinstance(section, list):
+        entries = [item for item in section if isinstance(item, dict)]
+    else:
         return False
-    return str(section.get("disabled", "yes")).lower() in {"no", "false", "0"}
+
+    for entry in entries:
+        if str(entry.get("disabled", "yes")).strip().lower() not in {"no", "false", "0"}:
+            continue
+        raw_cmds = entry.get("command") if "command" in entry else entry.get("commands")
+        if raw_cmds is None:
+            return True
+        if isinstance(raw_cmds, str):
+            cmd_list = [part.strip().lower() for part in raw_cmds.split(",") if part.strip()]
+        elif isinstance(raw_cmds, (list, tuple, set)):
+            cmd_list = [str(item).strip().lower() for item in raw_cmds if str(item).strip()]
+        else:
+            cmd_list = []
+        if any(cmd in ENFORCING_AR_COMMANDS for cmd in cmd_list):
+            return True
+    return False
 
 
 def _covered_tactics(config: dict[str, Any], rule_ids: list[str]) -> list[str]:
@@ -355,6 +374,8 @@ class WazuhSnapshotExporter:
         enabled_rules = self.client.enabled_rules()
         policies: dict[str, dict[str, Any]] = {}
         agents: list[dict[str, Any]] = []
+        parsed_agents: list[tuple[dict[str, Any], str, bool, list[str]]] = []
+        group_modes: dict[str, set[bool]] = {}
 
         for raw in agents_raw:
             agent_id = str(raw.get("id", ""))
@@ -372,43 +393,53 @@ class WazuhSnapshotExporter:
             tactics = _covered_tactics(config, enabled_rules)
             enforcing = _enforcing_active_response(config)
 
-            policy_id = f"edr-wazuh-{group}"
+            group_modes.setdefault(group, set()).add(enforcing)
+            agent_record: dict[str, Any] = {
+                "agent_id": f"wazuh-agent-{agent_id}",
+                "name": name,
+                "agent_status": status,
+                "host": str(raw.get("ip") or ""),
+                "service": group,
+                "cluster": str(raw.get("node_name") or ""),
+                "version": str(raw.get("version") or ""),
+                "policy_id": f"edr-wazuh-{group}",
+                "policy_mode": "block" if enforcing else "detect_only",
+                "wazuh_agent_id": agent_id,
+                "wazuh_status": str(raw.get("status") or ""),
+                "wazuh_status_code": raw.get("status_code"),
+                "covered_tactics": tactics,
+                "active_response_enforcing": enforcing,
+                "last_keep_alive": str(raw.get("lastKeepAlive") or ""),
+                "enabled_rule_count": len(enabled_rules),
+            }
+            parsed_agents.append((agent_record, group, enforcing, tactics))
+
+        for agent_record, group, enforcing, tactics in parsed_agents:
+            mixed_group = len(group_modes.get(group, set())) > 1
+            if mixed_group and not enforcing:
+                policy_id = f"edr-wazuh-{group}:detect_only"
+                policy_mode = "detect_only"
+                policy_name = f"Wazuh detect-only policy for group {group}"
+            else:
+                policy_id = f"edr-wazuh-{group}"
+                policy_mode = "block" if enforcing else "detect_only"
+                policy_name = f"Wazuh policy for group {group}"
+
+            agent_record["policy_id"] = policy_id
             policy = policies.get(policy_id)
             if policy is None:
                 policy = {
                     "policy_id": policy_id,
-                    "name": f"Wazuh policy for group {group}",
-                    "policy_mode": "detect_only",
+                    "name": policy_name,
+                    "policy_mode": policy_mode,
                     "covered_tactics": [],
                     "provider": "wazuh",
                 }
                 policies[policy_id] = policy
-            if enforcing and policy["policy_mode"] != "block":
-                policy["policy_mode"] = "block"
             for tactic in tactics:
                 if tactic not in policy["covered_tactics"]:
                     policy["covered_tactics"].append(tactic)
-
-            agents.append(
-                {
-                    "agent_id": f"wazuh-agent-{agent_id}",
-                    "name": name,
-                    "agent_status": status,
-                    "host": str(raw.get("ip") or ""),
-                    "service": group,
-                    "cluster": str(raw.get("node_name") or ""),
-                    "version": str(raw.get("version") or ""),
-                    "policy_id": policy_id,
-                    "policy_mode": "block" if enforcing else "detect_only",
-                    "wazuh_agent_id": agent_id,
-                    "wazuh_status": str(raw.get("status") or ""),
-                    "wazuh_status_code": raw.get("status_code"),
-                    "covered_tactics": tactics,
-                    "active_response_enforcing": enforcing,
-                    "last_keep_alive": str(raw.get("lastKeepAlive") or ""),
-                    "enabled_rule_count": len(enabled_rules),
-                }
-            )
+            agents.append(agent_record)
 
         for policy in policies.values():
             policy["covered_tactics"] = sorted(policy["covered_tactics"])

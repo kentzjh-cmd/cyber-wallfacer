@@ -518,7 +518,20 @@ def _rule_ingress_upstream_traffic(ctx: AlignmentContext) -> list[AlignmentMatch
     return matches
 
 
-def _binding_matches_code(node: SecurityNode, binding: DeploymentBinding) -> bool:
+def _node_matches_scope(node: SecurityNode, b_scope: str) -> bool:
+    if not b_scope:
+        return True
+    node_scope = str(node.attributes.get("network_scope") or "").strip().lower()
+    return not node_scope or node_scope == b_scope
+
+
+def _binding_matches_code(
+    node: SecurityNode,
+    binding: DeploymentBinding,
+    b_scope: str = "",
+) -> bool:
+    if not _node_matches_scope(node, b_scope):
+        return False
     if not (binding.service or binding.repo_path):
         return False
     if binding.service:
@@ -530,7 +543,13 @@ def _binding_matches_code(node: SecurityNode, binding: DeploymentBinding) -> boo
     return True
 
 
-def _binding_matches_container(ctr: SecurityNode, binding: DeploymentBinding) -> bool:
+def _binding_matches_container(
+    ctr: SecurityNode,
+    binding: DeploymentBinding,
+    b_scope: str = "",
+) -> bool:
+    if not _node_matches_scope(ctr, b_scope):
+        return False
     if ctr.node_id in binding.container_ids:
         return True
     if binding.image and str(ctr.attributes.get("image") or "") == binding.image:
@@ -548,8 +567,7 @@ def _binding_matches_container(ctr: SecurityNode, binding: DeploymentBinding) ->
 
 
 def _binding_matches_host(host: SecurityNode, binding: DeploymentBinding, b_scope: str) -> bool:
-    host_scope = str(host.attributes.get("network_scope") or "").strip().lower()
-    if b_scope and host_scope and host_scope != b_scope:
+    if not _node_matches_scope(host, b_scope):
         return False
     if host.node_id in binding.host_ids or host.name in binding.host_ids:
         return True
@@ -588,12 +606,13 @@ def _resolve_binding_proxy_matches(
     proxy_key = binding.proxy_host.strip().lower()
     matches: list[AlignmentMatch] = []
     for host in all_hosts:
-        host_scope = str(host.attributes.get("network_scope") or "").strip().lower()
-        if b_scope and host_scope and host_scope != b_scope:
+        if not _node_matches_scope(host, b_scope):
             continue
         if proxy_key not in ({host.node_id.lower(), host.name.lower()} | _node_ips(host)):
             continue
         for ing in matched_ingresses:
+            if not _network_scopes_compatible(ing, host):
+                continue
             matches.append(
                 _binding_match(
                     ing,
@@ -604,7 +623,7 @@ def _resolve_binding_proxy_matches(
                 )
             )
             for tgt_host in matched_hosts:
-                if tgt_host.node_id != host.node_id:
+                if tgt_host.node_id != host.node_id and _network_scopes_compatible(ing, tgt_host):
                     matches.append(
                         _binding_match(
                             ing,
@@ -630,6 +649,8 @@ def _resolve_binding_workload_matches(
         targets = matched_ctrs if matched_ctrs else matched_hosts
         target_kind = "container" if matched_ctrs else "host"
         for tgt in targets:
+            if not _network_scopes_compatible(cn, tgt):
+                continue
             matches.append(
                 _binding_match(
                     cn,
@@ -641,6 +662,8 @@ def _resolve_binding_workload_matches(
             )
     for ctr in matched_ctrs:
         for host in matched_hosts:
+            if not _network_scopes_compatible(ctr, host):
+                continue
             matches.append(
                 _binding_match(
                     ctr,
@@ -652,7 +675,7 @@ def _resolve_binding_workload_matches(
             )
     for ing in matched_ingresses:
         for ep in matched_code:
-            if ep.node_type == NodeType.CODE_ENDPOINT:
+            if ep.node_type == NodeType.CODE_ENDPOINT and _network_scopes_compatible(ing, ep):
                 matches.append(
                     _binding_match(
                         ing,
@@ -669,12 +692,17 @@ def _resolve_binding_iam_matches(
     ctx: AlignmentContext,
     binding: DeploymentBinding,
     bind_loc: str,
+    b_scope: str,
     runtimes: Sequence[SecurityNode],
 ) -> list[AlignmentMatch]:
     if not binding.iam_role_id:
         return []
     iam_node = ctx.nodes_by_id.get(binding.iam_role_id)
-    if iam_node is None or iam_node.node_type != NodeType.IAM_ROLE:
+    if (
+        iam_node is None
+        or iam_node.node_type != NodeType.IAM_ROLE
+        or not _node_matches_scope(iam_node, b_scope)
+    ):
         return []
     return [
         _binding_match(
@@ -685,6 +713,7 @@ def _resolve_binding_iam_matches(
             bind_loc,
         )
         for runtime in runtimes
+        if _network_scopes_compatible(runtime, iam_node)
     ]
 
 
@@ -697,11 +726,17 @@ def _resolve_single_binding(
     all_code = ctx.nodes(NodeType.CODE_ENDPOINT, NodeType.CODE_SINK)
     all_hosts = ctx.nodes(NodeType.HOST)
 
-    matched_code = [cn for cn in all_code if _binding_matches_code(cn, binding)]
-    matched_ctrs = [ctr for ctr in ctx.nodes(NodeType.CONTAINER) if _binding_matches_container(ctr, binding)]
+    matched_code = [cn for cn in all_code if _binding_matches_code(cn, binding, b_scope)]
+    matched_ctrs = [
+        ctr
+        for ctr in ctx.nodes(NodeType.CONTAINER)
+        if _binding_matches_container(ctr, binding, b_scope)
+    ]
     matched_hosts = [host for host in all_hosts if _binding_matches_host(host, binding, b_scope)]
     matched_ingresses = [
-        ing for ing in ctx.nodes(NodeType.INGRESS_ROUTE) if ing.node_id in binding.ingress_ids
+        ing
+        for ing in ctx.nodes(NodeType.INGRESS_ROUTE)
+        if ing.node_id in binding.ingress_ids and _node_matches_scope(ing, b_scope)
     ]
 
     matches = _resolve_binding_workload_matches(
@@ -713,7 +748,7 @@ def _resolve_single_binding(
         )
     )
     matches.extend(
-        _resolve_binding_iam_matches(ctx, binding, bind_loc, [*matched_ctrs, *matched_hosts])
+        _resolve_binding_iam_matches(ctx, binding, bind_loc, b_scope, [*matched_ctrs, *matched_hosts])
     )
     return matches
 

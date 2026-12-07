@@ -3,6 +3,14 @@
 from __future__ import annotations
 
 from wallfacer.agentcore import enforce_verdict_evidence
+from wallfacer.deduction.policies import (
+    PASSING_BASELINE_STATUSES,
+    WAF_MODE_PRECEDENCE,
+    collect_waf_policies,
+    evaluate_edr_posture,
+    normalize_waf_mode,
+    waf_rule_matches_vuln,
+)
 from wallfacer.graph import GraphStore
 from wallfacer.graph.attributes import is_active_sink
 from wallfacer.models import (
@@ -55,23 +63,6 @@ def _assess_impact(blast_nodes: list[SecurityNode]) -> tuple[ImpactLevel, list[s
         return ImpactLevel.MEDIUM, []
 
     return ImpactLevel.LOW, []
-
-
-def _rule_matches_vuln(rule: SecurityNode, vuln_type: str) -> bool:
-    vt = vuln_type.lower()
-    tags = " ".join(str(t) for t in rule.attributes.get("tags", [])).lower()
-    msg = str(rule.attributes.get("msg", "")).lower()
-    op = str(rule.attributes.get("operator", "")).lower()
-    haystack = f"{tags} {msg} {op}"
-    if "sqli" in vt or "sql" in vt:
-        return "sql" in haystack or "sqli" in haystack
-    if "ssrf" in vt:
-        return "ssrf" in haystack or "169.254" in haystack
-    if "cmd" in vt or "command" in vt:
-        return "rce" in haystack or "command" in haystack or "exec" in haystack
-    if "traversal" in vt or "path" in vt:
-        return "lfi" in haystack or "traversal" in haystack or ".." in haystack
-    return vt in haystack
 
 
 class WallbreakerDeductionEngine:
@@ -291,30 +282,35 @@ class WallbreakerDeductionEngine:
                 ],
             )
 
-        for agent in agents:
-            status = str(agent.attributes.get("agent_status", "online")).lower()
-            if status != "online":
-                continue
-            for edge in store.outgoing(agent.node_id, project_id=project_id):
-                if _edge_rel_name(edge.relation) != RelationType.DETECTED_BY.value:
-                    continue
-                pol = store.get_node(edge.target_id, project_id=project_id)
-                if pol is not None and str(pol.attributes.get("policy_mode", "")).lower() == "block":
-                    return ControlGate(
-                        gate_id="gate-p1-edr",
-                        layer=ControlLayer.EDR,
-                        stage=KillChainStage.EDR_EVASION,
-                        node_id=pol.node_id,
-                        description=f"Online EDR agent {agent.node_id} enforces block policy {pol.node_id}",
-                        verdict=GateVerdict.BLOCKED,
-                        evidences=[
-                            Evidence(
-                                source="edr-snapshot",
-                                location=pol.node_id,
-                                summary=f"agent_status={status}, policy_mode=block",
-                            )
-                        ],
+        posture = evaluate_edr_posture(
+            store,
+            project_id,
+            agents,
+            min_confidence=self.min_confidence,
+        )
+        if (
+            posture.enforcement_mode == "block"
+            and posture.blocking_agent is not None
+            and posture.blocking_policy is not None
+        ):
+            agent = posture.blocking_agent
+            pol = posture.blocking_policy
+            status = str(agent.attributes.get("agent_status", "online")).strip().lower()
+            return ControlGate(
+                gate_id="gate-p1-edr",
+                layer=ControlLayer.EDR,
+                stage=KillChainStage.EDR_EVASION,
+                node_id=pol.node_id,
+                description=f"Online EDR agent {agent.node_id} enforces block policy {pol.node_id}",
+                verdict=GateVerdict.BLOCKED,
+                evidences=[
+                    Evidence(
+                        source="edr-snapshot",
+                        location=pol.node_id,
+                        summary=f"agent_status={status}, policy_mode=block",
                     )
+                ],
+            )
 
         first_agent = agents[0]
         return ControlGate(
@@ -322,7 +318,7 @@ class WallbreakerDeductionEngine:
             layer=ControlLayer.EDR,
             stage=KillChainStage.EDR_EVASION,
             node_id=first_agent.node_id,
-            description=f"EDR agent {first_agent.node_id} is non-blocking (detect_only/offline)",
+            description=f"EDR agent {first_agent.node_id} is non-blocking ({posture.enforcement_mode})",
             verdict=GateVerdict.BYPASSED,
             evidences=[
                 Evidence(
@@ -380,11 +376,13 @@ class WallbreakerDeductionEngine:
 
         baselines = [n for n in blast_nodes if n.node_type == NodeType.BASELINE_CONTROL]
         any_privileged = any(bool(rt.attributes.get("privileged")) for rt in runtimes)
-        any_failed = any(
-            str(b.attributes.get("status", "")).lower() in ("failed", "fail", "open")
+        non_passing_ids = [
+            b.node_id
             for b in baselines
-        )
-        all_hardened = bool(baselines) and not any_failed and not any_privileged
+            if str(b.attributes.get("status", "")).strip().lower()
+            not in PASSING_BASELINE_STATUSES
+        ]
+        all_hardened = bool(baselines) and not non_passing_ids and not any_privileged
 
         if all_hardened:
             priv_gate = ControlGate(
@@ -403,19 +401,14 @@ class WallbreakerDeductionEngine:
                 ],
             )
         else:
-            failed_ids = [
-                b.node_id
-                for b in baselines
-                if str(b.attributes.get("status", "")).lower() in ("failed", "fail", "open")
-            ]
             priv_gate = ControlGate(
                 gate_id="gate-p2-priv-esc",
                 layer=ControlLayer.HOST,
                 stage=KillChainStage.PRIVILEGE_ESCALATION,
-                node_id=failed_ids[0] if failed_ids else None,
+                node_id=non_passing_ids[0] if non_passing_ids else None,
                 description=(
-                    f"Baseline privilege escalation gaps detected: {failed_ids}"
-                    if failed_ids or any_privileged
+                    f"Baseline privilege escalation gaps detected: {non_passing_ids}"
+                    if non_passing_ids or any_privileged
                     else "No hardened baseline controls verified on target workload"
                 ),
                 verdict=GateVerdict.BYPASSED,
@@ -423,7 +416,7 @@ class WallbreakerDeductionEngine:
                     Evidence(
                         source="baseline-snapshot",
                         location=f"project:{project_id}/{anchor_node_id}",
-                        summary=f"failed_controls={failed_ids}, privileged={any_privileged}",
+                        summary=f"non_passing_controls={non_passing_ids}, privileged={any_privileged}",
                     )
                 ],
             )
@@ -440,7 +433,12 @@ class WallbreakerDeductionEngine:
     ) -> tuple[list[ControlGate], ExploitHypothesis]:
         nodes = [store.get_node(nid, project_id=project_id) for nid in path]
         valid_nodes = [n for n in nodes if n is not None]
-        endpoint = next((n for n in valid_nodes if n.node_type == NodeType.CODE_ENDPOINT), anchor)
+        endpoint_node = next(
+            (n for n in reversed(valid_nodes) if n.node_type == NodeType.CODE_ENDPOINT),
+            None,
+        )
+        endpoint = endpoint_node if endpoint_node is not None else anchor
+        ingress_nodes = [n for n in valid_nodes if n.node_type == NodeType.INGRESS_ROUTE]
         entry_path = str(endpoint.attributes.get("path") or endpoint.name)
         vuln_type = str(anchor.attributes.get("vuln_type") or "SQLi")
 
@@ -450,7 +448,8 @@ class WallbreakerDeductionEngine:
             for n in valid_nodes
             if n.node_type == NodeType.CODE_ENDPOINT
             for edge in store.outgoing(n.node_id, project_id=project_id)
-            if _edge_rel_name(edge.relation) == RelationType.GUARDED_BY_AUTH.value
+            if edge.confidence >= self.min_confidence
+            and _edge_rel_name(edge.relation) == RelationType.GUARDED_BY_AUTH.value
         ]
         enforced_auth = False
         for edge in auth_edges:
@@ -479,9 +478,16 @@ class WallbreakerDeductionEngine:
             ],
         )
 
-        # P3-B: WAF Bypass Gate (static analysis only -> PARTIAL when rules exist, BYPASSED when absent/detect_only)
-        waf_policy = next((n for n in valid_nodes if n.node_type == NodeType.WAF_POLICY), None)
-        if waf_policy is None:
+        # P3-B: WAF Bypass Gate (on-path or side-attached PROTECTED_BY; PARTIAL when rules match, BYPASSED when absent/non-blocking)
+        waf_policies = collect_waf_policies(
+            store,
+            project_id,
+            valid_nodes,
+            ingress_nodes,
+            endpoint_node,
+            min_confidence=self.min_confidence,
+        )
+        if not waf_policies:
             waf_gate = ControlGate(
                 gate_id="gate-p3-waf",
                 layer=ControlLayer.WAF,
@@ -498,49 +504,68 @@ class WallbreakerDeductionEngine:
                 ],
             )
         else:
-            mode = str(waf_policy.attributes.get("mode", "detection_only")).lower()
-            if mode != "block":
+            blocking_policies = [
+                pol
+                for pol in waf_policies
+                if normalize_waf_mode(pol.attributes.get("mode")) == "block"
+            ]
+            if not blocking_policies:
+                top_policy = max(
+                    waf_policies,
+                    key=lambda p: (
+                        WAF_MODE_PRECEDENCE[normalize_waf_mode(p.attributes.get("mode"))],
+                        p.node_id,
+                    ),
+                )
+                raw_mode = str(top_policy.attributes.get("mode", "detection_only")).lower()
+                norm_mode = normalize_waf_mode(top_policy.attributes.get("mode"))
                 waf_gate = ControlGate(
                     gate_id="gate-p3-waf",
                     layer=ControlLayer.WAF,
                     stage=KillChainStage.WAF_BYPASS,
-                    node_id=waf_policy.node_id,
-                    description=f"WAF policy {waf_policy.node_id} is in {mode!r} mode",
+                    node_id=top_policy.node_id,
+                    description=f"WAF policy {top_policy.node_id} is in {raw_mode!r} mode",
                     verdict=GateVerdict.BYPASSED,
                     verification_level=VerificationLevel.STATIC_ANALYSIS,
                     evidences=[
                         Evidence(
                             source="waf-policy",
-                            location=waf_policy.node_id,
-                            summary=f"SecRuleEngine/mode={mode} does not block payloads",
+                            location=top_policy.node_id,
+                            summary=f"SecRuleEngine/mode={norm_mode} (raw={raw_mode}) does not block payloads",
                         )
                     ],
                 )
             else:
-                rules = [
-                    store.get_node(edge.target_id, project_id=project_id)
-                    for edge in store.outgoing(waf_policy.node_id, project_id=project_id)
-                    if _edge_rel_name(edge.relation) == RelationType.HAS_RULE.value
-                ]
+                rules_by_id: dict[str, SecurityNode] = {}
+                for pol in blocking_policies:
+                    for edge in store.outgoing(pol.node_id, project_id=project_id):
+                        if edge.confidence < self.min_confidence:
+                            continue
+                        if _edge_rel_name(edge.relation) != RelationType.HAS_RULE.value:
+                            continue
+                        rule_node = store.get_node(edge.target_id, project_id=project_id)
+                        if rule_node is not None:
+                            rules_by_id[rule_node.node_id] = rule_node
                 matching_rules = [
                     rule
-                    for rule in rules
-                    if rule is not None and _rule_matches_vuln(rule, vuln_type)
+                    for rule in (rules_by_id[nid] for nid in sorted(rules_by_id))
+                    if waf_rule_matches_vuln(rule, vuln_type)
                 ]
+                primary_policy = blocking_policies[0]
                 matched_ids = [str(r.attributes.get("rule_id", r.node_id)) for r in matching_rules]
                 if not matching_rules:
                     waf_gate = ControlGate(
                         gate_id="gate-p3-waf",
                         layer=ControlLayer.WAF,
                         stage=KillChainStage.WAF_BYPASS,
-                        node_id=waf_policy.node_id,
-                        description=f"WAF {waf_policy.node_id} has no rule covering {vuln_type}",
+                        node_id=primary_policy.node_id,
+                        description=f"WAF {primary_policy.node_id} has no rule covering {vuln_type}",
                         verdict=GateVerdict.BYPASSED,
                         verification_level=VerificationLevel.STATIC_ANALYSIS,
                         evidences=[
                             Evidence(
                                 source="waf-secrule",
-                                location=waf_policy.node_id,
+                                location=primary_policy.node_id,
                                 summary=f"0 matching WAF rules for vuln_type={vuln_type}",
                             )
                         ],
@@ -550,9 +575,9 @@ class WallbreakerDeductionEngine:
                         gate_id="gate-p3-waf",
                         layer=ControlLayer.WAF,
                         stage=KillChainStage.WAF_BYPASS,
-                        node_id=waf_policy.node_id,
+                        node_id=primary_policy.node_id,
                         description=(
-                            f"WAF {waf_policy.node_id} has candidate rules {matched_ids} "
+                            f"WAF {primary_policy.node_id} has candidate rules {matched_ids} "
                             "but requires dual-container sandbox replay for parser-differential verification"
                         ),
                         verdict=GateVerdict.PARTIAL,
@@ -560,7 +585,7 @@ class WallbreakerDeductionEngine:
                         evidences=[
                             Evidence(
                                 source="waf-secrule",
-                                location=waf_policy.node_id,
+                                location=primary_policy.node_id,
                                 summary=f"Matched candidate rules {matched_ids} for {vuln_type}; sandbox replay pending",
                             )
                         ],

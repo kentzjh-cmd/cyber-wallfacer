@@ -17,6 +17,10 @@ class ToolInputError(AgentGuardrailError):
     """Recoverable tool argument or lookup error returned to the LLM for self-correction."""
 
 
+class LLMClientError(AgentGuardrailError):
+    """Raised when an LLM transport, timeout, HTTP, or response-decoding failure occurs."""
+
+
 @dataclass(frozen=True, slots=True)
 class AgentBudget:
     """Execution bounds preventing runaway token or tool-call loops."""
@@ -220,6 +224,7 @@ __all__ = [
     "InspectConfigSectionTool",
     "InspectWafRulesTool",
     "LLMClient",
+    "LLMClientError",
     "ListWorkspaceFilesTool",
     "OpenAICompatibleClient",
     "QueryGraphTool",
