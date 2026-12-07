@@ -1085,7 +1085,7 @@ class RecordCodeFindingTool:
                 for n in self._store.list_nodes(project_id=self._project_id)
                 if n.node_type == NodeType.CODE_SINK
                 and _paths_match(str(n.attributes.get("file", "")), rel_path)
-                and int(n.attributes.get("line", 0)) == start_line
+                and int(n.attributes.get("line") or 0) == start_line
             ),
             None,
         )
@@ -1329,6 +1329,15 @@ class ReviewAstFindingTool:
                 "before calling review_ast_finding; a search_code hit does not count as reading "
                 "that line."
             )
+        default_conf = 0.1 if verdict == "false_positive" else 0.95
+        raw_conf = args.get("confidence", default_conf)
+        try:
+            target_conf = float(default_conf if raw_conf is None else raw_conf)
+        except (TypeError, ValueError) as exc:
+            raise ToolInputError(f"confidence must be a number, got {raw_conf!r}.") from exc
+        if not (0.0 <= target_conf <= 1.0):
+            raise ToolInputError(f"confidence must be between 0.0 and 1.0, got {target_conf!r}.")
+
         evidence_refs, ref_evidences = verify_evidence_refs(
             args.get("evidence_refs"),
             roots=self._roots,
@@ -1379,16 +1388,6 @@ class ReviewAstFindingTool:
                 evidence=(ev, *ref_evidences),
             )
         )
-
-        ev = Evidence(
-            source="code-audit-review",
-            location=f"{rel_path}:{start_line}",
-            summary=f"[{verdict}] {reason}",
-        )
-        default_conf = 0.1 if verdict == "false_positive" else 0.95
-        target_conf = float(args.get("confidence", default_conf))
-        if not (0.0 <= target_conf <= 1.0):
-            raise ToolInputError(f"confidence must be between 0.0 and 1.0, got {target_conf!r}.")
 
         for edge in self._store.outgoing(sink_id, project_id=self._project_id):
             if _edge_relation_name(edge) != RelationType.HAS_VULNERABILITY.value:

@@ -9,8 +9,15 @@ from wallfacer.models import (
     KillChainStage,
     ProofOfClosureResult,
     RemediationOption,
+    VulnType,
 )
 from wallfacer.sandbox import VerificationSandbox
+from wallfacer.vulns import normalize_vuln_type
+
+_VULN_MODSEC_OPERATOR: dict[str, str] = {
+    VulnType.SQLI.value: "@detectSQLi",
+    VulnType.XSS.value: "@detectXSS",
+}
 
 _COST_ORDER = {"low": 0, "medium": 1, "high": 2}
 _TIME_ORDER = {"minutes": 0, "hours": 1, "days": 2}
@@ -29,8 +36,14 @@ class MinimalCostClosurePlanner:
 
     def plan_remediations(self, chain: AttackChain) -> list[RemediationOption]:
         """Propose and rank minimal-cost remediations for open gates in ``chain``."""
-        entry_point = chain.exploit_hypothesis.entry_point if chain.exploit_hypothesis else "/"
-        by_action: dict[str, RemediationOption] = {}
+        raw_entry = chain.exploit_hypothesis.entry_point if chain.exploit_hypothesis else "/"
+        entry_point = raw_entry.replace("\r", " ").replace("\n", " ")
+        escaped_entry = entry_point.replace("\\", "\\\\").replace('"', '\\"')
+        vuln_type = normalize_vuln_type(
+            chain.exploit_hypothesis.vuln_type if chain.exploit_hypothesis else ""
+        )
+        modsec_op = _VULN_MODSEC_OPERATOR.get(vuln_type, "@rx .*")
+        by_key: dict[tuple[str, KillChainStage | None], RemediationOption] = {}
 
         for gate in chain.ordered_gates():
             if gate.verdict not in (GateVerdict.BYPASSED, GateVerdict.PARTIAL, GateVerdict.UNKNOWN):
@@ -44,9 +57,9 @@ class MinimalCostClosurePlanner:
                         action_type="waf_virtual_patch",
                         estimated_cost="low",
                         patch_preview=(
-                            f'SecRule REQUEST_URI "@beginsWith {entry_point}" '
+                            f'SecRule REQUEST_URI "@beginsWith {escaped_entry}" '
                             '"id:99001,phase:2,deny,status:403,t:urlDecodeUni,t:jsDecode,chain"\n'
-                            'SecRule ARGS "@detectSQLi" "t:none"'
+                            f'SecRule ARGS "{modsec_op}" "t:none"'
                         ),
                         target_stage=KillChainStage.WAF_BYPASS,
                         time_to_apply="minutes",
@@ -66,7 +79,7 @@ class MinimalCostClosurePlanner:
                         target_stage=KillChainStage.WAF_BYPASS,
                         time_to_apply="minutes",
                     )
-                by_action.setdefault(opt.action_type, opt)
+                by_key.setdefault((opt.action_type, opt.target_stage), opt)
 
             elif gate.stage in (KillChainStage.PERIMETER_EXPOSURE, KillChainStage.PERSISTENCE):
                 opt = RemediationOption(
@@ -82,7 +95,7 @@ class MinimalCostClosurePlanner:
                     target_stage=gate.stage,
                     time_to_apply="minutes",
                 )
-                by_action.setdefault(opt.action_type, opt)
+                by_key.setdefault((opt.action_type, opt.target_stage), opt)
 
             elif gate.stage == KillChainStage.EDR_EVASION:
                 opt = RemediationOption(
@@ -94,7 +107,7 @@ class MinimalCostClosurePlanner:
                     target_stage=KillChainStage.EDR_EVASION,
                     time_to_apply="minutes",
                 )
-                by_action.setdefault(opt.action_type, opt)
+                by_key.setdefault((opt.action_type, opt.target_stage), opt)
 
             elif gate.stage == KillChainStage.INITIAL_ACCESS:
                 opt = RemediationOption(
@@ -109,7 +122,7 @@ class MinimalCostClosurePlanner:
                     target_stage=KillChainStage.INITIAL_ACCESS,
                     time_to_apply="hours",
                 )
-                by_action.setdefault(opt.action_type, opt)
+                by_key.setdefault((opt.action_type, opt.target_stage), opt)
 
             elif gate.stage == KillChainStage.PRIVILEGE_ESCALATION:
                 opt = RemediationOption(
@@ -121,7 +134,7 @@ class MinimalCostClosurePlanner:
                     target_stage=KillChainStage.PRIVILEGE_ESCALATION,
                     time_to_apply="hours",
                 )
-                by_action.setdefault(opt.action_type, opt)
+                by_key.setdefault((opt.action_type, opt.target_stage), opt)
 
             elif gate.stage in (KillChainStage.LATERAL_MOVEMENT, KillChainStage.OBJECTIVE_IMPACT):
                 opt = RemediationOption(
@@ -133,10 +146,10 @@ class MinimalCostClosurePlanner:
                     target_stage=gate.stage,
                     time_to_apply="hours",
                 )
-                by_action.setdefault(opt.action_type, opt)
+                by_key.setdefault((opt.action_type, opt.target_stage), opt)
 
         options = sorted(
-            by_action.values(),
+            by_key.values(),
             key=lambda o: (
                 _COST_ORDER.get(o.estimated_cost, 99),
                 _TIME_ORDER.get(o.time_to_apply, 99),
@@ -155,7 +168,15 @@ class MinimalCostClosurePlanner:
     ) -> ProofOfClosureResult:
         """Verify ``remediation`` inside ``sandbox`` and mark ``chain`` CLOSED upon proof."""
         proof = sandbox.verify_closure(chain, remediation)
-        if proof.closed:
+        replay = proof.replay_result
+        verified_safe = (
+            proof.closed
+            and proof.chain_id == chain.chain_id
+            and replay is not None
+            and replay.probe_executed
+            and (replay.waf_blocked or not replay.sink_triggered)
+        )
+        if verified_safe:
             if remediation not in chain.remediations:
                 chain.remediations.append(remediation)
             chain.mark_closed(list(proof.evidences))

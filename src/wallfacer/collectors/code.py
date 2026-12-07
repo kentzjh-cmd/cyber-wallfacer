@@ -113,27 +113,36 @@ def _decorator_router_var(dec: ast.AST) -> str | None:
     return None
 
 
-def _extract_route_from_decorator(dec: ast.AST) -> tuple[str, str] | None:
+def _extract_routes_from_decorator(dec: ast.AST) -> list[tuple[str, str]]:
     if not isinstance(dec, ast.Call):
-        return None
+        return []
     full_name = _decorator_name(dec.func)
     attr = full_name.split(".")[-1].lower()
     if attr not in _ROUTE_METHODS:
-        return None
-    method = "ANY" if attr == "route" else attr.upper()
+        return []
+    methods: list[str] = ["ANY" if attr == "route" else attr.upper()]
     route_path = ""
     if dec.args and isinstance(dec.args[0], ast.Constant) and isinstance(dec.args[0].value, str):
         route_path = dec.args[0].value
     for kw in dec.keywords:
         if kw.arg in ("path", "rule") and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
             route_path = kw.value.value
-        if kw.arg == "methods" and isinstance(kw.value, (ast.List, ast.Tuple)) and kw.value.elts:
-            first = kw.value.elts[0]
-            if isinstance(first, ast.Constant) and isinstance(first.value, str):
-                method = first.value.upper()
+        if kw.arg == "methods" and isinstance(kw.value, (ast.List, ast.Tuple, ast.Set)):
+            parsed_methods = [
+                elt.value.upper()
+                for elt in kw.value.elts
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str) and elt.value.strip()
+            ]
+            if parsed_methods:
+                methods = parsed_methods
     if not route_path:
-        return None
-    return method, route_path
+        return []
+    return [(m, route_path) for m in dict.fromkeys(methods)]
+
+
+def _extract_route_from_decorator(dec: ast.AST) -> tuple[str, str] | None:
+    routes = _extract_routes_from_decorator(dec)
+    return routes[0] if routes else None
 
 
 def _extract_auth_from_expr(expr: ast.AST) -> str | None:
@@ -178,10 +187,30 @@ def _has_auth_guard(func: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
         name = _decorator_name(dec).lower()
         if any(tok in name for tok in _AUTH_HINT_TOKENS):
             return _decorator_name(dec)
+        if isinstance(dec, ast.Call):
+            for kw in dec.keywords:
+                if kw.arg != "dependencies":
+                    continue
+                elts = kw.value.elts if isinstance(kw.value, (ast.List, ast.Tuple, ast.Set)) else [kw.value]
+                for elt in elts:
+                    guard = _extract_auth_from_expr(elt)
+                    if guard is not None:
+                        return guard
     for default in list(func.args.defaults) + [d for d in func.args.kw_defaults if d is not None]:
         guard = _extract_auth_from_expr(default)
         if guard is not None:
             return guard
+    for arg in list(func.args.posonlyargs) + list(func.args.args) + list(func.args.kwonlyargs):
+        ann = arg.annotation
+        if isinstance(ann, ast.Subscript) and _decorator_name(ann.value).split(".")[-1] == "Annotated":
+            slice_node = ann.slice
+            meta_nodes = (
+                slice_node.elts[1:] if isinstance(slice_node, ast.Tuple) else [slice_node]
+            )
+            for meta in meta_nodes:
+                guard = _extract_auth_from_expr(meta)
+                if guard is not None:
+                    return guard
     return None
 
 
@@ -198,18 +227,32 @@ def _iter_scope_nodes(stmts: Sequence[ast.stmt]) -> Iterator[ast.AST]:
             stack.append(child)
 
 
-def _extract_file_imports(tree: ast.Module) -> _FileImports:
+def _extract_file_imports(tree: ast.Module, rel_label: str = "") -> _FileImports:
     module_aliases: dict[str, str] = {}
     symbol_aliases: dict[str, tuple[str, str]] = {}
+    pkg_parts = rel_label.replace("\\", "/").split("/")[:-1] if rel_label else []
     for stmt in ast.walk(tree):
         if isinstance(stmt, ast.Import):
             for alias in stmt.names:
                 key = alias.asname or alias.name.split(".")[0]
                 module_aliases[key] = alias.name
-        elif isinstance(stmt, ast.ImportFrom) and stmt.module:
+        elif isinstance(stmt, ast.ImportFrom):
+            mod_name = stmt.module or ""
+            if stmt.level > 0 and pkg_parts:
+                # Strip repo_id prefix (first segment) for package resolution if present
+                rel_pkg = pkg_parts[1:] if len(pkg_parts) > 1 else pkg_parts
+                trim = max(0, len(rel_pkg) - (stmt.level - 1))
+                base_parts = rel_pkg[:trim]
+                if mod_name:
+                    mod_name = ".".join([*base_parts, mod_name]) if base_parts else mod_name
+                elif base_parts:
+                    mod_name = ".".join(base_parts)
             for alias in stmt.names:
                 key = alias.asname or alias.name
-                symbol_aliases[key] = (stmt.module, alias.name)
+                if mod_name:
+                    symbol_aliases[key] = (mod_name, alias.name)
+                elif stmt.level > 0:
+                    module_aliases[key] = alias.name
     return _FileImports(module_aliases=module_aliases, symbol_aliases=symbol_aliases)
 
 
@@ -252,6 +295,15 @@ def _collect_function_records(tree: ast.Module, rel_label: str) -> list[_Functio
 
     _visit_stmts(tree.body, None)
     return records
+
+
+_EXCLUDED_SOURCE_DIRS = frozenset(
+    {"node_modules", ".git", "dist", "build", ".venv", "venv", "__pycache__"}
+)
+
+
+def _is_excluded_rel_path(rel_parts: tuple[str, ...]) -> bool:
+    return any(part in _EXCLUDED_SOURCE_DIRS for part in rel_parts[:-1])
 
 
 class CodeCollector:
@@ -317,17 +369,22 @@ class CodeCollector:
                 ruleset_version = str(
                     driver.get("semanticVersion") or driver.get("version") or "unknown"
                 )
-                for idx, res in enumerate(run.get("results", []), start=1):
-                    rule_id = str(res.get("ruleId", f"rule-{idx}"))
-                    msg = str(res.get("message", {}).get("text", rule_id))
-                    props = dict(res.get("properties", {}))
-                    locs = res.get("locations", [])
-                    phys = locs[0].get("physicalLocation", {}) if locs else {}
-                    raw_uri = str(phys.get("artifactLocation", {}).get("uri", "unknown.py"))
+                for idx, res in enumerate(run.get("results") or [], start=1):
+                    if not isinstance(res, dict):
+                        continue
+                    rule_id = str(res.get("ruleId") or f"rule-{idx}")
+                    msg_obj = res.get("message") or {}
+                    msg = str((msg_obj.get("text") if isinstance(msg_obj, dict) else None) or rule_id)
+                    props = dict(res.get("properties") or {})
+                    locs = res.get("locations") or []
+                    first_loc = locs[0] if locs and isinstance(locs[0], dict) else {}
+                    phys = first_loc.get("physicalLocation") or {}
+                    art_loc = phys.get("artifactLocation") or {}
+                    raw_uri = str((art_loc.get("uri") if isinstance(art_loc, dict) else None) or "unknown.py")
                     uri = canonicalize_uri(raw_uri, repo_ids, repo_roots=repo_roots)
-                    region = phys.get("region", {})
-                    line = int(region.get("startLine", 1))
-                    end_line = int(region.get("endLine", line) or line)
+                    region = phys.get("region") or {}
+                    line = int((region.get("startLine") if isinstance(region, dict) else None) or 1)
+                    end_line = int((region.get("endLine") if isinstance(region, dict) else None) or line)
                     finding_key = finding_fingerprint(uri, line, end_line)
                     ev = Evidence(
                         source=f"sarif:{sarif_file.name}",
@@ -424,7 +481,7 @@ class CodeCollector:
                 continue
 
             router_auth = _extract_router_auth_guards(tree)
-            file_imports = _extract_file_imports(tree)
+            file_imports = _extract_file_imports(tree, rel_label=rel_label)
             file_imports_map[rel_label] = file_imports
             parsed_files.append((rel_label, tree, router_auth, file_imports))
 
@@ -436,22 +493,18 @@ class CodeCollector:
         }
 
         # Bind routes to auth middleware and direct/cross-file sinks
+        seen_ep_ids: set[str] = set()
         for rel_label, tree, router_auth, _ in parsed_files:
             for stmt in ast.walk(tree):
                 if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     continue
-                route_info: tuple[str, str] | None = None
-                matched_dec: ast.AST | None = None
+                matched_routes: list[tuple[str, str, ast.AST]] = []
                 for dec in stmt.decorator_list:
-                    route_info = _extract_route_from_decorator(dec)
-                    if route_info is not None:
-                        matched_dec = dec
-                        break
-                if route_info is None:
+                    for method, route_path in _extract_routes_from_decorator(dec):
+                        matched_routes.append((method, route_path, dec))
+                if not matched_routes:
                     continue
 
-                method, route_path = route_info
-                ep_id = f"ep:{method.lower()}:{route_path}"
                 start_line = stmt.lineno
                 end_line = getattr(stmt, "end_lineno", start_line) or start_line
                 ep_qual_id = f"{rel_label}:{start_line}:{stmt.name}"
@@ -489,98 +542,110 @@ class CodeCollector:
                             inferred_service = str(sink.attributes["service"])
                             break
 
-                ep_node = SecurityNode(
-                    node_id=ep_id,
-                    node_type=NodeType.CODE_ENDPOINT,
-                    layer=ControlLayer.CODE,
-                    name=f"{method} {route_path}",
-                    attributes={
-                        "method": method,
-                        "path": route_path,
-                        "function": stmt.name,
-                        "file": rel_label,
-                        "line": start_line,
-                        "end_line": end_line,
-                        "service": inferred_service,
-                    },
-                    project_id=project_id,
-                )
-                nodes.append(ep_node)
+                func_auth = _has_auth_guard(stmt)
+                for method, route_path, matched_dec in matched_routes:
+                    base_ep_id = f"ep:{method.lower()}:{route_path}"
+                    ep_id = (
+                        f"{base_ep_id}@{rel_label}:{start_line}"
+                        if base_ep_id in seen_ep_ids
+                        else base_ep_id
+                    )
+                    if ep_id in seen_ep_ids:
+                        continue
+                    seen_ep_ids.add(ep_id)
 
-                auth_name = _has_auth_guard(stmt)
-                if auth_name is None and matched_dec is not None:
-                    router_var = _decorator_router_var(matched_dec)
-                    if router_var is not None:
-                        auth_name = router_auth.get(router_var)
-                if auth_name is not None:
-                    auth_id = f"auth:{auth_name}"
-                    auth_node = SecurityNode(
-                        node_id=auth_id,
-                        node_type=NodeType.AUTH_MIDDLEWARE,
+                    ep_node = SecurityNode(
+                        node_id=ep_id,
+                        node_type=NodeType.CODE_ENDPOINT,
                         layer=ControlLayer.CODE,
-                        name=auth_name,
-                        attributes={"enforced": True, "file": rel_label, "line": start_line},
+                        name=f"{method} {route_path}",
+                        attributes={
+                            "method": method,
+                            "path": route_path,
+                            "function": stmt.name,
+                            "file": rel_label,
+                            "line": start_line,
+                            "end_line": end_line,
+                            "service": inferred_service,
+                        },
                         project_id=project_id,
                     )
-                    nodes.append(auth_node)
-                    edges.append(
-                        SecurityEdge(
-                            source_id=ep_id,
-                            target_id=auth_id,
-                            relation=RelationType.GUARDED_BY_AUTH,
-                            evidence=(
-                                Evidence(
-                                    source="python-ast",
-                                    location=f"{rel_label}:{start_line}",
-                                    summary=f"Endpoint {route_path} guarded by {auth_name}",
-                                ),
-                            ),
-                            origin=EdgeOrigin.DETERMINISTIC,
-                            confidence=1.0,
+                    nodes.append(ep_node)
+
+                    auth_name = func_auth
+                    if auth_name is None:
+                        router_var = _decorator_router_var(matched_dec)
+                        if router_var is not None:
+                            auth_name = router_auth.get(router_var)
+                    if auth_name is not None:
+                        auth_id = f"auth:{auth_name}"
+                        auth_node = SecurityNode(
+                            node_id=auth_id,
+                            node_type=NodeType.AUTH_MIDDLEWARE,
+                            layer=ControlLayer.CODE,
+                            name=auth_name,
+                            attributes={"enforced": True, "file": rel_label, "line": start_line},
                             project_id=project_id,
                         )
-                    )
-
-                for sink in direct_sinks:
-                    edges.append(
-                        SecurityEdge(
-                            source_id=ep_id,
-                            target_id=sink.node_id,
-                            relation=RelationType.CALLS,
-                            evidence=(
-                                Evidence(
-                                    source="python-ast",
-                                    location=f"{rel_label}:{start_line}-{end_line}",
-                                    summary=f"Route {route_path} encloses sink {sink.node_id}",
-                                ),
-                            ),
-                            origin=EdgeOrigin.DETERMINISTIC,
-                            confidence=1.0,
-                            project_id=project_id,
-                        )
-                    )
-
-                for sink, sink_file, sink_line, call_chain in transitive_matches:
-                    edges.append(
-                        SecurityEdge(
-                            source_id=ep_id,
-                            target_id=sink.node_id,
-                            relation=RelationType.CALLS,
-                            evidence=(
-                                Evidence(
-                                    source="python-ast-callgraph",
-                                    location=f"{rel_label}:{start_line}->{sink_file}:{sink_line}",
-                                    summary=(
-                                        f"Route {route_path} reaches sink {sink.node_id} "
-                                        f"via {' -> '.join(call_chain)}"
+                        nodes.append(auth_node)
+                        edges.append(
+                            SecurityEdge(
+                                source_id=ep_id,
+                                target_id=auth_id,
+                                relation=RelationType.GUARDED_BY_AUTH,
+                                evidence=(
+                                    Evidence(
+                                        source="python-ast",
+                                        location=f"{rel_label}:{start_line}",
+                                        summary=f"Endpoint {route_path} guarded by {auth_name}",
                                     ),
                                 ),
-                            ),
-                            origin=EdgeOrigin.DETERMINISTIC,
-                            confidence=1.0,
-                            project_id=project_id,
+                                origin=EdgeOrigin.DETERMINISTIC,
+                                confidence=1.0,
+                                project_id=project_id,
+                            )
                         )
-                    )
+
+                    for sink in direct_sinks:
+                        edges.append(
+                            SecurityEdge(
+                                source_id=ep_id,
+                                target_id=sink.node_id,
+                                relation=RelationType.CALLS,
+                                evidence=(
+                                    Evidence(
+                                        source="python-ast",
+                                        location=f"{rel_label}:{start_line}-{end_line}",
+                                        summary=f"Route {route_path} encloses sink {sink.node_id}",
+                                    ),
+                                ),
+                                origin=EdgeOrigin.DETERMINISTIC,
+                                confidence=1.0,
+                                project_id=project_id,
+                            )
+                        )
+
+                    for sink, sink_file, sink_line, call_chain in transitive_matches:
+                        edges.append(
+                            SecurityEdge(
+                                source_id=ep_id,
+                                target_id=sink.node_id,
+                                relation=RelationType.CALLS,
+                                evidence=(
+                                    Evidence(
+                                        source="python-ast-callgraph",
+                                        location=f"{rel_label}:{start_line}->{sink_file}:{sink_line}",
+                                        summary=(
+                                            f"Route {route_path} reaches sink {sink.node_id} "
+                                            f"via {' -> '.join(call_chain)}"
+                                        ),
+                                    ),
+                                ),
+                                origin=EdgeOrigin.DETERMINISTIC,
+                                confidence=1.0,
+                                project_id=project_id,
+                            )
+                        )
 
         return nodes, edges
 
@@ -758,10 +823,13 @@ class CodeCollector:
                     results.append((resolved, root.name))
             elif root.is_dir():
                 for py_file in sorted(root.rglob("*.py")):
+                    rel_parts = py_file.relative_to(root).parts
+                    if _is_excluded_rel_path(rel_parts):
+                        continue
                     resolved = py_file.resolve()
                     if resolved not in seen:
                         seen.add(resolved)
-                        rel = str(py_file.relative_to(root)).replace("\\", "/")
+                        rel = "/".join(rel_parts)
                         results.append((resolved, canonical_path(root.name, rel)))
         return results
 
@@ -787,10 +855,13 @@ class CodeCollector:
                 for src_file in sorted(
                     list(root.rglob("*.ts")) + list(root.rglob("*.js")),
                 ):
+                    rel_parts = src_file.relative_to(root).parts
+                    if _is_excluded_rel_path(rel_parts):
+                        continue
                     resolved = src_file.resolve()
                     if resolved not in seen:
                         seen.add(resolved)
-                        rel = str(src_file.relative_to(root)).replace("\\", "/")
+                        rel = "/".join(rel_parts)
                         results.append((resolved, canonical_path(root.name, rel)))
         return results
 

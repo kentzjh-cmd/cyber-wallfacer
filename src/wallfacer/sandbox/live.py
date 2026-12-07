@@ -465,9 +465,15 @@ class LiveProbe:
         merged_params = dict(self.params)
         if params:
             merged_params.update({str(k): str(v) for k, v in params.items()})
+        effective_body = body if body is not None else self.body
         if payload is not None:
             if "q" in merged_params:
                 merged_params["q"] = payload
+            elif len(merged_params) == 1:
+                only_key = next(iter(merged_params))
+                merged_params[only_key] = payload
+            elif not merged_params and effective_body is not None and body is None:
+                effective_body = payload
             else:
                 merged_params["payload"] = payload
         effective_method = method.strip().upper() if method and method.strip() else self.method
@@ -478,7 +484,7 @@ class LiveProbe:
             method=effective_method,
             params=merged_params,
             headers={**self.headers, **(headers or {})},
-            body=body if body is not None else self.body,
+            body=effective_body,
             blocked_status=self.blocked_status,
             block_markers=self.block_markers,
             event_id_pattern=self.event_id_pattern,
@@ -534,11 +540,11 @@ class LiveProbeProfile:
         if not self.probes or hypothesis is None:
             return None
         entry_point = hypothesis.entry_point.strip()
-        vuln_type = hypothesis.vuln_type.strip().lower()
+        vuln_type = normalize_vuln_type(hypothesis.vuln_type)
 
         def _vuln_compatible(probe: LiveProbe) -> bool:
-            probe_vuln = probe.vuln_type.strip().lower()
-            if not vuln_type or vuln_type == "unknown" or not probe_vuln or probe_vuln == "unknown":
+            probe_vuln = normalize_vuln_type(probe.vuln_type)
+            if vuln_type == VulnType.UNKNOWN.value or probe_vuln == VulnType.UNKNOWN.value:
                 return True
             return probe_vuln == vuln_type
 
@@ -559,9 +565,9 @@ class LiveProbeProfile:
                 ):
                     return probe
 
-        if vuln_type:
+        if vuln_type != VulnType.UNKNOWN.value:
             for probe in self.probes:
-                if probe.is_wildcard and probe.vuln_type.strip().lower() == vuln_type:
+                if probe.is_wildcard and normalize_vuln_type(probe.vuln_type) == vuln_type:
                     return probe
         return None
 
@@ -768,10 +774,10 @@ def _substitute_path_params(
     encoded_payload: str,
     canonical_vuln: str,
     overrides: dict[str, Any],
-) -> str:
+) -> tuple[str, bool]:
     matches = list(_STRICT_PATH_PLACEHOLDER_RE.finditer(path_template))
     if not matches:
-        return path_template
+        return path_template, False
 
     names: list[str] = []
     for match in matches:
@@ -783,10 +789,13 @@ def _substitute_path_params(
     override_path_params: dict[str, Any] = (
         raw_path_params if isinstance(raw_path_params, dict) else {}
     )
+    payload_injected = False
 
     def _replace(match: re.Match[str]) -> str:
+        nonlocal payload_injected
         name = match.group(1) or match.group(3) or match.group(4) or ""
         if carrier == "path" and (name == param_name or len(names) == 1):
+            payload_injected = True
             if canonical_vuln == VulnType.PATH_TRAVERSAL.value:
                 return encoded_payload
             return urllib.parse.quote(encoded_payload, safe="")
@@ -794,7 +803,7 @@ def _substitute_path_params(
             return urllib.parse.quote(str(override_path_params[name]), safe="")
         return "1"
 
-    return _STRICT_PATH_PLACEHOLDER_RE.sub(_replace, path_template)
+    return _STRICT_PATH_PLACEHOLDER_RE.sub(_replace, path_template), payload_injected
 
 
 def _has_header_ci(headers: dict[str, str], target_key: str) -> bool:
@@ -935,7 +944,7 @@ def synthesize_live_probe(
     )
 
     path_only, _sep, raw_query = raw_entry.partition("?")
-    final_entry_point = _substitute_path_params(
+    final_entry_point, path_payload_injected = _substitute_path_params(
         path_only,
         carrier=carrier,
         param_name=param_name,
@@ -943,6 +952,12 @@ def synthesize_live_probe(
         canonical_vuln=canonical_vuln,
         overrides=eff_overrides,
     )
+    if carrier == "path" and not path_payload_injected:
+        return ProbeSynthesisResult(
+            probe=None,
+            reason="no_matching_path_placeholder",
+            details={"entry_point": path_only, "param": param_name},
+        )
     final_entry_err = _validate_entry_path(final_entry_point)
     if final_entry_err is not None:
         return ProbeSynthesisResult(
@@ -974,8 +989,19 @@ def synthesize_live_probe(
         json_payload: dict[str, Any] = (
             dict(eff_overrides["json"]) if isinstance(eff_overrides.get("json"), dict) else {}
         )
-        json_payload[param_name] = encoded_payload
-        body = json.dumps(json_payload)
+        if encoding == "unicode":
+            marker = f"__WF_UNI_{id(json_payload)}__"
+            json_payload[param_name] = marker
+            raw_json_str = json.dumps(raw_payload)
+            escaped_json_str = (
+                '"'
+                + raw_json_str[1:-1].replace('\\"', "\\u0022").replace("'", "\\u0027")
+                + '"'
+            )
+            body = json.dumps(json_payload).replace(json.dumps(marker), escaped_json_str, 1)
+        else:
+            json_payload[param_name] = encoded_payload
+            body = json.dumps(json_payload)
         if not _has_header_ci(headers, "Content-Type"):
             headers["Content-Type"] = "application/json"
     elif carrier == "body":
@@ -1377,10 +1403,6 @@ class LiveHttpSandbox:
                 )
             payload = str(overrides["payload"]) if "payload" in overrides else None
             encoding = str(overrides.get("encoding") or "").strip().lower()
-            if payload is not None and encoding:
-                payload = _apply_payload_encoding(
-                    payload, encoding, transport_url_encodes=True
-                )
             entry_point: str | None = None
             if "entry_point" in overrides and overrides["entry_point"] is not None:
                 entry_point = str(overrides["entry_point"]).strip()
@@ -1418,6 +1440,13 @@ class LiveHttpSandbox:
                 if isinstance(raw_headers, dict)
                 else {}
             )
+            if overrides.get("cookies"):
+                merged_cookie = _merge_cookie_header(
+                    headers.get("Cookie", static_probe.headers.get("Cookie", "")),
+                    overrides.get("cookies"),
+                )
+                if merged_cookie:
+                    headers["Cookie"] = merged_cookie
             bad_header = _validate_headers(headers)
             if bad_header is not None:
                 return (
@@ -1443,7 +1472,40 @@ class LiveHttpSandbox:
                     "unsafe_method_for_synthesis",
                     {"method": method, "probe_id": static_probe.probe_id},
                 )
-            body = str(overrides["body"]) if overrides.get("body") is not None else None
+            raw_body = overrides.get("body")
+            raw_json = overrides.get("json")
+            body: str | None = None
+            if isinstance(raw_json, dict):
+                body = json.dumps(raw_json)
+                if not _has_header_ci(headers, "Content-Type") and not _has_header_ci(
+                    static_probe.headers, "Content-Type"
+                ):
+                    headers["Content-Type"] = "application/json"
+            elif isinstance(raw_body, dict):
+                body = json.dumps(raw_body)
+                if not _has_header_ci(headers, "Content-Type") and not _has_header_ci(
+                    static_probe.headers, "Content-Type"
+                ):
+                    headers["Content-Type"] = "application/json"
+            elif raw_body is not None:
+                body = str(raw_body)
+
+            if payload is None and encoding:
+                base_params = params if params is not None else static_probe.params
+                if "q" in base_params:
+                    payload = base_params["q"]
+                elif len(base_params) == 1:
+                    payload = next(iter(base_params.values()))
+                elif body is not None:
+                    body = _apply_payload_encoding(body, encoding, transport_url_encodes=True)
+                elif static_probe.body is not None:
+                    body = _apply_payload_encoding(
+                        static_probe.body, encoding, transport_url_encodes=True
+                    )
+            if payload is not None and encoding:
+                payload = _apply_payload_encoding(
+                    payload, encoding, transport_url_encodes=True
+                )
             sink: dict[str, Any] | None = None
             if "sink" in overrides and overrides["sink"] is not None:
                 if static_probe.sink:
@@ -1861,13 +1923,18 @@ class LiveHttpSandbox:
     def verify_gate(self, chain: AttackChain, gate: ControlGate) -> ControlGate:
         """Replay the live probe for ``gate`` and record the verdict.
 
-        A chain without a matching probe keeps its static verdict: the absence
-        of a probe carries no information about whether the control works.
+        When no probe could be executed, already-confirmed or definitive verdicts
+        (``SANDBOX_CONFIRMED``, ``BLOCKED``, ``BYPASSED``) are preserved, while
+        unconfirmed verdicts are recorded as ``UNKNOWN`` under ``STATIC_ANALYSIS``.
         """
         replay = self.replay_chain(chain)
         if not replay.probe_executed:
-            gate.verification_level = VerificationLevel.STATIC_ANALYSIS
-            gate.verdict = GateVerdict.UNKNOWN
+            if (
+                gate.verification_level != VerificationLevel.SANDBOX_CONFIRMED
+                and gate.verdict not in (GateVerdict.BLOCKED, GateVerdict.BYPASSED)
+            ):
+                gate.verification_level = VerificationLevel.STATIC_ANALYSIS
+                gate.verdict = GateVerdict.UNKNOWN
             gate.evidences.extend(replay.evidences)
             enforce_verdict_evidence(gate)
             return gate

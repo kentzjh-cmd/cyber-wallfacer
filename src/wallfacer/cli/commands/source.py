@@ -190,7 +190,7 @@ def handle_source(manager: LocalWorkspaceManager, args: Any) -> int:
             print(f"Error: {exc}", file=sys.stderr)
             return 2
         try:
-            status = manager.sync_sources(ws, store=store)
+            status = manager.sync_sources(ws, store=store, persist=False)
             print(json.dumps(_serialize_status(status), indent=2, ensure_ascii=False))
             return 0
         finally:

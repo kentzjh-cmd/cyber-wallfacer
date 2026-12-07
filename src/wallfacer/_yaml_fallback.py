@@ -9,9 +9,9 @@ from typing import Any
 _INT_RE = re.compile(r"^-?\d+$")
 _FLOAT_RE = re.compile(r"^-?\d+\.\d+$")
 
-#: A mapping key whose value is a literal (``|``) or folded (``>``) block scalar.
+#: A mapping key (or sequence item key) whose value is a literal (``|``) or folded (``>``) block scalar.
 _BLOCK_SCALAR_RE = re.compile(
-    r"^(?P<indent>[ ]*)(?P<key>\"[^\"]*\"|'[^']*'|[^:#]+?):[ ]*(?P<style>[|>])(?P<chomp>[-+]?)[ ]*$"
+    r"^(?P<indent>[ ]*)(?P<seq>-\s+)?(?P<key>\"[^\"]*\"|'[^']*'|[^:#\s][^:#]*?):[ ]*(?P<style>[|>])(?P<chomp>[-+]?)(?:[ ]+#.*)?[ ]*$"
 )
 
 _DOUBLE_ESCAPES = {
@@ -87,7 +87,7 @@ def _expand_block_scalars(text: str) -> str:
             index += 1
             continue
 
-        indent = len(match.group("indent"))
+        prefix_len = len(match.group("indent")) + len(match.group("seq") or "")
         body: list[str] = []
         index += 1
         while index < len(lines):
@@ -97,27 +97,34 @@ def _expand_block_scalars(text: str) -> str:
                 index += 1
                 continue
             candidate_indent = len(candidate) - len(candidate.lstrip(" "))
-            if candidate_indent <= indent:
+            if candidate_indent <= prefix_len:
                 break
             body.append(candidate)
             index += 1
+        trailing_blanks = 0
         while body and not body[-1].strip():
             body.pop()
+            trailing_blanks += 1
 
-        block_indent = indent + 2
-        for entry in body:
-            if entry.strip():
-                block_indent = len(entry) - len(entry.lstrip(" "))
-                break
-        stripped = [entry[block_indent:] if entry.strip() else "" for entry in body]
-
-        if match.group("style") == ">":
-            value = _fold_lines(stripped)
+        if not body:
+            value = ("\n" * trailing_blanks) if match.group("chomp") == "+" else ""
         else:
-            value = "\n".join(stripped)
-        if match.group("chomp") != "-":
-            value += "\n"
-        out.append(f"{match.group('indent')}{match.group('key')}: {json.dumps(value)}")
+            block_indent = min(
+                len(entry) - len(entry.lstrip(" ")) for entry in body if entry.strip()
+            )
+            stripped = [entry[block_indent:] if entry.strip() else "" for entry in body]
+
+            if match.group("style") == ">":
+                value = _fold_lines(stripped)
+            else:
+                value = "\n".join(stripped)
+            chomp = match.group("chomp")
+            if chomp == "+":
+                value += "\n" * (1 + trailing_blanks)
+            elif chomp != "-":
+                value += "\n"
+        seq_prefix = match.group("seq") or ""
+        out.append(f"{match.group('indent')}{seq_prefix}{match.group('key')}: {json.dumps(value)}")
     return "\n".join(out)
 
 
@@ -175,6 +182,51 @@ def _split_kv(text: str) -> tuple[str, str] | None:
     return None
 
 
+def _split_flow_items(inner: str) -> list[str]:
+    """Split a comma-separated YAML flow list/mapping at bracket/quote depth 0."""
+    items: list[str] = []
+    cur: list[str] = []
+    bracket_depth = 0
+    in_single = False
+    in_double = False
+    escaped = False
+    for ch in inner:
+        if escaped:
+            cur.append(ch)
+            escaped = False
+            continue
+        if in_double and ch == "\\":
+            cur.append(ch)
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            cur.append(ch)
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+            cur.append(ch)
+        elif not in_single and not in_double:
+            if ch in ("[", "{"):
+                bracket_depth += 1
+                cur.append(ch)
+            elif ch in ("]", "}") and bracket_depth > 0:
+                bracket_depth -= 1
+                cur.append(ch)
+            elif ch == "," and bracket_depth == 0:
+                part = "".join(cur).strip()
+                if part:
+                    items.append(part)
+                cur = []
+            else:
+                cur.append(ch)
+        else:
+            cur.append(ch)
+    tail = "".join(cur).strip()
+    if tail:
+        items.append(tail)
+    return items
+
+
 def _parse_scalar(raw: str) -> Any:
     text = raw.strip()
     if text == "{}":
@@ -199,7 +251,19 @@ def _parse_scalar(raw: str) -> Any:
         inner = text[1:-1].strip()
         if not inner:
             return []
-        return [_parse_scalar(part) for part in inner.split(",")]
+        return [_parse_scalar(part) for part in _split_flow_items(inner)]
+    if text.startswith("{") and text.endswith("}"):
+        inner = text[1:-1].strip()
+        if not inner:
+            return {}
+        mapping: dict[str, Any] = {}
+        for part in _split_flow_items(inner):
+            kv = _split_kv(part)
+            if kv is None:
+                return text
+            k, v = kv
+            mapping[k] = _parse_scalar(v)
+        return mapping
     return text
 
 
@@ -323,10 +387,13 @@ def load_yaml_or_json(text: str) -> Any:
         return {}
     if stripped[0] in ("{", "["):
         return json.loads(stripped)
-    expanded = _expand_block_scalars(stripped)
+    body = text.strip("\r\n")
+    expanded = _expand_block_scalars(body)
     lines = _preprocess_lines(expanded)
     if lines and lines[0][1] == "---":
         lines = lines[1:]
+    if lines and lines[-1][1] == "...":
+        lines = lines[:-1]
     if not lines:
         return {}
     parsed, _ = _parse_block(lines, 0, lines[0][0])
@@ -341,9 +408,18 @@ def load_all_yaml_or_json(text: str) -> list[Any]:
     if stripped[0] in ("{", "["):
         loaded = json.loads(stripped)
         return loaded if isinstance(loaded, list) else [loaded]
-    chunks = re.split(r"(?m)^---\s*$", text)
+    expanded = _expand_block_scalars(text.strip("\r\n"))
+    chunks: list[list[str]] = [[]]
+    for raw_line in expanded.splitlines():
+        if raw_line.strip() == "---":
+            chunks.append([])
+            continue
+        if raw_line.strip() == "...":
+            continue
+        chunks[-1].append(raw_line)
     docs: list[Any] = []
-    for chunk in chunks:
+    for chunk_lines in chunks:
+        chunk = "\n".join(chunk_lines)
         if not chunk.strip():
             continue
         doc = load_yaml_or_json(chunk)

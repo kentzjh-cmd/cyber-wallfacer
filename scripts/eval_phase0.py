@@ -165,26 +165,30 @@ def _ensure_sarif(cache_dir: Path, benchmark_root: Path, rescan: bool = False) -
         return sarif
     sarif.parent.mkdir(parents=True, exist_ok=True)
     testcode = benchmark_root / "testcode"
-    proc = subprocess.run(
-        [
-            SEMGREP_BIN,
-            "scan",
-            "--config",
-            SEMGREP_CONFIG,
-            "--metrics",
-            "off",
-            "--disable-version-check",
-            "--sarif",
-            "--output",
-            str(sarif),
-            ".",
-        ],
-        cwd=testcode,
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=1800,
-    )
+    try:
+        proc = subprocess.run(
+            [
+                SEMGREP_BIN,
+                "scan",
+                "--config",
+                SEMGREP_CONFIG,
+                "--metrics",
+                "off",
+                "--disable-version-check",
+                "--sarif",
+                "--output",
+                str(sarif),
+                ".",
+            ],
+            cwd=testcode,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=1800,
+        )
+    except subprocess.TimeoutExpired as exc:
+        sarif.unlink(missing_ok=True)
+        raise RuntimeError("Semgrep scan timed out after 1800s") from exc
     if proc.returncode != 0:
         sarif.unlink(missing_ok=True)
         detail = (proc.stderr or proc.stdout or "").strip()
@@ -342,8 +346,6 @@ def build_report(cache_dir: Path, rescan: bool = False) -> dict[str, Any]:
         and second_facts["node_signatures"] == node_signatures
         and second_facts["edge_signatures"] == edge_signatures
     )
-    facts.pop("node_signatures", None)
-    facts.pop("edge_signatures", None)
     return {
         "harness": "phase0-sast-v2-semgrep",
         "engine": {
@@ -513,7 +515,9 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if args.json:
-        Path(args.json).write_text(
+        json_path = Path(args.json)
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(
             json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
         print(f"  report      : {args.json}")

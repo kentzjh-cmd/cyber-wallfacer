@@ -325,20 +325,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
     manager = LocalWorkspaceManager()
 
-    if args.command == "lab":
-        return handle_lab(manager, args)
-    if args.command == "serve":
-        return handle_serve(args)
-    if args.command == "graph":
-        return handle_graph(manager, args)
-    if args.command == "workspace":
-        return handle_workspace(manager, args)
-    if args.command == "source":
-        return handle_source(manager, args)
-    if args.command == "binding":
-        return handle_binding(manager, args)
-    if args.command in ("align", "audit", "deduce", "verify", "close", "run"):
-        return handle_pipeline(manager, args)
+    try:
+        if args.command == "lab":
+            return handle_lab(manager, args)
+        if args.command == "serve":
+            return handle_serve(args)
+        if args.command == "graph":
+            return handle_graph(manager, args)
+        if args.command == "workspace":
+            return handle_workspace(manager, args)
+        if args.command == "source":
+            return handle_source(manager, args)
+        if args.command == "binding":
+            return handle_binding(manager, args)
+        if args.command in ("align", "audit", "deduce", "verify", "close", "run"):
+            return handle_pipeline(manager, args)
+    except (FileNotFoundError, ValueError, KeyError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
 
     parser.print_help(sys.stderr)
     return 2

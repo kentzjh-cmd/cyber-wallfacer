@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import re
+import urllib.parse
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from wallfacer import __version__
+from wallfacer.agentcore import RegexRedactor
 from wallfacer.models import AttackChain, ChainStatus
 
 if TYPE_CHECKING:
@@ -21,11 +24,39 @@ _STATUS_TO_LEVEL: dict[ChainStatus, str] = {
 }
 
 
+_FILE_LOC_RE = re.compile(r"^(?P<path>[^:\s]+):(?P<line>\d+)(?:-\d+)?$")
+_NON_FILE_PREFIXES = ("waf:", "coraza:", "edr:", "chain:", "live-target-probe:", "task:", "sandbox-overlay:")
+
+
+def _safe_rule_name(vuln_type: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "", vuln_type.replace(" ", "_"))
+    return cleaned or "KillChainRisk"
+
+
+def _extract_physical_location(chain: AttackChain, entry_point: str) -> dict[str, Any]:
+    for gate in chain.ordered_gates():
+        for ev in gate.evidences:
+            loc = ev.location.strip()
+            if not loc or loc.startswith(_NON_FILE_PREFIXES) or "://" in loc:
+                continue
+            m = _FILE_LOC_RE.match(loc)
+            if m and ("/" in m.group("path") or "." in m.group("path")):
+                return {
+                    "artifactLocation": {
+                        "uri": urllib.parse.quote(m.group("path").lstrip("/"), safe="/._-")
+                    },
+                    "region": {"startLine": max(1, int(m.group("line")))},
+                }
+    fallback_uri = urllib.parse.quote(entry_point.lstrip("/"), safe="/._-") or "endpoint"
+    return {"artifactLocation": {"uri": fallback_uri}}
+
+
 def chains_to_sarif(
     status: WorkspaceStatus,
     chains: Sequence[AttackChain],
 ) -> dict[str, Any]:
     """Convert ``AttackChain`` objects into a valid SARIF 2.1.0 report mapping."""
+    redactor = RegexRedactor()
     rules_by_id: dict[str, dict[str, Any]] = {}
     results: list[dict[str, Any]] = []
 
@@ -35,7 +66,7 @@ def chains_to_sarif(
         if rule_id not in rules_by_id:
             rules_by_id[rule_id] = {
                 "id": rule_id,
-                "name": vuln_type,
+                "name": _safe_rule_name(vuln_type),
                 "shortDescription": {
                     "text": f"Cyber Kill Chain reachability assessment for {vuln_type}",
                 },
@@ -85,9 +116,14 @@ def chains_to_sarif(
                 },
                 "locations": [
                     {
-                        "physicalLocation": {
-                            "artifactLocation": {"uri": entry_point},
-                        }
+                        "physicalLocation": _extract_physical_location(chain, entry_point),
+                        "logicalLocations": [
+                            {
+                                "name": entry_point,
+                                "fullyQualifiedName": chain.target_node_id,
+                                "kind": "endpoint",
+                            }
+                        ],
                     }
                 ],
                 "properties": {
@@ -107,23 +143,25 @@ def chains_to_sarif(
             }
         )
 
-    return {
-        "$schema": _SARIF_SCHEMA,
-        "version": "2.1.0",
-        "runs": [
-            {
-                "tool": {
-                    "driver": {
-                        "name": "Cyber Wallfacer",
-                        "semanticVersion": __version__,
-                        "informationUri": "https://github.com/kentzjh-cmd/cyber-wallfacer",
-                        "rules": list(rules_by_id.values()),
-                    }
-                },
-                "results": results,
-            }
-        ],
-    }
+    return redactor.redact_mapping(
+        {
+            "$schema": _SARIF_SCHEMA,
+            "version": "2.1.0",
+            "runs": [
+                {
+                    "tool": {
+                        "driver": {
+                            "name": "Cyber Wallfacer",
+                            "semanticVersion": __version__,
+                            "informationUri": "https://github.com/kentzjh-cmd/cyber-wallfacer",
+                            "rules": list(rules_by_id.values()),
+                        }
+                    },
+                    "results": results,
+                }
+            ],
+        }
+    )
 
 
 __all__ = ["chains_to_sarif"]

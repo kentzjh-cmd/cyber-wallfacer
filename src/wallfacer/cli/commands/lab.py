@@ -52,7 +52,11 @@ def handle_lab(manager: LocalWorkspaceManager, args: Any) -> int:
         if not source.is_file():
             print(f"Error: template not found: {source}", file=sys.stderr)
             return 2
-        document = read_document(source)
+        try:
+            document = read_document(source)
+        except TemplateError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
         target_file.write_text(
             json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )

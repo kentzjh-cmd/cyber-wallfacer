@@ -12,6 +12,10 @@ class WebServerConfig:
     host: str = "127.0.0.1"
     port: int = 8765
     open_browser: bool = True
+    allowed_workspace_roots: tuple[str, ...] = ()
+    max_body_bytes: int = 1_048_576
+    max_concurrent_jobs: int = 4
+    max_stored_runs: int = 100
 
 
 WEB_API_ROUTES: tuple[tuple[str, str, str], ...] = (

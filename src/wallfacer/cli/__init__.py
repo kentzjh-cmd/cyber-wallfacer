@@ -16,13 +16,25 @@ class CommandSpec:
 
 
 CLI_COMMANDS: tuple[CommandSpec, ...] = (
-    CommandSpec("workspace", "Initialize, list, and inspect project workspaces", ("init", "status", "list")),
-    CommandSpec("source", "Register, health-check, and sync 5-layer data sources", ("add", "check", "sync")),
+    CommandSpec("workspace", "Initialize, inspect, and reset project workspaces", ("init", "status", "reset")),
+    CommandSpec("graph", "Inspect persistent Neo4j graph store", ("check",)),
+    CommandSpec(
+        "source",
+        "Register, check, pull, catalog, and sync 5-layer data sources",
+        ("add", "check", "pull", "catalog", "sync"),
+    ),
+    CommandSpec("binding", "Manage declarative code-to-cloud deployment bindings", ("add", "list")),
     CommandSpec("align", "Run deterministic and LLM-assisted cross-layer entity alignment"),
+    CommandSpec("audit", "Run static AST and optional local-agent code audit"),
     CommandSpec("deduce", "Run Wallbreaker P1->P2->P3 Cyber Kill Chain reverse deduction"),
     CommandSpec("verify", "Replay exploitable candidates inside the isolated dual-container sandbox"),
     CommandSpec("close", "Rank minimal-cost patches and run sandbox proof-of-closure"),
     CommandSpec("run", "Execute end-to-end workspace sync, deduction, verification, and closure"),
+    CommandSpec(
+        "lab",
+        "Build and operate the templated sandbox verification environment",
+        ("init", "render", "build", "up", "down", "status", "destroy"),
+    ),
     CommandSpec("serve", "Launch the local localhost Web workbench for project workspaces"),
 )
 

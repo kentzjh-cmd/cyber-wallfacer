@@ -6,7 +6,7 @@ import json
 import os
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, TypeVar, cast
 
 from wallfacer.graph.attributes import merge_attributes, resolve_owners
@@ -82,7 +82,7 @@ class Neo4jConfig:
 
     uri: str
     user: str | None
-    password: str | None
+    password: str | None = field(repr=False)
     database: str = "neo4j"
 
 

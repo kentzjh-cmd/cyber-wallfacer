@@ -20,6 +20,8 @@ class AgentDeductionReport:
 
     chains: tuple[AttackChain, ...]
     agent_runs: dict[str, AgentRunResult] = field(default_factory=dict)
+    errors: tuple[str, ...] = ()
+    budget_exhausted_reason: str | None = None
 
 
 class WallbreakerAgentEngine:
@@ -98,6 +100,8 @@ class WallbreakerAgentEngine:
         return AgentDeductionReport(
             chains=report.chains,
             agent_runs=dict(report.agent_runs),
+            errors=tuple(report.errors),
+            budget_exhausted_reason=report.budget_exhausted_reason,
         )
 
 

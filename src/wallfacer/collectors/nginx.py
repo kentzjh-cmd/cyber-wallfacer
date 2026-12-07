@@ -206,6 +206,8 @@ class NginxProxyCollector:
         opt_waf_id = str(config.options.get("waf_policy_id") or "").strip()
         opt_net_entry = str(config.options.get("network_entry_id") or "").strip()
 
+        parsed_files: list[tuple[list[str], str]] = []
+        upstreams: dict[str, list[str]] = {}
         for file_path in files:
             lines = file_path.read_text(encoding="utf-8").splitlines()
             rel_name = (
@@ -213,7 +215,11 @@ class NginxProxyCollector:
                 if loc.is_file()
                 else file_path.relative_to(loc).as_posix()
             )
-            upstreams = self._parse_upstreams(lines)
+            for pool_name, targets in self._parse_upstreams(lines).items():
+                upstreams[pool_name] = targets
+            parsed_files.append((lines, rel_name))
+
+        for lines, rel_name in parsed_files:
             file_nodes, file_edges = self._parse_servers(
                 lines=lines,
                 rel_name=rel_name,
@@ -325,103 +331,177 @@ class NginxProxyCollector:
             else:
                 waf_enabled = None
 
-            # Pass 2 within server block for location blocks
-            j = idx + 1
-            while j < srv_end:
-                sub = _strip_nginx_comment(lines[j])
-                loc_m = _LOCATION_START_RE.match(sub)
-                if not loc_m:
-                    j += 1
-                    continue
-                prefix = loc_m.group(1).strip()
-                loc_start_ln = j + 1
-                loc_end = _scan_block_end(lines, j)
+            # Pass 2 within server block for location blocks (supporting nested locations)
+            loc_nodes, loc_edges = NginxProxyCollector._parse_location_range(
+                lines=lines,
+                start=idx + 1,
+                end=srv_end,
+                rel_name=rel_name,
+                upstreams=upstreams,
+                config=config,
+                project_id=project_id,
+                listen_ports=listen_ports,
+                server_names=server_names,
+                is_public=is_public,
+                waf_enabled=waf_enabled,
+                opt_service=opt_service,
+                opt_host_id=opt_host_id,
+                opt_host=opt_host,
+                opt_scope=opt_scope,
+                opt_waf_id=opt_waf_id,
+                opt_net_entry=opt_net_entry,
+            )
+            nodes.extend(loc_nodes)
+            edges.extend(loc_edges)
 
-                proxy_pass_raw = ""
-                rewrite_target = ""
-                for k in range(j + 1, loc_end):
-                    loc_line = _strip_nginx_comment(lines[k])
-                    pm = _PROXY_PASS_RE.match(loc_line)
-                    if pm and not proxy_pass_raw:
-                        proxy_pass_raw = pm.group(1).strip()
-                    rm = _REWRITE_RE.match(loc_line)
-                    if rm and not rewrite_target:
-                        rewrite_target = rm.group(1).strip()
+            idx = srv_end
 
-                if proxy_pass_raw:
-                    pool_host, netloc, pp_rewrite = _parse_proxy_pass_url(proxy_pass_raw)
-                    targets = list(upstreams.get(pool_host, [netloc]))
-                    effective_rewrite = rewrite_target or pp_rewrite
-                    inferred_svc = opt_service or (
-                        pool_host
-                        if pool_host and not _is_ip_literal(pool_host) and not _is_loopback_host(pool_host)
-                        else ""
+        return nodes, edges
+
+    @staticmethod
+    def _parse_location_range(
+        *,
+        lines: list[str],
+        start: int,
+        end: int,
+        rel_name: str,
+        upstreams: dict[str, list[str]],
+        config: DataSourceConfig,
+        project_id: str,
+        listen_ports: list[int],
+        server_names: list[str],
+        is_public: bool,
+        waf_enabled: bool | None,
+        opt_service: str,
+        opt_host_id: str,
+        opt_host: str,
+        opt_scope: str,
+        opt_waf_id: str,
+        opt_net_entry: str,
+    ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
+        nodes: list[SecurityNode] = []
+        edges: list[SecurityEdge] = []
+        j = start
+        while j < end:
+            sub = _strip_nginx_comment(lines[j])
+            loc_m = _LOCATION_START_RE.match(sub)
+            if not loc_m:
+                j += 1
+                continue
+            prefix = loc_m.group(1).strip()
+            loc_start_ln = j + 1
+            loc_end = _scan_block_end(lines, j)
+
+            proxy_pass_raw = ""
+            rewrite_target = ""
+            k = j + 1
+            while k < loc_end:
+                loc_line = _strip_nginx_comment(lines[k])
+                if _LOCATION_START_RE.match(loc_line):
+                    child_end = _scan_block_end(lines, k)
+                    child_nodes, child_edges = NginxProxyCollector._parse_location_range(
+                        lines=lines,
+                        start=k,
+                        end=min(child_end, loc_end),
+                        rel_name=rel_name,
+                        upstreams=upstreams,
+                        config=config,
+                        project_id=project_id,
+                        listen_ports=listen_ports,
+                        server_names=server_names,
+                        is_public=is_public,
+                        waf_enabled=waf_enabled,
+                        opt_service=opt_service,
+                        opt_host_id=opt_host_id,
+                        opt_host=opt_host,
+                        opt_scope=opt_scope,
+                        opt_waf_id=opt_waf_id,
+                        opt_net_entry=opt_net_entry,
                     )
-                    ing_id = f"ing:nginx:{rel_name}:{loc_start_ln}:{prefix}"
-                    attrs: dict[str, Any] = {
-                        "deployment_kind": "self_hosted_proxy",
-                        "proxy_engine": "nginx",
-                        "provider": config.provider or "nginx",
-                        "path_prefix": prefix,
-                        "rewrite_target": effective_rewrite,
-                        "upstream_targets": targets,
-                        "listen_ports": list(listen_ports),
-                        "server_names": list(server_names),
-                        "service": inferred_svc,
-                        "host": opt_host,
-                        "host_id": opt_host_id,
-                        "network_scope": opt_scope,
-                        "waf_policy_id": opt_waf_id,
-                        "waf_enabled": waf_enabled,
-                        "public": is_public,
-                        "file": rel_name,
-                        "line": loc_start_ln,
-                    }
-                    nodes.append(
-                        SecurityNode(
-                            node_id=ing_id,
-                            node_type=NodeType.INGRESS_ROUTE,
-                            layer=ControlLayer.CLOUD,
-                            name=f"nginx {prefix}",
-                            attributes=attrs,
+                    nodes.extend(child_nodes)
+                    edges.extend(child_edges)
+                    k = max(child_end, k + 1)
+                    continue
+                pm = _PROXY_PASS_RE.match(loc_line)
+                if pm and not proxy_pass_raw:
+                    proxy_pass_raw = pm.group(1).strip()
+                rm = _REWRITE_RE.match(loc_line)
+                if rm and not rewrite_target:
+                    rewrite_target = rm.group(1).strip()
+                k += 1
+
+            if proxy_pass_raw:
+                pool_host, netloc, pp_rewrite = _parse_proxy_pass_url(proxy_pass_raw)
+                targets = list(upstreams.get(pool_host, [netloc]))
+                effective_rewrite = rewrite_target or pp_rewrite
+                inferred_svc = opt_service or (
+                    pool_host
+                    if pool_host and not _is_ip_literal(pool_host) and not _is_loopback_host(pool_host)
+                    else ""
+                )
+                ing_id = f"ing:nginx:{rel_name}:{loc_start_ln}:{prefix}"
+                attrs: dict[str, Any] = {
+                    "deployment_kind": "self_hosted_proxy",
+                    "proxy_engine": "nginx",
+                    "provider": config.provider or "nginx",
+                    "path_prefix": prefix,
+                    "rewrite_target": effective_rewrite,
+                    "upstream_targets": targets,
+                    "listen_ports": list(listen_ports),
+                    "server_names": list(server_names),
+                    "service": inferred_svc,
+                    "host": opt_host,
+                    "host_id": opt_host_id,
+                    "network_scope": opt_scope,
+                    "waf_policy_id": opt_waf_id,
+                    "waf_enabled": waf_enabled,
+                    "public": is_public,
+                    "file": rel_name,
+                    "line": loc_start_ln,
+                }
+                nodes.append(
+                    SecurityNode(
+                        node_id=ing_id,
+                        node_type=NodeType.INGRESS_ROUTE,
+                        layer=ControlLayer.CLOUD,
+                        name=f"nginx {prefix}",
+                        attributes=attrs,
+                        project_id=project_id,
+                    )
+                )
+                ev = Evidence(
+                    source="nginx-proxy",
+                    location=f"{rel_name}:{loc_start_ln}",
+                    summary=(
+                        f"Nginx location '{prefix}' proxies to {targets}"
+                        + (f" (rewrite={effective_rewrite})" if effective_rewrite else "")
+                    ),
+                )
+                if opt_host_id:
+                    edges.append(
+                        SecurityEdge(
+                            source_id=ing_id,
+                            target_id=opt_host_id,
+                            relation=RelationType.DEPLOYED_ON,
+                            evidence=(ev,),
+                            origin=EdgeOrigin.DETERMINISTIC,
+                            confidence=1.0,
                             project_id=project_id,
                         )
                     )
-                    ev = Evidence(
-                        source="nginx-proxy",
-                        location=f"{rel_name}:{loc_start_ln}",
-                        summary=(
-                            f"Nginx location '{prefix}' proxies to {targets}"
-                            + (f" (rewrite={effective_rewrite})" if effective_rewrite else "")
-                        ),
+                if opt_net_entry:
+                    edges.append(
+                        SecurityEdge(
+                            source_id=opt_net_entry,
+                            target_id=ing_id,
+                            relation=RelationType.EXPOSED_TO,
+                            evidence=(ev,),
+                            origin=EdgeOrigin.DETERMINISTIC,
+                            confidence=1.0,
+                            project_id=project_id,
+                        )
                     )
-                    if opt_host_id:
-                        edges.append(
-                            SecurityEdge(
-                                source_id=ing_id,
-                                target_id=opt_host_id,
-                                relation=RelationType.DEPLOYED_ON,
-                                evidence=(ev,),
-                                origin=EdgeOrigin.DETERMINISTIC,
-                                confidence=1.0,
-                                project_id=project_id,
-                            )
-                        )
-                    if opt_net_entry:
-                        edges.append(
-                            SecurityEdge(
-                                source_id=opt_net_entry,
-                                target_id=ing_id,
-                                relation=RelationType.EXPOSED_TO,
-                                evidence=(ev,),
-                                origin=EdgeOrigin.DETERMINISTIC,
-                                confidence=1.0,
-                                project_id=project_id,
-                            )
-                        )
-                j = loc_end
-
-            idx = srv_end
+            j = loc_end
 
         return nodes, edges
 

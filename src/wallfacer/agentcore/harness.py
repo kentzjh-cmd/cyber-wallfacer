@@ -127,11 +127,14 @@ class AgentHarness:
         for step in range(1, self.budget.max_steps + 1):
             response = self.llm_client.complete(messages, tools=schemas)
             usage = response.get("usage") or {}
-            step_prompt = int(usage.get("prompt_tokens") or 0)
-            step_completion = int(usage.get("completion_tokens") or 0)
+            step_prompt = max(0, int(usage.get("prompt_tokens") or 0))
+            step_completion = max(0, int(usage.get("completion_tokens") or 0))
+            computed_tokens = step_prompt + step_completion
             raw_total = usage.get("total_tokens")
             step_total = (
-                int(raw_total) if raw_total is not None else (step_prompt + step_completion)
+                max(int(raw_total), computed_tokens)
+                if raw_total is not None
+                else computed_tokens
             )
             prompt_tokens += step_prompt
             completion_tokens += step_completion

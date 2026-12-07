@@ -86,6 +86,9 @@ class EdrCollector:
                 for extra_key, extra_value in pol.items():
                     if extra_key not in self._KNOWN_POLICY_KEYS:
                         pol_attrs[extra_key] = extra_value
+                for opt_key in ("network_scope", "service", "host", "cluster"):
+                    if config.options.get(opt_key) and not pol_attrs.get(opt_key):
+                        pol_attrs[opt_key] = str(config.options[opt_key])
                 pol_node = SecurityNode(
                     node_id=pol_id,
                     node_type=NodeType.EDR_POLICY,
@@ -102,14 +105,16 @@ class EdrCollector:
                 agent_attrs: dict[str, Any] = {
                     "agent_id": agent_id,
                     "agent_status": str(agent.get("agent_status", "online")),
-                    "host": str(agent.get("host", "")),
-                    "service": str(agent.get("service", "")),
-                    "cluster": str(agent.get("cluster", "")),
+                    "host": str(agent.get("host") or config.options.get("host") or ""),
+                    "service": str(agent.get("service") or config.options.get("service") or ""),
+                    "cluster": str(agent.get("cluster") or config.options.get("cluster") or ""),
                     "version": str(agent.get("version", "")),
                     "provider": provider,
                 }
                 if "policy_mode" in agent and str(agent["policy_mode"]).strip():
                     agent_attrs["policy_mode"] = str(agent["policy_mode"])
+                if config.options.get("network_scope") and not agent.get("network_scope"):
+                    agent_attrs["network_scope"] = str(config.options["network_scope"])
                 for extra_key, extra_value in agent.items():
                     if extra_key not in self._KNOWN_AGENT_KEYS:
                         agent_attrs[extra_key] = extra_value

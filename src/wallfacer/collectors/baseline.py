@@ -55,36 +55,55 @@ class BaselineCollector:
         for file_path in files:
             data = json.loads(file_path.read_text(encoding="utf-8"))
             if "Results" in data and "ArtifactName" in data:
-                n, e = self._parse_trivy(data, file_path.name, project_id)
+                n, e = self._parse_trivy(data, file_path.name, project_id, config=config)
             else:
-                n, e = self._parse_normalized_baseline(data, file_path.name, project_id)
+                n, e = self._parse_normalized_baseline(
+                    data, file_path.name, project_id, config=config
+                )
             nodes.extend(n)
             edges.extend(e)
         return nodes, edges
+
+    @staticmethod
+    def _apply_common_options(attrs: dict[str, Any], config: DataSourceConfig | None) -> None:
+        if config is None:
+            return
+        for opt_key in ("network_scope", "service", "host", "cluster"):
+            opt_val = config.options.get(opt_key)
+            if opt_val and not attrs.get(opt_key):
+                attrs[opt_key] = str(opt_val)
 
     def _parse_trivy(
         self,
         data: dict[str, Any],
         filename: str,
         project_id: str,
+        *,
+        config: DataSourceConfig | None = None,
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
         image = str(data.get("ArtifactName", "unknown-image"))
         ctr_id = f"ctr:{image}"
+        ctr_attrs: dict[str, Any] = {"image": image, "scanner": "trivy"}
+        self._apply_common_options(ctr_attrs, config)
         nodes: list[SecurityNode] = [
             SecurityNode(
                 node_id=ctr_id,
                 node_type=NodeType.CONTAINER,
                 layer=ControlLayer.HOST,
                 name=image,
-                attributes={"image": image, "scanner": "trivy"},
+                attributes=ctr_attrs,
                 project_id=project_id,
             )
         ]
         edges: list[SecurityEdge] = []
 
-        for res in data.get("Results", []):
+        for res in data.get("Results") or []:
+            if not isinstance(res, dict):
+                continue
             target = str(res.get("Target", ""))
-            for vuln in res.get("Vulnerabilities", []):
+            for vuln in res.get("Vulnerabilities") or []:
+                if not isinstance(vuln, dict):
+                    continue
                 cve_id = str(vuln.get("VulnerabilityID", "CVE-UNKNOWN"))
                 v_node_id = f"cve:{image}:{cve_id}"
                 nodes.append(
@@ -119,7 +138,9 @@ class BaselineCollector:
                         project_id=project_id,
                     )
                 )
-            for mis in res.get("Misconfigurations", []):
+            for mis in res.get("Misconfigurations") or []:
+                if not isinstance(mis, dict):
+                    continue
                 ctrl_id = str(mis.get("ID", "MISCONFIG"))
                 b_node_id = f"baseline:{image}:{ctrl_id}"
                 status = "passed" if str(mis.get("Status", "")).upper() == "PASS" else "failed"
@@ -163,29 +184,34 @@ class BaselineCollector:
         data: dict[str, Any],
         filename: str,
         project_id: str,
+        *,
+        config: DataSourceConfig | None = None,
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
         provider = str(data.get("provider", "defender"))
 
-        for host in data.get("hosts", []):
+        for host in data.get("hosts") or []:
             host_id = str(host["node_id"])
+            host_attrs = dict(host)
+            self._apply_common_options(host_attrs, config)
             nodes.append(
                 SecurityNode(
                     node_id=host_id,
                     node_type=NodeType.HOST,
                     layer=ControlLayer.HOST,
                     name=str(host.get("name") or host_id),
-                    attributes=dict(host),
+                    attributes=host_attrs,
                     project_id=project_id,
                 )
             )
 
-        for ctrl in data.get("controls", []):
+        for ctrl in data.get("controls") or []:
             ctrl_id = str(ctrl["control_id"])
             node_id = str(ctrl.get("node_id") or f"baseline:{ctrl_id}")
             attrs = dict(ctrl)
             attrs.setdefault("scanner", provider)
+            self._apply_common_options(attrs, config)
             nodes.append(
                 SecurityNode(
                     node_id=node_id,

@@ -12,14 +12,17 @@ list, so no template value is ever evaluated by a shell.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import subprocess
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from wallfacer.lab.errors import LabBuildError
 from wallfacer.lab.render import (
     render_bootstrap,
     render_cloud_init,
@@ -38,9 +41,8 @@ from wallfacer.lab.template import (
 DEFAULT_STATE_DIRNAME = ".lab"
 CLOUD_IMAGE_DIRNAME = "cloud-images"
 
-
-class LabBuildError(RuntimeError):
-    """Raised when a verification environment cannot be built or started."""
+_SAFE_REL_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_SAFE_COMMIT_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
 
 
 @dataclass(slots=True)
@@ -163,7 +165,36 @@ class LabBuilder:
 
     def target_name(self) -> str:
         """Return the name of the target workload."""
-        return str(self.target.get("name", "wallfacer-target"))
+        return self._safe_rel_token(
+            str(self.target.get("name", "wallfacer-target")), "spec.target.name"
+        )
+
+    @staticmethod
+    def _safe_rel_token(raw: str, field_name: str) -> str:
+        if not raw or ".." in raw or "/" in raw or "\\" in raw or not _SAFE_REL_TOKEN_RE.match(raw):
+            raise LabBuildError(
+                f"{field_name} must be a safe single path segment matching "
+                f"^[A-Za-z0-9][A-Za-z0-9._-]*$, got {raw!r}"
+            )
+        return raw
+
+    @staticmethod
+    def _write_secret_file(target_path: Path, content: str) -> None:
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            target_path.parent.chmod(0o700)
+        except OSError:
+            pass
+        tmp_path = target_path.with_name(f".{target_path.name}.tmp.{os.getpid()}")
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(content)
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, target_path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
     # -- resolution --------------------------------------------------------------
     def resolve_compose_file(self, raw: str) -> Path:
@@ -185,7 +216,11 @@ class LabBuilder:
     def source_checkout(self) -> Path:
         """Return the path of the target source checkout inside the workspace."""
         source = self.target.get("source") or {}
-        directory = str(source.get("dir", "app"))
+        directory = self._safe_rel_token(str(source.get("dir", "app")), "spec.target.source.dir")
+        repos_root = (self.workspace_dir / "repos").resolve()
+        candidate = (repos_root / directory).resolve()
+        if not candidate.is_relative_to(repos_root):
+            raise LabBuildError(f"source checkout path escapes repos/: {directory!r}")
         return self.workspace_dir / "repos" / directory
 
     def ensure_source_checkout(self) -> Path:
@@ -201,16 +236,22 @@ class LabBuilder:
         repo = str(source.get("repo", ""))
         commit = str(source.get("commit", ""))
         checkout = self.source_checkout()
+        if repo:
+            parsed = urllib.parse.urlsplit(repo)
+            if repo.startswith("-") or parsed.scheme.lower() not in ("http", "https", "ssh") or not parsed.hostname:
+                raise LabBuildError(f"unsafe spec.target.source.repo URL: {repo!r}")
+        if commit and (commit.startswith("-") or ".." in commit or not _SAFE_COMMIT_RE.match(commit)):
+            raise LabBuildError(f"unsafe spec.target.source.commit ref: {commit!r}")
         if repo and not (checkout / ".git").is_dir():
             _require_tool("git")
             checkout.parent.mkdir(parents=True, exist_ok=True)
-            _run(["git", "clone", "--depth", "1", repo, str(checkout)])
+            _run(["git", "clone", "--depth", "1", "--", repo, str(checkout)])
         if commit and repo:
             _run(
-                ["git", "-C", str(checkout), "fetch", "--depth", "1", "origin", commit],
+                ["git", "-C", str(checkout), "fetch", "--depth", "1", "--", "origin", commit],
                 check=False,
             )
-            _run(["git", "-C", str(checkout), "checkout", "-q", commit])
+            _run(["git", "-C", str(checkout), "checkout", "-q", commit, "--"])
         return checkout
 
     def build_source_tarball(self, destination: Path) -> Path | None:
@@ -304,12 +345,14 @@ class LabBuilder:
         for component in self.components:
             if not isinstance(component.get("compose"), dict):
                 continue
-            component_id = str(component.get("id", "component"))
-            env_file = self.compose_env_dir / f"{component_id}.env"
-            env_file.write_text(
-                render_component_env(component, self.component_secrets(component)), encoding="utf-8"
+            component_id = self._safe_rel_token(
+                str(component.get("id", "component")), "spec.components[].id"
             )
-            env_file.chmod(0o600)
+            env_file = self.compose_env_dir / f"{component_id}.env"
+            self._write_secret_file(
+                env_file,
+                render_component_env(component, self.component_secrets(component)),
+            )
             written.append(env_file)
 
         bootstrap_path = self.render_dir / "bootstrap.sh"
@@ -339,20 +382,24 @@ class LabBuilder:
         image = target.get("image") or {}
         source = target.get("source") or {}
         name = self.target_name()
-        source_dir = str(source.get("dir", "app"))
+        source_dir = self._safe_rel_token(str(source.get("dir", "app")), "spec.target.source.dir")
 
         self.vm_dir.mkdir(parents=True, exist_ok=True)
         cloud_dir = self.vm_dir / CLOUD_IMAGE_DIRNAME
         cloud_dir.mkdir(parents=True, exist_ok=True)
 
-        cloud_image = cloud_dir / Path(str(image.get("url", ""))).name
+        url = str(image.get("url", ""))
+        parsed_url = urllib.parse.urlsplit(url)
+        img_filename = self._safe_rel_token(Path(parsed_url.path or url).name, "spec.target.image.url")
+        cloud_image = cloud_dir / img_filename
         if not cloud_image.is_file():
-            url = str(image.get("url", ""))
             if not url:
                 raise LabBuildError("spec.target.image.url is required")
+            if url.startswith("-") or parsed_url.scheme.lower() not in ("http", "https") or not parsed_url.hostname:
+                raise LabBuildError(f"unsafe spec.target.image.url: {url!r}")
             _require_tool("curl")
             partial = cloud_image.with_suffix(cloud_image.suffix + ".part")
-            _run(["curl", "-fL", "--retry", "3", "--retry-delay", "5", "-o", str(partial), url])
+            _run(["curl", "-fL", "--retry", "3", "--retry-delay", "5", "-o", str(partial), "--", url])
             partial.replace(cloud_image)
 
         disk = self.vm_dir / f"{name}.qcow2"
@@ -402,8 +449,11 @@ class LabBuilder:
             partial_iso.replace(source_iso)
 
         bootstrap = render_bootstrap(self.document)
+        bootstrap_path = self.render_dir / "bootstrap.sh"
+        bootstrap_path.parent.mkdir(parents=True, exist_ok=True)
+        bootstrap_path.write_text(bootstrap, encoding="utf-8")
+        bootstrap_path.chmod(0o755)
         user_data = self.render_dir / "user-data.yaml"
-        user_data.parent.mkdir(parents=True, exist_ok=True)
         user_data.write_text(
             render_cloud_init(self.document, public_key, bootstrap), encoding="utf-8"
         )
@@ -422,7 +472,7 @@ class LabBuilder:
             "seed": seed_iso,
             "source": source_iso,
             "ssh_key": ssh_key,
-            "bootstrap": self.render_dir / "bootstrap.sh",
+            "bootstrap": bootstrap_path,
         }
 
     # -- compose -----------------------------------------------------------------
@@ -430,8 +480,14 @@ class LabBuilder:
         """Return the ``docker compose`` command line of a managed component."""
         compose = component.get("compose") or {}
         compose_file = self.resolve_compose_file(str(compose.get("file", "")))
-        env_file = self.compose_env_dir / f"{component.get('id', 'component')}.env"
-        project = str(compose.get("project") or f"wallfacer-{component.get('id', 'component')}")
+        component_id = self._safe_rel_token(
+            str(component.get("id", "component")), "spec.components[].id"
+        )
+        env_file = self.compose_env_dir / f"{component_id}.env"
+        project = self._safe_rel_token(
+            str(compose.get("project") or f"wallfacer-{component_id}"),
+            "spec.components[].compose.project",
+        )
         return [
             "docker",
             "compose",
@@ -492,10 +548,13 @@ class LabBuilder:
     def target_paths(self) -> dict[str, Path]:
         """Return the file system paths used by the target."""
         name = self.target_name()
+        source_dir = self._safe_rel_token(
+            str((self.target.get("source") or {}).get("dir", "app")), "spec.target.source.dir"
+        )
         return {
             "disk": self.vm_dir / f"{name}.qcow2",
             "seed": self.vm_dir / "seed.iso",
-            "source": self.vm_dir / f"{str((self.target.get('source') or {}).get('dir', 'app'))}-src.iso",
+            "source": self.vm_dir / f"{source_dir}-src.iso",
             "serial": self.vm_dir / "serial.sock",
             "pid": self.vm_dir / "qemu.pid",
             "log": self.vm_dir / "qemu.log",
@@ -576,6 +635,12 @@ class LabBuilder:
     def ssh_command(self, remote_command: str) -> list[str]:
         """Return the SSH command line used to reach the target."""
         ssh = self.target.get("ssh") or {}
+        ssh_user = self._safe_rel_token(str(ssh.get("user", "wallfacer")), "spec.target.ssh.user")
+        ssh_key = (
+            self.container_target().directory / "id_ed25519"
+            if self.is_container_target
+            else self.target_paths()["ssh_key"]
+        )
         return [
             "ssh",
             "-o",
@@ -587,10 +652,11 @@ class LabBuilder:
             "-o",
             "ConnectTimeout=10",
             "-i",
-            str(self.target_paths()["ssh_key"]),
+            str(ssh_key),
             "-p",
             str(int(ssh.get("port", 18022))),
-            f"{ssh.get('user', 'wallfacer')}@127.0.0.1",
+            "--",
+            f"{ssh_user}@127.0.0.1",
             remote_command,
         ]
 
@@ -681,10 +747,14 @@ class LabBuilder:
                     f"component {component.get('id')!r} needs a console credential "
                     f"(secret_env_keys={component.get('secret_env_keys')})"
                 )
+            verify_tls = bool(component.get("verify_tls", False))
+            ca_bundle = str(component.get("ca_bundle", ""))
             client = SafeLineClient(
                 base_url=str(component.get("api_base_url", "")),
                 username=str(component.get("username", "admin")),
                 password=password,
+                verify_tls=verify_tls,
+                ca_bundle=ca_bundle,
             )
             site = component.get("site") or {}
             server_names = [
@@ -694,12 +764,14 @@ class LabBuilder:
             upstream = self.substitute_placeholders(str(site.get("upstream", "")))
             if not upstream:
                 raise LabBuildError(f"component {component.get('id')!r} has no site upstream")
+            gateway = str((self.spec.get("network") or {}).get("gateway", "172.21.0.1"))
             ensure_protection_app(
                 client,
                 server_names=server_names,
                 upstream=upstream,
                 comment=str(site.get("comment", "")),
                 ports=[str(port) for port in (site.get("ports") or ["80"])],
+                allowed_upstream_hosts={self.target_name(), gateway, "127.0.0.1", "localhost"},
             )
             performed[str(component.get("id", "waf"))] = f"{upstream} ({', '.join(server_names)})"
         return performed
@@ -750,8 +822,11 @@ class LabBuilder:
             if not isinstance(component.get("compose"), dict):
                 components.append(ComponentStatus(component_id, kind, "external"))
                 continue
-            completed = _run(self.compose_command(component, "ps", "--status", "running"), check=False)
-            state = "running" if completed.returncode == 0 else "stopped"
+            completed = _run(
+                self.compose_command(component, "ps", "-q", "--status", "running"),
+                check=False,
+            )
+            state = "running" if (completed.returncode == 0 and bool(completed.stdout.strip())) else "stopped"
             components.append(ComponentStatus(component_id, kind, state))
 
         running = self.target_running()

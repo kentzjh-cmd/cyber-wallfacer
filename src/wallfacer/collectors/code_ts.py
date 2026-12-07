@@ -96,18 +96,67 @@ class HandlerFunction:
 
 def _find_block_end(lines: list[str], start_index: int) -> int:
     """Return the 1-based line where the block opened at ``start_index`` closes."""
+    paren_depth = 0
+    seen_param_open = False
+    params_closed = False
     depth = 0
     opened = False
+    in_quote = ""
+    in_block_comment = False
+
     for index in range(start_index, len(lines)):
         line = lines[index]
-        for char in line:
-            if char == "{":
+        i = 0
+        length = len(line)
+        while i < length:
+            ch = line[i]
+            nxt = line[i + 1] if i + 1 < length else ""
+            if in_block_comment:
+                if ch == "*" and nxt == "/":
+                    in_block_comment = False
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if in_quote:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == in_quote:
+                    in_quote = ""
+                i += 1
+                continue
+            if ch == "/" and nxt == "/":
+                break
+            if ch == "/" and nxt == "*":
+                in_block_comment = True
+                i += 2
+                continue
+            if ch in ("'", '"', "`"):
+                in_quote = ch
+                i += 1
+                continue
+
+            if not params_closed:
+                if ch == "(":
+                    paren_depth += 1
+                    seen_param_open = True
+                elif ch == ")" and seen_param_open:
+                    paren_depth -= 1
+                    if paren_depth <= 0:
+                        params_closed = True
+                i += 1
+                continue
+
+            if ch == "{":
                 depth += 1
                 opened = True
-            elif char == "}":
-                depth -= 1
-                if opened and depth <= 0:
-                    return index + 1
+            elif ch == "}":
+                if opened:
+                    depth -= 1
+                    if depth <= 0:
+                        return index + 1
+            i += 1
         if opened and depth <= 0:
             return index + 1
     return len(lines)
@@ -116,33 +165,109 @@ def _find_block_end(lines: list[str], start_index: int) -> int:
 def _argument_list(text: str, start: int) -> str:
     """Return the argument list of the route registration that starts at ``start``."""
     depth = 1
-    for index in range(start, len(text)):
-        char = text[index]
+    in_quote = ""
+    i = start
+    length = len(text)
+    while i < length:
+        char = text[i]
+        if in_quote:
+            if char == "\\":
+                i += 2
+                continue
+            if char == in_quote:
+                in_quote = ""
+            i += 1
+            continue
+        if char in ("'", '"', "`"):
+            in_quote = char
+            i += 1
+            continue
         if char == "(":
             depth += 1
         elif char == ")":
             depth -= 1
             if depth == 0:
-                return text[start:index]
+                return text[start:i]
+        i += 1
     return text[start : start + 240]
+
+
+def _split_top_level_args(tail: str) -> list[str]:
+    args: list[str] = []
+    cur: list[str] = []
+    paren = bracket = brace = 0
+    in_quote = ""
+    i = 0
+    length = len(tail)
+    while i < length:
+        ch = tail[i]
+        if in_quote:
+            cur.append(ch)
+            if ch == "\\" and i + 1 < length:
+                cur.append(tail[i + 1])
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            in_quote = ch
+            cur.append(ch)
+        elif ch == "(":
+            paren += 1
+            cur.append(ch)
+        elif ch == ")" and paren > 0:
+            paren -= 1
+            cur.append(ch)
+        elif ch == "[":
+            bracket += 1
+            cur.append(ch)
+        elif ch == "]" and bracket > 0:
+            bracket -= 1
+            cur.append(ch)
+        elif ch == "{":
+            brace += 1
+            cur.append(ch)
+        elif ch == "}" and brace > 0:
+            brace -= 1
+            cur.append(ch)
+        elif ch == "," and paren == 0 and bracket == 0 and brace == 0:
+            part = "".join(cur).strip()
+            if part:
+                args.append(part)
+            cur = []
+            i += 1
+            continue
+        else:
+            cur.append(ch)
+        i += 1
+    last = "".join(cur).strip()
+    if last:
+        args.append(last)
+    return args
 
 
 def _resolve_handler(text: str, match_end: int) -> str:
     """Return the handler name registered after a route path.
 
-    Express registrations wrap their handler in helpers
-    (``utils.asyncHandler(searchProducts())``), so the *last* called identifier
-    of the argument list is the handler implementation. When the handler is
-    passed as a plain reference (``app.get('/x', handler)``) the first
-    identifier after the path is used instead.
+    Express registrations often list middleware ahead of the final handler or
+    wrap the handler in helpers (``utils.asyncHandler(searchProducts())``).
+    Inspect the trailing route argument first and unwrap wrapper calls.
     """
     tail = _argument_list(text, match_end)
-    calls = [call.group("name") for call in _CALL_RE.finditer(tail)]
-    for name in reversed(calls):
-        if name.lower() not in _HANDLER_WRAPPERS:
-            return name
-    identifier = _IDENT_RE.search(tail)
-    return identifier.group(0) if identifier else ""
+    top_args = _split_top_level_args(tail)
+    candidate_chunk = top_args[-1] if top_args else tail
+    for chunk in (candidate_chunk, tail):
+        calls = [call.group("name") for call in _CALL_RE.finditer(chunk)]
+        for name in reversed(calls):
+            if name.lower() not in _HANDLER_WRAPPERS:
+                return name
+        idents = _IDENT_RE.findall(chunk)
+        for ident in reversed(idents):
+            if ident.lower() not in _HANDLER_WRAPPERS:
+                return str(ident)
+    return ""
 
 
 def extract_express_routes(text: str, rel_label: str) -> list[ExpressRoute]:

@@ -184,11 +184,14 @@ class OpenAICompatibleClient:
         choice = (raw.get("choices") or [{}])[0]
         message = choice.get("message") or {}
         usage = raw.get("usage") or {}
-        prompt_tokens = int(usage.get("prompt_tokens") or 0)
-        completion_tokens = int(usage.get("completion_tokens") or 0)
+        prompt_tokens = max(0, int(usage.get("prompt_tokens") or 0))
+        completion_tokens = max(0, int(usage.get("completion_tokens") or 0))
+        computed_tokens = prompt_tokens + completion_tokens
         raw_total = usage.get("total_tokens")
         total_tokens = (
-            int(raw_total) if raw_total is not None else (prompt_tokens + completion_tokens)
+            max(int(raw_total), computed_tokens)
+            if raw_total is not None
+            else computed_tokens
         )
         return {
             "content": message.get("content") or "",

@@ -380,6 +380,15 @@ class CodeAuditAgent:
                 # Already adjudicated by a previous review layer; re-auditing burns tokens.
                 continue
             file_attr = str(node.attributes.get("file") or "")
+            if normalized_targets:
+                norm_sink_file = _normalize_target(file_attr)
+                if not norm_sink_file or not any(
+                    norm_sink_file == t
+                    or norm_sink_file.endswith("/" + t)
+                    or t.endswith("/" + norm_sink_file)
+                    for t in normalized_targets
+                ):
+                    continue
             line = int(node.attributes.get("line") or 1)
             risk = _SINK_BASE_RISK
             if str(node.attributes.get("vuln_type") or "") in _HIGH_SEVERITY_VULN_TYPES:

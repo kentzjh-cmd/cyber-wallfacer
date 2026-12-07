@@ -55,6 +55,12 @@ class _LocalEvalStubServer:
                 self._serve()
 
             def _serve(self) -> None:
+                try:
+                    content_len = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    content_len = 0
+                if content_len > 0:
+                    self.rfile.read(min(content_len, 1_048_576))
                 path = urlsplit(self.path).path
                 with outer._lock:
                     beh = outer._behavior
@@ -531,12 +537,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    report = run_suite(Path(args.suite))
+    try:
+        report = run_suite(Path(args.suite))
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(f"Error: cannot run eval suite: {exc}", file=sys.stderr)
+        return 2
     diff_info: dict[str, Any] | None = None
-    ok = report["summary"]["passed_cases"] == report["summary"]["total_cases"]
+    total_cases = int(report["summary"]["total_cases"])
+    ok = total_cases > 0 and report["summary"]["passed_cases"] == total_cases
 
     if args.baseline:
-        baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+        try:
+            baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"Error: cannot load baseline: {exc}", file=sys.stderr)
+            return 2
         cmp_ok, regressions, deltas = compare_against_baseline(report, baseline)
         ok = ok and cmp_ok
         diff_info = {"ok": cmp_ok, "regressions": regressions, "deltas": deltas}

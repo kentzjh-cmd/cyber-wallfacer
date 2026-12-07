@@ -11,13 +11,105 @@ stays read-only; the distinction is deliberate and documented.
 
 from __future__ import annotations
 
+import ipaddress
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import Any
 
 from wallfacer.collectors.live.safeline import SafeLineClient
+from wallfacer.lab.errors import WafProvisioningError
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_STDLIB_URLOPEN = urllib.request.urlopen
 
 
-class WafProvisioningError(RuntimeError):
-    """Raised when the protection app cannot be provisioned."""
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
+        return None
+
+
+def _is_lab_host(host: str, allowed_hosts: set[str]) -> bool:
+    norm = host.strip().lower().strip("[]")
+    if not norm:
+        return False
+    if norm in _LOOPBACK_HOSTS or norm in {h.lower() for h in allowed_hosts}:
+        return True
+    try:
+        addr = ipaddress.ip_address(norm)
+    except ValueError:
+        return False
+    return bool(addr.is_private or addr.is_loopback) and not addr.is_unspecified
+
+
+def _validate_upstream(upstream: str, allowed_hosts: set[str]) -> None:
+    parsed = urllib.parse.urlsplit(upstream)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        raise WafProvisioningError(f"upstream must be an http/https URL, got {upstream!r}")
+    if not _is_lab_host(parsed.hostname, allowed_hosts):
+        raise WafProvisioningError(
+            f"refusing to point WAF protection app at non-lab upstream host {parsed.hostname!r}"
+        )
+
+
+def _send_safeline_mutation(
+    client: SafeLineClient,
+    method: str,
+    path: str,
+    body: dict[str, Any],
+) -> dict[str, Any]:
+    url = f"{client.base_url.rstrip('/')}/api/open/{path.lstrip('/')}"
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        raise WafProvisioningError(f"invalid SafeLine console URL: {url!r}")
+    token = client.ensure_token()
+    data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(url, data=data, method=method.upper())  # noqa: S310
+    req.add_header("Content-Type", "application/json")
+    req.add_header("Accept", "application/json")
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    ssl_ctx = client._ssl_context()
+    try:
+        if urllib.request.urlopen is not _STDLIB_URLOPEN:
+            with urllib.request.urlopen(  # noqa: S310
+                req, timeout=client.timeout, context=ssl_ctx
+            ) as resp:
+                raw_text = resp.read().decode("utf-8", "replace")
+        else:
+            opener = urllib.request.build_opener(
+                _NoRedirectHandler(),
+                urllib.request.ProxyHandler({}),
+                urllib.request.HTTPSHandler(context=ssl_ctx),
+            )
+            with opener.open(req, timeout=client.timeout) as resp:
+                raw_text = resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        err_text = exc.read().decode("utf-8", "replace")
+        try:
+            decoded = json.loads(err_text)
+        except json.JSONDecodeError:
+            return {"err": f"http_{exc.code}", "msg": err_text[:400]}
+        if isinstance(decoded, dict):
+            decoded.setdefault("err", f"http_{exc.code}")
+            return dict(decoded)
+        return {"err": f"http_{exc.code}", "msg": err_text[:400]}
+    except urllib.error.URLError as exc:
+        return {"err": "unreachable", "msg": str(exc.reason)}
+    try:
+        decoded = json.loads(raw_text)
+    except json.JSONDecodeError:
+        return {"err": "invalid_json", "msg": raw_text[:400]}
+    return decoded if isinstance(decoded, dict) else {"err": "invalid_json"}
 
 
 def ensure_protection_app(
@@ -27,6 +119,8 @@ def ensure_protection_app(
     upstream: str,
     comment: str = "",
     ports: list[str] | None = None,
+    allowed_upstream_hosts: set[str] | None = None,
+    allow_remote_console: bool = False,
 ) -> str:
     """Create or re-point the protection app that fronts the target.
 
@@ -36,6 +130,8 @@ def ensure_protection_app(
         upstream: The upstream the protection app forwards to.
         comment: Human readable description stored in the console.
         ports: Ports the protection app listens on; defaults to ``["80"]``.
+        allowed_upstream_hosts: Additional declared container/lab hostnames permitted as upstream.
+        allow_remote_console: Set True only when explicitly targeting a non-loopback console.
 
     Returns:
         The id of the protection app.
@@ -45,9 +141,39 @@ def ensure_protection_app(
     """
     if not server_names:
         raise WafProvisioningError("at least one server name is required")
+    allowed_hosts = set(allowed_upstream_hosts or ())
+    _validate_upstream(upstream, allowed_hosts)
+
+    is_real_client = isinstance(client, SafeLineClient)
+    if is_real_client:
+        console_parsed = urllib.parse.urlsplit(client.base_url)
+        if console_parsed.scheme.lower() not in ("http", "https") or not console_parsed.hostname:
+            raise WafProvisioningError(f"invalid SafeLine console base_url: {client.base_url!r}")
+        if not allow_remote_console and console_parsed.hostname.lower().strip("[]") not in _LOOPBACK_HOSTS:
+            raise WafProvisioningError(
+                f"refusing to mutate non-loopback SafeLine console {console_parsed.hostname!r}"
+            )
+        raw_sites = client.request("GET", "site", token=client.ensure_token())
+        if raw_sites.get("err"):
+            raise WafProvisioningError(
+                f"failed to query existing protection apps: {raw_sites.get('err')} {raw_sites.get('msg', '')}".strip()
+            )
+        data_obj = raw_sites.get("data")
+        if isinstance(data_obj, dict):
+            entries = data_obj.get("data") if isinstance(data_obj.get("data"), list) else []
+        elif isinstance(data_obj, list):
+            entries = data_obj
+        else:
+            entries = []
+    else:
+        sites = client.get_data("site")
+        if isinstance(sites, dict) and sites.get("err"):
+            raise WafProvisioningError(
+                f"failed to query existing protection apps: {sites.get('err')} {sites.get('msg', '')}".strip()
+            )
+        entries = sites.get("data") if isinstance(sites.get("data"), list) else []
+
     listen_ports = ports or ["80"]
-    sites = client.get_data("site")
-    entries = sites.get("data") if isinstance(sites.get("data"), list) else []
     existing = None
     for site in entries or []:
         if not isinstance(site, dict):
@@ -61,18 +187,26 @@ def ensure_protection_app(
         "server_names": list(server_names),
         "ports": list(listen_ports),
         "upstreams": [upstream],
-        "cert_id": 0,
-        "email": "",
-        "comment": comment,
-        "type": 0,
+        "cert_id": existing.get("cert_id", 0) if existing is not None else 0,
+        "email": existing.get("email", "") if existing is not None else "",
+        "comment": comment or (str(existing.get("comment", "")) if existing is not None else ""),
+        "type": existing.get("type", 0) if existing is not None else 0,
     }
     if existing is not None:
         body["id"] = existing.get("id")
-        response = client.request("PUT", "site", body)
         action = "updated"
+        response = (
+            _send_safeline_mutation(client, "PUT", "site", body)
+            if is_real_client
+            else client.request("PUT", "site", body)
+        )
     else:
-        response = client.request("POST", "site", body)
         action = "created"
+        response = (
+            _send_safeline_mutation(client, "POST", "site", body)
+            if is_real_client
+            else client.request("POST", "site", body)
+        )
 
     if response.get("err"):
         raise WafProvisioningError(

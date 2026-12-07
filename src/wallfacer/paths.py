@@ -19,6 +19,8 @@ All comparisons now use strict equality on the canonical form.
 from __future__ import annotations
 
 import hashlib
+import posixpath
+import urllib.parse
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,18 +36,36 @@ __all__ = [
 ]
 
 
+def _strip_uri_scheme(uri: str) -> str:
+    raw = str(uri).strip()
+    if raw.lower().startswith("file://"):
+        parsed = urllib.parse.urlsplit(raw)
+        path_part = urllib.parse.unquote(parsed.path or "")
+        netloc = urllib.parse.unquote(parsed.netloc or "")
+        if netloc and netloc.lower() != "localhost":
+            # Windows UNC or drive-less host form (e.g. file://C:/... -> /C:/...)
+            if len(netloc) == 2 and netloc[1] == ":":
+                return f"{netloc}{path_part}"
+            return f"/{netloc}{path_part}"
+        return path_part
+    return urllib.parse.unquote(raw)
+
+
 def normalize_rel_path(raw: str) -> str:
     """Normalize a raw path fragment into a POSIX-style relative path."""
-    text = str(raw).strip()
-    if text.startswith("file://"):
-        text = text[len("file://") :]
+    text = _strip_uri_scheme(raw)
     text = text.replace("\\", "/")
-    while text.startswith("./"):
-        text = text[2:]
-    text = text.lstrip("/")
     while "//" in text:
         text = text.replace("//", "/")
-    return text.strip("/") if text != "/" else ""
+    text = text.lstrip("/")
+    if not text:
+        return ""
+    norm = posixpath.normpath(text)
+    if norm in (".", "/"):
+        return ""
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm.strip("/")
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,16 +108,10 @@ def canonical_path(repo_id: str, rel_path: str) -> str:
 
 
 def _is_absolute_uri(uri: str) -> bool:
-    raw = str(uri).strip()
-    raw_no_scheme = raw[len("file://") :] if raw.startswith("file://") else raw
+    raw_no_scheme = _strip_uri_scheme(uri)
     return raw_no_scheme.startswith("/") or (
         len(raw_no_scheme) >= 3 and raw_no_scheme[1] == ":" and raw_no_scheme[2] in ("/", "\\")
     )
-
-
-def _strip_uri_scheme(uri: str) -> str:
-    raw = str(uri).strip()
-    return raw[len("file://") :] if raw.startswith("file://") else raw
 
 
 def _try_relative_to_roots(uri: str, repo_roots: Sequence[str | Path]) -> str | None:
@@ -158,20 +172,23 @@ def canonicalize_uri(
     if not candidates:
         return normalized
     head = normalized.split("/", 1)[0]
-    if head in candidates:
+    if not is_absolute and head in candidates:
         return normalized
     if len(candidates) == 1 and not is_absolute:
         return canonical_path(candidates[0], normalized)
     parts = normalized.split("/")
+    max_dir_idx = len(parts) - 2 if len(parts) > 1 else 0
     for repo_id in sorted(candidates, key=len, reverse=True):
-        # Anchor on the deepest matching segment: an outer container directory
-        # may repeat the repository name, and only the last occurrence is the
-        # repository root itself.
-        for index in range(len(parts) - 1, -1, -1):
+        # Anchor on the deepest matching directory segment (excluding the leaf filename):
+        # an outer container directory may repeat the repository name, and only the last
+        # directory occurrence is the repository root itself.
+        for index in range(max_dir_idx, -1, -1):
             if parts[index] != repo_id:
                 continue
             rest = "/".join(parts[index + 1 :])
             return canonical_path(repo_id, rest)
+    if head in candidates:
+        return normalized
     return normalized
 
 

@@ -216,8 +216,8 @@ def _cwe_identifiers(value: Any, numeric_ok: bool) -> Iterable[str]:
 
 def vuln_type_from_cwes(cwes: Iterable[str]) -> VulnType | None:
     """Return the vulnerability class implied by the given CWE identifiers."""
-    for cwe in cwes:
-        mapped = CWE_TO_VULN_TYPE.get(str(cwe).upper())
+    for cwe in extract_cwes(list(cwes)):
+        mapped = CWE_TO_VULN_TYPE.get(cwe)
         if mapped is not None:
             return mapped
     return None
