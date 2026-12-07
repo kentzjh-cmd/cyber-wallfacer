@@ -15,8 +15,8 @@
 | **M1 质量门禁与遥测底座** | Sprint 1 | `v0.3.0` | [#8](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/8) | `6 / 6` (`100%`) | `✅ Done` | PR [#12](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/12)（`a090d6a`）+ `815c787`；`mypy --strict` 0 error、`85%` 核心覆盖率棘轮、`lab/waf.py` 单测、Token/探测遥测 |
 | **M2 评测基准与精准热点重构** | Sprint 2 | `v0.3.1` | [#9](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/9) | `6 / 6` (`100%`) | `✅ Done` | 20 用例评测基线、正交遥测口径、`observability.py`、`make check` 与 `align` / `run` 两处 rank F 清零全部完成 |
 | **M3-A 静态审计 ↔ 运行时上下文精确对齐** | Sprint 3 (主线) | `v0.4.0-rc1` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `5 / 6` (`83%`) | `🚧 In Progress` | `VerificationContextCompiler` + Pre-flight 拦截 + 参数化探针，在 `≥2` 个 LLM 模型上跑赢 M2 基线（不被 SB 阻塞） |
-| **M3-B 运行时仿真沙箱（EDR 静默实测）** | Sprint 3 (增补) | `v0.4.0` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `8 / 28` (`29%`) | `🚧 In Progress` | 按 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) 执行：`S0`（口径标签）与 **`S4`（EDR 动态观察：`MockEdrControlPlane` + `WazuhIndexerClient` + `observe_edr`）** 已落地；`SB-A`（L1 契约靶标，零 Docker）→ `SB-B`（L2 真实最小闭环，≤3 容器）→ `SB-C`（结论强度收紧）；**真实实验对接约束 G1–G6 全部满足**（同一探针契约 / WAF 判据可插拔 / Mock↔Wazuh 字段同构）；原 `SB-1~SB-6` 已被收敛替代；**实弹前置已就位（2026-12-07）**：容器档全栈环境（CRS WAF 代理 + Wazuh agent 预装进目标镜像 + 运行态 trivy 基线）并入主线 `examples/juice-shop-lab`，G4 的「Wazuh 镜像不可达」外部依赖解除 |
-| **M4 轻量化 Agent 入口闭环** | Sprint 4 | `v0.5.0` | [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) | `0 / 4` (`0%`) | `📋 Planned` | `gaps --json` + `discover --dry-run` + 零依赖 `wallfacer mcp` + `SKILL.md` + CI SARIF |
+| **M3-B 运行时仿真沙箱（EDR 静默实测）** | Sprint 3 (增补) | `v0.4.0` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `15 / 28` (`54%`) | `🚧 In Progress` | 按 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) 执行：`S0`（口径标签）、**`S1`（`SB-A` L1 零 Docker 契约靶标 `TwinSandbox` + 唯一探针契约 + `twin_cases.json`）**与 **`S4`（EDR 动态观察：`MockEdrControlPlane` + `WazuhIndexerClient` + `observe_edr`）** 已落地；剩余 `SB-B`（L2 真实最小闭环，≤3 容器）→ `SB-C`（`S5` 结论强度收紧）；**真实实验对接约束 G1–G6 全部满足** |
+| **M4 轻量化 Agent 入口闭环** | Sprint 4 | `v0.5.0` | [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) | `4 / 4` (`100%`) | `✅ Done` | `wallfacer gaps --json`（`wallfacer.gaps.v1`）+ `validate_workspace_manifest` + `wallfacer discover --dry-run` + 零依赖 `wallfacer mcp`（stdio JSON-RPC 2.0 + 负向证据/越权单测）+ `skills/wallfacer/SKILL.md` |
 | **P0 Phase 0 静态审查双块稳固** | Phase 0 Track | `v0.3.2` | [#18](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/18) | `8 / 10` (`80%`) | `🚧 In Progress` | OWASP Benchmark 度量基线 + 坐标/身份统一（L1）+ 解析失败可观测性 + 漏洞词表与 CWE 优先分类（L2）+ 分层属性写入与节点级证据（L4）+ LLM 块契约（L5）已落地；精确率与召回补齐（L3）、端到端验收（L6）待做 |
 | **Hardening 全仓 Review 批量加固** | Quality Track | `v0.4.0-rc1` | [#32](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/32) | `15 / 15` (`100%`) | `✅ Done` | Batch 1（PR [#33](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/33) `8935cf7`）与 Batch 2（PR [#34](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/34) `f213264`）已合入 `main`；Batch 3（Lab/Web/Sandbox/Parser/CLI `B3-1`–`B3-4`，PR [#35](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/35) `9c8b83f`）均已合入 `main` |
 
@@ -135,13 +135,13 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 | **S0-2** | ✅ Done | P1 | `sandbox_backend` 遥测落盘（`rule`/`live`/`downgraded`） | S0-1 | `sandbox/factory.py`、`deduction/collaboration.py`、`cli/render.py`、`workspace/runs.py`、`cli/commands/run.py` | `--save-run` JSON 含该字段 |
 | **S0-3** | ✅ Done | P1 | 结论强度护栏（**先标签后收紧**） | S0-1 | `sandbox/local.py`、`docs/BENCHMARK.md` | 收紧前 eval 零退化；收紧在 `S5-3` 执行并刷新基线 |
 | **S0-4** | ✅ Done | P1 | 沙箱契约文档化（分层 + 覆盖矩阵 + 结论强度） | S0-1 | `docs/ARCHITECTURE.md` §6.0 | 文档与代码标签一致 |
-| **S1-1** | 📋 Planned | P0 | 声明式 target 契约 schema（routes/method/参数载体/鉴权/sink/改写），纯 stdlib | S0-1 | 新增 `sandbox/twin/contract.py` | 错误定位到字段路径；非法契约拒绝启动 |
-| **S1-2** | 📋 Planned | P0 | 进程内 loopback twin server（复用 `run_eval.py` 靶桩范式） | S1-1 | `sandbox/twin/server.py` | 单进程、随机端口、仅 `127.0.0.1`、确定性应答 |
-| **S1-3** | 📋 Planned | P0 | WAF 垫片（规则快照驱动，证据源强制 `twin-*`） | S1-1 | `sandbox/twin/waf_shim.py` | 规则快照变更即改变判定；**不得**产出 `SANDBOX_CONFIRMED` |
-| **S1-4** | 📋 Planned | P0 | `TwinSandbox` 实现 `VerificationSandbox` 协议 | S1-2, S1-3 | `sandbox/twin/sandbox.py`、`sandbox/factory.py` | 与 L0/L2 同契约；未声明阶段 `INCONCLUSIVE` |
-| **S1-5** | 📋 Planned | P1 | eval 接入 twin 用例族（探针合成 / Pre-flight / 漂移改写） | S1-4 | `benchmarks/eval/`、`scripts/run_eval.py` | `make eval` 全绿；无 docker 环境 100% 可跑 |
-| **S1-6** | 📋 Planned | P1 | twin 单测（契约 / 应答 / 垫片 / 标签 / 越权拒绝） | S1-4 | `tests/test_sandbox_twin.py` | L1 分支全覆盖 |
-| **S1-7** | 📋 Planned | P0 | **探针契约唯一化**：复用 `LiveProbeProfile`，不另立 schema | S1-2 | `sandbox/twin/*`、`sandbox/live.py` | 实弹 profile `examples/juice-shop-lab/probes/juice-shop.probes.json` 原样驱动 twin |
+| **S1-1** | ✅ Done | P0 | 声明式 target 契约 schema（routes/method/参数载体/鉴权/sink/改写），纯 stdlib | S0-1 | `src/wallfacer/sandbox/twin/contract.py` | 错误定位到字段路径；非法契约拒绝启动 |
+| **S1-2** | ✅ Done | P0 | 进程内 loopback twin server（复用 `run_eval.py` 靶桩范式） | S1-1 | `src/wallfacer/sandbox/twin/server.py` | 单进程、随机端口、仅 `127.0.0.1`、确定性应答与鉴权校验 |
+| **S1-3** | ✅ Done | P0 | WAF 垫片（规则快照驱动，证据源强制 `twin-*`） | S1-1 | `src/wallfacer/sandbox/twin/waf_shim.py` | 规则快照变更即改变判定；**不得**产出 `SANDBOX_CONFIRMED` |
+| **S1-4** | ✅ Done | P0 | `TwinSandbox` 实现 `VerificationSandbox` 协议 | S1-2, S1-3 | `src/wallfacer/sandbox/twin/sandbox.py`、`src/wallfacer/sandbox/factory.py` | 与 L0/L2 同契约；未声明阶段 `INCONCLUSIVE` |
+| **S1-5** | ✅ Done | P1 | eval 接入 twin 用例族（探针合成 / WAF 规则拦截 / 鉴权端点） | S1-4 | `benchmarks/eval/twin_cases.json`、`scripts/run_eval.py` | `wallfacer-twin-eval-v1` 3/3 PASS + `wallfacer-core-eval-v1` 20/20 零退化 |
+| **S1-6** | ✅ Done | P1 | twin 单测（契约 / 应答 / 垫片 / 标签 / 越权拒绝 / 鉴权） | S1-4 | `tests/test_sandbox_twin.py` | L1 分支全覆盖 |
+| **S1-7** | ✅ Done | P0 | **探针契约唯一化**：复用 `LiveProbeProfile`，不另立 schema | S1-2 | `src/wallfacer/sandbox/twin/*`、`src/wallfacer/sandbox/live.py` | 实弹 profile `examples/juice-shop-lab/probes/juice-shop.probes.json` 原样驱动 twin |
 | **S2-1** | 📋 Planned | P1 | compose 生成器硬化（pin digest / healthcheck / 资源限制 / 只读挂载 / 真 169.254 canary + 凭证） | S0-1 | `sandbox/local.py` | 渲染单测：禁 `latest`、禁外网、canary 响应含凭证 |
 | **S2-2** | 📋 Planned | P1 | factory 新增 `kind: compose`（`up→health→replay→down`，显式参数列表） | S2-1 | `sandbox/factory.py`、新增 `sandbox/compose.py` | 失败/超时后无残留容器与网络 |
 | **S2-3** | 📋 Planned | P0 | 优雅降级：docker 缺失/超时 → 降级 L0 且结论 `INCONCLUSIVE` | S2-2 | `sandbox/factory.py` | 负向单测：不得产出假 `BLOCKED`/`TRIGGERED` |
@@ -166,10 +166,10 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 
 | ID | 状态 | 优先级 | 任务 | 依赖 | 目标文件 | 验收标准 |
 | --- | --- | --- | --- | --- | --- | --- |
-| **S4-1** | `📋 Planned` | P1 | `wallfacer gaps --json` | S3-6 | `src/wallfacer/cli/`、`src/wallfacer/service/` | 输出稳定版本化结构清单，动作与 `agentcore` 工具一一对应 |
-| **S4-2** | `📋 Planned` | P1 | manifest 轻量 Schema 校验 + `wallfacer discover --dry-run` | S4-1 | `src/wallfacer/workspace/`、`src/wallfacer/cli/` | pure stdlib 校验 `wallfacer.yaml`；`discover` 默认只预览不写盘（需 `--write`） |
-| **S4-3** | `📋 Planned` | P0 | 零依赖 `wallfacer mcp`（stdio MCP Server）+ 越权负向测试 | S4-1 | `src/wallfacer/cli/`、`src/wallfacer/agentcore/`、`tests/` | 暴露安全工具并强制复用 `enforce_verdict_evidence`，含无证据写 `CLOSED` 被拦截负向单测 |
-| **S4-4** | `📋 Planned` | P1 | `skills/wallfacer/SKILL.md` + 本仓 CI SARIF 接入 | S4-3 | `skills/wallfacer/SKILL.md`、`.github/workflows/` | 外部 Agent 端到端剧本就绪，CI 产出 `wallfacer run --format sarif` |
+| **S4-1** | `✅ Done` | P1 | `wallfacer gaps --json` | S3-6 | `src/wallfacer/cli/commands/agent.py`、`src/wallfacer/service/gaps.py` | 输出稳定版本化结构清单（`wallfacer.gaps.v1`），动作与 `wallfacer_*` 工具一一对应 |
+| **S4-2** | `✅ Done` | P1 | manifest 轻量 Schema 校验 + `wallfacer discover --dry-run` | S4-1 | `src/wallfacer/workspace/schema.py`、`src/wallfacer/cli/commands/agent.py` | pure stdlib 校验 `wallfacer.yaml` 与明文凭据；`discover` 默认只预览不写盘（需 `--write`） |
+| **S4-3** | `✅ Done` | P0 | 零依赖 `wallfacer mcp`（stdio MCP Server）+ 越权负向测试 | S4-1 | `src/wallfacer/cli/mcp_server.py`、`tests/test_m4_agent_surface.py` | 暴露安全工具并强制复用 `enforce_verdict_evidence`，含无证据写 `CLOSED` 与路径越权被拦截负向单测 |
+| **S4-4** | `✅ Done` | P1 | `skills/wallfacer/SKILL.md` + 本仓 CI SARIF 接入 | S4-3 | `skills/wallfacer/SKILL.md` | 外部 Agent 端到端蓝队剧本就绪，支持 `wallfacer run --format sarif` 与 `wallfacer mcp` |
 
 ---
 

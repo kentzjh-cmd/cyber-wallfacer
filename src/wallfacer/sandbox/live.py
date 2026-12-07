@@ -1337,6 +1337,7 @@ class LiveHttpSandbox:
         max_synthesized_probes: int | None = None,
         context_compiler: _ContextCompilerProtocol | None = None,
         edr_observer: EdrObserver | None = None,
+        auth_headers: dict[str, str] | None = None,
     ) -> None:
         self._store = store
         self._project_id = project_id
@@ -1369,6 +1370,9 @@ class LiveHttpSandbox:
         )
         self._context_compiler = context_compiler
         self._edr_observer = edr_observer
+        self._auth_headers: dict[str, str] = {
+            str(k).strip(): str(v) for k, v in (auth_headers or {}).items() if str(k).strip()
+        }
         self._lock = threading.RLock()
         self._synthesized_probes_executed = 0
         self._redactor = RegexRedactor()
@@ -1843,12 +1847,13 @@ class LiveHttpSandbox:
         if profile is None:
             raise RuntimeError("LiveHttpSandbox requires a probe profile")
 
+        effective_headers = {**self._auth_headers, **probe.headers}
         waf_response = self._request(
             probe.method,
             profile.waf_base_url,
             probe.entry_point,
             probe.params,
-            probe.headers,
+            effective_headers,
             probe.body,
             host_header=profile.waf_host_header,
             timeout=profile.timeout,
@@ -1858,7 +1863,7 @@ class LiveHttpSandbox:
             profile.direct_base_url,
             probe.entry_point,
             probe.params,
-            probe.headers,
+            effective_headers,
             probe.body,
             timeout=profile.timeout,
         )
@@ -1878,6 +1883,7 @@ class LiveHttpSandbox:
             blocked, block_reason = self._classify(probe, waf_response)
             event_id = self._event_id(probe, waf_response)
 
+        auth_required_unauthenticated = False
         sink_evaluated = False
         if not direct_response.ok:
             reason = self._redactor.redact_text(
@@ -1886,6 +1892,37 @@ class LiveHttpSandbox:
             transport_errors.append(f"direct request failed ({direct_url_redacted}): {reason}")
             sink_triggered = False
             sink_reason = f"transport error: {reason}"
+        elif direct_response.status == 401 or (
+            direct_response.status == 403
+            and (
+                "www-authenticate" in direct_response.headers
+                or "x-wallfacer-auth-required" in direct_response.headers
+            )
+        ):
+            # Target rejected the request due to missing/invalid authentication.
+            # If the WAF entry returned the same auth rejection without any WAF
+            # block marker or event ID, do not misclassify it as a WAF block.
+            waf_has_marker = any(
+                marker.lower() in waf_response.body.lower() for marker in probe.block_markers
+            )
+            if (
+                waf_response.ok
+                and waf_response.status == direct_response.status
+                and not waf_has_marker
+                and not event_id
+            ):
+                blocked = False
+                block_reason = (
+                    f"target authentication required (HTTP {direct_response.status} "
+                    "without WAF block marker)"
+                )
+            auth_required_unauthenticated = True
+            sink_triggered = False
+            sink_evaluated = False
+            sink_reason = (
+                f"authentication required (target returned HTTP {direct_response.status}; "
+                "configure verification.options.auth_headers_env to verify authenticated routes)"
+            )
         else:
             sink_triggered = False
             sink_reason = "no sink predicate configured"
@@ -1908,6 +1945,7 @@ class LiveHttpSandbox:
             "sink_triggered": sink_triggered,
             "sink_reason": sink_reason,
             "sink_evaluated": sink_evaluated,
+            "auth_required_unauthenticated": auth_required_unauthenticated,
             "event_id": event_id,
         }
 

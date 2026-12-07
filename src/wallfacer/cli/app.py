@@ -11,8 +11,11 @@ from wallfacer.cli.commands import (
     _pull_live_source,
     _verify_chains,
     handle_binding,
+    handle_discover,
+    handle_gaps,
     handle_graph,
     handle_lab,
+    handle_mcp,
     handle_pipeline,
     handle_serve,
     handle_source,
@@ -187,7 +190,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ded_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
     ded_p.add_argument(
         "--sandbox",
-        choices=("local_rule", "live"),
+        choices=("local_rule", "twin", "live"),
         default=None,
         help="Verification backend; defaults to the workspace manifest setting",
     )
@@ -216,7 +219,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ver_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
     ver_p.add_argument(
         "--sandbox",
-        choices=("local_rule", "live"),
+        choices=("local_rule", "twin", "live"),
         default=None,
         help="Verification backend; defaults to the workspace manifest setting",
     )
@@ -238,7 +241,7 @@ def _build_parser() -> argparse.ArgumentParser:
     cls_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
     cls_p.add_argument(
         "--sandbox",
-        choices=("local_rule", "live"),
+        choices=("local_rule", "twin", "live"),
         default=None,
         help="Verification backend; defaults to the workspace manifest setting",
     )
@@ -282,7 +285,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
     run_p.add_argument(
         "--sandbox",
-        choices=("local_rule", "live"),
+        choices=("local_rule", "twin", "live"),
         default=None,
         help="Verification backend; defaults to the workspace manifest setting",
     )
@@ -336,6 +339,47 @@ def _build_parser() -> argparse.ArgumentParser:
                 "--json", action="store_true", help="Emit machine readable output"
             )
 
+    # gaps
+    gaps_p = sub.add_parser(
+        "gaps",
+        help="Emit structured blue-team visibility, verification, and closure gaps",
+    )
+    gaps_p.add_argument("--workspace", required=True, help="Path to workspace directory")
+    gaps_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
+    gaps_p.add_argument("--no-sync", action="store_true", help="Skip syncing sources before analyzing gaps")
+    gaps_p.add_argument("--json", action="store_true", help="Emit versioned JSON output")
+    gaps_p.add_argument("--format", choices=("json", "text"), default="json")
+
+    # discover
+    disc_p = sub.add_parser(
+        "discover",
+        help="Auto-discover workspace sources (dry-run preview by default; pass --write to persist)",
+    )
+    disc_p.add_argument("dir", help="Target directory to inspect")
+    disc_p.add_argument("--dry-run", action="store_true", help="Preview discovered sources without writing wallfacer.yaml (default)")
+    disc_p.add_argument("--write", action="store_true", help="Persist discovered sources to wallfacer.yaml")
+    disc_p.add_argument("--project-id", default="", help="Optional project_id override")
+    disc_p.add_argument("--name", default="", help="Optional workspace name override")
+    disc_p.add_argument("--waf-url", default="", help="Optional WAF ingress URL")
+    disc_p.add_argument("--target-url", default="", help="Optional direct target URL")
+    disc_p.add_argument("--waf-host-header", default="", help="Optional Host header routed through WAF")
+    disc_p.add_argument("--edr-url", default="", help="Optional read-only Wazuh manager URL")
+    disc_p.add_argument("--edr-indexer-url", default="", help="Optional read-only Wazuh indexer URL")
+    disc_p.add_argument("--json", action="store_true", help="Emit JSON output")
+    disc_p.add_argument("--format", choices=("text", "json"), default="text")
+
+    # mcp
+    mcp_p = sub.add_parser(
+        "mcp",
+        help="Run zero-dependency stdio JSON-RPC 2.0 MCP server for external Coding Agents",
+    )
+    mcp_p.add_argument(
+        "--allow-root",
+        action="append",
+        default=[],
+        help="Restrict MCP workspace/directory access to one or more allowed root directories",
+    )
+
     # serve
     srv_p = sub.add_parser("serve", help="Launch local localhost Web workbench")
     srv_p.add_argument("--workspace", action="append", default=[], help="Workspace directory to preload")
@@ -354,6 +398,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     manager = LocalWorkspaceManager()
 
     try:
+        if args.command == "gaps":
+            return handle_gaps(manager, args)
+        if args.command == "discover":
+            return handle_discover(manager, args)
+        if args.command == "mcp":
+            return handle_mcp(manager, args)
         if args.command == "lab":
             return handle_lab(manager, args)
         if args.command == "serve":
