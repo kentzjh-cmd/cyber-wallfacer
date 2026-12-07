@@ -497,7 +497,15 @@ class SafeLineSnapshotExporter:
         return enabled
 
     def export(self) -> list[Path]:
-        """Write one snapshot file per policy and return the written paths."""
+        """Write one snapshot file per policy and return the written paths.
+
+        Protection apps that no longer exist on the control plane must not
+        linger on disk: a stale ``safeline-site-<id>.json`` keeps being read
+        by the WAF collector on every synchronisation and pollutes the graph
+        with a policy that protects nothing. The exporter therefore removes
+        the snapshot files of the protection apps that disappeared, and only
+        those files it owns (the ``safeline-site-*.json`` naming scheme).
+        """
         out_dir = Path(self.out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         written: list[Path] = []
@@ -621,6 +629,8 @@ class SafeLineSnapshotExporter:
             )
             written.append(path)
 
+        self._prune_vanished_sites(out_dir, written)
+
         _logger.info(
             "Completed SafeLine snapshot export",
             extra={
@@ -634,6 +644,40 @@ class SafeLineSnapshotExporter:
             },
         )
         return written
+
+    @staticmethod
+    def _prune_vanished_sites(out_dir: Path, written: list[Path]) -> list[Path]:
+        """Delete the site snapshots of protection apps that no longer exist.
+
+        Only the files the exporter itself owns are considered, so unrelated
+        snapshots living in the same directory are never touched.
+        """
+        keep = {path.name for path in written}
+        removed: list[Path] = []
+        for path in sorted(out_dir.glob("safeline-site-*.json")):
+            if path.name in keep:
+                continue
+            try:
+                path.unlink()
+            except OSError as exc:
+                _logger.warning(
+                    "Could not remove the stale SafeLine snapshot",
+                    extra={
+                        "event": "collectors.safeline.export_prune_failed",
+                        "fields": {"path": str(path), "error": str(exc)},
+                    },
+                )
+                continue
+            removed.append(path)
+        if removed:
+            _logger.info(
+                "Removed the snapshots of protection apps that no longer exist",
+                extra={
+                    "event": "collectors.safeline.export_pruned",
+                    "fields": {"files": [str(path) for path in removed]},
+                },
+            )
+        return removed
 
 
 __all__ = [

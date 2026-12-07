@@ -314,6 +314,39 @@ class SafeLineSnapshotTests(unittest.TestCase):
             self.assertEqual(event["action"], "deny")
             self.assertEqual(event["event_id"], "3af98ecb8eea4ec296b1c604af4b60f2")
 
+    def test_export_removes_the_snapshot_of_a_vanished_protection_app(self) -> None:
+        """A protection app that no longer exists must not keep a stale snapshot.
+
+        The WAF collector reads every snapshot file of the directory on each
+        synchronisation, so a leftover file keeps a policy that protects nothing
+        in the graph.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            stale = out_dir / "safeline-site-9.json"
+            stale.write_text(json.dumps({"policy_id": "waf-safeline-9"}), encoding="utf-8")
+            unrelated = out_dir / "waf-custom-policy.json"
+            unrelated.write_text(json.dumps({"policy_id": "waf-custom"}), encoding="utf-8")
+
+            SafeLineSnapshotExporter(
+                client=FakeSafeLineClient(),  # type: ignore[arg-type]
+                out_dir=out_dir,
+            ).export()
+
+            self.assertFalse(stale.exists(), "the vanished app must not keep a snapshot")
+            self.assertTrue(unrelated.exists(), "unrelated snapshots must not be touched")
+            self.assertTrue((out_dir / "safeline-site-1.json").is_file())
+
+    def test_export_keeps_the_snapshot_of_a_live_protection_app(self) -> None:
+        """The snapshot of a protection app that still exists must survive."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            SafeLineSnapshotExporter(
+                client=FakeSafeLineClient(),  # type: ignore[arg-type]
+                out_dir=out_dir,
+            ).export()
+            self.assertTrue((out_dir / "safeline-site-1.json").is_file())
+
     def test_export_is_read_only(self) -> None:
         """The exporter must never call a mutating endpoint."""
         client = FakeSafeLineClient()
