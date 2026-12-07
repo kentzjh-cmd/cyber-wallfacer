@@ -34,16 +34,43 @@ Single-target live labs (such as OWASP Juice Shop behind SafeLine CE) validate e
 | Wasted Probes | **0 (0.0%)** |
 | Unexecuted Probes | **1** (`no_probe_match` / `probe_executed=False`) |
 | Tokens (`prompt` / `completion` / `total`) | **0 / 0 / 0** (deterministic zero-LLM baseline) |
-| Latency (`total` / `P50` / `P95` ms) | **296.86 / 0.73 / 72.74** |
+| Latency (`total` / `P50` / `P95` ms) | **44.42 / 0.96 / 6.21** |
+| S5-3 Conclusion-Strength Violations | **0** (all L0 `local_rule` & L1 `twin` cases strictly `static_analysis`) |
 
 ### Category Breakdown
 
 | Category | Passed | Probes Sent | WAF Triggered | Wasted Probes | Unexecuted Probes | P50 (ms) |
 | --- | --- | --- | --- | --- | --- | --- |
-| `tp` | 6 / 6 | 2 | 0 | 0 | 0 | 0.73 |
-| `tn` | 6 / 6 | 1 | 0 | 0 | 0 | 0.49 |
-| `waf_block` | 4 / 4 | 4 | 4 | 0 | 0 | 3.38 |
-| `drift` | 4 / 4 | 1 | 1 | 0 | 1 | 0.61 |
+| `tp` | 6 / 6 | 2 | 0 | 0 | 0 | 0.96 |
+| `tn` | 6 / 6 | 1 | 0 | 0 | 0 | 0.75 |
+| `waf_block` | 4 / 4 | 4 | 4 | 0 | 0 | 2.69 |
+| `drift` | 4 / 4 | 1 | 1 | 0 | 1 | 0.85 |
+
+### 2.1 Multi-Model LLM Evaluation (`S3-6`, M3-A Closure)
+
+Executed `wallfacer-core-eval-v1` with `ThreatStrategistAgent` (`VerificationContextCompiler` + Pre-flight dispatch guard + compact observation serialization) against two distinct real OpenAI-compatible LLM models on 2026-12-07:
+
+| Runner / Model | Cases Passed | Recall | Precision | FPR | Gate Accuracy | Probes Sent | WAF Triggered | Wasted Probes | Agent Turns | Total Tokens (`avg/turn`) | Latency (`total` / `P95`) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Deterministic (Zero-LLM) | **20 / 20 (100.0%)** | **1.0000** | **1.0000** | **0.0000** | **19 / 19 (1.0000)** | 8 | 5 | 0 (0.0%) | 0 | 0 (`0`) | 44.4 ms / 6.2 ms |
+| `glm-5.3-flash` | **18 / 20 (90.0%)** | **1.0000** | **1.0000** | **0.0000** | **17 / 19 (0.8947)** | 10 | 6 | 1 (10.0%) | 36 | 137,533 (`~3,820`) | 557.9 s / 79.7 s |
+| `deepseek-v4.1-flash` | **13 / 20 (65.0%)** | **0.8571** | **1.0000** | **0.0000** | **12 / 19 (0.6316)** | 2 | 1 | 0 (0.0%) | 14 | 77,868 (`~5,562`) | 821.0 s / 131.9 s |
+
+Key observations:
+- **Zero false positives (`FPR = 0.0000`, `Precision = 1.0000`) and zero `S5-3` violations across every model**: evidence-backed guardrails (`enforce_verdict_evidence`, `SandboxTier.confirms_empirically`, and `canonical_payload_match`) prevent hallucinated `BLOCKED`/`BYPASSED` or inflated `sandbox_confirmed` claims even when a model declines to call tools.
+- **Token-budget discipline verified**: compact `react_to_observations()` context serialization kept average token usage to `~3,820` tokens/turn on `glm-5.3-flash` (`122,402` prompt + `15,131` completion) and `~5,562` tokens/turn on `deepseek-v4.1-flash` (`72,828` prompt + `5,040` completion).
+- **Failure-mode analysis**:
+  - `glm-5.3-flash` achieved `1.0000` recall and only diverged on two `drift` edge cases: `drift-01-nginx-rewrite-prefix` (mutated payload triggered `canonical_payload_match=False` fail-safe) and `drift-04-live-http-route-mismatch-wasted` (recognized route mismatch from `VerificationContext` and declined to dispatch an unexecuted probe, leaving `gate-p3-waf` as `partial`).
+  - `deepseek-v4.1-flash` frequently responded in plain text without issuing `dispatch_verification_task` tool calls (sending only 2 probes across 20 cases), safely leaving 7 `PARTIAL` gates in `needs_sandbox_check` rather than fabricating verdicts.
+
+Reproduce multi-model LLM evaluation (credentials read from `.env.local` or environment variables):
+
+```bash
+PYTHONPATH=src python3 scripts/run_eval.py \
+  --use-llm --llm-model glm-5.3-flash \
+  --baseline benchmarks/eval/baseline.json \
+  --format json --output /tmp/eval-glm.json
+```
 
 ---
 

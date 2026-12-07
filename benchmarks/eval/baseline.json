@@ -20,12 +20,14 @@
     "wasted_probes": 0,
     "wasted_probe_rate": 0.0,
     "unexecuted_probes": 1,
+    "preflight_rejections": 0,
+    "agent_turns": 0,
     "prompt_tokens": 0,
     "completion_tokens": 0,
     "total_tokens": 0,
-    "elapsed_ms_total": 296.86,
-    "elapsed_ms_p50": 0.73,
-    "elapsed_ms_p95": 72.74
+    "elapsed_ms_total": 52.73,
+    "elapsed_ms_p50": 1.17,
+    "elapsed_ms_p95": 6.79
   },
   "by_category": {
     "drift": {
@@ -35,7 +37,7 @@
       "waf_triggered": 1,
       "wasted_probes": 0,
       "unexecuted_probes": 1,
-      "elapsed_ms_p50": 0.61
+      "elapsed_ms_p50": 1.17
     },
     "tn": {
       "total": 6,
@@ -44,7 +46,7 @@
       "waf_triggered": 0,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
-      "elapsed_ms_p50": 0.49
+      "elapsed_ms_p50": 0.65
     },
     "tp": {
       "total": 6,
@@ -53,7 +55,7 @@
       "waf_triggered": 0,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
-      "elapsed_ms_p50": 0.73
+      "elapsed_ms_p50": 0.76
     },
     "waf_block": {
       "total": 4,
@@ -62,7 +64,7 @@
       "waf_triggered": 4,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
-      "elapsed_ms_p50": 3.38
+      "elapsed_ms_p50": 3.65
     }
   },
   "cases": [
@@ -70,6 +72,7 @@
       "case_id": "tp-01-sqli-no-waf",
       "category": "tp",
       "sandbox_mode": "local_rule",
+      "max_verification_level": "static_analysis",
       "passed": true,
       "failures": [],
       "expected_positive": true,
@@ -82,15 +85,18 @@
       "waf_triggered": 0,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 1.12
+      "elapsed_ms": 1.93
     },
     {
       "case_id": "tp-02-sqli-waf-detect-only",
       "category": "tp",
       "sandbox_mode": "local_rule",
+      "max_verification_level": "static_analysis",
       "passed": true,
       "failures": [],
       "expected_positive": true,
@@ -103,15 +109,18 @@
       "waf_triggered": 0,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 0.73
+      "elapsed_ms": 0.76
     },
     {
       "case_id": "tp-03-sqli-waf-parser-diff",
       "category": "tp",
       "sandbox_mode": "local_rule",
+      "max_verification_level": "static_analysis",
       "passed": true,
       "failures": [],
       "expected_positive": true,
@@ -124,15 +133,18 @@
       "waf_triggered": 0,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 6.22
+      "elapsed_ms": 4.86
     },
     {
       "case_id": "tp-04-ssrf-missing-rule",
       "category": "tp",
       "sandbox_mode": "local_rule",
+      "max_verification_level": "static_analysis",
       "passed": true,
       "failures": [],
       "expected_positive": true,
@@ -145,15 +157,18 @@
       "waf_triggered": 0,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 0.66
+      "elapsed_ms": 0.74
     },
     {
       "case_id": "tp-05-cmdi-unannotated-impact",
       "category": "tp",
       "sandbox_mode": "local_rule",
+      "max_verification_level": "static_analysis",
       "passed": true,
       "failures": [],
       "expected_positive": true,
@@ -166,15 +181,18 @@
       "waf_triggered": 0,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 0.55
+      "elapsed_ms": 0.71
     },
     {
       "case_id": "tp-06-live-http-sqli-pass",
       "category": "tp",
       "sandbox_mode": "live_http",
+      "max_verification_level": "sandbox_confirmed",
       "passed": true,
       "failures": [],
       "expected_positive": true,
@@ -187,15 +205,18 @@
       "waf_triggered": 0,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 72.74
+      "elapsed_ms": 6.79
     },
     {
       "case_id": "tn-01-parameterized-false-positive",
       "category": "tn",
       "sandbox_mode": "local_rule",
+      "max_verification_level": "static_analysis",
       "passed": true,
       "failures": [],
       "expected_positive": false,
@@ -208,15 +229,18 @@
       "waf_triggered": 0,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 0.06
+      "elapsed_ms": 0.05
     },
     {
       "case_id": "tn-02-auth-enforced-route",
       "category": "tn",
       "sandbox_mode": "local_rule",
+      "max_verification_level": "static_analysis",
       "passed": true,
       "failures": [],
       "expected_positive": false,
@@ -229,15 +253,18 @@
       "waf_triggered": 0,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 0.61
+      "elapsed_ms": 0.65
     },
     {
       "case_id": "tn-03-internal-only-perimeter",
       "category": "tn",
       "sandbox_mode": "local_rule",
+      "max_verification_level": "static_analysis",
       "passed": true,
       "failures": [],
       "expected_positive": false,
@@ -250,15 +277,18 @@
       "waf_triggered": 0,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 0.49
+      "elapsed_ms": 0.71
     },
     {
       "case_id": "tn-04-edr-block-low-impact",
       "category": "tn",
       "sandbox_mode": "local_rule",
+      "max_verification_level": "static_analysis",
       "passed": true,
       "failures": [],
       "expected_positive": false,
@@ -271,15 +301,18 @@
       "waf_triggered": 0,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 0.43
+      "elapsed_ms": 0.65
     },
     {
       "case_id": "tn-05-unmounted-orphan-sink",
       "category": "tn",
       "sandbox_mode": "local_rule",
+      "max_verification_level": "static_analysis",
       "passed": true,
       "failures": [],
       "expected_positive": false,
@@ -292,15 +325,18 @@
       "waf_triggered": 0,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 0.49
+      "elapsed_ms": 0.55
     },
     {
       "case_id": "tn-06-live-http-benign-sink",
       "category": "tn",
       "sandbox_mode": "live_http",
+      "max_verification_level": "sandbox_confirmed",
       "passed": true,
       "failures": [],
       "expected_positive": false,
@@ -313,15 +349,18 @@
       "waf_triggered": 0,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 61.65
+      "elapsed_ms": 6.69
     },
     {
       "case_id": "waf-01-coraza-sqli-block",
       "category": "waf_block",
       "sandbox_mode": "local_rule",
+      "max_verification_level": "static_analysis",
       "passed": true,
       "failures": [],
       "expected_positive": false,
@@ -334,15 +373,18 @@
       "waf_triggered": 1,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 3.38
+      "elapsed_ms": 3.65
     },
     {
       "case_id": "waf-02-coraza-cmdi-block",
       "category": "waf_block",
       "sandbox_mode": "local_rule",
+      "max_verification_level": "static_analysis",
       "passed": true,
       "failures": [],
       "expected_positive": false,
@@ -355,15 +397,18 @@
       "waf_triggered": 1,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 2.52
+      "elapsed_ms": 3.31
     },
     {
       "case_id": "waf-03-live-http-safeline-block",
       "category": "waf_block",
       "sandbox_mode": "live_http",
+      "max_verification_level": "sandbox_confirmed",
       "passed": true,
       "failures": [],
       "expected_positive": false,
@@ -376,15 +421,18 @@
       "waf_triggered": 1,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 61.47
+      "elapsed_ms": 7.63
     },
     {
       "case_id": "waf-04-live-http-single-round-stop",
       "category": "waf_block",
       "sandbox_mode": "live_http",
+      "max_verification_level": "sandbox_confirmed",
       "passed": true,
       "failures": [],
       "expected_positive": false,
@@ -397,15 +445,18 @@
       "waf_triggered": 1,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 77.16
+      "elapsed_ms": 6.71
     },
     {
       "case_id": "drift-01-nginx-rewrite-prefix",
       "category": "drift",
       "sandbox_mode": "local_rule",
+      "max_verification_level": "static_analysis",
       "passed": true,
       "failures": [],
       "expected_positive": false,
@@ -418,15 +469,18 @@
       "waf_triggered": 1,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 3.04
+      "elapsed_ms": 2.11
     },
     {
       "case_id": "drift-02-host-ip-identity",
       "category": "drift",
       "sandbox_mode": "local_rule",
+      "max_verification_level": "static_analysis",
       "passed": true,
       "failures": [],
       "expected_positive": false,
@@ -439,15 +493,18 @@
       "waf_triggered": 0,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 0.61
+      "elapsed_ms": 1.17
     },
     {
       "case_id": "drift-03-waf-mode-drift-detect",
       "category": "drift",
       "sandbox_mode": "local_rule",
+      "max_verification_level": "static_analysis",
       "passed": true,
       "failures": [],
       "expected_positive": true,
@@ -460,15 +517,18 @@
       "waf_triggered": 0,
       "wasted_probes": 0,
       "unexecuted_probes": 0,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 0.5
+      "elapsed_ms": 1.02
     },
     {
       "case_id": "drift-04-live-http-route-mismatch-wasted",
       "category": "drift",
       "sandbox_mode": "live_http",
+      "max_verification_level": "static_analysis",
       "passed": true,
       "failures": [],
       "expected_positive": false,
@@ -481,10 +541,12 @@
       "waf_triggered": 0,
       "wasted_probes": 0,
       "unexecuted_probes": 1,
+      "preflight_rejections": 0,
+      "agent_turns": 0,
       "prompt_tokens": 0,
       "completion_tokens": 0,
       "total_tokens": 0,
-      "elapsed_ms": 2.43
+      "elapsed_ms": 2.04
     }
   ]
 }

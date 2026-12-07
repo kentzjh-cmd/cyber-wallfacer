@@ -381,7 +381,8 @@ class AsyncCollaborationTests(unittest.TestCase):
         chain2 = next(c for c in report.chains if c.chain_id == "orders-benchmark:sink-sqli-orders:2")
         waf_gate = next(g for g in chain2.gates if g.gate_id == "gate-p3-waf")
         self.assertEqual(waf_gate.verdict, GateVerdict.BYPASSED)
-        self.assertEqual(waf_gate.verification_level, VerificationLevel.SANDBOX_CONFIRMED)
+        # S5-3: LocalRuleSandbox (L0) MUST NOT emit SANDBOX_CONFIRMED.
+        self.assertEqual(waf_gate.verification_level, VerificationLevel.STATIC_ANALYSIS)
         self.assertIn("strategist:initial", report.agent_runs)
         self.assertIn("strategist:react:1", report.agent_runs)
 
@@ -637,7 +638,8 @@ class AsyncCollaborationTests(unittest.TestCase):
         self.assertEqual(report_a.rounds_by_gate["chain-rounds::gate-p3-waf"], 2)
         self.assertIn("Per-gate round budget exhausted", report_a.agent_runs["strategist:react:1"].audit_log[1].result_summary)
         self.assertEqual(report_a.chains[0].status, ChainStatus.MITIGATED)
-        self.assertEqual(report_a.chains[0].verification_level, VerificationLevel.SANDBOX_CONFIRMED)
+        # S5-3: LocalRuleSandbox (L0) MUST NOT emit SANDBOX_CONFIRMED.
+        self.assertEqual(report_a.chains[0].verification_level, VerificationLevel.STATIC_ANALYSIS)
 
         # Also check ToolInputError directly on Blackboard round exhaustion
         bb_direct = CollaborationBlackboard(

@@ -41,6 +41,7 @@ from wallfacer.models import (
     GateVerdict,
     KillChainStage,
     ObservationOutcome,
+    SandboxTier,
     VerificationContext,
     VerificationLevel,
     VerificationTask,
@@ -744,6 +745,13 @@ class RecordVerifiedGateVerdictTool:
                     f"sandbox_confirmed ({gate.verdict.value}) without a matching "
                     "ExecutionObservation with evidence from VerificationExecutorAgent."
                 )
+            raw_tier = str(matching_obs.runtime_artifacts.get("sandbox_tier") or "").strip().lower()
+            try:
+                obs_tier = SandboxTier(raw_tier) if raw_tier else None
+            except ValueError:
+                obs_tier = None
+            if obs_tier is not None and not obs_tier.confirms_empirically:
+                gate.verification_level = VerificationLevel.STATIC_ANALYSIS
             if gate.verdict == GateVerdict.BYPASSED:
                 matching_task = self._blackboard.get_task(matching_obs.task_id)
                 if matching_task is not None and matching_task.hypothesis is not None:

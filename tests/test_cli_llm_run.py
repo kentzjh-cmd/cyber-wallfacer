@@ -68,7 +68,8 @@ class LlmRunPipelineTests(unittest.TestCase):
                 continue
             waf = next(g for g in chain["gates"] if g["gate_id"] == "gate-p3-waf")
             self.assertEqual(waf["verdict"], "bypassed")
-            self.assertEqual(waf["verification_level"], "sandbox_confirmed")
+            # S5-3: orders-benchmark uses LocalRuleSandbox (L0), which MUST NOT emit sandbox_confirmed.
+            self.assertEqual(waf["verification_level"], "static_analysis")
             self.assertTrue(chain["closure_evidences"])
 
 
