@@ -334,26 +334,35 @@ class LocalWorkspaceManager:
             for node in nodes:
                 seen_node_ids.add(node.node_id)
 
+        stamped_batches: list[list[Any]] = []
+        edge_batches: list[list[Any]] = []
         for _source, nodes, edges in collected:
-            stamped = [
-                replace(
-                    node,
-                    attributes={
-                        **node.attributes,
-                        "snapshot_id": snapshot_id,
-                        "stale_snapshot": False,
-                        "stale_since_snapshot": None,
-                    },
-                )
-                for node in nodes
-            ]
-            batch_nodes = getattr(target_store, "upsert_nodes_batch", None)
+            stamped_batches.append(
+                [
+                    replace(
+                        node,
+                        attributes={
+                            **node.attributes,
+                            "snapshot_id": snapshot_id,
+                            "stale_snapshot": False,
+                            "stale_since_snapshot": None,
+                        },
+                    )
+                    for node in nodes
+                ]
+            )
+            edge_batches.append(edges)
+
+        batch_nodes = getattr(target_store, "upsert_nodes_batch", None)
+        for stamped in stamped_batches:
             if callable(batch_nodes):
                 batch_nodes(stamped)
             else:
                 for node in stamped:
                     target_store.upsert_node(node)
-            batch_edges = getattr(target_store, "upsert_edges_batch", None)
+
+        batch_edges = getattr(target_store, "upsert_edges_batch", None)
+        for edges in edge_batches:
             if callable(batch_edges):
                 batch_edges(edges)
             else:

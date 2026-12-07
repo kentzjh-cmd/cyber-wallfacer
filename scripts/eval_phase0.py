@@ -392,6 +392,10 @@ def build_baseline(report: dict[str, Any]) -> dict[str, Any]:
 def compare_to_baseline(report: dict[str, Any], baseline: dict[str, Any]) -> list[str]:
     """Return human-readable regression descriptions (empty when no regression)."""
     regressions: list[str] = []
+    if baseline.get("idempotent") is True and report.get("idempotent") is not True:
+        regressions.append(
+            f"idempotent regressed: {report.get('idempotent')!r} != baseline True"
+        )
     runtime = report.get("runtime", {})
     baseline_runtime = baseline.get("runtime", {})
     unparsed = int(runtime.get("unparsed_file_count", 0))
@@ -523,8 +527,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(f"  baseline    : {baseline_path}")
 
-    if args.baseline:
-        baseline_path = Path(args.baseline)
+    baseline_arg = args.baseline or (DEFAULT_BASELINE if args.fail_on_regression else None)
+    if baseline_arg:
+        baseline_path = Path(baseline_arg)
         if not baseline_path.is_file():
             print(f"Error: baseline not found: {baseline_path}", file=sys.stderr)
             return 2

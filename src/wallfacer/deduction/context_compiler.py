@@ -6,6 +6,19 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from wallfacer.deduction.policies import (
+    WAF_MODE_PRECEDENCE,
+    evaluate_edr_posture,
+)
+from wallfacer.deduction.policies import (
+    collect_waf_policies as _shared_collect_waf_policies,
+)
+from wallfacer.deduction.policies import (
+    normalize_waf_mode as _shared_normalize_waf_mode,
+)
+from wallfacer.deduction.policies import (
+    waf_rule_matches_vuln as _shared_waf_rule_matches_vuln,
+)
 from wallfacer.graph import GraphStore
 from wallfacer.models import (
     AttackChain,
@@ -18,7 +31,6 @@ from wallfacer.models import (
     SecurityNode,
     SinkCriteria,
     VerificationContext,
-    VulnType,
     WafProfile,
     WafRuleSummary,
 )
@@ -30,15 +42,6 @@ _BRACE_PARAM_RE = re.compile(r"\{([A-Za-z0-9_.-]+)\}")
 _ANGLE_PARAM_RE = re.compile(r"<(?:[A-Za-z0-9_]+:)?([A-Za-z0-9_.-]+)>")
 _COLON_PARAM_RE = re.compile(r"(?:^|/)\:([A-Za-z0-9_.-]+)(?=/|$)")
 _VECTOR_PARAM_RE = re.compile(r"param=([A-Za-z0-9_.-]+)")
-_TOKEN_SEP_RE = re.compile(r"[^a-z0-9]+")
-
-_WAF_MODE_PRECEDENCE: dict[str, int] = {
-    "block": 4,
-    "detection_only": 3,
-    "off": 2,
-    "unknown": 1,
-    "none": 0,
-}
 
 
 def _edge_rel_name(rel: RelationType | str) -> str:
@@ -93,79 +96,11 @@ def _as_int_tuple(raw: Any) -> tuple[int, ...]:
 
 
 def _normalize_waf_mode(raw: Any) -> str:
-    mode = str(raw or "").strip().lower()
-    if mode in ("on", "block", "blocking"):
-        return "block"
-    if mode in ("detectiononly", "detection_only", "detect_only", "detect"):
-        return "detection_only"
-    if mode == "off":
-        return "off"
-    return "unknown"
-
-
-def _tokenize(text: str) -> list[str]:
-    return [tok for tok in _TOKEN_SEP_RE.split(text.lower()) if tok]
-
-
-def _has_phrase(tokens: Sequence[str], phrase: tuple[str, ...]) -> bool:
-    size = len(phrase)
-    if size == 0 or size > len(tokens):
-        return False
-    for index in range(len(tokens) - size + 1):
-        if tuple(tokens[index : index + size]) == phrase:
-            return True
-    return False
-
-
-_WAF_SINGLE_TOKENS: dict[str, frozenset[str]] = {
-    VulnType.SQLI.value: frozenset({"sql", "sqli", "detectsqli"}),
-    VulnType.SSRF.value: frozenset({"ssrf"}),
-    VulnType.CMD_INJECTION.value: frozenset({"rce", "cmd", "cmdi", "command", "exec", "shell"}),
-    VulnType.PATH_TRAVERSAL.value: frozenset({"lfi", "traversal", "pathtraversal"}),
-    VulnType.XSS.value: frozenset({"xss", "detectxss"}),
-    VulnType.XXE.value: frozenset({"xxe", "xml"}),
-    VulnType.SSTI.value: frozenset({"ssti", "template", "templates"}),
-    VulnType.CODE_EXEC.value: frozenset({"rce", "eval"}),
-    VulnType.DESERIALIZATION.value: frozenset(
-        {"deserialization", "deserialize", "deserial", "unserialize", "pickle"}
-    ),
-    VulnType.OPEN_REDIRECT.value: frozenset({"redirect", "redirection"}),
-}
-
-_WAF_PHRASES: dict[str, tuple[tuple[str, ...], ...]] = {
-    VulnType.SSRF.value: (("request", "forgery"),),
-    VulnType.CMD_INJECTION.value: (("os", "command"), ("command", "injection")),
-    VulnType.PATH_TRAVERSAL.value: (("path", "traversal"), ("directory", "traversal")),
-    VulnType.XSS.value: (("cross", "site"),),
-    VulnType.CODE_EXEC.value: (
-        ("code", "exec"),
-        ("code", "execution"),
-        ("code", "injection"),
-    ),
-}
+    return _shared_normalize_waf_mode(raw)
 
 
 def _rule_matches_vuln(rule: SecurityNode, vuln_type: str) -> bool:
-    vt = normalize_vuln_type(vuln_type)
-    if vt == VulnType.UNKNOWN.value:
-        return False
-    tags = " ".join(_as_str_tuple(rule.attributes.get("tags"))).lower()
-    msg = str(rule.attributes.get("msg", "")).lower()
-    op = str(rule.attributes.get("operator", "")).lower()
-    rule_id = str(rule.attributes.get("rule_id", "")).lower()
-    haystack = f"{rule_id} {tags} {msg} {op}"
-    tokens = _tokenize(haystack)
-    token_set = set(tokens)
-
-    if token_set & _WAF_SINGLE_TOKENS.get(vt, frozenset()):
-        return True
-    if any(_has_phrase(tokens, phrase) for phrase in _WAF_PHRASES.get(vt, ())):
-        return True
-    if vt == VulnType.SSRF.value and "169.254" in haystack:
-        return True
-    if vt == VulnType.PATH_TRAVERSAL.value and ".." in op:
-        return True
-    return False
+    return _shared_waf_rule_matches_vuln(rule, vuln_type)
 
 
 def _extract_path_params(path: str) -> list[str]:
@@ -302,26 +237,16 @@ def _collect_waf_policies(
     path_nodes: Sequence[SecurityNode],
     ingress_nodes: Sequence[SecurityNode],
     endpoint: SecurityNode | None,
+    min_confidence: float = 0.0,
 ) -> list[SecurityNode]:
-    by_id: dict[str, SecurityNode] = {}
-    for node in path_nodes:
-        if node.node_type == NodeType.WAF_POLICY:
-            by_id[node.node_id] = node
-
-    targets: list[SecurityNode] = list(ingress_nodes)
-    if endpoint is not None:
-        targets.append(endpoint)
-
-    for target in targets:
-        for edge in (*store.incoming(target.node_id, project_id=project_id), *store.outgoing(target.node_id, project_id=project_id)):
-            if _edge_rel_name(edge.relation) != RelationType.PROTECTED_BY.value:
-                continue
-            other_id = edge.source_id if edge.target_id == target.node_id else edge.target_id
-            other = store.get_node(other_id, project_id=project_id)
-            if other is not None and other.node_type == NodeType.WAF_POLICY:
-                by_id[other.node_id] = other
-
-    return [by_id[nid] for nid in sorted(by_id)]
+    return _shared_collect_waf_policies(
+        store,
+        project_id,
+        path_nodes,
+        ingress_nodes,
+        endpoint,
+        min_confidence=min_confidence,
+    )
 
 
 def _collect_edr_agents(
@@ -330,6 +255,7 @@ def _collect_edr_agents(
     chain: AttackChain,
     anchor_id: str,
     endpoint: SecurityNode | None,
+    min_confidence: float = 0.0,
 ) -> list[SecurityNode]:
     by_id: dict[str, SecurityNode] = {}
     for node_id in chain.blast_radius_node_ids:
@@ -342,7 +268,9 @@ def _collect_edr_agents(
         if endpoint is not None and endpoint.node_id != anchor_id:
             query_roots.append(endpoint.node_id)
         for root_id in query_roots:
-            for node in store.find_blast_radius(root_id, project_id=project_id):
+            for node in store.find_blast_radius(
+                root_id, project_id=project_id, min_confidence=min_confidence
+            ):
                 if node.node_type == NodeType.EDR_AGENT:
                     by_id[node.node_id] = node
 
@@ -355,6 +283,9 @@ def _iter_values(items: Iterable[str]) -> tuple[str, ...]:
 
 class VerificationContextCompiler:
     """Zero-LLM deterministic compiler turning an AttackChain into VerificationContext."""
+
+    def __init__(self, min_confidence: float = 0.75) -> None:
+        self.min_confidence = min_confidence
 
     def compile(
         self,
@@ -567,7 +498,14 @@ class VerificationContextCompiler:
         source_node_ids: set[str],
         warnings: list[str],
     ) -> WafProfile:
-        policies = _collect_waf_policies(store, project_id, path_nodes, ingress_nodes, endpoint)
+        policies = _collect_waf_policies(
+            store,
+            project_id,
+            path_nodes,
+            ingress_nodes,
+            endpoint,
+            min_confidence=self.min_confidence,
+        )
         if not policies:
             warnings.append("waf_policy_missing")
             return WafProfile(effective_mode="none")
@@ -579,9 +517,11 @@ class VerificationContextCompiler:
             source_node_ids.add(pol.node_id)
             policy_ids.append(pol.node_id)
             mode = _normalize_waf_mode(pol.attributes.get("mode"))
-            if _WAF_MODE_PRECEDENCE[mode] > _WAF_MODE_PRECEDENCE[effective_mode]:
+            if WAF_MODE_PRECEDENCE[mode] > WAF_MODE_PRECEDENCE[effective_mode]:
                 effective_mode = mode
             for edge in store.outgoing(pol.node_id, project_id=project_id):
+                if edge.confidence < self.min_confidence:
+                    continue
                 if _edge_rel_name(edge.relation) != RelationType.HAS_RULE.value:
                     continue
                 rule_node = store.get_node(edge.target_id, project_id=project_id)
@@ -631,59 +571,28 @@ class VerificationContextCompiler:
         endpoint: SecurityNode | None,
         source_node_ids: set[str],
     ) -> EdrProfile:
-        agents = _collect_edr_agents(store, project_id, chain, anchor_id, endpoint)
-        if not agents:
-            return EdrProfile(enforcement_mode="none")
-
-        agent_ids: list[str] = []
-        online_agent_ids: list[str] = []
-        policies_by_id: dict[str, SecurityNode] = {}
-        tactics: list[str] = []
-        has_online_block = False
-        has_online_detect = False
-        has_online_off = False
-
-        for agent in agents:
-            source_node_ids.add(agent.node_id)
-            agent_ids.append(agent.node_id)
-            is_online = str(agent.attributes.get("agent_status", "online")).lower() == "online"
-            if is_online:
-                online_agent_ids.append(agent.node_id)
-            for edge in store.outgoing(agent.node_id, project_id=project_id):
-                if _edge_rel_name(edge.relation) != RelationType.DETECTED_BY.value:
-                    continue
-                pol = store.get_node(edge.target_id, project_id=project_id)
-                if pol is None or pol.node_type != NodeType.EDR_POLICY:
-                    continue
-                source_node_ids.add(pol.node_id)
-                policies_by_id[pol.node_id] = pol
-                tactics.extend(_as_str_tuple(pol.attributes.get("covered_tactics")))
-                if is_online:
-                    mode = str(pol.attributes.get("policy_mode", "")).strip().lower()
-                    if mode in ("block", "blocking", "enforce", "enforcing"):
-                        has_online_block = True
-                    elif mode in ("detect_only", "detect", "detection_only", "alert", "monitor", "audit"):
-                        has_online_detect = True
-                    elif mode in ("off", "disabled", "none"):
-                        has_online_off = True
-
-        if has_online_block:
-            enforcement_mode = "block"
-        elif has_online_detect:
-            enforcement_mode = "detect_only"
-        elif has_online_off:
-            enforcement_mode = "off"
-        elif online_agent_ids:
-            enforcement_mode = "unconfigured"
-        else:
-            enforcement_mode = "offline"
-
+        agents = _collect_edr_agents(
+            store,
+            project_id,
+            chain,
+            anchor_id,
+            endpoint,
+            min_confidence=self.min_confidence,
+        )
+        posture = evaluate_edr_posture(
+            store,
+            project_id,
+            agents,
+            min_confidence=self.min_confidence,
+        )
+        source_node_ids.update(posture.agent_ids)
+        source_node_ids.update(posture.policy_ids)
         return EdrProfile(
-            agent_ids=tuple(agent_ids),
-            online_agent_ids=tuple(online_agent_ids),
-            policy_ids=tuple(sorted(policies_by_id)),
-            enforcement_mode=enforcement_mode,
-            covered_tactics=tuple(sorted(set(tactics))),
+            agent_ids=posture.agent_ids,
+            online_agent_ids=posture.online_agent_ids,
+            policy_ids=posture.policy_ids,
+            enforcement_mode=posture.enforcement_mode,
+            covered_tactics=posture.covered_tactics,
         )
 
     def _compile_sink(

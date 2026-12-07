@@ -43,6 +43,9 @@ class _FakeSession:
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         return None
 
+    def execute_write(self, fn: Any) -> Any:
+        return fn(self)
+
     def run(self, query: str, parameters: dict[str, Any] | None = None) -> _FakeResult:
         params = dict(parameters or {})
         self._state.executed.append((query, params))
@@ -54,7 +57,7 @@ class _FakeSession:
             rows = []
             for sid in params["scoped_ids"]:
                 for node in self._state.nodes.values():
-                    if f"{node['project_id']}:{node['node_id']}" == sid:
+                    if node.get("scoped_id", f"{node['project_id']}:{node['node_id']}") == sid:
                         rows.append(
                             {
                                 "scoped_id": sid,
@@ -69,6 +72,7 @@ class _FakeSession:
             for row in params["rows"]:
                 key = (row["project_id"], row["node_id"])
                 self._state.nodes[key] = {
+                    "scoped_id": row["scoped_id"],
                     "project_id": row["project_id"],
                     "node_id": row["node_id"],
                     "name": row["name"],
@@ -98,6 +102,7 @@ class _FakeSession:
         if "MERGE (n:SecurityNode {scoped_id: $scoped_id})" in query:
             key = (params["project_id"], params["node_id"])
             self._state.nodes[key] = {
+                "scoped_id": params["scoped_id"],
                 "project_id": params["project_id"],
                 "node_id": params["node_id"],
                 "name": params["name"],

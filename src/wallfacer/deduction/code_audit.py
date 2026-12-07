@@ -19,6 +19,7 @@ from wallfacer.agentcore import (
     build_code_audit_tools,
 )
 from wallfacer.agentcore import code_tools as code_tool_helpers
+from wallfacer.deduction.policies import evaluate_edr_posture, is_blocking_edr_policy
 from wallfacer.graph import GraphStore
 from wallfacer.graph.attributes import is_active_sink, is_stale_snapshot, is_suppressed
 from wallfacer.models import (
@@ -462,8 +463,7 @@ class CodeAuditAgent:
 
     @staticmethod
     def _is_blocking_edr_policy(pol: SecurityNode) -> bool:
-        mode = str(pol.attributes.get("policy_mode") or pol.attributes.get("mode") or "").strip().lower()
-        return mode == "block"
+        return is_blocking_edr_policy(pol)
 
     @staticmethod
     def _build_endpoint_context(
@@ -506,24 +506,14 @@ class CodeAuditAgent:
         edr_agents = [n for n in blast if n.node_type == NodeType.EDR_AGENT]
         edr_policies = [n for n in blast if n.node_type == NodeType.EDR_POLICY]
 
-        has_blocking_edr = False
-        if edr_agents:
-            for agent in edr_agents:
-                status = str(agent.attributes.get("agent_status", "online")).strip().lower()
-                if status != "online":
-                    continue
-                for edge in store.outgoing(agent.node_id, project_id=project_id):
-                    rel = edge.relation.value if isinstance(edge.relation, RelationType) else str(edge.relation)
-                    if rel != RelationType.DETECTED_BY.value:
-                        continue
-                    pol = store.get_node(edge.target_id, project_id=project_id)
-                    if pol is not None and CodeAuditAgent._is_blocking_edr_policy(pol):
-                        has_blocking_edr = True
-                        break
-                if has_blocking_edr:
-                    break
-        elif edr_policies:
-            has_blocking_edr = any(CodeAuditAgent._is_blocking_edr_policy(pol) for pol in edr_policies)
+        edr_posture = evaluate_edr_posture(
+            store,
+            project_id,
+            edr_agents,
+            fallback_policies=edr_policies,
+            min_confidence=0.75,
+        )
+        has_blocking_edr = edr_posture.enforcement_mode == "block"
 
         edr_silent = (has_runtime or bool(edr_agents) or bool(edr_policies)) and not has_blocking_edr
 

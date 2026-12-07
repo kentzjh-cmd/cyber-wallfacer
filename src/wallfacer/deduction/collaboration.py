@@ -1390,7 +1390,7 @@ class _CoordinatorSession:
     strategist_future_kind: str = "react"
     strategist_future_key: str = ""
     strategist_turn_idx: int = 0
-    active_reaction_gates: set[tuple[str, str]] = field(default_factory=set)
+    active_reaction_tasks: dict[tuple[str, str], str] = field(default_factory=dict)
     pending_observations: list[ExecutionObservation] = field(default_factory=list)
     deferred_blocked_obs: dict[tuple[str, str], tuple[ExecutionObservation, int]] = field(
         default_factory=dict
@@ -1553,7 +1553,20 @@ class _CoordinatorSession:
         if chain is None or chain.status == ChainStatus.CLOSED:
             return
         existing_gate = next((g for g in chain.gates if g.gate_id == obs.gate_id), None)
-        if existing_gate is not None and existing_gate.verdict == GateVerdict.BLOCKED:
+        if existing_gate is not None:
+            if existing_gate.verdict == GateVerdict.BLOCKED:
+                return
+            if (
+                existing_gate.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+                and existing_gate.verdict == GateVerdict.BYPASSED
+            ):
+                return
+        if (
+            self.blackboard.has_matching_sandbox_observation(
+                obs.chain_id, obs.gate_id, GateVerdict.BLOCKED
+            )
+            is None
+        ):
             return
         gate = _build_gate_from_observation(
             chain,
@@ -1607,7 +1620,13 @@ class _CoordinatorSession:
     def finalize_inconclusive_observation(self, obs: ExecutionObservation) -> None:
         self.deferred_blocked_obs.pop((obs.chain_id, obs.gate_id), None)
         chain = self.blackboard.get_chain(obs.chain_id)
-        if chain is None:
+        if chain is None or chain.status == ChainStatus.CLOSED:
+            return
+        existing_gate = next((g for g in chain.gates if g.gate_id == obs.gate_id), None)
+        if (
+            existing_gate is not None
+            and existing_gate.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+        ):
             return
         gate = _build_gate_from_observation(
             chain,
@@ -1643,7 +1662,9 @@ class _CoordinatorSession:
         if self.pending_observations:
             batch_obs = list(self.pending_observations)
             self.pending_observations.clear()
-            self.active_reaction_gates = {(o.chain_id, o.gate_id) for o in batch_obs}
+            self.active_reaction_tasks = {
+                (o.chain_id, o.gate_id): o.task_id for o in batch_obs
+            }
             self.strategist_turn_idx += 1
             self.strategist_future_kind = "react"
             self.strategist_future_key = f"strategist:react:{self.strategist_turn_idx}"
@@ -1691,7 +1712,7 @@ class _CoordinatorSession:
         return done
 
     def reconcile_reacted_deferred_blocks(self) -> None:
-        for gate_key in list(self.active_reaction_gates):
+        for gate_key, reacted_task_id in list(self.active_reaction_tasks.items()):
             entry = self.deferred_blocked_obs.get(gate_key)
             if entry is None:
                 continue
@@ -1705,29 +1726,37 @@ class _CoordinatorSession:
                 and reacted_chain.status != ChainStatus.CLOSED
                 and version_unchanged
             ):
-                if not self.blackboard.has_active_tasks_for_gate(cid, gid):
+                has_newer_pending = any(
+                    (o.chain_id, o.gate_id) == gate_key for o in self.pending_observations
+                )
+                if (
+                    deferred_obs.task_id == reacted_task_id
+                    and not has_newer_pending
+                    and not self.blackboard.has_active_tasks_for_gate(cid, gid)
+                ):
                     self.deferred_blocked_obs.pop(gate_key, None)
                     self.finalize_blocked_observation(deferred_obs)
             else:
                 self.deferred_blocked_obs.pop(gate_key, None)
-        self.active_reaction_gates.clear()
+        self.active_reaction_tasks.clear()
 
     def handle_strategist_completion(self, completed_fut: asyncio.Task[AgentRunResult]) -> None:
         self.strategist_future = None
         finished_kind = self.strategist_future_kind
         run_key = self.strategist_future_key
-        try:
-            self.agent_runs[run_key] = completed_fut.result()
-        except AgentGuardrailError as exc:
-            redacted_err = self.blackboard.redact_text(str(exc))
-            self.errors.append(f"{run_key}: {redacted_err}")
-            _logger.warning(
-                "Strategist agent guardrail error",
-                extra={
-                    "event": "collaboration.guardrail_error",
-                    "fields": {"run_key": run_key, "error": redacted_err},
-                },
-            )
+        if not completed_fut.cancelled():
+            try:
+                self.agent_runs[run_key] = completed_fut.result()
+            except AgentGuardrailError as exc:
+                redacted_err = self.blackboard.redact_text(str(exc))
+                self.errors.append(f"{run_key}: {redacted_err}")
+                _logger.warning(
+                    "Strategist agent guardrail error",
+                    extra={
+                        "event": "collaboration.guardrail_error",
+                        "fields": {"run_key": run_key, "error": redacted_err},
+                    },
+                )
         if finished_kind == "react":
             self.reconcile_reacted_deferred_blocks()
         for ch in self.blackboard.list_chains():
@@ -1814,13 +1843,33 @@ class _CoordinatorSession:
         with log_context(chain_id=task.chain_id):
             if done_fut.cancelled() or self.blackboard.is_task_cancelled(task.task_id):
                 return
-            obs = done_fut.result()
+            try:
+                obs = done_fut.result()
+            except Exception as exc:
+                redacted_err = self.blackboard.redact_text(str(exc))
+                self.errors.append(f"verifier:{task.task_id}: {redacted_err}")
+                _logger.warning(
+                    "Verifier execution error",
+                    extra={
+                        "event": "collaboration.verifier_error",
+                        "fields": {"task_id": task.task_id, "error": redacted_err},
+                    },
+                )
+                return
             if not self.blackboard.record_observation(obs):
                 return
             if task.kind == VerificationTaskKind.CLOSURE_REGRESSION:
                 self.handle_closure_observation(task, obs)
             else:
                 self.handle_gate_observation(task, obs)
+
+    def cancel_pending_futures(self) -> None:
+        """Cancel any in-flight verifier or strategist tasks during cleanup."""
+        for fut in list(self.verifier_futures):
+            if not fut.done():
+                fut.cancel()
+        if self.strategist_future is not None and not self.strategist_future.done():
+            self.strategist_future.cancel()
 
     def process_done_futures(self, done: set[asyncio.Task[Any]]) -> None:
         for done_fut in done:
@@ -2044,32 +2093,37 @@ class AsyncCollaborationCoordinator:
         effective_run_id = current_log_context().get("run_id") or f"run-{uuid.uuid4().hex[:12]}"
         with log_context(project_id=self.project_id, run_id=effective_run_id):
             session = self._create_session()
-            seeded_chains, uncertain_chains = session.seed_chains(anchor_node_id, initial_chains)
+            try:
+                seeded_chains, uncertain_chains = session.seed_chains(
+                    anchor_node_id, initial_chains
+                )
 
-            session.transition(CollaborationPhase.INITIAL_PLANNING)
-            await session.run_initial_planning(seeded_chains, uncertain_chains)
-            session.transition(CollaborationPhase.DISPATCHING)
-
-            while session.phase == CollaborationPhase.DISPATCHING:
-                session.dispatch_verifiers()
-                session.dispatch_strategist()
-                if session.is_idle():
-                    session.transition(CollaborationPhase.FINALIZING)
-                    break
-                session.transition(CollaborationPhase.WAITING)
-                done = await session.wait_for_events()
-                if done is None:
-                    session.transition(CollaborationPhase.HANDLING_BUDGET)
-                    session.handle_budget_exhaustion()
-                    session.transition(CollaborationPhase.FINALIZING)
-                    break
-                session.transition(CollaborationPhase.PROCESSING_EVENTS)
-                session.process_done_futures(done)
+                session.transition(CollaborationPhase.INITIAL_PLANNING)
+                await session.run_initial_planning(seeded_chains, uncertain_chains)
                 session.transition(CollaborationPhase.DISPATCHING)
 
-            session.flush_deferred_blocked_observations()
-            session.transition(CollaborationPhase.COMPLETED)
-            return session.build_report()
+                while session.phase == CollaborationPhase.DISPATCHING:
+                    session.dispatch_verifiers()
+                    session.dispatch_strategist()
+                    if session.is_idle():
+                        session.transition(CollaborationPhase.FINALIZING)
+                        break
+                    session.transition(CollaborationPhase.WAITING)
+                    done = await session.wait_for_events()
+                    if done is None:
+                        session.transition(CollaborationPhase.HANDLING_BUDGET)
+                        session.handle_budget_exhaustion()
+                        session.transition(CollaborationPhase.FINALIZING)
+                        break
+                    session.transition(CollaborationPhase.PROCESSING_EVENTS)
+                    session.process_done_futures(done)
+                    session.transition(CollaborationPhase.DISPATCHING)
+
+                session.flush_deferred_blocked_observations()
+                session.transition(CollaborationPhase.COMPLETED)
+                return session.build_report()
+            finally:
+                session.cancel_pending_futures()
 
 
 __all__ = [

@@ -53,12 +53,12 @@ def merge_attributes(
     re-scan.
     """
     merged = dict(existing)
-    owners = dict(existing_owners)
+    owners = resolve_owners(existing, existing_owners)
     declared = incoming_owners or {}
     for key, value in incoming.items():
         owner = declared.get(key) or DEFAULT_LAYER
         current = owners.get(key)
-        if current is None or current == owner:
+        if current is None or current == owner or owner == AttrLayer.MANUAL.value:
             merged[key] = value
             owners[key] = owner
     return merged, owners

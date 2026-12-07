@@ -108,6 +108,8 @@ class EdrCollector:
                     "version": str(agent.get("version", "")),
                     "provider": provider,
                 }
+                if "policy_mode" in agent and str(agent["policy_mode"]).strip():
+                    agent_attrs["policy_mode"] = str(agent["policy_mode"])
                 for extra_key, extra_value in agent.items():
                     if extra_key not in self._KNOWN_AGENT_KEYS:
                         agent_attrs[extra_key] = extra_value
