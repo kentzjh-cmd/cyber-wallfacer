@@ -289,6 +289,7 @@ class WorkspacePipelineService:
         sandbox_kind: str | None = None,
         skip_mitigated: bool = False,
         skip_sandbox_confirmed: bool = True,
+        include_closed: bool = False,
         raise_if_missing: bool = False,
     ) -> tuple[list[AttackChain], list[dict[str, Any]]]:
         """Replay WAF / initial-access gates for selected chains inside the workspace sandbox."""
@@ -299,7 +300,8 @@ class WorkspacePipelineService:
 
         replay_results: list[dict[str, Any]] = []
         for chain in selected:
-            if chain.status == ChainStatus.CLOSED:
+            was_closed = chain.status == ChainStatus.CLOSED
+            if was_closed and not include_closed:
                 continue
             if skip_mitigated and chain.status == ChainStatus.MITIGATED:
                 continue
@@ -318,6 +320,9 @@ class WorkspacePipelineService:
                 continue
             target_gate = candidates[0]
             verifier.verify_gate(chain, target_gate)
+            if was_closed:
+                # Closure evidence stays authoritative; only gate evidence is upgraded.
+                chain.status = ChainStatus.CLOSED
             store.save_chain(chain)
             replay_results.append(
                 {

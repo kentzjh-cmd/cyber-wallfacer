@@ -37,6 +37,17 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
         "blast_radius_node_ids": list(chain.blast_radius_node_ids),
         "impact_level": chain.impact_level.value,
         "crown_jewel_ids": list(chain.crown_jewel_ids),
+        "exploit_hypothesis": (
+            {
+                "vuln_type": chain.exploit_hypothesis.vuln_type,
+                "vector": chain.exploit_hypothesis.vector,
+                "entry_point": chain.exploit_hypothesis.entry_point,
+                "minimal_payload": chain.exploit_hypothesis.minimal_payload,
+                "expected_indicator": chain.exploit_hypothesis.expected_indicator,
+            }
+            if chain.exploit_hypothesis is not None
+            else None
+        ),
         "gates": [
             {
                 "gate_id": gate.gate_id,
