@@ -229,12 +229,12 @@ L3  lab     KVM / SafeLine / Wazuh / Neo4j 全栈靶场               重      �
 
 | 组件 | 真实形态 | 证据位置 |
 | --- | --- | --- |
-| 靶机 | Juice Shop 容器，源码固定 commit `bbcf269`，`127.0.0.1:18080` | `docs/LAB_ENV_REPRODUCTION.md` §1–§2、`examples/juice-shop-lab/wallfacer.yaml` |
-| WAF | **SafeLine CE**（7 容器），控制台 `https://127.0.0.1:9444`，tengine 入口 `127.0.0.1:8080`；语义规则族（`m_sqli` 等）+ 攻击事件 `event_id` | `collectors/live/safeline.py:124-157,526-545`、复现记录 §2.4 |
-| EDR | **Wazuh 4.x**（`https://127.0.0.1:55000`）：agent 状态、active-response 是否 enforce 决定 `policy_mode`，规则→tactics 覆盖 | `collectors/live/wazuh.py:336-414`、`collectors/edr.py:30-160` |
-| 基线 | trivy 离线快照 | `examples/juice-shop-lab/sources/baseline/trivy_target.json` |
+| 靶机 | Juice Shop 容器，源码固定 commit `bbcf269`，`127.0.0.1:18080`；容器档镜像 `wallfacer-target-agent:4.14.11`（Wazuh agent 预装进镜像） | `docs/LAB_ENV_REPRODUCTION.md` §1–§2、`examples/juice-shop-lab/wallfacer.yaml` |
+| WAF | **SafeLine CE**（7 容器，L3 实弹档案）：控制台 `https://127.0.0.1:9444`，tengine 入口 `127.0.0.1:8080`；语义规则族（`m_sqli` 等）+ 攻击事件 `event_id`。**CRS 档（L2 预演）**：`owasp/modsecurity-crs:nginx`，入口 `127.0.0.1:8080`，规则快照从运行中的容器导出 | `collectors/live/safeline.py:124-157,526-545`、复现记录 §2.4 / §2.5、`examples/juice-shop-lab/sources/waf/crs/` |
+| EDR | **Wazuh 4.14.11**（`https://127.0.0.1:55000`）：agent 状态、active-response 是否 enforce 决定 `policy_mode`，规则→tactics 覆盖。**实弹已跑通**：agent online、`policy_mode=block`、tactics 覆盖 5 | `collectors/live/wazuh.py:336-414`、`collectors/edr.py:30-160`、`examples/juice-shop-lab/sources/edr/wazuh/wazuh-edr.json` |
+| 基线 | trivy 离线快照：**运行态**文件系统漏洞（2370 条 OS CVE）+ 镜像 Dockerfile misconfig（DS-0002 / DS-0026） | `examples/juice-shop-lab/sources/baseline/trivy_target.json` |
 | 图谱 | Neo4j 5.26.2（可选；默认 `SecurityGraph`） | 复现记录 §2.3 |
-| 探针 | 声明式 profile：WAF 入口 + 直连双路、`blocked_status`、`block_markers`、`event_id_pattern`、`sink` | `examples/juice-shop-lab/probes/juice-shop.probes.json` |
+| 探针 | 声明式 profile：WAF 入口 + 直连双路、`blocked_status`、`block_markers`、`event_id_pattern`、`sink`；同构两档（SafeLine / CRS） | `examples/juice-shop-lab/probes/juice-shop.probes.json`、`examples/juice-shop-lab/probes/juice-shop-crs.probes.json` |
 | 闭环 | 操作者改靶机 / WAF 策略后重放；沙箱只观测，不改外部状态 | `sandbox/live.py` 模块文档、复现记录 §2.5 |
 
 ### 11.2 实弹需求 R1–R8 与覆盖判定
@@ -242,7 +242,7 @@ L3  lab     KVM / SafeLine / Wazuh / Neo4j 全栈靶场               重      �
 | # | 真实实验需求 | 覆盖层 | 判定 |
 | --- | --- | --- | --- |
 | **R1** | 真实 WAF 控制面：语义规则族 + 攻击日志 `event_id` 交叉验证，WAF 入口 vs 直连双路对照 | L3 实弹（`live`）+ **L2 预演**（S2-5） | ✅ 现有 `LiveHttpSandbox` 已具备；L2 需保证判据同构 |
-| **R2** | 真实 EDR：agent 覆盖 / `policy_mode` / tactics 覆盖 / 告警窗口 | L3 实弹 + **L1-Mock 预演**（S4-1/S4-4） | ⚠️ **实弹未跑通**（复现记录：Wazuh 镜像下载受阻）→ 外部依赖，见 G4 |
+| **R2** | 真实 EDR：agent 覆盖 / `policy_mode` / tactics 覆盖 / 告警窗口 | L3 实弹 + **L1-Mock 预演**（S4-1/S4-4） | ✅ **实弹已跑通**（agent 预装进目标镜像，agent online / `policy_mode=block` / tactics 覆盖 5）；仍未做的是 indexer 侧的告警窗口检索 |
 | **R3** | 真实靶机：真实路由 / 真实 sink（SQLite）/ 真实鉴权 | L3 + **L2 target 容器**（S2-1/S3-1） | ✅ L2 需支持真实应用镜像而非仅最小复现服务 |
 | **R4** | 真实基线：镜像/包漏洞 | L3 手动 trivy + CI fixture（S3-2） | ✅ 覆盖（CI 不跑 trivy） |
 | **R5** | 真实图谱后端：Neo4j 5 | L3（冻结） | ✅ 保持 `GraphStore` 兼容即可，不新增 Cypher |
@@ -257,7 +257,7 @@ L3  lab     KVM / SafeLine / Wazuh / Neo4j 全栈靶场               重      �
 | **G1** 轻量层若另立探针契约，结论无法外推 | **高** | **S1-7**：L1/L2 一律复用 `LiveProbeProfile` |
 | **G2** WAF 判据若硬编码 CRS，实弹（SafeLine）语义不一致 | **高** | **S2-5**：判据全部由 profile 声明；`matched_rule_ids` 归一 |
 | **G3** Mock EDR 与 Wazuh 快照字段不一致，`gate-p1-edr` 结论不可比 | 高 | **S4-4**：以 `wazuh-edr.json` 为夹具做字段级对齐 |
-| **G4** 真实 EDR 实验被外部依赖阻塞（镜像不可达） | 中 | **S5-4**：显式登记为外部依赖；未跑通前只出静态/Mock 结论并标 tier，不阻塞主线 |
+| **G4** 真实 EDR 实验被外部依赖阻塞（镜像不可达） | 中 | ✅ **已解（2026-12-07）**：绕开镜像源，把 agent 预装进目标镜像 + 具名卷持久化 `client.keys` + entrypoint 自动注册；由此得到的 `wazuh-edr.json` 成为 S4-4 的真实字段级夹具 |
 | **G5** 扩层改动破坏既有真实实验路径 | 中 | **通用门禁**：`LiveHttpSandbox` 行为与 `tests/test_live_lab.py` 契约零回归 |
 | **G6** 轻量层用例与实弹判据不同构，「预演」失去意义 | 中 | **S5-4**：实弹验收清单固化，且 L1/L2 用例共用同一 profile 语义 |
 
@@ -265,5 +265,5 @@ L3  lab     KVM / SafeLine / Wazuh / Neo4j 全栈靶场               重      �
 
 - 实弹所需的**判定语义、探针契约、EDR 快照契约、闭环纪律**在现有代码里已经存在（`LiveProbeProfile` / `collectors/edr.py` / `lab/waf.py` 唯一写路径）；本计划**不新造语义**，只补「零容器预演层」与「可判读的结论强度」。
 - 因此轻量沙箱满足真实实验需求的前提不是「更强的模拟」，而是 **G1–G3 的同构约束**——这也是 S1-7 / S2-5 / S4-4 三项任务优先级高于其它 L1/L2 细节的原因。
-- 唯一**不能**由本计划解决的是 **R2 真实 EDR 的外部依赖**（Wazuh 镜像可达性）；它被显式登记，而不是用 Mock 掩盖。
+- **R2 真实 EDR 的外部依赖已解除**（2026-12-07）：目标镜像预装 agent 的方案让 Wazuh 实弹跑通，`examples/juice-shop-lab` 里的 `wazuh-edr.json` 由此成为 S4-4 的真实字段级夹具，而不是 Mock 画像。仍未覆盖的是 **告警窗口检索**（indexer 侧事件查询），它不影响 `gate-p1-edr` 的策略与覆盖判定。
 

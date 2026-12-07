@@ -456,3 +456,68 @@ MGT_LICENSE_INTEGRITY_KEY=
 5. 按 `docs/SANDBOX_PLAN.md` 的 **S2-5**（WAF 后端可插拔）把本轮验证固化成
    单测：同一 profile 在 CRS 与 SafeLine 两套判据下结论可切换，且无需起 SafeLine。
 
+
+## 6. 容器档全栈实测（2026-12-07，仓库内 `examples/juice-shop-lab`）
+
+§1–§5 记录的是「SafeLine + KVM 时代」的复现。本节记录把工作区**收敛成单一容器档**之后的实测：仓库里这份 `examples/juice-shop-lab` 就是可跑的环境，命令与 §2 一致（`lab up` → `source pull` → `source sync` → `align` → `run --verify --close --sandbox live`）。
+
+### 6.1 Wazuh agent 预装进目标镜像（G4 的解法）
+
+§3.9 记录的阻塞是「Wazuh 镜像拉不到」。真正的解法不是换镜像源，而是**把 agent 装进目标镜像**：
+
+- `target/Dockerfile`：`FROM ubuntu:24.04`，`COPY wazuh-agent_4.14.11-1_amd64.deb` 后 `apt-get install /tmp/wazuh-agent.deb`，并把 `ossec.conf` 的 manager 地址占位成 `127.0.0.1`；
+- `target/entrypoint.sh`：用 `WAZUH_MANAGER` 改写 manager 地址 → 若 `/var/ossec/etc/client.keys` 为空则 `agent-auth -m $WAZUH_MANAGER -A $WAZUH_AGENT_NAME -G default`（manager 的 authd 是 `use_password=no`，不需要共享密钥）→ `wazuh-control start` → `exec "$@"`；
+- `environment.yaml`：把整个 `/var/ossec/etc` 挂成具名卷 `wallfacer-target-ossec-etc`，**client.keys 因此跨重建存活**，重建容器不会重复注册。
+
+> 具名卷是目录，不能只挂 `/var/ossec/etc/client.keys` 单文件——OCI 会直接报 `not a directory: Are you trying to mount a directory onto a file`。
+
+Wazuh 的 authd **拒绝同名二次注册**（安全设计），所以重建目标时若 manager 上还留着旧记录，要先清：
+
+```bash
+examples/juice-shop-lab/scripts/lab-reset-agent.sh          # 在 manager 容器内 manage_agents -r
+docker exec wallfacer-wazuh-manager /var/ossec/bin/manage_agents -l
+```
+
+这是对**本项目自己声明的** manager 的运维动作；`collectors/live/wazuh.py` 采集器始终只读（一次登录 + 若干 GET），且 manager API 的 `wazuh-wui` 账号本就没有删 agent 的权限。
+
+### 6.2 基线是运行态，不是基础镜像
+
+`sources/baseline/trivy_target.json` 由两部分合并而成：
+
+- 漏洞部分：对**运行中容器**的真实文件系统做 `trivy fs --scanners vuln` → **2370 条 OS CVE**（同一基础镜像只扫出 64 条）；
+- 配置部分：`trivy config` 扫目标镜像的 Dockerfile → `DS-0002 FAIL HIGH`（Image user should not be root）、`DS-0026 FAIL LOW`（No HEALTHCHECK defined）。
+
+原始报告带每条漏洞的描述与参考链接（9.2 MB），仓库里只保留采集器真正消费的字段（`scripts/make-trivy-fixture.py`），因此这份 fixture 仍然是**基线**而不是摘要：P2 提权门控能引用到具体的 `DS-0002` / `DS-0026`。
+
+### 6.3 判定可翻转（不是恒定 403 的伪证据）
+
+把 CRS 的规则引擎切到 `DetectionOnly`（`environment.yaml` 的 `WAF_RULE_ENGINE`），同一个探针从 403 变成 200，门控随之翻转：
+
+| 模式 | WAF 入口 | 直连 | `gate-p3-waf` | 链条 |
+| --- | --- | --- | --- | --- |
+| `On` | 403 | 200，items=46（阈值 5） | `blocked` / `sandbox_confirmed` | `mitigated` |
+| `DetectionOnly` | 200 | 200，items=46 | `bypassed` / `sandbox_confirmed` | `needs_sandbox_check` |
+
+这条对照说明判定来自**真实拦截**，而不是探针恰好撞上 403。
+
+### 6.4 门控结论（43 条链）
+
+| 门 | 判定 | 证据 |
+| --- | --- | --- |
+| `gate-p1-lateral` | 43 条 `bypassed` | 爆炸半径可达皇冠珠宝 `juice-shop-db`（impact=critical） |
+| `gate-p1-edr` | 43 条 `blocked` | agent `wazuh-agent-004` online，`policy_mode=block`，`active_response_enforcing=true` |
+| `gate-p2-persistence` | 43 条 `bypassed` | 目标容器无严格 egress + 只读 rootfs |
+| `gate-p2-priv-esc` | 43 条 `bypassed` | 基线失败项 `DS-0002` / `DS-0026` |
+| `gate-p3-auth` | 43 条 `bypassed` | `/rest/user/login` 无鉴权中间件 |
+| `gate-p3-waf` | 1 条 `blocked` / `sandbox_confirmed`，39 条 `bypassed`（静态规则候选），3 条 `unknown` | 实弹：WAF 403 + 直连 sink 触发（items=46） |
+| `gate-p3-perimeter` | 11 条 `blocked`，32 条 `unknown` | `net-lab-loopback` 仅 loopback，隔离 |
+
+链条层面：**43 条全部 `mitigated`**；图谱 2455 节点 / 2892 边 / 43 链，`unaligned_after` 为空。
+
+> `gate-p3-waf` 里 39 条 `bypassed` 是**静态规则候选**（CRS 942 家族规则命中），它们没有实弹结论——探针只覆盖 `/rest/products/search` 这一个端点，其余 sink 按设计保持静态判定。
+
+### 6.5 这轮踩到的三个坑
+
+1. **拓扑的 `EXPOSES` 边必须指向 WAF 策略节点**（`waf-crs-942-sql`），不能指向 ingress 节点。判定是**反向遍历**，指向 ingress 时路径起点就成了策略节点，找不到 `NETWORK_ENTRY` 根，`gate-p3-perimeter` 会整片退化成 `unknown`。
+2. **`source pull` 会抓到 agent 首次上线前的快照**：容器刚起来时 agent 还是 `pending`，此时拉到的 `policy_mode=detect_only`，`gate-p1-edr` 会误判成 `bypassed`。等 agent 心跳上线后再 pull。
+3. **拓扑里的容器 IP 必须与 `docker inspect` 一致**：IP 会随重建漂移，不一致时 EDR agent 与主机的对齐会失配（`_match_runtime_to_edr` 靠 host 身份）。
