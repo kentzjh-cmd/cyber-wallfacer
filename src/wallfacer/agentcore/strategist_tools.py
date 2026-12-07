@@ -840,7 +840,7 @@ class ExpandChainAnchorTool:
                     "chain_id": registered.chain_id,
                     "status": registered.status.value,
                     "path_node_ids": list(registered.path_node_ids),
-                    "verification_context": ctx.to_dict() if ctx is not None else None,
+                    "verification_context": ctx.to_prompt_dict() if ctx is not None else None,
                     "gates": [
                         {
                             "gate_id": g.gate_id,

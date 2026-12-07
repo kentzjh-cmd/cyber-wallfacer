@@ -51,7 +51,7 @@ from wallfacer.models import (
     VerificationTaskStatus,
 )
 from wallfacer.observability import current_log_context, get_logger, log_context
-from wallfacer.sandbox import VerificationSandbox
+from wallfacer.sandbox import VerificationSandbox, resolve_sandbox_backend
 
 _logger = get_logger(__name__)
 
@@ -163,6 +163,7 @@ class CollaborationBlackboard:
         redactor: Redactor | None = None,
         max_expanded_anchors: int = 8,
         context_compiler: VerificationContextCompiler | None = None,
+        include_mitigated: bool = False,
     ) -> None:
         self._store = store
         self._project_id = project_id
@@ -171,6 +172,7 @@ class CollaborationBlackboard:
         self._context_compiler = (
             context_compiler if context_compiler is not None else VerificationContextCompiler()
         )
+        self._include_mitigated = include_mitigated
         self._lock = threading.RLock()
         self.chains: dict[str, AttackChain] = {}
         self.tasks: dict[str, VerificationTask] = {}
@@ -306,7 +308,14 @@ class CollaborationBlackboard:
                 raise ToolInputError(
                     f"AttackChain '{chain_id}' is not registered on collaboration blackboard."
                 )
-            if chain.is_blocked:
+            target_gate = next((g for g in chain.gates if g.gate_id == gate_id), None)
+            allow_mitigated_gate = (
+                self._include_mitigated
+                and kind != VerificationTaskKind.CLOSURE_REGRESSION
+                and target_gate is not None
+                and target_gate.verdict in (GateVerdict.PARTIAL, GateVerdict.UNKNOWN)
+            )
+            if chain.is_blocked and not allow_mitigated_gate:
                 broken_name = chain.broken_stage.value if chain.broken_stage else "blocked"
                 raise ToolInputError(
                     f"AttackChain '{chain_id}' is already blocked at stage '{broken_name}'; "
@@ -420,7 +429,9 @@ class CollaborationBlackboard:
                     gate_already_blocked = (
                         target_gate is not None and target_gate.verdict == GateVerdict.BLOCKED
                     )
-                    if broken_pri <= task_priority or gate_already_blocked:
+                    if gate_already_blocked or (
+                        not self._include_mitigated and broken_pri <= task_priority
+                    ):
                         self._cancel_single_task_locked(
                             task,
                             reason=f"Pruned by blocked gate (priority {broken_pri})",
@@ -661,7 +672,7 @@ class CollaborationBlackboard:
                 self._store.save_chain(_clone_chain(chain))
 
             auto_cancelled: list[str] = []
-            if chain.is_blocked:
+            if chain.is_blocked and not self._include_mitigated:
                 broken_pri = self._broken_priority(chain)
                 stage_label = (
                     chain.broken_stage.value if chain.broken_stage else incoming_gate.stage.value
@@ -1069,7 +1080,7 @@ class ThreatStrategistAgent:
             if obs.chain_id not in verification_contexts:
                 ctx = self.blackboard.get_verification_context(obs.chain_id)
                 if ctx is not None:
-                    verification_contexts[obs.chain_id] = ctx.to_dict()
+                    verification_contexts[obs.chain_id] = ctx.to_prompt_dict()
             serialized_obs.append(
                 {
                     "task_id": obs.task_id,
@@ -1109,13 +1120,25 @@ class ThreatStrategistAgent:
     def _summarize_chain(
         chain: AttackChain,
         verification_context: VerificationContext | None = None,
+        *,
+        max_blast_radius: int = 25,
     ) -> dict[str, Any]:
+        prioritized_blast = [
+            nid for nid in chain.blast_radius_node_ids if not nid.startswith("vuln:")
+        ] + [
+            nid for nid in chain.blast_radius_node_ids if nid.startswith("vuln:")
+        ]
+        capped_blast = prioritized_blast[: max(0, max_blast_radius)]
         return {
             "chain_id": chain.chain_id,
             "target_node_id": chain.target_node_id,
             "status": chain.status.value,
             "path_node_ids": list(chain.path_node_ids),
-            "blast_radius_node_ids": list(chain.blast_radius_node_ids),
+            "blast_radius_node_ids": capped_blast,
+            "blast_radius_count": len(chain.blast_radius_node_ids),
+            "omitted_blast_radius_count": max(
+                0, len(chain.blast_radius_node_ids) - len(capped_blast)
+            ),
             "impact_level": chain.impact_level.value,
             "crown_jewel_ids": list(chain.crown_jewel_ids),
             "exploit_hypothesis": (
@@ -1130,7 +1153,9 @@ class ThreatStrategistAgent:
                 else None
             ),
             "verification_context": (
-                verification_context.to_dict() if verification_context is not None else None
+                verification_context.to_prompt_dict()
+                if verification_context is not None
+                else None
             ),
             "gates": [
                 {
@@ -1158,10 +1183,15 @@ class DeterministicStrategist:
         self.blackboard = blackboard
         self.supported_stages = supported_stages
 
-    def plan_initial(self, chains: Sequence[AttackChain]) -> None:
+    def plan_initial(
+        self,
+        chains: Sequence[AttackChain],
+        *,
+        include_mitigated: bool = False,
+    ) -> None:
         """Enqueue one Round-1 task for each PARTIAL/UNKNOWN gate supported by the sandbox."""
         for chain in chains:
-            if chain.status != ChainStatus.NEEDS_SANDBOX_CHECK:
+            if not include_mitigated and chain.status != ChainStatus.NEEDS_SANDBOX_CHECK:
                 continue
             for gate in chain.ordered_gates():
                 if gate.verdict not in (GateVerdict.PARTIAL, GateVerdict.UNKNOWN):
@@ -1203,6 +1233,7 @@ class CollaborationTelemetry:
     wasted_probes: int = 0
     unexecuted_probes: int = 0
     preflight_rejections: int = 0
+    sandbox_backend: str = ""
 
 
 def _compute_collaboration_telemetry(
@@ -1210,6 +1241,7 @@ def _compute_collaboration_telemetry(
     agent_runs: dict[str, AgentRunResult],
     observations: Sequence[ExecutionObservation],
     preflight_rejections: int = 0,
+    sandbox_backend: str = "",
 ) -> CollaborationTelemetry:
     prompt_tokens = sum(r.prompt_tokens for r in agent_runs.values())
     completion_tokens = sum(r.completion_tokens for r in agent_runs.values())
@@ -1260,6 +1292,7 @@ def _compute_collaboration_telemetry(
         wasted_probes=wasted_probes,
         unexecuted_probes=unexecuted_probes,
         preflight_rejections=max(0, int(preflight_rejections)),
+        sandbox_backend=sandbox_backend,
     )
 
 
@@ -1402,6 +1435,7 @@ class _CoordinatorSession:
     budget_exhausted_reason: str | None = None
     pending_initial_batches: list[list[AttackChain]] = field(default_factory=list)
     initial_batch_idx: int = 0
+    include_mitigated: bool = False
     verifier_futures: dict[asyncio.Task[ExecutionObservation], VerificationTask] = field(
         default_factory=dict
     )
@@ -1432,7 +1466,10 @@ class _CoordinatorSession:
         self,
         anchor_node_id: str | None,
         initial_chains: Sequence[AttackChain] | None,
+        *,
+        include_mitigated: bool = False,
     ) -> tuple[list[AttackChain], list[AttackChain]]:
+        self.include_mitigated = include_mitigated
         if initial_chains is not None:
             seeded_chains = list(initial_chains)
         elif anchor_node_id is not None:
@@ -1449,7 +1486,18 @@ class _CoordinatorSession:
         for chain in seeded_chains:
             self.blackboard.register_chain(chain)
         uncertain_chains = [
-            c for c in seeded_chains if c.status == ChainStatus.NEEDS_SANDBOX_CHECK
+            c
+            for c in seeded_chains
+            if c.status == ChainStatus.NEEDS_SANDBOX_CHECK
+            or (
+                include_mitigated
+                and c.status == ChainStatus.MITIGATED
+                and any(
+                    g.verdict in (GateVerdict.PARTIAL, GateVerdict.UNKNOWN)
+                    and g.verification_level != VerificationLevel.SANDBOX_CONFIRMED
+                    for g in c.gates
+                )
+            )
         ]
         _logger.info(
             "Collaboration loop started",
@@ -1499,7 +1547,16 @@ class _CoordinatorSession:
         ):
             return False
         if chain_id not in self.closure_options_by_chain:
-            options = self.coordinator.closure_planner.plan_remediations(target_chain)
+            planner = self.coordinator.closure_planner
+            from wallfacer.closure import MinimalCostClosurePlanner
+
+            if isinstance(planner, MinimalCostClosurePlanner):
+                options = planner.plan_remediations(
+                    target_chain,
+                    store=self.coordinator.store,
+                )
+            else:
+                options = planner.plan_remediations(target_chain)
             self.blackboard.set_chain_remediations(chain_id, options, save_to_store=True)
             self.closure_options_by_chain[chain_id] = options
             self.closure_next_index[chain_id] = 0
@@ -1561,7 +1618,10 @@ class _CoordinatorSession:
                     self.errors.append(f"{run_key_init}: {redacted_err}")
                 self.pending_initial_batches = list(batches[1:])
         elif self.strategist is None and uncertain_chains:
-            self.det_strategist.plan_initial(list(uncertain_chains))
+            self.det_strategist.plan_initial(
+                list(uncertain_chains),
+                include_mitigated=self.include_mitigated,
+            )
 
         for seeded in self.blackboard.list_chains():
             self.maybe_trigger_streaming_closure(seeded)
@@ -1748,7 +1808,7 @@ class _CoordinatorSession:
             version_unchanged = self.blackboard.gate_version(cid, gid) == expected_ver
             if (
                 reacted_chain is not None
-                and not reacted_chain.is_blocked
+                and (not reacted_chain.is_blocked or self.include_mitigated)
                 and reacted_chain.status != ChainStatus.CLOSED
                 and version_unchanged
             ):
@@ -1939,7 +1999,7 @@ class _CoordinatorSession:
             flushed_chain = self.blackboard.get_chain(cid)
             if (
                 flushed_chain is not None
-                and not flushed_chain.is_blocked
+                and (not flushed_chain.is_blocked or self.include_mitigated)
                 and flushed_chain.status != ChainStatus.CLOSED
                 and self.blackboard.gate_version(cid, gid) == expected_ver
             ):
@@ -1948,11 +2008,13 @@ class _CoordinatorSession:
     def build_report(self) -> CollaborationReport:
         observations = self.blackboard.snapshot_observations()
         preflight_rejections = self.blackboard.snapshot_preflight_rejections()
+        sandbox_backend = resolve_sandbox_backend(self.coordinator.sandbox)
         telemetry = _compute_collaboration_telemetry(
             elapsed_ms=(time.perf_counter() - self.run_started) * 1000.0,
             agent_runs=self.agent_runs,
             observations=observations,
             preflight_rejections=len(preflight_rejections),
+            sandbox_backend=sandbox_backend,
         )
         _logger.info(
             "Collaboration loop completed",
@@ -1967,6 +2029,7 @@ class _CoordinatorSession:
                     "wasted_probes": telemetry.wasted_probes,
                     "unexecuted_probes": telemetry.unexecuted_probes,
                     "preflight_rejections": telemetry.preflight_rejections,
+                    "sandbox_backend": telemetry.sandbox_backend,
                     "total_tokens": telemetry.total_tokens,
                     "elapsed_ms": telemetry.elapsed_ms,
                     "errors": len(self.errors),
@@ -2039,13 +2102,19 @@ class AsyncCollaborationCoordinator:
         self,
         anchor_node_id: str | None = None,
         initial_chains: Sequence[AttackChain] | None = None,
+        *,
+        include_mitigated: bool = False,
     ) -> CollaborationReport:
         """Synchronous wrapper executing ``run()`` cleanly even inside an active event loop."""
         try:
             asyncio.get_running_loop()
         except RuntimeError:
             return asyncio.run(
-                self.run(anchor_node_id=anchor_node_id, initial_chains=initial_chains)
+                self.run(
+                    anchor_node_id=anchor_node_id,
+                    initial_chains=initial_chains,
+                    include_mitigated=include_mitigated,
+                )
             )
 
         report_holder: list[CollaborationReport] = []
@@ -2055,7 +2124,11 @@ class AsyncCollaborationCoordinator:
             try:
                 report_holder.append(
                     asyncio.run(
-                        self.run(anchor_node_id=anchor_node_id, initial_chains=initial_chains)
+                        self.run(
+                            anchor_node_id=anchor_node_id,
+                            initial_chains=initial_chains,
+                            include_mitigated=include_mitigated,
+                        )
                     )
                 )
             except Exception as exc:  # pragma: no cover - propagated below
@@ -2068,13 +2141,14 @@ class AsyncCollaborationCoordinator:
             raise error_holder[0]
         return report_holder[0]
 
-    def _create_session(self) -> _CoordinatorSession:
+    def _create_session(self, *, include_mitigated: bool = False) -> _CoordinatorSession:
         redactor = RegexRedactor()
         blackboard = CollaborationBlackboard(
             store=self.store,
             project_id=self.project_id,
             budget=self.budget,
             redactor=redactor,
+            include_mitigated=include_mitigated,
         )
         executor = VerificationExecutorAgent(
             sandbox=self.sandbox,
@@ -2114,14 +2188,18 @@ class AsyncCollaborationCoordinator:
         self,
         anchor_node_id: str | None = None,
         initial_chains: Sequence[AttackChain] | None = None,
+        *,
+        include_mitigated: bool = False,
     ) -> CollaborationReport:
         """Execute explicit-FSM blackboard collaboration loop bounded by ``self.budget``."""
         effective_run_id = current_log_context().get("run_id") or f"run-{uuid.uuid4().hex[:12]}"
         with log_context(project_id=self.project_id, run_id=effective_run_id):
-            session = self._create_session()
+            session = self._create_session(include_mitigated=include_mitigated)
             try:
                 seeded_chains, uncertain_chains = session.seed_chains(
-                    anchor_node_id, initial_chains
+                    anchor_node_id,
+                    initial_chains,
+                    include_mitigated=include_mitigated,
                 )
 
                 session.transition(CollaborationPhase.INITIAL_PLANNING)

@@ -54,10 +54,17 @@ def _build_sandbox(
     store: GraphStore,
     workspace: Any,
     sandbox_kind: str | None = None,
+    *,
+    allow_synthesis: bool | None = None,
 ) -> VerificationSandbox:
     """Instantiate the verification sandbox declared by the workspace manifest."""
     try:
-        return build_workspace_sandbox(store, workspace, sandbox_kind=sandbox_kind)
+        return build_workspace_sandbox(
+            store,
+            workspace,
+            sandbox_kind=sandbox_kind,
+            allow_synthesis=allow_synthesis,
+        )
     except FileNotFoundError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         raise SystemExit(2) from exc

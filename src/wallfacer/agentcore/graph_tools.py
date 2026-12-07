@@ -74,6 +74,16 @@ def _merge_preserving_authoritative_edge(
     return merged
 
 
+def _compact_attributes(attrs: dict[str, Any], max_str_chars: int = 200) -> dict[str, Any]:
+    compacted: dict[str, Any] = {}
+    for k, v in attrs.items():
+        if isinstance(v, str) and len(v) > max_str_chars:
+            compacted[k] = v[: max_str_chars - 3] + "..."
+        else:
+            compacted[k] = v
+    return compacted
+
+
 class QueryGraphTool:
     """List security graph nodes filtered by optional node_type, layer, or service."""
 
@@ -85,6 +95,7 @@ class QueryGraphTool:
             "node_type": {"type": "string"},
             "layer": {"type": "string"},
             "service": {"type": "string"},
+            "limit": {"type": "integer"},
         },
     }
 
@@ -97,7 +108,13 @@ class QueryGraphTool:
         node_type = args.get("node_type")
         layer = args.get("layer")
         service = args.get("service")
+        raw_limit = args.get("limit", 50)
+        try:
+            limit = max(1, min(100, int(raw_limit)))
+        except (TypeError, ValueError):
+            limit = 50
         matched: list[dict[str, Any]] = []
+        total_count = 0
         for node in self._store.list_nodes(project_id=self._project_id):
             if node_type and node.node_type.value != node_type:
                 continue
@@ -105,16 +122,24 @@ class QueryGraphTool:
                 continue
             if service and str(node.attributes.get("service", "")) != service:
                 continue
-            matched.append(
-                {
-                    "node_id": node.node_id,
-                    "node_type": node.node_type.value,
-                    "layer": node.layer.value,
-                    "name": node.name,
-                    "attributes": self._redactor.redact_mapping(node.attributes),
-                }
-            )
-        return {"count": len(matched), "nodes": matched}
+            total_count += 1
+            if len(matched) < limit:
+                redacted_attrs = self._redactor.redact_mapping(node.attributes)
+                matched.append(
+                    {
+                        "node_id": node.node_id,
+                        "node_type": node.node_type.value,
+                        "layer": node.layer.value,
+                        "name": node.name,
+                        "attributes": _compact_attributes(redacted_attrs),
+                    }
+                )
+        return {
+            "total_count": total_count,
+            "count": len(matched),
+            "truncated": total_count > len(matched),
+            "nodes": matched,
+        }
 
 
 class GetBackwardPathsTool:
@@ -200,7 +225,10 @@ class InspectWafRulesTool:
     description = "Inspect WAF policies and attached WAF rules in the security graph."
     input_schema: dict[str, Any] = {
         "type": "object",
-        "properties": {"policy_id": {"type": "string"}},
+        "properties": {
+            "policy_id": {"type": "string"},
+            "limit": {"type": "integer"},
+        },
     }
 
     def __init__(self, store: GraphStore, project_id: str, redactor: Redactor) -> None:
@@ -210,6 +238,11 @@ class InspectWafRulesTool:
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         policy_filter = args.get("policy_id")
+        raw_limit = args.get("limit", 25)
+        try:
+            limit = max(1, min(100, int(raw_limit)))
+        except (TypeError, ValueError):
+            limit = 25
         policies: list[dict[str, Any]] = []
         for node in self._store.list_nodes(project_id=self._project_id):
             if node.node_type != NodeType.WAF_POLICY:
@@ -217,23 +250,31 @@ class InspectWafRulesTool:
             if policy_filter and node.node_id != policy_filter:
                 continue
             rules: list[dict[str, Any]] = []
+            total_rules = 0
             for edge in self._store.outgoing(node.node_id, project_id=self._project_id):
                 if _edge_relation_name(edge) != RelationType.HAS_RULE.value:
                     continue
                 rule_node = self._store.get_node(edge.target_id, project_id=self._project_id)
                 if rule_node is not None:
-                    rules.append(
-                        {
-                            "node_id": rule_node.node_id,
-                            "name": rule_node.name,
-                            "attributes": self._redactor.redact_mapping(rule_node.attributes),
-                        }
-                    )
+                    total_rules += 1
+                    if len(rules) < limit:
+                        redacted_rule_attrs = self._redactor.redact_mapping(rule_node.attributes)
+                        rules.append(
+                            {
+                                "node_id": rule_node.node_id,
+                                "name": rule_node.name,
+                                "attributes": _compact_attributes(redacted_rule_attrs),
+                            }
+                        )
             policies.append(
                 {
                     "policy_id": node.node_id,
                     "mode": node.attributes.get("mode", "unknown"),
-                    "attributes": self._redactor.redact_mapping(node.attributes),
+                    "attributes": _compact_attributes(
+                        self._redactor.redact_mapping(node.attributes)
+                    ),
+                    "total_rules_count": total_rules,
+                    "truncated": total_rules > len(rules),
                     "rules": rules,
                 }
             )

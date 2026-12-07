@@ -300,14 +300,35 @@ flowchart LR
 
 沙箱按**最小真实度**分层，层与层共用同一套引擎语义与同一份探针契约（`LiveProbeProfile`），区别只在「证据由谁产生」以及**允许声明的结论强度**：
 
-| 层 | 形态 | 成本 | 可证明 | **不可**证明 |
-| --- | --- | --- | --- | --- |
-| **L0 `rule`** | 纯进程内确定性规则模拟（`LocalRuleSandbox`） | 0 容器 / 0 依赖 | 我方判定逻辑、overlay 语义、状态机与证据管道正确 | 真实 WAF 是否拦截、真实 sink 是否触发 |
-| **L1 `twin`** | 进程内 loopback 契约靶标 + 规则快照 WAF 垫片（规划中） | 0 容器 / 0 依赖 | 探针合成 / Pre-flight / 上下文编译 / 编排 FSM 与契约一致；回归确定性 | 同上（契约由人声明，非被测系统实测） |
-| **L2 `compose`** | 真实 `waf` + `target` + `canary`（≤3 容器，`internal` 网络） | 3 容器 / 0 依赖 | 真实 WAF 拦截、真实 sink 触发、真实路由改写与漂移、canary 凭证可达 | 生产等价性 |
-| **L3 `lab`** | KVM / SafeLine CE / Wazuh / Neo4j 全栈靶场（§6.5、§6.6） | 重 | 人工验收与全栈联调 | — |
+| 层 (`SandboxTier`) | 形态 | `Evidence.source` 前缀 | 成本 | 可证明 | **不可**证明 |
+| --- | --- | --- | --- | --- | --- |
+| **L0 `rule`** | 纯进程内确定性规则模拟（`LocalRuleSandbox`） | `rule:local-rule-sandbox` | 0 容器 / 0 依赖 | 我方判定逻辑、overlay 语义、状态机与证据管道正确 | 真实 WAF 是否拦截、真实 sink 是否触发 |
+| **L1 `twin`** | 进程内 loopback 契约靶标 + 规则快照 WAF 垫片（规划中） | `twin-*` | 0 容器 / 0 依赖 | 探针合成 / Pre-flight / 上下文编译 / 编排 FSM 与契约一致；回归确定性 | 同上（契约由人声明，非被测系统实测） |
+| **L2 `compose`** | 真实 `waf` + `target` + `canary`（≤3 容器，`internal` 网络） | `compose-*` | 3 容器 / 0 依赖 | 真实 WAF 拦截、真实 sink 触发、真实路由改写与漂移、canary 凭证可达 | 生产等价性 |
+| **L3 `lab`** | `LiveHttpSandbox` 对接 KVM / SafeLine CE / Wazuh / Neo4j 全栈靶场（§6.5、§6.6） | `live-target-probe*` | 重 | 人工验收与全栈联调 | — |
 
-结论强度由 `Evidence.source` 与 `runtime_artifacts["sandbox_tier"]` 机器可判读地标出；**非 `compose`/`live` 层不得声明 `SANDBOX_CONFIRMED`**。分层预算、任务拆分与真实实验对接见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)。
+#### 遥测与机器可判读标签
+
+- `SandboxTier`（`src/wallfacer/models.py`）定义 `rule` / `twin` / `compose` / `lab` 四个枚举值，并写入 `SandboxReplayResult.sandbox_tier` 与 `ExecutionObservation.runtime_artifacts["sandbox_tier"]`。
+- `resolve_sandbox_backend()`（`src/wallfacer/sandbox/factory.py`）将活跃后端归一化为 `sandbox_backend`（`rule` / `live` / `downgraded`），由 `CollaborationTelemetry` 与 `save_run_audit()` 写入 `runs/<run_id>/summary.json` 的 `telemetry.sandbox_backend`。
+- 结论强度收紧采用**两步落地**：**S0** 仅写入 `SandboxTier` 与 `sandbox_backend` 标签而不改变 `LocalRuleSandbox.verify_gate()` 的 `SANDBOX_CONFIRMED` 判定，确保已有基线零回退；**S5-3** 再启用「非 `compose`/`live` 层禁止声明 `SANDBOX_CONFIRMED`」护栏并同步刷新评测基线。
+
+#### 验证需求 × 最小真实度覆盖矩阵（V1–V10）
+
+| # | 验证需求 | 判定对象 | 最小真实度 | 轻量载体 |
+| --- | --- | --- | --- | --- |
+| V1 | WAF 门（P3 `gate-p3-waf`）真实拦截有效性 | 真实 WAF 引擎 | **L2 `compose`** | 单 `waf` 容器 + 真实 audit log |
+| V2 | 解析器差异 / 编码绕过（unicode、url、double-url） | 真实 WAF transforms | **L2 `compose`** | 同上（L0 仅规则模拟） |
+| V3 | Sink 是否真实触发 | 真实 target | **L2 `compose`** | 单 `target` 容器 |
+| V4 | 路由改写 / Method / 参数位 / 鉴权 / 配置漂移 | 运行时快照 | **L2 `compose`** | `runtime-config.json` → `collectors/nginx.py` |
+| V5 | 系统漏洞基线（P2 baseline 门） | 镜像/包清单 | **L0 fixture**（CI）+ 手动 trivy | 预计算 `baseline.json` |
+| V6 | EDR 静默（P1 `EDR_EVASION`） | 控制面策略 + 告警窗口 | **L1-Mock**（设计验证）+ 手动 wazuh | 纯 stdlib `MockEdrControlPlane` |
+| V7 | 横向移动 / 影响可达性（P1） | canary 凭证可达 | **L2 `compose`** | 真 `169.254` 语义 canary + 图谱爆炸半径 |
+| V8 | 闭环证明（proof-of-closure） | 同层重放 | 与原判定**同层** | L0 overlay / L1 契约补丁 / L2 虚拟补丁挂载 |
+| V9 | 回归评测（eval 硬指标） | 确定性 + 速度 | **L0 + L1** | 进程内 loopback |
+| V10 | 探针合成 / Pre-flight 拦截（S3-4、S3-5） | 契约一致性 | **L1 `twin`** | 声明式 target 契约 |
+
+分层预算、任务拆分与真实实验对接见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)。
 
 > 现状说明：§6.1 描述的是 **L2 目标态**；当前 `generate_sandbox_compose()` 只渲染编排 YAML、**尚无执行器**，canary 亦无 `169.254` 语义。落地计划见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) §5（`S2-1`..`S2-5`）。
 

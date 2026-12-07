@@ -25,6 +25,7 @@ from wallfacer.models import (
     RelationType,
     RemediationOption,
     SandboxReplayResult,
+    SandboxTier,
     SecurityNode,
     VerificationLevel,
     VerificationTask,
@@ -191,6 +192,8 @@ def generate_sandbox_compose(workspace: WorkspaceConfig, chain: AttackChain) -> 
 class LocalRuleSandbox:
     """Zero-dependency deterministic evaluator simulating WAF transforms, target sinks, and patches."""
 
+    SANDBOX_TIER: SandboxTier = SandboxTier.RULE
+    SANDBOX_BACKEND: str = "rule"
     SUPPORTED_STAGES: frozenset[KillChainStage] = frozenset(
         {KillChainStage.WAF_BYPASS, KillChainStage.INITIAL_ACCESS}
     )
@@ -215,6 +218,8 @@ class LocalRuleSandbox:
     def verify_gate(self, chain: AttackChain, gate: ControlGate) -> ControlGate:
         """Replay minimal probes for ``gate`` inside the local rule sandbox."""
         replay = self.replay_chain(chain)
+        # S0-3: tag tier only; conclusion-strength tightening (non-compose/live
+        # must not emit SANDBOX_CONFIRMED) is deferred to S5-3 with eval baseline refresh.
         gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
         gate.verdict = (
             GateVerdict.BLOCKED
@@ -244,11 +249,15 @@ class LocalRuleSandbox:
                 chain_id=chain.chain_id,
                 gate_id=task.gate_id,
                 outcome=ObservationOutcome.INCONCLUSIVE,
-                runtime_artifacts={"cancelled": True, "stage": task.stage.value},
+                runtime_artifacts={
+                    "cancelled": True,
+                    "stage": task.stage.value,
+                    "sandbox_tier": self.SANDBOX_TIER.value,
+                },
                 error_message="Verification task cancelled before execution.",
                 evidences=(
                     Evidence(
-                        source="local-rule-sandbox",
+                        source="rule:local-rule-sandbox",
                         location=f"task:{task.task_id}",
                         summary="Task cancelled via cooperative cancel_event before replay",
                     ),
@@ -286,11 +295,12 @@ class LocalRuleSandbox:
                         "reason": "missing_remediation_override",
                         "headers": redacted_headers,
                         "encoding": encoding,
+                        "sandbox_tier": self.SANDBOX_TIER.value,
                     },
                     error_message="CLOSURE_REGRESSION task missing valid remediation override.",
                     evidences=(
                         Evidence(
-                            source="local-rule-sandbox",
+                            source="rule:local-rule-sandbox",
                             location=f"task:{task.task_id}",
                             summary="Missing or invalid remediation payload in CLOSURE_REGRESSION task",
                         ),
@@ -333,6 +343,7 @@ class LocalRuleSandbox:
                     "remediation_action_type": remediation.action_type,
                     "remediation_title": remediation.title,
                     "closure_verified": closure_verified,
+                    "sandbox_tier": self.SANDBOX_TIER.value,
                 },
                 evidences=replay.evidences,
                 round_index=task.round_index,
@@ -353,10 +364,11 @@ class LocalRuleSandbox:
                     "encoding": encoding,
                     "entry_point": entry_point,
                     "vuln_type": vuln_type,
+                    "sandbox_tier": self.SANDBOX_TIER.value,
                 },
                 evidences=(
                     Evidence(
-                        source="local-rule-sandbox",
+                        source="rule:local-rule-sandbox",
                         location=f"task:{task.task_id}/{task.stage.value}",
                         summary=(
                             f"LocalRuleSandbox only verifies WAF/code-entry stages; stage "
@@ -398,6 +410,7 @@ class LocalRuleSandbox:
                 "headers": redacted_headers,
                 "encoding": encoding,
                 "canonical_payload_match": canonical_match,
+                "sandbox_tier": self.SANDBOX_TIER.value,
             },
             evidences=replay.evidences,
             round_index=task.round_index,
@@ -435,9 +448,10 @@ class LocalRuleSandbox:
                     sink_triggered=False,
                     http_status=403,
                     matched_rule_ids=("VP-99001",),
+                    sandbox_tier=self.SANDBOX_TIER,
                     evidences=(
                         Evidence(
-                            source="local-rule-sandbox",
+                            source="rule:local-rule-sandbox",
                             location=f"coraza/virtual_patches/{chain.chain_id}.conf:VP-99001",
                             summary=(
                                 f"Virtual patch VP-99001 blocked normalized payload on {entry_point} "
@@ -464,9 +478,10 @@ class LocalRuleSandbox:
                     sink_triggered=False,
                     http_status=http_status,
                     matched_rule_ids=(),
+                    sandbox_tier=self.SANDBOX_TIER,
                     evidences=(
                         Evidence(
-                            source="local-rule-sandbox",
+                            source="rule:local-rule-sandbox",
                             location=f"sandbox-overlay:{rem.action_type}",
                             summary=f"Remediation '{rem.title}' prevented sink trigger/lateral impact for {entry_point}",
                         ),
@@ -488,9 +503,10 @@ class LocalRuleSandbox:
                 sink_triggered=True,
                 http_status=200,
                 matched_rule_ids=(),
+                sandbox_tier=self.SANDBOX_TIER,
                 evidences=(
                     Evidence(
-                        source="local-rule-sandbox",
+                        source="rule:local-rule-sandbox",
                         location=f"target-app:{entry_point}",
                         summary=f"No WAF policy protects path; {vuln_type} sink triggered directly on {entry_point}",
                     ),
@@ -512,9 +528,10 @@ class LocalRuleSandbox:
                 sink_triggered=True,
                 http_status=200,
                 matched_rule_ids=(),
+                sandbox_tier=self.SANDBOX_TIER,
                 evidences=(
                     Evidence(
-                        source="local-rule-sandbox",
+                        source="rule:local-rule-sandbox",
                         location=first_policy.node_id,
                         summary=f"WAF policy mode={mode} logged probe without blocking; sink triggered",
                     ),
@@ -564,9 +581,10 @@ class LocalRuleSandbox:
                         sink_triggered=False,
                         http_status=403,
                         matched_rule_ids=(rule_id,),
+                        sandbox_tier=self.SANDBOX_TIER,
                         evidences=(
                             Evidence(
-                                source="local-rule-sandbox",
+                                source="rule:local-rule-sandbox",
                                 location=f"coraza:{rule_id}",
                                 summary=f"WAF rule {rule_id} deterministically blocked {vuln_type} probe on {entry_point}",
                             ),
@@ -581,9 +599,10 @@ class LocalRuleSandbox:
             sink_triggered=True,
             http_status=200,
             matched_rule_ids=(),
+            sandbox_tier=self.SANDBOX_TIER,
             evidences=(
                 Evidence(
-                    source="local-rule-sandbox",
+                    source="rule:local-rule-sandbox",
                     location=f"{blocking_policies[0].node_id}:parser-diff",
                     summary=(
                         f"Parser-differential bypass on {entry_point}: candidate rules {all_candidate_rule_ids} "

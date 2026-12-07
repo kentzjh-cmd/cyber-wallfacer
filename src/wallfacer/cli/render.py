@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 from wallfacer.cli.sarif import chains_to_sarif
@@ -216,8 +217,48 @@ def _serialize_collaboration_report(report: CollaborationReport) -> dict[str, An
             "wasted_probes": report.telemetry.wasted_probes,
             "unexecuted_probes": report.telemetry.unexecuted_probes,
             "preflight_rejections": report.telemetry.preflight_rejections,
+            "sandbox_backend": report.telemetry.sandbox_backend,
         },
     }
+
+
+def _escape_md_cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\r", " ").replace("\n", " ").strip()
+
+
+def _format_blast_radius(node_ids: Sequence[str], *, max_assets: int = 15) -> str:
+    if not node_ids:
+        return "`none`"
+    assets = [nid for nid in node_ids if not str(nid).startswith(("vuln:", "cve:"))]
+    vuln_count = len(node_ids) - len(assets)
+    parts: list[str] = []
+    if assets:
+        shown = assets[:max_assets]
+        parts.append(", ".join(f"`{a}`" for a in shown))
+        if len(assets) > max_assets:
+            parts.append(f"+ {len(assets) - max_assets} more workload asset(s)")
+    if vuln_count:
+        parts.append(f"+ {vuln_count} baseline CVE finding(s)")
+    return " ".join(parts) if parts else "`none`"
+
+
+def _patch_code_lang(preview: str) -> str:
+    stripped = preview.lstrip()
+    if stripped.startswith("{"):
+        return "json"
+    if stripped.startswith("<"):
+        return "xml"
+    if stripped.startswith("SecRule"):
+        return "apache"
+    if stripped.startswith("//"):
+        return "javascript"
+    if stripped.startswith("location "):
+        return "nginx"
+    if stripped.startswith('resource "'):
+        return "hcl"
+    if stripped.startswith(("networks:", "securityContext:", "ports:", "cap_drop:")):
+        return "yaml"
+    return "text"
 
 
 def _render_report(
@@ -253,11 +294,59 @@ def _render_report(
             f"- Nodes: **{status.node_count}** | Edges: **{status.edge_count}** | "
             f"Aligned Cross-Layer Edges: **{aligned_edges_count}**"
         )
-        lines.append(f"- Unaligned Nodes: `{status.unaligned_node_ids}`")
+        lines.append(f"- Unaligned Nodes: `{len(status.unaligned_node_ids)}`")
         lines.append(
             "- Sources: "
             + ", ".join(f"`{sid}={st.value}`" for sid, st in status.source_statuses.items())
         )
+        lines.append("")
+
+        status_counts: dict[str, int] = {}
+        sandbox_confirmed = 0
+        crown_jewels: list[str] = []
+        for ch in chains:
+            status_counts[ch.status.value] = status_counts.get(ch.status.value, 0) + 1
+            if ch.verification_level.value == "sandbox_confirmed":
+                sandbox_confirmed += 1
+            for cj in ch.crown_jewel_ids:
+                if cj not in crown_jewels:
+                    crown_jewels.append(cj)
+
+        lines.append("## Executive Summary")
+        lines.append("| Metric | Value |")
+        lines.append("| --- | --- |")
+        lines.append(f"| Total Attack Chains | {len(chains)} |")
+        lines.append(
+            f"| Open / Exploitable | {status_counts.get('exploitable', 0)} |"
+        )
+        lines.append(
+            f"| Blocked / Mitigated | {status_counts.get('mitigated', 0)} |"
+        )
+        lines.append(
+            f"| Verified Closed | {status_counts.get('closed', 0)} |"
+        )
+        lines.append(
+            f"| Unverified / Needs Triage | {status_counts.get('needs_verification', 0)} |"
+        )
+        lines.append(
+            f"| Sandbox-Confirmed Chains | {sandbox_confirmed} / {len(chains)} |"
+        )
+        lines.append(
+            "| Reachable Crown Jewels | "
+            + (", ".join(f"`{cj}`" for cj in crown_jewels) if crown_jewels else "none")
+            + " |"
+        )
+        if collaboration_report is not None:
+            tel = collaboration_report.telemetry
+            lines.append(
+                f"| Collaboration Backend | `{tel.sandbox_backend or 'unknown'}` |"
+            )
+            lines.append(
+                f"| Collaboration Probes | sent={tel.probes_sent}, waf_triggered={tel.waf_triggered}, wasted={tel.wasted_probes} |"
+            )
+            lines.append(
+                f"| Collaboration Tokens / Latency | {tel.total_tokens} tokens / {tel.elapsed_ms:.1f} ms |"
+            )
         lines.append("")
         lines.append("## Deduced Attack Chains (Kill Chain P1 -> P2 -> P3)")
     else:
@@ -279,10 +368,20 @@ def _render_report(
                 f"Broken Stage: `{broken}` | Verification: `{chain.verification_level.value}`"
             )
             lines.append(f"- Path: `{' -> '.join(chain.path_node_ids)}`")
+            if chain.exploit_hypothesis is not None:
+                hyp = chain.exploit_hypothesis
+                lines.append(
+                    f"- Target / Hypothesis: `{hyp.vuln_type}` via `{hyp.entry_point}` ({hyp.vector})"
+                )
             if chain.crown_jewel_ids:
                 lines.append(f"- Crown Jewels: `{chain.crown_jewel_ids}`")
-            lines.append(f"- Blast Radius: `{chain.blast_radius_node_ids}`")
+            lines.append(
+                f"- Blast Radius: {_format_blast_radius(chain.blast_radius_node_ids)}"
+            )
+            lines.append("")
             lines.append("- Gates (P1 -> P2 -> P3):")
+            lines.append("| Priority | Stage | Layer | Verdict | Verification | Evidence |")
+            lines.append("| --- | --- | --- | --- | --- | --- |")
         else:
             lines.append(
                 f"[{chain.status.value.upper()}] {chain.chain_id} "
@@ -296,9 +395,11 @@ def _render_report(
         for gate in chain.ordered_gates():
             ev_summary = "; ".join(f"[{e.source}] {e.summary}" for e in gate.evidences)
             if is_md:
+                clipped_ev = ev_summary[:260] + ("..." if len(ev_summary) > 260 else "")
                 lines.append(
-                    f"  - `P{gate.priority}` `{gate.stage.value}` (`{gate.layer.value}`) -> "
-                    f"**{gate.verdict.value}**: {gate.description} ({ev_summary})"
+                    f"| `P{gate.priority}` | `{gate.stage.value}` | `{gate.layer.value}` "
+                    f"| **{gate.verdict.value}** | `{gate.verification_level.value}` "
+                    f"| {_escape_md_cell(clipped_ev or gate.description)} |"
                 )
             else:
                 lines.append(
@@ -308,11 +409,18 @@ def _render_report(
 
         if chain.remediations:
             if is_md:
+                lines.append("")
                 lines.append("- Ranked Remediations:")
                 for rem in chain.remediations:
                     lines.append(
                         f"  - `[{rem.estimated_cost}/{rem.time_to_apply}]` `{rem.action_type}`: {rem.title}"
                     )
+                    if rem.patch_preview:
+                        lang = _patch_code_lang(rem.patch_preview)
+                        lines.append(f"    ```{lang}")
+                        for patch_line in rem.patch_preview.splitlines():
+                            lines.append(f"    {patch_line}")
+                        lines.append("    ```")
             else:
                 lines.append("  Remediations:")
                 for rem in chain.remediations:

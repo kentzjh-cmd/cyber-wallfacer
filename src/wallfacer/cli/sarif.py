@@ -25,7 +25,19 @@ _STATUS_TO_LEVEL: dict[ChainStatus, str] = {
 
 
 _FILE_LOC_RE = re.compile(r"^(?P<path>[^:\s]+):(?P<line>\d+)(?:-\d+)?$")
-_NON_FILE_PREFIXES = ("waf:", "coraza:", "edr:", "chain:", "live-target-probe:", "task:", "sandbox-overlay:")
+_NON_FILE_PREFIXES = (
+    "waf:",
+    "coraza:",
+    "edr:",
+    "chain:",
+    "live-target-probe:",
+    "task:",
+    "sandbox-overlay:",
+    "rule:",
+    "twin:",
+    "compose:",
+    "lab:",
+)
 
 
 def _safe_rule_name(vuln_type: str) -> str:

@@ -223,3 +223,72 @@ New regression tests:
    deterministic baseline (a chain whose WAF gate becomes statically
    `bypassed` instead of `partial`). The deterministic verification stage now
    closes that gap, but the recon strategy itself is out of scope here.
+
+---
+
+## 7. Part 2: Full-Stack L3 Live Lab Validation (`examples/juice-shop-lab`)
+
+Following the Phase S0 sandbox tier rollout (`SandboxTier` + `sandbox_backend`),
+a second live validation round ran against the full-stack L3 container lab on
+localhost:
+
+- **Target app**: OWASP Juice Shop (`wallfacer-target-agent:4.14.11`, `127.0.0.1:18080`)
+- **WAF**: OWASP ModSecurity CRS (`owasp/modsecurity-crs:nginx`, `127.0.0.1:8080`, `Host: juice.lab.local`)
+- **EDR**: Wazuh 4.14.11 (`https://127.0.0.1:55000`, live agents `000` + `004 wallfacer-target.lab.local` active, read-only API)
+- **Graph store**: Both in-memory `SecurityGraph` and live Neo4j 5.26.2 (`127.0.0.1:7688`, 2,455 nodes / 2,892 edges)
+- **LLM endpoint**: Real OpenAI-compatible `/v1` (`glm-5.3-flash`, credentials kept only in git-ignored `.env.local`)
+
+### L3 Commands Exercised
+
+```bash
+# 1. Deterministic + Neo4j + live CRS WAF/Juice Shop
+PYTHONPATH=src python3 -m wallfacer.cli run --workspace examples/juice-shop-lab --store neo4j --verify --close --sandbox live --target sink:57ce07bada23affd:sqli --format json
+
+# 2. Live-LLM full pipeline with --save-run
+PYTHONPATH=src python3 -m wallfacer.cli run --workspace examples/juice-shop-lab --store memory --use-llm --verify --close --sandbox live --target sink:57ce07bada23affd:sqli --save-run --format json
+
+# 3. Single-chain LLM collaborate verify against live CRS WAF + Juice Shop
+PYTHONPATH=src python3 -m wallfacer.cli verify --workspace examples/juice-shop-lab --store memory --use-llm --collaborate --sandbox live --chain juice-shop-lab:sink:57ce07bada23affd:sqli:1 --format json
+```
+
+### L3 Result Matrix
+
+| Scenario | Before Fixes | After Fixes |
+| --- | --- | --- |
+| Live Neo4j + CRS WAF (`run --store neo4j --verify --close --sandbox live`) | 2,455 nodes / 2,892 edges; `gate-p3-waf` = `blocked / sandbox_confirmed` | **2,455 nodes / 2,892 edges; `gate-p3-waf` = `blocked / sandbox_confirmed`** |
+| Live-LLM pipeline (`run --use-llm --verify --close --sandbox live --save-run`) | — | **`gate-p3-waf` = `blocked / sandbox_confirmed`; `summary.json` `telemetry.sandbox_backend = "live"`** |
+| Single-chain `verify --use-llm --collaborate --chain ...` | 0 tasks (`MITIGATED` skipped); prompt overflow `121,317 > 64,000` once enabled | **`prompt_tokens = 25,247`, `completion_tokens = 2,509`, `probes_sent = 2`, `waf_triggered = 2`, `wasted_probes = 0`, `sandbox_backend = "live"`** |
+| Open-P1 live-LLM collaboration (`allow_synthesis=True`, `gate-p1-edr` & `gate-p3-perimeter` bypassed) | `strategist:initial: Agent token budget exceeded: 122,122 > 64,000` | **0 errors; `prompt_tokens = 21,636`, `completion_tokens = 1,756`, `probes_sent = 1`, `waf_triggered = 1`, `sandbox_tier = "lab"`, `canonical_payload_match = True`, `gate-p3-waf` = `blocked / sandbox_confirmed`** |
+
+### L3 Defects Found & Fixed
+
+- **L3-1 (P0) — `VerificationContext.to_dict()` overflowed Strategist prompt budget on full CRS rule sets (`58,775` chars for 73 rules).**
+  Added `VerificationContext.to_prompt_dict()` (`src/wallfacer/models.py`) prioritizing `covers_target_vuln=True` rules, capping rule count (`12`), operator/msg length (`120` chars), and `source_node_ids` (`24`), while leaving `to_dict()` lossless. Context JSON shrank from `58,775` to `8,650` chars.
+- **L3-6 (P0) — `ThreatStrategistAgent._summarize_chain()` dumped 2,180 Trivy CVE node IDs (`116,520` chars) into Step 1.**
+  Prioritized non-`vuln:` infrastructure/identity nodes first and capped `blast_radius_node_ids` to `25` (`blast_radius_count` / `omitted_blast_radius_count`) in `src/wallfacer/deduction/collaboration.py`.
+- **L3-4 (P0) — Unbounded `QueryGraphTool` & `InspectWafRulesTool` outputs on 2,455-node graphs.**
+  Added bounded `limit` defaults (`50` / `25`, max `100`), `_compact_attributes()` (200-char string cap), and truncation metadata in `src/wallfacer/agentcore/graph_tools.py`, plus a `16,000`-char tool-message cap in `AgentHarness.run()` (`src/wallfacer/agentcore/harness.py`).
+- **L3-2 & L3-5 (P1) — `LiveHttpSandbox.replay_task()` lacked `canonical_payload_match` provenance.**
+  Wired `canonical_payload_match` into `src/wallfacer/sandbox/live.py`: unmodified static probes and live dual-path probes that both block at the WAF and empirically trigger the real direct sink (`waf_blocked and sink_triggered`) stamp `canonical_payload_match=True`; non-triggering agent mutations still stamp `False` so the D1 guardrail protects gate verdicts.
+- **L3-3 (P1) — `verify --collaborate --chain <id>` silently skipped open `PARTIAL`/`UNKNOWN` gates on `MITIGATED` chains.**
+  Added opt-in `include_mitigated=False` across `AsyncCollaborationCoordinator`, `CollaborationBlackboard`, `WorkspacePipelineService.collaborate()`, and CLI `verify --collaborate --chain`, keeping default P1 pruning intact while allowing explicit single-chain verification.
+
+Regression tests for L3-1 through L3-6 live in `tests/test_l3_live_iteration.py`.
+
+---
+
+## 8. Part 3 — White-Box Extraction, Zero-Template Dynamic Synthesis, Runtime EDR & Blue-Team Closure (2026-12-07)
+
+Building on L3-1..L3-6, a second full-stack L3 iteration closed the end-to-end blue-team loop (**white-box AST/route/param analysis -> dynamic probe synthesis -> runtime EDR window observation -> context-aware remediation & closure proof -> actionable Markdown report**):
+
+### Capabilities & Measured Results
+
+| Capability / Scenario | Verified Scope & Observed Output |
+| --- | --- |
+| White-box Express/TS extraction (`collectors/code_ts.py`) | Resolved ES/CJS `module_hint` (fixing `2fa.verify` vs `fileServer.verify` collision), `app.use(...)` mounts, 1-hop same-file helpers, and HTTP params (`body:email, password`; `query:to`; `query:q`; `path:file`). Route-linked sinks in `juice-shop-lab` increased from **11 -> 16** (136 `CODE_ENDPOINT` nodes). |
+| Probe-free SQLi login bypass (`POST /rest/user/login`, `--sandbox live --allow-synthesis`, **no static probe in `probes.json`**) | Auto-extracted `body_params=['email', 'password']`, populated sibling field + `' OR '1'='1'--`, verified `live-target-probe:waf` -> `403`, `live-target-probe:direct` -> `200` (`sink_triggered=True` via JWT token regex), `gate-p3-waf` -> **`blocked / sandbox_confirmed`**. |
+| Real `OPEN -> CLOSED` Proof-of-Closure on live stack | Starting from an `EXPLOITABLE` (`OPEN`) `/rest/user/login` chain, `MinimalCostClosurePlanner.plan_remediations(..., store=store)` selected `waf_virtual_patch` and `close_chain()` verified `ProofOfClosureResult.closed == True` (`sandbox_tier=SandboxTier.LAB`, `5` closure evidences, `status=closed`). |
+| Live LLM + Neo4j `--save-run` Markdown bundle (`GET /rest/products/search`) | `2,478` nodes / `2,991` edges; `gate-p3-waf = blocked / sandbox_confirmed`; `save_run_audit()` persisted `summary.json`, `chains.json`, `audit_log.json`, `report.sarif.json`, and compact redacted `report.md` (Executive Summary table, condensed CVE count, Gate Matrix table, fenced code patches). |
+| Runtime EDR verification (`S4-1`–`S4-4`: `sandbox/edr_plane.py`, `WazuhIndexerClient`, `LiveHttpSandbox.observe_edr`) | `MockEdrControlPlane.export_snapshot()` matched `examples/juice-shop-lab/sources/edr/wazuh/wazuh-edr.json` field-for-field; live read-only query against `https://127.0.0.1:9200` returned graceful `query_error` (`HTTP 401`) when `WAZUH_INDEXER_URL` / `WAZUH_INDEXER_USER` / `WAZUH_INDEXER_PASSWORD` are not configured in `.env.local`. |
+| Context-aware closure + `wallfacer workspace init --auto` | Tailors WAF (`coraza`/`safeline`/`nginx`), Express/TS file:line code patches, Wazuh XML `<active-response>`, and container-scoped perimeter rules (`tests/test_context_aware_closure.py`, `tests/test_workspace_discovery.py`). |
+| Honest live limitation on Open-P1 `/redirect` LLM collaboration | Round-1 probe `?to=http://127.0.0.1/` hit CRS rule `920350` (`403`) on WAF and `406` on direct target (`sink_triggered=False`); Round-2 LLM ReAct (`strategist:react:1`) exceeded its `64,000` token cap (`68,766`) before emitting the allowlist-bypass retry. |

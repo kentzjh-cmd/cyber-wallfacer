@@ -39,8 +39,18 @@ def _build_parser() -> argparse.ArgumentParser:
 
     ws_init = ws_sub.add_parser("init", help="Initialize a new project workspace")
     ws_init.add_argument("dir", help="Target workspace directory")
-    ws_init.add_argument("--name", required=True, help="Human-readable project name")
-    ws_init.add_argument("--project-id", required=True, help="Unique project namespace ID")
+    ws_init.add_argument("--name", default=None, help="Human-readable project name (optional with --auto)")
+    ws_init.add_argument("--project-id", default=None, help="Unique project namespace ID (optional with --auto)")
+    ws_init.add_argument(
+        "--auto",
+        action="store_true",
+        help="Auto-discover local code repos, SAST SARIF, WAF rules, baselines, and snapshots",
+    )
+    ws_init.add_argument("--waf-url", default="", help="Optional WAF ingress base URL for live verification")
+    ws_init.add_argument("--target-url", default="", help="Optional direct target base URL for live verification")
+    ws_init.add_argument("--waf-host-header", default="", help="Optional Host header routed through WAF")
+    ws_init.add_argument("--edr-url", default="", help="Optional read-only Wazuh manager API base URL")
+    ws_init.add_argument("--edr-indexer-url", default="", help="Optional read-only Wazuh indexer URL")
 
     ws_status = ws_sub.add_parser("status", help="Inspect workspace health and graph summary")
     ws_status.add_argument("--workspace", required=True, help="Path to workspace directory")
@@ -181,6 +191,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Verification backend; defaults to the workspace manifest setting",
     )
+    ded_p.add_argument(
+        "--allow-synthesis",
+        action="store_true",
+        default=None,
+        help="Allow dynamic probe synthesis when no static probe profile entry matches",
+    )
 
     # verify
     ver_p = sub.add_parser("verify", help="Verify exploitable candidates in local rule sandbox")
@@ -203,6 +219,12 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=("local_rule", "live"),
         default=None,
         help="Verification backend; defaults to the workspace manifest setting",
+    )
+    ver_p.add_argument(
+        "--allow-synthesis",
+        action="store_true",
+        default=None,
+        help="Allow dynamic probe synthesis when no static probe profile entry matches",
     )
 
     # close
@@ -263,6 +285,12 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=("local_rule", "live"),
         default=None,
         help="Verification backend; defaults to the workspace manifest setting",
+    )
+    run_p.add_argument(
+        "--allow-synthesis",
+        action="store_true",
+        default=None,
+        help="Allow dynamic probe synthesis when no static probe profile entry matches",
     )
 
     # lab

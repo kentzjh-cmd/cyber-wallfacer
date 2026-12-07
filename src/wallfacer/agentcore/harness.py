@@ -218,12 +218,17 @@ class AgentHarness:
                         evidence_count=ev_count,
                     )
                 )
+                tool_content = json.dumps(redacted_output, ensure_ascii=False)
+                if len(tool_content) > 16000:
+                    tool_content = (
+                        tool_content[:15940] + "... [truncated for token budget]"
+                    )
                 messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": call_id,
                         "name": tool_name,
-                        "content": json.dumps(redacted_output, ensure_ascii=False),
+                        "content": tool_content,
                     }
                 )
 

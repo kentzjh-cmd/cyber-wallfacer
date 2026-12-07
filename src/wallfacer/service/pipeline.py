@@ -235,6 +235,7 @@ class WorkspacePipelineService:
         llm_client: LLMClient | None = None,
         budget: CollaborationBudget | None = None,
         auto_close: bool = False,
+        include_mitigated: bool = False,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> CollaborationReport:
         """Run unified Stage 3+4 verification and optional closure via AsyncCollaborationCoordinator."""
@@ -259,6 +260,7 @@ class WorkspacePipelineService:
             report = coordinator.run_sync(
                 anchor_node_id=target_node_id,
                 initial_chains=initial_chains,
+                include_mitigated=include_mitigated,
             )
             _logger.info(
                 "Collaboration pipeline finished",
@@ -271,6 +273,7 @@ class WorkspacePipelineService:
                         "wasted_probes": report.telemetry.wasted_probes,
                         "unexecuted_probes": report.telemetry.unexecuted_probes,
                         "preflight_rejections": report.telemetry.preflight_rejections,
+                        "sandbox_backend": report.telemetry.sandbox_backend,
                         "total_tokens": report.telemetry.total_tokens,
                         "elapsed_ms": report.telemetry.elapsed_ms,
                     },
@@ -363,7 +366,10 @@ class WorkspacePipelineService:
             elif chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
                 continue
 
-            options = self.planner.plan_remediations(chain)
+            if isinstance(self.planner, MinimalCostClosurePlanner):
+                options = self.planner.plan_remediations(chain, store=store)
+            else:
+                options = self.planner.plan_remediations(chain)
             if apply_sandbox and options:
                 if closer is None:
                     closer = sandbox or build_workspace_sandbox(

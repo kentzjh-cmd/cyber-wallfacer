@@ -15,6 +15,7 @@ from wallfacer.cli.render import (
 )
 from wallfacer.deduction import CollaborationReport
 from wallfacer.models import CollaborationBudget, SecurityEdge
+from wallfacer.sandbox import VerificationSandbox, resolve_sandbox_backend
 from wallfacer.service import WorkspacePipelineService, merge_unique_edges
 from wallfacer.workspace import LocalWorkspaceManager, save_run_audit
 
@@ -40,6 +41,18 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         service = WorkspacePipelineService(manager=manager)
         aligned_edges: list[SecurityEdge] = []
         agent_runs: dict[str, AgentRunResult] = {}
+        active_sandbox_backend = ""
+
+        def _select_sandbox() -> VerificationSandbox:
+            nonlocal active_sandbox_backend
+            sb = _build_sandbox(
+                store,
+                ws,
+                args.sandbox,
+                allow_synthesis=getattr(args, "allow_synthesis", None),
+            )
+            active_sandbox_backend = resolve_sandbox_backend(sb)
+            return sb
 
         if args.store == "memory" or args.command == "run":
             manager.sync_sources(ws, store=store, persist=False)
@@ -152,7 +165,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 collab_report = service.collaborate(
                     ws,
                     store,
-                    sandbox=_build_sandbox(store, ws, args.sandbox),
+                    sandbox=_select_sandbox(),
                     target_node_id=target_arg,
                     llm_client=llm_client,
                     budget=collab_budget,
@@ -173,10 +186,11 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 collab_report = service.collaborate(
                     ws,
                     store,
-                    sandbox=_build_sandbox(store, ws, args.sandbox),
+                    sandbox=_select_sandbox(),
                     initial_chains=selected_chains,
                     llm_client=llm_client,
                     budget=collab_budget,
+                    include_mitigated=bool(args.chain),
                 )
                 chains = list(collab_report.chains)
                 agent_runs.update(collab_report.agent_runs)
@@ -186,13 +200,13 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     store,
                     chains,
                     chain_id=args.chain,
-                    sandbox=_build_sandbox(store, ws, args.sandbox),
+                    sandbox=_select_sandbox(),
                     skip_mitigated=False,
                     skip_sandbox_confirmed=True,
                     raise_if_missing=bool(args.chain),
                 )
         elif args.command == "close":
-            active_sandbox = _build_sandbox(store, ws, args.sandbox) if args.apply_sandbox else None
+            active_sandbox = _select_sandbox() if args.apply_sandbox else None
             if args.apply_sandbox and active_sandbox is not None:
                 service.verify_chains(
                     ws,
@@ -221,7 +235,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             # unverified gate is replayed with the chain's canonical exploit
             # payload and that closure is proven inside the sandbox.
             if args.verify or args.close:
-                run_sandbox = _build_sandbox(store, ws, args.sandbox)
+                run_sandbox = _select_sandbox()
                 chains, _ = service.verify_chains(
                     ws,
                     store,
@@ -255,6 +269,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 agent_runs=agent_runs,
                 runs_dir=getattr(args, "runs_dir", None),
                 telemetry=telemetry_payload,
+                sandbox_backend=active_sandbox_backend or None,
             )
         print(
             _render_report(
