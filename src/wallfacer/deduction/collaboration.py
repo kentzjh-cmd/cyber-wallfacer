@@ -519,6 +519,17 @@ class CollaborationBlackboard:
                     self.consecutive_inconclusive[gate_key] = 0
             return True
 
+    @staticmethod
+    def _is_canonical_block_evidence(obs: ExecutionObservation) -> bool:
+        """Return True when a BLOCKED observation is attributable to the canonical exploit.
+
+        A probe carrying a mutated payload (an encoding variant, or an
+        agent-proposed candidate exploit) can be rejected by the control gate, but
+        that only proves the mutation was blocked.  Only a probe that replayed the
+        chain's canonical exploit payload may settle the gate as blocked.
+        """
+        return obs.runtime_artifacts.get("canonical_payload_match") is not False
+
     def has_matching_sandbox_observation(
         self,
         chain_id: str,
@@ -547,7 +558,15 @@ class CollaborationBlackboard:
                     return None
                 if effective[-1].outcome != ObservationOutcome.BLOCKED:
                     return None
-                return effective[-1]
+                attributable = [
+                    obs
+                    for obs in effective
+                    if obs.outcome == ObservationOutcome.BLOCKED
+                    and self._is_canonical_block_evidence(obs)
+                ]
+                if not attributable:
+                    return None
+                return attributable[-1]
             return None
 
     def redact_text(self, text: str) -> str:
@@ -1551,6 +1570,13 @@ class _CoordinatorSession:
     def finalize_blocked_observation(self, obs: ExecutionObservation) -> None:
         chain = self.blackboard.get_chain(obs.chain_id)
         if chain is None or chain.status == ChainStatus.CLOSED:
+            return
+        if obs.runtime_artifacts.get("canonical_payload_match") is False:
+            self.errors.append(
+                f"gate:{obs.gate_id}: blocked probe for chain '{obs.chain_id}' carried a mutated "
+                "payload; the canonical exploit payload was not replayed, so the gate verdict "
+                "is left unchanged."
+            )
             return
         existing_gate = next((g for g in chain.gates if g.gate_id == obs.gate_id), None)
         if existing_gate is not None:
