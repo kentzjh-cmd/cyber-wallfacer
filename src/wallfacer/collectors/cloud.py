@@ -171,6 +171,17 @@ class CloudCollector:
             )
         return nodes, edges
 
+    @staticmethod
+    def _collect_tf_resources(module: Any) -> list[dict[str, Any]]:
+        if not isinstance(module, dict):
+            return []
+        collected: list[dict[str, Any]] = [
+            r for r in (module.get("resources") or []) if isinstance(r, dict)
+        ]
+        for child in module.get("child_modules") or []:
+            collected.extend(CloudCollector._collect_tf_resources(child))
+        return collected
+
     def _parse_terraform(
         self,
         doc: dict[str, Any],
@@ -180,11 +191,11 @@ class CloudCollector:
         config: DataSourceConfig | None = None,
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
         root_mod = (
-            doc.get("planned_values", {}).get("root_module")
-            or doc.get("values", {}).get("root_module")
+            (doc.get("planned_values") or {}).get("root_module")
+            or (doc.get("values") or {}).get("root_module")
             or {}
         )
-        resources = root_mod.get("resources", [])
+        resources = self._collect_tf_resources(root_mod)
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
         default_scope = str(config.options.get("network_scope") or "").strip() if config else ""
@@ -192,14 +203,24 @@ class CloudCollector:
         for res in resources:
             rtype = str(res.get("type", ""))
             addr = str(res.get("address") or f"{rtype}.{res.get('name', 'res')}")
-            vals = dict(res.get("values", {}))
+            vals = dict(res.get("values") or {})
             res_scope = str(vals.get("vpc_id") or vals.get("network_scope") or default_scope).strip()
 
             if rtype == "aws_security_group":
-                ingress_rules = vals.get("ingress", [])
-                egress_rules = vals.get("egress", [])
-                public = any("0.0.0.0/0" in rule.get("cidr_blocks", []) for rule in ingress_rules)
-                egress_open = any("0.0.0.0/0" in rule.get("cidr_blocks", []) for rule in egress_rules)
+                ingress_rules = vals.get("ingress") or []
+                egress_rules = vals.get("egress") or []
+                public = any(
+                    "0.0.0.0/0" in (rule.get("cidr_blocks") or [])
+                    or "::/0" in (rule.get("ipv6_cidr_blocks") or [])
+                    for rule in ingress_rules
+                    if isinstance(rule, dict)
+                )
+                egress_open = any(
+                    "0.0.0.0/0" in (rule.get("cidr_blocks") or [])
+                    or "::/0" in (rule.get("ipv6_cidr_blocks") or [])
+                    for rule in egress_rules
+                    if isinstance(rule, dict)
+                )
                 sg_attrs: dict[str, Any] = {
                     "public_exposed": public,
                     "egress_open": egress_open,
@@ -220,11 +241,11 @@ class CloudCollector:
                 )
             elif rtype in ("aws_lb", "aws_alb", "alicloud_slb_load_balancer"):
                 lb_attrs: dict[str, Any] = {
+                    **vals,
                     "deployment_kind": "managed_lb",
                     "path_prefix": str(vals.get("path_prefix") or "/"),
                     "service": str(vals.get("service") or vals.get("name") or ""),
                     "network_scope": res_scope,
-                    **vals,
                 }
                 if config is not None:
                     self._apply_common_scope_attrs(lb_attrs, config)
@@ -258,7 +279,7 @@ class CloudCollector:
                     if (addr in crown_jewel_ids or vals.get("crown_jewel"))
                     else NodeType.CLOUD_RESOURCE
                 )
-                res_attrs = {"network_scope": res_scope, **vals}
+                res_attrs = {**vals, "network_scope": res_scope}
                 if config is not None:
                     self._apply_common_scope_attrs(res_attrs, config)
                 nodes.append(
@@ -272,14 +293,14 @@ class CloudCollector:
                     )
                 )
             elif rtype in ("aws_ecs_service", "aws_instance"):
-                priv_ips = list(vals.get("private_ips") or [])
+                priv_ips = [str(x) for x in (vals.get("private_ips") or []) if x]
                 if vals.get("private_ip") and str(vals["private_ip"]) not in priv_ips:
                     priv_ips.append(str(vals["private_ip"]))
                 rt_attrs: dict[str, Any] = {
-                    "service": vals.get("name", ""),
+                    **vals,
+                    "service": vals.get("name") or "",
                     "network_scope": res_scope,
                     "private_ips": priv_ips,
-                    **vals,
                 }
                 if config is not None:
                     self._apply_common_scope_attrs(rt_attrs, config)
@@ -316,20 +337,24 @@ class CloudCollector:
         config: DataSourceConfig | None = None,
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
         kind = str(doc.get("kind", ""))
-        meta = dict(doc.get("metadata", {}))
+        meta = dict(doc.get("metadata") or {})
         name = str(meta.get("name", "k8s-obj"))
         namespace = str(meta.get("namespace") or "default")
         cluster = str(config.options.get("cluster") or "") if config else ""
-        annotations = dict(meta.get("annotations", {}))
+        annotations = dict(meta.get("annotations") or {})
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
 
         if kind == "Ingress":
-            waf_policy_id = annotations.get("wallfacer.io/waf-policy", "")
-            for idx, rule in enumerate(doc.get("spec", {}).get("rules", []), start=1):
-                for p_idx, p in enumerate(rule.get("http", {}).get("paths", []), start=1):
-                    path_prefix = str(p.get("path", "/"))
-                    svc = str(p.get("backend", {}).get("service", {}).get("name", ""))
+            waf_policy_id = str(annotations.get("wallfacer.io/waf-policy") or "")
+            for idx, rule in enumerate((doc.get("spec") or {}).get("rules") or [], start=1):
+                if not isinstance(rule, dict):
+                    continue
+                for p_idx, p in enumerate((rule.get("http") or {}).get("paths") or [], start=1):
+                    if not isinstance(p, dict):
+                        continue
+                    path_prefix = str(p.get("path") or "/")
+                    svc = str(((p.get("backend") or {}).get("service") or {}).get("name") or "")
                     ing_id = f"ing:{name}:{idx}:{p_idx}"
                     ing_attrs: dict[str, Any] = {
                         "deployment_kind": "k8s_ingress",
@@ -338,7 +363,7 @@ class CloudCollector:
                         "namespace": namespace,
                         "cluster": cluster,
                         "waf_policy_id": waf_policy_id,
-                        "waf_enabled": bool(waf_policy_id),
+                        "waf_enabled": True if waf_policy_id else None,
                     }
                     if config is not None:
                         self._apply_common_scope_attrs(ing_attrs, config)

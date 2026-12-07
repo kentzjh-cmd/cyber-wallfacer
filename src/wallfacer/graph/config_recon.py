@@ -22,6 +22,7 @@ from wallfacer.agentcore import (
 from wallfacer.agentcore.tools import DEFAULT_MAX_FILE_BYTES
 from wallfacer.graph import GraphStore
 from wallfacer.graph.aligner import DeterministicEntityAligner, find_unaligned_nodes
+from wallfacer.graph.attributes import is_stale_snapshot, is_suppressed
 from wallfacer.models import (
     DeploymentBinding,
     NodeType,
@@ -185,17 +186,33 @@ class ConfigReconAgent:
                     for n in store.list_nodes(project_id=project_id)
                 }
 
+                effective_budget = self.budget if self.budget is not None else AgentBudget()
+                used_steps = 0
+                used_tool_calls = 0
+                used_tokens = 0
                 for batch_idx, batch_targets in enumerate(batches, start=1):
                     batch_key = (
                         f"{project_id}:config-recon"
                         if len(batches) == 1
                         else f"{project_id}:config-recon:batch-{batch_idx}"
                     )
+                    rem_steps = effective_budget.max_steps - used_steps
+                    rem_calls = effective_budget.max_tool_calls - used_tool_calls
+                    rem_tokens = effective_budget.max_tokens - used_tokens
+                    if rem_steps <= 0 or rem_calls <= 0 or rem_tokens <= 0:
+                        batch_errors[batch_key] = (
+                            f"Cumulative AgentBudget exhausted before batch {batch_idx}."
+                        )
+                        break
                     harness = AgentHarness(
                         llm_client=self.llm_client,
                         tools=tools,
                         redactor=redactor,
-                        budget=self.budget,
+                        budget=AgentBudget(
+                            max_steps=rem_steps,
+                            max_tool_calls=rem_calls,
+                            max_tokens=rem_tokens,
+                        ),
                     )
                     candidate_catalog, candidate_total = self._build_batch_candidate_catalog(
                         store=store,
@@ -228,7 +245,11 @@ class ConfigReconAgent:
                         + json.dumps(redactor.redact_mapping(payload), ensure_ascii=False)
                     )
                     try:
-                        agent_runs[batch_key] = harness.run(_CONFIG_RECON_SYSTEM_PROMPT, user_prompt)
+                        run_res = harness.run(_CONFIG_RECON_SYSTEM_PROMPT, user_prompt)
+                        agent_runs[batch_key] = run_res
+                        used_steps += run_res.steps_used
+                        used_tool_calls += run_res.tool_calls_used
+                        used_tokens += run_res.tokens_used
                     except AgentGuardrailError as exc:
                         batch_errors[batch_key] = redactor.redact_text(str(exc))
 
@@ -391,6 +412,8 @@ class ConfigReconAgent:
 
         candidates: list[dict[str, Any]] = []
         for node in nodes:
+            if is_stale_snapshot(node) or is_suppressed(node):
+                continue
             incoming = store.incoming(node.node_id, project_id=project_id)
             outgoing = store.outgoing(node.node_id, project_id=project_id)
             in_rels = {_edge_rel_name(e) for e in incoming}

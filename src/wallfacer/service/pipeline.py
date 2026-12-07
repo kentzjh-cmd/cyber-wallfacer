@@ -303,22 +303,20 @@ class WorkspacePipelineService:
                 continue
             if skip_mitigated and chain.status == ChainStatus.MITIGATED:
                 continue
-            target_gate = next(
-                (g for g in chain.ordered_gates() if g.stage == KillChainStage.WAF_BYPASS),
-                None,
-            )
-            if target_gate is None:
-                target_gate = next(
-                    (g for g in chain.ordered_gates() if g.stage == KillChainStage.INITIAL_ACCESS),
-                    None,
+            ordered = chain.ordered_gates()
+            candidates = [
+                g
+                for stage in (KillChainStage.WAF_BYPASS, KillChainStage.INITIAL_ACCESS)
+                for g in ordered
+                if g.stage == stage
+                and (
+                    not skip_sandbox_confirmed
+                    or g.verification_level != VerificationLevel.SANDBOX_CONFIRMED
                 )
-            if target_gate is None:
+            ]
+            if not candidates:
                 continue
-            if (
-                skip_sandbox_confirmed
-                and target_gate.verification_level == VerificationLevel.SANDBOX_CONFIRMED
-            ):
-                continue
+            target_gate = candidates[0]
             verifier.verify_gate(chain, target_gate)
             store.save_chain(chain)
             replay_results.append(
@@ -345,7 +343,9 @@ class WorkspacePipelineService:
         raise_if_missing: bool = False,
     ) -> tuple[list[AttackChain], list[ProofOfClosureResult]]:
         """Plan minimal-cost remediations and optionally verify closure inside the sandbox."""
-        closer = sandbox or build_workspace_sandbox(store, ws, sandbox_kind=sandbox_kind)
+        from wallfacer.sandbox.live import LiveHttpSandbox
+
+        closer: VerificationSandbox | None = None
         selected = [c for c in chains if chain_id is None or c.chain_id == chain_id]
         if raise_if_missing and chain_id is not None and not selected:
             raise KeyError(f"Chain {chain_id!r} not found.")
@@ -360,13 +360,20 @@ class WorkspacePipelineService:
 
             options = self.planner.plan_remediations(chain)
             if apply_sandbox and options:
-                last_proof: ProofOfClosureResult | None = None
-                for opt in options:
-                    last_proof = self.planner.close_chain(chain, opt, closer)
-                    if last_proof.closed:
-                        break
-                if last_proof is not None:
-                    proofs.append(last_proof)
+                if closer is None:
+                    closer = sandbox or build_workspace_sandbox(
+                        store, ws, sandbox_kind=sandbox_kind
+                    )
+                if isinstance(closer, LiveHttpSandbox):
+                    proofs.append(self.planner.close_chain(chain, options[0], closer))
+                else:
+                    last_proof: ProofOfClosureResult | None = None
+                    for opt in options:
+                        last_proof = self.planner.close_chain(chain, opt, closer)
+                        if last_proof.closed:
+                            break
+                    if last_proof is not None:
+                        proofs.append(last_proof)
             store.save_chain(chain)
         return selected, proofs
 

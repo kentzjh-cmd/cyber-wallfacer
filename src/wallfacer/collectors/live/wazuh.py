@@ -33,6 +33,27 @@ from typing import Any
 from wallfacer.observability import get_logger
 
 _logger = get_logger(__name__)
+_STDLIB_URLOPEN = urllib.request.urlopen
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
+        return None
+
+
+def _safe_host_label(parsed: urllib.parse.SplitResult) -> str:
+    host = parsed.hostname or ""
+    if parsed.port is not None:
+        return f"{host}:{parsed.port}"
+    return host
 
 # Wazuh agent connection status (4.x exposes a string, not the legacy 0-3 code).
 AGENT_STATUS_MAP: dict[str, str] = {
@@ -73,11 +94,11 @@ class WazuhClient:
 
     base_url: str
     username: str = "wazuh-wui"
-    password: str = ""
+    password: str = field(default="", repr=False)
     timeout: int = 30
     verify_tls: bool = False
     ca_bundle: str = ""
-    token: str | None = field(default=None, init=False)
+    token: str | None = field(default=None, init=False, repr=False)
 
     def _ssl_context(self) -> ssl.SSLContext:
         if self.ca_bundle:
@@ -100,10 +121,21 @@ class WazuhClient:
         token: str | None = None,
         basic_auth: bool = False,
     ) -> dict[str, Any]:
-        """Perform one API call and return the decoded JSON body."""
+        """Perform one read-only API call (``GET`` or login ``POST``) and return decoded JSON."""
+        upper_method = method.strip().upper()
+        norm_path = path.lstrip("/").split("?", 1)[0]
+        if upper_method != "GET" and not (
+            upper_method == "POST" and norm_path == "security/user/authenticate"
+        ):
+            raise PermissionError(
+                f"WazuhClient is strictly read-only; refused {upper_method} {norm_path!r}"
+            )
         url = f"{self.base_url.rstrip('/')}/{path.lstrip('/')}"
+        parsed_url = urllib.parse.urlsplit(url)
+        if parsed_url.scheme.lower() not in ("http", "https") or not parsed_url.hostname:
+            raise ValueError(f"Wazuh URL must use http or https scheme with host, got {url!r}")
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        request = urllib.request.Request(url, data=data, method=method)  # noqa: S310
+        request = urllib.request.Request(url, data=data, method=upper_method)  # noqa: S310
         request.add_header("Content-Type", "application/json")
         request.add_header("Accept", "application/json")
         if basic_auth:
@@ -113,19 +145,29 @@ class WazuhClient:
             auth_token = token if token is not None else self.token
             if auth_token:
                 request.add_header("Authorization", f"Bearer {auth_token}")
+        ssl_ctx = self._ssl_context()
+        host_label = _safe_host_label(parsed_url)
         try:
-            with urllib.request.urlopen(  # noqa: S310
-                request, timeout=self.timeout, context=self._ssl_context()
-            ) as response:
-                payload = response.read().decode("utf-8", "replace")
+            if urllib.request.urlopen is not _STDLIB_URLOPEN:
+                with urllib.request.urlopen(  # noqa: S310
+                    request, timeout=self.timeout, context=ssl_ctx
+                ) as response:
+                    payload = response.read().decode("utf-8", "replace")
+            else:
+                opener = urllib.request.build_opener(
+                    _NoRedirectHandler(),
+                    urllib.request.ProxyHandler({}),
+                    urllib.request.HTTPSHandler(context=ssl_ctx),
+                )
+                with opener.open(request, timeout=self.timeout) as response:
+                    payload = response.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
-            parsed_url = urllib.parse.urlsplit(url)
             _logger.warning(
                 "Wazuh API HTTP error",
                 extra={
                     "event": "collectors.wazuh.http_error",
                     "fields": {
-                        "host": parsed_url.netloc,
+                        "host": host_label,
                         "path": parsed_url.path,
                         "status": exc.code,
                     },
@@ -139,13 +181,12 @@ class WazuhClient:
             decoded.setdefault("err", f"http_{exc.code}")
             return dict(decoded)
         except urllib.error.URLError as exc:
-            parsed_url = urllib.parse.urlsplit(url)
             _logger.warning(
                 "Wazuh API unreachable",
                 extra={
                     "event": "collectors.wazuh.unreachable",
                     "fields": {
-                        "host": parsed_url.netloc,
+                        "host": host_label,
                         "path": parsed_url.path,
                         "reason": str(exc.reason),
                     },
@@ -155,12 +196,11 @@ class WazuhClient:
         try:
             decoded = json.loads(payload)
         except json.JSONDecodeError:
-            parsed_url = urllib.parse.urlsplit(url)
             _logger.warning(
                 "Wazuh API returned invalid JSON",
                 extra={
                     "event": "collectors.wazuh.invalid_json",
-                    "fields": {"host": parsed_url.netloc, "path": parsed_url.path},
+                    "fields": {"host": host_label, "path": parsed_url.path},
                 },
             )
             return {"err": "invalid_json", "msg": payload[:400]}
@@ -215,7 +255,8 @@ class WazuhClient:
         keyed by the configuration name (``data["client"]``,
         ``data["active-response"]``, ``data["syscheck"]``, ...).
         """
-        data = self.get_data(f"agents/{agent_id}/config/{component}/{configuration}")
+        encoded_id = urllib.parse.quote(str(agent_id), safe="")
+        data = self.get_data(f"agents/{encoded_id}/config/{component}/{configuration}")
         section = data.get(configuration)
         if isinstance(section, dict):
             return section

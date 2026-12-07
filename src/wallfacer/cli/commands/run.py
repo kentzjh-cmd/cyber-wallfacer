@@ -189,10 +189,11 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     sandbox=_build_sandbox(store, ws, args.sandbox),
                     skip_mitigated=False,
                     skip_sandbox_confirmed=True,
+                    raise_if_missing=bool(args.chain),
                 )
         elif args.command == "close":
-            active_sandbox = _build_sandbox(store, ws, args.sandbox)
-            if args.apply_sandbox:
+            active_sandbox = _build_sandbox(store, ws, args.sandbox) if args.apply_sandbox else None
+            if args.apply_sandbox and active_sandbox is not None:
                 service.verify_chains(
                     ws,
                     store,
@@ -201,6 +202,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     sandbox=active_sandbox,
                     skip_mitigated=False,
                     skip_sandbox_confirmed=True,
+                    raise_if_missing=bool(args.chain),
                 )
             chains, _ = service.close_chains(
                 ws,
@@ -210,6 +212,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 apply_sandbox=args.apply_sandbox,
                 sandbox=active_sandbox,
                 only_exploitable=True,
+                raise_if_missing=bool(args.chain),
             )
         elif args.command == "run" and not use_unified_stage3:
             if args.verify or args.close:

@@ -21,13 +21,14 @@ from wallfacer.models import (
 
 _SECRULE_ENGINE_RE = re.compile(r"^\s*SecRuleEngine\s+(On|DetectionOnly|Off)\b", re.IGNORECASE)
 _SECRULE_RE = re.compile(
-    r'^\s*SecRule\s+(?P<vars>\S+)\s+"(?P<op>[^"]*)"\s+"(?P<actions>[^"]*)"',
+    r'^\s*SecRule\s+(?P<vars>\S+)\s+"(?P<op>(?:\\.|[^"\\])*)"(?:\s+"(?P<actions>(?:\\.|[^"\\])*)")?',
     re.IGNORECASE,
 )
 _RULE_ID_RE = re.compile(r"\bid\s*:\s*(\d+)")
-_MSG_RE = re.compile(r"\bmsg\s*:\s*'([^']*)'")
-_TAG_RE = re.compile(r"\btag\s*:\s*'([^']*)'")
+_MSG_RE = re.compile(r"\bmsg\s*:\s*'((?:\\.|[^'\\])*)'")
+_TAG_RE = re.compile(r"\btag\s*:\s*'((?:\\.|[^'\\])*)'")
 _TRANSFORM_RE = re.compile(r"\bt\s*:\s*([A-Za-z0-9_]+)")
+_ACTION_QUOTED_META_RE = re.compile(r"\b(?:msg|tag|logdata|ctl|setenv)\s*:\s*(?:'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\")", re.IGNORECASE)
 
 
 def _join_continued_lines(text: str) -> list[tuple[int, str]]:
@@ -37,6 +38,8 @@ def _join_continued_lines(text: str) -> list[tuple[int, str]]:
     for lineno, raw in enumerate(text.splitlines(), start=1):
         stripped = raw.rstrip()
         if not buffer:
+            if stripped.lstrip().startswith("#"):
+                continue
             start_line = lineno
         if stripped.endswith("\\"):
             buffer += stripped[:-1] + " "
@@ -50,9 +53,9 @@ def _join_continued_lines(text: str) -> list[tuple[int, str]]:
 
 
 def _extract_action_mode(actions: str) -> str:
-    lowered = actions.lower()
+    cleaned = _ACTION_QUOTED_META_RE.sub("", actions).lower()
     for token in ("deny", "drop", "block", "pass", "allow"):
-        if re.search(rf"\b{token}\b", lowered):
+        if re.search(rf"\b{token}\b", cleaned):
             return token
     return "log"
 
@@ -86,7 +89,15 @@ class WafCollector:
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
         """Parse WAF policies and rules into ``WAF_POLICY`` and ``WAF_RULE`` nodes."""
         loc = Path(config.location)
-        files = [loc] if loc.is_file() else sorted(list(loc.rglob("*.conf")) + list(loc.rglob("*.json")))
+        files = (
+            [loc]
+            if loc.is_file()
+            else sorted(
+                list(loc.rglob("*.conf"))
+                + list(loc.rglob("*.rules"))
+                + list(loc.rglob("*.json"))
+            )
+        )
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
 
@@ -132,7 +143,7 @@ class WafCollector:
                 continue
             vars_expr = rule_match.group("vars")
             op_expr = rule_match.group("op")
-            actions = rule_match.group("actions")
+            actions = rule_match.group("actions") or ""
             id_match = _RULE_ID_RE.search(actions)
             rule_id = id_match.group(1) if id_match else f"line-{lineno}"
             msg_match = _MSG_RE.search(actions)
@@ -180,18 +191,21 @@ class WafCollector:
                 )
             )
 
+        policy_attrs: dict[str, Any] = {
+            "policy_id": policy_id,
+            "mode": mode,
+            "service": service,
+            "scope_path": scope_path,
+            "rule_count": len(rule_nodes),
+        }
+        if config.options.get("network_scope"):
+            policy_attrs["network_scope"] = str(config.options["network_scope"])
         policy_node = SecurityNode(
             node_id=policy_id,
             node_type=NodeType.WAF_POLICY,
             layer=ControlLayer.WAF,
             name=f"WAF Policy ({path.name})",
-            attributes={
-                "policy_id": policy_id,
-                "mode": mode,
-                "service": service,
-                "scope_path": scope_path,
-                "rule_count": len(rule_nodes),
-            },
+            attributes=policy_attrs,
             project_id=project_id,
         )
         return [policy_node, *rule_nodes], edges
@@ -204,17 +218,26 @@ class WafCollector:
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
         data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
         policy_id = str(data.get("policy_id") or config.options.get("policy_id") or f"waf-{path.stem}")
+        raw_attrs = data.get("attributes")
+        extra_attrs = dict(raw_attrs) if isinstance(raw_attrs, dict) else {}
+        mode_val = str(data.get("mode", "block"))
+        if extra_attrs.get("is_enabled") is False:
+            mode_val = "off"
+        attrs: dict[str, Any] = {
+            **extra_attrs,
+            "policy_id": policy_id,
+            "mode": mode_val,
+            "service": str(data.get("service") or config.options.get("service") or ""),
+            "scope_path": str(data.get("scope_path") or "/"),
+        }
+        if config.options.get("network_scope") and not attrs.get("network_scope"):
+            attrs["network_scope"] = str(config.options["network_scope"])
         policy_node = SecurityNode(
             node_id=policy_id,
             node_type=NodeType.WAF_POLICY,
             layer=ControlLayer.WAF,
             name=str(data.get("name") or policy_id),
-            attributes={
-                "policy_id": policy_id,
-                "mode": str(data.get("mode", "block")),
-                "service": str(data.get("service") or config.options.get("service") or ""),
-                "scope_path": str(data.get("scope_path") or "/"),
-            },
+            attributes=attrs,
             project_id=project_id,
         )
         nodes = [policy_node]

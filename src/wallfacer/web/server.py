@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
+import os
+import re
+import socket
 import threading
 import urllib.parse
 from collections.abc import Sequence
@@ -10,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import LLMClient
+from wallfacer.agentcore import LLMClient, RegexRedactor
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.collectors import default_connector_registry
@@ -41,8 +45,59 @@ from wallfacer.web import WebServerConfig
 from wallfacer.workspace import LocalWorkspaceManager, WorkspaceStatus
 
 _logger = get_logger(__name__)
+_REDACTOR = RegexRedactor()
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_SAFE_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+class _PayloadTooLargeError(ValueError):
+    """Raised when an HTTP request Content-Length exceeds the configured limit."""
+
+
+class _UnsupportedMediaTypeError(ValueError):
+    """Raised when a mutating HTTP request lacks ``application/json`` Content-Type."""
+
+
+class _IPv6ThreadingHTTPServer(ThreadingHTTPServer):
+    """IPv6-enabled ThreadingHTTPServer for ``::1`` loopback binding."""
+
+    address_family = socket.AF_INET6
+
+
+def _validate_project_id(project_id: str) -> str:
+    if not _SAFE_PROJECT_ID_RE.match(project_id) or project_id in (".", ".."):
+        raise ValueError(
+            f"Invalid project_id {project_id!r}: must match ^[A-Za-z0-9._-]+$"
+        )
+    return project_id
+
+
+def _confine_under_root(raw_path: str, base_root: Path) -> Path:
+    """Confine ``raw_path`` lexically and after symlink resolution under ``base_root``."""
+    if "\x00" in raw_path:
+        raise ValueError("Path must not contain NUL bytes.")
+    base_str = os.path.normpath(os.path.realpath(str(base_root)))
+    joined = raw_path if os.path.isabs(raw_path) else os.path.join(base_str, raw_path)
+    norm = os.path.normpath(joined)
+    if norm != base_str and not norm.startswith(base_str + os.sep):
+        raise ValueError(f"Path {raw_path!r} escapes permitted root {base_str!r}.")
+    real = os.path.realpath(norm)
+    if real != base_str and not real.startswith(base_str + os.sep):
+        raise ValueError(f"Path {raw_path!r} escapes permitted root {base_str!r}.")
+    return Path(real)
+
+
+def _parse_int_field(body: dict[str, Any], key: str, default: int) -> int:
+    if key not in body:
+        return default
+    raw = body[key]
+    if raw is None or isinstance(raw, bool):
+        raise ValueError(f"{key!r} must be an integer")
+    try:
+        return int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{key!r} must be an integer") from exc
 
 
 def _parse_host_header(raw_host: str) -> tuple[str | None, int | None]:
@@ -450,11 +505,23 @@ class WorkbenchState:
         self,
         workspace_dirs: Sequence[str] = (),
         store: GraphStore | None = None,
+        *,
+        allowed_workspace_roots: Sequence[str] = (),
+        max_concurrent_jobs: int = 4,
+        max_stored_runs: int = 100,
     ) -> None:
         self._lock = threading.RLock()
         self._runs_lock = threading.RLock()
         self._runs: dict[str, dict[str, Any]] = {}
         self._run_seq = 0
+        self._max_stored_runs = max(1, int(max_stored_runs))
+        self._executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=max(1, int(max_concurrent_jobs)),
+            thread_name_prefix="wallfacer-collab",
+        )
+        self._allowed_workspace_roots: list[Path] = [
+            Path(root).resolve() for root in allowed_workspace_roots
+        ]
         self.manager = LocalWorkspaceManager()
         self.store: GraphStore = store if store is not None else SecurityGraph()
         self.store_backend = "neo4j" if isinstance(self.store, Neo4jGraphStore) else "memory"
@@ -471,7 +538,24 @@ class WorkbenchState:
         self.sandboxes: dict[str, VerificationSandbox] = {}
 
         for ws_dir in workspace_dirs:
-            self.register_workspace_dir(ws_dir)
+            ws = self.register_workspace_dir(ws_dir)
+            if not allowed_workspace_roots:
+                self._allowed_workspace_roots.append(Path(ws.root_dir).resolve())
+
+    def _ensure_allowed_workspace_root(self, root_dir: str | Path) -> Path:
+        raw = str(root_dir)
+        if "\x00" in raw:
+            raise ValueError("Workspace root must not contain NUL bytes.")
+        norm = os.path.normpath(raw if os.path.isabs(raw) else os.path.join(os.getcwd(), raw))
+        for base in self._allowed_workspace_roots:
+            base_str = os.path.normpath(str(base))
+            if norm == base_str or norm.startswith(base_str + os.sep):
+                real = os.path.realpath(norm)
+                if real == base_str or real.startswith(base_str + os.sep):
+                    return Path(real)
+        raise ValueError(
+            f"Workspace root {str(root_dir)!r} is outside permitted workspace roots."
+        )
 
     def _try_init_sandbox(self, ws: WorkspaceConfig) -> None:
         if ws.project_id in self.sandboxes:
@@ -495,6 +579,7 @@ class WorkbenchState:
         """Load an existing workspace directory into the workbench."""
         with self._lock:
             ws = self.manager.load_workspace(workspace_dir)
+            _validate_project_id(ws.project_id)
             self.workspaces[ws.project_id] = ws
             self._try_init_sandbox(ws)
             return ws
@@ -504,16 +589,18 @@ class WorkbenchState:
         root_dir = str(payload.get("root_dir") or "").strip()
         if not root_dir:
             raise ValueError("'root_dir' is required.")
-        manifest = Path(root_dir) / "wallfacer.yaml"
+        resolved_root = self._ensure_allowed_workspace_root(root_dir)
+        manifest = resolved_root / "wallfacer.yaml"
         with self._lock:
             if manifest.is_file():
-                ws = self.manager.load_workspace(root_dir)
+                ws = self.manager.load_workspace(str(resolved_root))
+                _validate_project_id(ws.project_id)
             else:
                 name = str(payload.get("name") or "").strip()
-                project_id = str(payload.get("project_id") or "").strip()
+                project_id = _validate_project_id(str(payload.get("project_id") or "").strip())
                 if not name or not project_id:
                     raise ValueError("'name' and 'project_id' are required to initialize a workspace.")
-                ws = self.manager.init_workspace(root_dir, name=name, project_id=project_id)
+                ws = self.manager.init_workspace(str(resolved_root), name=name, project_id=project_id)
             self.workspaces[ws.project_id] = ws
             self._try_init_sandbox(ws)
             return ws
@@ -544,23 +631,55 @@ class WorkbenchState:
             ws = self._require_ws(project_id)
             status = self.manager.get_status(ws, store=self.store)
             chains = self.store.list_chains(project_id=project_id)
-            return {
-                "workspace": _serialize_status(status),
-                "chains": [_serialize_chain(c) for c in chains],
-            }
+            return _REDACTOR.redact_mapping(
+                {
+                    "workspace": _serialize_status(status),
+                    "chains": [_serialize_chain(c) for c in chains],
+                }
+            )
 
     def add_source(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Register or update a data source inside the workspace manifest."""
         with self._lock:
             ws = self._require_ws(project_id)
+            source_id = str(payload.get("source_id") or "").strip()
+            layer_raw = str(payload.get("layer") or "").strip()
+            provider = str(payload.get("provider") or "").strip()
+            if not source_id or not layer_raw or not provider:
+                raise ValueError("'source_id', 'layer', and 'provider' are required.")
+            mode = ConnectorMode(payload.get("mode") or ConnectorMode.OFFLINE_SNAPSHOT.value)
+            location = str(payload.get("location") or "").strip()
+            raw_options = payload.get("options")
+            if raw_options is None:
+                options: dict[str, Any] = {}
+            elif isinstance(raw_options, dict):
+                options = dict(raw_options)
+            else:
+                raise ValueError("'options' must be a JSON object.")
+
+            ws_root = Path(ws.root_dir).resolve()
+            is_http_loc = location.startswith(("http://", "https://"))
+            if location and (mode == ConnectorMode.OFFLINE_SNAPSHOT or not is_http_loc):
+                _confine_under_root(location, ws_root)
+            raw_repo_paths = options.get("repo_paths")
+            if raw_repo_paths is not None:
+                if isinstance(raw_repo_paths, str):
+                    repo_items = [raw_repo_paths]
+                elif isinstance(raw_repo_paths, list):
+                    repo_items = [str(item) for item in raw_repo_paths]
+                else:
+                    raise ValueError("'options.repo_paths' must be a list of paths.")
+                for rp in repo_items:
+                    _confine_under_root(rp, ws_root)
+
             src = DataSourceConfig(
-                source_id=str(payload["source_id"]),
-                layer=ControlLayer(payload["layer"]),
-                provider=str(payload["provider"]),
-                mode=ConnectorMode(payload.get("mode", ConnectorMode.OFFLINE_SNAPSHOT.value)),
-                location=str(payload.get("location", "")),
+                source_id=source_id,
+                layer=ControlLayer(layer_raw),
+                provider=provider,
+                mode=mode,
+                location=location,
                 secret_env_keys=_require_str_tuple(payload, "secret_env_keys"),
-                options=dict(payload.get("options", {})),
+                options=options,
             )
             self.manager.register_source(ws, src)
             return self.get_status(project_id)
@@ -786,6 +905,7 @@ class WorkbenchState:
                 "error": None,
             }
             self._runs[run_id] = job
+            self._evict_old_runs_locked()
 
         def _on_progress(progress: dict[str, Any]) -> None:
             with self._runs_lock:
@@ -808,18 +928,29 @@ class WorkbenchState:
                     with self._lock:
                         ws_latest = self._require_ws(project_id)
                         status = self.manager.get_status(ws_latest, store=self.store)
-                    payload = _serialize_collab_payload(status, report)
+                    payload = _REDACTOR.redact_mapping(_serialize_collab_payload(status, report))
                     with self._runs_lock:
-                        self._runs[run_id]["status"] = "completed"
-                        self._runs[run_id]["result"] = payload
+                        if run_id in self._runs:
+                            self._runs[run_id]["status"] = "completed"
+                            self._runs[run_id]["result"] = payload
                 except Exception as exc:  # pragma: no cover - defensive job failure path
                     with self._runs_lock:
-                        self._runs[run_id]["status"] = "failed"
-                        self._runs[run_id]["error"] = str(exc)
+                        if run_id in self._runs:
+                            self._runs[run_id]["status"] = "failed"
+                            self._runs[run_id]["error"] = _REDACTOR.redact_text(str(exc))
 
-        thread = threading.Thread(target=_worker, daemon=True)
-        thread.start()
+        self._executor.submit(_worker)
         return self.get_run(project_id, run_id)
+
+    def _evict_old_runs_locked(self) -> None:
+        while len(self._runs) > self._max_stored_runs:
+            evict_id = next(
+                (rid for rid, item in self._runs.items() if item.get("status") != "running"),
+                None,
+            )
+            if evict_id is None:
+                evict_id = next(iter(self._runs))
+            self._runs.pop(evict_id, None)
 
     @staticmethod
     def _snapshot_run(job: dict[str, Any]) -> dict[str, Any]:
@@ -919,11 +1050,16 @@ class WorkbenchState:
         """Persist an authoritative manual edge override and return updated workspace status."""
         with self._lock:
             ws = self._require_ws(project_id)
+            source_id = str(payload.get("source_id") or "").strip()
+            target_id = str(payload.get("target_id") or "").strip()
+            relation = str(payload.get("relation") or "").strip()
+            if not source_id or not target_id or not relation:
+                raise ValueError("'source_id', 'target_id', and 'relation' are required.")
             edge = apply_manual_override(
                 self.store,
-                source_id=str(payload["source_id"]),
-                target_id=str(payload["target_id"]),
-                relation=str(payload["relation"]),
+                source_id=source_id,
+                target_id=target_id,
+                relation=relation,
                 reason=str(payload.get("reason") or "Manual override via Web workbench"),
                 project_id=project_id,
             )
@@ -946,7 +1082,7 @@ class WorkbenchState:
             ws = self._require_ws(project_id)
             status = self.manager.get_status(ws, store=self.store)
             chains = self.store.list_chains(project_id=project_id)
-            return chains_to_sarif(status, chains)
+            return _REDACTOR.redact_mapping(chains_to_sarif(status, chains))
 
 
 def create_workbench_server(
@@ -964,19 +1100,34 @@ def create_workbench_server(
             "use 127.0.0.1 or pass allow_non_loopback=True explicitly."
         )
 
-    state = WorkbenchState(workspace_dirs=workspace_dirs, store=store)
+    state = WorkbenchState(
+        workspace_dirs=workspace_dirs,
+        store=store,
+        allowed_workspace_roots=cfg.allowed_workspace_roots,
+        max_concurrent_jobs=cfg.max_concurrent_jobs,
+        max_stored_runs=cfg.max_stored_runs,
+    )
     allowed_hosts = (
         _LOOPBACK_HOSTS
         if not allow_non_loopback
-        else (_LOOPBACK_HOSTS | {cfg.host.lower()})
+        else (_LOOPBACK_HOSTS | {cfg.host.strip("[]").lower()})
     )
+    max_body_bytes = max(1024, int(cfg.max_body_bytes))
 
     class _Handler(BaseHTTPRequestHandler):
+        def setup(self) -> None:
+            super().setup()
+            try:
+                self.request.settimeout(30.0)
+            except OSError:
+                pass
+
         def log_message(self, format: str, *args: Any) -> None:
             return None
 
         def _send_json(self, code: int, payload: dict[str, Any]) -> None:
-            body = json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
+            redacted = _REDACTOR.redact_mapping(payload)
+            body = json.dumps(redacted, indent=2, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -1004,16 +1155,18 @@ def create_workbench_server(
         def _validate_request_headers(self, *, is_mutating: bool) -> bool:
             addr = self.server.server_address
             server_port = int(addr[1]) if isinstance(addr, tuple) and len(addr) >= 2 else cfg.port
-            if not allow_non_loopback:
-                raw_host = self.headers.get("Host") or ""
-                hostname, _ = _parse_host_header(raw_host)
-                if hostname is None or hostname not in _LOOPBACK_HOSTS:
-                    _logger.warning(
-                        "Rejected request with non-loopback Host header",
-                        extra={"event": "web.reject_host", "fields": {"path": self.path}},
-                    )
-                    self._send_json(403, {"error": "Forbidden: invalid Host header."})
-                    return False
+            raw_host = self.headers.get("Host") or ""
+            hostname, host_port = _parse_host_header(raw_host)
+            host_valid = hostname is not None and hostname in allowed_hosts
+            if host_valid and host_port is not None and host_port != server_port:
+                host_valid = False
+            if not host_valid:
+                _logger.warning(
+                    "Rejected request with disallowed Host header",
+                    extra={"event": "web.reject_host", "fields": {"path": self.path}},
+                )
+                self._send_json(403, {"error": "Forbidden: invalid Host header."})
+                return False
 
             origin = self.headers.get("Origin")
             if origin is not None:
@@ -1053,8 +1206,23 @@ def create_workbench_server(
             return True
 
         def _read_json_body(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length") or "0")
-            if length <= 0:
+            raw_ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if raw_ctype != "application/json":
+                raise _UnsupportedMediaTypeError(
+                    "Unsupported Media Type: expected Content-Type: application/json."
+                )
+            raw_len = self.headers.get("Content-Length")
+            try:
+                length = int(raw_len) if raw_len is not None else 0
+            except ValueError as exc:
+                raise ValueError("Invalid Content-Length header.") from exc
+            if length < 0:
+                raise ValueError("Negative Content-Length header is invalid.")
+            if length > max_body_bytes:
+                raise _PayloadTooLargeError(
+                    f"Request body too large ({length} bytes > max {max_body_bytes} bytes)."
+                )
+            if length == 0:
                 return {}
             raw = self.rfile.read(length).decode("utf-8")
             if not raw.strip():
@@ -1092,7 +1260,7 @@ def create_workbench_server(
                     },
                 )
                 return
-            parts = [p for p in path.split("/") if p]
+            parts = [urllib.parse.unquote(p) for p in path.split("/") if p]
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "workspaces" and parts[3] == "status":
                 try:
                     self._send_json(200, state.get_status(parts[2]))
@@ -1139,9 +1307,9 @@ def create_workbench_server(
                     )
                     return
 
-                parts = [p for p in path.split("/") if p]
+                parts = [urllib.parse.unquote(p) for p in path.split("/") if p]
                 if len(parts) >= 4 and parts[0] == "api" and parts[1] == "workspaces":
-                    project_id = parts[2]
+                    project_id = _validate_project_id(parts[2])
                     action = "/".join(parts[3:])
                     if action == "sources":
                         self._send_json(200, state.add_source(project_id, body))
@@ -1183,10 +1351,10 @@ def create_workbench_server(
                             )
                         ):
                             budget_obj = CollaborationBudget(
-                                max_rounds_per_gate=int(body.get("max_rounds_per_gate", 3)),
-                                max_total_tasks=int(body.get("max_total_tasks", 24)),
-                                max_concurrent_verifications=int(
-                                    body.get("max_concurrent_verifications", 4)
+                                max_rounds_per_gate=_parse_int_field(body, "max_rounds_per_gate", 3),
+                                max_total_tasks=_parse_int_field(body, "max_total_tasks", 24),
+                                max_concurrent_verifications=_parse_int_field(
+                                    body, "max_concurrent_verifications", 4
                                 ),
                             )
                         query = urllib.parse.parse_qs(parsed_url.query)
@@ -1200,7 +1368,9 @@ def create_workbench_server(
                                 budget=budget_obj,
                                 auto_close=auto_close,
                             )
-                            job["poll_url"] = f"/api/workspaces/{project_id}/runs/{job['run_id']}"
+                            encoded_pid = urllib.parse.quote(project_id, safe="")
+                            encoded_rid = urllib.parse.quote(str(job["run_id"]), safe="")
+                            job["poll_url"] = f"/api/workspaces/{encoded_pid}/runs/{encoded_rid}"
                             self._send_json(202, job)
                             return
                         self._send_json(
@@ -1224,20 +1394,28 @@ def create_workbench_server(
                         return
 
                 self._send_json(404, {"error": f"Unknown route: {path}"})
+            except _PayloadTooLargeError as exc:
+                self._send_json(413, {"error": str(exc)})
+            except _UnsupportedMediaTypeError as exc:
+                self._send_json(415, {"error": str(exc)})
             except KeyError as exc:
                 _logger.warning(
                     "Workbench resource not found",
-                    extra={"event": "web.api_not_found", "fields": {"path": path, "error": str(exc)}},
+                    extra={"event": "web.api_not_found", "fields": {"path": path, "error": _REDACTOR.redact_text(str(exc))}},
                 )
                 self._send_json(404, {"error": str(exc)})
             except (ValueError, FileNotFoundError, json.JSONDecodeError) as exc:
                 _logger.warning(
                     "Workbench API request error",
-                    extra={"event": "web.api_error", "fields": {"path": path, "error": str(exc)}},
+                    extra={"event": "web.api_error", "fields": {"path": path, "error": _REDACTOR.redact_text(str(exc))}},
                 )
                 self._send_json(400, {"error": str(exc)})
 
-    server = ThreadingHTTPServer((cfg.host, cfg.port), _Handler)
+    bind_host = cfg.host.strip("[]")
+    server_cls: type[ThreadingHTTPServer] = (
+        _IPv6ThreadingHTTPServer if ":" in bind_host else ThreadingHTTPServer
+    )
+    server = server_cls((bind_host, cfg.port), _Handler)
     _logger.info(
         "Workbench server bound",
         extra={

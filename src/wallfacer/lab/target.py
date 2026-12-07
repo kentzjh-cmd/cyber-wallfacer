@@ -24,6 +24,7 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from wallfacer.lab.errors import ContainerTargetError
 from wallfacer.lab.render import (
     container_publish_rules,
     render_container_bootstrap,
@@ -37,10 +38,6 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 CONTAINER_DIRNAME = "container"
 
 _SIOCGIFADDR = 0x8915
-
-
-class ContainerTargetError(RuntimeError):
-    """Raised when a container target cannot be built or started."""
 
 
 def _run(
@@ -113,7 +110,8 @@ class ContainerTarget:
     def source_tar(self) -> Path:
         """Return the path of the source archive delivered to the container."""
         source = self.builder.target.get("source") or {}
-        return self.directory / f"{source.get('dir', 'app')}-src.tar.gz"
+        dirname = self.builder._safe_rel_token(str(source.get("dir", "app")), "spec.target.source.dir")
+        return self.directory / f"{dirname}-src.tar.gz"
 
     @property
     def name(self) -> str:

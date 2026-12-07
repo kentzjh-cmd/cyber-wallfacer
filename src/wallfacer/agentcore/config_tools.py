@@ -857,7 +857,7 @@ class RecordAlignmentEdgeTool:
         if self._session is not None and not self._session.has_inspected(candidate):
             raise ToolInputError(
                 f"File {raw_path!r} must be inspected via inspect_config_section, "
-                "find_config_references, read_code_context, or search_code before calling "
+                "find_config_references, or read_code_context before calling "
                 "record_alignment_edge."
             )
 
@@ -1002,7 +1002,7 @@ class RecordConfigFindingTool:
         if self._session is not None and not self._session.has_inspected(candidate):
             raise ToolInputError(
                 f"File {raw_path!r} must be inspected via inspect_config_section, "
-                "find_config_references, read_code_context, or search_code before calling "
+                "find_config_references, or read_code_context before calling "
                 "record_config_finding."
             )
 
@@ -1075,7 +1075,7 @@ class RecordConfigFindingTool:
                     for n in self._store.list_nodes(project_id=self._project_id)
                     if n.node_type == node_type
                     and _paths_match(str(n.attributes.get("file", "")), rel_path)
-                    and int(n.attributes.get("line", 0)) == start_line
+                    and int(n.attributes.get("line") or 0) == start_line
                 ),
                 None,
             )

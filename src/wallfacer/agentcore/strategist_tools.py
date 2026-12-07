@@ -367,9 +367,10 @@ def validate_dispatch_preflight(
                 },
             }
 
+    raw_override_payload = str(probe_overrides.get("payload") or "")
     cand_payload = (
-        str(probe_overrides["payload"])
-        if "payload" in probe_overrides
+        raw_override_payload
+        if raw_override_payload.strip()
         else (hypothesis.minimal_payload if hypothesis is not None else "")
     )
     if cand_payload.strip():
@@ -387,17 +388,18 @@ def validate_dispatch_preflight(
                 continue
             prior_task = get_task_fn(obs.task_id)
             prior_overrides = dict(prior_task.probe_overrides) if prior_task is not None else {}
-            raw_prior_payload = (
-                obs.runtime_artifacts.get("payload_tested")
-                or prior_overrides.get("payload")
+            prior_raw_req = str(
+                prior_overrides.get("payload")
                 or (
                     prior_task.hypothesis.minimal_payload
                     if prior_task is not None and prior_task.hypothesis is not None
                     else ""
                 )
+                or ""
             )
-            prior_payload = str(raw_prior_payload or "")
-            if not prior_payload.strip():
+            prior_tested = str(obs.runtime_artifacts.get("payload_tested") or "")
+            candidate_prior_payloads = [p for p in (prior_raw_req, prior_tested) if p.strip()]
+            if not candidate_prior_payloads:
                 continue
             prior_method = _resolve_prior_method(obs, prior_task, prior_overrides)
             prior_path_raw = (
@@ -413,10 +415,10 @@ def validate_dispatch_preflight(
             prior_norm_path = (
                 _normalize_request_path(str(prior_path_raw)) if prior_path_raw else ""
             )
-            prior_fp = _request_fingerprint(
-                prior_payload, prior_overrides, prior_method, prior_norm_path
-            )
-            if cand_fp == prior_fp:
+            if any(
+                _request_fingerprint(pp, prior_overrides, prior_method, prior_norm_path) == cand_fp
+                for pp in candidate_prior_payloads
+            ):
                 return {
                     "accepted": False,
                     "preflight_rejected": True,

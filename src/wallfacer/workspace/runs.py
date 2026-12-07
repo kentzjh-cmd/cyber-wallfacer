@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,6 +13,8 @@ from wallfacer.agentcore import AgentRunResult, RegexRedactor
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.models import AttackChain
 from wallfacer.workspace import WorkspaceStatus
+
+_SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 def _serialize_status(status: WorkspaceStatus) -> dict[str, Any]:
@@ -86,8 +89,15 @@ def save_run_audit(
     """Persist redacted ``summary.json``, ``chains.json``, ``audit_log.json``, and ``report.sarif.json``."""
     redactor = RegexRedactor()
     effective_run_id = run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    base_runs = Path(runs_dir) if runs_dir is not None else Path(workspace_root) / "runs"
-    run_dir = base_runs / effective_run_id
+    if (
+        not _SAFE_RUN_ID_RE.match(effective_run_id)
+        or effective_run_id in (".", "..")
+    ):
+        raise ValueError(f"Invalid run_id {effective_run_id!r}: must match ^[A-Za-z0-9._-]+$")
+    base_runs = (Path(runs_dir) if runs_dir is not None else Path(workspace_root) / "runs").resolve()
+    run_dir = (base_runs / effective_run_id).resolve()
+    if not run_dir.is_relative_to(base_runs) or run_dir == base_runs:
+        raise ValueError(f"run_id {effective_run_id!r} escapes runs directory {base_runs}")
     run_dir.mkdir(parents=True, exist_ok=True)
 
     runs_map = agent_runs or {}

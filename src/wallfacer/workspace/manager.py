@@ -78,6 +78,28 @@ def _snapshot_fingerprint(
     return digest[:16]
 
 
+def _check_secret_mapping(mapping: Any, context: str) -> None:
+    if isinstance(mapping, dict):
+        for k, v in mapping.items():
+            key_str = str(k)
+            if _FORBIDDEN_SECRET_OPTION_RE.search(key_str) and isinstance(v, str) and v.strip():
+                raise ValueError(
+                    f"Plaintext credential option '{context}.{key_str}' is forbidden in wallfacer.yaml; "
+                    "reference it via secret_env_keys and store the value in .env.local."
+                )
+            _check_secret_mapping(v, f"{context}.{key_str}")
+    elif isinstance(mapping, (list, tuple)):
+        for idx, item in enumerate(mapping):
+            _check_secret_mapping(item, f"{context}[{idx}]")
+    elif isinstance(mapping, str):
+        text = mapping.strip()
+        if "://" in text and "@" in text.split("://", 1)[1].split("/", 1)[0]:
+            raise ValueError(
+                f"Embedded URL credentials in '{context}' are forbidden in wallfacer.yaml; "
+                "use secret_env_keys + .env.local instead."
+            )
+
+
 def _validate_source_security(source: DataSourceConfig) -> None:
     for env_key in source.secret_env_keys:
         if not _ENV_KEY_RE.match(env_key):
@@ -85,12 +107,9 @@ def _validate_source_security(source: DataSourceConfig) -> None:
                 f"DataSourceConfig '{source.source_id}' secret_env_keys entry {env_key!r} "
                 "must be an environment variable name, never a plaintext secret."
             )
-    for opt_key, opt_val in source.options.items():
-        if _FORBIDDEN_SECRET_OPTION_RE.search(opt_key) and isinstance(opt_val, str) and opt_val.strip():
-            raise ValueError(
-                f"Plaintext credential option '{opt_key}' is forbidden in wallfacer.yaml; "
-                "reference it via secret_env_keys and store the value in .env.local."
-            )
+    if source.location:
+        _check_secret_mapping(source.location, f"{source.source_id}.location")
+    _check_secret_mapping(source.options, f"{source.source_id}.options")
 
 
 def load_env_local(root_dir: str | Path) -> dict[str, str]:
@@ -103,9 +122,13 @@ def load_env_local(root_dir: str | Path) -> dict[str, str]:
         line = raw_line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
+        if line.startswith("export ") and "=" in line[7:]:
+            line = line[7:].lstrip()
         key, val = line.split("=", 1)
         key = key.strip()
-        val = val.strip().strip("'").strip('"')
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
         if key:
             parsed[key] = val
     return parsed
@@ -313,6 +336,7 @@ class LocalWorkspaceManager:
         target_store: GraphStore = store if store is not None else SecurityGraph()
         collected: list[tuple[DataSourceConfig, list[Any], list[Any]]] = []
         synced_layers: set[ControlLayer] = set()
+        synced_source_ids: set[str] = set()
         for source in workspace.sources:
             collector = self._resolve_collector(source)
             if collector is None:
@@ -326,6 +350,7 @@ class LocalWorkspaceManager:
             nodes, edges = collector.collect(resolved, project_id=workspace.project_id)
             collected.append((source, nodes, edges))
             synced_layers.add(source.layer)
+            synced_source_ids.add(source.source_id)
             source.status = ConnectorStatus.SYNCED
 
         snapshot_id = _snapshot_fingerprint(collected)
@@ -336,13 +361,14 @@ class LocalWorkspaceManager:
 
         stamped_batches: list[list[Any]] = []
         edge_batches: list[list[Any]] = []
-        for _source, nodes, edges in collected:
+        for source, nodes, edges in collected:
             stamped_batches.append(
                 [
                     replace(
                         node,
                         attributes={
                             **node.attributes,
+                            "source_id": source.source_id,
                             "snapshot_id": snapshot_id,
                             "stale_snapshot": False,
                             "stale_since_snapshot": None,
@@ -369,7 +395,14 @@ class LocalWorkspaceManager:
                 for edge in edges:
                     target_store.upsert_edge(edge)
 
-        self._mark_stale_nodes(target_store, workspace, synced_layers, seen_node_ids, snapshot_id)
+        self._mark_stale_nodes(
+            target_store,
+            workspace,
+            synced_layers,
+            seen_node_ids,
+            snapshot_id,
+            synced_source_ids=synced_source_ids,
+        )
 
         if persist:
             self._save_manifest(workspace)
@@ -382,12 +415,20 @@ class LocalWorkspaceManager:
         synced_layers: set[ControlLayer],
         seen_node_ids: set[str],
         snapshot_id: str,
+        *,
+        synced_source_ids: set[str] | None = None,
     ) -> None:
-        """Flag nodes of synchronised layers that the current snapshot no longer reports."""
-        if not synced_layers:
+        """Flag nodes of synchronised sources/layers that the current snapshot no longer reports."""
+        if not synced_layers and not synced_source_ids:
             return
         for node in store.list_nodes(project_id=workspace.project_id):
-            if node.layer not in synced_layers or node.node_id in seen_node_ids:
+            if node.node_id in seen_node_ids:
+                continue
+            node_src = node.attributes.get("source_id")
+            if node_src:
+                if synced_source_ids is not None and str(node_src) not in synced_source_ids:
+                    continue
+            elif node.layer not in synced_layers:
                 continue
             if not node.attributes.get("snapshot_id"):
                 # Independently discovered agent/manual nodes have no snapshot_id and must not be
@@ -472,14 +513,20 @@ class LocalWorkspaceManager:
             "crown_jewel_ids": list(workspace.crown_jewel_ids),
             "sources": [],
         }
-        if workspace.verification.sandbox != "local_rule" or workspace.verification.probe_profile:
+        _check_secret_mapping(workspace.verification.options, "verification.options")
+        if (
+            workspace.verification.sandbox != "local_rule"
+            or workspace.verification.probe_profile
+            or workspace.verification.options
+        ):
             payload["verification"] = {
                 "sandbox": workspace.verification.sandbox,
                 "probe_profile": workspace.verification.probe_profile,
                 "options": dict(workspace.verification.options),
             }
         environment = workspace.verification.environment
-        if environment.template or environment.file or environment.overrides:
+        _check_secret_mapping(environment.overrides, "verification.environment.overrides")
+        if environment.template or environment.file or environment.overrides or environment.state_dir:
             payload.setdefault("verification", {})
             payload["verification"]["environment"] = {
                 "template": environment.template,

@@ -38,6 +38,13 @@ def _host_identities(node: SecurityNode) -> set[str]:
         value = str(node.attributes.get(key) or "").strip().lower()
         if value:
             tokens.add(value)
+    for list_key in ("private_ips", "public_ips"):
+        raw_ips = node.attributes.get(list_key)
+        if isinstance(raw_ips, (list, tuple, set)):
+            for item in raw_ips:
+                val = str(item or "").strip().lower()
+                if val:
+                    tokens.add(val)
     if node.node_type == NodeType.HOST:
         name = str(node.name or "").strip().lower()
         if name:
@@ -91,10 +98,12 @@ def _normalize_rewrite_prefix(raw: str) -> str:
 def _path_prefix_matches(ep_path: str, prefix: str) -> bool:
     if not ep_path or not prefix:
         return False
-    if ep_path.startswith(prefix):
-        return True
+    if prefix == "/":
+        return ep_path.startswith("/")
     trimmed = prefix.rstrip("/")
-    return bool(trimmed and ep_path == trimmed)
+    if not trimmed:
+        return False
+    return ep_path == trimmed or ep_path.startswith(trimmed + "/")
 
 
 def _parse_target_host_port(raw_target: str) -> tuple[str, int | None]:
@@ -306,10 +315,10 @@ def _match_waf_to_ingress(waf: SecurityNode, ing: SecurityNode) -> str | None:
     waf_policy_id = str(waf.attributes.get("policy_id") or waf.node_id)
     waf_scope_path = str(waf.attributes.get("scope_path") or "")
     ing_waf = str(ing.attributes.get("waf_policy_id") or "")
-    ing_prefix = str(ing.attributes.get("path_prefix") or "")
+    ing_prefix = str(ing.attributes.get("path_prefix") or ing.attributes.get("path") or "")
     if ing_waf and ing_waf in (waf.node_id, waf_policy_id):
         return f"Ingress references waf_policy_id={ing_waf!r}"
-    if _match_service(waf, ing) and (not waf_scope_path or ing_prefix.startswith(waf_scope_path)):
+    if _match_service(waf, ing) and (not waf_scope_path or _path_prefix_matches(ing_prefix, waf_scope_path)):
         return f"WAF policy scope matches ingress service/path ({waf_scope_path!r})"
     return None
 

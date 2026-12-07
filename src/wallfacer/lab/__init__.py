@@ -18,11 +18,11 @@ from __future__ import annotations
 from wallfacer.lab.builder import (
     ComponentStatus,
     LabBuilder,
-    LabBuildError,
     LabStatus,
     describe_status,
     load_builder,
 )
+from wallfacer.lab.errors import ContainerTargetError, LabBuildError, WafProvisioningError
 from wallfacer.lab.render import (
     container_publish_rules,
     render_bootstrap,
@@ -35,7 +35,7 @@ from wallfacer.lab.render import (
     render_qemu_args,
     render_systemd_unit,
 )
-from wallfacer.lab.target import ContainerTarget, ContainerTargetError
+from wallfacer.lab.target import ContainerTarget
 from wallfacer.lab.template import (
     COMPONENT_KINDS,
     RUNTIME_KINDS,
@@ -65,6 +65,7 @@ __all__ = [
     "TEMPLATE_API_VERSION",
     "TEMPLATE_KIND",
     "TemplateError",
+    "WafProvisioningError",
     "apply_overrides",
     "container_publish_rules",
     "describe_status",
