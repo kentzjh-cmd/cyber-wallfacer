@@ -42,11 +42,16 @@ curl -fsSL -o wazuh-agent_4.14.11-1_amd64.deb \
 docker build -t wallfacer-target-agent:4.14.11 .
 cd -
 
-# 2. 起环境：Neo4j + Wazuh + CRS WAF + Juice Shop 目标
+# 2. Wazuh indexer 证书（全新 clone 必须先跑一次）
+#    证书不入库（.pem/.key 是秘密文件），compose 却绑定挂载它们，
+#    所以没有这一步，Wazuh 栈起不来。
+examples/juice-shop-lab/scripts/lab-wazuh-certs.sh
+
+# 3. 起环境：Neo4j + Wazuh + CRS WAF + Juice Shop 目标
 python3 -m wallfacer.cli lab up     --workspace examples/juice-shop-lab
 python3 -m wallfacer.cli lab status --workspace examples/juice-shop-lab
 
-# 3. 采集 → 图谱 → 跨层对齐 → 演绎 → 实弹验证 → 闭环
+# 4. 采集 → 图谱 → 跨层对齐 → 演绎 → 实弹验证 → 闭环
 python3 -m wallfacer.cli source pull --workspace examples/juice-shop-lab
 python3 -m wallfacer.cli source sync --workspace examples/juice-shop-lab --store neo4j
 python3 -m wallfacer.cli align       --workspace examples/juice-shop-lab --store neo4j
