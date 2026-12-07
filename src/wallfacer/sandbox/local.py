@@ -8,7 +8,7 @@ import threading
 import urllib.parse
 from typing import Any
 
-from wallfacer.agentcore import enforce_verdict_evidence
+from wallfacer.agentcore import Redactor, RegexRedactor, enforce_verdict_evidence
 from wallfacer.graph import GraphStore
 from wallfacer.models import (
     AttackChain,
@@ -190,9 +190,15 @@ class LocalRuleSandbox:
         {KillChainStage.WAF_BYPASS, KillChainStage.INITIAL_ACCESS}
     )
 
-    def __init__(self, store: GraphStore, project_id: str = "default") -> None:
+    def __init__(
+        self,
+        store: GraphStore,
+        project_id: str = "default",
+        redactor: Redactor | None = None,
+    ) -> None:
         self._store = store
         self._project_id = project_id
+        self._redactor: Redactor = redactor if redactor is not None else RegexRedactor()
         self._lock = threading.RLock()
         self._chain_overlays: dict[str, list[RemediationOption]] = {}
 
@@ -254,6 +260,8 @@ class LocalRuleSandbox:
         entry_point = effective_hypothesis.entry_point if effective_hypothesis else "/"
         vuln_type = effective_hypothesis.vuln_type if effective_hypothesis else "SQLi"
         payload = effective_hypothesis.minimal_payload if effective_hypothesis else ""
+        redacted_headers = self._redactor.redact_mapping(headers)
+        redacted_payload = self._redactor.redact_text(payload)
 
         if task.kind == VerificationTaskKind.CLOSURE_REGRESSION:
             remediation = _parse_remediation_override(overrides.get("remediation"))
@@ -265,7 +273,7 @@ class LocalRuleSandbox:
                     outcome=ObservationOutcome.INCONCLUSIVE,
                     runtime_artifacts={
                         "reason": "missing_remediation_override",
-                        "headers": headers,
+                        "headers": redacted_headers,
                         "encoding": encoding,
                     },
                     error_message="CLOSURE_REGRESSION task missing valid remediation override.",
@@ -307,8 +315,8 @@ class LocalRuleSandbox:
                     "sink_triggered": replay.sink_triggered,
                     "entry_point": entry_point,
                     "vuln_type": vuln_type,
-                    "payload_tested": payload,
-                    "headers": headers,
+                    "payload_tested": redacted_payload,
+                    "headers": redacted_headers,
                     "encoding": encoding,
                     "remediation_action_type": remediation.action_type,
                     "remediation_title": remediation.title,
@@ -329,7 +337,7 @@ class LocalRuleSandbox:
                     "stage": task.stage.value,
                     "gate_id": task.gate_id,
                     "reason": "unsupported_stage_for_local_rule_sandbox",
-                    "headers": headers,
+                    "headers": redacted_headers,
                     "encoding": encoding,
                     "entry_point": entry_point,
                     "vuln_type": vuln_type,
@@ -374,8 +382,8 @@ class LocalRuleSandbox:
                 "sink_triggered": replay.sink_triggered,
                 "entry_point": entry_point,
                 "vuln_type": vuln_type,
-                "payload_tested": payload,
-                "headers": headers,
+                "payload_tested": redacted_payload,
+                "headers": redacted_headers,
                 "encoding": encoding,
             },
             evidences=replay.evidences,
@@ -406,7 +414,7 @@ class LocalRuleSandbox:
         # 1. Check virtual WAF patch overlay applied in sandbox
         for rem in overlays:
             if rem.action_type == "waf_virtual_patch":
-                normalized = _decode_payload_variants(payload)
+                normalized = self._redactor.redact_text(_decode_payload_variants(payload))
                 return SandboxReplayResult(
                     chain_id=chain.chain_id,
                     gate_id=target_gate_id,

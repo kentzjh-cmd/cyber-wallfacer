@@ -34,6 +34,25 @@ class AgentRunResult:
     elapsed_ms: float = 0.0
 
 
+def _redact_tool_calls(
+    redactor: Redactor,
+    raw_calls: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Return copies of tool-call dicts with argument payloads redacted."""
+    redacted_calls: list[dict[str, Any]] = []
+    for raw_call in raw_calls:
+        if not isinstance(raw_call, dict):
+            continue
+        call_copy = redactor.redact_mapping(raw_call)
+        fn = call_copy.get("function")
+        if isinstance(fn, dict) and isinstance(fn.get("arguments"), str):
+            fn["arguments"] = redactor.redact_text(fn["arguments"])
+        if isinstance(call_copy.get("arguments"), str):
+            call_copy["arguments"] = redactor.redact_text(call_copy["arguments"])
+        redacted_calls.append(call_copy)
+    return redacted_calls
+
+
 def _extract_tool_call_header(raw_call: dict[str, Any]) -> tuple[str, str, Any]:
     call_id = str(raw_call.get("id") or "call")
     fn = raw_call.get("function")
@@ -140,7 +159,7 @@ class AgentHarness:
                 {
                     "role": "assistant",
                     "content": self.redactor.redact_text(content),
-                    "tool_calls": raw_calls,
+                    "tool_calls": _redact_tool_calls(self.redactor, raw_calls),
                 }
             )
 

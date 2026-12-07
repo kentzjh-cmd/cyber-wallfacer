@@ -457,6 +457,8 @@ class ConfigReconAndAgentTests(unittest.TestCase):
             ext_cfg_dir.mkdir()
             ext_waf_file = ext_cfg_dir / "coraza.conf"
             ext_waf_file.write_text("SecRuleEngine On\n", encoding="utf-8")
+            sibling_secret = ext_cfg_dir / "ssl-private.key"
+            sibling_secret.write_text("PRIVATE KEY DATA\n", encoding="utf-8")
 
             ws = WorkspaceConfig(
                 project_id="cfg-roots",
@@ -475,9 +477,10 @@ class ConfigReconAndAgentTests(unittest.TestCase):
                     ws_root.resolve(),
                     rel_infra.resolve(),
                     ext_k8s.resolve(),
-                    ext_cfg_dir.resolve(),
+                    ext_waf_file.resolve(),
                 ),
             )
+            self.assertNotIn(ext_cfg_dir.resolve(), roots)
 
     def test_config_recon_agent_e2e_bridges_nginx_rewrite_and_iam_role_to_wallbreaker(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from wallfacer.agentcore import RegexRedactor, enforce_verdict_evidence
+from wallfacer.agentcore import Redactor, RegexRedactor, enforce_verdict_evidence
 from wallfacer.graph import GraphStore
 from wallfacer.models import (
     AttackChain,
@@ -188,10 +188,15 @@ def is_destructive_payload(payload: str) -> str | None:
     raw = str(payload or "")
     if not raw.strip():
         return None
-    once = urllib.parse.unquote(raw)
-    twice = urllib.parse.unquote(once)
-    candidates = dict.fromkeys((raw, once, twice))
-    for candidate in candidates:
+    once = urllib.parse.unquote_plus(raw)
+    twice = urllib.parse.unquote_plus(once)
+    candidates: list[str] = []
+    for base in dict.fromkeys((raw, once, twice)):
+        candidates.append(base)
+        normalized_comments = re.sub(r"/\*.*?\*/", " ", base, flags=re.DOTALL)
+        if normalized_comments != base:
+            candidates.append(normalized_comments)
+    for candidate in dict.fromkeys(candidates):
         for pattern in _DESTRUCTIVE_PAYLOAD_PATTERNS:
             if pattern.search(candidate):
                 return f"matched destructive pattern {pattern.pattern!r}"
@@ -241,13 +246,37 @@ def _iter_strings(value: Any) -> list[str]:
 
 def _check_overrides_destructive(overrides: dict[str, Any]) -> str | None:
     """Check payload-bearing override fields against destructive payload patterns."""
-    for key in ("payload", "body", "params", "json", "headers", "cookies", "path_params"):
+    for key in (
+        "entry_point",
+        "payload",
+        "body",
+        "params",
+        "json",
+        "headers",
+        "cookies",
+        "path_params",
+    ):
         if key not in overrides or overrides[key] is None:
             continue
         for text in _iter_strings(overrides[key]):
             reason = is_destructive_payload(text)
             if reason is not None:
                 return f"{key}: {reason}"
+    return None
+
+
+def _check_probe_destructive(probe: LiveProbe) -> str | None:
+    """Re-verify the constructed ``LiveProbe`` carries no destructive payload."""
+    for field_name, value in (
+        ("entry_point", probe.entry_point),
+        ("params", probe.params),
+        ("body", probe.body),
+        ("headers", probe.headers),
+    ):
+        for text in _iter_strings(value):
+            reason = is_destructive_payload(text)
+            if reason is not None:
+                return f"{field_name}: {reason}"
     return None
 
 
@@ -320,40 +349,53 @@ def validate_target_url(
     hostname = parsed.hostname
     if not hostname:
         raise UnsafeTargetURLError(f"{label} URL {cleaned!r} is missing a host")
+
+    host = hostname.lower().rstrip(".")
+    ip_str = host.split("%", 1)[0]
+    parsed_ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
+    try:
+        parsed_ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        parsed_ip = None
+
+    if parsed_ip is not None:
+        if isinstance(parsed_ip, ipaddress.IPv6Address) and parsed_ip.ipv4_mapped is not None:
+            parsed_ip = parsed_ip.ipv4_mapped
+        if (
+            parsed_ip.is_link_local
+            or parsed_ip.is_unspecified
+            or str(parsed_ip).lower() == "fd00:ec2::254"
+        ):
+            raise UnsafeTargetURLError(
+                f"{label} URL {cleaned!r} targets disallowed link-local/metadata/unspecified address {str(parsed_ip)!r}"
+            )
+
     if allow_remote:
         return cleaned
 
-    host = hostname.lower().rstrip(".")
     if host == "localhost" or host.endswith(".localhost"):
         return cleaned
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError as exc:
+    if parsed_ip is None:
         raise UnsafeTargetURLError(
             f"{label} URL {cleaned!r} targets non-local host {hostname!r}; only loopback "
             "or RFC1918 private addresses are allowed unless allow_remote=True"
-        ) from exc
+        )
 
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-
-    if ip.is_loopback:
+    if parsed_ip.is_loopback:
         return cleaned
-    if isinstance(ip, ipaddress.IPv4Address) and any(ip in net for net in _RFC1918_NETWORKS):
+    if isinstance(parsed_ip, ipaddress.IPv4Address) and any(
+        parsed_ip in net for net in _RFC1918_NETWORKS
+    ):
         return cleaned
 
     raise UnsafeTargetURLError(
-        f"{label} URL {cleaned!r} targets disallowed address {str(ip)!r}; only http/https "
+        f"{label} URL {cleaned!r} targets disallowed address {str(parsed_ip)!r}; only http/https "
         "loopback or RFC1918 private addresses are allowed unless allow_remote=True"
     )
 
 
-class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Enforce ``validate_target_url`` before following HTTP redirects."""
-
-    def __init__(self, *, allow_remote: bool = False) -> None:
-        super().__init__()
-        self._allow_remote = allow_remote
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Disable automatic HTTP redirects so 3xx responses return untouched."""
 
     def redirect_request(
         self,
@@ -364,12 +406,8 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         headers: Any,
         newurl: str,
     ) -> urllib.request.Request | None:
-        validate_target_url(
-            newurl,
-            allow_remote=self._allow_remote,
-            label="redirect_target",
-        )
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        _ = (req, fp, code, msg, headers, newurl)
+        return None
 
 
 def _normalize_entry_point(path: str) -> str:
@@ -1002,6 +1040,15 @@ def synthesize_live_probe(
             details={"header": bad_header},
         )
 
+    if "sink" in eff_overrides and eff_overrides["sink"] is not None:
+        raw_override_sink = eff_overrides["sink"]
+        if not isinstance(raw_override_sink, dict) or _validate_sink_spec(raw_override_sink) is not None:
+            return ProbeSynthesisResult(
+                probe=None,
+                reason="invalid_sink_predicate",
+                details={"sink": raw_override_sink},
+            )
+
     blocked_status, block_markers, event_pattern = profile.effective_waf_defaults()
     sink = _resolve_sink_predicate(context, template, eff_overrides, raw_payload, encoded_payload)
     vuln_label = canonical_vuln if canonical_vuln != VulnType.UNKNOWN.value else (raw_vuln or "unknown")
@@ -1058,6 +1105,77 @@ def _walk_path(payload: Any, path: str) -> Any:
     return current
 
 
+def _validate_sink_spec(spec: Any) -> str | None:
+    """Validate a probe sink predicate dictionary; return an error reason or ``None``."""
+    if not isinstance(spec, dict) or not spec:
+        return "sink predicate must be a non-empty dict"
+    kind = str(spec.get("type") or "").strip()
+    if kind not in _VALID_SINK_TYPES:
+        return f"unsupported sink predicate type {kind!r}"
+    if kind == "status_in":
+        expected = spec.get("value")
+        if isinstance(expected, list):
+            if not expected or any(isinstance(v, bool) or not isinstance(v, int) for v in expected):
+                return "status_in value list must contain integers"
+            return None
+        if isinstance(expected, bool) or not isinstance(expected, int):
+            return "status_in value must be an int or list of ints"
+        return None
+    if kind == "body_regex":
+        pattern = spec.get("value")
+        if not isinstance(pattern, str) or not pattern:
+            return "body_regex value must be a non-empty string"
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            return f"invalid body_regex pattern: {exc}"
+        return None
+    if kind == "json_min_items":
+        threshold_raw = spec.get("value", 1)
+        if isinstance(threshold_raw, bool):
+            return "json_min_items threshold must be an integer >= 1"
+        try:
+            threshold = int(threshold_raw if threshold_raw is not None else 1)
+        except (TypeError, ValueError):
+            return "json_min_items threshold must be an integer >= 1"
+        if threshold < 1:
+            return "json_min_items threshold must be >= 1"
+        return None
+    # json_contains
+    needle = spec.get("value")
+    if needle is None or str(needle) == "":
+        return "json_contains value must be non-empty"
+    return None
+
+
+def _redact_url(url: str, redactor: Redactor) -> str:
+    """Redact credentials in URL userinfo, path, query values/keys, and fragment."""
+    raw = str(url or "")
+    if not raw:
+        return raw
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return redactor.redact_text(raw)
+    netloc = parsed.netloc
+    if parsed.username is not None or parsed.password is not None:
+        hostname = parsed.hostname or ""
+        host_part = f"[{hostname}]" if ":" in hostname else hostname
+        port_part = f":{parsed.port}" if parsed.port is not None else ""
+        netloc = f"[REDACTED_SECRET]@{host_part}{port_part}"
+    query = parsed.query
+    if query:
+        pairs = urllib.parse.parse_qsl(query, keep_blank_values=True)
+        redacted_pairs: list[tuple[str, str]] = []
+        for k, v in pairs:
+            redacted_val = redactor.redact_mapping({k: v}).get(k, v)
+            redacted_pairs.append((k, str(redacted_val)))
+        query = urllib.parse.urlencode(redacted_pairs)
+    path = redactor.redact_text(parsed.path)
+    fragment = redactor.redact_text(parsed.fragment)
+    return urllib.parse.urlunsplit((parsed.scheme, netloc, path, query, fragment))
+
+
 def evaluate_sink(spec: dict[str, Any], response: ProbeResponse) -> tuple[bool, str]:
     """Evaluate the sink predicate of a probe against a response.
 
@@ -1072,36 +1190,53 @@ def evaluate_sink(spec: dict[str, Any], response: ProbeResponse) -> tuple[bool, 
     ``body_regex``
         the body matches the regular expression ``value``.
     """
+    if not isinstance(spec, dict) or not spec:
+        return False, "invalid sink predicate: empty or non-dict spec"
     kind = str(spec.get("type") or "status_in")
-    if kind == "status_in":
-        expected = spec.get("value")
-        codes = [int(v) for v in expected] if isinstance(expected, list) else [int(expected or 0)]
-        matched = response.status in codes
-        return matched, f"status={response.status} expected_one_of={codes}"
-    if kind == "body_regex":
-        pattern = str(spec.get("value") or "")
-        matched = bool(re.search(pattern, response.body, re.DOTALL))
-        return matched, f"body_regex={pattern!r} matched={matched}"
     try:
-        payload = json.loads(response.body)
-    except (json.JSONDecodeError, ValueError):
-        return False, "response body is not valid JSON"
-    path = str(spec.get("path") or "")
-    value = _walk_path(payload, path)
-    if kind == "json_min_items":
-        if isinstance(value, list):
-            count = len(value)
-            threshold = int(spec.get("value") or 1)
-            return count >= threshold, f"items={count} threshold={threshold}"
-        return False, f"value at {path!r} is not a list"
-    if kind == "json_contains":
-        needle = str(spec.get("value") or "")
-        if isinstance(value, str):
-            return needle in value, f"contains={needle in value}"
-        if isinstance(value, list):
-            return any(needle in str(item) for item in value), f"contains={needle!r}"
-        return False, f"value at {path!r} is not a string or list"
-    return False, f"unsupported sink predicate '{kind}'"
+        if kind == "status_in":
+            expected = spec.get("value")
+            if isinstance(expected, list):
+                if any(isinstance(v, bool) for v in expected):
+                    return False, "invalid sink predicate: boolean status code"
+                codes = [int(v) for v in expected]
+            elif expected is None or isinstance(expected, bool):
+                return False, "invalid sink predicate: invalid status_in value"
+            else:
+                codes = [int(expected)]
+            matched = response.status in codes
+            return matched, f"status={response.status} expected_one_of={codes}"
+        if kind == "body_regex":
+            pattern = str(spec.get("value") or "")
+            if not pattern:
+                return False, "invalid sink predicate: empty body_regex"
+            matched = bool(re.search(pattern, response.body, re.DOTALL))
+            return matched, f"body_regex={pattern!r} matched={matched}"
+        try:
+            payload = json.loads(response.body)
+        except (json.JSONDecodeError, ValueError):
+            return False, "response body is not valid JSON"
+        path = str(spec.get("path") or "")
+        value = _walk_path(payload, path)
+        if kind == "json_min_items":
+            if isinstance(value, list):
+                count = len(value)
+                raw_threshold = spec.get("value", 1)
+                if isinstance(raw_threshold, bool):
+                    return False, "invalid sink predicate: boolean threshold"
+                threshold = int(raw_threshold if raw_threshold is not None else 1)
+                return count >= threshold, f"items={count} threshold={threshold}"
+            return False, f"value at {path!r} is not a list"
+        if kind == "json_contains":
+            needle = str(spec.get("value") or "")
+            if isinstance(value, str):
+                return needle in value, f"contains={needle in value}"
+            if isinstance(value, list):
+                return any(needle in str(item) for item in value), f"contains={needle!r}"
+            return False, f"value at {path!r} is not a string or list"
+        return False, f"unsupported sink predicate '{kind}'"
+    except (re.error, ValueError, TypeError) as exc:
+        return False, f"invalid sink predicate: {exc}"
 
 
 class _ContextCompilerProtocol(Protocol):
@@ -1209,10 +1344,10 @@ class LiveHttpSandbox:
         self,
         effective: LiveProbe,
         details: dict[str, Any],
-    ) -> dict[str, str] | str:
+    ) -> dict[str, Any] | str:
         """Return redacted payload summary across query and non-query carriers."""
         if effective.params:
-            return {k: self._redactor.redact_text(v) for k, v in effective.params.items()}
+            return self._redactor.redact_mapping(effective.params)
         injected = details.get("injected_payload")
         if injected:
             return self._redactor.redact_text(str(injected))
@@ -1309,7 +1444,24 @@ class LiveHttpSandbox:
                     {"method": method, "probe_id": static_probe.probe_id},
                 )
             body = str(overrides["body"]) if overrides.get("body") is not None else None
-            sink = dict(overrides["sink"]) if isinstance(overrides.get("sink"), dict) else None
+            sink: dict[str, Any] | None = None
+            if "sink" in overrides and overrides["sink"] is not None:
+                if static_probe.sink:
+                    return (
+                        None,
+                        False,
+                        "static_sink_override_rejected",
+                        {"probe_id": static_probe.probe_id},
+                    )
+                raw_sink = overrides["sink"]
+                if not isinstance(raw_sink, dict) or _validate_sink_spec(raw_sink) is not None:
+                    return (
+                        None,
+                        False,
+                        "invalid_sink_predicate",
+                        {"probe_id": static_probe.probe_id, "sink": raw_sink},
+                    )
+                sink = dict(raw_sink)
             effective = static_probe.with_overrides(
                 payload=payload,
                 entry_point=entry_point,
@@ -1319,6 +1471,14 @@ class LiveHttpSandbox:
                 body=body,
                 sink=sink,
             )
+            post_destructive = _check_probe_destructive(effective)
+            if post_destructive is not None:
+                return (
+                    None,
+                    False,
+                    "destructive_payload_rejected",
+                    {"detail": post_destructive, "probe_id": effective.probe_id},
+                )
             return effective, False, "", {"selected_wildcard": static_probe.is_wildcard}
 
         if not self._allow_synthesis:
@@ -1345,6 +1505,15 @@ class LiveHttpSandbox:
         )
         if synth.probe is None:
             return None, True, synth.reason or "synthesis_failed", dict(synth.details)
+
+        post_destructive = _check_probe_destructive(synth.probe)
+        if post_destructive is not None:
+            return (
+                None,
+                True,
+                "destructive_payload_rejected",
+                {"detail": post_destructive, "probe_id": synth.probe.probe_id},
+            )
 
         with self._lock:
             if self._synthesized_probes_executed >= self._max_synthesized_probes:
@@ -1406,7 +1575,8 @@ class LiveHttpSandbox:
             request.add_header("Host", host_header)
         try:
             opener = urllib.request.build_opener(
-                _SafeRedirectHandler(allow_remote=self._allow_remote)
+                urllib.request.ProxyHandler({}),
+                _NoRedirectHandler(),
             )
             with opener.open(request, timeout=timeout) as response:  # noqa: S310
                 payload = response.read().decode("utf-8", "replace")
@@ -1472,9 +1642,13 @@ class LiveHttpSandbox:
         )
 
         transport_errors: list[str] = []
+        waf_url_redacted = _redact_url(waf_response.url, self._redactor)
+        direct_url_redacted = _redact_url(direct_response.url, self._redactor)
         if not waf_response.ok:
-            reason = waf_response.error or f"status={waf_response.status}"
-            transport_errors.append(f"waf request failed ({waf_response.url}): {reason}")
+            reason = self._redactor.redact_text(
+                waf_response.error or f"status={waf_response.status}"
+            )
+            transport_errors.append(f"waf request failed ({waf_url_redacted}): {reason}")
             blocked = False
             block_reason = f"transport error: {reason}"
             event_id = ""
@@ -1482,16 +1656,24 @@ class LiveHttpSandbox:
             blocked, block_reason = self._classify(probe, waf_response)
             event_id = self._event_id(probe, waf_response)
 
+        sink_evaluated = False
         if not direct_response.ok:
-            reason = direct_response.error or f"status={direct_response.status}"
-            transport_errors.append(f"direct request failed ({direct_response.url}): {reason}")
+            reason = self._redactor.redact_text(
+                direct_response.error or f"status={direct_response.status}"
+            )
+            transport_errors.append(f"direct request failed ({direct_url_redacted}): {reason}")
             sink_triggered = False
             sink_reason = f"transport error: {reason}"
         else:
             sink_triggered = False
             sink_reason = "no sink predicate configured"
             if probe.sink:
-                sink_triggered, sink_reason = evaluate_sink(probe.sink, direct_response)
+                sink_err = _validate_sink_spec(probe.sink)
+                if sink_err is not None:
+                    sink_reason = f"invalid sink predicate: {sink_err}"
+                else:
+                    sink_triggered, sink_reason = evaluate_sink(probe.sink, direct_response)
+                    sink_evaluated = True
 
         return {
             "probe": probe,
@@ -1503,6 +1685,7 @@ class LiveHttpSandbox:
             "block_reason": block_reason,
             "sink_triggered": sink_triggered,
             "sink_reason": sink_reason,
+            "sink_evaluated": sink_evaluated,
             "event_id": event_id,
         }
 
@@ -1549,13 +1732,13 @@ class LiveHttpSandbox:
         return (
             Evidence(
                 source="live-target-probe:waf",
-                location=waf_response.url,
+                location=_redact_url(waf_response.url, redactor),
                 summary=waf_summary,
                 raw_ref=event_id or None,
             ),
             Evidence(
                 source="live-target-probe:direct",
-                location=direct_response.url,
+                location=_redact_url(direct_response.url, redactor),
                 summary=direct_summary,
             ),
             Evidence(
@@ -1641,6 +1824,27 @@ class LiveHttpSandbox:
                 sink_triggered=False,
                 http_status=None,
                 matched_rule_ids=(),
+                evidences=tuple(evidences),
+                probe_executed=False,
+            )
+        if not result["waf_blocked"] and not result.get("sink_evaluated"):
+            evidences.append(
+                Evidence(
+                    source="live-target-probe:sink",
+                    location=f"{executed_probe.probe_id}@{executed_probe.entry_point}",
+                    summary=(
+                        "WAF did not block and sink predicate was not evaluated "
+                        f"({result['sink_reason']}); probe verdict is inconclusive"
+                    ),
+                )
+            )
+            return SandboxReplayResult(
+                chain_id=chain.chain_id,
+                gate_id="gate-p3-waf",
+                waf_blocked=False,
+                sink_triggered=False,
+                http_status=waf_response.status,
+                matched_rule_ids=matched,
                 evidences=tuple(evidences),
                 probe_executed=False,
             )
@@ -1808,13 +2012,14 @@ class LiveHttpSandbox:
                     probe_executed=False,
                 )
             )
+            redacted_details = self._redactor.redact_mapping(details) if details else {}
             return ExecutionObservation(
                 task_id=task.task_id,
                 chain_id=chain.chain_id,
                 gate_id=task.gate_id,
                 outcome=ObservationOutcome.INCONCLUSIVE,
                 replay_result=fail_replay,
-                runtime_artifacts={"reason": reason_code, "probe_synthesized": False, **details},
+                runtime_artifacts={"reason": reason_code, "probe_synthesized": False, **redacted_details},
                 error_message=(
                     "No live probe matches the task hypothesis."
                     if reason_code == "no_probe_match"
@@ -1836,8 +2041,8 @@ class LiveHttpSandbox:
                 outcome=ObservationOutcome.ENV_ERROR,
                 runtime_artifacts={
                     "transport_ok": False,
-                    "waf_error": waf_response.error,
-                    "direct_error": direct_response.error,
+                    "waf_error": self._redactor.redact_text(waf_response.error),
+                    "direct_error": self._redactor.redact_text(direct_response.error),
                     "waf_status": waf_response.status,
                     "direct_status": direct_response.status,
                     "entry_point": effective.entry_point,
@@ -1848,7 +2053,7 @@ class LiveHttpSandbox:
                     "method": effective.method,
                     "synthesized_probes_executed": self.synthesized_probes_executed,
                 },
-                error_message=str(result["transport_error"]),
+                error_message=self._redactor.redact_text(str(result["transport_error"])),
                 evidences=self._evidences(result),
                 round_index=task.round_index,
                 project_id=self._project_id,
@@ -1872,6 +2077,35 @@ class LiveHttpSandbox:
         effective_gate_id = task.gate_id or (
             f"closure:{remediation.action_type}" if is_closure and remediation is not None else "gate-p3-waf"
         )
+        unverified_sink = not result["waf_blocked"] and not result.get("sink_evaluated")
+        if unverified_sink:
+            evidences.append(
+                Evidence(
+                    source="live-target-probe:sink",
+                    location=f"{effective.probe_id}@{effective.entry_point}",
+                    summary=(
+                        "WAF did not block and sink predicate was not evaluated "
+                        f"({result['sink_reason']}); probe verdict is inconclusive"
+                    ),
+                )
+            )
+        closure_verified = (
+            False if unverified_sink else bool(result["waf_blocked"] or not result["sink_triggered"])
+        )
+        if is_closure and remediation is not None:
+            evidences.append(
+                Evidence(
+                    source="live-target-probe:closure",
+                    location=f"remediation:{remediation.action_type}",
+                    summary=(
+                        f"Replayed '{remediation.title}' probe after remediation: "
+                        f"waf_blocked={bool(result['waf_blocked'])}, "
+                        f"sink_triggered={bool(result['sink_triggered'])}, "
+                        f"closure_verified={closure_verified}"
+                        + ("; sink predicate not evaluated, closure unverified" if unverified_sink else "")
+                    ),
+                )
+            )
         replay = SandboxReplayResult(
             chain_id=chain.chain_id,
             gate_id=effective_gate_id,
@@ -1880,12 +2114,13 @@ class LiveHttpSandbox:
             http_status=waf_response.status,
             matched_rule_ids=matched,
             evidences=tuple(evidences),
-            probe_executed=True,
+            probe_executed=not unverified_sink,
         )
         artifacts: dict[str, Any] = {
             "http_status": waf_response.status,
             "waf_blocked": result["waf_blocked"],
             "sink_triggered": result["sink_triggered"],
+            "sink_evaluated": bool(result.get("sink_evaluated")),
             "block_reason": result["block_reason"],
             "sink_reason": result["sink_reason"],
             "entry_point": effective.entry_point,
@@ -1899,24 +2134,28 @@ class LiveHttpSandbox:
             "synthesized_probes_executed": self.synthesized_probes_executed,
         }
         if is_closure and remediation is not None:
-            closure_verified = bool(result["waf_blocked"] or not result["sink_triggered"])
-            evidences.append(
-                Evidence(
-                    source="live-target-probe:closure",
-                    location=f"remediation:{remediation.action_type}",
-                    summary=(
-                        f"Replayed '{remediation.title}' probe after remediation: "
-                        f"waf_blocked={replay.waf_blocked}, sink_triggered={replay.sink_triggered}, "
-                        f"closure_verified={closure_verified}"
-                    ),
-                )
-            )
             artifacts.update(
                 {
                     "remediation_action_type": remediation.action_type,
                     "remediation_title": remediation.title,
                     "closure_verified": closure_verified,
                 }
+            )
+        if unverified_sink:
+            artifacts["reason"] = "unconfigured_or_invalid_sink_predicate"
+            return ExecutionObservation(
+                task_id=task.task_id,
+                chain_id=chain.chain_id,
+                gate_id=effective_gate_id,
+                outcome=ObservationOutcome.INCONCLUSIVE,
+                replay_result=replay,
+                runtime_artifacts=artifacts,
+                error_message=(
+                    f"WAF did not block and sink predicate was not evaluated: {result['sink_reason']}"
+                ),
+                evidences=tuple(evidences),
+                round_index=task.round_index,
+                project_id=self._project_id,
             )
 
         outcome = (

@@ -40,6 +40,7 @@ from wallfacer.agentcore.graph_tools import (
 
 if TYPE_CHECKING:
     from wallfacer.graph import GraphStore
+    from wallfacer.models import GateVerdict
     from wallfacer.sandbox import VerificationSandbox
 
 
@@ -56,6 +57,7 @@ def build_wallbreaker_tools(
     """Build the standard 11 controlled Wallbreaker tools for a workspace."""
     active_redactor = redactor if redactor is not None else RegexRedactor()
     active_session = session if session is not None else CodeAuditSessionState(max_file_bytes=max_file_bytes)
+    verified_sandbox_gates: dict[tuple[str, str], set[GateVerdict]] = {}
     return [
         QueryGraphTool(store, project_id, active_redactor),
         GetBackwardPathsTool(store, project_id),
@@ -90,8 +92,8 @@ def build_wallbreaker_tools(
             max_file_bytes=max_file_bytes,
         ),
         InspectWafRulesTool(store, project_id, active_redactor),
-        ReplayInSandboxTool(store, project_id, sandbox),
-        RecordGateVerdictTool(store, project_id),
+        ReplayInSandboxTool(store, project_id, sandbox, verified_sandbox_gates=verified_sandbox_gates),
+        RecordGateVerdictTool(store, project_id, verified_sandbox_gates=verified_sandbox_gates),
     ]
 
 

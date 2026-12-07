@@ -68,7 +68,7 @@ class RegexRedactor:
         ),
         (
             re.compile(
-                r"(?i)\b([a-z0-9_]*?(?:api[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|secret[_-]?key))(\s*[:=]\s*[\"']?)([^\s\"',;}{]+)"
+                r"(?i)\b([a-z0-9_]*?(?:api[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|secret[_-]?key))([\"']?\s*[:=]\s*[\"']?)([^\s\"',;}{]+)"
             ),
             r"\1\2[REDACTED_SECRET]",
         ),
@@ -90,9 +90,24 @@ class RegexRedactor:
         masked: dict[str, Any] = {}
         for key, val in data.items():
             redacted_val = self._redact_value(val)
-            if isinstance(redacted_val, str) and self._SENSITIVE_KEY_PATTERN.search(key):
-                if not redacted_val.startswith("[REDACTED_"):
-                    redacted_val = "[REDACTED_SECRET]"
+            if self._SENSITIVE_KEY_PATTERN.search(key):
+                if isinstance(redacted_val, str):
+                    if not redacted_val.startswith("[REDACTED_"):
+                        redacted_val = "[REDACTED_SECRET]"
+                elif isinstance(redacted_val, list):
+                    redacted_val = [
+                        "[REDACTED_SECRET]"
+                        if isinstance(item, str) and not item.startswith("[REDACTED_")
+                        else item
+                        for item in redacted_val
+                    ]
+                elif isinstance(redacted_val, tuple):
+                    redacted_val = tuple(
+                        "[REDACTED_SECRET]"
+                        if isinstance(item, str) and not item.startswith("[REDACTED_")
+                        else item
+                        for item in redacted_val
+                    )
             masked[key] = redacted_val
         return masked
 
