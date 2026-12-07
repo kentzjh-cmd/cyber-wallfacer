@@ -26,7 +26,14 @@ from wallfacer.models import (
     SecurityEdge,
     SecurityNode,
 )
-from wallfacer.sandbox import LiveHttpSandbox, LiveProbe, LiveProbeProfile, LocalRuleSandbox
+from wallfacer.sandbox import (
+    LiveHttpSandbox,
+    LiveProbe,
+    LiveProbeProfile,
+    LocalRuleSandbox,
+    TwinSandbox,
+    validate_twin_contract,
+)
 
 
 @dataclass
@@ -215,38 +222,55 @@ def _evaluate_case(
     chains = WallbreakerDeductionEngine().deduce_all_sinks(store, project_id=project_id)
 
     sandbox_mode = str(case.get("sandbox_mode") or "local_rule")
-    sandbox: LocalRuleSandbox | LiveHttpSandbox
+    sandbox: LocalRuleSandbox | LiveHttpSandbox | TwinSandbox
     if sandbox_mode == "live_http":
         sandbox = _build_live_sandbox(
             store, project_id, stub_server, dict(case.get("live_http_spec") or {})
         )
+    elif sandbox_mode == "twin":
+        twin_spec = dict(case.get("twin_spec") or {})
+        contract = validate_twin_contract(dict(twin_spec.get("contract") or {}))
+        auth_headers = {
+            str(k): str(v) for k, v in dict(twin_spec.get("auth_headers") or {}).items()
+        }
+        sandbox = TwinSandbox(
+            store,
+            project_id=project_id,
+            contract=contract,
+            allow_synthesis=bool(twin_spec.get("allow_synthesis", True)),
+            auth_headers=auth_headers,
+        )
     else:
         sandbox = LocalRuleSandbox(store, project_id=project_id)
 
-    if chains:
-        collab = AsyncCollaborationCoordinator(
-            store=store,
-            project_id=project_id,
-            sandbox=sandbox,
-            llm_client=None,
-        ).run_sync(initial_chains=chains)
-        final_chains: tuple[AttackChain, ...] = collab.chains
-        probes_sent = collab.telemetry.probes_sent
-        waf_triggered = collab.telemetry.waf_triggered
-        wasted_probes = collab.telemetry.wasted_probes
-        unexecuted_probes = collab.telemetry.unexecuted_probes
-        prompt_tokens = collab.telemetry.prompt_tokens
-        completion_tokens = collab.telemetry.completion_tokens
-        total_tokens = collab.telemetry.total_tokens
-    else:
-        final_chains = ()
-        probes_sent = 0
-        waf_triggered = 0
-        wasted_probes = 0
-        unexecuted_probes = 0
-        prompt_tokens = 0
-        completion_tokens = 0
-        total_tokens = 0
+    try:
+        if chains:
+            collab = AsyncCollaborationCoordinator(
+                store=store,
+                project_id=project_id,
+                sandbox=sandbox,
+                llm_client=None,
+            ).run_sync(initial_chains=chains)
+            final_chains: tuple[AttackChain, ...] = collab.chains
+            probes_sent = collab.telemetry.probes_sent
+            waf_triggered = collab.telemetry.waf_triggered
+            wasted_probes = collab.telemetry.wasted_probes
+            unexecuted_probes = collab.telemetry.unexecuted_probes
+            prompt_tokens = collab.telemetry.prompt_tokens
+            completion_tokens = collab.telemetry.completion_tokens
+            total_tokens = collab.telemetry.total_tokens
+        else:
+            final_chains = ()
+            probes_sent = 0
+            waf_triggered = 0
+            wasted_probes = 0
+            unexecuted_probes = 0
+            prompt_tokens = 0
+            completion_tokens = 0
+            total_tokens = 0
+    finally:
+        if isinstance(sandbox, TwinSandbox):
+            sandbox.close()
 
     elapsed_ms = round((time.perf_counter() - started_at) * 1000.0, 2)
 

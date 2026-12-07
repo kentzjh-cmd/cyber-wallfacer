@@ -1080,7 +1080,21 @@ class ThreatStrategistAgent:
             if obs.chain_id not in verification_contexts:
                 ctx = self.blackboard.get_verification_context(obs.chain_id)
                 if ctx is not None:
-                    verification_contexts[obs.chain_id] = ctx.to_prompt_dict()
+                    verification_contexts[obs.chain_id] = ctx.to_prompt_dict(
+                        max_waf_rules=6,
+                        max_operator_chars=96,
+                        max_source_nodes=12,
+                    )
+            compact_evidences = [
+                {
+                    "source": e.source,
+                    "location": e.location[:160],
+                    "summary": (
+                        e.summary[:277] + "..." if len(e.summary) > 280 else e.summary
+                    ),
+                }
+                for e in obs.evidences[:8]
+            ]
             serialized_obs.append(
                 {
                     "task_id": obs.task_id,
@@ -1092,12 +1106,9 @@ class ThreatStrategistAgent:
                     ),
                     "outcome": obs.outcome.value,
                     "runtime_artifacts": dict(obs.runtime_artifacts),
-                    "error_message": obs.error_message,
+                    "error_message": obs.error_message[:280],
                     "chain_status": chain.status.value if chain else None,
-                    "evidences": [
-                        {"source": e.source, "location": e.location, "summary": e.summary}
-                        for e in obs.evidences
-                    ],
+                    "evidences": compact_evidences,
                 }
             )
         payload = {

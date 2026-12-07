@@ -102,12 +102,14 @@ class AgentHarness:
         redactor: Redactor | None = None,
         budget: AgentBudget | None = None,
         max_consecutive_tool_errors: int = 3,
+        max_tool_result_chars: int = 8000,
     ) -> None:
         self.llm_client = llm_client
         self._tools: dict[str, AgentTool] = {tool.name: tool for tool in tools}
         self.redactor: Redactor = redactor if redactor is not None else RegexRedactor()
         self.budget: AgentBudget = budget if budget is not None else AgentBudget()
         self.max_consecutive_tool_errors = max(1, max_consecutive_tool_errors)
+        self.max_tool_result_chars = max(512, max_tool_result_chars)
 
     def run(self, system_prompt: str, user_prompt: str) -> AgentRunResult:
         """Execute multi-turn tool calling within ``self.budget`` and return audit records."""
@@ -219,9 +221,10 @@ class AgentHarness:
                     )
                 )
                 tool_content = json.dumps(redacted_output, ensure_ascii=False)
-                if len(tool_content) > 16000:
+                if len(tool_content) > self.max_tool_result_chars:
+                    keep = max(128, self.max_tool_result_chars - 60)
                     tool_content = (
-                        tool_content[:15940] + "... [truncated for token budget]"
+                        tool_content[:keep] + "... [truncated for token budget]"
                     )
                 messages.append(
                     {

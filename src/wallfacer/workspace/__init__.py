@@ -52,12 +52,20 @@ class WorkspaceManager(Protocol):
 from wallfacer.workspace.discovery import discover_workspace  # noqa: E402
 from wallfacer.workspace.manager import LocalWorkspaceManager, load_env_local  # noqa: E402
 from wallfacer.workspace.runs import save_run_audit  # noqa: E402
+from wallfacer.workspace.schema import (  # noqa: E402
+    ManifestValidationIssue,
+    ManifestValidationResult,
+    validate_workspace_manifest,
+)
 
 __all__ = [
     "LocalWorkspaceManager",
+    "ManifestValidationIssue",
+    "ManifestValidationResult",
     "WorkspaceManager",
     "WorkspaceStatus",
     "discover_workspace",
     "load_env_local",
     "save_run_audit",
+    "validate_workspace_manifest",
 ]

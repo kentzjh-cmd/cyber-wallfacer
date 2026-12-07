@@ -51,8 +51,24 @@ from wallfacer.sandbox.live import (  # noqa: E402
     synthesize_live_probe,
 )
 from wallfacer.sandbox.local import LocalRuleSandbox, generate_sandbox_compose  # noqa: E402
+from wallfacer.sandbox.twin import (  # noqa: E402
+    CompiledWafRule,
+    TwinAuthRequirement,
+    TwinContract,
+    TwinContractError,
+    TwinHttpServer,
+    TwinRewrite,
+    TwinRoute,
+    TwinSandbox,
+    TwinSinkSpec,
+    WafRuleShim,
+    contract_from_probe_profile,
+    load_twin_contract,
+    validate_twin_contract,
+)
 
 __all__ = [
+    "CompiledWafRule",
     "EdrAlertObservation",
     "EdrAlertRecord",
     "EdrObserver",
@@ -63,11 +79,23 @@ __all__ = [
     "MockEdrControlPlane",
     "ProbeSynthesisResult",
     "SAFE_SYNTHESIS_METHODS",
+    "TwinAuthRequirement",
+    "TwinContract",
+    "TwinContractError",
+    "TwinHttpServer",
+    "TwinRewrite",
+    "TwinRoute",
+    "TwinSandbox",
+    "TwinSinkSpec",
     "VerificationSandbox",
+    "WafRuleShim",
     "build_workspace_sandbox",
+    "contract_from_probe_profile",
     "generate_sandbox_compose",
     "is_destructive_payload",
     "load_probe_profile",
+    "load_twin_contract",
     "resolve_sandbox_backend",
     "synthesize_live_probe",
+    "validate_twin_contract",
 ]

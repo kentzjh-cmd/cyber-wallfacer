@@ -18,7 +18,35 @@ from wallfacer.sandbox.live import (
     validate_target_url,
 )
 from wallfacer.sandbox.local import LocalRuleSandbox
+from wallfacer.sandbox.twin import TwinSandbox, load_twin_contract
 from wallfacer.workspace import load_env_local
+
+
+def _resolve_auth_headers(
+    workspace: WorkspaceConfig,
+    options: dict[str, object],
+) -> dict[str, str]:
+    """Resolve secret-safe sandbox auth headers from env var names only.
+
+    ``verification.options.auth_headers_env`` maps HTTP header names to
+    environment variable names (e.g. ``{"Authorization": "WALLFACER_TARGET_AUTH"}``).
+    Plaintext credentials are never stored in ``wallfacer.yaml``; values are
+    resolved at runtime from ``os.environ`` or workspace ``.env.local``.
+    """
+    raw_map = options.get("auth_headers_env")
+    if not isinstance(raw_map, dict):
+        return {}
+    env_local = load_env_local(workspace.root_dir) if workspace.root_dir else {}
+    resolved: dict[str, str] = {}
+    for header_name, env_key in raw_map.items():
+        h = str(header_name or "").strip()
+        key = str(env_key or "").strip()
+        if not h or not key:
+            continue
+        val = str(os.environ.get(key) or env_local.get(key) or "").strip()
+        if val:
+            resolved[h] = val
+    return resolved
 
 
 def _build_edr_observer(
@@ -68,6 +96,8 @@ def resolve_sandbox_backend(sandbox: object | None) -> str:
         return class_attr.strip()
     if isinstance(sandbox, LiveHttpSandbox):
         return "live"
+    if isinstance(sandbox, TwinSandbox):
+        return "twin"
     if isinstance(sandbox, LocalRuleSandbox):
         return "rule"
     return ""
@@ -79,7 +109,7 @@ def build_workspace_sandbox(
     sandbox_kind: str | None = None,
     *,
     allow_synthesis: bool | None = None,
-) -> LocalRuleSandbox | LiveHttpSandbox:
+) -> LocalRuleSandbox | LiveHttpSandbox | TwinSandbox:
     """Instantiate the verification sandbox declared by ``workspace``.
 
     ``verification.sandbox == 'live'`` selects ``LiveHttpSandbox`` using the
@@ -145,6 +175,7 @@ def build_workspace_sandbox(
                 ),
             )
         edr_observer = _build_edr_observer(workspace, options, allow_remote=allow_remote)
+        auth_headers = _resolve_auth_headers(workspace, options)
         return LiveHttpSandbox(
             store,
             project_id=workspace.project_id,
@@ -153,6 +184,46 @@ def build_workspace_sandbox(
             allow_synthesis=eff_allow_synthesis,
             max_synthesized_probes=max_synthesized_probes,
             edr_observer=edr_observer,
+            auth_headers=auth_headers,
+        )
+
+    if kind == "twin":
+        options = getattr(verification, "options", None) or {}
+        eff_allow_synthesis = (
+            bool(allow_synthesis)
+            if allow_synthesis is not None
+            else bool(options.get("allow_synthesis", True))
+        )
+        max_synthesized_probes = (
+            int(options["max_synthesized_probes"])
+            if "max_synthesized_probes" in options and options["max_synthesized_probes"] is not None
+            else None
+        )
+        contract_rel = str(options.get("twin_contract") or "").strip()
+        contract = None
+        if contract_rel:
+            contract_path = Path(contract_rel)
+            if not contract_path.is_absolute():
+                contract_path = Path(workspace.root_dir) / contract_rel
+            contract = load_twin_contract(contract_path)
+        profile_rel = str(getattr(verification, "probe_profile", "") or "").strip()
+        twin_profile: LiveProbeProfile | None = None
+        if profile_rel:
+            profile_path = Path(profile_rel)
+            if not profile_path.is_absolute():
+                profile_path = Path(workspace.root_dir) / profile_rel
+            if not profile_path.is_file():
+                raise FileNotFoundError(f"Probe profile not found: {profile_path}")
+            twin_profile = load_probe_profile(profile_path, allow_remote=True)
+        auth_headers = _resolve_auth_headers(workspace, options)
+        return TwinSandbox(
+            store,
+            project_id=workspace.project_id,
+            contract=contract,
+            profile=twin_profile,
+            allow_synthesis=eff_allow_synthesis,
+            max_synthesized_probes=max_synthesized_probes,
+            auth_headers=auth_headers,
         )
 
     if kind in ("", "local_rule"):

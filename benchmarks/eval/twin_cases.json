@@ -1,0 +1,235 @@
+{
+  "suite_id": "wallfacer-twin-eval-v1",
+  "description": "Zero-Docker L1 TwinSandbox evaluation suite (S1-5): probe synthesis, WAF rule-snapshot enforcement, path rewrite, and authenticated endpoint handling.",
+  "cases": [
+    {
+      "case_id": "twin-sqli-synth-bypass",
+      "category": "twin_synthesis",
+      "sandbox_mode": "twin",
+      "nodes": [
+        {
+          "node_id": "ep-search",
+          "node_type": "code_endpoint",
+          "layer": "code",
+          "name": "GET /api/search",
+          "attributes": {"path": "/api/search", "methods": ["GET"], "params": ["q"], "service": "shop"}
+        },
+        {
+          "node_id": "sink-sqli",
+          "node_type": "code_sink",
+          "layer": "code",
+          "name": "sqlite.exec",
+          "attributes": {"vuln_type": "SQLi", "service": "shop"}
+        },
+        {
+          "node_id": "net-pub",
+          "node_type": "network_entry",
+          "layer": "cloud",
+          "name": "0.0.0.0/0",
+          "attributes": {"cidr": "0.0.0.0/0", "public_exposed": true, "service": "shop"}
+        },
+        {
+          "node_id": "waf-pol",
+          "node_type": "waf_policy",
+          "layer": "waf",
+          "name": "shop-waf",
+          "attributes": {"mode": "block", "service": "shop"}
+        },
+        {
+          "node_id": "rule-sqli",
+          "node_type": "waf_rule",
+          "layer": "waf",
+          "name": "CRS-942100",
+          "attributes": {"rule_id": "942100", "tags": ["attack-sqli"], "action": "deny", "pattern": "never_matches_anything"}
+        }
+      ],
+      "edges": [
+        {"source_id": "ep-search", "target_id": "sink-sqli", "relation": "CALLS"},
+        {"source_id": "net-pub", "target_id": "ep-search", "relation": "EXPOSES"},
+        {"source_id": "ep-search", "target_id": "waf-pol", "relation": "PROTECTED_BY"},
+        {"source_id": "waf-pol", "target_id": "rule-sqli", "relation": "HAS_RULE"}
+      ],
+      "twin_spec": {
+        "allow_synthesis": true,
+        "contract": {
+          "contract_id": "twin-sqli-open",
+          "waf_mode": "detect_only",
+          "routes": [
+            {
+              "path": "/api/search",
+              "methods": ["GET"],
+              "param_carrier": "query",
+              "param_name": "q",
+              "sink": {
+                "type": "body_regex",
+                "trigger_pattern": "or",
+                "canary_status": 500,
+                "canary_body": "SQLITE_ERROR: syntax error near OR"
+              }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "is_positive": true,
+        "expected_status": "exploitable",
+        "expected_gate_id": "gate-p3-waf",
+        "expected_gate_verdict": "bypassed"
+      }
+    },
+    {
+      "case_id": "twin-sqli-waf-blocked",
+      "category": "twin_waf_block",
+      "sandbox_mode": "twin",
+      "nodes": [
+        {
+          "node_id": "ep-search",
+          "node_type": "code_endpoint",
+          "layer": "code",
+          "name": "GET /api/search",
+          "attributes": {"path": "/api/search", "methods": ["GET"], "params": ["q"], "service": "shop"}
+        },
+        {
+          "node_id": "sink-sqli",
+          "node_type": "code_sink",
+          "layer": "code",
+          "name": "sqlite.exec",
+          "attributes": {"vuln_type": "SQLi", "service": "shop"}
+        },
+        {
+          "node_id": "net-pub",
+          "node_type": "network_entry",
+          "layer": "cloud",
+          "name": "0.0.0.0/0",
+          "attributes": {"cidr": "0.0.0.0/0", "public_exposed": true, "service": "shop"}
+        },
+        {
+          "node_id": "waf-pol",
+          "node_type": "waf_policy",
+          "layer": "waf",
+          "name": "shop-waf",
+          "attributes": {"mode": "block", "service": "shop"}
+        },
+        {
+          "node_id": "rule-sqli",
+          "node_type": "waf_rule",
+          "layer": "waf",
+          "name": "CRS-942100",
+          "attributes": {"rule_id": "942100", "tags": ["attack-sqli"], "action": "deny", "pattern": "(?:'|\\bor\\b|union|select)"}
+        }
+      ],
+      "edges": [
+        {"source_id": "ep-search", "target_id": "sink-sqli", "relation": "CALLS"},
+        {"source_id": "net-pub", "target_id": "ep-search", "relation": "EXPOSES"},
+        {"source_id": "ep-search", "target_id": "waf-pol", "relation": "PROTECTED_BY"},
+        {"source_id": "waf-pol", "target_id": "rule-sqli", "relation": "HAS_RULE"}
+      ],
+      "twin_spec": {
+        "allow_synthesis": true,
+        "contract": {
+          "contract_id": "twin-sqli-blocked",
+          "waf_mode": "block",
+          "routes": [
+            {
+              "path": "/api/search",
+              "methods": ["GET"],
+              "param_carrier": "query",
+              "param_name": "q",
+              "sink": {
+                "type": "body_regex",
+                "trigger_pattern": "or",
+                "canary_status": 500,
+                "canary_body": "SQLITE_ERROR: syntax error"
+              }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "is_positive": false,
+        "expected_status": "mitigated",
+        "expected_gate_id": "gate-p3-waf",
+        "expected_gate_verdict": "blocked",
+        "min_waf_triggered": 1
+      }
+    },
+    {
+      "case_id": "twin-auth-gated-unauthenticated",
+      "category": "twin_auth",
+      "sandbox_mode": "twin",
+      "nodes": [
+        {
+          "node_id": "ep-admin",
+          "node_type": "code_endpoint",
+          "layer": "code",
+          "name": "GET /admin/export",
+          "attributes": {"path": "/admin/export", "methods": ["GET"], "params": ["q"], "service": "shop"}
+        },
+        {
+          "node_id": "sink-sqli",
+          "node_type": "code_sink",
+          "layer": "code",
+          "name": "sqlite.exec",
+          "attributes": {"vuln_type": "SQLi", "service": "shop"}
+        },
+        {
+          "node_id": "net-pub",
+          "node_type": "network_entry",
+          "layer": "cloud",
+          "name": "0.0.0.0/0",
+          "attributes": {"cidr": "0.0.0.0/0", "public_exposed": true, "service": "shop"}
+        },
+        {
+          "node_id": "waf-pol",
+          "node_type": "waf_policy",
+          "layer": "waf",
+          "name": "shop-waf",
+          "attributes": {"mode": "block", "service": "shop"}
+        },
+        {
+          "node_id": "rule-sqli",
+          "node_type": "waf_rule",
+          "layer": "waf",
+          "name": "CRS-942100",
+          "attributes": {"rule_id": "942100", "tags": ["attack-sqli"], "action": "deny", "pattern": "never_matches"}
+        }
+      ],
+      "edges": [
+        {"source_id": "ep-admin", "target_id": "sink-sqli", "relation": "CALLS"},
+        {"source_id": "net-pub", "target_id": "ep-admin", "relation": "EXPOSES"},
+        {"source_id": "ep-admin", "target_id": "waf-pol", "relation": "PROTECTED_BY"},
+        {"source_id": "waf-pol", "target_id": "rule-sqli", "relation": "HAS_RULE"}
+      ],
+      "twin_spec": {
+        "allow_synthesis": true,
+        "contract": {
+          "contract_id": "twin-auth-gated",
+          "waf_mode": "block",
+          "routes": [
+            {
+              "path": "/admin/export",
+              "methods": ["GET"],
+              "param_carrier": "query",
+              "param_name": "q",
+              "auth": {
+                "scheme": "bearer",
+                "expected_value": "valid-token",
+                "reject_status": 401
+              },
+              "sink": {
+                "type": "body_regex",
+                "trigger_pattern": "or",
+                "canary_status": 500,
+                "canary_body": "SQLITE_ERROR"
+              }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "is_positive": false,
+        "expected_status": "needs_sandbox_check"
+      }
+    }
+  ]
+}
