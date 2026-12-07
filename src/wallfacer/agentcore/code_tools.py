@@ -228,6 +228,15 @@ def display_path(candidate: Path, matched_root: Path) -> str:
     return canonical_path(matched_root.name, rel)
 
 
+def _line_ranges_overlap(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
+    """Return True when two source line ranges intersect; 0 means "unknown"."""
+    if a_start <= 0 or b_start <= 0:
+        return False
+    a_end = max(a_end, a_start)
+    b_end = max(b_end, b_start)
+    return a_start <= b_end and b_start <= a_end
+
+
 def _paths_match(a: str, b: str) -> bool:
     """Return whether two file references denote the same canonical coordinate."""
     return files_match(a, b)
@@ -1077,7 +1086,10 @@ class RecordCodeFindingTool:
             or (ep_node.attributes.get("service", "") if ep_node is not None else "")
         )
 
-        # Deduplicate against any existing SARIF/AST CODE_SINK on the same file + start_line
+        # Deduplicate against any existing SARIF/AST CODE_SINK whose line range
+        # overlaps the audited finding on the same file: an agent finding that
+        # re-reports a known sink (with a wider or narrower range) must reuse the
+        # existing sink node instead of creating a duplicate chain.
         requested_sink_id = str(args.get("sink_id") or "").strip() or None
         existing_same_loc = next(
             (
@@ -1085,7 +1097,12 @@ class RecordCodeFindingTool:
                 for n in self._store.list_nodes(project_id=self._project_id)
                 if n.node_type == NodeType.CODE_SINK
                 and _paths_match(str(n.attributes.get("file", "")), rel_path)
-                and int(n.attributes.get("line") or 0) == start_line
+                and _line_ranges_overlap(
+                    int(n.attributes.get("line") or 0),
+                    int(n.attributes.get("end_line") or 0) or int(n.attributes.get("line") or 0),
+                    start_line,
+                    end_line,
+                )
             ),
             None,
         )
