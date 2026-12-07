@@ -214,19 +214,25 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 only_exploitable=True,
                 raise_if_missing=bool(args.chain),
             )
-        elif args.command == "run" and not use_unified_stage3:
+        elif args.command == "run":
+            # Deterministic verification/closure always runs for `run --verify/--close`,
+            # including LLM and collaboration modes: the collaboration phase only
+            # contributes gate evidence, while this stage guarantees that every
+            # unverified gate is replayed with the chain's canonical exploit
+            # payload and that closure is proven inside the sandbox.
             if args.verify or args.close:
                 run_sandbox = _build_sandbox(store, ws, args.sandbox)
-                service.verify_chains(
+                chains, _ = service.verify_chains(
                     ws,
                     store,
                     chains,
                     sandbox=run_sandbox,
                     skip_mitigated=False,
                     skip_sandbox_confirmed=True,
+                    include_closed=True,
                 )
                 if args.close:
-                    service.close_chains(
+                    chains, _ = service.close_chains(
                         ws,
                         store,
                         chains,
