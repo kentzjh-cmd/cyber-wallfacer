@@ -1,88 +1,54 @@
 {
   "network_entries": [
     {
-      "node_id": "net-lab-host",
+      "node_id": "net-lab-loopback",
       "name": "Lab host loopback and docker bridges",
       "public_exposed": false,
       "isolated": true,
       "cidr": "127.0.0.0/8"
     },
     {
-      "node_id": "net-lab-vm",
-      "name": "KVM target subnet (QEMU user-mode NAT)",
-      "public_exposed": false,
-      "isolated": true,
-      "cidr": "192.168.56.0/24"
-    },
-    {
       "node_id": "net-lab-shared",
-      "name": "Docker lab bridge (SafeLine <-> target containers)",
+      "name": "Docker lab-shared bridge (WAF proxy <-> target)",
       "public_exposed": false,
       "isolated": true,
-      "cidr": "172.28.0.0/16"
+      "cidr": "172.21.0.0/16"
     }
   ],
   "ingress_routes": [
     {
-      "node_id": "ingress-safeline-juice",
-      "name": "SafeLine CE ingress for juice.lab.local",
+      "node_id": "ingress-waf-juice",
+      "name": "CRS WAF ingress for juice.lab.local",
       "path_prefix": "/",
       "service": "juice-shop",
-      "waf_policy_id": "waf-safeline-1"
-    },
-    {
-      "node_id": "ingress-safeline-dvwa",
-      "name": "SafeLine CE ingress for dvwa.lab.local",
-      "path_prefix": "/",
-      "service": "dvwa",
-      "waf_policy_id": "waf-safeline-2"
+      "waf_policy_id": "waf-crs-942-sql",
+      "upstream_targets": [
+        "http://wallfacer-target:3000"
+      ]
     }
   ],
   "containers": [
     {
-      "node_id": "ctr-safeline-tengine",
-      "name": "safeline-tengine",
-      "service": "waf",
-      "image": "chaitin/safeline-tengine:latest",
+      "node_id": "ctr-wallfacer-waf",
+      "name": "wallfacer-waf",
+      "service": "juice-shop",
+      "image": "owasp/modsecurity-crs:nginx",
       "egress_open": true,
       "readonly_rootfs": false,
-      "privileged": false
+      "privileged": false,
+      "network_scope": "lab"
     },
     {
-      "node_id": "ctr-safeline-detector",
-      "name": "safeline-detector",
-      "service": "waf",
-      "image": "chaitin/safeline-detector:latest",
-      "egress_open": false,
-      "readonly_rootfs": false,
-      "privileged": false
-    },
-    {
-      "node_id": "ctr-wazuh-manager",
-      "name": "wallfacer-wazuh-manager",
-      "service": "edr",
-      "image": "wazuh/wazuh-manager:4.14.11",
+      "node_id": "ctr-wallfacer-target",
+      "name": "wallfacer-target",
+      "service": "juice-shop",
+      "image": "wallfacer-target-agent:4.14.11",
+      "hostname": "wallfacer-target.lab.local",
+      "ip": "172.21.0.3",
       "egress_open": true,
       "readonly_rootfs": false,
-      "privileged": false
-    },
-    {
-      "node_id": "ctr-wazuh-indexer",
-      "name": "wallfacer-wazuh-indexer",
-      "service": "edr",
-      "image": "wazuh/wazuh-indexer:4.14.11",
-      "egress_open": false,
-      "readonly_rootfs": false,
-      "privileged": false
-    },
-    {
-      "node_id": "ctr-neo4j",
-      "name": "wallfacer-neo4j",
-      "service": "graph",
-      "image": "neo4j:5.26.2",
-      "egress_open": false,
-      "readonly_rootfs": false,
-      "privileged": false
+      "privileged": false,
+      "network_scope": "lab"
     }
   ],
   "hosts": [
@@ -90,9 +56,10 @@
       "node_id": "host-wallfacer-target",
       "name": "wallfacer-target (container target)",
       "os": "Ubuntu 24.04 LTS",
-      "ip": "172.28.0.2",
+      "ip": "172.21.0.3",
       "public_exposed": false,
-      "isolated": true
+      "isolated": true,
+      "network_scope": "lab"
     }
   ],
   "crown_jewels": [
@@ -101,33 +68,28 @@
       "name": "Juice Shop SQLite database (users, orders, product catalogue)",
       "resource_type": "database",
       "service": "juice-shop",
-      "criticality": "high"
+      "criticality": "high",
+      "network_scope": "lab"
     }
   ],
   "edges": [
     {
-      "source_id": "net-lab-host",
-      "target_id": "waf-safeline-1",
+      "source_id": "net-lab-loopback",
+      "target_id": "waf-crs-942-sql",
       "relation": "EXPOSES",
-      "note": "SafeLine tengine listens on 127.0.0.1:8080 and serves juice.lab.local"
+      "summary": "The CRS proxy publishes 127.0.0.1:8080 for the juice.lab.local host header and fronts the WAF policy of this ingress"
     },
     {
-      "source_id": "net-lab-host",
-      "target_id": "waf-safeline-2",
-      "relation": "EXPOSES",
-      "note": "SafeLine tengine listens on 127.0.0.1:8080 and serves dvwa.lab.local"
-    },
-    {
-      "source_id": "ingress-safeline-juice",
-      "target_id": "host-wallfacer-target",
+      "source_id": "net-lab-shared",
+      "target_id": "ctr-wallfacer-target",
       "relation": "ALLOWS_TRAFFIC",
-      "note": "SafeLine upstream http://172.28.0.1:18080 is hostfwd to the container target 172.28.0.2:3000"
+      "summary": "Both the WAF proxy and the target container share the isolated lab-shared bridge"
     },
     {
-      "source_id": "host-wallfacer-target",
+      "source_id": "ctr-wallfacer-target",
       "target_id": "juice-shop-db",
       "relation": "CAN_ACCESS",
-      "note": "The Juice Shop SQLite database (data/juice.db) is stored on the target host and is the store the injected query reads"
+      "summary": "The Juice Shop SQLite database lives in the target container and is the store the injected query reads"
     }
   ]
 }

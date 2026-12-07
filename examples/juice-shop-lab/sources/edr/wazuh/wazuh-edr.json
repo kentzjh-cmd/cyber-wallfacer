@@ -17,16 +17,16 @@
   ],
   "agents": [
     {
-      "agent_id": "wazuh-agent-001",
-      "name": "wallfacer-target",
+      "agent_id": "wazuh-agent-004",
+      "name": "wallfacer-target.lab.local",
       "agent_status": "online",
-      "host": "172.28.0.2",
+      "host": "172.21.0.3",
       "service": "default",
       "cluster": "node01",
       "version": "Wazuh v4.14.11",
       "policy_id": "edr-wazuh-default",
       "policy_mode": "block",
-      "wazuh_agent_id": "001",
+      "wazuh_agent_id": "004",
       "wazuh_status": "active",
       "wazuh_status_code": 0,
       "covered_tactics": [
@@ -37,7 +37,7 @@
         "privilege_escalation"
       ],
       "active_response_enforcing": true,
-      "last_keep_alive": "2026-12-02T03:35:03+00:00",
+      "last_keep_alive": "2026-12-07T03:14:49+00:00",
       "enabled_rule_count": 500
     }
   ]

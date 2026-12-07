@@ -1,6 +1,6 @@
 {
   "profile_id": "juice-shop-lab",
-  "description": "OWASP Juice Shop behind SafeLine CE. The WAF entry and the direct target are probed with the same payload so the deduction engine can tell a blocked request from a reachable sink.",
+  "description": "OWASP Juice Shop behind SafeLine CE (L3 live lab archive). The WAF entry and the direct target are probed with the same payload so the deduction engine can tell a blocked request from a reachable sink. This profile targets the SafeLine tengine entry, which only exists on a host that actually runs SafeLine CE; the container lab in this workspace uses probes/juice-shop-crs.probes.json instead. The payloads, the sink predicates and the verdict semantics are identical, so both backends stay comparable.",
   "timeout": 15,
   "waf": {
     "base_url": "http://127.0.0.1:8080",

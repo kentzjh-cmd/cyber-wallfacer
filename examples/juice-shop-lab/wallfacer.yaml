@@ -1,8 +1,8 @@
 project_id: juice-shop-lab
-name: Juice Shop Lab (KVM target + SafeLine CE + Wazuh)
+name: Juice Shop Lab (container target + CRS WAF + Wazuh EDR + Neo4j)
 repo_paths:
 - repos/juice-shop
-crown_jewel_ids:
+crown_jewels:
 - juice-shop-db
 sources:
 - source_id: src-code
@@ -16,16 +16,15 @@ sources:
     service: juice-shop
 - source_id: src-waf
   layer: waf
-  provider: safeline
-  mode: online_readonly
-  location: sources/waf/safeline
-  secret_env_keys:
-  - SAFELINE_PASSWORD
+  provider: coraza
+  mode: offline_snapshot
+  location: sources/waf/crs
+  secret_env_keys: []
   status: synced
   options:
-    api_base_url: https://127.0.0.1:9444
-    username: admin
     service: juice-shop
+    scope_path: /
+    policy_id: waf-crs-942-sql
 - source_id: src-edr
   layer: edr
   provider: wazuh
@@ -42,51 +41,52 @@ sources:
   layer: host
   provider: trivy
   mode: offline_snapshot
-  location: sources/baseline/trivy_target.json
+  location: sources/baseline
   secret_env_keys: []
   status: synced
   options:
-    host: wallfacer-target
+    host: wallfacer-target.lab.local
     service: juice-shop
-    network_scope: lab-vm
+    network_scope: lab
 - source_id: src-cloud
   layer: cloud
   provider: json
   mode: offline_snapshot
-  location: sources/cloud/lab-topology.json
+  location: sources/cloud
   secret_env_keys: []
   status: synced
   options:
     network_scope: lab
-    crown_jewel_ids:
+    crown_jewels:
     - juice-shop-db
 verification:
   sandbox: live
-  probe_profile: probes/juice-shop.probes.json
+  probe_profile: probes/juice-shop-crs.probes.json
   options: {}
   environment:
-    template: templates/juice-shop-container.yaml
-    file: ''
-    overrides:
-      spec.network.subnet: 172.28.0.0/16
-      spec.network.gateway: 172.28.0.1
-      components.wazuh.env.LAB_NETWORK_GATEWAY: 172.28.0.1
+    template: ''
+    file: environment.yaml
+    overrides: {}
     state_dir: ''
 deployment_bindings:
 - binding_id: bind-juice-shop
   service: juice-shop
   repo_path: repos/juice-shop
   network_scope: lab
-  deployment_kind: kvm-vm
+  deployment_kind: container
   ingress_ids:
-  - ingress-safeline-juice
+  - ingress-waf-juice
   proxy_host: juice.lab.local
-  container_ids: []
+  container_ids:
+  - wallfacer-target
   host_ids:
   - host-wallfacer-target
-  image: ubuntu-24.04-cloudimg
+  image: wallfacer-target-agent:4.14.11
   cluster: lab
   namespace: juice-shop-lab
   iam_role_id: ''
-  notes: Source repository and the running KVM target host share the same git commit;
-    the WAF upstream points at the target host.
+  notes: The container target serves the Juice Shop on 127.0.0.1:18080 inside the
+    isolated lab-shared docker network; the CRS proxy publishes 127.0.0.1:8080 for
+    the juice.lab.local host header and forwards to the target. The Wazuh agent
+    is baked into the target image and enrols on first start, so the EDR coverage
+    is part of the environment instead of a manual step.
