@@ -48,3 +48,27 @@ pytest -v
 ```
 
 When Docker is unavailable locally, GitHub Actions (`ci.yml`) automatically runs the live `neo4j:5-community` integration test suite (`tests/test_neo4j_integration.py`) on every push and pull request.
+
+---
+
+## 4. Documentation Language
+
+**English is the primary language of this repository's documentation.** Documentation
+changes are expected in English, and the invariant is enforced mechanically by
+[tests/test_documentation_language.py](./tests/test_documentation_language.py), which
+fails CI if a canonical document contains untranslated CJK text or if a relative
+Markdown link does not resolve.
+
+The original Chinese documents are preserved as a **frozen archive** under
+[docs/zh/](./docs/zh/). That archive is a historical snapshot, not a second maintained
+translation target: it is not updated when the English documents change.
+
+When translating or editing a document:
+
+- Translate prose only. Never translate code blocks, inline code spans, file paths,
+  identifiers, enum values, numbers or link targets.
+- Preserve the structure 1:1 with the source: heading count and order, table row and
+  column counts, code fence count, and list item count.
+- Keep every measured number, commit SHA, issue/PR number and CVE/CWE identifier
+  byte-identical.
+- Keep status markers (Done, Planned, Next, Frozen) exactly as they are.

@@ -1,78 +1,78 @@
-# 阶段性复盘报告（v0.2 → v0.3 过渡期）
+# Stage Retrospective Report (v0.2 → v0.3 transition period)
 
-> 复盘基线：`main` @ `7652ec7`（2026-12-02）、PR #6 / #7 未合并分支、CI 全绿。
-> 统计口径：`src/wallfacer` 21,920 LOC / 55 模块；`tests/` 9,017 LOC / 19 文件 / 176 用例（4 skip）。
-
----
-
-## 0. 一句话结论
-
-工程底座（分层、护栏、证据闭环、零依赖可移植性）已经**扎实且罕见地成熟**；
-真正的短板不在代码风格，而在于两处：**① main 分支当前携带一个 P0 判定逻辑缺陷（未合并修复）；② 产品入口仍然是"人填 YAML"，与 v0.4 规划的 Coding-Agent-First 调度之间存在明显断层。**
-下一阶段应从"继续加能力"切换为"**合并止血 → 质量门禁 → 入口归零**"三段式收敛。
+> Retrospective baseline: `main` @ `7652ec7` (2026-12-02), PR #6 / #7 unmerged branches, CI all green.
+> Statistical scope: `src/wallfacer` 21,920 LOC / 55 modules; `tests/` 9,017 LOC / 19 files / 176 cases (4 skipped).
 
 ---
 
-## 1. 基线事实
+## 0. One-sentence conclusion
 
-| 维度 | 数据 | 评价 |
+The engineering foundation (layering, guardrails, evidence closure, zero-dependency portability) is already **solid and, unusually, mature**;
+the real shortcoming is not code style but two points: **① the main branch currently carries one P0 verdict-logic defect (the fix is not merged); ② the product entry point is still "human-authored YAML", leaving a clear gap with the Coding-Agent-First orchestration planned for v0.4.**
+The next phase should switch from "keep adding capabilities" to a three-stage convergence of "**merge the fix → quality gates → zero-friction entry**".
+
+---
+
+## 1. Baseline facts
+
+| Dimension | Data | Assessment |
 | --- | --- | --- |
-| 提交 | 45 commits / 2 个自然日 / 1 名人类作者 + Dependabot | 节奏激进，缺少时间沉淀 |
-| 代码量 | src 21,920 LOC，tests 9,017 LOC（测试/源码 ≈ 0.41） | 单测比例良好 |
-| 用例 | 176 passed / 4 skipped（5.1s，纯 stdlib） | 快速反馈闭环优秀 |
-| CI | `ci.yml`（lint + mypy + 架构守卫 + py3.10–3.12 矩阵 + live Neo4j 5）+ `security.yml`（CodeQL / Ruff S / Gitleaks / `.env.local` 追踪） | **当前全绿，质量门禁是完整的** |
-| 架构守卫 | `tests/test_architecture_guard.py` 机械强制 `models.py` 与各 `__init__.py` 零第三方顶层导入 | 依赖分层是被 CI 强制的，不是口头约定 ✅ |
-| 文档 | PRD / ARCHITECTURE / TABLETOP / AGENTS / dev-README / CHANGELOG（Keep-a-Changelog） | 文档密度高于同类开源项目 |
-| CLI 表面 | 12 个命令族（workspace / graph / source / binding / align / audit / deduce / verify / close / run / lab / serve） | 功能面完整 |
-| Web 表面 | `127.0.0.1` 工作台，28 个 JSON 响应点 + 内嵌 SPA | 可用但体量与安全需加强 |
-| 交付格式 | Markdown / JSON / **SARIF 2.1.0** / 脱敏运行审计包 | 已具备企业流水线对接能力 |
-| 分支 | main 落后 **2 个未合并 PR**，共享同一基座 commit `587bd61` | **流程风险最高的单点** |
+| Commits | 45 commits / 2 calendar days / 1 human author + Dependabot | Aggressive pace, with little time for settling |
+| Code size | src 21,920 LOC, tests 9,017 LOC (test/src ≈ 0.41) | Healthy unit-test ratio |
+| Cases | 176 passed / 4 skipped (5.1s, pure stdlib) | Excellent fast-feedback loop |
+| CI | `ci.yml` (lint + mypy + architecture guard + py3.10–3.12 matrix + live Neo4j 5) + `security.yml` (CodeQL / Ruff S / Gitleaks / `.env.local` tracking) | **Currently all green, the quality gates are complete** |
+| Architecture guard | `tests/test_architecture_guard.py` mechanically enforces zero third-party top-level imports in `models.py` and every `__init__.py` | Dependency layering is enforced by CI, not just by verbal convention ✅ |
+| Documentation | PRD / ARCHITECTURE / TABLETOP / AGENTS / dev-README / CHANGELOG (Keep-a-Changelog) | Documentation density higher than comparable open-source projects |
+| CLI surface | 12 command families (workspace / graph / source / binding / align / audit / deduce / verify / close / run / lab / serve) | Feature surface is complete |
+| Web surface | `127.0.0.1` workbench, 28 JSON response endpoints + embedded SPA | Usable, but both scale and security need strengthening |
+| Delivery formats | Markdown / JSON / **SARIF 2.1.0** / redacted run audit bundle | Already able to plug into enterprise pipelines |
+| Branches | main is behind **2 unmerged PRs**, sharing the same base commit `587bd61` | **The single highest process risk** |
 
 ---
 
-## 2. 代码质量复盘
+## 2. Code quality retrospective
 
-### 2.1 做得好的地方（应固化为不可回退的资产）
+### 2.1 What went well (should be frozen as non-reversible assets)
 
-1. **证据强制机制是真正有效的**。`enforce_verdict_evidence()`（`agentcore/__init__.py:141`）在机制上禁止"纯 LLM 判定 WAF 绕过/拦截"，`AttackChain.mark_closed()` 强制要求携带 `Evidence` 才能进入 `CLOSED`。这不是文档约定，而是**代码路径上的硬拦截**——这是本项目最有价值的工程决策，应写进 README 首屏。
-2. **零依赖可移植性**。核心链路（`models` / `graph` / `collectors` / `agentcore` / `deduction` / `sandbox` / `closure`）只用 stdlib，`neo4j` 与 `pyyaml` 均为可选 extras，且带 `_yaml_fallback.py` 兜底。在受限内网/安全设备上部署几乎无阻力。
-3. **分层是机械可验证的**。`collectors` 只做归一化、`graph` 只做持久化与对齐、`deduction` 只做判定、`sandbox` 只做重放、`closure` 只做排序与回归、`cli`/`web` 只做 UX——并且由架构守卫测试守住。
-4. **只读安全边界贯彻到位**。采集器仅 GET + 一次登录握手；唯一允许改动控制面的 `lab/waf.py` 被限制在"项目自己声明的保护应用"内；`sandbox/live.py` 默认只允许 loopback/RFC1918 目标（`allow_remote` 显式开闸）。
-5. **回归契约写得实**。CI 断言 `chain_counts_by_status == {'mitigated': 1, 'closed': 2}`，并断言 `git diff --exit-code examples/orders-benchmark/wallfacer.yaml`（"运行不得污染 manifest"）——这种"行为快照式断言"比单纯断言函数返回值强得多。
-6. **可观测性有抓手**：`--save-run` 审计包、`ToolCallRecord` 工具调用轨迹、`CollaborationBlackboard` 观察记录、Neo4j `AttackChain-[:TARGETS]->SecurityNode` 可视化链接。
+1. **The evidence-enforcement mechanism is genuinely effective**. `enforce_verdict_evidence()` (`agentcore/__init__.py:141`) mechanically forbids "a pure-LLM verdict on WAF bypass/blocking", and `AttackChain.mark_closed()` requires an `Evidence` to be attached before it can enter `CLOSED`. This is not a documentation convention but a **hard interception on the code path** — the most valuable engineering decision of this project, and it belongs on the first screen of the README.
+2. **Zero-dependency portability**. The core path (`models` / `graph` / `collectors` / `agentcore` / `deduction` / `sandbox` / `closure`) uses only the stdlib, `neo4j` and `pyyaml` are optional extras, and `_yaml_fallback.py` provides the fallback. Deploying on restricted intranets / security appliances meets almost no resistance.
+3. **Layering is mechanically verifiable**. `collectors` only normalises, `graph` only persists and aligns, `deduction` only decides, `sandbox` only replays, `closure` only ranks and regresses, `cli`/`web` only provide UX — and all of this is held by the architecture guard test.
+4. **The read-only security boundary is enforced throughout**. Collectors do GET plus one login handshake only; the single component allowed to mutate a control plane, `lab/waf.py`, is confined to "the protection application the project itself declares"; `sandbox/live.py` allows only loopback/RFC1918 targets by default (`allow_remote` explicitly opens the gate).
+5. **The regression contract is solid**. CI asserts `chain_counts_by_status == {'mitigated': 1, 'closed': 2}`, and asserts `git diff --exit-code examples/orders-benchmark/wallfacer.yaml` ("a run must not pollute the manifest") — this kind of "behavioural-snapshot assertion" is far stronger than merely asserting a function's return value.
+6. **Observability has real handles**: the `--save-run` audit bundle, the `ToolCallRecord` tool-call trace, `CollaborationBlackboard` observation records, and the Neo4j `AttackChain-[:TARGETS]->SecurityNode` visualisation links.
 
-### 2.2 必须修的问题（按严重度）
+### 2.2 Problems that must be fixed (by severity)
 
-| 级别 | 问题 | 位置 | 影响 |
+| Severity | Problem | Location | Impact |
 | --- | --- | --- | --- |
-| **P0** | `gate-p1-lateral` 在"无 crown jewel"时判定为 **BLOCKED**，并据此做 P1 早剪枝 | `src/wallfacer/deduction/engine.py:100-124`（main） | **语义错误**："没有高价值目标"被当成"控制已阻断"。既制造假 `mitigated` 链，又会误剪枝掉真正低影响但需验证的链路。修复已在 PR #6/#7（`ImpactLevel` 解耦 impact 与 gate） |
-| **P0** | Web 工作台存在 **DOM XSS + CSRF/DNS-Rebinding** 面：`innerHTML` 直接拼接后端数据，无 `Host`/`Origin`/`Sec-Fetch-Site` 校验，无安全响应头 | `src/wallfacer/web/server.py:842-1054`（main） | 浏览器打开恶意页面即可对 `127.0.0.1` 工作台发起跨站写操作（`/collaborate`、`/close`）。修复已在 PR #6/#7（改 `textContent` DOM 构造 + 请求来源校验 + 安全头） |
-| **P1** | **分支分叉**：main 缺失 ~4.8k 行已写好的 P0 修复；PR #6 与 #7 共享基座 `587bd61`，#7 = #6 + 1 commit | git 历史 | 修复处于"已写未合"状态，随时可能被后续改动覆盖；两 PR 并行合并必然冲突 |
-| **P1** | **`lab/waf.py` 零测试覆盖**（29 stmts，覆盖率 **0%**）——该模块是**全仓唯一允许变更控制面**的代码 | `src/wallfacer/lab/waf.py:12-84` | 唯一写路径完全无测试触达，风险等级高于此前判断 |
-| **P1** | 靶场执行链覆盖不足：`lab/builder.py` 31%（303 行未覆盖）、`lab/target.py` 33%、`cli/commands/workspace.py` 31%、`cli/commands/lab.py` 39% | `src/wallfacer/lab/*` | 靶场生命周期（build/up/down/destroy）几乎未被测试 |
-| **P1** | **复杂度热点**（radon 实测 CC）：`aligner.align` **CC 191**（449 行 / 40 个 if / 72 个复合布尔）、`collaboration.run` **CC 78**、`code._detect_call_vuln` **CC 61**、`config_tools.execute` **CC 59**、`engine._evaluate_p3_gates` **CC 48** | `graph/aligner.py:176`、`deduction/collaboration.py:1144` | 回归风险集中区；`aligner.align` 的 CC 191 说明"对齐规则"已是事实上的 DSL，却以硬编码条件形式存在——**应转为规则表** |
-| **P1** | **CI 无覆盖率门禁**：`pytest --cov` 会跑但不 fail | `.github/workflows/ci.yml` | 覆盖率可无声下滑；`lab/render.py` 这种整模块失守正是该门禁缺失的产物 |
-| **P1** | **mypy 非严格模式**：仅 `disallow_untyped_defs` + `check_untyped_defs`，未开 `strict`/`warn_return_any`/`disallow_any_generics`；仓库现存 13 处 `# type: ignore` | `pyproject.toml:60-66` | `Any` 在 `dict[str, Any]` 载荷里自由流动，类型系统目前只在签名层提供约束 |
-| **P2** | 治理口径不一致：`AGENTS.md` 声称 Ruff 规则集为 `E,F,I,B,UP,S`，但 `pyproject.toml` 只选 `E,F,I,B,UP`（S 靠 `security.yml` 单独跑） | `pyproject.toml:49` | 文档与配置漂移，新贡献者本地跑 `ruff check` 得不到 S 结果 |
-| **P2** | 文档字符串缺口：479 个公开定义中 28 个缺失（集中在工具类 `execute` 与 HTTP handler 覆写） | `agentcore/tools.py`、`config_tools.py`、`web/server.py` | 工具契约是外部可见面，缺 docstring 会直接抬高 LLM 误用概率 |
-| **P2** | 双份编排逻辑：CLI `main()` 与 Web `WorkbenchState` 各自实现 sync→align→deduce→verify→close，行为漂移风险 | `cli/app.py:1011`、`web/server.py:319` | PR #6/#7 已引入 `service/pipeline.py` 收敛，需验收其真正成为唯一真源 |
-| **P2** | `src/wallfacer/agentcore/__init__.py` 尾部"延迟导入 + `noqa: E402`"模式 | `agentcore/__init__.py:163-193` | 循环依赖的权宜之计，长期会诱导继续扩大 `__init__` 职责 |
+| **P0** | `gate-p1-lateral` is judged **BLOCKED** when there is "no crown jewel", and P1 early pruning is performed on that basis | `src/wallfacer/deduction/engine.py:100-124` (main) | **Semantic error**: "no high-value target" is treated as "the control has blocked it". It both manufactures false `mitigated` chains and can wrongly prune genuinely low-impact-but-needing-verification chains. The fix is in PR #6/#7 (`ImpactLevel` decoupling impact from gate) |
+| **P0** | The Web workbench has a **DOM XSS + CSRF/DNS-Rebinding** surface: `innerHTML` concatenates backend data directly, with no `Host`/`Origin`/`Sec-Fetch-Site` validation and no security response headers | `src/wallfacer/web/server.py:842-1054` (main) | Simply opening a malicious page in a browser is enough to issue cross-site write operations against the `127.0.0.1` workbench (`/collaborate`, `/close`). The fix is in PR #6/#7 (`textContent` DOM construction + request-origin validation + security headers) |
+| **P1** | **Branch divergence**: main is missing ~4.8k lines of already-written P0 fixes; PR #6 and #7 share the base `587bd61`, #7 = #6 + 1 commit | git history | The fix sits in a "written but not merged" state and can be overwritten by any later change; merging the two PRs in parallel is bound to conflict |
+| **P1** | **`lab/waf.py` has zero test coverage** (29 stmts, coverage **0%**) — and this module is the **only code in the whole repo allowed to mutate a control plane** | `src/wallfacer/lab/waf.py:12-84` | The single write path is completely untested; the risk level is higher than previously judged |
+| **P1** | Insufficient coverage of the lab execution chain: `lab/builder.py` 31% (303 lines uncovered), `lab/target.py` 33%, `cli/commands/workspace.py` 31%, `cli/commands/lab.py` 39% | `src/wallfacer/lab/*` | The lab lifecycle (build/up/down/destroy) is almost untested |
+| **P1** | **Complexity hotspots** (radon measured CC): `aligner.align` **CC 191** (449 lines / 40 ifs / 72 compound booleans), `collaboration.run` **CC 78**, `code._detect_call_vuln` **CC 61**, `config_tools.execute` **CC 59**, `engine._evaluate_p3_gates` **CC 48** | `graph/aligner.py:176`, `deduction/collaboration.py:1144` | The concentrated regression-risk area; the CC 191 of `aligner.align` means the "alignment rules" have already become a de-facto DSL, yet exist as hardcoded conditions — **they should be turned into a rule table** |
+| **P1** | **CI has no coverage gate**: `pytest --cov` runs but does not fail | `.github/workflows/ci.yml` | Coverage can silently slide down; the wholesale loss of `lab/render.py` is exactly a product of this missing gate |
+| **P1** | **mypy is not in strict mode**: only `disallow_untyped_defs` + `check_untyped_defs` are enabled, without `strict`/`warn_return_any`/`disallow_any_generics`; the repo currently carries 13 `# type: ignore` | `pyproject.toml:60-66` | `Any` flows freely through `dict[str, Any]` payloads; the type system currently only constrains the signature layer |
+| **P2** | Inconsistent governance statement: `AGENTS.md` claims the Ruff rule set is `E,F,I,B,UP,S`, but `pyproject.toml` only selects `E,F,I,B,UP` (S is run separately by `security.yml`) | `pyproject.toml:49` | Documentation drifts from configuration; new contributors running `ruff check` locally get no S results |
+| **P2** | Docstring gap: 28 of 479 public definitions are missing one (concentrated in the tool class `execute` and HTTP handler overrides) | `agentcore/tools.py`, `config_tools.py`, `web/server.py` | The tool contract is an externally visible surface; missing docstrings directly raise the probability of LLM misuse |
+| **P2** | Duplicated orchestration logic: the CLI `main()` and the Web `WorkbenchState` each implement sync→align→deduce→verify→close, with a risk of behavioural drift | `cli/app.py:1011`, `web/server.py:319` | PR #6/#7 already introduced `service/pipeline.py` to converge them; it must be verified as the single source of truth |
+| **P2** | The "deferred import + `noqa: E402`" pattern at the tail of `src/wallfacer/agentcore/__init__.py` | `agentcore/__init__.py:163-193` | A stopgap for circular dependencies that will, over the long term, encourage further growth of `__init__` responsibilities |
 
-### 2.3 静态度量小结
+### 2.3 Static metrics summary
 
-| 指标 | 数值 | 判读 |
+| Metric | Value | Reading |
 | --- | --- | --- |
-| 测试/源码 LOC 比 | 0.41 | 健康 |
-| **行覆盖率（pytest --cov=wallfacer 实测）** | **81%**（9497 stmts / 1844 miss）；185 passed + 4 skipped + 15 subtests | 良好；门禁可设 `--cov-fail-under=80` |
-| **mypy --strict 错误数** | **19 处 / 10 文件** | 极低，严格化可在 1 个 PR 内收敛 |
-| **圈复杂度（radon，785 blocks）** | 平均 CC 6.36；CC≥11 共 **115** 个、CC≥16 共 **66** 个、CC≥21 共 **40** 个；rank F 仅 10 个 | 需立阈值门禁 + 债务清单 |
-| 公开函数 docstring 覆盖率 | 451/479 = **94.2%** | 良好，缺口集中在工具契约层 |
-| 单函数最大长度 / 圈复杂度 | `aligner.align` 449 行 / **CC 191**（全仓 785 blocks 中 rank F 仅 10 个，此项独占其一） | 远超可维护阈值，应规则表化 |
-| `# type: ignore` 数量 | 13 | 可接受，但需登记在"待收敛"清单 |
-| 裸 `except:` | **0** | 优秀 ✅ |
-| 第三方顶层导入违规（架构守卫） | **0** | 优秀 ✅ |
+| Test/source LOC ratio | 0.41 | Healthy |
+| **Line coverage (measured with pytest --cov=wallfacer)** | **81%** (9497 stmts / 1844 miss); 185 passed + 4 skipped + 15 subtests | Good; the gate can be set to `--cov-fail-under=80` |
+| **mypy --strict error count** | **19 errors / 10 files** | Extremely low; strictness can be converged within 1 PR |
+| **Cyclomatic complexity (radon, 785 blocks)** | average CC 6.36; CC≥11 totals **115**, CC≥16 totals **66**, CC≥21 totals **40**; only 10 rank F | A threshold gate plus a debt list is needed |
+| Docstring coverage of public functions | 451/479 = **94.2%** | Good; the gap is concentrated in the tool contract layer |
+| Longest single function / cyclomatic complexity | `aligner.align` 449 lines / **CC 191** (of the 785 blocks in the repo only 10 are rank F, and this one alone takes one of them) | Far beyond the maintainability threshold; it should become a rule table |
+| `# type: ignore` count | 13 | Acceptable, but it must be registered on the "to be converged" list |
+| Bare `except:` | **0** | Excellent ✅ |
+| Third-party top-level import violations (architecture guard) | **0** | Excellent ✅ |
 
-> **基线可复现命令**（本机默认 pip 指向失效的腾讯云镜像，需显式换源；且 `ensurepip` 缺失，无法建 venv）：
+> **Baseline reproduction commands** (this machine's default pip points at a broken Tencent Cloud mirror, so the index must be switched explicitly; and `ensurepip` is missing, so a venv cannot be created):
 > ```bash
 > python3 -m pip install --user --break-system-packages \
 >   --index-url https://pypi.org/simple pytest pytest-cov ruff mypy radon
@@ -83,143 +83,143 @@
 
 ---
 
-## 3. 产品与架构复盘
+## 3. Product and architecture retrospective
 
-### 3.1 价值链闭环度
+### 3.1 Value-chain closure
 
 ```
-采集(5层) → 实体对齐(跨层) → 尾部优先逆推(P1→P3) → 沙箱实证 → 最小代价修复 → 闭环回归
-   ✅          ✅                 ✅                  ✅          ✅           ✅
+Collection(5 layers) → Entity alignment(cross-layer) → Tail-first reverse deduction(P1→P3) → Sandbox evidence → Minimal-cost remediation → Closure regression
+          ✅                          ✅                                  ✅                            ✅                      ✅                       ✅
 ```
 
-**这是本项目当前最强的部分**：不是"又一个扫描器"，而是把五层快照拼成一张图，再从"影响半径"反向推出路径，最后用沙箱重放给出**可回归的修复证明**。`orders-benchmark` 的端到端结果（1 条 mitigated + 2 条 closed，带 proof-of-closure）已经是可演示的产品闭环。
+**This is the strongest part of the project today**: it is not "yet another scanner", but a mechanism that stitches the five-layer snapshots into a single graph, then derives paths in reverse from the "blast radius", and finally uses sandbox replay to produce **a regressable proof of remediation**. The end-to-end result of `orders-benchmark` (1 mitigated + 2 closed, with proof-of-closure) is already a demonstrable product loop.
 
-### 3.2 架构层面的健康度
+### 3.2 Architectural health
 
-| 层面 | 评价 | 说明 |
+| Layer | Assessment | Notes |
 | --- | --- | --- |
-| 分层与依赖方向 | **优秀** | 架构守卫把它从"约定"变成"CI 不变量" |
-| 领域模型 | **优秀** | `models.py` 纯 stdlib + frozen dataclass + `slots` + `__post_init__` 不变量校验（confidence 区间、priority ≥1、round_index ≥1） |
-| 引擎确定性 | **优秀** | `WallbreakerDeductionEngine` 全程无 LLM 参与；LLM 仅作为**受约束的补充对齐/审计角色**，且被证据守卫与预算熔断约束 |
-| 双 Agent 协作 | **良好但复杂** | `CollaborationBlackboard` + `AsyncCollaborationCoordinator` + 预算/并发/取消语义完整，但 `collaboration.run` 502 行/123 分支已是需要拆分的状态机；CHANGELOG 中大量条目是在修"过期观察覆盖新观察""同优先级兄弟任务误取消"等并发边界——说明该状态机的**不变量尚未被显式建模** |
-| 存储抽象 | **优秀** | `GraphStore` Protocol + `SecurityGraph`（内存）+ `Neo4jGraphStore`（Cypher），二者语义对齐由 `test_neo4j_store.py` 守护 |
-| 沙箱分层 | **优秀** | `LocalRuleSandbox`（确定性，CI 可跑）+ `LiveHttpSandbox`（真实 HTTP 双探针对照 WAF 入口 vs 直连），且 `probe_executed` 明确区分"没打探针"与"打了没发现"——**这是非常容易被做错而此处做对了的细节** |
-| 配置体验 | **薄弱（最大产品短板）** | 用户仍需手写 `wallfacer.yaml`（manifest → sources[] → 每源 layer/provider/mode/location/options）。`options` 的键随 provider 变化且无 schema 校验，`wallfacer source add` 之外无引导 |
-| 入口形态 | **落后于自身规划** | PRD 第 9 节已写明 `wallfacer discover` / `wallfacer gaps` / `wallfacer mcp` / `SKILL.md`，**当前全部未实现**；"AI Agent 平台"目前仍以"人操作 CLI/Web"为主形态 |
-| 多租户/企业治理 | **未启动** | `project_id` 隔离已就绪，但缺：审批流、周期性回归监控、自动 PR 产出、审计导出（已有 `save_run` 但非合规报告） |
+| Layering and dependency direction | **Excellent** | The architecture guard turns it from "convention" into a "CI invariant" |
+| Domain model | **Excellent** | `models.py` is pure stdlib + frozen dataclass + `slots` + `__post_init__` invariant validation (confidence range, priority ≥1, round_index ≥1) |
+| Engine determinism | **Excellent** | `WallbreakerDeductionEngine` involves no LLM at all; the LLM serves only as a **constrained supplementary alignment/audit role**, and is bound by the evidence guard and the budget circuit breaker |
+| Dual-agent collaboration | **Good but complex** | `CollaborationBlackboard` + `AsyncCollaborationCoordinator` + budget/concurrency/cancellation semantics are complete, but `collaboration.run` at 502 lines / 123 branches is already a state machine that needs splitting; the many CHANGELOG entries are fixes for concurrency edges such as "a stale observation overwriting a newer one" and "a sibling task of the same priority being wrongly cancelled" — showing that the **invariants of this state machine have not yet been modelled explicitly** |
+| Storage abstraction | **Excellent** | `GraphStore` Protocol + `SecurityGraph` (in-memory) + `Neo4jGraphStore` (Cypher), with the semantic alignment between the two guarded by `test_neo4j_store.py` |
+| Sandbox layering | **Excellent** | `LocalRuleSandbox` (deterministic, CI-runnable) + `LiveHttpSandbox` (real HTTP dual-probe comparison of the WAF entry vs the direct connection), and `probe_executed` clearly distinguishes "no probe was sent" from "a probe was sent and nothing was found" — **a detail that is very easy to get wrong and is got right here** |
+| Configuration experience | **Weak (the largest product shortcoming)** | Users still have to hand-write `wallfacer.yaml` (manifest → sources[] → per-source layer/provider/mode/location/options). The keys of `options` vary per provider and there is no schema validation, and beyond `wallfacer source add` there is no guidance |
+| Entry-point shape | **Behind its own plan** | PRD section 9 already specifies `wallfacer discover` / `wallfacer gaps` / `wallfacer mcp` / `SKILL.md`, **none of which are currently implemented**; the "AI Agent platform" is still mainly operated as a human-driven CLI/Web |
+| Multi-tenant / enterprise governance | **Not started** | `project_id` isolation is ready, but what is missing is: approval flow, periodic regression monitoring, automatic PR generation, audit export (`save_run` exists, but it is not a compliance report) |
 
-### 3.3 与 v0.4 规划的差距（Roadmap Reality Check）
+### 3.3 Gap to the v0.4 plan (Roadmap Reality Check)
 
-| 规划项（PRD §9 / ARCHITECTURE 演进） | 状态 | 差距 |
+| Planned item (PRD §9 / ARCHITECTURE evolution) | Status | Gap |
 | --- | --- | --- |
-| 受控在线按需只读补采（`resolve_network_endpoint` 等语义化探针） | **未实现** | 需先有 `CollectorRegistry` 的按需路由语义，目前只有离线快照 + 2 个固定 live adapter |
-| `wallfacer discover`（零配置目录嗅探 + 候选 `DeploymentBinding` 生成） | **未实现** | 已有 `DeploymentBinding` 数据模型与 `wallfacer binding add`，缺"自动生成候选"这一步 |
-| `wallfacer gaps`（面向 Agent 的结构化缺口清单） | **未实现** | 现有 `unaligned_node_ids` 是原始输出，未形成"缺口 → 下一步行动"的建议结构 |
-| `wallfacer mcp`（stdio MCP Server） | **未实现** | `agentcore` 工具已具备带证据/权限护栏的形态，是最自然的暴露面 |
-| `skills/wallfacer/SKILL.md` | **未实现** | — |
-| 多语言 AST（Go/Java/TS） | 部分（TS 已有 `code_ts.py`） | Go / Java 缺失 |
-| 云 / EDR / 基线 在线只读连接器 | 仅 SafeLine CE + Wazuh | AWS/阿里云、Defender/Qualys 未接 |
+| Controlled on-demand read-only online collection (semantic probes such as `resolve_network_endpoint`) | **Not implemented** | `CollectorRegistry` needs on-demand routing semantics first; today there are only offline snapshots + 2 fixed live adapters |
+| `wallfacer discover` (zero-config directory sniffing + candidate `DeploymentBinding` generation) | **Not implemented** | The `DeploymentBinding` data model and `wallfacer binding add` already exist; the "generate candidates automatically" step is missing |
+| `wallfacer gaps` (structured gap list for agents) | **Not implemented** | The existing `unaligned_node_ids` is raw output and has not yet formed a "gap → next action" recommendation structure |
+| `wallfacer mcp` (stdio MCP Server) | **Not implemented** | The `agentcore` tools already have the shape with evidence/permission guardrails, and are the most natural exposure surface |
+| `skills/wallfacer/SKILL.md` | **Not implemented** | — |
+| Multi-language AST (Go/Java/TS) | Partial (TS already has `code_ts.py`) | Go / Java are missing |
+| Cloud / EDR / baseline online read-only connectors | Only SafeLine CE + Wazuh | AWS/Alibaba Cloud, Defender/Qualys are not connected |
 
 ---
 
-## 4. 流程与治理复盘
+## 4. Process and governance retrospective
 
-**做对的**：
-- Conventional Commits + Keep-a-Changelog + SemVer tag 触发发布，治理规范齐全。
-- PR 模板 / Issue 模板 / Dependabot / CodeQL / Gitleaks 齐备。
-- AGENTS.md 把"不得攻击生产""只读采集""证据强制"写成硬规则，且大部分被代码机制兑现。
+**What was done right**:
+- Conventional Commits + Keep-a-Changelog + SemVer tag-triggered releases; the governance standard is complete.
+- PR template / Issue template / Dependabot / CodeQL / Gitleaks are all in place.
+- AGENTS.md writes "must not attack production", "read-only collection" and "evidence enforcement" as hard rules, and most of them are actually delivered by code mechanisms.
 
-**需要改进的**：
-1. **分支策略执行失效**：AGENTS.md 要求"特性走 `feat/<scope>` 分支 + PR 合并"，但当前存在两个共享基座、超出 `main` 数千行的长期分支，且 PR #6/#7 内容重叠。**根因**：一次提交（`587bd61`）同时承载了 P0 修复 + 架构重构 + 模块拆分三类变更，规模过大。**对策**：单 PR ≤ 400 行变更、单一职责。
-2. **无覆盖率门禁 / 无复杂度门禁 / 无严格类型门禁**，导致"质量靠人自觉"。
-3. **文档与配置漂移**（Ruff 规则集、版本号 `pyproject=0.2.0` vs CHANGELOG 已含 v0.3 级内容）。
-4. **单人项目缺少"第二双眼睛"**：建议对核心判定引擎（`deduction/`、`agentcore/`、`closure/`）强制要求至少 1 名外部 Reviewer，或至少强制 `CODEOWNERS` + 架构守卫用例扩展。
-
----
-
-## 5. 后续迭代规划
-
-> **注（规划修订）**：后续迭代已结合靶场成本、Neo4j ROI 边界、量化评测基准前置及静态/运行时上下文对齐四项战略评估完成重排，最新执行路线以 [docs/ITERATION_PLAN.md](ITERATION_PLAN.md) 为准。
-
-### 5.1 三阶段路线
-
-```
-Stage A｜合并止血（1–2 天）  ──►  Stage B｜质量门禁（1–2 周）  ──►  Stage C｜入口归零（3–6 周）
-   P0 正确性 & 安全            覆盖率/复杂度/严格类型           discover · gaps · mcp · SKILL
-```
-
-### 5.2 Stage A：合并止血（P0，必须先做）
-
-| # | 任务 | 验收标准 |
-| --- | --- | --- |
-| A1 | 以 `feat/lab-container-env`（= PR #6 基座 + `f7b648c`）为准，**关闭 PR #6**，PR #7 rebase 到最新 main 后合并 | main 包含 `ImpactLevel` 解耦；`grep -n "ImpactLevel" src/wallfacer/models.py` 命中 |
-| A2 | 复核 impact/gate 解耦后的判定矩阵：缺失 crown jewel **不得**产生 `BLOCKED` 门 | 新增单测：`test_no_crown_jewel_is_not_a_blocked_gate`，且 P1 早剪枝仅在 `impact=LOW and EDR=blocked` 时触发 |
-| A3 | Web 工作台安全基线验收 | 存在 Host/Origin/Sec-Fetch-Site 校验与安全响应头；页面渲染不含 `innerHTML` 拼接后端数据（仅静态常量） |
-| A4 | 重新锚定 CI 的行为快照断言 | `chain_counts_by_status` 期望值随语义修正更新（**并写明为何变**，防止"改断言凑绿"） |
-| A5 | CHANGELOG 补 `[0.3.0]` 段，版本号 `pyproject` 升到 `0.3.0` | `wallfacer --version` 与 CHANGELOG 一致 |
-
-> ⚠️ **A2 是本轮最重要的动作**。它把"缺配置"与"被控制阻断"这两个语义彻底分开——这直接决定报告是否可信，也决定这套产品能否被真实甲方采信。
-
-### 5.3 Stage B：质量门禁（工程债清偿）
-
-| # | 任务 | 验收标准 |
-| --- | --- | --- |
-| B1 | CI 加覆盖率门禁 | `pytest --cov=wallfacer --cov-fail-under=<当前实测值>`，并在 README 公布当前值；后续只许升不许降 |
-| B2 | 补 `lab/render.py` 测试 | 覆盖 cloud-init seed / in-guest bootstrap / container provisioning / env file 四类渲染的黄金样例；断言产物中**不出现明文密钥**、端口只绑 `127.0.0.1`/网关 |
-| B3 | 引入复杂度门禁 | 自定义 ruff 插件或 `radon` 阈值：函数 ≤80 行、分支 ≤25；超限文件进 `docs/TECHDEBT.md` 清单并限期偿还 |
-| B4 | mypy 渐进严格化 | 依次开 `disallow_any_generics` → `warn_return_any` → `no_implicit_reexport`；先在 `models/` `agentcore/` `deduction/` 开，再全量；每次开一个开关跑一次 CI |
-| B5 | Ruff 口径归一 | `pyproject.toml` 增补 `S`（或明确文档"S 由 security.yml 独立执行"），`AGENTS.md` 与配置一致 |
-| B6 | 拆分三大热点 | `aligner.align` → 规则表（`AlignmentRule` 数据类 + 注册表）；`collaboration.run` → 显式状态机（阶段枚举 + 转移表 + 不变量断言）；`cli.app.main` → 已被 PR #7 拆为 `cli/commands/*`，验收拆分后**无行为回退** |
-| B7 | 工具契约文档化 | 28 处缺失 docstring 补齐（优先 `agentcore/*` 的 `execute`），并在 `agentcore` 增加"工具 schema 与 docstring 一致性"守卫测试 |
-| B8 | 并发不变量显式化 | 为 `CollaborationBlackboard` 写"不变量清单"文档 + 属性测试（状态转移表驱动），取代当前靠 CHANGELOG 逐条修 bug 的模式 |
-
-### 5.4 Stage C：入口归零（产品化主线）
-
-这是本项目从"优秀工程样例"走向"可被真实团队日常使用"的关键一步——**当前 80% 的用户摩擦集中在"配置"而不是"分析"**。
-
-| # | 任务 | 验收标准 |
-| --- | --- | --- |
-| C1 | **`wallfacer discover`** | 扫描工作目录（源码仓 + IaC + 代理配置 + compose/k8s），自动生成候选 `wallfacer.yaml`（sources + bindings + crown jewels 候选）并输出 diff 供人确认；**不自动写盘**，需 `--write` |
-| C2 | **manifest schema 化** | 为 `wallfacer.yaml` 定义 JSON Schema（stdlib 实现的轻量校验即可），`options` 按 provider 校验未知键 → 明确报错；`wallfacer source add` 走同一 schema |
-| C3 | **`wallfacer gaps`** | 输出结构化缺口清单：每条含 {缺口类型, 证据, 影响哪条链, 建议下一步动作}；支持 `--json` 供外部 Agent 消费；这是 `mcp` 与 `SKILL.md` 的数据底座 |
-| C4 | **`wallfacer mcp`（stdio MCP Server）** | 零依赖实现；暴露 `record_gate_verdict` / `query_graph` / `replay_in_sandbox` / `read_code_context` 等**带证据与权限护栏**的工具；外部 Agent 无法绕过 `enforce_verdict_evidence` |
-| C5 | **`skills/wallfacer/SKILL.md`** | 面向 Claude Code / Codex 等的剧本：发现 → 补缺 → 逆推 → 沙箱 → 出 PR 的标准动作序列 |
-| C6 | **CI 内置 Agent 无人值守** | 在项目自身仓库接入 `wallfacer run --format sarif` 产出 SARIF → 上传代码扫描平台；周期性回归监控（同一 workspace 重跑，diff 链状态变化） |
-| C7 | **Web 工作台产品化** | 链列表 → 链详情 → 证据面板 → 修复建议的完整导航；作业历史可视化；SARIF/审计包下载；**默认开启安全基线（不提供降级开关，只提供显式 `--allow-remote` 之类同等级别的显式声明）** |
-| C8 | **多语言 AST** | Go / Java 抽取器，与 `code_ts.py` 同构（route → handler → sink + 行号区间） |
-
-### 5.5 Stage D：差异化与企业化（P2，需在 C 完成后启动）
-
-- **云连接器**：AWS / 阿里云只读（`SecurityAudit` / `Describe*` / `Get*`），补齐 "Cloud & IaC" 的在线侧。
-- **EDR / 基线在线连接器**：Defender for Cloud / Qualys / CrowdStrike（只读 inventory + policy）。
-- **修复 PR 自动化**：`closure/planner` 的 `patch_preview` 已是可执行片段；升级为"生成 diff → 开 PR → CI 回归 → 回写图谱状态"的闭环。
-- **合规映射**：MITRE ATT&CK / NIST CSF / 等保 2.0 三套映射表，作为报告的第二投影。
-- **多工作空间编排**：一个团队 N 个 project 的资产级视图与风险聚合。
+**What needs improving**:
+1. **Branch policy enforcement has failed**: AGENTS.md requires "features go on a `feat/<scope>` branch + PR merge", yet today there are two long-lived branches sharing a base and exceeding `main` by thousands of lines, and PR #6/#7 overlap in content. **Root cause**: a single commit (`587bd61`) simultaneously carried three kinds of change — P0 fixes + architecture refactoring + module splitting — and was too large in scope. **Countermeasure**: ≤ 400 changed lines per PR, single responsibility.
+2. **No coverage gate / no complexity gate / no strict typing gate**, which leaves "quality resting on individual diligence".
+3. **Documentation and configuration drift** (the Ruff rule set, the version number `pyproject=0.2.0` vs a CHANGELOG that already contains v0.3-level content).
+4. **A solo project lacks a "second pair of eyes"**: it is recommended to require at least 1 external reviewer for the core verdict engines (`deduction/`, `agentcore/`, `closure/`), or at minimum to enforce `CODEOWNERS` + extend the architecture guard cases.
 
 ---
 
-## 6. 风险登记
+## 5. Follow-up iteration plan
 
-| 风险 | 概率 | 影响 | 对策 |
+> **Note (plan revision)**: the follow-up iterations have been re-sequenced after four strategic assessments — lab cost, the ROI boundary of Neo4j, front-loading the quantitative evaluation benchmark, and static/runtime context alignment; the latest execution route is defined by [docs/ITERATION_PLAN.md](ITERATION_PLAN.md).
+
+### 5.1 Three-stage route
+
+```
+Stage A｜Merge the fix (1–2 days)  ──►  Stage B｜Quality gates (1–2 weeks)  ──►  Stage C｜Zero-friction entry (3–6 weeks)
+   P0 correctness & safety             coverage/complexity/strict types        discover · gaps · mcp · SKILL
+```
+
+### 5.2 Stage A: merge the fix (P0, must be done first)
+
+| # | Task | Acceptance criteria |
+| --- | --- | --- |
+| A1 | Take `feat/lab-container-env` (= PR #6 base + `f7b648c`) as the reference, **close PR #6**, and rebase PR #7 onto the latest main before merging | main contains the `ImpactLevel` decoupling; `grep -n "ImpactLevel" src/wallfacer/models.py` matches |
+| A2 | Review the verdict matrix after the impact/gate decoupling: a missing crown jewel **must not** produce a `BLOCKED` gate | new unit test: `test_no_crown_jewel_is_not_a_blocked_gate`, and P1 early pruning triggers only when `impact=LOW and EDR=blocked` |
+| A3 | Accept the Web workbench security baseline | Host/Origin/Sec-Fetch-Site validation and security response headers exist; page rendering contains no `innerHTML` concatenation of backend data (only static constants) |
+| A4 | Re-anchor CI's behavioural-snapshot assertions | the expected value of `chain_counts_by_status` is updated with the semantic correction (**and the reason for the change written down**, preventing "change the assertion to go green") |
+| A5 | Add a `[0.3.0]` section to the CHANGELOG and bump the `pyproject` version to `0.3.0` | `wallfacer --version` agrees with the CHANGELOG |
+
+> ⚠️ **A2 is the most important action of this round**. It thoroughly separates the two semantics of "missing configuration" and "blocked by control" — this directly determines whether the report is trustworthy, and whether this product can be trusted by a real client.
+
+### 5.3 Stage B: quality gates (paying down engineering debt)
+
+| # | Task | Acceptance criteria |
+| --- | --- | --- |
+| B1 | Add a coverage gate to CI | `pytest --cov=wallfacer --cov-fail-under=<current measured value>`, and publish the current value in the README; from then on it may only rise, never fall |
+| B2 | Add tests for `lab/render.py` | golden samples covering the four rendering kinds: cloud-init seed / in-guest bootstrap / container provisioning / env file; assert that the artefacts contain **no plaintext secrets** and that ports bind only to `127.0.0.1`/the gateway |
+| B3 | Introduce a complexity gate | a custom ruff plugin or `radon` thresholds: functions ≤80 lines, branches ≤25; files over the limit enter the `docs/TECHDEBT.md` list and must be repaid by a deadline |
+| B4 | Progressively strict mypy | enable `disallow_any_generics` → `warn_return_any` → `no_implicit_reexport` in order; start with `models/` `agentcore/` `deduction/`, then roll out repo-wide; run CI once per switch enabled |
+| B5 | Unify the Ruff statement | add `S` to `pyproject.toml` (or explicitly document that "S is executed independently by security.yml"), so that `AGENTS.md` and the configuration agree |
+| B6 | Split the three major hotspots | `aligner.align` → rule table (`AlignmentRule` dataclass + registry); `collaboration.run` → explicit state machine (phase enum + transition table + invariant assertions); `cli.app.main` → already split by PR #7 into `cli/commands/*`, verify that after the split there is **no behavioural regression** |
+| B7 | Document the tool contracts | fill in the 28 missing docstrings (prioritising `execute` in `agentcore/*`), and add a "tool schema and docstring consistency" guard test in `agentcore` |
+| B8 | Make concurrency invariants explicit | write an "invariant list" document for `CollaborationBlackboard` + property tests (driven by the state transition table), replacing the current pattern of fixing bugs one CHANGELOG entry at a time |
+
+### 5.4 Stage C: zero-friction entry (the productisation main line)
+
+This is the key step for this project to go from "an excellent engineering example" to "something a real team can use daily" — **80% of today's user friction sits in "configuration", not in "analysis"**.
+
+| # | Task | Acceptance criteria |
+| --- | --- | --- |
+| C1 | **`wallfacer discover`** | scan the working directory (source repos + IaC + agent config + compose/k8s), auto-generate a candidate `wallfacer.yaml` (sources + bindings + crown jewel candidates) and print a diff for human confirmation; **it does not write to disk automatically**, which requires `--write` |
+| C2 | **Manifest schematisation** | define a JSON Schema for `wallfacer.yaml` (a lightweight stdlib implementation is enough), validate unknown keys of `options` per provider → explicit error; `wallfacer source add` goes through the same schema |
+| C3 | **`wallfacer gaps`** | output a structured gap list: each entry contains {gap type, evidence, which chain it affects, recommended next action}; supports `--json` for consumption by external agents; this is the data substrate for `mcp` and `SKILL.md` |
+| C4 | **`wallfacer mcp` (stdio MCP Server)** | zero-dependency implementation; exposes tools with evidence and permission guardrails such as `record_gate_verdict` / `query_graph` / `replay_in_sandbox` / `read_code_context`; external agents cannot bypass `enforce_verdict_evidence` |
+| C5 | **`skills/wallfacer/SKILL.md`** | a playbook for Claude Code / Codex and the like: the standard action sequence of discovery → gap filling → reverse deduction → sandbox → raising a PR |
+| C6 | **Unattended Agent inside CI** | wire `wallfacer run --format sarif` into the project's own repository to produce SARIF → upload to a code-scanning platform; periodic regression monitoring (re-run the same workspace and diff the chain status changes) |
+| C7 | **Productise the Web workbench** | full navigation: chain list → chain detail → evidence panel → remediation suggestions; visualisation of job history; SARIF/audit bundle download; **security baseline enabled by default (no degradation switch, only explicit declarations of the same kind such as `--allow-remote`)** |
+| C8 | **Multi-language AST** | Go / Java extractors, isomorphic to `code_ts.py` (route → handler → sink + line ranges) |
+
+### 5.5 Stage D: differentiation and enterprise-isation (P2, to be started once C is done)
+
+- **Cloud connectors**: AWS / Alibaba Cloud read-only (`SecurityAudit` / `Describe*` / `Get*`), completing the online side of "Cloud & IaC".
+- **EDR / baseline online connectors**: Defender for Cloud / Qualys / CrowdStrike (read-only inventory + policy).
+- **Automated remediation PRs**: `closure/planner`'s `patch_preview` is already an executable fragment; upgrade it into a closed loop of "generate diff → open PR → CI regression → write the graph state back".
+- **Compliance mapping**: three mapping tables — MITRE ATT&CK / NIST CSF / Classified Protection 2.0 (MLPS) — as the second projection of the report.
+- **Multi-workspace orchestration**: an asset-level view and risk aggregation for one team with N projects.
+
+---
+
+## 6. Risk register
+
+| Risk | Probability | Impact | Countermeasure |
 | --- | --- | --- | --- |
-| PR #6/#7 合并冲突或修复丢失 | 中 | 高 | Stage A1 立即收敛为单分支 |
-| 语义修正后基准断言变化，被误读为"退化" | 中 | 中 | A4 要求断言变更附带语义说明 |
-| `CollaborationBlackboard` 状态机继续出并发缺陷 | 中 | 中 | B6 显式状态机 + B8 不变量属性测试 |
-| 单人项目出现"作者休假即停摆" | 中 | 中 | CODEOWNERS + 关键模块必须外部 Review |
-| 配置摩擦导致用户流失 | 高 | 高 | Stage C 优先做 C1/C2/C3（投入产出比最高） |
-| 外部 Agent 绕过证据守卫直接下结论 | 低 | 高 | MCP 工具层强制复用 `agentcore` 现有护栏，不另写一套 |
+| PR #6/#7 merge conflict or lost fixes | Medium | High | Stage A1 converges immediately into a single branch |
+| Baseline assertions change after the semantic fix and are misread as "regression" | Medium | Medium | A4 requires assertion changes to carry a semantic explanation |
+| The `CollaborationBlackboard` state machine keeps producing concurrency defects | Medium | Medium | B6 explicit state machine + B8 invariant property tests |
+| A solo project "stalls the moment the author takes leave" | Medium | Medium | CODEOWNERS + external review required for key modules |
+| Configuration friction causes users to churn | High | High | Stage C prioritises C1/C2/C3 (the highest return on investment) |
+| An external agent bypasses the evidence guard and concludes directly | Low | High | The MCP tool layer must reuse the existing `agentcore` guardrails instead of writing a second set |
 
 ---
 
-## 7. 立即可执行的 10 件事（本周）
+## 7. 10 immediately actionable things (this week)
 
-1. `git checkout feat/lab-container-env && git rebase main`，关闭 PR #6，PR #7 走合并。
-2. 新增 `test_no_crown_jewel_is_not_a_blocked_gate`，锁死 A2 语义。
-3. 复核并更新 CI 的 `chain_counts_by_status` 期望值（附语义说明）。
-4. 补 `lab/render.py` 黄金样例测试（B2 最小集：4 个渲染入口 + 密钥不外泄断言）。
-5. CI 加 `--cov-fail-under`（取实测值，建议先按 60% 起步并公布）。
-6. 写 `wallfacer.yaml` JSON Schema + `options` 未知键校验（C2 最小集）。
-7. 实现 `wallfacer discover --dry-run`：输出候选 manifest diff，不写盘（C1 最小集）。
-8. `radon`/自研阈值脚本接入 CI，产出 `docs/TECHDEBT.md` 清单。
-9. ruff 配置补 `S`，同步修正 `AGENTS.md` 表述（B5）。
-10. 版本号升 `0.3.0`，写 `[0.3.0]` CHANGELOG 段并打 tag 触发发布流水线。
+1. `git checkout feat/lab-container-env && git rebase main`, close PR #6, and merge PR #7.
+2. Add `test_no_crown_jewel_is_not_a_blocked_gate`, locking down the A2 semantics.
+3. Review and update the expected value of CI's `chain_counts_by_status` (with a semantic explanation attached).
+4. Add golden-sample tests for `lab/render.py` (the B2 minimum set: 4 rendering entry points + a secret-leak assertion).
+5. Add `--cov-fail-under` to CI (take the measured value; it is suggested to start at 60% and publish it).
+6. Write the `wallfacer.yaml` JSON Schema + unknown-key validation for `options` (the C2 minimum set).
+7. Implement `wallfacer discover --dry-run`: print the candidate manifest diff without writing to disk (the C1 minimum set).
+8. Wire a `radon`/in-house threshold script into CI, producing the `docs/TECHDEBT.md` list.
+9. Add `S` to the ruff configuration and fix the wording in `AGENTS.md` in step (B5).
+10. Bump the version to `0.3.0`, write the `[0.3.0]` CHANGELOG section, and tag it to trigger the release pipeline.

@@ -1,4 +1,4 @@
-# Cyber Wallfacer (面壁者)
+# Cyber Wallfacer (Wallfacer)
 
 [![CI](https://github.com/kentzjh-cmd/cyber-wallfacer/actions/workflows/ci.yml/badge.svg)](https://github.com/kentzjh-cmd/cyber-wallfacer/actions/workflows/ci.yml)
 [![Security](https://github.com/kentzjh-cmd/cyber-wallfacer/actions/workflows/security.yml/badge.svg)](https://github.com/kentzjh-cmd/cyber-wallfacer/actions/workflows/security.yml)
@@ -7,108 +7,111 @@
 
 > **Blue-team-first, white-box AI security agent for Cyber Kill Chain reverse deduction, multi-layer sandbox verification, and risk closure.**
 
-大多数自动化渗透框架站在纯红队黑盒视角盲目试错；**Cyber Wallfacer（面壁者）** 站在**甲方/蓝队全局透明视角**，通过统一的 **项目工作空间（Project Workspace）** 承载本地源码、云只读拓扑与 IAM、主机/容器基线（Defender / Qualys / Trivy）、EDR 监控策略以及 WAF 管理控制面，构建按项目隔离的 **Neo4j 统一安全图谱**，并以 **Cyber Kill Chain 尾部优先局部逆推 + 隔离沙箱实证** 实现从“告警噪音”到“断链闭环”的自动化治理。
+Most automated penetration frameworks blindly brute-force from a pure red-team black-box perspective; **Cyber Wallfacer (Wallfacer)** takes the **defender-side / blue-team omniscient perspective**, carrying local source code, read-only cloud topology and IAM, host/container baselines (Defender / Qualys / Trivy), EDR monitoring policies and WAF management control planes in a unified **Project Workspace**, building a **project-isolated Neo4j unified security graph**, and achieving automated governance from "alert noise" to "chain-break closure" through **Cyber Kill Chain tail-first local reverse deduction + isolated sandbox empirical verification**.
 
 ---
 
-## 核心理念 (Core Philosophy)
+## Core Philosophy
 
-1. **项目工作空间与全知蓝队上下文（Workspace & Omniscient Context）**
-   不再把命令行参数和数据源割裂成片段：每个业务评估拥有独立的工作空间与 Neo4j `project_id` 命名空间，通过本地 Web 工作台（`127.0.0.1`）与模块化 CLI 统一接入 5 类双模式数据源：
-   `Code / SAST` $\leftrightarrow$ `Host / Baseline (Defender/Qualys/Trivy)` $\leftrightarrow$ `EDR Runtime` $\leftrightarrow$ `Cloud / IAM` $\leftrightarrow$ `WAF Control Plane`
+1. **Project Workspace & omniscient blue-team context**
+   Command-line arguments and data sources are no longer fragmented into isolated pieces: every business assessment owns an independent workspace and a Neo4j `project_id` namespace, and accesses 5 dual-mode data source families through the local Web workbench (`127.0.0.1`) and the modular CLI:
+   `Code / SAST` ↔ `Host / Baseline (Defender/Qualys/Trivy)` ↔ `EDR Runtime` ↔ `Cloud / IAM` ↔ `WAF Control Plane`
 
-2. **Cyber Kill Chain 尾部优先局部逆推（Tail-First Reverse Deduction）**
-   虽然锚定在代码侧潜在 Sink 或暴露工作负载，但验证优先级**从 APT 成立条件与静默扩张态倒推**：
-   * **P1（最高优先级）**：横向移动与影响半径（IAM / 内网连通 / Crown Jewels）+ **EDR 静默与检测盲区**（是否未装探针或仅观察模式）；若已确认无扩散可能且被 EDR 强阻断，立即早剪枝省算力。
-   * **P2（中优先级）**：持久化外联通道 + 容器/宿主基线与提权缺口。
-   * **P3（深度实证）**：仅对高危未断链路径投入 Wallbreaker 多步 Agent 与沙箱算力，倒推代码鉴权、WAF 绕过与外网暴露面。
+2. **Cyber Kill Chain tail-first local reverse deduction**
+   Although anchored at potential code-side sinks or exposed workloads, verification priority is **deduced backwards from the conditions for an APT to hold and from its silent lateral-expansion state**:
+   * **P1 (highest priority)**: lateral movement and blast radius (IAM / internal reachability / crown jewels) + **EDR silence and detection blind spots** (whether no probe is installed or it only runs in observe-only mode); once no diffusion is possible and EDR strongly blocks, prune early to save compute.
+   * **P2 (medium priority)**: persistence and outbound channels + container/host baseline and privilege-escalation gaps.
+   * **P3 (deep empirical verification)**: only high-risk unclosed paths get Wallbreaker multi-step Agent and sandbox compute, working backwards through code authorization, WAF bypass and external exposure.
 
-3. **沙箱实证与最小代价闭环（Verification & Proof-of-Closure）**
-   基于借鉴 ARTEX 的轻量 `agentcore`（入模自动脱敏、预算熔断、无证据禁写结论），在隔离沙箱中确定性重放最小载荷（支持解析器差异评估与 `internal: true` 双容器编排）；对确认可穿透的链路按成本排序修复方案，并在沙箱中加载补丁重放同一 PoC，获取证据后流转为 `CLOSED`。
+3. **Sandbox empirical verification and minimal-cost closure**
+   On top of an ARTEX-inspired lightweight `agentcore` (automatic redaction on model input, budget circuit-breaker, no verdicts without evidence), minimal payloads are deterministically replayed in an isolated sandbox (supporting parser-difference evaluation and `internal: true` dual-container orchestration); for confirmed penetrable chains, remediation options are ranked by cost, the patch is loaded in the sandbox and the same PoC is replayed, and only after evidence is collected does the chain transition to `CLOSED`.
 
 ---
 
-## 快速体验 (Quickstart)
+## Quickstart
 
-核心引擎与内置 5 层靶场（[examples/orders-benchmark](examples/orders-benchmark/wallfacer.yaml)）**零第三方依赖**即可直接运行：
+The core engine and the built-in 5-layer target workspace ([examples/orders-benchmark](examples/orders-benchmark/wallfacer.yaml)) run with **zero third-party dependencies**:
 
 ```bash
-# 1. 运行全量单元测试与逻辑沙盘推演
+# 1. Run the full unit test suite and the logic tabletop simulation
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 
-# 2. 在 5 层靶场工作空间一键运行：同步 -> 对齐 -> P1->P3 逆推 -> 沙箱实证 -> 最小代价闭环
+# 2. One-shot run in the 5-layer target workspace: sync -> align -> P1->P3 reverse deduction -> sandbox empirical verification -> minimal-cost closure
 PYTHONPATH=src python3 -m wallfacer.cli run \
   --workspace examples/orders-benchmark \
   --verify --close --format markdown
 
-# 3. 导出标准 SARIF 2.1.0 报告并保存全量脱敏审计包（runs/）
+# 3. Export a standard SARIF 2.1.0 report and save the full redacted audit bundle (runs/)
 PYTHONPATH=src python3 -m wallfacer.cli run \
   --workspace examples/orders-benchmark \
   --verify --close --format sarif \
   --save-run --runs-dir /tmp/wallfacer-runs > /tmp/orders-benchmark.sarif.json
 
-# 4. 启动本地 Project Workspace Web 工作台 (仅绑定 127.0.0.1)
+# 4. Start the local Project Workspace Web workbench (binds 127.0.0.1 only)
 PYTHONPATH=src python3 -m wallfacer.cli serve --workspace examples/orders-benchmark
 ```
 
 ---
 
-## 本地 Neo4j 开发环境 (Local Neo4j Development)
+## Local Neo4j Development
 
-如需持久化安全图谱、Neo4j Browser 可视化与运行实时 Cypher 集成测试，可通过 Docker Compose 启动本地 Neo4j 5 Community：
+To persist the security graph, visualise it in the Neo4j Browser and run the real-time Cypher integration tests, start a local Neo4j 5 Community with Docker Compose:
 
 ```bash
-# 1. 复制本地环境变量模板（.env.local 已被 .gitignore 忽略，切勿提交）
+# 1. Copy the local environment template (.env.local is git-ignored — never commit it)
 cp .env.example .env.local
 
-# 2. 启动本地 Neo4j 5 Community 容器（仅绑定 127.0.0.1:7474 / 7687）并等待健康检查就绪
+# 2. Start the local Neo4j 5 Community container (binds 127.0.0.1:7474 / 7687 only) and wait for the health check
 docker compose up -d --wait
 
-# 3. 安装 Python Neo4j 驱动与开发依赖
+# 3. Install the Python Neo4j driver and the development dependencies
 python3 -m venv .venv && .venv/bin/pip install -e ".[neo4j,yaml,dev]"
 
-# 4. 校验 Bolt 连通性与 Schema 约束/索引
+# 4. Verify Bolt connectivity and the schema constraints/indexes
 .venv/bin/wallfacer graph check --workspace examples/orders-benchmark
 
-# 5. 使用 Neo4j 持久化后端执行完整流水线与启动 Web 工作台
+# 5. Run the full pipeline on the Neo4j persistence backend and start the Web workbench
 .venv/bin/wallfacer run --workspace examples/orders-benchmark --store neo4j --verify --close --format markdown
 .venv/bin/wallfacer serve --workspace examples/orders-benchmark --store neo4j
 
-# 6. 按 project_id 清理本地图谱数据 & 运行 live Neo4j 集成测试
+# 6. Clean the local graph data by project_id & run the live Neo4j integration tests
 .venv/bin/wallfacer workspace reset --workspace examples/orders-benchmark --store neo4j
 set -a && . ./.env.local && set +a && .venv/bin/pytest tests/test_neo4j_integration.py -v
 ```
 
 ---
 
-## 真实靶场开发环境 (Live Target Lab)
+## Live Target Lab
 
-仓库内置 `dev/`，提供一套**真实运行**的白盒靶场：SafeLine CE（雷池 WAF）、Wazuh OSS
-（EDR）、KVM 虚拟机里以 systemd 托管的 OWASP Juice Shop 源码，以及 Wallfacer 专用
-Neo4j 5 实例。所有端口只绑 `127.0.0.1` 或 docker bridge 网关。
+The repository ships `dev/`, a **really running** white-box target lab: SafeLine CE (WAF), Wazuh OSS
+(EDR), OWASP Juice Shop source hosted by systemd inside a KVM guest, and a Wallfacer-dedicated
+Neo4j 5 instance. Every port binds `127.0.0.1` or the docker bridge gateway only.
 
 ```bash
 cd dev
 
-make up          # 启动 Neo4j + Wazuh + KVM 靶机
-make status      # 查看各组件状态与 WAF/直连对比
-make verify      # SAST → 图谱对齐 → 逆推 → 真实靶机直连探针
-make close       # 闭环并记录 proof-of-closure
+make up          # Start Neo4j + Wazuh + the KVM target
+make status      # Inspect component status and the WAF/direct-access comparison
+make verify      # SAST -> graph alignment -> reverse deduction -> direct probe against the real target
+make close       # Close the chain and record the proof-of-closure
 ```
 
-实测：同一条 SQLi 载荷经 WAF 入口返回 **403**（雷池拦截页，附真实 `event_id`），
-直连靶机返回 **200** 且注入成立——引擎据此把 `gate-p3-waf` 从 `PARTIAL` 升级为
-`BLOCKED (sandbox_confirmed)`。
+Measured: the same SQLi payload returns **403** through the WAF entry (SafeLine block page with a
+real `event_id`), while the direct target access returns **200** with a confirmed injection — the
+engine therefore promotes `gate-p3-waf` from `PARTIAL` to
+`BLOCKED (sandbox_confirmed)`.
 
-拓扑、端口表、设计取舍与安全边界详见 [dev/README.md](dev/README.md)。
+Topology, port table, design trade-offs and safety boundaries: [dev/README.md](dev/README.md).
 
 ---
 
-## 可模板化的沙箱验证环境 (Templated Verification Environments)
+## Templated Verification Environments
 
-靶场不再只能手搓：`src/wallfacer/lab/` 把「一个项目需要的沙箱验证环境」抽象成一份
-**声明式文档**（`apiVersion: wallfacer.dev/v1` / `kind: VerificationEnvironment`），
-由工具链负责定位、覆盖、校验、渲染、构建、启动与观测。
+The target lab no longer has to be hand-rolled: `src/wallfacer/lab/` abstracts "the sandbox
+verification environment a project needs" into a single
+**declarative document** (`apiVersion: wallfacer.dev/v1` / `kind: VerificationEnvironment`),
+and the toolchain handles locating, overriding, validating, rendering, building, starting and
+observing it.
 
 ```text
 spec:
@@ -117,20 +120,23 @@ spec:
   target:     { kind: kvm | container, image, runtime, app, health }
 ```
 
-* **两种靶机形态**：`kind: kvm` 走 QEMU + cloud-init + 源码 CD；`kind: container` 直接用
-  一个 Ubuntu 镜像起容器，生成的 provisioning 脚本负责装运行时、投源码、装依赖、拉起
-  业务，**构建只需数秒、启动无需等待引导**。
-* **共享模板库**：仓库根 `templates/` 提供全栈模板（`juice-shop-node.yaml` 虚拟机版 /
-  `juice-shop-container.yaml` 容器版）；包内置 `container-node.yaml`、`kvm-node.yaml`
-  作为最小可用环境。
-* **项目自带环境**：项目也可以在 `environment.yaml` 里自带完整描述，manifest 里用
-  `verification.environment.file` 引用；两者都支持点号路径覆盖（列表按 `id` 寻址）。
+* **Two target shapes**: `kind: kvm` runs QEMU + cloud-init + a source CD; `kind: container`
+  starts a container straight from an Ubuntu image, where the generated provisioning script
+  installs the runtime, injects the source, installs the dependencies and brings the
+  application up — **building takes seconds and starting needs no boot wait**.
+* **Shared template library**: the repository root `templates/` provides full-stack templates
+  (`juice-shop-node.yaml` for the VM flavour / `juice-shop-container.yaml` for the container
+  flavour); the package ships `container-node.yaml` and `kvm-node.yaml` as minimal usable
+  environments.
+* **Project-owned environments**: a project can also ship a complete description in
+  `environment.yaml`, referenced by the manifest with `verification.environment.file`; both
+  support dotted-path overrides (lists addressed by `id`).
 
 ```bash
-# 在项目工作区里生成一份本地环境文档
+# Generate a local environment document inside the project workspace
 PYTHONPATH=src python3 -m wallfacer.cli lab init --workspace <project>
 
-# 渲染 -> 构建 -> 启动 -> 查看 -> 关闭
+# Render -> build -> start -> inspect -> stop
 PYTHONPATH=src python3 -m wallfacer.cli lab render --workspace <project>
 PYTHONPATH=src python3 -m wallfacer.cli lab build  --workspace <project>
 PYTHONPATH=src python3 -m wallfacer.cli lab up     --workspace <project>
@@ -138,41 +144,62 @@ PYTHONPATH=src python3 -m wallfacer.cli lab status --workspace <project>
 PYTHONPATH=src python3 -m wallfacer.cli lab down   --workspace <project>
 ```
 
-安全边界不变：宿主端口只允许绑 `127.0.0.1` 或 docker bridge 网关（模板校验会拒绝
-其它地址）；模板里**不出现明文密钥**，组件只声明 `secret_env_keys`，值由工作区
-`.env.local` 解析后注入 `0600` 的 env 文件；采集器依旧只读，唯一允许改动控制面的
-地方是 `lab/waf.py`，且只改项目自己声明的那条保护应用。
+Safety boundaries are unchanged: published host ports may only bind `127.0.0.1` or the docker
+bridge gateway (template validation rejects anything else); **no plaintext secret** ever appears
+in a template — a component only declares `secret_env_keys`, and the values are resolved from
+the workspace `.env.local` and injected through a `0600` env file; collectors stay read-only,
+and the single place allowed to mutate a control plane is `lab/waf.py`, and only for the
+protection application the project itself declared.
 
 ---
 
-## 迭代路线图与任务进度 (Roadmap & Tasks)
+## Roadmap & Tasks
 
-项目当前的迭代重点是**量化评测回归护航 + 复杂热点重构 + 静态/运行时上下文精确对齐**（冻结重型靶场与 Neo4j 增量特性，不做跨 run 记忆库或 Web SSE 等非核心基建）。完整设计与实时看板见 [迭代规划](docs/ITERATION_PLAN.md) 与 [执行任务看板](docs/TASKS.md)：
+The project currently focuses on **quantitative evaluation regression guards + complex hotspot
+refactoring + precise static/runtime context alignment** (heavyweight target labs and Neo4j
+incremental features are frozen; no cross-run memory store, no Web SSE and no other
+non-core infrastructure). Full design and the live board: [iteration plan](docs/ITERATION_PLAN.md)
+and [execution task board](docs/TASKS.md):
 
-| 里程碑 | 目标版本 | GitHub Issue | 当前状态 | 核心焦点 |
+| Milestone | Target version | GitHub Issue | Status | Core focus |
 | --- | --- | --- | --- | --- |
-| **M1 门禁与遥测** | `v0.3.0` | [#8](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/8) | `✅ 6/6 Done` | `mypy --strict`、`85%` 核心覆盖率棘轮、`lab/waf.py` 单测、Token/探测遥测 |
-| **M2 评测与精准清偿** | `v0.3.1` | [#9](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/9) | `🚧 4/6 In Progress` | 20 用例回归评测集（已完成）、stdlib 结构化日志（已完成）、`aligner.align` & `collaboration.run` 拆解 |
-| **M3 上下文精确对齐** | `v0.4.0` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `📋 0/6 Planned` | `VerificationContextCompiler` + Pre-flight 校验 + 参数化受控探针 + 多模型对比 |
-| **M4 Agent 入口闭环** | `v0.5.0` | [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) | `📋 0/4 Planned` | `gaps --json` + `discover --dry-run` + 零依赖 `wallfacer mcp` + `SKILL.md` |
+| **M1 Quality gates & telemetry** | `v0.3.0` | [#8](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/8) | `✅ 6/6 Done` | `mypy --strict`, `85%` core coverage ratchet, `lab/waf.py` unit tests, token/probe telemetry |
+| **M2 Evaluation baseline & precise hotspot refactoring** | `v0.3.1` | [#9](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/9) | `✅ 6/6 Done` | 20-case regression evaluation set, stdlib structured logging, `aligner.align` & `collaboration.run` decomposition |
+| **M3-A Static audit ↔ runtime context precise alignment** | `v0.4.0-rc1` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `✅ 6/6 Done` | `VerificationContextCompiler` + pre-flight validation + parameterised controlled probes + multi-model comparison |
+| **M3-B Runtime simulation sandbox (EDR silence measurement)** | `v0.4.0` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `✅ Done (L2 Frozen)` | `S0`, `S1` (L1 `TwinSandbox`), `S2-5` (pluggable WAF criteria), `S4` (EDR dynamic observation), `S5-3`/`S5-4` |
+| **M4 Lightweight agent entry closure** | `v0.5.0` | [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) | `✅ 4/4 Done` | `wallfacer gaps --json` + `wallfacer discover --dry-run` + zero-dependency `wallfacer mcp` + `SKILL.md` |
+| **M5 Real production project lab closure** | `v0.4.1` | — | `✅ 6/6 Done` | Full white-box closure on a real upstream project (SearXNG, commit `4101794`): 182 findings → 152 chains → 20 source-to-sink paths → live SSRF confirmation → 5 ranked remediations |
+| **M6 Runtime EDR evidence closure** | `v0.4.1` | — | `✅ 3/3 Done` | EDR verdicts upgraded from posture snapshot to runtime evidence, with workload-scoped alert attribution |
+
+The current release is **`v0.4.0`** (2026-12-08). M4, M5 and M6 were planned for `v0.5.0` /
+`v0.4.1` but shipped inside `v0.4.0`; the authoritative status, dependencies and acceptance
+criteria live in [docs/TASKS.md](docs/TASKS.md).
 
 ---
 
-## 文档与治理导航 (Documentation & Governance)
+## Documentation & Governance
 
-* [迭代规划（ITERATION_PLAN）](docs/ITERATION_PLAN.md) — 战略收口原则、实测指标对比、M1~M4 阶段规划与冻结边界
-* [执行任务看板（TASKS）](docs/TASKS.md) — 按里程碑/冲刺组织的实时任务表、依赖关系、验收标准与交付记录
-* [量化评测基线（BENCHMARK）](docs/BENCHMARK.md) — `wallfacer-core-eval-v1` 20 用例回归基准与复现命令
-* [SearXNG 靶场闭环验证报告（SEARXNG_LAB_REPORT）](docs/SEARXNG_LAB_REPORT.md) — 真实上游项目上的五层采集 → 演绎 → 实弹回放 → 补救方案全量实测数据
-* [Phase 1 输入契约规范（INPUT_SPEC）](docs/INPUT_SPEC.md) — 面向 Agent / LLM 的 `wallfacer.yaml`、5 层数据源字段级 Schema 与跨层对齐连接键速查
-* [产品需求文档（PRD）](docs/PRD.md) — 项目空间体验、本地 Web 工作台与 CLI 契约、5 类数据源规范、Hero Benchmark 与 M0~M4 里程碑
-* [系统架构设计（ARCHITECTURE）](docs/ARCHITECTURE.md) — 5 层架构、Kill Chain P1→P2→P3 流程图、Neo4j Schema、ARTEX 风格 `agentcore` 与双容器隔离沙箱
-* [逻辑沙盘推演报告（TABLETOP_SIMULATION）](docs/TABLETOP_SIMULATION.md) — 4 大核心与对抗性推演场景及可执行验证矩阵
-* [Agent 协作与工程规范（AGENTS）](AGENTS.md) — 安全红线、凭证隔离、模块分层与分支/CI 治理规范
-* [贡献指南（CONTRIBUTING）](CONTRIBUTING.md) · [安全策略（SECURITY）](SECURITY.md) · [更新日志（CHANGELOG）](CHANGELOG.md)
+**English is the primary language of this documentation set.** The documents below are the
+canonical, maintained versions; the original Chinese texts are kept as a frozen archive under
+[docs/zh/](docs/zh/) and are not a second maintained translation target.
+
+* [Iteration plan (ITERATION_PLAN)](docs/ITERATION_PLAN.md) — strategic convergence principles, measured metric comparison, M1~M4 stage planning and frozen boundaries
+* [Execution task board (TASKS)](docs/TASKS.md) — live task table by milestone/sprint, dependencies, acceptance criteria and delivery records
+* [Quantitative evaluation baseline (BENCHMARK)](docs/BENCHMARK.md) — the `wallfacer-core-eval-v1` 20-case regression benchmark and its reproduction commands
+* [SearXNG lab closure verification report (SEARXNG_LAB_REPORT)](docs/SEARXNG_LAB_REPORT.md) — full measured data for the 5-layer collection → deduction → live replay → remediation loop on a real upstream project
+* [Phase 1 input contract specification (INPUT_SPEC)](docs/INPUT_SPEC.md) — field-level schemas and cross-layer alignment join keys for `wallfacer.yaml` and the 5 data source families, for Agents / LLMs
+* [Product requirements document (PRD)](docs/PRD.md) — project workspace UX, local Web workbench and CLI contracts, 5 data source specifications, Hero Benchmark and the M0~M4 milestones
+* [System architecture design (ARCHITECTURE)](docs/ARCHITECTURE.md) — 5-layer architecture, Kill Chain P1→P2→P3 flowcharts, Neo4j schema, ARTEX-style `agentcore` and the dual-container isolated sandbox
+* [Sandbox environment iteration plan (SANDBOX_PLAN)](docs/SANDBOX_PLAN.md) — lightweight-first sandbox roadmap: tier ladder, coverage matrix, claim strength and real-experiment alignment constraints
+* [Stage retrospective (RETROSPECTIVE)](docs/RETROSPECTIVE.md) — stage review and the four strategic evaluations (lab cost, Neo4j ROI, quantitative evaluation, context alignment)
+* [Logic tabletop simulation report (TABLETOP_SIMULATION)](docs/TABLETOP_SIMULATION.md) — 4 core and adversarial simulation scenarios with an executable verification matrix
+* [Live-lab environment reproduction guide (LAB_ENV_REPRODUCTION)](docs/LAB_ENV_REPRODUCTION.md) — how to reproduce the live verification environment, including the external dependency record
+* [End-to-end live-LLM validation log (E2E_LIVE_LLM_VALIDATION)](docs/E2E_LIVE_LLM_VALIDATION.md) — a full live-LLM run, the four defects it surfaced and the verification matrix
+* [Agent collaboration & engineering standards (AGENTS)](AGENTS.md) — safety red lines, credential isolation, module layering and branch/CI governance
+* [Contributing guide (CONTRIBUTING)](CONTRIBUTING.md) · [Security policy (SECURITY)](SECURITY.md) · [Changelog (CHANGELOG)](CHANGELOG.md)
 
 ---
 
-## 许可证 (License)
+## License
 
-本项目基于 [MIT License](./LICENSE) 开源。
+This project is open source under the [MIT License](./LICENSE).
