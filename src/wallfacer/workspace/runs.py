@@ -1,9 +1,13 @@
-"""Redacted audit bundle persistence under workspace ``runs/<run_id>/``."""
+"""Redacted audit bundle and live progress persistence under workspace ``runs/<run_id>/``."""
 
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
+import time
+import uuid
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +19,84 @@ from wallfacer.models import AttackChain
 from wallfacer.workspace import WorkspaceStatus
 
 _SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_MAX_TIMELINE_EVENTS = 200
+
+PIPELINE_STAGES: tuple[tuple[str, str], ...] = (
+    ("sync", "Sources Sync"),
+    ("align", "Graph Align"),
+    ("audit", "Code Audit"),
+    ("deduce", "Deduce (P1->P3)"),
+    ("verify", "Sandbox Verify"),
+    ("close", "Proof of Closure"),
+)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def generate_run_id() -> str:
+    """Generate a chronologically sortable, collision-resistant run identifier."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return f"{stamp}-{uuid.uuid4().hex[:6]}"
+
+
+def _validate_run_id(run_id: str) -> str:
+    if (
+        not run_id
+        or "\x00" in run_id
+        or not _SAFE_RUN_ID_RE.match(run_id)
+        or run_id in (".", "..")
+    ):
+        raise ValueError(f"Invalid run_id {run_id!r}: must match ^[A-Za-z0-9._-]+$")
+    return run_id
+
+
+def _resolve_runs_base(workspace_root: str | Path, runs_dir: str | Path | None = None) -> Path:
+    base_raw = Path(runs_dir) if runs_dir is not None else Path(workspace_root) / "runs"
+    return Path(os.path.realpath(str(base_raw)))
+
+
+def _resolve_run_dir(
+    workspace_root: str | Path,
+    run_id: str,
+    runs_dir: str | Path | None = None,
+) -> Path:
+    safe_id = _validate_run_id(run_id)
+    base_runs = _resolve_runs_base(workspace_root, runs_dir=runs_dir)
+    run_dir = Path(os.path.realpath(os.path.join(str(base_runs), safe_id)))
+    if not run_dir.is_relative_to(base_runs) or run_dir == base_runs:
+        raise ValueError(f"run_id {safe_id!r} escapes runs directory {base_runs}")
+    return run_dir
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    tmp_path.write_text(text, encoding="utf-8")
+    os.replace(str(tmp_path), str(path))
+
+
+def _read_json_if_exists(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def _compute_progress_pct(stages: Sequence[dict[str, Any]], status: str) -> int:
+    if status == "completed":
+        return 100
+    active = [s for s in stages if s.get("status") != "skipped"]
+    if not active:
+        return 0
+    done = sum(1 for s in active if s.get("status") == "completed")
+    running = sum(1 for s in active if s.get("status") == "running")
+    pct = int(round(((done + 0.5 * running) / len(active)) * 100))
+    return max(0, min(99, pct))
 
 
 def _serialize_status(status: WorkspaceStatus) -> dict[str, Any]:
@@ -88,6 +170,209 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
     }
 
 
+class RunProgressTracker:
+    """Thread-safe atomic writer for live CLI/Web run progress under ``runs/<run_id>/``."""
+
+    def __init__(
+        self,
+        workspace_root: str | Path,
+        *,
+        project_id: str,
+        command: str,
+        source: str = "cli",
+        run_id: str | None = None,
+        runs_dir: str | Path | None = None,
+        enabled_stages: Sequence[str] | None = None,
+    ) -> None:
+        self._redactor = RegexRedactor()
+        self._lock = threading.Lock()
+        self.run_id = _validate_run_id(run_id or generate_run_id())
+        self.project_id = project_id
+        self.command = command
+        self.source = source
+        self.run_dir = _resolve_run_dir(workspace_root, self.run_id, runs_dir=runs_dir)
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self._progress_path = self.run_dir / "progress.json"
+
+        self._started_mono = time.monotonic()
+        self._stage_starts: dict[str, float] = {}
+        now = _utc_now_iso()
+        enabled_set = set(enabled_stages) if enabled_stages is not None else None
+        self._stages: list[dict[str, Any]] = [
+            {
+                "id": stage_id,
+                "label": label,
+                "status": (
+                    "pending" if (enabled_set is None or stage_id in enabled_set) else "skipped"
+                ),
+                "started_at": None,
+                "finished_at": None,
+                "elapsed_ms": 0.0,
+                "detail": "",
+            }
+            for stage_id, label in PIPELINE_STAGES
+        ]
+        self._state: dict[str, Any] = {
+            "run_id": self.run_id,
+            "project_id": project_id,
+            "command": command,
+            "source": source,
+            "status": "running",
+            "started_at": now,
+            "updated_at": now,
+            "finished_at": None,
+            "elapsed_ms": 0.0,
+            "current_stage": None,
+            "progress_pct": 0,
+            "stages": self._stages,
+            "progress": {},
+            "events": [
+                {
+                    "ts": now,
+                    "stage": "init",
+                    "message": f"Started {command} run ({self.run_id})",
+                }
+            ],
+            "workspace": None,
+            "telemetry": None,
+            "error": None,
+        }
+        self._flush_locked()
+
+    def _find_stage_locked(self, stage_id: str) -> dict[str, Any] | None:
+        for stage in self._stages:
+            if stage["id"] == stage_id:
+                return stage
+        return None
+
+    def _append_event_locked(
+        self,
+        stage_id: str,
+        message: str,
+        progress: dict[str, Any] | None = None,
+    ) -> None:
+        event: dict[str, Any] = {
+            "ts": _utc_now_iso(),
+            "stage": stage_id,
+            "message": self._redactor.redact_text(message),
+        }
+        if progress:
+            event["progress"] = self._redactor.redact_mapping(dict(progress))
+        events: list[dict[str, Any]] = self._state["events"]
+        events.append(event)
+        if len(events) > _MAX_TIMELINE_EVENTS:
+            del events[: len(events) - _MAX_TIMELINE_EVENTS]
+
+    def _flush_locked(self) -> None:
+        self._state["updated_at"] = _utc_now_iso()
+        self._state["elapsed_ms"] = round((time.monotonic() - self._started_mono) * 1000.0, 2)
+        self._state["progress_pct"] = _compute_progress_pct(
+            self._stages, str(self._state["status"])
+        )
+        redacted = self._redactor.redact_mapping(self._state)
+        _atomic_write_json(self._progress_path, redacted)
+
+    def start_stage(self, stage_id: str, detail: str = "") -> None:
+        """Mark ``stage_id`` as running and persist progress immediately."""
+        with self._lock:
+            now = _utc_now_iso()
+            self._state["current_stage"] = stage_id
+            stage = self._find_stage_locked(stage_id)
+            if stage is not None:
+                stage["status"] = "running"
+                stage["started_at"] = now
+                stage["detail"] = self._redactor.redact_text(detail)
+                self._stage_starts[stage_id] = time.monotonic()
+            msg = detail or f"Running {stage_id}"
+            self._append_event_locked(stage_id, msg)
+            self._flush_locked()
+
+    def complete_stage(self, stage_id: str, detail: str = "") -> None:
+        """Mark ``stage_id`` as completed and persist elapsed time."""
+        with self._lock:
+            now = _utc_now_iso()
+            stage = self._find_stage_locked(stage_id)
+            if stage is not None:
+                stage["status"] = "completed"
+                stage["finished_at"] = now
+                started = self._stage_starts.get(stage_id)
+                if started is not None:
+                    stage["elapsed_ms"] = round((time.monotonic() - started) * 1000.0, 2)
+                if detail:
+                    stage["detail"] = self._redactor.redact_text(detail)
+            msg = detail or f"Completed {stage_id}"
+            self._append_event_locked(stage_id, msg)
+            self._flush_locked()
+
+    def skip_stage(self, stage_id: str, detail: str = "") -> None:
+        """Mark ``stage_id`` as skipped."""
+        with self._lock:
+            stage = self._find_stage_locked(stage_id)
+            if stage is not None:
+                stage["status"] = "skipped"
+                if detail:
+                    stage["detail"] = self._redactor.redact_text(detail)
+            self._flush_locked()
+
+    def record_event(
+        self,
+        stage_id: str,
+        message: str,
+        progress: dict[str, Any] | None = None,
+    ) -> None:
+        """Append a live progress event (e.g. collaboration round or sandbox probe)."""
+        with self._lock:
+            if progress:
+                self._state["progress"] = self._redactor.redact_mapping(dict(progress))
+            self._append_event_locked(stage_id, message, progress=progress)
+            self._flush_locked()
+
+    def complete(
+        self,
+        status: WorkspaceStatus,
+        *,
+        telemetry: dict[str, Any] | None = None,
+        sandbox_backend: str | None = None,
+    ) -> None:
+        """Mark the run completed and store final workspace and telemetry summary."""
+        with self._lock:
+            now = _utc_now_iso()
+            for stage in self._stages:
+                if stage["status"] == "pending":
+                    stage["status"] = "skipped"
+            self._state["status"] = "completed"
+            self._state["finished_at"] = now
+            self._state["current_stage"] = None
+            self._state["workspace"] = _serialize_status(status)
+            if telemetry is not None:
+                tel = dict(telemetry)
+                if sandbox_backend and not str(tel.get("sandbox_backend") or "").strip():
+                    tel["sandbox_backend"] = sandbox_backend
+                self._state["telemetry"] = tel
+            elif sandbox_backend:
+                self._state["telemetry"] = {"sandbox_backend": sandbox_backend}
+            self._append_event_locked("done", f"Completed {self.command} run")
+            self._flush_locked()
+
+    def fail(self, error: str) -> None:
+        """Mark the run and its active stage as failed."""
+        with self._lock:
+            now = _utc_now_iso()
+            safe_error = self._redactor.redact_text(error)
+            active_stage = self._state.get("current_stage")
+            if isinstance(active_stage, str):
+                stage = self._find_stage_locked(active_stage)
+                if stage is not None and stage["status"] == "running":
+                    stage["status"] = "failed"
+                    stage["finished_at"] = now
+                    stage["detail"] = safe_error
+            self._state["status"] = "failed"
+            self._state["finished_at"] = now
+            self._state["error"] = safe_error
+            self._append_event_locked(str(active_stage or "error"), f"Failed: {safe_error}")
+            self._flush_locked()
+
+
 def save_run_audit(
     workspace_root: str | Path,
     status: WorkspaceStatus,
@@ -102,16 +387,8 @@ def save_run_audit(
     from wallfacer.cli.render import _render_report
 
     redactor = RegexRedactor()
-    effective_run_id = run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    if (
-        not _SAFE_RUN_ID_RE.match(effective_run_id)
-        or effective_run_id in (".", "..")
-    ):
-        raise ValueError(f"Invalid run_id {effective_run_id!r}: must match ^[A-Za-z0-9._-]+$")
-    base_runs = (Path(runs_dir) if runs_dir is not None else Path(workspace_root) / "runs").resolve()
-    run_dir = (base_runs / effective_run_id).resolve()
-    if not run_dir.is_relative_to(base_runs) or run_dir == base_runs:
-        raise ValueError(f"run_id {effective_run_id!r} escapes runs directory {base_runs}")
+    effective_run_id = _validate_run_id(run_id or generate_run_id())
+    run_dir = _resolve_run_dir(workspace_root, effective_run_id, runs_dir=runs_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
 
     runs_map = agent_runs or {}
@@ -131,7 +408,7 @@ def save_run_audit(
     summary_payload = redactor.redact_mapping(
         {
             "run_id": effective_run_id,
-            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "generated_at": _utc_now_iso(),
             "workspace": _serialize_status(status),
             "telemetry": summary_telemetry,
         }
@@ -171,18 +448,10 @@ def save_run_audit(
     )
     sarif_payload = redactor.redact_mapping(chains_to_sarif(status, chains))
 
-    (run_dir / "summary.json").write_text(
-        json.dumps(summary_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
-    (run_dir / "chains.json").write_text(
-        json.dumps(chains_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
-    (run_dir / "audit_log.json").write_text(
-        json.dumps(audit_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
-    (run_dir / "report.sarif.json").write_text(
-        json.dumps(sarif_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
+    _atomic_write_json(run_dir / "summary.json", summary_payload)
+    _atomic_write_json(run_dir / "chains.json", chains_payload)
+    _atomic_write_json(run_dir / "audit_log.json", audit_payload)
+    _atomic_write_json(run_dir / "report.sarif.json", sarif_payload)
     markdown_report = redactor.redact_text(
         _render_report(status, list(chains), fmt="markdown")
     )
@@ -190,4 +459,187 @@ def save_run_audit(
     return run_dir
 
 
-__all__ = ["save_run_audit"]
+def _build_run_record(
+    run_id: str,
+    run_dir: Path,
+    *,
+    include_details: bool,
+) -> dict[str, Any] | None:
+    progress_doc = _read_json_if_exists(run_dir / "progress.json")
+    summary_doc = _read_json_if_exists(run_dir / "summary.json")
+    if progress_doc is None and summary_doc is None:
+        return None
+
+    chains_doc = _read_json_if_exists(run_dir / "chains.json") if include_details else None
+    audit_doc = _read_json_if_exists(run_dir / "audit_log.json") if include_details else None
+    has_sarif = (run_dir / "report.sarif.json").is_file()
+
+    workspace_obj = (
+        (summary_doc or {}).get("workspace")
+        or (progress_doc or {}).get("workspace")
+        or {}
+    )
+    telemetry_obj = (
+        (summary_doc or {}).get("telemetry")
+        or (progress_doc or {}).get("telemetry")
+        or {}
+    )
+    status = str((progress_doc or {}).get("status") or "completed")
+    stages = list((progress_doc or {}).get("stages") or [])
+    if not stages and summary_doc is not None:
+        stages = [
+            {
+                "id": stage_id,
+                "label": label,
+                "status": "completed",
+                "started_at": None,
+                "finished_at": summary_doc.get("generated_at"),
+                "elapsed_ms": 0.0,
+                "detail": "",
+            }
+            for stage_id, label in PIPELINE_STAGES
+        ]
+
+    started_at = (
+        (progress_doc or {}).get("started_at")
+        or (summary_doc or {}).get("generated_at")
+        or datetime.fromtimestamp(run_dir.stat().st_mtime, tz=timezone.utc).isoformat()
+    )
+    updated_at = (progress_doc or {}).get("updated_at") or (summary_doc or {}).get("generated_at") or started_at
+    finished_at = (progress_doc or {}).get("finished_at") or (summary_doc or {}).get("generated_at")
+    elapsed_ms = (progress_doc or {}).get("elapsed_ms")
+    if elapsed_ms is None:
+        elapsed_ms = telemetry_obj.get("elapsed_ms", 0.0) if isinstance(telemetry_obj, dict) else 0.0
+
+    record: dict[str, Any] = {
+        "run_id": run_id,
+        "project_id": (
+            (progress_doc or {}).get("project_id")
+            or (workspace_obj.get("project_id") if isinstance(workspace_obj, dict) else "")
+            or ""
+        ),
+        "command": str((progress_doc or {}).get("command") or "run"),
+        "source": str((progress_doc or {}).get("source") or "cli"),
+        "status": status,
+        "started_at": started_at,
+        "updated_at": updated_at,
+        "finished_at": finished_at,
+        "elapsed_ms": float(elapsed_ms or 0.0),
+        "current_stage": (progress_doc or {}).get("current_stage"),
+        "progress_pct": int(
+            (progress_doc or {}).get("progress_pct", _compute_progress_pct(stages, status))
+        ),
+        "stages": stages,
+        "progress": dict((progress_doc or {}).get("progress") or {}),
+        "workspace": workspace_obj if isinstance(workspace_obj, dict) else {},
+        "telemetry": telemetry_obj if isinstance(telemetry_obj, dict) else {},
+        "error": (progress_doc or {}).get("error"),
+        "has_sarif": has_sarif,
+    }
+    if include_details:
+        record["events"] = list((progress_doc or {}).get("events") or [])
+        record["chains"] = list((chains_doc or {}).get("chains") or [])
+        record["agent_runs"] = dict((audit_doc or {}).get("agent_runs") or {})
+        record["result"] = (
+            {
+                "workspace": record["workspace"],
+                "chains": record["chains"],
+                "telemetry": record["telemetry"],
+            }
+            if status == "completed" and (record["workspace"] or record["chains"])
+            else None
+        )
+    return record
+
+
+def list_persisted_runs(
+    workspace_root: str | Path,
+    *,
+    runs_dir: str | Path | None = None,
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    """List persisted runs under ``<workspace>/runs/`` sorted newest-first."""
+    base_runs = _resolve_runs_base(workspace_root, runs_dir=runs_dir)
+    if not base_runs.is_dir():
+        return []
+    records: list[dict[str, Any]] = []
+    for entry in base_runs.iterdir():
+        if not entry.is_dir():
+            continue
+        name = entry.name
+        if not _SAFE_RUN_ID_RE.match(name) or name in (".", ".."):
+            continue
+        rec = _build_run_record(name, entry, include_details=False)
+        if rec is not None:
+            records.append(rec)
+    records.sort(key=lambda r: (str(r.get("started_at") or ""), str(r.get("run_id") or "")), reverse=True)
+    return records[: max(1, limit)]
+
+
+def load_persisted_run(
+    workspace_root: str | Path,
+    run_id: str,
+    *,
+    runs_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Load full persisted progress, chains, and audit summary for ``run_id``."""
+    run_dir = _resolve_run_dir(workspace_root, run_id, runs_dir=runs_dir)
+    if not run_dir.is_dir():
+        raise KeyError(f"Persisted run {run_id!r} not found.")
+    rec = _build_run_record(run_id, run_dir, include_details=True)
+    if rec is None:
+        raise KeyError(f"Persisted run {run_id!r} contains no readable metadata.")
+    return rec
+
+
+def load_persisted_run_sarif(
+    workspace_root: str | Path,
+    run_id: str,
+    *,
+    runs_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Load persisted ``report.sarif.json`` for ``run_id``."""
+    run_dir = _resolve_run_dir(workspace_root, run_id, runs_dir=runs_dir)
+    sarif = _read_json_if_exists(run_dir / "report.sarif.json")
+    if sarif is None:
+        raise KeyError(f"SARIF report for run {run_id!r} not found.")
+    return sarif
+
+
+def runs_directory_signature(
+    workspace_root: str | Path,
+    *,
+    runs_dir: str | Path | None = None,
+) -> str:
+    """Compute a lightweight change signature for SSE polling without reading JSON files."""
+    base_runs = _resolve_runs_base(workspace_root, runs_dir=runs_dir)
+    if not base_runs.is_dir():
+        return ""
+    tokens: list[str] = []
+    try:
+        entries = sorted(base_runs.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return ""
+    for entry in entries:
+        if not entry.is_dir() or not _SAFE_RUN_ID_RE.match(entry.name):
+            continue
+        for fname in ("progress.json", "summary.json", "chains.json"):
+            fpath = entry / fname
+            try:
+                st = fpath.stat()
+            except OSError:
+                continue
+            tokens.append(f"{entry.name}/{fname}:{st.st_mtime_ns}:{st.st_size}")
+    return "|".join(tokens)
+
+
+__all__ = [
+    "PIPELINE_STAGES",
+    "RunProgressTracker",
+    "generate_run_id",
+    "list_persisted_runs",
+    "load_persisted_run",
+    "load_persisted_run_sarif",
+    "runs_directory_signature",
+    "save_run_audit",
+]

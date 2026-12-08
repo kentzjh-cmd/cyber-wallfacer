@@ -8,6 +8,7 @@ import os
 import re
 import socket
 import threading
+import time
 import urllib.parse
 from collections.abc import Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -42,7 +43,15 @@ from wallfacer.observability import configure_logging_from_env, get_logger, log_
 from wallfacer.sandbox import VerificationSandbox, build_workspace_sandbox
 from wallfacer.service import WorkspacePipelineService
 from wallfacer.web import WebServerConfig
-from wallfacer.workspace import LocalWorkspaceManager, WorkspaceStatus
+from wallfacer.web.dashboard import DASHBOARD_HTML
+from wallfacer.workspace import (
+    LocalWorkspaceManager,
+    WorkspaceStatus,
+    list_persisted_runs,
+    load_persisted_run,
+    load_persisted_run_sarif,
+    runs_directory_signature,
+)
 
 _logger = get_logger(__name__)
 _REDACTOR = RegexRedactor()
@@ -139,240 +148,6 @@ def _is_allowed_origin(raw_url: str, allowed_hosts: frozenset[str], server_port:
         return False
     effective_port = port if port is not None else (80 if scheme == "http" else 443)
     return effective_port == server_port
-
-_WORKBENCH_HTML = """<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Cyber Wallfacer · Project Workspace Workbench</title>
-  <style>
-    :root {
-      --bg: #0b1020; --panel: #131a2e; --border: #263252;
-      --text: #e6ecff; --muted: #93a4cc; --accent: #4ea1ff;
-      --ok: #2ecc71; --warn: #f1c40f; --danger: #ff5c6c;
-    }
-    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
-    header { padding: 16px 24px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
-    main { max-width: 1120px; margin: 24px auto; padding: 0 20px; display: grid; gap: 18px; }
-    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; }
-    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-    button { background: var(--accent); color: #041226; border: 0; border-radius: 6px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
-    button.secondary { background: #223055; color: var(--text); }
-    select { background: #0e1426; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
-    .badge { padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
-    .badge.exploitable, .badge.critical { background: rgba(255,92,108,.18); color: var(--danger); }
-    .badge.high { background: rgba(255,159,67,.18); color: #ff9f43; }
-    .badge.mitigated, .badge.closed, .badge.synced, .badge.connected, .badge.low { background: rgba(46,204,113,.18); color: var(--ok); }
-    .badge.needs_sandbox_check, .badge.unconfigured, .badge.medium { background: rgba(241,196,15,.18); color: var(--warn); }
-    pre { background: #0a0f1d; border: 1px solid var(--border); border-radius: 6px; padding: 10px; overflow-x: auto; font-size: 12px; color: #cfe0ff; }
-    .muted { color: var(--muted); font-size: 13px; }
-  </style>
-</head>
-<body>
-  <header>
-    <div>
-      <strong>Cyber Wallfacer（面壁者）</strong>
-      <span class="muted"> · Localhost Project Workspace Workbench (127.0.0.1)</span>
-    </div>
-    <div class="row">
-      <select id="wsSelect"></select>
-      <button class="secondary" onclick="runAction('sources/check')">Check Sources</button>
-      <button onclick="runAction('sync')">Sync &amp; Align</button>
-      <button onclick="runAction('align')">Recon &amp; Align</button>
-      <button onclick="runAction('audit')">Audit Code</button>
-      <button onclick="runAction('deduce')">Deduce (P1→P3)</button>
-      <button onclick="runAction('verify')">Verify Sandbox</button>
-      <button onclick="runCollaborateAndClose()">Collaborate &amp; Close</button>
-      <button onclick="runAction('close')">Close &amp; Proof</button>
-      <button class="secondary" onclick="exportSarif()">Export SARIF</button>
-    </div>
-  </header>
-  <main>
-    <section class="card">
-      <h3>Workspace Status &amp; 5-Layer Sources</h3>
-      <div id="statusBox" class="muted">Loading...</div>
-    </section>
-    <section class="card">
-      <h3>Cyber Kill Chain Reverse-Deduction Results</h3>
-      <div id="chainsBox" class="muted">Run Sync → Deduce to inspect attack chains.</div>
-    </section>
-  </main>
-  <script>
-    let currentProject = null;
-    function safeToken(val) {
-      const text = String(val || '');
-      return /^[a-z0-9_-]+$/i.test(text) ? text : '';
-    }
-    function el(tag, attrs, ...children) {
-      const node = document.createElement(tag);
-      if (attrs) {
-        Object.entries(attrs).forEach(([k, v]) => {
-          if (k === 'className') node.className = v;
-          else if (k === 'style') node.setAttribute('style', v);
-          else node.setAttribute(k, String(v));
-        });
-      }
-      children.forEach(child => {
-        if (child === null || child === undefined) return;
-        if (typeof child === 'string' || typeof child === 'number') {
-          node.appendChild(document.createTextNode(String(child)));
-        } else {
-          node.appendChild(child);
-        }
-      });
-      return node;
-    }
-    async function api(path, method='GET', body=null) {
-      const opts = { method, headers: { 'Content-Type': 'application/json' } };
-      if (body !== null) opts.body = JSON.stringify(body);
-      const res = await fetch(path, opts);
-      return await res.json();
-    }
-    async function loadWorkspaces() {
-      const data = await api('/api/workspaces');
-      const sel = document.getElementById('wsSelect');
-      sel.replaceChildren();
-      (data.workspaces || []).forEach(w => {
-        const opt = document.createElement('option');
-        opt.value = w.project_id;
-        opt.textContent = `${w.name} (${w.project_id})`;
-        sel.appendChild(opt);
-      });
-      if (data.workspaces && data.workspaces.length) {
-        currentProject = data.workspaces[0].project_id;
-        sel.onchange = () => { currentProject = sel.value; refreshStatus(); };
-        await refreshStatus();
-      }
-    }
-    async function refreshStatus() {
-      if (!currentProject) return;
-      const data = await api(`/api/workspaces/${encodeURIComponent(currentProject)}/status`);
-      render(data);
-    }
-    async function runAction(action) {
-      if (!currentProject) return;
-      const data = await api(`/api/workspaces/${encodeURIComponent(currentProject)}/${action}`, 'POST', {});
-      await refreshStatus();
-      if (data.chains) render({ workspace: data.workspace, chains: data.chains });
-    }
-    async function runCollaborateAndClose() {
-      if (!currentProject) return;
-      const job = await api(`/api/workspaces/${encodeURIComponent(currentProject)}/collaborate`, 'POST', { async: true, auto_close: true });
-      if (!job.run_id) {
-        await refreshStatus();
-        return;
-      }
-      for (let i = 0; i < 60; i++) {
-        await new Promise(r => setTimeout(r, 500));
-        const run = await api(job.poll_url);
-        if (run.status === 'completed' && run.result) {
-          render({ workspace: run.result.workspace, chains: run.result.chains });
-          return;
-        }
-        if (run.status === 'failed') break;
-      }
-      await refreshStatus();
-    }
-    async function exportSarif() {
-      if (!currentProject) return;
-      const sarif = await api(`/api/workspaces/${encodeURIComponent(currentProject)}/sarif`);
-      const blob = new Blob([JSON.stringify(sarif, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${currentProject}.sarif.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-    }
-    function render(data) {
-      const ws = data.workspace || {};
-      const statusBox = document.getElementById('statusBox');
-      const statusSummary = el(
-        'p',
-        null,
-        'Nodes: ',
-        el('b', null, ws.node_count ?? 0),
-        ' | Edges: ',
-        el('b', null, ws.edge_count ?? 0),
-        ' | Unaligned: ',
-        el('code', null, JSON.stringify(ws.unaligned_node_ids || []))
-      );
-      const srcRow = el('div', { className: 'row' });
-      Object.entries(ws.source_statuses || {}).forEach(([k, v]) => {
-        const cls = safeToken(v);
-        srcRow.appendChild(el('span', { className: cls ? `badge ${cls}` : 'badge' }, `${k}: ${v}`));
-      });
-      statusBox.replaceChildren(statusSummary, srcRow);
-
-      const chainsBox = document.getElementById('chainsBox');
-      const chains = data.chains || [];
-      if (!chains.length) {
-        chainsBox.replaceChildren(el('span', { className: 'muted' }, 'No deduced chains yet.'));
-        return;
-      }
-      const cards = chains.map(c => {
-        const statusCls = safeToken(c.status);
-        const impactVal = c.impact_level || 'low';
-        const impactCls = safeToken(impactVal);
-        const header = el(
-          'div',
-          { className: 'row' },
-          el('strong', null, c.chain_id || ''),
-          el('span', { className: statusCls ? `badge ${statusCls}` : 'badge' }, c.status || ''),
-          el('span', { className: impactCls ? `badge ${impactCls}` : 'badge' }, `impact=${impactVal}`),
-          el('span', { className: 'muted' }, `broken_stage=${c.broken_stage || 'none'}`)
-        );
-        const pathChildren = [
-          'Path: ',
-          el('code', null, (c.path_node_ids || []).join(' → ')),
-          ' | Blast Radius: ',
-          el('code', null, JSON.stringify(c.blast_radius_node_ids || []))
-        ];
-        if ((c.crown_jewel_ids || []).length) {
-          pathChildren.push(' | Crown Jewels: ', el('code', null, JSON.stringify(c.crown_jewel_ids)));
-        }
-        const pathRow = el('div', { className: 'muted' }, ...pathChildren);
-        const gateList = el(
-          'ul',
-          null,
-          ...(c.gates || []).map(g =>
-            el(
-              'li',
-              null,
-              el('code', null, `P${g.priority} ${g.stage}`),
-              ` (${g.layer}): `,
-              el('b', null, g.verdict || ''),
-              ` — ${g.description || ''}`
-            )
-          )
-        );
-        const remNodes = (c.remediations || []).map(r =>
-          el(
-            'div',
-            null,
-            el('b', null, `[${r.estimated_cost || ''}]`),
-            ` ${r.title || ''}`,
-            el('pre', null, r.patch_preview || '')
-          )
-        );
-        return el(
-          'div',
-          { style: 'margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid var(--border)' },
-          header,
-          pathRow,
-          gateList,
-          ...remNodes
-        );
-      });
-      chainsBox.replaceChildren(...cards);
-    }
-    loadWorkspaces();
-  </script>
-</body>
-</html>
-"""
-
 
 def _serialize_status(status: WorkspaceStatus) -> dict[str, Any]:
     return {
@@ -966,25 +741,64 @@ class WorkbenchState:
         }
 
     def get_run(self, project_id: str, run_id: str) -> dict[str, Any]:
-        """Return live status and result snapshot for background run ``run_id``."""
+        """Return live or historical persisted snapshot for run ``run_id``."""
         with self._lock:
-            self._require_ws(project_id)
+            ws = self._require_ws(project_id)
         with self._runs_lock:
             job = self._runs.get(run_id)
-            if job is None or job.get("project_id") != project_id:
-                raise KeyError(f"Run {run_id!r} not found in workspace {project_id!r}.")
-            return self._snapshot_run(job)
+            if job is not None and job.get("project_id") == project_id:
+                return self._snapshot_run(job)
+        return load_persisted_run(ws.root_dir, run_id)
 
     def list_runs(self, project_id: str) -> list[dict[str, Any]]:
-        """List all submitted background collaboration runs for ``project_id``."""
+        """List merged live in-memory runs and persisted historical runs (newest first)."""
         with self._lock:
-            self._require_ws(project_id)
+            ws = self._require_ws(project_id)
         with self._runs_lock:
-            return [
+            in_memory = [
                 self._snapshot_run(job)
                 for job in self._runs.values()
                 if job.get("project_id") == project_id
             ]
+        persisted = list_persisted_runs(ws.root_dir)
+        by_id: dict[str, dict[str, Any]] = {}
+        for item in persisted:
+            by_id[str(item["run_id"])] = item
+        for item in in_memory:
+            rid = str(item["run_id"])
+            if rid not in by_id or item.get("status") == "running":
+                enriched = dict(item)
+                enriched.setdefault("command", "collaborate")
+                enriched.setdefault("source", "web")
+                enriched.setdefault("progress_pct", 100 if item.get("status") == "completed" else 50)
+                enriched.setdefault("stages", [])
+                enriched.setdefault("has_sarif", False)
+                by_id[rid] = enriched
+        merged = list(by_id.values())
+        merged.sort(
+            key=lambda r: (str(r.get("started_at") or ""), str(r.get("run_id") or "")),
+            reverse=True,
+        )
+        return merged
+
+    def get_run_sarif(self, project_id: str, run_id: str) -> dict[str, Any]:
+        """Return SARIF 2.1.0 report for historical run ``run_id``."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+        return load_persisted_run_sarif(ws.root_dir, run_id)
+
+    def get_runs_signature(self, project_id: str) -> str:
+        """Compute lightweight change signature across live memory and persisted runs."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+        with self._runs_lock:
+            mem_parts = [
+                f"{rid}:{job.get('status')}:{len(job.get('progress') or {})}"
+                for rid, job in sorted(self._runs.items())
+                if job.get("project_id") == project_id
+            ]
+        disk_sig = runs_directory_signature(ws.root_dir)
+        return f"{'|'.join(mem_parts)}##{disk_sig}"
 
     def verify(self, project_id: str, chain_id: str | None = None) -> dict[str, Any]:
         """Verify candidate attack chains inside the configured workspace sandbox."""
@@ -1238,7 +1052,7 @@ def create_workbench_server(
             parsed_url = urllib.parse.urlparse(self.path)
             path = parsed_url.path
             if path == "/":
-                self._send_html(200, _WORKBENCH_HTML)
+                self._send_html(200, DASHBOARD_HTML)
                 return
             if path == "/api/connectors/catalog":
                 query = urllib.parse.parse_qs(parsed_url.query)
@@ -1257,6 +1071,7 @@ def create_workbench_server(
                     {
                         "workspaces": state.list_workspaces(),
                         "store_backend": state.store_backend,
+                        "read_only": cfg.read_only,
                     },
                 )
                 return
@@ -1279,6 +1094,9 @@ def create_workbench_server(
                 except KeyError as exc:
                     self._send_json(404, {"error": str(exc)})
                 return
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "workspaces" and parts[3] == "events":
+                self._stream_workspace_events(parts[2], parsed_url.query)
+                return
             if (
                 len(parts) == 5
                 and parts[0] == "api"
@@ -1289,11 +1107,78 @@ def create_workbench_server(
                     self._send_json(200, state.get_run(parts[2], parts[4]))
                 except KeyError as exc:
                     self._send_json(404, {"error": str(exc)})
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+            if (
+                len(parts) == 6
+                and parts[0] == "api"
+                and parts[1] == "workspaces"
+                and parts[3] == "runs"
+                and parts[5] == "sarif"
+            ):
+                try:
+                    self._send_json(200, state.get_run_sarif(parts[2], parts[4]))
+                except KeyError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
                 return
             self._send_json(404, {"error": f"Unknown route: {path}"})
 
+        def _stream_workspace_events(self, project_id: str, raw_query: str) -> None:
+            try:
+                sig = state.get_runs_signature(project_id)
+                initial_runs = state.list_runs(project_id)
+            except KeyError as exc:
+                self._send_json(404, {"error": str(exc)})
+                return
+
+            query = urllib.parse.parse_qs(raw_query)
+            once = query.get("once", [""])[0].lower() in ("1", "true", "yes")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close" if once else "keep-alive")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            if once:
+                self.close_connection = True
+
+            def _emit_snapshot(runs_payload: list[dict[str, Any]]) -> None:
+                body = json.dumps({"runs": runs_payload}, ensure_ascii=False)
+                chunk = f"event: snapshot\ndata: {body}\n\n".encode()
+                self.wfile.write(chunk)
+                self.wfile.flush()
+
+            try:
+                _emit_snapshot(initial_runs)
+                if once:
+                    return
+                last_sig = sig
+                last_ping = time.monotonic()
+                while True:
+                    time.sleep(0.8)
+                    new_sig = state.get_runs_signature(project_id)
+                    if new_sig != last_sig:
+                        last_sig = new_sig
+                        _emit_snapshot(state.list_runs(project_id))
+                        last_ping = time.monotonic()
+                    elif time.monotonic() - last_ping >= 15.0:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+                        last_ping = time.monotonic()
+            except (BrokenPipeError, ConnectionResetError, OSError, KeyError):
+                return
+
         def do_POST(self) -> None:
             if not self._validate_request_headers(is_mutating=True):
+                return
+            if cfg.read_only:
+                self._send_json(
+                    405,
+                    {"error": "Web dashboard is running in read-only mode. Run commands via CLI."},
+                )
                 return
             parsed_url = urllib.parse.urlparse(self.path)
             path = parsed_url.path

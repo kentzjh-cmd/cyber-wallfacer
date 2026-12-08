@@ -51,7 +51,16 @@ class WorkspaceManager(Protocol):
 
 from wallfacer.workspace.discovery import discover_workspace  # noqa: E402
 from wallfacer.workspace.manager import LocalWorkspaceManager, load_env_local  # noqa: E402
-from wallfacer.workspace.runs import save_run_audit  # noqa: E402
+from wallfacer.workspace.runs import (  # noqa: E402
+    PIPELINE_STAGES,
+    RunProgressTracker,
+    generate_run_id,
+    list_persisted_runs,
+    load_persisted_run,
+    load_persisted_run_sarif,
+    runs_directory_signature,
+    save_run_audit,
+)
 from wallfacer.workspace.schema import (  # noqa: E402
     ManifestValidationIssue,
     ManifestValidationResult,
@@ -62,10 +71,17 @@ __all__ = [
     "LocalWorkspaceManager",
     "ManifestValidationIssue",
     "ManifestValidationResult",
+    "PIPELINE_STAGES",
+    "RunProgressTracker",
     "WorkspaceManager",
     "WorkspaceStatus",
     "discover_workspace",
+    "generate_run_id",
+    "list_persisted_runs",
     "load_env_local",
+    "load_persisted_run",
+    "load_persisted_run_sarif",
+    "runs_directory_signature",
     "save_run_audit",
     "validate_workspace_manifest",
 ]

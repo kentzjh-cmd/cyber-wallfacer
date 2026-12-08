@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Read-only Web progress dashboard & persistent run history**:
+  - Added atomic, redacted `RunProgressTracker` and read-only run history loaders (`list_persisted_runs`, `load_persisted_run`, `load_persisted_run_sarif`, `runs_directory_signature`) in [`src/wallfacer/workspace/runs.py`](src/wallfacer/workspace/runs.py).
+  - Wired CLI pipeline commands (`run`, `audit`, `align`, `deduce`, `verify`, `close`) in [`src/wallfacer/cli/commands/run.py`](src/wallfacer/cli/commands/run.py) to persist live stage progress, timeline events, and historical bundles under `<workspace>/runs/<run_id>/` (opt-out via `--no-record-run`).
+  - Refactored `wallfacer serve` to default to read-only mode (`WebServerConfig.read_only=True`, rejecting mutating `POST` endpoints with `405`; opt-in via `--allow-mutations`), added per-run SARIF export (`/api/workspaces/{project_id}/runs/{run_id}/sarif`) and SSE live updates (`/api/workspaces/{project_id}/events`), and extracted the zero-dependency read-only progress & SVG attack-chain visualization dashboard into [`src/wallfacer/web/dashboard.py`](src/wallfacer/web/dashboard.py).
+
 ### Security
 - **Linear-time comment stripping in `WafRuleShim` (`CodeQL #19`)**: Replaced the polynomial backtracking regex in [`src/wallfacer/sandbox/twin/waf_shim.py`](src/wallfacer/sandbox/twin/waf_shim.py) (`t:removecomments`) with an $O(N)$ linear scanner and added ReDoS regression tests in [`tests/test_sandbox_twin.py`](tests/test_sandbox_twin.py).
 - **Hardened `wallfacer.lab` package-data rules**: Tightened `[tool.setuptools.package-data]` and added `[tool.setuptools.exclude-package-data]` in [`pyproject.toml`](pyproject.toml) so locally generated Wazuh TLS certificates/keys (`*.pem`, `*.key`, `wazuh_indexer_ssl_certs/*`) can never be swept into wheel/sdist builds.

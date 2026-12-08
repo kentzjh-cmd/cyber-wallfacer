@@ -16,6 +16,7 @@ class WebServerConfig:
     max_body_bytes: int = 1_048_576
     max_concurrent_jobs: int = 4
     max_stored_runs: int = 100
+    read_only: bool = False
 
 
 WEB_API_ROUTES: tuple[tuple[str, str, str], ...] = (
@@ -31,6 +32,10 @@ WEB_API_ROUTES: tuple[tuple[str, str, str], ...] = (
     ("POST", "/api/workspaces/{project_id}/close", "Plan remediations and run sandbox proof-of-closure"),
     ("POST", "/api/workspaces/{project_id}/edges/override", "Apply manual cross-layer edge override"),
     ("GET", "/api/workspaces/{project_id}/sarif", "Export deduced attack chains in SARIF 2.1.0 format"),
+    ("GET", "/api/workspaces/{project_id}/runs", "List live and historical persisted runs for the workspace"),
+    ("GET", "/api/workspaces/{project_id}/runs/{run_id}", "Get full progress, timeline, and attack chains for a run"),
+    ("GET", "/api/workspaces/{project_id}/runs/{run_id}/sarif", "Export SARIF 2.1.0 report for a specific historical run"),
+    ("GET", "/api/workspaces/{project_id}/events", "Server-Sent Events stream for live run progress updates"),
 )
 
 

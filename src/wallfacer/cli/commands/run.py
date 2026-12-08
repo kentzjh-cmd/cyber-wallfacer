@@ -14,10 +14,41 @@ from wallfacer.cli.render import (
     _serialize_collaboration_report,
 )
 from wallfacer.deduction import CollaborationReport
-from wallfacer.models import CollaborationBudget, SecurityEdge
+from wallfacer.models import AttackChain, CollaborationBudget, SecurityEdge
 from wallfacer.sandbox import VerificationSandbox, resolve_sandbox_backend
 from wallfacer.service import WorkspacePipelineService, merge_unique_edges
-from wallfacer.workspace import LocalWorkspaceManager, save_run_audit
+from wallfacer.workspace import (
+    LocalWorkspaceManager,
+    RunProgressTracker,
+    WorkspaceStatus,
+    save_run_audit,
+)
+
+
+def _planned_stages(args: Any, *, has_llm: bool) -> list[str]:
+    stages: list[str] = []
+    if args.store == "memory" or args.command == "run":
+        stages.append("sync")
+    if args.command == "audit":
+        stages.append("audit")
+        return stages
+    if args.store == "memory" or args.command in ("align", "run"):
+        stages.append("align")
+    if args.command == "align":
+        return stages
+    if args.command == "run" and getattr(args, "audit_code", False):
+        stages.append("audit")
+    if args.command in ("deduce", "run") or args.store == "memory":
+        stages.append("deduce")
+    if args.command == "verify" or (
+        args.command == "run" and (getattr(args, "verify", False) or getattr(args, "close", False))
+    ):
+        stages.append("verify")
+    if args.command == "close" or (args.command == "run" and getattr(args, "close", False)):
+        stages.append("close")
+    if args.command == "run" and (getattr(args, "recon_config", False) or has_llm) and "align" not in stages:
+        stages.insert(1 if "sync" in stages else 0, "align")
+    return stages
 
 
 def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
@@ -37,6 +68,54 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
+    record_run = not bool(getattr(args, "no_record_run", False))
+    runs_dir = getattr(args, "runs_dir", None)
+    tracker: RunProgressTracker | None = None
+    if record_run:
+        try:
+            tracker = RunProgressTracker(
+                ws.root_dir,
+                project_id=ws.project_id,
+                command=str(args.command),
+                source="cli",
+                runs_dir=runs_dir,
+                enabled_stages=_planned_stages(args, has_llm=llm_client is not None),
+            )
+        except OSError:
+            # Never fail a CLI command if the workspace runs directory is read-only.
+            tracker = None
+
+    def _finalize_run(
+        status: WorkspaceStatus,
+        chains: list[AttackChain],
+        agent_runs: dict[str, AgentRunResult],
+        *,
+        telemetry: dict[str, Any] | None = None,
+        sandbox_backend: str | None = None,
+    ) -> None:
+        should_save_bundle = bool(getattr(args, "save_run", False)) or tracker is not None
+        if should_save_bundle:
+            try:
+                save_run_audit(
+                    ws.root_dir,
+                    status=status,
+                    chains=chains,
+                    agent_runs=agent_runs,
+                    run_id=tracker.run_id if tracker is not None else None,
+                    runs_dir=runs_dir,
+                    telemetry=telemetry,
+                    sandbox_backend=sandbox_backend,
+                )
+            except OSError:
+                if getattr(args, "save_run", False):
+                    raise
+        if tracker is not None:
+            tracker.complete(
+                status,
+                telemetry=telemetry,
+                sandbox_backend=sandbox_backend,
+            )
+
     try:
         service = WorkspacePipelineService(manager=manager)
         aligned_edges: list[SecurityEdge] = []
@@ -54,10 +133,32 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             active_sandbox_backend = resolve_sandbox_backend(sb)
             return sb
 
+        def _on_collab_progress(progress: dict[str, Any]) -> None:
+            if tracker is None:
+                return
+            stage_key = "verify" if args.command == "verify" else "deduce"
+            summary = str(
+                progress.get("message")
+                or progress.get("phase")
+                or progress.get("status")
+                or "Collaboration progress update"
+            )
+            tracker.record_event(stage_key, summary, progress=progress)
+
         if args.store == "memory" or args.command == "run":
+            if tracker is not None:
+                tracker.start_stage("sync", f"Syncing {len(ws.sources)} source(s)")
             manager.sync_sources(ws, store=store, persist=False)
+            if tracker is not None:
+                sync_status = manager.get_status(ws, store=store)
+                tracker.complete_stage(
+                    "sync",
+                    f"Synced {sync_status.node_count} nodes, {sync_status.edge_count} edges",
+                )
 
         if args.command == "audit":
+            if tracker is not None:
+                tracker.start_stage("audit", "Running white-box code audit")
             audit_report, _ = service.audit_code(
                 ws,
                 store,
@@ -66,25 +167,30 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 pre_align=True,
             )
             agent_runs.update(audit_report.agent_runs)
+            if tracker is not None:
+                tracker.complete_stage("audit", "Completed code audit")
             status = manager.get_status(ws, store=store)
-            if getattr(args, "save_run", False):
-                save_run_audit(
-                    ws.root_dir,
-                    status=status,
-                    chains=store.list_chains(project_id=ws.project_id),
-                    agent_runs=agent_runs,
-                    runs_dir=getattr(args, "runs_dir", None),
-                )
+            _finalize_run(
+                status,
+                list(store.list_chains(project_id=ws.project_id)),
+                agent_runs,
+            )
             print(_render_audit_report(status, audit_report, args.format))
             return 0
 
         if args.store == "memory" or args.command in ("align", "run"):
+            if tracker is not None:
+                tracker.start_stage("align", "Aligning cross-layer entities")
             aligned_edges = merge_unique_edges(
                 [],
                 service.aligner.align(
                     store, project_id=ws.project_id, bindings=ws.deployment_bindings
                 ),
             )
+            if tracker is not None and args.command != "align" and not (
+                args.command == "run" and (getattr(args, "recon_config", False) or llm_client is not None)
+            ):
+                tracker.complete_stage("align", f"Aligned {len(aligned_edges)} cross-layer edge(s)")
 
         if args.command == "align":
             recon_report, recon_edges = service.recon_config(
@@ -97,16 +203,15 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             )
             aligned_edges = merge_unique_edges(aligned_edges, recon_edges)
             agent_runs.update(recon_report.agent_runs)
+            if tracker is not None:
+                tracker.complete_stage("align", f"Aligned {len(aligned_edges)} cross-layer edge(s)")
 
             status = manager.get_status(ws, store=store)
-            if getattr(args, "save_run", False):
-                save_run_audit(
-                    ws.root_dir,
-                    status=status,
-                    chains=store.list_chains(project_id=ws.project_id),
-                    agent_runs=agent_runs,
-                    runs_dir=getattr(args, "runs_dir", None),
-                )
+            _finalize_run(
+                status,
+                list(store.list_chains(project_id=ws.project_id)),
+                agent_runs,
+            )
             print(
                 _render_recon_report(
                     status,
@@ -134,8 +239,12 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             )
             aligned_edges = merge_unique_edges(aligned_edges, recon_edges)
             agent_runs.update(recon_report.agent_runs)
+            if tracker is not None:
+                tracker.complete_stage("align", f"Aligned {len(aligned_edges)} cross-layer edge(s)")
 
         if args.command == "run" and getattr(args, "audit_code", False):
+            if tracker is not None:
+                tracker.start_stage("audit", "Running white-box code audit")
             audit_report, audit_edges = service.audit_code(
                 ws,
                 store,
@@ -144,6 +253,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             )
             aligned_edges = merge_unique_edges(aligned_edges, audit_edges)
             agent_runs.update(audit_report.agent_runs)
+            if tracker is not None:
+                tracker.complete_stage("audit", f"Code audit added {len(audit_edges)} edge(s)")
 
         target_arg = getattr(args, "target", None)
         use_collaborate = bool(getattr(args, "collaborate", False))
@@ -161,6 +272,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         )
 
         if args.command in ("deduce", "run") or args.store == "memory":
+            if tracker is not None:
+                tracker.start_stage("deduce", "Running P1->P2->P3 reverse deduction")
             if use_unified_stage3 and args.command in ("deduce", "run"):
                 collab_report = service.collaborate(
                     ws,
@@ -170,15 +283,20 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     llm_client=llm_client,
                     budget=collab_budget,
                     auto_close=(args.command == "run" and bool(getattr(args, "close", False))),
+                    on_progress=_on_collab_progress,
                 )
                 chains = list(collab_report.chains)
                 agent_runs.update(collab_report.agent_runs)
             else:
                 chains = service.deduce(ws, store, target_node_id=target_arg)
+            if tracker is not None:
+                tracker.complete_stage("deduce", f"Deduced {len(chains)} attack chain(s)")
         else:
             chains = store.list_chains(project_id=ws.project_id)
 
         if args.command == "verify":
+            if tracker is not None:
+                tracker.start_stage("verify", "Verifying attack chains in isolated sandbox")
             if use_collaborate:
                 selected_chains = [
                     c for c in chains if args.chain is None or c.chain_id == args.chain
@@ -191,6 +309,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     llm_client=llm_client,
                     budget=collab_budget,
                     include_mitigated=bool(args.chain),
+                    on_progress=_on_collab_progress,
                 )
                 chains = list(collab_report.chains)
                 agent_runs.update(collab_report.agent_runs)
@@ -205,9 +324,16 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     skip_sandbox_confirmed=True,
                     raise_if_missing=bool(args.chain),
                 )
+            if tracker is not None:
+                tracker.complete_stage(
+                    "verify",
+                    f"Verified {len(chains)} chain(s) via {active_sandbox_backend or 'sandbox'}",
+                )
         elif args.command == "close":
             active_sandbox = _select_sandbox() if args.apply_sandbox else None
             if args.apply_sandbox and active_sandbox is not None:
+                if tracker is not None:
+                    tracker.start_stage("verify", "Verifying target chain before closure")
                 service.verify_chains(
                     ws,
                     store,
@@ -218,6 +344,10 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     skip_sandbox_confirmed=True,
                     raise_if_missing=bool(args.chain),
                 )
+                if tracker is not None:
+                    tracker.complete_stage("verify", "Pre-closure sandbox check complete")
+            if tracker is not None:
+                tracker.start_stage("close", "Planning remediations and proof-of-closure")
             chains, _ = service.close_chains(
                 ws,
                 store,
@@ -228,6 +358,9 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 only_exploitable=True,
                 raise_if_missing=bool(args.chain),
             )
+            if tracker is not None:
+                closed_count = sum(1 for c in chains if c.status.value == "closed")
+                tracker.complete_stage("close", f"Closed {closed_count}/{len(chains)} chain(s)")
         elif args.command == "run":
             # Deterministic verification/closure always runs for `run --verify/--close`,
             # including LLM and collaboration modes: the collaboration phase only
@@ -235,6 +368,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             # unverified gate is replayed with the chain's canonical exploit
             # payload and that closure is proven inside the sandbox.
             if args.verify or args.close:
+                if tracker is not None:
+                    tracker.start_stage("verify", "Verifying attack chains in isolated sandbox")
                 run_sandbox = _select_sandbox()
                 chains, _ = service.verify_chains(
                     ws,
@@ -245,7 +380,14 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     skip_sandbox_confirmed=True,
                     include_closed=True,
                 )
+                if tracker is not None:
+                    tracker.complete_stage(
+                        "verify",
+                        f"Verified {len(chains)} chain(s) via {active_sandbox_backend or 'sandbox'}",
+                    )
                 if args.close:
+                    if tracker is not None:
+                        tracker.start_stage("close", "Applying minimal-cost remediation & proof")
                     chains, _ = service.close_chains(
                         ws,
                         store,
@@ -254,23 +396,25 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                         sandbox=run_sandbox,
                         only_exploitable=True,
                     )
+                    if tracker is not None:
+                        closed_count = sum(1 for c in chains if c.status.value == "closed")
+                        tracker.complete_stage(
+                            "close", f"Closed {closed_count}/{len(chains)} chain(s)"
+                        )
 
         status = manager.get_status(ws, store=store)
-        if getattr(args, "save_run", False):
-            telemetry_payload = (
-                _serialize_collaboration_report(collab_report)["telemetry"]
-                if collab_report is not None
-                else None
-            )
-            save_run_audit(
-                ws.root_dir,
-                status=status,
-                chains=chains,
-                agent_runs=agent_runs,
-                runs_dir=getattr(args, "runs_dir", None),
-                telemetry=telemetry_payload,
-                sandbox_backend=active_sandbox_backend or None,
-            )
+        telemetry_payload = (
+            _serialize_collaboration_report(collab_report)["telemetry"]
+            if collab_report is not None
+            else None
+        )
+        _finalize_run(
+            status,
+            chains,
+            agent_runs,
+            telemetry=telemetry_payload,
+            sandbox_backend=active_sandbox_backend or None,
+        )
         print(
             _render_report(
                 status,
@@ -281,6 +425,10 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             )
         )
         return 0
+    except Exception as exc:
+        if tracker is not None:
+            tracker.fail(str(exc))
+        raise
     finally:
         close_fn = getattr(store, "close", None)
         if should_close and callable(close_fn):

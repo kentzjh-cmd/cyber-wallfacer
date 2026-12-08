@@ -380,8 +380,7 @@ class WebWorkbenchTests(unittest.TestCase):
             }
 
         runs = state.list_runs("orders-benchmark")
-        self.assertEqual(len(runs), 1)
-        self.assertEqual(runs[0]["run_id"], "run-0001")
+        self.assertTrue(any(r["run_id"] == "run-0001" for r in runs))
         self.assertEqual(nested_violations, [])
 
 
