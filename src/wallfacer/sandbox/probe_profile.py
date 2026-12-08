@@ -187,6 +187,18 @@ def _entry_point_prefix_match(probe_path: str, hypothesis_path: str) -> bool:
     return h.startswith(p + "/") or p.startswith(h + "/")
 
 
+@dataclass(frozen=True, slots=True)
+class BenignControlSpec:
+    """Benign control request proving a remediation does not break normal endpoint traffic."""
+
+    method: str = ""
+    entry_point: str = ""
+    params: dict[str, str] = field(default_factory=dict)
+    headers: dict[str, str] = field(default_factory=dict)
+    body: str | None = None
+    expected_status: tuple[int, ...] = (200,)
+
+
 @dataclass(frozen=True)
 class LiveProbe:
     """One replayable request against the live lab target."""
@@ -204,6 +216,7 @@ class LiveProbe:
     sink: dict[str, Any] = field(default_factory=dict)
     description: str = ""
     wildcard: bool = False
+    control: BenignControlSpec | None = None
 
     @property
     def is_wildcard(self) -> bool:
@@ -251,6 +264,7 @@ class LiveProbe:
             sink=dict(sink) if sink is not None else dict(self.sink),
             description=self.description,
             wildcard=self.wildcard,
+            control=self.control,
         )
 
 
@@ -293,6 +307,7 @@ class LiveProbeProfile:
                 sink=dict(p.sink),
                 description=p.description,
                 wildcard=p.wildcard,
+                control=p.control,
             )
             for p in self.probes
         )
@@ -475,6 +490,51 @@ def load_probe_profile(
             text, names = _interpolate_secret_placeholders(str(item["body"]), secret_map, probe_id)
             body = text
             used_names.extend(names)
+        control_spec: BenignControlSpec | None = None
+        control_raw = item.get("control")
+        if isinstance(control_raw, dict):
+            ctrl_params: dict[str, str] = {}
+            for key, value in (control_raw.get("params") or {}).items():
+                text, names = _interpolate_secret_placeholders(
+                    str(value), secret_map, f"{probe_id}:control"
+                )
+                ctrl_params[str(key)] = text
+                used_names.extend(names)
+            ctrl_headers: dict[str, str] = {}
+            for key, value in (control_raw.get("headers") or {}).items():
+                text, names = _interpolate_secret_placeholders(
+                    str(value), secret_map, f"{probe_id}:control"
+                )
+                ctrl_headers[str(key)] = text
+                used_names.extend(names)
+            ctrl_body: str | None = None
+            if control_raw.get("body") is not None:
+                text, names = _interpolate_secret_placeholders(
+                    str(control_raw["body"]), secret_map, f"{probe_id}:control"
+                )
+                ctrl_body = text
+                used_names.extend(names)
+            exp_raw = control_raw.get("expected_status")
+            if isinstance(exp_raw, list) and exp_raw:
+                exp_status = tuple(int(v) for v in exp_raw)
+            elif isinstance(exp_raw, int) and not isinstance(exp_raw, bool):
+                exp_status = (exp_raw,)
+            else:
+                exp_status = (200,)
+            ctrl_entry = str(control_raw.get("entry_point") or "").strip()
+            if ctrl_entry:
+                ctrl_entry, names = _interpolate_secret_placeholders(
+                    ctrl_entry, secret_map, f"{probe_id}:control"
+                )
+                used_names.extend(names)
+            control_spec = BenignControlSpec(
+                method=str(control_raw.get("method") or "").strip().upper(),
+                entry_point=ctrl_entry,
+                params=ctrl_params,
+                headers=ctrl_headers,
+                body=ctrl_body,
+                expected_status=exp_status,
+            )
         probes.append(
             LiveProbe(
                 probe_id=probe_id,
@@ -492,6 +552,7 @@ def load_probe_profile(
                 sink=dict(item.get("sink") or {}),
                 description=str(item.get("description") or ""),
                 wildcard=bool(item.get("wildcard", False)),
+                control=control_spec,
             )
         )
     secret_values = tuple(
@@ -725,6 +786,7 @@ class _SecretRedactor(RegexRedactor):
 
 __all__ = [
     "BODY_SNIPPET_LIMIT",
+    "BenignControlSpec",
     "DEFAULT_MAX_SYNTHESIZED_PROBES",
     "LiveProbe",
     "LiveProbeProfile",

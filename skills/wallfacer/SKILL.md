@@ -56,4 +56,14 @@ Exposed tools:
 - `wallfacer_list_gaps` — emit `wallfacer.gaps.v1` action queue.
 - `wallfacer_run_pipeline` — sync, align, deduce, and optionally verify chains.
 - `wallfacer_verify_gate` — verify a specific chain/gate in sandbox (`enforce_verdict_evidence` enforced).
-- `wallfacer_close_chain` — rank minimal-cost remediations and verify proof-of-closure (refuses evidence-less `CLOSED` transitions).
+- `wallfacer_get_remediation_brief` — emit a redacted `wallfacer.remediation_brief.v1` package with route, sink coordinates, failed gates, ranked remediations, and regression contract.
+- `wallfacer_close_chain` — verify proof-of-closure in an isolated sandbox (supporting `action_type` selection, benign control regression check, and PR-ready `closure_proof_markdown`; refuses evidence-less `CLOSED` transitions).
+
+### 5. Automated Remediation & PR Closure Loop (Coding Agent Playbook)
+
+When closing a verified exploitable chain with an external Coding Agent:
+
+1. **Identify unclosed chains**: Call `wallfacer_list_gaps` or `wallfacer_run_pipeline(verify=true)` to find chains with bypassed gates.
+2. **Fetch structured remediation context**: Call `wallfacer_get_remediation_brief(workspace=..., chain_id=..., preferred_action="code_patch")` to obtain exact `file:start-end`, parameter carrier, failed gates, and regression constraints.
+3. **Apply minimal fix locally**: Edit the target source code (or virtual patch config) on a feature branch, run project unit tests, and reload the isolated sandbox target if running a live lab. Never "fix" a route by deleting it or returning unconditional 403/500 responses.
+4. **Verify Proof-of-Closure & open PR**: Call `wallfacer_close_chain(workspace=..., chain_id=..., action_type="code_patch", apply_sandbox=true)`. Only open the remediation PR once `closed == true` (and `control_passed != false`), and paste the returned `closure_proof_markdown` verbatim into the PR description.

@@ -25,6 +25,19 @@ class ClosurePlanner(Protocol):
         ...
 
 
+from wallfacer.closure.brief import (  # noqa: E402
+    REMEDIATION_BRIEF_SCHEMA_VERSION,
+    build_remediation_brief,
+    render_pr_closure_markdown,
+    select_remediation_option,
+)
 from wallfacer.closure.planner import MinimalCostClosurePlanner  # noqa: E402
 
-__all__ = ["ClosurePlanner", "MinimalCostClosurePlanner"]
+__all__ = [
+    "ClosurePlanner",
+    "MinimalCostClosurePlanner",
+    "REMEDIATION_BRIEF_SCHEMA_VERSION",
+    "build_remediation_brief",
+    "render_pr_closure_markdown",
+    "select_remediation_option",
+]
