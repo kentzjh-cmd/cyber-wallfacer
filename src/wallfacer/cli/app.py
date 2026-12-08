@@ -148,6 +148,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Use single-turn LLMEntityAligner fast path instead of multi-turn ConfigReconAgent",
     )
     align_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
+    align_p.add_argument("--no-record-run", action="store_true", help="Disable automatic progress & history persistence under runs/")
     align_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
     align_p.add_argument("--format", choices=("json", "text", "markdown"), default="json")
     align_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
@@ -164,6 +165,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     aud_p.add_argument("--use-llm", action="store_true", help="Use CodeAuditAgent with AgentHarness")
     aud_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
+    aud_p.add_argument("--no-record-run", action="store_true", help="Disable automatic progress & history persistence under runs/")
     aud_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
     aud_p.add_argument("--format", choices=("text", "json", "markdown"), default="text")
     aud_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
@@ -185,6 +187,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ded_p.add_argument("--max-rounds", type=int, default=3, help="Max Strategist-Verifier rounds per gate")
     ded_p.add_argument("--max-concurrency", type=int, default=4, help="Max concurrent sandbox verifications")
     ded_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
+    ded_p.add_argument("--no-record-run", action="store_true", help="Disable automatic progress & history persistence under runs/")
     ded_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
     ded_p.add_argument("--format", choices=("text", "json", "markdown", "sarif"), default="text")
     ded_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
@@ -214,6 +217,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ver_p.add_argument("--max-rounds", type=int, default=3, help="Max Strategist-Verifier rounds per gate")
     ver_p.add_argument("--max-concurrency", type=int, default=4, help="Max concurrent sandbox verifications")
     ver_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
+    ver_p.add_argument("--no-record-run", action="store_true", help="Disable automatic progress & history persistence under runs/")
     ver_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
     ver_p.add_argument("--format", choices=("text", "json", "markdown", "sarif"), default="text")
     ver_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
@@ -236,6 +240,7 @@ def _build_parser() -> argparse.ArgumentParser:
     cls_p.add_argument("--chain", default=None, help="Optional chain_id filter")
     cls_p.add_argument("--apply-sandbox", action="store_true", help="Verify closure inside sandbox")
     cls_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
+    cls_p.add_argument("--no-record-run", action="store_true", help="Disable automatic progress & history persistence under runs/")
     cls_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
     cls_p.add_argument("--format", choices=("text", "json", "markdown", "sarif"), default="text")
     cls_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
@@ -280,6 +285,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--max-rounds", type=int, default=3, help="Max Strategist-Verifier rounds per gate")
     run_p.add_argument("--max-concurrency", type=int, default=4, help="Max concurrent sandbox verifications")
     run_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
+    run_p.add_argument("--no-record-run", action="store_true", help="Disable automatic progress & history persistence under runs/")
     run_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
     run_p.add_argument("--format", choices=("text", "json", "markdown", "sarif"), default="text")
     run_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
@@ -381,11 +387,16 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     # serve
-    srv_p = sub.add_parser("serve", help="Launch local localhost Web workbench")
+    srv_p = sub.add_parser("serve", help="Launch local localhost read-only progress dashboard")
     srv_p.add_argument("--workspace", action="append", default=[], help="Workspace directory to preload")
     srv_p.add_argument("--host", default="127.0.0.1")
     srv_p.add_argument("--port", type=int, default=8765)
     srv_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
+    srv_p.add_argument(
+        "--allow-mutations",
+        action="store_true",
+        help="Allow mutating POST API endpoints (disabled by default; Web runs in read-only display mode)",
+    )
 
     return parser
 

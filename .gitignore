@@ -66,8 +66,9 @@ tmp/
 # Vendored target sources (cloned by the verification environment builder)
 /examples/*/repos/
 
-# Workspace reports
+# Workspace reports & persisted runs
 /examples/*/reports/
+/examples/*/runs/
 
 # IDE & OS
 .vscode/

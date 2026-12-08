@@ -725,7 +725,8 @@ class ConfigReconAndAgentTests(unittest.TestCase):
         try:
             code_html, html = _http_request(f"{base}/")
             self.assertEqual(code_html, 200)
-            self.assertIn("Recon &amp; Align", html)
+            self.assertIn("Cyber Wallfacer", html)
+            self.assertIn("Run History", html)
 
             code_sync, _ = _http_request(
                 f"{base}/api/workspaces/orders-benchmark/sync",

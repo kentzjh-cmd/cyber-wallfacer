@@ -23,14 +23,24 @@ def handle_serve(args: Any) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
     try:
+        read_only = not bool(getattr(args, "allow_mutations", False))
         server = create_workbench_server(
             workspace_dirs=args.workspace,
-            config=WebServerConfig(host=args.host, port=args.port, open_browser=False),
+            config=WebServerConfig(
+                host=args.host,
+                port=args.port,
+                open_browser=False,
+                read_only=read_only,
+            ),
             store=store,
         )
         host_raw, port = server.server_address[:2]
         host = host_raw.decode("utf-8") if isinstance(host_raw, bytes) else host_raw
-        print(f"Cyber Wallfacer workbench listening on http://{host}:{port} (store={args.store})")
+        mode_label = "read-only" if read_only else "read-write"
+        print(
+            f"Cyber Wallfacer dashboard listening on http://{host}:{port} "
+            f"(store={args.store}, mode={mode_label})"
+        )
         try:
             server.serve_forever()
         except KeyboardInterrupt:
