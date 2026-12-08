@@ -1,0 +1,28 @@
+# Wallfacer lab WAF entry for the SearXNG target: OWASP CRS (ModSecurity).
+#
+# The proxy only publishes on 127.0.0.1 and forwards to the verification
+# target through the isolated lab-shared bridge. It is the "waf" side of the
+# live probe contrast:
+#   waf    -> http://127.0.0.1:8081 (this proxy, Host: searx.lab.local)
+#   direct -> http://127.0.0.1:18081 (the target container)
+services:
+  waf:
+    image: ${CRS_IMAGE:-owasp/modsecurity-crs:nginx}
+    container_name: wallfacer-waf-searxng
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${WAF_HOST_PORT:-8081}:8080"
+    environment:
+      BACKEND: "${WAF_BACKEND}"
+      PROXY_HOST_HEADER: "${WAF_HOST_HEADER}"
+      SERVER_NAME: "${WAF_HOST_HEADER}"
+      MODSEC_RULE_ENGINE: "${WAF_RULE_ENGINE:-On}"
+      BLOCKING_PARANOIA: "${WAF_PARANOIA:-1}"
+      MODSEC_AUDIT_ENGINE: "On"
+      MODSEC_AUDIT_LOG_PARTS: "ABIJHZ"
+    networks:
+      - lab-shared
+
+networks:
+  lab-shared:
+    external: true

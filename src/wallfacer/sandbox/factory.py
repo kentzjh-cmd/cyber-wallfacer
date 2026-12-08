@@ -49,6 +49,20 @@ def _resolve_auth_headers(
     return resolved
 
 
+def _resolve_secret_environment(workspace: WorkspaceConfig) -> dict[str, str]:
+    """Return the secret environment of the workspace.
+
+    The workspace .env.local wins over the process environment so an
+    explicit project configuration always takes precedence. Only the values
+    a probe actually references are used, and they are masked from every
+    evidence artefact by the sandbox.
+    """
+    env_local = load_env_local(workspace.root_dir) if workspace.root_dir else {}
+    merged: dict[str, str] = {str(k): str(v) for k, v in os.environ.items()}
+    merged.update({str(k): str(v) for k, v in env_local.items()})
+    return merged
+
+
 def _build_edr_observer(
     workspace: WorkspaceConfig,
     options: dict[str, object],
@@ -141,7 +155,11 @@ def build_workspace_sandbox(
                 profile_path = Path(workspace.root_dir) / profile_rel
             if not profile_path.is_file():
                 raise FileNotFoundError(f"Probe profile not found: {profile_path}")
-            profile = load_probe_profile(profile_path, allow_remote=allow_remote)
+            profile = load_probe_profile(
+                profile_path,
+                allow_remote=allow_remote,
+                secrets=_resolve_secret_environment(workspace),
+            )
         else:
             waf_url = str(options.get("waf_base_url") or "").strip()
             direct_url = str(
@@ -185,6 +203,7 @@ def build_workspace_sandbox(
             max_synthesized_probes=max_synthesized_probes,
             edr_observer=edr_observer,
             auth_headers=auth_headers,
+            secret_values=profile.secret_values,
         )
 
     if kind == "twin":
@@ -214,7 +233,11 @@ def build_workspace_sandbox(
                 profile_path = Path(workspace.root_dir) / profile_rel
             if not profile_path.is_file():
                 raise FileNotFoundError(f"Probe profile not found: {profile_path}")
-            twin_profile = load_probe_profile(profile_path, allow_remote=True)
+            twin_profile = load_probe_profile(
+                profile_path,
+                allow_remote=True,
+                secrets=_resolve_secret_environment(workspace),
+            )
         auth_headers = _resolve_auth_headers(workspace, options)
         return TwinSandbox(
             store,
@@ -224,6 +247,7 @@ def build_workspace_sandbox(
             allow_synthesis=eff_allow_synthesis,
             max_synthesized_probes=max_synthesized_probes,
             auth_headers=auth_headers,
+            secret_values=twin_profile.secret_values if twin_profile is not None else (),
         )
 
     if kind in ("", "local_rule"):

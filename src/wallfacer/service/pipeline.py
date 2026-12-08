@@ -361,7 +361,14 @@ class WorkspacePipelineService:
         proofs: list[ProofOfClosureResult] = []
         for chain in selected:
             if only_exploitable:
-                if chain.status != ChainStatus.EXPLOITABLE:
+                # A chain whose sink was confirmed by the sandbox deserves a
+                # remediation plan for its bypassed gates even when a later
+                # stage is mitigated: the reachability evidence is already
+                # there, only the fix is missing.
+                sandbox_confirmed = (
+                    chain.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+                )
+                if chain.status != ChainStatus.EXPLOITABLE and not sandbox_confirmed:
                     continue
             elif chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
                 continue

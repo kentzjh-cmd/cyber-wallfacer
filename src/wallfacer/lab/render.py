@@ -770,6 +770,7 @@ def render_container_run(
     bootstrap_path: Path,
     source_tar: Path,
     publish: list[str],
+    env_file: Path | None = None,
 ) -> list[str]:
     """Render the ``docker run`` command line that boots a container target.
 
@@ -822,6 +823,8 @@ def render_container_run(
         arguments += ["-v", str(volume)]
     arguments += ["-v", f"{bootstrap_path}:{CONTAINER_BOOTSTRAP_PATH}:ro"]
     arguments += ["-v", f"{source_tar}:{CONTAINER_SOURCE_PATH}:ro"]
+    if env_file is not None:
+        arguments += ["--env-file", str(env_file)]
     arguments += [image]
 
     command = container.get("command")

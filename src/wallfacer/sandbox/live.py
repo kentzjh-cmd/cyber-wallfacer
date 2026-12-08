@@ -32,6 +32,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -689,6 +690,7 @@ class LiveProbeProfile:
     allow_synthesis: bool = False
     max_synthesized_probes: int = DEFAULT_MAX_SYNTHESIZED_PROBES
     waf_criteria: WafBackendCriteria | None = None
+    secret_values: tuple[str, ...] = ()
 
     def with_waf_criteria(self, criteria: WafBackendCriteria) -> LiveProbeProfile:
         """Return a copy of this profile bound to ``criteria`` across all probes (S2-5)."""
@@ -731,6 +733,7 @@ class LiveProbeProfile:
             allow_synthesis=self.allow_synthesis,
             max_synthesized_probes=self.max_synthesized_probes,
             waf_criteria=criteria,
+            secret_values=self.secret_values,
         )
 
     def effective_waf_defaults(self) -> tuple[tuple[int, ...], tuple[str, ...], str]:
@@ -811,8 +814,57 @@ class ProbeResponse:
         return not self.error and self.status > 0
 
 
-def load_probe_profile(path: str | Path, *, allow_remote: bool = False) -> LiveProbeProfile:
-    """Load and validate a probe profile from a JSON file."""
+_SECRET_PLACEHOLDER_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _interpolate_secret_placeholders(
+    text: str,
+    secrets: Mapping[str, str],
+    probe_id: str,
+) -> tuple[str, tuple[str, ...]]:
+    """Resolve the secret placeholders of a probe text against the secrets.
+
+    A probe file is committed to the repository and therefore may only name
+    the variables it needs. The values are resolved from the workspace
+    .env.local (or the process environment) when the profile is loaded.
+
+    Args:
+        text: The raw text of a probe parameter, header or body.
+        secrets: The available secret values, keyed by variable name.
+        probe_id: The identifier of the probe, used in error messages.
+
+    Returns:
+        The interpolated text and the names of the variables that were used.
+    """
+    used: list[str] = []
+
+    def _replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        value = secrets.get(name)
+        if not value:
+            raise ValueError(
+                f"probe {probe_id!r} references the secret {name!r}, which is not available "
+                "in the workspace environment"
+            )
+        used.append(name)
+        return str(value)
+
+    return _SECRET_PLACEHOLDER_RE.sub(_replace, text), tuple(used)
+
+
+def load_probe_profile(
+    path: str | Path,
+    *,
+    allow_remote: bool = False,
+    secrets: Mapping[str, str] | None = None,
+) -> LiveProbeProfile:
+    """Load and validate a probe profile from a JSON file.
+
+    Secret placeholders inside the parameters, headers and body of a probe
+    are resolved from the secrets mapping. The resolved values are recorded
+    in LiveProbeProfile.secret_values so the sandbox can mask them from
+    every evidence artefact.
+    """
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     waf = raw.get("waf") or {}
     direct = raw.get("direct") or {}
@@ -826,17 +878,35 @@ def load_probe_profile(path: str | Path, *, allow_remote: bool = False) -> LiveP
         allow_remote=allow_remote,
         label="direct.base_url",
     )
+    secret_map = {str(key): str(value) for key, value in (secrets or {}).items()}
+    used_names: list[str] = []
     probes: list[LiveProbe] = []
     for item in raw.get("probes", []):
+        probe_id = str(item.get("probe_id") or f"probe-{len(probes) + 1}")
+        params: dict[str, str] = {}
+        for key, value in (item.get("params") or {}).items():
+            text, names = _interpolate_secret_placeholders(str(value), secret_map, probe_id)
+            params[str(key)] = text
+            used_names.extend(names)
+        headers: dict[str, str] = {}
+        for key, value in (item.get("headers") or {}).items():
+            text, names = _interpolate_secret_placeholders(str(value), secret_map, probe_id)
+            headers[str(key)] = text
+            used_names.extend(names)
+        body: str | None = None
+        if item.get("body") is not None:
+            text, names = _interpolate_secret_placeholders(str(item["body"]), secret_map, probe_id)
+            body = text
+            used_names.extend(names)
         probes.append(
             LiveProbe(
-                probe_id=str(item.get("probe_id") or f"probe-{len(probes) + 1}"),
+                probe_id=probe_id,
                 vuln_type=str(item.get("vuln_type") or "unknown"),
                 entry_point=str(item.get("entry_point") or "/"),
                 method=str(item.get("method") or "GET").upper(),
-                params={str(k): str(v) for k, v in (item.get("params") or {}).items()},
-                headers={str(k): str(v) for k, v in (item.get("headers") or {}).items()},
-                body=item.get("body"),
+                params=params,
+                headers=headers,
+                body=body,
                 blocked_status=tuple(
                     int(v) for v in item.get("blocked_status", DEFAULT_BLOCKED_STATUS)
                 ),
@@ -847,6 +917,9 @@ def load_probe_profile(path: str | Path, *, allow_remote: bool = False) -> LiveP
                 wildcard=bool(item.get("wildcard", False)),
             )
         )
+    secret_values = tuple(
+        dict.fromkeys(secret_map[name] for name in used_names if name in secret_map)
+    )
     waf_blocked = waf.get("blocked_status") if "blocked_status" in waf else raw.get("blocked_status")
     default_blocked_status = (
         tuple(int(v) for v in waf_blocked) if isinstance(waf_blocked, list) else DEFAULT_BLOCKED_STATUS
@@ -894,6 +967,7 @@ def load_probe_profile(path: str | Path, *, allow_remote: bool = False) -> LiveP
         allow_synthesis=bool(raw.get("allow_synthesis", False)),
         max_synthesized_probes=max_synthesized_probes,
         waf_criteria=waf_criteria,
+        secret_values=secret_values,
     )
 
 
@@ -1549,6 +1623,29 @@ class _ContextCompilerProtocol(Protocol):
     ) -> VerificationContext: ...
 
 
+class _SecretRedactor(RegexRedactor):
+    """Redactor that also masks the literal secret values injected into probes.
+
+    The generic credential patterns cannot recognise an opaque signature such
+    as a hex digest, so every value that was resolved from the workspace
+    secret environment is masked literally.
+    """
+
+    def __init__(self, secret_values: Sequence[str] = ()) -> None:
+        """Store the literal secret values that must never appear in evidence."""
+        self._literals: tuple[str, ...] = tuple(
+            dict.fromkeys(str(value) for value in secret_values if str(value))
+        )
+
+    def redact_text(self, text: str) -> str:
+        """Mask the known credential patterns and every literal secret value."""
+        redacted = super().redact_text(text)
+        for literal in self._literals:
+            if literal in redacted:
+                redacted = redacted.replace(literal, "[REDACTED_SECRET]")
+        return redacted
+
+
 class LiveHttpSandbox:
     """Verification sandbox that replays probes against the live lab target."""
 
@@ -1570,6 +1667,7 @@ class LiveHttpSandbox:
         context_compiler: _ContextCompilerProtocol | None = None,
         edr_observer: EdrObserver | None = None,
         auth_headers: dict[str, str] | None = None,
+        secret_values: Sequence[str] | None = None,
     ) -> None:
         self._store = store
         self._project_id = project_id
@@ -1607,7 +1705,10 @@ class LiveHttpSandbox:
         }
         self._lock = threading.RLock()
         self._synthesized_probes_executed = 0
-        self._redactor = RegexRedactor()
+        effective_secrets = tuple(
+            secret_values or (profile.secret_values if profile is not None else ())
+        )
+        self._redactor = _SecretRedactor(effective_secrets)
 
     @property
     def supported_stages(self) -> frozenset[KillChainStage]:

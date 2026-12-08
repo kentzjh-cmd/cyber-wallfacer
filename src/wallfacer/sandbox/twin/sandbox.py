@@ -94,6 +94,7 @@ class TwinSandbox:
         max_synthesized_probes: int | None = None,
         auth_headers: dict[str, str] | None = None,
         redactor: Redactor | None = None,
+        secret_values: tuple[str, ...] = (),
     ) -> None:
         if contract is None and profile is None:
             raise ValueError("TwinSandbox requires at least one of 'contract' or 'profile'.")
@@ -142,6 +143,7 @@ class TwinSandbox:
             max_synthesized_probes=max_synthesized_probes,
             edr_observer=edr_observer,
             auth_headers=self._auth_headers,
+            secret_values=secret_values,
         )
 
     def _bind_profile(

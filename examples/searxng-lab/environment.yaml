@@ -1,0 +1,123 @@
+# SearXNG verification environment (project owned document).
+#
+# The document describes a real, production grade open source web application
+# (SearXNG) as the verification target of the Wallfacer lab. It reuses the
+# managed component model of the shared templates, but the target itself is
+# declared here because SearXNG needs a Python runtime while the shared
+# template ships a Node runtime.
+#
+# Every listener binds to 127.0.0.1 or the docker bridge gateway of the
+# lab-shared network; nothing is reachable from the LAN.
+#
+#   waf entry : http://127.0.0.1:8081   (Host: searx.lab.local)
+#   direct    : http://127.0.0.1:18081
+apiVersion: wallfacer.dev/v1
+kind: VerificationEnvironment
+metadata:
+  name: searxng-container
+  description: >-
+    SearXNG metasearch served from its git sources inside a container target
+    that carries the Wazuh EDR agent, guarded by an OWASP CRS (ModSecurity)
+    proxy and backed by the lab Neo4j graph.
+
+spec:
+  network:
+    name: lab-shared
+    subnet: 172.21.0.0/16
+    gateway: 172.21.0.1
+
+  components:
+    # The WAF entry of this target. It is a managed component of this lab:
+    # the builder only starts and stops the declared compose project.
+    - id: crs
+      kind: waf
+      compose:
+        file: compose/crs-proxy.compose.yml
+        project: wallfacer-waf-searxng
+        networks:
+          - lab-shared
+        env:
+          CRS_IMAGE: owasp/modsecurity-crs:nginx
+          WAF_HOST_PORT: "8081"
+          WAF_BACKEND: http://172.21.0.1:18081
+          WAF_HOST_HEADER: searx.lab.local
+          WAF_RULE_ENGINE: "On"
+          WAF_PARANOIA: "1"
+
+  target:
+    kind: container
+    name: wallfacer-searxng
+    hostname: wallfacer-searxng.lab.local
+    image:
+      # The target image carries the Wazuh agent, so the EDR coverage of the
+      # workload is part of the image instead of a manual step.
+      url: wallfacer-target-agent:4.14.11
+      os: ubuntu-24.04
+    container:
+      network: lab-shared
+      workdir: /srv/app
+      restart: unless-stopped
+      volumes:
+        # The agent key survives a rebuild of the container, so the EDR
+        # enrolment does not have to be repeated against the manager.
+        - wallfacer-searxng-ossec-etc:/var/ossec/etc
+      env:
+        # The Wazuh manager of the lab. The agent image enrols against this
+        # address on first start.
+        WAZUH_MANAGER: "172.21.0.1"
+        WAZUH_AGENT_NAME: "wallfacer-searxng.lab.local"
+    app:
+      port: 8888
+      host_port: 18081
+    source:
+      repo: https://github.com/searxng/searxng.git
+      commit: "4101794"
+      dir: searxng
+    runtime:
+      kind: python
+      install: >-
+        python3 -m venv .venv &&
+        .venv/bin/pip install --no-cache-dir -r requirements.txt &&
+        mkdir -p /srv/app/.lab-canary &&
+        openssl req -x509 -newkey rsa:2048 -sha256 -days 2 -nodes
+        -keyout /srv/app/.lab-canary/key.pem
+        -out /srv/app/.lab-canary/cert.pem
+        -subj "/CN=wallfacer-searxng"
+        -addext "subjectAltName=DNS:wallfacer-searxng" &&
+        printf '%s' '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="7"/></svg>' > /srv/app/.lab-canary/canary.svg &&
+        printf 'use_default_settings: true\noutgoing:\n  verify: /srv/app/.lab-canary/cert.pem\n' > /srv/app/settings-lab.yml
+      start: >-
+        export SEARXNG_SETTINGS_PATH=/srv/app/settings-lab.yml &&
+        export SSL_CERT_FILE=/srv/app/.lab-canary/cert.pem &&
+        ( nohup python3 -c "import functools,http.server,ssl;
+        handler=functools.partial(http.server.SimpleHTTPRequestHandler,directory='/srv/app/.lab-canary');
+        server=http.server.ThreadingHTTPServer(('0.0.0.0',8443),handler);
+        context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);
+        context.load_cert_chain('/srv/app/.lab-canary/cert.pem','/srv/app/.lab-canary/key.pem');
+        server.socket=context.wrap_socket(server.socket,server_side=True);
+        server.serve_forever()" >/var/log/wallfacer-canary.log 2>&1 & )
+        && exec .venv/bin/python -m searx.webapp
+      env:
+        SEARXNG_BIND_ADDRESS: "0.0.0.0"
+        SEARXNG_PORT: "8888"
+        PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      # The server secret is never stored in the repository. It is resolved
+      # from the workspace .env.local at build time and injected into the
+      # container as SEARXNG_SECRET.
+      secret_env:
+        SEARXNG_SECRET: SEARXNG_SECRET
+    health:
+      path: /healthz
+      expect_status: 200
+      timeout_seconds: 900
+    packages:
+      - ca-certificates
+      - curl
+      - git
+      - jq
+      - openssl
+      - python3
+      - python3-venv
+      - python3-dev
+      - libxml2-dev
+      - libxslt1-dev
