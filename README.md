@@ -1,205 +1,251 @@
-# Cyber Wallfacer (Wallfacer)
+# Cyber Wallfacer
 
 [![CI](https://github.com/kentzjh-cmd/cyber-wallfacer/actions/workflows/ci.yml/badge.svg)](https://github.com/kentzjh-cmd/cyber-wallfacer/actions/workflows/ci.yml)
 [![Security](https://github.com/kentzjh-cmd/cyber-wallfacer/actions/workflows/security.yml/badge.svg)](https://github.com/kentzjh-cmd/cyber-wallfacer/actions/workflows/security.yml)
+[![Release](https://img.shields.io/github/v/release/kentzjh-cmd/cyber-wallfacer)](https://github.com/kentzjh-cmd/cyber-wallfacer/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 
-> **Blue-team-first, white-box AI security agent for Cyber Kill Chain reverse deduction, multi-layer sandbox verification, and risk closure.**
+English | [Chinese (docs/zh/README.md)](docs/zh/README.md)
 
-Most automated penetration frameworks blindly brute-force from a pure red-team black-box perspective; **Cyber Wallfacer (Wallfacer)** takes the **defender-side / blue-team omniscient perspective**, carrying local source code, read-only cloud topology and IAM, host/container baselines (Defender / Qualys / Trivy), EDR monitoring policies and WAF management control planes in a unified **Project Workspace**, building a **project-isolated Neo4j unified security graph**, and achieving automated governance from "alert noise" to "chain-break closure" through **Cyber Kill Chain tail-first local reverse deduction + isolated sandbox empirical verification**.
+> **Blue-team-first, white-box AI security agent for Cyber Kill Chain reverse deduction, isolated sandbox verification, and evidence-backed risk closure.**
 
----
+Traditional SAST tools flood teams with unverified alerts, while black-box red-team AI agents blindly probe from the outside without defender context. **Cyber Wallfacer** operates from the **blue-team omniscient perspective** inside a unified Project Workspace—correlating source code, cloud/IAM topology, host/container baselines, EDR policies, and WAF rules into a single security graph. It evaluates attack chains **tail-first (P1 -> P2 -> P3)**, verifies exploitability inside an isolated sandbox, and only marks a chain `CLOSED` after replaying the PoC against the remediation.
 
-## Core Philosophy
-
-1. **Project Workspace & omniscient blue-team context**
-   Command-line arguments and data sources are no longer fragmented into isolated pieces: every business assessment owns an independent workspace and a Neo4j `project_id` namespace, and accesses 5 dual-mode data source families through the local Web workbench (`127.0.0.1`) and the modular CLI:
-   `Code / SAST` ↔ `Host / Baseline (Defender/Qualys/Trivy)` ↔ `EDR Runtime` ↔ `Cloud / IAM` ↔ `WAF Control Plane`
-
-2. **Cyber Kill Chain tail-first local reverse deduction**
-   Although anchored at potential code-side sinks or exposed workloads, verification priority is **deduced backwards from the conditions for an APT to hold and from its silent lateral-expansion state**:
-   * **P1 (highest priority)**: lateral movement and blast radius (IAM / internal reachability / crown jewels) + **EDR silence and detection blind spots** (whether no probe is installed or it only runs in observe-only mode); once no diffusion is possible and EDR strongly blocks, prune early to save compute.
-   * **P2 (medium priority)**: persistence and outbound channels + container/host baseline and privilege-escalation gaps.
-   * **P3 (deep empirical verification)**: only high-risk unclosed paths get Wallbreaker multi-step Agent and sandbox compute, working backwards through code authorization, WAF bypass and external exposure.
-
-3. **Sandbox empirical verification and minimal-cost closure**
-   On top of an ARTEX-inspired lightweight `agentcore` (automatic redaction on model input, budget circuit-breaker, no verdicts without evidence), minimal payloads are deterministically replayed in an isolated sandbox (supporting parser-difference evaluation and `internal: true` dual-container orchestration); for confirmed penetrable chains, remediation options are ranked by cost, the patch is loaded in the sandbox and the same PoC is replayed, and only after evidence is collected does the chain transition to `CLOSED`.
+| Dimension | Traditional SAST / ASPM | Red-Team AI Pentest | Cyber Wallfacer |
+| --- | --- | --- | --- |
+| **Perspective** | Code-only / fragmented alerts | External black-box probing | **Omniscient blue-team** (5 layers correlated in one graph) |
+| **Prioritization** | Static CVSS / rule severity | Opportunistic brute-force | **Kill Chain tail-first (P1 -> P3)**: prune early if blast radius is zero or EDR blocks |
+| **Verification** | None (high false positives) | Live probing (production risk) | **Isolated sandbox replay** (local rule, twin container, or live lab) |
+| **Remediation** | Generic advice | Exploit report only | **Cost-ranked fixes + PoC replay proof-of-closure** (with benign regression guard) |
+| **AI & Determinism** | Rules only | Pure LLM guesswork | **Deterministic core (0 tokens)** + optional BYOK LLM & native **MCP Server** |
 
 ---
 
-## Quickstart
+## Proven on Real Targets
 
-The core engine and the built-in 5-layer target workspace ([examples/orders-benchmark](examples/orders-benchmark/wallfacer.yaml)) run with **zero third-party dependencies**:
+Cyber Wallfacer is validated against real upstream applications, real WAF/EDR stacks, and a deterministic regression suite:
+
+* **Real Upstream Project — SearXNG (`commit 4101794`)**: Full 5-layer white-box run collapsed **182 raw SAST findings -> 152 attack chains -> 20 reachable source-to-sink paths -> live SSRF confirmation -> 5 cost-ranked remediations**. Full breakdown: [SearXNG Lab Closure Report](docs/SEARXNG_LAB_REPORT.md).
+* **Live WAF + EDR Lab — OWASP Juice Shop (KVM + SafeLine CE + Wazuh)**: Replaying the same SQLi payload returned **HTTP 403** through SafeLine CE (with a real `event_id`) and **HTTP 200** with confirmed injection directly against the target—mechanically promoting `gate-p3-waf` from `PARTIAL` to `BLOCKED (sandbox_confirmed)`. Setup guide: [dev/README.md](dev/README.md).
+* **Regression Benchmark & Multi-Language Coverage**: **20/20** pass rate on `wallfacer-core-eval-v1` ([BENCHMARK.md](docs/BENCHMARK.md)) with zero-dependency static route, auth-middleware, and call-graph extraction across **Python**, **TypeScript/Express**, **Go** (`net/http`, Gin, Echo, Chi), and **Java Spring** (`@RestController`, `@PreAuthorize`).
+
+---
+
+## Architecture & How It Works
+
+```mermaid
+flowchart LR
+    subgraph L5["5-Layer Read-Only Workspace"]
+        C["Code & SAST<br/>(Py / TS / Go / Java)"]
+        H["Host & Container<br/>Baselines"]
+        E["EDR Runtime<br/>(Wazuh / Policies)"]
+        CL["Cloud & IAM<br/>(K8s / SG / Roles)"]
+        W["WAF Control Plane<br/>(SafeLine / ModSec)"]
+    end
+
+    G["Project-Isolated<br/>Security Graph<br/>(In-Memory / Neo4j)"]
+    D["Tail-First Reverse Deduction<br/>P1 Impact & EDR -> P2 PrivEsc -> P3 Code/WAF"]
+    S["Isolated Sandbox Replay<br/>(Local Rule / Twin / Live Lab)"]
+    R["Cost-Ranked Remediation<br/>& Proof-of-Closure (CLOSED)"]
+
+    C & H & E & CL & W --> G --> D
+    D -- "Pruned early<br/>(low impact / EDR blocks)" --> M["MITIGATED"]
+    D -- "Unblocked path" --> S --> R
+```
+
+1. **Omniscient 5-Layer Security Graph**: Every assessment lives in an isolated Project Workspace (and `project_id` namespace in Neo4j), aligning `Code/SAST`, `Host/Baseline`, `EDR`, `Cloud/IAM`, and `WAF` into one traversable graph.
+2. **Kill Chain Tail-First Reverse Deduction (`P1 -> P2 -> P3`)**: Instead of verifying every code sink blindly, Wallfacer checks **P1** (blast radius, crown jewels, IAM reachability, and EDR enforcement/blind spots) first. Chains that cannot spread or are hard-blocked by EDR are pruned immediately; only live, high-impact chains spend compute on **P2** (persistence/privilege escalation) and **P3** (auth, WAF bypass, perimeter exposure).
+3. **Deterministic Core + Optional BYOK LLM (`agentcore`)**:
+   * **Zero-token deterministic default**: 5-layer sync, cross-layer alignment, P1->P3 gate deduction, sandbox verification, and proof-of-closure run **100% deterministically with zero LLM calls and zero third-party dependencies**.
+   * **Optional BYOK LLM**: Opt in with `--use-llm`, `--audit-code`, `--recon-config`, or `--collaborate` for multi-turn config reconnaissance, deep source-to-sink auditing, or Strategist <-> Verifier collaboration. Every LLM call passes through `agentcore` automatic secret redaction, token/probe budget circuit-breakers, and mechanical evidence-backed verdict enforcement (no verdict or `CLOSED` status without verifiable evidence).
+
+---
+
+## 30-Second Quickstart
+
+The core engine and the built-in 5-layer benchmark workspace ([examples/orders-benchmark](examples/orders-benchmark/wallfacer.yaml)) run out of the box with **Python 3.10+ and zero third-party dependencies**:
 
 ```bash
-# 1. Run the full unit test suite and the logic tabletop simulation
-PYTHONPATH=src python3 -m unittest discover -s tests -v
+git clone https://github.com/kentzjh-cmd/cyber-wallfacer.git
+cd cyber-wallfacer
 
-# 2. One-shot run in the 5-layer target workspace: sync -> align -> P1->P3 reverse deduction -> sandbox empirical verification -> minimal-cost closure
+# 1. Run the full pipeline: sync -> align -> P1->P3 deduction -> sandbox verify -> proof-of-closure
 PYTHONPATH=src python3 -m wallfacer.cli run \
   --workspace examples/orders-benchmark \
   --verify --close --format markdown
 
-# 3. Export a standard SARIF 2.1.0 report and save the full redacted audit bundle (runs/)
+# 2. (Optional) Export SARIF 2.1.0 + redacted audit bundle
 PYTHONPATH=src python3 -m wallfacer.cli run \
   --workspace examples/orders-benchmark \
   --verify --close --format sarif \
   --save-run --runs-dir /tmp/wallfacer-runs > /tmp/orders-benchmark.sarif.json
 
-# 4. Start the local Project Workspace Web workbench (binds 127.0.0.1 only)
+# 3. Launch the local read-only Web workbench (binds 127.0.0.1 only)
 PYTHONPATH=src python3 -m wallfacer.cli serve --workspace examples/orders-benchmark
 ```
 
----
-
-## Local Neo4j Development
-
-To persist the security graph, visualise it in the Neo4j Browser and run the real-time Cypher integration tests, start a local Neo4j 5 Community with Docker Compose:
-
-```bash
-# 1. Copy the local environment template (.env.local is git-ignored — never commit it)
-cp .env.example .env.local
-
-# 2. Start the local Neo4j 5 Community container (binds 127.0.0.1:7474 / 7687 only) and wait for the health check
-docker compose up -d --wait
-
-# 3. Install the Python Neo4j driver and the development dependencies
-python3 -m venv .venv && .venv/bin/pip install -e ".[neo4j,yaml,dev]"
-
-# 4. Verify Bolt connectivity and the schema constraints/indexes
-.venv/bin/wallfacer graph check --workspace examples/orders-benchmark
-
-# 5. Run the full pipeline on the Neo4j persistence backend and start the Web workbench
-.venv/bin/wallfacer run --workspace examples/orders-benchmark --store neo4j --verify --close --format markdown
-.venv/bin/wallfacer serve --workspace examples/orders-benchmark --store neo4j
-
-# 6. Clean the local graph data by project_id & run the live Neo4j integration tests
-.venv/bin/wallfacer workspace reset --workspace examples/orders-benchmark --store neo4j
-set -a && . ./.env.local && set +a && .venv/bin/pytest tests/test_neo4j_integration.py -v
-```
-
----
-
-## Live Target Lab
-
-The repository ships `dev/`, a **really running** white-box target lab: SafeLine CE (WAF), Wazuh OSS
-(EDR), OWASP Juice Shop source hosted by systemd inside a KVM guest, and a Wallfacer-dedicated
-Neo4j 5 instance. Every port binds `127.0.0.1` or the docker bridge gateway only.
-
-```bash
-cd dev
-
-make up          # Start Neo4j + Wazuh + the KVM target
-make status      # Inspect component status and the WAF/direct-access comparison
-make verify      # SAST -> graph alignment -> reverse deduction -> direct probe against the real target
-make close       # Close the chain and record the proof-of-closure
-```
-
-Measured: the same SQLi payload returns **403** through the WAF entry (SafeLine block page with a
-real `event_id`), while the direct target access returns **200** with a confirmed injection — the
-engine therefore promotes `gate-p3-waf` from `PARTIAL` to
-`BLOCKED (sandbox_confirmed)`.
-
-Topology, port table, design trade-offs and safety boundaries: [dev/README.md](dev/README.md).
-
----
-
-## Templated Verification Environments
-
-The target lab no longer has to be hand-rolled: `src/wallfacer/lab/` abstracts "the sandbox
-verification environment a project needs" into a single
-**declarative document** (`apiVersion: wallfacer.dev/v1` / `kind: VerificationEnvironment`),
-and the toolchain handles locating, overriding, validating, rendering, building, starting and
-observing it.
+### Example Output (`orders-benchmark`)
 
 ```text
-spec:
-  network:    { name: lab-shared, gateway: 172.21.0.1 }
-  components: [ neo4j(graph) · wazuh(edr) · safeline(waf) ]
-  target:     { kind: kvm | container, image, runtime, app, health }
+## Workspace Summary
+- Nodes: 25 | Edges: 25 | Aligned Cross-Layer Edges: 12 | Unaligned Nodes: 0
+- Sources: src-code=synced, src-waf=synced, src-baseline=synced, src-edr=synced, src-cloud=synced
+
+## Executive Summary
+| Total Attack Chains | Blocked / Mitigated | Verified Closed | Reachable Crown Jewels |
+| 3                   | 1 (pruned at P1 EDR)| 2 (sandbox_confirmed) | rds-orders-prod  |
+
+### Chain `orders-benchmark:sink-sqli-orders:2`  [Status: CLOSED | Impact: critical]
+- Path: net-internet -> waf-orders -> ing-orders -> ep:get:/api/v1/orders/export -> sink-sqli-orders
+- Top Fix [low/minutes] waf_virtual_patch: Deploy Coraza virtual patch on /api/v1/orders/export
+- Proof-of-Closure: [rule:local-rule-sandbox] Virtual patch VP-99001 blocked normalized payload
 ```
 
-* **Two target shapes**: `kind: kvm` runs QEMU + cloud-init + a source CD; `kind: container`
-  starts a container straight from an Ubuntu image, where the generated provisioning script
-  installs the runtime, injects the source, installs the dependencies and brings the
-  application up — **building takes seconds and starting needs no boot wait**.
-* **Shared template library**: the repository root `templates/` provides full-stack templates
-  (`juice-shop-node.yaml` for the VM flavour / `juice-shop-container.yaml` for the container
-  flavour); the package ships `container-node.yaml` and `kvm-node.yaml` as minimal usable
-  environments.
-* **Project-owned environments**: a project can also ship a complete description in
-  `environment.yaml`, referenced by the manifest with `verification.environment.file`; both
-  support dotted-path overrides (lists addressed by `id`).
+### Local Web Workbench (`127.0.0.1`)
+
+![Cyber Wallfacer Local Web Workbench](docs/assets/workbench-overview.png)
+
+---
+
+## Use with AI Coding Agents (MCP) & BYOK LLM
+
+### Native MCP Server (Claude Code / Cursor / Codex)
+
+Cyber Wallfacer ships a **zero-dependency stdio MCP server** (`wallfacer mcp`) and a ready-to-use agent workflow skill ([skills/wallfacer/SKILL.md](skills/wallfacer/SKILL.md)). External coding agents can orchestrate the complete fix-and-verify loop: inspect gaps, run deduction, pull a structured remediation brief (`wallfacer_get_remediation_brief`), patch code, replay both the attack PoC and a benign control regression check, and emit a `pr_proof_block` for pull requests.
+
+Add this to your `.mcp.json` (Claude Code, Cursor, or any MCP client):
+
+```json
+{
+  "mcpServers": {
+    "wallfacer": {
+      "command": "python3",
+      "args": ["-m", "wallfacer.cli", "mcp", "--allow-root", "/path/to/your/workspace"],
+      "env": { "PYTHONPATH": "/path/to/cyber-wallfacer/src" }
+    }
+  }
+}
+```
+
+### Bring Your Own LLM (BYOK)
+
+To enable optional LLM-assisted modes (`--use-llm`, `--audit-code`, `--recon-config`, `--collaborate`), configure any **OpenAI-compatible endpoint** (OpenAI, OpenRouter, xAI/Grok, DeepSeek, Anthropic-compatible gateways, or local Ollama/vLLM) in your workspace `.env.local` (git-ignored) or environment:
 
 ```bash
-# Generate a local environment document inside the project workspace
-PYTHONPATH=src python3 -m wallfacer.cli lab init --workspace <project>
+export WALLFACER_LLM_BASE_URL="https://api.openai.com/v1"   # or http://127.0.0.1:11434/v1 for Ollama
+export WALLFACER_LLM_MODEL="gpt-4o-mini"
+export WALLFACER_LLM_API_KEY="sk-..."
 
-# Render -> build -> start -> inspect -> stop
-PYTHONPATH=src python3 -m wallfacer.cli lab render --workspace <project>
-PYTHONPATH=src python3 -m wallfacer.cli lab build  --workspace <project>
+PYTHONPATH=src python3 -m wallfacer.cli run \
+  --workspace examples/orders-benchmark \
+  --use-llm --verify --close --format markdown
+```
+
+---
+
+## Advanced: Neo4j Persistence & Live Target Labs
+
+### Local Neo4j 5 Graph Store
+
+Persist project-isolated security graphs and query them in Neo4j Browser (binds `127.0.0.1:7474 / 7687` only):
+
+```bash
+cp .env.example .env.local
+docker compose up -d --wait
+python3 -m venv .venv && .venv/bin/pip install -e ".[neo4j,yaml,dev]"
+.venv/bin/wallfacer run --workspace examples/orders-benchmark --store neo4j --verify --close
+```
+
+### Live Target Lab & Templated Verification Environments
+
+For live end-to-end verification against real controls, the repository includes:
+
+* **Full Live Lab (`dev/`)**: SafeLine CE (WAF) + Wazuh OSS (EDR) + OWASP Juice Shop (KVM guest) + Neo4j 5, all bound strictly to `127.0.0.1` or the Docker bridge gateway (`cd dev && make up && make verify && make close`). Full topology and safety boundaries: [dev/README.md](dev/README.md).
+* **Declarative Verification Environments (`src/wallfacer/lab/`, `templates/`)**: Define a project's sandbox (`kind: kvm` or fast `kind: container`, plus Neo4j/Wazuh/SafeLine) as a single `wallfacer.dev/v1` `VerificationEnvironment` YAML with zero plaintext secrets (resolved from `.env.local` into `0600` env files):
+
+```bash
+PYTHONPATH=src python3 -m wallfacer.cli lab init   --workspace <project>
 PYTHONPATH=src python3 -m wallfacer.cli lab up     --workspace <project>
 PYTHONPATH=src python3 -m wallfacer.cli lab status --workspace <project>
 PYTHONPATH=src python3 -m wallfacer.cli lab down   --workspace <project>
 ```
 
-Safety boundaries are unchanged: published host ports may only bind `127.0.0.1` or the docker
-bridge gateway (template validation rejects anything else); **no plaintext secret** ever appears
-in a template — a component only declares `secret_env_keys`, and the values are resolved from
-the workspace `.env.local` and injected through a `0600` env file; collectors stay read-only,
-and the single place allowed to mutate a control plane is `lab/waf.py`, and only for the
-protection application the project itself declared.
+---
+
+## Release Status & Development
+
+### What's in `v0.5.0`
+
+* **Automated Remediation Loop (M7)**: MCP `wallfacer_get_remediation_brief`, benign control closure regression guard (catches broken-functionality patches), and PR-ready `pr_proof_block` generation.
+* **Multi-Language Static Extractors (M8)**: Zero-dependency route, auth-middleware, and call-graph extraction for **Go** (`net/http`, Gin, Echo, Chi) and **Java Spring** alongside Python and TypeScript/Express.
+* **AI Agent Entrypoint (M4)**: Zero-dependency `wallfacer mcp` server, `wallfacer gaps --json`, `wallfacer discover --dry-run`, and `skills/wallfacer/SKILL.md`.
+* **Verified Real-World Closure (M5 & M6)**: End-to-end SSRF closure on SearXNG and runtime workload-scoped EDR evidence attribution on Wazuh.
+
+### What's Next
+
+* Decompose remaining large modules (`sandbox/live.py`, `web/server.py`, `agentcore/config_tools.py`) and optimize LLM tool-calling reliability and cross-chain concurrency.
+* Expand MCP orchestration tools (lab lifecycle control, fine-grained graph/run history queries, controlled custom probe replay).
+
+<details>
+<summary>Completed Milestones History (M1–M8)</summary>
+
+| Milestone | Release | Status | Summary |
+| --- | --- | --- | --- |
+| **M1** Quality gates & telemetry | `v0.3.0` | Done | `mypy --strict`, 85% core coverage ratchet, `lab/waf.py` tests, token/probe telemetry |
+| **M2** Evaluation baseline & refactoring | `v0.3.1` | Done | 20-case `wallfacer-core-eval-v1` suite, structured logging, `aligner` & `collaboration` split |
+| **M3-A/B** Context alignment & twin sandbox | `v0.4.0` | Done | `VerificationContextCompiler`, parameterized probes, `TwinSandbox`, dynamic EDR observation |
+| **M4** Lightweight agent entry | `v0.4.0` | Done | `wallfacer gaps --json`, `discover --dry-run`, zero-dep `wallfacer mcp`, `SKILL.md` |
+| **M5** Real upstream lab closure | `v0.4.0` | Done | Full white-box closure on SearXNG (`4101794`): 182 -> 20 paths -> live SSRF -> 5 remediations |
+| **M6** Runtime EDR evidence closure | `v0.4.0` | Done | Runtime alert attribution upgrading EDR verdicts beyond static posture snapshots |
+| **M7** Automated remediation loop | `v0.5.0` | Done | `wallfacer_get_remediation_brief`, benign control regression guard, `pr_proof_block` |
+| **M8** Go & Java Spring extractors | `v0.5.0` | Done | Zero-dep Go (`net/http`/Gin/Echo/Chi) and Java Spring route/auth/CALLS extractors |
+
+</details>
+
+### Local Development & Verification
+
+```bash
+# Run unit tests, architecture & doc guards, mypy --strict, ruff, coverage, and 20-case eval
+make check
+
+# Or run the zero-dependency unit test suite directly
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+```
 
 ---
 
-## Roadmap & Tasks
+## Documentation
 
-The project currently focuses on **quantitative evaluation regression guards + complex hotspot
-refactoring + precise static/runtime context alignment** (heavyweight target labs and Neo4j
-incremental features are frozen; no cross-run memory store, no Web SSE and no other
-non-core infrastructure). Full design and the live board: [iteration plan](docs/ITERATION_PLAN.md)
-and [execution task board](docs/TASKS.md):
+**English is the primary language of this documentation set.** The original Chinese texts are archived under [docs/zh/](docs/zh/).
 
-| Milestone | Target version | GitHub Issue | Status | Core focus |
-| --- | --- | --- | --- | --- |
-| **M1 Quality gates & telemetry** | `v0.3.0` | [#8](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/8) | `✅ 6/6 Done` | `mypy --strict`, `85%` core coverage ratchet, `lab/waf.py` unit tests, token/probe telemetry |
-| **M2 Evaluation baseline & precise hotspot refactoring** | `v0.3.1` | [#9](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/9) | `✅ 6/6 Done` | 20-case regression evaluation set, stdlib structured logging, `aligner.align` & `collaboration.run` decomposition |
-| **M3-A Static audit ↔ runtime context precise alignment** | `v0.4.0-rc1` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `✅ 6/6 Done` | `VerificationContextCompiler` + pre-flight validation + parameterised controlled probes + multi-model comparison |
-| **M3-B Runtime simulation sandbox (EDR silence measurement)** | `v0.4.0` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `✅ Done (L2 Frozen)` | `S0`, `S1` (L1 `TwinSandbox`), `S2-5` (pluggable WAF criteria), `S4` (EDR dynamic observation), `S5-3`/`S5-4` |
-| **M4 Lightweight agent entry closure** | `v0.5.0` | [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) | `✅ 4/4 Done` | `wallfacer gaps --json` + `wallfacer discover --dry-run` + zero-dependency `wallfacer mcp` + `SKILL.md` |
-| **M5 Real production project lab closure** | `v0.4.1` | — | `✅ 6/6 Done` | Full white-box closure on a real upstream project (SearXNG, commit `4101794`): 182 findings → 152 chains → 20 source-to-sink paths → live SSRF confirmation → 5 ranked remediations |
-| **M6 Runtime EDR evidence closure** | `v0.4.1` | — | `✅ 3/3 Done` | EDR verdicts upgraded from posture snapshot to runtime evidence, with workload-scoped alert attribution |
+### Core Guides
 
-The current release is **`v0.4.0`** (2026-12-08). M4, M5 and M6 were planned for `v0.5.0` /
-`v0.4.1` but shipped inside `v0.4.0`; the authoritative status, dependencies and acceptance
-criteria live in [docs/TASKS.md](docs/TASKS.md).
+* [System Architecture (ARCHITECTURE.md)](docs/ARCHITECTURE.md) — 5-layer architecture, Kill Chain P1->P3 flow, Neo4j schema, `agentcore` guardrails, and sandbox tiers
+* [SearXNG Lab Report (SEARXNG_LAB_REPORT.md)](docs/SEARXNG_LAB_REPORT.md) — full measured data on a real upstream project from SAST ingestion to live SSRF closure
+* [Quantitative Benchmark (BENCHMARK.md)](docs/BENCHMARK.md) — `wallfacer-core-eval-v1` 20-case regression suite and reproduction commands
+* [Input Specification (INPUT_SPEC.md)](docs/INPUT_SPEC.md) — `wallfacer.yaml` contract, 5-layer schemas, and cross-layer alignment join keys
+* [AI Agent Skill (SKILL.md)](skills/wallfacer/SKILL.md) — step-by-step MCP orchestration workflow for coding agents
 
----
+<details>
+<summary>Engineering & Iteration Docs</summary>
 
-## Documentation & Governance
+* [Product Requirements (PRD.md)](docs/PRD.md)
+* [Iteration Plan (ITERATION_PLAN.md)](docs/ITERATION_PLAN.md)
+* [Live Task Board (TASKS.md)](docs/TASKS.md)
+* [Sandbox Environment Plan (SANDBOX_PLAN.md)](docs/SANDBOX_PLAN.md)
+* [Stage Retrospective (RETROSPECTIVE.md)](docs/RETROSPECTIVE.md)
+* [Logic Tabletop Simulation (TABLETOP_SIMULATION.md)](docs/TABLETOP_SIMULATION.md)
+* [Live-Lab Reproduction Guide (LAB_ENV_REPRODUCTION.md)](docs/LAB_ENV_REPRODUCTION.md)
+* [Live-LLM Validation Log (E2E_LIVE_LLM_VALIDATION.md)](docs/E2E_LIVE_LLM_VALIDATION.md)
+* [Agent Collaboration & Engineering Standards (AGENTS.md)](AGENTS.md)
 
-**English is the primary language of this documentation set.** The documents below are the
-canonical, maintained versions; the original Chinese texts are kept as a frozen archive under
-[docs/zh/](docs/zh/) and are not a second maintained translation target.
+</details>
 
-* [Iteration plan (ITERATION_PLAN)](docs/ITERATION_PLAN.md) — strategic convergence principles, measured metric comparison, M1~M4 stage planning and frozen boundaries
-* [Execution task board (TASKS)](docs/TASKS.md) — live task table by milestone/sprint, dependencies, acceptance criteria and delivery records
-* [Quantitative evaluation baseline (BENCHMARK)](docs/BENCHMARK.md) — the `wallfacer-core-eval-v1` 20-case regression benchmark and its reproduction commands
-* [SearXNG lab closure verification report (SEARXNG_LAB_REPORT)](docs/SEARXNG_LAB_REPORT.md) — full measured data for the 5-layer collection → deduction → live replay → remediation loop on a real upstream project
-* [Phase 1 input contract specification (INPUT_SPEC)](docs/INPUT_SPEC.md) — field-level schemas and cross-layer alignment join keys for `wallfacer.yaml` and the 5 data source families, for Agents / LLMs
-* [Product requirements document (PRD)](docs/PRD.md) — project workspace UX, local Web workbench and CLI contracts, 5 data source specifications, Hero Benchmark and the M0~M4 milestones
-* [System architecture design (ARCHITECTURE)](docs/ARCHITECTURE.md) — 5-layer architecture, Kill Chain P1→P2→P3 flowcharts, Neo4j schema, ARTEX-style `agentcore` and the dual-container isolated sandbox
-* [Sandbox environment iteration plan (SANDBOX_PLAN)](docs/SANDBOX_PLAN.md) — lightweight-first sandbox roadmap: tier ladder, coverage matrix, claim strength and real-experiment alignment constraints
-* [Stage retrospective (RETROSPECTIVE)](docs/RETROSPECTIVE.md) — stage review and the four strategic evaluations (lab cost, Neo4j ROI, quantitative evaluation, context alignment)
-* [Logic tabletop simulation report (TABLETOP_SIMULATION)](docs/TABLETOP_SIMULATION.md) — 4 core and adversarial simulation scenarios with an executable verification matrix
-* [Live-lab environment reproduction guide (LAB_ENV_REPRODUCTION)](docs/LAB_ENV_REPRODUCTION.md) — how to reproduce the live verification environment, including the external dependency record
-* [End-to-end live-LLM validation log (E2E_LIVE_LLM_VALIDATION)](docs/E2E_LIVE_LLM_VALIDATION.md) — a full live-LLM run, the four defects it surfaced and the verification matrix
-* [Agent collaboration & engineering standards (AGENTS)](AGENTS.md) — safety red lines, credential isolation, module layering and branch/CI governance
-* [Contributing guide (CONTRIBUTING)](CONTRIBUTING.md) · [Security policy (SECURITY)](SECURITY.md) · [Changelog (CHANGELOG)](CHANGELOG.md)
+[Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 ---
 
 ## License
 
-This project is open source under the [MIT License](./LICENSE).
+Open source under the [MIT License](./LICENSE).
