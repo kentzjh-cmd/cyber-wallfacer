@@ -7,9 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-08
+
+### Added
+- **Multi-language static route, auth, & call-graph extractors (M8, `#57`)**:
+  - Added pure-stdlib Go static extractor in [`src/wallfacer/collectors/code_go.py`](src/wallfacer/collectors/code_go.py) supporting Gin, Echo, Chi, and `net/http` route groups, inline/group auth middleware (`Use`, `Group`, `With`), parameter carriers, and 1-hop `CALLS` edges to SARIF sinks.
+  - Added pure-stdlib Java Spring Boot / Spring MVC static extractor in [`src/wallfacer/collectors/code_java.py`](src/wallfacer/collectors/code_java.py) supporting `@RestController`/`@Controller`, `@RequestMapping`/`@GetMapping`/`@PostMapping`/etc., `@PreAuthorize`/`@Secured`/`@RolesAllowed`, `@RequestParam`/`@PathVariable`/`@RequestBody`/`@RequestHeader`, and 1-hop service `CALLS` edges.
+  - Introduced the shared `CodeStructureExtractor` protocol in [`src/wallfacer/collectors/code_extractors.py`](src/wallfacer/collectors/code_extractors.py) and wired Go/Java alongside Python and TypeScript in [`src/wallfacer/collectors/code.py`](src/wallfacer/collectors/code.py) with unit test suites in [`tests/test_code_go.py`](tests/test_code_go.py) and [`tests/test_code_java.py`](tests/test_code_java.py).
+- **End-to-end automated remediation loop for external Coding Agents (M7, `#56`)**:
+  - Added `RemediationBrief` and `build_remediation_brief` in [`src/wallfacer/closure/brief.py`](src/wallfacer/closure/brief.py) and exposed `wallfacer_get_remediation_brief` in [`src/wallfacer/cli/mcp_server.py`](src/wallfacer/cli/mcp_server.py) with redacted source snippets, ranked fix options, attack probes, and benign control probes.
+  - Enforced benign-control regression guarding in `ProofOfClosureResult` ([`src/wallfacer/models.py`](src/wallfacer/models.py)), [`src/wallfacer/sandbox/live.py`](src/wallfacer/sandbox/live.py), and [`src/wallfacer/sandbox/twin/sandbox.py`](src/wallfacer/sandbox/twin/sandbox.py) so over-broad fixes that break benign requests cannot transition a chain to `CLOSED`, and added structured `pr_proof_block` output to `wallfacer_close_chain` alongside the updated [`skills/wallfacer/SKILL.md`](skills/wallfacer/SKILL.md) playbook.
+- **Read-only Web progress dashboard & persistent run history (`#54`)**:
+  - Added atomic, redacted `RunProgressTracker` and read-only run history loaders (`list_persisted_runs`, `load_persisted_run`, `load_persisted_run_sarif`, `runs_directory_signature`) in [`src/wallfacer/workspace/runs.py`](src/wallfacer/workspace/runs.py).
+  - Wired CLI pipeline commands (`run`, `audit`, `align`, `deduce`, `verify`, `close`) in [`src/wallfacer/cli/commands/run.py`](src/wallfacer/cli/commands/run.py) to persist live stage progress, timeline events, and historical bundles under `<workspace>/runs/<run_id>/` (opt-out via `--no-record-run`).
+  - Refactored `wallfacer serve` to default to read-only mode (`WebServerConfig.read_only=True`, rejecting mutating `POST` endpoints with `405`; opt-in via `--allow-mutations`), added per-run SARIF export (`/api/workspaces/{project_id}/runs/{run_id}/sarif`) and SSE live updates (`/api/workspaces/{project_id}/events`), and extracted the zero-dependency read-only progress & SVG attack-chain visualization dashboard into [`src/wallfacer/web/dashboard.py`](src/wallfacer/web/dashboard.py).
+- **Mechanical documentation-language guard (`#58`)**
+  ([tests/test_documentation_language.py](tests/test_documentation_language.py)): fails
+  CI if a canonical document contains untranslated CJK text, if the `docs/zh/`
+  archive is emptied, or if a relative Markdown link does not resolve.
+- **Package-layer dependency DAG guard (`#58`)**
+  ([tests/test_architecture_guard.py](tests/test_architecture_guard.py)): freezes the
+  package-to-package import graph of `src/wallfacer/` as an explicit allowlist and
+  forbids the reverse dependencies that invert the layering documented in
+  [AGENTS.md](AGENTS.md) section 4 and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ### Changed
-- **English is now the primary language of the documentation set**: translated the
+- **English is now the primary language of the documentation set (`#58`)**: translated the
   Chinese-primary documents into English in place, keeping the canonical paths so every
   existing link and bookmark keeps working - [README.md](README.md),
   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PRD.md](docs/PRD.md),
@@ -35,37 +58,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   board previously advertised `M2 4/6 In Progress` and `M3/M4 Planned` while
   [docs/TASKS.md](docs/TASKS.md) and the shipped code show M1-M6 complete (including the
   `wallfacer mcp` agent entry point and the SearXNG live-lab closure).
-
-### Added
-- **Mechanical documentation-language guard**
-  ([tests/test_documentation_language.py](tests/test_documentation_language.py)): fails
-  CI if a canonical document contains untranslated CJK text, if the `docs/zh/`
-  archive is emptied, or if a relative Markdown link does not resolve.
-- **Package-layer dependency DAG guard**
-  ([tests/test_architecture_guard.py](tests/test_architecture_guard.py)): freezes the
-  package-to-package import graph of `src/wallfacer/` as an explicit allowlist and
-  forbids the reverse dependencies that invert the layering documented in
-  [AGENTS.md](AGENTS.md) section 4 and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- **Structural governance & coverage uplift (`#49`–`#52`)**: Split [`src/wallfacer/deduction/collaboration.py`](src/wallfacer/deduction/collaboration.py) (into `blackboard.py`, `collab_agents.py`, `collab_telemetry.py`), extracted [`src/wallfacer/sandbox/edr_observer.py`](src/wallfacer/sandbox/edr_observer.py) and decomposed `LiveHttpSandbox.replay_task`/`_resolve_probe`, split [`src/wallfacer/agentcore/code_tools.py`](src/wallfacer/agentcore/code_tools.py) (into `confinement.py`, `code_write_tools.py`), and raised core test coverage above 90% (`TwinSandbox` and `deduction/policies.py` >93%).
+- **CI release workflow upgrades (`#41`, `#42`)**: Bumped `softprops/action-gh-release` (`v2` → `v3`) and `actions/attest-build-provenance` (`v2` → `v4`).
 
 ### Fixed
-- **Broken documentation links** in [examples/juice-shop-lab/README.md](examples/juice-shop-lab/README.md):
+- **Broken documentation links (`#58`)** in [examples/juice-shop-lab/README.md](examples/juice-shop-lab/README.md):
   two link targets pointed one directory level above the repository root and did not
   resolve.
-
-
-### Added
-- **Read-only Web progress dashboard & persistent run history**:
-  - Added atomic, redacted `RunProgressTracker` and read-only run history loaders (`list_persisted_runs`, `load_persisted_run`, `load_persisted_run_sarif`, `runs_directory_signature`) in [`src/wallfacer/workspace/runs.py`](src/wallfacer/workspace/runs.py).
-  - Wired CLI pipeline commands (`run`, `audit`, `align`, `deduce`, `verify`, `close`) in [`src/wallfacer/cli/commands/run.py`](src/wallfacer/cli/commands/run.py) to persist live stage progress, timeline events, and historical bundles under `<workspace>/runs/<run_id>/` (opt-out via `--no-record-run`).
-  - Refactored `wallfacer serve` to default to read-only mode (`WebServerConfig.read_only=True`, rejecting mutating `POST` endpoints with `405`; opt-in via `--allow-mutations`), added per-run SARIF export (`/api/workspaces/{project_id}/runs/{run_id}/sarif`) and SSE live updates (`/api/workspaces/{project_id}/events`), and extracted the zero-dependency read-only progress & SVG attack-chain visualization dashboard into [`src/wallfacer/web/dashboard.py`](src/wallfacer/web/dashboard.py).
 
 ### Security
 - **Linear-time comment stripping in `WafRuleShim` (`CodeQL #19`)**: Replaced the polynomial backtracking regex in [`src/wallfacer/sandbox/twin/waf_shim.py`](src/wallfacer/sandbox/twin/waf_shim.py) (`t:removecomments`) with an $O(N)$ linear scanner and added ReDoS regression tests in [`tests/test_sandbox_twin.py`](tests/test_sandbox_twin.py).
 - **Hardened `wallfacer.lab` package-data rules**: Tightened `[tool.setuptools.package-data]` and added `[tool.setuptools.exclude-package-data]` in [`pyproject.toml`](pyproject.toml) so locally generated Wazuh TLS certificates/keys (`*.pem`, `*.key`, `wazuh_indexer_ssl_certs/*`) can never be swept into wheel/sdist builds.
-
-### Changed
-- **Structural governance & coverage uplift (`#49`–`#52`)**: Split [`src/wallfacer/deduction/collaboration.py`](src/wallfacer/deduction/collaboration.py) (into `blackboard.py`, `collab_agents.py`, `collab_telemetry.py`), extracted [`src/wallfacer/sandbox/edr_observer.py`](src/wallfacer/sandbox/edr_observer.py) and decomposed `LiveHttpSandbox.replay_task`/`_resolve_probe`, split [`src/wallfacer/agentcore/code_tools.py`](src/wallfacer/agentcore/code_tools.py) (into `confinement.py`, `code_write_tools.py`), and raised core test coverage above 90% (`TwinSandbox` and `deduction/policies.py` >93%).
-- **CI release workflow upgrades (`#41`, `#42`)**: Bumped `softprops/action-gh-release` (`v2` → `v3`) and `actions/attest-build-provenance` (`v2` → `v4`).
 
 ## [0.4.0] - 2026-12-08
 
