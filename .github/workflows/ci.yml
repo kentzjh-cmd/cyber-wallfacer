@@ -38,6 +38,9 @@ jobs:
       - name: Dependency-layering guard
         run: PYTHONPATH=src python -m unittest tests/test_architecture_guard.py -v
 
+      - name: Documentation-language guard
+        run: PYTHONPATH=src python -m unittest tests/test_documentation_language.py -v
+
   test-matrix:
     name: Test Matrix (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest

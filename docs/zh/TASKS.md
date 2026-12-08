@@ -1,0 +1,232 @@
+# 执行任务看板（Live Task Board）
+
+> 当前基线：`main` @ `v0.4.0`（含 PR [#46](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/46) EDR 归属加固、PR [#47](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/47) `sandbox/live.py` 拆分、PR [#48](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/48) `v0.4.0` 发布、PR [#49](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/49) `deduction/collaboration.py` 拆分、PR [#50](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/50) `sandbox/live.py` 瘦身与 `edr_observer.py` 抽取、PR [#51](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/51) `agentcore/code_tools.py` 拆分；Issue [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) 已关闭）  
+> 当前聚焦：**核心模块结构治理与覆盖率补齐**；M3-B 剩余 L2 `compose-lite` 项已**冻结**（现阶段本地 L3 实弹靶场 + L1 Twin 组合更可靠）；Phase 0 `P0-7`/`P0-9` 坚持 Semgrep OSS 开源规则集、不自研易过拟合 AST 规则（保留 CI Py 3.12 棘轮防退化）。  
+> 真源分工：[docs/ITERATION_PLAN.md](./ITERATION_PLAN.md) 承载战略原则、架构诊断与长期路线；本文档承载**日常可核对的实时任务进度、依赖与验收状态**；沙箱方向的**专项计划与真实实验对接约束**见 [docs/SANDBOX_PLAN.md](./SANDBOX_PLAN.md)（§5 任务拆分 / §11 实弹对接）。
+
+状态图例：`✅ Done`（已合入 `main`） · `🔜 Next`（下一优先） · `📋 Planned`（已排期） · `❄️ Frozen / Dropped`（明确冻结/放弃）
+
+---
+
+## 1. 里程碑总览（Milestones）
+
+| 里程碑 | 覆盖 Sprint | 目标版本 | GitHub Issue | 进度 | 状态 | 关键交付 / 出口判据 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **M1 质量门禁与遥测底座** | Sprint 1 | `v0.3.0` | [#8](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/8) | `6 / 6` (`100%`) | `✅ Done` | PR [#12](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/12)（`a090d6a`）+ `815c787`；`mypy --strict` 0 error、`85%` 核心覆盖率棘轮、`lab/waf.py` 单测、Token/探测遥测 |
+| **M2 评测基准与精准热点重构** | Sprint 2 | `v0.3.1` | [#9](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/9) | `6 / 6` (`100%`) | `✅ Done` | 20 用例评测基线、正交遥测口径、`observability.py`、`make check` 与 `align` / `run` 两处 rank F 清零全部完成 |
+| **M3-A 静态审计 ↔ 运行时上下文精确对齐** | Sprint 3 (主线) | `v0.4.0-rc1` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `6 / 6` (`100%`) | `✅ Done` | `VerificationContextCompiler` + Pre-flight 拦截 + 参数化探针 + 双真实 LLM（`glm-5.3-flash` / `deepseek-v4.1-flash`）多模型评测收口（0.0000 FPR、~3.8k–5.6k tokens/turn） |
+| **M3-B 运行时仿真沙箱（EDR 静默实测）** | Sprint 3 (增补) | `v0.4.0` | [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) | `18 / 28` (`64%`) | `✅ Done (L2 Frozen)` | 按 [docs/SANDBOX_PLAN.md](./SANDBOX_PLAN.md) 交付 `S0`、`S1`（L1 `TwinSandbox`）、`S2-5`（可插拔 WAF 判据）、`S4`（EDR 动态观察）与 `S5-3`/`S5-4`；剩余 L2 `compose-lite` 项已冻结（优先本地 L3 实弹靶场 + L1 Twin），Issue `#10` 已关闭 |
+| **M4 轻量化 Agent 入口闭环** | Sprint 4 | `v0.5.0` | [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) | `4 / 4` (`100%`) | `✅ Done` | `wallfacer gaps --json`（`wallfacer.gaps.v1`）+ `validate_workspace_manifest` + `wallfacer discover --dry-run` + 零依赖 `wallfacer mcp`（stdio JSON-RPC 2.0 + 负向证据/越权单测）+ `skills/wallfacer/SKILL.md` |
+| **P0 Phase 0 静态审查双块稳固** | Phase 0 Track | `v0.3.2` | [#18](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/18) | `8 / 10` (`80%`) | `✅ Done (OSS SAST)` | OWASP Benchmark 度量基线 + L1/L2/L4/L5 均已落地；`P0-7`/`P0-9` 经验证自研 AST 易过拟合，坚持使用 Semgrep OSS 开源方案并保留 CI Py 3.12 棘轮防退化 |
+| **Hardening 全仓 Review 批量加固** | Quality Track | `v0.4.0-rc1` | [#32](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/32) | `15 / 15` (`100%`) | `✅ Done` | Batch 1（PR [#33](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/33) `8935cf7`）与 Batch 2（PR [#34](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/34) `f213264`）已合入 `main`；Batch 3（Lab/Web/Sandbox/Parser/CLI `B3-1`–`B3-4`，PR [#35](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/35) `9c8b83f`）均已合入 `main` |
+| **M6 运行时 EDR 证据闭环** | Sprint 6 | `v0.4.1` | — | `3 / 3` (`100%`) | `✅ Done` | 把 EDR 判定从**快照级**升级为**运行时证据**：告警存储由 EDR 层来源声明（`indexer_url`）、凭证只认环境变量名；告警查询按图谱 `DEPLOYED_ON → MONITORED_BY` 精确归属到**监控该靶机工作负载**的智能体。实测在 SearXNG 靶场**推翻**了快照结论（`policy_mode=block` → 运行时 `edr_silent_observed`，门控翻转为 bypassed，链条 `broken_stage` 前移，补救方案 +1 条 EDR 加固） |
+| **M5 真实生产项目靶场闭环** | Sprint 5 | `v0.4.1` | — | `6 / 6` (`100%`) | `✅ Done` | 以**真实上游开源项目**（SearXNG，commit `4101794`）为靶标跑通完整白盒闭环：182 findings → 152 链 → 20 条带 source-to-sink 路径 → 实弹 SSRF 确认（服务端抓取仅内网可解析的 canary，CRS 入口 `200`）→ 5 条排序补救方案；过程中修复 4 项**通用**平台缺陷（目标 secret 注入 / 探针 secret 插值 / 闭环资格 / 报告可读性）。PR [#43](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/43) 已合入 `main`（merge commit `9c2fb6d`）；完整验证数据见 [docs/SEARXNG_LAB_REPORT.md](./SEARXNG_LAB_REPORT.md)（归档 PR [#44](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/44)） |
+
+---
+
+## 2. 当前冲刺看板（Sprint 2 / M2 — Issue `#9`）
+
+| ID | 状态 | 优先级 | 任务 | 依赖 | 目标文件 | 验收标准 | 交付记录 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **S2-1** | `✅ Done` | P0 | 轻量评测运行器与指标面板 | S1-5 | `scripts/run_eval.py` | 纯 stdlib + 进程内 loopback HTTP 靶桩 + `LocalRuleSandbox`，聚合 Recall/FPR/Gate/WAF/Token/耗时 P50&P95 | PR [#13](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/13) (`e9abfe8`) |
+| **S2-2** | `✅ Done` | P0 | 20 用例回归评测集（4 类场景） | S2-1 | `benchmarks/eval/cases.json` | 覆盖 TP(6)/TN(6)/WAF拦截(4)/漂移改写(4)，20/20 PASS | PR [#13](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/13) (`e9abfe8`) |
+| **S2-3** | `✅ Done` | P0 | 固化评测基线与 CI 回归检查 | S2-2 | `benchmarks/eval/baseline.json`、`docs/BENCHMARK.md`、`.github/workflows/ci.yml` | 固化基线 JSON、Markdown 报告与 `--fail-on-regression` CI 门禁 | PR [#13](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/13) (`e9abfe8`) |
+| **S2-3b** | `✅ Done` | P0 | 遥测语义修正、纯 stdlib 日志与发布收口 | S2-3 | `deduction/collaboration.py`、`observability.py`、`scripts/run_eval.py`、`Makefile`、`.github/workflows/release.yml`、`py.typed` | 拆清 `probes_sent`/`wasted_probes`/`unexecuted_probes` 与 `waf_blocked` 口径，重算基线；上线 `wallfacer.observability`；补 `make check`、`py.typed` 与 `SHA256SUMS`/provenance | PR [#14](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/14) (`50b7048`) |
+| **S2-4** | `✅ Done` | P0 | 精准重构 #1：`aligner.align` 规则表化 | S2-3b | `src/wallfacer/graph/aligner.py`、`tests/test_aligner_rules.py` | 抽出 `AlignmentRule` 与 `DEFAULT_ALIGNMENT_RULES` 9 条规则表；`align` 从 CC 191 降至 **CC 4**（全模块最高 CC 18，`< 25`）；补全规则边界用例、固定种子不变量与 `orders-benchmark` 12 条对齐边黄金回归；`run_eval` 零退化 | PR [#16](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/16) (`16a8d7c`) |
+| **S2-5** | `✅ Done` | P0 | 精准重构 #2：`collaboration.run` 状态机显式化 | S2-4 | `src/wallfacer/deduction/collaboration.py`、`tests/test_collaboration_fsm.py` | 抽出 `CollaborationPhase`、`COLLABORATION_TRANSITIONS` 转移表与 `_CoordinatorSession` 处理器；`run` 从 CC 78 降至 **CC 4**（会话处理器最高 CC 11，`< 25`）；补表驱动状态机/版本/优先级裁剪与并发交错不变量测试；`run_eval` 零退化 | PR [#17](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/17) (`0d23588`) |
+
+**Sprint 2 出口检验命令**：
+```bash
+make check
+radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py -s
+```
+
+---
+
+## 3. Phase 0 静态审查双块稳固（Issue `#18`）
+
+> 背景：Phase 0（确定性静态审查 + LLM 分析审查）**从未在真实源码上跑过完整流程**；仅在合成样例 `examples/orders-benchmark`（3 端点 / 2 规则）上验证过。  
+> 本轨道以 **OWASP Benchmark**（官方 ground truth）建立度量基线，再按 L0→L6 逐层稳固。  
+> 基线报告：[`docs/BENCHMARK.md`](../BENCHMARK.md) 的 `phase0-sast-v2-semgrep` 章节；基线数字：[`benchmarks/phase0/baseline.json`](../../benchmarks/phase0/baseline.json)；评审修复追踪：[#20](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/20)。  
+> **分支收敛记录（2026-12-03）**：本轨道三条分支已按「PR 合入 → 回归 → 删除分支」收敛为单一 `main` —— [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19)（主干 `feat/phase0-sast-solidify`）、[#22](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/22)（评审修复 `fix/phase0-semgrep-review`）、[#21](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/21)（L5 契约 `feat/phase0-llm-contract`）。合并回归在 `main` @ `732e24c` 上重跑通过：`make check` 全绿（281 单测、覆盖率 89.93%、链路级 eval 20/20 零 delta、Phase 0 门禁 `no regression`：`P=0.4906 R=0.4298 F1=0.4581` / 400 连通 sink / 777 CALLS 边、`orders-benchmark` 3 链零回退），本地与远端均只剩 `main`。
+
+| ID | 状态 | 优先级 | 任务 | 依赖 | 目标文件 | 验收标准 | 交付记录 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **P0-1** | `✅ Done` | P0 | 引入 OWASP Benchmark 固定 commit 固化件（不 vendor GPL 源码，仅派生标注） | — | `scripts/fetch_owasp_benchmark.py` | 1 230 用例物化成功，产出 `annotations.jsonl` + `manifest.json`；缓存不入库 | PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19) |
+| **P0-2** | `✅ Done` | P0 | Phase 0 量化评测运行器（分类 P/R/F1 + 耗时 + 幂等性） | P0-1 | `scripts/eval_phase0.py` | 在 311 个 in-scope 用例上输出分类指标与总体指标，幂等检查通过 | PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19) |
+| **P0-3** | `✅ Done` | P0 | 基线入库 + 外包开源 SAST（Semgrep OSS `1.188.0`）+ CI 回归门禁 | P0-2 | `benchmarks/phase0/baseline.json`、`docs/BENCHMARK.md`、`.github/workflows/ci.yml`、`Makefile` | 基线：**P=0.4906 R=0.4298 F1=0.4581**（`777 CALLS` 边 / `400` 连通 sink）；CI 检出指标或连通率退化即失败 | PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19) + [#20](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/20) |
+| **P0-4** | `✅ Done` | P0 | L1 坐标与身份统一（`{repo_id}/{rel_path}` + 绝对 URI 归一化 + 严格匹配） | P0-2 | `src/wallfacer/paths.py`、`collectors/code.py`、`collectors/code_ts.py`、`agentcore/code_tools.py`、`tests/test_paths_coordinates.py` | 跨仓库同名文件不串扰；绝对路径 SARIF URI 正常绑定 `CALLS` 边；Phase 0 指标零退化 | PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19) + [#20](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/20) |
+| **P0-4b** | `✅ Done` | P0 | 解析失败可观测性（不再静默跳过无法解析的文件） | P0-4 | `collectors/code.py`、`scripts/eval_phase0.py` | `CodeCollector.unparsed_files` + 基线含 `unparsed_file_count`；CI 首次运行即靠此发现 3.10/3.11 盲区 | PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19) |
+| **P0-4c** | `✅ Done` | P1 | 基线可比性判定：把「解释器读不了语料」与「代码真实退化」分开 | P0-4b | `scripts/eval_phase0.py`、`Makefile`、`tests/test_phase0_eval.py` | 逐个复检未解析文件的成因：解释器 `SyntaxError` → 报「本次运行与基线不可比」并以退出码 **3** 结束；采集器自身缺陷 → 仍是退出码 **1** 的真实回归（棘轮不被削弱）；`make phase0-eval` 在旧解释器上输出 `[phase0] SKIPPED`，CI 仍在 3.12 强制棘轮 | PR [#43](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/43) (`9c2fb6d`) |
+| **P0-5** | `✅ Done` | P0 | L2 词表与规则：`VulnType` 枚举 + CWE 优先映射 + 规则集版本化 | P0-4 | `src/wallfacer/vulns.py`、`src/wallfacer/models.py`、`collectors/code.py`、`agentcore/code_tools.py`、`tests/test_vuln_vocabulary.py` | `vuln_type` 100% 落在受控词表内；`CWE-95` / `CWE-1336` 不再退化为 rule_id 字符串；真实 Semgrep 规则集上 `rce`⊂`source` 误判已消除 | PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19) |
+| **P0-6** | `✅ Done` | P1 | L4 证据与写入语义：属性分层写入 + 节点级 evidence + FP 显式 `suppressed` + 快照指纹 | P0-5 | `graph/attributes.py`、`graph/__init__.py`、`graph/neo4j_store.py`、`agentcore/code_tools.py`、`workspace/manager.py`、`tests/test_graph_layered_attributes.py` | `source sync` 不再抹掉 Agent 复核结论；一个 sink 可同时展示多来源证据；被抑制的 sink 不再进入攻击链；快照指纹标记已消失的结论 | PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19) |
+| **P0-7** | `📋 Planned` | P1 | L3 精确率与召回补齐：外部 SAST 规则集增强（`PATH_TRAVERSAL`）+ LLM 污点/缓解研判 | P0-6 | `dev/sast/`、`deduction/code_audit.py` | in-scope 精确率 ≥ 0.6（当前 0.4906）且补齐 `PATH_TRAVERSAL` 召回；FP 显式标记 `suppressed` | —（按路线 A 暂挂支线，保留 CI 棘轮） |
+| **P0-8** | `✅ Done` | P1 | L5 LLM 块契约：入口多样化 + 空转不发请求 + 写回证据校验 + 读过的严格定义 | P0-6 | `deduction/code_audit.py`、`agentcore/code_tools.py`、`tests/test_code_audit_llm_contract.py` | 无 endpoint 的仓库不再空转烧 Token；写回必须带机器可验 `evidence_refs` | PR [#21](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/21)（`feat/phase0-llm-contract`）：入口扩到 `endpoint`/`sink`/`changed_file`/`high_risk_dir` 四类；无审计目标时 **0 次** LLM 请求（报告给出 `llm_skipped` + `skip_reason`）；`record_code_finding`/`review_ast_finding` 强制 `evidence_refs`（必须落在工作区内、指向真实在范围行、被 `read_code_context` 实际读过、且覆盖待写区间），校验通过后写入节点 `evidence_refs` 与 `code-audit-read` 节点证据；`search_code` 命中不再解锁写回。验收：278 单测全绿（新增 8 例契约单测）、覆盖率 89.93%、链路级 eval 20/20 零 delta、Phase 0 基线无回归（3.12）、`orders-benchmark` 3 链零回退；CI [run 47137303571](https://github.com/kentzjh-cmd/cyber-wallfacer/actions/runs/47137303571) 5 job 全绿 |
+| **P0-9** | `📋 Planned` | P2 | L6 端到端验收：真实项目链质量指标 + CI 门禁收紧 | P0-7, P0-8 | `docs/BENCHMARK.md`、`.github/workflows/ci.yml` | 噪声链比例 / 闸门正确率 / 复现率入基线 | — |
+
+---
+
+## 4. 计划中任务（Sprint 3 & Sprint 4）
+
+### 4.0 代码全量 Review 批量加固（Issue `#32`）
+
+> 覆盖基于 `main` @ `33cda84` 全量代码审查的 P0/P1/P2 问题，分 Batch 1–3 按作用域分支渐进合入 `main`。
+
+| ID | 状态 | 优先级 | Batch | 任务 | 目标文件 | 验收标准 / 交付记录 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **B1-1** | `✅ Done` | P0 | Batch 1 | 裁决工具强校验与黑板防降级保护 | `agentcore/{strategist_tools,graph_tools,tools}.py`、`deduction/collaboration.py` | PR [#33](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/33) (`8935cf7`)：LLM WAF 裁决强制 `SANDBOX_CONFIRMED`；`record_gate_verdict` 校验会话内 `replay_in_sandbox`；`apply_verified_gate` 禁降级 `SANDBOX_CONFIRMED` 与改写 `CLOSED` 链 |
+| **B1-2** | `✅ Done` | P1 | Batch 1 | 引号键值/工具调用历史/沙箱产物全链路脱敏 | `agentcore/{__init__,harness}.py`、`deduction/collaboration.py`、`sandbox/{live,local}.py` | PR [#33](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/33) (`8935cf7`)：`RegexRedactor` 支持 JSON/YAML 引号键值与列表脱敏；`AgentHarness` 脱敏 `tool_calls`；`LiveHttpSandbox` URL/query/error/details 与 `LocalRuleSandbox` 产物全脱敏 |
+| **B1-3** | `✅ Done` | P1 | Batch 1 | 符号链接 `.env*` 逃逸与外部单文件父目录越权封堵 | `agentcore/code_tools.py`、`graph/config_recon.py` | PR [#33](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/33) (`8935cf7`)：`iter_confined_files` 在 `resolve()` 后复检 `_is_secret_env_file`；`resolve_workspace_config_roots` 仅放行外部单文件本身而非 `.parent` |
+| **B1-4** | `✅ Done` | P1 | Batch 1 | 禁用沙箱重定向跟随、绕过环境代理与屏蔽元数据地址 | `src/wallfacer/sandbox/live.py` | PR [#33](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/33) (`8935cf7`)：`_NoRedirectHandler` 原样返回 `3xx` 保留 `Location`（修复 `302` 拦截与 `OPEN_REDIRECT`）；`ProxyHandler({})`；`validate_target_url` 无条件拒绝 `169.254.0.0/16`、`fe80::/10`、`fd00:ec2::254`、`0.0.0.0` |
+| **B1-5** | `✅ Done` | P1 | Batch 1 | 破坏性载荷护栏补齐 `entry_point`、`+` 与 `/*...*/` 绕过 | `src/wallfacer/sandbox/live.py` | PR [#33](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/33) (`8935cf7`)：`is_destructive_payload` 使用 `unquote_plus` 并剥离 `/*...*/`；`_check_overrides_destructive` 覆盖 `entry_point`；最终 `LiveProbe` 执行前复验 |
+| **B1-6** | `✅ Done` | P1 | Batch 1 | 修复空/非法 `sink` 假 `BLOCKED`/假闭环并对齐闭包证据 | `src/wallfacer/sandbox/live.py` | PR [#33](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/33) (`8935cf7`)：追踪 `sink_evaluated`；WAF 放行且无有效 sink 时返回 `INCONCLUSIVE`/`probe_executed=False`/`closed=False`；禁覆盖静态探针 `sink`；`replay_result.evidences` 含闭包证据 |
+| **B2-1** | `✅ Done` | P1 | Batch 2 | 推演侧挂 WAF 与基线白名单、抽离共享策略模块 | `deduction/{policies,engine,context_compiler,code_audit}.py` | PR [#34](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/34) (`f213264`)：抽出 `deduction/policies.py` 共享 WAF/EDR/基线语义；P3 读取 `PROTECTED_BY` 侧挂 WAF 并按 `min_confidence` 过滤；P2 基线改用通过白名单 |
+| **B2-2** | `✅ Done` | P1 | Batch 2 | 协作异步竞态/乱序保护与 LLM 网络异常处理 | `deduction/{collaboration,code_audit}.py`、`agentcore/{__init__,llm}.py` | PR [#34](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/34) (`f213264`)：`active_reaction_tasks` 绑定 `task_id`；`BLOCKED`/`INCONCLUSIVE` 不覆盖 `SANDBOX_CONFIRMED BYPASSED`；`OpenAICompatibleClient` 限长/重试/脱敏包装 `LLMClientError`；coordinator `try/finally` 清理 futures |
+| **B2-3** | `✅ Done` | P1 | Batch 2 | `attr_owners` 初始化、Neo4j 跨租户与先点后边落库 | `graph/{attributes,__init__,neo4j_store}.py`、`workspace/manager.py` | PR [#34](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/34) (`f213264`)：`SecurityGraph` 首次写入初始化 `attr_owners` 且 `MANUAL` 可覆盖 `AGENT`；Neo4j `_scoped_id` 编码防 `:` 碰撞并包 `execute_write` 事务；`sync_sources` 两阶段先点后边落库 |
+| **B2-4** | `✅ Done` | P1 | Batch 2 | Wazuh 保守组聚合与 `network_scope` 隔离保护 | `collectors/{live/wazuh,edr}.py`、`graph/{aligner,llm_aligner}.py` | PR [#34](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/34) (`f213264`)：Wazuh 混合组拆分子策略防非阻断节点继承 `block` 并校验 `ENFORCING_AR_COMMANDS`；`EdrCollector` 保留单机 `policy_mode`；`DeploymentBinding` 与 `LLMEntityAligner` 强校 `network_scope` 并保护权威边 |
+| **B2-5** | `✅ Done` | P1 | Batch 2 | Phase 0 评测默认基线与幂等性回归校验 | `scripts/eval_phase0.py` | PR [#34](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/34) (`f213264`)：`--fail-on-regression` 默认加载 `DEFAULT_BASELINE`；`compare_to_baseline` 校验 `idempotent` 回归 |
+| **B3-1** | `✅ Done` | P0 | Batch 3 | `lab/` Shell/Heredoc/YAML/Git/Curl/SSH 注入与隔离加固 | `src/wallfacer/lab/{errors,render,builder,template,target,waf}.py` | 参数/标签/CIDR/私有 IP 严格校验、base64/`--` 分隔防注入、gateway/只读卷白名单、`.env` `0600` 原子写入、`provision_waf` 域约束与 `PUT` 字段保留、`status`/`ssh_command` 修复 (`fix/review-batch3-lab-web-cli-parsers`) |
+| **B3-2** | `✅ Done` | P1 | Batch 3 | Web Workbench、`runs.py` 与 `collectors/live/` 客户端加固 | `web/{__init__,server}.py`、`workspace/runs.py`、`collectors/live/{safeline,wazuh}.py`、`graph/neo4j_store.py` | 工作区/源/`run_id` 路径边界、请求体上限/`Content-Type`/Host 校验/线程池/淘汰/响应脱敏；live 客户端禁重定向、scheme/只读动词白名单、`repr=False` (`fix/review-batch3-lab-web-cli-parsers`) |
+| **B3-3** | `✅ Done` | P2 | Batch 3 | `sandbox`/`closure`/`service`/`paths`/`agentcore` P2 缺陷收口 | `sandbox/`、`closure/`、`service/pipeline.py`、`paths.py`、`models.py`、`vulns.py`、`agentcore/`、`deduction/`、`graph/config_recon.py` | `verify_gate` 保留已确认裁决、`path`/`json+unicode` 合成、`close_chain` 强校实测闭环、`paths.py` URI/斜杠归一化、`ReviewAstFindingTool` 验证先于落库、`target_files` 作用域过滤、`total_tokens`/Pre-flight/`ConfigReconAgent` 累计预算与跳过陈旧节点 (`fix/review-batch3-lab-web-cli-parsers`) |
+| **B3-4** | `✅ Done` | P2 | Batch 3 | `collectors/` 解析器边界与 `cli/` 命令/SARIF 收口 | `workspace/manager.py`、`graph/aligner.py`、`collectors/`、`_yaml_fallback.py`、`cli/{app,sarif,commands/*}.py`、`scripts/` | 嵌套密钥检测/`source_id` 粒度 stale、`private_ips` 与路径 `/` 边界对齐、多装饰器路由/`dependencies`/`Annotated` 鉴权/`code_ts` 括号扫描/`waf` 转义与 `is_enabled`、Terraform 递归子模块与 IPv6、Nginx 跨文件 upstream、`_yaml_fallback` 与 `sarif.py` 全量脱敏 (`fix/review-batch3-lab-web-cli-parsers`) |
+
+### 4.1 Sprint 3 / M3（Issue `#10`）— 两段式交付（M3-A 主线对齐 → M3-B 仿真沙箱）
+
+#### 4.1a M3-A：静态审计与运行时上下文精确对齐（`v0.4.0-rc1`，优先交付）
+
+| ID | 状态 | 优先级 | 任务 | 依赖 | 目标文件 | 验收标准 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **S3-1** | `✅ Done` | P0 | 修复协作阶段配置根断层 | S2-5 | `src/wallfacer/service/pipeline.py` (`resolve_workspace_collaboration_roots`) | `collaborate()` 传入 `resolve_workspace_code_roots(ws) + resolve_workspace_config_roots(ws)`（PR [#28](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/28) / `822e826`） |
+| **S3-2** | `✅ Done` | P0 | 实现确定性 `VerificationContextCompiler` | S3-1 | `src/wallfacer/models.py`、`src/wallfacer/deduction/context_compiler.py` | 零 LLM Token 沿 `AttackChain` 编译入口契约（rewrite/Method/参数位/鉴权）、防线画像（WAF/EDR 模式与规则特征）与 Sink 判据（PR [#28](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/28) / `822e826`） |
+| **S3-3** | `✅ Done` | P0 | `ThreatStrategistAgent` 首轮约束注入 | S3-2 | `src/wallfacer/deduction/collaboration.py`、`agentcore/strategist_tools.py` | `plan_initial()` / `react_to_observations()` / `expand_chain_anchor` 自动注入脱敏后的编译态 `VerificationContext`（PR [#29](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/29) / `3d50692`） |
+| **S3-4** | `✅ Done` | P0 | `dispatch_verification_task` Pre-flight 约束校验 | S3-2 | `src/wallfacer/agentcore/strategist_tools.py`、`deduction/collaboration.py` | 入队前确定性拦截偏离路由表 / 非法 Method / 重复撞击已知阻断规则的请求并返回结构化原因；记录 `preflight_rejections` 遥测而不计入发包或消耗轮次（PR [#29](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/29) / `3d50692`） |
+| **S3-5** | `✅ Done` | P1 | `LiveHttpSandbox` 参数化受控探针合成 + Live 只读契约单测 | S3-2 | `src/wallfacer/sandbox/{live,factory,__init__}.py`、`tests/test_live_{probe_synthesis,collectors_contract}.py` | 严守 loopback/RFC1918 与无破坏性 canary，支持从 `VerificationContext` 合成探针；补 `collectors/live/{safeline,wazuh}.py` 只读契约单测（`feat/m3a-live-probe-synthesis`） |
+| **S3-6** | `✅ Done` | P0 | 多模型评测对比与基线刷新 | S3-3..S3-5 | `docs/BENCHMARK.md`、`benchmarks/eval/`、`scripts/run_eval.py` | 已在 `glm-5.3-flash`（18/20 PASS、Recall 1.0、FPR 0.0、~3,820 tok/turn）与 `deepseek-v4.1-flash`（13/20 PASS、FPR 0.0、~5,562 tok/turn）完成实测对比并入档 `docs/BENCHMARK.md` §2.1 |
+
+#### 4.1b M3-B：运行时仿真沙箱（`v0.4.0`，M3-A 收口后接续交付）
+
+| ID | 状态 | 优先级 | 任务 | 依赖 | 目标文件 | 验收标准 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **SB-1** | `📋 Planned` | P1 | 运行时仿真沙箱拓扑硬化 | 无 | `src/wallfacer/sandbox/local.py`、`templates/` | 真 Mock IMDS（169.254 路径 + canary credential）、coraza audit log 挂载、healthcheck、镜像 pin、资源限制与只读挂载 |
+| **SB-2** | `📋 Planned` | P1 | `MockEdrControlPlane` 纯 stdlib EDR 控制平面 + agent 桩 | SB-1 | 新增 `src/wallfacer/sandbox/edr_plane.py` | agent 注册/心跳/策略分发（`block`/`detect_only`）/告警查询 API；与 `EdrCollector` 同一只读快照契约；零第三方依赖 |
+| **SB-3** | `📋 Planned` | P1 | 沙箱内快照生产者（配置 + 漏洞基线） | SB-1 | `sandbox/` provisioning 脚本 | provisioning 产出 `runtime-config.json` + trivy 产出 `baseline.json` → 原样喂现有 `collectors/{nginx,baseline}.py` 离线管道进图谱；零新判定代码 |
+| **SB-4** | `📋 Planned` | P1 | EDR 静默实测（`EDR_EVASION` 沙箱实证） | SB-2 | `src/wallfacer/sandbox/{__init__,local,live}.py`、`deduction/engine.py` | `SUPPORTED_STAGES` 扩展 `EDR_EVASION` + `observe_edr(chain, window)`；sink 触发 + 无告警 → `edr_silent_observed` 证据；detect_only 告警 → 「可见不可阻断」证据 |
+| **SB-5** | `📋 Planned` | P2 | factory `kind: compose` 执行器 + 优雅降级 | SB-1..SB-4 | `src/wallfacer/sandbox/factory.py`、`benchmarks/` | `up → health → replay → down` 生命周期（subprocess 显式参数）；docker 不可用时降级 L0 并记 `sandbox_backend=downgraded`，结论 `INCONCLUSIVE`；eval L1 冒烟无 docker skip |
+| **SB-6** | `📋 Planned` | P3 | `wazuh-manager` 单容器验收档 | SB-2 | `templates/`、`docs/` | manual-only optional profile；仅 55000/1514/1515；`EdrCollector` 快照契约与 Mock 档一致，factory 开关切换（延后） |
+
+> DB 取舍：沙箱目标容器内合并 SQLite（与 `orders-benchmark` 语义一致、零额外容器），不设独立 db service。原 SB 计划详见 [ITERATION_PLAN.md §4.2](./ITERATION_PLAN.md)（已被 SANDBOX_PLAN 收敛替代）。
+
+#### 4.1b M3-B：运行时仿真沙箱（`v0.4.0`）——按 [docs/SANDBOX_PLAN.md](./SANDBOX_PLAN.md) 执行
+
+> **执行口径（2026-12-04）**：原 `SB-1`..`SB-6` 已被 [docs/SANDBOX_PLAN.md](./SANDBOX_PLAN.md) **收敛替代**（分层 + 轻量预算 + 真实实验对接），下表为其逐项映射，实际执行以 `S0`..`S5` 为准。
+
+| 原任务 | 新任务 | 处置 |
+| --- | --- | --- |
+| `SB-1` 拓扑硬化 | `S2-1` / `S2-5` | 收敛：新增 canary 语义、pin digest、healthcheck、资源限制、WAF 判据可插拔 |
+| `SB-2` `MockEdrControlPlane` | `S4-1` / `S4-2` / `S4-4` | 保留：纯 stdlib 零依赖，补 Mock↔Wazuh 字段级同构 |
+| `SB-3` 快照生产者 | `S3-1` / `S3-2` / `S3-3` | 保留：trivy 移出 CI，改预计算 fixture |
+| `SB-4` EDR 静默实测 | `S4-3` | 保留：`EDR_EVASION` + `observe_edr` 窗口取证 |
+| `SB-5` `kind: compose` 执行器 + 降级 | `S2-2` / `S2-3` / `S2-4` | 保留：生命周期执行器 + 优雅降级（结论 `INCONCLUSIVE`） |
+| `SB-6` wazuh 单容器验收档 | —— | 继续 **P3 延后**（L3 `lab` 手动档） |
+| （新增） | `S0-*` / `S1-*` / `S5-3` / `S5-4` | 层级标签与结论强度、L1 契约靶标、实弹验收清单 |
+
+#### 4.1c 沙箱任务明细（`S0`..`S5`，共 28 项 ≈ 12.5 人日）
+
+| ID | 状态 | 优先级 | 任务 | 依赖 | 目标文件 | 验收标准 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **S0-1** | ✅ Done | P0 | 沙箱层级标签 `SandboxTier`（`rule`/`twin`/`compose`/`lab`）写入证据与遥测 | — | `models.py`、`sandbox/{local,live}.py`、`cli/sarif.py` | 现有 20 用例 eval **零 delta**；产出可判读层级 |
+| **S0-2** | ✅ Done | P1 | `sandbox_backend` 遥测落盘（`rule`/`live`/`downgraded`） | S0-1 | `sandbox/factory.py`、`deduction/collaboration.py`、`cli/render.py`、`workspace/runs.py`、`cli/commands/run.py` | `--save-run` JSON 含该字段 |
+| **S0-3** | ✅ Done | P1 | 结论强度护栏（**先标签后收紧**） | S0-1 | `sandbox/local.py`、`docs/BENCHMARK.md` | 收紧前 eval 零退化；收紧在 `S5-3` 执行并刷新基线 |
+| **S0-4** | ✅ Done | P1 | 沙箱契约文档化（分层 + 覆盖矩阵 + 结论强度） | S0-1 | `docs/ARCHITECTURE.md` §6.0 | 文档与代码标签一致 |
+| **S1-1** | ✅ Done | P0 | 声明式 target 契约 schema（routes/method/参数载体/鉴权/sink/改写），纯 stdlib | S0-1 | `src/wallfacer/sandbox/twin/contract.py` | 错误定位到字段路径；非法契约拒绝启动 |
+| **S1-2** | ✅ Done | P0 | 进程内 loopback twin server（复用 `run_eval.py` 靶桩范式） | S1-1 | `src/wallfacer/sandbox/twin/server.py` | 单进程、随机端口、仅 `127.0.0.1`、确定性应答与鉴权校验 |
+| **S1-3** | ✅ Done | P0 | WAF 垫片（规则快照驱动，证据源强制 `twin-*`） | S1-1 | `src/wallfacer/sandbox/twin/waf_shim.py` | 规则快照变更即改变判定；**不得**产出 `SANDBOX_CONFIRMED` |
+| **S1-4** | ✅ Done | P0 | `TwinSandbox` 实现 `VerificationSandbox` 协议 | S1-2, S1-3 | `src/wallfacer/sandbox/twin/sandbox.py`、`src/wallfacer/sandbox/factory.py` | 与 L0/L2 同契约；未声明阶段 `INCONCLUSIVE` |
+| **S1-5** | ✅ Done | P1 | eval 接入 twin 用例族（探针合成 / WAF 规则拦截 / 鉴权端点） | S1-4 | `benchmarks/eval/twin_cases.json`、`scripts/run_eval.py` | `wallfacer-twin-eval-v1` 3/3 PASS + `wallfacer-core-eval-v1` 20/20 零退化 |
+| **S1-6** | ✅ Done | P1 | twin 单测（契约 / 应答 / 垫片 / 标签 / 越权拒绝 / 鉴权） | S1-4 | `tests/test_sandbox_twin.py` | L1 分支全覆盖 |
+| **S1-7** | ✅ Done | P0 | **探针契约唯一化**：复用 `LiveProbeProfile`，不另立 schema | S1-2 | `src/wallfacer/sandbox/twin/*`、`src/wallfacer/sandbox/live.py` | 实弹 profile `examples/juice-shop-lab/probes/juice-shop.probes.json` 原样驱动 twin |
+| **S2-1** | 📋 Planned | P1 | compose 生成器硬化（pin digest / healthcheck / 资源限制 / 只读挂载 / 真 169.254 canary + 凭证） | S0-1 | `sandbox/local.py` | 渲染单测：禁 `latest`、禁外网、canary 响应含凭证 |
+| **S2-2** | 📋 Planned | P1 | factory 新增 `kind: compose`（`up→health→replay→down`，显式参数列表） | S2-1 | `sandbox/factory.py`、新增 `sandbox/compose.py` | 失败/超时后无残留容器与网络 |
+| **S2-3** | 📋 Planned | P0 | 优雅降级：docker 缺失/超时 → 降级 L0 且结论 `INCONCLUSIVE` | S2-2 | `sandbox/factory.py` | 负向单测：不得产出假 `BLOCKED`/`TRIGGERED` |
+| **S2-4** | 📋 Planned | P2 | `wallfacer sandbox up/down/status` 薄 CLI | S2-2 | `cli/commands/` | 端口仅 `127.0.0.1`；`status` 输出健康与层级 |
+| **S2-5** | ✅ Done | P0 | **WAF 后端可插拔**：判据全由 profile 声明，`matched_rule_ids` 归一（CRS ↔ SafeLine） | S1-7 | `sandbox/live.py`、`tests/test_waf_criteria_pluggable.py` | `WafBackendCriteria` / `WAF_BACKEND_PRESETS` / `normalize_matched_rule_ids` / `with_waf_criteria` 已落地；单测验证同一 profile 在 CRS ↔ SafeLine 判据下结论与规则 ID 归一可切换且**无需起 SafeLine** |
+| **S3-1** | 📋 Planned | P1 | provisioning 产出 `runtime-config.json`（真实路由/改写/Method/鉴权/env） | S2-1 | `sandbox/` provisioning | **零新判定代码**，原样喂 `collectors/nginx.py` 离线管道 |
+| **S3-2** | 📋 Planned | P1 | 基线快照：CI 用预计算 fixture，手动档可选 trivy（不进 CI） | S2-1 | `sandbox/`、`templates/` | `collectors/baseline.py` 无改动消费 |
+| **S3-3** | 📋 Planned | P1 | 配置漂移门消费沙箱实测快照 | S3-1 | `deduction/engine.py` | 漂移用例可复现；缺快照保持原降级路径 |
+| **S4-1** | ✅ Done | P1 | `MockEdrControlPlane`（注册/心跳/策略/告警查询，零依赖） | S0-1 | `src/wallfacer/sandbox/edr_plane.py` | 与 `EdrCollector` 同一只读快照契约；策略即时生效 |
+| **S4-2** | ✅ Done | P1 | 目标侧 agent 桩 + 只读 `WazuhIndexerClient` 告警窗口查询 | S4-1 | `src/wallfacer/sandbox/edr_plane.py`、`src/wallfacer/collectors/live/wazuh.py` | 心跳/策略/告警三面单测 + `wazuh-alerts-*` 只读查询与失败降级 |
+| **S4-3** | ✅ Done | P0 | `EDR_EVASION` 实测：`observe_edr(chain, window)` + `edr_silent_observed` 证据 | S4-1, S4-2 | `src/wallfacer/sandbox/{__init__,factory,live}.py` | 可落盘证据；保留静态快照降级路径；无证据禁写结论 |
+| **S4-4** | ✅ Done | P0 | **Mock ↔ Wazuh 字段级对齐**（复用 `WAZUH_RULE_TACTICS`） | S4-1 | `src/wallfacer/sandbox/edr_plane.py`、`tests/test_edr_dynamic_verification.py` | 以 `examples/juice-shop-lab/sources/edr/wazuh/wazuh-edr.json` 为夹具产出同构节点（字段级 + 边级单测通过） |
+| **S5-1** | 📋 Planned | P1 | L2 闭环：虚拟补丁只读挂载到**沙箱自身** WAF 容器后重放 | S2-2 | `sandbox/compose.py`、`closure/planner.py` | L2 产出可落盘 `ProofOfClosureResult` |
+| **S5-2** | 📋 Planned | P2 | eval 增加 L2 冒烟用例（无 docker 时 **skip 不红**） | S5-1 | `benchmarks/eval/` | CI 在无 docker runner 上保持绿 |
+| **S5-3** | ✅ Done | P0 | 结论强度收紧（非 `compose`/`live` 禁 `SANDBOX_CONFIRMED`）+ 基线刷新 | S0-3 | `models.py`、`sandbox/local.py`、`deduction/collaboration.py`、`agentcore/strategist_tools.py`、`benchmarks/eval/baseline.json`、`docs/BENCHMARK.md` | `SandboxTier.confirms_empirically` 统一门禁：L0/L1 严禁产出 `SANDBOX_CONFIRMED`；eval 自动校验且基线已刷新；迁移说明入 CHANGELOG |
+| **S5-4** | ✅ Done | P1 | **实弹验收清单固化** + 真实 EDR 外部依赖登记 | S1-7, S4-4 | `docs/LAB_ENV_REPRODUCTION.md` §7 | 清单可逐条勾验；轻量层用例与实弹同构；**Wazuh 外部依赖已解除**（agent 预装进目标镜像 + 具名卷持久化密钥 + entrypoint 自动注册，见 `docs/LAB_ENV_REPRODUCTION.md` §6） |
+
+> 沙箱轻量预算（硬约束）：**0 新增第三方依赖**；CI 必跑层级 = `rule` + `twin`；L2 **≤3 容器 / ≤512MB / ≤90s**；镜像全 pin digest；**不新增靶场模板**；探针契约**唯一**（`LiveProbeProfile`）。完整拆解与真实实验对接（R1–R8 / G1–G6）见 [docs/SANDBOX_PLAN.md](./SANDBOX_PLAN.md)。
+
+
+### 4.2 Sprint 4 / M4（Issue `#11`）— 轻量化 Agent 入口暴露（`v0.5.0`）
+
+| ID | 状态 | 优先级 | 任务 | 依赖 | 目标文件 | 验收标准 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **S4-1** | `✅ Done` | P1 | `wallfacer gaps --json` | S3-6 | `src/wallfacer/cli/commands/agent.py`、`src/wallfacer/service/gaps.py` | 输出稳定版本化结构清单（`wallfacer.gaps.v1`），动作与 `wallfacer_*` 工具一一对应 |
+| **S4-2** | `✅ Done` | P1 | manifest 轻量 Schema 校验 + `wallfacer discover --dry-run` | S4-1 | `src/wallfacer/workspace/schema.py`、`src/wallfacer/cli/commands/agent.py` | pure stdlib 校验 `wallfacer.yaml` 与明文凭据；`discover` 默认只预览不写盘（需 `--write`） |
+| **S4-3** | `✅ Done` | P0 | 零依赖 `wallfacer mcp`（stdio MCP Server）+ 越权负向测试 | S4-1 | `src/wallfacer/cli/mcp_server.py`、`tests/test_m4_agent_surface.py` | 暴露安全工具并强制复用 `enforce_verdict_evidence`，含无证据写 `CLOSED` 与路径越权被拦截负向单测 |
+| **S4-4** | `✅ Done` | P1 | `skills/wallfacer/SKILL.md` + 本仓 CI SARIF 接入 | S4-3 | `skills/wallfacer/SKILL.md` | 外部 Agent 端到端蓝队剧本就绪，支持 `wallfacer run --format sarif` 与 `wallfacer mcp` |
+
+### 4.3 M5 真实生产项目靶场闭环（SearXNG 靶场）
+
+> 目标：把**真实上游开源项目**接成验证靶标，确认白盒闭环（SAST → 五层图谱 → 演绎 → 实弹验证 → 补救方案）在生产级代码上成立，并借此发现平台的**通用**缺陷（不为靶场特例过拟合）。  
+> **不新增靶场模板**（遵守 §6「靶场模板不新增」冻结边界）：走「项目自带 `environment.yaml` + 既有模板 overrides」。  
+> 分支：`feat/searxng-lab-blue-team-loop` → 已通过 PR [#43](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/43) 合入 `main`（`9c2fb6d`）；实测数据归档于 [docs/SEARXNG_LAB_REPORT.md](./SEARXNG_LAB_REPORT.md)。
+
+| ID | 状态 | 优先级 | 任务 | 目标文件 | 验收标准 / 交付记录 |
+| --- | --- | --- | --- | --- | --- |
+| **M5-1** | `✅ Done` | P0 | SearXNG 靶场落地（五层来源 + 独立 CRS 入口 + 运行态 Trivy 基线） | `examples/searxng-lab/` | 真实上游项目 commit `4101794`；SAST **182 findings** → **152 链** → **20 条带 source-to-sink 路径**；五层全部 synced（2 557 节点 / 2 931 边） |
+| **M5-2** | `✅ Done` | P0 | 实弹 SSRF 验证（`/image` 图片代理，CWE-918） | `examples/searxng-lab/probes/searxng-crs.probes.json` | 服务端抓取**仅内网可解析**的 TLS canary（宿主直连 `000`）→ 证明是服务端代请求；CRS 入口 `200` → `initial_access` / `waf_bypass` 双 **bypassed**；对照：不签名 `400`、`http://` 明文地址 `400` |
+| **M5-3** | `✅ Done` | P0 | 通用能力：目标运行时 secret 注入 + 探针 secret 插值 | `src/wallfacer/lab/{template,target,render}.py`、`src/wallfacer/sandbox/{live,factory}.py` | `runtime.secret_env` → `0600` env 文件 → `docker run --env-file`（secret 不进 argv/日志）；探针 `${VAR}` 未解析即硬错误，解析值在证据中脱敏；`tests/test_secret_injection.py` 10 例 |
+| **M5-4** | `✅ Done` | P0 | 通用能力：闭环资格 + 报告可读性 | `src/wallfacer/service/pipeline.py`、`src/wallfacer/cli/render.py` | `sandbox_confirmed` 链即使整体 `MITIGATED` 也产出补救方案；爆炸半径封顶；无路由可达的链标记 `candidate: no route reaches the sink` 并新增 `Chains With A Source-to-Sink Path`；**引擎链条语义不变**，Phase-0 基线不受影响 |
+| **M5-5** | `✅ Done` | P1 | 通用 SAST 规则 + 共享脚本提升 | `dev/sast/lab.rules.yaml`、`dev/sast/run-semgrep.sh`、`scripts/make-trivy-fixture.py` | 4 条引擎无关规则（CWE-918 taint / CWE-89 / CWE-78 / CWE-79）+ `SEMGREP_EXTRA_CONFIGS`；Trivy 夹具脚本提升到仓库根供两个靶场共用 |
+| **M5-6** | `✅ Done` | P0 | Phase-0 基线可比性判定（解释器缺口 ≠ 回归） | `scripts/eval_phase0.py`、`Makefile` | 逐个复检未解析文件成因：解释器 `SyntaxError` → 退出码 **3** + 明确提示；采集器缺陷 → 仍是退出码 **1** 的真实回归；`make phase0-eval` 输出 `[phase0] SKIPPED` |
+| **M5-7** | `✅ Done` | P1 | 验证报告归档（实弹证据 + 对照矩阵 + 门禁回归数据，PR [#44](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/44)） | `docs/SEARXNG_LAB_REPORT.md` | 五层采集（2 557 节点 / 2 931 边 / **528 跨层边**）、152 链（20 条带路径）、SSRF 实弹回放三段证据 + **5 组对照**（WAF `200` / 不签名 `400` / 明文 `http` `400` / 宿主直连 canary `000`）、5 条排序补救方案、门禁回归（467 单测 / 88.88% 覆盖 / eval 20-20 / Phase-0 3.12 `no regression`）全量入档 |
+
+### 4.4 M6 运行时 EDR 证据闭环（快照 ≠ 运行时）
+
+> 目标：M5 的实弹闭环暴露出 `edr_evasion` 门控只有**姿态快照**证据（`policy_mode=block`），无法回答「这次活动到底有没有被 EDR 看见」。M6 把运行时告警观测接进闭环，并修正告警归属。
+
+| ID | 状态 | 优先级 | 任务 | 目标文件 | 验收标准 / 交付记录 |
+| --- | --- | --- | --- | --- | --- |
+| **M6-1** | `✅ Done` | P0 | 运行时 EDR 观测接线（**通用**） | `src/wallfacer/sandbox/factory.py` | 告警存储地址由 **EDR 层来源**声明（`sources[].options.indexer_url` / `indexer_username`），`verification.options.edr_indexer_url` 仍可覆盖；凭证只认环境变量名（`WAZUH_INDEXER_USER` / `WAZUH_INDEXER_PASSWORD`，可用 `edr_indexer_password_env` 改名），**manifest 内不出现明文** |
+| **M6-2** | `✅ Done` | P0 | 告警归属精确化（**通用**） | `src/wallfacer/sandbox/live.py` | 告警查询按图谱关系 `DEPLOYED_ON → MONITORED_BY` 解析**监控该链条靶机工作负载**的 EDR 智能体；无该关系时才回退爆炸半径扫描。实测同一告警库内存在 5 个智能体（`000/001/002/004/005`），旧逻辑会张冠李戴 |
+| **M6-3** | `✅ Done` | P0 | SearXNG 实测复核 + 文档同步 | `examples/searxng-lab/`、`docs/SEARXNG_LAB_REPORT.md` §4.4 | 探针窗口内 `wazuh-agent-005` **0 条告警** → `edr_silent_observed` → `gate-p1-edr` 由 blocked 翻转为 **bypassed**（`sandbox_confirmed`）；链条 `broken_stage` 由 `edr_evasion` 前移到 `perimeter_exposure`；补救方案由 5 条增至 **6 条**（新增 `edr_policy_harden`）；单测 `tests/test_edr_runtime_attribution.py` 4 例，`make check` 全绿（471 单测 / 88.94%） |
+---
+
+## 5. 已完成归档（Sprint 1 / M1 — Issue `#8`）
+
+| ID | 状态 | 任务 | 交付记录 |
+| --- | --- | --- | --- |
+| **S1-1** | `✅ Done` | 核心 7 包覆盖率门禁（`--cov-fail-under=85`） | PR [#12](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/12) (`a090d6a`) |
+| **S1-2** | `✅ Done` | `mypy --strict` 19 处错误清零并开启 `strict = true` | PR [#12](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/12) (`a090d6a`) |
+| **S1-3** | `✅ Done` | Ruff `E/F/I/B/UP` + `S` 口径归一 | PR [#12](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/12) (`a090d6a`) |
+| **S1-4** | `✅ Done` | 控制面唯一写路径 `lab/waf.py` 安全单测（`100%` 覆盖） | PR [#12](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/12) (`a090d6a`) |
+| **S1-5** | `✅ Done` | Token 拆分、`elapsed_ms` 与探测/WAF 遥测落盘 `--save-run` | PR [#12](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/12) (`a090d6a`) |
+| **S1-6** | `✅ Done` | `0.3.0` 版本号与 `CHANGELOG.md` 对齐 + 冻结边界 | `815c787` |
+
+---
+
+## 6. 明确冻结与放弃清单（严禁回流范围）
+
+| 类别 | 范围 | 处置结论 | 原因 |
+| --- | --- | --- | --- |
+| 重型靶场扩展 | KVM 模板（`templates/juice-shop-node.yaml`、`dev/vm/`）、新增靶场模板、`lab/builder.py` / `target.py` 补测 | `❄️ Frozen` | 避免基础设施编排挤占核心审计推理精力 |
+| 图数据库扩展 | 单项目分析扩展重型 Neo4j Cypher 查询（保持现有 `GraphStore` 接口与 CI 基线不变） | `❄️ Frozen` | 单项目下纯 stdlib `SecurityGraph` 已覆盖核心遍历需求 |
+| 非核心平台基建 | 跨 run 持久化记忆库 / 通用 Agent Memory DB、Web SSE / OpenAPI / UI 深度美化、进程级 worker 并发重写、独立 ADR/扩展手册、新运行时三方依赖 | `❄️ Dropped` | 对标 ARTEX 后主动收敛，防止稀释 M2 重构与 M3 上下文对齐焦点 |
+| 沙箱形态扩张 | 原 `SB-1`..`SB-6`（纸面 compose + CRS 全量规则集 + CI 内 trivy）、新增靶场模板、另立探针契约 | `❄️ 收敛替代` | 改由 [docs/SANDBOX_PLAN.md](./SANDBOX_PLAN.md) 的 L0/L1/L2/L3 分层执行：零 Docker 预演优先、探针契约唯一、CI 不跑 trivy |
+
+---
+
+## 7. 看板维护纪律
+
+1. 每个功能 PR 合入 `main` 前，同步更新本文件对应任务状态、交付 PR/Commit 与 [CHANGELOG.md](../../CHANGELOG.md) `[Unreleased]`；
+2. 同步勾选对应 GitHub Milestone Issue（`#9` / `#10` / `#11`）的任务复选框并在收官时附实测结果关闭 Issue；
+3. 合并前执行 `make check` 确认静态门禁、单测、覆盖率棘轮（`≥85%`）、20 用例回归评测与 `orders-benchmark` clean 状态全绿。

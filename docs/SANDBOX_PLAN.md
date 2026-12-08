@@ -1,269 +1,268 @@
-# 沙箱环境迭代计划（轻量优先 · 覆盖设计与验证需求）
+# Sandbox Environment Iteration Plan (lightweight-first · coverage and verification needs)
 
-> 目标：用**最少的容器与零新增第三方依赖**，为 Cyber Wallfacer 的「设计验证」与「运行时验证」提供可复现、可进 CI、结论强度可判读的沙箱体系。
-> 定位：本文是沙箱方向的**专项迭代计划**；与 [docs/ITERATION_PLAN.md](ITERATION_PLAN.md) §4.2（M3-B `SB-1`..`SB-6`）为**收敛替代关系**（映射见 §9），不重复立项。
-> **真实实验对接**：轻量层不是「平行世界」，§11 逐条列出项目完成后实弹验收（Juice Shop + SafeLine CE + Wazuh）的需求与缺口，并把它们落位到 S1/S2/S4/S5。
-> 事实基线：`main` 当前树实测（2026-12-04）；本机 `docker 29.10.1` 可用、无 QEMU、8C / 31GB。
+> Goal: with **the fewest containers and zero new third-party dependencies**, provide Cyber Wallfacer with a reproducible, CI-capable sandbox system for "design verification" and "runtime verification" whose conclusion strength is machine-readable.
+> Positioning: this document is a **dedicated iteration plan** for the sandbox direction; it is in a **convergence-and-replacement relation** with [docs/ITERATION_PLAN.md](ITERATION_PLAN.md) §4.2 (M3-B `SB-1`..`SB-6`) (mapping in §9), and does not re-open a separate work item.
+> **Live-experiment integration**: the lightweight tier is not a "parallel world"; §11 lists, item by item, the requirements and gaps for the live-fire acceptance (Juice Shop + SafeLine CE + Wazuh) once the project is done, and places them in S1/S2/S4/S5.
+> Factual baseline: measured on the current `main` tree (2026-12-04); this machine has `docker 29.10.1` available, no QEMU, 8C / 31GB.
 
 ---
 
-## 1. 轻量预算（硬约束，先于一切设计）
+## 1. Lightweight budget (hard constraints, ahead of any design)
 
-| 预算项 | 上限 | 说明 |
+| Budget item | Upper bound | Notes |
 | --- | --- | --- |
-| 新增 Python 第三方依赖 | **0** | 保持核心路径纯 stdlib（`tests/test_architecture_guard.py` 机械校验） |
-| CI 必跑层级 | **L0 + L1** | CI 不得依赖 Docker；L2 仅作可选冒烟，无 docker 必须 skip 而非红 |
-| L2 容器数 | **≤ 3**（waf / target / canary） | DB 合并进 target（SQLite），不设独立 db service |
-| L2 资源 | 内存 **≤ 512MB**、`up → healthy` **≤ 90s** | 超出即视为设计失败，必须减组件而不是加机器 |
-| 镜像 | 全部 **pin tag + digest**，禁 `latest` | 复用现有 `owasp/modsecurity-crs:nginx` / `python:3.12-alpine` 口径 |
-| 网络 | `internal: true`，发布端口仅 `127.0.0.1` | 沿用现有生成器语义，不放开 |
-| 单 PR 规模 | **≤ 400 行** | 沿用 M2 精准重构纪律 |
-| 靶场模板 | **不新增** | `lab/` 冻结；沙箱只**消费**既有模板与渲染能力 |
-| 探针契约 | **唯一**：`LiveProbeProfile` | L1/L2/L3 一律复用既有 profile 语义（`blocked_status` / `block_markers` / `event_id_pattern` / `sink` / `waf_host_header`），**禁止另立第二套契约** |
+| New Python third-party dependencies | **0** | Keep the core path pure stdlib (mechanically checked by `tests/test_architecture_guard.py`) |
+| CI mandatory tiers | **L0 + L1** | CI must not depend on Docker; L2 is only an optional smoke test, and without docker it must skip rather than fail |
+| L2 container count | **≤ 3** (waf / target / canary) | DB is merged into the target (SQLite); no separate db service |
+| L2 resources | memory **≤ 512MB**, `up → healthy` **≤ 90s** | Exceeding this counts as a design failure: reduce components instead of adding machines |
+| Images | all **pin tag + digest**, `latest` forbidden | Reuse the existing `owasp/modsecurity-crs:nginx` / `python:3.12-alpine` conventions |
+| Network | `internal: true`, published ports only on `127.0.0.1` | Keep the existing generator semantics; do not relax them |
+| Single PR size | **≤ 400 lines** | Follow the M2 precise-refactoring discipline |
+| Lab templates | **none added** | `lab/` is frozen; the sandbox only **consumes** the existing templates and rendering capability |
+| Probe contract | **single**: `LiveProbeProfile` | L1/L2/L3 all reuse the existing profile semantics (`blocked_status` / `block_markers` / `event_id_pattern` / `sink` / `waf_host_header`); **setting up a second contract is forbidden** |
 
 ---
 
-## 2. 现状盘点（实测事实）
+## 2. Inventory of the current state (measured facts)
 
-| 事实 | 位置 | 影响 |
+| Fact | Location | Impact |
 | --- | --- | --- |
-| `LocalRuleSandbox` 仅支持 `WAF_BYPASS` / `INITIAL_ACCESS`，其余阶段一律 `INCONCLUSIVE` | `src/wallfacer/sandbox/local.py:189-191`、`local.py:322-347` | P1/P2 门（横向、EDR、基线、持久化）**没有任何沙箱实证路径** |
-| `LocalRuleSandbox` 用图谱里的 `WAF_POLICY/WAF_RULE` 属性做**字符串/变换集匹配**，无真实 HTTP | `local.py:394-556` | 结论是「规则语义模拟」，不能声明真实 WAF 有效性 |
-| `verify_gate()` 无条件写 `VerificationLevel.SANDBOX_CONFIRMED` | `local.py:204-216` | 模拟结论与真实重放**在证据强度上不可区分**（当前最大口径风险） |
-| `generate_sandbox_compose()` **只返回 YAML 字符串，无执行器** | `local.py:143-183` | 「双容器隔离沙箱」目前是纸面能力 |
-| canary 容器是 `python -m http.server`，**无 169.254 语义、无 canary 凭证** | `local.py:173-179` | SSRF→凭证可达性无法实证，只能静态推断 |
-| 生成器无 healthcheck / 无资源限制 / 镜像未 pin digest / target 用 `build: ../repos` | `local.py:150-172` | 不可复现、不可判定就绪、不可控资源 |
-| `factory` 只认 `local_rule` 与 `live`，其它直接 `ValueError`；**无 `sandbox_backend` 遥测、无降级路径** | `sandbox/factory.py:29-53`（全仓 grep `sandbox_backend` = 0 命中） | 环境缺失时无法优雅降级，只能失败 |
-| `LiveHttpSandbox` 强依赖静态 `probe.json`，未命中即 `INCONCLUSIVE / no_probe_match` | `sandbox/live.py:765-880` | 与 S3-5「参数化探针合成」直接冲突 |
-| eval 已有**进程内 loopback 靶桩**（`/waf/*` + `/direct/*`）驱动 `live_http` 用例 | `scripts/run_eval.py:33-120` | L1 的现成范式，**不需要新发明** |
-| 代码体量：`sandbox/` 1,731 LOC vs `lab/` 2,478 LOC | `wc -l` 实测 | 沙箱应向 `sandbox/` 收敛，不再往 `lab/` 加码 |
-| 沙箱相关测试仅 7 个文件 33 处引用，无 compose/执行器测试 | `tests/` grep | L2 落地时需同步补测 |
+| `LocalRuleSandbox` supports only `WAF_BYPASS` / `INITIAL_ACCESS`; every other stage returns `INCONCLUSIVE` | `src/wallfacer/sandbox/local.py:189-191`, `local.py:322-347` | The P1/P2 gates (lateral movement, EDR, baseline, persistence) have **no sandbox evidence path at all** |
+| `LocalRuleSandbox` performs **string/transform-set matching** on `WAF_POLICY/WAF_RULE` attributes from the graph, with no real HTTP | `local.py:394-556` | The conclusion is a "rule semantics simulation"; real WAF effectiveness cannot be claimed |
+| `verify_gate()` unconditionally writes `VerificationLevel.SANDBOX_CONFIRMED` | `local.py:204-216` | Simulated conclusions and real replays are **indistinguishable in evidence strength** (the largest statement-consistency risk today) |
+| `generate_sandbox_compose()` **only returns a YAML string, with no executor** | `local.py:143-183` | The "dual-container isolated sandbox" is currently a paper capability |
+| The canary container is `python -m http.server`, **with no 169.254 semantics and no canary credential** | `local.py:173-179` | SSRF→credential reachability cannot be empirically shown, only statically inferred |
+| The generator has no healthcheck / no resource limits / images are not pinned by digest / the target uses `build: ../repos` | `local.py:150-172` | Not reproducible, readiness not decidable, resources uncontrolled |
+| `factory` only knows `local_rule` and `live`, everything else raises `ValueError`; **no `sandbox_backend` telemetry, no degradation path** | `sandbox/factory.py:29-53` (repo-wide grep for `sandbox_backend` = 0 hits) | Without the environment there is no graceful degradation, only failure |
+| `LiveHttpSandbox` hard-depends on a static `probe.json`; on a miss it returns `INCONCLUSIVE / no_probe_match` | `sandbox/live.py:765-880` | Directly conflicts with S3-5 "parameterised probe synthesis" |
+| eval already has an **in-process loopback target stub** (`/waf/*` + `/direct/*`) driving `live_http` cases | `scripts/run_eval.py:33-120` | The ready-made paradigm for L1, **no new invention needed** |
+| Code volume: `sandbox/` 1,731 LOC vs `lab/` 2,478 LOC | `wc -l` measurement | The sandbox should converge toward `sandbox/` and stop adding weight to `lab/` |
+| Sandbox-related tests cover only 7 files with 33 references, with no compose/executor test | `tests/` grep | Tests must be added in step when L2 lands |
 
 ---
 
-## 3. 验证需求 × 最小真实度（覆盖矩阵）
+## 3. Verification needs × minimum realism (coverage matrix)
 
-「最小真实度」= 得出**可写进证据链的结论**所需的最低层级；低于该层必须留 `UNKNOWN` / `INCONCLUSIVE`，**禁止用模拟结果冒充**。
+"Minimum realism" = the lowest tier needed to reach a **conclusion that can be written into the evidence chain**; below that tier the result must stay `UNKNOWN` / `INCONCLUSIVE`, and **passing simulated results off as real ones is forbidden**.
 
-| # | 验证需求 | 判定对象 | 最小真实度 | 轻量载体 | 现状 |
+| # | Verification need | Object of the verdict | Minimum realism | Lightweight carrier | Current state |
 | --- | --- | --- | --- | --- | --- |
-| V1 | WAF 门（P3 `gate-p3-waf`）**真实**拦截有效性 | 真实 WAF 引擎 | **L2** | 单 `waf` 容器 + 真实 audit log | ❌ 仅 L0 模拟 |
-| V2 | 解析器差异 / 编码绕过（unicode、url、double-url） | 真实 WAF transforms | **L2** | 同上 | ⚠️ L0 近似（`local.py:504-535`），结论需降级 |
-| V3 | Sink 是否**真实**触发 | 真实 target | **L2** | 单 `target` 容器 | ❌ 无 |
-| V4 | 路由改写 / Method / 参数位 / 鉴权 / 配置漂移 | 运行时快照 | **L2**（provisioning 产出） | `runtime-config.json` → 现有 `collectors/nginx.py` 离线管道 | ❌ 仅离线快照 |
-| V5 | 系统漏洞基线（P2 baseline 门） | 镜像/包清单 | **L0 fixture**（CI）+ 手动 trivy（非 CI） | 预计算 `baseline.json` | ⚠️ 离线快照，无实测 |
-| V6 | EDR 静默（P1 `EDR_EVASION`） | 控制面策略 + 告警窗口 | **L1-Mock**（设计验证）+ 手动 wazuh（验收） | 纯 stdlib `MockEdrControlPlane` | ❌ 仅静态快照推断 |
-| V7 | 横向移动 / 影响可达性（P1） | canary 凭证可达 | **L2** canary + 图谱爆炸半径 | 真 169.254 语义 canary | ❌ canary 无语义 |
-| V8 | 闭环证明（proof-of-closure） | 同层重放 | 与原判定**同层** | L0 overlay / L1 契约补丁 / L2 虚拟补丁挂载 | ⚠️ 仅 L0 overlay |
-| V9 | 回归评测（eval 硬指标） | 确定性 + 速度 | **L0 + L1** | 进程内 loopback | ✅ 已有（20/20） |
-| V10 | 探针合成 / Pre-flight 拦截（S3-4、S3-5） | 契约一致性 | **L1** | 声明式 target 契约 | ❌ 无载体 |
+| V1 | **Real** blocking effectiveness of the WAF gate (P3 `gate-p3-waf`) | real WAF engine | **L2** | single `waf` container + real audit log | ❌ L0 simulation only |
+| V2 | Parser differences / encoding bypass (unicode, url, double-url) | real WAF transforms | **L2** | same as above | ⚠️ L0 approximation (`local.py:504-535`), the conclusion must be downgraded |
+| V3 | Whether the sink is **really** triggered | real target | **L2** | single `target` container | ❌ none |
+| V4 | Route rewriting / Method / parameter position / auth / configuration drift | runtime snapshot | **L2** (produced by provisioning) | `runtime-config.json` → existing `collectors/nginx.py` offline pipeline | ❌ offline snapshot only |
+| V5 | System vulnerability baseline (P2 baseline gate) | image/package inventory | **L0 fixture** (CI) + manual trivy (not in CI) | precomputed `baseline.json` | ⚠️ offline snapshot, no live measurement |
+| V6 | EDR silence (P1 `EDR_EVASION`) | control-plane policy + alert window | **L1-Mock** (design verification) + manual wazuh (acceptance) | pure stdlib `MockEdrControlPlane` | ❌ static snapshot inference only |
+| V7 | Lateral movement / impact reachability (P1) | canary credential reachability | **L2** canary + graph blast radius | real 169.254-semantics canary | ❌ the canary has no semantics |
+| V8 | Proof-of-closure | replay at the same tier | **the same tier** as the original verdict | L0 overlay / L1 contract patch / L2 virtual patch mount | ⚠️ L0 overlay only |
+| V9 | Regression evaluation (eval hard metrics) | determinism + speed | **L0 + L1** | in-process loopback | ✅ already present (20/20) |
+| V10 | Probe synthesis / Pre-flight interception (S3-4, S3-5) | contract consistency | **L1** | declarative target contract | ❌ no carrier |
 
-**结论**：真正需要「真实」的只有 V1–V4、V7（全部落在 P3 入口层 + P1 canary），而 **P1/P2 的设计验证（V6、V10）与全部回归（V9）都可以在零容器下完成**——这就是「小而轻」的切分依据。
+**Conclusion**: what genuinely needs "real" is only V1–V4 and V7 (all of them landing on the P3 entry layer plus the P1 canary), while **the design verification of P1/P2 (V6, V10) and all regressions (V9) can be done with zero containers** — this is the basis for the "small and light" split.
 
-**同构前提**：上表所有「轻量载体」必须消费**同一份探针契约**。现有 `LiveProbeProfile`（`sandbox/live.py:187-250`、加载见 `live.py:309-352`）已经是后端无关的声明式结构——`blocked_status` / `block_markers` / `event_id_pattern` / `sink{type,path,value}` / `waf_host_header` 全部由 profile 声明，实弹 profile 见 `examples/juice-shop-lab/probes/juice-shop.probes.json`。因此 L1 twin 与 L2 compose **直接复用该 profile**，只替换「WAF 与 target 由谁实现」，不替换判定语义。这是轻量层结论能外推到真实实验的**唯一机制**，也是 S1-7 / S2-5 的由来。
+**Isomorphism premise**: every "lightweight carrier" in the table above must consume **one and the same probe contract**. The existing `LiveProbeProfile` (`sandbox/live.py:187-250`, loading at `live.py:309-352`) is already a backend-agnostic declarative structure — `blocked_status` / `block_markers` / `event_id_pattern` / `sink{type,path,value}` / `waf_host_header` are all declared by the profile, and the live-fire profile is at `examples/juice-shop-lab/probes/juice-shop.probes.json`. The L1 twin and the L2 compose therefore **directly reuse that profile**, replacing only "who implements the WAF and the target", never the verdict semantics. This is the **only mechanism** by which lightweight-tier conclusions can be extrapolated to the live experiment, and it is where S1-7 / S2-5 come from.
 
 ---
 
-## 4. 分层架构（三档 + 一档冻结）
+## 4. Tiered architecture (three tiers + one frozen tier)
 
 ```text
-L0  rule    纯进程内确定性规则模拟（现状 LocalRuleSandbox）      0 容器  0 依赖  CI 必跑
-L1  twin    进程内 loopback「契约靶标」+ 规则快照 WAF 垫片        0 容器  0 依赖  CI 必跑   ← 新增，主力
-L2  compose 真实 waf + target + canary（≤3 容器，internal 网络）  3 容器  0 依赖  可选冒烟   ← 新增执行器
-L3  lab     KVM / SafeLine / Wazuh / Neo4j 全栈靶场               重      —      手动冻结（现状）
+L0  rule    pure in-process deterministic rule simulation (current LocalRuleSandbox)     0 containers  0 deps  CI mandatory
+L1  twin    in-process loopback "contract target" + rule-snapshot WAF shim              0 containers  0 deps  CI mandatory   ← new, main effort
+L2  compose real waf + target + canary (≤3 containers, internal network)                3 containers  0 deps  optional smoke   ← new executor
+L3  lab     KVM / SafeLine / Wazuh / Neo4j full-stack lab                             heavy        —       manual, frozen (current)
 ```
 
-各层**允许的结论强度**（写进 `Evidence.source` 与 `runtime_artifacts.sandbox_tier`，机器可判读）：
+The **conclusion strength allowed** per tier (written into `Evidence.source` and `runtime_artifacts.sandbox_tier`, machine-readable):
 
-| 层 | 可证明 | **不可**证明 |
+| Tier | Can prove | **Cannot** prove |
 | --- | --- | --- |
-| L0 `rule` | 我方判定逻辑、overlay 语义、状态机与证据管道正确 | 真实 WAF 是否拦截、真实 sink 是否触发 |
-| L1 `twin` | 探针合成 / Pre-flight / 上下文编译 / 编排 FSM 与真实契约一致；回归确定性 | 同上（契约由人声明，非被测系统实测） |
-| L2 `compose` | 真实 WAF 拦截、真实 sink 触发、真实路由改写与漂移、canary 凭证可达 | 生产等价性（仍是克隆/副本环境） |
-| L3 `lab` | 人工验收与全栈联调 | — |
+| L0 `rule` | our verdict logic, overlay semantics, the state machine and the evidence pipeline are correct | whether a real WAF blocks, whether a real sink triggers |
+| L1 `twin` | probe synthesis / Pre-flight / context compilation / orchestration FSM match the real contract; regression determinism | same as above (the contract is declared by a human, not measured from the system under test) |
+| L2 `compose` | real WAF blocking, real sink triggering, real route rewriting and drift, canary credential reachability | production equivalence (still a clone/copy environment) |
+| L3 `lab` | manual acceptance and full-stack joint debugging | - |
 
-**关键设计判断**：L1 的价值**不是**「模拟靶机」，而是给 S3-2 / S3-4 / S3-5（上下文编译、Pre-flight、参数化探针）提供一个**零 Docker、确定性、可断言**的被测对象，并成为 eval 的新底座。它同时把「跑一次真容器」从日常开发动作降级为**发布前冒烟**。
-
----
-
-## 5. 迭代计划（S0 → S5，合计 ≈ 12.5 人日）
-
-> 通用门禁（每个 PR）：`make check` 全绿；链路级 eval **零退化**；`mypy --strict` 0 error；Ruff 含 `S` 干净；核心包覆盖率棘轮不降；无新增第三方依赖；`git status` 无 `.env.local`；**不得改变 `LiveHttpSandbox` 现有行为与 `tests/test_live_lab.py` 契约**（真实实验路径零回归）。
-
-### S0 — 口径统一与冻结边界（1d，先做，零新基建）
-
-| ID | 任务 | 文件 | 验收 |
-| --- | --- | --- | --- |
-| S0-1 | 沙箱层级标签：新增 `SandboxTier`（`rule`/`twin`/`compose`/`lab`），写入 `Evidence.source` 前缀与 `ExecutionObservation.runtime_artifacts["sandbox_tier"]` | `models.py`、`sandbox/{local,live}.py` | 现有 20 用例 eval **零 delta**；所有沙箱产出可判读层级 |
-| S0-2 | `sandbox_backend` 遥测落盘（`rule`/`live`/`downgraded`） | `sandbox/factory.py`、`workspace/runs.py` | `--save-run` JSON 含该字段 |
-| S0-3 | 结论强度护栏**分两步**落：S0 只加标签不改判定；语义收紧（tier ≠ `compose`/`live` 时禁止 `SANDBOX_CONFIRMED`）留到 S5，并同步刷新 eval 基线 | `sandbox/local.py:204-216`、`docs/BENCHMARK.md` | S0 阶段 eval 零退化；收紧方案在 S5 前不落地 |
-| S0-4 | 沙箱契约文档化：把 §3 覆盖矩阵与 §4 结论强度表写进 `docs/ARCHITECTURE.md` §6 | `docs/ARCHITECTURE.md` | 文档与代码标签一致 |
-
-> 为什么先做 S0：现在 `LocalRuleSandbox` 会写 `SANDBOX_CONFIRMED`（`local.py:204-216`），在扩层之前先把「谁说的话」标清楚，否则层越多，口径越糊。
-
-### S1 — L1 契约靶标（twin，3d，本计划主力）
-
-| ID | 任务 | 文件 | 验收 |
-| --- | --- | --- | --- |
-| S1-1 | 声明式 target 契约 schema（routes / method / 参数载体 / 鉴权前提 / sink 判据 / 改写规则），纯 stdlib 校验，精确报错路径 | 新增 `src/wallfacer/sandbox/twin/contract.py` | 契约错误定位到字段路径；非法契约拒绝启动 |
-| S1-2 | 进程内 loopback twin server（复用 `scripts/run_eval.py:33-120` 范式）：按契约应答，sink 判据用**无害 canary 标记**而非真实利用 | `sandbox/twin/server.py` | 单进程、随机端口、`127.0.0.1` only、确定性应答 |
-| S1-3 | WAF 垫片：消费**真实规则快照**（图谱 `WAF_RULE` 或 `SecRule` 文本），输出 `matched_rule_ids` + 伪 `event_id`；证据 source 强制 `twin-*` | `sandbox/twin/waf_shim.py` | 规则快照变更即改变 twin 判定（可测）；**不得**产出 `SANDBOX_CONFIRMED` |
-| S1-4 | `TwinSandbox` 实现 `VerificationSandbox` 协议（`verify_gate` / `replay_chain` / `replay_task` / `verify_closure`），`SUPPORTED_STAGES` 按契约声明 | `sandbox/twin/sandbox.py`、`sandbox/factory.py` | 与 L0/L2 同契约；未声明阶段返回 `INCONCLUSIVE` |
-| S1-5 | eval 接入：新增 twin 用例族（探针合成、Pre-flight 拦截、漂移/改写），保持 20 旧用例零退化 | `benchmarks/eval/`、`scripts/run_eval.py` | `make eval` 全绿；无 docker 环境下 100% 可跑 |
-| S1-6 | 单测：契约校验、twin 应答、垫片规则命中、层级标签、越权/非 loopback 拒绝 | `tests/test_sandbox_twin.py` | 新增单测覆盖 L1 全部分支 |
-| **S1-7** | **探针契约唯一化**：twin 直接消费既有 `LiveProbeProfile`，不新增第二套 schema；twin 的 target 契约只补 profile 未表达的部分（路由表 / 鉴权前提 / 改写），并保持 `sink` 判据形状一致 | `sandbox/twin/*`、`sandbox/live.py:187-250` | `examples/juice-shop-lab/probes/juice-shop.probes.json` **原样**驱动 twin；同一 profile 在 `twin` 与 `live` 下判定语义一致，差异仅在 `sandbox_tier` 与证据 source |
-
-**S1 出口**：零 Docker 即可端到端跑通「契约 → 探针 → 判定 → 证据 → 闭环」；S3-4/S3-5 拥有可断言被测对象。
-
-### S2 — L2 compose-lite 执行器（3d）
-
-| ID | 任务 | 文件 | 验收 |
-| --- | --- | --- | --- |
-| S2-1 | 生成器硬化：镜像 pin digest、healthcheck、`mem_limit` / `cpus`、只读挂载、target 改为**预构建镜像或固定 context**（去掉裸 `build: ../repos`）、canary 换成真 169.254 语义 + 固定 canary 凭证 | `sandbox/local.py:143-183` | 渲染结果单测覆盖：禁 `latest`、禁外网、禁写挂载、canary 响应含凭证字段 |
-| S2-2 | factory 新增 `kind: compose`：`up → health → replay → down` 生命周期，`subprocess` **显式参数列表**（禁 shell 拼接），超时与失败清理 | `sandbox/factory.py`、新增 `sandbox/compose.py` | 失败/超时后无残留容器与网络（单测 + 手动各一次） |
-| S2-3 | 优雅降级：docker 不可用 / 超时 / 健康检查失败 → 降级 L0 并记 `sandbox_backend=downgraded`，结论 **`INCONCLUSIVE`**（禁止假成功） | `sandbox/factory.py` | 负向单测：mock docker 缺失时不得产出 `BLOCKED`/`TRIGGERED` |
-| S2-4 | `wallfacer sandbox up/down/status` 薄 CLI（仅生命周期，不含业务逻辑） | `cli/commands/` | 端口仅 `127.0.0.1`；`status` 输出健康与层级 |
-| **S2-5** | **WAF 后端可插拔**：L2 的拦截判据完全由 profile 驱动（`blocked_status` / `block_markers` / `event_id_pattern`），不硬编码 CRS；`matched_rule_ids` 归一为后端无关语义（CRS `rule_id` 与 SafeLine 派生 id `safeline-global-*` / `safeline-event-*` 走同一字段） | `sandbox/compose.py`、`sandbox/live.py:534-556`、`collectors/live/safeline.py:124-157,526-545` | 单测：同一 profile 在「CRS 判据」与「SafeLine 判据」两套参数下结论可切换，且**无需起 SafeLine**；L2 结论可标注后端来源 |
-
-**S2 出口**：一条命令起停 ≤3 容器 / ≤512MB / ≤90s；无 docker 时自动降级且不产生假结论。
-
-### S3 — 沙箱内快照生产者（2d）
-
-| ID | 任务 | 文件 | 验收 |
-| --- | --- | --- | --- |
-| S3-1 | provisioning 产出 `runtime-config.json`（真实路由 / nginx 改写 / Method / 鉴权 / env 快照），挂到 `sandbox/artifacts/` | `sandbox/` provisioning | **零新判定代码**：原样喂现有 `collectors/nginx.py` 离线管道进图谱 |
-| S3-2 | 基线快照：CI 用**预计算 fixture**；手动 profile 可选跑 trivy 产 `baseline.json`（不进 CI、不新增依赖） | `sandbox/`、`templates/` | `collectors/baseline.py` 无改动消费 |
-| S3-3 | 配置漂移门消费沙箱实测快照（静态审计 vs 运行时） | `deduction/engine.py` | 漂移用例在 eval 中可复现；缺快照时保持原降级路径 |
-
-### S4 — EDR 静默实测（2d，纯 stdlib）
-
-| ID | 任务 | 文件 | 验收 |
-| --- | --- | --- | --- |
-| S4-1 | `MockEdrControlPlane`：agent 注册 / 心跳（`online`/`offline`）/ 策略分发（`block`/`detect_only`）/ 告警查询，**零第三方依赖** | 新增 `sandbox/edr_plane.py` | 与 `EdrCollector` **同一只读快照契约**；策略切换即时生效 |
-| S4-2 | 目标侧 agent 桩（心跳 + 按策略上报告警） | `sandbox/` provisioning | 心跳/策略/告警三面单测 |
-| S4-3 | `SUPPORTED_STAGES` 扩展 `EDR_EVASION` + `observe_edr(chain, window)`；sink 触发 + 窗口内无告警 → `edr_silent_observed` 证据；仅 `detect_only` 告警 → 「可见不可阻断」证据 | `sandbox/{__init__,local,live}.py`、`deduction/engine.py` | `gate-p1-edr` 可选消费实测证据，**保留静态快照推断为降级路径**；无证据不得写结论（`enforce_verdict_evidence` 不变） |
-| **S4-4** | **Mock ↔ Wazuh 字段级对齐**：Mock 平面快照必须产出 `collectors/edr.py` 认识的全部字段（`policy_id` / `name` / `policy_mode` / `covered_tactics` / `agent_id` / `agent_status` / `host` / `service`），并复用 `WAZUH_RULE_TACTICS` | `sandbox/edr_plane.py`、`collectors/edr.py:30-160`、`collectors/live/wazuh.py:336-414` | 以 `examples/juice-shop-lab/sources/edr/wazuh/wazuh-edr.json` 为**契约夹具**：Mock 快照喂 `EdrCollector` 与真实 Wazuh 快照产出同构节点（字段级单测）；`policy_mode` 语义与 Wazuh「active-response 是否 enforce」一致 |
-
-### S5 — 闭环实证与口径收紧（1.5d）
-
-| ID | 任务 | 文件 | 验收 |
-| --- | --- | --- | --- |
-| S5-1 | L2 闭环：虚拟补丁以只读挂载注入**沙箱自身** WAF 容器后重放（沙箱不改外部状态） | `sandbox/compose.py`、`closure/planner.py` | `verify_closure` 在 L2 产出可落盘 `ProofOfClosureResult` |
-| S5-2 | eval 增加 L2 冒烟用例：无 docker 时 **skip 不红** | `benchmarks/eval/` | CI 在无 docker runner 上保持绿 |
-| S5-3 | 结论强度收紧（承接 S0-3）：tier ≠ `compose`/`live` 时禁止 `SANDBOX_CONFIRMED`，同步刷新 `baseline.json` 与 `docs/BENCHMARK.md` | `sandbox/local.py`、`docs/BENCHMARK.md` | 收紧前后 eval diff 全部可解释；旧基线迁移说明入 CHANGELOG |
-| **S5-4** | **实弹验收清单固化**：把 `docs/LAB_ENV_REPRODUCTION.md` 的实测判据写成 L3 验收用例（WAF 入口 `403` + `slg-title` + `event_id`；直连 `200` 且 `data` items > 阈值；`q=';` → `500 SQLITE_ERROR`；门分布 `gate-p3-waf` 少量 `BLOCKED` + 大量 `UNKNOWN`），并要求 L1/L2 用例与之**同构** | `docs/LAB_ENV_REPRODUCTION.md`、`benchmarks/eval/` | 清单可逐条勾验；轻量层用例与实弹用例共用同一 profile 语义；**真实 EDR（Wazuh）未跑通**作为外部依赖显式登记（见 §11 R2/G4），不得用 Mock 结果顶替 |
+**Key design judgement**: the value of L1 is **not** "simulating a target machine", but providing S3-2 / S3-4 / S3-5 (context compilation, Pre-flight, parameterised probes) with a **zero-Docker, deterministic, assertable** object under test, and becoming the new eval baseline. At the same time it demotes "running a real container once" from a daily development action to a **pre-release smoke test**.
 
 ---
 
-## 6. 里程碑与出口判据
+## 5. Iteration plan (S0 → S5, total ≈ 12.5 person-days)
 
-| 里程碑 | 覆盖 | 版本建议 | 出口判据 | 工时 |
+> Universal gates (every PR): `make check` fully green; chain-level eval with **zero regression**; `mypy --strict` 0 errors; Ruff including `S` clean; the core-package coverage ratchet must not drop; no new third-party dependencies; `git status` shows no `.env.local`; **the existing behaviour of `LiveHttpSandbox` and the `tests/test_live_lab.py` contract must not change** (zero regression on the live-experiment path).
+
+### S0 — Unify the statement convention and freeze the boundary (1d, do this first, zero new infrastructure)
+
+| ID | Task | Files | Acceptance |
+| --- | --- | --- | --- |
+| S0-1 | Sandbox tier labels: add `SandboxTier` (`rule`/`twin`/`compose`/`lab`), written into the `Evidence.source` prefix and `ExecutionObservation.runtime_artifacts["sandbox_tier"]` | `models.py`, `sandbox/{local,live}.py` | the existing 20-case eval has **zero delta**; every sandbox output carries a readable tier |
+| S0-2 | Persist `sandbox_backend` telemetry (`rule`/`live`/`downgraded`) | `sandbox/factory.py`, `workspace/runs.py` | the `--save-run` JSON contains this field |
+| S0-3 | The conclusion-strength guardrail lands **in two steps**: S0 only adds labels and does not change verdicts; the semantic tightening (when tier ≠ `compose`/`live`, `SANDBOX_CONFIRMED` is forbidden) is deferred to S5, and the eval baseline is refreshed in step | `sandbox/local.py:204-216`, `docs/BENCHMARK.md` | zero eval regression during S0; the tightening plan does not land before S5 |
+| S0-4 | Document the sandbox contract: write the §3 coverage matrix and the §4 conclusion-strength table into `docs/ARCHITECTURE.md` §6 | `docs/ARCHITECTURE.md` | documentation and code labels agree |
+
+> Why S0 comes first: `LocalRuleSandbox` currently writes `SANDBOX_CONFIRMED` (`local.py:204-216`); before adding tiers, first make clear "who said it", otherwise the more tiers there are, the muddier the statement convention.
+
+### S1 — L1 contract target (twin, 3d, the main effort of this plan)
+
+| ID | Task | Files | Acceptance |
+| --- | --- | --- | --- |
+| S1-1 | Declarative target contract schema (routes / method / parameter carrier / auth preconditions / sink criteria / rewrite rules), pure stdlib validation, precise error paths | new `src/wallfacer/sandbox/twin/contract.py` | contract errors are localised to the field path; an illegal contract refuses to start |
+| S1-2 | In-process loopback twin server (reusing the `scripts/run_eval.py:33-120` paradigm): answers according to the contract, and sink criteria use a **harmless canary marker** rather than a real exploit | `sandbox/twin/server.py` | single process, random port, `127.0.0.1` only, deterministic answers |
+| S1-3 | WAF shim: consumes a **real rule snapshot** (graph `WAF_RULE` or `SecRule` text), emits `matched_rule_ids` + a pseudo `event_id`; the evidence source is forced to `twin-*` | `sandbox/twin/waf_shim.py` | changing the rule snapshot changes the twin verdict (testable); it **must not** emit `SANDBOX_CONFIRMED` |
+| S1-4 | `TwinSandbox` implements the `VerificationSandbox` protocol (`verify_gate` / `replay_chain` / `replay_task` / `verify_closure`), with `SUPPORTED_STAGES` declared per contract | `sandbox/twin/sandbox.py`, `sandbox/factory.py` | same contract as L0/L2; an undeclared stage returns `INCONCLUSIVE` |
+| S1-5 | eval integration: add a family of twin cases (probe synthesis, Pre-flight interception, drift/rewrite), keeping the 20 old cases at zero regression | `benchmarks/eval/`, `scripts/run_eval.py` | `make eval` fully green; 100% runnable in an environment without docker |
+| S1-6 | Unit tests: contract validation, twin answers, shim rule hits, tier labels, rejection of over-privileged / non-loopback access | `tests/test_sandbox_twin.py` | the new unit tests cover every L1 branch |
+| **S1-7** | **Single probe contract**: the twin directly consumes the existing `LiveProbeProfile` and adds no second schema; the twin's target contract only fills in what the profile does not express (route table / auth preconditions / rewriting), and keeps the shape of the `sink` criteria consistent | `sandbox/twin/*`, `sandbox/live.py:187-250` | `examples/juice-shop-lab/probes/juice-shop.probes.json` drives the twin **as is**; the same profile yields consistent verdict semantics under `twin` and `live`, differing only in `sandbox_tier` and the evidence source |
+
+**S1 exit**: with zero Docker, "contract → probe → verdict → evidence → closure" runs end to end; S3-4/S3-5 gain an assertable object under test.
+
+### S2 — L2 compose-lite executor (3d)
+
+| ID | Task | Files | Acceptance |
+| --- | --- | --- | --- |
+| S2-1 | Harden the generator: pin image digests, healthcheck, `mem_limit` / `cpus`, read-only mounts, change the target to a **prebuilt image or fixed context** (dropping the bare `build: ../repos`), and replace the canary with real 169.254 semantics + a fixed canary credential | `sandbox/local.py:143-183` | unit tests cover the rendered output: `latest` forbidden, external network forbidden, writable mounts forbidden, canary response contains the credential field |
+| S2-2 | factory adds `kind: compose`: an `up → health → replay → down` lifecycle, `subprocess` with an **explicit argument list** (shell concatenation forbidden), timeouts and failure cleanup | `sandbox/factory.py`, new `sandbox/compose.py` | after a failure/timeout there are no leftover containers or networks (once by unit test, once manually) |
+| S2-3 | Graceful degradation: docker unavailable / timeout / healthcheck failure → degrade to L0 and record `sandbox_backend=downgraded`, with the conclusion **`INCONCLUSIVE`** (false success forbidden) | `sandbox/factory.py` | negative unit test: with docker mocked as missing, it must not emit `BLOCKED`/`TRIGGERED` |
+| S2-4 | Thin `wallfacer sandbox up/down/status` CLI (lifecycle only, no business logic) | `cli/commands/` | ports only on `127.0.0.1`; `status` outputs health and tier |
+| **S2-5** | **Pluggable WAF backend**: the L2 blocking criteria are driven entirely by the profile (`blocked_status` / `block_markers` / `event_id_pattern`), with no hardcoded CRS; `matched_rule_ids` is normalised to a backend-agnostic semantic (the CRS `rule_id` and the SafeLine-derived ids `safeline-global-*` / `safeline-event-*` go through the same field) | `sandbox/compose.py`, `sandbox/live.py:534-556`, `collectors/live/safeline.py:124-157,526-545` | unit test: with the same profile, the conclusion can be switched between the "CRS criteria" and the "SafeLine criteria" parameter sets, and **without starting SafeLine**; L2 conclusions can be tagged with their backend source |
+
+**S2 exit**: one command starts and stops ≤3 containers / ≤512MB / ≤90s; without docker it degrades automatically and produces no false conclusion.
+
+### S3 — Snapshot producers inside the sandbox (2d)
+
+| ID | Task | Files | Acceptance |
+| --- | --- | --- | --- |
+| S3-1 | provisioning produces `runtime-config.json` (real routes / nginx rewriting / Method / auth / env snapshot), mounted into `sandbox/artifacts/` | `sandbox/` provisioning | **zero new verdict code**: feed it as is into the existing `collectors/nginx.py` offline pipeline and then into the graph |
+| S3-2 | Baseline snapshot: CI uses a **precomputed fixture**; the manual profile may optionally run trivy to produce `baseline.json` (not in CI, no new dependency) | `sandbox/`, `templates/` | consumed by `collectors/baseline.py` without modification |
+| S3-3 | The configuration-drift gate consumes the sandbox-measured snapshot (static audit vs runtime) | `deduction/engine.py` | drift cases are reproducible in eval; the existing degradation path is kept when the snapshot is missing |
+
+### S4 — EDR silence measurement (2d, pure stdlib)
+
+| ID | Task | Files | Acceptance |
+| --- | --- | --- | --- |
+| S4-1 | `MockEdrControlPlane`: agent registration / heartbeat (`online`/`offline`) / policy distribution (`block`/`detect_only`) / alert queries, **zero third-party dependencies** | new `sandbox/edr_plane.py` | the **same read-only snapshot contract** as `EdrCollector`; a policy switch takes effect immediately |
+| S4-2 | Target-side agent stub (heartbeat + reporting alerts per policy) | `sandbox/` provisioning | unit tests for the three surfaces: heartbeat / policy / alert |
+| S4-3 | Extend `SUPPORTED_STAGES` with `EDR_EVASION` + `observe_edr(chain, window)`; sink triggered + no alert within the window → `edr_silent_observed` evidence; only `detect_only` alerts → "visible but not blockable" evidence | `sandbox/{__init__,local,live}.py`, `deduction/engine.py` | `gate-p1-edr` may optionally consume measured evidence, **keeping static snapshot inference as the degradation path**; no conclusion may be written without evidence (`enforce_verdict_evidence` unchanged) |
+| **S4-4** | **Mock ↔ Wazuh field-level alignment**: the Mock plane snapshot must produce every field `collectors/edr.py` understands (`policy_id` / `name` / `policy_mode` / `covered_tactics` / `agent_id` / `agent_status` / `host` / `service`), and must reuse `WAZUH_RULE_TACTICS` | `sandbox/edr_plane.py`, `collectors/edr.py:30-160`, `collectors/live/wazuh.py:336-414` | with `examples/juice-shop-lab/sources/edr/wazuh/wazuh-edr.json` as the **contract fixture**: the Mock snapshot fed to `EdrCollector` and a real Wazuh snapshot produce isomorphic nodes (field-level unit test); the `policy_mode` semantics agree with Wazuh's "does active-response enforce" |
+
+### S5 — Closure evidence and statement tightening (1.5d)
+
+| ID | Task | Files | Acceptance |
+| --- | --- | --- | --- |
+| S5-1 | L2 closure: the virtual patch is injected as a read-only mount into the **sandbox's own** WAF container and then replayed (the sandbox changes no external state) | `sandbox/compose.py`, `closure/planner.py` | `verify_closure` produces a persistable `ProofOfClosureResult` at L2 |
+| S5-2 | eval adds L2 smoke cases: without docker they **skip rather than fail** | `benchmarks/eval/` | CI stays green on a runner without docker |
+| S5-3 | Tighten the conclusion strength (carrying on from S0-3): when tier ≠ `compose`/`live`, `SANDBOX_CONFIRMED` is forbidden; refresh `baseline.json` and `docs/BENCHMARK.md` in step | `sandbox/local.py`, `docs/BENCHMARK.md` | every eval diff before and after the tightening is explainable; the old baseline migration is described in the CHANGELOG |
+| **S5-4** | **Freeze the live-fire acceptance checklist**: turn the measured criteria of `docs/LAB_ENV_REPRODUCTION.md` into L3 acceptance cases (WAF entry `403` + `slg-title` + `event_id`; direct connection `200` with `data` items above the threshold; `q=';` → `500 SQLITE_ERROR`; gate distribution `gate-p3-waf` with a few `BLOCKED` + many `UNKNOWN`), and require the L1/L2 cases to be **isomorphic** to them | `docs/LAB_ENV_REPRODUCTION.md`, `benchmarks/eval/` | the checklist can be verified item by item; the lightweight-tier cases share the same profile semantics as the live-fire cases; **the real EDR (Wazuh) has not run through yet** is explicitly registered as an external dependency (see §11 R2/G4) and must not be substituted by Mock results |
+
+---
+
+## 6. Milestones and exit criteria
+
+| Milestone | Coverage | Version recommendation | Exit criteria | Effort |
 | --- | --- | --- | --- | --- |
-| **SB-A 口径与 twin** | S0 + S1 | `v0.4.0-rc1` 增补 | 零 Docker 跑通契约→探针→判定→证据→闭环；eval 零退化；层级标签全量可判读；**真实实验就绪**：实弹 profile 可原样驱动 twin | 4d |
-| **SB-B 真实最小闭环** | S2 + S3 | `v0.4.0` | ≤3 容器 / ≤512MB / ≤90s 起停；docker 缺失优雅降级为 `INCONCLUSIVE`；漂移门消费实测快照；**真实实验就绪**：WAF 判据后端可插拔（CRS ↔ SafeLine），L2 结论可标注后端 | 5d |
-| **SB-C EDR 实测与收紧** | S4 + S5 | `v0.4.1` | `EDR_EVASION` 产出可落盘证据；L2 闭环实证；结论强度收紧且基线迁移可解释；**真实实验就绪**：Mock EDR 与 Wazuh 快照字段级同构 + 实弹验收清单固化 | 3.5d |
+| **SB-A statement convention and twin** | S0 + S1 | `v0.4.0-rc1` addendum | contract→probe→verdict→evidence→closure runs with zero Docker; zero eval regression; tier labels fully readable; **ready for the live experiment**: the live-fire profile can drive the twin as is | 4d |
+| **SB-B real minimal closure** | S2 + S3 | `v0.4.0` | ≤3 containers / ≤512MB / ≤90s to start and stop; graceful degradation to `INCONCLUSIVE` when docker is missing; the drift gate consumes measured snapshots; **ready for the live experiment**: the WAF criteria backend is pluggable (CRS ↔ SafeLine) and L2 conclusions can be tagged with their backend | 5d |
+| **SB-C EDR measurement and tightening** | S4 + S5 | `v0.4.1` | `EDR_EVASION` produces persistable evidence; L2 closure evidence; the conclusion strength is tightened and the baseline migration is explainable; **ready for the live experiment**: Mock EDR and Wazuh snapshots are field-level isomorphic + the live-fire acceptance checklist is frozen | 3.5d |
 
-排序原则：**先 L1 后 L2**。L1 零容器、零依赖、直接服务 S3-4/S3-5 与 eval；L2 引入真实组件与运维面，必须在 L1 已能覆盖日常回归之后再上，避免「为了跑一次真容器」挤占核心审计推理的迭代带宽。
-
----
-
-## 7. 明确不做 / 冻结
-
-- ❄️ **不新增靶场模板**、不扩 `lab/builder.py` / `lab/target.py`（沿用 ITERATION_PLAN §8 冻结结论）；
-- ❄️ **KVM / SafeLine / Wazuh 全栈不进 CI**，L3 保持手动验收档（`wazuh-manager` 单容器档仍为 P3 延后）；
-- ❌ **CI 不跑 trivy**，基线走预计算 fixture；
-- ❌ **不引入新运行时第三方依赖**、不加通用 Agent Memory / Web SSE 等平台基建；
-- ❌ **不做「全阶段沙箱化」**：P1 横向/影响仍以图谱爆炸半径 + canary 可达性为主，不为每个阶段造容器；
-- ❌ **不让沙箱改外部状态**：L2 虚拟补丁只作用于沙箱自身容器；生产侧 remediation 永远由操作者执行。
-- ❌ **不改真实实验路径语义**：`LiveHttpSandbox`、实弹 profile 与 `tests/test_live_lab.py` 契约保持不变；S3-5 参数化探针仍受 loopback / RFC1918 与预定义载荷边界约束；
-- ❌ **不用轻量层顶替实弹结论**：真实 EDR（Wazuh）跑通前，`gate-p1-edr` 只能出静态 / Mock 结论并显式标 tier，不得声称实弹验证。
+Ordering principle: **L1 before L2**. L1 has zero containers, zero dependencies and directly serves S3-4/S3-5 and eval; L2 introduces real components and an operations surface, so it must only start once L1 can already cover daily regression, avoiding that "running one real container once" crowds out the iteration bandwidth of the core audit reasoning.
 
 ---
 
-## 8. 风险与对策
+## 7. Explicitly not done / frozen
 
-| 风险 | 概率/影响 | 对策 |
+- ❄️ **No new lab templates**, no expansion of `lab/builder.py` / `lab/target.py` (following the frozen conclusion in ITERATION_PLAN §8);
+- ❄️ **The KVM / SafeLine / Wazuh full stack does not enter CI**; L3 stays a manual acceptance tier (the `wazuh-manager` single-container tier is still deferred to P3);
+- ❌ **CI does not run trivy**; the baseline goes through precomputed fixtures;
+- ❌ **No new runtime third-party dependencies**, no general platform infrastructure such as Agent Memory / Web SSE;
+- ❌ **No "sandboxing every stage"**: P1 lateral movement/impact still relies mainly on the graph blast radius + canary reachability; no container is built for every stage;
+- ❌ **The sandbox must not change external state**: the L2 virtual patch only affects the sandbox's own containers; production-side remediation is always performed by the operator.
+- ❌ **The semantics of the live-experiment path are not changed**: `LiveHttpSandbox`, the live-fire profile and the `tests/test_live_lab.py` contract stay unchanged; the S3-5 parameterised probes remain bound by the loopback / RFC1918 and predefined-payload boundaries;
+- ❌ **The lightweight tier must not stand in for live-fire conclusions**: until the real EDR (Wazuh) has run through, `gate-p1-edr` may only emit static / Mock conclusions with an explicit tier tag, and must not claim live-fire verification.
+
+---
+
+## 8. Risks and countermeasures
+
+| Risk | Probability/impact | Countermeasure |
 | --- | --- | --- |
-| L1 twin 被误当作「真实证据」 | 中/**高** | 证据 source 强制 `twin-*` + `sandbox_tier` 标签 + S5 结论强度收紧；覆盖矩阵写进 ARCHITECTURE |
-| twin 契约与真实系统漂移，掩盖真实问题 | 中/高 | L2 冒烟用例专门校验「契约声明 vs 运行时快照」差异；漂移即 fail，不静默通过 |
-| L2 起停慢/资源超预算，沦为「重靶场」 | 中/中 | 预算写进验收（≤3 容器 / ≤512MB / ≤90s）；超标即减组件，不加机器 |
-| docker 缺失导致 CI 红或假成功 | 中/高 | S2-3 降级路径 + 负向单测；L2 用例无 docker 必须 skip |
-| S0/S5 口径收紧引起 eval 基线跳变 | 中/中 | 分两步：先标签后收紧；收紧时同步刷新 `baseline.json` 并在 CHANGELOG 说明迁移 |
-| 与 M3-A 主线（上下文对齐）争抢带宽 | 中/高 | SB-A 与 M3-A 可并行（L1 是 M3-A 的被测对象）；SB-B/SB-C 排在 M3-A 出口之后 |
-| 轻量层与真实 WAF/EDR 语义不一致，结论无法外推 | 中/**高** | S1-7 契约唯一化 + S2-5 后端可插拔 + S4-4 字段级夹具；实弹验收清单（S5-4）作为最终闸门 |
-| 真实 EDR 实验被外部依赖阻塞（镜像不可达） | **高**/中 | 登记为外部依赖（§11 R2/G4），不阻塞主线；Mock 档只做设计验证并标 tier；实弹 EDR 单独排期 |
+| The L1 twin is mistaken for "real evidence" | Medium / **High** | the evidence source is forced to `twin-*` + a `sandbox_tier` tag + the S5 conclusion-strength tightening; the coverage matrix is written into ARCHITECTURE |
+| The twin contract drifts from the real system and hides real problems | Medium / High | the L2 smoke cases specifically validate the difference between "declared contract" and "runtime snapshot"; drift fails instead of passing silently |
+| L2 start/stop is slow or over budget, degenerating into a "heavy lab" | Medium / Medium | the budget is written into the acceptance criteria (≤3 containers / ≤512MB / ≤90s); over budget means fewer components, not more machines |
+| A missing docker turns CI red or produces a false success | Medium / High | the S2-3 degradation path + negative unit test; L2 cases must skip without docker |
+| The S0/S5 statement tightening shifts the eval baseline | Medium / Medium | two steps: labels first, tightening later; when tightening, refresh `baseline.json` in step and explain the migration in the CHANGELOG |
+| Bandwidth contention with the M3-A main line (context alignment) | Medium / High | SB-A and M3-A can run in parallel (L1 is the object under test of M3-A); SB-B/SB-C are scheduled after the M3-A exit |
+| The lightweight tier is inconsistent with real WAF/EDR semantics, so conclusions cannot be extrapolated | Medium / **High** | S1-7 single contract + S2-5 pluggable backend + S4-4 field-level fixture; the live-fire acceptance checklist (S5-4) acts as the final gate |
+| The real EDR experiment is blocked by an external dependency (image unreachable) | **High** / Medium | registered as an external dependency (§11 R2/G4) and does not block the main line; the Mock tier only does design verification and carries a tier tag; real EDR is scheduled separately |
 
 ---
 
-## 9. 与既有 M3-B（`SB-1`..`SB-6`）的映射
+## 9. Mapping to the existing M3-B (`SB-1`..`SB-6`)
 
-| 既有任务 | 本计划处置 |
+| Existing item | Disposition in this plan |
 | --- | --- |
-| `SB-1` 拓扑硬化 | **收敛为 S2-1**（新增 canary 语义、pin digest、healthcheck、资源限制；去掉 CRS 全量规则集扩张诉求） |
-| `SB-2` `MockEdrControlPlane` | **保留为 S4-1/S4-2**（纯 stdlib，零依赖，符合轻量预算） |
-| `SB-3` 快照生产者 | **保留为 S3-1/S3-2**，但 **trivy 移出 CI**（预计算 fixture） |
-| `SB-4` EDR 静默实测 | **保留为 S4-3** |
-| `SB-5` `kind: compose` 执行器 + 降级 | **保留为 S2-2/S2-3/S2-4** |
-| `SB-6` wazuh 单容器验收档 | **继续 P3 延后**（L3 手动档） |
-| （新增，无对应项） | **S0 层级标签与结论强度**、**S1 L1 契约靶标**、**S5-3 口径收紧** |
+| `SB-1` topology hardening | **converged into S2-1** (add canary semantics, pin digest, healthcheck, resource limits; drop the demand to expand the full CRS rule set) |
+| `SB-2` `MockEdrControlPlane` | **retained as S4-1/S4-2** (pure stdlib, zero dependency, consistent with the lightweight budget) |
+| `SB-3` snapshot producers | **retained as S3-1/S3-2**, but **trivy is moved out of CI** (precomputed fixture) |
+| `SB-4` EDR silence measurement | **retained as S4-3** |
+| `SB-5` `kind: compose` executor + degradation | **retained as S2-2/S2-3/S2-4** |
+| `SB-6` wazuh single-container acceptance tier | **still deferred to P3** (L3 manual tier) |
+| (new, no counterpart) | **S0 tier labels and conclusion strength**, **S1 L1 contract target**, **S5-3 statement tightening** |
 
-> 净变化：在既有 M3-B 之上**增加 L1（≈3d）与口径护栏（≈1d）**，**削减** CI 内 trivy 与靶场扩张；总工时由 ≈9.5d 调整为 ≈12.5d，换取「日常回归零 Docker」与「结论强度可判读」。
-
----
-
-## 10. 建议执行顺序（与主线的关系）
-
-1. **S0**（1d）：先标签，不改判定 —— 为后续所有层提供可判读口径；
-2. **S1**（3d）：L1 twin —— 与 M3-A 的 `S3-2`/`S3-4`/`S3-5` **并行且互补**（L1 就是它们的被测对象）；
-3. **M3-A 出口达成后**再启动 **S2 → S3**（真实最小闭环）；
-4. **S4 → S5** 收口 EDR 实测与结论强度收紧，随后进入 M4。
-5. **实弹验收**：SB-C 完成后按 §11.2 的 R1–R8 与 S5-4 清单跑一次 L3 实弹（Juice Shop + SafeLine CE），EDR 部分视 Wazuh 镜像可达性单独排期。
+> Net change: on top of the existing M3-B, **add L1 (≈3d) and the statement guardrail (≈1d)**, and **cut** trivy in CI and the lab expansion; total effort moves from ≈9.5d to ≈12.5d, in exchange for "zero Docker for daily regression" and "a readable conclusion strength".
 
 ---
 
-## 11. 真实实验需求覆盖与对接（项目完成后的实弹验收）
+## 10. Suggested execution order (relation to the main line)
 
-> 本节回答：「项目做完后要跑真实实验，这套轻量沙箱够不够？」——结论是**够，但必须满足 G1–G6 六条对接约束**，否则轻量层的结论无法外推到实弹。
+1. **S0** (1d): labels first, verdicts unchanged — providing a readable statement convention for every later tier;
+2. **S1** (3d): L1 twin — **parallel and complementary** to the M3-A `S3-2`/`S3-4`/`S3-5` (L1 is exactly their object under test);
+3. **After the M3-A exit is reached**, start **S2 → S3** (real minimal closure);
+4. **S4 → S5** close out the EDR measurement and the conclusion-strength tightening, then move into M4.
+5. **Live-fire acceptance**: after SB-C is done, run one L3 live-fire (Juice Shop + SafeLine CE) following R1–R8 in §11.2 and the S5-4 checklist; the EDR part is scheduled separately depending on Wazuh image reachability.
 
-### 11.1 实弹实验的真实构成（实测事实）
+---
 
-| 组件 | 真实形态 | 证据位置 |
+## 11. Coverage of and integration with the live-experiment requirements (live-fire acceptance after the project is done)
+
+> This section answers: "once the project is done we have to run a real experiment — is this lightweight sandbox enough?" — the conclusion is **yes, but the six integration constraints G1–G6 must be met**, otherwise the lightweight tier's conclusions cannot be extrapolated to the live fire.
+
+### 11.1 The real composition of a live-fire experiment (measured facts)
+
+| Component | Real form | Evidence location |
 | --- | --- | --- |
-| 靶机 | Juice Shop 容器，源码固定 commit `bbcf269`，`127.0.0.1:18080`；容器档镜像 `wallfacer-target-agent:4.14.11`（Wazuh agent 预装进镜像） | `docs/LAB_ENV_REPRODUCTION.md` §1–§2、`examples/juice-shop-lab/wallfacer.yaml` |
-| WAF | **SafeLine CE**（7 容器，L3 实弹档案）：控制台 `https://127.0.0.1:9444`，tengine 入口 `127.0.0.1:8080`；语义规则族（`m_sqli` 等）+ 攻击事件 `event_id`。**CRS 档（L2 预演）**：`owasp/modsecurity-crs:nginx`，入口 `127.0.0.1:8080`，规则快照从运行中的容器导出 | `collectors/live/safeline.py:124-157,526-545`、复现记录 §2.4 / §2.5、`examples/juice-shop-lab/sources/waf/crs/` |
-| EDR | **Wazuh 4.14.11**（`https://127.0.0.1:55000`）：agent 状态、active-response 是否 enforce 决定 `policy_mode`，规则→tactics 覆盖。**实弹已跑通**：agent online、`policy_mode=block`、tactics 覆盖 5 | `collectors/live/wazuh.py:336-414`、`collectors/edr.py:30-160`、`examples/juice-shop-lab/sources/edr/wazuh/wazuh-edr.json` |
-| 基线 | trivy 离线快照：**运行态**文件系统漏洞（2370 条 OS CVE）+ 镜像 Dockerfile misconfig（DS-0002 / DS-0026） | `examples/juice-shop-lab/sources/baseline/trivy_target.json` |
-| 图谱 | Neo4j 5.26.2（可选；默认 `SecurityGraph`） | 复现记录 §2.3 |
-| 探针 | 声明式 profile：WAF 入口 + 直连双路、`blocked_status`、`block_markers`、`event_id_pattern`、`sink`；同构两档（SafeLine / CRS） | `examples/juice-shop-lab/probes/juice-shop.probes.json`、`examples/juice-shop-lab/probes/juice-shop-crs.probes.json` |
-| 闭环 | 操作者改靶机 / WAF 策略后重放；沙箱只观测，不改外部状态 | `sandbox/live.py` 模块文档、复现记录 §2.5 |
+| Target machine | Juice Shop container, source pinned to commit `bbcf269`, `127.0.0.1:18080`; container-tier image `wallfacer-target-agent:4.14.11` (Wazuh agent preinstalled in the image) | `docs/LAB_ENV_REPRODUCTION.md` §1–§2, `examples/juice-shop-lab/wallfacer.yaml` |
+| WAF | **SafeLine CE** (7 containers, L3 live-fire profile): console `https://127.0.0.1:9444`, tengine entry `127.0.0.1:8080`; semantic rule families (`m_sqli` etc.) + attack events `event_id`. **CRS tier (L2 rehearsal)**: `owasp/modsecurity-crs:nginx`, entry `127.0.0.1:8080`, the rule snapshot is exported from the running container | `collectors/live/safeline.py:124-157,526-545`, reproduction record §2.4 / §2.5, `examples/juice-shop-lab/sources/waf/crs/` |
+| EDR | **Wazuh 4.14.11** (`https://127.0.0.1:55000`): agent status, whether active-response enforces determines `policy_mode`, rule→tactics coverage. **The live fire has already run through**: agent online, `policy_mode=block`, tactics coverage 5 | `collectors/live/wazuh.py:336-414`, `collectors/edr.py:30-160`, `examples/juice-shop-lab/sources/edr/wazuh/wazuh-edr.json` |
+| Baseline | trivy offline snapshot: **runtime** filesystem vulnerabilities (2370 OS CVE entries) + image Dockerfile misconfigurations (DS-0002 / DS-0026) | `examples/juice-shop-lab/sources/baseline/trivy_target.json` |
+| Graph | Neo4j 5.26.2 (optional; `SecurityGraph` by default) | reproduction record §2.3 |
+| Probes | declarative profile: dual path WAF entry + direct connection, `blocked_status`, `block_markers`, `event_id_pattern`, `sink`; two isomorphic tiers (SafeLine / CRS) | `examples/juice-shop-lab/probes/juice-shop.probes.json`, `examples/juice-shop-lab/probes/juice-shop-crs.probes.json` |
+| Closure | the operator changes the target machine / WAF policy and then replays; the sandbox only observes and changes no external state | `sandbox/live.py` module documentation, reproduction record §2.5 |
 
-### 11.2 实弹需求 R1–R8 与覆盖判定
+### 11.2 Live-fire requirements R1–R8 and coverage verdicts
 
-| # | 真实实验需求 | 覆盖层 | 判定 |
+| # | Live-experiment requirement | Covering tier | Verdict |
 | --- | --- | --- | --- |
-| **R1** | 真实 WAF 控制面：语义规则族 + 攻击日志 `event_id` 交叉验证，WAF 入口 vs 直连双路对照 | L3 实弹（`live`）+ **L2 预演**（S2-5） | ✅ 现有 `LiveHttpSandbox` 已具备；L2 需保证判据同构 |
-| **R2** | 真实 EDR：agent 覆盖 / `policy_mode` / tactics 覆盖 / 告警窗口 | L3 实弹 + **L1-Mock 预演**（S4-1/S4-4） | ✅ **实弹已跑通**（agent 预装进目标镜像，agent online / `policy_mode=block` / tactics 覆盖 5）；仍未做的是 indexer 侧的告警窗口检索 |
-| **R3** | 真实靶机：真实路由 / 真实 sink（SQLite）/ 真实鉴权 | L3 + **L2 target 容器**（S2-1/S3-1） | ✅ L2 需支持真实应用镜像而非仅最小复现服务 |
-| **R4** | 真实基线：镜像/包漏洞 | L3 手动 trivy + CI fixture（S3-2） | ✅ 覆盖（CI 不跑 trivy） |
-| **R5** | 真实图谱后端：Neo4j 5 | L3（冻结） | ✅ 保持 `GraphStore` 兼容即可，不新增 Cypher |
-| **R6** | 真实闭环：改完再打，proof-of-closure | L3（操作者执行）+ L2 虚拟补丁自证（S5-1） | ✅ 沙箱不改外部状态的原则不变 |
-| **R7** | 可复现纪律：源码 commit、镜像 digest、网段避让（`172.28+`）、SafeLine 内部令牌、profile 版本化 | L2/L3 共同遵守 | ✅ L2 继承同一纪律（S2-1 pin digest） |
-| **R8** | 实弹验收判据固化：`403` + `slg-title` + `event_id`；直连 `200` 且 items > 阈值；`q=';` → `500 SQLITE_ERROR` | L3 验收（S5-4） | ✅ 由 S5-4 固化为可勾验清单 |
+| **R1** | Real WAF control plane: cross-validation of the semantic rule families and the attack log `event_id`, dual-path comparison of the WAF entry vs the direct connection | L3 live fire (`live`) + **L2 rehearsal** (S2-5) | ✅ the existing `LiveHttpSandbox` already has it; L2 must guarantee isomorphic criteria |
+| **R2** | Real EDR: agent coverage / `policy_mode` / tactics coverage / alert window | L3 live fire + **L1-Mock rehearsal** (S4-1/S4-4) | ✅ **the live fire has already run through** (agent preinstalled in the target image, agent online / `policy_mode=block` / tactics coverage 5); what is still missing is the alert-window retrieval on the indexer side |
+| **R3** | Real target machine: real routes / real sink (SQLite) / real auth | L3 + **L2 target container** (S2-1/S3-1) | ✅ L2 must support real application images rather than only a minimal reproduction service |
+| **R4** | Real baseline: image/package vulnerabilities | L3 manual trivy + CI fixture (S3-2) | ✅ covered (CI does not run trivy) |
+| **R5** | Real graph backend: Neo4j 5 | L3 (frozen) | ✅ staying compatible with `GraphStore` is enough, no new Cypher |
+| **R6** | Real closure: fix it and attack again, proof-of-closure | L3 (performed by the operator) + L2 virtual patch self-proof (S5-1) | ✅ the principle that the sandbox changes no external state is unchanged |
+| **R7** | Reproducibility discipline: source commit, image digest, subnet avoidance (`172.28+`), SafeLine internal token, profile versioning | jointly followed by L2/L3 | ✅ L2 inherits the same discipline (S2-1 pin digest) |
+| **R8** | Freeze the live-fire acceptance criteria: `403` + `slg-title` + `event_id`; direct connection `200` with items above the threshold; `q=';` → `500 SQLITE_ERROR` | L3 acceptance (S5-4) | ✅ frozen by S5-4 as a checkable checklist |
 
-### 11.3 缺口 G1–G6 与落位
+### 11.3 Gaps G1–G6 and where they land
 
-| 缺口 | 风险 | 落位 |
+| Gap | Risk | Placement |
 | --- | --- | --- |
-| **G1** 轻量层若另立探针契约，结论无法外推 | **高** | **S1-7**：L1/L2 一律复用 `LiveProbeProfile` |
-| **G2** WAF 判据若硬编码 CRS，实弹（SafeLine）语义不一致 | **高** | **S2-5**：判据全部由 profile 声明；`matched_rule_ids` 归一 |
-| **G3** Mock EDR 与 Wazuh 快照字段不一致，`gate-p1-edr` 结论不可比 | 高 | **S4-4**：以 `wazuh-edr.json` 为夹具做字段级对齐 |
-| **G4** 真实 EDR 实验被外部依赖阻塞（镜像不可达） | 中 | ✅ **已解（2026-12-07）**：绕开镜像源，把 agent 预装进目标镜像 + 具名卷持久化 `client.keys` + entrypoint 自动注册；由此得到的 `wazuh-edr.json` 成为 S4-4 的真实字段级夹具 |
-| **G5** 扩层改动破坏既有真实实验路径 | 中 | **通用门禁**：`LiveHttpSandbox` 行为与 `tests/test_live_lab.py` 契约零回归 |
-| **G6** 轻量层用例与实弹判据不同构，「预演」失去意义 | 中 | **S5-4**：实弹验收清单固化，且 L1/L2 用例共用同一 profile 语义 |
+| **G1** if the lightweight tier sets up its own probe contract, conclusions cannot be extrapolated | **High** | **S1-7**: L1/L2 always reuse `LiveProbeProfile` |
+| **G2** if the WAF criteria hardcode CRS, the live fire (SafeLine) semantics are inconsistent | **High** | **S2-5**: all criteria are declared by the profile; `matched_rule_ids` normalised |
+| **G3** the Mock EDR and Wazuh snapshots differ in fields, so `gate-p1-edr` conclusions are not comparable | High | **S4-4**: field-level alignment using `wazuh-edr.json` as the fixture |
+| **G4** the real EDR experiment is blocked by an external dependency (image unreachable) | Medium | ✅ **resolved (2026-12-07)**: bypass the image source, preinstall the agent into the target image + persist `client.keys` in a named volume + auto-register via the entrypoint; the resulting `wazuh-edr.json` becomes the real field-level fixture for S4-4 |
+| **G5** the tier-expansion changes break the existing live-experiment path | Medium | **universal gates**: zero regression in the `LiveHttpSandbox` behaviour and the `tests/test_live_lab.py` contract |
+| **G6** the lightweight-tier cases are not isomorphic with the live-fire criteria, so the "rehearsal" loses its meaning | Medium | **S5-4**: the live-fire acceptance checklist is frozen, and the L1/L2 cases share the same profile semantics |
 
-### 11.4 结论
+### 11.4 Conclusion
 
-- 实弹所需的**判定语义、探针契约、EDR 快照契约、闭环纪律**在现有代码里已经存在（`LiveProbeProfile` / `collectors/edr.py` / `lab/waf.py` 唯一写路径）；本计划**不新造语义**，只补「零容器预演层」与「可判读的结论强度」。
-- 因此轻量沙箱满足真实实验需求的前提不是「更强的模拟」，而是 **G1–G3 的同构约束**——这也是 S1-7 / S2-5 / S4-4 三项任务优先级高于其它 L1/L2 细节的原因。
-- **R2 真实 EDR 的外部依赖已解除**（2026-12-07）：目标镜像预装 agent 的方案让 Wazuh 实弹跑通，`examples/juice-shop-lab` 里的 `wazuh-edr.json` 由此成为 S4-4 的真实字段级夹具，而不是 Mock 画像。仍未覆盖的是 **告警窗口检索**（indexer 侧事件查询），它不影响 `gate-p1-edr` 的策略与覆盖判定。
-
+- The **verdict semantics, probe contract, EDR snapshot contract and closure discipline** required by the live fire already exist in the current code (`LiveProbeProfile` / `collectors/edr.py` / `lab/waf.py` as the single write path); this plan **invents no new semantics**, it only adds the "zero-container rehearsal tier" and a "readable conclusion strength".
+- Therefore the precondition for the lightweight sandbox to satisfy the live-experiment requirements is not "stronger simulation" but the **isomorphism constraints G1–G3** — which is also why the three tasks S1-7 / S2-5 / S4-4 have a higher priority than the other L1/L2 details.
+- **The external dependency of R2 real EDR has been removed** (2026-12-07): preinstalling the agent in the target image made the Wazuh live fire run through, so `wazuh-edr.json` in `examples/juice-shop-lab` becomes the real field-level fixture for S4-4 rather than a Mock portrait. What is still uncovered is the **alert window retrieval** (event queries on the indexer side), which does not affect the policy and coverage verdicts of `gate-p1-edr`.

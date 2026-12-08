@@ -1,4 +1,4 @@
-.PHONY: lint security-lint typecheck arch-guard test coverage eval phase0-fetch phase0-eval smoke check
+.PHONY: lint security-lint typecheck arch-guard docs-guard test coverage eval phase0-fetch phase0-eval smoke check
 
 PHASE0_CACHE ?= .cache/owasp-benchmark
 
@@ -13,6 +13,9 @@ typecheck:
 
 arch-guard:
 	PYTHONPATH=src python3 -m unittest tests/test_architecture_guard.py -v
+
+docs-guard:
+	PYTHONPATH=src python3 -m unittest tests/test_documentation_language.py -v
 
 test:
 	PYTHONPATH=src python3 -m unittest discover -s tests -q
@@ -46,4 +49,4 @@ phase0-eval:
 smoke:
 	PYTHONPATH=src python3 -m wallfacer.cli run --workspace examples/orders-benchmark --verify --close --format json > /dev/null && git diff --exit-code examples/orders-benchmark/wallfacer.yaml
 
-check: lint security-lint typecheck arch-guard test coverage eval phase0-eval smoke
+check: lint security-lint typecheck arch-guard docs-guard test coverage eval phase0-eval smoke

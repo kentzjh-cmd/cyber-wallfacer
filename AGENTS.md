@@ -67,7 +67,13 @@ When designing, implementing, or running agents in this repository:
 │   ├── TABLETOP_SIMULATION.md      # Logic tabletop scenarios & feasibility verification
 │   ├── ITERATION_PLAN.md           # Authoritative Sprint M1-M4 roadmap & freeze boundaries
 │   ├── TASKS.md                    # Live milestone & sprint execution task board
-│   └── BENCHMARK.md                # Quantitative regression benchmark report & commands
+│   ├── BENCHMARK.md                # Quantitative regression benchmark report & commands
+│   ├── SANDBOX_PLAN.md             # Sandbox tier ladder, coverage matrix & claim strength
+│   ├── RETROSPECTIVE.md            # Stage retrospective & strategic evaluations
+│   ├── LAB_ENV_REPRODUCTION.md     # Live-lab environment reproduction guide
+│   ├── SEARXNG_LAB_REPORT.md        # Real-upstream-project lab closure verification report
+│   ├── E2E_LIVE_LLM_VALIDATION.md  # End-to-end live-LLM validation log
+│   └── zh/                         # Frozen archive of the original Chinese documents
 ├── examples/
 │   ├── orders-benchmark/           # Built-in 5-layer zero-secret benchmark workspace
 │   └── juice-shop-lab/             # Live target workspace (KVM Juice Shop + SafeLine CE + Wazuh)
@@ -118,6 +124,34 @@ When designing, implementing, or running agents in this repository:
 ```
 
 ---
+
+## 3.1 Documentation Language & Navigation
+
+**English is the primary language of the documentation set.** Every canonical document
+is maintained in English, and the invariant is enforced mechanically by
+`tests/test_documentation_language.py` (no untranslated CJK in a
+canonical document; every relative Markdown link resolves).
+
+The original Chinese documents are preserved as a **frozen archive** under `docs/zh/`.
+The archive is a historical snapshot, **not** a second maintained translation target:
+it is not updated when the English documents change, and no PR is expected to keep the
+two in sync.
+
+| Document | Purpose |
+| --- | --- |
+| [docs/PRD.md](docs/PRD.md) | Product requirements, workspace UX, & milestones |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design, Neo4j schema, & Kill Chain reverse flow |
+| [docs/INPUT_SPEC.md](docs/INPUT_SPEC.md) | Agent/LLM-ready Phase 1 manifest, 5-layer schemas, & join keys |
+| [docs/ITERATION_PLAN.md](docs/ITERATION_PLAN.md) | Authoritative Sprint M1-M4 roadmap & freeze boundaries |
+| [docs/TASKS.md](docs/TASKS.md) | Live milestone & sprint execution task board |
+| [docs/BENCHMARK.md](docs/BENCHMARK.md) | Quantitative regression benchmark report & commands |
+| [docs/SANDBOX_PLAN.md](docs/SANDBOX_PLAN.md) | Sandbox tier ladder, coverage matrix & claim strength |
+| [docs/TABLETOP_SIMULATION.md](docs/TABLETOP_SIMULATION.md) | Logic tabletop scenarios & feasibility verification |
+| [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md) | Stage retrospective & strategic evaluations |
+| [docs/LAB_ENV_REPRODUCTION.md](docs/LAB_ENV_REPRODUCTION.md) | Live-lab environment reproduction guide |
+| [docs/SEARXNG_LAB_REPORT.md](docs/SEARXNG_LAB_REPORT.md) | Real-upstream-project lab closure verification report |
+| [docs/E2E_LIVE_LLM_VALIDATION.md](docs/E2E_LIVE_LLM_VALIDATION.md) | End-to-end live-LLM validation log |
+| [docs/zh/](docs/zh/) | Frozen archive of the original Chinese documents |
 
 ## 4. Engineering & Code Quality Standards
 

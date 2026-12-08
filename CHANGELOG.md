@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+### Changed
+- **English is now the primary language of the documentation set**: translated the
+  Chinese-primary documents into English in place, keeping the canonical paths so every
+  existing link and bookmark keeps working - [README.md](README.md),
+  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PRD.md](docs/PRD.md),
+  [docs/TASKS.md](docs/TASKS.md), [docs/ITERATION_PLAN.md](docs/ITERATION_PLAN.md),
+  [docs/INPUT_SPEC.md](docs/INPUT_SPEC.md), [docs/SANDBOX_PLAN.md](docs/SANDBOX_PLAN.md),
+  [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md),
+  [docs/LAB_ENV_REPRODUCTION.md](docs/LAB_ENV_REPRODUCTION.md),
+  [docs/SEARXNG_LAB_REPORT.md](docs/SEARXNG_LAB_REPORT.md),
+  [docs/TABLETOP_SIMULATION.md](docs/TABLETOP_SIMULATION.md), [dev/README.md](dev/README.md),
+  [examples/juice-shop-lab/README.md](examples/juice-shop-lab/README.md) and
+  [examples/searxng-lab/README.md](examples/searxng-lab/README.md). Code blocks,
+  inline code spans, file paths, identifiers, enum values, every measured number,
+  commit SHA, issue/PR number and CVE/CWE identifier are carried over verbatim; the
+  heading, table, fence and list structure is preserved 1:1.
+- **The original Chinese documents are preserved as a frozen archive** under
+  [docs/zh/](docs/zh/), with their relative links rewritten to resolve from the new
+  location. The archive is a historical snapshot, not a second maintained translation
+  target.
+- **Documentation language policy** recorded in [AGENTS.md](AGENTS.md) and
+  [CONTRIBUTING.md](CONTRIBUTING.md): documentation changes are expected in English,
+  and [docs/zh/](docs/zh/) is explicitly not a maintained translation target.
+- **README roadmap board refreshed** to the actual `v0.4.0` delivery. The
+  board previously advertised `M2 4/6 In Progress` and `M3/M4 Planned` while
+  [docs/TASKS.md](docs/TASKS.md) and the shipped code show M1-M6 complete (including the
+  `wallfacer mcp` agent entry point and the SearXNG live-lab closure).
+
+### Added
+- **Mechanical documentation-language guard**
+  ([tests/test_documentation_language.py](tests/test_documentation_language.py)): fails
+  CI if a canonical document contains untranslated CJK text, if the `docs/zh/`
+  archive is emptied, or if a relative Markdown link does not resolve.
+- **Package-layer dependency DAG guard**
+  ([tests/test_architecture_guard.py](tests/test_architecture_guard.py)): freezes the
+  package-to-package import graph of `src/wallfacer/` as an explicit allowlist and
+  forbids the reverse dependencies that invert the layering documented in
+  [AGENTS.md](AGENTS.md) section 4 and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+### Fixed
+- **Broken documentation links** in [examples/juice-shop-lab/README.md](examples/juice-shop-lab/README.md):
+  two link targets pointed one directory level above the repository root and did not
+  resolve.
+
+
 ### Added
 - **Read-only Web progress dashboard & persistent run history**:
   - Added atomic, redacted `RunProgressTracker` and read-only run history loaders (`list_persisted_runs`, `load_persisted_run`, `load_persisted_run_sarif`, `runs_directory_signature`) in [`src/wallfacer/workspace/runs.py`](src/wallfacer/workspace/runs.py).
