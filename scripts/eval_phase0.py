@@ -22,6 +22,7 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,13 @@ from wallfacer.models import ConnectorMode, ControlLayer, DataSourceConfig, Node
 
 DEFAULT_CACHE_DIR = ".cache/owasp-benchmark"
 DEFAULT_BASELINE = "benchmarks/phase0/baseline.json"
+
+#: Minimum interpreter that can read the pinned corpus. The corpus contains PEP 701
+#: f-strings (nested same-type quotes), which are a SyntaxError before Python 3.12.
+MIN_PYTHON_FOR_CORPUS = (3, 12)
+
+#: Exit code used when the run cannot be compared to the baseline at all.
+EXIT_NOT_COMPARABLE = 3
 
 #: OWASP Benchmark category -> vulnerability class claimed by the deterministic auditor.
 CATEGORY_TO_VULN_TYPE: dict[str, str] = {
@@ -250,6 +258,7 @@ def run_static_audit(
         key = str(node.attributes.get("vuln_type", "UNKNOWN"))
         vuln_distribution[key] = vuln_distribution.get(key, 0) + 1
     unclassified = vuln_distribution.get("UNKNOWN", 0)
+    interpreter_unparsed, collector_unparsed = split_unparsed_files(collector.unparsed_files)
     facts = {
         "elapsed_sec": round(elapsed, 3),
         "node_count": len(nodes),
@@ -260,6 +269,10 @@ def run_static_audit(
         "endpoint_node_count": sum(1 for n in nodes if n.node_type == NodeType.CODE_ENDPOINT),
         "unparsed_file_count": len(collector.unparsed_files),
         "unparsed_file_examples": [name for name, _ in collector.unparsed_files[:5]],
+        "unparsed_interpreter_file_count": len(interpreter_unparsed),
+        "unparsed_collector_file_count": len(collector_unparsed),
+        "unparsed_interpreter_file_examples": interpreter_unparsed[:5],
+        "unparsed_collector_file_examples": collector_unparsed[:5],
         "vuln_type_distribution": dict(sorted(vuln_distribution.items())),
         "vocabulary_coverage": round(
             1.0 - (unclassified / len(sink_nodes)) if sink_nodes else 0.0, 4
@@ -391,6 +404,73 @@ def build_baseline(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def split_unparsed_files(
+    unparsed_files: Sequence[tuple[str, str]],
+) -> tuple[list[str], list[str]]:
+    """Split the files the collector could not parse by the cause of the failure.
+
+    The collector parses a file with ``ast.parse``, so a ``SyntaxError`` means
+    the running interpreter cannot read that file at all. Every other reason
+    (an unreadable file, a decoding error) is a defect of the analysis run
+    itself and must keep failing the ratchet.
+
+    Args:
+        unparsed_files: The ``(canonical_file, reason)`` pairs of the collector.
+
+    Returns:
+        The files the interpreter could not parse and the files the run failed
+        to analyse for any other reason.
+    """
+    interpreter: list[str] = []
+    collector: list[str] = []
+    for name, reason in unparsed_files:
+        if reason.startswith("SyntaxError"):
+            interpreter.append(name)
+        else:
+            collector.append(name)
+    return interpreter, collector
+
+
+def detect_incomparability(
+    report: dict[str, Any], baseline: dict[str, Any]
+) -> str | None:
+    """Return why this run cannot be compared to the baseline, if it cannot.
+
+    A run that leaves corpus files unparsed analysed a smaller corpus than the
+    baseline, so every count derived from it is smaller as well. Reporting that
+    as a regression blames the code under test for an interpreter that cannot
+    read the corpus. Only interpreter-level failures make a run incomparable; a
+    file the interpreter reads fine but the collector skipped is a real
+    regression and keeps failing the ratchet.
+
+    Args:
+        report: The report of the current run.
+        baseline: The baseline the run is compared against.
+
+    Returns:
+        A description of the incomparability, or ``None`` when the run can be
+        compared to the baseline.
+    """
+    runtime = report.get("runtime", {})
+    baseline_runtime = baseline.get("runtime", {})
+    unparsed = int(runtime.get("unparsed_file_count", 0))
+    baseline_unparsed = int(baseline_runtime.get("unparsed_file_count", 0))
+    if unparsed <= baseline_unparsed:
+        return None
+    interpreter_count = int(runtime.get("unparsed_interpreter_file_count", 0))
+    collector_count = int(runtime.get("unparsed_collector_file_count", 0))
+    if interpreter_count <= 0 or collector_count > 0:
+        return None
+    version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    required = f"{MIN_PYTHON_FOR_CORPUS[0]}.{MIN_PYTHON_FOR_CORPUS[1]}"
+    return (
+        f"{interpreter_count} corpus files could not be parsed by this interpreter "
+        f"(Python {version}) while the baseline analysed every file; the pinned "
+        f"corpus uses PEP 701 f-strings and needs Python >= {required}, so this run "
+        f"is not comparable to the baseline"
+    )
+
+
 def compare_to_baseline(report: dict[str, Any], baseline: dict[str, Any]) -> list[str]:
     """Return human-readable regression descriptions (empty when no regression)."""
     regressions: list[str] = []
@@ -475,6 +555,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
+    baseline_arg = args.baseline or (DEFAULT_BASELINE if args.fail_on_regression else None)
+    baseline: dict[str, Any] | None = None
+    incomparability: str | None = None
+    if baseline_arg:
+        baseline_path = Path(baseline_arg)
+        if not baseline_path.is_file():
+            print(f"Error: baseline not found: {baseline_path}", file=sys.stderr)
+            return 2
+        baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+        incomparability = detect_incomparability(report, baseline)
+    report["baseline_comparable"] = None if baseline is None else incomparability is None
+
     overall = report["metrics"]["overall"]
     runtime = report["runtime"]
     print("Phase 0 static audit — OWASP Benchmark")
@@ -531,13 +623,16 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(f"  baseline    : {baseline_path}")
 
-    baseline_arg = args.baseline or (DEFAULT_BASELINE if args.fail_on_regression else None)
-    if baseline_arg:
-        baseline_path = Path(baseline_arg)
-        if not baseline_path.is_file():
-            print(f"Error: baseline not found: {baseline_path}", file=sys.stderr)
-            return 2
-        baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+    if baseline is not None:
+        if incomparability is not None:
+            print(
+                "Phase 0 baseline comparison is not possible on this interpreter:",
+                file=sys.stderr,
+            )
+            print(f"  - {incomparability}", file=sys.stderr)
+            if args.fail_on_regression:
+                return EXIT_NOT_COMPARABLE
+            return 0
         regressions = compare_to_baseline(report, baseline)
         if regressions:
             print("Phase 0 regression detected:", file=sys.stderr)

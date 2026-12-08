@@ -141,6 +141,15 @@ and `CODE_ENDPOINT -[:CALLS]-> CODE_SINK` edges.
 > Python 3.10 / 3.11 the structural route/call-graph parser silently lost 38 % of the corpus.
 > The gate therefore runs on **3.12 only** in CI, and `unparsed_file_count` is part of the
 > baseline so a blind spot can never be silent again.
+>
+> A run on an older interpreter is **not comparable** to the baseline: it analysed a smaller
+> corpus, so every count derived from it is smaller as well. `scripts/eval_phase0.py` now
+> separates that case from a real regression by re-checking the cause of every unparsed file
+> (`SyntaxError` = the interpreter cannot read the file, anything else = a defect of the run):
+> an interpreter gap is reported as **"baseline comparison is not possible on this
+> interpreter"** with exit code **3**, while a genuine regression keeps exit code **1**.
+> `make phase0-eval` turns exit code 3 into an explicit `[phase0] SKIPPED` line instead of a
+> misleading failure; the ratchet itself stays enforced in CI on 3.12.
 
 ## P2. Deterministic Baseline (`Semgrep OSS 1.188.0`, `p/default`)
 

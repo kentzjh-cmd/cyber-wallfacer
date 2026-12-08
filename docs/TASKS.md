@@ -19,6 +19,7 @@
 | **M4 轻量化 Agent 入口闭环** | Sprint 4 | `v0.5.0` | [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) | `4 / 4` (`100%`) | `✅ Done` | `wallfacer gaps --json`（`wallfacer.gaps.v1`）+ `validate_workspace_manifest` + `wallfacer discover --dry-run` + 零依赖 `wallfacer mcp`（stdio JSON-RPC 2.0 + 负向证据/越权单测）+ `skills/wallfacer/SKILL.md` |
 | **P0 Phase 0 静态审查双块稳固** | Phase 0 Track | `v0.3.2` | [#18](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/18) | `8 / 10` (`80%`) | `🚧 In Progress` | OWASP Benchmark 度量基线 + 坐标/身份统一（L1）+ 解析失败可观测性 + 漏洞词表与 CWE 优先分类（L2）+ 分层属性写入与节点级证据（L4）+ LLM 块契约（L5）已落地；精确率与召回补齐（L3）、端到端验收（L6）待做 |
 | **Hardening 全仓 Review 批量加固** | Quality Track | `v0.4.0-rc1` | [#32](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/32) | `15 / 15` (`100%`) | `✅ Done` | Batch 1（PR [#33](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/33) `8935cf7`）与 Batch 2（PR [#34](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/34) `f213264`）已合入 `main`；Batch 3（Lab/Web/Sandbox/Parser/CLI `B3-1`–`B3-4`，PR [#35](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/35) `9c8b83f`）均已合入 `main` |
+| **M5 真实生产项目靶场闭环** | Sprint 5 | `v0.4.1` | — | `6 / 6` (`100%`) | `✅ Done` | 以**真实上游开源项目**（SearXNG，commit `4101794`）为靶标跑通完整白盒闭环：182 findings → 152 链 → 20 条带 source-to-sink 路径 → 实弹 SSRF 确认（服务端抓取仅内网可解析的 canary，CRS 入口 `200`）→ 5 条排序补救方案；过程中修复 4 项**通用**平台缺陷（目标 secret 注入 / 探针 secret 插值 / 闭环资格 / 报告可读性）。分支 `feat/searxng-lab-blue-team-loop`（待 PR 合入 `main`） |
 
 ---
 
@@ -55,6 +56,7 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 | **P0-3** | `✅ Done` | P0 | 基线入库 + 外包开源 SAST（Semgrep OSS `1.188.0`）+ CI 回归门禁 | P0-2 | `benchmarks/phase0/baseline.json`、`docs/BENCHMARK.md`、`.github/workflows/ci.yml`、`Makefile` | 基线：**P=0.4906 R=0.4298 F1=0.4581**（`777 CALLS` 边 / `400` 连通 sink）；CI 检出指标或连通率退化即失败 | PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19) + [#20](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/20) |
 | **P0-4** | `✅ Done` | P0 | L1 坐标与身份统一（`{repo_id}/{rel_path}` + 绝对 URI 归一化 + 严格匹配） | P0-2 | `src/wallfacer/paths.py`、`collectors/code.py`、`collectors/code_ts.py`、`agentcore/code_tools.py`、`tests/test_paths_coordinates.py` | 跨仓库同名文件不串扰；绝对路径 SARIF URI 正常绑定 `CALLS` 边；Phase 0 指标零退化 | PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19) + [#20](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/20) |
 | **P0-4b** | `✅ Done` | P0 | 解析失败可观测性（不再静默跳过无法解析的文件） | P0-4 | `collectors/code.py`、`scripts/eval_phase0.py` | `CodeCollector.unparsed_files` + 基线含 `unparsed_file_count`；CI 首次运行即靠此发现 3.10/3.11 盲区 | PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19) |
+| **P0-4c** | `✅ Done` | P1 | 基线可比性判定：把「解释器读不了语料」与「代码真实退化」分开 | P0-4b | `scripts/eval_phase0.py`、`Makefile`、`tests/test_phase0_eval.py` | 逐个复检未解析文件的成因：解释器 `SyntaxError` → 报「本次运行与基线不可比」并以退出码 **3** 结束；采集器自身缺陷 → 仍是退出码 **1** 的真实回归（棘轮不被削弱）；`make phase0-eval` 在旧解释器上输出 `[phase0] SKIPPED`，CI 仍在 3.12 强制棘轮 | 分支 `feat/searxng-lab-blue-team-loop`（待 PR 合入 `main`） |
 | **P0-5** | `✅ Done` | P0 | L2 词表与规则：`VulnType` 枚举 + CWE 优先映射 + 规则集版本化 | P0-4 | `src/wallfacer/vulns.py`、`src/wallfacer/models.py`、`collectors/code.py`、`agentcore/code_tools.py`、`tests/test_vuln_vocabulary.py` | `vuln_type` 100% 落在受控词表内；`CWE-95` / `CWE-1336` 不再退化为 rule_id 字符串；真实 Semgrep 规则集上 `rce`⊂`source` 误判已消除 | PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19) |
 | **P0-6** | `✅ Done` | P1 | L4 证据与写入语义：属性分层写入 + 节点级 evidence + FP 显式 `suppressed` + 快照指纹 | P0-5 | `graph/attributes.py`、`graph/__init__.py`、`graph/neo4j_store.py`、`agentcore/code_tools.py`、`workspace/manager.py`、`tests/test_graph_layered_attributes.py` | `source sync` 不再抹掉 Agent 复核结论；一个 sink 可同时展示多来源证据；被抑制的 sink 不再进入攻击链；快照指纹标记已消失的结论 | PR [#19](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/19) |
 | **P0-7** | `📋 Planned` | P1 | L3 精确率与召回补齐：外部 SAST 规则集增强（`PATH_TRAVERSAL`）+ LLM 污点/缓解研判 | P0-6 | `dev/sast/`、`deduction/code_audit.py` | in-scope 精确率 ≥ 0.6（当前 0.4906）且补齐 `PATH_TRAVERSAL` 召回；FP 显式标记 `suppressed` | —（按路线 A 暂挂支线，保留 CI 棘轮） |
@@ -171,6 +173,20 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 | **S4-3** | `✅ Done` | P0 | 零依赖 `wallfacer mcp`（stdio MCP Server）+ 越权负向测试 | S4-1 | `src/wallfacer/cli/mcp_server.py`、`tests/test_m4_agent_surface.py` | 暴露安全工具并强制复用 `enforce_verdict_evidence`，含无证据写 `CLOSED` 与路径越权被拦截负向单测 |
 | **S4-4** | `✅ Done` | P1 | `skills/wallfacer/SKILL.md` + 本仓 CI SARIF 接入 | S4-3 | `skills/wallfacer/SKILL.md` | 外部 Agent 端到端蓝队剧本就绪，支持 `wallfacer run --format sarif` 与 `wallfacer mcp` |
 
+### 4.3 M5 真实生产项目靶场闭环（SearXNG 靶场）
+
+> 目标：把**真实上游开源项目**接成验证靶标，确认白盒闭环（SAST → 五层图谱 → 演绎 → 实弹验证 → 补救方案）在生产级代码上成立，并借此发现平台的**通用**缺陷（不为靶场特例过拟合）。  
+> **不新增靶场模板**（遵守 §6「靶场模板不新增」冻结边界）：走「项目自带 `environment.yaml` + 既有模板 overrides」。  
+> 分支：`feat/searxng-lab-blue-team-loop`（已推送，未合入 `main`）。
+
+| ID | 状态 | 优先级 | 任务 | 目标文件 | 验收标准 / 交付记录 |
+| --- | --- | --- | --- | --- | --- |
+| **M5-1** | `✅ Done` | P0 | SearXNG 靶场落地（五层来源 + 独立 CRS 入口 + 运行态 Trivy 基线） | `examples/searxng-lab/` | 真实上游项目 commit `4101794`；SAST **182 findings** → **152 链** → **20 条带 source-to-sink 路径**；五层全部 synced（2 557 节点 / 2 931 边） |
+| **M5-2** | `✅ Done` | P0 | 实弹 SSRF 验证（`/image` 图片代理，CWE-918） | `examples/searxng-lab/probes/searxng-crs.probes.json` | 服务端抓取**仅内网可解析**的 TLS canary（宿主直连 `000`）→ 证明是服务端代请求；CRS 入口 `200` → `initial_access` / `waf_bypass` 双 **bypassed**；对照：不签名 `400`、`http://` 明文地址 `400` |
+| **M5-3** | `✅ Done` | P0 | 通用能力：目标运行时 secret 注入 + 探针 secret 插值 | `src/wallfacer/lab/{template,target,render}.py`、`src/wallfacer/sandbox/{live,factory}.py` | `runtime.secret_env` → `0600` env 文件 → `docker run --env-file`（secret 不进 argv/日志）；探针 `${VAR}` 未解析即硬错误，解析值在证据中脱敏；`tests/test_secret_injection.py` 10 例 |
+| **M5-4** | `✅ Done` | P0 | 通用能力：闭环资格 + 报告可读性 | `src/wallfacer/service/pipeline.py`、`src/wallfacer/cli/render.py` | `sandbox_confirmed` 链即使整体 `MITIGATED` 也产出补救方案；爆炸半径封顶；无路由可达的链标记 `candidate: no route reaches the sink` 并新增 `Chains With A Source-to-Sink Path`；**引擎链条语义不变**，Phase-0 基线不受影响 |
+| **M5-5** | `✅ Done` | P1 | 通用 SAST 规则 + 共享脚本提升 | `dev/sast/lab.rules.yaml`、`dev/sast/run-semgrep.sh`、`scripts/make-trivy-fixture.py` | 4 条引擎无关规则（CWE-918 taint / CWE-89 / CWE-78 / CWE-79）+ `SEMGREP_EXTRA_CONFIGS`；Trivy 夹具脚本提升到仓库根供两个靶场共用 |
+| **M5-6** | `✅ Done` | P0 | Phase-0 基线可比性判定（解释器缺口 ≠ 回归） | `scripts/eval_phase0.py`、`Makefile` | 逐个复检未解析文件成因：解释器 `SyntaxError` → 退出码 **3** + 明确提示；采集器缺陷 → 仍是退出码 **1** 的真实回归；`make phase0-eval` 输出 `[phase0] SKIPPED` |
 ---
 
 ## 5. 已完成归档（Sprint 1 / M1 — Issue `#8`）

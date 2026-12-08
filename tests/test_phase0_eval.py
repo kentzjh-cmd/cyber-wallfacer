@@ -115,5 +115,67 @@ class Phase0RatchetTests(unittest.TestCase):
         self.assertTrue(any("linked_sink_count" in item for item in regressions))
 
 
+class Phase0ComparabilityTests(unittest.TestCase):
+    """Verify an unparsable corpus is reported as incomparable, not as a regression."""
+
+    def test_split_unparsed_files_separates_interpreter_from_collector(self) -> None:
+        interpreter, collector = eval_phase0.split_unparsed_files(
+            [
+                ("testcode/A.py", "SyntaxError: invalid syntax"),
+                ("testcode/B.py", "Unreadable: [Errno 2] No such file or directory"),
+            ]
+        )
+        self.assertEqual(interpreter, ["testcode/A.py"])
+        self.assertEqual(collector, ["testcode/B.py"])
+
+    def _baseline(self) -> dict[str, Any]:
+        return {"runtime": {"unparsed_file_count": 0}}
+
+    def test_interpreter_gap_is_not_comparable(self) -> None:
+        report = {
+            "runtime": {
+                "unparsed_file_count": 470,
+                "unparsed_interpreter_file_count": 470,
+                "unparsed_collector_file_count": 0,
+            }
+        }
+        message = eval_phase0.detect_incomparability(report, self._baseline())
+        self.assertIsNotNone(message)
+        assert message is not None
+        self.assertIn("not comparable", message)
+        self.assertIn("3.12", message)
+
+    def test_collector_defect_stays_a_regression(self) -> None:
+        report = {
+            "runtime": {
+                "unparsed_file_count": 3,
+                "unparsed_interpreter_file_count": 2,
+                "unparsed_collector_file_count": 1,
+            }
+        }
+        self.assertIsNone(eval_phase0.detect_incomparability(report, self._baseline()))
+
+    def test_comparable_run_is_not_flagged(self) -> None:
+        report = {
+            "runtime": {
+                "unparsed_file_count": 0,
+                "unparsed_interpreter_file_count": 0,
+                "unparsed_collector_file_count": 0,
+            }
+        }
+        self.assertIsNone(eval_phase0.detect_incomparability(report, self._baseline()))
+
+    def test_baseline_with_unparsed_files_stays_comparable(self) -> None:
+        baseline = {"runtime": {"unparsed_file_count": 470}}
+        report = {
+            "runtime": {
+                "unparsed_file_count": 470,
+                "unparsed_interpreter_file_count": 470,
+                "unparsed_collector_file_count": 0,
+            }
+        }
+        self.assertIsNone(eval_phase0.detect_incomparability(report, baseline))
+
+
 if __name__ == "__main__":
     unittest.main()
