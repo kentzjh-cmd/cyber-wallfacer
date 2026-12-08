@@ -1726,17 +1726,47 @@ class LiveHttpSandbox:
         derived from the graph relation ``DEPLOYED_ON -> MONITORED_BY`` instead
         of from the blast radius, which may list unrelated agents and would
         attribute another workload's telemetry to this chain (or none at all).
+
+        Candidate nodes are checked closest-to-sink first: ``target_node_id``,
+        ``anchor_node_id``, then ``path_node_ids`` in reverse order (so a
+        workload binding attached to the endpoint or service node is still
+        honoured).
         """
         project_id = chain.project_id
-        for anchor_id in (chain.target_node_id, chain.anchor_node_id):
-            if not anchor_id:
-                continue
-            for edge in self._store.outgoing(anchor_id, project_id=project_id):
-                if edge.relation != RelationType.DEPLOYED_ON:
-                    continue
-                for monitor_edge in self._store.outgoing(edge.target_id, project_id=project_id):
-                    if monitor_edge.relation != RelationType.MONITORED_BY:
-                        continue
+        seen_candidates: set[str] = set()
+        candidates: list[str] = []
+        for candidate_id in (
+            chain.target_node_id,
+            chain.anchor_node_id,
+            *reversed(chain.path_node_ids),
+        ):
+            if candidate_id and candidate_id not in seen_candidates:
+                seen_candidates.add(candidate_id)
+                candidates.append(candidate_id)
+
+        for anchor_id in candidates:
+            deploy_edges = sorted(
+                (
+                    edge
+                    for edge in self._store.outgoing(anchor_id, project_id=project_id)
+                    if edge.relation == RelationType.DEPLOYED_ON
+                ),
+                key=lambda item: item.confidence,
+                reverse=True,
+            )
+            for edge in deploy_edges:
+                monitor_edges = sorted(
+                    (
+                        monitor_edge
+                        for monitor_edge in self._store.outgoing(
+                            edge.target_id, project_id=project_id
+                        )
+                        if monitor_edge.relation == RelationType.MONITORED_BY
+                    ),
+                    key=lambda item: item.confidence,
+                    reverse=True,
+                )
+                for monitor_edge in monitor_edges:
                     node = self._store.get_node(monitor_edge.target_id, project_id=project_id)
                     if node is None or node.node_type != NodeType.EDR_AGENT:
                         continue

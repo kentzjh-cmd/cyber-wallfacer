@@ -63,22 +63,46 @@ def _resolve_secret_environment(workspace: WorkspaceConfig) -> dict[str, str]:
     return merged
 
 
+def _coerce_bool(value: object, *, default: bool = False) -> bool:
+    """Parse boolean configuration values without treating ``"false"`` as True."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"1", "true", "yes", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "off", ""}:
+            return False
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return default
+
+
 def _edr_source_options(workspace: WorkspaceConfig) -> dict[str, object]:
     """Return the options of the workspace's EDR layer source.
 
     The EDR layer owns its runtime alert store, so the endpoint that serves
     runtime alerts is declared next to the other EDR source options instead
-    of being hidden in the verification section.
+    of being hidden in the verification section. When multiple EDR sources are
+    configured (for example an offline snapshot plus an online alert store),
+    prefer the first source that declares ``indexer_url`` / ``edr_indexer_url``.
     """
+    fallback: dict[str, object] = {}
     for source in getattr(workspace, "sources", None) or []:
         layer = getattr(source, "layer", None)
         layer_value = str(getattr(layer, "value", layer) or "").strip().lower()
         if layer_value != ControlLayer.EDR.value:
             continue
         options = getattr(source, "options", None) or {}
-        if isinstance(options, dict):
-            return {str(key): value for key, value in options.items()}
-    return {}
+        if not isinstance(options, dict):
+            continue
+        normalized = {str(key): value for key, value in options.items()}
+        if str(normalized.get("indexer_url") or normalized.get("edr_indexer_url") or "").strip():
+            return normalized
+        if not fallback and normalized:
+            fallback = normalized
+    return fallback
 
 
 def _build_edr_observer(
@@ -124,9 +148,10 @@ def _build_edr_observer(
         or env_local.get(password_env_key)
         or ""
     )
-    verify_tls = bool(
-        options.get("edr_verify_tls", source_options.get("indexer_verify_tls", False))
+    raw_verify_tls = options.get(
+        "edr_verify_tls", source_options.get("indexer_verify_tls", False)
     )
+    verify_tls = _coerce_bool(raw_verify_tls, default=False)
     return WazuhIndexerClient(
         base_url=indexer_url,
         username=username,
