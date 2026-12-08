@@ -122,6 +122,7 @@ _ALLOWED_EAGER_EDGES = frozenset(
         ("cli", "service"),
         ("cli", "web"),
         ("cli", "workspace"),
+        ("closure", "agentcore"),
         ("closure", "models"),
         ("closure", "sandbox"),
         ("closure", "vulns"),
@@ -205,6 +206,7 @@ _ALLOWED_DEFERRED_EDGES = frozenset(
 #   on the deduction engine, the closure planner or any UX layer.
 # * `agentcore` is the lightweight kernel - it must not depend on the
 #   orchestrating `service`/`cli`/`web` layers or on `workspace`.
+#   Depending *on* `agentcore` is normal and expected (for redaction).
 # * `closure` ranks remediations and must not depend on the deduction engine
 #   or on any UX layer.
 # * `lab` builds verification environments and must not depend on the
