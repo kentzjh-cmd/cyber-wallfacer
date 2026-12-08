@@ -11,12 +11,9 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.collectors import CollectorHealth
-from wallfacer.collectors.code_ts import (
-    ExpressRoute,
-    HandlerFunction,
-    collect_express_endpoints,
-    extract_express_routes,
-    extract_handler_functions,
+from wallfacer.collectors.code_extractors import (
+    LanguageEndpointExtractor,
+    default_language_extractors,
 )
 from wallfacer.models import (
     ConnectorMode,
@@ -453,15 +450,15 @@ class CodeCollector:
                     )
                     sinks.append((sink_node, uri, line))
 
-        # TypeScript/Express targets: extract HTTP routes and bind the sinks of their handlers
-        ts_nodes, ts_edges = self._collect_express_endpoints(
+        # Non-Python targets (TypeScript/Express, Go, Java/Spring): extract HTTP routes and bind sinks
+        lang_nodes, lang_edges = self._collect_language_endpoints(
             config,
             sinks,
             default_service,
             project_id,
         )
-        nodes.extend(ts_nodes)
-        edges.extend(ts_edges)
+        nodes.extend(lang_nodes)
+        edges.extend(lang_edges)
 
         # Parse all Python files: routes, function index, imports, and router auth guards
         py_files = self._discover_python_files(config)
@@ -834,8 +831,12 @@ class CodeCollector:
         return results
 
 
-    def _discover_typescript_files(self, config: DataSourceConfig) -> list[tuple[Path, str]]:
-        """Discover TypeScript/JavaScript sources of the analysed repositories."""
+    def _discover_source_files(
+        self,
+        config: DataSourceConfig,
+        suffixes: tuple[str, ...],
+    ) -> list[tuple[Path, str]]:
+        """Discover source files matching ``suffixes`` across configured repositories."""
         search_roots: list[Path] = [Path(p) for p in config.options.get("repo_paths", [])]
         if config.location:
             loc = Path(config.location)
@@ -846,15 +847,16 @@ class CodeCollector:
         for root in search_roots:
             if not root.exists():
                 continue
-            if root.is_file() and root.suffix in (".ts", ".js"):
+            if root.is_file() and root.suffix in suffixes:
                 resolved = root.resolve()
                 if resolved not in seen:
                     seen.add(resolved)
                     results.append((resolved, root.name))
             elif root.is_dir():
-                for src_file in sorted(
-                    list(root.rglob("*.ts")) + list(root.rglob("*.js")),
-                ):
+                matched: list[Path] = []
+                for suffix in suffixes:
+                    matched.extend(root.rglob(f"*{suffix}"))
+                for src_file in sorted(matched):
                     rel_parts = src_file.relative_to(root).parts
                     if _is_excluded_rel_path(rel_parts):
                         continue
@@ -865,34 +867,37 @@ class CodeCollector:
                         results.append((resolved, canonical_path(root.name, rel)))
         return results
 
-    def _collect_express_endpoints(
+    def _collect_language_endpoints(
         self,
         config: DataSourceConfig,
         sinks: list[tuple[SecurityNode, str, int]],
         service: str,
         project_id: str,
+        extractors: Sequence[LanguageEndpointExtractor] | None = None,
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
-        """Extract Express/TypeScript routes and bind the sinks of their handlers."""
-        routes: list[ExpressRoute] = []
-        handlers: list[HandlerFunction] = []
-        source_texts: dict[str, str] = {}
-        for src_file, rel_label in self._discover_typescript_files(config):
-            try:
-                text = src_file.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
+        """Dispatch non-Python endpoint extraction across registered language extractors."""
+        all_nodes: list[SecurityNode] = []
+        all_edges: list[SecurityEdge] = []
+        for extractor in extractors or default_language_extractors():
+            files = self._discover_source_files(config, extractor.file_suffixes)
+            if not files:
                 continue
-            source_texts[rel_label] = text
-            routes.extend(extract_express_routes(text, rel_label))
-            handlers.extend(extract_handler_functions(text, rel_label))
-        if not routes:
-            return [], []
-        return collect_express_endpoints(
-            routes,
-            handlers,
-            sinks,
-            service=service,
-            project_id=project_id,
-            source_texts=source_texts,
-        )
+            source_texts: dict[str, str] = {}
+            for src_file, rel_label in files:
+                try:
+                    source_texts[rel_label] = src_file.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    continue
+            if not source_texts:
+                continue
+            lang_nodes, lang_edges = extractor.extract(
+                source_texts,
+                sinks,
+                service=service,
+                project_id=project_id,
+            )
+            all_nodes.extend(lang_nodes)
+            all_edges.extend(lang_edges)
+        return all_nodes, all_edges
 
 __all__ = ["CodeCollector"]
