@@ -247,3 +247,56 @@ PYTHONPATH=src python3 scripts/eval_phase0.py \
   --cache-dir .cache/owasp-benchmark \
   --write-baseline benchmarks/phase0/baseline.json
 ```
+
+---
+
+# Live Lab Closure Metrics (`searxng-lab`, Real Upstream Target)
+
+> Full report with evidence tables and reproduction commands: [`docs/SEARXNG_LAB_REPORT.md`](SEARXNG_LAB_REPORT.md)  
+> Target: SearXNG (real upstream project), commit `41017942909eb759cf3f0ed820d7b8001582ef0a`  
+> Workspace: [`examples/searxng-lab/`](../examples/searxng-lab/)
+
+## L1. Purpose
+
+`wallfacer-core-eval-v1` measures the **engine** on synthetic cases; the Phase 0 ratchet measures the **static auditor** on a real corpus. Neither proves the full white-box loop on a production project. This section records the measured numbers of that loop on a real upstream target, so the platform claim stays tied to observed data instead of architecture diagrams.
+
+## L2. Measured Numbers
+
+| Stage | Metric | Value |
+| --- | --- | --- |
+| SAST | Findings (Semgrep 1.188.0, `p/default` + 4 platform rules) | **182** |
+| SAST | Corpus size | 3.06 MB SARIF (`sources/code/semgrep.sarif.json`) |
+| Sync | Nodes / edges / synced layers | **2 557 / 2 931 / 5 of 5** |
+| Alignment | Cross-layer edges (`a.layer <> b.layer`) | **528** |
+| Alignment | Unaligned nodes | **0** |
+| Deduction | Kill chains | **152** |
+| Deduction | Chains with a source-to-sink path | **20** |
+| Deduction | Chains marked `candidate: no route reaches the sink` | 132 |
+| Verification | Verified chain | `searxng-lab:sink:0ebe529a95adf6c7:ssrf:1` (CWE-918) |
+| Verification | `verification_level` | **sandbox_confirmed** (live containers + live CRS) |
+| Verification | Gates bypassed | `initial_access`, `waf_bypass` |
+| Verification | Gates blocked | `edr_evasion`, `perimeter_exposure` |
+| Closure | Ranked remediations across 5 layers | **5** |
+| Baseline | Runtime Trivy CVE | **2 248** (CRITICAL 30 / HIGH 378 / MEDIUM 1 060 / LOW 779) |
+
+## L3. Live Replay Controls
+
+The SSRF verdict rests on a replay plus controls, not on a single 200 response:
+
+| Variant | Response | Meaning |
+| --- | --- | --- |
+| WAF entry, signed, `https` target | **200** + `<svg` body | WAF did **not** block; server-side fetch happened |
+| Direct target, signed, `https` target | **200** + `<svg` body (98 B) | Identical to the WAF path -> the gap is the WAF, not the app |
+| Unsigned request | **400** | The HMAC gate is effective (probe validity control) |
+| Plaintext `http://` target | **400** (`Protocol "http" is disabled`) | The outbound scheme allow-list is effective |
+| Host-side fetch of the internal canary | **000** | The canary is reachable **only inside the container network**, so the 200 body can only come from the server |
+
+## L4. Regression Gate Status at Merge Time
+
+| Gate | Result |
+| --- | --- |
+| `wallfacer-core-eval-v1` | **20 / 20 (100%)**, all deltas `0.0` |
+| Phase 0 static audit (Python 3.12, baseline interpreter) | **no regression** — P=0.4906 R=0.4298 F1=0.4581 (TP=52 FP=54 FN=69) |
+| Phase 0 static audit (Python 3.10, older interpreter) | `[phase0] SKIPPED` (exit 0) — the pinned corpus needs PEP 701 f-strings (>= 3.12); an interpreter gap is **not** a regression, a collector defect still is |
+| Unit tests / coverage | **467 OK** / **88.88%** (>= 85% ratchet) |
+| `make check` | **exit 0** |

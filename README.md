@@ -163,6 +163,7 @@ PYTHONPATH=src python3 -m wallfacer.cli lab down   --workspace <project>
 * [迭代规划（ITERATION_PLAN）](docs/ITERATION_PLAN.md) — 战略收口原则、实测指标对比、M1~M4 阶段规划与冻结边界
 * [执行任务看板（TASKS）](docs/TASKS.md) — 按里程碑/冲刺组织的实时任务表、依赖关系、验收标准与交付记录
 * [量化评测基线（BENCHMARK）](docs/BENCHMARK.md) — `wallfacer-core-eval-v1` 20 用例回归基准与复现命令
+* [SearXNG 靶场闭环验证报告（SEARXNG_LAB_REPORT）](docs/SEARXNG_LAB_REPORT.md) — 真实上游项目上的五层采集 → 演绎 → 实弹回放 → 补救方案全量实测数据
 * [Phase 1 输入契约规范（INPUT_SPEC）](docs/INPUT_SPEC.md) — 面向 Agent / LLM 的 `wallfacer.yaml`、5 层数据源字段级 Schema 与跨层对齐连接键速查
 * [产品需求文档（PRD）](docs/PRD.md) — 项目空间体验、本地 Web 工作台与 CLI 契约、5 类数据源规范、Hero Benchmark 与 M0~M4 里程碑
 * [系统架构设计（ARCHITECTURE）](docs/ARCHITECTURE.md) — 5 层架构、Kill Chain P1→P2→P3 流程图、Neo4j Schema、ARTEX 风格 `agentcore` 与双容器隔离沙箱
