@@ -52,6 +52,7 @@ from wallfacer.models import (
     NodeType,
     ObservationOutcome,
     ProofOfClosureResult,
+    RelationType,
     RemediationOption,
     SandboxReplayResult,
     SandboxTier,
@@ -1717,8 +1718,39 @@ class LiveHttpSandbox:
             return self.SUPPORTED_STAGES | {KillChainStage.EDR_EVASION}
         return self.SUPPORTED_STAGES
 
+    def _resolve_workload_edr_agent(self, chain: AttackChain) -> tuple[str, str] | None:
+        """Resolve the EDR agent that monitors the workload hosting the chain sink.
+
+        A runtime alert store usually serves several agents (other projects,
+        other workloads on the same host), so the monitoring agent must be
+        derived from the graph relation ``DEPLOYED_ON -> MONITORED_BY`` instead
+        of from the blast radius, which may list unrelated agents and would
+        attribute another workload's telemetry to this chain (or none at all).
+        """
+        project_id = chain.project_id
+        for anchor_id in (chain.target_node_id, chain.anchor_node_id):
+            if not anchor_id:
+                continue
+            for edge in self._store.outgoing(anchor_id, project_id=project_id):
+                if edge.relation != RelationType.DEPLOYED_ON:
+                    continue
+                for monitor_edge in self._store.outgoing(edge.target_id, project_id=project_id):
+                    if monitor_edge.relation != RelationType.MONITORED_BY:
+                        continue
+                    node = self._store.get_node(monitor_edge.target_id, project_id=project_id)
+                    if node is None or node.node_type != NodeType.EDR_AGENT:
+                        continue
+                    agent_id = str(node.attributes.get("agent_id") or node.node_id)
+                    host = str(node.attributes.get("host") or node.name or "")
+                    if agent_id:
+                        return agent_id, host
+        return None
+
     def _resolve_edr_target(self, chain: AttackChain) -> tuple[str, str]:
-        """Resolve ``(agent_id, host)`` from the chain's blast radius nodes."""
+        """Resolve ``(agent_id, host)`` for the runtime EDR observation."""
+        scoped = self._resolve_workload_edr_agent(chain)
+        if scoped is not None:
+            return scoped
         agent_id = ""
         host = ""
         for node_id in chain.blast_radius_node_ids:

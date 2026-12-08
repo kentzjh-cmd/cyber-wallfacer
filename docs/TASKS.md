@@ -19,6 +19,7 @@
 | **M4 轻量化 Agent 入口闭环** | Sprint 4 | `v0.5.0` | [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) | `4 / 4` (`100%`) | `✅ Done` | `wallfacer gaps --json`（`wallfacer.gaps.v1`）+ `validate_workspace_manifest` + `wallfacer discover --dry-run` + 零依赖 `wallfacer mcp`（stdio JSON-RPC 2.0 + 负向证据/越权单测）+ `skills/wallfacer/SKILL.md` |
 | **P0 Phase 0 静态审查双块稳固** | Phase 0 Track | `v0.3.2` | [#18](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/18) | `8 / 10` (`80%`) | `🚧 In Progress` | OWASP Benchmark 度量基线 + 坐标/身份统一（L1）+ 解析失败可观测性 + 漏洞词表与 CWE 优先分类（L2）+ 分层属性写入与节点级证据（L4）+ LLM 块契约（L5）已落地；精确率与召回补齐（L3）、端到端验收（L6）待做 |
 | **Hardening 全仓 Review 批量加固** | Quality Track | `v0.4.0-rc1` | [#32](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/32) | `15 / 15` (`100%`) | `✅ Done` | Batch 1（PR [#33](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/33) `8935cf7`）与 Batch 2（PR [#34](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/34) `f213264`）已合入 `main`；Batch 3（Lab/Web/Sandbox/Parser/CLI `B3-1`–`B3-4`，PR [#35](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/35) `9c8b83f`）均已合入 `main` |
+| **M6 运行时 EDR 证据闭环** | Sprint 6 | `v0.4.1` | — | `3 / 3` (`100%`) | `✅ Done` | 把 EDR 判定从**快照级**升级为**运行时证据**：告警存储由 EDR 层来源声明（`indexer_url`）、凭证只认环境变量名；告警查询按图谱 `DEPLOYED_ON → MONITORED_BY` 精确归属到**监控该靶机工作负载**的智能体。实测在 SearXNG 靶场**推翻**了快照结论（`policy_mode=block` → 运行时 `edr_silent_observed`，门控翻转为 bypassed，链条 `broken_stage` 前移，补救方案 +1 条 EDR 加固） |
 | **M5 真实生产项目靶场闭环** | Sprint 5 | `v0.4.1` | — | `6 / 6` (`100%`) | `✅ Done` | 以**真实上游开源项目**（SearXNG，commit `4101794`）为靶标跑通完整白盒闭环：182 findings → 152 链 → 20 条带 source-to-sink 路径 → 实弹 SSRF 确认（服务端抓取仅内网可解析的 canary，CRS 入口 `200`）→ 5 条排序补救方案；过程中修复 4 项**通用**平台缺陷（目标 secret 注入 / 探针 secret 插值 / 闭环资格 / 报告可读性）。PR [#43](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/43) 已合入 `main`（merge commit `9c2fb6d`）；完整验证数据见 [docs/SEARXNG_LAB_REPORT.md](SEARXNG_LAB_REPORT.md)（归档 PR [#44](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/44)） |
 
 ---
@@ -187,7 +188,17 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 | **M5-4** | `✅ Done` | P0 | 通用能力：闭环资格 + 报告可读性 | `src/wallfacer/service/pipeline.py`、`src/wallfacer/cli/render.py` | `sandbox_confirmed` 链即使整体 `MITIGATED` 也产出补救方案；爆炸半径封顶；无路由可达的链标记 `candidate: no route reaches the sink` 并新增 `Chains With A Source-to-Sink Path`；**引擎链条语义不变**，Phase-0 基线不受影响 |
 | **M5-5** | `✅ Done` | P1 | 通用 SAST 规则 + 共享脚本提升 | `dev/sast/lab.rules.yaml`、`dev/sast/run-semgrep.sh`、`scripts/make-trivy-fixture.py` | 4 条引擎无关规则（CWE-918 taint / CWE-89 / CWE-78 / CWE-79）+ `SEMGREP_EXTRA_CONFIGS`；Trivy 夹具脚本提升到仓库根供两个靶场共用 |
 | **M5-6** | `✅ Done` | P0 | Phase-0 基线可比性判定（解释器缺口 ≠ 回归） | `scripts/eval_phase0.py`、`Makefile` | 逐个复检未解析文件成因：解释器 `SyntaxError` → 退出码 **3** + 明确提示；采集器缺陷 → 仍是退出码 **1** 的真实回归；`make phase0-eval` 输出 `[phase0] SKIPPED` |
-| **M5-7** | `✅ Done` | P1 | 验证报告归档（实弹证据 + 对照矩阵 + 门禁回归数据，PR [#44](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/44)） | `docs/SEARXNG_LAB_REPORT.md` | 五层采集（2 557 节点 / 2 931 边 / **528 跨层边**）、152 链（20 条带路径）、SSRF 实弹回放三段证据 + **5 组对照**（WAF `200` / 不签名 `400` / 明文 `http` `400` / 宿主直连 canary `000`）、5 条排序补救方案、门禁回归（467 单测 / 88.88% 覆盖 / eval 20-20 / Phase-0 3.12 `no regression`）全量入档 |
+| **M5-7** | `✅ Done` | P1 | 验证报告归档（实弹证据 + 对照矩阵 + 门禁回归数据，PR [#44](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/44)） | `docs/SEARXNG_LAB_REPORT.md` |
+
+### 4.4 M6 运行时 EDR 证据闭环（快照 ≠ 运行时）
+
+> 目标：M5 的实弹闭环暴露出 `edr_evasion` 门控只有**姿态快照**证据（`policy_mode=block`），无法回答「这次活动到底有没有被 EDR 看见」。M6 把运行时告警观测接进闭环，并修正告警归属。
+
+| ID | 状态 | 优先级 | 任务 | 目标文件 | 验收标准 / 交付记录 |
+| --- | --- | --- | --- | --- | --- |
+| **M6-1** | `✅ Done` | P0 | 运行时 EDR 观测接线（**通用**） | `src/wallfacer/sandbox/factory.py` | 告警存储地址由 **EDR 层来源**声明（`sources[].options.indexer_url` / `indexer_username`），`verification.options.edr_indexer_url` 仍可覆盖；凭证只认环境变量名（`WAZUH_INDEXER_USER` / `WAZUH_INDEXER_PASSWORD`，可用 `edr_indexer_password_env` 改名），**manifest 内不出现明文** |
+| **M6-2** | `✅ Done` | P0 | 告警归属精确化（**通用**） | `src/wallfacer/sandbox/live.py` | 告警查询按图谱关系 `DEPLOYED_ON → MONITORED_BY` 解析**监控该链条靶机工作负载**的 EDR 智能体；无该关系时才回退爆炸半径扫描。实测同一告警库内存在 5 个智能体（`000/001/002/004/005`），旧逻辑会张冠李戴 |
+| **M6-3** | `✅ Done` | P0 | SearXNG 实测复核 + 文档同步 | `examples/searxng-lab/`、`docs/SEARXNG_LAB_REPORT.md` §4.4 | 探针窗口内 `wazuh-agent-005` **0 条告警** → `edr_silent_observed` → `gate-p1-edr` 由 blocked 翻转为 **bypassed**（`sandbox_confirmed`）；链条 `broken_stage` 由 `edr_evasion` 前移到 `perimeter_exposure`；补救方案由 5 条增至 **6 条**（新增 `edr_policy_harden`）；单测 `tests/test_edr_runtime_attribution.py` 4 例，`make check` 全绿（471 单测 / 88.94%） | 五层采集（2 557 节点 / 2 931 边 / **528 跨层边**）、152 链（20 条带路径）、SSRF 实弹回放三段证据 + **5 组对照**（WAF `200` / 不签名 `400` / 明文 `http` `400` / 宿主直连 canary `000`）、5 条排序补救方案、门禁回归（467 单测 / 88.88% 覆盖 / eval 20-20 / Phase-0 3.12 `no regression`）全量入档 |
 ---
 
 ## 5. 已完成归档（Sprint 1 / M1 — Issue `#8`）

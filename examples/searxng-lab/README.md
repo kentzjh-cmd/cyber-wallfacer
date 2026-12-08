@@ -15,6 +15,7 @@ SAST 在它上面产出 182 条 finding，其中只有 20 条存在「路由 →
 | 直连靶标 | `http://127.0.0.1:18081` | SearXNG 容器（内网 8888） |
 | 内网 canary | `https://wallfacer-searxng:8443/canary.svg` | 只在容器网络内可解析的自签 TLS 资源 |
 | EDR | `https://127.0.0.1:55000` | Wazuh manager，智能体 `wallfacer-searxng.lab.local` |
+| EDR 运行时告警库 | `https://127.0.0.1:9200` | Wazuh Indexer（只读 `_search`），实弹验证时在探针窗口内查询 |
 | 图谱 | `bolt://127.0.0.1:7688` | Neo4j 5.26.2 |
 
 ```
@@ -53,7 +54,16 @@ lab-shared (172.21.0.0/16)
 | **不签名**（`h` 缺失/错误） | `400` | HMAC 门控有效 |
 | 签名正确但 `http://` 明文地址 | `400`（日志 `Protocol "http" is disabled`） | 上游 `outgoing.enable_http=false` 只允许 https 出站 |
 
-### 3. SAST 噪声与真实攻击面的分离
+### 3. EDR 快照结论被运行时证据推翻
+
+- 静态阶段 `gate-p1-edr` 依据 Wazuh 快照（智能体 005 `online`、策略 `block`）判为 **blocked**；
+- 实弹阶段平台在探针窗口内**只读**查询 Wazuh Indexer（`wazuh-alerts-*`），智能体由图谱关系 `DEPLOYED_ON → MONITORED_BY` 精确解析为 `wazuh-agent-005`（该库同时服务另外 4 个智能体，按「爆炸半径第一个」归属会张冠李戴）；
+- 该智能体库内有 **921 条**历史告警（证明观测链路真实可用），但**探针窗口内 0 条** → 证据 `edr_silent_observed`；
+- 门控由 **blocked 翻转为 bypassed**（`sandbox_confirmed`），链条 `broken_stage` 由 `edr_evasion` 前移到 `perimeter_exposure`，补救方案新增 `edr_policy_harden`。
+
+> 结论边界：这证明的是**该活动类别未被 EDR 覆盖**，不是 Wazuh 配置错误。
+
+### 4. SAST 噪声与真实攻击面的分离
 
 - 182 findings → 152 条 Kill Chain，其中 **20 条带 source-to-sink 路径**，132 条是「没有任何路由可达的 sink」；
 - 平台保持 Phase-0 基准语义不变（orphan sink 仍然产出链条），但在报告层把后者标记为 `candidate: no route reaches the sink`，
@@ -89,7 +99,8 @@ examples/searxng-lab/scripts/make-baseline.sh
 - `environment.yaml` 只写变量名：`runtime.secret_env: {SEARXNG_SECRET: SEARXNG_SECRET}`；
 - 平台把值解析后写进 `0600` 的 env 文件并用 `docker run --env-file` 注入——**secret 不进入 argv、不进入日志**；
 - 探针文件里写 `${SEARXNG_IMAGE_PROBE_HMAC}`，运行时从 `.env.local` 解析，解析出的值在证据里被脱敏；
-- `.env.local` 不入库（`.gitignore` 的 `.env.*`），`.env.example` 只列变量名。
+- `.env.local` 不入库（`.gitignore` 的 `.env.*`），`.env.example` 只列变量名；
+- Wazuh Indexer 的只读凭据（`WAZUH_INDEXER_USER` / `WAZUH_INDEXER_PASSWORD`）同样只进 `.env.local`，manifest 里只写告警库地址（`indexer_url`）。
 
 ## 目录
 
