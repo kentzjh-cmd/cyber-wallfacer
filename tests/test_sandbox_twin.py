@@ -326,6 +326,298 @@ class TwinSandboxBehaviorTests(unittest.TestCase):
                     if isinstance(sb, TwinSandbox):
                         sb.close()
 
+    def test_twin_sandbox_requires_contract_or_profile(self) -> None:
+        with self.assertRaises(ValueError):
+            TwinSandbox(SecurityGraph(), project_id="demo")
+
+    def test_twin_http_server_carriers_rewrites_methods_and_errors(self) -> None:
+        import urllib.error
+        import urllib.request
+
+        contract = validate_twin_contract(
+            {
+                "contract_id": "carrier-coverage",
+                "rewrites": [
+                    {"kind": "regex", "pattern": r"^/v1/(.*)$", "replacement": r"/api/\1"}
+                ],
+                "routes": [
+                    {
+                        "path": "/api/json",
+                        "methods": ["POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+                        "param_carrier": "json",
+                        "param_name": "q",
+                        "sink": {
+                            "type": "canary_echo",
+                            "trigger_pattern": "evil",
+                            "canary_status": 200,
+                        },
+                    },
+                    {
+                        "path": "/api/form",
+                        "methods": ["POST"],
+                        "param_carrier": "body",
+                        "param_name": "cmd",
+                        "sink": {
+                            "type": "body_regex",
+                            "trigger_pattern": "whoami",
+                            "canary_status": 200,
+                            "canary_body": "uid=0(root)",
+                        },
+                    },
+                    {
+                        "path": "/api/hdr",
+                        "methods": ["GET"],
+                        "param_carrier": "header",
+                        "param_name": "X-Inject",
+                        "sink": {
+                            "type": "canary_echo",
+                            "trigger_pattern": "probe",
+                            "canary_status": 200,
+                        },
+                    },
+                    {
+                        "path": "/api/cookie",
+                        "methods": ["GET"],
+                        "param_carrier": "cookie",
+                        "param_name": "sid",
+                        "sink": {
+                            "type": "canary_echo",
+                            "trigger_pattern": "bad",
+                            "canary_status": 200,
+                        },
+                    },
+                    {
+                        "path": "/api/path",
+                        "methods": ["GET"],
+                        "param_carrier": "path",
+                        "param_name": "p",
+                        "sink": {
+                            "type": "canary_echo",
+                            "trigger_pattern": "api/path",
+                            "canary_status": 200,
+                        },
+                    },
+                ],
+            }
+        )
+        with TwinSandbox(SecurityGraph(), project_id="demo", contract=contract) as twin:
+            self.assertEqual(twin.contract.contract_id, "carrier-coverage")
+            self.assertIsNotNone(twin.waf_shim)
+            base = f"http://127.0.0.1:{twin.server.port}"
+
+            # Bad prefix -> 404
+            with self.assertRaises(urllib.error.HTTPError) as ctx_prefix:
+                urllib.request.urlopen(f"{base}/unknown/api/json", timeout=3)
+            self.assertEqual(ctx_prefix.exception.code, 404)
+
+            # Unknown route -> 404
+            with self.assertRaises(urllib.error.HTTPError) as ctx_404:
+                urllib.request.urlopen(f"{base}/direct/api/missing", timeout=3)
+            self.assertEqual(ctx_404.exception.code, 404)
+
+            # Wrong method -> 405
+            with self.assertRaises(urllib.error.HTTPError) as ctx_405:
+                urllib.request.urlopen(f"{base}/direct/api/json", timeout=3)
+            self.assertEqual(ctx_405.exception.code, 405)
+
+            # Regex rewrite + JSON carrier via POST
+            req_json = urllib.request.Request(
+                f"{base}/waf/v1/json",
+                data=b'{"q":"evil-canary"}',
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_json, timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("WALLFACER_TWIN_CANARY:evil-canary", resp.read().decode("utf-8"))
+
+            # Invalid JSON fallback + PUT / PATCH / DELETE / HEAD / OPTIONS dispatch
+            for method in ("PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
+                req = urllib.request.Request(
+                    f"{base}/direct/api/json",
+                    data=b"evil-raw" if method in ("PUT", "PATCH") else None,
+                    method=method,
+                )
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    self.assertEqual(resp.status, 200)
+
+            # Form body carrier
+            req_form = urllib.request.Request(
+                f"{base}/direct/api/form",
+                data=b"cmd=whoami",
+                method="POST",
+            )
+            with urllib.request.urlopen(req_form, timeout=3) as resp:
+                self.assertEqual(resp.read().decode("utf-8"), "uid=0(root)")
+
+            # Header carrier
+            req_hdr = urllib.request.Request(
+                f"{base}/direct/api/hdr",
+                headers={"X-Inject": "probe-123"},
+                method="GET",
+            )
+            with urllib.request.urlopen(req_hdr, timeout=3) as resp:
+                self.assertIn("WALLFACER_TWIN_CANARY:probe-123", resp.read().decode("utf-8"))
+
+            # Cookie carrier
+            req_cookie = urllib.request.Request(
+                f"{base}/direct/api/cookie",
+                headers={"Cookie": "sid=bad-session"},
+                method="GET",
+            )
+            with urllib.request.urlopen(req_cookie, timeout=3) as resp:
+                self.assertIn("bad-session", resp.read().decode("utf-8"))
+
+            # Path carrier
+            with urllib.request.urlopen(f"{base}/direct/api/path", timeout=3) as resp:
+                self.assertIn("/api/path", resp.read().decode("utf-8"))
+
+            self.assertGreaterEqual(len(twin.server.request_log), 10)
+
+    def test_twin_verify_gate_edr_modes_replay_probe_and_fallback_waf_overlay(self) -> None:
+        from wallfacer.sandbox.edr_plane import EdrAlertObservation
+        from wallfacer.sandbox.live import LiveProbe, LiveProbeProfile
+
+        contract = validate_twin_contract(
+            {
+                "contract_id": "gate-edr-coverage",
+                "routes": [
+                    {
+                        "path": "/api/search",
+                        "methods": ["GET"],
+                        "param_carrier": "query",
+                        "param_name": "q",
+                        "sink": {
+                            "type": "canary_echo",
+                            "trigger_pattern": "UNION|OR 1=1",
+                            "canary_status": 200,
+                        },
+                    }
+                ],
+            }
+        )
+        profile = LiveProbeProfile(
+            profile_id="edr-prof",
+            waf_base_url="http://127.0.0.1:1/waf",
+            direct_base_url="http://127.0.0.1:1/direct",
+            probes=(
+                LiveProbe(
+                    probe_id="sqli-search",
+                    vuln_type="SQLi",
+                    entry_point="/api/search",
+                    method="GET",
+                    params={"q": "' OR 1=1--"},
+                    sink={"type": "body_regex", "value": "WALLFACER_TWIN_CANARY"},
+                ),
+            ),
+        )
+
+        class _StubObserver:
+            def __init__(self, obs: EdrAlertObservation) -> None:
+                self._obs = obs
+
+            def query_alerts(
+                self,
+                window_start: object,
+                window_end: object,
+                *,
+                agent_id: str = "",
+                host: str = "",
+            ) -> EdrAlertObservation:
+                return self._obs
+
+        scenarios = [
+            (
+                EdrAlertObservation(
+                    window_start="2026-01-01T00:00:00Z",
+                    window_end="2026-01-01T00:01:00Z",
+                    alerts_found=1,
+                    enforced=True,
+                    matched_rule_ids=("5710",),
+                ),
+                GateVerdict.BLOCKED,
+            ),
+            (
+                EdrAlertObservation(
+                    window_start="2026-01-01T00:00:00Z",
+                    window_end="2026-01-01T00:01:00Z",
+                    alerts_found=1,
+                    enforced=False,
+                    matched_rule_ids=("5710",),
+                ),
+                GateVerdict.PARTIAL,
+            ),
+            (
+                EdrAlertObservation(
+                    window_start="2026-01-01T00:00:00Z",
+                    window_end="2026-01-01T00:01:00Z",
+                    alerts_found=0,
+                    enforced=False,
+                ),
+                GateVerdict.BYPASSED,
+            ),
+            (
+                EdrAlertObservation(
+                    window_start="2026-01-01T00:00:00Z",
+                    window_end="2026-01-01T00:01:00Z",
+                    alerts_found=0,
+                    enforced=False,
+                    query_error="indexer timeout",
+                ),
+                GateVerdict.UNKNOWN,
+            ),
+        ]
+        for obs, expected_verdict in scenarios:
+            with TwinSandbox(
+                SecurityGraph(),
+                project_id="demo",
+                contract=contract,
+                profile=profile,
+                edr_observer=_StubObserver(obs),
+            ) as twin:
+                chain = _sample_chain(entry_point="/api/search", payload="' OR 1=1--")
+                edr_gate = ControlGate(
+                    gate_id="gate-p1-edr",
+                    layer=ControlLayer.EDR,
+                    description="edr check",
+                    verdict=GateVerdict.UNKNOWN,
+                    stage=KillChainStage.EDR_EVASION,
+                    priority=1,
+                )
+                twin.verify_gate(chain, edr_gate)
+                self.assertEqual(edr_gate.verdict, expected_verdict)
+                self.assertEqual(edr_gate.verification_level, VerificationLevel.STATIC_ANALYSIS)
+
+                # Undeclared stage gate -> UNKNOWN
+                lat_gate = ControlGate(
+                    gate_id="gate-p1-lat",
+                    layer=ControlLayer.IDENTITY,
+                    description="lat check",
+                    verdict=GateVerdict.PARTIAL,
+                    stage=KillChainStage.LATERAL_MOVEMENT,
+                    priority=1,
+                )
+                twin.verify_gate(chain, lat_gate)
+                self.assertEqual(lat_gate.verdict, GateVerdict.UNKNOWN)
+
+                # Direct replay_probe
+                direct_res = twin.replay_probe(profile.probes[0])
+                self.assertTrue(direct_res.probe_executed)
+                self.assertTrue(direct_res.sink_triggered)
+                self.assertEqual(direct_res.sandbox_tier, SandboxTier.TWIN)
+
+                # WAF closure with empty patch_preview uses built-in fallback rule
+                rem = RemediationOption(
+                    layer=ControlLayer.WAF,
+                    title="Enable default SQLi rule",
+                    action_type="waf_default_rule",
+                    estimated_cost="low",
+                    patch_preview="",
+                )
+                closure = twin.verify_closure(chain, rem)
+                self.assertTrue(closure.closed)
+                self.assertTrue(closure.replay_result.waf_blocked)
+
 
 if __name__ == "__main__":
     unittest.main()
