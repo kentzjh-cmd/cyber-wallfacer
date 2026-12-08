@@ -7,7 +7,7 @@ from pathlib import Path
 
 from wallfacer.collectors.live.wazuh import WazuhIndexerClient
 from wallfacer.graph import GraphStore
-from wallfacer.models import WorkspaceConfig
+from wallfacer.models import ControlLayer, WorkspaceConfig
 from wallfacer.sandbox.edr_plane import EdrObserver
 from wallfacer.sandbox.live import (
     DEFAULT_BLOCKED_STATUS,
@@ -63,15 +63,45 @@ def _resolve_secret_environment(workspace: WorkspaceConfig) -> dict[str, str]:
     return merged
 
 
+def _edr_source_options(workspace: WorkspaceConfig) -> dict[str, object]:
+    """Return the options of the workspace's EDR layer source.
+
+    The EDR layer owns its runtime alert store, so the endpoint that serves
+    runtime alerts is declared next to the other EDR source options instead
+    of being hidden in the verification section.
+    """
+    for source in getattr(workspace, "sources", None) or []:
+        layer = getattr(source, "layer", None)
+        layer_value = str(getattr(layer, "value", layer) or "").strip().lower()
+        if layer_value != ControlLayer.EDR.value:
+            continue
+        options = getattr(source, "options", None) or {}
+        if isinstance(options, dict):
+            return {str(key): value for key, value in options.items()}
+    return {}
+
+
 def _build_edr_observer(
     workspace: WorkspaceConfig,
     options: dict[str, object],
     *,
     allow_remote: bool,
 ) -> EdrObserver | None:
+    """Build the read-only runtime EDR observer, or None when it is not declared.
+
+    The alert-store endpoint is resolved from (in order) the explicit
+    ``verification.options.edr_indexer_url`` override, the EDR layer source
+    options (``indexer_url``), and the ``WAZUH_INDEXER_URL`` environment
+    variable. Credentials are never read from the manifest: only the
+    environment variable names are honoured, so the repository stays free of
+    plaintext credentials.
+    """
     env_local = load_env_local(workspace.root_dir) if workspace.root_dir else {}
+    source_options = _edr_source_options(workspace)
     indexer_url = str(
         options.get("edr_indexer_url")
+        or source_options.get("indexer_url")
+        or source_options.get("edr_indexer_url")
         or os.environ.get("WAZUH_INDEXER_URL")
         or env_local.get("WAZUH_INDEXER_URL")
         or ""
@@ -81,20 +111,27 @@ def _build_edr_observer(
     validate_target_url(indexer_url, allow_remote=allow_remote, label="edr_indexer_url")
     username = str(
         options.get("edr_indexer_user")
+        or source_options.get("indexer_username")
         or os.environ.get("WAZUH_INDEXER_USER")
         or env_local.get("WAZUH_INDEXER_USER")
         or "admin"
-    )
+    ).strip()
+    password_env_key = str(
+        options.get("edr_indexer_password_env") or "WAZUH_INDEXER_PASSWORD"
+    ).strip()
     password = str(
-        os.environ.get("WAZUH_INDEXER_PASSWORD")
-        or env_local.get("WAZUH_INDEXER_PASSWORD")
+        os.environ.get(password_env_key)
+        or env_local.get(password_env_key)
         or ""
+    )
+    verify_tls = bool(
+        options.get("edr_verify_tls", source_options.get("indexer_verify_tls", False))
     )
     return WazuhIndexerClient(
         base_url=indexer_url,
         username=username,
         password=password,
-        verify_tls=bool(options.get("edr_verify_tls", False)),
+        verify_tls=verify_tls,
     )
 
 

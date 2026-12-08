@@ -85,7 +85,7 @@
 | `waf` | `*` | `coraza`, `modsecurity`, `aws-waf`, `aliyun-waf`, 任意回退 | `offline_snapshot` | `policy_id`, `service`, `scope_path` |
 | `waf` | `safeline` | `safeline-ce`, `chaitin` | `online_readonly`, `offline_snapshot` | `api_base_url`, `username`, `policy_id`, `service`, `verify_tls`, `ca_bundle`, `timeout` |
 | `edr` | `*` | `crowdstrike`, `defender-edr`, `aliyun-sas`, `falco`, 任意回退 | `offline_snapshot` | `host`, `service`, `cluster` |
-| `edr` | `wazuh` | `wazuh-manager`, `oss-edr` | `online_readonly`, `offline_snapshot` | `api_base_url`, `username`, `policy_id`, `verify_tls`, `ca_bundle`, `timeout` |
+| `edr` | `wazuh` | `wazuh-manager`, `oss-edr` | `online_readonly`, `offline_snapshot` | `api_base_url`, `username`, `policy_id`, `verify_tls`, `ca_bundle`, `timeout`, `indexer_url`, `indexer_username` |
 
 ### 2.3 `deployment_bindings[]`（`DeploymentBinding`）字段
 
@@ -351,6 +351,9 @@ sources:
 2. **在线只读拉取（`provider: wazuh | wazuh-manager | oss-edr`，`mode: online_readonly`）**：
    - `options`：`api_base_url`（必填，如 `https://127.0.0.1:55000`）、`username`（默认 `"wazuh-wui"`）、`service`、`policy_id`、`verify_tls`、`ca_bundle`、`timeout`。
    - `secret_env_keys`：`["WAZUH_API_PASSWORD"]`（值放 `.env.local`）。
+   - **运行时告警存储（可选，实弹验证用）**：`options.indexer_url`（如 `https://127.0.0.1:9200`）+ `options.indexer_username`（默认 `"admin"`）。声明后，`verification.sandbox: live` 会在探针窗口内**只读**查询该告警存储（`wazuh-alerts-*`），为 `gate-p1-edr` 提供**运行时证据**（`edr_silent_observed` / `edr_detect_only_observed` / `edr_block_observed`）而不是只有姿态快照。
+     - 告警查询归属到**监控该链条靶机工作负载**的智能体：按图谱关系 `DEPLOYED_ON → MONITORED_BY` 解析（无该关系时回退爆炸半径扫描），避免同库多智能体时张冠李戴。
+     - **凭证只认环境变量名**：`WAZUH_INDEXER_USER` / `WAZUH_INDEXER_PASSWORD`（值放 `.env.local`）；也可用 `verification.options.edr_indexer_password_env` 指定别的变量名；`verification.options.edr_indexer_url` 可覆盖来源声明的地址。**manifest 内不得出现明文口令。**
 
 **最小规范化 EDR JSON 示例：**
 

@@ -32,11 +32,17 @@ sources:
   location: sources/edr/wazuh
   secret_env_keys:
   - WAZUH_API_PASSWORD
+  - WAZUH_INDEXER_PASSWORD
   status: synced
   options:
     api_base_url: https://127.0.0.1:55000
     username: wazuh-wui
     service: searxng
+    # Runtime alert store of the EDR layer: a live verification run queries it
+    # inside the probe window so the edr_evasion gate carries runtime evidence
+    # instead of a posture snapshot. Credentials are never declared here.
+    indexer_url: https://127.0.0.1:9200
+    indexer_username: admin
 - source_id: src-baseline
   layer: host
   provider: trivy

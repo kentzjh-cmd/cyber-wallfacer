@@ -17,10 +17,12 @@
 | 五层采集同步 | code / waf / edr / baseline / cloud | **2 557 节点 / 2 931 边**，5/5 `synced` | `source sync --store neo4j` |
 | 跨层对齐 | 五层实体 | **528 条跨层边** | `align`（Join Key 命中，`unaligned_node_ids=[]`） |
 | Wallbreaker 演绎 | 对齐图谱 | **152 条 Kill Chain**，其中 **20 条有 source-to-sink 路径** | `deduce`（P1→P2→P3 门控） |
-| 实弹验证 | 1 条 `LiveProbeProfile` | `verification_level=sandbox_confirmed` | 真实容器 + 真实 CRS + 真实 Wazuh |
+| 实弹验证 | 1 条 `LiveProbeProfile` + 运行时 EDR 观测 | `verification_level=sandbox_confirmed`（含 `gate-p1-edr` 实弹复核） | 真实容器 + 真实 CRS + 真实 Wazuh Indexer |
 | Proof-of-Closure | 绕过门控 | **5 条排序补救方案**（跨 5 个层） | `close --apply-sandbox`（证据强制） |
 
 **核心发现（真实漏洞，非靶场构造）**：SearXNG 的 `/image` 图片代理存在 **SSRF（CWE-918）**。WAF 未拦截、鉴权 HMAC 未阻断、请求由服务端发起抓取内网资源 —— 该链条被判定为 `initial_access` 与 `waf_bypass` 双 **bypassed**，且结论由实弹回放证据锁定。
+
+**第二个真实发现（同样是运行时证据）**：实弹复核推翻了 EDR 的**快照结论**。静态快照显示 Wazuh 智能体 online 且策略为 `block`，于是 `edr_evasion` 门控被静态判为 blocked；接入运行时告警观测后，探针触发 sink 的窗口内该智能体**0 条告警**（`edr_silent_observed`），门控被翻转为 **bypassed**（`sandbox_confirmed`），链条 `broken_stage` 由 `edr_evasion` 前移到 `perimeter_exposure`，补救方案随之多出一条 EDR 主动响应加固项。快照不能替代运行时证据，这条结论有实测支撑。
 
 **同时修复了 4 项平台通用缺陷**（目标运行时 secret 注入 / 探针 secret 插值 / 闭环资格判定 / 报告可读性）+ 1 项评测基建缺陷（Phase-0 基线可比性判定），全部为通用契约，未写入任何 SearXNG 专属分支逻辑。
 
@@ -61,7 +63,7 @@
 | WAF（OWASP CRS / Coraza） | `wallfacer-waf-searxng` | `127.0.0.1:8081` | L3 perimeter + WAF 层，规则 `REQUEST-942-APPLICATION-ATTACK-SQLI.conf` |
 | 靶标（SearXNG） | `wallfacer-searxng` | `127.0.0.1:18081` / `172.21.0.1:18081` | 代码层 + 运行时基线 + 内网 canary |
 | 图存储 | `wallfacer-neo4j` | `127.0.0.1:7475 / 7688` | `project_id=searxng-lab` |
-| EDR | `wallfacer-wazuh-manager` / `-indexer` | `127.0.0.1:55000 / 9200` | 只读快照采集 |
+| EDR | `wallfacer-wazuh-manager` / `-indexer` | `127.0.0.1:55000 / 9200` | 只读快照采集（manager）+ 只读运行时告警查询（indexer） |
 
 > **不新增靶场模板**：遵守 `docs/TASKS.md` §6「靶场模板不新增」冻结边界，本靶标走「项目自带 `environment.yaml` + 既有模板 overrides」，与 `examples/juice-shop-lab/` 并存、互不冲突。
 
@@ -164,7 +166,7 @@ net-lab-loopback → waf-crs-942-sql → ingress-waf-searxng → ep:get:/image �
 | 优先级 | 门控 | 层 | 判定 | 证据来源 | 证据摘要 |
 | --- | --- | --- | --- | --- | --- |
 | P1 | `lateral_movement` | identity | 🔴 **bypassed** | `graph-p1-blast-radius` | `impact=critical, crown_jewels=[searxng-cache-db]` |
-| P1 | `edr_evasion` | edr | 🟢 blocked | `edr-snapshot` | `agent_status=online, policy_mode=block` |
+| P1 | `edr_evasion` | edr | 🟢 blocked（静态快照阶段） | `edr-snapshot` | `agent_status=online, policy_mode=block` → 实弹复核后翻转为 **bypassed**，见 §4.4 |
 | P2 | `persistence` | cloud | 🔴 **bypassed** | `runtime-config` | 无严格 egress + 只读 rootfs 隔离 |
 | P2 | `privilege_escalation` | host | 🔴 **bypassed** | `baseline-snapshot` | `non_passing_controls=[]` |
 | P3 | `initial_access` | code | 🔴 **bypassed** | `code-ast` | `searxng/searx/webapp.py:1016` 路由无鉴权中间件 |
@@ -214,11 +216,29 @@ net-lab-loopback → waf-crs-942-sql → ingress-waf-searxng → ep:get:/image �
 
 > **⑤ 是本报告最关键的一条**：它排除了「客户端自己抓到了 canary」的解释，证明响应体是 **SearXNG 服务端**发起出站请求取回的内网资源，构成 SSRF 的确定性证据。
 
+### 4.4 运行时 EDR 观测（快照结论被实弹推翻）
+
+静态阶段 `gate-p1-edr` 依据 Wazuh 快照（`agent_status=online, policy_mode=block`）判为 **blocked**。接入运行时告警观测后，平台在探针窗口内直接查询 **Wazuh Indexer**（`wazuh-alerts-*`，只读）：
+
+| 观测项 | 实测值 |
+| --- | --- |
+| 告警存储 | `https://127.0.0.1:9200`（Wazuh Indexer，只读 `_search`） |
+| 被查询的智能体 | `wazuh-agent-005`（= `wallfacer-searxng.lab.local`，由图谱 `DEPLOYED_ON → MONITORED_BY` 关系解析，**不是**同库中其他工作负载的 `wazuh-agent-004/002/001/000`） |
+| 该智能体库内历史告警 | **921 条**（证明观测链路真实可用，而非空库） |
+| 探针窗口内的告警 | **0 条** |
+| 证据 | `lab:live-edr-observer` → `edr_silent_observed: sink triggered during [...] with 0 EDR alerts` |
+| 门控结论 | `gate-p1-edr` 由 **blocked → bypassed**，`verification_level=sandbox_confirmed` |
+| 链条结论 | `broken_stage` 由 `edr_evasion` 前移到 `perimeter_exposure` |
+
+**含义**：EDR 策略位是 `block`，但**该活动类别在运行时没有产生任何告警**——这正是白盒闭环要暴露的「控制位与实际覆盖之间的落差」。快照能说「策略是 block」，运行时才能说「这次没有被拦下/没有被发现」。
+
+> 该结论的强度边界：它证明的是**该活动类别未被 EDR 覆盖**（SSRF 出站访问不是 Wazuh 规则集的检测目标），而不是 Wazuh 配置错误。平台因此把补救动作落到「为目标工作负载启用主动响应/补规则」，而不是「修复 EDR 配置」。
+
 ---
 
 ## 5. Proof-of-Closure（补救方案）
 
-`close --apply-sandbox` 输出 **5 条按最小成本排序**的补救方案（`estimated_cost` / `time_to_apply` 均为引擎计算，非人工撰写）：
+`close --apply-sandbox` 输出 **6 条按最小成本排序**的补救方案（`estimated_cost` / `time_to_apply` 均为引擎计算，非人工撰写）：
 
 | # | 层 | 动作类型 | 标题 | 成本 | 目标门控 |
 | --- | --- | --- | --- | --- | --- |
@@ -227,6 +247,7 @@ net-lab-loopback → waf-crs-942-sql → ingress-waf-searxng → ep:get:/image �
 | 3 | `code` | `code_patch` | Patch SSRF sink and validate input at `searxng/searx/webapp.py:1036`（`@require_auth` + 替换不安全 sink 调用） | medium / hours | `initial_access` |
 | 4 | `host` | `baseline_harden` | Remediate container privilege escalation and enforce least-privilege runtime | medium / hours | `privilege_escalation` |
 | 5 | `identity` | `iam_least_privilege` | Isolate container network segment and drop unused Linux capabilities | high / hours | `lateral_movement` |
+| 6 | `edr` | `edr_policy_harden` | Enable Wazuh active-response (block) on target agent group（**仅在实弹观测推翻快照结论后出现**，见 §4.4） | medium / minutes | `edr_evasion` |
 
 **闭环强制**：`AttackChain.mark_closed()` 要求带可验证 Evidence；本轮所有证据均为 `live-target-probe:*` 或快照来源，且**无任何明文 secret** 进入证据（HMAC 已被替换为 `[REDACTED_SECRET]`）。
 
@@ -242,6 +263,7 @@ net-lab-loopback → waf-crs-942-sql → ingress-waf-searxng → ep:get:/image �
 | **F2** | 探针无法携带鉴权材料：写死即泄漏，插值则无人实现 | 探针 `params/headers/body` 支持 `${VAR}` 插值；**未解析即硬错误**（不再静默发送占位符）；解析值由字面值脱敏器在证据中屏蔽 | `sandbox/live.py`、`sandbox/factory.py`、`sandbox/twin/sandbox.py` | 同上 + 集成回放实测 |
 | **F3** | 实弹确认过的链条因整体状态 `MITIGATED` 而**不产出补救方案**（修复建议丢失） | `verification_level == SANDBOX_CONFIRMED` 的链条，即使整体已缓解，也为其被绕过的门控生成补救方案 | `service/pipeline.py` | 集成回放实测 |
 | **F4** | 真实项目的爆炸半径含数千 CVE 节点，文本报告不可读；候选链与可达链混同 | 爆炸半径封顶（`+N more`）；无可达路由的链条标记 `candidate: no route reaches the sink`；执行摘要新增 `Chains With A Source-to-Sink Path` 指标 | `cli/render.py` | 报告实测 |
+| **F6** | 运行时 EDR 证据无法接线：告警存储地址只能塞进未文档化的 `verification.options.edr_indexer_url`，凭证无出处；且告警查询按「爆炸半径里第一个 EDR 智能体」归属，同一告警库里存在其他工作负载的智能体时会张冠李戴 | 告警存储地址改由 **EDR 层来源**声明（`sources[].options.indexer_url` / `indexer_username`），凭证只认环境变量名（`WAZUH_INDEXER_USER` / `WAZUH_INDEXER_PASSWORD`，可用 `verification.options.edr_indexer_password_env` 改名）；告警查询改为按图谱关系 `DEPLOYED_ON → MONITORED_BY` 解析**监控该链条靶机工作负载**的智能体，无该关系时才回退爆炸半径扫描 | `sandbox/factory.py`、`sandbox/live.py` | `tests/test_edr_runtime_attribution.py`（4 例） |
 | **F5** | 本地解释器（3.10）无法解析 PEP 701 f-string 语料 → 被误报为「代码回归」，可能掩盖真实退化 | 新增 `detect_incomparability()`：逐个复检未解析文件成因，**解释器级 `SyntaxError` → 退出码 3（不可比，非回归）**，采集器自身缺陷（unreadable / decoding error）**仍是退出码 1 的真实回归**；`make phase0-eval` 将 3 转为 `[phase0] SKIPPED`，棘轮在 CI（3.12）继续强制 | `scripts/eval_phase0.py`、`Makefile` | `tests/test_phase0_eval.py`（4 例） |
 
 ### 6.1 配套的通用 SAST 能力
@@ -264,8 +286,8 @@ net-lab-loopback → waf-crs-942-sql → ingress-waf-searxng → ep:get:/image �
 | Security lint | `ruff check --select S src` | ✅ 通过 |
 | Type check | `mypy src scripts`（strict） | ✅ 0 error |
 | Arch guard | `unittest tests/test_architecture_guard.py` | ✅ 2 tests OK |
-| 单测 | `unittest discover -s tests` | ✅ **467 tests OK**（skipped=4） |
-| 覆盖率棘轮 | `pytest --cov-fail-under=85` | ✅ **88.88%**（TOTAL 8 630 行 / 960 未覆盖） |
+| 单测 | `unittest discover -s tests` | ✅ **471 tests OK**（skipped=4） |
+| 覆盖率棘轮 | `pytest --cov-fail-under=85` | ✅ **88.94%** |
 | 链级评测 | `scripts/run_eval.py --fail-on-regression` | ✅ **20/20 (100%)**，Regression Check **PASS**，全部 delta = 0.0 |
 | Phase-0 静态审计（**基线解释器 3.12**） | `scripts/eval_phase0.py --fail-on-regression` | ✅ **no regression**（P=0.4906 R=0.4298 F1=0.4581，TP=52 FP=54 FN=69；311 in-scope cases） |
 | Phase-0（本机 3.10） | 同上 | ⚠️ `[phase0] SKIPPED`（退出 0，不可比提示见 F5）—— 棘轮仍在 CI 3.12 上强制 |
@@ -282,6 +304,8 @@ net-lab-loopback → waf-crs-942-sql → ingress-waf-searxng → ep:get:/image �
 
 ```bash
 # 0) 生成实验室 secret（写入 examples/searxng-lab/.env.local，0600，不入库）
+#    脚本同时写入 EDR 告警存储的凭据变量名（WAZUH_INDEXER_USER / WAZUH_INDEXER_PASSWORD），
+#    运行时用于只读查询 Wazuh Indexer，为 edr_evasion 门控提供运行时证据。
 cd examples/searxng-lab && ./scripts/make-lab-secrets.sh
 
 # 1) 构建并启动靶标 + CRS WAF（target 18081 / waf 8081）
@@ -328,7 +352,7 @@ curl -s --max-time 3 -o /dev/null -w "host canary : %{http_code}\n" https://wall
 **本次验证未覆盖 / 明确排除**
 
 1. **未做利用链纵深**：SSRF 只验证到「服务端代请求抓取内网资源」，未进一步验证内网服务利用与回连（避免越界到攻击用途）。
-2. **未做真实 EDR 拦截验证**：`edr_evasion` 门控依据 Wazuh 只读快照（`agent_status=online, policy_mode=block`）判定为 blocked，属**快照级**证据，非实弹行为证据。
+2. **EDR 结论的边界**：运行时复核已完成（§4.4），它证明的是「该活动类别在运行时未被 EDR 覆盖」，而不是「Wazuh 整体失效」或「主动响应配置错误」。要断言主动响应确实能拦下某一类行为，仍需一条会被 EDR 规则命中的探测（例如命令注入），本轮未做。
 3. **SAST 覆盖面依赖 Semgrep `p/default`**：SearXNG 的 Flask 路由靠平台 Python 提取器匹配（`@app.route`），若上游改用其他框架装饰器，`code_endpoint` 覆盖会下降。
 4. **基线 CVE 归属待确认**：`sources/baseline/trivy_target.json` 中的 2 248 条 CVE 来自运行态容器文件系统扫描，其中相当部分属于**基础镜像**而非 SearXNG 代码本身；已通过报告层爆炸半径封顶避免淹没结论，但归因精化属于后续工作。
 5. **分支策略**：本报告随 PR 合入 `main`，`main` 保持可发布；后续实验继续走 `feat/<scope>` 分支。

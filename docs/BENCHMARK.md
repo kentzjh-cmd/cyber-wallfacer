@@ -274,9 +274,11 @@ PYTHONPATH=src python3 scripts/eval_phase0.py \
 | Deduction | Chains marked `candidate: no route reaches the sink` | 132 |
 | Verification | Verified chain | `searxng-lab:sink:0ebe529a95adf6c7:ssrf:1` (CWE-918) |
 | Verification | `verification_level` | **sandbox_confirmed** (live containers + live CRS) |
-| Verification | Gates bypassed | `initial_access`, `waf_bypass` |
-| Verification | Gates blocked | `edr_evasion`, `perimeter_exposure` |
-| Closure | Ranked remediations across 5 layers | **5** |
+| Verification | Gates bypassed | `initial_access`, `waf_bypass`, `edr_evasion` (runtime-confirmed) |
+| Verification | Gates blocked | `perimeter_exposure` |
+| Verification | Runtime EDR observation | Wazuh Indexer queried inside the probe window: **0 alerts** for the workload agent (`wazuh-agent-005`) while the sink triggered -> `edr_silent_observed` |
+| Verification | EDR agent attribution | resolved through the graph relation `DEPLOYED_ON -> MONITORED_BY` (not the first agent of the blast radius) |
+| Closure | Ranked remediations across 5 layers | **6** (incl. `edr_policy_harden`, emitted only after the runtime observation overturned the snapshot verdict) |
 | Baseline | Runtime Trivy CVE | **2 248** (CRITICAL 30 / HIGH 378 / MEDIUM 1 060 / LOW 779) |
 
 ## L3. Live Replay Controls
@@ -290,6 +292,7 @@ The SSRF verdict rests on a replay plus controls, not on a single 200 response:
 | Unsigned request | **400** | The HMAC gate is effective (probe validity control) |
 | Plaintext `http://` target | **400** (`Protocol "http" is disabled`) | The outbound scheme allow-list is effective |
 | Host-side fetch of the internal canary | **000** | The canary is reachable **only inside the container network**, so the 200 body can only come from the server |
+| EDR alert query inside the probe window | **0 alerts** for `wazuh-agent-005` (921 historical alerts prove the query path works) | The EDR did not observe the activity: the static `policy_mode=block` posture does not reflect runtime coverage |
 
 ## L4. Regression Gate Status at Merge Time
 
@@ -298,5 +301,5 @@ The SSRF verdict rests on a replay plus controls, not on a single 200 response:
 | `wallfacer-core-eval-v1` | **20 / 20 (100%)**, all deltas `0.0` |
 | Phase 0 static audit (Python 3.12, baseline interpreter) | **no regression** — P=0.4906 R=0.4298 F1=0.4581 (TP=52 FP=54 FN=69) |
 | Phase 0 static audit (Python 3.10, older interpreter) | `[phase0] SKIPPED` (exit 0) — the pinned corpus needs PEP 701 f-strings (>= 3.12); an interpreter gap is **not** a regression, a collector defect still is |
-| Unit tests / coverage | **467 OK** / **88.88%** (>= 85% ratchet) |
+| Unit tests / coverage | **471 OK** / **88.94%** (>= 85% ratchet) |
 | `make check` | **exit 0** |
