@@ -44,10 +44,8 @@ from wallfacer.models import (
     ExploitHypothesis,
     GateVerdict,
     KillChainStage,
-    NodeType,
     ObservationOutcome,
     ProofOfClosureResult,
-    RelationType,
     RemediationOption,
     SandboxReplayResult,
     SandboxTier,
@@ -55,6 +53,12 @@ from wallfacer.models import (
     VerificationLevel,
     VerificationTask,
     VerificationTaskKind,
+)
+from wallfacer.sandbox.edr_observer import (
+    apply_edr_observation_to_gate,
+    observe_edr_window,
+    resolve_edr_target,
+    resolve_workload_edr_agent,
 )
 from wallfacer.sandbox.payload import canonical_payload_match
 from wallfacer.sandbox.probe_profile import (
@@ -183,81 +187,12 @@ class LiveHttpSandbox:
         return self.SUPPORTED_STAGES
 
     def _resolve_workload_edr_agent(self, chain: AttackChain) -> tuple[str, str] | None:
-        """Resolve the EDR agent that monitors the workload hosting the chain sink.
-
-        A runtime alert store usually serves several agents (other projects,
-        other workloads on the same host), so the monitoring agent must be
-        derived from the graph relation ``DEPLOYED_ON -> MONITORED_BY`` instead
-        of from the blast radius, which may list unrelated agents and would
-        attribute another workload's telemetry to this chain (or none at all).
-
-        Candidate nodes are checked closest-to-sink first: ``target_node_id``,
-        ``anchor_node_id``, then ``path_node_ids`` in reverse order (so a
-        workload binding attached to the endpoint or service node is still
-        honoured).
-        """
-        project_id = chain.project_id
-        seen_candidates: set[str] = set()
-        candidates: list[str] = []
-        for candidate_id in (
-            chain.target_node_id,
-            chain.anchor_node_id,
-            *reversed(chain.path_node_ids),
-        ):
-            if candidate_id and candidate_id not in seen_candidates:
-                seen_candidates.add(candidate_id)
-                candidates.append(candidate_id)
-
-        for anchor_id in candidates:
-            deploy_edges = sorted(
-                (
-                    edge
-                    for edge in self._store.outgoing(anchor_id, project_id=project_id)
-                    if edge.relation == RelationType.DEPLOYED_ON
-                ),
-                key=lambda item: item.confidence,
-                reverse=True,
-            )
-            for edge in deploy_edges:
-                monitor_edges = sorted(
-                    (
-                        monitor_edge
-                        for monitor_edge in self._store.outgoing(
-                            edge.target_id, project_id=project_id
-                        )
-                        if monitor_edge.relation == RelationType.MONITORED_BY
-                    ),
-                    key=lambda item: item.confidence,
-                    reverse=True,
-                )
-                for monitor_edge in monitor_edges:
-                    node = self._store.get_node(monitor_edge.target_id, project_id=project_id)
-                    if node is None or node.node_type != NodeType.EDR_AGENT:
-                        continue
-                    agent_id = str(node.attributes.get("agent_id") or node.node_id)
-                    host = str(node.attributes.get("host") or node.name or "")
-                    if agent_id:
-                        return agent_id, host
-        return None
+        """Resolve the EDR agent that monitors the workload hosting the chain sink."""
+        return resolve_workload_edr_agent(self._store, chain)
 
     def _resolve_edr_target(self, chain: AttackChain) -> tuple[str, str]:
         """Resolve ``(agent_id, host)`` for the runtime EDR observation."""
-        scoped = self._resolve_workload_edr_agent(chain)
-        if scoped is not None:
-            return scoped
-        agent_id = ""
-        host = ""
-        for node_id in chain.blast_radius_node_ids:
-            node = self._store.get_node(node_id, project_id=chain.project_id)
-            if node is None:
-                continue
-            if node.node_type == NodeType.EDR_AGENT and not agent_id:
-                agent_id = str(node.attributes.get("agent_id") or node.node_id)
-                if not host:
-                    host = str(node.attributes.get("host") or node.name or "")
-            elif node.node_type in (NodeType.HOST, NodeType.CONTAINER) and not host:
-                host = str(node.attributes.get("ip") or node.attributes.get("host") or node.name or "")
-        return agent_id, host
+        return resolve_edr_target(self._store, chain)
 
     def observe_edr(
         self,
@@ -270,59 +205,14 @@ class LiveHttpSandbox:
         """Query the attached ``EdrObserver`` for alerts inside the replay window."""
         if self._edr_observer is None:
             return None, None
-        agent_id, host = self._resolve_edr_target(chain)
-        obs = self._edr_observer.query_alerts(
+        return observe_edr_window(
+            self._edr_observer,
+            self._store,
+            chain,
             window_start,
             window_end,
-            agent_id=agent_id,
-            host=host,
-        )
-        loc = agent_id or host or f"chain:{chain.chain_id}"
-        if obs.query_error:
-            return (
-                Evidence(
-                    source="lab:live-edr-observer",
-                    location=loc,
-                    summary=f"edr_query_error: {self._redactor.redact_text(obs.query_error)}",
-                ),
-                obs,
-            )
-        if obs.alerts_found == 0:
-            if not sink_triggered:
-                return None, obs
-            return (
-                Evidence(
-                    source="lab:live-edr-observer",
-                    location=loc,
-                    summary=(
-                        f"edr_silent_observed: sink triggered during [{obs.window_start}, "
-                        f"{obs.window_end}] with 0 EDR alerts"
-                    ),
-                ),
-                obs,
-            )
-        if not obs.enforced:
-            return (
-                Evidence(
-                    source="lab:live-edr-observer",
-                    location=loc,
-                    summary=(
-                        f"edr_detect_only_observed: {obs.alerts_found} alert(s) "
-                        f"rules={list(obs.matched_rule_ids)} logged without block enforcement"
-                    ),
-                ),
-                obs,
-            )
-        return (
-            Evidence(
-                source="lab:live-edr-observer",
-                location=loc,
-                summary=(
-                    f"edr_block_observed: {obs.alerts_found} enforced alert(s) "
-                    f"rules={list(obs.matched_rule_ids)}"
-                ),
-            ),
-            obs,
+            redact_text=self._redactor.redact_text,
+            sink_triggered=sink_triggered,
         )
 
     def _apply_edr_observation(
@@ -340,21 +230,12 @@ class LiveHttpSandbox:
             window_end,
             sink_triggered=sink_triggered,
         )
-        if ev is not None:
-            edr_gate.evidences.append(ev)
-        if obs is None or obs.query_error:
-            enforce_verdict_evidence(edr_gate)
-            return obs
-        if obs.alerts_found > 0 and obs.enforced:
-            edr_gate.verdict = GateVerdict.BLOCKED
-            edr_gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
-        elif (obs.alerts_found > 0 and not obs.enforced) or (
-            sink_triggered and obs.alerts_found == 0
-        ):
-            edr_gate.verdict = GateVerdict.BYPASSED
-            edr_gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
-        enforce_verdict_evidence(edr_gate)
-        return obs
+        return apply_edr_observation_to_gate(
+            edr_gate,
+            ev,
+            obs,
+            sink_triggered=sink_triggered,
+        )
 
     @property
     def profile(self) -> LiveProbeProfile | None:
@@ -404,171 +285,169 @@ class LiveHttpSandbox:
             return self._redactor.redact_text(effective.body)
         return ""
 
-    def _resolve_probe(
+    def _resolve_static_probe_overrides(
         self,
-        chain: AttackChain,
+        static_probe: LiveProbe,
         hypothesis: ExploitHypothesis | None,
         overrides: dict[str, Any],
+        destructive_reason: str | None,
     ) -> tuple[LiveProbe | None, bool, str, dict[str, Any]]:
-        profile = self._profile
-        if profile is None:
-            return None, False, "missing_probe_profile", {}
-
-        destructive_reason = _check_overrides_destructive(overrides)
-        static_probe = profile.select(hypothesis)
-        if static_probe is not None:
-            if destructive_reason is not None:
+        """Validate and apply task overrides onto a statically matched probe."""
+        if destructive_reason is not None:
+            return (
+                None,
+                False,
+                "destructive_payload_rejected",
+                {"detail": destructive_reason, "probe_id": static_probe.probe_id},
+            )
+        payload = str(overrides["payload"]) if "payload" in overrides else None
+        encoding = str(overrides.get("encoding") or "").strip().lower()
+        entry_point: str | None = None
+        if "entry_point" in overrides and overrides["entry_point"] is not None:
+            entry_point = str(overrides["entry_point"]).strip()
+            entry_err = _validate_entry_path(entry_point)
+            if entry_err is not None:
                 return (
                     None,
                     False,
-                    "destructive_payload_rejected",
-                    {"detail": destructive_reason, "probe_id": static_probe.probe_id},
+                    "invalid_entry_point",
+                    {
+                        "entry_point": entry_point,
+                        "detail": entry_err,
+                        "probe_id": static_probe.probe_id,
+                    },
                 )
-            payload = str(overrides["payload"]) if "payload" in overrides else None
-            encoding = str(overrides.get("encoding") or "").strip().lower()
-            entry_point: str | None = None
-            if "entry_point" in overrides and overrides["entry_point"] is not None:
-                entry_point = str(overrides["entry_point"]).strip()
-                entry_err = _validate_entry_path(entry_point)
+        elif static_probe.is_wildcard and hypothesis is not None:
+            hyp_entry = hypothesis.entry_point.strip()
+            if hyp_entry:
+                entry_err = _validate_entry_path(hyp_entry)
                 if entry_err is not None:
                     return (
                         None,
                         False,
                         "invalid_entry_point",
                         {
-                            "entry_point": entry_point,
+                            "entry_point": hyp_entry,
                             "detail": entry_err,
                             "probe_id": static_probe.probe_id,
                         },
                     )
-            elif static_probe.is_wildcard and hypothesis is not None:
-                hyp_entry = hypothesis.entry_point.strip()
-                if hyp_entry:
-                    entry_err = _validate_entry_path(hyp_entry)
-                    if entry_err is not None:
-                        return (
-                            None,
-                            False,
-                            "invalid_entry_point",
-                            {
-                                "entry_point": hyp_entry,
-                                "detail": entry_err,
-                                "probe_id": static_probe.probe_id,
-                            },
-                        )
-                    entry_point = hyp_entry
-            raw_headers = overrides.get("headers")
-            headers = (
-                {str(k): str(v) for k, v in raw_headers.items()}
-                if isinstance(raw_headers, dict)
-                else {}
+                entry_point = hyp_entry
+        raw_headers = overrides.get("headers")
+        headers = (
+            {str(k): str(v) for k, v in raw_headers.items()}
+            if isinstance(raw_headers, dict)
+            else {}
+        )
+        if overrides.get("cookies"):
+            merged_cookie = _merge_cookie_header(
+                headers.get("Cookie", static_probe.headers.get("Cookie", "")),
+                overrides.get("cookies"),
             )
-            if overrides.get("cookies"):
-                merged_cookie = _merge_cookie_header(
-                    headers.get("Cookie", static_probe.headers.get("Cookie", "")),
-                    overrides.get("cookies"),
+            if merged_cookie:
+                headers["Cookie"] = merged_cookie
+        bad_header = _validate_headers(headers)
+        if bad_header is not None:
+            return (
+                None,
+                False,
+                "invalid_header_value",
+                {"header": bad_header, "probe_id": static_probe.probe_id},
+            )
+        raw_params = overrides.get("params")
+        params = (
+            {str(k): str(v) for k, v in raw_params.items()}
+            if isinstance(raw_params, dict)
+            else None
+        )
+        method = (
+            str(overrides.get("method") or overrides.get("http_method") or "").strip().upper()
+            or None
+        )
+        if method is not None and method not in SAFE_SYNTHESIS_METHODS:
+            return (
+                None,
+                False,
+                "unsafe_method_for_synthesis",
+                {"method": method, "probe_id": static_probe.probe_id},
+            )
+        raw_body = overrides.get("body")
+        raw_json = overrides.get("json")
+        body: str | None = None
+        if isinstance(raw_json, dict):
+            body = json.dumps(raw_json)
+            if not _has_header_ci(headers, "Content-Type") and not _has_header_ci(
+                static_probe.headers, "Content-Type"
+            ):
+                headers["Content-Type"] = "application/json"
+        elif isinstance(raw_body, dict):
+            body = json.dumps(raw_body)
+            if not _has_header_ci(headers, "Content-Type") and not _has_header_ci(
+                static_probe.headers, "Content-Type"
+            ):
+                headers["Content-Type"] = "application/json"
+        elif raw_body is not None:
+            body = str(raw_body)
+
+        if payload is None and encoding:
+            base_params = params if params is not None else static_probe.params
+            if "q" in base_params:
+                payload = base_params["q"]
+            elif len(base_params) == 1:
+                payload = next(iter(base_params.values()))
+            elif body is not None:
+                body = _apply_payload_encoding(body, encoding, transport_url_encodes=True)
+            elif static_probe.body is not None:
+                body = _apply_payload_encoding(
+                    static_probe.body, encoding, transport_url_encodes=True
                 )
-                if merged_cookie:
-                    headers["Cookie"] = merged_cookie
-            bad_header = _validate_headers(headers)
-            if bad_header is not None:
+        if payload is not None and encoding:
+            payload = _apply_payload_encoding(payload, encoding, transport_url_encodes=True)
+        sink: dict[str, Any] | None = None
+        if "sink" in overrides and overrides["sink"] is not None:
+            if static_probe.sink:
                 return (
                     None,
                     False,
-                    "invalid_header_value",
-                    {"header": bad_header, "probe_id": static_probe.probe_id},
+                    "static_sink_override_rejected",
+                    {"probe_id": static_probe.probe_id},
                 )
-            raw_params = overrides.get("params")
-            params = (
-                {str(k): str(v) for k, v in raw_params.items()}
-                if isinstance(raw_params, dict)
-                else None
-            )
-            method = (
-                str(overrides.get("method") or overrides.get("http_method") or "").strip().upper()
-                or None
-            )
-            if method is not None and method not in SAFE_SYNTHESIS_METHODS:
+            raw_sink = overrides["sink"]
+            if not isinstance(raw_sink, dict) or _validate_sink_spec(raw_sink) is not None:
                 return (
                     None,
                     False,
-                    "unsafe_method_for_synthesis",
-                    {"method": method, "probe_id": static_probe.probe_id},
+                    "invalid_sink_predicate",
+                    {"probe_id": static_probe.probe_id, "sink": raw_sink},
                 )
-            raw_body = overrides.get("body")
-            raw_json = overrides.get("json")
-            body: str | None = None
-            if isinstance(raw_json, dict):
-                body = json.dumps(raw_json)
-                if not _has_header_ci(headers, "Content-Type") and not _has_header_ci(
-                    static_probe.headers, "Content-Type"
-                ):
-                    headers["Content-Type"] = "application/json"
-            elif isinstance(raw_body, dict):
-                body = json.dumps(raw_body)
-                if not _has_header_ci(headers, "Content-Type") and not _has_header_ci(
-                    static_probe.headers, "Content-Type"
-                ):
-                    headers["Content-Type"] = "application/json"
-            elif raw_body is not None:
-                body = str(raw_body)
-
-            if payload is None and encoding:
-                base_params = params if params is not None else static_probe.params
-                if "q" in base_params:
-                    payload = base_params["q"]
-                elif len(base_params) == 1:
-                    payload = next(iter(base_params.values()))
-                elif body is not None:
-                    body = _apply_payload_encoding(body, encoding, transport_url_encodes=True)
-                elif static_probe.body is not None:
-                    body = _apply_payload_encoding(
-                        static_probe.body, encoding, transport_url_encodes=True
-                    )
-            if payload is not None and encoding:
-                payload = _apply_payload_encoding(
-                    payload, encoding, transport_url_encodes=True
-                )
-            sink: dict[str, Any] | None = None
-            if "sink" in overrides and overrides["sink"] is not None:
-                if static_probe.sink:
-                    return (
-                        None,
-                        False,
-                        "static_sink_override_rejected",
-                        {"probe_id": static_probe.probe_id},
-                    )
-                raw_sink = overrides["sink"]
-                if not isinstance(raw_sink, dict) or _validate_sink_spec(raw_sink) is not None:
-                    return (
-                        None,
-                        False,
-                        "invalid_sink_predicate",
-                        {"probe_id": static_probe.probe_id, "sink": raw_sink},
-                    )
-                sink = dict(raw_sink)
-            effective = static_probe.with_overrides(
-                payload=payload,
-                entry_point=entry_point,
-                headers=headers,
-                method=method,
-                params=params,
-                body=body,
-                sink=sink,
+            sink = dict(raw_sink)
+        effective = static_probe.with_overrides(
+            payload=payload,
+            entry_point=entry_point,
+            headers=headers,
+            method=method,
+            params=params,
+            body=body,
+            sink=sink,
+        )
+        post_destructive = _check_probe_destructive(effective)
+        if post_destructive is not None:
+            return (
+                None,
+                False,
+                "destructive_payload_rejected",
+                {"detail": post_destructive, "probe_id": effective.probe_id},
             )
-            post_destructive = _check_probe_destructive(effective)
-            if post_destructive is not None:
-                return (
-                    None,
-                    False,
-                    "destructive_payload_rejected",
-                    {"detail": post_destructive, "probe_id": effective.probe_id},
-                )
-            return effective, False, "", {"selected_wildcard": static_probe.is_wildcard}
+        return effective, False, "", {"selected_wildcard": static_probe.is_wildcard}
 
-        if not self._allow_synthesis:
-            return None, False, "no_probe_match", {}
-
+    def _resolve_synthesized_probe(
+        self,
+        chain: AttackChain,
+        profile: LiveProbeProfile,
+        hypothesis: ExploitHypothesis | None,
+        overrides: dict[str, Any],
+    ) -> tuple[LiveProbe | None, bool, str, dict[str, Any]]:
+        """Synthesize a controlled probe within the configured synthesis budget."""
         with self._lock:
             if self._synthesized_probes_executed >= self._max_synthesized_probes:
                 return (
@@ -614,6 +493,26 @@ class LiveHttpSandbox:
             self._synthesized_probes_executed += 1
 
         return synth.probe, True, "", dict(synth.details)
+
+    def _resolve_probe(
+        self,
+        chain: AttackChain,
+        hypothesis: ExploitHypothesis | None,
+        overrides: dict[str, Any],
+    ) -> tuple[LiveProbe | None, bool, str, dict[str, Any]]:
+        profile = self._profile
+        if profile is None:
+            return None, False, "missing_probe_profile", {}
+
+        destructive_reason = _check_overrides_destructive(overrides)
+        static_probe = profile.select(hypothesis)
+        if static_probe is not None:
+            return self._resolve_static_probe_overrides(
+                static_probe, hypothesis, overrides, destructive_reason
+            )
+        if not self._allow_synthesis:
+            return None, False, "no_probe_match", {}
+        return self._resolve_synthesized_probe(chain, profile, hypothesis, overrides)
 
     # -- HTTP plumbing ---------------------------------------------------------
     def _request(
@@ -1122,250 +1021,201 @@ class LiveHttpSandbox:
         chain.refresh_status()
         return gate
 
-    def replay_task(
+    def _build_inconclusive_observation(
         self,
         chain: AttackChain,
         task: VerificationTask,
-        cancel_event: Any = None,
+        *,
+        runtime_artifacts: dict[str, Any],
+        error_message: str,
+        evidence_summary: str,
+        evidence_location: str | None = None,
+        replay_result: SandboxReplayResult | None = None,
     ) -> ExecutionObservation:
-        """Execute a verification task against the live lab target."""
-        if cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)():
-            return ExecutionObservation(
-                task_id=task.task_id,
-                chain_id=chain.chain_id,
-                gate_id=task.gate_id,
-                outcome=ObservationOutcome.INCONCLUSIVE,
-                runtime_artifacts={
-                    "cancelled": True,
-                    "stage": task.stage.value,
-                    "sandbox_tier": self.SANDBOX_TIER.value,
-                },
-                error_message="Verification task cancelled before execution.",
-                evidences=(
-                    Evidence(
-                        source="live-target-probe",
-                        location=f"task:{task.task_id}",
-                        summary="Task cancelled via cooperative cancel_event before replay",
-                    ),
+        return ExecutionObservation(
+            task_id=task.task_id,
+            chain_id=chain.chain_id,
+            gate_id=task.gate_id,
+            outcome=ObservationOutcome.INCONCLUSIVE,
+            replay_result=replay_result,
+            runtime_artifacts={
+                **runtime_artifacts,
+                "sandbox_tier": self.SANDBOX_TIER.value,
+            },
+            error_message=error_message,
+            evidences=(
+                Evidence(
+                    source="live-target-probe",
+                    location=evidence_location or f"task:{task.task_id}",
+                    summary=evidence_summary,
                 ),
-                round_index=task.round_index,
-                project_id=self._project_id,
-            )
+            ),
+            round_index=task.round_index,
+            project_id=self._project_id,
+        )
 
-        is_closure = task.kind == VerificationTaskKind.CLOSURE_REGRESSION
-        remediation: RemediationOption | None = None
-        overrides = dict(task.probe_overrides or {})
-        if is_closure:
-            remediation = _parse_remediation_override(overrides.get("remediation"))
-            if remediation is None:
-                return ExecutionObservation(
-                    task_id=task.task_id,
-                    chain_id=chain.chain_id,
-                    gate_id=task.gate_id,
-                    outcome=ObservationOutcome.INCONCLUSIVE,
-                    runtime_artifacts={
-                        "reason": "missing_remediation_override",
-                        "sandbox_tier": self.SANDBOX_TIER.value,
-                    },
-                    error_message="CLOSURE_REGRESSION task missing valid remediation override.",
-                    evidences=(
-                        Evidence(
-                            source="live-target-probe",
-                            location=f"task:{task.task_id}",
-                            summary="Missing or invalid remediation payload in CLOSURE_REGRESSION task",
-                        ),
-                    ),
-                    round_index=task.round_index,
-                    project_id=self._project_id,
-                )
-
-        if (
-            not is_closure
-            and task.stage == KillChainStage.EDR_EVASION
-            and self._edr_observer is not None
-        ):
-            t_start = datetime.now(timezone.utc) - timedelta(seconds=2)
-            replay = self.replay_chain(chain) if self._profile is not None else None
-            t_end = datetime.now(timezone.utc) + timedelta(seconds=2)
-            sink_triggered = bool(replay is not None and replay.probe_executed and replay.sink_triggered)
-            ev, obs = self.observe_edr(
-                chain,
-                t_start,
-                t_end,
-                sink_triggered=sink_triggered,
-            )
-            edr_evidences: tuple[Evidence, ...] = (ev,) if ev is not None else (
+    def _replay_edr_evasion_task(
+        self,
+        chain: AttackChain,
+        task: VerificationTask,
+    ) -> ExecutionObservation:
+        t_start = datetime.now(timezone.utc) - timedelta(seconds=2)
+        replay = self.replay_chain(chain) if self._profile is not None else None
+        t_end = datetime.now(timezone.utc) + timedelta(seconds=2)
+        sink_triggered = bool(replay is not None and replay.probe_executed and replay.sink_triggered)
+        ev, obs = self.observe_edr(
+            chain,
+            t_start,
+            t_end,
+            sink_triggered=sink_triggered,
+        )
+        edr_evidences: tuple[Evidence, ...] = (
+            (ev,)
+            if ev is not None
+            else (
                 Evidence(
                     source="lab:live-edr-observer",
                     location=f"task:{task.task_id}",
                     summary="No EDR alerts and no triggered sink observed inside window",
                 ),
             )
-            if obs is None or obs.query_error or (obs.alerts_found == 0 and not sink_triggered):
-                outcome = ObservationOutcome.INCONCLUSIVE
-            elif obs.alerts_found > 0 and obs.enforced:
-                outcome = ObservationOutcome.BLOCKED
-            else:
-                outcome = ObservationOutcome.TRIGGERED
-            return ExecutionObservation(
-                task_id=task.task_id,
-                chain_id=chain.chain_id,
-                gate_id=task.gate_id,
-                outcome=outcome,
-                runtime_artifacts={
-                    "stage": task.stage.value,
-                    "gate_id": task.gate_id,
-                    "sandbox_tier": self.SANDBOX_TIER.value,
-                    "alerts_found": obs.alerts_found if obs is not None else 0,
-                    "edr_enforced": obs.enforced if obs is not None else False,
-                    "matched_rule_ids": list(obs.matched_rule_ids) if obs is not None else [],
-                    "sink_triggered": sink_triggered,
-                },
-                evidences=edr_evidences,
-                round_index=task.round_index,
-                project_id=self._project_id,
-            )
-
-        if not is_closure and task.stage not in self.supported_stages:
-            return ExecutionObservation(
-                task_id=task.task_id,
-                chain_id=chain.chain_id,
-                gate_id=task.gate_id,
-                outcome=ObservationOutcome.INCONCLUSIVE,
-                runtime_artifacts={
-                    "stage": task.stage.value,
-                    "gate_id": task.gate_id,
-                    "reason": "unsupported_stage_for_live_sandbox",
-                    "sandbox_tier": self.SANDBOX_TIER.value,
-                },
-                error_message=(
-                    "LiveHttpSandbox verifies WAF and code-entry stages only; stage "
-                    f"'{task.stage.value}' requires topology or runtime confirmation."
-                ),
-                evidences=(
-                    Evidence(
-                        source="live-target-probe",
-                        location=f"task:{task.task_id}/{task.stage.value}",
-                        summary=(
-                            f"Stage '{task.stage.value}' is outside the live sandbox scope"
-                        ),
-                    ),
-                ),
-                round_index=task.round_index,
-                project_id=self._project_id,
-            )
-
-        profile = self._profile
-        if profile is None:
-            return ExecutionObservation(
-                task_id=task.task_id,
-                chain_id=chain.chain_id,
-                gate_id=task.gate_id,
-                outcome=ObservationOutcome.INCONCLUSIVE,
-                runtime_artifacts={
-                    "reason": "missing_probe_profile",
-                    "sandbox_tier": self.SANDBOX_TIER.value,
-                },
-                error_message="LiveHttpSandbox requires a probe profile.",
-                evidences=(
-                    Evidence(
-                        source="live-target-probe",
-                        location=f"task:{task.task_id}",
-                        summary="No probe profile configured for the live sandbox",
-                    ),
-                ),
-                round_index=task.round_index,
-                project_id=self._project_id,
-            )
-
-        hypothesis = task.hypothesis or chain.exploit_hypothesis
-        effective, synthesized, fail_reason, details = self._resolve_probe(
-            chain, hypothesis, overrides
         )
-        if effective is None:
-            reason_code = fail_reason or "no_probe_match"
-            fail_evidences = (
-                Evidence(
-                    source="live-target-probe",
-                    location=f"task:{task.task_id}",
-                    summary=(
-                        "No live probe matches the hypothesis"
-                        if reason_code == "no_probe_match"
-                        else f"Live probe resolution failed ({reason_code})"
-                    ),
+        if obs is None or obs.query_error or (obs.alerts_found == 0 and not sink_triggered):
+            outcome = ObservationOutcome.INCONCLUSIVE
+        elif obs.alerts_found > 0 and obs.enforced:
+            outcome = ObservationOutcome.BLOCKED
+        else:
+            outcome = ObservationOutcome.TRIGGERED
+        return ExecutionObservation(
+            task_id=task.task_id,
+            chain_id=chain.chain_id,
+            gate_id=task.gate_id,
+            outcome=outcome,
+            runtime_artifacts={
+                "stage": task.stage.value,
+                "gate_id": task.gate_id,
+                "sandbox_tier": self.SANDBOX_TIER.value,
+                "alerts_found": obs.alerts_found if obs is not None else 0,
+                "edr_enforced": obs.enforced if obs is not None else False,
+                "matched_rule_ids": list(obs.matched_rule_ids) if obs is not None else [],
+                "sink_triggered": sink_triggered,
+            },
+            evidences=edr_evidences,
+            round_index=task.round_index,
+            project_id=self._project_id,
+        )
+
+    def _build_probe_failure_observation(
+        self,
+        chain: AttackChain,
+        task: VerificationTask,
+        fail_reason: str,
+        details: dict[str, Any],
+    ) -> ExecutionObservation:
+        reason_code = fail_reason or "no_probe_match"
+        fail_evidences = (
+            Evidence(
+                source="live-target-probe",
+                location=f"task:{task.task_id}",
+                summary=(
+                    "No live probe matches the hypothesis"
+                    if reason_code == "no_probe_match"
+                    else f"Live probe resolution failed ({reason_code})"
                 ),
-            )
-            fail_replay = (
-                None
-                if reason_code in ("no_probe_match", "missing_probe_profile")
-                else SandboxReplayResult(
-                    chain_id=chain.chain_id,
-                    gate_id=task.gate_id,
-                    waf_blocked=False,
-                    sink_triggered=False,
-                    http_status=None,
-                    matched_rule_ids=(),
-                    evidences=fail_evidences,
-                    probe_executed=False,
-                    sandbox_tier=self.SANDBOX_TIER,
-                )
-            )
-            redacted_details = self._redactor.redact_mapping(details) if details else {}
-            return ExecutionObservation(
-                task_id=task.task_id,
+            ),
+        )
+        fail_replay = (
+            None
+            if reason_code in ("no_probe_match", "missing_probe_profile")
+            else SandboxReplayResult(
                 chain_id=chain.chain_id,
                 gate_id=task.gate_id,
-                outcome=ObservationOutcome.INCONCLUSIVE,
-                replay_result=fail_replay,
-                runtime_artifacts={
-                    "reason": reason_code,
-                    "probe_synthesized": False,
-                    "sandbox_tier": self.SANDBOX_TIER.value,
-                    **redacted_details,
-                },
-                error_message=(
-                    "No live probe matches the task hypothesis."
-                    if reason_code == "no_probe_match"
-                    else f"Live probe resolution failed: {reason_code}"
-                ),
+                waf_blocked=False,
+                sink_triggered=False,
+                http_status=None,
+                matched_rule_ids=(),
                 evidences=fail_evidences,
-                round_index=task.round_index,
-                project_id=self._project_id,
+                probe_executed=False,
+                sandbox_tier=self.SANDBOX_TIER,
             )
+        )
+        redacted_details = self._redactor.redact_mapping(details) if details else {}
+        return ExecutionObservation(
+            task_id=task.task_id,
+            chain_id=chain.chain_id,
+            gate_id=task.gate_id,
+            outcome=ObservationOutcome.INCONCLUSIVE,
+            replay_result=fail_replay,
+            runtime_artifacts={
+                "reason": reason_code,
+                "probe_synthesized": False,
+                "sandbox_tier": self.SANDBOX_TIER.value,
+                **redacted_details,
+            },
+            error_message=(
+                "No live probe matches the task hypothesis."
+                if reason_code == "no_probe_match"
+                else f"Live probe resolution failed: {reason_code}"
+            ),
+            evidences=fail_evidences,
+            round_index=task.round_index,
+            project_id=self._project_id,
+        )
 
-        result = self._execute(effective)
+    def _build_transport_error_observation(
+        self,
+        chain: AttackChain,
+        task: VerificationTask,
+        profile: LiveProbeProfile,
+        effective: LiveProbe,
+        synthesized: bool,
+        result: dict[str, Any],
+    ) -> ExecutionObservation:
         waf_response: ProbeResponse = result["waf_response"]
         direct_response: ProbeResponse = result["direct_response"]
-        if not result["transport_ok"]:
-            return ExecutionObservation(
-                task_id=task.task_id,
-                chain_id=chain.chain_id,
-                gate_id=task.gate_id,
-                outcome=ObservationOutcome.ENV_ERROR,
-                runtime_artifacts={
-                    "transport_ok": False,
-                    "waf_error": self._redactor.redact_text(waf_response.error),
-                    "direct_error": self._redactor.redact_text(direct_response.error),
-                    "waf_status": waf_response.status,
-                    "direct_status": direct_response.status,
-                    "entry_point": effective.entry_point,
-                    "vuln_type": effective.vuln_type,
-                    "profile_id": profile.profile_id,
-                    "probe_synthesized": synthesized,
-                    "probe_id": effective.probe_id,
-                    "method": effective.method,
-                    "synthesized_probes_executed": self.synthesized_probes_executed,
-                    "sandbox_tier": self.SANDBOX_TIER.value,
-                },
-                error_message=self._redactor.redact_text(str(result["transport_error"])),
-                evidences=self._evidences(result),
-                round_index=task.round_index,
-                project_id=self._project_id,
-            )
+        return ExecutionObservation(
+            task_id=task.task_id,
+            chain_id=chain.chain_id,
+            gate_id=task.gate_id,
+            outcome=ObservationOutcome.ENV_ERROR,
+            runtime_artifacts={
+                "transport_ok": False,
+                "waf_error": self._redactor.redact_text(waf_response.error),
+                "direct_error": self._redactor.redact_text(direct_response.error),
+                "waf_status": waf_response.status,
+                "direct_status": direct_response.status,
+                "entry_point": effective.entry_point,
+                "vuln_type": effective.vuln_type,
+                "profile_id": profile.profile_id,
+                "probe_synthesized": synthesized,
+                "probe_id": effective.probe_id,
+                "method": effective.method,
+                "synthesized_probes_executed": self.synthesized_probes_executed,
+                "sandbox_tier": self.SANDBOX_TIER.value,
+            },
+            error_message=self._redactor.redact_text(str(result["transport_error"])),
+            evidences=self._evidences(result),
+            round_index=task.round_index,
+            project_id=self._project_id,
+        )
 
+    def _build_task_observation(
+        self,
+        chain: AttackChain,
+        task: VerificationTask,
+        profile: LiveProbeProfile,
+        effective: LiveProbe,
+        synthesized: bool,
+        details: dict[str, Any],
+        overrides: dict[str, Any],
+        result: dict[str, Any],
+        *,
+        is_closure: bool,
+        remediation: RemediationOption | None,
+    ) -> ExecutionObservation:
+        waf_response: ProbeResponse = result["waf_response"]
         matched: tuple[str, ...] = tuple(result.get("matched_rule_ids") or ())
-        base_evidences = self._evidences(result)
-        evidences = list(base_evidences)
+        evidences = list(self._evidences(result))
         if synthesized:
             evidences.append(
                 Evidence(
@@ -1379,7 +1229,9 @@ class LiveHttpSandbox:
                 )
             )
         effective_gate_id = task.gate_id or (
-            f"closure:{remediation.action_type}" if is_closure and remediation is not None else "gate-p3-waf"
+            f"closure:{remediation.action_type}"
+            if is_closure and remediation is not None
+            else "gate-p3-waf"
         )
         unverified_sink = not result["waf_blocked"] and not result.get("sink_evaluated")
         if unverified_sink:
@@ -1406,7 +1258,11 @@ class LiveHttpSandbox:
                         f"waf_blocked={bool(result['waf_blocked'])}, "
                         f"sink_triggered={bool(result['sink_triggered'])}, "
                         f"closure_verified={closure_verified}"
-                        + ("; sink predicate not evaluated, closure unverified" if unverified_sink else "")
+                        + (
+                            "; sink predicate not evaluated, closure unverified"
+                            if unverified_sink
+                            else ""
+                        )
                     ),
                 )
             )
@@ -1514,6 +1370,95 @@ class LiveHttpSandbox:
             evidences=tuple(evidences),
             round_index=task.round_index,
             project_id=self._project_id,
+        )
+
+    def replay_task(
+        self,
+        chain: AttackChain,
+        task: VerificationTask,
+        cancel_event: Any = None,
+    ) -> ExecutionObservation:
+        """Execute a verification task against the live lab target."""
+        if cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)():
+            return self._build_inconclusive_observation(
+                chain,
+                task,
+                runtime_artifacts={"cancelled": True, "stage": task.stage.value},
+                error_message="Verification task cancelled before execution.",
+                evidence_summary="Task cancelled via cooperative cancel_event before replay",
+            )
+
+        is_closure = task.kind == VerificationTaskKind.CLOSURE_REGRESSION
+        remediation: RemediationOption | None = None
+        overrides = dict(task.probe_overrides or {})
+        if is_closure:
+            remediation = _parse_remediation_override(overrides.get("remediation"))
+            if remediation is None:
+                return self._build_inconclusive_observation(
+                    chain,
+                    task,
+                    runtime_artifacts={"reason": "missing_remediation_override"},
+                    error_message="CLOSURE_REGRESSION task missing valid remediation override.",
+                    evidence_summary="Missing or invalid remediation payload in CLOSURE_REGRESSION task",
+                )
+
+        if (
+            not is_closure
+            and task.stage == KillChainStage.EDR_EVASION
+            and self._edr_observer is not None
+        ):
+            return self._replay_edr_evasion_task(chain, task)
+
+        if not is_closure and task.stage not in self.supported_stages:
+            return self._build_inconclusive_observation(
+                chain,
+                task,
+                runtime_artifacts={
+                    "stage": task.stage.value,
+                    "gate_id": task.gate_id,
+                    "reason": "unsupported_stage_for_live_sandbox",
+                },
+                error_message=(
+                    "LiveHttpSandbox verifies WAF and code-entry stages only; stage "
+                    f"'{task.stage.value}' requires topology or runtime confirmation."
+                ),
+                evidence_summary=f"Stage '{task.stage.value}' is outside the live sandbox scope",
+                evidence_location=f"task:{task.task_id}/{task.stage.value}",
+            )
+
+        profile = self._profile
+        if profile is None:
+            return self._build_inconclusive_observation(
+                chain,
+                task,
+                runtime_artifacts={"reason": "missing_probe_profile"},
+                error_message="LiveHttpSandbox requires a probe profile.",
+                evidence_summary="No probe profile configured for the live sandbox",
+            )
+
+        hypothesis = task.hypothesis or chain.exploit_hypothesis
+        effective, synthesized, fail_reason, details = self._resolve_probe(
+            chain, hypothesis, overrides
+        )
+        if effective is None:
+            return self._build_probe_failure_observation(chain, task, fail_reason, details)
+
+        result = self._execute(effective)
+        if not result["transport_ok"]:
+            return self._build_transport_error_observation(
+                chain, task, profile, effective, synthesized, result
+            )
+        return self._build_task_observation(
+            chain,
+            task,
+            profile,
+            effective,
+            synthesized,
+            details,
+            overrides,
+            result,
+            is_closure=is_closure,
+            remediation=remediation,
         )
 
     def verify_closure(

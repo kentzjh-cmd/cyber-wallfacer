@@ -1,0 +1,202 @@
+"""Runtime EDR agent attribution and alert-window observation helpers."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import datetime
+
+from wallfacer.agentcore import enforce_verdict_evidence
+from wallfacer.graph import GraphStore
+from wallfacer.models import (
+    AttackChain,
+    ControlGate,
+    Evidence,
+    GateVerdict,
+    NodeType,
+    RelationType,
+    VerificationLevel,
+)
+from wallfacer.sandbox.edr_plane import EdrAlertObservation, EdrObserver
+
+
+def resolve_workload_edr_agent(
+    store: GraphStore,
+    chain: AttackChain,
+) -> tuple[str, str] | None:
+    """Resolve the EDR agent that monitors the workload hosting the chain sink.
+
+    A runtime alert store usually serves several agents (other projects,
+    other workloads on the same host), so the monitoring agent must be
+    derived from the graph relation ``DEPLOYED_ON -> MONITORED_BY`` instead
+    of from the blast radius, which may list unrelated agents and would
+    attribute another workload's telemetry to this chain (or none at all).
+
+    Candidate nodes are checked closest-to-sink first: ``target_node_id``,
+    ``anchor_node_id``, then ``path_node_ids`` in reverse order (so a
+    workload binding attached to the endpoint or service node is still
+    honoured).
+    """
+    project_id = chain.project_id
+    seen_candidates: set[str] = set()
+    candidates: list[str] = []
+    for candidate_id in (
+        chain.target_node_id,
+        chain.anchor_node_id,
+        *reversed(chain.path_node_ids),
+    ):
+        if candidate_id and candidate_id not in seen_candidates:
+            seen_candidates.add(candidate_id)
+            candidates.append(candidate_id)
+
+    for anchor_id in candidates:
+        deploy_edges = sorted(
+            (
+                edge
+                for edge in store.outgoing(anchor_id, project_id=project_id)
+                if edge.relation == RelationType.DEPLOYED_ON
+            ),
+            key=lambda item: item.confidence,
+            reverse=True,
+        )
+        for edge in deploy_edges:
+            monitor_edges = sorted(
+                (
+                    monitor_edge
+                    for monitor_edge in store.outgoing(edge.target_id, project_id=project_id)
+                    if monitor_edge.relation == RelationType.MONITORED_BY
+                ),
+                key=lambda item: item.confidence,
+                reverse=True,
+            )
+            for monitor_edge in monitor_edges:
+                node = store.get_node(monitor_edge.target_id, project_id=project_id)
+                if node is None or node.node_type != NodeType.EDR_AGENT:
+                    continue
+                agent_id = str(node.attributes.get("agent_id") or node.node_id)
+                host = str(node.attributes.get("host") or node.name or "")
+                if agent_id:
+                    return agent_id, host
+    return None
+
+
+def resolve_edr_target(
+    store: GraphStore,
+    chain: AttackChain,
+) -> tuple[str, str]:
+    """Resolve ``(agent_id, host)`` for a runtime EDR observation."""
+    scoped = resolve_workload_edr_agent(store, chain)
+    if scoped is not None:
+        return scoped
+    agent_id = ""
+    host = ""
+    for node_id in chain.blast_radius_node_ids:
+        node = store.get_node(node_id, project_id=chain.project_id)
+        if node is None:
+            continue
+        if node.node_type == NodeType.EDR_AGENT and not agent_id:
+            agent_id = str(node.attributes.get("agent_id") or node.node_id)
+            if not host:
+                host = str(node.attributes.get("host") or node.name or "")
+        elif node.node_type in (NodeType.HOST, NodeType.CONTAINER) and not host:
+            host = str(node.attributes.get("ip") or node.attributes.get("host") or node.name or "")
+    return agent_id, host
+
+
+def observe_edr_window(
+    observer: EdrObserver,
+    store: GraphStore,
+    chain: AttackChain,
+    window_start: datetime | str,
+    window_end: datetime | str,
+    *,
+    redact_text: Callable[[str], str],
+    sink_triggered: bool = False,
+) -> tuple[Evidence | None, EdrAlertObservation]:
+    """Query ``observer`` for alerts inside the replay window and build evidence."""
+    agent_id, host = resolve_edr_target(store, chain)
+    obs = observer.query_alerts(
+        window_start,
+        window_end,
+        agent_id=agent_id,
+        host=host,
+    )
+    loc = agent_id or host or f"chain:{chain.chain_id}"
+    if obs.query_error:
+        return (
+            Evidence(
+                source="lab:live-edr-observer",
+                location=loc,
+                summary=f"edr_query_error: {redact_text(obs.query_error)}",
+            ),
+            obs,
+        )
+    if obs.alerts_found == 0:
+        if not sink_triggered:
+            return None, obs
+        return (
+            Evidence(
+                source="lab:live-edr-observer",
+                location=loc,
+                summary=(
+                    f"edr_silent_observed: sink triggered during [{obs.window_start}, "
+                    f"{obs.window_end}] with 0 EDR alerts"
+                ),
+            ),
+            obs,
+        )
+    if not obs.enforced:
+        return (
+            Evidence(
+                source="lab:live-edr-observer",
+                location=loc,
+                summary=(
+                    f"edr_detect_only_observed: {obs.alerts_found} alert(s) "
+                    f"rules={list(obs.matched_rule_ids)} logged without block enforcement"
+                ),
+            ),
+            obs,
+        )
+    return (
+        Evidence(
+            source="lab:live-edr-observer",
+            location=loc,
+            summary=(
+                f"edr_block_observed: {obs.alerts_found} enforced alert(s) "
+                f"rules={list(obs.matched_rule_ids)}"
+            ),
+        ),
+        obs,
+    )
+
+
+def apply_edr_observation_to_gate(
+    edr_gate: ControlGate,
+    ev: Evidence | None,
+    obs: EdrAlertObservation | None,
+    *,
+    sink_triggered: bool,
+) -> EdrAlertObservation | None:
+    """Attach runtime EDR evidence and update ``edr_gate`` verdict monotonically."""
+    if ev is not None:
+        edr_gate.evidences.append(ev)
+    if obs is None or obs.query_error:
+        enforce_verdict_evidence(edr_gate)
+        return obs
+    if obs.alerts_found > 0 and obs.enforced:
+        edr_gate.verdict = GateVerdict.BLOCKED
+        edr_gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
+    elif (obs.alerts_found > 0 and not obs.enforced) or (
+        sink_triggered and obs.alerts_found == 0
+    ):
+        edr_gate.verdict = GateVerdict.BYPASSED
+        edr_gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
+    enforce_verdict_evidence(edr_gate)
+    return obs
+
+
+__all__ = [
+    "apply_edr_observation_to_gate",
+    "observe_edr_window",
+    "resolve_edr_target",
+    "resolve_workload_edr_agent",
+]
