@@ -63,11 +63,31 @@ def _resolve_run_dir(
     runs_dir: str | Path | None = None,
 ) -> Path:
     safe_id = _validate_run_id(run_id)
+    base_str = str(_resolve_runs_base(workspace_root, runs_dir=runs_dir))
+    normalized = os.path.normpath(os.path.join(base_str, safe_id))
+    if not normalized.startswith(base_str + os.sep):
+        raise ValueError(f"run_id {safe_id!r} escapes runs directory {base_str}")
+    resolved = os.path.realpath(normalized)
+    if not resolved.startswith(base_str + os.sep):
+        raise ValueError(f"run_id {safe_id!r} escapes runs directory {base_str}")
+    return Path(resolved)
+
+
+def _find_persisted_run_dir(
+    workspace_root: str | Path,
+    run_id: str,
+    *,
+    runs_dir: str | Path | None = None,
+) -> Path | None:
+    """Locate an existing run directory by directory listing without joining user input into paths."""
+    safe_id = _validate_run_id(run_id)
     base_runs = _resolve_runs_base(workspace_root, runs_dir=runs_dir)
-    run_dir = Path(os.path.realpath(os.path.join(str(base_runs), safe_id)))
-    if not run_dir.is_relative_to(base_runs) or run_dir == base_runs:
-        raise ValueError(f"run_id {safe_id!r} escapes runs directory {base_runs}")
-    return run_dir
+    if not base_runs.is_dir():
+        return None
+    for entry in base_runs.iterdir():
+        if entry.name == safe_id and entry.is_dir():
+            return entry
+    return None
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -583,10 +603,10 @@ def load_persisted_run(
     runs_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Load full persisted progress, chains, and audit summary for ``run_id``."""
-    run_dir = _resolve_run_dir(workspace_root, run_id, runs_dir=runs_dir)
-    if not run_dir.is_dir():
+    run_dir = _find_persisted_run_dir(workspace_root, run_id, runs_dir=runs_dir)
+    if run_dir is None:
         raise KeyError(f"Persisted run {run_id!r} not found.")
-    rec = _build_run_record(run_id, run_dir, include_details=True)
+    rec = _build_run_record(run_dir.name, run_dir, include_details=True)
     if rec is None:
         raise KeyError(f"Persisted run {run_id!r} contains no readable metadata.")
     return rec
@@ -599,7 +619,9 @@ def load_persisted_run_sarif(
     runs_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Load persisted ``report.sarif.json`` for ``run_id``."""
-    run_dir = _resolve_run_dir(workspace_root, run_id, runs_dir=runs_dir)
+    run_dir = _find_persisted_run_dir(workspace_root, run_id, runs_dir=runs_dir)
+    if run_dir is None:
+        raise KeyError(f"SARIF report for run {run_id!r} not found.")
     sarif = _read_json_if_exists(run_dir / "report.sarif.json")
     if sarif is None:
         raise KeyError(f"SARIF report for run {run_id!r} not found.")
