@@ -91,6 +91,28 @@ def load_rules_from_graph(store: GraphStore, project_id: str) -> tuple[list[Comp
     return rules, mode
 
 
+def _strip_block_comments(text: str) -> str:
+    """Replace ``/* ... */`` comments with a single space in linear O(N) time."""
+    if "/*" not in text:
+        return text
+    parts: list[str] = []
+    cursor = 0
+    length = len(text)
+    while cursor < length:
+        start = text.find("/*", cursor)
+        if start == -1:
+            parts.append(text[cursor:])
+            break
+        end = text.find("*/", start + 2)
+        if end == -1:
+            parts.append(text[cursor:])
+            break
+        parts.append(text[cursor:start])
+        parts.append(" ")
+        cursor = end + 2
+    return "".join(parts)
+
+
 def _apply_transforms(text: str, transforms: tuple[str, ...]) -> str:
     value = text
     for tr in transforms:
@@ -101,7 +123,7 @@ def _apply_transforms(text: str, transforms: tuple[str, ...]) -> str:
         elif tr in ("lowercase", "t:lowercase"):
             value = value.lower()
         elif tr in ("removecomments", "t:removecomments"):
-            value = re.sub(r"/\*.*?\*/", " ", value, flags=re.DOTALL)
+            value = _strip_block_comments(value)
     return value
 
 
