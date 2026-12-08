@@ -392,23 +392,33 @@ class TwinSandbox:
                         self._server.mark_route_patched(entry)
                         patched_route = entry
                 after = self.replay_chain(chain)
+                control_passed, raw_control_evidences = self._delegate.verify_benign_control(chain)
+                control_evidences = _rewrite_evidence_for_twin(raw_control_evidences)
             finally:
                 if applied_waf_overlay:
                     self._waf_shim.clear_overlays()
                 if patched_route is not None:
                     self._server.clear_patched_routes()
 
-        closed = bool(after.probe_executed and (after.waf_blocked or not after.sink_triggered))
+        attack_broken = bool(after.probe_executed and (after.waf_blocked or not after.sink_triggered))
+        closed = bool(attack_broken and control_passed is not False)
+        control_state = (
+            "passed"
+            if control_passed is True
+            else ("failed" if control_passed is False else "skipped")
+        )
         evidences = (
             *before.evidences,
             *after.evidences,
+            *control_evidences,
             Evidence(
                 source="twin-closure-verifier",
                 location=f"twin:{self._contract.contract_id}:{remediation.action_type}",
                 summary=(
                     f"L1 twin closure replay ({remediation.layer.value}): "
                     f"before(waf_blocked={before.waf_blocked}, sink_triggered={before.sink_triggered}) -> "
-                    f"after(waf_blocked={after.waf_blocked}, sink_triggered={after.sink_triggered})."
+                    f"after(waf_blocked={after.waf_blocked}, sink_triggered={after.sink_triggered}), "
+                    f"control_check={control_state}."
                 ),
             ),
         )
@@ -418,6 +428,7 @@ class TwinSandbox:
             closed=closed,
             replay_result=after,
             evidences=evidences,
+            control_passed=control_passed,
         )
 
     def replay_probe(self, probe: LiveProbe) -> SandboxReplayResult:

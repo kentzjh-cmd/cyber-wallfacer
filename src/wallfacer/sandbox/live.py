@@ -64,6 +64,7 @@ from wallfacer.sandbox.payload import canonical_payload_match
 from wallfacer.sandbox.probe_profile import (
     BODY_SNIPPET_LIMIT,
     DEFAULT_MAX_SYNTHESIZED_PROBES,
+    BenignControlSpec,
     LiveProbe,
     LiveProbeProfile,
     ProbeResponse,
@@ -1461,6 +1462,60 @@ class LiveHttpSandbox:
             remediation=remediation,
         )
 
+    def verify_benign_control(
+        self,
+        chain: AttackChain,
+    ) -> tuple[bool | None, tuple[Evidence, ...]]:
+        """Execute the probe's benign control request (if declared) to prevent destructive fixes."""
+        profile = self._profile
+        if profile is None:
+            return None, ()
+        executed_probe, _synthesized, _fail_reason, _details = self._resolve_probe(
+            chain, chain.exploit_hypothesis, {}
+        )
+        if executed_probe is None or executed_probe.control is None:
+            return None, ()
+
+        ctrl = executed_probe.control
+        method = ctrl.method or executed_probe.method
+        entry_point = ctrl.entry_point or executed_probe.entry_point
+        headers = {**self._auth_headers, **ctrl.headers}
+        resp = self._request(
+            method,
+            profile.waf_base_url,
+            entry_point,
+            ctrl.params,
+            headers,
+            ctrl.body,
+            host_header=profile.waf_host_header,
+            timeout=profile.timeout,
+        )
+        if not resp.ok:
+            reason = self._redactor.redact_text(resp.error or f"status={resp.status}")
+            ev = Evidence(
+                source="live-target-probe:control",
+                location=f"{executed_probe.probe_id}@{entry_point}",
+                summary=(
+                    f"Benign control request {method} {entry_point} failed transport check: {reason}"
+                ),
+            )
+            return False, (ev,)
+
+        blocked, block_reason = self._classify(executed_probe, resp)
+        status_ok = resp.status in ctrl.expected_status
+        passed = bool(status_ok and not blocked)
+        ev = Evidence(
+            source="live-target-probe:control",
+            location=f"{executed_probe.probe_id}@{entry_point}",
+            summary=(
+                f"Benign control request {method} {entry_point} returned status={resp.status} "
+                f"(expected={list(ctrl.expected_status)}, waf_blocked={blocked}"
+                + (f": {block_reason}" if blocked else "")
+                + f") -> control_passed={passed}"
+            ),
+        )
+        return passed, (ev,)
+
     def verify_closure(
         self,
         chain: AttackChain,
@@ -1473,10 +1528,18 @@ class LiveHttpSandbox:
         sandbox only observes the new behaviour and never mutates the target.
         """
         replay = self.replay_chain(chain)
-        closed = (
+        attack_broken = (
             bool(replay.waf_blocked or not replay.sink_triggered) if replay.probe_executed else False
         )
+        control_passed, control_evidences = self.verify_benign_control(chain)
+        closed = bool(attack_broken and control_passed is not False)
+        control_state = (
+            "passed"
+            if control_passed is True
+            else ("failed" if control_passed is False else "skipped")
+        )
         evidences = list(replay.evidences)
+        evidences.extend(control_evidences)
         evidences.append(
             Evidence(
                 source="live-target-probe:closure",
@@ -1484,7 +1547,7 @@ class LiveHttpSandbox:
                 summary=(
                     f"Replayed '{remediation.title}' probe after remediation: "
                     f"waf_blocked={replay.waf_blocked}, sink_triggered={replay.sink_triggered}, "
-                    f"closure_verified={closed}"
+                    f"control_check={control_state}, closure_verified={closed}"
                     + ("" if replay.probe_executed else "; no probe executed, closure unverified")
                 ),
             )
@@ -1495,10 +1558,12 @@ class LiveHttpSandbox:
             closed=closed,
             replay_result=replay,
             evidences=tuple(evidences),
+            control_passed=control_passed,
         )
 
 
 __all__ = [
+    "BenignControlSpec",
     "DEFAULT_BLOCKED_STATUS",
     "DEFAULT_EVENT_PATTERN",
     "DEFAULT_MAX_SYNTHESIZED_PROBES",

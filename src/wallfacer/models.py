@@ -436,6 +436,7 @@ class ProofOfClosureResult:
     closed: bool
     replay_result: SandboxReplayResult | None = None
     evidences: tuple[Evidence, ...] = ()
+    control_passed: bool | None = None
 
 
 @dataclass(slots=True)

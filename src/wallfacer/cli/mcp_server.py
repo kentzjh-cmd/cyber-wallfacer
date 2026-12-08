@@ -14,7 +14,12 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from wallfacer.agentcore import RegexRedactor, enforce_verdict_evidence
-from wallfacer.closure import MinimalCostClosurePlanner
+from wallfacer.closure import (
+    MinimalCostClosurePlanner,
+    build_remediation_brief,
+    render_pr_closure_markdown,
+    select_remediation_option,
+)
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
     ChainStatus,
@@ -117,16 +122,46 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
         },
     },
     {
+        "name": "wallfacer_get_remediation_brief",
+        "description": (
+            "Return a redacted, Coding-Agent-ready remediation brief (wallfacer.remediation_brief.v1) "
+            "for a specific attack chain, including entry route, sink coordinates, failed gates, "
+            "ranked remediations, and regression contract."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace": {"type": "string", "description": "Path to workspace directory"},
+                "chain_id": {"type": "string", "description": "Target attack chain ID"},
+                "preferred_action": {
+                    "type": "string",
+                    "description": "Preferred remediation action_type (default: code_patch)",
+                },
+                "verify": {
+                    "type": "boolean",
+                    "description": "Run isolated sandbox gate verification before compiling the brief",
+                },
+                "sandbox": {"type": "string", "enum": ["local_rule", "twin", "live"]},
+            },
+            "required": ["workspace", "chain_id"],
+        },
+    },
+    {
         "name": "wallfacer_close_chain",
         "description": (
             "Plan minimal-cost remediation and verify proof-of-closure inside an isolated sandbox. "
-            "Refuses to mark any chain CLOSED without deterministic sandbox proof and evidence."
+            "Refuses to mark any chain CLOSED without deterministic sandbox proof, benign control "
+            "pass (when declared), and verifiable evidence."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "workspace": {"type": "string"},
                 "chain_id": {"type": "string"},
+                "action_type": {
+                    "type": "string",
+                    "description": "Optional remediation action_type to verify (e.g. code_patch, waf_virtual_patch)",
+                },
                 "apply_sandbox": {
                     "type": "boolean",
                     "description": "Must be true to run sandbox proof-of-closure; false returns ranked plan only",
@@ -134,6 +169,14 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 "force_closed": {
                     "type": "boolean",
                     "description": "Rejected by safety guardrail: evidence-less CLOSED transitions are forbidden",
+                },
+                "require_control_check": {
+                    "type": "boolean",
+                    "description": "Reject closure when a declared benign control probe fails (default: true)",
+                },
+                "include_pr_evidence": {
+                    "type": "boolean",
+                    "description": "Include PR-ready closure_proof_markdown block in output (default: true)",
                 },
                 "sandbox": {"type": "string", "enum": ["local_rule", "twin", "live"]},
             },
@@ -322,6 +365,47 @@ class WallfacerMcpServer:
                 "verified_gates": verified_gates,
             }
 
+        if name == "wallfacer_get_remediation_brief":
+            ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
+            chain_id = str(arguments.get("chain_id") or "").strip()
+            preferred_action = str(arguments.get("preferred_action") or "code_patch").strip()
+            ws = self._manager.load_workspace(str(ws_dir))
+            store = SecurityGraph()
+            service = WorkspacePipelineService(self._manager)
+            service.sync_and_align(ws, store)
+            chains = service.deduce(ws, store)
+            target_chain = next((c for c in chains if c.chain_id == chain_id), None)
+            if target_chain is None:
+                raise KeyError(f"Chain '{chain_id}' not found in workspace '{ws.project_id}'.")
+            sandbox_kind = str(arguments.get("sandbox") or ws.verification.sandbox or "local_rule")
+            if bool(arguments.get("verify", False)):
+                sandbox = build_workspace_sandbox(
+                    store,
+                    ws,
+                    sandbox_kind=str(arguments.get("sandbox")) if arguments.get("sandbox") else None,
+                )
+                try:
+                    for gate in target_chain.gates:
+                        if gate.verdict == GateVerdict.UNKNOWN and gate.stage in getattr(
+                            sandbox, "supported_stages", ()
+                        ):
+                            sandbox.verify_gate(target_chain, gate)
+                            if gate.verdict != GateVerdict.UNKNOWN:
+                                enforce_verdict_evidence(gate)
+                finally:
+                    if isinstance(sandbox, TwinSandbox):
+                        sandbox.close()
+            planner = MinimalCostClosurePlanner()
+            options = planner.plan_remediations(target_chain, store=store)
+            return build_remediation_brief(
+                target_chain,
+                store,
+                options=options,
+                preferred_action=preferred_action,
+                sandbox_kind=sandbox_kind,
+                redactor=self._redactor,
+            )
+
         if name == "wallfacer_close_chain":
             # Guardrail: explicitly reject any attempt to force CLOSED without sandbox proof.
             if bool(arguments.get("force_closed", False)):
@@ -332,6 +416,9 @@ class WallfacerMcpServer:
             ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
             chain_id = str(arguments.get("chain_id") or "").strip()
             apply_sandbox = bool(arguments.get("apply_sandbox", False))
+            action_type = str(arguments.get("action_type") or "").strip() or None
+            require_control_check = bool(arguments.get("require_control_check", True))
+            include_pr_evidence = bool(arguments.get("include_pr_evidence", True))
             ws = self._manager.load_workspace(str(ws_dir))
             store = SecurityGraph()
             service = WorkspacePipelineService(self._manager)
@@ -356,8 +443,7 @@ class WallfacerMcpServer:
                         for opt in options
                     ],
                 }
-            if not options:
-                raise ValueError(f"No remediation options available for chain '{chain_id}'.")
+            selected = select_remediation_option(options, action_type=action_type)
             sandbox_kind = arguments.get("sandbox")
             sandbox = build_workspace_sandbox(
                 store,
@@ -365,7 +451,12 @@ class WallfacerMcpServer:
                 sandbox_kind=str(sandbox_kind) if sandbox_kind else None,
             )
             try:
-                proof: ProofOfClosureResult = sandbox.verify_closure(target_chain, options[0])
+                proof: ProofOfClosureResult = sandbox.verify_closure(target_chain, selected)
+                if require_control_check and proof.control_passed is False:
+                    raise ValueError(
+                        f"Benign control regression check failed for chain '{chain_id}'; "
+                        "refusing to mark chain CLOSED because the remediation broke legitimate traffic."
+                    )
                 if not proof.closed or not proof.evidences:
                     raise ValueError(
                         f"Sandbox proof-of-closure failed for chain '{chain_id}'; "
@@ -375,12 +466,19 @@ class WallfacerMcpServer:
             finally:
                 if isinstance(sandbox, TwinSandbox):
                     sandbox.close()
-            return {
+            result: dict[str, Any] = {
                 "chain": self._serialize_chain_summary(target_chain),
                 "closed": target_chain.status == ChainStatus.CLOSED,
-                "remediation": options[0].title,
+                "remediation": selected.title,
+                "action_type": selected.action_type,
+                "control_passed": proof.control_passed,
                 "evidence_count": len(proof.evidences),
             }
+            if include_pr_evidence:
+                result["closure_proof_markdown"] = render_pr_closure_markdown(
+                    target_chain, proof, redactor=self._redactor
+                )
+            return result
 
         raise KeyError(f"Unknown MCP tool: {name!r}")
 
