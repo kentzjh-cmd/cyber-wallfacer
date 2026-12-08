@@ -1,0 +1,713 @@
+"""Zero-dependency Java Spring Boot / Spring MVC route, auth, and CALLS extractor.
+
+Supports:
+- Class-level ``@RestController`` / ``@Controller`` + ``@RequestMapping``
+- Method-level ``@GetMapping`` / ``@PostMapping`` / ``@PutMapping`` /
+  ``@DeleteMapping`` / ``@PatchMapping`` / ``@RequestMapping``
+- Parameter carriers: ``@PathVariable``, ``@RequestParam``, ``@RequestBody``,
+  ``@RequestHeader``
+- Auth guards: ``@PreAuthorize``, ``@Secured``, ``@RolesAllowed``, plus
+  ``SecurityFilterChain`` / ``HttpSecurity`` ``.requestMatchers(...).authenticated()``
+  / ``.hasRole(...)`` / ``.permitAll()`` rules
+- 1-hop ``Controller -> injected Service/Repository`` (including ``*Impl``
+  implementations) and same-class helper ``CALLS`` binding to ``CODE_SINK`` nodes
+
+All parsing uses pure Python stdlib (zero third-party AST dependencies).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from wallfacer.collectors.code_extractors import (
+    ExtractedRoute,
+    emit_auth_guard_nodes_and_edges,
+    find_brace_block_end,
+    join_route_paths,
+)
+from wallfacer.models import (
+    ControlLayer,
+    EdgeOrigin,
+    Evidence,
+    NodeType,
+    RelationType,
+    SecurityEdge,
+    SecurityNode,
+)
+from wallfacer.paths import files_match
+
+_CLASS_DECL_RE = re.compile(
+    r"^\s*(?:public|protected|private)?\s*(?:abstract\s+|final\s+)?"
+    r"(?:class|interface|record)\s+(?P<name>[A-Za-z_]\w*)\b"
+)
+
+# Method declaration inside a class body (visibility modifier or annotated method)
+_METHOD_DECL_RE = re.compile(
+    r"^\s*(?:public|protected|private)\s+"
+    r"(?:(?:static|final|synchronized|abstract|default)\s+)*"
+    r"(?:<[^>]+>\s+)?"
+    r"(?P<ret>[A-Za-z_][\w$.<>, ?\[\]]*?)\s+"
+    r"(?P<name>[A-Za-z_]\w*)\s*\(",
+)
+
+# Field injection / constructor field declarations:
+#   private final OrderService orderService;
+#   @Autowired private OrderRepository orderRepo;
+_FIELD_DECL_RE = re.compile(
+    r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*"
+    r"(?:private|protected|public)?\s*(?:final\s+)?"
+    r"(?P<type>[A-Za-z_]\w*)(?:<[^>]+>)?\s+(?P<var>[A-Za-z_]\w*)\s*(?:=|;)"
+)
+
+_MAPPING_ANN_RE = re.compile(
+    r"@(?P<ann>GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|RequestMapping)"
+    r"(?:\s*\((?P<args>[^)]*)\))?",
+)
+
+_AUTH_ANN_RE = re.compile(
+    r"@(?P<ann>PreAuthorize|Secured|RolesAllowed)\s*\((?P<args>[^)]*)\)",
+)
+
+_QUOTED_STR_RE = re.compile(r"\"([^\"]*)\"")
+_REQUEST_METHOD_RE = re.compile(r"RequestMethod\.(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)")
+_BRACE_PATH_PARAM_RE = re.compile(r"\{([A-Za-z_]\w*)(?::[^}]+)?\}")
+
+# Spring parameter annotations in method signature
+_PARAM_ANN_RE = re.compile(
+    r"@(?P<ann>PathVariable|RequestParam|RequestHeader|RequestBody)"
+    r"(?:\s*\((?P<args>[^)]*)\))?"
+    r"\s+(?:final\s+)?(?:@\w+(?:\([^)]*\))?\s+)*"
+    r"[A-Za-z_][\w$.<>, ?\[\]]*\s+(?P<var>[A-Za-z_]\w*)",
+)
+_NAMED_ATTR_RE = re.compile(r"(?:value|name)\s*=\s*\"([^\"]+)\"")
+
+# SecurityFilterChain / HttpSecurity matcher rules
+_SEC_MATCHER_RE = re.compile(
+    r"\.(?:requestMatchers|antMatchers|mvcMatchers)\s*\((?P<patterns>[^)]*)\)"
+    r"\s*\.\s*(?P<action>permitAll|authenticated|hasRole|hasAnyRole|hasAuthority|hasAnyAuthority)\s*\(",
+)
+
+_MEMBER_CALL_RE = re.compile(r"(?P<obj>[A-Za-z_]\w*)\s*\.\s*(?P<method>[A-Za-z_]\w*)\s*\(")
+_DIRECT_CALL_RE = re.compile(r"(?<![.\w])(?P<method>[A-Za-z_]\w*)\s*\(")
+
+_JAVA_KEYWORDS = frozenset(
+    {
+        "if",
+        "for",
+        "while",
+        "switch",
+        "catch",
+        "return",
+        "new",
+        "throw",
+        "super",
+        "this",
+        "synchronized",
+        "assert",
+    }
+)
+
+_MAPPING_TO_METHOD: dict[str, str] = {
+    "GetMapping": "GET",
+    "PostMapping": "POST",
+    "PutMapping": "PUT",
+    "DeleteMapping": "DELETE",
+    "PatchMapping": "PATCH",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class JavaMethod:
+    """A Java class method with its source line range."""
+
+    class_name: str
+    name: str
+    file: str
+    start_line: int
+    end_line: int
+
+    @property
+    def qualified_name(self) -> str:
+        return f"{self.class_name}.{self.name}"
+
+
+@dataclass(frozen=True, slots=True)
+class SecurityMatcherRule:
+    """A Spring Security ``requestMatchers(...).authenticated()/permitAll()`` rule."""
+
+    pattern: str
+    auth_required: bool
+    action: str
+    file: str
+    line: int
+
+
+@dataclass(frozen=True, slots=True)
+class _JavaRouteRecord:
+    route: ExtractedRoute
+    class_name: str
+    method_name: str
+    start_line: int
+    end_line: int
+    field_types: dict[str, str]
+    auth_evidence_location: str = ""
+
+
+def _parse_mapping_paths(args: str | None) -> list[str]:
+    """Extract route path strings from a Spring mapping annotation argument string."""
+    if not args or not args.strip():
+        return [""]
+    cleaned = args.strip()
+    # Look for value=... or path=...
+    named = re.search(
+        r"(?:value|path)\s*=\s*(?P<rhs>\"[^\"]*\"|\{[^}]*\})",
+        cleaned,
+    )
+    if named:
+        found = _QUOTED_STR_RE.findall(named.group("rhs"))
+        return found if found else [""]
+    # Positional string literal or array before any other named attribute
+    if not re.match(r"^[A-Za-z_]\w*\s*=", cleaned):
+        if cleaned.startswith("{"):
+            first_chunk = cleaned.split("}", 1)[0]
+            found = _QUOTED_STR_RE.findall(first_chunk)
+            if found:
+                return found
+        elif cleaned.startswith('"'):
+            first_match = _QUOTED_STR_RE.match(cleaned)
+            if first_match:
+                return [first_match.group(1)]
+    return [""]
+
+
+def _parse_mapping_methods(ann_name: str, args: str | None) -> list[str]:
+    if ann_name in _MAPPING_TO_METHOD:
+        return [_MAPPING_TO_METHOD[ann_name]]
+    if args:
+        methods = [m.upper() for m in _REQUEST_METHOD_RE.findall(args)]
+        if methods:
+            return methods
+    return ["ANY"]
+
+
+def _extract_auth_from_annotations(ann_block: str) -> list[str]:
+    guards: list[str] = []
+    for match in _AUTH_ANN_RE.finditer(ann_block):
+        ann = match.group("ann")
+        args = (match.group("args") or "").strip()
+        if ann == "PreAuthorize" and "permitAll" in args:
+            continue
+        label = f"@{ann}"
+        if label not in guards:
+            guards.append(label)
+    return guards
+
+
+def _extract_signature_text(lines: list[str], start_idx: int) -> str:
+    """Collect a Java method signature from ``start_idx`` through its closing ``)``."""
+    collected: list[str] = []
+    depth = 0
+    seen_open = False
+    for idx in range(start_idx, min(start_idx + 12, len(lines))):
+        line = lines[idx]
+        collected.append(line)
+        for ch in line:
+            if ch == "(":
+                depth += 1
+                seen_open = True
+            elif ch == ")" and seen_open:
+                depth -= 1
+                if depth <= 0:
+                    return "\n".join(collected)
+    return "\n".join(collected)
+
+
+def _extract_java_params(signature: str, route_path: str) -> dict[str, tuple[str, ...]]:
+    path_params: list[str] = []
+    query_params: list[str] = []
+    header_params: list[str] = []
+    body_params: list[str] = []
+
+    for match in _BRACE_PATH_PARAM_RE.finditer(route_path):
+        name = match.group(1)
+        if name not in path_params:
+            path_params.append(name)
+
+    for match in _PARAM_ANN_RE.finditer(signature):
+        ann = match.group("ann")
+        args = (match.group("args") or "").strip()
+        var = match.group("var")
+
+        param_name = var
+        if args:
+            named = _NAMED_ATTR_RE.search(args)
+            if named:
+                param_name = named.group(1)
+            else:
+                quoted = _QUOTED_STR_RE.search(args)
+                if quoted:
+                    param_name = quoted.group(1)
+
+        if ann == "PathVariable" and param_name not in path_params:
+            path_params.append(param_name)
+        elif ann == "RequestParam" and param_name not in query_params:
+            query_params.append(param_name)
+        elif ann == "RequestHeader" and param_name not in header_params:
+            header_params.append(param_name)
+        elif ann == "RequestBody" and param_name not in body_params:
+            body_params.append(param_name)
+
+    return {
+        "path_params": tuple(path_params),
+        "query_params": tuple(query_params),
+        "header_params": tuple(header_params),
+        "body_params": tuple(body_params),
+    }
+
+
+def _collect_preceding_annotations(lines: list[str], decl_idx: int) -> str:
+    """Gather contiguous ``@Annotation(...)`` lines immediately above ``decl_idx``."""
+    collected: list[str] = []
+    idx = decl_idx - 1
+    while idx >= 0:
+        stripped = lines[idx].strip()
+        if not stripped or stripped.startswith("//") or stripped.startswith("*") or stripped.startswith("/*"):
+            idx -= 1
+            continue
+        if stripped.startswith("@") or (collected and not stripped.endswith(";") and not stripped.endswith("}")):
+            collected.append(stripped)
+            idx -= 1
+            continue
+        break
+    collected.reverse()
+    return "\n".join(collected)
+
+
+def extract_security_matcher_rules(text: str, file_path: str) -> list[SecurityMatcherRule]:
+    """Extract Spring Security ``SecurityFilterChain`` / ``HttpSecurity`` matcher rules."""
+    if "requestMatchers" not in text and "antMatchers" not in text and "mvcMatchers" not in text:
+        return []
+    rules: list[SecurityMatcherRule] = []
+    for match in _SEC_MATCHER_RE.finditer(text):
+        patterns_raw = match.group("patterns")
+        action = match.group("action")
+        line_no = text.count("\n", 0, match.start()) + 1
+        auth_required = action != "permitAll"
+        for pattern in _QUOTED_STR_RE.findall(patterns_raw):
+            rules.append(
+                SecurityMatcherRule(
+                    pattern=pattern,
+                    auth_required=auth_required,
+                    action=action,
+                    file=file_path,
+                    line=line_no,
+                )
+            )
+    return rules
+
+
+def _ant_pattern_matches(pattern: str, route_path: str) -> bool:
+    """Match a Spring Ant-style route pattern (``/**``, ``/*``, exact) against ``route_path``."""
+    escaped = re.escape(pattern)
+    escaped = escaped.replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
+    return bool(re.match(rf"^{escaped}$", route_path))
+
+
+def extract_java_methods(text: str, file_path: str) -> list[JavaMethod]:
+    """Extract all Java class methods and their body line ranges from a source file."""
+    lines = text.splitlines()
+    methods: list[JavaMethod] = []
+    class_stack: list[tuple[str, int]] = []  # (class_name, class_end_line)
+
+    for idx, line in enumerate(lines):
+        line_no = idx + 1
+        while class_stack and line_no > class_stack[-1][1]:
+            class_stack.pop()
+
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("//") or stripped.startswith("/*") or stripped.startswith("*"):
+            continue
+
+        cls_match = _CLASS_DECL_RE.match(line)
+        if cls_match:
+            cls_name = cls_match.group("name")
+            cls_end = find_brace_block_end(lines, idx, wait_for_params=False)
+            class_stack.append((cls_name, cls_end))
+            continue
+
+        if not class_stack:
+            continue
+
+        method_match = _METHOD_DECL_RE.match(line)
+        if method_match:
+            method_name = method_match.group("name")
+            cur_class = class_stack[-1][0]
+            # Skip constructors (return type empty or method_name == class_name)
+            if method_name == cur_class or method_name in _JAVA_KEYWORDS:
+                continue
+            end_line = find_brace_block_end(lines, idx, wait_for_params=True)
+            methods.append(
+                JavaMethod(
+                    class_name=cur_class,
+                    name=method_name,
+                    file=file_path,
+                    start_line=line_no,
+                    end_line=end_line,
+                )
+            )
+    return methods
+
+
+def _extract_spring_route_records(
+    text: str,
+    file_path: str,
+    security_rules: list[SecurityMatcherRule],
+) -> list[_JavaRouteRecord]:
+    """Extract Spring MVC controller routes, parameters, auth guards, and injected field types."""
+    if "@RestController" not in text and "@Controller" not in text and "Mapping" not in text:
+        return []
+
+    lines = text.splitlines()
+    records: list[_JavaRouteRecord] = []
+
+    idx = 0
+    total_lines = len(lines)
+    while idx < total_lines:
+        cls_match = _CLASS_DECL_RE.match(lines[idx])
+        if not cls_match:
+            idx += 1
+            continue
+
+        cls_name = cls_match.group("name")
+        cls_end = find_brace_block_end(lines, idx, wait_for_params=False)
+        cls_anns = _collect_preceding_annotations(lines, idx)
+        is_controller = "@RestController" in cls_anns or "@Controller" in cls_anns
+        if not is_controller:
+            idx += 1
+            continue
+
+        # Class-level @RequestMapping prefix(es)
+        class_prefixes = [""]
+        for m in _MAPPING_ANN_RE.finditer(cls_anns):
+            if m.group("ann") == "RequestMapping":
+                class_prefixes = _parse_mapping_paths(m.group("args"))
+                break
+        class_auth = _extract_auth_from_annotations(cls_anns)
+
+        # Scan class body for injected fields and constructor params -> field_types
+        field_types: dict[str, str] = {}
+        body_end_idx = min(cls_end, total_lines)
+        for j in range(idx + 1, body_end_idx):
+            fmatch = _FIELD_DECL_RE.match(lines[j])
+            if fmatch:
+                ftype = fmatch.group("type")
+                fvar = fmatch.group("var")
+                if ftype not in ("String", "int", "long", "boolean", "Logger", "Object", "void"):
+                    field_types[fvar] = ftype
+
+        # Scan class body for mapped controller methods
+        for j in range(idx + 1, body_end_idx):
+            mmatch = _METHOD_DECL_RE.match(lines[j])
+            if not mmatch:
+                continue
+            method_name = mmatch.group("name")
+            if method_name == cls_name or method_name in _JAVA_KEYWORDS:
+                continue
+
+            method_anns = _collect_preceding_annotations(lines, j)
+            mapping_matches = list(_MAPPING_ANN_RE.finditer(method_anns))
+            if not mapping_matches:
+                continue
+
+            method_end = find_brace_block_end(lines, j, wait_for_params=True)
+            sig = _extract_signature_text(lines, j)
+            method_auth = _extract_auth_from_annotations(method_anns)
+            combined_auth = list(class_auth)
+            for item in method_auth:
+                if item not in combined_auth:
+                    combined_auth.append(item)
+
+            for m_ann in mapping_matches:
+                ann_name = m_ann.group("ann")
+                ann_args = m_ann.group("args")
+                http_methods = _parse_mapping_methods(ann_name, ann_args)
+                sub_paths = _parse_mapping_paths(ann_args)
+                for prefix in class_prefixes:
+                    for sub_path in sub_paths:
+                        full_path = join_route_paths(prefix, sub_path)
+                        route_auth = list(combined_auth)
+                        auth_ev_loc = f"{file_path}:{j + 1}"
+
+                        # Apply SecurityFilterChain rules when method/class annotations do not already guard
+                        for rule in security_rules:
+                            if _ant_pattern_matches(rule.pattern, full_path):
+                                if rule.auth_required:
+                                    label = f"SecurityFilterChain:{rule.action}({rule.pattern})"
+                                    if label not in route_auth:
+                                        route_auth.append(label)
+                                    if not combined_auth:
+                                        auth_ev_loc = f"{rule.file}:{rule.line}"
+                                break
+
+                        params = _extract_java_params(sig, full_path)
+                        for http_method in http_methods:
+                            records.append(
+                                _JavaRouteRecord(
+                                    route=ExtractedRoute(
+                                        method=http_method,
+                                        path=full_path,
+                                        handler=f"{cls_name}.{method_name}",
+                                        file=file_path,
+                                        line=j + 1,
+                                        framework="spring_mvc",
+                                        auth_required=bool(route_auth),
+                                        auth_middlewares=tuple(route_auth),
+                                        path_params=params["path_params"],
+                                        query_params=params["query_params"],
+                                        body_params=params["body_params"],
+                                        header_params=params["header_params"],
+                                    ),
+                                    class_name=cls_name,
+                                    method_name=method_name,
+                                    start_line=j + 1,
+                                    end_line=method_end,
+                                    field_types=dict(field_types),
+                                    auth_evidence_location=auth_ev_loc,
+                                )
+                            )
+        idx = body_end_idx
+
+    return records
+
+
+def extract_spring_routes(
+    text: str,
+    file_path: str,
+    *,
+    security_rules: list[SecurityMatcherRule] | None = None,
+) -> list[ExtractedRoute]:
+    """Public helper returning extracted Spring MVC routes from a single Java file."""
+    return [
+        rec.route
+        for rec in _extract_spring_route_records(text, file_path, security_rules or [])
+    ]
+
+
+def _sinks_in_range(
+    file_path: str,
+    start_line: int,
+    end_line: int,
+    sinks: list[tuple[SecurityNode, str, int]],
+) -> list[tuple[SecurityNode, str, int]]:
+    return [
+        sink
+        for sink in sinks
+        if files_match(file_path, sink[1]) and start_line <= sink[2] <= end_line
+    ]
+
+
+def _resolve_one_hop_java_callees(
+    snippet: str,
+    owner_class: str,
+    owner_method: str,
+    field_types: dict[str, str],
+    methods_by_class: dict[str, list[JavaMethod]],
+) -> list[JavaMethod]:
+    """Resolve 1-hop same-class helpers and injected Service/Repository calls."""
+    callees: list[JavaMethod] = []
+    seen: set[tuple[str, int]] = set()
+
+    # 1. Member calls on injected fields: orderService.findById(...)
+    for match in _MEMBER_CALL_RE.finditer(snippet):
+        obj = match.group("obj")
+        called_method = match.group("method")
+        if called_method in _JAVA_KEYWORDS:
+            continue
+        target_type = field_types.get(obj)
+        if not target_type:
+            continue
+        # Match exact class or Spring *Impl convention (OrderService -> OrderServiceImpl)
+        candidate_classes = [target_type]
+        if f"{target_type}Impl" in methods_by_class:
+            candidate_classes.append(f"{target_type}Impl")
+        for cls_name in candidate_classes:
+            for jm in methods_by_class.get(cls_name, ()):
+                if jm.name == called_method:
+                    key = (jm.file, jm.start_line)
+                    if key not in seen:
+                        seen.add(key)
+                        callees.append(jm)
+
+    # 2. Direct same-class helper calls: buildQuery(...)
+    for match in _DIRECT_CALL_RE.finditer(snippet):
+        called_method = match.group("method")
+        if called_method in _JAVA_KEYWORDS or called_method == owner_method:
+            continue
+        for jm in methods_by_class.get(owner_class, ()):
+            if jm.name == called_method:
+                key = (jm.file, jm.start_line)
+                if key not in seen:
+                    seen.add(key)
+                    callees.append(jm)
+
+    return callees
+
+
+class JavaSpringEndpointExtractor:
+    """Zero-dependency Spring Boot / Spring MVC endpoint, auth, and ``CALLS`` extractor."""
+
+    language: str = "java"
+    file_suffixes: tuple[str, ...] = (".java",)
+
+    def extract(
+        self,
+        source_texts: dict[str, str],
+        sinks: list[tuple[SecurityNode, str, int]],
+        *,
+        service: str,
+        project_id: str,
+    ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
+        security_rules: list[SecurityMatcherRule] = []
+        methods_by_class: dict[str, list[JavaMethod]] = {}
+
+        for rel_label, text in source_texts.items():
+            security_rules.extend(extract_security_matcher_rules(text, rel_label))
+            for jm in extract_java_methods(text, rel_label):
+                methods_by_class.setdefault(jm.class_name, []).append(jm)
+
+        records: list[_JavaRouteRecord] = []
+        for rel_label, text in source_texts.items():
+            records.extend(_extract_spring_route_records(text, rel_label, security_rules))
+
+        if not records:
+            return [], []
+
+        nodes_by_id: dict[str, SecurityNode] = {}
+        auth_nodes_by_id: dict[str, SecurityNode] = {}
+        edges: list[SecurityEdge] = []
+        seen_edges: set[tuple[str, str, str]] = set()
+
+        for rec in records:
+            route = rec.route
+            http_method = route.method.lower()
+            endpoint_id = f"ep:{http_method}:{route.path}"
+
+            handler_sinks = _sinks_in_range(route.file, rec.start_line, rec.end_line, sinks)
+            seen_sink_ids = {s[0].node_id for s in handler_sinks}
+
+            src_lines = source_texts.get(route.file, "").splitlines()
+            snippet = "\n".join(src_lines[rec.start_line - 1 : rec.end_line])
+            callees = _resolve_one_hop_java_callees(
+                snippet,
+                rec.class_name,
+                rec.method_name,
+                rec.field_types,
+                methods_by_class,
+            )
+            for callee in callees:
+                for sink_tuple in _sinks_in_range(callee.file, callee.start_line, callee.end_line, sinks):
+                    if sink_tuple[0].node_id not in seen_sink_ids:
+                        seen_sink_ids.add(sink_tuple[0].node_id)
+                        handler_sinks.append(sink_tuple)
+
+            param_attrs: dict[str, list[str]] = {}
+            if route.path_params:
+                param_attrs["path_params"] = list(route.path_params)
+            if route.query_params:
+                param_attrs["query_params"] = list(route.query_params)
+            if route.body_params:
+                param_attrs["body_params"] = list(route.body_params)
+            if route.header_params:
+                param_attrs["header_params"] = list(route.header_params)
+
+            attrs: dict[str, object] = {
+                "method": route.method,
+                "path": route.path,
+                "service": service,
+                "framework": route.framework,
+                "language": "java",
+                "file": route.file,
+                "line": route.line,
+                "handler": route.handler,
+                "handler_file": route.file,
+                "handler_start_line": rec.start_line,
+                "handler_end_line": rec.end_line,
+                "auth_required": route.auth_required,
+                **({"auth_middlewares": list(route.auth_middlewares)} if route.auth_middlewares else {}),
+                **param_attrs,
+            }
+
+            nodes_by_id[endpoint_id] = SecurityNode(
+                node_id=endpoint_id,
+                node_type=NodeType.CODE_ENDPOINT,
+                layer=ControlLayer.CODE,
+                name=f"{route.method} {route.path}",
+                attributes=attrs,
+                project_id=project_id,
+                evidence=(
+                    Evidence(
+                        source="java-spring-extractor",
+                        location=f"{route.file}:{route.line}",
+                        summary=f"Spring MVC route {route.method} {route.path} -> {route.handler}",
+                    ),
+                ),
+            )
+
+            if route.auth_middlewares:
+                ev_file, ev_line_str = (
+                    rec.auth_evidence_location.rsplit(":", 1)
+                    if ":" in rec.auth_evidence_location
+                    else (route.file, str(route.line))
+                )
+                ev_line = int(ev_line_str) if ev_line_str.isdigit() else route.line
+                emit_auth_guard_nodes_and_edges(
+                    endpoint_id=endpoint_id,
+                    route_path=route.path,
+                    auth_middlewares=route.auth_middlewares,
+                    source_name="java-spring-extractor",
+                    file_path=ev_file,
+                    line=ev_line,
+                    project_id=project_id,
+                    auth_nodes_by_id=auth_nodes_by_id,
+                    edges=edges,
+                    seen_edges=seen_edges,
+                )
+
+            for sink_node, sink_file, sink_line in handler_sinks:
+                edge_key = (endpoint_id, sink_node.node_id, RelationType.CALLS.value)
+                if edge_key in seen_edges:
+                    continue
+                seen_edges.add(edge_key)
+                edges.append(
+                    SecurityEdge(
+                        source_id=endpoint_id,
+                        target_id=sink_node.node_id,
+                        relation=RelationType.CALLS,
+                        evidence=(
+                            Evidence(
+                                source="java-spring-extractor",
+                                location=f"{sink_file}:{sink_line}",
+                                summary=(
+                                    f"{route.method} {route.path} handler "
+                                    f"{route.handler} reaches sink {sink_node.node_id}"
+                                ),
+                            ),
+                        ),
+                        origin=EdgeOrigin.DETERMINISTIC,
+                        confidence=1.0,
+                        project_id=project_id,
+                    )
+                )
+
+        return [*nodes_by_id.values(), *auth_nodes_by_id.values()], edges
+
+
+__all__ = [
+    "JavaMethod",
+    "JavaSpringEndpointExtractor",
+    "SecurityMatcherRule",
+    "extract_java_methods",
+    "extract_security_matcher_rules",
+    "extract_spring_routes",
+]

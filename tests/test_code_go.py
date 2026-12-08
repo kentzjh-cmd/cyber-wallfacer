@@ -1,0 +1,287 @@
+"""Unit and CodeCollector integration tests for the Go static extractor (M8)."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from wallfacer.collectors.code import CodeCollector
+from wallfacer.collectors.code_go import (
+    GoEndpointExtractor,
+    extract_go_functions,
+    extract_go_routes,
+)
+from wallfacer.models import (
+    ConnectorMode,
+    ControlLayer,
+    DataSourceConfig,
+    NodeType,
+    RelationType,
+    SecurityNode,
+)
+
+
+def _make_sink(node_id: str, file_path: str, line: int) -> tuple[SecurityNode, str, int]:
+    node = SecurityNode(
+        node_id=node_id,
+        node_type=NodeType.CODE_SINK,
+        layer=ControlLayer.CODE,
+        name=node_id,
+        attributes={"file": file_path, "line": line, "vuln_type": "SQLi"},
+        project_id="test",
+    )
+    return (node, file_path, line)
+
+
+class GoExtractorUnitTests(unittest.TestCase):
+    def test_gin_nested_groups_and_middleware_inheritance(self) -> None:
+        src = """\
+package main
+
+import "github.com/gin-gonic/gin"
+
+func setupRouter(h *OrderHandler) *gin.Engine {
+    r := gin.Default()
+    r.GET("/health", healthCheck)
+    api := r.Group("/api/v1", AuthRequired())
+    api.GET("/orders/:id", h.GetOrder)
+    admin := api.Group("/admin")
+    admin.Use(RequireRole("admin"))
+    admin.DELETE("/orders/:id", h.DeleteOrder)
+    return r
+}
+"""
+        routes = extract_go_routes(src, "go-app/router.go")
+        by_path = {(r.method, r.path): r for r in routes}
+
+        self.assertIn(("GET", "/health"), by_path)
+        self.assertFalse(by_path[("GET", "/health")].auth_required)
+
+        get_order = by_path[("GET", "/api/v1/orders/:id")]
+        self.assertEqual(get_order.framework, "gin")
+        self.assertTrue(get_order.auth_required)
+        self.assertEqual(get_order.auth_middlewares, ("AuthRequired",))
+        self.assertEqual(get_order.path_params, ("id",))
+
+        del_order = by_path[("DELETE", "/api/v1/admin/orders/:id")]
+        self.assertTrue(del_order.auth_required)
+        self.assertEqual(del_order.auth_middlewares, ("AuthRequired", "RequireRole"))
+
+    def test_echo_post_handler_middleware(self) -> None:
+        src = """\
+package main
+
+import "github.com/labstack/echo/v4"
+
+func register(e *echo.Echo, h *ItemHandler) {
+    e.GET("/items/:itemId", h.GetItem, JWTAuth)
+}
+"""
+        routes = extract_go_routes(src, "echo-app/main.go")
+        self.assertEqual(len(routes), 1)
+        route = routes[0]
+        self.assertEqual(route.framework, "echo")
+        self.assertEqual(route.handler, "h.GetItem")
+        self.assertTrue(route.auth_required)
+        self.assertEqual(route.auth_middlewares, ("JWTAuth",))
+        self.assertEqual(route.path_params, ("itemId",))
+
+    def test_chi_scoped_route_and_with_middleware(self) -> None:
+        src = """\
+package main
+
+import "github.com/go-chi/chi/v5"
+
+func routes(r chi.Router, h *Handler) {
+    r.Route("/api", func(sub chi.Router) {
+        sub.Use(VerifyToken)
+        sub.Get("/orders/{orderId}", h.GetOrder)
+    })
+    r.With(AuthGuard).Post("/admin/reset", h.Reset)
+    r.Get("/public/ping", h.Ping)
+}
+"""
+        routes = extract_go_routes(src, "chi-app/routes.go")
+        by_key = {(r.method, r.path): r for r in routes}
+
+        get_order = by_key[("GET", "/api/orders/{orderId}")]
+        self.assertEqual(get_order.framework, "chi")
+        self.assertTrue(get_order.auth_required)
+        self.assertEqual(get_order.auth_middlewares, ("VerifyToken",))
+        self.assertEqual(get_order.path_params, ("orderId",))
+
+        reset = by_key[("POST", "/admin/reset")]
+        self.assertTrue(reset.auth_required)
+        self.assertEqual(reset.auth_middlewares, ("AuthGuard",))
+
+        ping = by_key[("GET", "/public/ping")]
+        self.assertFalse(ping.auth_required)
+
+    def test_net_http_go122_method_prefix_and_wrapped_handler(self) -> None:
+        src = """\
+package main
+
+import "net/http"
+
+func main() {
+    mux := http.NewServeMux()
+    mux.HandleFunc("GET /users/{id}", getUser)
+    http.Handle("/secret", AuthMiddleware(http.HandlerFunc(secretView)))
+}
+"""
+        routes = extract_go_routes(src, "std-app/main.go")
+        by_key = {(r.method, r.path): r for r in routes}
+
+        get_user = by_key[("GET", "/users/{id}")]
+        self.assertEqual(get_user.framework, "net_http")
+        self.assertEqual(get_user.handler, "getUser")
+        self.assertEqual(get_user.path_params, ("id",))
+        self.assertFalse(get_user.auth_required)
+
+        secret = by_key[("ANY", "/secret")]
+        self.assertEqual(secret.handler, "secretView")
+        self.assertTrue(secret.auth_required)
+        self.assertEqual(secret.auth_middlewares, ("AuthMiddleware",))
+
+    def test_direct_and_one_hop_helper_sink_binding_and_params(self) -> None:
+        router_src = """\
+package orders
+
+import "github.com/gin-gonic/gin"
+
+func Register(r *gin.Engine, h *OrderHandler) {
+    api := r.Group("/api", JWTAuth())
+    api.GET("/orders/:id", h.GetOrder)
+}
+"""
+        handler_src = """\
+package orders
+
+import "github.com/gin-gonic/gin"
+
+type OrderHandler struct{}
+
+func (h *OrderHandler) GetOrder(c *gin.Context) {
+    id := c.Param("id")
+    q := c.Query("filter")
+    tok := c.GetHeader("X-Trace")
+    _ = tok
+    runQuery(id, q)
+}
+
+func runQuery(id string, q string) {
+    db.Raw("SELECT * FROM orders WHERE id = " + id + q)
+}
+"""
+        fns = extract_go_functions(handler_src, "orders-svc/handler.go")
+        self.assertEqual([f.qualified_name for f in fns], ["OrderHandler.GetOrder", "runQuery"])
+
+        # Sink lives inside 1-hop helper runQuery at line 16
+        sink_tuple = _make_sink("sink:sqli:1", "orders-svc/handler.go", 16)
+        extractor = GoEndpointExtractor()
+        nodes, edges = extractor.extract(
+            {
+                "orders-svc/router.go": router_src,
+                "orders-svc/handler.go": handler_src,
+            },
+            [sink_tuple],
+            service="orders-svc",
+            project_id="proj-go",
+        )
+
+        ep_nodes = [n for n in nodes if n.node_type == NodeType.CODE_ENDPOINT]
+        self.assertEqual(len(ep_nodes), 1)
+        ep = ep_nodes[0]
+        self.assertEqual(ep.node_id, "ep:get:/api/orders/:id")
+        self.assertTrue(ep.attributes["auth_required"])
+        self.assertEqual(ep.attributes["path_params"], ["id"])
+        self.assertEqual(ep.attributes["query_params"], ["filter"])
+        self.assertEqual(ep.attributes["header_params"], ["X-Trace"])
+
+        calls_edges = [e for e in edges if e.relation == RelationType.CALLS]
+        self.assertEqual(len(calls_edges), 1)
+        self.assertEqual(calls_edges[0].source_id, "ep:get:/api/orders/:id")
+        self.assertEqual(calls_edges[0].target_id, "sink:sqli:1")
+
+        auth_edges = [e for e in edges if e.relation == RelationType.GUARDED_BY_AUTH]
+        self.assertEqual(len(auth_edges), 1)
+        self.assertEqual(auth_edges[0].target_id, "auth:JWTAuth")
+
+    def test_code_collector_end_to_end_go_repo_with_sarif(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "go-orders"
+            repo.mkdir()
+            (repo / "main.go").write_text(
+                """\
+package main
+
+import "github.com/gin-gonic/gin"
+
+func main() {
+    r := gin.Default()
+    r.GET("/search", searchOrders)
+}
+
+func searchOrders(c *gin.Context) {
+    q := c.Query("q")
+    db.Raw("SELECT * FROM orders WHERE name = '" + q + "'")
+}
+""",
+                encoding="utf-8",
+            )
+            sarif_path = repo / "findings.sarif"
+            sarif_path.write_text(
+                json.dumps(
+                    {
+                        "version": "2.1.0",
+                        "runs": [
+                            {
+                                "tool": {"driver": {"name": "semgrep"}},
+                                "results": [
+                                    {
+                                        "ruleId": "go.lang.security.audit.database.string-formatted-query",
+                                        "message": {"text": "SQL injection in Raw query"},
+                                        "locations": [
+                                            {
+                                                "physicalLocation": {
+                                                    "artifactLocation": {"uri": "go-orders/main.go"},
+                                                    "region": {"startLine": 12},
+                                                }
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            collector = CodeCollector()
+            cfg = DataSourceConfig(
+                source_id="code-go",
+                layer=ControlLayer.CODE,
+                provider="local_repo",
+                mode=ConnectorMode.OFFLINE_SNAPSHOT,
+                location=str(repo),
+                options={
+                    "repo_paths": [str(repo)],
+                    "sarif_paths": [str(sarif_path)],
+                    "service": "go-orders",
+                },
+            )
+            nodes, edges = collector.collect(cfg, project_id="proj-go")
+            ep_ids = {n.node_id for n in nodes if n.node_type == NodeType.CODE_ENDPOINT}
+            self.assertIn("ep:get:/search", ep_ids)
+            calls = [
+                e for e in edges if e.relation == RelationType.CALLS and e.source_id == "ep:get:/search"
+            ]
+            self.assertEqual(len(calls), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
