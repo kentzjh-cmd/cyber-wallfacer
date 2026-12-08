@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **Linear-time comment stripping in `WafRuleShim` (`CodeQL #19`)**: Replaced the polynomial backtracking regex in [`src/wallfacer/sandbox/twin/waf_shim.py`](src/wallfacer/sandbox/twin/waf_shim.py) (`t:removecomments`) with an $O(N)$ linear scanner and added ReDoS regression tests in [`tests/test_sandbox_twin.py`](tests/test_sandbox_twin.py).
+- **Hardened `wallfacer.lab` package-data rules**: Tightened `[tool.setuptools.package-data]` and added `[tool.setuptools.exclude-package-data]` in [`pyproject.toml`](pyproject.toml) so locally generated Wazuh TLS certificates/keys (`*.pem`, `*.key`, `wazuh_indexer_ssl_certs/*`) can never be swept into wheel/sdist builds.
+
+### Changed
+- **Structural governance & coverage uplift (`#49`–`#52`)**: Split [`src/wallfacer/deduction/collaboration.py`](src/wallfacer/deduction/collaboration.py) (into `blackboard.py`, `collab_agents.py`, `collab_telemetry.py`), extracted [`src/wallfacer/sandbox/edr_observer.py`](src/wallfacer/sandbox/edr_observer.py) and decomposed `LiveHttpSandbox.replay_task`/`_resolve_probe`, split [`src/wallfacer/agentcore/code_tools.py`](src/wallfacer/agentcore/code_tools.py) (into `confinement.py`, `code_write_tools.py`), and raised core test coverage above 90% (`TwinSandbox` and `deduction/policies.py` >93%).
+- **CI release workflow upgrades (`#41`, `#42`)**: Bumped `softprops/action-gh-release` (`v2` → `v3`) and `actions/attest-build-provenance` (`v2` → `v4`).
+
 ## [0.4.0] - 2026-12-08
 
 ### Documentation

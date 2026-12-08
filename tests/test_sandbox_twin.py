@@ -619,5 +619,52 @@ class TwinSandboxBehaviorTests(unittest.TestCase):
                 self.assertTrue(closure.replay_result.waf_blocked)
 
 
+class WafShimTransformTests(unittest.TestCase):
+    def test_removecomments_strips_block_comments_and_avoids_redos(self) -> None:
+        import time
+
+        from wallfacer.sandbox.twin.waf_shim import CompiledWafRule, _apply_transforms
+
+        self.assertEqual(
+            _apply_transforms("SELECT/*c1*/1/*multi\nline*/FROM/*c2*/t", ("removecomments",)),
+            "SELECT 1 FROM t",
+        )
+        self.assertEqual(
+            _apply_transforms("/*a/*b*/tail", ("t:removecomments",)),
+            " tail",
+        )
+        self.assertEqual(
+            _apply_transforms("prefix/*unclosed", ("removecomments",)),
+            "prefix/*unclosed",
+        )
+        # Adversarial ReDoS input: many unclosed comment openers must complete in linear time.
+        adversarial = "/*" + "a/*" * 20_000
+        started = time.monotonic()
+        result = _apply_transforms(adversarial, ("removecomments",))
+        elapsed = time.monotonic() - started
+        self.assertEqual(result, adversarial)
+        self.assertLess(elapsed, 0.5)
+
+        shim = WafRuleShim(
+            rules=[
+                CompiledWafRule(
+                    rule_id="942100",
+                    pattern=r"union\s+select",
+                    transforms=("url_decode", "removecomments", "lowercase"),
+                )
+            ],
+            mode="block",
+        )
+        decision = shim.evaluate(
+            method="GET",
+            path="/api/items",
+            query="q=UNION/*bypass*/SELECT",
+            headers={},
+            body="",
+        )
+        self.assertTrue(decision.blocked)
+        self.assertEqual(decision.matched_rule_ids, ("942100",))
+
+
 if __name__ == "__main__":
     unittest.main()
