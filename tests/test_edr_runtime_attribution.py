@@ -205,6 +205,90 @@ class EdrRuntimeAttributionTests(unittest.TestCase):
         self.assertEqual(len(observer.calls), 1)
         self.assertEqual(observer.calls[0], ("wazuh-agent-004", "172.21.0.3"))
 
+    def test_resolves_monitoring_agent_via_endpoint_on_chain_path(self) -> None:
+        graph = SecurityGraph()
+        endpoint = SecurityNode(
+            node_id="ep:get:/image",
+            node_type=NodeType.CODE_ENDPOINT,
+            layer=ControlLayer.CODE,
+            name="GET /image",
+            project_id=PROJECT_ID,
+        )
+        sink = SecurityNode(
+            node_id="sink:ssrf",
+            node_type=NodeType.CODE_SINK,
+            layer=ControlLayer.CODE,
+            name="image_proxy",
+            project_id=PROJECT_ID,
+        )
+        container = SecurityNode(
+            node_id="ctr-app",
+            node_type=NodeType.CONTAINER,
+            layer=ControlLayer.HOST,
+            name="app.lab.local",
+            attributes={"ip": "172.21.0.5", "host": "app.lab.local"},
+            project_id=PROJECT_ID,
+        )
+        workload_agent = SecurityNode(
+            node_id="wazuh-agent-005",
+            node_type=NodeType.EDR_AGENT,
+            layer=ControlLayer.EDR,
+            name="app.lab.local",
+            attributes={"agent_id": "wazuh-agent-005", "host": "172.21.0.5"},
+            project_id=PROJECT_ID,
+        )
+        unrelated_agent = SecurityNode(
+            node_id="wazuh-agent-004",
+            node_type=NodeType.EDR_AGENT,
+            layer=ControlLayer.EDR,
+            name="other.lab.local",
+            attributes={"agent_id": "wazuh-agent-004", "host": "172.21.0.3"},
+            project_id=PROJECT_ID,
+        )
+        for node in (endpoint, sink, container, workload_agent, unrelated_agent):
+            graph.upsert_node(node)
+        graph.upsert_edge(
+            SecurityEdge(
+                source_id="ep:get:/image",
+                target_id="sink:ssrf",
+                relation=RelationType.CALLS,
+                project_id=PROJECT_ID,
+            )
+        )
+        graph.upsert_edge(
+            SecurityEdge(
+                source_id="ep:get:/image",
+                target_id="ctr-app",
+                relation=RelationType.DEPLOYED_ON,
+                project_id=PROJECT_ID,
+            )
+        )
+        graph.upsert_edge(
+            SecurityEdge(
+                source_id="ctr-app",
+                target_id="wazuh-agent-005",
+                relation=RelationType.MONITORED_BY,
+                project_id=PROJECT_ID,
+            )
+        )
+        chain = AttackChain(
+            chain_id=f"{PROJECT_ID}:sink:ssrf:path",
+            target_node_id="sink:ssrf",
+            anchor_node_id="sink:ssrf",
+            path_node_ids=["ep:get:/image", "sink:ssrf"],
+            gates=[],
+            project_id=PROJECT_ID,
+            blast_radius_node_ids=["wazuh-agent-004", "ctr-app", "wazuh-agent-005"],
+        )
+        observer = _RecordingObserver()
+        sandbox = LiveHttpSandbox(graph, project_id=PROJECT_ID, edr_observer=observer)
+        now = datetime.now(timezone.utc)
+        sandbox.observe_edr(
+            chain, now - timedelta(seconds=5), now + timedelta(seconds=5), sink_triggered=True
+        )
+        self.assertEqual(len(observer.calls), 1)
+        self.assertEqual(observer.calls[0], ("wazuh-agent-005", "172.21.0.5"))
+
 
 class EdrObserverWiringTests(unittest.TestCase):
     """The observer is wired from the EDR layer source declaration."""
@@ -239,6 +323,48 @@ class EdrObserverWiringTests(unittest.TestCase):
         )
         self.assertIsNone(evidence)
         self.assertIsNone(observation)
+
+    def test_multiple_edr_sources_select_source_with_indexer_url_and_parse_bool(self) -> None:
+        graph, _ = _graph(monitored=True)
+        ws = WorkspaceConfig(
+            project_id="edr-multi-src",
+            name="EDR Multi Source Lab",
+            root_dir="",
+            sources=[
+                DataSourceConfig(
+                    source_id="src-edr-offline",
+                    layer=ControlLayer.EDR,
+                    provider="wazuh",
+                    options={},
+                ),
+                DataSourceConfig(
+                    source_id="src-edr-indexer",
+                    layer=ControlLayer.EDR,
+                    provider="wazuh",
+                    options={
+                        "indexer_url": "https://127.0.0.1:9200",
+                        "indexer_username": "indexer-ro",
+                        "indexer_verify_tls": "false",
+                    },
+                ),
+            ],
+            verification=VerificationConfig(
+                sandbox="live",
+                probe_profile="",
+                options={
+                    "waf_base_url": "http://127.0.0.1:8080",
+                    "target_base_url": "http://127.0.0.1:18080",
+                },
+            ),
+        )
+        sandbox = build_workspace_sandbox(graph, ws)
+        self.assertIsInstance(sandbox, LiveHttpSandbox)
+        assert isinstance(sandbox, LiveHttpSandbox)
+        observer = sandbox._edr_observer
+        self.assertIsNotNone(observer)
+        self.assertEqual(getattr(observer, "base_url", None), "https://127.0.0.1:9200")
+        self.assertEqual(getattr(observer, "username", None), "indexer-ro")
+        self.assertFalse(getattr(observer, "verify_tls", True))
 
 
 if __name__ == "__main__":
