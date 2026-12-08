@@ -90,7 +90,7 @@ docker exec wallfacer-wazuh-manager /var/ossec/bin/manage_agents -l
 原始 trivy 报告带每条漏洞的描述与参考链接，太大，仓库里只保留采集器真正消费的字段；重新生成：
 
 ```bash
-python3 examples/juice-shop-lab/scripts/make-trivy-fixture.py /tmp/trivy-merged.json \
+python3 scripts/make-trivy-fixture.py /tmp/trivy-merged.json \
     examples/juice-shop-lab/sources/baseline/trivy_target.json
 ```
 

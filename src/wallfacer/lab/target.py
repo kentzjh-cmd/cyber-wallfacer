@@ -18,6 +18,7 @@ declares and keeps the project workspace read-only for the container.
 from __future__ import annotations
 
 import fcntl
+import os
 import socket
 import struct
 import subprocess
@@ -131,6 +132,11 @@ class ContainerTarget:
         return str(container.get("network") or spec_network.get("name") or "lab-shared")
 
     @property
+    def env_file(self) -> Path:
+        """Return the path of the file holding the secret environment of the target."""
+        return self.directory / "target.env"
+
+    @property
     def ssh_enabled(self) -> bool:
         """Return whether the template declares an SSH endpoint."""
         return bool(self.builder.target.get("ssh"))
@@ -149,6 +155,50 @@ class ContainerTarget:
         )
         self.bootstrap_path.chmod(0o755)
         return self.bootstrap_path
+
+    def secret_env(self) -> dict[str, str]:
+        """Return the resolved secret environment variables of the target.
+
+        The template only names the variables; the values come from the
+        workspace .env.local or from the process environment.
+        """
+        runtime = self.builder.target.get("runtime") or {}
+        declared = runtime.get("secret_env") or {}
+        if not isinstance(declared, dict):
+            return {}
+        resolved: dict[str, str] = {}
+        missing: list[str] = []
+        for env_name, secret_key in declared.items():
+            key = str(secret_key or "").strip()
+            value = str(self.builder.secrets.get(key) or os.environ.get(key, ""))
+            if not value.strip():
+                missing.append(f"{env_name} (secret {key})")
+                continue
+            if "\n" in value or "\r" in value:
+                raise ContainerTargetError(
+                    f"the secret {key} contains a newline and cannot be injected as an env var"
+                )
+            resolved[str(env_name)] = value
+        if missing:
+            raise ContainerTargetError(
+                "the target declares secret environment variables that are not available: "
+                + ", ".join(missing)
+            )
+        return resolved
+
+    def write_secret_env_file(self) -> Path | None:
+        """Write the secret environment of the target into a 0600 env file.
+
+        The file is handed to docker run with --env-file, so the secret
+        values never appear in the process arguments or in an error message.
+        """
+        resolved = self.secret_env()
+        if not resolved:
+            return None
+        self.directory.mkdir(parents=True, exist_ok=True)
+        content = "".join(f"{key}={value}\n" for key, value in sorted(resolved.items()))
+        self.builder._write_secret_file(self.env_file, content)
+        return self.env_file
 
     def ensure_image(self) -> None:
         """Pull the image of the target when it is not present yet."""
@@ -187,6 +237,9 @@ class ContainerTarget:
             "image": self.image,
             "container": self.name,
         }
+        env_file = self.write_secret_env_file()
+        if env_file is not None:
+            artifacts["env_file"] = env_file
         if self.ssh_enabled:
             artifacts["ssh_key"] = self.builder.ensure_ssh_key(self.directory)
         return artifacts
@@ -238,6 +291,7 @@ class ContainerTarget:
             bootstrap_path=self.bootstrap_path,
             source_tar=self.source_tar,
             publish=self.publish_rules(),
+            env_file=self.env_file if self.env_file.is_file() else None,
         )
         _run(arguments)
 

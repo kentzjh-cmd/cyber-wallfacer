@@ -1,0 +1,38 @@
+{
+  "profile_id": "searxng-lab-crs",
+  "description": "SearXNG behind an OWASP CRS (ModSecurity) reverse proxy. The probe is replayed against the WAF entry and against the direct target, so the engine can tell a blocked request from a reachable sink. The payload of the image proxy is signed with the HMAC of the server secret, which is resolved from the workspace .env.local at load time and never stored in the repository.",
+  "timeout": 20,
+  "waf": {
+    "base_url": "http://127.0.0.1:8081",
+    "host_header": "searx.lab.local"
+  },
+  "direct": {
+    "base_url": "http://127.0.0.1:18081"
+  },
+  "probes": [
+    {
+      "probe_id": "searxng-image-proxy-ssrf",
+      "vuln_type": "SSRF",
+      "entry_point": "/image",
+      "method": "GET",
+      "params": {
+        "url": "https://wallfacer-searxng:8443/canary.svg",
+        "h": "${SEARXNG_IMAGE_PROBE_HMAC}"
+      },
+      "blocked_status": [
+        403,
+        406,
+        302
+      ],
+      "block_markers": [
+        "403 Forbidden"
+      ],
+      "event_id_pattern": "event_id:\\s*([a-f0-9]{8,})",
+      "sink": {
+        "type": "body_regex",
+        "value": "<svg"
+      },
+      "description": "The image proxy of searx/webapp.py fetches the URL of the query argument on behalf of the server. The target fetches an address that only resolves inside the lab network, so a successful replay proves that the server performed the request. The h parameter carries the HMAC of the URL under the server secret, which is the only control in front of the sink."
+    }
+  ]
+}

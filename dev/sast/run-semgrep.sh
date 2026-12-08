@@ -14,12 +14,20 @@ REPO_ROOT="$(cd "$DEV_ROOT/.." && pwd)"
 TARGET_DIR="${1:-$REPO_ROOT/examples/juice-shop-lab/repos/juice-shop}"
 OUT_FILE="${2:-$REPO_ROOT/examples/juice-shop-lab/sources/code/semgrep.sarif.json}"
 SEMGREP_IMAGE="${SEMGREP_IMAGE:-semgrep/semgrep:latest}"
+# Additional registry packs can be requested per project, e.g.
+#   SEMGREP_EXTRA_CONFIGS="p/security-audit p/owasp-top-ten"
+SEMGREP_EXTRA_CONFIGS="${SEMGREP_EXTRA_CONFIGS:-}"
 RAW_DIR="$(mktemp -d)"
 
 command -v docker >/dev/null 2>&1 || { echo "docker is required" >&2; exit 1; }
 [[ -d "$TARGET_DIR" ]] || { echo "target not found: $TARGET_DIR" >&2; exit 1; }
 
 echo "[sast] scanning $TARGET_DIR"
+EXTRA_CONFIG_ARGS=()
+for pack in $SEMGREP_EXTRA_CONFIGS; do
+  EXTRA_CONFIG_ARGS+=(--config "$pack")
+done
+
 docker run --rm \
   -v "$(cd "$TARGET_DIR" && pwd):/workspace" \
   -v "$RAW_DIR:/out" \
@@ -29,6 +37,7 @@ docker run --rm \
     --sarif \
     --output /out/semgrep.raw.sarif.json \
     --config p/default \
+    "${EXTRA_CONFIG_ARGS[@]}" \
     --config /rules/lab.rules.yaml \
     --metrics off \
     --disable-version-check \

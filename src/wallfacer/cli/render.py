@@ -226,6 +226,29 @@ def _escape_md_cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\r", " ").replace("\n", " ").strip()
 
 
+def _has_source_to_sink_path(chain: AttackChain) -> bool:
+    """Return whether the chain carries a route endpoint on its path.
+
+    A static finding that no route reaches is a candidate, not a reachable
+    chain: the finding stays in the graph, but the report has to say so.
+    """
+    return any(node_id.startswith("ep:") for node_id in chain.path_node_ids)
+
+
+def _format_blast_radius_text(node_ids: Sequence[str], *, max_items: int = 12) -> str:
+    """Return a capped, single line summary of the blast radius of a chain.
+
+    A runtime baseline of a real workload carries thousands of CVE nodes, so
+    an uncapped list buries the chain summary it belongs to.
+    """
+    if not node_ids:
+        return "none"
+    if len(node_ids) <= max_items:
+        return ", ".join(node_ids)
+    shown = ", ".join(node_ids[:max_items])
+    return f"{shown} (+{len(node_ids) - max_items} more)"
+
+
 def _format_blast_radius(node_ids: Sequence[str], *, max_assets: int = 15) -> str:
     if not node_ids:
         return "`none`"
@@ -331,6 +354,10 @@ def _render_report(
         lines.append(
             f"| Sandbox-Confirmed Chains | {sandbox_confirmed} / {len(chains)} |"
         )
+        reachable_chains = sum(1 for ch in chains if _has_source_to_sink_path(ch))
+        lines.append(
+            f"| Chains With A Source-to-Sink Path | {reachable_chains} / {len(chains)} |"
+        )
         lines.append(
             "| Reachable Crown Jewels | "
             + (", ".join(f"`{cj}`" for cj in crown_jewels) if crown_jewels else "none")
@@ -385,12 +412,13 @@ def _render_report(
         else:
             lines.append(
                 f"[{chain.status.value.upper()}] {chain.chain_id} "
-                f"(impact={chain.impact_level.value}, broken_stage={broken})"
+                f"(impact={chain.impact_level.value}, broken_stage={broken}"
+                f"{', candidate: no route reaches the sink' if not _has_source_to_sink_path(chain) else ''})"
             )
             lines.append(f"  Path: {' -> '.join(chain.path_node_ids)}")
             if chain.crown_jewel_ids:
                 lines.append(f"  Crown Jewels: {', '.join(chain.crown_jewel_ids)}")
-            lines.append(f"  Blast Radius: {', '.join(chain.blast_radius_node_ids) or 'none'}")
+            lines.append(f"  Blast Radius: {_format_blast_radius_text(chain.blast_radius_node_ids)}")
 
         for gate in chain.ordered_gates():
             ev_summary = "; ".join(f"[{e.source}] {e.summary}" for e in gate.evidences)

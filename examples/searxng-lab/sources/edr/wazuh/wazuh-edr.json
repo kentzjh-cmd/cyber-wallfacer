@@ -1,0 +1,68 @@
+{
+  "provider": "wazuh",
+  "policies": [
+    {
+      "policy_id": "edr-wazuh-default",
+      "name": "Wazuh policy for group default",
+      "policy_mode": "block",
+      "covered_tactics": [
+        "credential_access",
+        "defense_evasion",
+        "execution",
+        "persistence",
+        "privilege_escalation"
+      ],
+      "provider": "wazuh"
+    }
+  ],
+  "agents": [
+    {
+      "agent_id": "wazuh-agent-004",
+      "name": "wallfacer-target.lab.local",
+      "agent_status": "online",
+      "host": "172.21.0.3",
+      "service": "default",
+      "cluster": "node01",
+      "version": "Wazuh v4.14.11",
+      "policy_id": "edr-wazuh-default",
+      "policy_mode": "block",
+      "wazuh_agent_id": "004",
+      "wazuh_status": "active",
+      "wazuh_status_code": 0,
+      "covered_tactics": [
+        "credential_access",
+        "defense_evasion",
+        "execution",
+        "persistence",
+        "privilege_escalation"
+      ],
+      "active_response_enforcing": true,
+      "last_keep_alive": "2026-12-08T01:55:55+00:00",
+      "enabled_rule_count": 500
+    },
+    {
+      "agent_id": "wazuh-agent-005",
+      "name": "wallfacer-searxng.lab.local",
+      "agent_status": "online",
+      "host": "172.21.0.5",
+      "service": "default",
+      "cluster": "node01",
+      "version": "Wazuh v4.14.11",
+      "policy_id": "edr-wazuh-default",
+      "policy_mode": "block",
+      "wazuh_agent_id": "005",
+      "wazuh_status": "active",
+      "wazuh_status_code": 0,
+      "covered_tactics": [
+        "credential_access",
+        "defense_evasion",
+        "execution",
+        "persistence",
+        "privilege_escalation"
+      ],
+      "active_response_enforcing": true,
+      "last_keep_alive": "2026-12-08T01:56:01+00:00",
+      "enabled_rule_count": 500
+    }
+  ]
+}

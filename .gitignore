@@ -63,8 +63,8 @@ tmp/
 # Generated verification environment state (VM disks, source archives, SSH keys)
 /examples/*/.lab/
 
-# Vendored target sources (fetched by dev/target/clone-target.sh)
-/examples/juice-shop-lab/repos/
+# Vendored target sources (cloned by the verification environment builder)
+/examples/*/repos/
 
 # Workspace reports
 /examples/*/reports/

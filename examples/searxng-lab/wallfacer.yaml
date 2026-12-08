@@ -1,0 +1,92 @@
+project_id: searxng-lab
+name: SearXNG Lab (real upstream project as container target + CRS WAF + Wazuh EDR + Neo4j)
+repo_paths:
+- repos/searxng
+crown_jewels:
+- searxng-cache-db
+sources:
+- source_id: src-code
+  layer: code
+  provider: semgrep-sarif
+  mode: offline_snapshot
+  location: sources/code/semgrep.sarif.json
+  secret_env_keys: []
+  status: synced
+  options:
+    service: searxng
+- source_id: src-waf
+  layer: waf
+  provider: coraza
+  mode: offline_snapshot
+  location: sources/waf/crs
+  secret_env_keys: []
+  status: synced
+  options:
+    service: searxng
+    scope_path: /
+    policy_id: waf-crs-942-sql
+- source_id: src-edr
+  layer: edr
+  provider: wazuh
+  mode: online_readonly
+  location: sources/edr/wazuh
+  secret_env_keys:
+  - WAZUH_API_PASSWORD
+  status: synced
+  options:
+    api_base_url: https://127.0.0.1:55000
+    username: wazuh-wui
+    service: searxng
+- source_id: src-baseline
+  layer: host
+  provider: trivy
+  mode: offline_snapshot
+  location: sources/baseline
+  secret_env_keys: []
+  status: synced
+  options:
+    host: wallfacer-searxng.lab.local
+    service: searxng
+    network_scope: lab
+- source_id: src-cloud
+  layer: cloud
+  provider: json
+  mode: offline_snapshot
+  location: sources/cloud
+  secret_env_keys: []
+  status: synced
+  options:
+    network_scope: lab
+    crown_jewels:
+    - searxng-cache-db
+verification:
+  sandbox: live
+  probe_profile: probes/searxng-crs.probes.json
+  options: {}
+  environment:
+    template: ''
+    file: environment.yaml
+    overrides: {}
+    state_dir: ''
+deployment_bindings:
+- binding_id: bind-searxng
+  service: searxng
+  repo_path: repos/searxng
+  network_scope: lab
+  deployment_kind: container
+  ingress_ids:
+  - ingress-waf-searxng
+  proxy_host: searx.lab.local
+  container_ids:
+  - wallfacer-searxng
+  host_ids:
+  - host-wallfacer-searxng
+  image: wallfacer-target-agent:4.14.11
+  cluster: lab
+  namespace: searxng-lab
+  iam_role_id: ''
+  notes: The SearXNG container target serves the metasearch on 127.0.0.1:18081 inside the
+    isolated lab-shared docker network; the CRS proxy publishes 127.0.0.1:8081 for the
+    searx.lab.local host header and forwards to the target. The Wazuh agent is baked into
+    the target image and enrols on first start with its own agent name, so the EDR
+    coverage of this workload is independent of the other lab targets.

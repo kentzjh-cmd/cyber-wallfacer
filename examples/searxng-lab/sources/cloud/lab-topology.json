@@ -1,0 +1,95 @@
+{
+  "network_entries": [
+    {
+      "node_id": "net-lab-loopback",
+      "name": "Lab host loopback and docker bridges",
+      "public_exposed": false,
+      "isolated": true,
+      "cidr": "127.0.0.0/8"
+    },
+    {
+      "node_id": "net-lab-shared",
+      "name": "Docker lab-shared bridge (WAF proxy <-> SearXNG target)",
+      "public_exposed": false,
+      "isolated": true,
+      "cidr": "172.21.0.0/16"
+    }
+  ],
+  "ingress_routes": [
+    {
+      "node_id": "ingress-waf-searxng",
+      "name": "CRS WAF ingress for searx.lab.local",
+      "path_prefix": "/",
+      "service": "searxng",
+      "waf_policy_id": "waf-crs-942-sql",
+      "upstream_targets": [
+        "http://wallfacer-searxng:8888"
+      ]
+    }
+  ],
+  "containers": [
+    {
+      "node_id": "ctr-wallfacer-waf-searxng",
+      "name": "wallfacer-waf-searxng",
+      "service": "searxng",
+      "image": "owasp/modsecurity-crs:nginx",
+      "egress_open": true,
+      "readonly_rootfs": false,
+      "privileged": false,
+      "network_scope": "lab"
+    },
+    {
+      "node_id": "ctr-wallfacer-searxng",
+      "name": "wallfacer-searxng",
+      "service": "searxng",
+      "image": "wallfacer-target-agent:4.14.11",
+      "hostname": "wallfacer-searxng.lab.local",
+      "ip": "172.21.0.5",
+      "egress_open": true,
+      "readonly_rootfs": false,
+      "privileged": false,
+      "network_scope": "lab"
+    }
+  ],
+  "hosts": [
+    {
+      "node_id": "host-wallfacer-searxng",
+      "name": "wallfacer-searxng (container target)",
+      "os": "Ubuntu 24.04 LTS",
+      "ip": "172.21.0.5",
+      "public_exposed": false,
+      "isolated": true,
+      "network_scope": "lab"
+    }
+  ],
+  "crown_jewels": [
+    {
+      "node_id": "searxng-cache-db",
+      "name": "SearXNG cache and search history database (SQLite)",
+      "resource_type": "database",
+      "service": "searxng",
+      "criticality": "high",
+      "network_scope": "lab"
+    }
+  ],
+  "edges": [
+    {
+      "source_id": "net-lab-loopback",
+      "target_id": "waf-crs-942-sql",
+      "relation": "EXPOSES",
+      "summary": "The CRS proxy publishes 127.0.0.1:8081 for the searx.lab.local host header and fronts the WAF policy of this ingress"
+    },
+    {
+      "source_id": "net-lab-shared",
+      "target_id": "ctr-wallfacer-searxng",
+      "relation": "ALLOWS_TRAFFIC",
+      "summary": "Both the WAF proxy and the SearXNG target container share the isolated lab-shared bridge"
+    },
+    {
+      "source_id": "ctr-wallfacer-searxng",
+      "target_id": "searxng-cache-db",
+      "relation": "CAN_ACCESS",
+      "summary": "The SearXNG cache database lives inside the target container and holds the cached engine responses"
+    }
+  ]
+}

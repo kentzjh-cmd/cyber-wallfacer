@@ -642,6 +642,21 @@ def validate_document(document: dict[str, Any]) -> list[str]:
         if runtime.get("start") is not None:
             _check_no_newlines(runtime.get("start"), "spec.target.runtime.start", errors)
         _check_env_map(runtime.get("env"), "spec.target.runtime.env", errors)
+        secret_env = runtime.get("secret_env")
+        if secret_env is not None:
+            if not isinstance(secret_env, dict):
+                errors.append("spec.target.runtime.secret_env must be a mapping")
+            else:
+                for env_name, secret_key in secret_env.items():
+                    field_path = f"spec.target.runtime.secret_env.{env_name}"
+                    if not _SAFE_ENV_KEY_RE.match(str(env_name)):
+                        errors.append(
+                            f"{field_path} must be a valid environment variable name"
+                        )
+                    if not _SAFE_ENV_KEY_RE.match(str(secret_key)):
+                        errors.append(
+                            f"{field_path} must name the secret variable that holds the value"
+                        )
 
     health = target.get("health")
     if not isinstance(health, dict) or not str(health.get("path", "")):

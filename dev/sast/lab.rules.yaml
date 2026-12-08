@@ -86,3 +86,125 @@ rules:
           - pattern: $CP.exec($X, ...)
           - pattern: $CP.execSync($X, ...)
           - pattern: $CP.spawn($X, ...)
+
+  # ---------------------------------------------------------------------
+  # Python / Flask targets
+  # ---------------------------------------------------------------------
+  # The registry packs do not cover the request-to-outgoing-request path of
+  # Python web applications, so the lab ships a taint rule that maps it onto
+  # CWE-918. The rule is generic: it matches any framework request object
+  # and any common HTTP client, not one specific application.
+  - id: wallfacer-python-request-value-in-outgoing-request
+    languages: [python]
+    severity: ERROR
+    mode: taint
+    message: >-
+      A request controlled value reaches an outgoing HTTP request, which lets
+      the server fetch arbitrary internal or external resources.
+    metadata:
+      category: security
+      cwe: "CWE-918: Server-Side Request Forgery (SSRF)"
+      owasp: "A10:2021 - Server-Side Request Forgery (SSRF)"
+      confidence: MEDIUM
+      impact: HIGH
+      likelihood: MEDIUM
+      subcategory: [vuln]
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.args.get(...)
+              - pattern: $REQ.form.get(...)
+              - pattern: $REQ.values.get(...)
+              - pattern: $REQ.get_json(...)
+              - pattern: request.args.get(...)
+              - pattern: request.form.get(...)
+              - pattern: request.get_json(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: requests.get($URL, ...)
+              - pattern: requests.post($URL, ...)
+              - pattern: requests.put($URL, ...)
+              - pattern: requests.head($URL, ...)
+              - pattern: requests.request(..., $URL, ...)
+              - pattern: httpx.get($URL, ...)
+              - pattern: httpx.post($URL, ...)
+              - pattern: urllib.request.urlopen($URL, ...)
+              - pattern: urlopen($URL, ...)
+              - pattern: http_stream(..., url=$URL, ...)
+
+  - id: wallfacer-python-raw-sql-string
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A SQL statement is assembled with string interpolation and executed
+      without parameterisation, which allows SQL injection.
+    metadata:
+      category: security
+      cwe: "CWE-89: Improper Neutralization of Special Elements used in an SQL Command"
+      owasp: "A03:2021 - Injection"
+      confidence: MEDIUM
+      impact: HIGH
+      likelihood: MEDIUM
+      subcategory: [vuln]
+    patterns:
+      - pattern-either:
+          - pattern: $SESSION.execute(text($SQL))
+          - pattern: $SESSION.execute($SQL)
+          - pattern: $SESSION.executescript($SQL)
+          - pattern: $CONNECTION.execute($SQL)
+      - metavariable-regex:
+          metavariable: $SQL
+          regex: (?s).*(\{.*\}|\.format\(|%\s*[\(a-zA-Z_])
+
+  - id: wallfacer-python-shell-command
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A shell command is executed with a shell, which allows command injection
+      when an argument is request controlled.
+    metadata:
+      category: security
+      cwe: "CWE-78: Improper Neutralization of Special Elements used in an OS Command"
+      owasp: "A03:2021 - Injection"
+      confidence: MEDIUM
+      impact: HIGH
+      likelihood: MEDIUM
+      subcategory: [vuln]
+    pattern-either:
+      - pattern: subprocess.run(..., shell=True, ...)
+      - pattern: subprocess.Popen(..., shell=True, ...)
+      - pattern: subprocess.call(..., shell=True, ...)
+      - pattern: os.system(...)
+
+  # ---------------------------------------------------------------------
+  # Server side templates
+  # ---------------------------------------------------------------------
+  # A template expression that is rendered without escaping is a cross site
+  # scripting sink whenever the rendered value is not trusted. The rule is
+  # engine agnostic: it matches the unescaped filter of the common template
+  # engines.
+  - id: wallfacer-template-unescaped-output
+    languages: [generic]
+    severity: WARNING
+    message: >-
+      A template expression is rendered without escaping, which allows markup
+      injection when the rendered value is not trusted.
+    metadata:
+      category: security
+      cwe: "CWE-79: Improper Neutralization of Input During Web Page Generation (Cross-site Scripting)"
+      owasp: "A03:2021 - Injection"
+      confidence: MEDIUM
+      impact: HIGH
+      likelihood: MEDIUM
+      subcategory: [vuln]
+    paths:
+      include:
+        - "*.html"
+        - "*.htm"
+        - "*.jinja"
+        - "*.jinja2"
+        - "*.j2"
+        - "*.twig"
+    patterns:
+      - pattern-regex: "\\{\\{[^}]*\\|\\s*safe\\s*\\}\\}"
