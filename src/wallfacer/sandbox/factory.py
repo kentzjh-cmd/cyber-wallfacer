@@ -19,6 +19,7 @@ from wallfacer.sandbox.live import (
     validate_target_url,
 )
 from wallfacer.sandbox.local import LocalRuleSandbox
+from wallfacer.sandbox.runtime_cve import CveRuntimeVerifier, DockerExecRunner, RuntimeCommandRunner
 from wallfacer.sandbox.twin import TwinSandbox, load_twin_contract
 from wallfacer.workspace import load_env_local
 
@@ -331,4 +332,51 @@ def build_workspace_sandbox(
     raise ValueError(f"Unsupported verification sandbox kind: {kind!r}")
 
 
-__all__ = ["build_workspace_sandbox", "resolve_sandbox_backend"]
+def build_cve_runtime_verifier(
+    workspace: WorkspaceConfig,
+    *,
+    container_name: str | None = None,
+    runner: RuntimeCommandRunner | None = None,
+    allow_remote_edr: bool = False,
+    command_timeout: float = 10.0,
+) -> CveRuntimeVerifier:
+    """Instantiate a ``CveRuntimeVerifier`` targeting the workspace's isolated sandbox container.
+
+    Resolves the container name from (in order): explicit ``container_name``,
+    ``verification.options.sandbox_container``, or ``verification.options.target_container``.
+    Automatically attaches the workspace's read-only ``EdrObserver`` (e.g. Wazuh Indexer)
+    when configured so P1 shell-canary runs observe live EDR alerts.
+    """
+    verification = getattr(workspace, "verification", None)
+    options = getattr(verification, "options", None) or {}
+    if runner is None:
+        resolved_container = str(
+            container_name
+            or options.get("sandbox_container")
+            or options.get("target_container")
+            or ""
+        ).strip()
+        if not resolved_container:
+            raise ValueError(
+                "No sandbox container configured for dynamic CVE runtime verification. "
+                "Set verification.options.sandbox_container in wallfacer.yaml or pass container explicitly."
+            )
+        runner = DockerExecRunner(resolved_container)
+
+    edr_observer = _build_edr_observer(
+        workspace,
+        options,
+        allow_remote=bool(allow_remote_edr or options.get("allow_remote", False)),
+    )
+    return CveRuntimeVerifier(
+        runner,
+        edr_observer=edr_observer,
+        command_timeout=command_timeout,
+    )
+
+
+__all__ = [
+    "build_cve_runtime_verifier",
+    "build_workspace_sandbox",
+    "resolve_sandbox_backend",
+]

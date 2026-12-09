@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -26,7 +27,12 @@ from wallfacer.models import (
     GateVerdict,
     ProofOfClosureResult,
 )
-from wallfacer.sandbox import TwinSandbox, build_workspace_sandbox
+from wallfacer.sandbox import (
+    RuntimeCommandRunner,
+    TwinSandbox,
+    build_cve_runtime_verifier,
+    build_workspace_sandbox,
+)
 from wallfacer.service import (
     WorkspacePipelineService,
     analyze_workspace_gaps,
@@ -312,9 +318,55 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                     "type": "boolean",
                     "description": "Include PR-ready closure_proof_markdown block in output (default: true)",
                 },
+                "include_cves": {
+                    "type": "boolean",
+                    "description": "Include system/component CVE chains when locating chain_id (default: false)",
+                },
+                "min_cve_severity": {
+                    "type": "string",
+                    "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"],
+                },
+                "container": {
+                    "type": "string",
+                    "description": "Optional isolated sandbox container name for dynamic CVE proof-of-closure",
+                },
                 "sandbox": {"type": "string", "enum": ["local_rule", "twin", "live"]},
             },
             "required": ["workspace", "chain_id"],
+        },
+    },
+    {
+        "name": "wallfacer_verify_cve_runtime",
+        "description": (
+            "Execute non-destructive dynamic P1 (EDR shell canary), P2 (UID/CapEff/read-only rootfs), "
+            "and P3 (live installed package version) runtime verification for system/component CVE "
+            "chains inside an explicitly declared isolated sandbox container."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace": {"type": "string", "description": "Path to workspace directory"},
+                "chain_id": {
+                    "type": "string",
+                    "description": "Optional specific CVE chain_id; omit to verify all deduced CVE chains",
+                },
+                "container": {
+                    "type": "string",
+                    "description": (
+                        "Isolated sandbox container name (defaults to verification.options.sandbox_container)"
+                    ),
+                },
+                "min_cve_severity": {
+                    "type": "string",
+                    "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"],
+                    "description": "Minimum CVE severity to verify (default: HIGH)",
+                },
+                "allow_remote_edr": {
+                    "type": "boolean",
+                    "description": "Allow querying a remote EDR alert store during P1 observation (default: false)",
+                },
+            },
+            "required": ["workspace"],
         },
     },
 )
@@ -328,12 +380,14 @@ class WallfacerMcpServer:
         *,
         manager: LocalWorkspaceManager | None = None,
         allowed_roots: tuple[Path, ...] | None = None,
+        cve_runner_factory: Callable[[str | None], RuntimeCommandRunner] | None = None,
     ) -> None:
         self._manager = manager or LocalWorkspaceManager()
         self._allowed_roots = (
             tuple(p.resolve() for p in allowed_roots) if allowed_roots is not None else None
         )
         self._redactor = RegexRedactor()
+        self._cve_runner_factory = cve_runner_factory
 
     def _resolve_workspace_path(self, raw_path: str) -> Path:
         candidate = Path(str(raw_path or "").strip()).resolve()
@@ -660,28 +714,51 @@ class WallfacerMcpServer:
                     ],
                 }
             selected = select_remediation_option(options, action_type=action_type)
-            sandbox_kind = arguments.get("sandbox")
-            sandbox = build_workspace_sandbox(
-                store,
-                ws,
-                sandbox_kind=str(sandbox_kind) if sandbox_kind else None,
+            container_arg = str(arguments.get("container") or "").strip() or None
+            verification_opts = getattr(getattr(ws, "verification", None), "options", None) or {}
+            has_cve_runtime = bool(
+                container_arg
+                or verification_opts.get("sandbox_container")
+                or verification_opts.get("target_container")
+                or self._cve_runner_factory is not None
             )
-            try:
-                proof: ProofOfClosureResult = sandbox.verify_closure(target_chain, selected)
-                if require_control_check and proof.control_passed is False:
-                    raise ValueError(
-                        f"Benign control regression check failed for chain '{chain_id}'; "
-                        "refusing to mark chain CLOSED because the remediation broke legitimate traffic."
-                    )
+            if target_chain.chain_id.endswith(":cve") and has_cve_runtime:
+                runner = self._cve_runner_factory(container_arg) if self._cve_runner_factory else None
+                verifier = build_cve_runtime_verifier(
+                    ws,
+                    container_name=container_arg,
+                    runner=runner,
+                )
+                proof: ProofOfClosureResult = verifier.verify_closure(store, target_chain, selected)
                 if not proof.closed or not proof.evidences:
                     raise ValueError(
-                        f"Sandbox proof-of-closure failed for chain '{chain_id}'; "
-                        "refusing to mark chain CLOSED without verified closure evidence."
+                        f"Dynamic CVE runtime proof-of-closure failed for chain '{chain_id}'; "
+                        "refusing to mark chain CLOSED without verified runtime closure evidence."
                     )
                 target_chain.mark_closed(list(proof.evidences))
-            finally:
-                if isinstance(sandbox, TwinSandbox):
-                    sandbox.close()
+            else:
+                sandbox_kind = arguments.get("sandbox")
+                sandbox = build_workspace_sandbox(
+                    store,
+                    ws,
+                    sandbox_kind=str(sandbox_kind) if sandbox_kind else None,
+                )
+                try:
+                    proof = sandbox.verify_closure(target_chain, selected)
+                    if require_control_check and proof.control_passed is False:
+                        raise ValueError(
+                            f"Benign control regression check failed for chain '{chain_id}'; "
+                            "refusing to mark chain CLOSED because the remediation broke legitimate traffic."
+                        )
+                    if not proof.closed or not proof.evidences:
+                        raise ValueError(
+                            f"Sandbox proof-of-closure failed for chain '{chain_id}'; "
+                            "refusing to mark chain CLOSED without verified closure evidence."
+                        )
+                    target_chain.mark_closed(list(proof.evidences))
+                finally:
+                    if isinstance(sandbox, TwinSandbox):
+                        sandbox.close()
             result: dict[str, Any] = {
                 "chain": self._serialize_chain_summary(target_chain),
                 "closed": target_chain.status == ChainStatus.CLOSED,
@@ -695,6 +772,45 @@ class WallfacerMcpServer:
                     target_chain, proof, redactor=self._redactor
                 )
             return result
+
+        if name == "wallfacer_verify_cve_runtime":
+            ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
+            target_chain_id = str(arguments.get("chain_id") or "").strip() or None
+            container_arg = str(arguments.get("container") or "").strip() or None
+            min_cve_severity = str(arguments.get("min_cve_severity") or "HIGH").strip().upper()
+            allow_remote_edr = bool(arguments.get("allow_remote_edr", False))
+
+            ws = self._manager.load_workspace(str(ws_dir))
+            store = SecurityGraph()
+            service = WorkspacePipelineService(self._manager)
+            service.sync_and_align(ws, store)
+            chains = service.deduce(
+                ws,
+                store,
+                include_cves=True,
+                min_cve_severity=min_cve_severity,
+            )
+            cve_chains = [c for c in chains if c.chain_id.endswith(":cve")]
+            if target_chain_id is not None:
+                cve_chains = [c for c in cve_chains if c.chain_id == target_chain_id]
+                if not cve_chains:
+                    raise KeyError(
+                        f"CVE chain '{target_chain_id}' not found in workspace '{ws.project_id}'."
+                    )
+
+            runner = self._cve_runner_factory(container_arg) if self._cve_runner_factory else None
+            verifier = build_cve_runtime_verifier(
+                ws,
+                container_name=container_arg,
+                runner=runner,
+                allow_remote_edr=allow_remote_edr,
+            )
+            results = [verifier.verify_chain(store, chain).to_dict() for chain in cve_chains]
+            return {
+                "project_id": ws.project_id,
+                "verified_count": len(results),
+                "results": results,
+            }
 
         raise KeyError(f"Unknown MCP tool: {name!r}")
 
