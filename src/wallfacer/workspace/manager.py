@@ -78,11 +78,19 @@ def _snapshot_fingerprint(
     return digest[:16]
 
 
+_ENV_PLACEHOLDER_ONLY_RE = re.compile(r"^\$\{[A-Z][A-Z0-9_]*\}$")
+
+
 def _check_secret_mapping(mapping: Any, context: str) -> None:
     if isinstance(mapping, dict):
         for k, v in mapping.items():
             key_str = str(k)
-            if _FORBIDDEN_SECRET_OPTION_RE.search(key_str) and isinstance(v, str) and v.strip():
+            if (
+                _FORBIDDEN_SECRET_OPTION_RE.search(key_str)
+                and isinstance(v, str)
+                and v.strip()
+                and not _ENV_PLACEHOLDER_ONLY_RE.match(v.strip())
+            ):
                 raise ValueError(
                     f"Plaintext credential option '{context}.{key_str}' is forbidden in wallfacer.yaml; "
                     "reference it via secret_env_keys and store the value in .env.local."

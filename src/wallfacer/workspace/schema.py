@@ -61,6 +61,9 @@ class ManifestValidationResult:
         }
 
 
+_ENV_PLACEHOLDER_ONLY_RE = re.compile(r"^\$\{[A-Z][A-Z0-9_]*\}$")
+
+
 def _scan_plaintext_secrets(
     value: Any,
     path: str,
@@ -79,6 +82,7 @@ def _scan_plaintext_secrets(
                 and any(frag in lowered for frag in _SECRET_KEY_FRAGMENTS)
                 and isinstance(v, str)
                 and v.strip()
+                and not _ENV_PLACEHOLDER_ONLY_RE.match(v.strip())
             ):
                 issues.append(
                     ManifestValidationIssue(
