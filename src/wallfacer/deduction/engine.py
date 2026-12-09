@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from pathlib import Path
+
 from wallfacer.agentcore import enforce_verdict_evidence
+from wallfacer.deduction.cve_verifier import deduce_cve_chains
 from wallfacer.deduction.policies import (
     PASSING_BASELINE_STATUSES,
     WAF_MODE_PRECEDENCE,
@@ -89,6 +93,23 @@ class WallbreakerDeductionEngine:
         for sink in sinks:
             all_chains.extend(self.deduce_chains(store, sink.node_id, project_id=project_id))
         return all_chains
+
+    def deduce_component_cves(
+        self,
+        store: GraphStore,
+        project_id: str = "default",
+        *,
+        code_roots: Sequence[str | Path] = (),
+        min_severity: str = "HIGH",
+    ) -> list[AttackChain]:
+        """Run white-box reachability and runtime precondition deduction on system/component CVEs."""
+        return deduce_cve_chains(
+            store,
+            project_id=project_id,
+            code_roots=code_roots,
+            min_severity=min_severity,
+            min_confidence=self.min_confidence,
+        )
 
     def deduce_chains(
         self,

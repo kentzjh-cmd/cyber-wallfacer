@@ -42,6 +42,12 @@ from wallfacer.deduction.collaboration import (  # noqa: E402
     VerificationExecutorAgent,
 )
 from wallfacer.deduction.context_compiler import VerificationContextCompiler  # noqa: E402
+from wallfacer.deduction.cve_verifier import (  # noqa: E402
+    CveAssessment,
+    assess_cve_node,
+    check_package_code_reachability,
+    deduce_cve_chains,
+)
 from wallfacer.deduction.engine import WallbreakerDeductionEngine  # noqa: E402
 
 __all__ = [
@@ -54,6 +60,7 @@ __all__ = [
     "CollaborationPhase",
     "CollaborationReport",
     "CollaborationTelemetry",
+    "CveAssessment",
     "DeductionEngine",
     "DeterministicStrategist",
     "ThreatStrategistAgent",
@@ -61,5 +68,8 @@ __all__ = [
     "VerificationExecutorAgent",
     "WallbreakerAgentEngine",
     "WallbreakerDeductionEngine",
+    "assess_cve_node",
+    "check_package_code_reachability",
+    "deduce_cve_chains",
     "resolve_workspace_code_roots",
 ]
