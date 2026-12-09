@@ -1,7 +1,7 @@
 # Phase 1 输入契约与数据接入规范（面向 Agent / LLM）
 
 > 本文档是 **Cyber Wallfacer Phase 1（数据采集、Workspace 同步与跨层图谱对齐）的字段级权威输入契约**，面向需要自动盘点目标环境并生成输入文件的 Coding Agent、安全编排代理或人类工程师。  
-> 相关文档：[系统架构设计](./ARCHITECTURE.md) · [产品需求文档](./PRD.md) · [安全规范与仓库约定](../../AGENTS.md) · 最小完整样例：[`examples/orders-benchmark/`](../../examples/orders-benchmark/wallfacer.yaml)
+> 相关文档：[系统架构设计](ARCHITECTURE.md) · [产品需求文档](PRD.md) · [安全规范与仓库约定](../../AGENTS.md) · 最小完整样例：[`examples/orders-benchmark/`](../../examples/orders-benchmark/wallfacer.yaml)
 
 ---
 

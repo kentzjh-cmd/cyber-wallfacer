@@ -53,17 +53,24 @@ When Docker is unavailable locally, GitHub Actions (`ci.yml`) automatically runs
 
 ## 4. Documentation Language
 
-**English is the primary language of this repository's documentation.** Documentation
-changes are expected in English, and the invariant is enforced mechanically by
+**English is the primary language of this repository's documentation**, and every
+canonical document has a **Chinese counterpart under [docs/zh/](./docs/zh/)** that is
+maintained **in parallel**. Both invariants are enforced mechanically by
 [tests/test_documentation_language.py](./tests/test_documentation_language.py), which
-fails CI if a canonical document contains untranslated CJK text or if a relative
-Markdown link does not resolve.
+fails CI if:
 
-The original Chinese documents are preserved as a **frozen archive** under
-[docs/zh/](./docs/zh/). That archive is a historical snapshot, not a second maintained
-translation target: it is not updated when the English documents change.
+- a canonical document contains untranslated CJK text;
+- a canonical document is missing its Chinese mirror (or the mirror set contains a
+  file with no English counterpart);
+- a Chinese mirror contains no Chinese text (i.e. it was emptied or replaced by a
+  copy of the English);
+- a relative Markdown link does not resolve, in either language.
 
-When translating or editing a document:
+When you change an English document, update its Chinese mirror **in the same PR**. The
+English document is authoritative; if the two versions disagree, the English version
+is the defect and the Chinese translation is what needs fixing.
+
+Translation rules:
 
 - Translate prose only. Never translate code blocks, inline code spans, file paths,
   identifiers, enum values, numbers or link targets.
@@ -72,3 +79,8 @@ When translating or editing a document:
 - Keep every measured number, commit SHA, issue/PR number and CVE/CWE identifier
   byte-identical.
 - Keep status markers (Done, Planned, Next, Frozen) exactly as they are.
+- Rewrite relative links so they resolve from the deeper `docs/zh/` location (for
+  example `../src/...` becomes `../../src/...`).
+
+See [AGENTS.md](./AGENTS.md) section 3.1 for the full documentation set and its
+Chinese counterparts.

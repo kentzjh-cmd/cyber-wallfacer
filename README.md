@@ -217,7 +217,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 ## Documentation
 
-**English is the primary language of this documentation set.** The original Chinese texts are archived under [docs/zh/](docs/zh/).
+**English is the primary language of this documentation set**, and every guide below has a **Chinese counterpart maintained in parallel** under [docs/zh/](docs/zh/). When the two versions disagree, the English document is authoritative.
 
 ### Core Guides
 
@@ -226,6 +226,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 * [Quantitative Benchmark (BENCHMARK.md)](docs/BENCHMARK.md) — `wallfacer-core-eval-v1` 20-case regression suite and reproduction commands
 * [Input Specification (INPUT_SPEC.md)](docs/INPUT_SPEC.md) — `wallfacer.yaml` contract, 5-layer schemas, and cross-layer alignment join keys
 * [AI Agent Skill (SKILL.md)](skills/wallfacer/SKILL.md) — step-by-step MCP orchestration workflow for coding agents
+* [Technical Debt Register (TECHDEBT.md)](docs/TECHDEBT.md) — measured complexity hotspots and the repayment rules
 
 <details>
 <summary>Engineering & Iteration Docs</summary>

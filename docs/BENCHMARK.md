@@ -34,17 +34,17 @@ Single-target live labs (such as OWASP Juice Shop behind SafeLine CE) validate e
 | Wasted Probes | **0 (0.0%)** |
 | Unexecuted Probes | **1** (`no_probe_match` / `probe_executed=False`) |
 | Tokens (`prompt` / `completion` / `total`) | **0 / 0 / 0** (deterministic zero-LLM baseline) |
-| Latency (`total` / `P50` / `P95` ms) | **44.42 / 0.96 / 6.21** |
-| S5-3 Conclusion-Strength Violations | **0** (all L0 `local_rule` & L1 `twin` cases strictly `static_analysis`) |
+| Latency (`total` / `P50` / `P95` ms) | **52.73 / 1.17 / 6.79** (frozen baseline; latency is machine-dependent, so a local re-run differs) |
+| S5-3 Conclusion-Strength Violations | **0** (all L0 `local_rule` & L1 `twin` cases strictly `static_analysis`; `scripts/run_eval.py` **raises** on a violation rather than reporting it as a metric) |
 
 ### Category Breakdown
 
 | Category | Passed | Probes Sent | WAF Triggered | Wasted Probes | Unexecuted Probes | P50 (ms) |
 | --- | --- | --- | --- | --- | --- | --- |
-| `tp` | 6 / 6 | 2 | 0 | 0 | 0 | 0.96 |
-| `tn` | 6 / 6 | 1 | 0 | 0 | 0 | 0.75 |
-| `waf_block` | 4 / 4 | 4 | 4 | 0 | 0 | 2.69 |
-| `drift` | 4 / 4 | 1 | 1 | 0 | 1 | 0.85 |
+| `tp` | 6 / 6 | 2 | 0 | 0 | 0 | 0.76 |
+| `tn` | 6 / 6 | 1 | 0 | 0 | 0 | 0.65 |
+| `waf_block` | 4 / 4 | 4 | 4 | 0 | 0 | 3.65 |
+| `drift` | 4 / 4 | 1 | 1 | 0 | 1 | 1.17 |
 
 ### 2.1 Multi-Model LLM Evaluation (`S3-6`, M3-A Closure)
 
@@ -52,7 +52,7 @@ Executed `wallfacer-core-eval-v1` with `ThreatStrategistAgent` (`VerificationCon
 
 | Runner / Model | Cases Passed | Recall | Precision | FPR | Gate Accuracy | Probes Sent | WAF Triggered | Wasted Probes | Agent Turns | Total Tokens (`avg/turn`) | Latency (`total` / `P95`) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Deterministic (Zero-LLM) | **20 / 20 (100.0%)** | **1.0000** | **1.0000** | **0.0000** | **19 / 19 (1.0000)** | 8 | 5 | 0 (0.0%) | 0 | 0 (`0`) | 44.4 ms / 6.2 ms |
+| Deterministic (Zero-LLM) | **20 / 20 (100.0%)** | **1.0000** | **1.0000** | **0.0000** | **19 / 19 (1.0000)** | 8 | 5 | 0 (0.0%) | 0 | 0 (`0`) | 52.7 ms / 6.8 ms |
 | `glm-5.3-flash` | **18 / 20 (90.0%)** | **1.0000** | **1.0000** | **0.0000** | **17 / 19 (0.8947)** | 10 | 6 | 1 (10.0%) | 36 | 137,533 (`~3,820`) | 557.9 s / 79.7 s |
 | `deepseek-v4.1-flash` | **13 / 20 (65.0%)** | **0.8571** | **1.0000** | **0.0000** | **12 / 19 (0.6316)** | 2 | 1 | 0 (0.0%) | 14 | 77,868 (`~5,562`) | 821.0 s / 131.9 s |
 
