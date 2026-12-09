@@ -1,0 +1,589 @@
+"""Guided onboarding, optional-layer configuration, and readiness checks for Coding Agents.
+
+This module backs the onboarding MCP tools (``wallfacer_init_workspace``,
+``wallfacer_configure_source``, ``wallfacer_check_readiness``) so external
+Coding Agents can guide users through:
+
+1. Zero-config in-memory knowledge graph startup (with optional Neo4j).
+2. Required code repository binding + optional WAF / EDR / Host / Cloud layers.
+3. Secret-hygiene-compliant credential collection via ``.env.local`` without
+   ever accepting or echoing plaintext secrets in agent conversations.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from wallfacer.agentcore import RegexRedactor
+from wallfacer.graph import Neo4jGraphStore
+from wallfacer.models import (
+    ConnectorMode,
+    ConnectorStatus,
+    ControlLayer,
+    DataSourceConfig,
+    WorkspaceConfig,
+)
+from wallfacer.sandbox.auth_session import build_auth_session_provider
+from wallfacer.workspace import (
+    LocalWorkspaceManager,
+    discover_workspace,
+    load_env_local,
+    validate_workspace_manifest,
+)
+
+READINESS_SCHEMA_VERSION = "wallfacer.readiness.v1"
+_ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+_CORE_LAYERS: tuple[ControlLayer, ...] = (
+    ControlLayer.CODE,
+    ControlLayer.WAF,
+    ControlLayer.HOST,
+    ControlLayer.EDR,
+    ControlLayer.CLOUD,
+)
+
+PullSourceFn = Callable[[WorkspaceConfig, DataSourceConfig, dict[str, str]], tuple[list[str], str]]
+
+
+def _parse_optional_layers(raw_layers: list[str] | None) -> list[ControlLayer]:
+    layers: list[ControlLayer] = []
+    for raw in raw_layers or []:
+        name = str(raw or "").strip().lower()
+        if not name:
+            continue
+        try:
+            layer = ControlLayer(name)
+        except ValueError as exc:
+            valid = ", ".join(item.value for item in ControlLayer)
+            raise ValueError(f"Invalid layer {name!r}; expected one of: {valid}.") from exc
+        if layer == ControlLayer.CODE:
+            raise ValueError("Layer 'code' is required for white-box analysis and cannot be disabled.")
+        if layer not in layers:
+            layers.append(layer)
+    return layers
+
+
+def _validate_env_key_names(keys: list[str], field_name: str) -> tuple[str, ...]:
+    cleaned: list[str] = []
+    for raw in keys:
+        name = str(raw or "").strip()
+        if not name:
+            continue
+        if not _ENV_KEY_RE.match(name):
+            raise ValueError(
+                f"{field_name} entry {name!r} must be an UPPER_SNAKE_CASE environment variable name, "
+                "never a plaintext secret."
+            )
+        if name not in cleaned:
+            cleaned.append(name)
+    return tuple(cleaned)
+
+
+def _validate_manifest_dict(workspace: WorkspaceConfig) -> None:
+    """Validate an in-memory WorkspaceConfig against manifest schema & secret hygiene rules."""
+    payload: dict[str, Any] = {
+        "project_id": workspace.project_id,
+        "name": workspace.name,
+        "repo_paths": list(workspace.repo_paths),
+        "disabled_layers": [layer.value for layer in workspace.disabled_layers],
+        "sources": [
+            {
+                "source_id": s.source_id,
+                "layer": s.layer.value,
+                "provider": s.provider,
+                "mode": s.mode.value,
+                "location": s.location,
+                "secret_env_keys": list(s.secret_env_keys),
+                "options": dict(s.options),
+            }
+            for s in workspace.sources
+        ],
+        "verification": {
+            "sandbox": workspace.verification.sandbox,
+            "probe_profile": workspace.verification.probe_profile,
+            "options": dict(workspace.verification.options),
+        },
+    }
+    result = validate_workspace_manifest(payload)
+    if not result.valid:
+        errors = "; ".join(f"{i.field_path}: {i.message}" for i in result.issues if i.severity == "error")
+        raise ValueError(f"Workspace manifest validation failed: {errors}")
+
+
+def init_guided_workspace(
+    manager: LocalWorkspaceManager,
+    directory: Path,
+    *,
+    project_id: str = "",
+    name: str = "",
+    repo_paths: list[str] | None = None,
+    disabled_layers: list[str] | None = None,
+    sandbox: str = "",
+    waf_url: str = "",
+    target_url: str = "",
+    waf_host_header: str = "",
+    edr_url: str = "",
+    edr_indexer_url: str = "",
+    auth_headers_env: dict[str, str] | None = None,
+    auth_profiles: dict[str, Any] | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Discover and persist a workspace with explicit optional layers and safe credential templates."""
+    root = directory.resolve()
+    manifest_path = root / "wallfacer.yaml"
+    if manifest_path.is_file() and not overwrite:
+        raise ValueError(
+            f"Workspace manifest already exists at '{manifest_path}'. "
+            "Set overwrite=true to regenerate it, or use wallfacer_configure_source to update it."
+        )
+
+    ws = discover_workspace(
+        root,
+        project_id=project_id,
+        name=name,
+        waf_url=waf_url,
+        target_url=target_url,
+        waf_host_header=waf_host_header,
+        edr_url=edr_url,
+        edr_indexer_url=edr_indexer_url,
+    )
+    if repo_paths:
+        for repo in repo_paths:
+            cleaned_repo = str(repo or "").strip()
+            if cleaned_repo and cleaned_repo not in ws.repo_paths:
+                ws.repo_paths.append(cleaned_repo)
+
+    parsed_disabled = _parse_optional_layers(disabled_layers)
+    ws.disabled_layers = parsed_disabled
+    if parsed_disabled:
+        disabled_set = set(parsed_disabled)
+        ws.sources = [src for src in ws.sources if src.layer not in disabled_set]
+
+    if sandbox:
+        ws.verification.sandbox = sandbox.strip().lower()
+    if target_url.strip() and "target_base_url" not in ws.verification.options:
+        ws.verification.options["target_base_url"] = target_url.strip()
+    if waf_url.strip() and "waf_base_url" not in ws.verification.options:
+        ws.verification.options["waf_base_url"] = waf_url.strip()
+    if waf_host_header.strip() and "waf_host_header" not in ws.verification.options:
+        ws.verification.options["waf_host_header"] = waf_host_header.strip()
+    if auth_headers_env:
+        ws.verification.options["auth_headers_env"] = {
+            str(k).strip(): str(v).strip() for k, v in auth_headers_env.items()
+        }
+    if auth_profiles:
+        ws.verification.options["auth_profiles"] = dict(auth_profiles)
+
+    _validate_manifest_dict(ws)
+    manager.save_workspace(ws)
+
+    required_env_keys = manager.collect_required_env_keys(ws)
+    env_local_path = root / ".env.local"
+    env_example_path = root / ".env.local.example"
+    next_steps: list[str] = []
+    if required_env_keys:
+        next_steps.append(
+            f"Ask the user to copy '{env_example_path.name}' to '{env_local_path.name}' (chmod 600) "
+            f"and fill in: {', '.join(required_env_keys)}. Never paste plaintext secrets into chat."
+        )
+    next_steps.append(
+        "Call wallfacer_check_readiness to verify graph backend, credentials, and optional sources."
+    )
+    return {
+        "written": True,
+        "workspace_root": str(root),
+        "manifest_path": str(manifest_path),
+        "env_example_path": str(env_example_path),
+        "project_id": ws.project_id,
+        "name": ws.name,
+        "sandbox": ws.verification.sandbox,
+        "disabled_layers": [layer.value for layer in ws.disabled_layers],
+        "required_env_keys": required_env_keys,
+        "sources": [
+            {
+                "source_id": s.source_id,
+                "layer": s.layer.value,
+                "provider": s.provider,
+                "mode": s.mode.value,
+                "location": s.location,
+                "secret_env_keys": list(s.secret_env_keys),
+            }
+            for s in ws.sources
+        ],
+        "next_steps": next_steps,
+    }
+
+
+def configure_workspace_source(
+    manager: LocalWorkspaceManager,
+    workspace_dir: Path,
+    *,
+    action: str = "upsert",
+    source_id: str = "",
+    layer: str = "",
+    provider: str = "",
+    location: str = "",
+    mode: str = ConnectorMode.OFFLINE_SNAPSHOT.value,
+    secret_env_keys: list[str] | None = None,
+    options: dict[str, Any] | None = None,
+    pull: bool = False,
+    pull_fn: PullSourceFn | None = None,
+) -> dict[str, Any]:
+    """Add, update, remove a source, or mark an optional control layer as disabled/enabled."""
+    ws = manager.load_workspace(str(workspace_dir))
+    normalized_action = str(action or "upsert").strip().lower()
+
+    if normalized_action in ("disable_layer", "enable_layer"):
+        layer_name = str(layer or "").strip().lower()
+        try:
+            target_layer = ControlLayer(layer_name)
+        except ValueError as exc:
+            valid = ", ".join(item.value for item in ControlLayer)
+            raise ValueError(f"Invalid layer {layer_name!r}; expected one of: {valid}.") from exc
+        disabled = normalized_action == "disable_layer"
+        manager.set_layer_disabled(ws, target_layer, disabled=disabled)
+        return {
+            "action": normalized_action,
+            "layer": target_layer.value,
+            "disabled_layers": [item.value for item in ws.disabled_layers],
+            "required_env_keys": manager.collect_required_env_keys(ws),
+        }
+
+    if normalized_action == "remove":
+        sid = str(source_id or "").strip()
+        if not sid:
+            raise ValueError("source_id is required when action='remove'.")
+        removed = manager.remove_source(ws, sid)
+        return {
+            "action": "remove",
+            "source_id": sid,
+            "removed": removed,
+            "remaining_sources": len(ws.sources),
+            "required_env_keys": manager.collect_required_env_keys(ws),
+        }
+
+    if normalized_action != "upsert":
+        raise ValueError(
+            f"Unsupported action {normalized_action!r}; expected 'upsert', 'remove', "
+            "'disable_layer', or 'enable_layer'."
+        )
+
+    sid = str(source_id or "").strip()
+    if not sid:
+        raise ValueError("source_id is required when action='upsert'.")
+    layer_name = str(layer or "").strip().lower()
+    try:
+        target_layer = ControlLayer(layer_name)
+    except ValueError as exc:
+        valid = ", ".join(item.value for item in ControlLayer)
+        raise ValueError(f"Invalid layer {layer_name!r}; expected one of: {valid}.") from exc
+    provider_name = str(provider or "").strip()
+    if not provider_name:
+        raise ValueError("provider is required when action='upsert'.")
+    loc = str(location or "").strip()
+    if not loc:
+        raise ValueError("location is required when action='upsert'.")
+    try:
+        conn_mode = ConnectorMode(str(mode or ConnectorMode.OFFLINE_SNAPSHOT.value).strip().lower())
+    except ValueError as exc:
+        valid_modes = ", ".join(item.value for item in ConnectorMode)
+        raise ValueError(f"Invalid mode {mode!r}; expected one of: {valid_modes}.") from exc
+
+    env_keys = _validate_env_key_names(secret_env_keys or [], "secret_env_keys")
+    source = DataSourceConfig(
+        source_id=sid,
+        layer=target_layer,
+        provider=provider_name,
+        mode=conn_mode,
+        location=loc,
+        secret_env_keys=env_keys,
+        status=ConnectorStatus.UNCONFIGURED,
+        options=dict(options or {}),
+    )
+    # Re-enable the layer automatically if the user explicitly configures a source for it.
+    ws.disabled_layers = [item for item in ws.disabled_layers if item != target_layer]
+    preview_ws = WorkspaceConfig(
+        project_id=ws.project_id,
+        name=ws.name,
+        root_dir=ws.root_dir,
+        repo_paths=list(ws.repo_paths),
+        sources=[s for s in ws.sources if s.source_id != sid] + [source],
+        crown_jewel_ids=list(ws.crown_jewel_ids),
+        deployment_bindings=list(ws.deployment_bindings),
+        verification=ws.verification,
+        disabled_layers=list(ws.disabled_layers),
+    )
+    _validate_manifest_dict(preview_ws)
+    manager.register_source(ws, source)
+
+    pull_result: dict[str, Any] | None = None
+    if pull and conn_mode == ConnectorMode.ONLINE_READONLY:
+        if pull_fn is None:
+            pull_result = {"ok": False, "message": "Live pull adapter is unavailable in this context."}
+        else:
+            env = dict(os.environ)
+            env.update(load_env_local(ws.root_dir))
+            written, message = pull_fn(ws, source, env)
+            pull_result = {
+                "ok": bool(written),
+                "written_files": written,
+                "message": message,
+            }
+
+    return {
+        "action": "upsert",
+        "source": {
+            "source_id": source.source_id,
+            "layer": source.layer.value,
+            "provider": source.provider,
+            "mode": source.mode.value,
+            "location": source.location,
+            "secret_env_keys": list(source.secret_env_keys),
+        },
+        "disabled_layers": [item.value for item in ws.disabled_layers],
+        "required_env_keys": manager.collect_required_env_keys(ws),
+        "pull": pull_result,
+    }
+
+
+def check_workspace_readiness(
+    manager: LocalWorkspaceManager,
+    workspace_dir: Path,
+    *,
+    store_mode: str = "memory",
+    check_sources: bool = True,
+    test_auth_profiles: bool = False,
+    redactor: RegexRedactor | None = None,
+) -> dict[str, Any]:
+    """Inspect graph backend, optional layers, credential presence (no values), and auth readiness."""
+    active_redactor = redactor or RegexRedactor()
+    validation = validate_workspace_manifest(workspace_dir)
+    ws = manager.load_workspace(str(workspace_dir))
+    env_local = load_env_local(ws.root_dir)
+
+    # 1. Knowledge graph backend readiness
+    normalized_store = str(store_mode or "memory").strip().lower()
+    if normalized_store == "memory":
+        graph_status: dict[str, Any] = {
+            "mode": "memory",
+            "ready": True,
+            "detail": "In-memory SecurityGraph ready (zero external services required).",
+        }
+    elif normalized_store == "neo4j":
+        merged_env = dict(os.environ)
+        for k, v in env_local.items():
+            merged_env.setdefault(k, v)
+        if not merged_env.get("NEO4J_URI") and not merged_env.get("NEO4J_PASSWORD"):
+            graph_status = {
+                "mode": "neo4j",
+                "ready": False,
+                "detail": (
+                    "NEO4J_URI / NEO4J_PASSWORD not set. Start local Neo4j with "
+                    "'docker compose up -d neo4j' or use store='memory' for zero-config analysis."
+                ),
+            }
+        else:
+            try:
+                neo_store = Neo4jGraphStore.from_env(merged_env, verify_connectivity=True)
+                neo_store.close()
+                graph_status = {
+                    "mode": "neo4j",
+                    "ready": True,
+                    "detail": "Connected to Neo4j graph store.",
+                }
+            except Exception as exc:
+                graph_status = {
+                    "mode": "neo4j",
+                    "ready": False,
+                    "detail": active_redactor.redact_text(f"Neo4j connection failed: {exc}"),
+                }
+    else:
+        raise ValueError(f"Unsupported store mode {store_mode!r}; expected 'memory' or 'neo4j'.")
+
+    # 2. Layer coverage (required code vs optional WAF/EDR/Host/Cloud)
+    present_layers = {src.layer for src in ws.sources}
+    disabled_layers = set(ws.disabled_layers)
+    layers_summary: dict[str, dict[str, Any]] = {}
+    for layer in _CORE_LAYERS:
+        if layer in present_layers:
+            state = "configured"
+        elif layer in disabled_layers:
+            state = "disabled"
+        else:
+            state = "unconfigured"
+        layers_summary[layer.value] = {
+            "status": state,
+            "required": layer == ControlLayer.CODE,
+        }
+
+    # 3. Credential key presence (NEVER echo secret values)
+    required_keys = manager.collect_required_env_keys(ws)
+    env_key_checks: list[dict[str, Any]] = []
+    missing_env_keys: list[str] = []
+    for key in required_keys:
+        if env_local.get(key):
+            env_key_checks.append({"key": key, "present": True, "source": ".env.local"})
+        elif os.environ.get(key):
+            env_key_checks.append({"key": key, "present": True, "source": "env"})
+        else:
+            env_key_checks.append({"key": key, "present": False, "source": "missing"})
+            missing_env_keys.append(key)
+
+    # 4. Source health
+    source_checks: list[dict[str, Any]] = []
+    unhealthy_sources: list[str] = []
+    if check_sources:
+        statuses = manager.check_sources(ws, persist=False)
+        for src in ws.sources:
+            st = statuses.get(src.source_id, src.status)
+            if st == ConnectorStatus.ERROR:
+                unhealthy_sources.append(src.source_id)
+            source_checks.append(
+                {
+                    "source_id": src.source_id,
+                    "layer": src.layer.value,
+                    "provider": src.provider,
+                    "mode": src.mode.value,
+                    "status": st.value,
+                }
+            )
+
+    # 5. Optional live auth-profile login verification (strictly redacted)
+    auth_checks: list[dict[str, Any]] = []
+    auth_failed = False
+    ver_opts = ws.verification.options if isinstance(ws.verification.options, dict) else {}
+    raw_profiles = ver_opts.get("auth_profiles")
+    raw_auth = ver_opts.get("auth")
+    if test_auth_profiles and (
+        (isinstance(raw_profiles, dict) and raw_profiles) or isinstance(raw_auth, dict)
+    ):
+        merged_env = dict(os.environ)
+        merged_env.update(env_local)
+        base_url = str(
+            ver_opts.get("waf_base_url")
+            or ver_opts.get("target_base_url")
+            or ver_opts.get("direct_base_url")
+            or ""
+        ).strip()
+        try:
+            provider = build_auth_session_provider(
+                ver_opts,
+                merged_env,
+                base_url=base_url,
+                allow_remote=bool(ver_opts.get("allow_remote", False)),
+                verify_tls=bool(ver_opts.get("verify_tls", True)),
+            )
+            if provider is not None:
+                profile_names: list[str] = []
+                if isinstance(raw_auth, dict):
+                    profile_names.append("default")
+                if isinstance(raw_profiles, dict):
+                    for name in sorted(str(k).strip() for k in raw_profiles if str(k).strip()):
+                        if name not in profile_names:
+                            profile_names.append(name)
+                for profile_name in profile_names:
+                    if profile_name.lower() in ("anonymous", "anon", "none"):
+                        auth_checks.append({"profile": profile_name, "ok": True, "mode": "anonymous"})
+                        continue
+                    headers = provider.get_headers(profile_name)
+                    err = provider.last_error(profile_name)
+                    if err:
+                        auth_failed = True
+                        auth_checks.append(
+                            {
+                                "profile": profile_name,
+                                "ok": False,
+                                "error": active_redactor.redact_text(err),
+                            }
+                        )
+                    else:
+                        has_cookie = any(k.lower() == "cookie" for k in headers)
+                        has_auth_hdr = any(k.lower() != "cookie" for k in headers)
+                        auth_checks.append(
+                            {
+                                "profile": profile_name,
+                                "ok": bool(headers),
+                                "has_cookies": has_cookie,
+                                "has_headers": has_auth_hdr,
+                            }
+                        )
+                        if not headers:
+                            auth_failed = True
+        except Exception as exc:
+            auth_failed = True
+            auth_checks.append(
+                {
+                    "profile": "*",
+                    "ok": False,
+                    "error": active_redactor.redact_text(str(exc)),
+                }
+            )
+
+    # 6. Actionable next steps
+    next_steps: list[str] = []
+    if not validation.valid:
+        next_steps.append("Fix wallfacer.yaml validation errors before running the pipeline.")
+    if not graph_status["ready"]:
+        next_steps.append(str(graph_status["detail"]))
+    if layers_summary[ControlLayer.CODE.value]["status"] != "configured":
+        next_steps.append(
+            "Configure at least one 'code' source via wallfacer_configure_source or wallfacer_init_workspace."
+        )
+    if missing_env_keys:
+        next_steps.append(
+            "Ask the user to populate missing keys in '.env.local' (never paste secrets in chat): "
+            + ", ".join(missing_env_keys)
+        )
+    if unhealthy_sources:
+        next_steps.append(
+            "Fix or pull unhealthy sources (" + ", ".join(unhealthy_sources) + ") before syncing."
+        )
+    if auth_failed:
+        next_steps.append(
+            "Verify target reachability and credentials for failing auth_profiles in '.env.local'."
+        )
+    unconfigured_optional = [
+        layer.value
+        for layer in _CORE_LAYERS
+        if layer != ControlLayer.CODE and layers_summary[layer.value]["status"] == "unconfigured"
+    ]
+    if unconfigured_optional:
+        next_steps.append(
+            "Optional layers not yet configured ("
+            + ", ".join(unconfigured_optional)
+            + "): either attach a source or mark them disabled via wallfacer_configure_source(action='disable_layer')."
+        )
+
+    code_ready = layers_summary[ControlLayer.CODE.value]["status"] == "configured"
+    ready = (
+        validation.valid
+        and bool(graph_status["ready"])
+        and code_ready
+        and not missing_env_keys
+        and not unhealthy_sources
+        and not auth_failed
+    )
+    return {
+        "schema_version": READINESS_SCHEMA_VERSION,
+        "project_id": ws.project_id,
+        "workspace_root": ws.root_dir,
+        "ready": ready,
+        "graph_store": graph_status,
+        "manifest_validation": validation.to_dict(),
+        "layers": layers_summary,
+        "env_keys": env_key_checks,
+        "sources": source_checks,
+        "auth_profiles": auth_checks,
+        "next_steps": next_steps,
+    }
+
+
+__all__ = [
+    "READINESS_SCHEMA_VERSION",
+    "check_workspace_readiness",
+    "configure_workspace_source",
+    "init_guided_workspace",
+]

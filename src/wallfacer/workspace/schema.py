@@ -62,6 +62,9 @@ class ManifestValidationResult:
 
 
 _ENV_PLACEHOLDER_ONLY_RE = re.compile(r"^\$\{[A-Z][A-Z0-9_]*\}$")
+_AUTH_META_FIELD_NAMES: frozenset[str] = frozenset(
+    {"extract_json_token_path", "token_header", "token_prefix"}
+)
 
 
 def _scan_plaintext_secrets(
@@ -76,6 +79,7 @@ def _scan_plaintext_secrets(
             child_path = f"{path}.{key_str}"
             if (
                 lowered != "secret_env_keys"
+                and lowered not in _AUTH_META_FIELD_NAMES
                 and not lowered.endswith("_env")
                 and not lowered.endswith("_env_key")
                 and not lowered.endswith("_env_keys")
@@ -164,6 +168,42 @@ def validate_workspace_manifest(
                     message=f"'{req_key}' must be a non-empty string.",
                 )
             )
+
+    disabled_layers = raw.get("disabled_layers")
+    if disabled_layers is not None:
+        if not isinstance(disabled_layers, list):
+            issues.append(
+                ManifestValidationIssue(
+                    field_path="disabled_layers",
+                    severity="error",
+                    message="'disabled_layers' must be a list of optional layer names.",
+                )
+            )
+        else:
+            for idx, item in enumerate(disabled_layers):
+                layer_name = str(item or "").strip().lower()
+                if layer_name not in _VALID_LAYERS:
+                    issues.append(
+                        ManifestValidationIssue(
+                            field_path=f"disabled_layers[{idx}]",
+                            severity="error",
+                            message=(
+                                f"Invalid disabled layer {layer_name!r}; "
+                                f"expected one of {sorted(_VALID_LAYERS)}."
+                            ),
+                        )
+                    )
+                elif layer_name == ControlLayer.CODE.value:
+                    issues.append(
+                        ManifestValidationIssue(
+                            field_path=f"disabled_layers[{idx}]",
+                            severity="error",
+                            message=(
+                                "Layer 'code' is required for white-box analysis and "
+                                "cannot be disabled."
+                            ),
+                        )
+                    )
 
     sources = raw.get("sources")
     if sources is not None:

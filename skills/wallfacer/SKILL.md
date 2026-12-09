@@ -1,69 +1,92 @@
 ---
 name: wallfacer
-description: Blue-team white-box security verification, Kill Chain reverse deduction, and proof-of-closure using Cyber Wallfacer CLI and stdio MCP server.
+description: Blue-team white-box security onboarding, Kill Chain reverse deduction, isolated verification, and proof-of-closure using Cyber Wallfacer CLI and stdio MCP server.
 ---
 
 # Cyber Wallfacer (面壁者) — Blue-Team Agent Playbook
 
-Use this skill when auditing a repository/project workspace for reachable vulnerabilities, verifying whether WAF/EDR/auth controls actually block exploitation inside an isolated sandbox, and closing exploitable attack chains with minimal-cost remediation + proof-of-closure.
+Use this skill when onboarding a project repository into Cyber Wallfacer, auditing reachable vulnerabilities with full blue-team context, verifying whether WAF/EDR/auth controls actually block exploitation inside an isolated sandbox, and closing exploitable attack chains with minimal-cost remediation + proof-of-closure.
 
 ## Non-Negotiable Safety Guardrails
 
-1. **Never attack production directly.** All collectors are read-only; active probes run strictly inside isolated sandboxes (`local_rule`, `twin`, or loopback/RFC1918 `live` lab targets).
+1. **Never attack production directly.** All collectors are read-only; active probes run strictly inside isolated sandboxes (`local_rule`, `twin`, or authorized staging/lab `live` targets).
 2. **Evidence-backed verdicts only.** Never mark a gate `BLOCKED`/`BYPASSED` or a chain `CLOSED` without verifiable `Evidence` and deterministic sandbox proof.
-3. **Zero plaintext secrets.** Never place API keys, Bearer tokens, or passwords in `wallfacer.yaml`. Store them in `.env.local` and reference environment variable names via `secret_env_keys` or `verification.options.auth_headers_env`.
+3. **Never ask for plaintext secrets in chat.** Never ask the user to paste passwords, API tokens, or cookies into the conversation, and never write plaintext secrets into `wallfacer.yaml`. Only write `UPPER_SNAKE_CASE` env var names (`secret_env_keys`, `auth_headers_env`, or `${ENV_VAR}` placeholders in `auth_profiles`), generate `.env.local.example`, and instruct the user to fill `.env.local` (`chmod 600`) locally.
 
-## Recommended Blue-Team Workflow
+---
 
-### 1. Discover & Validate Workspace (Dry-Run First)
+## Guided Onboarding Flow (Cold Start via MCP)
 
-```bash
-wallfacer discover <target-dir> --dry-run --json
-# If the discovered sources look right, persist wallfacer.yaml:
-wallfacer discover <target-dir> --write
-```
-
-### 2. Inspect Visibility & Verification Gaps
-
-```bash
-wallfacer gaps --workspace <workspace-dir> --json
-```
-
-The output uses `schema_version: "wallfacer.gaps.v1"` and lists every missing security plane (`code`/`waf`/`host`/`edr`/`cloud`), manifest issue, unverified chain, missing auth credential mapping, and unclosed exploitable chain with a 1-to-1 `recommended_tool` and `recommended_command`.
-
-### 3. Run End-to-End Deduction, Isolated Verification & Closure
-
-```bash
-# Deterministic L0/L1/L2/L3 pipeline with actionable blue-team Markdown or SARIF output:
-wallfacer run --workspace <workspace-dir> --verify --close --save-run --format markdown
-wallfacer run --workspace <workspace-dir> --verify --format sarif > wallfacer.sarif
-```
-
-- Use `--sandbox twin` for zero-Docker L1 contract + rule-snapshot verification.
-- Use `--sandbox live --allow-synthesis` against an authorized loopback/RFC1918 staging/lab target.
-
-### 4. MCP Server Integration (Zero Dependencies)
-
-Start the pure-stdlib stdio JSON-RPC 2.0 MCP server confined to your project root:
+Start the zero-dependency stdio JSON-RPC 2.0 MCP server confined to your workspace root:
 
 ```bash
 wallfacer mcp --allow-root /path/to/workspace
 ```
 
-Exposed tools:
-- `wallfacer_workspace_status` — validate `wallfacer.yaml` schema/secret hygiene & source health.
+When onboarding a new project, walk the user through these 6 steps in order:
+
+### Step 1 — Knowledge Graph Backend (Zero-Config Default)
+- **Default (`store="memory"`)**: Cyber Wallfacer runs an in-memory `SecurityGraph` with zero external services. Start here for fast cold-start audits without requiring Docker or Neo4j.
+- **Optional (`store="neo4j"`)**: Only recommend Neo4j if the user wants persistent multi-run graph storage or Cypher visualization (`docker compose up -d neo4j`, then pass `store="neo4j"` to `wallfacer_check_readiness`).
+
+### Step 2 — Code Repository Binding (Required Layer)
+- Call `wallfacer_discover_workspace(directory=...)` first (read-only dry-run) to inspect local code repos (Python/Go/TS/Java), existing SARIF files, and IaC/proxy configs.
+- If the user provides a remote GitHub URL instead of a local directory, clone it into `<workspace>/repos/<repo>` using their local SSH key or `gh auth` (never ask for a PAT in chat).
+- Optionally run a local SAST tool (e.g. Semgrep) to emit SARIF under `sources/code/` for richer sink coverage.
+
+### Step 3 — Optional Defense Planes (WAF, EDR, Host, Cloud)
+Only `code` is required. Ask the user concisely which optional layers exist in their target environment:
+
+| Layer | Not deployed / Skip | Offline snapshot / local rules | Online read-only API pull |
+| :--- | :--- | :--- | :--- |
+| **WAF** (optional) | Add `"waf"` to `disabled_layers` | Point `location` to local Nginx/ModSecurity rules | `mode="online_readonly"`, `secret_env_keys=["SAFELINE_PASSWORD"]`, `pull=true` |
+| **EDR** (optional) | Add `"edr"` to `disabled_layers` | Point `location` to local policy/alert JSON | `mode="online_readonly"`, `secret_env_keys=["WAZUH_API_PASSWORD"]`, `pull=true` |
+| **Host / Cloud** (optional) | Add `"host"` / `"cloud"` to `disabled_layers` | Reuse discovered Trivy JSON / K8s / Terraform | Export read-only snapshots locally |
+
+- Call `wallfacer_init_workspace(...)` to persist `wallfacer.yaml` + `.env.local.example`, passing any skipped layers in `disabled_layers`.
+- To add/update a source or toggle a layer later, call `wallfacer_configure_source(workspace=..., action="upsert"|"remove"|"disable_layer"|"enable_layer", ...)`.
+- Disabling an absent layer suppresses false `missing_layer` noise in `wallfacer_list_gaps` while keeping deduction honest (chains will still report lack of WAF/EDR defense and prioritize `code_patch`).
+
+### Step 4 — Application Login State & Verification Target (Optional)
+- Skip if running static-only analysis (`sandbox="local_rule"`).
+- For isolated/staging live verification (`sandbox="live"`), ask whether target endpoints require authentication:
+  - **Unauthenticated**: proceed with anonymous probes.
+  - **Authenticated**: ask for login endpoint path, request format (JSON/form), credential extraction (Cookie or JSON JWT path), and role names (e.g. `user`, `admin`). Pass declarative `auth_profiles` using `${ENV_VAR}` placeholders (e.g. `"password": "${APP_USER_PASSWORD}"`) to `wallfacer_init_workspace`.
+
+### Step 5 — Secret-Safe Credential Population & Readiness Check
+Whenever `required_env_keys` is non-empty:
+1. Tell the user which keys were written to `.env.local.example` and ask them to copy it to `.env.local` (`chmod 600`) and populate the values locally — **never in chat**.
+2. Once the user confirms, call `wallfacer_check_readiness(workspace=..., store="memory"|"neo4j", test_auth_profiles=true)`.
+3. Inspect the returned `ready`, `env_keys` (boolean presence only — values are never echoed), `sources`, `auth_profiles`, and `next_steps`. Only proceed when `ready == true`.
+
+### Step 6 — Deduction, Verification & Automated Remediation Closure Loop
+Once ready, run the standard blue-team verification and closure loop:
+
+1. **Discover gaps & run pipeline**: Call `wallfacer_list_gaps(workspace=..., sync=true)` and `wallfacer_run_pipeline(workspace=..., verify=true)` to identify reachable chains with bypassed gates.
+2. **Fetch structured remediation context**: Call `wallfacer_get_remediation_brief(workspace=..., chain_id=..., preferred_action="code_patch")` to obtain exact `file:start-end`, parameter carrier, failed gates, ranked remediations, and regression contract.
+3. **Apply minimal fix locally**: Edit the target source code (or virtual patch rule) on a feature branch, run project unit tests, and reload the isolated sandbox target if running a live lab. Never "fix" a route by deleting it or returning unconditional 403/500 responses.
+4. **Verify Proof-of-Closure & open PR**: Call `wallfacer_close_chain(workspace=..., chain_id=..., action_type="code_patch", apply_sandbox=true)`. Only open the remediation PR once `closed == true` (and `control_passed != false`), and paste the returned `closure_proof_markdown` verbatim into the PR description.
+
+---
+
+## Exposed MCP Tools Reference
+
 - `wallfacer_discover_workspace` — read-only dry-run source discovery.
-- `wallfacer_list_gaps` — emit `wallfacer.gaps.v1` action queue.
+- `wallfacer_init_workspace` — persist `wallfacer.yaml` + `.env.local.example` with optional `disabled_layers` and `auth_profiles` (rejects plaintext secrets).
+- `wallfacer_configure_source` — add/update/remove a data source, pull online read-only snapshots, or disable/enable optional layers (`waf`/`edr`/`host`/`cloud`).
+- `wallfacer_check_readiness` — check graph backend (`memory`/`neo4j`), `.env.local` key presence (no secret echo), source health, and optional `auth_profiles` login test.
+- `wallfacer_workspace_status` — validate `wallfacer.yaml` schema/secret hygiene, `disabled_layers`, `required_env_keys`, and source statuses.
+- `wallfacer_list_gaps` — emit `wallfacer.gaps.v1` action queue (respecting `disabled_layers`).
 - `wallfacer_run_pipeline` — sync, align, deduce, and optionally verify chains.
 - `wallfacer_verify_gate` — verify a specific chain/gate in sandbox (`enforce_verdict_evidence` enforced).
-- `wallfacer_get_remediation_brief` — emit a redacted `wallfacer.remediation_brief.v1` package with route, sink coordinates, failed gates, ranked remediations, and regression contract.
-- `wallfacer_close_chain` — verify proof-of-closure in an isolated sandbox (supporting `action_type` selection, benign control regression check, and PR-ready `closure_proof_markdown`; refuses evidence-less `CLOSED` transitions).
+- `wallfacer_get_remediation_brief` — emit a redacted `wallfacer.remediation_brief.v1` package.
+- `wallfacer_close_chain` — verify proof-of-closure in an isolated sandbox and emit PR-ready `closure_proof_markdown`.
 
-### 5. Automated Remediation & PR Closure Loop (Coding Agent Playbook)
+## Equivalent CLI Quick Reference
 
-When closing a verified exploitable chain with an external Coding Agent:
-
-1. **Identify unclosed chains**: Call `wallfacer_list_gaps` or `wallfacer_run_pipeline(verify=true)` to find chains with bypassed gates.
-2. **Fetch structured remediation context**: Call `wallfacer_get_remediation_brief(workspace=..., chain_id=..., preferred_action="code_patch")` to obtain exact `file:start-end`, parameter carrier, failed gates, and regression constraints.
-3. **Apply minimal fix locally**: Edit the target source code (or virtual patch config) on a feature branch, run project unit tests, and reload the isolated sandbox target if running a live lab. Never "fix" a route by deleting it or returning unconditional 403/500 responses.
-4. **Verify Proof-of-Closure & open PR**: Call `wallfacer_close_chain(workspace=..., chain_id=..., action_type="code_patch", apply_sandbox=true)`. Only open the remediation PR once `closed == true` (and `control_passed != false`), and paste the returned `closure_proof_markdown` verbatim into the PR description.
+```bash
+wallfacer discover <target-dir> --dry-run --json
+wallfacer gaps --workspace <workspace-dir> --json
+wallfacer run --workspace <workspace-dir> --verify --close --save-run --format markdown
+wallfacer run --workspace <workspace-dir> --verify --format sarif > wallfacer.sarif
+```

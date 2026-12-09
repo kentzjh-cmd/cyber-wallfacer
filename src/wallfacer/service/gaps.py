@@ -85,9 +85,12 @@ def analyze_workspace_gaps(
                 )
             )
 
-    # 2. Missing 5-layer blue-team telemetry coverage
+    # 2. Missing 5-layer blue-team telemetry coverage (respecting explicit optional disabled_layers)
     present_layers = {src.layer for src in workspace.sources}
+    disabled_layers = set(workspace.disabled_layers)
     for layer in _CORE_BLUE_TEAM_LAYERS:
+        if layer in disabled_layers:
+            continue
         if layer not in present_layers:
             gaps.append(
                 GapItem(
@@ -96,13 +99,17 @@ def analyze_workspace_gaps(
                     severity="high" if layer == ControlLayer.CODE else "medium",
                     summary=f"No '{layer.value}' data source configured in workspace.",
                     target_id=layer.value,
-                    recommended_tool="wallfacer_workspace_status",
+                    recommended_tool=(
+                        "wallfacer_discover_workspace"
+                        if layer == ControlLayer.CODE
+                        else "wallfacer_configure_source"
+                    ),
                     recommended_command=(
                         f"wallfacer discover {ws_ref} --dry-run"
                         if layer == ControlLayer.CODE
                         else f"wallfacer source add --workspace {ws_ref} --layer {layer.value} --id src-{layer.value} --provider <provider> --location <path>"
                     ),
-                    details={"layer": layer.value},
+                    details={"layer": layer.value, "optional": layer != ControlLayer.CODE},
                 )
             )
 
@@ -131,9 +138,10 @@ def analyze_workspace_gaps(
 
     # 4. Graph & chain verification / closure gaps
     active_chains = chains if chains is not None else store.list_chains(workspace.project_id)
+    ver_opts = getattr(workspace.verification, "options", None)
     auth_env_configured = bool(
-        isinstance(getattr(workspace.verification, "options", None), dict)
-        and workspace.verification.options.get("auth_headers_env")
+        isinstance(ver_opts, dict)
+        and (ver_opts.get("auth_headers_env") or ver_opts.get("auth_profiles"))
     )
     auth_nodes = [
         n
@@ -212,6 +220,7 @@ def analyze_workspace_gaps(
         "schema_version": GAPS_SCHEMA_VERSION,
         "project_id": workspace.project_id,
         "workspace_root": ws_ref,
+        "disabled_layers": sorted(layer.value for layer in disabled_layers),
         "summary": {
             "total_gaps": len(gaps),
             "by_severity": by_severity,
