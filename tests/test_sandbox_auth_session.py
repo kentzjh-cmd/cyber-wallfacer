@@ -380,6 +380,99 @@ class AuthSessionFlowTests(unittest.TestCase):
                 base_url=self.base_url,
             )
 
+    def test_manifest_secret_hygiene_allows_env_placeholders_and_blocks_plaintext(self) -> None:
+        from wallfacer.workspace.manager import _check_secret_mapping
+        from wallfacer.workspace.schema import validate_workspace_manifest
+
+        # Exact ${UPPER_SNAKE} placeholder is allowed in both manager and schema validators.
+        _check_secret_mapping(
+            {"auth": {"json_body": {"password": "${MEMOS_PILOT_PASS}"}}},
+            "verification.options",
+        )
+        valid_manifest = {
+            "project_id": "pilot-auth",
+            "name": "Pilot Auth",
+            "sources": [],
+            "verification": {
+                "sandbox": "live",
+                "options": {
+                    "auth": {
+                        "path": "/api/v1/auth/signin",
+                        "json_body": {"password": "${MEMOS_PILOT_PASS}"},
+                    }
+                },
+            },
+        }
+        result = validate_workspace_manifest(valid_manifest)
+        self.assertTrue(result.valid, result.issues)
+
+        # Plaintext and partially interpolated values are still rejected.
+        for bad_val in ("SuperSecret123!", "${MEMOS_PILOT_PASS}extra", "${lower_case}"):
+            with self.assertRaises(ValueError):
+                _check_secret_mapping({"password": bad_val}, "verification.options")
+            bad_manifest = {
+                "project_id": "pilot-auth",
+                "name": "Pilot Auth",
+                "sources": [],
+                "verification": {"sandbox": "live", "options": {"password": bad_val}},
+            }
+            bad_res = validate_workspace_manifest(bad_manifest)
+            self.assertFalse(bad_res.valid)
+
+    def test_self_hosted_nginx_host_remediation_avoids_aws_hcl(self) -> None:
+        from wallfacer.closure.planner import MinimalCostClosurePlanner
+
+        graph = SecurityGraph()
+        graph.upsert_node(
+            SecurityNode(
+                node_id="ing-nginx-115",
+                node_type=NodeType.INGRESS_ROUTE,
+                layer=ControlLayer.CLOUD,
+                name="Nginx ModSecurity CRS",
+                attributes={"proxy_engine": "nginx", "deployment_kind": "self_hosted_proxy"},
+            )
+        )
+        graph.upsert_node(
+            SecurityNode(
+                node_id="host-115",
+                node_type=NodeType.HOST,
+                layer=ControlLayer.HOST,
+                name="tencent-115-memos",
+            )
+        )
+        graph.upsert_node(
+            SecurityNode(
+                node_id="sink-ssrf",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="GetImage",
+            )
+        )
+        chain = AttackChain(
+            chain_id="chain-self-hosted",
+            anchor_node_id="sink-ssrf",
+            target_node_id="sink-ssrf",
+            path_node_ids=["ing-nginx-115", "sink-ssrf"],
+            blast_radius_node_ids=["host-115"],
+            gates=[
+                ControlGate(
+                    gate_id="gate-p3-perimeter",
+                    stage=KillChainStage.PERIMETER_EXPOSURE,
+                    layer=ControlLayer.CLOUD,
+                    description="Public exposure",
+                    verdict=GateVerdict.BYPASSED,
+                    verification_level=VerificationLevel.STATIC_ANALYSIS,
+                ),
+            ],
+        )
+        planner = MinimalCostClosurePlanner()
+        options = planner.plan_remediations(chain, store=graph)
+        self.assertTrue(options)
+        perim = options[0]
+        self.assertEqual(perim.action_type, "sg_tighten")
+        self.assertNotIn("aws_security_group_rule", perim.patch_preview)
+        self.assertIn("deny all;", perim.patch_preview)
+
 
 if __name__ == "__main__":
     unittest.main()

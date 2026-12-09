@@ -56,6 +56,7 @@ def _extract_chain_context(
         "waf_provider": "coraza",
         "edr_provider": "",
         "is_container": False,
+        "is_self_hosted_host": False,
         "is_cloud_aws": False,
         "param_name": "",
         "framework": "",
@@ -98,6 +99,11 @@ def _extract_chain_context(
                 info["waf_provider"] = prov
         elif node.node_type == NodeType.CONTAINER:
             info["is_container"] = True
+        elif node.node_type == NodeType.INGRESS_ROUTE:
+            dep_kind = str(node.attributes.get("deployment_kind") or "").strip().lower()
+            proxy_eng = str(node.attributes.get("proxy_engine") or "").strip().lower()
+            if dep_kind == "self_hosted_proxy" or proxy_eng == "nginx" or "nginx" in node.name.lower():
+                info["is_self_hosted_host"] = True
 
     if chain.exploit_hypothesis is not None and not info["param_name"]:
         vec = chain.exploit_hypothesis.vector or ""
@@ -120,6 +126,8 @@ def _extract_chain_context(
             continue
         if blast_node.node_type == NodeType.CONTAINER:
             info["is_container"] = True
+        elif blast_node.node_type == NodeType.HOST:
+            info["is_self_hosted_host"] = True
         elif blast_node.node_type in (NodeType.EDR_AGENT, NodeType.EDR_POLICY):
             prov = str(blast_node.attributes.get("provider") or "").strip().lower()
             if prov:
@@ -263,6 +271,14 @@ class MinimalCostClosurePlanner:
                             "networks:\n  backend:\n    internal: true"
                         )
                         sg_title = f"Restrict {entry_point} container ingress exclusively to WAF proxy"
+                    elif ctx_info["is_self_hosted_host"] and not ctx_info["is_cloud_aws"]:
+                        sg_patch = (
+                            "# Bind backend to loopback and allow only WAF/trusted IPs in Nginx + host firewall\n"
+                            "allow 10.0.0.0/24;\n"
+                            "deny all;\n"
+                            "# Ensure upstream app listens on 127.0.0.1 only"
+                        )
+                        sg_title = f"Restrict {entry_point} host ingress via Nginx allowlist and loopback upstream"
                     else:
                         sg_patch = (
                             'resource "aws_security_group_rule" "enforce_waf_only" {\n'
@@ -289,6 +305,14 @@ class MinimalCostClosurePlanner:
                         'ports:\n  - "127.0.0.1:8080:8080"'
                     )
                     perim_title = "Restrict container listener bindings to 127.0.0.1 / internal bridge"
+                elif ctx_info["is_self_hosted_host"] and not ctx_info["is_cloud_aws"]:
+                    perim_patch = (
+                        "# Restrict Nginx / host firewall ingress to trusted CIDRs and bind app to 127.0.0.1\n"
+                        "allow 10.0.0.0/24;\n"
+                        "deny all;\n"
+                        "# ufw default deny incoming && ufw allow from <trusted_cidr> to any port <waf_port>"
+                    )
+                    perim_title = "Restrict self-hosted Nginx / host firewall ingress and bind backend to loopback"
                 else:
                     perim_patch = (
                         'resource "aws_security_group_rule" "restrict_cidr" {\n'
