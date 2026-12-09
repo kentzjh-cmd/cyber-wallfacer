@@ -38,8 +38,10 @@ jobs:
       - name: Dependency-layering guard
         run: PYTHONPATH=src python -m unittest tests/test_architecture_guard.py -v
 
-      - name: Documentation-language guard
-        run: PYTHONPATH=src python -m unittest tests/test_documentation_language.py -v
+      - name: Documentation-language & mirror-parity guards
+        run: |
+          PYTHONPATH=src python -m unittest tests/test_documentation_language.py -v
+          PYTHONPATH=src python -m unittest tests/test_documentation_mirror_parity.py -v
 
   test-matrix:
     name: Test Matrix (Python ${{ matrix.python-version }})
@@ -82,6 +84,26 @@ jobs:
           data = json.load(open('/tmp/report.json'))
           assert data['workspace']['chain_counts_by_status'] == {'mitigated': 1, 'closed': 2}, data
           print('CLI benchmark verified:', data['workspace']['chain_counts_by_status'])
+          "
+          git diff --exit-code examples/orders-benchmark/wallfacer.yaml
+
+      - name: Run CLI SARIF 2.1.0 export & schema check
+        run: |
+          python -m wallfacer.cli run --workspace examples/orders-benchmark --verify --close --format sarif > /tmp/orders-benchmark.sarif.json
+          python -c "
+          import json
+          from collections import Counter
+          sarif = json.load(open('/tmp/orders-benchmark.sarif.json'))
+          assert sarif.get('version') == '2.1.0', sarif.get('version')
+          runs = sarif.get('runs') or []
+          assert len(runs) == 1, len(runs)
+          driver = runs[0]['tool']['driver']
+          assert driver['name'] == 'Cyber Wallfacer', driver
+          results = runs[0].get('results') or []
+          statuses = Counter(r.get('properties', {}).get('status') for r in results)
+          assert statuses == Counter({'mitigated': 1, 'closed': 2}), statuses
+          assert all(r.get('ruleId') and r.get('locations') for r in results), results
+          print('SARIF 2.1.0 export verified:', dict(statuses))
           "
           git diff --exit-code examples/orders-benchmark/wallfacer.yaml
 

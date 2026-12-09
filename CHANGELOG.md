@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### CI
+- **SARIF 2.1.0 export & bilingual mirror-parity checks in CI**: wired `wallfacer run --workspace examples/orders-benchmark --verify --close --format sarif` with SARIF 2.1.0 schema/result validation into the `test-matrix` job of `.github/workflows/ci.yml`, and added `tests/test_documentation_mirror_parity.py` to the `lint-and-typecheck` job so CI matches `make docs-guard`.
+
 ### Documentation
 - **Historical measurement tables are now labelled as historical**: a sweep of the whole
   document set for stale baselines found that `docs/ITERATION_PLAN.md` section 1.1
