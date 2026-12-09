@@ -63,8 +63,9 @@ my-app-workspace/                   # 每个项目对应独立 Workspace 目录�
 
 | 命令 | 子命令 / 参数 | 职责与产出 |
 | :--- | :--- | :--- |
-| `wallfacer workspace` | `init` / `status` / `list` | 初始化项目空间目录与 `wallfacer.yaml`、查看数据源健康/图谱覆盖率/风险统计 |
-| `wallfacer source` | `add` / `check` / `sync` / `catalog` | 注册 5 类异构数据源、查看支持的多厂商连接器目录与最小输入要求、执行只读连通性校验并同步入图 |
+| `wallfacer workspace` | `init` / `status` / `reset` | 初始化项目空间目录与 `wallfacer.yaml`、查看数据源健康/图谱覆盖率/风险统计、清空已持久化的图谱节点与链条 |
+| `wallfacer graph` | `check` | 校验 Neo4j Bolt 连通性与持久化图谱存储的 schema 约束 |
+| `wallfacer source` | `add` / `check` / `sync` / `pull` / `catalog` | 注册 5 类异构数据源、查看支持的多厂商连接器目录与最小输入要求、执行只读连通性校验、从实时控制面（SafeLine / Wazuh）只读拉取最新快照并同步入图 |
 | `wallfacer binding` | `add` / `list` | 在 `wallfacer.yaml` 中声明应用代码（`service`/`repo_path`）与云/自建代理/容器/主机/IAM 实体的显式部署绑定（`DeploymentBinding`） |
 | `wallfacer audit` | `--target-file ... --use-llm` | 运行 Python AST/调用链扫描与受控多轮源码审计代理 `CodeAuditAgent`，将带证据 Sink 写入图谱 |
 | `wallfacer align` | `--use-llm` / `--store neo4j` | 执行确定性跨层锚点对齐，并在 `--use-llm` 下启用多轮自主配置摸排代理 `ConfigReconAgent`（及单轮快筛回退）写入带 `origin`/`confidence`/文件证据的跨层边 |
@@ -72,7 +73,11 @@ my-app-workspace/                   # 每个项目对应独立 Workspace 目录�
 | `wallfacer verify` | `--chain <chain_id>` | 拉起全栈双容器隔离沙箱，重放验证载荷并写回 `SANDBOX_CONFIRMED` 证据 |
 | `wallfacer close` | `--chain <id> --apply-sandbox` | 生成跨层最小代价修复建议，并在沙箱加载补丁验证 Proof-of-Closure（`CLOSED`） |
 | `wallfacer run` | `--audit-code --use-llm --save-run --format sarif` | 一键串联 `sync → audit → align → deduce → verify → close` 并导出文本/Markdown/JSON/SARIF 2.1.0 及脱敏 `runs/` 审计包 |
-| `wallfacer serve` | `--port 8765` | 启动本地 `localhost` Web 工作台（仅绑定 `127.0.0.1`） |
+| `wallfacer lab` | `init` / `render` / `build` / `up` / `down` / `status` / `destroy` | 操作模板化的沙箱验证环境：把声明式文档渲染为制品、构建并启动靶机及其控制面、并拆除该环境 |
+| `wallfacer gaps` | `--json` / `--store` | 输出稳定、带版本号（`wallfacer.gaps.v1`）的蓝队可见性/验证/闭环缺口结构化列表 |
+| `wallfacer discover` | `--dry-run` / `--write` | 自动发现工作空间数据源与端点；默认仅预览，只有带 `--write` 才落盘到 `wallfacer.yaml` |
+| `wallfacer mcp` | `--allow-root <dir>` | 对外提供零依赖的 stdio JSON-RPC 2.0 MCP 服务，供外部 Coding Agent 编排 |
+| `wallfacer serve` | `--port 8765` / `--allow-mutations` | 启动本地 `localhost` Web 工作台（仅绑定 `127.0.0.1`）；除非显式传入 `--allow-mutations`，否则会拒绝会改写状态的 `POST` 端点 |
 
 ### 3.2 本地 Web 工作台核心视图（`wallfacer serve`）
 1. **工作空间总览（Workspace Overview）**：5 类数据源连通状态卡片（`unconfigured` / `connected` / `synced` / `error`）、图谱覆盖率与未对齐孤岛提醒。
@@ -87,7 +92,7 @@ my-app-workspace/                   # 每个项目对应独立 Workspace 目录�
 
 所有连接器均采用 **「多厂商 `(layer, provider)` 路由 + 统一离线快照/规范连接键边界（`online_readonly` 按需补采列为 v0.4+ 后续迭代）」**：
 
-> 用户默认通过 `wallfacer.yaml` 的 `sources`（声明 `layer`/`provider`/`location`/`options` 规范连接键如 `network_scope`/`host_id`）与可选 `deployment_bindings`（显式声明代码仓与云主机/自建 Nginx/K8s/IAM 绑定关系）完成配置串联，也可通过 `wallfacer source catalog` 或 `GET /api/connectors/catalog` 自查每个连接器所需输入文件与可选参数；面向 Agent / LLM 的逐字段输入 Schema 与最小示例见 [docs/INPUT_SPEC.md](./INPUT_SPEC.md)。
+> 用户默认通过 `wallfacer.yaml` 的 `sources`（声明 `layer`/`provider`/`location`/`options` 规范连接键如 `network_scope`/`host_id`）与可选 `deployment_bindings`（显式声明代码仓与云主机/自建 Nginx/K8s/IAM 绑定关系）完成配置串联，也可通过 `wallfacer source catalog` 或 `GET /api/connectors/catalog` 自查每个连接器所需输入文件与可选参数；面向 Agent / LLM 的逐字段输入 Schema 与最小示例见 [docs/INPUT_SPEC.md](INPUT_SPEC.md)。
 
 | 数据源层级 | `ControlLayer` | Phase 1 离线快照（Offline） | Phase 1 在线只读优先级（Online Read-Only） | 最小提取实体与控制门属性 |
 | :--- | :--- | :--- | :--- | :--- |

@@ -208,11 +208,12 @@ New regression tests:
 
 ## 6. Known follow-ups (deliberately not fixed here)
 
-1. **Live sandbox payload provenance.** `LiveHttpSandbox` has its own
-   `_apply_payload_encoding()` and does not stamp `canonical_payload_match`,
-   so live observations stay "attributable by default". The live path replays
-   operator-authored probe profiles, so the risk is lower, but the label should
-   be added once the live probe contract is settled.
+1. ~~**Live sandbox payload provenance.**~~ **Resolved.** The live path now stamps
+   `canonical_payload_match`: `src/wallfacer/sandbox/payload.py` owns the shared
+   `apply_payload_encoding()` / `canonical_payload_match()` helpers, and
+   `src/wallfacer/sandbox/live.py` records the label in the replay artifacts
+   (`canonical_payload_match` at `live.py:1325`). The live observations are no
+   longer "attributable by default".
 2. **Round budget vs. canonical probing.** A cheap alternative to D1 would be to
    always dispatch an extra canonical-payload probe, but `enqueue_task()`
    charges one round per gate and the LLM mode runs with

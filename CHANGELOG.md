@@ -7,6 +7,92 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+- **Documentation set realigned with the shipped code (`v0.5.0` / `a9c3767`)**: every
+  canonical document was reviewed against the actual implementation, the measured
+  baselines, and the live repository state. The corrected items include:
+  - `AGENTS.md` section 3: the repository tree was rebuilt from the real filesystem
+    (118 file paths, all verified to resolve). It previously listed `paths.py` twice,
+    omitted ~25 real modules (`service/`, `observability.py`, `graph/aligner.py`,
+    `sandbox/twin/`, `closure/brief.py`, `cli/commands/`, `web/dashboard.py`, ...), and
+    pointed at a `dev/compose/` directory that no longer exists (the compose assets now
+    live in `src/wallfacer/lab/assets/compose/`).
+  - `AGENTS.md` section 3.1: the documentation-language policy changed from a
+    *frozen Chinese archive* to a **parallel bilingual mirror**; `docs/zh/` is now a
+    maintained translation target with a mechanical coverage guard.
+  - `docs/PRD.md` section 3.1: the CLI command contract table now matches the real
+    argparse surface. It previously listed `workspace list` (does not exist) and omitted
+    `workspace reset`, `graph check`, `source pull`, `lab`, `gaps`, `discover`, and
+    `mcp`.
+  - `docs/ITERATION_PLAN.md`: the baseline header, the Sprint 3 / Sprint 4 task
+    statuses, the milestone table, the freeze list, the complexity table, and the
+    executable queue were all still describing the pre-`v0.4.0` state. They now
+    reflect M1-M8 as delivered, with M7/M8 added to the milestone table.
+  - `docs/TASKS.md`: the baseline header moved from `v0.4.0` to `v0.5.0`; M7 and M8
+    were added to the milestone overview and given full task sections; the milestone
+    overview's release versions were corrected to the shipped ones (M4/M5/M6 are
+    `v0.4.0`, M7/M8 are `v0.5.0`), and the stale duplicate M6 row was removed.
+  - `docs/ARCHITECTURE.md` section 4: the sub-section numbering was out of order
+    (`4.1`, `4.1.1`-`4.1.3`, `4.4`, `4.2`, `4.3`); it is now sequential.
+  - `docs/SANDBOX_PLAN.md` section 2: the "current state" inventory described the
+    pre-delivery reality (no `twin` backend, no `sandbox_backend` telemetry, no probe
+    synthesis, no payload provenance). The original table is kept as the plan's
+    starting point and a new section 2.1 records the **current** measured state.
+    The `S0`-`S5` task headings now carry their delivery status.
+  - `docs/BENCHMARK.md`: the deterministic-baseline latency and per-category P50
+    figures were stale; they now match `benchmarks/eval/baseline.json` exactly, and
+    the table states that latency is machine-dependent.
+  - `docs/E2E_LIVE_LLM_VALIDATION.md`: follow-up #1 ("live sandbox payload
+    provenance") was listed as open, but `sandbox/payload.py` and
+    `sandbox/live.py:1325` now stamp `canonical_payload_match`; the entry is marked
+    resolved.
+  - `README.md`: the Documentation section described `docs/zh/` as an archive; it now
+    describes the parallel Chinese mirror, and links `docs/TECHDEBT.md`.
+- **New [docs/TECHDEBT.md](docs/TECHDEBT.md)**: the technical-debt register was
+  referenced from `ITERATION_PLAN.md` and `RETROSPECTIVE.md` but the file did not
+  exist. It now holds a measured register (radon, `main` @ `v0.5.0`) of the 76
+  functions with CC >= 15, the largest modules by line count, and the repayment rules.
+- **Chinese mirror brought up to date**: `docs/zh/` is no longer a frozen snapshot. It
+  now mirrors the English set 1:1, with the missing `BENCHMARK.md` and
+  `E2E_LIVE_LLM_VALIDATION.md` translations added and the stale translations
+  re-synced against the corrected English documents.
+- **New [scripts/mirror_links.py](scripts/mirror_links.py)**: rewrites the relative
+  links of every Chinese mirror so that links to mirrored documents point at their
+  Chinese counterpart and links to code or assets keep resolving from the deeper
+  `docs/zh/` location. Run `python3 scripts/mirror_links.py --apply` after editing a
+  mirror.
+
+### Fixed
+- **`wallfacer.cli.CLI_COMMANDS` was stale**: the public command registry omitted
+  `gaps`, `discover`, and `mcp`, although the parser exposed all three. The registry
+  now lists every command, and a new guard test
+  (`tests/test_cli_command_registry.py`) fails if the registry and the argparse
+  surface ever diverge again.
+- **The mirror-parity guard compared the wrong baseline**: it searched the whole
+  document for a ``@ `<sha>` `` pattern, so for `docs/TASKS.md` it matched a
+  *historical* commit mentioned in the body prose instead of the baseline declared
+  in the header. The baseline lookup is now restricted to the leading blockquote
+  header, and the release version is read from the same header anchor.
+
+### Tests
+- **`tests/test_cli_command_registry.py`** (new): asserts that `CLI_COMMANDS` matches
+  the argparse surface exactly, for both the top-level commands and their
+  sub-commands.
+- **`tests/test_documentation_mirror_parity.py`** (new): keeps the Chinese mirror
+  byte-comparable to its English source across seven assertions — milestone
+  identifiers, milestone release versions, milestone-overview uniqueness, the
+  baseline commit, the baseline release version, the table row count, and a
+  row-by-row comparison of the measured technical-debt hotspots. This is what
+  caught the stale duplicate M6 row, the truncated Chinese technical-debt table,
+  and the stale Chinese baseline header. Each assertion was proven to fail by
+  injecting the corresponding defect (stale baseline SHA, wrong baseline version,
+  a deleted hotspot row, and a contradictory duplicate M6 row) before being
+  restored.
+- **`tests/test_documentation_language.py`**: extended from a 'frozen archive is not
+  emptied' check to a **mirror-coverage** check: every canonical document must have
+  a Chinese counterpart under `docs/zh/`, every mirror must contain Chinese text, and
+  the mirror set must not contain files without an English source.
+
 ## [0.5.0] - 2026-12-08
 
 ### Added

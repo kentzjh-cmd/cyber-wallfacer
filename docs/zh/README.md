@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](../../LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 
-[English](../../README.md) | 简体中文
+[English](README.md) | 简体中文
 
 > **蓝队优先的白盒 AI 安全智能体：Cyber Kill Chain 尾部逆推、隔离沙箱实证与最小代价风险闭环。**
 
@@ -26,9 +26,9 @@
 
 Cyber Wallfacer 已在真实上游开源项目、真实 WAF/EDR 靶场与定量回归基准上完成端到端实证：
 
-* **真实上游项目 — SearXNG（commit `4101794`）**：完整 5 层白盒闭环将 **182 条原始 SAST 告警 → 152 条攻击链 → 20 条可达 Source-to-Sink 路径 → 真实 SSRF 实证确认 → 5 条按成本排序的修复方案**。详见 [SearXNG 真实靶场闭环报告](./SEARXNG_LAB_REPORT.md)。
-* **真实 WAF + EDR 靶场 — OWASP Juice Shop（KVM + 雷池 SafeLine CE + Wazuh）**：同一条 SQLi 载荷经雷池 WAF 返回 **HTTP 403**（附真实 `event_id`），直连靶机返回 **HTTP 200** 且注入成立，引擎据此将 `gate-p3-waf` 自动从 `PARTIAL` 升级为 `BLOCKED (sandbox_confirmed)`。拓扑与复现详见 [dev/README.md](./dev/README.md)。
-* **定量基准与多语言覆盖**：`wallfacer-core-eval-v1` 20 用例回归套件 **20/20** 全过（[BENCHMARK.md](../BENCHMARK.md)），内置零第三方依赖静态提取器，覆盖 **Python**、**TypeScript/Express**、**Go**（`net/http`、Gin、Echo、Chi）与 **Java Spring**（`@RestController`、`@PreAuthorize`）。
+* **真实上游项目 — SearXNG（commit `4101794`）**：完整 5 层白盒闭环将 **182 条原始 SAST 告警 → 152 条攻击链 → 20 条可达 Source-to-Sink 路径 → 真实 SSRF 实证确认 → 5 条按成本排序的修复方案**。详见 [SearXNG 真实靶场闭环报告](SEARXNG_LAB_REPORT.md)。
+* **真实 WAF + EDR 靶场 — OWASP Juice Shop（KVM + 雷池 SafeLine CE + Wazuh）**：同一条 SQLi 载荷经雷池 WAF 返回 **HTTP 403**（附真实 `event_id`），直连靶机返回 **HTTP 200** 且注入成立，引擎据此将 `gate-p3-waf` 自动从 `PARTIAL` 升级为 `BLOCKED (sandbox_confirmed)`。拓扑与复现详见 [dev/README.md](dev/README.md)。
+* **定量基准与多语言覆盖**：`wallfacer-core-eval-v1` 20 用例回归套件 **20/20** 全过（[BENCHMARK.md](BENCHMARK.md)），内置零第三方依赖静态提取器，覆盖 **Python**、**TypeScript/Express**、**Go**（`net/http`、Gin、Echo、Chi）与 **Java Spring**（`@RestController`、`@PreAuthorize`）。
 
 ---
 
@@ -161,7 +161,7 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[neo4j,yaml,dev]"
 
 如需在真实攻防组件上进行端到端验证，仓库提供：
 
-* **真实白盒靶场（`dev/`）**：雷池 SafeLine CE（WAF）+ Wazuh OSS（EDR）+ KVM OWASP Juice Shop + Neo4j 5，全部仅绑定 `127.0.0.1` 或 Docker bridge 网关（`cd dev && make up && make verify && make close`）。详见 [dev/README.md](./dev/README.md)。
+* **真实白盒靶场（`dev/`）**：雷池 SafeLine CE（WAF）+ Wazuh OSS（EDR）+ KVM OWASP Juice Shop + Neo4j 5，全部仅绑定 `127.0.0.1` 或 Docker bridge 网关（`cd dev && make up && make verify && make close`）。详见 [dev/README.md](dev/README.md)。
 * **声明式验证环境（`src/wallfacer/lab/`、`templates/`）**：通过一份 `wallfacer.dev/v1` `VerificationEnvironment` YAML 定义靶机形态（`kind: kvm` 或秒级启动的 `kind: container`）与组件，模板中零明文密钥（从 `.env.local` 渲染至 `0600` 环境文件）：
 
 ```bash
@@ -217,27 +217,27 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 ## 文档导航
 
-**项目以英文为主文档语言**，中文归档目录位于 [docs/zh/](./INDEX.md)。
+**项目以英文为主文档语言**，下列每篇指南在 [docs/zh/](INDEX.md) 下都有一份 **并行维护的中文对照版**。两版出现分歧时，**以英文文档为准**。
 
 ### 核心文档
 
-* [系统架构设计 (ARCHITECTURE.md)](./ARCHITECTURE.md) — 5 层架构、Kill Chain P1→P3 流程图、Neo4j Schema、`agentcore` 护栏与沙箱体系
-* [SearXNG 真实靶场闭环报告 (SEARXNG_LAB_REPORT.md)](./SEARXNG_LAB_REPORT.md) — 真实上游项目的完整实测闭环数据
-* [定量评估基准 (BENCHMARK.md)](../BENCHMARK.md) — `wallfacer-core-eval-v1` 20 用例回归基准与复现命令
-* [Phase 1 输入契约规范 (INPUT_SPEC.md)](./INPUT_SPEC.md) — `wallfacer.yaml` 与 5 层数据源字段及对齐键
+* [系统架构设计 (ARCHITECTURE.md)](ARCHITECTURE.md) — 5 层架构、Kill Chain P1→P3 流程图、Neo4j Schema、`agentcore` 护栏与沙箱体系
+* [SearXNG 真实靶场闭环报告 (SEARXNG_LAB_REPORT.md)](SEARXNG_LAB_REPORT.md) — 真实上游项目的完整实测闭环数据
+* [定量评估基准 (BENCHMARK.md)](BENCHMARK.md) — `wallfacer-core-eval-v1` 20 用例回归基准与复现命令
+* [Phase 1 输入契约规范 (INPUT_SPEC.md)](INPUT_SPEC.md) — `wallfacer.yaml` 与 5 层数据源字段及对齐键
 * [AI Agent 编排技能 (SKILL.md)](../../skills/wallfacer/SKILL.md) — Coding Agent 通过 MCP 编排闭环的标准步骤
 
 <details>
 <summary>工程与迭代文档</summary>
 
-* [产品需求文档 (PRD.md)](./PRD.md)
-* [阶段迭代计划 (ITERATION_PLAN.md)](./ITERATION_PLAN.md)
-* [实时任务看板 (TASKS.md)](./TASKS.md)
-* [沙箱演进计划 (SANDBOX_PLAN.md)](./SANDBOX_PLAN.md)
-* [阶段复盘与战略评估 (RETROSPECTIVE.md)](./RETROSPECTIVE.md)
-* [逻辑沙盘推演报告 (TABLETOP_SIMULATION.md)](./TABLETOP_SIMULATION.md)
-* [真实靶场环境复现指南 (LAB_ENV_REPRODUCTION.md)](./LAB_ENV_REPRODUCTION.md)
-* [端到端 Live-LLM 验证日志 (E2E_LIVE_LLM_VALIDATION.md)](../E2E_LIVE_LLM_VALIDATION.md)
+* [产品需求文档 (PRD.md)](PRD.md)
+* [阶段迭代计划 (ITERATION_PLAN.md)](ITERATION_PLAN.md)
+* [实时任务看板 (TASKS.md)](TASKS.md)
+* [沙箱演进计划 (SANDBOX_PLAN.md)](SANDBOX_PLAN.md)
+* [阶段复盘与战略评估 (RETROSPECTIVE.md)](RETROSPECTIVE.md)
+* [逻辑沙盘推演报告 (TABLETOP_SIMULATION.md)](TABLETOP_SIMULATION.md)
+* [真实靶场环境复现指南 (LAB_ENV_REPRODUCTION.md)](LAB_ENV_REPRODUCTION.md)
+* [端到端 Live-LLM 验证日志 (E2E_LIVE_LLM_VALIDATION.md)](E2E_LIVE_LLM_VALIDATION.md)
 * [Agent 协作与工程规范 (AGENTS.md)](../../AGENTS.md)
 
 </details>

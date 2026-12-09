@@ -25,6 +25,10 @@
 
 ## 2. Inventory of the current state (measured facts)
 
+> This table is the **starting inventory of the plan** (measured before the `S0`–`S5`
+> convergence). The rows are kept verbatim so the plan's motivation stays auditable;
+> the **current** state is recorded in §2.1.
+
 | Fact | Location | Impact |
 | --- | --- | --- |
 | `LocalRuleSandbox` supports only `WAF_BYPASS` / `INITIAL_ACCESS`; every other stage returns `INCONCLUSIVE` | `src/wallfacer/sandbox/local.py:189-191`, `local.py:322-347` | The P1/P2 gates (lateral movement, EDR, baseline, persistence) have **no sandbox evidence path at all** |
@@ -38,6 +42,22 @@
 | eval already has an **in-process loopback target stub** (`/waf/*` + `/direct/*`) driving `live_http` cases | `scripts/run_eval.py:33-120` | The ready-made paradigm for L1, **no new invention needed** |
 | Code volume: `sandbox/` 1,731 LOC vs `lab/` 2,478 LOC | `wc -l` measurement | The sandbox should converge toward `sandbox/` and stop adding weight to `lab/` |
 | Sandbox-related tests cover only 7 files with 33 references, with no compose/executor test | `tests/` grep | Tests must be added in step when L2 lands |
+
+### 2.1 Current state after the `S0`–`S5` convergence
+
+Measured on `main` @ `v0.5.0` (`a9c3767`):
+
+| Row above | Current state | Evidence |
+| --- | --- | --- |
+| `verify_gate()` writes `SANDBOX_CONFIRMED` | **Fixed.** Non-empirical tiers (L0 `rule`, L1 `twin`) are **forbidden** from emitting `SANDBOX_CONFIRMED`; the gate is downgraded to `STATIC_ANALYSIS` | `sandbox/local.py:225-227`, `SandboxTier.confirms_empirically` in `models.py:162` |
+| `factory` knows only `local_rule` / `live` | **Fixed.** The factory now resolves `local_rule`, `live` **and `twin`** (L1 in-process contract target) | `sandbox/factory.py:198-315` |
+| No `sandbox_backend` telemetry | **Fixed.** `sandbox_backend` is recorded in the telemetry and rendered by the CLI | `cli/render.py:220`, `cli/commands/run.py:94` |
+| `LiveHttpSandbox` hard-depends on a static `probe.json` | **Fixed.** Controlled, non-destructive probe synthesis (`synthesize_live_probe`) instantiates requests from the `VerificationContext` + `ExploitHypothesis`, and the replay records `probe_synthesized` | `sandbox/probe_synthesis.py:440`, `sandbox/live.py:1191` |
+| No payload provenance in the live path | **Fixed.** The live path stamps `canonical_payload_match` through the shared `sandbox/payload.py` helpers | `sandbox/live.py:1313-1325` |
+| `LocalRuleSandbox` supports only 2 stages | **Still true for L0 by design.** The P1/P2 gate evidence now comes from the runtime EDR observation path (`sandbox/edr_observer.py`) and the live lab, not from the local rule matcher | `sandbox/local.py:197-199` |
+| `generate_sandbox_compose()` has no executor | **Still true.** The L2 `compose-lite` executor remains **frozen**; the local L3 live-fire lab + the L1 Twin sandbox take priority | [docs/TASKS.md](TASKS.md) §1 (M3-B `L2 Frozen`) |
+| `sandbox/` vs `lab/` code volume | **Inverted.** `sandbox/` is now **6 499 LOC** vs `lab/` **3 142 LOC** | `wc -l` measurement |
+| Sandbox test coverage | **Extended.** The L1 twin sandbox, the EDR plane, and the probe-synthesis paths each have dedicated suites | `tests/test_sandbox_twin.py`, `tests/test_sandbox_tier_telemetry.py`, `tests/test_dynamic_probe_synthesis.py` |
 
 ---
 
@@ -90,7 +110,7 @@ The **conclusion strength allowed** per tier (written into `Evidence.source` and
 
 > Universal gates (every PR): `make check` fully green; chain-level eval with **zero regression**; `mypy --strict` 0 errors; Ruff including `S` clean; the core-package coverage ratchet must not drop; no new third-party dependencies; `git status` shows no `.env.local`; **the existing behaviour of `LiveHttpSandbox` and the `tests/test_live_lab.py` contract must not change** (zero regression on the live-experiment path).
 
-### S0 — Unify the statement convention and freeze the boundary (1d, do this first, zero new infrastructure)
+### S0 — Unify the statement convention and freeze the boundary (1d, do this first, zero new infrastructure) — `✅ Done`
 
 | ID | Task | Files | Acceptance |
 | --- | --- | --- | --- |
@@ -101,7 +121,7 @@ The **conclusion strength allowed** per tier (written into `Evidence.source` and
 
 > Why S0 comes first: `LocalRuleSandbox` currently writes `SANDBOX_CONFIRMED` (`local.py:204-216`); before adding tiers, first make clear "who said it", otherwise the more tiers there are, the muddier the statement convention.
 
-### S1 — L1 contract target (twin, 3d, the main effort of this plan)
+### S1 — L1 contract target (twin, 3d, the main effort of this plan) — `✅ Done`
 
 | ID | Task | Files | Acceptance |
 | --- | --- | --- | --- |
@@ -115,7 +135,7 @@ The **conclusion strength allowed** per tier (written into `Evidence.source` and
 
 **S1 exit**: with zero Docker, "contract → probe → verdict → evidence → closure" runs end to end; S3-4/S3-5 gain an assertable object under test.
 
-### S2 — L2 compose-lite executor (3d)
+### S2 — L2 compose-lite executor (3d) — `❄️ Frozen` (only the pluggable WAF criteria `S2-5` landed; the compose-lite executor is frozen in favour of the local L3 live-fire lab + the L1 Twin)
 
 | ID | Task | Files | Acceptance |
 | --- | --- | --- | --- |
@@ -127,7 +147,7 @@ The **conclusion strength allowed** per tier (written into `Evidence.source` and
 
 **S2 exit**: one command starts and stops ≤3 containers / ≤512MB / ≤90s; without docker it degrades automatically and produces no false conclusion.
 
-### S3 — Snapshot producers inside the sandbox (2d)
+### S3 — Snapshot producers inside the sandbox (2d) — `❄️ Frozen` (superseded by the runtime EDR observation path and the live-lab measurement)
 
 | ID | Task | Files | Acceptance |
 | --- | --- | --- | --- |
@@ -135,7 +155,7 @@ The **conclusion strength allowed** per tier (written into `Evidence.source` and
 | S3-2 | Baseline snapshot: CI uses a **precomputed fixture**; the manual profile may optionally run trivy to produce `baseline.json` (not in CI, no new dependency) | `sandbox/`, `templates/` | consumed by `collectors/baseline.py` without modification |
 | S3-3 | The configuration-drift gate consumes the sandbox-measured snapshot (static audit vs runtime) | `deduction/engine.py` | drift cases are reproducible in eval; the existing degradation path is kept when the snapshot is missing |
 
-### S4 — EDR silence measurement (2d, pure stdlib)
+### S4 — EDR silence measurement (2d, pure stdlib) — `✅ Done`
 
 | ID | Task | Files | Acceptance |
 | --- | --- | --- | --- |
@@ -144,7 +164,7 @@ The **conclusion strength allowed** per tier (written into `Evidence.source` and
 | S4-3 | Extend `SUPPORTED_STAGES` with `EDR_EVASION` + `observe_edr(chain, window)`; sink triggered + no alert within the window → `edr_silent_observed` evidence; only `detect_only` alerts → "visible but not blockable" evidence | `sandbox/{__init__,local,live}.py`, `deduction/engine.py` | `gate-p1-edr` may optionally consume measured evidence, **keeping static snapshot inference as the degradation path**; no conclusion may be written without evidence (`enforce_verdict_evidence` unchanged) |
 | **S4-4** | **Mock ↔ Wazuh field-level alignment**: the Mock plane snapshot must produce every field `collectors/edr.py` understands (`policy_id` / `name` / `policy_mode` / `covered_tactics` / `agent_id` / `agent_status` / `host` / `service`), and must reuse `WAZUH_RULE_TACTICS` | `sandbox/edr_plane.py`, `collectors/edr.py:30-160`, `collectors/live/wazuh.py:336-414` | with `examples/juice-shop-lab/sources/edr/wazuh/wazuh-edr.json` as the **contract fixture**: the Mock snapshot fed to `EdrCollector` and a real Wazuh snapshot produce isomorphic nodes (field-level unit test); the `policy_mode` semantics agree with Wazuh's "does active-response enforce" |
 
-### S5 — Closure evidence and statement tightening (1.5d)
+### S5 — Closure evidence and statement tightening (1.5d) — `✅ Done` (`S5-3` / `S5-4`); `S5-1` / `S5-2` remain frozen with the L2 executor
 
 | ID | Task | Files | Acceptance |
 | --- | --- | --- | --- |

@@ -1,7 +1,7 @@
 # 沙箱环境迭代计划（轻量优先 · 覆盖设计与验证需求）
 
 > 目标：用**最少的容器与零新增第三方依赖**，为 Cyber Wallfacer 的「设计验证」与「运行时验证」提供可复现、可进 CI、结论强度可判读的沙箱体系。
-> 定位：本文是沙箱方向的**专项迭代计划**；与 [docs/ITERATION_PLAN.md](./ITERATION_PLAN.md) §4.2（M3-B `SB-1`..`SB-6`）为**收敛替代关系**（映射见 §9），不重复立项。
+> 定位：本文是沙箱方向的**专项迭代计划**；与 [docs/ITERATION_PLAN.md](ITERATION_PLAN.md) §4.2（M3-B `SB-1`..`SB-6`）为**收敛替代关系**（映射见 §9），不重复立项。
 > **真实实验对接**：轻量层不是「平行世界」，§11 逐条列出项目完成后实弹验收（Juice Shop + SafeLine CE + Wazuh）的需求与缺口，并把它们落位到 S1/S2/S4/S5。
 > 事实基线：`main` 当前树实测（2026-12-04）；本机 `docker 29.10.1` 可用、无 QEMU、8C / 31GB。
 
@@ -25,6 +25,9 @@
 
 ## 2. 现状盘点（实测事实）
 
+> 该表是本计划的**起始盘点**（`S0`–`S5` 收敛前实测）。各行逐字保留，以便计划的动机始终可审计；
+> **当前**状态记录在 §2.1。
+
 | 事实 | 位置 | 影响 |
 | --- | --- | --- |
 | `LocalRuleSandbox` 仅支持 `WAF_BYPASS` / `INITIAL_ACCESS`，其余阶段一律 `INCONCLUSIVE` | `src/wallfacer/sandbox/local.py:189-191`、`local.py:322-347` | P1/P2 门（横向、EDR、基线、持久化）**没有任何沙箱实证路径** |
@@ -38,6 +41,22 @@
 | eval 已有**进程内 loopback 靶桩**（`/waf/*` + `/direct/*`）驱动 `live_http` 用例 | `scripts/run_eval.py:33-120` | L1 的现成范式，**不需要新发明** |
 | 代码体量：`sandbox/` 1,731 LOC vs `lab/` 2,478 LOC | `wc -l` 实测 | 沙箱应向 `sandbox/` 收敛，不再往 `lab/` 加码 |
 | 沙箱相关测试仅 7 个文件 33 处引用，无 compose/执行器测试 | `tests/` grep | L2 落地时需同步补测 |
+
+### 2.1 `S0`–`S5` 收敛后的当前状态
+
+在 `main` @ `v0.5.0`（`a9c3767`）上实测：
+
+| 上表行 | 当前状态 | 证据 |
+| --- | --- | --- |
+| `verify_gate()` 写 `SANDBOX_CONFIRMED` | **已修复。** 非实证档（L0 `rule`、L1 `twin`）**禁止**产出 `SANDBOX_CONFIRMED`，该门控降级为 `STATIC_ANALYSIS` | `sandbox/local.py:225-227`、`models.py:162` 的 `SandboxTier.confirms_empirically` |
+| `factory` 只认 `local_rule` / `live` | **已修复。** 工厂现在可解析 `local_rule`、`live` **以及 `twin`**（L1 进程内契约靶标） | `sandbox/factory.py:198-315` |
+| 无 `sandbox_backend` 遥测 | **已修复。** `sandbox_backend` 已记入遥测并由 CLI 渲染 | `cli/render.py:220`、`cli/commands/run.py:94` |
+| `LiveHttpSandbox` 强依赖静态 `probe.json` | **已修复。** 受控、非破坏性的探针合成（`synthesize_live_probe`）从 `VerificationContext` + `ExploitHypothesis` 实例化请求，回放记录 `probe_synthesized` | `sandbox/probe_synthesis.py:440`、`sandbox/live.py:1191` |
+| 实时路径无载荷溯源 | **已修复。** 实时路径通过共享的 `sandbox/payload.py` 辅助函数打上 `canonical_payload_match` 标记 | `sandbox/live.py:1313-1325` |
+| `LocalRuleSandbox` 仅支持 2 个阶段 | **L0 层面按设计仍然如此。** P1/P2 门控证据现来自运行时 EDR 观测路径（`sandbox/edr_observer.py`）与实弹靶场，而非本地规则匹配器 | `sandbox/local.py:197-199` |
+| `generate_sandbox_compose()` 无执行器 | **仍然如此。** L2 `compose-lite` 执行器保持**冻结**；本地 L3 实弹靶场 + L1 Twin 沙箱优先 | [docs/TASKS.md](TASKS.md) §1（M3-B `L2 Frozen`） |
+| `sandbox/` 与 `lab/` 代码体量 | **已反转。** `sandbox/` 现为 **6 499 LOC**，`lab/` 为 **3 142 LOC** | `wc -l` 实测 |
+| 沙箱测试覆盖 | **已扩展。** L1 twin 沙箱、EDR 平面与探针合成路径各有专属测试套件 | `tests/test_sandbox_twin.py`、`tests/test_sandbox_tier_telemetry.py`、`tests/test_dynamic_probe_synthesis.py` |
 
 ---
 
@@ -90,7 +109,7 @@ L3  lab     KVM / SafeLine / Wazuh / Neo4j 全栈靶场               重      �
 
 > 通用门禁（每个 PR）：`make check` 全绿；链路级 eval **零退化**；`mypy --strict` 0 error；Ruff 含 `S` 干净；核心包覆盖率棘轮不降；无新增第三方依赖；`git status` 无 `.env.local`；**不得改变 `LiveHttpSandbox` 现有行为与 `tests/test_live_lab.py` 契约**（真实实验路径零回归）。
 
-### S0 — 口径统一与冻结边界（1d，先做，零新基建）
+### S0 — 口径统一与冻结边界（1d，先做，零新基建） — `✅ Done`
 
 | ID | 任务 | 文件 | 验收 |
 | --- | --- | --- | --- |
@@ -101,7 +120,7 @@ L3  lab     KVM / SafeLine / Wazuh / Neo4j 全栈靶场               重      �
 
 > 为什么先做 S0：现在 `LocalRuleSandbox` 会写 `SANDBOX_CONFIRMED`（`local.py:204-216`），在扩层之前先把「谁说的话」标清楚，否则层越多，口径越糊。
 
-### S1 — L1 契约靶标（twin，3d，本计划主力）
+### S1 — L1 契约靶标（twin，3d，本计划主力） — `✅ Done`
 
 | ID | 任务 | 文件 | 验收 |
 | --- | --- | --- | --- |
@@ -115,7 +134,7 @@ L3  lab     KVM / SafeLine / Wazuh / Neo4j 全栈靶场               重      �
 
 **S1 出口**：零 Docker 即可端到端跑通「契约 → 探针 → 判定 → 证据 → 闭环」；S3-4/S3-5 拥有可断言被测对象。
 
-### S2 — L2 compose-lite 执行器（3d）
+### S2 — L2 compose-lite 执行器（3d） — `❄️ Frozen`（仅可插拔 WAF 判据 `S2-5` 落地；compose-lite 执行器已冻结，改由本地 L3 实弹靶场 + L1 Twin 承担）
 
 | ID | 任务 | 文件 | 验收 |
 | --- | --- | --- | --- |
@@ -127,7 +146,7 @@ L3  lab     KVM / SafeLine / Wazuh / Neo4j 全栈靶场               重      �
 
 **S2 出口**：一条命令起停 ≤3 容器 / ≤512MB / ≤90s；无 docker 时自动降级且不产生假结论。
 
-### S3 — 沙箱内快照生产者（2d）
+### S3 — 沙箱内快照生产者（2d） — `❄️ Frozen`（已被运行时 EDR 观测路径与实弹靶场实测取代）
 
 | ID | 任务 | 文件 | 验收 |
 | --- | --- | --- | --- |
@@ -135,7 +154,7 @@ L3  lab     KVM / SafeLine / Wazuh / Neo4j 全栈靶场               重      �
 | S3-2 | 基线快照：CI 用**预计算 fixture**；手动 profile 可选跑 trivy 产 `baseline.json`（不进 CI、不新增依赖） | `sandbox/`、`templates/` | `collectors/baseline.py` 无改动消费 |
 | S3-3 | 配置漂移门消费沙箱实测快照（静态审计 vs 运行时） | `deduction/engine.py` | 漂移用例在 eval 中可复现；缺快照时保持原降级路径 |
 
-### S4 — EDR 静默实测（2d，纯 stdlib）
+### S4 — EDR 静默实测（2d，纯 stdlib） — `✅ Done`
 
 | ID | 任务 | 文件 | 验收 |
 | --- | --- | --- | --- |
@@ -144,7 +163,7 @@ L3  lab     KVM / SafeLine / Wazuh / Neo4j 全栈靶场               重      �
 | S4-3 | `SUPPORTED_STAGES` 扩展 `EDR_EVASION` + `observe_edr(chain, window)`；sink 触发 + 窗口内无告警 → `edr_silent_observed` 证据；仅 `detect_only` 告警 → 「可见不可阻断」证据 | `sandbox/{__init__,local,live}.py`、`deduction/engine.py` | `gate-p1-edr` 可选消费实测证据，**保留静态快照推断为降级路径**；无证据不得写结论（`enforce_verdict_evidence` 不变） |
 | **S4-4** | **Mock ↔ Wazuh 字段级对齐**：Mock 平面快照必须产出 `collectors/edr.py` 认识的全部字段（`policy_id` / `name` / `policy_mode` / `covered_tactics` / `agent_id` / `agent_status` / `host` / `service`），并复用 `WAZUH_RULE_TACTICS` | `sandbox/edr_plane.py`、`collectors/edr.py:30-160`、`collectors/live/wazuh.py:336-414` | 以 `examples/juice-shop-lab/sources/edr/wazuh/wazuh-edr.json` 为**契约夹具**：Mock 快照喂 `EdrCollector` 与真实 Wazuh 快照产出同构节点（字段级单测）；`policy_mode` 语义与 Wazuh「active-response 是否 enforce」一致 |
 
-### S5 — 闭环实证与口径收紧（1.5d）
+### S5 — 闭环实证与口径收紧（1.5d） — `✅ Done`（`S5-3` / `S5-4`）；`S5-1` / `S5-2` 随 L2 执行器一并冻结
 
 | ID | 任务 | 文件 | 验收 |
 | --- | --- | --- | --- |

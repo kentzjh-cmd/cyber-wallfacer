@@ -363,7 +363,7 @@ MGT_LICENSE_INTEGRITY_KEY=
 | 源 | 结果 |
 | --- | --- |
 | `swr.cn-east-3.myhuaweicloud.com/chaitin-safeline/*` | ✅ **9 MB/s**（SafeLine 全家桶首选） |
-| `docker.m.daocloud.io` | ❌ 明确拒绝：`这镜像不在白名单` |
+| `docker.m.daocloud.io` | ❌ 明确拒绝：`this image is not in the allowlist` |
 | `registry.cn-hangzhou.aliyuncs.com` | ❌ `UNAUTHORIZED`（公共代理不含第三方仓库） |
 | `docker.1ms.run` | ⚠️ 能拉，但**约 60 KB/s**（Wazuh manager 1010MB ≈ 5 小时） |
 | `registry-1.docker.io` 直连 | ❌ DNS 被劫持到 `31.13.106.4`，不可达 |

@@ -170,7 +170,7 @@ Companion constraints:
 
 ---
 
-### 4.4 Multi-Cloud / Hybrid Environment Connector Architecture and User-Declared Stitching (`collectors/` + `workspace/`)
+### 4.2 Multi-Cloud / Hybrid Environment Connector Architecture and User-Declared Stitching (`collectors/` + `workspace/`)
 
 To address the heterogeneous production scenarios of **concurrent multi-cloud onboarding and mixed deployment of cloud-managed LBs with self-hosted Nginx on cloud hosts**, the system adopts a "**two-dimensional routing registry + canonical join keys + four-stage progressive stitching**" model (for the field-level input contract and a minimal working example see [Phase 1 Input Contract Specification](INPUT_SPEC.md)):
 
@@ -189,7 +189,7 @@ To address the heterogeneous production scenarios of **concurrent multi-cloud on
    - **Stage 3 multi-round autonomous recon**: with `ConfigReconAgent` enabled (`wallfacer align --use-llm`), it reads workspace configuration and annotations and fills in `LLM_INFERRED` edges carrying `file:line` evidence;
    - **Stage 4 workbench manual override**: low-confidence edges can be confirmed with one click via the Web UI or `POST .../edges/override`.
 
-### 4.2 Relationship and Provenance Specification
+### 4.3 Relationship and Provenance Specification
 All directed edges map one-to-one onto [`RelationType`](../src/wallfacer/models.py) and are required to carry the following metadata attributes:
 - `project_id`: workspace namespace isolation key
 - `origin`: `deterministic` | `llm_inferred` | `manual_override`
@@ -201,7 +201,7 @@ Core relationship chain examples:
 - **P2 host/baseline chain**: `CODE_ENDPOINT -[DEPLOYED_ON]-> CONTAINER -[DEPLOYED_ON]-> HOST -[HAS_BASELINE]-> BASELINE_CONTROL`
 - **P1 EDR and lateral chain**: `HOST|CONTAINER -[MONITORED_BY]-> EDR_AGENT -[DETECTED_BY]-> EDR_POLICY`; `CONTAINER|HOST -[ASSUMES_ROLE]-> IAM_ROLE -[CAN_ACCESS]-> CLOUD_RESOURCE|CROWN_JEWEL`
 
-### 4.3 Core Cypher Query Templates (for the Neo4j adapter to implement)
+### 4.4 Core Cypher Query Templates (for the Neo4j adapter to implement)
 
 ```cypher
 // P1: query reachable Crown Jewels and the lateral radius from the workload/anchor

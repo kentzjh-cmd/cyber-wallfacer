@@ -63,8 +63,9 @@ The local web workbench (`127.0.0.1`) and the modular CLI share the same `Worksp
 
 | Command | Sub-command / arguments | Responsibility and output |
 | :--- | :--- | :--- |
-| `wallfacer workspace` | `init` / `status` / `list` | Initialize the project workspace directory and `wallfacer.yaml`; view data source health / graph coverage / risk statistics |
-| `wallfacer source` | `add` / `check` / `sync` / `catalog` | Register the 5 categories of heterogeneous data sources, view the supported multi-vendor connector catalog and minimal input requirements, run read-only connectivity validation and sync into the graph |
+| `wallfacer workspace` | `init` / `status` / `reset` | Initialize the project workspace directory and `wallfacer.yaml`; view data source health / graph coverage / risk statistics; clear persisted graph nodes and chains |
+| `wallfacer graph` | `check` | Verify Neo4j Bolt connectivity and the schema constraints of the persistent graph store |
+| `wallfacer source` | `add` / `check` / `sync` / `pull` / `catalog` | Register the 5 categories of heterogeneous data sources, view the supported multi-vendor connector catalog and minimal input requirements, run read-only connectivity validation, pull fresh read-only snapshots from live control planes (SafeLine / Wazuh), and sync into the graph |
 | `wallfacer binding` | `add` / `list` | In `wallfacer.yaml`, declare explicit deployment bindings between application code (`service`/`repo_path`) and cloud / self-hosted proxy / container / host / IAM entities (`DeploymentBinding`) |
 | `wallfacer audit` | `--target-file ... --use-llm` | Run Python AST/call-chain scanning and the controlled multi-round source audit agent `CodeAuditAgent`, writing evidence-bearing Sinks into the graph |
 | `wallfacer align` | `--use-llm` / `--store neo4j` | Perform deterministic cross-layer anchor alignment and, under `--use-llm`, enable the multi-round autonomous config recon agent `ConfigReconAgent` (plus a single-round fast-screening fallback) to write cross-layer edges carrying `origin`/`confidence`/file evidence |
@@ -72,7 +73,11 @@ The local web workbench (`127.0.0.1`) and the modular CLI share the same `Worksp
 | `wallfacer verify` | `--chain <chain_id>` | Bring up the full-stack dual-container isolated sandbox, replay the verification payload and write back `SANDBOX_CONFIRMED` evidence |
 | `wallfacer close` | `--chain <id> --apply-sandbox` | Generate cross-layer minimal-cost remediation recommendations and verify the Proof-of-Closure (`CLOSED`) by loading the patch in the sandbox |
 | `wallfacer run` | `--audit-code --use-llm --save-run --format sarif` | Chain `sync → audit → align → deduce → verify → close` in one command and export text/Markdown/JSON/SARIF 2.1.0 plus a redacted `runs/` audit bundle |
-| `wallfacer serve` | `--port 8765` | Start the local `localhost` web workbench (bound to `127.0.0.1` only) |
+| `wallfacer lab` | `init` / `render` / `build` / `up` / `down` / `status` / `destroy` | Operate the templated sandbox verification environment: render the declarative document into artifacts, build and start the target plus its control planes, and tear the environment down |
+| `wallfacer gaps` | `--json` / `--store` | Emit a stable, versioned (`wallfacer.gaps.v1`) structured list of blue-team visibility, verification, and closure gaps |
+| `wallfacer discover` | `--dry-run` / `--write` | Auto-discover workspace sources and endpoints; previews only by default and persists to `wallfacer.yaml` only with `--write` |
+| `wallfacer mcp` | `--allow-root <dir>` | Serve the zero-dependency stdio JSON-RPC 2.0 MCP surface for external Coding Agents |
+| `wallfacer serve` | `--port 8765` / `--allow-mutations` | Start the local `localhost` web workbench (bound to `127.0.0.1` only); mutating `POST` endpoints are rejected unless `--allow-mutations` is passed |
 
 ### 3.2 Core Views of the Local Web Workbench (`wallfacer serve`)
 1. **Workspace Overview**: connectivity status cards for the 5 data source categories (`unconfigured` / `connected` / `synced` / `error`), graph coverage and reminders about unaligned islands.

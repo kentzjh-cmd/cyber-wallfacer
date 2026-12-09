@@ -73,53 +73,128 @@ When designing, implementing, or running agents in this repository:
 │   ├── LAB_ENV_REPRODUCTION.md     # Live-lab environment reproduction guide
 │   ├── SEARXNG_LAB_REPORT.md        # Real-upstream-project lab closure verification report
 │   ├── E2E_LIVE_LLM_VALIDATION.md  # End-to-end live-LLM validation log
+│   ├── TECHDEBT.md                # Measured technical-debt register & repayment rules
 │   └── zh/                         # Frozen archive of the original Chinese documents
 ├── examples/
 │   ├── orders-benchmark/           # Built-in 5-layer zero-secret benchmark workspace
-│   └── juice-shop-lab/             # Live target workspace (KVM Juice Shop + SafeLine CE + Wazuh)
+│   ├── juice-shop-lab/             # Live target workspace (KVM Juice Shop + SafeLine CE + Wazuh)
+│   └── searxng-lab/                # Real upstream SearXNG target workspace (five-layer closure)
 ├── templates/                      # Shared verification environment templates (repository library)
 │   ├── juice-shop-node.yaml        # Full-stack KVM target + SafeLine CE + Wazuh + Neo4j
 │   └── juice-shop-container.yaml   # Full-stack container target + SafeLine CE + Wazuh + Neo4j
+├── skills/
+│   └── wallfacer/SKILL.md          # Agent playbook for driving the MCP fix-and-verify loop
 ├── dev/                            # Local dev lab (never shipped in the wheel)
 │   ├── env.sh                      # Single source of truth for ports, paths & images
 │   ├── Makefile                    # Orchestration: up/down/status/scan/pull/sync/verify/close
-│   ├── compose/                    # Wallfacer-dedicated Neo4j + Wazuh manager/indexer
 │   ├── vm/                         # QEMU/cloud-init KVM target builder & lifecycle control
 │   ├── sast/                       # semgrep runner + lab rules, SARIF URI normalisation
 │   └── target/                     # Target source checkout helper
 ├── src/wallfacer/
 │   ├── __init__.py
 │   ├── models.py                   # Zero-dependency core domain models & enums
-│   ├── paths.py                    # Canonical `{repo_id}/{rel_path}` source coordinates & finding identity
+│   ├── paths.py                    # Canonical `{repo_id}/{rel_path}` source coordinates & finding fingerprints
 │   ├── vulns.py                    # Controlled vulnerability vocabulary, CWE-first classification & rule-set versioning
-│   ├── paths.py                    # Canonical source coordinates ({repo_id}/{rel_path}) & finding fingerprints
-│   ├── workspace/                  # Project workspace manifest, credential isolation, & sync
+│   ├── observability.py            # Pure-stdlib structured logging & context propagation
+│   ├── _yaml_fallback.py           # Zero-dependency YAML subset parser used when PyYAML is absent
+│   ├── workspace/                  # Project workspace manifest, credential isolation, discovery, & run history
+│   │   ├── manager.py              # Local workspace lifecycle, secret isolation, & source synchronization
+│   │   ├── discovery.py            # Dynamic workspace source & endpoint auto-discovery
+│   │   ├── schema.py               # Pure-stdlib `wallfacer.yaml` schema & secret-hygiene validator
+│   │   └── runs.py                 # Redacted audit bundle & live progress persistence under `runs/<run_id>/`
 │   ├── collectors/                 # Dual-mode read-only collectors (code, host/baseline, EDR, cloud, WAF)
+│   │   ├── registry.py             # Multi-provider `(layer, provider)` → collector routing table
+│   │   ├── code.py                 # Python code, SARIF, and web-route/auth AST collector
+│   │   ├── code_extractors.py      # Shared zero-dependency endpoint-extractor protocol & helpers
 │   │   ├── code_ts.py              # Zero-dependency Express/TypeScript route & handler extraction
+│   │   ├── code_go.py              # Zero-dependency Go (net/http, Gin, Echo, Chi) route & auth extraction
+│   │   ├── code_java.py            # Zero-dependency Java Spring Boot / Spring MVC route & auth extraction
+│   │   ├── baseline.py             # Host & container baseline collector (Trivy, Defender, Qualys JSON)
+│   │   ├── cloud.py                # Read-only Cloud, IAM, Terraform, and Kubernetes IaC collector
+│   │   ├── nginx.py                # Self-hosted Nginx / reverse-proxy collector
+│   │   ├── edr.py                  # EDR coverage, policy mode (block vs detect_only), and alert collector
+│   │   ├── waf.py                  # WAF control-plane & Coraza/ModSecurity SecRule collector
 │   │   └── live/                   # Read-only SafeLine CE & Wazuh control-plane adapters
+│   │       ├── safeline.py         # SafeLine CE (雷池) console adapter producing WAF layer snapshots
+│   │       └── wazuh.py            # Wazuh manager adapter producing EDR layer snapshots
 │   ├── graph/                      # GraphStore protocol, Neo4j adapter, InMemory SecurityGraph, & alignment
-│   │   └── attributes.py           # Layer-aware attribute ownership & node-level evidence merge policy
+│   │   ├── aligner.py              # Deterministic cross-layer entity resolution & unaligned-node detection
+│   │   ├── attributes.py           # Layer-aware attribute ownership & node-level evidence merge policy
+│   │   ├── neo4j_store.py          # Neo4j GraphStore adapter with parameterized Cypher & lazy driver loading
+│   │   ├── config_recon.py         # Multi-turn autonomous configuration reconnaissance
+│   │   └── llm_aligner.py          # LLM-assisted alignment with confidence gating & manual override
 │   ├── agentcore/                  # ARTEX-inspired lightweight kernel (Redactor, budget, evidence guardrails)
+│   │   ├── harness.py              # Auditable tool-calling harness with redaction & budget enforcement
+│   │   ├── llm.py                  # Zero-dependency OpenAI-compatible HTTP client & scripted mock
+│   │   ├── tools.py                # Controlled Wallbreaker & CodeAudit tool composition
+│   │   ├── code_tools.py           # Confined workspace file helpers & read-only code navigation
+│   │   ├── code_write_tools.py     # Graph-mutating code audit tools (record_code_finding, review_ast_finding)
+│   │   ├── config_tools.py         # Controlled configuration reconnaissance & alignment tools
+│   │   ├── confinement.py          # Workspace path confinement, secret-file filtering, evidence-ref verification
+│   │   ├── graph_tools.py          # Graph query, WAF inspection, and sandbox replay/verdict tools
+│   │   └── strategist_tools.py     # Controlled blackboard tools exposed to ThreatStrategistAgent
 │   ├── deduction/                  # Wallbreaker P1->P2->P3 Cyber Kill Chain reverse-deduction engine
+│   │   ├── engine.py               # Deterministic P1→P2→P3 reverse-deduction engine
+│   │   ├── agent_engine.py         # Agent deduction engine backed by the async collaboration coordinator
+│   │   ├── policies.py             # Shared deterministic WAF, EDR, and baseline policy evaluation
+│   │   ├── collaboration.py        # Blackboard + async dual-agent collaboration engine
+│   │   ├── blackboard.py           # Thread-safe shared blackboard for dual-agent collaboration
+│   │   ├── collab_agents.py        # VerificationExecutorAgent, ThreatStrategistAgent, DeterministicStrategist
+│   │   ├── collab_telemetry.py     # Collaboration telemetry, report models, observation→gate projections
+│   │   ├── context_compiler.py     # Deterministic SecurityGraph + AttackChain → VerificationContext compiler
+│   │   └── code_audit.py           # Bounded local source-code audit agent prioritized by graph risk
 │   ├── sandbox/                    # Isolated dual-container verification sandbox (WAF + Target App + Canary)
-│   │   └── live.py                 # LiveHttpSandbox: real WAF entry vs. direct target probe
+│   │   ├── factory.py              # Instantiate the verification sandbox declared by a workspace
+│   │   ├── live.py                 # LiveHttpSandbox: real WAF entry vs. direct target probe
+│   │   ├── local.py                # Deterministic local rule sandbox & dual-container Compose generator
+│   │   ├── payload.py              # Probe payload provenance helpers shared by the sandbox adapters
+│   │   ├── probe_profile.py        # Live probe profile contracts, URL/secret validation, sink predicates
+│   │   ├── probe_synthesis.py      # Controlled, non-destructive live probe synthesis & payload guardrails
+│   │   ├── waf_criteria.py         # Pluggable WAF backend block & rule-ID extraction criteria
+│   │   ├── edr_observer.py         # Runtime EDR agent attribution & alert-window observation
+│   │   ├── edr_plane.py            # Pure-stdlib runtime EDR control-plane simulator & alert-window contracts
+│   │   └── twin/                   # L1 in-process declarative contract twin sandbox (zero Docker)
+│   │       ├── contract.py         # Declarative target contract schema for the L1 twin sandbox
+│   │       ├── sandbox.py          # L1 TwinSandbox implementing the VerificationSandbox contract
+│   │       ├── server.py           # In-process loopback HTTP twin server for L1 verification
+│   │       └── waf_shim.py         # Rule-snapshot-driven WAF shim for the L1 twin sandbox
 │   ├── closure/                    # Minimal-cost remediation ranking & proof-of-closure regression
+│   │   ├── planner.py              # Minimal-cost remediation planner & proof-of-closure orchestrator
+│   │   └── brief.py                # Structured RemediationBrief & PR proof-of-closure renderer
 │   ├── lab/                        # Templated verification environments (schema, render, target drivers, WAF)
 │   │   ├── template.py             # Locate / override / validate a VerificationEnvironment document
 │   │   ├── render.py               # Render cloud-init, bootstrap, container run & env artifacts
 │   │   ├── target.py               # Target drivers: KVM guest & docker container lifecycles
 │   │   ├── builder.py              # Orchestrate build / up / down / status / destroy
 │   │   ├── waf.py                  # The single place that may mutate the declared WAF protection app
+│   │   ├── errors.py               # Exceptions shared across verification environment builders & drivers
 │   │   └── assets/                 # Compose files & built-in templates shipped with the wheel
-│   ├── cli/                        # Modular CLI commands sharing WorkspaceManager service layer
+│   ├── service/                    # Shared application services used by both CLI and Web layers
+│   │   ├── pipeline.py             # Workspace pipeline service unifying CLI and Web workflows
+│   │   └── gaps.py                 # Structured blue-team gap analyzer (`wallfacer gaps --json` & MCP)
+│   ├── cli/                        # Modular CLI commands sharing the WorkspaceManager service layer
+│   │   ├── app.py                  # Argparse entrypoint dispatching to domain command handlers
+│   │   ├── mcp_server.py           # Zero-dependency stdio JSON-RPC 2.0 MCP server for external Coding Agents
+│   │   ├── render.py               # CLI serialization & report rendering helpers
+│   │   ├── sarif.py                # SARIF 2.1.0 serializer for deduced attack chains
+│   │   └── commands/               # Domain-grouped command handlers
+│   │       ├── run.py              # align / audit / deduce / verify / close / run handlers
+│   │       ├── source.py           # wallfacer source handlers & live pull helpers
+│   │       ├── workspace.py        # serve / graph / workspace / binding handlers
+│   │       ├── agent.py            # gaps / discover / mcp agent-surface handlers
+│   │       ├── lab.py              # wallfacer lab verification environment lifecycle
+│   │       └── common.py           # Shared store, LLM client, sandbox, and verify/close helpers
 │   └── web/                        # Localhost (127.0.0.1) Project Workspace workbench API & UI
+│       ├── server.py               # stdlib http.server workbench bound strictly to loopback
+│       └── dashboard.py            # Zero-dependency read-only progress & attack-chain visualization
 ├── scripts/                         # Developer tooling (eval runners, corpus materialisers)
 │   ├── run_eval.py                 # Chain-level quantitative regression runner (wallfacer-core-eval-v1)
-│   ├── eval_phase0.py              # Phase 0 static-audit evaluator (wallfacer-phase0-sast-v1)
-│   └── fetch_owasp_benchmark.py    # Materialise the pinned OWASP Benchmark corpus (no vendored source)
+│   ├── eval_phase0.py              # Phase 0 static-audit evaluator (phase0-sast-v2-semgrep)
+│   ├── fetch_owasp_benchmark.py    # Materialise the pinned OWASP Benchmark corpus (no vendored source)
+│   └── make-trivy-fixture.py       # Build the shared Trivy baseline fixture used by both labs
 ├── benchmarks/
 │   ├── eval/                       # Chain-level suite + baseline (wallfacer-core-eval-v1)
-│   └── phase0/                     # Phase 0 baseline on OWASP Benchmark (wallfacer-phase0-sast-v1)
+│   └── phase0/                     # Phase 0 baseline on OWASP Benchmark (phase0-sast-v2-semgrep)
 └── tests/                          # Unit, architecture guard, tabletop, web, CLI, live-lab, & Neo4j CI tests
 ```
 
@@ -127,31 +202,55 @@ When designing, implementing, or running agents in this repository:
 
 ## 3.1 Documentation Language & Navigation
 
-**English is the primary language of the documentation set.** Every canonical document
-is maintained in English, and the invariant is enforced mechanically by
-`tests/test_documentation_language.py` (no untranslated CJK in a
-canonical document; every relative Markdown link resolves).
+**Every canonical document is maintained in English, and every canonical document
+has a Chinese counterpart under `docs/zh/` that is maintained in parallel.** Both
+invariants are enforced mechanically by `tests/test_documentation_language.py`:
 
-The original Chinese documents are preserved as a **frozen archive** under `docs/zh/`.
-The archive is a historical snapshot, **not** a second maintained translation target:
-it is not updated when the English documents change, and no PR is expected to keep the
-two in sync.
+1. no untranslated CJK in a canonical (English) document;
+2. every canonical document has a mirrored Chinese translation under `docs/zh/`;
+3. every relative Markdown link in either language resolves.
 
-| Document | Purpose |
-| --- | --- |
-| [docs/PRD.md](docs/PRD.md) | Product requirements, workspace UX, & milestones |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design, Neo4j schema, & Kill Chain reverse flow |
-| [docs/INPUT_SPEC.md](docs/INPUT_SPEC.md) | Agent/LLM-ready Phase 1 manifest, 5-layer schemas, & join keys |
-| [docs/ITERATION_PLAN.md](docs/ITERATION_PLAN.md) | Authoritative Sprint M1-M4 roadmap & freeze boundaries |
-| [docs/TASKS.md](docs/TASKS.md) | Live milestone & sprint execution task board |
-| [docs/BENCHMARK.md](docs/BENCHMARK.md) | Quantitative regression benchmark report & commands |
-| [docs/SANDBOX_PLAN.md](docs/SANDBOX_PLAN.md) | Sandbox tier ladder, coverage matrix & claim strength |
-| [docs/TABLETOP_SIMULATION.md](docs/TABLETOP_SIMULATION.md) | Logic tabletop scenarios & feasibility verification |
-| [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md) | Stage retrospective & strategic evaluations |
-| [docs/LAB_ENV_REPRODUCTION.md](docs/LAB_ENV_REPRODUCTION.md) | Live-lab environment reproduction guide |
-| [docs/SEARXNG_LAB_REPORT.md](docs/SEARXNG_LAB_REPORT.md) | Real-upstream-project lab closure verification report |
-| [docs/E2E_LIVE_LLM_VALIDATION.md](docs/E2E_LIVE_LLM_VALIDATION.md) | End-to-end live-LLM validation log |
-| [docs/zh/](docs/zh/) | Frozen archive of the original Chinese documents |
+**English is the primary language**: it is the language the code, the code comments, and
+the commit messages are written in, and it is the version that is read first when the
+two diverge. The Chinese translation is a **peer translation, not a frozen archive**: it
+is expected to be updated in the same PR that changes the English document. When the two
+versions disagree, the English document is authoritative and the Chinese translation is
+the defect.
+
+Translation discipline for the Chinese set:
+
+- **Mirror, do not diverge.** `docs/zh/<name>.md` translates `docs/<name>.md` 1:1.
+  The heading, table, fence, and list structure is preserved, and code blocks, inline
+  code spans, file paths, identifiers, enum values, every measured number, commit SHA,
+  issue/PR number, and CVE/CWE identifier are carried over **verbatim**.
+- **Relative links are rewritten** so they resolve from the deeper `docs/zh/` location
+  (for example `../src/...` becomes `../../src/...`).
+- **New English documents get a Chinese translation** in the same PR, and
+  `tests/test_documentation_language.py` fails until the mirror list is updated.
+- **The historical Chinese original is preserved** in
+  `docs/zh/ARCHIVE/` when a translation is rewritten wholesale, so the pre-translation
+  wording remains readable.
+
+| Document | Purpose | Chinese counterpart |
+| --- | --- | --- |
+| [docs/PRD.md](docs/PRD.md) | Product requirements, workspace UX, & milestones | [docs/zh/PRD.md](docs/zh/PRD.md) |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design, Neo4j schema, & Kill Chain reverse flow | [docs/zh/ARCHITECTURE.md](docs/zh/ARCHITECTURE.md) |
+| [docs/INPUT_SPEC.md](docs/INPUT_SPEC.md) | Agent/LLM-ready Phase 1 manifest, 5-layer schemas, & join keys | [docs/zh/INPUT_SPEC.md](docs/zh/INPUT_SPEC.md) |
+| [docs/ITERATION_PLAN.md](docs/ITERATION_PLAN.md) | Authoritative Sprint M1-M8 roadmap & freeze boundaries | [docs/zh/ITERATION_PLAN.md](docs/zh/ITERATION_PLAN.md) |
+| [docs/TASKS.md](docs/TASKS.md) | Live milestone & sprint execution task board | [docs/zh/TASKS.md](docs/zh/TASKS.md) |
+| [docs/BENCHMARK.md](docs/BENCHMARK.md) | Quantitative regression benchmark report & commands | [docs/zh/BENCHMARK.md](docs/zh/BENCHMARK.md) |
+| [docs/SANDBOX_PLAN.md](docs/SANDBOX_PLAN.md) | Sandbox tier ladder, coverage matrix & claim strength | [docs/zh/SANDBOX_PLAN.md](docs/zh/SANDBOX_PLAN.md) |
+| [docs/TABLETOP_SIMULATION.md](docs/TABLETOP_SIMULATION.md) | Logic tabletop scenarios & feasibility verification | [docs/zh/TABLETOP_SIMULATION.md](docs/zh/TABLETOP_SIMULATION.md) |
+| [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md) | Stage retrospective & strategic evaluations | [docs/zh/RETROSPECTIVE.md](docs/zh/RETROSPECTIVE.md) |
+| [docs/LAB_ENV_REPRODUCTION.md](docs/LAB_ENV_REPRODUCTION.md) | Live-lab environment reproduction guide | [docs/zh/LAB_ENV_REPRODUCTION.md](docs/zh/LAB_ENV_REPRODUCTION.md) |
+| [docs/SEARXNG_LAB_REPORT.md](docs/SEARXNG_LAB_REPORT.md) | Real-upstream-project lab closure verification report | [docs/zh/SEARXNG_LAB_REPORT.md](docs/zh/SEARXNG_LAB_REPORT.md) |
+| [docs/E2E_LIVE_LLM_VALIDATION.md](docs/E2E_LIVE_LLM_VALIDATION.md) | End-to-end live-LLM validation log | [docs/zh/E2E_LIVE_LLM_VALIDATION.md](docs/zh/E2E_LIVE_LLM_VALIDATION.md) |
+| [docs/TECHDEBT.md](docs/TECHDEBT.md) | Measured technical-debt register & repayment rules | [docs/zh/TECHDEBT.md](docs/zh/TECHDEBT.md) |
+| [README.md](README.md) | Project overview, quickstart, & feature tour | [docs/zh/README.md](docs/zh/README.md) |
+| [dev/README.md](dev/README.md) | Local dev lab topology & operations | [docs/zh/dev/README.md](docs/zh/dev/README.md) |
+| [examples/juice-shop-lab/README.md](examples/juice-shop-lab/README.md) | Juice Shop lab workspace guide | [docs/zh/examples/juice-shop-lab/README.md](docs/zh/examples/juice-shop-lab/README.md) |
+| [examples/searxng-lab/README.md](examples/searxng-lab/README.md) | SearXNG lab workspace guide | [docs/zh/examples/searxng-lab/README.md](docs/zh/examples/searxng-lab/README.md) |
+| [docs/zh/](docs/zh/) | Chinese mirror of the whole documentation set | — |
 
 ## 4. Engineering & Code Quality Standards
 
