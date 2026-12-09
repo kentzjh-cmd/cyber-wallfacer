@@ -79,6 +79,9 @@ def _snapshot_fingerprint(
 
 
 _ENV_PLACEHOLDER_ONLY_RE = re.compile(r"^\$\{[A-Z][A-Z0-9_]*\}$")
+_AUTH_META_FIELD_NAMES: frozenset[str] = frozenset(
+    {"extract_json_token_path", "token_header", "token_prefix"}
+)
 
 
 def _check_secret_mapping(mapping: Any, context: str) -> None:
@@ -86,7 +89,8 @@ def _check_secret_mapping(mapping: Any, context: str) -> None:
         for k, v in mapping.items():
             key_str = str(k)
             if (
-                _FORBIDDEN_SECRET_OPTION_RE.search(key_str)
+                key_str.lower() not in _AUTH_META_FIELD_NAMES
+                and _FORBIDDEN_SECRET_OPTION_RE.search(key_str)
                 and isinstance(v, str)
                 and v.strip()
                 and not _ENV_PLACEHOLDER_ONLY_RE.match(v.strip())
@@ -285,6 +289,15 @@ class LocalWorkspaceManager:
             ),
         )
 
+        raw_disabled = raw.get("disabled_layers") or []
+        disabled_layers: list[ControlLayer] = []
+        for item in raw_disabled:
+            layer = ControlLayer(str(item).strip().lower())
+            if layer == ControlLayer.CODE:
+                raise ValueError("Layer 'code' is required and cannot be in disabled_layers.")
+            if layer not in disabled_layers:
+                disabled_layers.append(layer)
+
         return WorkspaceConfig(
             project_id=str(raw["project_id"]),
             name=str(raw["name"]),
@@ -294,6 +307,7 @@ class LocalWorkspaceManager:
             crown_jewel_ids=[str(cid) for cid in raw.get("crown_jewel_ids", [])],
             deployment_bindings=bindings,
             verification=verification,
+            disabled_layers=disabled_layers,
         )
 
     def register_binding(
@@ -330,6 +344,47 @@ class LocalWorkspaceManager:
             workspace.sources.append(source)
         self._save_manifest(workspace)
         self._write_env_example(workspace)
+        return workspace
+
+    def save_workspace(self, workspace: WorkspaceConfig) -> WorkspaceConfig:
+        """Persist workspace manifest and regenerate ``.env.local.example``."""
+        root = Path(workspace.root_dir).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        for rel_dir in _WORKSPACE_SUBDIRS:
+            (root / rel_dir).mkdir(parents=True, exist_ok=True)
+        self._save_manifest(workspace)
+        gitignore_path = root / ".gitignore"
+        if not gitignore_path.exists():
+            gitignore_path.write_text(".env.local\nruns/\nstate/\n", encoding="utf-8")
+        self._write_env_example(workspace)
+        return workspace
+
+    def remove_source(self, workspace: WorkspaceConfig, source_id: str) -> bool:
+        """Remove a registered data source by ID and persist the manifest."""
+        before = len(workspace.sources)
+        workspace.sources = [s for s in workspace.sources if s.source_id != source_id]
+        if len(workspace.sources) == before:
+            return False
+        self._save_manifest(workspace)
+        self._write_env_example(workspace)
+        return True
+
+    def set_layer_disabled(
+        self,
+        workspace: WorkspaceConfig,
+        layer: ControlLayer,
+        *,
+        disabled: bool,
+    ) -> WorkspaceConfig:
+        """Explicitly mark an optional control layer as disabled (not applicable) or enabled."""
+        if layer == ControlLayer.CODE and disabled:
+            raise ValueError("Layer 'code' is required for white-box analysis and cannot be disabled.")
+        if disabled:
+            if layer not in workspace.disabled_layers:
+                workspace.disabled_layers.append(layer)
+        else:
+            workspace.disabled_layers = [item for item in workspace.disabled_layers if item != layer]
+        self._save_manifest(workspace)
         return workspace
 
     def check_sources(
@@ -560,6 +615,8 @@ class LocalWorkspaceManager:
             "crown_jewel_ids": list(workspace.crown_jewel_ids),
             "sources": [],
         }
+        if workspace.disabled_layers:
+            payload["disabled_layers"] = [layer.value for layer in workspace.disabled_layers]
         _check_secret_mapping(workspace.verification.options, "verification.options")
         if (
             workspace.verification.sandbox != "local_rule"
@@ -617,13 +674,51 @@ class LocalWorkspaceManager:
             ]
         manifest_path.write_text(_dump_manifest(payload), encoding="utf-8")
 
-    def _write_env_example(self, workspace: WorkspaceConfig) -> None:
-        env_example_path = Path(workspace.root_dir) / ".env.local.example"
+    def collect_required_env_keys(self, workspace: WorkspaceConfig) -> list[str]:
+        """Collect all declared secret environment variable names from sources and auth config."""
         keys: list[str] = []
+
+        def _add(name: str) -> None:
+            cleaned = name.strip()
+            if cleaned and cleaned not in keys:
+                keys.append(cleaned)
+
         for src in workspace.sources:
             for key in src.secret_env_keys:
-                if key not in keys:
-                    keys.append(key)
+                _add(str(key))
+
+        ver_opts = workspace.verification.options
+        if isinstance(ver_opts, dict):
+            auth_headers_env = ver_opts.get("auth_headers_env")
+            if isinstance(auth_headers_env, dict):
+                for env_name in auth_headers_env.values():
+                    if isinstance(env_name, str):
+                        _add(env_name)
+            for auth_key in ("auth", "auth_profiles"):
+                auth_cfg = ver_opts.get(auth_key)
+                if isinstance(auth_cfg, dict):
+                    self._collect_placeholder_env_keys(auth_cfg, _add)
+        return keys
+
+    def _collect_placeholder_env_keys(self, value: Any, add: Any) -> None:
+        if isinstance(value, dict):
+            for k, v in value.items():
+                if str(k) in ("headers_env", "auth_headers_env") and isinstance(v, dict):
+                    for env_name in v.values():
+                        if isinstance(env_name, str):
+                            add(env_name)
+                else:
+                    self._collect_placeholder_env_keys(v, add)
+        elif isinstance(value, list):
+            for item in value:
+                self._collect_placeholder_env_keys(item, add)
+        elif isinstance(value, str):
+            for match in re.finditer(r"\$\{([A-Z][A-Z0-9_]*)\}", value):
+                add(match.group(1))
+
+    def _write_env_example(self, workspace: WorkspaceConfig) -> None:
+        env_example_path = Path(workspace.root_dir) / ".env.local.example"
+        keys = self.collect_required_env_keys(workspace)
         lines = [
             "# Copy to .env.local (gitignored) and populate read-only credentials locally.",
             "# Plaintext secrets MUST NEVER be placed into wallfacer.yaml.",

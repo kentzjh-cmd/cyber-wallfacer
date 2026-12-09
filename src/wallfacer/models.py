@@ -329,6 +329,7 @@ class WorkspaceConfig:
     crown_jewel_ids: list[str] = field(default_factory=list)
     deployment_bindings: list[DeploymentBinding] = field(default_factory=list)
     verification: VerificationConfig = field(default_factory=VerificationConfig)
+    disabled_layers: list[ControlLayer] = field(default_factory=list)
 
 
 @dataclass(slots=True)
