@@ -37,6 +37,7 @@ _ENGLISH_DOCUMENTS = (
     "docs/INPUT_SPEC.md",
     "docs/ITERATION_PLAN.md",
     "docs/LAB_ENV_REPRODUCTION.md",
+    "docs/MEMOS_CLOUD_PILOT_REPORT.md",
     "docs/PRD.md",
     "docs/RETROSPECTIVE.md",
     "docs/SANDBOX_PLAN.md",
