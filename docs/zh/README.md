@@ -183,13 +183,20 @@ PYTHONPATH=src python3 -m wallfacer.cli lab down   --workspace <project>
 * **AI Agent 原生入口（M4）**：零依赖 `wallfacer mcp`、`wallfacer gaps --json`、`wallfacer discover --dry-run` 与 `skills/wallfacer/SKILL.md`。
 * **真实项目与运行时 EDR 实证（M5 & M6）**：SearXNG 真实 SSRF 闭环与 Wazuh 工作负载级运行时告警归因。
 
+### `main` 上尚未发版的内容（面向 `v0.6.0`）
+
+* **MCP 引导式接入（M10）**：`wallfacer_init_workspace` / `wallfacer_configure_source` / `wallfacer_check_readiness` 与可选 `disabled_layers`，实现零配置冷启动。
+* **访问控制审计（M10）**：多角色 IDOR/BOLA 与鉴权绕过检测，配合差分实时探针与代码优先闭环。
+* **CVE 验证（M10）**：系统/组件 CVE 可达性与前置条件检查、升级闭环，以及在已声明沙箱容器内的非破坏性 P1–P3 动态运行时验证（`wallfacer_verify_cve_runtime`）。
+* **真实公网试点与登录态闭环（M9）**：声明式 HTTP 登录（`AuthSessionProvider`）、`verify_tls`、跨文件 Go 路由组。
+
 ### 下一步规划
 
 * 拆分剩余大模块（`sandbox/live.py`、`web/server.py`、`agentcore/config_tools.py`），优化 LLM 工具调用稳定性与跨链路并发。
 * 扩展 MCP 编排能力（靶场生命周期控制、细粒度图谱与历史查询、受控自定义探针重放）。
 
 <details>
-<summary>已完成里程碑历史（M1–M8）</summary>
+<summary>已完成里程碑历史（M1–M10）</summary>
 
 | 里程碑 | 版本 | 状态 | 核心交付 |
 | --- | --- | --- | --- |
@@ -201,6 +208,8 @@ PYTHONPATH=src python3 -m wallfacer.cli lab down   --workspace <project>
 | **M6** 运行时 EDR 证据闭环 | `v0.4.0` | 已完成 | 运行时告警归因，将 EDR 判定从静态快照升级为动态实证 |
 | **M7** 自动化修复闭环 | `v0.5.0` | 已完成 | `wallfacer_get_remediation_brief`、正常流量回归守卫、`pr_proof_block` |
 | **M8** Go 与 Java Spring 提取器 | `v0.5.0` | 已完成 | 零依赖 Go（`net/http`/Gin/Echo/Chi）与 Java Spring 路由/鉴权/CALLS 提取 |
+| **M9** 真实公网试点与登录态闭环 | `v0.6.0`（未发版） | 已完成 | `AuthSessionProvider`、`verify_tls`、Memos `v0.18.2` 公网试点（[报告](MEMOS_CLOUD_PILOT_REPORT.md)） |
+| **M10** 接入、IDOR 审计与 CVE 验证 | `v0.6.0`（未发版） | 已完成 | MCP 引导式接入、IDOR/BOLA 与鉴权绕过审计、CVE 可达性 + 运行时验证 |
 
 </details>
 

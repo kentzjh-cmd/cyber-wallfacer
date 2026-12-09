@@ -1,6 +1,6 @@
 # 执行任务看板（Live Task Board）
 
-> 当前基线：`main` @ `0d41bab`（`v0.5.0` + 后续 PR [#63](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/63) CI SARIF 与双语镜像守卫、[#64](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/64) 声明式 HTTP 登录态与 `verify_tls`、[#65](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/65) Go 跨文件路由组与多行 `.Use(...)` 传播、[#66](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/66) `${ENV_VAR}` 占位符豁免与自建 Nginx/宿主机缓解模板；Issue [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) 与 Issue [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) 均已关闭）  
+> 当前基线：`main` @ `2b05760`（`v0.5.0` + 后续 PR [#68](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/68)–[#71](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/71) M10（MCP 引导式接入、IDOR/BOLA 与鉴权绕过审计、系统/组件 CVE 可达性、CVE 动态运行时验证）、[#72](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/72) README 试点结果、[#63](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/63) CI SARIF 与双语镜像守卫、[#64](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/64) 声明式 HTTP 登录态与 `verify_tls`、[#65](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/65) Go 跨文件路由组与多行 `.Use(...)` 传播、[#66](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/66) `${ENV_VAR}` 占位符豁免与自建 Nginx/宿主机缓解模板；Issue [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10) 与 Issue [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) 均已关闭）  
 > 当前聚焦：**面向真实蓝队试点的能力闭环**（单入口实测验证、Kubernetes 只读运行时拓扑采集、MCP 编排面扩充，以及按 [docs/TECHDEBT.md](./TECHDEBT.md) 规则按需偿还结构债）；M3-B 剩余 L2 `compose-lite` 项已**冻结**；Phase 0 `P0-7`/`P0-9` 坚持 Semgrep OSS 开源规则集（保留 CI Py 3.12 棘轮防退化）。  
 > 真源分工：[docs/ITERATION_PLAN.md](./ITERATION_PLAN.md) 承载战略原则、架构诊断与长期路线；本文档承载**日常可核对的实时任务进度、依赖与验收状态**；沙箱方向的**专项计划与真实实验对接约束**见 [docs/SANDBOX_PLAN.md](./SANDBOX_PLAN.md)（§5 任务拆分 / §11 实弹对接）。
 
@@ -24,6 +24,7 @@
 | **M7 自动化补救闭环** | Sprint 7 | `v0.5.0` | — | `4 / 4` (`100%`) | `✅ Done` | 打通面向外部 Coding Agent 的端到端「修复并验证」闭环：MCP 工具 `wallfacer_get_remediation_brief` 输出结构化补救简报（脱敏源码片段、排序后的修复选项、攻击探针与良性对照探针）；**良性对照回归护栏**确保过宽的修复（破坏正常请求）无法把链条置为 `CLOSED`；并可生成可直接贴进 PR 的 `pr_proof_block`。PR [#56](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/56) |
 | **M8 多语言静态提取器** | Sprint 8 | `v0.5.0` | — | `4 / 4` (`100%`) | `✅ Done` | 在 Python 与 TypeScript/Express 之外新增两套**零依赖**白盒提取：**Go**（`net/http`、Gin、Echo、Chi 路由组，内联/组级认证中间件）与 **Java Spring**（Spring Boot / Spring MVC），二者统一挂在共享的 `CodeStructureExtractor` 协议之下。PR [#57](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/57) |
 | **M9 真实公网蓝队试点与登录态闭环** | Sprint 9 | `v0.6.0` | — | `4 / 4` (`100%`) | `✅ Done` | 在 2C2G 远端云服务器上以原生 `usememos/memos v0.18.2` + 公网 HTTPS ModSecurity OWASP CRS + SSH 直连隧道 + 远端 `wazuh-agent` 回连本地 `wallfacer-wazuh-manager` 完成端到端实战闭环：交付纯 stdlib `AuthSessionProvider`（声明式登录、Cookie/JWT/CSRF、`401` 续期、多角色、字面量脱敏）与 `verify_tls`（PR [#64](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/64)）、Go 跨文件路由组与多行 `.Use(...)` 传播（PR [#65](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/65)）、`${ENV_VAR}` 占位符豁免与自建 Nginx/宿主机缓解建议（PR [#66](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/66)），以及 CI SARIF/双语镜像守卫（PR [#63](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/63)）。完整试点报告见 [docs/MEMOS_CLOUD_PILOT_REPORT.md](./MEMOS_CLOUD_PILOT_REPORT.md) |
+| **M10 Coding Agent 接入、访问控制审计与 CVE 验证** | Sprint 10 | `v0.6.0` | — | `4 / 4` (`100%`) | `✅ Done` | 已合入 `main`、尚未发版：带可选 `disabled_layers` 的 MCP 引导式冷启动接入（PR [#68](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/68)）、多角色 IDOR/BOLA 与鉴权绕过审计（差分实时探针 + 代码优先闭环，PR [#69](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/69)）、系统/组件 CVE 可达性与前置条件验证及升级闭环（PR [#70](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/70)）、在已声明沙箱容器内执行的非破坏性 P1–P3 CVE 动态运行时验证（PR [#71](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/71)）。详见 §4.7 |
 
 ---
 
@@ -224,6 +225,17 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 | **M8-2** | `✅ Done` | P0 | Go 提取器 | `src/wallfacer/collectors/code_go.py` | 支持 `net/http`、Gin、Echo、Chi 路由组，内联与组级认证中间件（`Use`、`Group`、`With`）、参数载体，以及到 SARIF sink 的 1 跳 `CALLS` 边 |
 | **M8-3** | `✅ Done` | P0 | Java Spring 提取器 | `src/wallfacer/collectors/code_java.py` | 支持 `@RestController`/`@Controller`、`@RequestMapping`/`@GetMapping`/`@PostMapping` 等注解族、`@PreAuthorize`/`@Secured`/`@RolesAllowed`、`@RequestParam`/`@PathVariable`/`@RequestBody`/`@RequestHeader` 参数载体，以及 1 跳 service `CALLS` 边 |
 | **M8-4** | `✅ Done` | P1 | 接线 + 测试套件 | `src/wallfacer/collectors/code.py`、`tests/test_code_go.py`、`tests/test_code_java.py` | Go 与 Java 与 Python、TypeScript 在同一采集器中一并采集，并各自配有单元测试套件 |
+
+### 4.7 M10 Coding Agent 接入、访问控制审计与 CVE 验证
+
+> 目标：让外部 Coding Agent 零配置完成工作区接入，把审计从注入类 Sink 扩展到访问控制缺陷，并以同样的证据纪律把攻击链锚定到系统/组件 CVE（先静态可达性，再在已声明沙箱容器内做非破坏性运行时验证）。
+
+| ID | 状态 | 优先级 | 任务 | 目标文件 | 验收标准 / 交付记录 |
+| --- | --- | --- | --- | --- | --- |
+| **M10-1** | `✅ Done` | P0 | MCP 引导式接入 + 可选层 | `src/wallfacer/service/onboarding.py`, `src/wallfacer/cli/mcp_server.py`, `src/wallfacer/workspace/schema.py`, `skills/wallfacer/SKILL.md` | `wallfacer_init_workspace` / `wallfacer_configure_source` / `wallfacer_check_readiness`（无密钥的 `.env.local.example`、仅检查凭据是否存在而不回显取值）；`disabled_layers` 消除虚假的 `missing_layer` 缺口，同时 `code` 仍为必选层；PR [#68](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/68) |
+| **M10-2** | `✅ Done` | P0 | 多角色 IDOR/BOLA 与鉴权绕过审计 | `src/wallfacer/models.py`, `src/wallfacer/vulns.py`, `src/wallfacer/deduction/code_audit.py`, `src/wallfacer/sandbox/live.py`, `src/wallfacer/closure/planner.py` | `VulnType.IDOR` / `VulnType.AUTH_BYPASS`；`baseline_auth_profile` 差分探针（`live-target-probe:role-diff`，基线角色失败时拒绝产生误报）；优先输出代码级归属/鉴权补丁，这两类不再生成 WAF 虚拟补丁；PR [#69](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/69) |
+| **M10-3** | `✅ Done` | P0 | 系统/组件 CVE 可达性与升级闭环 | `src/wallfacer/collectors/baseline.py`, `src/wallfacer/deduction/cve_verifier.py`, `src/wallfacer/deduction/engine.py`, `src/wallfacer/closure/planner.py` | 保留 Trivy `InstalledVersion`/`FixedVersion`；产出 `reachable_in_code` 与 `unused_in_code`、`runtime_precondition_met` 与 `mitigated_by_runtime` 结论；可选开关 `include_cves`；输出带具体目标版本的 `dependency_upgrade` / `package_upgrade` 修复项；PR [#70](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/70) |
+| **M10-4** | `✅ Done` | P0 | P1–P3 CVE 动态运行时验证 | `src/wallfacer/sandbox/runtime_cve.py`, `src/wallfacer/sandbox/factory.py`, `src/wallfacer/agentcore/tools.py`, `src/wallfacer/cli/mcp_server.py` | `CveRuntimeVerifier` + `DockerExecRunner` 执行严格非破坏性检查（惰性 canary + EDR 告警窗口、`Uid`/`CapEff`/`NoNewPrivs`、在线包版本对比 `fixed_version`），并把攻击链升级为 `SANDBOX_CONFIRMED`；工具 `verify_cve_runtime` / `wallfacer_verify_cve_runtime` 与 CVE 动态闭环；PR [#71](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/71) |
 
 ---
 

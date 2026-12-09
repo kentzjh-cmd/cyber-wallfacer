@@ -183,13 +183,20 @@ PYTHONPATH=src python3 -m wallfacer.cli lab down   --workspace <project>
 * **AI Agent Entrypoint (M4)**: Zero-dependency `wallfacer mcp` server, `wallfacer gaps --json`, `wallfacer discover --dry-run`, and `skills/wallfacer/SKILL.md`.
 * **Verified Real-World Closure (M5 & M6)**: End-to-end SSRF closure on SearXNG and runtime workload-scoped EDR evidence attribution on Wazuh.
 
+### Unreleased on `main` (targeting `v0.6.0`)
+
+* **Guided MCP Onboarding (M10)**: `wallfacer_init_workspace` / `wallfacer_configure_source` / `wallfacer_check_readiness` and optional `disabled_layers` for zero-config cold start.
+* **Access-Control Audit (M10)**: multi-role IDOR/BOLA and auth-bypass detection with differential live probes and code-first closure.
+* **CVE Verification (M10)**: system/component CVE reachability and precondition checks, upgrade closure, and non-destructive dynamic P1–P3 runtime verification in declared sandbox containers (`wallfacer_verify_cve_runtime`).
+* **Real Cloud Pilot & Login-State Closure (M9)**: declarative HTTP login (`AuthSessionProvider`), `verify_tls`, cross-file Go route groups.
+
 ### What's Next
 
 * Decompose remaining large modules (`sandbox/live.py`, `web/server.py`, `agentcore/config_tools.py`) and optimize LLM tool-calling reliability and cross-chain concurrency.
 * Expand MCP orchestration tools (lab lifecycle control, fine-grained graph/run history queries, controlled custom probe replay).
 
 <details>
-<summary>Completed Milestones History (M1–M8)</summary>
+<summary>Completed Milestones History (M1–M10)</summary>
 
 | Milestone | Release | Status | Summary |
 | --- | --- | --- | --- |
@@ -201,6 +208,8 @@ PYTHONPATH=src python3 -m wallfacer.cli lab down   --workspace <project>
 | **M6** Runtime EDR evidence closure | `v0.4.0` | Done | Runtime alert attribution upgrading EDR verdicts beyond static posture snapshots |
 | **M7** Automated remediation loop | `v0.5.0` | Done | `wallfacer_get_remediation_brief`, benign control regression guard, `pr_proof_block` |
 | **M8** Go & Java Spring extractors | `v0.5.0` | Done | Zero-dep Go (`net/http`/Gin/Echo/Chi) and Java Spring route/auth/CALLS extractors |
+| **M9** Real cloud pilot & login-state closure | `v0.6.0` (unreleased) | Done | `AuthSessionProvider`, `verify_tls`, Memos `v0.18.2` cloud pilot ([report](docs/MEMOS_CLOUD_PILOT_REPORT.md)) |
+| **M10** Onboarding, IDOR audit & CVE verification | `v0.6.0` (unreleased) | Done | Guided MCP onboarding, IDOR/BOLA & auth-bypass audit, CVE reachability + runtime verification |
 
 </details>
 

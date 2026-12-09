@@ -441,6 +441,26 @@ Both expose the **same lifecycle** (`build / start / stop / status`) to the uppe
   and it only changes the protection application the project itself declared (upstream address and listener name);
 - The sandbox does not reproduce remediation actions; remediation is always performed by the operator.
 
+## 6.7 Access-Control Audit and System/Component CVE Verification (`deduction/` + `sandbox/` + `closure/`)
+
+Besides injection sinks, the engine anchors attack chains at two further classes of evidence. Both follow the same rule: **static reachability first, runtime confirmation second, closure only with deterministic replay evidence**.
+
+### 6.7.1 IDOR/BOLA and Auth-Bypass (`VulnType.IDOR` / `VulnType.AUTH_BYPASS`)
+
+- [`code_audit.py`](../src/wallfacer/deduction/code_audit.py) prioritizes object-ID endpoints and attaches ownership/authentication audit hints.
+- `LiveProbe.baseline_auth_profile` makes [`LiveHttpSandbox`](../src/wallfacer/sandbox/live.py) replay the same request as an owner/baseline role and as an unauthorized/attacker role (`live-target-probe:role-diff` evidence). If the baseline role itself fails, no finding is declared, which prevents false positives.
+- Login state comes from the declarative [`AuthSessionProvider`](../src/wallfacer/sandbox/auth_session.py) (`${ENV_VAR}` secret interpolation, Cookie/JWT/CSRF, bounded `401` refresh, multi-role `auth_profiles`, literal redaction of acquired tokens).
+- [`ClosurePlanner`](../src/wallfacer/closure/__init__.py) emits code-level ownership/authentication patches first and **skips WAF virtual patches** for these classes, because a WAF cannot express object ownership.
+
+### 6.7.2 System/Component CVE Chains
+
+- [`baseline.py`](../src/wallfacer/collectors/baseline.py) retains Trivy `InstalledVersion` / `FixedVersion` / `Class` / `Type` / `Title` and Defender/Qualys `vulnerabilities[]`.
+- [`cve_verifier.py`](../src/wallfacer/deduction/cve_verifier.py) (`assess_cve_node`, `check_package_code_reachability`, `deduce_cve_chains`) decides `reachable_in_code` vs `unused_in_code` from white-box source imports, and `runtime_precondition_met` vs `mitigated_by_runtime` from exposure, privilege and EDR preconditions. It is opt-in through `include_cves` on `WorkspacePipelineService.deduce()`.
+- [`runtime_cve.py`](../src/wallfacer/sandbox/runtime_cve.py) (`RuntimeCommandRunner`, `DockerExecRunner`, `CveRuntimeVerifier`) runs strictly non-destructive checks **only inside declared sandbox containers**: P1 an inert shell canary plus the `EdrObserver` alert window, P2 `Uid` / `CapEff` / `NoNewPrivs` and a self-cleaning read-only rootfs check, P3 a live package version query against `fixed_version`. Confirmed chains are upgraded to `VerificationLevel.SANDBOX_CONFIRMED`.
+- Closure emits `dependency_upgrade` / `package_upgrade` remediations with concrete target versions and can be re-verified live. The tools `verify_cve_runtime` (`build_wallbreaker_tools()`) and `wallfacer_verify_cve_runtime` (MCP) expose this loop to agents.
+
+---
+
 ---
 
 ## 7. Local Low-Resource Development and Full Runtime Tiering
@@ -465,4 +485,5 @@ To balance lightweight local development with production-grade full deployment, 
 ### Evolution in Later Iterations (v0.4+)
 - **Controlled on-demand read-only online collection (Online On-Demand Read-Only Connector Probing)**: add vendor-agnostic semantic read-only probe tools to `AgentHarness` (`resolve_network_endpoint`, `fetch_proxy_or_waf_config`, `describe_iam_policy`); when an Agent discovers an unknown internal upstream IP or a cross-account Role, `CollectorRegistry` routes by `network_scope` to the corresponding cloud/SSM/read-only API to incrementally pull configuration to disk and redact it through `RegexRedactor`, then enter the graph via `record_alignment_edge` with snapshot evidence; and extend AWS/Alibaba Cloud, Defender/Qualys, mainstream EDR and multi-language (Go/Java/TS) AST extractors.
 - **Agent-Native external Coding Agent orchestration form (Coding-Agent-First Orchestration)**: expose Cyber Wallfacer directly to external Coding Agents (Claude Code / Codex / Cursor / Antigravity etc.) as a "white-box security kernel + deterministic guardrail engine", eliminating the configuration friction of manually filling YAML/Web forms; planned delivery of `wallfacer discover` (zero-config directory auto-sniffing and candidate `DeploymentBinding` generation), `wallfacer gaps` (a structured gap list and next-step action advice oriented to Agents), a zero-dependency Python-stdlib `wallfacer mcp` (stdio MCP Server that opens the evidence- and permission-guarded graph and sandbox tools of `agentcore/` directly to the external brain) and the built-in `skills/wallfacer/SKILL.md` playbook, forming a dual-brain collaboration model of "daily orchestration by an external Coding Agent that directly changes code/configuration and closes the loop + CI/CD run unattended by the built-in Agent".
+- **Delivered since `v0.5.0` (unreleased, M10)**: guided MCP onboarding (`wallfacer_init_workspace`, `wallfacer_check_readiness`, `disabled_layers`), IDOR/BOLA and auth-bypass differential verification (§6.7.1), and system/component CVE reachability plus dynamic runtime verification (§6.7.2).
 - **Enterprise-grade governance**: automated remediation PR creation, cloud WAF policy approval-flow distribution and periodic regression monitoring; keeping the core graph Schema, collector protocols and the Kill Chain reverse deduction engine MIT open source.

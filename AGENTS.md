@@ -143,7 +143,8 @@ When designing, implementing, or running agents in this repository:
 │   │   ├── collab_agents.py        # VerificationExecutorAgent, ThreatStrategistAgent, DeterministicStrategist
 │   │   ├── collab_telemetry.py     # Collaboration telemetry, report models, observation→gate projections
 │   │   ├── context_compiler.py     # Deterministic SecurityGraph + AttackChain → VerificationContext compiler
-│   │   └── code_audit.py           # Bounded local source-code audit agent prioritized by graph risk
+│   │   ├── code_audit.py           # Bounded local source-code audit agent prioritized by graph risk (incl. IDOR/BOLA hints)
+│   │   └── cve_verifier.py         # System/component CVE source reachability & runtime-precondition verification
 │   ├── sandbox/                    # Isolated dual-container verification sandbox (WAF + Target App + Canary)
 │   │   ├── factory.py              # Instantiate the verification sandbox declared by a workspace
 │   │   ├── live.py                 # LiveHttpSandbox: real WAF entry vs. direct target probe
@@ -151,6 +152,8 @@ When designing, implementing, or running agents in this repository:
 │   │   ├── payload.py              # Probe payload provenance helpers shared by the sandbox adapters
 │   │   ├── probe_profile.py        # Live probe profile contracts, URL/secret validation, sink predicates
 │   │   ├── probe_synthesis.py      # Controlled, non-destructive live probe synthesis & payload guardrails
+│   │   ├── auth_session.py         # Declarative HTTP login, session refresh & multi-role `auth_profiles` for live verification
+│   │   ├── runtime_cve.py          # Non-destructive dynamic P1-P3 CVE runtime verifier (`DockerExecRunner`, `CveRuntimeVerifier`)
 │   │   ├── waf_criteria.py         # Pluggable WAF backend block & rule-ID extraction criteria
 │   │   ├── edr_observer.py         # Runtime EDR agent attribution & alert-window observation
 │   │   ├── edr_plane.py            # Pure-stdlib runtime EDR control-plane simulator & alert-window contracts
@@ -172,6 +175,7 @@ When designing, implementing, or running agents in this repository:
 │   │   └── assets/                 # Compose files & built-in templates shipped with the wheel
 │   ├── service/                    # Shared application services used by both CLI and Web layers
 │   │   ├── pipeline.py             # Workspace pipeline service unifying CLI and Web workflows
+│   │   ├── onboarding.py           # Guided Coding-Agent onboarding, optional layers & readiness checks
 │   │   └── gaps.py                 # Structured blue-team gap analyzer (`wallfacer gaps --json` & MCP)
 │   ├── cli/                        # Modular CLI commands sharing the WorkspaceManager service layer
 │   │   ├── app.py                  # Argparse entrypoint dispatching to domain command handlers

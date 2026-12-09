@@ -1,6 +1,6 @@
 # 下一步迭代规划（Sprint 路线图 — 战略重构版）
 
-> 当前基线：`main` @ `0d41bab`（**v0.5.0** + M9 公网试点 PR `#63`–`#66`，2026-12-09）。**M1–M9 里程碑已全部交付**：M1–M3-B 在 `v0.3.0`–`v0.4.0`，M4（Agent 入口）与 M5/M6（真实上游靶场闭环 + 运行时 EDR 证据）在 `v0.4.0`，M7（自动化补救闭环）与 M8（Go / Java Spring 提取器）在 `v0.5.0`，M9（真实公网蓝队试点与声明式登录态闭环，见 [docs/MEMOS_CLOUD_PILOT_REPORT.md](MEMOS_CLOUD_PILOT_REPORT.md)）面向 `v0.6.0`。M3-B 的 L2 `compose-lite` 项仍为**冻结**状态；Phase 0 继续沿用 Semgrep OSS 开源规则集，并保留 CI Py 3.12 ratchet。当前主线转向 [docs/TASKS.md](TASKS.md) 中跟踪的**真实蓝队试点场景闭环**；沙箱方向另见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)，本文 §4.2 已被其收敛替代）
+> 当前基线：`main` @ `2b05760`（**v0.5.0** + M9 公网试点 PR `#63`–`#66` + M10 PR `#68`–`#71`，2026-12-09）。**M1–M10 里程碑已全部交付**：M1–M3-B 在 `v0.3.0`–`v0.4.0`，M4（Agent 入口）与 M5/M6（真实上游靶场闭环 + 运行时 EDR 证据）在 `v0.4.0`，M7（自动化补救闭环）与 M8（Go / Java Spring 提取器）在 `v0.5.0`，M9（真实公网蓝队试点与声明式登录态闭环，见 [docs/MEMOS_CLOUD_PILOT_REPORT.md](MEMOS_CLOUD_PILOT_REPORT.md)）以及 M10（MCP 引导式接入、IDOR/BOLA 审计、CVE 可达性与运行时验证），均面向 `v0.6.0`。M3-B 的 L2 `compose-lite` 项仍为**冻结**状态；Phase 0 继续沿用 Semgrep OSS 开源规则集，并保留 CI Py 3.12 ratchet。当前主线转向 [docs/TASKS.md](TASKS.md) 中跟踪的**真实蓝队试点场景闭环**；沙箱方向另见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)，本文 §4.2 已被其收敛替代）
 > 上游依据：[docs/RETROSPECTIVE.md](RETROSPECTIVE.md)（阶段复盘）及靶场成本 / Neo4j ROI / 量化评测 / 上下文对齐四项战略评估
 > 真源分工：本文档为路线图与架构取舍真源；日常实时进度与任务状态看板见 [docs/TASKS.md](TASKS.md)（对齐 GitHub Issue `#8`–`#11`）。
 
@@ -226,6 +226,7 @@ sandbox-net (internal)
 | **M7 自动化补救闭环** | S7 | — | `v0.5.0` | `✅ 4/4 (100%)` | MCP `wallfacer_get_remediation_brief` 工具、良性对照闭环回归护栏（拦截破坏正常请求的过宽修复），以及可直接贴进 PR 的 `pr_proof_block` 全部交付 |
 | **M8 多语言静态提取器** | S8 | — | `v0.5.0` | `✅ 4/4 (100%)` | 在 Python 与 TypeScript/Express 之外，新增 **Go**（`net/http`、Gin、Echo、Chi）与 **Java Spring**（Spring Boot / Spring MVC）的零依赖路由、认证中间件与调用图提取，统一挂在共享的 `CodeStructureExtractor` 协议之下 |
 | **M9 真实公网蓝队试点与登录态闭环** | S9 | — | `v0.6.0` | `✅ 4/4 (100%)` | 在远端云主机完成端到端蓝队试点（`usememos/memos v0.18.2` + 公网 HTTPS ModSecurity OWASP CRS + SSH 直连隧道 + 远端 `wazuh-agent` → 本地 Manager），交付 `AuthSessionProvider` + `verify_tls`、Go 跨文件路由组传播、`${ENV_VAR}` 占位符豁免与自建 Nginx/宿主机缓解建议（[docs/MEMOS_CLOUD_PILOT_REPORT.md](MEMOS_CLOUD_PILOT_REPORT.md)） |
+| **M10 Coding Agent 接入、访问控制审计与 CVE 验证** | S10 | — | `v0.6.0` | `✅ 4/4 (100%)` | 带 `disabled_layers` 的 MCP 引导式冷启动接入、带差分探针的多角色 IDOR/BOLA 与鉴权绕过审计、带升级闭环的系统/组件 CVE 可达性验证，以及非破坏性 P1–P3 CVE 动态运行时验证（PR `#68`–`#71`，详见 [docs/TASKS.md](TASKS.md) §4.7） |
 
 ---
 
@@ -263,6 +264,7 @@ sandbox-net (internal)
 7. **M5 + M6（`✅ Done`）**：真实上游 SearXNG 闭环与运行时 EDR 证据归属已归档于 [docs/SEARXNG_LAB_REPORT.md](SEARXNG_LAB_REPORT.md)；
 8. **M7 + M8（`✅ Done`，`v0.5.0`）**：MCP 补救简报与良性对照护栏、Go / Java Spring 静态提取器已落地；
 9. **M9（`✅ Done`，`v0.6.0`）**：真实公网蓝队试点（`usememos/memos v0.18.2` + 公网 HTTPS OWASP CRS + 远端 Wazuh + 声明式登录态闭环）已归档于 [docs/MEMOS_CLOUD_PILOT_REPORT.md](MEMOS_CLOUD_PILOT_REPORT.md)（PR `#63`–`#66`）；
-10. **下一步（`🔜 Next`）**：面向真实蓝队试点的能力补齐 —— 单入口实测验证（无直连绕过通道场景）、Kubernetes 只读运行时拓扑采集（`Ingress`/`NetworkPolicy`/`RBAC`）、MCP 编排面扩充（细粒度图谱/运行历史查询与受控自定义探针重放），以及按 [docs/TECHDEBT.md](TECHDEBT.md) 规则按需拆分剩余大模块。
+10. **M10（`✅ Done`，未发版，面向 `v0.6.0`）**：MCP 引导式接入、IDOR/BOLA 与鉴权绕过审计、CVE 可达性与 CVE 动态运行时验证已合入（PR `#68`–`#71`）；
+11. **下一步（`🔜 Next`）**：面向真实蓝队试点的能力补齐 —— 单入口实测验证（无直连绕过通道场景）、Kubernetes 只读运行时拓扑采集（`Ingress`/`NetworkPolicy`/`RBAC`）、MCP 编排面扩充（细粒度图谱/运行历史查询与受控自定义探针重放），以及按 [docs/TECHDEBT.md](TECHDEBT.md) 规则按需拆分剩余大模块。
 
 > 完整实时状态与逐项依赖追踪请随时查看 [docs/TASKS.md](TASKS.md)。

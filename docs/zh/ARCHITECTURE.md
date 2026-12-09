@@ -441,6 +441,26 @@ spec:
   且只改项目自己声明的那条保护应用（上游地址与监听名）；
 - 沙箱不复现修复动作，修复始终由操作者执行。
 
+## 6.7 访问控制审计与系统/组件 CVE 验证（`deduction/` + `sandbox/` + `closure/`）
+
+除注入类 Sink 外，引擎还把攻击链锚定到另外两类证据。两者遵循同一规则：**先静态可达性，再运行时确认，只有确定性重放证据才能闭环**。
+
+### 6.7.1 IDOR/BOLA 与鉴权绕过（`VulnType.IDOR` / `VulnType.AUTH_BYPASS`）
+
+- [`code_audit.py`](../../src/wallfacer/deduction/code_audit.py) 优先处理带对象 ID 的端点，并附带归属/鉴权审计提示。
+- `LiveProbe.baseline_auth_profile` 让 [`LiveHttpSandbox`](../../src/wallfacer/sandbox/live.py) 以属主/基线角色和未授权/攻击者角色重放同一请求（证据 `live-target-probe:role-diff`）。若基线角色自身失败，则不产生结论，从而避免误报。
+- 登录态由声明式 [`AuthSessionProvider`](../../src/wallfacer/sandbox/auth_session.py) 提供（`${ENV_VAR}` 密钥插值、Cookie/JWT/CSRF、有上限的 `401` 刷新、多角色 `auth_profiles`、对已获取令牌的字面量脱敏）。
+- [`ClosurePlanner`](../../src/wallfacer/closure/__init__.py) 优先输出代码级归属/鉴权补丁，并对这两类漏洞**跳过 WAF 虚拟补丁**，因为 WAF 无法表达对象归属。
+
+### 6.7.2 系统/组件 CVE 攻击链
+
+- [`baseline.py`](../../src/wallfacer/collectors/baseline.py) 保留 Trivy 的 `InstalledVersion` / `FixedVersion` / `Class` / `Type` / `Title`，以及 Defender/Qualys 的 `vulnerabilities[]`。
+- [`cve_verifier.py`](../../src/wallfacer/deduction/cve_verifier.py)（`assess_cve_node`、`check_package_code_reachability`、`deduce_cve_chains`）依据白盒源码导入判断 `reachable_in_code` 与 `unused_in_code`，依据暴露面、权限与 EDR 前置条件判断 `runtime_precondition_met` 与 `mitigated_by_runtime`。通过 `WorkspacePipelineService.deduce()` 的 `include_cves` 选择启用。
+- [`runtime_cve.py`](../../src/wallfacer/sandbox/runtime_cve.py)（`RuntimeCommandRunner`、`DockerExecRunner`、`CveRuntimeVerifier`）**仅在已声明的沙箱容器内**执行严格非破坏性检查：P1 为惰性 shell canary 加 `EdrObserver` 告警窗口，P2 为 `Uid` / `CapEff` / `NoNewPrivs` 与自清理的只读根文件系统检查，P3 为在线查询包版本并与 `fixed_version` 对比。确认后的攻击链升级为 `VerificationLevel.SANDBOX_CONFIRMED`。
+- 闭环输出带具体目标版本的 `dependency_upgrade` / `package_upgrade` 修复项，并可在线复验。工具 `verify_cve_runtime`（`build_wallbreaker_tools()`）与 `wallfacer_verify_cve_runtime`（MCP）把这一闭环暴露给 Agent。
+
+---
+
 ---
 
 ## 7. 本地低资源开发与完整运行时分层
@@ -465,4 +485,5 @@ spec:
 ### 后续迭代演进（v0.4+）
 - **受控在线按需只读补采（Online On-Demand Read-Only Connector Probing）**：为 `AgentHarness` 增加厂商无关的语义化只读探针工具（`resolve_network_endpoint`、`fetch_proxy_or_waf_config`、`describe_iam_policy`），在 Agent 发现未知内网 upstream IP 或跨账号 Role 时由 `CollectorRegistry` 按 `network_scope` 路由至对应云/SSM/只读 API 增量拉取配置落盘并过 `RegexRedactor` 脱敏，再经 `record_alignment_edge` 带快照证据入图；并扩展 AWS/阿里云、Defender/Qualys、主流 EDR 与多语言（Go/Java/TS）AST 提取器。
 - **Agent-Native 外部 Coding Agent 调度形态（Coding-Agent-First Orchestration）**：将 Cyber Wallfacer 作为“白盒安全内核 + 确定性护栏引擎”直接暴露给外部 Coding Agent（Claude Code / Codex / Cursor / Antigravity 等）调度，消除人工填写 YAML/Web 表单的配置摩擦；规划交付 `wallfacer discover`（零配置目录自动嗅探与候选 `DeploymentBinding` 生成）、`wallfacer gaps`（面向 Agent 的结构化缺口清单与下一步行动建议）、基于 Python stdlib 零依赖的 `wallfacer mcp`（stdio MCP Server，把 `agentcore/` 带证据/权限护栏的图谱与沙箱工具直接开放给外脑）以及内置 `skills/wallfacer/SKILL.md` 剧本，形成“日常由外部 Coding Agent 调度并直接改代码/配置闭环 + CI/CD 由内置 Agent 无人值守运行”的双脑协同模式。
+- **`v0.5.0` 之后已交付（未发版，M10）**：MCP 引导式接入（`wallfacer_init_workspace`、`wallfacer_check_readiness`、`disabled_layers`）、IDOR/BOLA 与鉴权绕过差分验证（§6.7.1），以及系统/组件 CVE 可达性与动态运行时验证（§6.7.2）。
 - **企业级治理**：自动化修复 PR 创建、云 WAF 策略审批流下发与周期性回归监控；维持核心图谱 Schema、采集器协议与 Kill Chain 逆推引擎 MIT 开源。
