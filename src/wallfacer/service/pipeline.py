@@ -202,6 +202,8 @@ class WorkspacePipelineService:
         store: GraphStore,
         *,
         target_node_id: str | None = None,
+        include_cves: bool = False,
+        min_cve_severity: str = "HIGH",
     ) -> list[AttackChain]:
         """Run deterministic P1->P2->P3 reverse deduction on ``ws.project_id``."""
         effective_run_id = current_log_context().get("run_id") or f"run-{uuid.uuid4().hex[:12]}"
@@ -211,12 +213,23 @@ class WorkspacePipelineService:
                 if target_node_id
                 else self.engine.deduce_all_sinks(store, project_id=ws.project_id)
             )
+            if include_cves and not target_node_id:
+                cve_chains = self.engine.deduce_component_cves(
+                    store,
+                    project_id=ws.project_id,
+                    code_roots=resolve_workspace_code_roots(ws),
+                    min_severity=min_cve_severity,
+                )
+                for chain in cve_chains:
+                    store.save_chain(chain)
+                chains = [*chains, *cve_chains]
             _logger.info(
                 "Reverse deduction finished",
                 extra={
                     "event": "pipeline.deduce",
                     "fields": {
                         "target_node_id": target_node_id or "",
+                        "include_cves": include_cves,
                         "chains": len(chains),
                     },
                 },

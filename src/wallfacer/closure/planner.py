@@ -36,9 +36,11 @@ _ACTION_TIEBREAK = {
     "waf_virtual_patch": 0,
     "sg_tighten": 1,
     "edr_policy_harden": 2,
-    "code_patch": 3,
-    "baseline_harden": 4,
-    "iam_least_privilege": 5,
+    "dependency_upgrade": 3,
+    "package_upgrade": 4,
+    "code_patch": 5,
+    "baseline_harden": 6,
+    "iam_least_privilege": 7,
 }
 
 
@@ -256,6 +258,57 @@ class MinimalCostClosurePlanner:
         ctx_info = _extract_chain_context(chain, store, context)
         by_key: dict[tuple[str, KillChainStage | None], RemediationOption] = {}
         is_access_control_vuln = vuln_type in (VulnType.IDOR.value, VulnType.AUTH_BYPASS.value)
+
+        # Component / system CVE upgrade remediation when anchored at a VULNERABILITY node
+        cve_node = (
+            store.get_node(chain.target_node_id, project_id=chain.project_id)
+            if store is not None
+            else None
+        )
+        if cve_node is not None and cve_node.node_type == NodeType.VULNERABILITY and cve_node.attributes.get("cve_id"):
+            cve_id = str(cve_node.attributes.get("cve_id") or cve_node.name)
+            pkg = str(cve_node.attributes.get("pkg") or "affected-package")
+            installed = str(cve_node.attributes.get("installed_version") or "current")
+            fixed = str(cve_node.attributes.get("fixed_version") or "").strip()
+            pkg_class = str(cve_node.attributes.get("pkg_class") or "").strip().lower()
+            pkg_type = str(cve_node.attributes.get("pkg_type") or "").strip().lower()
+            is_dep = pkg_class in ("lang-pkgs", "language", "dependency", "library") or pkg_type in (
+                "pip",
+                "python-pkg",
+                "poetry",
+                "pipenv",
+                "gomod",
+                "npm",
+                "yarn",
+                "pnpm",
+                "jar",
+                "pom",
+                "gradle",
+            )
+            target_ver = f">= {fixed}" if fixed else "latest patched release"
+            action_type = "dependency_upgrade" if is_dep else "package_upgrade"
+            layer = ControlLayer.CODE if is_dep else ControlLayer.HOST
+            if pkg_type in ("pip", "python-pkg", "poetry", "pipenv"):
+                cmd = f"pip install --upgrade '{pkg}{'>=' + fixed if fixed else ''}'"
+            elif pkg_type == "gomod":
+                cmd = f"go get {pkg}@v{fixed.lstrip('v')}" if fixed else f"go get -u {pkg}"
+            elif pkg_type in ("npm", "yarn", "pnpm"):
+                cmd = f"npm install {pkg}@{fixed}" if fixed else f"npm update {pkg}"
+            else:
+                cmd = (
+                    f"# Rebuild base image / upgrade OS package '{pkg}' ({installed} -> {target_ver})\n"
+                    f"apt-get update && apt-get install --only-upgrade -y {pkg}"
+                )
+            opt = RemediationOption(
+                layer=layer,
+                title=f"Upgrade {pkg} ({installed} -> {target_ver}) to remediate {cve_id}",
+                action_type=action_type,
+                estimated_cost="low",
+                patch_preview=cmd,
+                target_stage=KillChainStage.INITIAL_ACCESS if is_dep else KillChainStage.PRIVILEGE_ESCALATION,
+                time_to_apply="minutes",
+            )
+            by_key.setdefault((opt.action_type, opt.target_stage), opt)
 
         for gate in chain.ordered_gates():
             if gate.verdict not in (GateVerdict.BYPASSED, GateVerdict.PARTIAL, GateVerdict.UNKNOWN):

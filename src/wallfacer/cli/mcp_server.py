@@ -220,6 +220,15 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
             "properties": {
                 "workspace": {"type": "string", "description": "Path to workspace directory"},
                 "verify": {"type": "boolean", "description": "Run isolated sandbox verification"},
+                "include_cves": {
+                    "type": "boolean",
+                    "description": "Include system and component CVE reachability/precondition chains (default: false)",
+                },
+                "min_cve_severity": {
+                    "type": "string",
+                    "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"],
+                    "description": "Minimum CVE severity when include_cves=true (default: HIGH)",
+                },
                 "sandbox": {
                     "type": "string",
                     "enum": ["local_rule", "twin", "live"],
@@ -484,7 +493,12 @@ class WallfacerMcpServer:
             store = SecurityGraph()
             service = WorkspacePipelineService(self._manager)
             service.sync_and_align(ws, store)
-            chains = service.deduce(ws, store)
+            chains = service.deduce(
+                ws,
+                store,
+                include_cves=bool(arguments.get("include_cves", False)),
+                min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
+            )
             sandbox_kind = arguments.get("sandbox")
             if bool(arguments.get("verify", False)):
                 sandbox = build_workspace_sandbox(
@@ -518,7 +532,12 @@ class WallfacerMcpServer:
             store = SecurityGraph()
             service = WorkspacePipelineService(self._manager)
             service.sync_and_align(ws, store)
-            chains = service.deduce(ws, store)
+            chains = service.deduce(
+                ws,
+                store,
+                include_cves=bool(arguments.get("include_cves", False)),
+                min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
+            )
             target_chain = next((c for c in chains if c.chain_id == chain_id), None)
             if target_chain is None:
                 raise KeyError(f"Chain '{chain_id}' not found in workspace '{ws.project_id}'.")
@@ -560,7 +579,12 @@ class WallfacerMcpServer:
             store = SecurityGraph()
             service = WorkspacePipelineService(self._manager)
             service.sync_and_align(ws, store)
-            chains = service.deduce(ws, store)
+            chains = service.deduce(
+                ws,
+                store,
+                include_cves=bool(arguments.get("include_cves", False)),
+                min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
+            )
             target_chain = next((c for c in chains if c.chain_id == chain_id), None)
             if target_chain is None:
                 raise KeyError(f"Chain '{chain_id}' not found in workspace '{ws.project_id}'.")
@@ -610,7 +634,12 @@ class WallfacerMcpServer:
             store = SecurityGraph()
             service = WorkspacePipelineService(self._manager)
             service.sync_and_align(ws, store)
-            chains = service.deduce(ws, store)
+            chains = service.deduce(
+                ws,
+                store,
+                include_cves=bool(arguments.get("include_cves", False)),
+                min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
+            )
             target_chain = next((c for c in chains if c.chain_id == chain_id), None)
             if target_chain is None:
                 raise KeyError(f"Chain '{chain_id}' not found in workspace '{ws.project_id}'.")

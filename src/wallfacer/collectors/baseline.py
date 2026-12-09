@@ -101,6 +101,8 @@ class BaselineCollector:
             if not isinstance(res, dict):
                 continue
             target = str(res.get("Target", ""))
+            result_class = str(res.get("Class", ""))
+            result_type = str(res.get("Type", ""))
             for vuln in res.get("Vulnerabilities") or []:
                 if not isinstance(vuln, dict):
                     continue
@@ -115,7 +117,12 @@ class BaselineCollector:
                         attributes={
                             "cve_id": cve_id,
                             "pkg": vuln.get("PkgName", ""),
+                            "installed_version": vuln.get("InstalledVersion", ""),
+                            "fixed_version": vuln.get("FixedVersion", ""),
                             "severity": vuln.get("Severity", "UNKNOWN"),
+                            "title": vuln.get("Title", ""),
+                            "pkg_class": result_class,
+                            "pkg_type": result_type,
                             "target": target,
                         },
                         project_id=project_id,
@@ -234,6 +241,50 @@ class BaselineCollector:
                                 source=f"baseline:{provider}",
                                 location=f"{filename}:{ctrl_id}",
                                 summary=f"{ctrl_id} status={ctrl.get('status', 'unknown')}",
+                            ),
+                        ),
+                        origin=EdgeOrigin.DETERMINISTIC,
+                        confidence=1.0,
+                        project_id=project_id,
+                    )
+                )
+
+        for vuln in data.get("vulnerabilities") or []:
+            if not isinstance(vuln, dict):
+                continue
+            cve_id = str(vuln.get("cve_id") or vuln.get("id") or "CVE-UNKNOWN")
+            target_runtime = str(vuln.get("target_node_id") or "")
+            v_node_id = str(vuln.get("node_id") or f"cve:{target_runtime or provider}:{cve_id}")
+            v_attrs = dict(vuln)
+            v_attrs.setdefault("cve_id", cve_id)
+            v_attrs.setdefault("pkg", str(vuln.get("package") or vuln.get("pkg") or ""))
+            v_attrs.setdefault("severity", str(vuln.get("severity") or "UNKNOWN").upper())
+            v_attrs.setdefault("scanner", provider)
+            self._apply_common_options(v_attrs, config)
+            nodes.append(
+                SecurityNode(
+                    node_id=v_node_id,
+                    node_type=NodeType.VULNERABILITY,
+                    layer=ControlLayer.HOST,
+                    name=cve_id,
+                    attributes=v_attrs,
+                    project_id=project_id,
+                )
+            )
+            if target_runtime:
+                edges.append(
+                    SecurityEdge(
+                        source_id=target_runtime,
+                        target_id=v_node_id,
+                        relation=RelationType.HAS_VULNERABILITY,
+                        evidence=(
+                            Evidence(
+                                source=f"baseline:{provider}",
+                                location=f"{filename}:{cve_id}",
+                                summary=(
+                                    f"{cve_id} ({v_attrs.get('severity', 'UNKNOWN')}) "
+                                    f"in {v_attrs.get('pkg', '')}"
+                                ),
                             ),
                         ),
                         origin=EdgeOrigin.DETERMINISTIC,
