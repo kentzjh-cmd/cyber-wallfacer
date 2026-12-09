@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **SARIF 2.1.0 export & bilingual mirror-parity checks in CI**: wired `wallfacer run --workspace examples/orders-benchmark --verify --close --format sarif` with SARIF 2.1.0 schema/result validation into the `test-matrix` job of `.github/workflows/ci.yml`, and added `tests/test_documentation_mirror_parity.py` to the `lint-and-typecheck` job so CI matches `make docs-guard`.
 
 ### Documentation
+- **Real cloud blue-team pilot report ([`docs/MEMOS_CLOUD_PILOT_REPORT.md`](docs/MEMOS_CLOUD_PILOT_REPORT.md) + Chinese mirror)**: archived the anonymized end-to-end blue-team pilot on `usememos/memos v0.18.2` (2C2G remote cloud host with native Nginx ModSecurity OWASP CRS, loopback-only target over SSH forward tunnel, remote `wazuh-agent` over SSH reverse tunnel, declarative Cookie login + authenticated benign control, falsifiable `DetectionOnly` vs `VP-99001` closure matrix, and live `wallfacer mcp` closure proof), and updated `docs/TASKS.md` & `docs/ITERATION_PLAN.md` (EN + ZH) with **M9**.
 - **Historical measurement tables are now labelled as historical**: a sweep of the whole
   document set for stale baselines found that `docs/ITERATION_PLAN.md` section 1.1
   still called its second column *Current baseline* (`50b7048`), which contradicts the

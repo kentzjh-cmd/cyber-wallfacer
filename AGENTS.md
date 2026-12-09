@@ -72,6 +72,7 @@ When designing, implementing, or running agents in this repository:
 │   ├── RETROSPECTIVE.md            # Stage retrospective & strategic evaluations
 │   ├── LAB_ENV_REPRODUCTION.md     # Live-lab environment reproduction guide
 │   ├── SEARXNG_LAB_REPORT.md        # Real-upstream-project lab closure verification report
+│   ├── MEMOS_CLOUD_PILOT_REPORT.md  # Real cloud blue-team pilot & login-state closure report
 │   ├── E2E_LIVE_LLM_VALIDATION.md  # End-to-end live-LLM validation log
 │   ├── TECHDEBT.md                # Measured technical-debt register & repayment rules
 │   └── zh/                         # Frozen archive of the original Chinese documents
@@ -244,6 +245,7 @@ Translation discipline for the Chinese set:
 | [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md) | Stage retrospective & strategic evaluations | [docs/zh/RETROSPECTIVE.md](docs/zh/RETROSPECTIVE.md) |
 | [docs/LAB_ENV_REPRODUCTION.md](docs/LAB_ENV_REPRODUCTION.md) | Live-lab environment reproduction guide | [docs/zh/LAB_ENV_REPRODUCTION.md](docs/zh/LAB_ENV_REPRODUCTION.md) |
 | [docs/SEARXNG_LAB_REPORT.md](docs/SEARXNG_LAB_REPORT.md) | Real-upstream-project lab closure verification report | [docs/zh/SEARXNG_LAB_REPORT.md](docs/zh/SEARXNG_LAB_REPORT.md) |
+| [docs/MEMOS_CLOUD_PILOT_REPORT.md](docs/MEMOS_CLOUD_PILOT_REPORT.md) | Real cloud blue-team pilot & login-state closure report | [docs/zh/MEMOS_CLOUD_PILOT_REPORT.md](docs/zh/MEMOS_CLOUD_PILOT_REPORT.md) |
 | [docs/E2E_LIVE_LLM_VALIDATION.md](docs/E2E_LIVE_LLM_VALIDATION.md) | End-to-end live-LLM validation log | [docs/zh/E2E_LIVE_LLM_VALIDATION.md](docs/zh/E2E_LIVE_LLM_VALIDATION.md) |
 | [docs/TECHDEBT.md](docs/TECHDEBT.md) | Measured technical-debt register & repayment rules | [docs/zh/TECHDEBT.md](docs/zh/TECHDEBT.md) |
 | [README.md](README.md) | Project overview, quickstart, & feature tour | [docs/zh/README.md](docs/zh/README.md) |
