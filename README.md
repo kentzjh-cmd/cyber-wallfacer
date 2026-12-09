@@ -26,6 +26,7 @@ Traditional SAST tools flood teams with unverified alerts, while black-box red-t
 
 Cyber Wallfacer is validated against real upstream applications, real WAF/EDR stacks, and a deterministic regression suite:
 
+* **Real Cloud Blue-Team Pilot — `usememos/memos v0.18.2` (`CVE-2024-29029`)**: Validated on a constrained 2 vCPU / 2 GB Ubuntu cloud host behind a public HTTPS Nginx + ModSecurity OWASP CRS (`3.3.5`, 916 -> 917 rules) WAF, an SSH-tunneled direct channel, and a cross-network `wazuh-agent` (`4.14.11`). Extracted **62** Echo routes (**48** `JWTMiddleware`-guarded), aligned **208 nodes / 315 edges / 0 unaligned**, reproduced live SSRF (`200` bypass in `DetectionOnly` -> `403` blocked after virtual patch `VP-99001`), verified authenticated benign control (`GET /api/v1/user/me` via auto-login JWT Cookie, `control_passed=True`), and closed end-to-end via `wallfacer mcp` with zero secret leakage. Full report: [Cloud Blue-Team Pilot Report](docs/MEMOS_CLOUD_PILOT_REPORT.md).
 * **Real Upstream Project — SearXNG (`commit 4101794`)**: Full 5-layer white-box run collapsed **182 raw SAST findings -> 152 attack chains -> 20 reachable source-to-sink paths -> live SSRF confirmation -> 5 cost-ranked remediations**. Full breakdown: [SearXNG Lab Closure Report](docs/SEARXNG_LAB_REPORT.md).
 * **Live WAF + EDR Lab — OWASP Juice Shop (KVM + SafeLine CE + Wazuh)**: Replaying the same SQLi payload returned **HTTP 403** through SafeLine CE (with a real `event_id`) and **HTTP 200** with confirmed injection directly against the target—mechanically promoting `gate-p3-waf` from `PARTIAL` to `BLOCKED (sandbox_confirmed)`. Setup guide: [dev/README.md](dev/README.md).
 * **Regression Benchmark & Multi-Language Coverage**: **20/20** pass rate on `wallfacer-core-eval-v1` ([BENCHMARK.md](docs/BENCHMARK.md)) with zero-dependency static route, auth-middleware, and call-graph extraction across **Python**, **TypeScript/Express**, **Go** (`net/http`, Gin, Echo, Chi), and **Java Spring** (`@RestController`, `@PreAuthorize`).
@@ -222,6 +223,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 ### Core Guides
 
 * [System Architecture (ARCHITECTURE.md)](docs/ARCHITECTURE.md) — 5-layer architecture, Kill Chain P1->P3 flow, Neo4j schema, `agentcore` guardrails, and sandbox tiers
+* [Cloud Blue-Team Pilot Report (MEMOS_CLOUD_PILOT_REPORT.md)](docs/MEMOS_CLOUD_PILOT_REPORT.md) — real cloud pilot on `usememos/memos v0.18.2` (`CVE-2024-29029`) with HTTPS ModSecurity WAF, cross-network Wazuh EDR, and authenticated MCP closure
 * [SearXNG Lab Report (SEARXNG_LAB_REPORT.md)](docs/SEARXNG_LAB_REPORT.md) — full measured data on a real upstream project from SAST ingestion to live SSRF closure
 * [Quantitative Benchmark (BENCHMARK.md)](docs/BENCHMARK.md) — `wallfacer-core-eval-v1` 20-case regression suite and reproduction commands
 * [Input Specification (INPUT_SPEC.md)](docs/INPUT_SPEC.md) — `wallfacer.yaml` contract, 5-layer schemas, and cross-layer alignment join keys
