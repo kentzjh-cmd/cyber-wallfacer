@@ -1,0 +1,385 @@
+"""Unit tests for declarative HTTP login flows, 401 refresh, multi-role auth, and redaction."""
+
+from __future__ import annotations
+
+import json
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Any
+
+from wallfacer.graph import SecurityGraph
+from wallfacer.models import (
+    AttackChain,
+    ControlGate,
+    ControlLayer,
+    ExploitHypothesis,
+    GateVerdict,
+    KillChainStage,
+    NodeType,
+    SecurityNode,
+    VerificationLevel,
+)
+from wallfacer.sandbox.auth_session import (
+    AuthLoginSpec,
+    AuthProfileConfig,
+    AuthSessionProvider,
+    build_auth_session_provider,
+)
+from wallfacer.sandbox.live import (
+    BenignControlSpec,
+    LiveHttpSandbox,
+    LiveProbe,
+    LiveProbeProfile,
+)
+
+
+class _AuthStubState:
+    def __init__(self) -> None:
+        self.login_count: int = 0
+        self.csrf_token: str = "csrf-tok-987654"
+        self.active_cookie: str = "sess-v1-secret-token"
+        self.active_jwt: str = "jwt-v1-secret-payload"
+        self.admin_jwt: str = "jwt-admin-super-secret"
+        self.expire_first_token: bool = False
+        self.served_first_probe: bool = False
+
+
+def _make_handler(state: _AuthStubState) -> type[BaseHTTPRequestHandler]:
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            if self.path == "/csrf":
+                self.send_response(200)
+                self.send_header("Set-Cookie", f"csrf_cookie={state.csrf_token}; Path=/")
+                self.end_headers()
+                self.wfile.write(b"ok")
+                return
+
+            if self.path.startswith("/api/v1/protected"):
+                cookie = self.headers.get("Cookie", "")
+                auth = self.headers.get("Authorization", "")
+                if state.expire_first_token and not state.served_first_probe:
+                    state.served_first_probe = True
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", "Bearer")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"token expired"}')
+                    return
+                if (
+                    f"memos.access-token={state.active_cookie}" in cookie
+                    or auth == f"Bearer {state.active_jwt}"
+                    or auth == f"Bearer {state.admin_jwt}"
+                ):
+                    role = "admin" if auth == f"Bearer {state.admin_jwt}" else "user"
+                    body = json.dumps(
+                        {
+                            "ok": True,
+                            "role": role,
+                            "leaked_echo": state.active_cookie,
+                            "canary": "AUTH-SINK-TRIGGERED",
+                        }
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", "Bearer")
+                self.end_headers()
+                self.wfile.write(b'{"error":"unauthorized"}')
+                return
+
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or "0")
+            raw = self.rfile.read(length).decode("utf-8", "replace")
+            try:
+                data = json.loads(raw) if raw else {}
+            except json.JSONDecodeError:
+                data = {}
+
+            if self.path == "/api/v1/auth/signin":
+                state.login_count += 1
+                if data.get("require_csrf"):
+                    if self.headers.get("X-CSRF-Token") != state.csrf_token:
+                        self.send_response(403)
+                        self.end_headers()
+                        self.wfile.write(b'{"error":"missing csrf"}')
+                        return
+                user = data.get("username")
+                pwd = data.get("password")
+                if user == "pilot_user" and pwd == "Sup3rS3cretPass!":
+                    if state.login_count > 1:
+                        state.active_cookie = f"sess-v{state.login_count}-secret-token"
+                        state.active_jwt = f"jwt-v{state.login_count}-secret-payload"
+                    self.send_response(200)
+                    self.send_header(
+                        "Set-Cookie",
+                        f"memos.access-token={state.active_cookie}; Path=/; HttpOnly",
+                    )
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(
+                        json.dumps({"data": {"token": state.active_jwt}}).encode("utf-8")
+                    )
+                    return
+                if user == "pilot_admin" and pwd == "Adm1nS3cretPass!":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(
+                        json.dumps({"data": {"token": state.admin_jwt}}).encode("utf-8")
+                    )
+                    return
+                self.send_response(401)
+                self.end_headers()
+                self.wfile.write(b'{"error":"bad credentials"}')
+                return
+
+            self.send_response(404)
+            self.end_headers()
+
+    return _Handler
+
+
+class AuthSessionFlowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.state = _AuthStubState()
+        self.server = HTTPServer(("127.0.0.1", 0), _make_handler(self.state))
+        self.port = self.server.server_address[1]
+        self.base_url = f"http://127.0.0.1:{self.port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+    def _build_chain(self) -> tuple[SecurityGraph, AttackChain]:
+        graph = SecurityGraph()
+        graph.upsert_node(
+            SecurityNode(
+                node_id="ep-auth-1",
+                node_type=NodeType.CODE_ENDPOINT,
+                layer=ControlLayer.CODE,
+                name="GET /api/v1/protected",
+                attributes={"path": "/api/v1/protected", "method": "GET"},
+            )
+        )
+        graph.upsert_node(
+            SecurityNode(
+                node_id="sink-auth-1",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="ProtectedSink",
+                attributes={"vuln_type": "ssrf", "endpoint": "/api/v1/protected"},
+            )
+        )
+        chain = AttackChain(
+            chain_id="chain-auth-1",
+            anchor_node_id="sink-auth-1",
+            target_node_id="sink-auth-1",
+            path_node_ids=["ep-auth-1", "sink-auth-1"],
+            exploit_hypothesis=ExploitHypothesis(
+                vuln_type="ssrf",
+                entry_point="/api/v1/protected",
+                vector="query",
+                minimal_payload="http://127.0.0.1:19999/canary.svg",
+            ),
+            gates=[
+                ControlGate(
+                    gate_id="gate-p3-initial",
+                    stage=KillChainStage.INITIAL_ACCESS,
+                    layer=ControlLayer.CODE,
+                    description="Initial access check",
+                    verdict=GateVerdict.UNKNOWN,
+                    verification_level=VerificationLevel.STATIC_ANALYSIS,
+                ),
+                ControlGate(
+                    gate_id="gate-p3-waf",
+                    stage=KillChainStage.WAF_BYPASS,
+                    layer=ControlLayer.WAF,
+                    description="WAF bypass check",
+                    verdict=GateVerdict.UNKNOWN,
+                    verification_level=VerificationLevel.STATIC_ANALYSIS,
+                ),
+            ],
+        )
+        return graph, chain
+
+    def test_cookie_and_jwt_login_flow_with_literal_redaction(self) -> None:
+        provider = build_auth_session_provider(
+            options={
+                "auth": {
+                    "path": "/api/v1/auth/signin",
+                    "json_body": {
+                        "username": "${PILOT_USER}",
+                        "password": "${PILOT_PASS}",
+                    },
+                    "extract_cookies": True,
+                    "cookie_names": ["memos.access-token"],
+                    "extract_json_token_path": "data.token",
+                }
+            },
+            secrets={"PILOT_USER": "pilot_user", "PILOT_PASS": "Sup3rS3cretPass!"},
+            base_url=self.base_url,
+        )
+        self.assertIsNotNone(provider)
+        assert provider is not None
+
+        graph, chain = self._build_chain()
+        profile = LiveProbeProfile(
+            profile_id="auth-pilot",
+            waf_base_url=self.base_url,
+            direct_base_url=self.base_url,
+            probes=(
+                LiveProbe(
+                    probe_id="probe-auth",
+                    vuln_type="ssrf",
+                    entry_point="/api/v1/protected",
+                    method="GET",
+                    sink={"type": "body_regex", "value": "AUTH-SINK-TRIGGERED"},
+                    control=BenignControlSpec(
+                        method="GET",
+                        entry_point="/api/v1/protected",
+                        expected_status=(200,),
+                    ),
+                ),
+            ),
+        )
+        sandbox = LiveHttpSandbox(
+            graph,
+            profile=profile,
+            auth_provider=provider,
+        )
+        result = sandbox.replay_chain(chain)
+        self.assertTrue(result.sink_triggered)
+        self.assertFalse(result.waf_blocked)
+        self.assertEqual(self.state.login_count, 1)
+
+        # Ensure neither password nor acquired cookie/JWT leaks into any evidence.
+        all_text = " ".join(
+            f"{ev.summary} {ev.location} {ev.raw_ref}" for ev in result.evidences
+        )
+        self.assertNotIn("Sup3rS3cretPass!", all_text)
+        self.assertNotIn(self.state.active_cookie, all_text)
+        self.assertNotIn(self.state.active_jwt, all_text)
+
+        # Benign control reuses cached session without re-logging in.
+        ctrl_ok, _ = sandbox.verify_benign_control(chain)
+        self.assertTrue(ctrl_ok)
+        self.assertEqual(self.state.login_count, 1)
+
+    def test_401_auto_refresh_retries_once_and_succeeds(self) -> None:
+        self.state.expire_first_token = True
+        provider = AuthSessionProvider(
+            profiles={
+                "default": AuthProfileConfig(
+                    profile_id="default",
+                    login=AuthLoginSpec(
+                        path="/api/v1/auth/signin",
+                        json_body={
+                            "username": "pilot_user",
+                            "password": "Sup3rS3cretPass!",
+                        },
+                        extract_cookies=True,
+                        extract_json_token_path="data.token",
+                    ),
+                    max_refreshes=1,
+                )
+            },
+            base_url=self.base_url,
+        )
+        graph, chain = self._build_chain()
+        profile = LiveProbeProfile(
+            profile_id="refresh-test",
+            waf_base_url=self.base_url,
+            direct_base_url=self.base_url,
+            probes=(
+                LiveProbe(
+                    probe_id="probe-refresh",
+                    vuln_type="ssrf",
+                    entry_point="/api/v1/protected",
+                    method="GET",
+                    sink={"type": "body_regex", "value": "AUTH-SINK-TRIGGERED"},
+                ),
+            ),
+        )
+        sandbox = LiveHttpSandbox(graph, profile=profile, auth_provider=provider)
+        result = sandbox.replay_chain(chain)
+        self.assertTrue(result.sink_triggered)
+        self.assertEqual(self.state.login_count, 2)
+        self.assertFalse(provider.can_refresh())
+
+    def test_csrf_preflight_and_multi_role_profiles(self) -> None:
+        provider = build_auth_session_provider(
+            options={
+                "auth_profiles": {
+                    "user": {
+                        "login": {
+                            "path": "/api/v1/auth/signin",
+                            "csrf_preflight_path": "/csrf",
+                            "csrf_cookie_name": "csrf_cookie",
+                            "csrf_header": "X-CSRF-Token",
+                            "json_body": {
+                                "username": "${U_USER}",
+                                "password": "${U_PASS}",
+                                "require_csrf": True,
+                            },
+                            "extract_json_token_path": "data.token",
+                        }
+                    },
+                    "admin": {
+                        "login": {
+                            "path": "/api/v1/auth/signin",
+                            "json_body": {
+                                "username": "${A_USER}",
+                                "password": "${A_PASS}",
+                            },
+                            "extract_cookies": False,
+                            "extract_json_token_path": "data.token",
+                        }
+                    },
+                }
+            },
+            secrets={
+                "U_USER": "pilot_user",
+                "U_PASS": "Sup3rS3cretPass!",
+                "A_USER": "pilot_admin",
+                "A_PASS": "Adm1nS3cretPass!",
+            },
+            base_url=self.base_url,
+        )
+        assert provider is not None
+        user_hdrs = provider.get_headers("user")
+        self.assertIn("Authorization", user_hdrs)
+        self.assertEqual(user_hdrs.get("X-CSRF-Token"), self.state.csrf_token)
+
+        admin_hdrs = provider.get_headers("admin")
+        self.assertEqual(admin_hdrs.get("Authorization"), f"Bearer {self.state.admin_jwt}")
+
+        # Explicit anonymous profile returns no auth headers.
+        self.assertEqual(provider.get_headers("anonymous"), {})
+
+    def test_unresolved_secret_placeholder_raises_value_error(self) -> None:
+        with self.assertRaises(ValueError):
+            build_auth_session_provider(
+                options={
+                    "auth": {
+                        "path": "/api/v1/auth/signin",
+                        "json_body": {"password": "${MISSING_SECRET_VAR}"},
+                    }
+                },
+                secrets={},
+                base_url=self.base_url,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

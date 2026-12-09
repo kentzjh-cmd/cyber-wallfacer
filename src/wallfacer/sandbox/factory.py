@@ -8,6 +8,7 @@ from pathlib import Path
 from wallfacer.collectors.live.wazuh import WazuhIndexerClient
 from wallfacer.graph import GraphStore
 from wallfacer.models import ControlLayer, WorkspaceConfig
+from wallfacer.sandbox.auth_session import build_auth_session_provider
 from wallfacer.sandbox.edr_plane import EdrObserver
 from wallfacer.sandbox.live import (
     DEFAULT_BLOCKED_STATUS,
@@ -256,6 +257,16 @@ def build_workspace_sandbox(
             )
         edr_observer = _build_edr_observer(workspace, options, allow_remote=allow_remote)
         auth_headers = _resolve_auth_headers(workspace, options)
+        verify_tls = _coerce_bool(options.get("verify_tls"), default=True)
+        auth_provider = build_auth_session_provider(
+            options,
+            _resolve_secret_environment(workspace),
+            base_url=profile.direct_base_url or profile.waf_base_url,
+            allow_remote=allow_remote,
+            verify_tls=verify_tls,
+            timeout=profile.timeout,
+            fallback_static_headers=auth_headers,
+        )
         return LiveHttpSandbox(
             store,
             project_id=workspace.project_id,
@@ -265,6 +276,8 @@ def build_workspace_sandbox(
             max_synthesized_probes=max_synthesized_probes,
             edr_observer=edr_observer,
             auth_headers=auth_headers,
+            auth_provider=auth_provider,
+            verify_tls=verify_tls,
             secret_values=profile.secret_values,
         )
 

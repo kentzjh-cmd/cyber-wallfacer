@@ -197,6 +197,7 @@ class BenignControlSpec:
     headers: dict[str, str] = field(default_factory=dict)
     body: str | None = None
     expected_status: tuple[int, ...] = (200,)
+    auth_profile: str = ""
 
 
 @dataclass(frozen=True)
@@ -217,6 +218,7 @@ class LiveProbe:
     description: str = ""
     wildcard: bool = False
     control: BenignControlSpec | None = None
+    auth_profile: str = ""
 
     @property
     def is_wildcard(self) -> bool:
@@ -265,6 +267,7 @@ class LiveProbe:
             description=self.description,
             wildcard=self.wildcard,
             control=self.control,
+            auth_profile=self.auth_profile,
         )
 
 
@@ -308,6 +311,7 @@ class LiveProbeProfile:
                 description=p.description,
                 wildcard=p.wildcard,
                 control=p.control,
+                auth_profile=p.auth_profile,
             )
             for p in self.probes
         )
@@ -534,6 +538,7 @@ def load_probe_profile(
                 headers=ctrl_headers,
                 body=ctrl_body,
                 expected_status=exp_status,
+                auth_profile=str(control_raw.get("auth_profile") or "").strip(),
             )
         probes.append(
             LiveProbe(
@@ -553,6 +558,7 @@ def load_probe_profile(
                 description=str(item.get("description") or ""),
                 wildcard=bool(item.get("wildcard", False)),
                 control=control_spec,
+                auth_profile=str(item.get("auth_profile") or "").strip(),
             )
         )
     secret_values = tuple(
@@ -774,6 +780,12 @@ class _SecretRedactor(RegexRedactor):
         self._literals: tuple[str, ...] = tuple(
             dict.fromkeys(str(value) for value in secret_values if str(value))
         )
+
+    def add_secrets(self, secret_values: Sequence[str]) -> None:
+        """Append additional literal secret values (e.g. dynamically acquired tokens)."""
+        additions = [str(v) for v in secret_values if str(v)]
+        if additions:
+            self._literals = tuple(dict.fromkeys((*self._literals, *additions)))
 
     def redact_text(self, text: str) -> str:
         """Mask the known credential patterns and every literal secret value."""

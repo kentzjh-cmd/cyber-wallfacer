@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import re
+import ssl
 import threading
 import urllib.error
 import urllib.parse
@@ -102,6 +103,7 @@ from wallfacer.sandbox.waf_criteria import (
 )
 
 if TYPE_CHECKING:
+    from wallfacer.sandbox.auth_session import AuthSessionProvider
     from wallfacer.sandbox.edr_plane import EdrAlertObservation, EdrObserver
 
 
@@ -137,6 +139,8 @@ class LiveHttpSandbox:
         context_compiler: _ContextCompilerProtocol | None = None,
         edr_observer: EdrObserver | None = None,
         auth_headers: dict[str, str] | None = None,
+        auth_provider: AuthSessionProvider | None = None,
+        verify_tls: bool = True,
         secret_values: Sequence[str] | None = None,
     ) -> None:
         self._store = store
@@ -173,10 +177,18 @@ class LiveHttpSandbox:
         self._auth_headers: dict[str, str] = {
             str(k).strip(): str(v) for k, v in (auth_headers or {}).items() if str(k).strip()
         }
+        self._auth_provider = auth_provider
+        self._verify_tls = bool(verify_tls)
         self._lock = threading.RLock()
         self._synthesized_probes_executed = 0
+        provider_secrets = auth_provider.secret_values() if auth_provider is not None else ()
         effective_secrets = tuple(
-            secret_values or (profile.secret_values if profile is not None else ())
+            dict.fromkeys(
+                (
+                    *(secret_values or (profile.secret_values if profile is not None else ())),
+                    *provider_secrets,
+                )
+            )
         )
         self._redactor = _SecretRedactor(effective_secrets)
 
@@ -559,10 +571,16 @@ class LiveHttpSandbox:
         if host_header:
             request.add_header("Host", host_header)
         try:
-            opener = urllib.request.build_opener(
+            handlers: list[urllib.request.BaseHandler] = [
                 urllib.request.ProxyHandler({}),
                 _NoRedirectHandler(),
-            )
+            ]
+            if not self._verify_tls:
+                ctx = ssl.create_default_context()
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                handlers.append(urllib.request.HTTPSHandler(context=ctx))
+            opener = urllib.request.build_opener(*handlers)
             with opener.open(request, timeout=timeout) as response:  # noqa: S310
                 payload = response.read().decode("utf-8", "replace")
                 return ProbeResponse(
@@ -678,6 +696,25 @@ class LiveHttpSandbox:
         normalized = (f"event:{event_id}",) if event_id else ()
         return event_id, normalized
 
+    def _resolve_request_headers(
+        self,
+        probe_headers: dict[str, str],
+        auth_profile: str = "",
+        *,
+        force_refresh: bool = False,
+    ) -> dict[str, str]:
+        """Merge static auth headers, dynamic session headers, and probe headers."""
+        if self._auth_provider is not None:
+            session_headers = self._auth_provider.get_headers(
+                auth_profile or None,
+                force_refresh=force_refresh,
+            )
+            self._redactor.add_secrets(self._auth_provider.secret_values())
+            if auth_profile.strip().lower() in {"anonymous", "none", "unauthenticated"}:
+                return dict(probe_headers)
+            return {**self._auth_headers, **session_headers, **probe_headers}
+        return {**self._auth_headers, **probe_headers}
+
     # -- probe execution -------------------------------------------------------
     def _execute(self, probe: LiveProbe) -> dict[str, Any]:
         """Run one probe against the WAF entry and the direct target."""
@@ -685,7 +722,7 @@ class LiveHttpSandbox:
         if profile is None:
             raise RuntimeError("LiveHttpSandbox requires a probe profile")
 
-        effective_headers = {**self._auth_headers, **probe.headers}
+        effective_headers = self._resolve_request_headers(probe.headers, probe.auth_profile)
         waf_response = self._request(
             probe.method,
             profile.waf_base_url,
@@ -705,6 +742,35 @@ class LiveHttpSandbox:
             probe.body,
             timeout=profile.timeout,
         )
+        if (
+            self._auth_provider is not None
+            and (direct_response.status == 401 or waf_response.status == 401)
+            and self._auth_provider.can_refresh(probe.auth_profile or None)
+        ):
+            refreshed_headers = self._resolve_request_headers(
+                probe.headers,
+                probe.auth_profile,
+                force_refresh=True,
+            )
+            waf_response = self._request(
+                probe.method,
+                profile.waf_base_url,
+                probe.entry_point,
+                probe.params,
+                refreshed_headers,
+                probe.body,
+                host_header=profile.waf_host_header,
+                timeout=profile.timeout,
+            )
+            direct_response = self._request(
+                probe.method,
+                profile.direct_base_url,
+                probe.entry_point,
+                probe.params,
+                refreshed_headers,
+                probe.body,
+                timeout=profile.timeout,
+            )
 
         transport_errors: list[str] = []
         waf_url_redacted = _redact_url(waf_response.url, self._redactor)
@@ -1479,7 +1545,8 @@ class LiveHttpSandbox:
         ctrl = executed_probe.control
         method = ctrl.method or executed_probe.method
         entry_point = ctrl.entry_point or executed_probe.entry_point
-        headers = {**self._auth_headers, **ctrl.headers}
+        ctrl_auth_profile = ctrl.auth_profile or executed_probe.auth_profile
+        headers = self._resolve_request_headers(ctrl.headers, ctrl_auth_profile)
         resp = self._request(
             method,
             profile.waf_base_url,
@@ -1490,6 +1557,26 @@ class LiveHttpSandbox:
             host_header=profile.waf_host_header,
             timeout=profile.timeout,
         )
+        if (
+            self._auth_provider is not None
+            and resp.status == 401
+            and self._auth_provider.can_refresh(ctrl_auth_profile or None)
+        ):
+            refreshed = self._resolve_request_headers(
+                ctrl.headers,
+                ctrl_auth_profile,
+                force_refresh=True,
+            )
+            resp = self._request(
+                method,
+                profile.waf_base_url,
+                entry_point,
+                ctrl.params,
+                refreshed,
+                ctrl.body,
+                host_header=profile.waf_host_header,
+                timeout=profile.timeout,
+            )
         if not resp.ok:
             reason = self._redactor.redact_text(resp.error or f"status={resp.status}")
             ev = Evidence(

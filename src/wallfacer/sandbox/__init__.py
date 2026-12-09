@@ -33,6 +33,12 @@ class VerificationSandbox(Protocol):
         ...
 
 
+from wallfacer.sandbox.auth_session import (  # noqa: E402
+    AuthLoginSpec,
+    AuthProfileConfig,
+    AuthSessionProvider,
+    build_auth_session_provider,
+)
 from wallfacer.sandbox.edr_plane import (  # noqa: E402
     EdrAlertObservation,
     EdrAlertRecord,
@@ -72,6 +78,9 @@ from wallfacer.sandbox.twin import (  # noqa: E402
 )
 
 __all__ = [
+    "AuthLoginSpec",
+    "AuthProfileConfig",
+    "AuthSessionProvider",
     "CompiledWafRule",
     "EdrAlertObservation",
     "EdrAlertRecord",
@@ -95,6 +104,7 @@ __all__ = [
     "TwinSinkSpec",
     "VerificationSandbox",
     "WafRuleShim",
+    "build_auth_session_provider",
     "build_workspace_sandbox",
     "contract_from_probe_profile",
     "generate_sandbox_compose",
