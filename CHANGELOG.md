@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Documentation
+- **Historical measurement tables are now labelled as historical**: a sweep of the whole
+  document set for stale baselines found that `docs/ITERATION_PLAN.md` section 1.1
+  still called its second column *Current baseline* (`50b7048`), which contradicts the
+  live baseline declared in the same document's header (`a9c3767`, v0.5.0). The column
+  is now labelled *Sprint 2 convergence* and the table carries a note stating that it is
+  a frozen Sprint 1 -> Sprint 2 convergence record, pointing at section 1.3 and
+  `docs/TECHDEBT.md` for the live figures. Every other baseline SHA, unit-test count
+  and coverage percentage in the document set was checked and already carried an
+  explicit historical anchor (a named commit, PR number, or date).
+- **`docs/TECHDEBT.md` section 1 now states its selection rule**: the heading said
+  *Complexity Hotspots (CC >= 15)* while the table lists 20 of the 76 functions with
+  CC >= 15, which read as if the table were exhaustive. The heading now says *the 20
+  highest of the 76 functions with CC >= 15*, and a note records that six functions
+  share the score 26, so a re-measurement may swap the entries at the cut-off. All 20
+  rows were re-verified against `radon cc src/wallfacer -s -j` by function identity
+  (location, name, complexity, and line count): 0 mismatches, and the 13 module line
+  counts, the total of 40 281 lines, and the "76 functions with CC >= 15" figure all
+  reproduce exactly on `main`.
 - **Documentation set realigned with the shipped code (`v0.5.0` / `a9c3767`)**: every
   canonical document was reviewed against the actual implementation, the measured
   baselines, and the live repository state. The corrected items include:

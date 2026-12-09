@@ -19,7 +19,7 @@
 > that decision introduced new functions, so the register is larger than the
 > original 10-entry snapshot.
 
-## 1. Complexity Hotspots (CC >= 15)
+## 1. Complexity Hotspots (the 20 highest of the 76 functions with CC >= 15)
 
 | Location | Function | Cyclomatic complexity | Lines |
 | --- | --- | --- | --- |
@@ -45,6 +45,12 @@
 | `sandbox/probe_profile.py:701` | `evaluate_sink` | 26 | 61 |
 
 **Total functions with CC >= 15:** 76 across `src/wallfacer/`.
+
+> The table above lists the 20 highest-complexity functions of those 76. Several
+> functions share the same complexity score (six of them score 26), so a
+> re-measurement may swap the entries at the cut-off without invalidating the
+> table: every row's location, function name, complexity value, and line count is
+> a direct `radon` measurement.
 
 ## 2. Largest Modules by Line Count
 
