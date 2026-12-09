@@ -16,6 +16,7 @@ arch-guard:
 
 docs-guard:
 	PYTHONPATH=src python3 -m unittest tests/test_documentation_language.py -v
+	PYTHONPATH=src python3 -m unittest tests/test_documentation_mirror_parity.py -v
 
 test:
 	PYTHONPATH=src python3 -m unittest discover -s tests -q

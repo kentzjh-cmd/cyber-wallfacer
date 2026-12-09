@@ -1,12 +1,16 @@
-"""Documentation language and link-integrity guard tests.
+"""Documentation language, mirror, and link-integrity guard tests.
 
-The project maintains its documentation set in **English**. These tests make that
-invariant mechanical instead of reviewer discipline:
+The project maintains its documentation set in **English**, and maintains a
+**parallel Chinese mirror** of that set under "docs/zh/". These tests make the
+invariants mechanical instead of reviewer discipline:
 
-1. Every canonical (English-primary) document contains no CJK characters.
-2. The frozen Chinese archive under "docs/zh/" does contain CJK characters, so the
-   archive cannot be silently emptied.
-3. Every relative link in the documentation set resolves to an existing file.
+1. Every canonical (English) document contains no untranslated CJK text.
+2. Every canonical document that is meant to be mirrored has a Chinese
+   counterpart under "docs/zh/", and every file in "docs/zh/" is either such a
+   counterpart or the archive index.
+3. Every Chinese mirror actually contains Chinese text, so a mirror cannot be
+   silently emptied or replaced with a copy of the English.
+4. Every relative link in the documentation set (either language) resolves.
 
 A small set of proper nouns is allowed to keep their Chinese form, because they
 are the project's own name and cannot be translated without losing meaning.
@@ -37,16 +41,34 @@ _ENGLISH_DOCUMENTS = (
     "docs/RETROSPECTIVE.md",
     "docs/SANDBOX_PLAN.md",
     "docs/SEARXNG_LAB_REPORT.md",
-    "docs/TABLETOP_SIMULATION.md",
     "docs/TASKS.md",
+    "docs/TABLETOP_SIMULATION.md",
+    "docs/TECHDEBT.md",
     "dev/README.md",
     "examples/juice-shop-lab/README.md",
     "examples/searxng-lab/README.md",
     "skills/wallfacer/SKILL.md",
 )
 
-# The frozen Chinese archive. It mirrors the English document set one level down.
-_CHINESE_ARCHIVE_DIR = "docs/zh"
+# The Chinese mirror directory. It mirrors the English set one level down.
+_CHINESE_MIRROR_DIR = "docs/zh"
+
+# Canonical documents that are intentionally NOT mirrored into the Chinese set:
+# the project-governance files stay English-only, and the agent skill is read
+# by external Coding Agents that expect the English playbook.
+_UNMIRRORED_ENGLISH = frozenset(
+    {
+        "AGENTS.md",
+        "CONTRIBUTING.md",
+        "SECURITY.md",
+        "CHANGELOG.md",
+        "skills/wallfacer/SKILL.md",
+    }
+)
+
+# The archive index is the only file in the mirror directory that has no English
+# counterpart of its own.
+_MIRROR_INDEX = "docs/zh/INDEX.md"
 
 # Proper nouns that legitimately keep their Chinese form: the project's own name
 # and the Chinese product names of the third-party controls it integrates.
@@ -66,7 +88,7 @@ _REF_DEF_RE = re.compile(r"^\s*\[[^\]]+\]:[ \t]*(\S+)", re.MULTILINE)
 
 _TICK = chr(96)
 _FENCE_RE = re.compile(
-    r"(" + _TICK * 3 + r".*?" + _TICK * 3 + r"|~~~.*?~~~)",
+    "(" + _TICK * 3 + ".*?" + _TICK * 3 + "|~~~.*?~~~)",
     re.DOTALL,
 )
 
@@ -94,6 +116,26 @@ def _local_link_targets(text: str) -> list[str]:
     return [target for target in targets if not target.startswith(("http", "mailto:", "#"))]
 
 
+def _mirror_path(relative: str) -> str:
+    """Return the Chinese mirror path for the English document *relative*.
+
+    The mirror flattens the "docs/" segment, so "docs/ARCHITECTURE.md" becomes
+    "docs/zh/ARCHITECTURE.md" while "dev/README.md" becomes "docs/zh/dev/README.md".
+    """
+    if relative.startswith("docs/"):
+        relative = relative[len("docs/") :]
+    return str(Path(_CHINESE_MIRROR_DIR) / relative)
+
+
+def _expected_mirror_paths() -> set[str]:
+    """Return the Chinese mirror paths that must exist, derived from the English set."""
+    return {
+        _mirror_path(relative)
+        for relative in _ENGLISH_DOCUMENTS
+        if relative not in _UNMIRRORED_ENGLISH
+    }
+
+
 class DocumentationLanguageTests(unittest.TestCase):
     def test_english_documents_exist(self) -> None:
         for relative in _ENGLISH_DOCUMENTS:
@@ -119,58 +161,61 @@ class DocumentationLanguageTests(unittest.TestCase):
                     "translate the prose or move the document to docs/zh/.",
                 )
 
-    def test_chinese_archive_is_populated(self) -> None:
-        archive = _REPO_ROOT / _CHINESE_ARCHIVE_DIR
-        self.assertTrue(archive.is_dir(), f"Missing Chinese archive: {_CHINESE_ARCHIVE_DIR}")
-        archive_files = sorted(path for path in archive.rglob("*.md"))
+    def test_chinese_mirror_is_populated(self) -> None:
+        mirror = _REPO_ROOT / _CHINESE_MIRROR_DIR
+        self.assertTrue(mirror.is_dir(), f"Missing Chinese mirror: {_CHINESE_MIRROR_DIR}")
+        archive_files = sorted(path for path in mirror.rglob("*.md"))
         self.assertTrue(
             archive_files,
-            f"The Chinese archive {_CHINESE_ARCHIVE_DIR}/ must keep the original "
-            "Chinese documents as a frozen archive.",
+            f"The Chinese mirror {_CHINESE_MIRROR_DIR}/ must keep the translated documents.",
         )
         for path in archive_files:
             with self.subTest(document=str(path.relative_to(_REPO_ROOT))):
                 text = path.read_text(encoding="utf-8")
                 self.assertTrue(
                     _CJK_RUN_RE.search(text),
-                    f"{path.relative_to(_REPO_ROOT)} is in the Chinese archive but "
-                    "contains no CJK characters; the archive must preserve the "
-                    "original Chinese text.",
+                    f"{path.relative_to(_REPO_ROOT)} is in the Chinese mirror but "
+                    "contains no CJK characters; every mirrored document must "
+                    "actually be translated.",
                 )
 
-    def test_chinese_archive_mirrors_the_english_set(self) -> None:
-        expected = {
-            "docs/zh/INDEX.md",
-            "docs/zh/README.md",
-            "docs/zh/ARCHITECTURE.md",
-            "docs/zh/PRD.md",
-            "docs/zh/TASKS.md",
-            "docs/zh/ITERATION_PLAN.md",
-            "docs/zh/INPUT_SPEC.md",
-            "docs/zh/SANDBOX_PLAN.md",
-            "docs/zh/RETROSPECTIVE.md",
-            "docs/zh/LAB_ENV_REPRODUCTION.md",
-            "docs/zh/SEARXNG_LAB_REPORT.md",
-            "docs/zh/TABLETOP_SIMULATION.md",
-            "docs/zh/dev/README.md",
-            "docs/zh/examples/juice-shop-lab/README.md",
-            "docs/zh/examples/searxng-lab/README.md",
-        }
+    def test_chinese_mirror_covers_the_english_set(self) -> None:
+        expected = _expected_mirror_paths() | {_MIRROR_INDEX}
         actual = {
             str(path.relative_to(_REPO_ROOT))
-            for path in (_REPO_ROOT / _CHINESE_ARCHIVE_DIR).rglob("*.md")
+            for path in (_REPO_ROOT / _CHINESE_MIRROR_DIR).rglob("*.md")
         }
         self.assertEqual(
             actual,
             expected,
-            "The Chinese archive must mirror the English document set exactly.",
+            "The Chinese mirror must cover the English document set exactly. "
+            "Missing: " + ", ".join(sorted(expected - actual)) + "; "
+            "unexpected: " + ", ".join(sorted(actual - expected)),
         )
+
+    def test_every_mirror_has_an_english_counterpart(self) -> None:
+        for relative in sorted(_expected_mirror_paths()):
+            with self.subTest(mirror=relative):
+                mirrored = relative[len(_CHINESE_MIRROR_DIR) + 1 :]
+                english = f"docs/{mirrored}" if mirrored.count("/") == 0 else mirrored
+                english = next(
+                    (
+                        candidate
+                        for candidate in _ENGLISH_DOCUMENTS
+                        if _mirror_path(candidate) == relative
+                    ),
+                    "",
+                )
+                self.assertTrue(
+                    english and (_REPO_ROOT / english).is_file(),
+                    f"Mirror {relative} has no English source document.",
+                )
 
 
 class DocumentationLinkTests(unittest.TestCase):
     def test_relative_links_resolve(self) -> None:
         documents = [_REPO_ROOT / relative for relative in _ENGLISH_DOCUMENTS]
-        documents += sorted((_REPO_ROOT / _CHINESE_ARCHIVE_DIR).rglob("*.md"))
+        documents += sorted((_REPO_ROOT / _CHINESE_MIRROR_DIR).rglob("*.md"))
         for path in documents:
             if not path.is_file():
                 continue
