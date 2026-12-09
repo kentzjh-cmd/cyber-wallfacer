@@ -35,6 +35,12 @@ CLI_COMMANDS: tuple[CommandSpec, ...] = (
         "Build and operate the templated sandbox verification environment",
         ("init", "render", "build", "up", "down", "status", "destroy"),
     ),
+    CommandSpec("gaps", "Emit structured blue-team visibility, verification, and closure gaps"),
+    CommandSpec(
+        "discover",
+        "Auto-discover workspace sources (dry-run preview by default; pass --write to persist)",
+    ),
+    CommandSpec("mcp", "Run zero-dependency stdio JSON-RPC 2.0 MCP server for external Coding Agents"),
     CommandSpec("serve", "Launch the local localhost Web workbench for project workspaces"),
 )
 
