@@ -170,8 +170,8 @@ sources:
     - `sink_name`：可选，节点展示名（如 `"cursor.execute"`）
     - `service`：可选，所属服务名（缺省回退 `source.options.service`）
 - **受控漏洞词表（`VulnType`，必须保持精确拼写）**：
-  - 全部 11 个枚举值：`SQLi`、`CMD_INJECTION`、`PATH_TRAVERSAL`、`CODE_EXEC`、`SSRF`、`XSS`、`SSTI`、`XXE`、`DESERIALIZATION`、`OPEN_REDIRECT`、`UNKNOWN`。
-  - 分类优先级：**CWE ID（`CWE-89→SQLi`、`CWE-78→CMD_INJECTION`、`CWE-22/73→PATH_TRAVERSAL`、`CWE-95→CODE_EXEC`、`CWE-502→DESERIALIZATION`、`CWE-601→OPEN_REDIRECT`、`CWE-611→XXE`、`CWE-918→SSRF`、`CWE-1336→SSTI`、`CWE-79→XSS`） > `properties.vuln_type` 别名 > `ruleId`/`message` 整词启发式**；原始字符串始终保留在 `vuln_type_raw`。
+  - 全部 13 个枚举值：`SQLi`、`CMD_INJECTION`、`PATH_TRAVERSAL`、`CODE_EXEC`、`SSRF`、`XSS`、`SSTI`、`XXE`、`DESERIALIZATION`、`OPEN_REDIRECT`、`IDOR`、`AUTH_BYPASS`、`UNKNOWN`。
+  - 分类优先级：**CWE ID（`CWE-89→SQLi`、`CWE-78→CMD_INJECTION`、`CWE-22/73→PATH_TRAVERSAL`、`CWE-95→CODE_EXEC`、`CWE-284/639/862/863→IDOR`、`CWE-287/306→AUTH_BYPASS`、`CWE-502→DESERIALIZATION`、`CWE-601→OPEN_REDIRECT`、`CWE-611→XXE`、`CWE-918→SSRF`、`CWE-1336→SSTI`、`CWE-79→XSS`） > `properties.vuln_type` 别名 > `ruleId`/`message` 整词启发式**；原始字符串始终保留在 `vuln_type_raw`。
 - **逆推引擎消费的关键门控属性**：
   - `CODE_SINK.attributes.false_positive`（`bool`）或 `suppressed`（`bool`）或 `stale_snapshot`（`bool`）：为 `True` 时该 Sink 不进入攻击链逆推。
   - `AUTH_MIDDLEWARE.attributes.enforced`（默认 `True`）：连在 `CODE_ENDPOINT -[GUARDED_BY_AUTH]-> AUTH_MIDDLEWARE` 上且为 `True` 时，`gate-p3-auth = blocked`。

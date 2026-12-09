@@ -216,6 +216,20 @@ def _build_code_patch(
             f"{comment_prefix} {loc_label}\n"
             "// Escape HTML/script context before template interpolation and enforce CSP"
         )
+    if vuln_type == VulnType.IDOR.value:
+        return (
+            f"{comment_prefix} {loc_label} (entry={entry_point})\n"
+            f"{comment_prefix} Enforce object ownership / role authorization before returning or mutating '{param}':\n"
+            "if resource.owner_id != current_user.id and not current_user.is_admin:\n"
+            "    return Forbidden(403)"
+        )
+    if vuln_type == VulnType.AUTH_BYPASS.value:
+        return (
+            f"{comment_prefix} {loc_label} (entry={entry_point})\n"
+            f"{comment_prefix} Enforce authentication middleware on this route and reject anonymous requests:\n"
+            "if current_user is None:\n"
+            "    return Unauthorized(401)"
+        )
     return (
         "@require_auth\n"
         f"# Replace unsafe sink usage at {loc_label} (entry={entry_point}) with validated binding"
@@ -241,12 +255,41 @@ class MinimalCostClosurePlanner:
         )
         ctx_info = _extract_chain_context(chain, store, context)
         by_key: dict[tuple[str, KillChainStage | None], RemediationOption] = {}
+        is_access_control_vuln = vuln_type in (VulnType.IDOR.value, VulnType.AUTH_BYPASS.value)
 
         for gate in chain.ordered_gates():
             if gate.verdict not in (GateVerdict.BYPASSED, GateVerdict.PARTIAL, GateVerdict.UNKNOWN):
                 continue
 
             if gate.stage == KillChainStage.WAF_BYPASS:
+                if is_access_control_vuln:
+                    # WAF regex signatures cannot distinguish authenticated owner A vs non-owner B.
+                    # Emit a code-level authorization patch instead of an ineffective virtual patch.
+                    code_patch = _build_code_patch(
+                        chain=chain,
+                        entry_point=entry_point,
+                        vuln_type=vuln_type,
+                        ctx_info=ctx_info,
+                    )
+                    target_label = (
+                        f"{ctx_info['file']}:{ctx_info['line']}"
+                        if ctx_info["file"] and ctx_info["line"]
+                        else entry_point
+                    )
+                    opt = RemediationOption(
+                        layer=ControlLayer.CODE,
+                        title=(
+                            f"Enforce object ownership / authorization check for {vuln_type} "
+                            f"at {target_label}"
+                        ),
+                        action_type="code_patch",
+                        estimated_cost="low",
+                        patch_preview=code_patch,
+                        target_stage=KillChainStage.INITIAL_ACCESS,
+                        time_to_apply="hours",
+                    )
+                    by_key.setdefault((opt.action_type, opt.target_stage), opt)
+                    continue
                 if gate.node_id is not None:
                     patch = _build_waf_patch(
                         entry_point=entry_point,
@@ -372,9 +415,13 @@ class MinimalCostClosurePlanner:
                 )
                 opt = RemediationOption(
                     layer=ControlLayer.CODE,
-                    title=f"Patch {vuln_type} sink and validate input at {target_label}",
+                    title=(
+                        f"Enforce object ownership / authorization check for {vuln_type} at {target_label}"
+                        if is_access_control_vuln
+                        else f"Patch {vuln_type} sink and validate input at {target_label}"
+                    ),
                     action_type="code_patch",
-                    estimated_cost="medium",
+                    estimated_cost="low" if is_access_control_vuln else "medium",
                     patch_preview=code_patch,
                     target_stage=KillChainStage.INITIAL_ACCESS,
                     time_to_apply="hours",

@@ -170,8 +170,8 @@ sources:
     - `sink_name`: optional, node display name (e.g. `"cursor.execute"`)
     - `service`: optional, owning service name (defaults to `source.options.service`)
 - **Controlled vulnerability vocabulary (`VulnType`, the exact spelling must be preserved)**:
-  - All 11 enum values: `SQLi`, `CMD_INJECTION`, `PATH_TRAVERSAL`, `CODE_EXEC`, `SSRF`, `XSS`, `SSTI`, `XXE`, `DESERIALIZATION`, `OPEN_REDIRECT`, `UNKNOWN`.
-  - Classification priority: **CWE ID (`CWE-89→SQLi`, `CWE-78→CMD_INJECTION`, `CWE-22/73→PATH_TRAVERSAL`, `CWE-95→CODE_EXEC`, `CWE-502→DESERIALIZATION`, `CWE-601→OPEN_REDIRECT`, `CWE-611→XXE`, `CWE-918→SSRF`, `CWE-1336→SSTI`, `CWE-79→XSS`) > `properties.vuln_type` alias > whole-word heuristic on `ruleId`/`message`**; the original string is always preserved in `vuln_type_raw`.
+  - All 13 enum values: `SQLi`, `CMD_INJECTION`, `PATH_TRAVERSAL`, `CODE_EXEC`, `SSRF`, `XSS`, `SSTI`, `XXE`, `DESERIALIZATION`, `OPEN_REDIRECT`, `IDOR`, `AUTH_BYPASS`, `UNKNOWN`.
+  - Classification priority: **CWE ID (`CWE-89→SQLi`, `CWE-78→CMD_INJECTION`, `CWE-22/73→PATH_TRAVERSAL`, `CWE-95→CODE_EXEC`, `CWE-284/639/862/863→IDOR`, `CWE-287/306→AUTH_BYPASS`, `CWE-502→DESERIALIZATION`, `CWE-601→OPEN_REDIRECT`, `CWE-611→XXE`, `CWE-918→SSRF`, `CWE-1336→SSTI`, `CWE-79→XSS`) > `properties.vuln_type` alias > whole-word heuristic on `ruleId`/`message`**; the original string is always preserved in `vuln_type_raw`.
 - **Key gate attributes consumed by the reverse deduction engine**:
   - `CODE_SINK.attributes.false_positive` (`bool`) or `suppressed` (`bool`) or `stale_snapshot` (`bool`): when `True`, that Sink does not enter attack chain reverse deduction.
   - `AUTH_MIDDLEWARE.attributes.enforced` (default `True`): when it is attached to `CODE_ENDPOINT -[GUARDED_BY_AUTH]-> AUTH_MIDDLEWARE` and is `True`, `gate-p3-auth = blocked`.

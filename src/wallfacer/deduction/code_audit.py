@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -44,7 +45,12 @@ _HIGH_SEVERITY_VULN_TYPES: frozenset[str] = frozenset(
         VulnType.SSRF.value,
         VulnType.DESERIALIZATION.value,
         VulnType.XXE.value,
+        VulnType.IDOR.value,
+        VulnType.AUTH_BYPASS.value,
     }
+)
+_OBJECT_ID_PATH_RE = re.compile(
+    r"(?:/(?::[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}|<[^>]+>))"
 )
 
 _CHANGED_FILE_RISK = 70
@@ -61,7 +67,11 @@ _CODE_AUDIT_SYSTEM_PROMPT = (
     "You are Cyber Wallfacer's blue-team white-box source-code auditor. "
     "Use list_workspace_files, get_file_outline, search_code, find_callers, and read_code_context "
     "to trace prioritized entrypoints across functions and files into dangerous sinks "
-    "(SQLi, SSRF, CMD_INJECTION, PATH_TRAVERSAL, CODE_EXEC, SSTI). "
+    "(SQLi, SSRF, CMD_INJECTION, PATH_TRAVERSAL, CODE_EXEC, SSTI, IDOR, AUTH_BYPASS). "
+    "For endpoints with object IDs (e.g. /:id, /{id}) or auth middleware, specifically verify "
+    "whether the handler enforces resource ownership (owner_id == current_user) or role/admin "
+    "checks (record as IDOR when missing) and whether sensitive routes omit or short-circuit "
+    "authentication (record as AUTH_BYPASS). "
     "Write-back contract: read_code_context is the ONLY way to unlock a write. A search_code hit "
     "does NOT count as having read those lines. Before record_code_finding or "
     "review_ast_finding you MUST read the exact lines you are about to cite, and pass "
@@ -526,6 +536,18 @@ class CodeAuditAgent:
 
         edr_silent = (has_runtime or bool(edr_agents) or bool(edr_policies)) and not has_blocking_edr
 
+        route_path = str(ep.attributes.get("path") or ep.name or "")
+        path_params = ep.attributes.get("path_params")
+        object_id_candidate = bool(
+            _OBJECT_ID_PATH_RE.search(route_path)
+            or (isinstance(path_params, (list, tuple)) and bool(path_params))
+        )
+        audit_hints: list[str] = []
+        if object_id_candidate:
+            audit_hints.append(
+                "check_object_ownership_idor" if auth_guards else "check_missing_auth_and_idor"
+            )
+
         risk_score = 0
         if external_exposure:
             risk_score += 40
@@ -539,6 +561,8 @@ class CodeAuditAgent:
             risk_score += 25
         if not known_sink_ids:
             risk_score += 10
+        if object_id_candidate:
+            risk_score += 15
 
         return {
             "node_id": ep.node_id,
@@ -553,6 +577,8 @@ class CodeAuditAgent:
             "external_exposure": external_exposure,
             "reaches_crown_jewel": reaches_crown_jewel,
             "edr_silent": edr_silent,
+            "object_id_candidate": object_id_candidate,
+            "audit_hints": audit_hints,
             "risk_score": risk_score,
         }
 

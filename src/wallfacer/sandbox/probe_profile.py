@@ -219,6 +219,7 @@ class LiveProbe:
     wildcard: bool = False
     control: BenignControlSpec | None = None
     auth_profile: str = ""
+    baseline_auth_profile: str = ""
 
     @property
     def is_wildcard(self) -> bool:
@@ -268,6 +269,7 @@ class LiveProbe:
             wildcard=self.wildcard,
             control=self.control,
             auth_profile=self.auth_profile,
+            baseline_auth_profile=self.baseline_auth_profile,
         )
 
 
@@ -312,6 +314,7 @@ class LiveProbeProfile:
                 wildcard=p.wildcard,
                 control=p.control,
                 auth_profile=p.auth_profile,
+                baseline_auth_profile=p.baseline_auth_profile,
             )
             for p in self.probes
         )
@@ -559,6 +562,7 @@ def load_probe_profile(
                 wildcard=bool(item.get("wildcard", False)),
                 control=control_spec,
                 auth_profile=str(item.get("auth_profile") or "").strip(),
+                baseline_auth_profile=str(item.get("baseline_auth_profile") or "").strip(),
             )
         )
     secret_values = tuple(
