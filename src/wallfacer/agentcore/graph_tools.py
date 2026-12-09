@@ -26,7 +26,7 @@ from wallfacer.models import (
 
 if TYPE_CHECKING:
     from wallfacer.graph import GraphStore
-    from wallfacer.sandbox import VerificationSandbox
+    from wallfacer.sandbox import CveRuntimeVerifier, VerificationSandbox
 
 
 def _edge_relation_name(edge: SecurityEdge) -> str:
@@ -465,6 +465,43 @@ class RecordGateVerdictTool:
         }
 
 
+class VerifyCveRuntimeTool:
+    """Execute non-destructive P1-P3 dynamic runtime verification for a CVE AttackChain."""
+
+    name = "verify_cve_runtime"
+    description = (
+        "Run non-destructive dynamic P1 (EDR shell canary), P2 (UID/CapEff/read-only rootfs), "
+        "and P3 (live installed package version) verification inside the declared sandbox container."
+    )
+    input_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "chain_id": {"type": "string", "description": "Target CVE AttackChain ID"},
+        },
+        "required": ["chain_id"],
+    }
+
+    def __init__(
+        self,
+        store: GraphStore,
+        project_id: str,
+        cve_verifier: CveRuntimeVerifier,
+    ) -> None:
+        self._store = store
+        self._project_id = project_id
+        self._cve_verifier = cve_verifier
+
+    def execute(self, args: dict[str, Any]) -> dict[str, Any]:
+        chain_id = str(args.get("chain_id") or "").strip()
+        if not chain_id:
+            raise ToolInputError("chain_id is required")
+        chain = self._store.get_chain(chain_id, project_id=self._project_id)
+        if chain is None:
+            raise ToolInputError(f"Chain '{chain_id}' not found in project '{self._project_id}'")
+        result = self._cve_verifier.verify_chain(self._store, chain)
+        return result.to_dict()
+
+
 __all__ = [
     "GetBackwardPathsTool",
     "GetBlastRadiusTool",
@@ -472,6 +509,7 @@ __all__ = [
     "QueryGraphTool",
     "RecordGateVerdictTool",
     "ReplayInSandboxTool",
+    "VerifyCveRuntimeTool",
     "_edge_relation_name",
     "_merge_preserving_authoritative_edge",
 ]

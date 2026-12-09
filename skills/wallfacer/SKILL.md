@@ -62,10 +62,11 @@ Whenever `required_env_keys` is non-empty:
 ### Step 6 — Deduction, Verification & Automated Remediation Closure Loop
 Once ready, run the standard blue-team verification and closure loop:
 
-1. **Discover gaps & run pipeline**: Call `wallfacer_list_gaps(workspace=..., sync=true)` and `wallfacer_run_pipeline(workspace=..., verify=true)` to identify reachable chains with bypassed gates.
-2. **Fetch structured remediation context**: Call `wallfacer_get_remediation_brief(workspace=..., chain_id=..., preferred_action="code_patch")` to obtain exact `file:start-end`, parameter carrier, failed gates, ranked remediations, and regression contract.
-3. **Apply minimal fix locally**: Edit the target source code (or virtual patch rule) on a feature branch, run project unit tests, and reload the isolated sandbox target if running a live lab. Never "fix" a route by deleting it or returning unconditional 403/500 responses.
-4. **Verify Proof-of-Closure & open PR**: Call `wallfacer_close_chain(workspace=..., chain_id=..., action_type="code_patch", apply_sandbox=true)`. Only open the remediation PR once `closed == true` (and `control_passed != false`), and paste the returned `closure_proof_markdown` verbatim into the PR description.
+1. **Discover gaps & run pipeline**: Call `wallfacer_list_gaps(workspace=..., sync=true)` and `wallfacer_run_pipeline(workspace=..., verify=true, include_cves=true)` to identify reachable code and system/component CVE chains with bypassed gates.
+2. **Dynamic CVE & APT P1–P3 runtime verification (when a sandbox container is declared)**: Call `wallfacer_verify_cve_runtime(workspace=..., container="<sandbox-container>")` to run non-destructive P1 (EDR shell canary + alert window), P2 (`Uid`/`CapEff`/`NoNewPrivs`/read-only rootfs), and P3 (live installed package version) checks inside the isolated sandbox container.
+3. **Fetch structured remediation context**: Call `wallfacer_get_remediation_brief(workspace=..., chain_id=..., preferred_action="code_patch")` to obtain exact `file:start-end`, parameter carrier, failed gates, ranked remediations (including `dependency_upgrade` / `package_upgrade` / `edr_policy_harden`), and regression contract.
+4. **Apply minimal fix locally**: Edit the target source code (or upgrade the vulnerable dependency / harden container & EDR policy) on a feature branch, run project unit tests, and reload the isolated sandbox target if running a live lab. Never "fix" a route by deleting it or returning unconditional 403/500 responses.
+5. **Verify Proof-of-Closure & open PR**: Call `wallfacer_close_chain(workspace=..., chain_id=..., action_type="code_patch", apply_sandbox=true)` (or `include_cves=true, action_type="dependency_upgrade", container="<sandbox-container>"` for CVE chains). Only open the remediation PR once `closed == true` (and `control_passed != false`), and paste the returned `closure_proof_markdown` verbatim into the PR description.
 
 ---
 
@@ -79,6 +80,7 @@ Once ready, run the standard blue-team verification and closure loop:
 - `wallfacer_list_gaps` — emit `wallfacer.gaps.v1` action queue (respecting `disabled_layers`).
 - `wallfacer_run_pipeline` — sync, align, deduce, and optionally verify chains.
 - `wallfacer_verify_gate` — verify a specific chain/gate in sandbox (`enforce_verdict_evidence` enforced).
+- `wallfacer_verify_cve_runtime` — run non-destructive P1 (EDR shell canary), P2 (UID/CapEff/read-only rootfs), and P3 (live package version) dynamic verification against a declared sandbox container.
 - `wallfacer_get_remediation_brief` — emit a redacted `wallfacer.remediation_brief.v1` package.
 - `wallfacer_close_chain` — verify proof-of-closure in an isolated sandbox and emit PR-ready `closure_proof_markdown`.
 

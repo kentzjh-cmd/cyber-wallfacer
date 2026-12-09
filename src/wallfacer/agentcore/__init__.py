@@ -201,6 +201,7 @@ from wallfacer.agentcore.tools import (  # noqa: E402
     ReplayInSandboxTool,
     ReviewAstFindingTool,
     SearchCodeTool,
+    VerifyCveRuntimeTool,
     build_code_audit_tools,
     build_wallbreaker_tools,
 )
@@ -242,6 +243,7 @@ __all__ = [
     "SearchCodeTool",
     "ToolCallRecord",
     "ToolInputError",
+    "VerifyCveRuntimeTool",
     "build_code_audit_tools",
     "build_config_recon_tools",
     "build_strategist_tools",

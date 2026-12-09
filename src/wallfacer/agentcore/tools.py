@@ -34,6 +34,7 @@ from wallfacer.agentcore.graph_tools import (
     QueryGraphTool,
     RecordGateVerdictTool,
     ReplayInSandboxTool,
+    VerifyCveRuntimeTool,
     _edge_relation_name,
     _merge_preserving_authoritative_edge,
 )
@@ -41,7 +42,7 @@ from wallfacer.agentcore.graph_tools import (
 if TYPE_CHECKING:
     from wallfacer.graph import GraphStore
     from wallfacer.models import GateVerdict
-    from wallfacer.sandbox import VerificationSandbox
+    from wallfacer.sandbox import CveRuntimeVerifier, VerificationSandbox
 
 
 def build_wallbreaker_tools(
@@ -53,12 +54,13 @@ def build_wallbreaker_tools(
     allowed_roots: Sequence[str | Path] | None = None,
     session: CodeAuditSessionState | None = None,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    cve_verifier: CveRuntimeVerifier | None = None,
 ) -> list[AgentTool]:
-    """Build the standard 11 controlled Wallbreaker tools for a workspace."""
+    """Build the controlled Wallbreaker tools for a workspace."""
     active_redactor = redactor if redactor is not None else RegexRedactor()
     active_session = session if session is not None else CodeAuditSessionState(max_file_bytes=max_file_bytes)
     verified_sandbox_gates: dict[tuple[str, str], set[GateVerdict]] = {}
-    return [
+    tools: list[AgentTool] = [
         QueryGraphTool(store, project_id, active_redactor),
         GetBackwardPathsTool(store, project_id),
         GetBlastRadiusTool(store, project_id, active_redactor),
@@ -95,6 +97,9 @@ def build_wallbreaker_tools(
         ReplayInSandboxTool(store, project_id, sandbox, verified_sandbox_gates=verified_sandbox_gates),
         RecordGateVerdictTool(store, project_id, verified_sandbox_gates=verified_sandbox_gates),
     ]
+    if cve_verifier is not None:
+        tools.append(VerifyCveRuntimeTool(store, project_id, cve_verifier))
+    return tools
 
 
 def build_code_audit_tools(
@@ -178,6 +183,7 @@ __all__ = [
     "ReplayInSandboxTool",
     "ReviewAstFindingTool",
     "SearchCodeTool",
+    "VerifyCveRuntimeTool",
     "_call_dotted_name",
     "_display_path",
     "_edge_relation_name",

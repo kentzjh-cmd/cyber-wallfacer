@@ -45,7 +45,11 @@ from wallfacer.sandbox.edr_plane import (  # noqa: E402
     EdrObserver,
     MockEdrControlPlane,
 )
-from wallfacer.sandbox.factory import build_workspace_sandbox, resolve_sandbox_backend  # noqa: E402
+from wallfacer.sandbox.factory import (  # noqa: E402
+    build_cve_runtime_verifier,
+    build_workspace_sandbox,
+    resolve_sandbox_backend,
+)
 from wallfacer.sandbox.live import (  # noqa: E402
     SAFE_SYNTHESIS_METHODS,
     WAF_BACKEND_PRESETS,
@@ -61,6 +65,14 @@ from wallfacer.sandbox.live import (  # noqa: E402
     synthesize_live_probe,
 )
 from wallfacer.sandbox.local import LocalRuleSandbox, generate_sandbox_compose  # noqa: E402
+from wallfacer.sandbox.runtime_cve import (  # noqa: E402
+    CommandResult,
+    CveDynamicVerificationResult,
+    CveRuntimeVerifier,
+    DockerExecRunner,
+    RuntimeCommandRunner,
+    is_version_fixed,
+)
 from wallfacer.sandbox.twin import (  # noqa: E402
     CompiledWafRule,
     TwinAuthRequirement,
@@ -81,7 +93,11 @@ __all__ = [
     "AuthLoginSpec",
     "AuthProfileConfig",
     "AuthSessionProvider",
+    "CommandResult",
     "CompiledWafRule",
+    "CveDynamicVerificationResult",
+    "CveRuntimeVerifier",
+    "DockerExecRunner",
     "EdrAlertObservation",
     "EdrAlertRecord",
     "EdrObserver",
@@ -91,6 +107,7 @@ __all__ = [
     "LocalRuleSandbox",
     "MockEdrControlPlane",
     "ProbeSynthesisResult",
+    "RuntimeCommandRunner",
     "SAFE_SYNTHESIS_METHODS",
     "WAF_BACKEND_PRESETS",
     "WafBackendCriteria",
@@ -105,10 +122,12 @@ __all__ = [
     "VerificationSandbox",
     "WafRuleShim",
     "build_auth_session_provider",
+    "build_cve_runtime_verifier",
     "build_workspace_sandbox",
     "contract_from_probe_profile",
     "generate_sandbox_compose",
     "is_destructive_payload",
+    "is_version_fixed",
     "load_probe_profile",
     "load_twin_contract",
     "normalize_matched_rule_ids",
