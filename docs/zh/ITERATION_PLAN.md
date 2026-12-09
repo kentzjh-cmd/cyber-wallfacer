@@ -40,9 +40,9 @@
 
 ## 1. 实测基线与结构诊断
 
-### 1.1 工程指标实测对比（收敛起点 `4c54ca9` → 当前基线 `50b7048`）
+### 1.1 工程指标实测对比（收敛起点 `4c54ca9` → Sprint 2 收敛 `50b7048`）
 
-| 指标 | 起点值 (`4c54ca9`) | 当前基线 (`50b7048`) | 采集命令 |
+| 指标 | 起点值 (`4c54ca9`) | Sprint 2 收敛 (`50b7048`) | 采集命令 |
 | --- | --- | --- | --- |
 | 核心 7 包行覆盖率 | —（全仓 81%） | **89.96%**（门禁 `--cov-fail-under=85`） | `make coverage` |
 | 单测通过数 | 185 passed / 4 skipped | **205 tests OK**（skipped=4） | `make test` |
@@ -50,6 +50,8 @@
 | `mypy --strict` | **19 errors / 10 files** | **0 error（65 files，`strict = true`）** | `make typecheck` |
 | 量化评测 (`wallfacer-core-eval-v1`) | 未建（依赖重型单靶烟测） | **20/20 (100.0%)**；Recall `1.0000` / FPR `0.0000` / Gate `19/19` / `probes_sent=8` / `waf_triggered=5 (62.5%)` / `wasted_probes=0` / `unexecuted_probes=1` | `make eval` |
 | **radon 圈复杂度** | 785 blocks，平均 CC 6.36；`align` CC 191 / `run` CC 78 | **`align` CC 4 / `run` CC 4**（两处热点 rank F 清零，模块/会话均 `< 25`） | `radon cc src/wallfacer -s` |
+
+> 本表是一份**冻结的 Sprint 1 → Sprint 2 收敛记录**：两列都是各自具名 commit 上的实测值。**当前**基线是文首声明的那个（`main` @ `a9c3767`，v0.5.0）；当前复杂度排名见 §1.3，完整实测登记册见 [docs/TECHDEBT.md](TECHDEBT.md)。
 
 ### 1.2 结构成本与断层实测表
 
