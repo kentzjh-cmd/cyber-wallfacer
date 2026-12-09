@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Declarative HTTP login & session management for live verification (`AuthSessionProvider`)**: added pure-stdlib [`src/wallfacer/sandbox/auth_session.py`](src/wallfacer/sandbox/auth_session.py) wired into `LiveHttpSandbox` and `build_workspace_sandbox()`, supporting declarative JSON/form login flows with `${ENV_VAR}` secret interpolation, `Set-Cookie` and nested JSON JWT extraction, optional CSRF preflight `GET`, bounded `401` automatic session refresh (`max_refreshes`), multi-role `auth_profiles` (including explicit `anonymous` probes), literal-value redaction of all acquired tokens/cookies, and opt-in `verification.options.verify_tls` for self-signed staging/pilot WAF certificates.
 
+### Fixed
+- **Cross-file Go route-group prefix and multi-line `.Use(...)` middleware propagation**: updated [`src/wallfacer/collectors/code_go.py`](src/wallfacer/collectors/code_go.py) to propagate Echo/Gin/Chi group prefixes and multi-line `.Use(func(...) { ... })` auth middleware bindings across helper registration functions in separate `.go` files (surfaced by real-project onboarding on `usememos/memos v0.18.2`, where 48 of 62 Echo endpoints now retain their `/api/v1` and `/o` prefixes and `JWTMiddleware` guards).
+
 ### CI
 - **SARIF 2.1.0 export & bilingual mirror-parity checks in CI**: wired `wallfacer run --workspace examples/orders-benchmark --verify --close --format sarif` with SARIF 2.1.0 schema/result validation into the `test-matrix` job of `.github/workflows/ci.yml`, and added `tests/test_documentation_mirror_parity.py` to the `lint-and-typecheck` job so CI matches `make docs-guard`.
 

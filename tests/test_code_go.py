@@ -282,6 +282,49 @@ func searchOrders(c *gin.Context) {
             ]
             self.assertEqual(len(calls), 1)
 
+    def test_cross_file_group_prefix_and_multiline_use_middleware(self) -> None:
+        v1_src = """package v1
+
+import "github.com/labstack/echo/v4"
+
+func (s *APIV1Service) Register(rootGroup *echo.Group) {
+    publicGroup := rootGroup.Group("/o")
+    publicGroup.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+        return JWTMiddleware(s, next, s.Secret)
+    })
+    s.registerGetterPublicRoutes(publicGroup)
+}
+"""
+        getter_src = """package v1
+
+import "github.com/labstack/echo/v4"
+
+func (*APIV1Service) registerGetterPublicRoutes(g *echo.Group) {
+    g.GET("/get/image", GetImage)
+}
+
+func GetImage(c echo.Context) error {
+    urlStr := c.QueryParam("url")
+    _ = urlStr
+    return nil
+}
+"""
+        extractor = GoEndpointExtractor()
+        nodes, edges = extractor.extract(
+            {"api/v1/v1.go": v1_src, "api/v1/http_getter.go": getter_src},
+            sinks=[],
+            service="memos",
+            project_id="proj-memos",
+        )
+        ep_by_id = {n.node_id: n for n in nodes if n.node_type == NodeType.CODE_ENDPOINT}
+        self.assertIn("ep:get:/o/get/image", ep_by_id)
+        ep = ep_by_id["ep:get:/o/get/image"]
+        self.assertTrue(ep.attributes.get("auth_required"))
+        self.assertIn("JWTMiddleware", ep.attributes.get("auth_middlewares", []))
+        self.assertIn("url", ep.attributes.get("query_params", []))
+        self.assertTrue(any(n.node_type == NodeType.AUTH_MIDDLEWARE for n in nodes))
+        self.assertTrue(any(e.source_id == "ep:get:/o/get/image" for e in edges))
+
 
 if __name__ == "__main__":
     unittest.main()
