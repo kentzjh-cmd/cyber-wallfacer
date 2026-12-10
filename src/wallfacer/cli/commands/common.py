@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import OpenAICompatibleClient
@@ -56,6 +57,7 @@ def _build_sandbox(
     sandbox_kind: str | None = None,
     *,
     allow_synthesis: bool | None = None,
+    receipt_dir: str | Path | None = None,
 ) -> VerificationSandbox:
     """Instantiate the verification sandbox declared by the workspace manifest."""
     try:
@@ -64,6 +66,7 @@ def _build_sandbox(
             workspace,
             sandbox_kind=sandbox_kind,
             allow_synthesis=allow_synthesis,
+            receipt_dir=receipt_dir,
         )
     except FileNotFoundError as exc:
         print(f"Error: {exc}", file=sys.stderr)

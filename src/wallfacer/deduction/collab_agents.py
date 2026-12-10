@@ -528,6 +528,10 @@ class DeterministicStrategist:
                     continue
                 if self.supported_stages is not None and gate.stage not in self.supported_stages:
                     continue
+                if self.blackboard.is_gate_reusable(chain.chain_id, gate.gate_id):
+                    # The gate was refuted in an earlier run and its asset did not
+                    # change, so verifying it again would only waste budget.
+                    continue
                 self.blackboard.enqueue_task(
                     chain_id=chain.chain_id,
                     gate_id=gate.gate_id,

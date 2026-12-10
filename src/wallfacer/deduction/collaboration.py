@@ -174,6 +174,14 @@ class _CoordinatorSession:
                 )
             )
         ]
+        if self.blackboard.reusable_gate_keys:
+            # A gate whose refutation still holds after an explicit resume must
+            # not be verified again, so such chains leave the uncertain work set.
+            uncertain_chains = [
+                c
+                for c in uncertain_chains
+                if self._chain_needs_verification(c)
+            ]
         _logger.info(
             "Collaboration loop started",
             extra={
@@ -188,6 +196,24 @@ class _CoordinatorSession:
             },
         )
         return seeded_chains, uncertain_chains
+
+    def _chain_needs_verification(self, chain: AttackChain) -> bool:
+        """Return whether one chain still has a gate that must be verified.
+
+        A chain whose uncertain gates were all refuted in an earlier run and
+        whose assets did not change needs no sandbox budget at all.
+        """
+        uncertain = [
+            gate
+            for gate in chain.gates
+            if gate.verdict in (GateVerdict.PARTIAL, GateVerdict.UNKNOWN)
+        ]
+        if not uncertain:
+            return True
+        return any(
+            not self.blackboard.is_gate_reusable(chain.chain_id, gate.gate_id)
+            for gate in uncertain
+        )
 
     def emit_progress(self, event: str) -> None:
         if self.coordinator.on_progress is None:
@@ -773,6 +799,7 @@ class AsyncCollaborationCoordinator:
         max_chains_per_batch: int = 4,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
         exploration: ExplorationGraph | None = None,
+        reusable_gate_keys: Sequence[tuple[str, str]] = (),
     ) -> None:
         self.store = store
         self.project_id = project_id
@@ -790,6 +817,7 @@ class AsyncCollaborationCoordinator:
         self.max_chains_per_batch = max(1, max_chains_per_batch)
         self.on_progress = on_progress
         self.exploration = exploration
+        self.reusable_gate_keys: tuple[tuple[str, str], ...] = tuple(reusable_gate_keys)
 
     @property
     def deduction_engine(self) -> WallbreakerDeductionEngine:
@@ -855,6 +883,7 @@ class AsyncCollaborationCoordinator:
             exploration=self.exploration,
             workspace_root=self.workspace_root,
             allowed_roots=self.allowed_roots,
+            reusable_gate_keys=self.reusable_gate_keys,
         )
         executor = VerificationExecutorAgent(
             sandbox=self.sandbox,

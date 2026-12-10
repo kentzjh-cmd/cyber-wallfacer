@@ -7,12 +7,12 @@ import json
 import re
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import Redactor, RegexRedactor
+from wallfacer.agentcore import LiteralSecretRedactor, Redactor
 from wallfacer.models import (
     ControlLayer,
     ExploitHypothesis,
@@ -771,33 +771,14 @@ def evaluate_sink(spec: dict[str, Any], response: ProbeResponse) -> tuple[bool, 
         return False, f"invalid sink predicate: {exc}"
 
 
-class _SecretRedactor(RegexRedactor):
+class _SecretRedactor(LiteralSecretRedactor):
     """Redactor that also masks the literal secret values injected into probes.
 
     The generic credential patterns cannot recognise an opaque signature such
     as a hex digest, so every value that was resolved from the workspace
-    secret environment is masked literally.
+    secret environment is masked literally. The literal masking itself lives in
+    the shared `LiteralSecretRedactor` of the agent kernel.
     """
-
-    def __init__(self, secret_values: Sequence[str] = ()) -> None:
-        """Store the literal secret values that must never appear in evidence."""
-        self._literals: tuple[str, ...] = tuple(
-            dict.fromkeys(str(value) for value in secret_values if str(value))
-        )
-
-    def add_secrets(self, secret_values: Sequence[str]) -> None:
-        """Append additional literal secret values (e.g. dynamically acquired tokens)."""
-        additions = [str(v) for v in secret_values if str(v)]
-        if additions:
-            self._literals = tuple(dict.fromkeys((*self._literals, *additions)))
-
-    def redact_text(self, text: str) -> str:
-        """Mask the known credential patterns and every literal secret value."""
-        redacted = super().redact_text(text)
-        for literal in self._literals:
-            if literal in redacted:
-                redacted = redacted.replace(literal, "[REDACTED_SECRET]")
-        return redacted
 
 
 __all__ = [

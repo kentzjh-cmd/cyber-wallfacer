@@ -97,7 +97,10 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 "repo_paths": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Additional local code repository paths to include",
+                    "description": (
+                        "Additional workspace-relative local code repository paths to include "
+                        "(must stay inside the workspace root; absolute paths are rejected)"
+                    ),
                 },
                 "disabled_layers": {
                     "type": "array",
@@ -153,7 +156,14 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                     "enum": ["code", "waf", "edr", "host", "cloud"],
                 },
                 "provider": {"type": "string"},
-                "location": {"type": "string"},
+                "location": {
+                    "type": "string",
+                    "description": (
+                        "Source location. For mode='offline_snapshot' it must resolve inside the "
+                        "workspace root; for mode='online_readonly' it is a URL/ARN and is used "
+                        "as-is."
+                    ),
+                },
                 "mode": {
                     "type": "string",
                     "enum": ["offline_snapshot", "online_readonly"],
@@ -328,7 +338,11 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 },
                 "container": {
                     "type": "string",
-                    "description": "Optional isolated sandbox container name for dynamic CVE proof-of-closure",
+                    "description": (
+                        "Optional isolated sandbox container name for dynamic CVE proof-of-closure "
+                        "(must match verification.options.sandbox_container / "
+                        "verification.options.target_container declared by the workspace)"
+                    ),
                 },
                 "sandbox": {"type": "string", "enum": ["local_rule", "twin", "live"]},
             },
@@ -353,7 +367,8 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 "container": {
                     "type": "string",
                     "description": (
-                        "Isolated sandbox container name (defaults to verification.options.sandbox_container)"
+                        "Isolated sandbox container name (defaults to verification.options.sandbox_container); "
+                        "it must match a container declared by the workspace"
                     ),
                 },
                 "min_cve_severity": {
@@ -399,6 +414,35 @@ class WallfacerMcpServer:
                     f"Workspace path '{candidate}' is outside allowed MCP roots."
                 )
         return candidate
+
+    def _resolve_declared_container(self, workspace: Any, raw_container: Any) -> str | None:
+        """Return the caller-supplied container only when the workspace declares it.
+
+        The container name ends up in a ``docker exec`` invocation on the host, so the
+        MCP surface may only target containers the workspace itself declares under
+        ``verification.options.sandbox_container`` / ``verification.options.target_container``.
+        Anything else (including an unrelated host container) is rejected before the
+        name can reach a runner factory or ``build_cve_runtime_verifier``.
+        """
+        container = str(raw_container or "").strip()
+        if not container:
+            return None
+        raw_options = getattr(getattr(workspace, "verification", None), "options", None)
+        options: dict[str, Any] = raw_options if isinstance(raw_options, dict) else {}
+        declared = {
+            str(options.get("sandbox_container") or "").strip(),
+            str(options.get("target_container") or "").strip(),
+        }
+        declared.discard("")
+        if container not in declared:
+            project_id = str(getattr(workspace, "project_id", "") or "")
+            raise ValueError(
+                f"Container '{container}' is not declared by workspace '{project_id}'. "
+                "Only containers declared in verification.options.sandbox_container / "
+                "verification.options.target_container may be used for dynamic CVE runtime "
+                "verification."
+            )
+        return container
 
     def _serialize_chain_summary(self, chain: Any) -> dict[str, Any]:
         return {
@@ -685,6 +729,8 @@ class WallfacerMcpServer:
             require_control_check = bool(arguments.get("require_control_check", True))
             include_pr_evidence = bool(arguments.get("include_pr_evidence", True))
             ws = self._manager.load_workspace(str(ws_dir))
+            # Guardrail: the container name must be declared by the workspace itself.
+            container_arg = self._resolve_declared_container(ws, arguments.get("container"))
             store = SecurityGraph()
             service = WorkspacePipelineService(self._manager)
             service.sync_and_align(ws, store)
@@ -714,7 +760,6 @@ class WallfacerMcpServer:
                     ],
                 }
             selected = select_remediation_option(options, action_type=action_type)
-            container_arg = str(arguments.get("container") or "").strip() or None
             verification_opts = getattr(getattr(ws, "verification", None), "options", None) or {}
             has_cve_runtime = bool(
                 container_arg
@@ -776,11 +821,12 @@ class WallfacerMcpServer:
         if name == "wallfacer_verify_cve_runtime":
             ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
             target_chain_id = str(arguments.get("chain_id") or "").strip() or None
-            container_arg = str(arguments.get("container") or "").strip() or None
             min_cve_severity = str(arguments.get("min_cve_severity") or "HIGH").strip().upper()
             allow_remote_edr = bool(arguments.get("allow_remote_edr", False))
 
             ws = self._manager.load_workspace(str(ws_dir))
+            # Guardrail: the container name must be declared by the workspace itself.
+            container_arg = self._resolve_declared_container(ws, arguments.get("container"))
             store = SecurityGraph()
             service = WorkspacePipelineService(self._manager)
             service.sync_and_align(ws, store)

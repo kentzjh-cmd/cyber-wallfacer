@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import AgentRunResult, RegexRedactor
+from wallfacer.agentcore import AgentRunResult, Redactor, RegexRedactor
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.models import AttackChain
 from wallfacer.workspace import WorkspaceStatus
@@ -535,6 +535,7 @@ def append_exploration_records(
     run_id: str,
     records: Sequence[dict[str, Any]],
     runs_dir: str | Path | None = None,
+    redactor: Redactor | None = None,
 ) -> Path:
     """Append exploration lineage records to runs/<run_id>/exploration.jsonl.
 
@@ -543,13 +544,13 @@ def append_exploration_records(
     evidence an auditor reads. Records are redacted before they reach disk so
     that source snippets or tokens picked up by an agent never persist.
     """
-    redactor = RegexRedactor()
+    active_redactor = redactor or RegexRedactor()
     run_dir = _resolve_run_dir(workspace_root, run_id, runs_dir=runs_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     path = run_dir / EXPLORATION_FILENAME
     lines: list[str] = []
     for record in records:
-        payload = redactor.redact_mapping(dict(record))
+        payload = active_redactor.redact_mapping(dict(record))
         lines.append(json.dumps(payload, ensure_ascii=False, sort_keys=True))
     if not lines:
         return path

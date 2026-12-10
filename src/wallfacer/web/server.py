@@ -6,6 +6,7 @@ import concurrent.futures
 import json
 import os
 import re
+import select
 import socket
 import threading
 import time
@@ -58,6 +59,57 @@ _REDACTOR = RegexRedactor()
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _SAFE_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+# Hard cap on the number of concurrently open Server-Sent Events streams.
+# Every open stream pins one OS thread of the ThreadingHTTPServer, so an
+# unbounded number of streams can exhaust the process thread limit.
+MAX_SSE_STREAMS = 8
+
+
+class _SseStreamLimiter:
+    """Thread-safe counter bounding the number of concurrently open SSE streams."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._active = 0
+
+    def acquire(self, limit: int) -> bool:
+        """Reserve a stream slot; return False when the cap is already reached."""
+        with self._lock:
+            if self._active >= limit:
+                return False
+            self._active += 1
+            return True
+
+    def release(self) -> None:
+        """Release a stream slot; the active counter never drops below zero."""
+        with self._lock:
+            if self._active > 0:
+                self._active -= 1
+
+    @property
+    def active(self) -> int:
+        """Number of SSE streams currently open."""
+        with self._lock:
+            return self._active
+
+
+SSE_STREAM_LIMITER = _SseStreamLimiter()
+
+
+def _sse_client_disconnected(conn: socket.socket) -> bool:
+    """Return True when the SSE peer closed the connection (EOF pending)."""
+    try:
+        readable, _, _ = select.select([conn], [], [], 0)
+        if not readable:
+            return False
+        try:
+            chunk = conn.recv(1, socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0))
+        except BlockingIOError:
+            return False
+        return chunk == b""
+    except (OSError, ValueError):
+        return True
 
 
 class _PayloadTooLargeError(ValueError):
@@ -927,6 +979,16 @@ def create_workbench_server(
         else (_LOOPBACK_HOSTS | {cfg.host.strip("[]").lower()})
     )
     max_body_bytes = max(1024, int(cfg.max_body_bytes))
+    # The SSE cap may be overridden by the server config when it exposes the
+    # optional attribute; otherwise the module-level default applies.
+    max_sse_streams = MAX_SSE_STREAMS
+    raw_sse_limit = getattr(cfg, "max_sse_streams", None)
+    if (
+        isinstance(raw_sse_limit, int)
+        and not isinstance(raw_sse_limit, bool)
+        and raw_sse_limit > 0
+    ):
+        max_sse_streams = raw_sse_limit
 
     class _Handler(BaseHTTPRequestHandler):
         def setup(self) -> None:
@@ -1127,6 +1189,32 @@ def create_workbench_server(
             self._send_json(404, {"error": f"Unknown route: {path}"})
 
         def _stream_workspace_events(self, project_id: str, raw_query: str) -> None:
+            # Bound the number of concurrently open streams: each one pins a thread.
+            if not SSE_STREAM_LIMITER.acquire(max_sse_streams):
+                _logger.warning(
+                    "Rejected SSE stream: concurrency cap reached",
+                    extra={
+                        "event": "web.sse_cap_reached",
+                        "fields": {"path": self.path, "limit": max_sse_streams},
+                    },
+                )
+                self._send_json(
+                    503,
+                    {
+                        "error": (
+                            "Too many concurrent event streams are open "
+                            f"(limit {max_sse_streams}). "
+                            "Close an existing workspace event stream and retry."
+                        )
+                    },
+                )
+                return
+            try:
+                self._stream_workspace_events_stream(project_id, raw_query)
+            finally:
+                SSE_STREAM_LIMITER.release()
+
+        def _stream_workspace_events_stream(self, project_id: str, raw_query: str) -> None:
             try:
                 sig = state.get_runs_signature(project_id)
                 initial_runs = state.list_runs(project_id)
@@ -1159,6 +1247,8 @@ def create_workbench_server(
                 last_ping = time.monotonic()
                 while True:
                     time.sleep(0.8)
+                    if _sse_client_disconnected(self.connection):
+                        return
                     new_sig = state.get_runs_signature(project_id)
                     if new_sig != last_sig:
                         last_sig = new_sig
