@@ -227,6 +227,10 @@ Key trade-off: **the DB uses SQLite merged inside the target container** (consis
 | **M8 Multi-language static extractors** | S8 | — | `v0.5.0` | `✅ 4/4 (100%)` | Zero-dependency route, auth-middleware, and call-graph extraction for **Go** (`net/http`, Gin, Echo, Chi) and **Java Spring** (Spring Boot / Spring MVC) alongside Python and TypeScript/Express, behind the shared `CodeStructureExtractor` protocol |
 | **M9 Real cloud blue-team pilot & login-state closure** | S9 | — | `v0.6.0` | `✅ 4/4 (100%)` | End-to-end blue-team pilot on a remote cloud host (`usememos/memos v0.18.2` + public HTTPS ModSecurity OWASP CRS + SSH direct tunnel + remote `wazuh-agent` → local manager), delivering `AuthSessionProvider` + `verify_tls`, Go cross-file route-group propagation, `${ENV_VAR}` placeholder hygiene, and self-hosted Nginx/host remediations ([docs/MEMOS_CLOUD_PILOT_REPORT.md](MEMOS_CLOUD_PILOT_REPORT.md)) |
 | **M10 Coding-agent onboarding, access-control audit & CVE verification** | S10 | — | `v0.6.0` | `✅ 4/4 (100%)` | Guided MCP cold-start onboarding with `disabled_layers`, multi-role IDOR/BOLA & auth-bypass audit with differential probes, system/component CVE reachability with upgrade closure, and non-destructive dynamic P1–P3 CVE runtime verification (PRs `#68`–`#71`, see [docs/TASKS.md](TASKS.md) §4.7) |
+| **M11 Deterministic APT deduction & global choke-point convergence** | S11 | — | `v0.6.0` | `🔜 0/5 (0%)` | `PrimitiveType` + Gate Applicability Matrix (no P1 early pruning on blind controls), orthogonal `detection_coverage`, `deduce_from_crown_jewels()` + `Assume Breach`, cross-chain greedy Choke Point ranking, and 0-Token regression cases in `benchmarks/eval/` |
+| **M12 Dual-graph exploration lineage, verifiable receipts & ModelPool** | S12 | — | `v0.6.5` | `📋 0/6 (0%)` | Stdlib `ExplorationGraph` (append-only `exploration.jsonl` + `TRACE_REF` + `audit_anchors`, Neo4j stays frozen), fingerprint-invalidated `--resume-run`, `CodeAuditAgent` ↔ `ConfigReconAgent` hint handoff + `agent_engine.py` budget passthrough, `TerminationReason`, `HttpReceipt` + verbatim quote verification (`raw_ref` preserved), and `ModelPool` routing |
+| **M13 Intent-driven loop, defensive workers, skill contracts & brake** | S13 | — | `v0.7.0` | `📋 0/5 (0%)` | `AuditIntent` / `WorkerReceipt` + intent leases & 0-intent completion, first-wave read-only Trivy & Semgrep workers (argv prefix allowlist + nonce framing; offensive binaries excluded), internal `playbooks/` + machine-verified skill contracts (`test_skill_contract.py`), bounded `select_many` non-destructive probes, and Coverage Delta stall brake |
+| **M14 Advanced APT planes, MCP expansion & lightweight workbench views** | S14 | — | `v0.8.0` | `📋 0/4 (0%)` | Identity Pivot + local Gate/Edge-level AND preconditions (`requires_all`), ControlPlane/CI & K8s RBAC/NetworkPolicy/IAM offline snapshot fixtures, MCP exposure of Assume Breach / Choke Point / incremental resume, and lightweight SVG/Mermaid coverage & lineage panels in `web/` |
 
 ---
 
@@ -239,6 +243,10 @@ Key trade-off: **the DB uses SQLite merged inside the target container** (consis
 | Splitting `aligner.align` and `collaboration.run` introduces subtle regressions | Medium/High | Land the S2-1~S2-3 evaluation baseline first, then refactor; keep a single PR ≤ 400 lines, using the 12 `orders-benchmark` alignment edges + the evaluation set as double insurance |
 | After the coverage gate goes live, fluctuations in the frozen directories turn CI red | Medium/Medium | The gate scope is explicitly limited to the core engine packages (`models/graph/deduction/agentcore/sandbox/closure/service`) and is not bound to `lab/` |
 | An external Agent bypasses the evidence guardrail through MCP | Low/High | The MCP server forcibly reuses `agentcore.enforce_verdict_evidence` and the red-line validation, backed by negative regression tests |
+| Re-using refuted `Intent` records across `run_id` hides newly introduced vulnerabilities after code/config edits | Medium/High | Bind every exploration-graph refutation cache key to canonical asset/file content fingerprints (`paths.py` / `attributes.py` staleness) so any changed target invalidates prior refutations |
+| Wrapping too many external security CLIs in M13 bloats subprocess security boundaries and CI matrices | High/Medium | Converge M13 first wave to **Trivy** (SCA/SBOM + IaC) and **Semgrep** (scoped SAST) behind the unified `WorkerReceipt` protocol; keep Grype/OSV-Scanner/Checkov/OPA as protocol extension points |
+| Generic AND-OR hypergraph traversal explodes path counts and breaks `AttackChain` / SARIF / MCP consumers | Medium/High | Restrict M14 conjunctions to local Gate/Edge-level `requires_all` preconditions rather than full hypergraph path enumeration, keeping `AttackChain` wire compatibility intact |
+| Autonomous Planner loops burn tokens or stall without producing new coverage | High/Medium | Land `ModelPool` role-based routing/cooldown in M12 before opening the M13 loop, and enforce a Coverage Delta stall brake inside `CollaborationBudget` in M13 |
 
 ---
 
@@ -253,7 +261,29 @@ Key trade-off: **the DB uses SQLite merged inside the target container** (consis
 
 ---
 
-## 9. Current Executable Queue (post-v0.5.0)
+## 9. Post-M10 Defensive Evolution Roadmap (`M11–M14`, `v0.6.0` ~ `v0.8.0`)
+
+> **Positioning**: Strictly preserves Cyber Wallfacer's blue-team white-box defense and **Non-Exploitative Verification** posture — no active exploit payloads or automated offensive execution. Upgrades two mainlines: (1) **Agent orchestration & dual-graph data exchange** (`ExplorationGraph` + `AuditIntent` + read-only defensive workers + `ModelPool`) and (2) **APT-grade reverse attack-chain deduction** (`PrimitiveType` applicability matrix + Crown-Jewel reverse traversal + Identity Pivot / local AND preconditions + cross-chain Choke Point convergence).
+> **Sequencing rationale**: Prioritizes zero-token deterministic engine fixes and global choke-point ranking first (`M11`), then dual-graph lineage and multi-model resilience (`M12`), before opening autonomous `AuditIntent` loops with a stall brake (`M13`) and advanced APT plane collectors/MCP/UI (`M14`).
+
+### 9.1 Non-Negotiable Guardrails for `M11–M14`
+
+1. **0-Token deterministic fast path must never degrade**: source sync, cross-layer alignment, deterministic P1–P3 pruning, `cve_verifier.py` static pre-screening, and the `wallfacer-core-eval-v1` (20/20) regression suite must remain runnable with zero LLM calls.
+2. **Evidence binding & prompt-injection isolation**: every conclusion keeps `evidence_refs` / line-range verification and `enforce_verdict_evidence`; external scanner output and code comments undergo schema normalization and Prompt-Injection Framing before entering the Planner.
+3. **Lightweight stdlib kernel & frozen boundaries**: continue evolving `src/wallfacer/agentcore/` with zero new runtime third-party Python dependencies; **Neo4j remains frozen** (persist `ExplorationGraph` and `audit_anchors` purely via stdlib under `runs/<run_id>/`).
+
+### 9.2 Phase Overview
+
+| Milestone | Target Version | Theme | Primary Pain Point Addressed | Key Deliverables |
+| --- | --- | --- | --- | --- |
+| **M11** | `v0.6.0` | Deterministic APT Deduction Core & Choke-Point Convergence | Blind P1 EDR pruning on app-layer flaws (`IDOR`/`AUTH_BYPASS`), single `CODE_SINK` anchor limit, low-leverage per-chain fixes | `PrimitiveType` Gate Applicability Matrix, orthogonal `detection_coverage`, `deduce_from_crown_jewels()` + `Assume Breach`, greedy cross-chain Choke Point ranking, 0-Token eval cases |
+| **M12** | `v0.6.5` | Dual-Graph Lineage, Verifiable Receipts & `ModelPool` | Stages drop intermediate hints; budget exhaustion looks like completion; `chains.json` drops `raw_ref`; single-model 429/500 stalls runs | Stdlib `ExplorationGraph` (`exploration.jsonl` + `TRACE_REF`) + `audit_anchors`, fingerprint-keyed `--resume-run`, `agent_engine.py` budget passthrough, `TerminationReason`, `HttpReceipt` + verbatim quote check, `ModelPool` cooldown & role routing |
+| **M13** | `v0.7.0` | Intent-Driven Loop, Read-Only Workers, Skill Contracts & Brake | Rigid waterfall; lack of reusable SCA/SAST/IaC workers & deep CVE playbooks; unverified skill-to-model drift; single-probe limit | `AuditIntent` / `WorkerReceipt` + leases & 0-intent completion, Trivy & Semgrep workers (argv allowlist + nonce framing; no offensive binaries), internal `playbooks/` + `test_skill_contract.py`, bounded `select_many` non-destructive probes, Coverage Delta stall brake |
+| **M14** | `v0.8.0` | Advanced APT Planes, MCP Exposure & Lightweight Views | Missing identity-pivot / multi-precondition chains, thin CI/K8s/IAM snapshot coverage, limited workbench visibility | Identity Pivot + local Gate/Edge `requires_all` preconditions, ControlPlane/CI & K8s RBAC/NetworkPolicy/IAM snapshot fixtures, MCP exposure (`Assume Breach` / Choke Points / resume), lightweight SVG/Mermaid workbench panels |
+
+---
+
+## 10. Current Executable Queue (post-v0.5.0)
 
 1. **`S3-1` + `S3-2` (`✅ Done`)**: the `collaborate()` config-root discontinuity has been fixed and the pure-stdlib deterministic `VerificationContextCompiler` has landed (PR `#28`);
 2. **`S3-3` + `S3-4` (`✅ Done`)**: in `ThreatStrategistAgent` the redacted `VerificationContext` has been injected, and in `dispatch_verification_task` the deterministic Pre-flight constraint validation plus the `preflight_rejections` telemetry has landed;
@@ -265,6 +295,7 @@ Key trade-off: **the DB uses SQLite merged inside the target container** (consis
 8. **M7 + M8 (`✅ Done`, `v0.5.0`)**: the MCP remediation brief with the benign-control closure guard and the Go / Java Spring static extractors have landed;
 9. **M9 (`✅ Done`, `v0.6.0`)**: the real cloud blue-team pilot (`usememos/memos v0.18.2` + public HTTPS OWASP CRS + remote Wazuh + declarative login-state closure) is archived in [docs/MEMOS_CLOUD_PILOT_REPORT.md](MEMOS_CLOUD_PILOT_REPORT.md) (PRs `#63`–`#66`);
 10. **M10 (`✅ Done`, unreleased, targeting `v0.6.0`)**: guided MCP onboarding, the IDOR/BOLA and auth-bypass audit, CVE reachability and dynamic CVE runtime verification are merged (PRs `#68`–`#71`);
-11. **Next (`🔜 Next`)**: pilot-first real blue-team enablement — single-entry live verification (when no direct bypass channel is available), Kubernetes Read-Only runtime topology ingestion (`Ingress`/`NetworkPolicy`/`RBAC`), MCP orchestration expansion (fine-grained graph/run queries and controlled custom probe replay), and on-demand decomposition of remaining large modules per [docs/TECHDEBT.md](TECHDEBT.md).
+11. **M11 (`🔜 Next`, targeting `v0.6.0`)**: deterministic APT deduction core (`PrimitiveType` Gate Applicability Matrix, orthogonal `detection_coverage`, `deduce_from_crown_jewels()` / `Assume Breach`), cross-chain greedy Choke Point convergence, and 0-Token regression cases;
+12. **M12–M14 (`📋 Planned`, `v0.6.5` ~ `v0.8.0`)**: dual-graph `ExplorationGraph` (`exploration.jsonl`) + `TerminationReason` + `HttpReceipt` verbatim verification + `ModelPool` (`M12`), `AuditIntent` loop with leases + Trivy/Semgrep workers (nonce framing, no offensive binaries) + internal playbooks & `test_skill_contract.py` + bounded `select_many` probes + Coverage Delta brake (`M13`), and Identity Pivot / local AND preconditions + new plane snapshots + MCP & lightweight workbench views (`M14`), plus on-demand decomposition of touched complexity hotspots per [docs/TECHDEBT.md](TECHDEBT.md).
 
 > For the complete live status and the item-by-item dependency tracking, see [docs/TASKS.md](TASKS.md) at any time.
