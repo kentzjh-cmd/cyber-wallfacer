@@ -80,3 +80,6 @@ Thumbs.db
 
 # Phase 0 evaluation cache (OWASP Benchmark checkout, derived annotations)
 .cache/
+
+# Local research notes (untracked)
+research/
