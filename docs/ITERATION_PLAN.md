@@ -51,7 +51,7 @@
 | Quantitative evaluation (`wallfacer-core-eval-v1`) | Not yet established (depends on a heavy single-target smoke test) | **20/20 (100.0%)**; Recall `1.0000` / FPR `0.0000` / Gate `19/19` / `probes_sent=8` / `waf_triggered=5 (62.5%)` / `wasted_probes=0` / `unexecuted_probes=1` | `make eval` |
 | **radon cyclomatic complexity** | 785 blocks, average CC 6.36; `align` CC 191 / `run` CC 78 | **`align` CC 4 / `run` CC 4** (both hotspots cleared from rank F; module/session both `< 25`) | `radon cc src/wallfacer -s` |
 
-> This table is a **frozen Sprint 1 → Sprint 2 convergence record**: both columns are measurements taken at the named commits. The live baseline is the one declared in the header above (`main` @ `a9c3767`, v0.5.0); the current complexity ranking is §1.3, and the full measured register is [docs/TECHDEBT.md](TECHDEBT.md).
+> This table is a **frozen Sprint 1 → Sprint 2 convergence record**: both columns are measurements taken at the named commits. The live baseline is the one declared in the header above (`main` @ `a9c3767`, v0.5.0); §1.3 is the complexity ranking frozen at that convergence point, and the **current** measured register is [docs/TECHDEBT.md](TECHDEBT.md).
 
 ### 1.2 Measured Structural Cost and Discontinuity Table
 

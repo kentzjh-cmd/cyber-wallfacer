@@ -27,7 +27,7 @@
 | **M10 Coding Agent 接入、访问控制审计与 CVE 验证** | Sprint 10 | `v0.6.0` | — | `4 / 4` (`100%`) | `✅ Done` | 已合入 `main`、尚未发版：带可选 `disabled_layers` 的 MCP 引导式冷启动接入（PR [#68](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/68)）、多角色 IDOR/BOLA 与鉴权绕过审计（差分实时探针 + 代码优先闭环，PR [#69](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/69)）、系统/组件 CVE 可达性与前置条件验证及升级闭环（PR [#70](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/70)）、在已声明沙箱容器内执行的非破坏性 P1–P3 CVE 动态运行时验证（PR [#71](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/71)）。详见 §4.7 |
 | **M11 确定性 APT 逆推核心与全局咽喉点收敛** | Sprint 11 | `v0.6.0` | — | `5 / 5` (`100%`) | `✅ Done` | `PrimitiveType` 控制面适用性矩阵（严禁基于盲区控制面执行 P1 早剪枝）、正交 `detection_coverage`、`deduce_from_crown_jewels()` + `Assume Breach`、跨链贪心 Choke Point 排序，以及 `benchmarks/eval/apt_m11_cases.json` 0-Token 回归用例。详见 §4.8 |
 | **M12 双图探索谱系、可复核证据收据与 ModelPool 路由** | Sprint 12 | `v0.6.5` | — | `7 / 7` (`100%`) | `✅ Done` | 纯 stdlib `ExplorationGraph`（追加写 `exploration.jsonl` + `TRACE_REF` + `audit_anchors`，Neo4j 保持冻结）、指纹失效 `--resume-run`、线索回流与 `agent_engine.py` 预算透传、`TerminationReason`、`HttpReceipt` + 逐字引用校验（保留 `raw_ref`），以及 `ModelPool` 路由（优先级列表、429/500/超时自动冷却切换、Planner/Worker 分级路由）。详见 §4.9 |
-| **M13 意图驱动闭环、只读防御 Worker、技能契约与刹车** | Sprint 13 | `v0.7.0` | — | `0 / 5` (`0%`) | `📋 Planned` | `AuditIntent` / `WorkerReceipt` + 意图租约与 0-intent 完成语义、首批 Trivy/Semgrep 只读 Worker（argv 白名单 + nonce 隔离，排除红队二进制工具）、内部 `playbooks/` + `test_skill_contract.py`、有界 `select_many` 非破坏性探针，以及 Coverage Delta 停滞刹车。详见 §4.10 |
+| **M13 意图驱动闭环、只读防御 Worker、技能契约与刹车** | Sprint 13 | `v0.7.0` | — | `1 / 6` (`17%`) | `📋 Planned` | `AuditIntent` / `WorkerReceipt` + 意图租约与 0-intent 完成语义、首批 Trivy/Semgrep 只读 Worker（argv 白名单 + nonce 隔离，排除红队二进制工具）、内部 `playbooks/` + `test_skill_contract.py`、有界 `select_many` 非破坏性探针，以及 Coverage Delta 停滞刹车。详见 §4.10 |
 | **M14 高级 APT 平面、MCP 暴露与轻量可视化** | Sprint 14 | `v0.8.0` | — | `0 / 4` (`0%`) | `📋 Planned` | Identity Pivot + 局部 Gate/Edge 级 `requires_all` AND 前置条件、ControlPlane/CI 与 K8s RBAC/NetworkPolicy/IAM 离线快照夹具、MCP 暴露 Assume Breach / Choke Point / 增量恢复，以及 `web/` 轻量 SVG/Mermaid 覆盖率与谱系面板。详见 §4.11 |
 
 ---
@@ -269,7 +269,7 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 
 ### 4.10 M13 意图驱动闭环、只读防御 Worker、技能契约与刹车（`v0.7.0`，`📋 Planned`）
 
-> 目标：通过带意图租约与 0-intent 完成语义的 `AuditIntent` / `WorkerReceipt` 打破单向瀑布流，首批收敛落地 Trivy 与 Semgrep 只读 Worker（明确排除 `nmap`/`ffuf`/`sqlmap`/`nuclei` 等红队进攻性二进制工具），用机器可校验契约把技能/剧本绑定到领域模型，收口有界多探针能力，并内置 Coverage Delta 停滞刹车。
+> 目标：通过带意图租约与 0-intent 完成语义的 `AuditIntent` / `WorkerReceipt` 打破单向瀑布流，首批收敛落地 Trivy 与 Semgrep 只读 Worker（明确排除 `nmap`/`ffuf`/`sqlmap`/`nuclei` 等红队进攻性二进制工具），用机器可校验契约把技能/剧本绑定到领域模型，收口有界多探针能力，并内置 Coverage Delta 停滞刹车。该里程碑同时承载按 [docs/TECHDEBT.md](TECHDEBT.md) 对被触碰复杂度热点的按需结构拆分。
 
 | ID | 状态 | 优先级 | 任务 | 依赖 | 目标文件 | 验收标准 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -278,6 +278,7 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 | **M13-3** | `📋 Planned` | P0 | 内部防御剧本（衔接 `cve_verifier.py`）与机器可校验技能契约 | M13-1, M13-2 | 新增 `src/wallfacer/playbooks/`, `skills/wallfacer/SKILL.md`, `tests/test_skill_contract.py`, `pyproject.toml` | 物理区分内部 Planner 剧本（`src/wallfacer/playbooks/`，随 `package-data` 打包）与外部 `skills/wallfacer/SKILL.md`；新增机器可校验契约块（`covers_vuln_types ⊆ VulnType`、`touches_gates`、`verification_ceiling`、MCP 工具一致）并由 `tests/test_skill_contract.py` 守卫；补齐 `SKILL.md` 事实缺口（`twin`、`--collaborate`、`lab`、`source`、`serve`）；在 `cve_verifier.py` 之上派生非利用式调用链与缓解核验 Intent |
 | **M13-4** | `📋 Planned` | P1 | 有界多探针候选（`select_many`）与 `synthesize_live_probe` 拆分 | M12-5 | `src/wallfacer/sandbox/probe_profile.py`, `src/wallfacer/sandbox/probe_synthesis.py`, `src/wallfacer/sandbox/live.py` | 按 `docs/TECHDEBT.md` 拆分 CC-103 的 `synthesize_live_probe`；`select` 扩展为有界 `select_many`（上限 3–5 条非破坏性 canary 候选）；`IDOR`/`AUTH_BYPASS` 坚持 `baseline_auth_profile` 角色差分主路径；用单测固化“变体载荷可证 `BYPASSED`、绝不可证 `BLOCKED`” |
 | **M13-5** | `📋 Planned` | P0 | Coverage Delta 停滞刹车与编排评测集 | M12-1, M13-1..M13-3 | `src/wallfacer/deduction/collaboration.py`, `src/wallfacer/models.py`, `benchmarks/eval/`, `tests/test_intent_orchestration_m13.py` | 将 0-intent 完成语义与 `CollaborationBudget` 的 Coverage Delta 停滞阈值双保险叠加（连续 K 轮无新 Fact/Anchor 自动切换方向或收敛）；新增编排评测用例覆盖跨模块 Hint 回流、nonce 防注入负例拦截与空转刹车终止 |
+| **M13-6** | `✅ Done` | P1 | 按需拆分 live HTTP 沙箱门面 | M12-5 | `src/wallfacer/sandbox/live.py`, `src/wallfacer/sandbox/live_transport.py`, `src/wallfacer/sandbox/live_verdict.py`, `src/wallfacer/sandbox/live_probe.py`, `src/wallfacer/sandbox/live_evidence.py`, `src/wallfacer/sandbox/live_execution.py`, `src/wallfacer/sandbox/live_observation.py` | 按 [docs/TECHDEBT.md](TECHDEBT.md) 偿还规则 5 把 1958 行的 `sandbox/live.py` 拆成内聚的同级模块；被搬移的方法体逐字复制，`self.<attr>` 改写后与原方法体做 AST 级等价校验，因此公开 API、再导出与测试接缝（`_request`、`_compile_context`、`_redactor`、`_edr_observer`、`_evidences`）保持不变；技术债登记册按两种语言重新实测并刷新；`make check` 保持全绿，`wallfacer-core-eval-v1` 保持 20/20 且指标零漂移（PR [#82](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/82)） |
 
 ### 4.11 M14 高级 APT 平面、MCP 暴露与轻量可视化（`v0.8.0`，`📋 Planned`）
 

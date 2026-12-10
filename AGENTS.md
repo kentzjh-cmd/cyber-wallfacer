@@ -147,7 +147,13 @@ When designing, implementing, or running agents in this repository:
 │   │   └── cve_verifier.py         # System/component CVE source reachability & runtime-precondition verification
 │   ├── sandbox/                    # Isolated dual-container verification sandbox (WAF + Target App + Canary)
 │   │   ├── factory.py              # Instantiate the verification sandbox declared by a workspace
-│   │   ├── live.py                 # LiveHttpSandbox: real WAF entry vs. direct target probe
+│   │   ├── live.py                 # LiveHttpSandbox facade: real WAF entry vs. direct target probe
+│   │   ├── live_transport.py       # Guarded HTTP request & auth header resolution for the live sandbox
+│   │   ├── live_verdict.py         # WAF criteria, response classification & rule-ID extraction
+│   │   ├── live_probe.py           # Static probe override validation & payload summary
+│   │   ├── live_evidence.py        # Evidence assembly & HTTP receipt recording
+│   │   ├── live_execution.py       # Probe executor: WAF entry + direct target replay
+│   │   ├── live_observation.py     # Execution observation builders & their sandbox context
 │   │   ├── local.py                # Deterministic local rule sandbox & dual-container Compose generator
 │   │   ├── payload.py              # Probe payload provenance helpers shared by the sandbox adapters
 │   │   ├── probe_profile.py        # Live probe profile contracts, URL/secret validation, sink predicates
