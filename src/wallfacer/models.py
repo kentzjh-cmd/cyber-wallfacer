@@ -191,6 +191,31 @@ class GateVerdict(str, Enum):
     UNKNOWN = "unknown"
 
 
+class PrimitiveType(str, Enum):
+    """Attack primitive class used to evaluate control-plane applicability."""
+
+    CODE_EXEC = "code_exec"
+    DATA_QUERY = "data_query"
+    IDENTITY_ABUSE = "identity_abuse"
+    NETWORK_PIVOT = "network_pivot"
+    SUPPLY_CHAIN = "supply_chain"
+
+
+class GateApplicability(str, Enum):
+    """Whether a defensive control plane can observe or block a given attack primitive."""
+
+    APPLICABLE = "applicable"
+    BLIND = "blind"
+
+
+class DetectionCoverage(str, Enum):
+    """Orthogonal detection visibility of a control gate independent of prevention."""
+
+    ALERTING = "alerting"
+    SILENT = "silent"
+    UNKNOWN = "unknown"
+
+
 class ChainStatus(str, Enum):
     """Overall exploitability and closure state of a deduced attack chain."""
 
@@ -380,6 +405,8 @@ class ControlGate:
     node_id: str | None = None
     verification_level: VerificationLevel = VerificationLevel.STATIC_ANALYSIS
     confidence: float = 1.0
+    applicability: GateApplicability = GateApplicability.APPLICABLE
+    detection_coverage: DetectionCoverage = DetectionCoverage.UNKNOWN
 
     def __post_init__(self) -> None:
         if self.priority is None:

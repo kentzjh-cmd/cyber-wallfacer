@@ -162,6 +162,8 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
                 "stage": g.stage.value,
                 "layer": g.layer.value,
                 "verdict": g.verdict.value,
+                "applicability": g.applicability.value,
+                "detection_coverage": g.detection_coverage.value,
                 "verification_level": g.verification_level.value,
                 "description": g.description,
                 "evidences": [
