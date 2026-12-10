@@ -1019,9 +1019,10 @@ class LiveHttpSandbox:
         # A receipt is recorded for every reachable channel, so the matching
         # evidence must carry a verbatim quote of the receipt corpus. The corpus
         # always starts with the status line, which the redactor never touches.
-        waf_quote = (
-            f' quote="HTTP {waf_response.status}"' if waf_response.ok and not event_id else ""
-        )
+        # The quote does not depend on the event id: a WAF that answers with an event id
+        # keeps that id as its raw reference, but the evidence must still be quotable,
+        # so that attaching a receipt to it can never produce an unverifiable evidence.
+        waf_quote = f' quote="HTTP {waf_response.status}"' if waf_response.ok else ""
         direct_quote = f' quote="HTTP {direct_response.status}"' if direct_response.ok else ""
         waf_summary = (
             f"WAF entry unreachable ({waf_err or 'status=' + str(waf_response.status)}); "
