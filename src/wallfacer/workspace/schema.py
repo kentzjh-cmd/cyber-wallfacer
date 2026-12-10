@@ -116,6 +116,13 @@ def _scan_plaintext_secrets(
             )
 
 
+def _url_has_userinfo(url: str) -> bool:
+    """Return whether *url* embeds credentials in its authority component."""
+    remainder = url.split("://", 1)[-1]
+    authority = remainder.split("/", 1)[0]
+    return "@" in authority
+
+
 def _validate_llm_pool(raw_llm: Any, issues: list[ManifestValidationIssue]) -> None:
     """Validate the optional ``llm`` provider-pool section of a workspace manifest.
 
@@ -200,6 +207,27 @@ def _validate_llm_pool(raw_llm: Any, issues: list[ManifestValidationIssue]) -> N
                         message=f"{required} must be a non-empty string.",
                     )
                 )
+        base_url = str(provider.get("base_url") or "").strip()
+        if base_url:
+            if not base_url.lower().startswith(("http://", "https://")):
+                issues.append(
+                    ManifestValidationIssue(
+                        field_path=f"{prefix}.base_url",
+                        severity="error",
+                        message="base_url must be an http:// or https:// URL.",
+                    )
+                )
+            if _url_has_userinfo(base_url):
+                issues.append(
+                    ManifestValidationIssue(
+                        field_path=f"{prefix}.base_url",
+                        severity="error",
+                        message=(
+                            "base_url must not embed credentials; declare the provider "
+                            "credential through api_key_env instead."
+                        ),
+                    )
+                )
         api_key_env = provider.get("api_key_env")
         # An empty name means the provider needs no credential at all (a
         # local vLLM or Ollama endpoint), so it is accepted as unconfigured.
@@ -228,13 +256,22 @@ def _validate_llm_pool(raw_llm: Any, issues: list[ManifestValidationIssue]) -> N
                 )
             else:
                 for role in roles:
-                    if str(role) not in LLM_ROLES:
+                    role_name = str(role).strip()
+                    if not role_name:
+                        issues.append(
+                            ManifestValidationIssue(
+                                field_path=f"{prefix}.roles",
+                                severity="error",
+                                message="Role names must be non-empty strings.",
+                            )
+                        )
+                    elif role_name not in LLM_ROLES:
                         issues.append(
                             ManifestValidationIssue(
                                 field_path=f"{prefix}.roles",
                                 severity="error",
                                 message=(
-                                    f"Unsupported llm role {role!r}; "
+                                    f"Unsupported llm role {role_name!r}; "
                                     f"expected one of {sorted(LLM_ROLES)}."
                                 ),
                             )
@@ -271,6 +308,17 @@ def _validate_llm_pool(raw_llm: Any, issues: list[ManifestValidationIssue]) -> N
                     message="max_retries must be a non-negative integer.",
                 )
             )
+
+
+def validate_llm_pool_section(raw_llm: Any) -> list[ManifestValidationIssue]:
+    """Validate only the ``llm`` provider-pool section of a workspace manifest.
+
+    The section is validated on its own so a workspace can be loaded without
+    re-validating every other section of the manifest.
+    """
+    issues: list[ManifestValidationIssue] = []
+    _validate_llm_pool(raw_llm, issues)
+    return issues
 
 
 def validate_workspace_manifest(

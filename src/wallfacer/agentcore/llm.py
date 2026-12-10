@@ -113,21 +113,28 @@ class LLMProviderError(LLMClientError):
         """Store the provider status metadata next to the redacted failure message.
 
         The failure kind is derived from the status code when it is not given,
-        and the retryability is derived from the kind when it is not given, so
-        a caller that only knows the status code still gets the right pool
-        reaction.
+        and the retryability is derived from the resolved kind when it is not
+        given, so a caller that only knows the status code still gets the right
+        pool reaction.
         """
         super().__init__(message)
         self.status_code = status_code
         if failure_kind:
             resolved_kind = failure_kind
         elif status_code is None:
-            resolved_kind = "transient" if retryable else "request"
+            # Without a status code the kind follows the retryability, and a
+            # failure that states neither is treated as transient — the same
+            # default ``_classify_status(None)`` uses — so an unknown provider
+            # error still fails over instead of aborting the whole pool.
+            resolved_kind = "request" if retryable is False else "transient"
         else:
             resolved_kind = _classify_status(status_code)
         self.failure_kind = resolved_kind
         if retryable is None:
-            self.retryable = status_code is not None and resolved_kind != "request"
+            # The retryability follows the resolved kind, not the presence of a
+            # status code: a kind stated without one (a transport timeout, for
+            # instance) still has to fail over to the next provider.
+            self.retryable = resolved_kind != "request"
         else:
             self.retryable = retryable
         self.provider_id = provider_id
@@ -221,6 +228,7 @@ class OpenAICompatibleClient:
         started_at = time.perf_counter()
         raw_bytes: bytes | None = None
         last_error_msg = ""
+        last_status_code: int | None = None
 
         for attempt in range(self.max_retries + 1):
             req = urllib.request.Request(  # noqa: S310
@@ -246,6 +254,7 @@ class OpenAICompatibleClient:
                 detail = self._redactor.redact_text(
                     f"HTTP {exc.code} from {endpoint}: {err_snippet or exc.reason}"
                 )
+                last_status_code = exc.code
                 kind = _classify_status(exc.code)
                 if kind == "transient" and attempt < self.max_retries:
                     last_error_msg = detail
@@ -270,6 +279,7 @@ class OpenAICompatibleClient:
         if raw_bytes is None:
             raise LLMProviderError(
                 f"LLM request exhausted retries: {self._redactor.redact_text(last_error_msg)}",
+                status_code=last_status_code,
                 retryable=True,
             )
 
@@ -328,7 +338,8 @@ class ModelPool:
     """Priority-ordered provider pool with role routing, cooldown, and automatic failover.
 
     The pool is the only component that decides *which* provider answers a
-    request: it tries the providers of the requested role in priority order,
+    request: it tries the providers of the requested role in priority order
+    (the providers that declare the role first, then the unscoped ones),
     fails over to the next one when a provider reports a transient failure
     (429 / 5xx / timeout), and parks the failing provider in cooldown so a
     rate-limited endpoint is not hammered again immediately.
@@ -514,6 +525,28 @@ def resolve_role_client(client: LLMClient | None, role: str) -> LLMClient | None
     return client
 
 
+class _CompositeRedactor:
+    """Redactor that applies a caller-supplied redactor *and* literal secrets.
+
+    A caller may bring a redactor of its own (a custom pattern set, for
+    instance). The pool credentials must still be masked literally, so the
+    two are composed instead of replacing each other.
+    """
+
+    def __init__(self, base: Redactor, literals: LiteralSecretRedactor) -> None:
+        """Store the caller-supplied redactor and the literal secret masker."""
+        self._base = base
+        self._literals = literals
+
+    def redact_text(self, text: str) -> str:
+        """Mask the caller patterns first, then every literal secret value."""
+        return self._literals.redact_text(self._base.redact_text(text))
+
+    def redact_mapping(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Recursively redact a nested mapping with both redactors."""
+        return self._literals.redact_mapping(self._base.redact_mapping(data))
+
+
 def _resolve_pool_redactor(
     redactor: Redactor | None,
     api_keys: Sequence[str],
@@ -523,7 +556,8 @@ def _resolve_pool_redactor(
     The generic credential patterns cannot recognise an opaque credential of
     a relay or of a self-hosted service, so every resolved key is masked
     literally as well. A caller that already brings a literal redactor keeps
-    it and only gains the pool credentials.
+    it and only gains the pool credentials; a caller that brings any other
+    redactor keeps its own patterns and gains the literal masking on top.
     """
     if not api_keys:
         return redactor if redactor is not None else RegexRedactor()
@@ -531,7 +565,11 @@ def _resolve_pool_redactor(
         return LiteralSecretRedactor(api_keys, min_length=_LITERAL_SECRET_MIN_LENGTH)
     if isinstance(redactor, LiteralSecretRedactor):
         redactor.add_secrets(api_keys)
-    return redactor
+        return redactor
+    return _CompositeRedactor(
+        redactor,
+        LiteralSecretRedactor(api_keys, min_length=_LITERAL_SECRET_MIN_LENGTH),
+    )
 
 
 def build_model_pool(

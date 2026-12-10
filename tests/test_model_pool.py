@@ -21,6 +21,7 @@ from wallfacer.agentcore import (
     ModelPool,
     ModelProvider,
     OpenAICompatibleClient,
+    RegexRedactor,
     ScriptedLLMClient,
     build_model_pool,
     resolve_role_client,
@@ -631,6 +632,55 @@ class ModelPoolManifestSchemaTests(unittest.TestCase):
         )
 
 
+class ModelPoolManifestUrlTests(unittest.TestCase):
+    """A provider endpoint must be a plain URL without embedded credentials."""
+
+    def _manifest(self, base_url: str) -> dict[str, Any]:
+        return {
+            "project_id": "demo",
+            "name": "Demo",
+            "sources": [],
+            "llm": {
+                "providers": [
+                    {
+                        "provider_id": "relay",
+                        "base_url": base_url,
+                        "model": "m",
+                        "api_key_env": "RELAY_LLM_API_KEY",
+                    }
+                ]
+            },
+        }
+
+    def test_a_base_url_without_a_scheme_is_rejected(self) -> None:
+        result = validate_workspace_manifest(self._manifest("relay.internal/v1"))
+        self.assertFalse(result.valid)
+        self.assertIn(
+            "llm.providers[0].base_url",
+            {issue.field_path for issue in result.issues},
+        )
+
+    def test_a_base_url_with_embedded_credentials_is_rejected(self) -> None:
+        result = validate_workspace_manifest(
+            self._manifest("https://alice:s3cret@relay.internal/v1")
+        )
+        self.assertFalse(result.valid)
+        self.assertIn(
+            "llm.providers[0].base_url",
+            {issue.field_path for issue in result.issues},
+        )
+
+    def test_an_empty_role_name_is_rejected(self) -> None:
+        manifest = self._manifest("http://127.0.0.1:8000")
+        manifest["llm"]["providers"][0]["roles"] = ["   "]
+        result = validate_workspace_manifest(manifest)
+        self.assertFalse(result.valid)
+        self.assertIn(
+            "llm.providers[0].roles",
+            {issue.field_path for issue in result.issues},
+        )
+
+
 class ModelPoolWorkspaceRoundTripTests(unittest.TestCase):
     """The ``llm`` section must survive a manifest load/save round trip."""
 
@@ -982,6 +1032,254 @@ class ModelPoolRedactionTests(unittest.TestCase):
         redactor = LiteralSecretRedactor(["another-workspace-secret-value"])
         build_model_pool(self._config(), env={"RELAY_LLM_API_KEY": secret}, redactor=redactor)
         self.assertNotIn(secret, redactor.redact_text(f"leaked {secret}"))
+
+class LLMProviderErrorDefaultTests(unittest.TestCase):
+    """The derived retryability must follow the failure kind, not the status code."""
+
+    def test_a_stated_transient_kind_without_a_status_code_stays_retryable(self) -> None:
+        error = LLMProviderError("injected timeout", failure_kind="transient")
+        self.assertEqual(error.failure_kind, "transient")
+        self.assertTrue(error.retryable)
+
+    def test_a_stated_request_kind_without_a_status_code_fails_fast(self) -> None:
+        error = LLMProviderError("injected request error", failure_kind="request")
+        self.assertEqual(error.failure_kind, "request")
+        self.assertFalse(error.retryable)
+
+    def test_a_status_code_still_decides_the_kind_and_the_retryability(self) -> None:
+        cases: dict[int, tuple[str, bool]] = {
+            400: ("request", False),
+            422: ("request", False),
+            401: ("provider_fault", True),
+            402: ("provider_fault", True),
+            403: ("provider_fault", True),
+            404: ("provider_fault", True),
+            429: ("transient", True),
+            500: ("transient", True),
+        }
+        for status, (expected_kind, expected_retryable) in cases.items():
+            with self.subTest(status=status):
+                error = LLMProviderError(f"injected {status}", status_code=status)
+                self.assertEqual(error.failure_kind, expected_kind)
+                self.assertEqual(error.retryable, expected_retryable)
+
+    def test_an_explicit_retryable_value_wins_over_the_derived_one(self) -> None:
+        error = LLMProviderError("injected 400", status_code=400, retryable=True)
+        self.assertTrue(error.retryable)
+
+    def test_a_transient_kind_without_a_status_code_fails_over(self) -> None:
+        healthy = _RecordingClient()
+        pool = ModelPool(
+            [
+                ModelProvider(
+                    provider_id="timeout",
+                    client=_RecordingClient(
+                        fail_with=LLMProviderError("injected timeout", failure_kind="transient")
+                    ),
+                    priority=1,
+                ),
+                ModelProvider(provider_id="backup", client=healthy, priority=2),
+            ]
+        )
+        response = pool.complete([{"role": "user", "content": "hi"}])
+        self.assertEqual(response["content"], "ok")
+        self.assertEqual(len(healthy.calls), 1)
+
+    def test_a_request_kind_without_a_status_code_stops_the_pool(self) -> None:
+        backup = _RecordingClient()
+        pool = ModelPool(
+            [
+                ModelProvider(
+                    provider_id="bad-request",
+                    client=_RecordingClient(
+                        fail_with=LLMProviderError("injected request", failure_kind="request")
+                    ),
+                    priority=1,
+                ),
+                ModelProvider(provider_id="backup", client=backup, priority=2),
+            ]
+        )
+        with self.assertRaises(LLMProviderError):
+            pool.complete([{"role": "user", "content": "hi"}])
+        self.assertEqual(backup.calls, [])
+
+
+class ModelPoolFailureKindTests(unittest.TestCase):
+    """A provider error without metadata must still fail over."""
+
+    def test_a_bare_provider_error_fails_over(self) -> None:
+        healthy = _RecordingClient()
+        pool = ModelPool(
+            [
+                ModelProvider(
+                    provider_id="unknown",
+                    client=_RecordingClient(fail_with=LLMProviderError("upstream died")),
+                    priority=1,
+                ),
+                ModelProvider(provider_id="backup", client=healthy, priority=2),
+            ]
+        )
+        response = pool.complete([{"role": "user", "content": "hi"}])
+        self.assertEqual(response["content"], "ok")
+        self.assertEqual(len(healthy.calls), 1)
+
+    def test_a_bare_provider_error_is_parked_in_cooldown(self) -> None:
+        clock = _FakeClock()
+        pool = ModelPool(
+            [
+                ModelProvider(
+                    provider_id="unknown",
+                    client=_RecordingClient(fail_with=LLMProviderError("upstream died")),
+                    priority=1,
+                    cooldown_seconds=30.0,
+                ),
+            ],
+            clock=clock.now,
+        )
+        with self.assertRaises(LLMClientError):
+            pool.complete([{"role": "user", "content": "hi"}])
+        self.assertEqual(pool.cooldown_state().get("unknown"), 30.0)
+
+    def test_a_provider_fault_without_a_status_code_is_parked_longer(self) -> None:
+        clock = _FakeClock()
+        pool = ModelPool(
+            [
+                ModelProvider(
+                    provider_id="revoked-key",
+                    client=_RecordingClient(
+                        fail_with=LLMProviderError("revoked", failure_kind="provider_fault")
+                    ),
+                    priority=1,
+                    cooldown_seconds=30.0,
+                ),
+                ModelProvider(provider_id="backup", client=_RecordingClient(), priority=2),
+            ],
+            clock=clock.now,
+        )
+        pool.complete([{"role": "user", "content": "hi"}])
+        self.assertEqual(pool.cooldown_state().get("revoked-key"), 300.0)
+
+
+class ModelPoolFailureSummaryTests(unittest.TestCase):
+    """The aggregated summary must keep the status code of the last failure."""
+
+    def test_the_exhausted_retries_summary_keeps_the_status_code(self) -> None:
+        client = OpenAICompatibleClient(
+            base_url="http://127.0.0.1:8000",
+            model="strong",
+            max_retries=1,
+            retry_backoff_seconds=0.0,
+        )
+        pool = ModelPool([ModelProvider(provider_id="strong", client=client, priority=1)])
+        with patch(
+            "urllib.request.urlopen",
+            side_effect=[_http_error(429), _http_error(429)],
+        ):
+            with self.assertRaises(LLMClientError) as ctx:
+                pool.complete([{"role": "user", "content": "hi"}])
+        self.assertIn("[transient/429]", str(ctx.exception))
+
+
+class ModelPoolCredentialMaskingTests(unittest.TestCase):
+    """The pool credentials are masked whatever redactor the caller brings."""
+
+    def _config(self) -> LLMPoolConfig:
+        return LLMPoolConfig(
+            providers=[
+                LLMProviderConfig(
+                    provider_id="relay",
+                    base_url="http://127.0.0.1:8000",
+                    model="m",
+                    api_key_env="RELAY_LLM_API_KEY",
+                )
+            ]
+        )
+
+    def test_a_caller_redactor_that_is_not_literal_still_masks_the_credentials(self) -> None:
+        secret = "opaque-relay-credential-zzq-9127"
+        pool = build_model_pool(
+            self._config(),
+            env={"RELAY_LLM_API_KEY": secret},
+            redactor=RegexRedactor(),
+        )
+        with patch("urllib.request.urlopen", side_effect=_http_error(500, body=secret.encode())):
+            with self.assertRaises(LLMClientError) as ctx:
+                pool.complete([{"role": "user", "content": "hi"}])
+        self.assertNotIn(secret, str(ctx.exception))
+
+    def test_the_caller_redactor_patterns_are_still_applied(self) -> None:
+        pool = build_model_pool(
+            self._config(),
+            env={"RELAY_LLM_API_KEY": "opaque-relay-credential-zzq-9127"},
+            redactor=RegexRedactor(),
+        )
+        redactor = pool.providers[0].client._redactor
+        self.assertIn("[REDACTED_AWS_ACCESS_KEY]", redactor.redact_text("AKIA" + "A" * 16))
+
+
+class ModelPoolWorkspaceLoadTests(unittest.TestCase):
+    """The pool section is validated when the workspace is loaded."""
+
+    def _workspace(self, root: Path) -> LocalWorkspaceManager:
+        manager = LocalWorkspaceManager()
+        workspace = manager.init_workspace(str(root), "Demo", "demo")
+        return manager, workspace
+
+    def test_an_invalid_pool_section_is_rejected_on_load(self) -> None:
+        root = Path(tempfile.mkdtemp(prefix="wallfacer-pool-load-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        manager, workspace = self._workspace(root)
+        workspace.llm_pool = LLMPoolConfig(
+            providers=[
+                LLMProviderConfig(
+                    provider_id="strong",
+                    base_url="http://127.0.0.1:8000",
+                    model="strong-model",
+                    priority="high",  # type: ignore[arg-type]
+                )
+            ],
+        )
+        manager.save_workspace(workspace)
+        with self.assertRaises(ValueError) as ctx:
+            manager.load_workspace(str(root))
+        self.assertIn("llm.providers[0].priority", str(ctx.exception))
+
+    def test_a_blank_default_role_falls_back_to_the_planner(self) -> None:
+        root = Path(tempfile.mkdtemp(prefix="wallfacer-pool-load-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        manager, workspace = self._workspace(root)
+        workspace.llm_pool = LLMPoolConfig(
+            providers=[
+                LLMProviderConfig(
+                    provider_id="strong",
+                    base_url="http://127.0.0.1:8000",
+                    model="strong-model",
+                )
+            ],
+            default_role="   ",
+        )
+        manager.save_workspace(workspace)
+        reloaded = manager.load_workspace(str(root))
+        self.assertEqual(reloaded.llm_pool.default_role, LLM_ROLE_PLANNER)
+
+    def test_a_declared_role_is_normalised(self) -> None:
+        root = Path(tempfile.mkdtemp(prefix="wallfacer-pool-load-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        manager, workspace = self._workspace(root)
+        workspace.llm_pool = LLMPoolConfig(
+            providers=[
+                LLMProviderConfig(
+                    provider_id="strong",
+                    base_url="http://127.0.0.1:8000",
+                    model="strong-model",
+                    roles=(f"  {LLM_ROLE_PLANNER}  ",),
+                )
+            ],
+        )
+        manager.save_workspace(workspace)
+        reloaded = manager.load_workspace(str(root))
+        self.assertEqual(reloaded.llm_pool.providers[0].roles, (LLM_ROLE_PLANNER,))
+
 
 if __name__ == "__main__":
     unittest.main()
