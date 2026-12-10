@@ -351,6 +351,65 @@ class LiveReceiptRedactionTests(unittest.TestCase):
                         f"quote {quote!r} is not verbatim in the receipt corpus",
                     )
 
+    @staticmethod
+    def _waf_event_id_request(
+        method: str,
+        base_url: str,
+        entry_point: str,
+        params: dict[str, str],
+        headers: dict[str, str],
+        body: str | None,
+        timeout: int = 15,
+        **kwargs: object,
+    ) -> ProbeResponse:
+        """Return a SafeLine CE style block: HTTP 403 plus a WAF event id."""
+        _ = (method, params, headers, body, timeout, kwargs)
+        url = base_url + entry_point
+        if base_url.startswith("http://127.0.0.1:8080"):
+            return ProbeResponse(
+                url=url,
+                status=403,
+                body="event_id: deadbeef1234 blocked",
+                headers={"X-SafeLine-Event": "deadbeef1234"},
+            )
+        return ProbeResponse(url=url, status=200, body="{}", headers={})
+
+    def test_waf_event_id_with_receipts_stays_verifiable(self) -> None:
+        """A WAF that answers with an event id must not break the receipt guard."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            receipts_dir = Path(tmpdir) / "receipts"
+            sandbox, store = self._sandbox(receipts_dir)
+            chain = self._chain()
+            gate = ControlGate(
+                gate_id="gate-p3-waf",
+                layer=ControlLayer.WAF,
+                stage=KillChainStage.WAF_BYPASS,
+                node_id="sink:sqli",
+                description="WAF block observed",
+                verdict=GateVerdict.UNKNOWN,
+            )
+
+            with patch.object(sandbox, "_request", side_effect=self._waf_event_id_request):
+                verified = sandbox.verify_gate(chain, gate)
+
+            self.assertEqual(verified.verdict, GateVerdict.BLOCKED)
+            waf_evidence = [ev for ev in verified.evidences if ev.source.endswith(":waf")]
+            self.assertTrue(waf_evidence)
+            for evidence in waf_evidence:
+                quotes = _QUOTE_RE.findall(evidence.summary)
+                self.assertTrue(quotes, evidence.summary)
+            receipt_evidences = [
+                ev for ev in verified.evidences if (ev.raw_ref or "").startswith("receipt:")
+            ]
+            for evidence in receipt_evidences:
+                quotes = _QUOTE_RE.findall(evidence.summary)
+                self.assertTrue(quotes, evidence.summary)
+                corpus = store.resolve_corpus(evidence.raw_ref or "")
+                self.assertIsNotNone(corpus)
+                assert corpus is not None
+                for quote in quotes:
+                    self.assertIn(quote, corpus)
+
     def test_verify_gate_accepts_receipt_backed_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             receipts_dir = Path(tmpdir) / "receipts"
