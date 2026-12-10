@@ -308,7 +308,7 @@ flowchart LR
 M12 质量收口把首轮 M12 交付留下的边界全部封死。以下每条规则都由机制强制，并有对应的负向回归单测：
 
 1. **探索谱系图在续跑后仍然保持身份唯一**：`from_records()` 会依据落盘的节点 ID 恢复自动发号计数器，`_next_node_id()` 也不会再发出已存在的 ID，因此续跑不再可能覆盖历史节点。边与锚点写入是幂等的，重放同一条谱系不会产生重复。
-2. **续跑真正改变本次运行**：失效的 `Intent` 会被复位为 `OPEN` 并标注 `invalidated_by_fingerprint_change`；而证伪仍然成立的 `Intent` 会以可复用的 `(chain_id, gate_id)` 对上报，黑板拒绝再次验证它（`enqueue_task()` 直接拒绝，`DeterministicStrategist` 跳过，该链也不再进入待验证工作集）。
+2. **续跑真正改变本次运行**：失效的 `Intent` 会被复位为 `OPEN` 并标注 `invalidated_by_fingerprint_change`；而证伪仍然成立的 `Intent` 会以可复用的 `(chain_id, gate_id)` 对上报，黑板拒绝再次验证它（`enqueue_task()` 直接拒绝，`DeterministicStrategist` 跳过，该链也不再进入待验证工作集）。 复用判定作用于协同循环；确定性的 `--verify` 重放路径始终在沙箱内重新验证，这是保守方向——它绝不信任过期的证伪结论。
 3. **非文件资产按语义指纹比对**：WAF 规则、EDR 策略、IAM 角色或云安全组没有文件内容，其指纹取自类型、层级与属性的规范化快照（[`semantic_asset_fingerprint()`](../../src/wallfacer/paths.py)）。因此策略从 `block` 漂移到 `detect_only` 时，其既有证伪必然失效，而不会被未变的 node id 掩盖。
 4. **谱系日志去重并脱敏字面量密钥**：`persist_exploration()` 只追加尚未落盘的记录，工作空间密钥环境按字面量掩码（[`LiteralSecretRedactor`](../../src/wallfacer/agentcore/__init__.py)），因为动态获取的登录令牌无法被凭据正则识别。
 5. **引用收据的证据必须可核验**：只要提供了收据解析器，每条指向 `receipt:` 的证据都必须解析到已知收据，并携带至少一条逐字 `quote="..."` 且该引用必须出现在收据语料中，收据再也无法被无凭据地引用。

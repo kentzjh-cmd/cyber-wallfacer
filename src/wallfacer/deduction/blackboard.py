@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -141,6 +141,7 @@ class CollaborationBlackboard:
         workspace_root: str | Path = ".",
         allowed_roots: Sequence[str | Path] | None = None,
         reusable_gate_keys: Sequence[tuple[str, str]] | None = None,
+        receipt_resolver: Callable[[str], str | None] | None = None,
     ) -> None:
         self._store = store
         self._project_id = project_id
@@ -152,6 +153,7 @@ class CollaborationBlackboard:
         self._include_mitigated = include_mitigated
         self._exploration = exploration
         self._roots = normalize_roots(workspace_root, allowed_roots)
+        self._receipt_resolver = receipt_resolver
         self._reusable_gate_keys: frozenset[tuple[str, str]] = frozenset(
             (str(chain_id), str(gate_id))
             for chain_id, gate_id in (reusable_gate_keys or ())
@@ -831,7 +833,7 @@ class CollaborationBlackboard:
         exploit_hypothesis: ExploitHypothesis | None = None,
     ) -> tuple[AttackChain, list[str]]:
         """Apply an evidence-verified ControlGate update and prune blocked chains."""
-        enforce_verdict_evidence(gate)
+        enforce_verdict_evidence(gate, receipt_resolver=self._receipt_resolver)
         ver_rank = {
             VerificationLevel.LLM_DEDUCED: 0,
             VerificationLevel.STATIC_ANALYSIS: 1,
