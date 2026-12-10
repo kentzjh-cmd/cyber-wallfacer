@@ -91,16 +91,38 @@ def _parse_llm_pool(raw_llm: dict[str, Any]) -> LLMPoolConfig:
                 model=str(item.get("model") or ""),
                 api_key_env=str(item.get("api_key_env") or "").strip(),
                 priority=_int_or_default(item.get("priority"), 100),
-                roles=tuple(str(role) for role in item.get("roles") or ()),
+                roles=tuple(
+                    role_name
+                    for role_name in (str(role).strip() for role in item.get("roles") or ())
+                    if role_name
+                ),
                 cooldown_seconds=_float_or_default(item.get("cooldown_seconds"), 60.0),
                 timeout_seconds=_float_or_default(item.get("timeout_seconds"), 30.0),
-                max_retries=_int_or_default(item.get("max_retries"), 0),
+                max_retries=_int_or_default(item.get("max_retries"), 2),
             )
         )
     return LLMPoolConfig(
         providers=providers,
-        default_role=str(raw_llm.get("default_role") or LLM_ROLE_PLANNER),
+        default_role=str(raw_llm.get("default_role") or "").strip() or LLM_ROLE_PLANNER,
     )
+
+
+def _validate_llm_pool_section(raw_llm: Any) -> None:
+    """Reject an ``llm`` provider-pool section the schema does not accept.
+
+    The section is validated when the workspace is loaded as well, so a
+    malformed declaration fails with a readable message instead of a raw
+    ``ValueError`` from deep inside the pool parser.
+    """
+    from wallfacer.workspace.schema import validate_llm_pool_section
+
+    errors = [
+        issue for issue in validate_llm_pool_section(raw_llm) if issue.severity == "error"
+    ]
+    if not errors:
+        return
+    details = "; ".join(f"{issue.field_path}: {issue.message}" for issue in errors)
+    raise ValueError(f"Invalid 'llm' section in the workspace manifest: {details}")
 
 
 def _load_manifest(raw_text: str) -> dict[str, Any]:
@@ -341,7 +363,9 @@ class LocalWorkspaceManager:
             ),
         )
 
-        llm_pool = _parse_llm_pool(raw.get("llm") or {})
+        raw_llm = raw.get("llm") or {}
+        _validate_llm_pool_section(raw_llm)
+        llm_pool = _parse_llm_pool(raw_llm)
 
         raw_disabled = raw.get("disabled_layers") or []
         disabled_layers: list[ControlLayer] = []

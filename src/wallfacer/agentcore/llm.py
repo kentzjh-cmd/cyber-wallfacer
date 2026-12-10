@@ -113,21 +113,28 @@ class LLMProviderError(LLMClientError):
         """Store the provider status metadata next to the redacted failure message.
 
         The failure kind is derived from the status code when it is not given,
-        and the retryability is derived from the kind when it is not given, so
-        a caller that only knows the status code still gets the right pool
-        reaction.
+        and the retryability is derived from the resolved kind when it is not
+        given, so a caller that only knows the status code still gets the right
+        pool reaction.
         """
         super().__init__(message)
         self.status_code = status_code
         if failure_kind:
             resolved_kind = failure_kind
         elif status_code is None:
-            resolved_kind = "transient" if retryable else "request"
+            # Without a status code the kind follows the retryability, and a
+            # failure that states neither is treated as transient — the same
+            # default ``_classify_status(None)`` uses — so an unknown provider
+            # error still fails over instead of aborting the whole pool.
+            resolved_kind = "request" if retryable is False else "transient"
         else:
             resolved_kind = _classify_status(status_code)
         self.failure_kind = resolved_kind
         if retryable is None:
-            self.retryable = status_code is not None and resolved_kind != "request"
+            # The retryability follows the resolved kind, not the presence of a
+            # status code: a kind stated without one (a transport timeout, for
+            # instance) still has to fail over to the next provider.
+            self.retryable = resolved_kind != "request"
         else:
             self.retryable = retryable
         self.provider_id = provider_id
@@ -221,6 +228,7 @@ class OpenAICompatibleClient:
         started_at = time.perf_counter()
         raw_bytes: bytes | None = None
         last_error_msg = ""
+        last_status_code: int | None = None
 
         for attempt in range(self.max_retries + 1):
             req = urllib.request.Request(  # noqa: S310
@@ -246,6 +254,7 @@ class OpenAICompatibleClient:
                 detail = self._redactor.redact_text(
                     f"HTTP {exc.code} from {endpoint}: {err_snippet or exc.reason}"
                 )
+                last_status_code = exc.code
                 kind = _classify_status(exc.code)
                 if kind == "transient" and attempt < self.max_retries:
                     last_error_msg = detail
@@ -270,6 +279,7 @@ class OpenAICompatibleClient:
         if raw_bytes is None:
             raise LLMProviderError(
                 f"LLM request exhausted retries: {self._redactor.redact_text(last_error_msg)}",
+                status_code=last_status_code,
                 retryable=True,
             )
 
@@ -328,10 +338,11 @@ class ModelPool:
     """Priority-ordered provider pool with role routing, cooldown, and automatic failover.
 
     The pool is the only component that decides *which* provider answers a
-    request: it tries the providers of the requested role in priority order,
-    fails over to the next one when a provider reports a transient failure
-    (429 / 5xx / timeout), and parks the failing provider in cooldown so a
-    rate-limited endpoint is not hammered again immediately.
+    request: it tries every provider that may serve the requested role in the
+    global priority order (a provider that is bound to another role is never
+    used), fails over to the next one when a provider reports a transient
+    failure (429 / 5xx / timeout), and parks the failing provider in cooldown
+    so a rate-limited endpoint is not hammered again immediately.
 
     A request error (400 / 422) is never failed over: the request itself is
     wrong, so repeating it on another provider would only repeat the mistake.
@@ -347,8 +358,15 @@ class ModelPool:
         default_role: str = LLM_ROLE_PLANNER,
         clock: Callable[[], float] | None = None,
         redactor: Redactor | None = None,
+        skipped_providers: Sequence[str] = (),
     ) -> None:
-        """Store the providers in priority order and initialise the cooldown state."""
+        """Store the providers in priority order and initialise the cooldown state.
+
+        *skipped_providers* names the providers that were left out because
+        their credential is not configured in this environment; they are
+        reported so an operator can see that a declared provider never took
+        part in a run.
+        """
         ordered = sorted(providers, key=lambda item: (item.priority, item.provider_id))
         seen: set[str] = set()
         for provider in ordered:
@@ -360,6 +378,7 @@ class ModelPool:
         self._clock: Callable[[], float] = clock if clock is not None else time.monotonic
         self._redactor: Redactor = redactor if redactor is not None else RegexRedactor()
         self._cooldown_until: dict[str, float] = {}
+        self._skipped_providers = tuple(skipped_providers)
         # The pool is shared by the concurrent workers of a run, so the
         # cooldown bookkeeping is guarded against concurrent mutation.
         self._lock = threading.RLock()
@@ -373,6 +392,11 @@ class ModelPool:
     def default_role(self) -> str:
         """Return the role used when a request does not name one."""
         return self._default_role
+
+    @property
+    def skipped_providers(self) -> tuple[str, ...]:
+        """Return the provider ids that were dropped because they are unconfigured."""
+        return self._skipped_providers
 
     def for_role(self, role: str) -> RoleScopedClient:
         """Return a client view that pins every request to *role*."""
@@ -453,16 +477,14 @@ class ModelPool:
     def _candidates(self, role: str) -> tuple[ModelProvider, ...]:
         """Return the providers that may serve *role*, in failover order.
 
-        Providers that explicitly declare *role* are tried first, in priority
-        order. Providers that declare no role at all serve every role and
-        therefore act as the generic fallback tier. A provider that is
-        explicitly restricted to a *different* role is never used, so a
-        Planner request can never silently run on the extraction model.
+        The order is the global priority order of the pool: a provider that
+        explicitly declares *role* and an unscoped provider that serves every
+        role are tried in the same sequence, so the declared priority decides
+        which one answers first. A provider that is explicitly restricted to
+        a *different* role is never used, so a Planner request can never
+        silently run on the extraction model.
         """
-        matching = tuple(item for item in self._providers if item.serves_role(role))
-        role_specific = tuple(item for item in matching if item.roles)
-        unscoped = tuple(item for item in matching if not item.roles)
-        return role_specific + unscoped
+        return tuple(item for item in self._providers if item.serves_role(role))
 
 
 class RoleScopedClient:
@@ -514,6 +536,28 @@ def resolve_role_client(client: LLMClient | None, role: str) -> LLMClient | None
     return client
 
 
+class _CompositeRedactor:
+    """Redactor that applies a caller-supplied redactor *and* literal secrets.
+
+    A caller may bring a redactor of its own (a custom pattern set, for
+    instance). The pool credentials must still be masked literally, so the
+    two are composed instead of replacing each other.
+    """
+
+    def __init__(self, base: Redactor, literals: LiteralSecretRedactor) -> None:
+        """Store the caller-supplied redactor and the literal secret masker."""
+        self._base = base
+        self._literals = literals
+
+    def redact_text(self, text: str) -> str:
+        """Mask the caller patterns first, then every literal secret value."""
+        return self._literals.redact_text(self._base.redact_text(text))
+
+    def redact_mapping(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Recursively redact a nested mapping with both redactors."""
+        return self._literals.redact_mapping(self._base.redact_mapping(data))
+
+
 def _resolve_pool_redactor(
     redactor: Redactor | None,
     api_keys: Sequence[str],
@@ -523,7 +567,8 @@ def _resolve_pool_redactor(
     The generic credential patterns cannot recognise an opaque credential of
     a relay or of a self-hosted service, so every resolved key is masked
     literally as well. A caller that already brings a literal redactor keeps
-    it and only gains the pool credentials.
+    it and only gains the pool credentials; a caller that brings any other
+    redactor keeps its own patterns and gains the literal masking on top.
     """
     if not api_keys:
         return redactor if redactor is not None else RegexRedactor()
@@ -531,7 +576,11 @@ def _resolve_pool_redactor(
         return LiteralSecretRedactor(api_keys, min_length=_LITERAL_SECRET_MIN_LENGTH)
     if isinstance(redactor, LiteralSecretRedactor):
         redactor.add_secrets(api_keys)
-    return redactor
+        return redactor
+    return _CompositeRedactor(
+        redactor,
+        LiteralSecretRedactor(api_keys, min_length=_LITERAL_SECRET_MIN_LENGTH),
+    )
 
 
 def build_model_pool(
@@ -551,6 +600,7 @@ def build_model_pool(
     resolved_env: Mapping[str, str] = env if env is not None else os.environ
     credentials: dict[str, str] = {}
     api_keys: list[str] = []
+    unconfigured: dict[str, str] = {}
     for provider in config.providers:
         api_key_env = provider.api_key_env.strip()
         if not api_key_env:
@@ -559,10 +609,11 @@ def build_model_pool(
             continue
         api_key = resolved_env.get(api_key_env) or None
         if not api_key:
-            raise ValueError(
-                f"LLM provider {provider.provider_id!r} requires environment variable "
-                f"{api_key_env!r}, which is not set."
-            )
+            # The credential of this provider is not configured in this
+            # environment. The provider is skipped instead of aborting the
+            # whole pool, so the remaining providers keep serving the run.
+            unconfigured[provider.provider_id] = api_key_env
+            continue
         credentials[provider.provider_id] = api_key
         api_keys.append(api_key)
 
@@ -570,6 +621,8 @@ def build_model_pool(
 
     providers: list[ModelProvider] = []
     for provider in config.providers:
+        if provider.provider_id in unconfigured:
+            continue
         providers.append(
             ModelProvider(
                 provider_id=provider.provider_id,
@@ -586,11 +639,25 @@ def build_model_pool(
                 cooldown_seconds=provider.cooldown_seconds,
             )
         )
+    if not providers:
+        detail = ", ".join(
+            f"{provider_id} ({env_name})" for provider_id, env_name in unconfigured.items()
+        )
+        raise ValueError(
+            "No usable LLM provider: "
+            + (
+                "every declared provider is missing its credential environment variable "
+                f"({detail})."
+                if detail
+                else "the pool declares no provider."
+            )
+        )
     return ModelPool(
         providers,
         default_role=default_role if default_role is not None else config.default_role,
         clock=clock,
         redactor=resolved_redactor,
+        skipped_providers=tuple(unconfigured),
     )
 
 
