@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer._yaml_fallback import load_yaml_or_json
-from wallfacer.models import ConnectorMode, ControlLayer
+from wallfacer.models import LLM_ROLES, ConnectorMode, ControlLayer
 
 _VALID_LAYERS: frozenset[str] = frozenset(layer.value for layer in ControlLayer)
 _VALID_MODES: frozenset[str] = frozenset(mode.value for mode in ConnectorMode)
@@ -112,6 +112,160 @@ def _scan_plaintext_secrets(
                         "Plaintext bearer/API token value detected in manifest; "
                         "store secrets in .env.local and reference env var names only."
                     ),
+                )
+            )
+
+
+def _validate_llm_pool(raw_llm: Any, issues: list[ManifestValidationIssue]) -> None:
+    """Validate the optional ``llm`` provider-pool section of a workspace manifest.
+
+    The section declares *where* a model lives and *which* environment variable
+    holds its credential, never the credential itself, so a workspace can route
+    the Planner and the extraction workers to different providers without
+    leaking a secret into the manifest.
+    """
+    if not isinstance(raw_llm, dict):
+        issues.append(
+            ManifestValidationIssue(
+                field_path="llm",
+                severity="error",
+                message="'llm' must be a mapping.",
+            )
+        )
+        return
+
+    default_role = str(raw_llm.get("default_role") or "").strip()
+    if default_role and default_role not in LLM_ROLES:
+        issues.append(
+            ManifestValidationIssue(
+                field_path="llm.default_role",
+                severity="error",
+                message=(
+                    f"Unsupported llm.default_role {default_role!r}; "
+                    f"expected one of {sorted(LLM_ROLES)}."
+                ),
+            )
+        )
+
+    providers = raw_llm.get("providers")
+    if providers is None:
+        return
+    if not isinstance(providers, list):
+        issues.append(
+            ManifestValidationIssue(
+                field_path="llm.providers",
+                severity="error",
+                message="llm.providers must be a list of provider declarations.",
+            )
+        )
+        return
+
+    seen_ids: set[str] = set()
+    for index, provider in enumerate(providers):
+        prefix = f"llm.providers[{index}]"
+        if not isinstance(provider, dict):
+            issues.append(
+                ManifestValidationIssue(
+                    field_path=prefix,
+                    severity="error",
+                    message="Each llm provider must be a mapping.",
+                )
+            )
+            continue
+        provider_id = str(provider.get("provider_id") or "").strip()
+        if not provider_id:
+            issues.append(
+                ManifestValidationIssue(
+                    field_path=f"{prefix}.provider_id",
+                    severity="error",
+                    message="provider_id must be a non-empty string.",
+                )
+            )
+        elif provider_id in seen_ids:
+            issues.append(
+                ManifestValidationIssue(
+                    field_path=f"{prefix}.provider_id",
+                    severity="error",
+                    message=f"Duplicate llm provider_id {provider_id!r}.",
+                )
+            )
+        else:
+            seen_ids.add(provider_id)
+        for required in ("base_url", "model"):
+            if not str(provider.get(required) or "").strip():
+                issues.append(
+                    ManifestValidationIssue(
+                        field_path=f"{prefix}.{required}",
+                        severity="error",
+                        message=f"{required} must be a non-empty string.",
+                    )
+                )
+        api_key_env = provider.get("api_key_env")
+        if api_key_env is not None:
+            if not isinstance(api_key_env, str) or not _ENV_KEY_RE.match(api_key_env.strip()):
+                issues.append(
+                    ManifestValidationIssue(
+                        field_path=f"{prefix}.api_key_env",
+                        severity="error",
+                        message=(
+                            "api_key_env must name an UPPER_SNAKE_CASE environment variable, "
+                            "not a literal credential."
+                        ),
+                    )
+                )
+        roles = provider.get("roles")
+        if roles is not None:
+            if not isinstance(roles, list):
+                issues.append(
+                    ManifestValidationIssue(
+                        field_path=f"{prefix}.roles",
+                        severity="error",
+                        message="roles must be a list of role names.",
+                    )
+                )
+            else:
+                for role in roles:
+                    if str(role) not in LLM_ROLES:
+                        issues.append(
+                            ManifestValidationIssue(
+                                field_path=f"{prefix}.roles",
+                                severity="error",
+                                message=(
+                                    f"Unsupported llm role {role!r}; "
+                                    f"expected one of {sorted(LLM_ROLES)}."
+                                ),
+                            )
+                        )
+        priority = provider.get("priority")
+        if priority is not None and (not isinstance(priority, int) or isinstance(priority, bool)):
+            issues.append(
+                ManifestValidationIssue(
+                    field_path=f"{prefix}.priority",
+                    severity="error",
+                    message="priority must be an integer (lower means preferred).",
+                )
+            )
+        for numeric in ("cooldown_seconds", "timeout_seconds"):
+            value = provider.get(numeric)
+            if value is not None and (
+                not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0
+            ):
+                issues.append(
+                    ManifestValidationIssue(
+                        field_path=f"{prefix}.{numeric}",
+                        severity="error",
+                        message=f"{numeric} must be a positive number.",
+                    )
+                )
+        max_retries = provider.get("max_retries")
+        if max_retries is not None and (
+            not isinstance(max_retries, int) or isinstance(max_retries, bool) or max_retries < 0
+        ):
+            issues.append(
+                ManifestValidationIssue(
+                    field_path=f"{prefix}.max_retries",
+                    severity="error",
+                    message="max_retries must be a non-negative integer.",
                 )
             )
 
@@ -354,6 +508,9 @@ def validate_workspace_manifest(
                                         ),
                                     )
                                 )
+
+    if "llm" in raw:
+        _validate_llm_pool(raw.get("llm"), issues)
 
     _scan_plaintext_secrets(raw, "$", issues)
     has_errors = any(issue.severity == "error" for issue in issues)

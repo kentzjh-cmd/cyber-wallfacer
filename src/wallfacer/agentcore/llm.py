@@ -1,15 +1,28 @@
-"""Zero-dependency LLM client implementations (OpenAI-compatible HTTP + deterministic scripted mock)."""
+"""Zero-dependency LLM client implementations (OpenAI-compatible HTTP, scripted mock, model pool)."""
 
 from __future__ import annotations
 
 import json
+import os
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, cast, overload
 
-from wallfacer.agentcore import AgentGuardrailError, LLMClientError, Redactor, RegexRedactor
+from wallfacer.agentcore import (
+    AgentGuardrailError,
+    LLMClient,
+    LLMClientError,
+    Redactor,
+    RegexRedactor,
+)
+from wallfacer.models import (
+    LLM_ROLE_PLANNER,
+    LLM_ROLE_WORKER,
+    LLMPoolConfig,
+)
 
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
@@ -36,6 +49,30 @@ class ScriptedLLMClient:
         resp = dict(self._responses[self._cursor])
         self._cursor += 1
         return resp
+
+
+class LLMProviderError(LLMClientError):
+    """Raised when one provider fails, carrying the signal the pool needs to fail over.
+
+    The HTTP status and the retryability decision are preserved on the exception
+    so a ``ModelPool`` can distinguish a transient 429/500/timeout (fail over
+    to the next provider and cool this one down) from a fatal 400/401 (the
+    request itself is wrong, so failing over would only repeat the mistake).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        retryable: bool = False,
+        provider_id: str = "",
+    ) -> None:
+        """Store the provider status metadata next to the redacted failure message."""
+        super().__init__(message)
+        self.status_code = status_code
+        self.retryable = retryable
+        self.provider_id = provider_id
 
 
 class OpenAICompatibleClient:
@@ -92,11 +129,12 @@ class OpenAICompatibleClient:
         except TypeError:
             raw_bytes = resp.read()
         if not isinstance(raw_bytes, (bytes, bytearray)):
-            raise LLMClientError("LLM response body must be bytes.")
+            raise LLMProviderError("LLM response body must be bytes.", retryable=True)
         data = bytes(raw_bytes)
         if len(data) > self.max_response_bytes:
-            raise LLMClientError(
-                f"LLM response exceeded max_response_bytes={self.max_response_bytes}."
+            raise LLMProviderError(
+                f"LLM response exceeded max_response_bytes={self.max_response_bytes}.",
+                retryable=False,
             )
         return data
 
@@ -154,30 +192,37 @@ class OpenAICompatibleClient:
                     last_error_msg = detail
                     self._sleep_before_retry(attempt, retry_after)
                     continue
-                raise LLMClientError(f"LLM request failed ({detail})") from exc
+                raise LLMProviderError(
+                    f"LLM request failed ({detail})",
+                    status_code=exc.code,
+                    retryable=exc.code in _RETRYABLE_STATUS_CODES,
+                ) from exc
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 detail = self._redactor.redact_text(str(exc))
                 if attempt < self.max_retries:
                     last_error_msg = detail
                     self._sleep_before_retry(attempt)
                     continue
-                raise LLMClientError(
-                    f"LLM transport failed for {self._redactor.redact_text(endpoint)}: {detail}"
+                raise LLMProviderError(
+                    f"LLM transport failed for {self._redactor.redact_text(endpoint)}: {detail}",
+                    retryable=True,
                 ) from exc
 
         if raw_bytes is None:
-            raise LLMClientError(
-                f"LLM request exhausted retries: {self._redactor.redact_text(last_error_msg)}"
+            raise LLMProviderError(
+                f"LLM request exhausted retries: {self._redactor.redact_text(last_error_msg)}",
+                retryable=True,
             )
 
         try:
             raw = json.loads(raw_bytes.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise LLMClientError(
-                f"Invalid JSON in LLM response: {self._redactor.redact_text(str(exc))}"
+            raise LLMProviderError(
+                f"Invalid JSON in LLM response: {self._redactor.redact_text(str(exc))}",
+                retryable=True,
             ) from exc
         if not isinstance(raw, dict):
-            raise LLMClientError("LLM response JSON root must be an object.")
+            raise LLMProviderError("LLM response JSON root must be an object.", retryable=False)
 
         elapsed_ms = round((time.perf_counter() - started_at) * 1000.0, 2)
 
@@ -205,4 +250,244 @@ class OpenAICompatibleClient:
         }
 
 
-__all__ = ["LLMClientError", "OpenAICompatibleClient", "ScriptedLLMClient"]
+@dataclass(frozen=True, slots=True)
+class ModelProvider:
+    """One pool member: a concrete client plus its routing and cooldown policy."""
+
+    provider_id: str
+    client: LLMClient
+    priority: int = 100
+    roles: frozenset[str] = frozenset()
+    cooldown_seconds: float = 60.0
+
+    def serves_role(self, role: str) -> bool:
+        """Return whether this provider may serve *role* (an empty role set serves every role)."""
+        return not self.roles or role in self.roles
+
+
+class ModelPool:
+    """Priority-ordered provider pool with role routing, cooldown, and automatic failover.
+
+    The pool is the only component that decides *which* provider answers a
+    request: it tries the providers of the requested role in priority order,
+    fails over to the next one when a provider reports a transient failure
+    (429 / 5xx / timeout), and parks the failing provider in cooldown so a
+    rate-limited endpoint is not hammered again immediately.
+
+    A fatal failure (400 / 401 and any other non-transient error) is never
+    failed over: the request itself is wrong, so repeating it on another
+    provider would only repeat the mistake.
+    """
+
+    def __init__(
+        self,
+        providers: Sequence[ModelProvider],
+        *,
+        default_role: str = LLM_ROLE_PLANNER,
+        clock: Callable[[], float] | None = None,
+        redactor: Redactor | None = None,
+    ) -> None:
+        """Store the providers in priority order and initialise the cooldown state."""
+        ordered = sorted(providers, key=lambda item: (item.priority, item.provider_id))
+        seen: set[str] = set()
+        for provider in ordered:
+            if provider.provider_id in seen:
+                raise ValueError(f"Duplicate LLM provider_id: {provider.provider_id!r}")
+            seen.add(provider.provider_id)
+        self._providers: tuple[ModelProvider, ...] = tuple(ordered)
+        self._default_role = default_role
+        self._clock: Callable[[], float] = clock if clock is not None else time.monotonic
+        self._redactor: Redactor = redactor if redactor is not None else RegexRedactor()
+        self._cooldown_until: dict[str, float] = {}
+
+    @property
+    def providers(self) -> tuple[ModelProvider, ...]:
+        """Return the pool members in priority order."""
+        return self._providers
+
+    @property
+    def default_role(self) -> str:
+        """Return the role used when a request does not name one."""
+        return self._default_role
+
+    def for_role(self, role: str) -> RoleScopedClient:
+        """Return a client view that pins every request to *role*."""
+        return RoleScopedClient(self, role)
+
+    def cooldown_state(self) -> dict[str, float]:
+        """Return the remaining cooldown seconds of every provider that is cooling down."""
+        now = self._clock()
+        return {
+            provider_id: round(until - now, 3)
+            for provider_id, until in self._cooldown_until.items()
+            if until > now
+        }
+
+    def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        *,
+        role: str | None = None,
+    ) -> dict[str, Any]:
+        """Answer one request through the providers of *role*, failing over when needed."""
+        effective_role = role or self._default_role
+        candidates = self._candidates(effective_role)
+        if not candidates:
+            raise LLMClientError(f"No LLM provider is configured for role {effective_role!r}.")
+
+        now = self._clock()
+        failures: list[str] = []
+        for provider in candidates:
+            cooldown_until = self._cooldown_until.get(provider.provider_id, 0.0)
+            if cooldown_until > now:
+                failures.append(
+                    f"{provider.provider_id}: cooling down for "
+                    f"{round(cooldown_until - now, 3)}s"
+                )
+                continue
+            try:
+                response = provider.client.complete(messages, tools)
+            except LLMProviderError as exc:
+                failures.append(f"{provider.provider_id}: {self._redactor.redact_text(str(exc))}")
+                if not exc.retryable:
+                    raise
+                self._cooldown_until[provider.provider_id] = now + provider.cooldown_seconds
+                continue
+            except LLMClientError as exc:
+                failures.append(f"{provider.provider_id}: {self._redactor.redact_text(str(exc))}")
+                raise
+            self._cooldown_until.pop(provider.provider_id, None)
+            return response
+
+        detail = "; ".join(failures) if failures else "no candidate provider"
+        raise LLMClientError(
+            f"All LLM providers failed for role {effective_role!r}: {detail}"
+        )
+
+    def _candidates(self, role: str) -> tuple[ModelProvider, ...]:
+        """Return the providers that may serve *role*, in failover order.
+
+        Providers that explicitly declare *role* are tried first, in priority
+        order. Providers that declare no role at all serve every role and
+        therefore act as the generic fallback tier. A provider that is
+        explicitly restricted to a *different* role is never used, so a
+        Planner request can never silently run on the extraction model.
+        """
+        matching = tuple(item for item in self._providers if item.serves_role(role))
+        role_specific = tuple(item for item in matching if item.roles)
+        unscoped = tuple(item for item in matching if not item.roles)
+        return role_specific + unscoped
+
+
+class RoleScopedClient:
+    """``LLMClient`` view that pins every request of one caller to a single role.
+
+    The Planner (strong reasoning model) and the retrieval / extraction workers
+    (cheap or local model) therefore reach different tiers of the same pool
+    without changing the ``LLMClient`` protocol.
+    """
+
+    def __init__(self, pool: ModelPool, role: str) -> None:
+        """Bind this view to *role* of *pool*."""
+        self._pool = pool
+        self.role = role
+
+    def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Answer one request through the pool with the pinned role."""
+        return self._pool.complete(messages, tools, role=self.role)
+
+
+@overload
+def resolve_role_client(client: None, role: str) -> None: ...
+
+
+@overload
+def resolve_role_client(client: LLMClient, role: str) -> LLMClient: ...
+
+
+@overload
+def resolve_role_client(client: LLMClient | None, role: str) -> LLMClient | None: ...
+
+
+def resolve_role_client(client: LLMClient | None, role: str) -> LLMClient | None:
+    """Return a role-pinned view of *client* when it supports role routing.
+
+    Clients that do not implement role routing (the scripted mock, a plain
+    OpenAI-compatible client) are returned unchanged, so role selection stays
+    an opt-in capability instead of a protocol break.
+    """
+    if client is None:
+        return None
+    for_role = getattr(client, "for_role", None)
+    if callable(for_role):
+        return cast(LLMClient, for_role(role))
+    return client
+
+
+def build_model_pool(
+    config: LLMPoolConfig,
+    *,
+    env: Mapping[str, str] | None = None,
+    default_role: str | None = None,
+    clock: Callable[[], float] | None = None,
+    redactor: Redactor | None = None,
+) -> ModelPool:
+    """Build a ``ModelPool`` from a workspace manifest pool configuration.
+
+    Every credential is resolved from an environment variable *name* declared
+    in the manifest, never from a literal value, so a workspace can declare a
+    multi-provider pool without storing a secret.
+    """
+    resolved_env: Mapping[str, str] = env if env is not None else os.environ
+    providers: list[ModelProvider] = []
+    for provider in config.providers:
+        api_key: str | None = None
+        if provider.api_key_env:
+            api_key = resolved_env.get(provider.api_key_env) or None
+            if not api_key:
+                raise ValueError(
+                    f"LLM provider {provider.provider_id!r} requires environment variable "
+                    f"{provider.api_key_env!r}, which is not set."
+                )
+        providers.append(
+            ModelProvider(
+                provider_id=provider.provider_id,
+                client=OpenAICompatibleClient(
+                    base_url=provider.base_url,
+                    model=provider.model,
+                    api_key=api_key,
+                    timeout_seconds=provider.timeout_seconds,
+                    max_retries=provider.max_retries,
+                    redactor=redactor,
+                ),
+                priority=provider.priority,
+                roles=frozenset(provider.roles),
+                cooldown_seconds=provider.cooldown_seconds,
+            )
+        )
+    return ModelPool(
+        providers,
+        default_role=default_role if default_role is not None else config.default_role,
+        clock=clock,
+        redactor=redactor,
+    )
+
+
+__all__ = [
+    "LLMClientError",
+    "LLMProviderError",
+    "LLM_ROLE_PLANNER",
+    "LLM_ROLE_WORKER",
+    "ModelPool",
+    "ModelProvider",
+    "OpenAICompatibleClient",
+    "RoleScopedClient",
+    "ScriptedLLMClient",
+    "build_model_pool",
+    "resolve_role_client",
+]

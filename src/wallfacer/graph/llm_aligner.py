@@ -6,10 +6,16 @@ import json
 import re
 from typing import Any
 
-from wallfacer.agentcore import LLMClient, Redactor, RegexRedactor
+from wallfacer.agentcore import LLMClient, Redactor, RegexRedactor, resolve_role_client
 from wallfacer.graph import GraphStore
 from wallfacer.graph.aligner import _network_scopes_compatible, find_unaligned_nodes
-from wallfacer.models import EdgeOrigin, Evidence, RelationType, SecurityEdge
+from wallfacer.models import (
+    LLM_ROLE_WORKER,
+    EdgeOrigin,
+    Evidence,
+    RelationType,
+    SecurityEdge,
+)
 
 _JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
@@ -68,7 +74,9 @@ class LLMEntityAligner:
         redactor: Redactor | None = None,
         min_confidence: float = 0.0,
     ) -> None:
-        self.llm_client = llm_client
+        # Entity alignment is an extraction task, so it belongs to the cheap or
+        # local tier of the pool rather than the Planner tier.
+        self.llm_client = resolve_role_client(llm_client, LLM_ROLE_WORKER)
         self.redactor: Redactor = redactor if redactor is not None else RegexRedactor()
         self.min_confidence = min_confidence
 

@@ -60,6 +60,7 @@
 | `sources` | `list[DataSourceConfig]` | ✅（可为空列表） | 接入的数据源清单 |
 | `deployment_bindings` | `list[DeploymentBinding]` | 可选 | 显式声明“源码服务 ↔ Ingress/自建代理/容器/主机/IAM Role”的绑定关系（当各层命名不一致时用于确定性强制缝合） |
 | `verification` | `VerificationConfig` | 可选 | Phase 2/3 验证器配置：`sandbox`（默认 `"local_rule"`）、`probe_profile`、`options`、`environment`（`template`/`file`/`overrides`/`state_dir`） |
+| `llm` | `LLMPoolConfig` | 可选 | 多供应商模型池：`default_role`（`planner` \| `worker`）与 `providers[]`（`provider_id`、`base_url`、`model`、`api_key_env`、`priority`、`roles`、`cooldown_seconds`、`timeout_seconds`、`max_retries`）。仅允许声明凭据**环境变量名**；Planner 走强推理档，检索/提取 Worker 走低成本或本地档，429/500/超时会自动切换到下一个供应商 |
 
 ### 2.2 `sources[]`（`DataSourceConfig`）字段与 `(layer, provider)` 路由表
 

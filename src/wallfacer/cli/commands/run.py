@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import AgentRunResult, OpenAICompatibleClient
+from wallfacer.agentcore import AgentRunResult, LLMClient
 from wallfacer.cli.commands.common import _build_llm_client, _build_sandbox, _build_store
 from wallfacer.cli.render import (
     _render_audit_report,
@@ -58,10 +58,10 @@ def _planned_stages(args: Any, *, has_llm: bool) -> list[str]:
 def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
     """Execute ``align``, ``audit``, ``deduce``, ``verify``, ``close``, or ``run``."""
     ws = manager.load_workspace(args.workspace)
-    llm_client: OpenAICompatibleClient | None = None
+    llm_client: LLMClient | None = None
     if getattr(args, "use_llm", False):
         try:
-            llm_client = _build_llm_client(ws.root_dir)
+            llm_client = _build_llm_client(ws.root_dir, ws.llm_pool)
         except ValueError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 2

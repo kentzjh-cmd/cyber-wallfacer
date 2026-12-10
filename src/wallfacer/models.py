@@ -400,6 +400,46 @@ class VerificationConfig:
     environment: LabEnvironmentRef = field(default_factory=LabEnvironmentRef)
 
 
+#: Role served by the strong reasoning model that plans verification probes.
+LLM_ROLE_PLANNER = "planner"
+#: Role served by the low-cost or local model that performs retrieval and extraction.
+LLM_ROLE_WORKER = "worker"
+#: Every role name a workspace manifest may declare for an LLM provider.
+LLM_ROLES: frozenset[str] = frozenset({LLM_ROLE_PLANNER, LLM_ROLE_WORKER})
+
+
+@dataclass(slots=True)
+class LLMProviderConfig:
+    """One OpenAI-compatible provider entry of a workspace model pool.
+
+    ``api_key_env`` names the environment variable that holds the credential,
+    never the credential itself, so a manifest can declare a provider pool
+    without leaking a secret.
+    """
+
+    provider_id: str
+    base_url: str
+    model: str
+    api_key_env: str = ""
+    priority: int = 100
+    roles: tuple[str, ...] = ()
+    cooldown_seconds: float = 60.0
+    timeout_seconds: float = 30.0
+    max_retries: int = 0
+
+
+@dataclass(slots=True)
+class LLMPoolConfig:
+    """Ordered provider pool with role routing declared by a workspace manifest.
+
+    Providers are ordered by ascending ``priority``, so the strongest model is
+    tried first and the cheap local model is the last resort.
+    """
+
+    providers: list[LLMProviderConfig] = field(default_factory=list)
+    default_role: str = LLM_ROLE_PLANNER
+
+
 @dataclass(slots=True)
 class WorkspaceConfig:
     """Project workspace manifest binding source code, data sources, and crown jewels."""
@@ -413,6 +453,7 @@ class WorkspaceConfig:
     deployment_bindings: list[DeploymentBinding] = field(default_factory=list)
     verification: VerificationConfig = field(default_factory=VerificationConfig)
     disabled_layers: list[ControlLayer] = field(default_factory=list)
+    llm_pool: LLMPoolConfig = field(default_factory=LLMPoolConfig)
 
 
 @dataclass(slots=True)

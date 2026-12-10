@@ -18,6 +18,7 @@ from wallfacer.agentcore import (
     LLMClient,
     RegexRedactor,
     build_config_recon_tools,
+    resolve_role_client,
 )
 from wallfacer.agentcore.confinement import confined_file_fingerprint, normalize_roots
 from wallfacer.agentcore.tools import DEFAULT_MAX_FILE_BYTES
@@ -26,6 +27,7 @@ from wallfacer.graph.aligner import DeterministicEntityAligner, find_unaligned_n
 from wallfacer.graph.attributes import is_stale_snapshot, is_suppressed
 from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import (
+    LLM_ROLE_WORKER,
     DeploymentBinding,
     NodeType,
     RelationType,
@@ -127,7 +129,9 @@ class ConfigReconAgent:
         bindings: Sequence[DeploymentBinding] = (),
         exploration: ExplorationGraph | None = None,
     ) -> None:
-        self.llm_client = llm_client
+        # The config-recon agent is a retrieval/extraction worker: it must
+        # reach the cheap or local tier of the pool, never the Planner tier.
+        self.llm_client = resolve_role_client(llm_client, LLM_ROLE_WORKER)
         self.workspace_root = Path(workspace_root)
         self.budget = budget
         self.allowed_roots = tuple(allowed_roots) if allowed_roots is not None else ()

@@ -270,6 +270,7 @@ flowchart LR
 | 组件 | 核心职责 | 安全与防幻觉护栏 |
 | :--- | :--- | :--- |
 | **`LLMClient`** | 统一对话/Tool-Calling 适配协议 | 支持 OpenAI 兼容 / Anthropic / Ollama / Mock，不绑定单一模型厂商 |
+| **`ModelPool`** | 多供应商优先级池：角色路由、冷却与自动故障转移（定义在 [`src/wallfacer/agentcore/llm.py`](../../src/wallfacer/agentcore/llm.py)） | 供应商列表在工作空间清单 `llm.providers` 中声明，且**仅**声明凭据环境变量名。429/500/超时会自动切换到下一个供应商并将故障供应商置入冷却；致命 4xx 直接上抛而不重试。角色路由让 Planner（`ThreatStrategistAgent`）走强推理档，检索/提取 Worker（`CodeAuditAgent`、`ConfigReconAgent`、`LLMEntityAligner`）走低成本或本地档 |
 | **`RegexRedactor` (`Redactor`)** | 入模前自动脱敏中间件 | 拦截 AWS `AKIA*`、Aliyun `LTAI*`、Bearer JWT、私钥块与 `password/secret/token=` 字段，并强制拦截敏感 `.env*` 文件读取 |
 | **`AgentBudget`** | 资源熔断边界 | 强制 `max_steps`、`max_tool_calls`、`max_tokens` 上限，超限抛出 `AgentGuardrailError` |
 | **`enforce_verdict_evidence`** | 结论证据门禁 | 无 `Evidence` 禁止将控制门标记为 `BLOCKED`/`BYPASSED`；WAF 层禁止纯 `LLM_DEDUCED` 结论 |

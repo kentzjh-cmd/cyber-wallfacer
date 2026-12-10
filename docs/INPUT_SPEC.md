@@ -60,6 +60,7 @@ Parsed by [`LocalWorkspaceManager`](../src/wallfacer/workspace/manager.py) (supp
 | `sources` | `list[DataSourceConfig]` | ✅ (may be an empty list) | Manifest of the connected data sources |
 | `deployment_bindings` | `list[DeploymentBinding]` | Optional | Explicitly declares the binding between "source service ↔ Ingress/self-hosted proxy/container/host/IAM Role" (used for deterministic forced stitching when naming differs across layers) |
 | `verification` | `VerificationConfig` | Optional | Phase 2/3 verifier configuration: `sandbox` (default `"local_rule"`), `probe_profile`, `options`, `environment` (`template`/`file`/`overrides`/`state_dir`) |
+| `llm` | `LLMPoolConfig` | Optional | Multi-provider model pool: `default_role` (`planner` \| `worker`) and `providers[]` (`provider_id`, `base_url`, `model`, `api_key_env`, `priority`, `roles`, `cooldown_seconds`, `timeout_seconds`, `max_retries`). Only credential **environment variable names** are allowed; the Planner reaches the strong reasoning tier while the retrieval/extraction workers reach the cheap or local tier, and a 429/500/timeout fails over to the next provider |
 
 ### 2.2 `sources[]` (`DataSourceConfig`) Fields and the `(layer, provider)` Routing Table
 

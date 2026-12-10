@@ -1,6 +1,6 @@
 # 下一步迭代规划（Sprint 路线图 — 战略重构版）
 
-> 当前基线：`main` @ `37dca7e`（**v0.5.0** + M9 公网试点 PR `#63`–`#66` + M10 PR `#68`–`#71` + PR `#73` 中的 M11 与 M12-4/M12-5，2026-12-10）。**M1–M11 里程碑已全部交付**：M1–M3-B 在 `v0.3.0`–`v0.4.0`，M4（Agent 入口）与 M5/M6（真实上游靶场闭环 + 运行时 EDR 证据）在 `v0.4.0`，M7（自动化补救闭环）与 M8（Go / Java Spring 提取器）在 `v0.5.0`，M9（真实公网蓝队试点与声明式登录态闭环，见 [docs/MEMOS_CLOUD_PILOT_REPORT.md](MEMOS_CLOUD_PILOT_REPORT.md)）以及 M10（MCP 引导式接入、IDOR/BOLA 审计、CVE 可达性与运行时验证），均面向 `v0.6.0`；M11（确定性 APT 逆推核心 + 跨链咽喉点收敛，PR `#73`）同样面向 `v0.6.0`。**M12 正在推进**（`6/7`：纯 stdlib `ExplorationGraph`（`audit_anchors` + `TRACE_REF`）、指纹失效 `--resume-run`、带 `Hint` 回流与轨迹互查的双图黑板，以及 `TerminationReason`、带逐字引用校验的可复核 `HttpReceipt` 与 `raw_ref` 保留），**M13–M14 已排期**（`v0.7.0` ~ `v0.8.0`）。M3-B 的 L2 `compose-lite` 项仍为**冻结**状态；Phase 0 继续沿用 Semgrep OSS 开源规则集，并保留 CI Py 3.12 ratchet。当前主线转向 [docs/TASKS.md](TASKS.md) 中跟踪的 **M10 之后防御侧演进路线图（M11–M14）**；沙箱方向另见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)，本文 §4.2 已被其收敛替代）
+> 当前基线：`main` @ `37dca7e`（**v0.5.0** + M9 公网试点 PR `#63`–`#66` + M10 PR `#68`–`#71` + PR `#73` 中的 M11 与 M12-4/M12-5，2026-12-10）。**M1–M11 里程碑已全部交付**：M1–M3-B 在 `v0.3.0`–`v0.4.0`，M4（Agent 入口）与 M5/M6（真实上游靶场闭环 + 运行时 EDR 证据）在 `v0.4.0`，M7（自动化补救闭环）与 M8（Go / Java Spring 提取器）在 `v0.5.0`，M9（真实公网蓝队试点与声明式登录态闭环，见 [docs/MEMOS_CLOUD_PILOT_REPORT.md](MEMOS_CLOUD_PILOT_REPORT.md)）以及 M10（MCP 引导式接入、IDOR/BOLA 审计、CVE 可达性与运行时验证），均面向 `v0.6.0`；M11（确定性 APT 逆推核心 + 跨链咽喉点收敛，PR `#73`）同样面向 `v0.6.0`。**M12 已交付**（`7/7`：纯 stdlib `ExplorationGraph`（`audit_anchors` + `TRACE_REF`）、指纹失效 `--resume-run`、带 `Hint` 回流与轨迹互查的双图黑板、`TerminationReason`、带逐字引用校验的可复核 `HttpReceipt` 与 `raw_ref` 保留，以及带 429/500/超时故障转移与冷却的 `ModelPool` 分级路由），**M13–M14 已排期**（`v0.7.0` ~ `v0.8.0`）。M3-B 的 L2 `compose-lite` 项仍为**冻结**状态；Phase 0 继续沿用 Semgrep OSS 开源规则集，并保留 CI Py 3.12 ratchet。当前主线转向 [docs/TASKS.md](TASKS.md) 中跟踪的 **M10 之后防御侧演进路线图（M11–M14）**；沙箱方向另见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)，本文 §4.2 已被其收敛替代）
 > 上游依据：[docs/RETROSPECTIVE.md](RETROSPECTIVE.md)（阶段复盘）及靶场成本 / Neo4j ROI / 量化评测 / 上下文对齐四项战略评估
 > 真源分工：本文档为路线图与架构取舍真源；日常实时进度与任务状态看板见 [docs/TASKS.md](TASKS.md)（对齐 GitHub Issue `#8`–`#11`）。
 
@@ -228,7 +228,7 @@ sandbox-net (internal)
 | **M9 真实公网蓝队试点与登录态闭环** | S9 | — | `v0.6.0` | `✅ 4/4 (100%)` | 在远端云主机完成端到端蓝队试点（`usememos/memos v0.18.2` + 公网 HTTPS ModSecurity OWASP CRS + SSH 直连隧道 + 远端 `wazuh-agent` → 本地 Manager），交付 `AuthSessionProvider` + `verify_tls`、Go 跨文件路由组传播、`${ENV_VAR}` 占位符豁免与自建 Nginx/宿主机缓解建议（[docs/MEMOS_CLOUD_PILOT_REPORT.md](MEMOS_CLOUD_PILOT_REPORT.md)） |
 | **M10 Coding Agent 接入、访问控制审计与 CVE 验证** | S10 | — | `v0.6.0` | `✅ 4/4 (100%)` | 带 `disabled_layers` 的 MCP 引导式冷启动接入、带差分探针的多角色 IDOR/BOLA 与鉴权绕过审计、带升级闭环的系统/组件 CVE 可达性验证，以及非破坏性 P1–P3 CVE 动态运行时验证（PR `#68`–`#71`，详见 [docs/TASKS.md](TASKS.md) §4.7） |
 | **M11 确定性 APT 逆推核心与全局咽喉点收敛** | S11 | — | `v0.6.0` | `✅ 5/5 (100%)` | `PrimitiveType` + 控制面适用性矩阵（严禁基于盲区控制面执行 P1 早剪枝）、正交 `detection_coverage`、`deduce_from_crown_jewels()` + `Assume Breach`、跨链贪心 Choke Point 排序，以及 `benchmarks/eval/` 0-Token 回归用例 |
-| **M12 双图探索谱系、可复核证据收据与 ModelPool 路由** | S12 | — | `v0.6.5` | `🔜 6/7 (86%)` | 纯 stdlib `ExplorationGraph`（追加写 `exploration.jsonl` + `TRACE_REF` + `audit_anchors`，Neo4j 保持冻结）、指纹失效 `--resume-run`、`CodeAuditAgent` ↔ `ConfigReconAgent` 线索回流与 `agent_engine.py` 预算透传、`TerminationReason`、`HttpReceipt` + 逐字引用校验（保留 `raw_ref`），以及 `ModelPool` 路由 |
+| **M12 双图探索谱系、可复核证据收据与 ModelPool 路由** | S12 | — | `v0.6.5` | `✅ 7/7 (100%)` | 纯 stdlib `ExplorationGraph`（追加写 `exploration.jsonl` + `TRACE_REF` + `audit_anchors`，Neo4j 保持冻结）、指纹失效 `--resume-run`、`CodeAuditAgent` ↔ `ConfigReconAgent` 线索回流与 `agent_engine.py` 预算透传、`TerminationReason`、`HttpReceipt` + 逐字引用校验（保留 `raw_ref`），以及 `ModelPool` 路由（优先级列表、429/500/超时自动冷却切换、Planner/Worker 分级路由） |
 | **M13 意图驱动闭环、只读防御 Worker、技能契约与刹车** | S13 | — | `v0.7.0` | `📋 0/5 (0%)` | `AuditIntent` / `WorkerReceipt` + 意图租约与 0-intent 完成语义、首批 Trivy/Semgrep 只读 Worker（argv 前缀白名单 + nonce 隔离，排除红队进攻性二进制工具）、内部 `playbooks/` + 机器可校验技能契约（`test_skill_contract.py`）、有界 `select_many` 非破坏性探针，以及 Coverage Delta 停滞刹车 |
 | **M14 高级 APT 平面、MCP 扩充与轻量可视化** | S14 | — | `v0.8.0` | `📋 0/4 (0%)` | Identity Pivot + 局部 Gate/Edge 级 AND 前置条件（`requires_all`）、ControlPlane/CI 与 K8s RBAC/NetworkPolicy/IAM 离线快照夹具、MCP 暴露 Assume Breach / Choke Point / 增量恢复，以及 `web/` 轻量 SVG/Mermaid 覆盖率与谱系面板 |
 
@@ -246,7 +246,7 @@ sandbox-net (internal)
 | 跨 `run_id` 复用已证伪 `Intent` 在代码或配置变更后掩盖新引入风险 | 中/高 | 将探索图证伪缓存键绑定到关联资产/文件内容指纹（复用 `paths.py` 与 `attributes.py` staleness 机制），任何变更自动失效旧证伪 |
 | M13 一次性封装过多外部安全 CLI 导致子进程安全边界与 CI 矩阵膨胀 | 高/中 | M13 首批收敛为 **Trivy**（SCA/SBOM + IaC）与 **Semgrep**（定向 SAST）两个只读 Worker，统一走 `WorkerReceipt` 契约；Grype/OSV-Scanner/Checkov/OPA 预留协议扩展点 |
 | 通用 AND-OR 超图遍历引发路径爆炸并破坏 `AttackChain` / SARIF / MCP 消费端 | 中/高 | M14 将合取条件限定为局部 Gate/Edge 级 `requires_all` 前置条件而非完整超图枚举，保持 `AttackChain` 数据契约平滑兼容 |
-| 自主 Planner 循环在无新发现时持续空转烧 Token | 高/中 | 在 M13 开放自主循环前，先于 M12 落地 `ModelPool` 分级路由/冷却，并在 M13 将 Coverage Delta 停滞刹车内置进 `CollaborationBudget` |
+| 自主 Planner 循环在无新发现时持续空转烧 Token | 高/中 | `ModelPool` 分级路由/冷却已在 M12 落地（Planner 走强推理档，检索/提取 Worker 走低成本或本地档）；并在 M13 将 Coverage Delta 停滞刹车内置进 `CollaborationBudget` |
 
 ---
 
@@ -296,6 +296,6 @@ sandbox-net (internal)
 9. **M9（`✅ Done`，`v0.6.0`）**：真实公网蓝队试点（`usememos/memos v0.18.2` + 公网 HTTPS OWASP CRS + 远端 Wazuh + 声明式登录态闭环）已归档于 [docs/MEMOS_CLOUD_PILOT_REPORT.md](MEMOS_CLOUD_PILOT_REPORT.md)（PR `#63`–`#66`）；
 10. **M10（`✅ Done`，未发版，面向 `v0.6.0`）**：MCP 引导式接入、IDOR/BOLA 与鉴权绕过审计、CVE 可达性与 CVE 动态运行时验证已合入（PR `#68`–`#71`）；
 11. **M11（`✅ Done`，面向 `v0.6.0`）**：确定性 APT 逆推核心（`PrimitiveType` 控制面适用性矩阵、正交 `detection_coverage`、`deduce_from_crown_jewels()` / `Assume Breach`）、跨链贪心 Choke Point 收敛，以及 0-Token 回归用例（`benchmarks/eval/apt_m11_cases.json`）；
-12. **M12（`🔜 In Progress`，`v0.6.5`）与 M13–M14（`📋 Planned`，`v0.7.0` ~ `v0.8.0`）**：双图 `ExplorationGraph`（`exploration.jsonl`）+ `TerminationReason` + `HttpReceipt` 逐字校验 + `ModelPool`（`M12`）、带租约的 `AuditIntent` 闭环 + Trivy/Semgrep Worker（nonce 隔离、不引入红队二进制工具）+ 内部剧本与 `test_skill_contract.py` + 有界 `select_many` 探针 + Coverage Delta 刹车（`M13`），以及 Identity Pivot / 局部 AND 条件 + 新平面快照 + MCP 与轻量工作台面板（`M14`），并按 [docs/TECHDEBT.md](TECHDEBT.md) 规则对触碰到的复杂度热点按需拆分。
+12. **M12（`✅ Done`，`v0.6.5`）与 M13–M14（`📋 Planned`，`v0.7.0` ~ `v0.8.0`）**：双图 `ExplorationGraph`（`exploration.jsonl`）+ `TerminationReason` + `HttpReceipt` 逐字校验 + `ModelPool` 分级路由/冷却（`M12`）、带租约的 `AuditIntent` 闭环 + Trivy/Semgrep Worker（nonce 隔离、不引入红队二进制工具）+ 内部剧本与 `test_skill_contract.py` + 有界 `select_many` 探针 + Coverage Delta 刹车（`M13`），以及 Identity Pivot / 局部 AND 条件 + 新平面快照 + MCP 与轻量工作台面板（`M14`），并按 [docs/TECHDEBT.md](TECHDEBT.md) 规则对触碰到的复杂度热点按需拆分。
 
 > 完整实时状态与逐项依赖追踪请随时查看 [docs/TASKS.md](TASKS.md)。

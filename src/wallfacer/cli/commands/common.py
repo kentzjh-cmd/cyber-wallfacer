@@ -7,9 +7,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import OpenAICompatibleClient
+from wallfacer.agentcore import (
+    LLMClient,
+    OpenAICompatibleClient,
+    build_model_pool,
+)
 from wallfacer.graph import GraphStore, Neo4jGraphStore, SecurityGraph
-from wallfacer.models import AttackChain, WorkspaceConfig
+from wallfacer.models import AttackChain, LLMPoolConfig, WorkspaceConfig
 from wallfacer.sandbox import LocalRuleSandbox, VerificationSandbox, build_workspace_sandbox
 from wallfacer.service import WorkspacePipelineService
 from wallfacer.workspace import load_env_local
@@ -37,9 +41,22 @@ def _build_store(store_mode: str, workspace_dir: str | None = None) -> tuple[Gra
     return SecurityGraph(), False
 
 
-def _build_llm_client(workspace_dir: str) -> OpenAICompatibleClient:
-    """Resolve OpenAI-compatible LLM credentials from ``.env.local`` or process env."""
+def _build_llm_client(
+    workspace_dir: str,
+    llm_pool: LLMPoolConfig | None = None,
+) -> LLMClient:
+    """Resolve the LLM client of a workspace.
+
+    A workspace manifest that declares an ``llm.providers`` section builds a
+    :class:`ModelPool`: the Planner and the retrieval/extraction workers are
+    routed to different providers, and a 429/500/timeout on one provider fails
+    over to the next one. Without such a section the single-provider
+    ``WALLFACER_LLM_*`` environment variables keep working unchanged.
+    """
     env_local = load_env_local(workspace_dir)
+    merged_env: dict[str, str] = {**os.environ, **env_local}
+    if llm_pool is not None and llm_pool.providers:
+        return build_model_pool(llm_pool, env=merged_env)
     base_url = env_local.get("WALLFACER_LLM_BASE_URL") or os.environ.get("WALLFACER_LLM_BASE_URL", "")
     model = env_local.get("WALLFACER_LLM_MODEL") or os.environ.get("WALLFACER_LLM_MODEL", "")
     api_key = env_local.get("WALLFACER_LLM_API_KEY") or os.environ.get("WALLFACER_LLM_API_KEY")

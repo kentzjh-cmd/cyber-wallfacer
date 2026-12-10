@@ -265,7 +265,16 @@ from wallfacer.agentcore.exploration_tools import (  # noqa: E402
     build_exploration_tools,
 )
 from wallfacer.agentcore.harness import AgentHarness, AgentRunResult  # noqa: E402
-from wallfacer.agentcore.llm import OpenAICompatibleClient, ScriptedLLMClient  # noqa: E402
+from wallfacer.agentcore.llm import (  # noqa: E402
+    LLMProviderError,
+    ModelPool,
+    ModelProvider,
+    OpenAICompatibleClient,
+    RoleScopedClient,
+    ScriptedLLMClient,
+    build_model_pool,
+    resolve_role_client,
+)
 from wallfacer.agentcore.strategist_tools import (  # noqa: E402
     CancelChainTasksTool,
     CollaborationBlackboardProtocol,
@@ -317,8 +326,11 @@ __all__ = [
     "InspectWafRulesTool",
     "LLMClient",
     "LLMClientError",
+    "LLMProviderError",
     "ListWorkspaceFilesTool",
     "LiteralSecretRedactor",
+    "ModelPool",
+    "ModelProvider",
     "OpenAICompatibleClient",
     "QueryGraphTool",
     "ReadCodeContextTool",
@@ -330,6 +342,7 @@ __all__ = [
     "Redactor",
     "RegexRedactor",
     "ReplayInSandboxTool",
+    "RoleScopedClient",
     "ReviewAstFindingTool",
     "ScriptedLLMClient",
     "SearchCodeTool",
@@ -340,9 +353,11 @@ __all__ = [
     "VerifyCveRuntimeTool",
     "build_code_audit_tools",
     "build_config_recon_tools",
+    "build_model_pool",
     "build_exploration_tools",
     "build_strategist_tools",
     "build_wallbreaker_tools",
     "enforce_verdict_evidence",
+    "resolve_role_client",
     "validate_dispatch_preflight",
 ]
