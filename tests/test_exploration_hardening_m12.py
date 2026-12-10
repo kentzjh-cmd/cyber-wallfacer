@@ -321,6 +321,61 @@ class ReceiptEvidenceTests(unittest.TestCase):
         gate = self._gate('HTTP 403 quote="HTTP 403"', "receipt:rcpt-1")
         enforce_verdict_evidence(gate, receipt_resolver=lambda ref: "HTTP 403" + chr(10))
 
+    def test_blackboard_verifies_receipt_backed_gate_evidence(self) -> None:
+        graph = SecurityGraph()
+        blackboard = CollaborationBlackboard(
+            store=graph,
+            project_id="demo",
+            receipt_resolver=lambda ref: "HTTP 403" + chr(10),
+        )
+        blackboard.register_chain(_chain())
+        forged = ControlGate(
+            gate_id="gate-p3-waf",
+            layer=ControlLayer.WAF,
+            description="WAF probe",
+            verdict=GateVerdict.BLOCKED,
+            stage=KillChainStage.WAF_BYPASS,
+            node_id=_ASSET_NODE_ID,
+            verification_level=VerificationLevel.SANDBOX_CONFIRMED,
+            evidences=(
+                Evidence(
+                    source="live-target-probe:direct",
+                    location="loc",
+                    summary="Direct target answered 403",
+                    raw_ref="receipt:rcpt-1",
+                ),
+            ),
+        )
+        with self.assertRaises(AgentGuardrailError):
+            blackboard.apply_verified_gate("c1", forged)
+
+    def test_blackboard_accepts_a_quoted_receipt_backed_gate(self) -> None:
+        graph = SecurityGraph()
+        blackboard = CollaborationBlackboard(
+            store=graph,
+            project_id="demo",
+            receipt_resolver=lambda ref: "HTTP 403" + chr(10),
+        )
+        blackboard.register_chain(_chain())
+        quoted = ControlGate(
+            gate_id="gate-p3-waf",
+            layer=ControlLayer.WAF,
+            description="WAF probe",
+            verdict=GateVerdict.BLOCKED,
+            stage=KillChainStage.WAF_BYPASS,
+            node_id=_ASSET_NODE_ID,
+            verification_level=VerificationLevel.SANDBOX_CONFIRMED,
+            evidences=(
+                Evidence(
+                    source="live-target-probe:direct",
+                    location="loc",
+                    summary='HTTP 403 quote="HTTP 403"',
+                    raw_ref="receipt:rcpt-1",
+                ),
+            ),
+        )
+        blackboard.apply_verified_gate("c1", quoted)
+
 
 class SandboxContainmentTests(unittest.TestCase):
     def test_undeclared_container_is_rejected(self) -> None:

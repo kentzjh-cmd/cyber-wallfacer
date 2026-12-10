@@ -325,6 +325,15 @@ def _serialize_collab_payload(
     }
 
 
+def _workbench_receipt_dir(ws: WorkspaceConfig) -> Path:
+    """Return the directory that holds the HTTP receipts of the workbench.
+
+    The workbench sandbox is cached per project, so its receipts live in a
+    stable scope directory next to the per-run bundles.
+    """
+    return Path(ws.root_dir) / "runs" / "webbench" / "receipts"
+
+
 class WorkbenchState:
     """Thread-safe in-process service state backing the localhost Web workbench."""
 
@@ -388,7 +397,9 @@ class WorkbenchState:
         if ws.project_id in self.sandboxes:
             return
         try:
-            self.sandboxes[ws.project_id] = build_workspace_sandbox(self.store, ws)
+            self.sandboxes[ws.project_id] = build_workspace_sandbox(
+                self.store, ws, receipt_dir=_workbench_receipt_dir(ws)
+            )
         except (ValueError, FileNotFoundError):
             # Defer configuration errors until a verification/closure action runs so an
             # unready live workspace can still be registered and inspected in the UI.
@@ -398,7 +409,9 @@ class WorkbenchState:
         existing = self.sandboxes.get(ws.project_id)
         if existing is not None:
             return existing
-        sandbox = build_workspace_sandbox(self.store, ws)
+        sandbox = build_workspace_sandbox(
+            self.store, ws, receipt_dir=_workbench_receipt_dir(ws)
+        )
         self.sandboxes[ws.project_id] = sandbox
         return sandbox
 

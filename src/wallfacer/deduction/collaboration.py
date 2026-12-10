@@ -778,6 +778,22 @@ class _CoordinatorSession:
         )
 
 
+def _sandbox_receipt_resolver(
+    sandbox: VerificationSandbox | None,
+) -> Callable[[str], str | None] | None:
+    """Return the receipt resolver exposed by a receipt-recording sandbox.
+
+    Only the live sandbox records HTTP receipts. When it does, the
+    collaboration blackboard can prove that a receipt-backed gate verdict
+    really quotes the recorded exchange.
+    """
+    factory = getattr(sandbox, "receipt_resolver", None)
+    if not callable(factory):
+        return None
+    resolver = factory()
+    return resolver if callable(resolver) else None
+
+
 class AsyncCollaborationCoordinator:
     """Event-driven async coordinator orchestrating ThreatStrategistAgent and VerificationExecutorAgent."""
 
@@ -874,6 +890,7 @@ class AsyncCollaborationCoordinator:
 
     def _create_session(self, *, include_mitigated: bool = False) -> _CoordinatorSession:
         redactor = RegexRedactor()
+        receipt_resolver = _sandbox_receipt_resolver(self.sandbox)
         blackboard = CollaborationBlackboard(
             store=self.store,
             project_id=self.project_id,
@@ -884,6 +901,7 @@ class AsyncCollaborationCoordinator:
             workspace_root=self.workspace_root,
             allowed_roots=self.allowed_roots,
             reusable_gate_keys=self.reusable_gate_keys,
+            receipt_resolver=receipt_resolver,
         )
         executor = VerificationExecutorAgent(
             sandbox=self.sandbox,

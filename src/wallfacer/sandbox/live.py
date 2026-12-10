@@ -1137,11 +1137,12 @@ class LiveHttpSandbox:
             direct_ref = self._receipt_store.save(direct_receipt)
         return waf_ref, direct_ref
 
-    def _receipt_resolver(self) -> Callable[[str], str | None] | None:
+    def receipt_resolver(self) -> Callable[[str], str | None] | None:
         """Return the receipt corpus resolver when receipts are recorded.
 
         The verdict evidence guard uses it to prove that every quoted evidence
-        really comes from the recorded HTTP receipt.
+        really comes from the recorded HTTP receipt. It is public so the
+        collaboration blackboard can verify receipt-backed gate evidence too.
         """
         if self._receipt_store is None:
             return None
@@ -1345,7 +1346,7 @@ class LiveHttpSandbox:
                 gate.verification_level = VerificationLevel.STATIC_ANALYSIS
                 gate.verdict = GateVerdict.UNKNOWN
             gate.evidences.extend(replay.evidences)
-            enforce_verdict_evidence(gate, receipt_resolver=self._receipt_resolver())
+            enforce_verdict_evidence(gate, receipt_resolver=self.receipt_resolver())
             return gate
         gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
         gate.verdict = (
@@ -1354,7 +1355,7 @@ class LiveHttpSandbox:
             else GateVerdict.BYPASSED
         )
         gate.evidences.extend(replay.evidences)
-        enforce_verdict_evidence(gate, receipt_resolver=self._receipt_resolver())
+        enforce_verdict_evidence(gate, receipt_resolver=self.receipt_resolver())
         if self._edr_observer is not None and replay.sink_triggered:
             for candidate_gate in chain.gates:
                 if candidate_gate.stage == KillChainStage.EDR_EVASION:
