@@ -96,7 +96,6 @@ def build_probe_failure_observation(
     )
 
 
-
 def build_transport_error_observation(
     chain: AttackChain,
     task: VerificationTask,
@@ -134,7 +133,6 @@ def build_transport_error_observation(
         round_index=task.round_index,
         project_id=context.project_id,
     )
-
 
 
 def build_task_observation(
@@ -312,7 +310,6 @@ def build_task_observation(
     )
 
 
-
 def build_inconclusive_observation(
     chain: AttackChain,
     task: VerificationTask,
@@ -346,7 +343,6 @@ def build_inconclusive_observation(
         round_index=task.round_index,
         project_id=context.project_id,
     )
-
 
 
 __all__ = [

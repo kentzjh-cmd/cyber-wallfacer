@@ -20,7 +20,6 @@ def effective_waf_criteria(
     return profile.waf_criteria if profile is not None else None
 
 
-
 def classify_response(
     probe: LiveProbe,
     response: ProbeResponse,
@@ -76,12 +75,10 @@ def classify_response(
     return False, f"http status {response.status} without WAF block marker"
 
 
-
 def extract_event_id(probe: LiveProbe, response: ProbeResponse) -> str:
     """Extract the backend event identifier from the response body."""
     match = re.search(probe.event_id_pattern, response.body)
     return match.group(1) if match else ""
-
 
 
 def extract_matched_rule_ids(
@@ -118,7 +115,6 @@ def extract_matched_rule_ids(
 
     normalized = (f"event:{event_id}",) if event_id else ()
     return event_id, normalized
-
 
 
 __all__ = [

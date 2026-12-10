@@ -298,7 +298,6 @@ class LiveHttpSandbox:
         return VerificationContextCompiler().compile(self._store, chain, self._project_id)
 
 
-
     def _resolve_synthesized_probe(
         self,
         chain: AttackChain,
@@ -398,9 +397,6 @@ class LiveHttpSandbox:
             allow_remote=self._allow_remote,
             verify_tls=self._verify_tls,
         )
-
-
-
 
 
     def _resolve_request_headers(
@@ -704,8 +700,6 @@ class LiveHttpSandbox:
             round_index=task.round_index,
             project_id=self._project_id,
         )
-
-
 
 
     def replay_task(

@@ -104,7 +104,6 @@ def perform_request(
         return ProbeResponse(url=url, status=0, body="", error=str(exc))
 
 
-
 def resolve_request_headers(
     probe_headers: dict[str, str],
     auth_profile: str = "",
@@ -125,7 +124,6 @@ def resolve_request_headers(
             return dict(probe_headers)
         return {**auth_headers, **session_headers, **probe_headers}
     return {**auth_headers, **probe_headers}
-
 
 
 __all__ = [

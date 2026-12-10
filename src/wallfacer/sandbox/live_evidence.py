@@ -110,7 +110,6 @@ def build_evidences(
     return tuple(evidences)
 
 
-
 def record_receipts(
     probe: LiveProbe,
     result: dict[str, Any],
@@ -163,7 +162,6 @@ def record_receipts(
     return waf_ref, direct_ref
 
 
-
 def attach_receipt_refs(
     evidences: list[Evidence],
     waf_ref: str | None,
@@ -192,7 +190,6 @@ def attach_receipt_refs(
         else:
             updated.append(ev)
     return updated
-
 
 
 __all__ = [

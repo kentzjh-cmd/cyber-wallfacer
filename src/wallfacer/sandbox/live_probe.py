@@ -183,7 +183,6 @@ def resolve_static_probe_overrides(
     return effective, False, "", {"selected_wildcard": static_probe.is_wildcard}
 
 
-
 def summarize_payload_tested(
     effective: LiveProbe,
     details: dict[str, Any],
@@ -198,7 +197,6 @@ def summarize_payload_tested(
     if effective.body:
         return redactor.redact_text(effective.body)
     return ""
-
 
 
 __all__ = [
