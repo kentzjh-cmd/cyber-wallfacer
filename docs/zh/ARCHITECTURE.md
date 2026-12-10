@@ -292,6 +292,16 @@ flowchart LR
    - `has_matching_sandbox_observation` 与门控版本号机制严禁过时 `BLOCKED` 回执反向覆写最新 `TRIGGERED` 绕过实证、无结论 `UNKNOWN` 终态或 Strategist 显式改判结论，并强制 `enforce_verdict_evidence` 持久化至 `GraphStore`。
    - Web 工作台 `POST /api/workspaces/{project_id}/collaborate` 已解除长耗时全局锁占用，支持 `async=true` 立即返回 `202 Accepted` 并通过 `GET /api/workspaces/{project_id}/runs/{run_id}` 轮询实时进度。
 
+### 5.5 单次运行探索谱系图（`graph/exploration.py`）
+
+资产拓扑图回答“存在什么”，并跨运行保持稳定；**探索谱系图**回答“这一次运行试了什么、为什么试、试出了什么”。它被刻意设计为独立且可丢弃的产物：
+
+1. **纯 stdlib，Neo4j 不变**：[`src/wallfacer/graph/exploration.py`](../../src/wallfacer/graph/exploration.py) 实现 [`ExplorationGraph`](../../src/wallfacer/graph/exploration.py)，包含 5 类谱系节点 `Goal` / `Intent` / `Fact` / `Hint` / `Finding` 以及 `TRACE_REF`、5 类谱系边 `spawns` / `derived_from` / `yields` / `proves` / `invalidates`，以及回指资产拓扑图的 `AuditAnchor(exploration_node_id, asset_node_id)` 绑定。既无 Schema 迁移，也不引入第二套资产模型。
+2. **追加写落盘**：[`src/wallfacer/workspace/runs.py`](../../src/wallfacer/workspace/runs.py) 将谱系写入 `runs/<run_id>/exploration.jsonl`（`append_exploration_records` / `load_exploration_records`），落盘前先完成脱敏。该日志是本次运行的取证材料，因此从不被改写。
+3. **双图黑板**：[`src/wallfacer/deduction/blackboard.py`](../../src/wallfacer/deduction/blackboard.py) 将共享的探索谱系图与资产拓扑图并置——派发验证任务记为 `Intent`，沙箱观测记为 `Fact` 并附带其 Worker `TRACE_REF`，有证据支撑的门控裁决记为由该事实 `proves` 的 `Finding`。`CodeAuditAgent` 与 `ConfigReconAgent` 共享同一实例，这正是某一个 Worker 产出的未闭环 `Hint` 能够接力给另一个 Worker 的通道。
+4. **轨迹互查**：[`src/wallfacer/agentcore/exploration_tools.py`](../../src/wallfacer/agentcore/exploration_tools.py) 基于 `TRACE_REF` 节点暴露 `search_worker_traces` / `get_worker_trace`；数据源以结构化协议消费，因此 `agentcore` 在导入期不依赖 graph 包。
+5. **默认可丢弃、按需可续跑**：探索状态绝不会被隐式带入下一次运行。`wallfacer run --resume-run <run_id>`（[`src/wallfacer/service/pipeline.py`](../../src/wallfacer/service/pipeline.py)）重新载入某条谱系并续跑其未闭环的 `Hint`；已证伪的 `Intent` **仅在**其依据的规范资产/文件内容指纹未变更时才被跳过（[`content_fingerprint()` / `asset_fingerprint()`](../../src/wallfacer/paths.py)），因此文件一旦被修改，先前的证伪结论必然失效。
+
 ---
 
 ## 6. 全栈双容器隔离沙箱与闭环回归 (`sandbox/` + `closure/`)

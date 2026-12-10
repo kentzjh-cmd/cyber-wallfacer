@@ -41,6 +41,7 @@ from wallfacer.deduction.collab_telemetry import (
 )
 from wallfacer.deduction.engine import WallbreakerDeductionEngine
 from wallfacer.graph import GraphStore
+from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -508,6 +509,23 @@ class _CoordinatorSession:
                 self.deferred_blocked_obs.pop(gate_key, None)
         self.active_reaction_tasks.clear()
 
+    def _record_strategist_traces(self, run_key: str) -> None:
+        """Record one worker trace per strategist tool call in the exploration lineage."""
+        run = self.agent_runs.get(run_key)
+        if run is None:
+            return
+        intent_id = self.blackboard.record_exploration_agent_intent(run_key)
+        if not intent_id:
+            return
+        for record in run.audit_log:
+            self.blackboard.record_exploration_trace(
+                intent_id,
+                f"{run_key}:step-{record.step}",
+                summary=f"{record.tool_name} on {run_key}",
+                tool_name=record.tool_name,
+                detail=f"{record.args_summary} -> {record.result_summary}",
+            )
+
     def handle_strategist_completion(self, completed_fut: asyncio.Task[AgentRunResult]) -> None:
         self.strategist_future = None
         finished_kind = self.strategist_future_kind
@@ -525,6 +543,7 @@ class _CoordinatorSession:
                         "fields": {"run_key": run_key, "error": redacted_err},
                     },
                 )
+        self._record_strategist_traces(run_key)
         if finished_kind == "react":
             self.reconcile_reacted_deferred_blocks()
         for ch in self.blackboard.list_chains():
@@ -753,6 +772,7 @@ class AsyncCollaborationCoordinator:
         closure_planner: MinimalCostClosurePlanner | None = None,
         max_chains_per_batch: int = 4,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
+        exploration: ExplorationGraph | None = None,
     ) -> None:
         self.store = store
         self.project_id = project_id
@@ -769,6 +789,7 @@ class AsyncCollaborationCoordinator:
         self._closure_planner = closure_planner or MinimalCostClosurePlanner()
         self.max_chains_per_batch = max(1, max_chains_per_batch)
         self.on_progress = on_progress
+        self.exploration = exploration
 
     @property
     def deduction_engine(self) -> WallbreakerDeductionEngine:
@@ -831,6 +852,9 @@ class AsyncCollaborationCoordinator:
             budget=self.budget,
             redactor=redactor,
             include_mitigated=include_mitigated,
+            exploration=self.exploration,
+            workspace_root=self.workspace_root,
+            allowed_roots=self.allowed_roots,
         )
         executor = VerificationExecutorAgent(
             sandbox=self.sandbox,

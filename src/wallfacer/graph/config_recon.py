@@ -19,10 +19,12 @@ from wallfacer.agentcore import (
     RegexRedactor,
     build_config_recon_tools,
 )
+from wallfacer.agentcore.confinement import confined_file_fingerprint, normalize_roots
 from wallfacer.agentcore.tools import DEFAULT_MAX_FILE_BYTES
 from wallfacer.graph import GraphStore
 from wallfacer.graph.aligner import DeterministicEntityAligner, find_unaligned_nodes
 from wallfacer.graph.attributes import is_stale_snapshot, is_suppressed
+from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import (
     DeploymentBinding,
     NodeType,
@@ -30,6 +32,7 @@ from wallfacer.models import (
     SecurityEdge,
     WorkspaceConfig,
 )
+from wallfacer.paths import asset_fingerprint
 
 _CONFIG_RECON_SYSTEM_PROMPT = (
     "You are Cyber Wallfacer's blue-team configuration & infrastructure reconnaissance agent. "
@@ -122,6 +125,7 @@ class ConfigReconAgent:
         max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
         max_candidate_nodes: int = 64,
         bindings: Sequence[DeploymentBinding] = (),
+        exploration: ExplorationGraph | None = None,
     ) -> None:
         self.llm_client = llm_client
         self.workspace_root = Path(workspace_root)
@@ -133,6 +137,7 @@ class ConfigReconAgent:
         self.max_file_bytes = max(1, max_file_bytes)
         self.max_candidate_nodes = max(1, max_candidate_nodes)
         self.bindings = tuple(bindings)
+        self.exploration = exploration
 
     def recon(
         self,
@@ -154,6 +159,23 @@ class ConfigReconAgent:
         normalized_targets = tuple(_normalize_target(t) for t in (target_files or ()) if t.strip())
         scored_targets = self._build_recon_targets(store, project_id, normalized_targets)
         inspected_targets = tuple(str(item["node_id"]) for item in scored_targets)
+
+        exploration = self.exploration
+        inherited_hints: list[dict[str, Any]] = []
+        if exploration is not None:
+            exploration.record_goal(
+                f"reconcile configuration of {project_id} with the asset graph",
+                node_id=f"goal:{project_id}:config-recon",
+            )
+            inherited_hints = [
+                {
+                    "node_id": hint.node_id,
+                    "title": hint.title,
+                    "summary": hint.summary,
+                    "attributes": dict(hint.attributes),
+                }
+                for hint in exploration.open_hints()
+            ]
 
         agent_runs: dict[str, AgentRunResult] = {}
         batch_errors: dict[str, str] = {}
@@ -179,6 +201,7 @@ class ConfigReconAgent:
                     allowed_roots=self.allowed_roots,
                     session=session,
                     max_file_bytes=self.max_file_bytes,
+                    exploration=exploration,
                 )
                 mid_node_ids = {n.node_id for n in store.list_nodes(project_id=project_id)}
                 mid_attrs = {
@@ -231,6 +254,7 @@ class ConfigReconAgent:
                         "candidate_nodes": candidate_catalog,
                         "candidate_nodes_total": candidate_total,
                         "candidate_nodes_truncated": truncated,
+                        "inherited_hints": inherited_hints,
                     }
                     truncate_hint = (
                         " (candidate_nodes truncated to top relevant neighbors; call query_graph to inspect remaining nodes)"
@@ -247,6 +271,7 @@ class ConfigReconAgent:
                     try:
                         run_res = harness.run(_CONFIG_RECON_SYSTEM_PROMPT, user_prompt)
                         agent_runs[batch_key] = run_res
+                        self._record_batch_exploration(exploration, batch_key, run_res)
                         used_steps += run_res.steps_used
                         used_tool_calls += run_res.tool_calls_used
                         used_tokens += run_res.tokens_used
@@ -278,6 +303,9 @@ class ConfigReconAgent:
 
         created_edges = self._diff_edges(store, project_id, before_edge_sigs)
         unaligned_after = tuple(find_unaligned_nodes(store, project_id=project_id))
+        if exploration is not None:
+            self._record_alignment_facts(exploration, store, project_id, created_edges)
+            self._record_unaligned_hints(exploration, project_id, unaligned_after)
 
         return ConfigReconReport(
             project_id=project_id,
@@ -290,6 +318,100 @@ class ConfigReconAgent:
             agent_runs=agent_runs,
             batch_errors=batch_errors,
         )
+
+    def _record_batch_exploration(
+        self,
+        exploration: ExplorationGraph | None,
+        batch_key: str,
+        run_res: AgentRunResult,
+    ) -> None:
+        """Record one recon batch as an exploration intent owning its worker traces."""
+        if exploration is None:
+            return
+        intent_id = f"intent:agent:{batch_key}"
+        if exploration.get_node(intent_id) is None:
+            exploration.record_intent(
+                f"configuration recon batch {batch_key}",
+                node_id=intent_id,
+                summary=run_res.final_answer[:400],
+                attributes={"run_key": batch_key, "kind": "config_recon_batch"},
+            )
+        for record in run_res.audit_log:
+            exploration.record_trace(
+                intent_id,
+                f"{batch_key}:step-{record.step}",
+                summary=f"{record.tool_name} on {batch_key}",
+                tool_name=record.tool_name,
+                detail=f"{record.args_summary} -> {record.result_summary}",
+            )
+
+    def _record_alignment_facts(
+        self,
+        exploration: ExplorationGraph,
+        store: GraphStore,
+        project_id: str,
+        created_edges: Sequence[SecurityEdge],
+    ) -> None:
+        """Record every newly aligned cross-layer edge as a fact."""
+        for edge in created_edges:
+            relation = (
+                edge.relation.value
+                if isinstance(edge.relation, RelationType)
+                else str(edge.relation)
+            )
+            fact_id = f"fact:{project_id}:config-recon:{edge.source_id}->{edge.target_id}:{relation}"
+            if exploration.get_node(fact_id) is not None:
+                continue
+            canonical_file, content_fp = self._asset_fingerprint(store, project_id, edge.target_id)
+            fact = exploration.record_fact(
+                f"config recon aligned {edge.source_id} -> {edge.target_id} ({relation})",
+                node_id=fact_id,
+                attributes={
+                    "origin": "config-recon",
+                    "source_node_id": edge.source_id,
+                    "target_node_id": edge.target_id,
+                    "relation": relation,
+                    "asset_file": canonical_file,
+                    "asset_content_fingerprint": content_fp,
+                    "asset_fingerprint": asset_fingerprint(edge.target_id),
+                },
+                evidence=tuple(edge.evidence),
+            )
+            exploration.record_anchor(fact.node_id, edge.target_id)
+
+    def _asset_fingerprint(
+        self,
+        store: GraphStore,
+        project_id: str,
+        asset_node_id: str,
+    ) -> tuple[str, str]:
+        """Return the canonical coordinate and content fingerprint of one asset file."""
+        node = store.get_node(asset_node_id, project_id=project_id)
+        if node is None:
+            return "", ""
+        file_attr = str(node.attributes.get("file") or "")
+        if not file_attr.strip():
+            return "", ""
+        roots = normalize_roots(self.workspace_root, self.allowed_roots)
+        return confined_file_fingerprint(roots, file_attr)
+
+    def _record_unaligned_hints(
+        self,
+        exploration: ExplorationGraph,
+        project_id: str,
+        unaligned_after: Sequence[str],
+    ) -> None:
+        """Record every still-unaligned node as an open hint for the next worker."""
+        for node_id in unaligned_after:
+            hint_id = f"hint:{project_id}:config-recon:{node_id}"
+            if exploration.get_node(hint_id) is not None:
+                continue
+            node = exploration.record_hint(
+                f"node {node_id} is still unaligned after configuration recon",
+                node_id=hint_id,
+                attributes={"origin": "config-recon", "asset_node_id": node_id},
+            )
+            exploration.record_anchor(node.node_id, node_id)
 
     def align(self, store: GraphStore, project_id: str = "default") -> list[SecurityEdge]:
         """Implement ``EntityAligner`` protocol returning newly created or enriched edges."""

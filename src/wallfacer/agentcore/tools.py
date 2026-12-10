@@ -27,6 +27,10 @@ from wallfacer.agentcore.code_tools import (
     _read_confined_text,
     _resolve_confined_path,
 )
+from wallfacer.agentcore.exploration_tools import (
+    ExplorationTraceProvider,
+    build_exploration_tools,
+)
 from wallfacer.agentcore.graph_tools import (
     GetBackwardPathsTool,
     GetBlastRadiusTool,
@@ -110,11 +114,16 @@ def build_code_audit_tools(
     allowed_roots: Sequence[str | Path] | None = None,
     session: CodeAuditSessionState | None = None,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    exploration: ExplorationTraceProvider | None = None,
 ) -> list[AgentTool]:
-    """Build the 9 controlled source-code audit tools for a local workspace."""
+    """Build the 9 controlled source-code audit tools for a local workspace.
+
+    When an exploration lineage is supplied, the two worker-trace lookup tools
+    are appended so the auditor can reuse what another worker already tried.
+    """
     active_redactor = redactor if redactor is not None else RegexRedactor()
     active_session = session if session is not None else CodeAuditSessionState(max_file_bytes=max_file_bytes)
-    return [
+    tools: list[AgentTool] = [
         ListWorkspaceFilesTool(workspace_root, allowed_roots=allowed_roots),
         GetFileOutlineTool(
             workspace_root,
@@ -165,6 +174,9 @@ def build_code_audit_tools(
             max_file_bytes=max_file_bytes,
         ),
     ]
+    if exploration is not None:
+        tools.extend(build_exploration_tools(exploration, active_redactor))
+    return tools
 
 
 __all__ = [

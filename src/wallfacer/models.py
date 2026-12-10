@@ -270,6 +270,52 @@ class ObservationOutcome(str, Enum):
     INCONCLUSIVE = "inconclusive"
     ENV_ERROR = "env_error"
 
+class ExplorationNodeType(str, Enum):
+    """Node kind inside a run-scoped exploration lineage graph.
+
+    The exploration graph records *what was tried and why* for one run. It is
+    deliberately separate from the asset graph (:class:`NodeType`), which records
+    *what exists* and stays stable across runs.
+    """
+
+    GOAL = "goal"
+    INTENT = "intent"
+    FACT = "fact"
+    HINT = "hint"
+    FINDING = "finding"
+    TRACE_REF = "trace_ref"
+
+
+class ExplorationEdgeType(str, Enum):
+    """Lineage relationship between two exploration nodes."""
+
+    SPAWNS = "spawns"
+    DERIVED_FROM = "derived_from"
+    YIELDS = "yields"
+    PROVES = "proves"
+    INVALIDATES = "invalidates"
+
+
+class ExplorationStatus(str, Enum):
+    """Lifecycle status of one exploration node."""
+
+    OPEN = "open"
+    CLOSED = "closed"
+    REFUTED = "refuted"
+
+
+@dataclass(frozen=True, slots=True)
+class AuditAnchor:
+    """Binding between one exploration node and one asset node in the security graph.
+
+    ``audit_anchors`` lets a reviewer walk from an exploration step back to the
+    concrete asset it touched, which is what makes the exploration lineage
+    auditable rather than a private agent scratchpad.
+    """
+
+    exploration_node_id: str
+    asset_node_id: str
+
 
 def _validate_confidence(confidence: float, owner: str) -> None:
     if not (0.0 <= confidence <= 1.0):

@@ -21,6 +21,9 @@ from wallfacer.workspace import WorkspaceStatus
 _SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _MAX_TIMELINE_EVENTS = 200
 
+EXPLORATION_FILENAME = "exploration.jsonl"
+"""Append-only exploration lineage log written next to the run audit bundle."""
+
 PIPELINE_STAGES: tuple[tuple[str, str], ...] = (
     ("sync", "Sources Sync"),
     ("align", "Graph Align"),
@@ -518,6 +521,73 @@ def save_run_audit(
     return run_dir
 
 
+def exploration_run_path(
+    workspace_root: str | Path,
+    run_id: str,
+    runs_dir: str | Path | None = None,
+) -> Path:
+    """Return the append-only exploration log path of one run."""
+    return _resolve_run_dir(workspace_root, run_id, runs_dir=runs_dir) / EXPLORATION_FILENAME
+
+
+def append_exploration_records(
+    workspace_root: str | Path,
+    run_id: str,
+    records: Sequence[dict[str, Any]],
+    runs_dir: str | Path | None = None,
+) -> Path:
+    """Append exploration lineage records to runs/<run_id>/exploration.jsonl.
+
+    The log is append-only on purpose: an exploration lineage is a forensic
+    record of what was tried, and rewriting history would destroy the very
+    evidence an auditor reads. Records are redacted before they reach disk so
+    that source snippets or tokens picked up by an agent never persist.
+    """
+    redactor = RegexRedactor()
+    run_dir = _resolve_run_dir(workspace_root, run_id, runs_dir=runs_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    path = run_dir / EXPLORATION_FILENAME
+    lines: list[str] = []
+    for record in records:
+        payload = redactor.redact_mapping(dict(record))
+        lines.append(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+    if not lines:
+        return path
+    with path.open("a", encoding="utf-8") as handle:
+        for line in lines:
+            handle.write(line + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    return path
+
+
+def load_exploration_records(
+    workspace_root: str | Path,
+    run_id: str,
+    runs_dir: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Read back the exploration lineage records of one run (skipping malformed lines)."""
+    path = exploration_run_path(workspace_root, run_id, runs_dir=runs_dir)
+    if not path.is_file():
+        return []
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    records: list[dict[str, Any]] = []
+    for line in raw_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            records.append(parsed)
+    return records
+
+
 def _build_run_record(
     run_id: str,
     run_dir: Path,
@@ -695,9 +765,13 @@ def runs_directory_signature(
 
 
 __all__ = [
+    "EXPLORATION_FILENAME",
     "PIPELINE_STAGES",
     "RunProgressTracker",
+    "append_exploration_records",
+    "exploration_run_path",
     "generate_run_id",
+    "load_exploration_records",
     "list_persisted_runs",
     "load_persisted_run",
     "load_persisted_run_sarif",

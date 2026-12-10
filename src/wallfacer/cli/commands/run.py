@@ -14,6 +14,7 @@ from wallfacer.cli.render import (
     _serialize_collaboration_report,
 )
 from wallfacer.deduction import CollaborationReport
+from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import AttackChain, CollaborationBudget, SecurityEdge
 from wallfacer.sandbox import VerificationSandbox, resolve_sandbox_backend
 from wallfacer.service import WorkspacePipelineService, merge_unique_edges
@@ -21,6 +22,7 @@ from wallfacer.workspace import (
     LocalWorkspaceManager,
     RunProgressTracker,
     WorkspaceStatus,
+    generate_run_id,
     save_run_audit,
 )
 
@@ -95,17 +97,25 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
     ) -> None:
         should_save_bundle = bool(getattr(args, "save_run", False)) or tracker is not None
         if should_save_bundle:
+            bundle_run_id = tracker.run_id if tracker is not None else generate_run_id()
             try:
                 save_run_audit(
                     ws.root_dir,
                     status=status,
                     chains=chains,
                     agent_runs=agent_runs,
-                    run_id=tracker.run_id if tracker is not None else None,
+                    run_id=bundle_run_id,
                     runs_dir=runs_dir,
                     telemetry=telemetry,
                     sandbox_backend=sandbox_backend,
                 )
+                if exploration is not None:
+                    service.persist_exploration(
+                        ws,
+                        exploration,
+                        run_id=bundle_run_id,
+                        runs_dir=runs_dir,
+                    )
             except OSError:
                 if getattr(args, "save_run", False):
                     raise
@@ -121,6 +131,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         aligned_edges: list[SecurityEdge] = []
         agent_runs: dict[str, AgentRunResult] = {}
         active_sandbox_backend = ""
+        exploration: ExplorationGraph | None = None
 
         def _select_sandbox() -> VerificationSandbox:
             nonlocal active_sandbox_backend
@@ -156,6 +167,25 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     f"Synced {sync_status.node_count} nodes, {sync_status.edge_count} edges",
                 )
 
+        exploration = service.create_exploration(ws, store)
+        resume_run_id = str(getattr(args, "resume_run", "") or "")
+        if resume_run_id:
+            resume = service.resume_exploration(
+                ws,
+                store,
+                run_id=resume_run_id,
+                runs_dir=runs_dir,
+            )
+            exploration = resume.graph
+            resume_summary = resume.summary()
+            print(
+                f"Resumed exploration from run {resume_run_id}: "
+                f"{len(resume_summary['reused_intents'])} reusable intent(s), "
+                f"{len(resume_summary['invalidated_intents'])} invalidated intent(s), "
+                f"{len(resume_summary['open_hints'])} open hint(s).",
+                file=sys.stderr,
+            )
+
         if args.command == "audit":
             if tracker is not None:
                 tracker.start_stage("audit", "Running white-box code audit")
@@ -165,6 +195,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 llm_client=llm_client,
                 target_files=args.target_files,
                 pre_align=True,
+                exploration=exploration,
             )
             agent_runs.update(audit_report.agent_runs)
             if tracker is not None:
@@ -200,6 +231,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 target_files=getattr(args, "target_files", ()),
                 run_deterministic=False,
                 fast_align=bool(llm_client is not None and getattr(args, "fast_align", False)),
+                exploration=exploration,
             )
             aligned_edges = merge_unique_edges(aligned_edges, recon_edges)
             agent_runs.update(recon_report.agent_runs)
@@ -236,6 +268,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 llm_client=llm_client,
                 run_deterministic=False,
                 fast_align=bool(use_fast_align),
+                exploration=exploration,
             )
             aligned_edges = merge_unique_edges(aligned_edges, recon_edges)
             agent_runs.update(recon_report.agent_runs)
@@ -250,6 +283,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 store,
                 llm_client=llm_client,
                 pre_align=False,
+                exploration=exploration,
             )
             aligned_edges = merge_unique_edges(aligned_edges, audit_edges)
             agent_runs.update(audit_report.agent_runs)
@@ -264,13 +298,9 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             llm_client is not None and args.command in ("deduce", "run")
         )
         collab_report: CollaborationReport | None = None
-        collab_budget = (
-            CollaborationBudget(
-                max_rounds_per_gate=max(1, int(getattr(args, "max_rounds", 3))),
-                max_concurrent_verifications=max(1, int(getattr(args, "max_concurrency", 4))),
-            )
-            if use_collaborate
-            else CollaborationBudget(max_rounds_per_gate=1, max_concurrent_verifications=1)
+        collab_budget = CollaborationBudget(
+            max_rounds_per_gate=max(1, int(getattr(args, "max_rounds", 3))),
+            max_concurrent_verifications=max(1, int(getattr(args, "max_concurrency", 4))),
         )
 
         if args.command in ("deduce", "run") or args.store == "memory":
@@ -298,6 +328,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     budget=collab_budget,
                     auto_close=(args.command == "run" and bool(getattr(args, "close", False))),
                     on_progress=_on_collab_progress,
+                    exploration=exploration,
                 )
                 chains = list(collab_report.chains)
                 agent_runs.update(collab_report.agent_runs)
@@ -313,6 +344,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 tracker.complete_stage("deduce", f"Deduced {len(chains)} attack chain(s)")
         else:
             chains = store.list_chains(project_id=ws.project_id)
+
+        service.record_chain_lineage(ws, store, exploration, chains)
 
         if args.command == "verify":
             if tracker is not None:
@@ -330,6 +363,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     budget=collab_budget,
                     include_mitigated=bool(args.chain),
                     on_progress=_on_collab_progress,
+                    exploration=exploration,
                 )
                 chains = list(collab_report.chains)
                 agent_runs.update(collab_report.agent_runs)

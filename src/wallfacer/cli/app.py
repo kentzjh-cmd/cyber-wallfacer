@@ -164,6 +164,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional relative source file path to scope audit (repeatable)",
     )
     aud_p.add_argument("--use-llm", action="store_true", help="Use CodeAuditAgent with AgentHarness")
+    aud_p.add_argument(
+        "--resume-run",
+        default=None,
+        dest="resume_run",
+        help="Resume the exploration lineage of a previous run id (open hints continue, refuted intents are skipped only when asset fingerprints are unchanged)",
+    )
     aud_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
     aud_p.add_argument("--no-record-run", action="store_true", help="Disable automatic progress & history persistence under runs/")
     aud_p.add_argument("--runs-dir", default=None, help="Optional custom output directory for run bundles")
@@ -303,6 +309,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--collaborate",
         action="store_true",
         help="Use async dual-agent blackboard collaboration (ThreatStrategistAgent <-> VerificationExecutorAgent)",
+    )
+    run_p.add_argument(
+        "--resume-run",
+        default=None,
+        dest="resume_run",
+        help="Resume the exploration lineage of a previous run id (open hints continue, refuted intents are skipped only when asset fingerprints are unchanged)",
     )
     run_p.add_argument("--max-rounds", type=int, default=3, help="Max Strategist-Verifier rounds per gate")
     run_p.add_argument("--max-concurrency", type=int, default=4, help="Max concurrent sandbox verifications")
