@@ -135,7 +135,12 @@ When designing, implementing, or running agents in this repository:
 │   │   ├── graph_tools.py          # Graph query, WAF inspection, and sandbox replay/verdict tools
 │   │   └── strategist_tools.py     # Controlled blackboard tools exposed to ThreatStrategistAgent
 │   ├── deduction/                  # Wallbreaker P1->P2->P3 Cyber Kill Chain reverse-deduction engine
-│   │   ├── engine.py               # Deterministic P1→P2→P3 reverse-deduction engine
+│   │   ├── engine.py               # WallbreakerDeductionEngine facade: deterministic P1→P2→P3 reverse deduction
+│   │   ├── engine_graph.py         # Shared graph relation-name primitive
+│   │   ├── engine_paths.py         # Node resolution, path control nodes & forward path search
+│   │   ├── engine_impact.py        # Blast radius, privileged IAM detection & impact level
+│   │   ├── engine_gates.py         # Lateral, EDR, P2 & non-sink P2 control gates
+│   │   ├── engine_p3.py            # P3 initial-access gates & exploit hypothesis
 │   │   ├── agent_engine.py         # Agent deduction engine backed by the async collaboration coordinator
 │   │   ├── policies.py             # Shared deterministic WAF, EDR, and baseline policy evaluation
 │   │   ├── collaboration.py        # Blackboard + async dual-agent collaboration engine
