@@ -168,7 +168,16 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
                 "verification_level": g.verification_level.value,
                 "description": g.description,
                 "evidences": [
-                    {"source": e.source, "location": e.location, "summary": e.summary}
+                    (
+                        {
+                            "source": e.source,
+                            "location": e.location,
+                            "summary": e.summary,
+                            "raw_ref": e.raw_ref,
+                        }
+                        if e.raw_ref is not None
+                        else {"source": e.source, "location": e.location, "summary": e.summary}
+                    )
                     for e in g.evidences
                 ],
             }
@@ -187,7 +196,16 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
             for r in chain.remediations
         ],
         "closure_evidences": [
-            {"source": e.source, "location": e.location, "summary": e.summary}
+            (
+                {
+                    "source": e.source,
+                    "location": e.location,
+                    "summary": e.summary,
+                    "raw_ref": e.raw_ref,
+                }
+                if e.raw_ref is not None
+                else {"source": e.source, "location": e.location, "summary": e.summary}
+            )
             for e in chain.closure_evidences
         ],
     }
@@ -428,10 +446,18 @@ def save_run_audit(
             "sandbox_backend": str(sandbox_backend or ""),
         }
 
+    termination_reasons = [
+        res.termination_reason.value for res in runs_map.values()
+    ]
+    overall_termination = next(
+        (r for r in termination_reasons if r != "completed"),
+        "completed",
+    )
     summary_payload = redactor.redact_mapping(
         {
             "run_id": effective_run_id,
             "generated_at": _utc_now_iso(),
+            "termination_reason": overall_termination,
             "workspace": _serialize_status(status),
             "telemetry": summary_telemetry,
         }
@@ -445,6 +471,7 @@ def save_run_audit(
     audit_payload = redactor.redact_mapping(
         {
             "run_id": effective_run_id,
+            "termination_reason": overall_termination,
             "agent_runs": {
                 cid: {
                     "final_answer": res.final_answer,
@@ -454,6 +481,8 @@ def save_run_audit(
                     "completion_tokens": res.completion_tokens,
                     "tokens_used": res.tokens_used,
                     "elapsed_ms": res.elapsed_ms,
+                    "termination_reason": res.termination_reason.value,
+                    "termination_detail": res.termination_detail,
                     "audit_log": [
                         {
                             "step": rec.step,
@@ -469,14 +498,21 @@ def save_run_audit(
             },
         }
     )
-    sarif_payload = redactor.redact_mapping(chains_to_sarif(status, chains))
+    sarif_payload = redactor.redact_mapping(
+        chains_to_sarif(status, chains, termination_reason=overall_termination)
+    )
 
     _atomic_write_json(run_dir / "summary.json", summary_payload)
     _atomic_write_json(run_dir / "chains.json", chains_payload)
     _atomic_write_json(run_dir / "audit_log.json", audit_payload)
     _atomic_write_json(run_dir / "report.sarif.json", sarif_payload)
     markdown_report = redactor.redact_text(
-        _render_report(status, list(chains), fmt="markdown")
+        _render_report(
+            status,
+            list(chains),
+            fmt="markdown",
+            termination_reason=overall_termination,
+        )
     )
     (run_dir / "report.md").write_text(markdown_report + "\n", encoding="utf-8")
     return run_dir

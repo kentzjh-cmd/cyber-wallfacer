@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from wallfacer.agentcore import AgentBudget, AgentRunResult, LLMClient
+from wallfacer.agentcore import AgentBudget, AgentRunResult, LLMClient, TerminationReason
 from wallfacer.deduction.collaboration import AsyncCollaborationCoordinator
 from wallfacer.deduction.engine import WallbreakerDeductionEngine
 from wallfacer.graph import GraphStore
@@ -22,6 +22,7 @@ class AgentDeductionReport:
     agent_runs: dict[str, AgentRunResult] = field(default_factory=dict)
     errors: tuple[str, ...] = ()
     budget_exhausted_reason: str | None = None
+    termination_reason: TerminationReason = TerminationReason.COMPLETED
 
 
 class WallbreakerAgentEngine:
@@ -35,6 +36,7 @@ class WallbreakerAgentEngine:
         budget: AgentBudget | None = None,
         min_confidence: float = 0.75,
         allowed_roots: Sequence[str | Path] | None = None,
+        collaboration_budget: CollaborationBudget | None = None,
     ) -> None:
         self.llm_client = llm_client
         self.sandbox = sandbox
@@ -42,6 +44,7 @@ class WallbreakerAgentEngine:
         self.budget = budget
         self.min_confidence = min_confidence
         self.allowed_roots = tuple(allowed_roots) if allowed_roots is not None else ()
+        self.collaboration_budget = collaboration_budget
         self._deterministic = WallbreakerDeductionEngine(min_confidence=min_confidence)
 
     def deduce_chains(
@@ -80,6 +83,10 @@ class WallbreakerAgentEngine:
             )
             return AgentDeductionReport(chains=tuple(initial_chains), agent_runs={})
 
+        effective_collab_budget = self.collaboration_budget or CollaborationBudget(
+            max_rounds_per_gate=1,
+            max_concurrent_verifications=1,
+        )
         coordinator = AsyncCollaborationCoordinator(
             store=store,
             project_id=project_id,
@@ -87,10 +94,7 @@ class WallbreakerAgentEngine:
             llm_client=self.llm_client,
             workspace_root=self.workspace_root,
             allowed_roots=self.allowed_roots,
-            budget=CollaborationBudget(
-                max_rounds_per_gate=1,
-                max_concurrent_verifications=1,
-            ),
+            budget=effective_collab_budget,
             agent_budget=self.budget,
             min_confidence=self.min_confidence,
             deduction_engine=self._deterministic,
@@ -102,6 +106,7 @@ class WallbreakerAgentEngine:
             agent_runs=dict(report.agent_runs),
             errors=tuple(report.errors),
             budget_exhausted_reason=report.budget_exhausted_reason,
+            termination_reason=report.termination_reason,
         )
 
 

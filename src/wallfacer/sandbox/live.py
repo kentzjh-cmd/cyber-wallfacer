@@ -93,6 +93,7 @@ from wallfacer.sandbox.probe_synthesis import (
     is_destructive_payload,
     synthesize_live_probe,
 )
+from wallfacer.sandbox.receipt import HttpReceiptStore, build_http_receipt
 from wallfacer.sandbox.waf_criteria import (
     DEFAULT_BLOCKED_STATUS,
     DEFAULT_EVENT_PATTERN,
@@ -142,6 +143,7 @@ class LiveHttpSandbox:
         auth_provider: AuthSessionProvider | None = None,
         verify_tls: bool = True,
         secret_values: Sequence[str] | None = None,
+        receipt_store: HttpReceiptStore | None = None,
     ) -> None:
         self._store = store
         self._project_id = project_id
@@ -174,6 +176,9 @@ class LiveHttpSandbox:
         )
         self._context_compiler = context_compiler
         self._edr_observer = edr_observer
+        self._receipt_store = receipt_store
+        self._recorded_probes: dict[str, LiveProbe] = {}
+        self._recorded_probes_lock = threading.Lock()
         self._auth_headers: dict[str, str] = {
             str(k).strip(): str(v) for k, v in (auth_headers or {}).items() if str(k).strip()
         }
@@ -1074,12 +1079,100 @@ class LiveHttpSandbox:
         return tuple(evidences)
 
     # -- VerificationSandbox contract ------------------------------------------
-    def replay_chain(self, chain: AttackChain) -> SandboxReplayResult:
+    def _record_receipts(
+        self,
+        probe: LiveProbe,
+        result: dict[str, Any],
+        *,
+        chain_id: str,
+        gate_id: str = "gate-p3-waf",
+    ) -> tuple[str | None, str | None]:
+        if self._receipt_store is None:
+            return None, None
+        waf_response: ProbeResponse = result["waf_response"]
+        direct_response: ProbeResponse = result["direct_response"]
+        waf_ref: str | None = None
+        direct_ref: str | None = None
+        if waf_response.ok:
+            waf_receipt = build_http_receipt(
+                method=probe.method,
+                url=waf_response.url,
+                status_code=waf_response.status,
+                request_headers=probe.headers,
+                request_body=probe.body,
+                response_headers=waf_response.headers,
+                response_body_snippet=waf_response.body,
+                channel="waf",
+                chain_id=chain_id,
+                gate_id=gate_id,
+            )
+            waf_ref = self._receipt_store.save(waf_receipt)
+        if direct_response.ok:
+            direct_receipt = build_http_receipt(
+                method=probe.method,
+                url=direct_response.url,
+                status_code=direct_response.status,
+                request_headers=probe.headers,
+                request_body=probe.body,
+                response_headers=direct_response.headers,
+                response_body_snippet=direct_response.body,
+                channel="direct",
+                chain_id=chain_id,
+                gate_id=gate_id,
+            )
+            direct_ref = self._receipt_store.save(direct_receipt)
+        return waf_ref, direct_ref
+
+    @staticmethod
+    def _attach_receipt_refs(
+        evidences: list[Evidence],
+        waf_ref: str | None,
+        direct_ref: str | None,
+    ) -> list[Evidence]:
+        if waf_ref is None and direct_ref is None:
+            return evidences
+        updated: list[Evidence] = []
+        for ev in evidences:
+            ref = ev.raw_ref
+            if ref is None:
+                if ev.source.endswith(":waf") and waf_ref is not None:
+                    ref = waf_ref
+                elif ev.source.endswith(":direct") and direct_ref is not None:
+                    ref = direct_ref
+            if ref != ev.raw_ref:
+                updated.append(
+                    Evidence(
+                        source=ev.source,
+                        location=ev.location,
+                        summary=ev.summary,
+                        raw_ref=ref,
+                    )
+                )
+            else:
+                updated.append(ev)
+        return updated
+
+    def replay_chain(
+        self,
+        chain: AttackChain,
+        *,
+        prefer_recorded: bool = False,
+    ) -> SandboxReplayResult:
         """Replay the chain hypothesis against the live WAF and target."""
         hypothesis = chain.exploit_hypothesis
-        executed_probe, synthesized, fail_reason, details = self._resolve_probe(
-            chain, hypothesis, {}
-        )
+        recorded_probe: LiveProbe | None = None
+        if prefer_recorded:
+            with self._recorded_probes_lock:
+                recorded_probe = self._recorded_probes.get(chain.chain_id)
+        if recorded_probe is not None:
+            executed_probe: LiveProbe | None = recorded_probe
+            synthesized = False
+            fail_reason = ""
+            details: dict[str, Any] = {"replayed_recorded_probe": True}
+        else:
+            executed_probe, synthesized, fail_reason, details = self._resolve_probe(
+                chain, hypothesis, {}
+            )
         if executed_probe is None:
             if fail_reason in ("no_probe_match", "missing_probe_profile"):
                 ev = Evidence(
@@ -1114,9 +1207,15 @@ class LiveHttpSandbox:
         selected_wildcard = bool(details.get("selected_wildcard"))
         hypothesis_entry = str(hypothesis.entry_point if hypothesis else "").strip()
         result = self._execute(executed_probe)
+        if result["transport_ok"]:
+            with self._recorded_probes_lock:
+                self._recorded_probes[chain.chain_id] = executed_probe
+        waf_ref, direct_ref = self._record_receipts(
+            executed_probe, result, chain_id=chain.chain_id
+        )
         waf_response: ProbeResponse = result["waf_response"]
         matched: tuple[str, ...] = tuple(result.get("matched_rule_ids") or ())
-        evidences = list(self._evidences(result))
+        evidences = self._attach_receipt_refs(list(self._evidences(result)), waf_ref, direct_ref)
         if synthesized:
             evidences.append(
                 Evidence(
@@ -1773,7 +1872,7 @@ class LiveHttpSandbox:
         host, WAF rule in the console, agent policy on the endpoint); this
         sandbox only observes the new behaviour and never mutates the target.
         """
-        replay = self.replay_chain(chain)
+        replay = self.replay_chain(chain, prefer_recorded=True)
         attack_broken = (
             bool(replay.waf_blocked or not replay.sink_triggered) if replay.probe_executed else False
         )

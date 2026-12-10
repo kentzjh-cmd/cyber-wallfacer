@@ -3,10 +3,21 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, Protocol
 
 from wallfacer.models import ControlGate, ControlLayer, GateVerdict, VerificationLevel
+
+
+class TerminationReason(str, Enum):
+    """Programmatic outcome explaining why an agent or collaboration run terminated."""
+
+    COMPLETED = "completed"
+    TRUNCATED_BUDGET = "truncated_budget"
+    TRUNCATED_WALL_CLOCK = "truncated_wall_clock"
+    ERROR = "error"
 
 
 class AgentGuardrailError(RuntimeError):
@@ -23,11 +34,12 @@ class LLMClientError(AgentGuardrailError):
 
 @dataclass(frozen=True, slots=True)
 class AgentBudget:
-    """Execution bounds preventing runaway token or tool-call loops."""
+    """Execution bounds preventing runaway token, tool-call, or wall-clock loops."""
 
     max_steps: int = 12
     max_tool_calls: int = 24
     max_tokens: int = 64_000
+    max_wall_clock_seconds: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,8 +163,15 @@ class LLMClient(Protocol):
         ...
 
 
-def enforce_verdict_evidence(gate: ControlGate) -> None:
-    """Enforce evidence-backed verdicts and prohibit pure-LLM WAF bypass/block claims."""
+_QUOTE_PATTERN = re.compile(r'quote="([^"]+)"')
+
+
+def enforce_verdict_evidence(
+    gate: ControlGate,
+    *,
+    receipt_resolver: Callable[[str], str | None] | None = None,
+) -> None:
+    """Enforce evidence-backed verdicts, prohibit pure-LLM WAF claims, and verify receipt quotes."""
     if gate.verdict in (GateVerdict.BLOCKED, GateVerdict.BYPASSED) and not gate.evidences:
         raise AgentGuardrailError(
             f"ControlGate '{gate.gate_id}' verdict '{gate.verdict.value}' requires at least one Evidence."
@@ -166,6 +185,23 @@ def enforce_verdict_evidence(gate: ControlGate) -> None:
             f"WAF ControlGate '{gate.gate_id}' cannot be marked '{gate.verdict.value}' solely from LLM deduction; "
             "deterministic rule matching or sandbox replay is required."
         )
+    if receipt_resolver is not None:
+        for ev in gate.evidences:
+            if not ev.raw_ref or not ev.raw_ref.startswith("receipt:"):
+                continue
+            quotes = _QUOTE_PATTERN.findall(ev.summary)
+            if not quotes:
+                continue
+            corpus = receipt_resolver(ev.raw_ref)
+            if corpus is None:
+                raise AgentGuardrailError(
+                    f"ControlGate '{gate.gate_id}' references unknown receipt '{ev.raw_ref}'."
+                )
+            for quote in quotes:
+                if quote not in corpus:
+                    raise AgentGuardrailError(
+                        f"ControlGate '{gate.gate_id}' verbatim quote {quote!r} not found in receipt '{ev.raw_ref}'."
+                    )
 
 
 from wallfacer.agentcore.config_tools import (  # noqa: E402
@@ -241,6 +277,7 @@ __all__ = [
     "ReviewAstFindingTool",
     "ScriptedLLMClient",
     "SearchCodeTool",
+    "TerminationReason",
     "ToolCallRecord",
     "ToolInputError",
     "VerifyCveRuntimeTool",

@@ -66,6 +66,8 @@ def _extract_physical_location(chain: AttackChain, entry_point: str) -> dict[str
 def chains_to_sarif(
     status: WorkspaceStatus,
     chains: Sequence[AttackChain],
+    *,
+    termination_reason: str | None = None,
 ) -> dict[str, Any]:
     """Convert ``AttackChain`` objects into a valid SARIF 2.1.0 report mapping."""
     redactor = RegexRedactor()
@@ -94,25 +96,48 @@ def chains_to_sarif(
         level = _STATUS_TO_LEVEL.get(chain.status, "warning")
 
         gate_evidences = [
-            {
-                "gate_id": gate.gate_id,
-                "stage": gate.stage.value,
-                "verdict": gate.verdict.value,
-                "applicability": gate.applicability.value,
-                "detection_coverage": gate.detection_coverage.value,
-                "source": ev.source,
-                "location": ev.location,
-                "summary": ev.summary,
-            }
+            (
+                {
+                    "gate_id": gate.gate_id,
+                    "stage": gate.stage.value,
+                    "verdict": gate.verdict.value,
+                    "applicability": gate.applicability.value,
+                    "detection_coverage": gate.detection_coverage.value,
+                    "source": ev.source,
+                    "location": ev.location,
+                    "summary": ev.summary,
+                    "raw_ref": ev.raw_ref,
+                }
+                if ev.raw_ref is not None
+                else {
+                    "gate_id": gate.gate_id,
+                    "stage": gate.stage.value,
+                    "verdict": gate.verdict.value,
+                    "applicability": gate.applicability.value,
+                    "detection_coverage": gate.detection_coverage.value,
+                    "source": ev.source,
+                    "location": ev.location,
+                    "summary": ev.summary,
+                }
+            )
             for gate in chain.ordered_gates()
             for ev in gate.evidences
         ]
         closure_evidences = [
-            {
-                "source": ev.source,
-                "location": ev.location,
-                "summary": ev.summary,
-            }
+            (
+                {
+                    "source": ev.source,
+                    "location": ev.location,
+                    "summary": ev.summary,
+                    "raw_ref": ev.raw_ref,
+                }
+                if ev.raw_ref is not None
+                else {
+                    "source": ev.source,
+                    "location": ev.location,
+                    "summary": ev.summary,
+                }
+            )
             for ev in chain.closure_evidences
         ]
 
@@ -158,23 +183,25 @@ def chains_to_sarif(
             }
         )
 
+    run_obj: dict[str, Any] = {
+        "tool": {
+            "driver": {
+                "name": "Cyber Wallfacer",
+                "semanticVersion": __version__,
+                "informationUri": "https://github.com/kentzjh-cmd/cyber-wallfacer",
+                "rules": list(rules_by_id.values()),
+            }
+        },
+        "results": results,
+    }
+    if termination_reason is not None:
+        run_obj["properties"] = {"termination_reason": termination_reason}
+
     return redactor.redact_mapping(
         {
             "$schema": _SARIF_SCHEMA,
             "version": "2.1.0",
-            "runs": [
-                {
-                    "tool": {
-                        "driver": {
-                            "name": "Cyber Wallfacer",
-                            "semanticVersion": __version__,
-                            "informationUri": "https://github.com/kentzjh-cmd/cyber-wallfacer",
-                            "rules": list(rules_by_id.values()),
-                        }
-                    },
-                    "results": results,
-                }
-            ],
+            "runs": [run_obj],
         }
     )
 

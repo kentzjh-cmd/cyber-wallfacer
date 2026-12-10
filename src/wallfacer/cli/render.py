@@ -62,7 +62,16 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
                 "verification_level": gate.verification_level.value,
                 "description": gate.description,
                 "evidences": [
-                    {"source": ev.source, "location": ev.location, "summary": ev.summary}
+                    (
+                        {
+                            "source": ev.source,
+                            "location": ev.location,
+                            "summary": ev.summary,
+                            "raw_ref": ev.raw_ref,
+                        }
+                        if ev.raw_ref is not None
+                        else {"source": ev.source, "location": ev.location, "summary": ev.summary}
+                    )
                     for ev in gate.evidences
                 ],
             }
@@ -81,7 +90,16 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
             for r in chain.remediations
         ],
         "closure_evidences": [
-            {"source": ev.source, "location": ev.location, "summary": ev.summary}
+            (
+                {
+                    "source": ev.source,
+                    "location": ev.location,
+                    "summary": ev.summary,
+                    "raw_ref": ev.raw_ref,
+                }
+                if ev.raw_ref is not None
+                else {"source": ev.source, "location": ev.location, "summary": ev.summary}
+            )
             for ev in chain.closure_evidences
         ],
     }
@@ -313,15 +331,27 @@ def _render_report(
     aligned_edges_count: int = 0,
     collaboration_report: CollaborationReport | None = None,
     choke_points: Sequence[ChokePointRecommendation] | None = None,
+    termination_reason: str | None = None,
 ) -> str:
+    effective_termination = termination_reason or (
+        collaboration_report.termination_reason.value
+        if collaboration_report is not None
+        else None
+    )
     if fmt == "sarif":
-        return json.dumps(chains_to_sarif(status, chains), indent=2, ensure_ascii=False)
+        return json.dumps(
+            chains_to_sarif(status, chains, termination_reason=effective_termination),
+            indent=2,
+            ensure_ascii=False,
+        )
     if fmt == "json":
         payload: dict[str, Any] = {
             "workspace": _serialize_status(status),
             "aligned_edges_count": aligned_edges_count,
             "chains": [_serialize_chain(c) for c in chains],
         }
+        if effective_termination is not None:
+            payload["termination_reason"] = effective_termination
         if choke_points:
             payload["choke_points"] = [_serialize_choke_point(cp) for cp in choke_points]
         if collaboration_report is not None:
@@ -388,6 +418,8 @@ def _render_report(
             + (", ".join(f"`{cj}`" for cj in crown_jewels) if crown_jewels else "none")
             + " |"
         )
+        if effective_termination is not None:
+            lines.append(f"| Termination Reason | `{effective_termination}` |")
         if collaboration_report is not None:
             tel = collaboration_report.telemetry
             lines.append(
