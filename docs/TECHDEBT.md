@@ -5,8 +5,9 @@
 > repaid **on demand**, when a change touches that function or when a defect is traced
 > into it. There is deliberately **no campaign** to reduce every number below.
 >
-> The line numbers and complexity scores below were measured on `main` @ `v0.5.0`
-> (`a9c3767`) with `radon cc src/wallfacer -s -j`. Re-measure with:
+> The line numbers and complexity scores below were measured on `main` @ `v0.6.5`
+> (`e58fdec`) plus the live-sandbox decomposition, at commit `1129f2d`, with
+> `radon cc src/wallfacer -s -j`. Re-measure with:
 >
 > ```bash
 > python3 -m radon cc src/wallfacer -s -j
@@ -19,58 +20,61 @@
 > that decision introduced new functions, so the register is larger than the
 > original 10-entry snapshot.
 
-## 1. Complexity Hotspots (the 20 highest of the 76 functions with CC >= 15)
+## 1. Complexity Hotspots (the 20 highest of the 181 functions with CC >= 15)
 
 | Location | Function | Cyclomatic complexity | Lines |
 | --- | --- | --- | --- |
+| `cli/mcp_server.py:466` | `call_tool` | 125 | 396 |
 | `sandbox/probe_synthesis.py:440` | `synthesize_live_probe` | 103 | 290 |
-| `cli/commands/run.py:54` | `handle_pipeline` | 79 | 382 |
+| `cli/commands/run.py:58` | `handle_pipeline` | 84 | 452 |
 | `lab/template.py:499` | `validate_document` | 67 | 186 |
-| `workspace/runs.py:482` | `_build_run_record` | 60 | 91 |
-| `sandbox/probe_profile.py:447` | `load_probe_profile` | 60 | 162 |
-| `closure/brief.py:77` | `build_remediation_brief` | 56 | 162 |
+| `collectors/code.py:340` | `collect` | 66 | 308 |
+| `sandbox/probe_profile.py:454` | `load_probe_profile` | 63 | 165 |
+| `deduction/engine.py:905` | `_evaluate_p3_gates` | 62 | 298 |
+| `agentcore/config_tools.py:969` | `execute` | 60 | 218 |
+| `workspace/runs.py:592` | `_build_run_record` | 60 | 91 |
+| `agentcore/code_write_tools.py:132` | `execute` | 59 | 222 |
+| `closure/brief.py:78` | `build_remediation_brief` | 56 | 162 |
+| `service/onboarding.py:410` | `check_workspace_readiness` | 56 | 229 |
 | `workspace/discovery.py:74` | `discover_workspace` | 56 | 237 |
-| `agentcore/strategist_tools.py:280` | `validate_dispatch_preflight` | 50 | 166 |
-| `closure/planner.py:49` | `_extract_chain_context` | 47 | 84 |
-| `agentcore/config_tools.py:190` | `_parse_yaml_sections` | 46 | 131 |
-| `workspace/schema.py:111` | `validate_workspace_manifest` | 42 | 206 |
-| `cli/render.py:287` | `_render_report` | 39 | 182 |
-| `sandbox/factory.py:182` | `build_workspace_sandbox` | 39 | 137 |
-| `lab/waf.py:115` | `ensure_protection_app` | 35 | 101 |
-| `deduction/policies.py:210` | `evaluate_edr_posture` | 34 | 108 |
-| `collectors/code_ts.py:592` | `collect_express_endpoints` | 31 | 126 |
-| `collectors/code_extractors.py:107` | `find_brace_block_end` | 31 | 83 |
-| `cli/commands/lab.py:28` | `handle_lab` | 30 | 143 |
-| `collectors/code_java.py:362` | `_extract_spring_route_records` | 29 | 120 |
-| `sandbox/probe_profile.py:701` | `evaluate_sink` | 26 | 61 |
+| `closure/planner.py:231` | `_extract_chain_context` | 54 | 92 |
+| `collectors/cloud.py:185` | `_parse_terraform` | 54 | 146 |
+| `deduction/code_audit.py:176` | `audit` | 53 | 199 |
+| `closure/planner.py:424` | `plan_remediations` | 51 | 284 |
+| `agentcore/strategist_tools.py:284` | `validate_dispatch_preflight` | 50 | 166 |
+| `cli/render.py:327` | `_render_report` | 49 | 218 |
+| `workspace/schema.py:324` | `validate_workspace_manifest` | 49 | 245 |
 
-**Total functions with CC >= 15:** 76 across `src/wallfacer/`.
+**Total functions with CC >= 15:** 181 across `src/wallfacer/`.
 
-> The table above lists the 20 highest-complexity functions of those 76. Several
-> functions share the same complexity score (six of them score 26), so a
-> re-measurement may swap the entries at the cut-off without invalidating the
-> table: every row's location, function name, complexity value, and line count is
-> a direct `radon` measurement.
+> The table above lists the 20 highest-complexity functions of those 181. Several
+> functions share the same complexity score (the two entries at the cut-off both
+> score 49), so a re-measurement may swap the entries at the cut-off without
+> invalidating the table: every row's location, function name, complexity value, and
+> line count is a direct `radon` measurement.
 
-## 2. Largest Modules by Line Count
+## 2. Largest Modules by Line Count (850 lines and above)
 
 | Module | Lines | Note |
 | --- | --- | --- |
-| `sandbox/live.py` | 1587 | Live HTTP sandbox; `replay_task` / `_resolve_probe` already extracted (`#50`) |
-| `web/server.py` | 1319 | Loopback workbench; read-only dashboard already extracted (`#54`) |
-| `agentcore/config_tools.py` | 1262 | Controlled config recon; the next decomposition candidate |
-| `agentcore/strategist_tools.py` | 936 | Pre-flight validation lives here (`S3-4`) |
+| `web/server.py` | 1422 | Loopback workbench; read-only dashboard already extracted (`#54`) |
+| `agentcore/config_tools.py` | 1274 | Controlled config recon; the next decomposition candidate |
+| `deduction/engine.py` | 1222 | Wallbreaker P1-P3 reverse-deduction engine; the next decomposition candidate |
+| `collectors/code_go.py` | 1072 | Go extractor (`M8`) |
+| `deduction/blackboard.py` | 1013 | Shared exploration blackboard (`M12`) |
+| `models.py` | 1008 | Core domain models |
+| `deduction/collaboration.py` | 996 | Blackboard + async dual-agent engine |
+| `cli/mcp_server.py` | 971 | Stdlib JSON-RPC MCP server for external Coding Agents |
+| `sandbox/live.py` | 956 | Live HTTP sandbox; split into `live_transport` / `live_verdict` / `live_probe` / `live_evidence` / `live_execution` / `live_observation` (`#82`) |
+| `agentcore/strategist_tools.py` | 949 | Pre-flight validation lives here (`S3-4`) |
 | `lab/builder.py` | 931 | Lab lifecycle; deliberately frozen for test expansion |
-| `deduction/collaboration.py` | 925 | Blackboard + async dual-agent engine |
 | `graph/aligner.py` | 911 | Deterministic alignment rule table (`S2-4`) |
 | `collectors/code.py` | 903 | Python / SARIF collector |
-| `collectors/code_go.py` | 884 | Go extractor (`M8`) |
 | `graph/neo4j_store.py` | 871 | Neo4j adapter |
 | `web/dashboard.py` | 865 | Read-only progress dashboard |
 | `lab/render.py` | 860 | Verification environment rendering |
-| `models.py` | 849 | Core domain models |
 
-Total `src/wallfacer/` size: **40 281 lines** (excluding `__pycache__`).
+Total `src/wallfacer/` size: **49 556 lines** (excluding `__pycache__`).
 
 ## 3. Repayment Rules
 
@@ -78,9 +82,8 @@ Total `src/wallfacer/` size: **40 281 lines** (excluding `__pycache__`).
    on this table.
 2. **Repay on contact.** When a change modifies a listed function, keep the change
    focused; split only if the change is easier to review after the split.
-3. **Do not regress the evaluation baseline.** Every repayment must keep
-   `make eval` at 20/20 with zero metric delta, and must not weaken
-   `enforce_verdict_evidence`.
+3. **Do not regress the evaluation baseline.** Every repayment must keep `make eval` at
+   20/20 with zero metric delta, and must not weaken `enforce_verdict_evidence`.
 4. **Frozen scope stays frozen.** `lab/builder.py` and `lab/target.py` are explicitly
    frozen for supplementary test expansion (see [docs/TASKS.md](TASKS.md) section 6);
    they appear here for visibility only.

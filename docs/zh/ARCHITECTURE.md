@@ -378,6 +378,11 @@ M12 质量收口把首轮 M12 交付留下的边界全部封死。以下每条�
 本节即 §6.0 分层中的 **L3 `lab`** 层；它与 L1/L2 共用同一份探针契约（`LiveProbeProfile`），
 因此轻量层的预演结论可以外推到实弹（对接约束见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) §11）。
 
+实靶场沙箱的实现拆分在 `sandbox/live*.py` 同级模块中：`live.py` 保留 `LiveHttpSandbox` 门面与
+`VerificationSandbox` 契约，而 `live_transport.py`（受控 HTTP）、`live_verdict.py`（WAF 判据）、
+`live_probe.py`（静态探针解析）、`live_evidence.py`（证据与回执）、`live_execution.py`（探针执行器）
+与 `live_observation.py`（观测构造器）承载具体实现。
+
 ### 6.5.1 拓扑
 
 ```text

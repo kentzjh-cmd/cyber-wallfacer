@@ -378,6 +378,12 @@ does this chain actually hold". Both share the same engine semantics; the only d
 This section is exactly the **L3 `lab`** tier of the §6.0 tiering; it shares the same probe contract (`LiveProbeProfile`) with L1/L2,
 so the dry-run conclusions of the lightweight tiers can be extrapolated to live-fire (integration constraints see [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) §11).
 
+The live-range implementation is split across the `sandbox/live*.py` sibling modules: `live.py` keeps the
+`LiveHttpSandbox` facade and the `VerificationSandbox` contract, while `live_transport.py` (guarded HTTP),
+`live_verdict.py` (WAF criteria), `live_probe.py` (static probe resolution), `live_evidence.py` (evidence
+and receipts), `live_execution.py` (the probe executor) and `live_observation.py` (observation builders)
+hold the implementation.
+
 ### 6.5.1 Topology
 
 ```text
