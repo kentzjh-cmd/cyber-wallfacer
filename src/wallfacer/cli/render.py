@@ -56,6 +56,8 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
                 "stage": gate.stage.value,
                 "layer": gate.layer.value,
                 "verdict": gate.verdict.value,
+                "applicability": gate.applicability.value,
+                "detection_coverage": gate.detection_coverage.value,
                 "verification_level": gate.verification_level.value,
                 "description": gate.description,
                 "evidences": [

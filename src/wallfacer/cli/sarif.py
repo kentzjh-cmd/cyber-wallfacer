@@ -98,6 +98,8 @@ def chains_to_sarif(
                 "gate_id": gate.gate_id,
                 "stage": gate.stage.value,
                 "verdict": gate.verdict.value,
+                "applicability": gate.applicability.value,
+                "detection_coverage": gate.detection_coverage.value,
                 "source": ev.source,
                 "location": ev.location,
                 "summary": ev.summary,

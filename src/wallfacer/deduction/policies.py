@@ -9,7 +9,11 @@ from typing import Any
 
 from wallfacer.graph import GraphStore
 from wallfacer.models import (
+    ControlLayer,
+    DetectionCoverage,
+    GateApplicability,
     NodeType,
+    PrimitiveType,
     RelationType,
     SecurityNode,
     VulnType,
@@ -207,6 +211,151 @@ def is_agent_blocking_under_policy(agent: SecurityNode, pol: SecurityNode) -> bo
     return is_blocking_edr_policy(pol)
 
 
+_VULN_TO_PRIMITIVE: dict[str, PrimitiveType] = {
+    VulnType.CMD_INJECTION.value: PrimitiveType.CODE_EXEC,
+    VulnType.CODE_EXEC.value: PrimitiveType.CODE_EXEC,
+    VulnType.DESERIALIZATION.value: PrimitiveType.CODE_EXEC,
+    VulnType.SSTI.value: PrimitiveType.CODE_EXEC,
+    VulnType.PATH_TRAVERSAL.value: PrimitiveType.CODE_EXEC,
+    VulnType.XXE.value: PrimitiveType.CODE_EXEC,
+    VulnType.SQLI.value: PrimitiveType.DATA_QUERY,
+    VulnType.XSS.value: PrimitiveType.DATA_QUERY,
+    VulnType.OPEN_REDIRECT.value: PrimitiveType.DATA_QUERY,
+    VulnType.IDOR.value: PrimitiveType.IDENTITY_ABUSE,
+    VulnType.AUTH_BYPASS.value: PrimitiveType.IDENTITY_ABUSE,
+    VulnType.SSRF.value: PrimitiveType.NETWORK_PIVOT,
+}
+
+_GATE_APPLICABILITY_MATRIX: dict[ControlLayer, dict[PrimitiveType, GateApplicability]] = {
+    ControlLayer.EDR: {
+        PrimitiveType.CODE_EXEC: GateApplicability.APPLICABLE,
+        PrimitiveType.SUPPLY_CHAIN: GateApplicability.APPLICABLE,
+        PrimitiveType.NETWORK_PIVOT: GateApplicability.APPLICABLE,
+        PrimitiveType.DATA_QUERY: GateApplicability.BLIND,
+        PrimitiveType.IDENTITY_ABUSE: GateApplicability.BLIND,
+    },
+    ControlLayer.WAF: {
+        PrimitiveType.CODE_EXEC: GateApplicability.APPLICABLE,
+        PrimitiveType.DATA_QUERY: GateApplicability.APPLICABLE,
+        PrimitiveType.NETWORK_PIVOT: GateApplicability.APPLICABLE,
+        PrimitiveType.SUPPLY_CHAIN: GateApplicability.APPLICABLE,
+        PrimitiveType.IDENTITY_ABUSE: GateApplicability.BLIND,
+    },
+}
+
+
+def infer_anchor_primitive(anchor: SecurityNode) -> PrimitiveType:
+    """Deterministically infer the ``PrimitiveType`` of a deduction anchor node."""
+    explicit = str(anchor.attributes.get("primitive_type") or "").strip().lower()
+    if explicit:
+        try:
+            return PrimitiveType(explicit)
+        except ValueError:
+            pass
+
+    if anchor.node_type == NodeType.IAM_ROLE:
+        return PrimitiveType.IDENTITY_ABUSE
+    if anchor.node_type == NodeType.VULNERABILITY:
+        return PrimitiveType.SUPPLY_CHAIN
+    if anchor.node_type in (NodeType.NETWORK_ENTRY, NodeType.INGRESS_ROUTE):
+        return PrimitiveType.NETWORK_PIVOT
+
+    raw_vuln = str(anchor.attributes.get("vuln_type") or "").strip()
+    if raw_vuln:
+        canonical = normalize_vuln_type(raw_vuln)
+        mapped = _VULN_TO_PRIMITIVE.get(canonical)
+        if mapped is not None:
+            return mapped
+    return PrimitiveType.CODE_EXEC
+
+
+def evaluate_gate_applicability(
+    layer: ControlLayer,
+    primitive: PrimitiveType,
+) -> GateApplicability:
+    """Return whether ``layer`` can observe/prevent ``primitive`` (Applicable vs Blind)."""
+    layer_rules = _GATE_APPLICABILITY_MATRIX.get(layer)
+    if layer_rules is None:
+        return GateApplicability.APPLICABLE
+    return layer_rules.get(primitive, GateApplicability.APPLICABLE)
+
+
+def infer_edr_detection_coverage(
+    posture: EdrPosture,
+    applicability: GateApplicability = GateApplicability.APPLICABLE,
+) -> DetectionCoverage:
+    """Derive orthogonal EDR detection visibility independent of prevention verdict."""
+    if applicability == GateApplicability.BLIND:
+        return DetectionCoverage.SILENT
+    if posture.enforcement_mode in ("block", "detect_only"):
+        return DetectionCoverage.ALERTING
+    return DetectionCoverage.SILENT
+
+
+def _resolve_enforcement_mode(
+    *,
+    has_block: bool,
+    has_detect: bool,
+    has_off: bool,
+    has_online_agent: bool,
+) -> str:
+    if has_block:
+        return "block"
+    if has_detect:
+        return "detect_only"
+    if has_off:
+        return "off"
+    if has_online_agent:
+        return "unconfigured"
+    return "offline"
+
+
+def _evaluate_fallback_edr_policies(fallback_policies: Sequence[SecurityNode]) -> EdrPosture:
+    if not fallback_policies:
+        return EdrPosture(enforcement_mode="none")
+    pol_ids = tuple(sorted(pol.node_id for pol in fallback_policies))
+    tactics_only: list[str] = []
+    has_block = False
+    has_detect = False
+    has_off = False
+    blocking_pol: SecurityNode | None = None
+    for pol in fallback_policies:
+        tactics_only.extend(_as_str_tuple(pol.attributes.get("covered_tactics")))
+        mode = normalize_edr_mode(pol.attributes.get("policy_mode") or pol.attributes.get("mode"))
+        if mode == "block":
+            has_block = True
+            if blocking_pol is None:
+                blocking_pol = pol
+        elif mode == "detect_only":
+            has_detect = True
+        elif mode == "off":
+            has_off = True
+    eff = _resolve_enforcement_mode(
+        has_block=has_block,
+        has_detect=has_detect,
+        has_off=has_off,
+        has_online_agent=True,
+    )
+    return EdrPosture(
+        policy_ids=pol_ids,
+        enforcement_mode=eff,
+        covered_tactics=tuple(sorted(set(tactics_only))),
+        blocking_policy=blocking_pol,
+    )
+
+
+def _effective_non_blocking_mode(agent: SecurityNode, pol_node: SecurityNode) -> str:
+    raw_agent_mode = agent.attributes.get("policy_mode")
+    agent_mode = normalize_edr_mode(raw_agent_mode) if raw_agent_mode else ""
+    pol_mode = normalize_edr_mode(
+        pol_node.attributes.get("policy_mode") or pol_node.attributes.get("mode")
+    )
+    effective_mode = agent_mode or pol_mode
+    if agent.attributes.get("active_response_enforcing") is False and effective_mode == "block":
+        return "detect_only"
+    return effective_mode
+
+
 def evaluate_edr_posture(
     store: GraphStore,
     project_id: str,
@@ -217,39 +366,7 @@ def evaluate_edr_posture(
 ) -> EdrPosture:
     """Evaluate aggregate EDR enforcement posture across agents and attached policies."""
     if not agents:
-        if not fallback_policies:
-            return EdrPosture(enforcement_mode="none")
-        pol_ids = tuple(sorted(pol.node_id for pol in fallback_policies))
-        tactics_only: list[str] = []
-        has_block = False
-        has_detect = False
-        has_off = False
-        blocking_pol: SecurityNode | None = None
-        for pol in fallback_policies:
-            tactics_only.extend(_as_str_tuple(pol.attributes.get("covered_tactics")))
-            mode = normalize_edr_mode(pol.attributes.get("policy_mode") or pol.attributes.get("mode"))
-            if mode == "block":
-                has_block = True
-                if blocking_pol is None:
-                    blocking_pol = pol
-            elif mode == "detect_only":
-                has_detect = True
-            elif mode == "off":
-                has_off = True
-        if has_block:
-            eff = "block"
-        elif has_detect:
-            eff = "detect_only"
-        elif has_off:
-            eff = "off"
-        else:
-            eff = "unconfigured"
-        return EdrPosture(
-            policy_ids=pol_ids,
-            enforcement_mode=eff,
-            covered_tactics=tuple(sorted(set(tactics_only))),
-            blocking_policy=blocking_pol,
-        )
+        return _evaluate_fallback_edr_policies(fallback_policies)
 
     agent_ids: list[str] = []
     online_agent_ids: list[str] = []
@@ -276,37 +393,26 @@ def evaluate_edr_posture(
                 continue
             policies_by_id[pol_node.node_id] = pol_node
             tactics.extend(_as_str_tuple(pol_node.attributes.get("covered_tactics")))
-            if is_online:
-                if is_agent_blocking_under_policy(agent, pol_node):
-                    has_online_block = True
-                    if blocking_agent is None:
-                        blocking_agent = agent
-                        blocking_policy = pol_node
-                else:
-                    raw_agent_mode = agent.attributes.get("policy_mode")
-                    agent_mode = normalize_edr_mode(raw_agent_mode) if raw_agent_mode else ""
-                    pol_mode = normalize_edr_mode(
-                        pol_node.attributes.get("policy_mode") or pol_node.attributes.get("mode")
-                    )
-                    effective_mode = agent_mode or pol_mode
-                    if agent.attributes.get("active_response_enforcing") is False and effective_mode == "block":
-                        effective_mode = "detect_only"
-                    if effective_mode in ("detect_only", "block"):
-                        has_online_detect = True
-                    elif effective_mode == "off":
-                        has_online_off = True
+            if not is_online:
+                continue
+            if is_agent_blocking_under_policy(agent, pol_node):
+                has_online_block = True
+                if blocking_agent is None:
+                    blocking_agent = agent
+                    blocking_policy = pol_node
+            else:
+                effective_mode = _effective_non_blocking_mode(agent, pol_node)
+                if effective_mode in ("detect_only", "block"):
+                    has_online_detect = True
+                elif effective_mode == "off":
+                    has_online_off = True
 
-    if has_online_block:
-        enforcement_mode = "block"
-    elif has_online_detect:
-        enforcement_mode = "detect_only"
-    elif has_online_off:
-        enforcement_mode = "off"
-    elif online_agent_ids:
-        enforcement_mode = "unconfigured"
-    else:
-        enforcement_mode = "offline"
-
+    enforcement_mode = _resolve_enforcement_mode(
+        has_block=has_online_block,
+        has_detect=has_online_detect,
+        has_off=has_online_off,
+        has_online_agent=bool(online_agent_ids),
+    )
     return EdrPosture(
         agent_ids=tuple(agent_ids),
         online_agent_ids=tuple(online_agent_ids),
@@ -324,6 +430,9 @@ __all__ = [
     "EdrPosture",
     "collect_waf_policies",
     "evaluate_edr_posture",
+    "evaluate_gate_applicability",
+    "infer_anchor_primitive",
+    "infer_edr_detection_coverage",
     "is_agent_blocking_under_policy",
     "is_blocking_edr_policy",
     "normalize_edr_mode",

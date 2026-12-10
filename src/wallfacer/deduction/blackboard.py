@@ -63,6 +63,8 @@ def _clone_gate(gate: ControlGate) -> ControlGate:
         node_id=gate.node_id,
         verification_level=gate.verification_level,
         confidence=gate.confidence,
+        applicability=gate.applicability,
+        detection_coverage=gate.detection_coverage,
     )
 
 

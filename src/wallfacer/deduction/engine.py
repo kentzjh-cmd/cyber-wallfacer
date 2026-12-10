@@ -12,6 +12,9 @@ from wallfacer.deduction.policies import (
     WAF_MODE_PRECEDENCE,
     collect_waf_policies,
     evaluate_edr_posture,
+    evaluate_gate_applicability,
+    infer_anchor_primitive,
+    infer_edr_detection_coverage,
     normalize_waf_mode,
     waf_rule_matches_vuln,
 )
@@ -21,12 +24,15 @@ from wallfacer.models import (
     AttackChain,
     ControlGate,
     ControlLayer,
+    DetectionCoverage,
     Evidence,
     ExploitHypothesis,
+    GateApplicability,
     GateVerdict,
     ImpactLevel,
     KillChainStage,
     NodeType,
+    PrimitiveType,
     RelationType,
     SecurityNode,
     VerificationLevel,
@@ -180,12 +186,23 @@ class WallbreakerDeductionEngine:
             )
             enforce_verdict_evidence(lateral_gate)
 
-        # P1-B: EDR silent/evasion status
-        edr_gate = self._evaluate_edr_gate(store, anchor_node_id, blast_nodes, project_id)
+        # P1-B: EDR silent/evasion status (checked against control-plane applicability matrix)
+        primitive = infer_anchor_primitive(anchor)
+        edr_gate = self._evaluate_edr_gate(
+            store,
+            anchor_node_id,
+            blast_nodes,
+            project_id,
+            primitive=primitive,
+        )
         enforce_verdict_evidence(edr_gate)
 
-        # P1 Early Pruning: confirmed low impact AND EDR is online in block mode
-        if impact_level == ImpactLevel.LOW and edr_gate.verdict == GateVerdict.BLOCKED:
+        # P1 Early Pruning: ONLY when low impact AND EDR is Applicable and online in block mode
+        if (
+            impact_level == ImpactLevel.LOW
+            and edr_gate.applicability == GateApplicability.APPLICABLE
+            and edr_gate.verdict == GateVerdict.BLOCKED
+        ):
             pruned = AttackChain(
                 chain_id=f"{project_id}:{anchor_node_id}:pruned-p1",
                 target_node_id=anchor_node_id,
@@ -224,6 +241,7 @@ class WallbreakerDeductionEngine:
                 anchor=anchor,
                 project_id=project_id,
                 chain_id=chain_id,
+                primitive=primitive,
             )
             for gate in p3_gates:
                 enforce_verdict_evidence(gate)
@@ -285,7 +303,34 @@ class WallbreakerDeductionEngine:
         anchor_node_id: str,
         blast_nodes: list[SecurityNode],
         project_id: str,
+        *,
+        primitive: PrimitiveType = PrimitiveType.CODE_EXEC,
     ) -> ControlGate:
+        applicability = evaluate_gate_applicability(ControlLayer.EDR, primitive)
+        if applicability == GateApplicability.BLIND:
+            return ControlGate(
+                gate_id="gate-p1-edr",
+                layer=ControlLayer.EDR,
+                stage=KillChainStage.EDR_EVASION,
+                description=(
+                    f"Process-level EDR is blind to {primitive.value} primitive "
+                    "(cannot prevent or alert on pure application/identity access)"
+                ),
+                verdict=GateVerdict.BYPASSED,
+                applicability=GateApplicability.BLIND,
+                detection_coverage=DetectionCoverage.SILENT,
+                evidences=[
+                    Evidence(
+                        source="gate-applicability-matrix",
+                        location=f"project:{project_id}/{anchor_node_id}",
+                        summary=(
+                            f"layer=edr, primitive={primitive.value}, "
+                            "applicability=blind, detection_coverage=silent"
+                        ),
+                    )
+                ],
+            )
+
         agents = [n for n in blast_nodes if n.node_type == NodeType.EDR_AGENT]
         if not agents:
             return ControlGate(
@@ -294,6 +339,8 @@ class WallbreakerDeductionEngine:
                 stage=KillChainStage.EDR_EVASION,
                 description="No EDR agent monitors target workload runtime (coverage blind spot)",
                 verdict=GateVerdict.BYPASSED,
+                applicability=applicability,
+                detection_coverage=DetectionCoverage.SILENT,
                 evidences=[
                     Evidence(
                         source="edr-snapshot",
@@ -309,6 +356,7 @@ class WallbreakerDeductionEngine:
             agents,
             min_confidence=self.min_confidence,
         )
+        detection_coverage = infer_edr_detection_coverage(posture, applicability)
         if (
             posture.enforcement_mode == "block"
             and posture.blocking_agent is not None
@@ -324,11 +372,16 @@ class WallbreakerDeductionEngine:
                 node_id=pol.node_id,
                 description=f"Online EDR agent {agent.node_id} enforces block policy {pol.node_id}",
                 verdict=GateVerdict.BLOCKED,
+                applicability=applicability,
+                detection_coverage=detection_coverage,
                 evidences=[
                     Evidence(
                         source="edr-snapshot",
                         location=pol.node_id,
-                        summary=f"agent_status={status}, policy_mode=block",
+                        summary=(
+                            f"agent_status={status}, policy_mode=block, "
+                            f"detection_coverage={detection_coverage.value}"
+                        ),
                     )
                 ],
             )
@@ -341,11 +394,16 @@ class WallbreakerDeductionEngine:
             node_id=first_agent.node_id,
             description=f"EDR agent {first_agent.node_id} is non-blocking ({posture.enforcement_mode})",
             verdict=GateVerdict.BYPASSED,
+            applicability=applicability,
+            detection_coverage=detection_coverage,
             evidences=[
                 Evidence(
                     source="edr-snapshot",
                     location=first_agent.node_id,
-                    summary=f"agent_status={first_agent.attributes.get('agent_status', 'unknown')}, no active block policy",
+                    summary=(
+                        f"agent_status={first_agent.attributes.get('agent_status', 'unknown')}, "
+                        f"no active block policy, detection_coverage={detection_coverage.value}"
+                    ),
                 )
             ],
         )
@@ -451,6 +509,8 @@ class WallbreakerDeductionEngine:
         anchor: SecurityNode,
         project_id: str,
         chain_id: str,
+        *,
+        primitive: PrimitiveType = PrimitiveType.CODE_EXEC,
     ) -> tuple[list[ControlGate], ExploitHypothesis]:
         nodes = [store.get_node(nid, project_id=project_id) for nid in path]
         valid_nodes = [n for n in nodes if n is not None]
@@ -500,6 +560,7 @@ class WallbreakerDeductionEngine:
         )
 
         # P3-B: WAF Bypass Gate (on-path or side-attached PROTECTED_BY; PARTIAL when rules match, BYPASSED when absent/non-blocking)
+        waf_applicability = evaluate_gate_applicability(ControlLayer.WAF, primitive)
         waf_policies = collect_waf_policies(
             store,
             project_id,
@@ -508,7 +569,32 @@ class WallbreakerDeductionEngine:
             endpoint_node,
             min_confidence=self.min_confidence,
         )
-        if not waf_policies:
+        if waf_applicability == GateApplicability.BLIND:
+            waf_gate = ControlGate(
+                gate_id="gate-p3-waf",
+                layer=ControlLayer.WAF,
+                stage=KillChainStage.WAF_BYPASS,
+                node_id=waf_policies[0].node_id if waf_policies else None,
+                description=(
+                    f"Signature-based WAF is blind to {primitive.value} primitive "
+                    f"({vuln_type}) on {entry_path}"
+                ),
+                verdict=GateVerdict.BYPASSED,
+                verification_level=VerificationLevel.STATIC_ANALYSIS,
+                applicability=GateApplicability.BLIND,
+                detection_coverage=DetectionCoverage.SILENT,
+                evidences=[
+                    Evidence(
+                        source="gate-applicability-matrix",
+                        location=waf_policies[0].node_id if waf_policies else chain_id,
+                        summary=(
+                            f"layer=waf, primitive={primitive.value}, vuln_type={vuln_type}, "
+                            "applicability=blind, detection_coverage=silent"
+                        ),
+                    )
+                ],
+            )
+        elif not waf_policies:
             waf_gate = ControlGate(
                 gate_id="gate-p3-waf",
                 layer=ControlLayer.WAF,
@@ -516,6 +602,8 @@ class WallbreakerDeductionEngine:
                 description=f"Path {entry_path} has no WAF policy attached",
                 verdict=GateVerdict.BYPASSED,
                 verification_level=VerificationLevel.STATIC_ANALYSIS,
+                applicability=waf_applicability,
+                detection_coverage=DetectionCoverage.SILENT,
                 evidences=[
                     Evidence(
                         source="topology",
@@ -540,6 +628,11 @@ class WallbreakerDeductionEngine:
                 )
                 raw_mode = str(top_policy.attributes.get("mode", "detection_only")).lower()
                 norm_mode = normalize_waf_mode(top_policy.attributes.get("mode"))
+                waf_detection = (
+                    DetectionCoverage.ALERTING
+                    if norm_mode == "detection_only"
+                    else DetectionCoverage.SILENT
+                )
                 waf_gate = ControlGate(
                     gate_id="gate-p3-waf",
                     layer=ControlLayer.WAF,
@@ -548,6 +641,8 @@ class WallbreakerDeductionEngine:
                     description=f"WAF policy {top_policy.node_id} is in {raw_mode!r} mode",
                     verdict=GateVerdict.BYPASSED,
                     verification_level=VerificationLevel.STATIC_ANALYSIS,
+                    applicability=waf_applicability,
+                    detection_coverage=waf_detection,
                     evidences=[
                         Evidence(
                             source="waf-policy",
@@ -583,6 +678,8 @@ class WallbreakerDeductionEngine:
                         description=f"WAF {primary_policy.node_id} has no rule covering {vuln_type}",
                         verdict=GateVerdict.BYPASSED,
                         verification_level=VerificationLevel.STATIC_ANALYSIS,
+                        applicability=waf_applicability,
+                        detection_coverage=DetectionCoverage.SILENT,
                         evidences=[
                             Evidence(
                                 source="waf-secrule",
@@ -603,6 +700,8 @@ class WallbreakerDeductionEngine:
                         ),
                         verdict=GateVerdict.PARTIAL,
                         verification_level=VerificationLevel.STATIC_ANALYSIS,
+                        applicability=waf_applicability,
+                        detection_coverage=DetectionCoverage.ALERTING,
                         evidences=[
                             Evidence(
                                 source="waf-secrule",
@@ -707,6 +806,8 @@ class WallbreakerDeductionEngine:
             node_id=gate.node_id,
             verification_level=gate.verification_level,
             confidence=gate.confidence,
+            applicability=gate.applicability,
+            detection_coverage=gate.detection_coverage,
         )
 
 

@@ -34,7 +34,14 @@ def _write_json(path: Path, payload: object) -> None:
     _write_text(path, json.dumps(payload, indent=2) + "\n")
 
 
-def _make_sarif(uri: str, line: int, *, vuln_type: str = "SQLi", service: str = "orders-api") -> dict[str, object]:
+def _make_sarif(
+    uri: str,
+    line: int,
+    *,
+    vuln_type: str = "SQLi",
+    cwe: str = "CWE-89",
+    service: str = "orders-api",
+) -> dict[str, object]:
     return {
         "version": "2.1.0",
         "runs": [
@@ -45,7 +52,7 @@ def _make_sarif(uri: str, line: int, *, vuln_type: str = "SQLi", service: str = 
                         "rules": [
                             {
                                 "id": "python.lang.security.audit.formatted-sql-query",
-                                "properties": {"cwe": ["CWE-89"]},
+                                "properties": {"cwe": [cwe]},
                             }
                         ],
                     }
@@ -332,7 +339,7 @@ class TestInputSpecEndToEndContract(unittest.TestCase):
             _seed_minimal_app(ws_dir / "repos" / "orders-api")
             _write_json(
                 ws_dir / "sources" / "code" / "semgrep.sarif.json",
-                _make_sarif("orders-api/app.py", 10),
+                _make_sarif("orders-api/app.py", 10, vuln_type="CMD_INJECTION", cwe="CWE-78"),
             )
             # Native Trivy JSON (PASS misconfiguration + CVE)
             _write_json(
