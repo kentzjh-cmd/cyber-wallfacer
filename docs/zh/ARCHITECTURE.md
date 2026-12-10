@@ -270,7 +270,7 @@ flowchart LR
 | 组件 | 核心职责 | 安全与防幻觉护栏 |
 | :--- | :--- | :--- |
 | **`LLMClient`** | 统一对话/Tool-Calling 适配协议 | 支持 OpenAI 兼容 / Anthropic / Ollama / Mock，不绑定单一模型厂商 |
-| **`ModelPool`** | 多供应商优先级池：角色路由、冷却与自动故障转移（定义在 [`src/wallfacer/agentcore/llm.py`](../../src/wallfacer/agentcore/llm.py)） | 供应商列表在工作空间清单 `llm.providers` 中声明，且**仅**声明凭据环境变量名。429/500/超时会自动切换到下一个供应商并将故障供应商置入冷却；致命 4xx 直接上抛而不重试。角色路由让 Planner（`ThreatStrategistAgent`）走强推理档，检索/提取 Worker（`CodeAuditAgent`、`ConfigReconAgent`、`LLMEntityAligner`）走低成本或本地档 |
+| **`ModelPool`** | 多供应商优先级池：角色路由、冷却与自动故障转移（定义在 [`src/wallfacer/agentcore/llm.py`](../../src/wallfacer/agentcore/llm.py)） | 供应商列表在工作空间清单 `llm.providers` 中声明，且**仅**声明凭据环境变量名；无需凭据的供应商（本地 vLLM / Ollama 端点）直接省略 `api_key_env`。供应商失败分为三类：请求错误（`400`/`422`）直接上抛而不重试，瞬时失败（`408`/`429`/`5xx`/超时）自动切换到下一个供应商并将故障供应商置入冷却，供应商故障（`401`/`402`/`403`/`404`，如 Key 被吊销或模型下线）同样切换，但该供应商会被置入 10 倍长的熔断冷却。冷却截止时间取自失败发生的时刻（而非请求发起时刻），且共享的冷却状态由锁保护，单次运行的并发 Worker 无法破坏它；所有已解析的供应商凭据按字面值脱敏。角色路由让 Planner（`ThreatStrategistAgent`）走强推理档，检索/提取 Worker（`CodeAuditAgent`、`ConfigReconAgent`、`LLMEntityAligner`）走低成本或本地档 |
 | **`RegexRedactor` (`Redactor`)** | 入模前自动脱敏中间件 | 拦截 AWS `AKIA*`、Aliyun `LTAI*`、Bearer JWT、私钥块与 `password/secret/token=` 字段，并强制拦截敏感 `.env*` 文件读取 |
 | **`AgentBudget`** | 资源熔断边界 | 强制 `max_steps`、`max_tool_calls`、`max_tokens` 上限，超限抛出 `AgentGuardrailError` |
 | **`enforce_verdict_evidence`** | 结论证据门禁 | 无 `Evidence` 禁止将控制门标记为 `BLOCKED`/`BYPASSED`；WAF 层禁止纯 `LLM_DEDUCED` 结论 |

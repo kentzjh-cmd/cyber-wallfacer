@@ -728,22 +728,26 @@ class LocalWorkspaceManager:
                 for b in workspace.deployment_bindings
             ]
         if workspace.llm_pool.providers:
+            provider_payloads: list[dict[str, Any]] = []
+            for provider in workspace.llm_pool.providers:
+                entry: dict[str, Any] = {
+                    "provider_id": provider.provider_id,
+                    "base_url": provider.base_url,
+                    "model": provider.model,
+                }
+                # A local model needs no credential, so the key is omitted
+                # instead of being persisted as an empty, invalid env name.
+                if provider.api_key_env.strip():
+                    entry["api_key_env"] = provider.api_key_env
+                entry["priority"] = provider.priority
+                entry["roles"] = list(provider.roles)
+                entry["cooldown_seconds"] = provider.cooldown_seconds
+                entry["timeout_seconds"] = provider.timeout_seconds
+                entry["max_retries"] = provider.max_retries
+                provider_payloads.append(entry)
             payload["llm"] = {
                 "default_role": workspace.llm_pool.default_role,
-                "providers": [
-                    {
-                        "provider_id": provider.provider_id,
-                        "base_url": provider.base_url,
-                        "model": provider.model,
-                        "api_key_env": provider.api_key_env,
-                        "priority": provider.priority,
-                        "roles": list(provider.roles),
-                        "cooldown_seconds": provider.cooldown_seconds,
-                        "timeout_seconds": provider.timeout_seconds,
-                        "max_retries": provider.max_retries,
-                    }
-                    for provider in workspace.llm_pool.providers
-                ],
+                "providers": provider_payloads,
             }
         manifest_path.write_text(_dump_manifest(payload), encoding="utf-8")
 

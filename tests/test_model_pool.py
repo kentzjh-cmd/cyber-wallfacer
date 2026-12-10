@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
+import threading
 import unittest
 import urllib.error
 from email.message import Message
@@ -14,6 +15,7 @@ from typing import Any
 from unittest.mock import patch
 
 from wallfacer.agentcore import (
+    LiteralSecretRedactor,
     LLMClientError,
     LLMProviderError,
     ModelPool,
@@ -113,6 +115,25 @@ class _FakeClock:
     def advance(self, seconds: float) -> None:
         """Move the fake clock forward by *seconds*."""
         self.value += seconds
+
+
+class _SlowFailingClient:
+    """LLM double that burns clock time before failing, like a slow timeout."""
+
+    def __init__(self, clock: _FakeClock, *, advance_seconds: float = 30.0) -> None:
+        self._clock = clock
+        self._advance_seconds = advance_seconds
+        self.calls: list[list[dict[str, Any]]] = []
+
+    def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Record the request, burn the clock, and fail like a timed-out provider."""
+        self.calls.append([dict(m) for m in messages])
+        self._clock.advance(self._advance_seconds)
+        raise LLMProviderError("injected timeout", retryable=True)
 
 
 class ModelPoolPriorityTests(unittest.TestCase):
@@ -639,6 +660,294 @@ class ModelPoolWorkspaceRoundTripTests(unittest.TestCase):
             manager.collect_required_env_keys(reloaded),
         )
 
+
+
+
+class ModelPoolProviderFaultTests(unittest.TestCase):
+    """A revoked key or a withdrawn model must fail over instead of stopping."""
+
+    def _faulting(self, status: int) -> LLMProviderError:
+        """Return the provider error of an injected provider fault."""
+        return LLMProviderError(f"injected {status}", status_code=status)
+
+    def test_401_fails_over_to_the_next_provider(self) -> None:
+        healthy = _RecordingClient()
+        pool = ModelPool(
+            [
+                ModelProvider(
+                    provider_id="revoked-key",
+                    client=_RecordingClient(fail_with=self._faulting(401)),
+                    priority=1,
+                ),
+                ModelProvider(provider_id="backup", client=healthy, priority=2),
+            ]
+        )
+        response = pool.complete([{"role": "user", "content": "hi"}])
+        self.assertEqual(response["content"], "ok")
+        self.assertEqual(len(healthy.calls), 1)
+
+    def test_402_403_and_404_also_fail_over(self) -> None:
+        for status in (402, 403, 404):
+            with self.subTest(status=status):
+                healthy = _RecordingClient()
+                pool = ModelPool(
+                    [
+                        ModelProvider(
+                            provider_id="broken",
+                            client=_RecordingClient(fail_with=self._faulting(status)),
+                            priority=1,
+                        ),
+                        ModelProvider(provider_id="backup", client=healthy, priority=2),
+                    ]
+                )
+                response = pool.complete([{"role": "user", "content": "hi"}])
+                self.assertEqual(response["content"], "ok")
+
+    def test_a_provider_fault_is_parked_for_a_longer_cooldown(self) -> None:
+        clock = _FakeClock()
+        pool = ModelPool(
+            [
+                ModelProvider(
+                    provider_id="revoked-key",
+                    client=_RecordingClient(fail_with=self._faulting(401)),
+                    priority=1,
+                    cooldown_seconds=30.0,
+                ),
+                ModelProvider(provider_id="backup", client=_RecordingClient(), priority=2),
+            ],
+            clock=clock.now,
+        )
+        pool.complete([{"role": "user", "content": "hi"}])
+        self.assertEqual(pool.cooldown_state().get("revoked-key"), 300.0)
+
+    def test_a_request_error_still_fails_fast(self) -> None:
+        backup = _RecordingClient()
+        pool = ModelPool(
+            [
+                ModelProvider(
+                    provider_id="bad-request",
+                    client=_RecordingClient(
+                        fail_with=LLMProviderError("injected 400", status_code=400)
+                    ),
+                    priority=1,
+                ),
+                ModelProvider(provider_id="backup", client=backup, priority=2),
+            ]
+        )
+        with self.assertRaises(LLMProviderError):
+            pool.complete([{"role": "user", "content": "hi"}])
+        self.assertEqual(backup.calls, [])
+
+    def test_the_failure_summary_keeps_the_status_code(self) -> None:
+        pool = ModelPool(
+            [
+                ModelProvider(
+                    provider_id="revoked-key",
+                    client=_RecordingClient(fail_with=self._faulting(401)),
+                    priority=1,
+                ),
+            ]
+        )
+        with self.assertRaises(LLMClientError) as ctx:
+            pool.complete([{"role": "user", "content": "hi"}])
+        self.assertIn("401", str(ctx.exception))
+        self.assertIn("provider_fault", str(ctx.exception))
+
+
+class ModelPoolHttpProviderFaultTests(unittest.TestCase):
+    """The real HTTP client must classify a provider fault as a failover."""
+
+    def test_http_401_switches_provider(self) -> None:
+        client_a = OpenAICompatibleClient(
+            base_url="http://127.0.0.1:8000",
+            model="strong",
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+        )
+        client_b = OpenAICompatibleClient(
+            base_url="http://127.0.0.1:8001",
+            model="local",
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+        )
+        pool = ModelPool(
+            [
+                ModelProvider(provider_id="strong", client=client_a, priority=1),
+                ModelProvider(provider_id="local", client=client_b, priority=2),
+            ]
+        )
+        with patch("urllib.request.urlopen", side_effect=[_http_error(401), _FakeResponse(_ok_body())]):
+            response = pool.complete([{"role": "user", "content": "hi"}])
+        self.assertEqual(response["content"], "ok")
+        self.assertIn("strong", pool.cooldown_state())
+
+    def test_http_400_is_not_a_failover(self) -> None:
+        client = OpenAICompatibleClient(
+            base_url="http://127.0.0.1:8000",
+            model="m",
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+        )
+        with patch("urllib.request.urlopen", side_effect=_http_error(400)):
+            with self.assertRaises(LLMProviderError) as ctx:
+                client.complete([{"role": "user", "content": "hi"}])
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertFalse(ctx.exception.retryable)
+        self.assertEqual(ctx.exception.failure_kind, "request")
+
+
+class ModelPoolCooldownTimingTests(unittest.TestCase):
+    """The cooldown must start when the failure happened, not when the request started."""
+
+    def test_a_slow_failure_cannot_expire_its_own_cooldown(self) -> None:
+        clock = _FakeClock()
+        pool = ModelPool(
+            [
+                ModelProvider(
+                    provider_id="slow",
+                    client=_SlowFailingClient(clock),
+                    priority=1,
+                    cooldown_seconds=30.0,
+                ),
+                ModelProvider(provider_id="backup", client=_RecordingClient(), priority=2),
+            ],
+            clock=clock.now,
+        )
+        pool.complete([{"role": "user", "content": "hi"}])
+        self.assertEqual(pool.cooldown_state().get("slow"), 30.0)
+
+
+class ModelPoolConcurrencyTests(unittest.TestCase):
+    """The pool is shared by the concurrent workers of a run."""
+
+    def test_concurrent_failover_keeps_the_cooldown_state_consistent(self) -> None:
+        clock = _FakeClock()
+        failing = _RecordingClient(
+            fail_with=LLMProviderError("injected 429", status_code=429)
+        )
+        healthy = _RecordingClient()
+        pool = ModelPool(
+            [
+                ModelProvider(
+                    provider_id="rate-limited",
+                    client=failing,
+                    priority=1,
+                    cooldown_seconds=30.0,
+                ),
+                ModelProvider(provider_id="backup", client=healthy, priority=2),
+            ],
+            clock=clock.now,
+        )
+        errors: list[BaseException] = []
+
+        def worker() -> None:
+            try:
+                for _ in range(20):
+                    pool.complete([{"role": "user", "content": "hi"}])
+                    pool.cooldown_state()
+            except BaseException as exc:  # noqa: BLE001 - reported by the assertion below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(healthy.calls), 8 * 20)
+        self.assertIn("rate-limited", pool.cooldown_state())
+
+
+class ModelPoolLocalModelRoundTripTests(unittest.TestCase):
+    """A local model without a credential must survive a manifest round trip."""
+
+    def test_a_local_provider_without_a_credential_round_trips(self) -> None:
+        root = Path(tempfile.mkdtemp(prefix="wallfacer-pool-local-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        manager = LocalWorkspaceManager()
+        workspace = manager.init_workspace(str(root), "Demo", "demo")
+        workspace.llm_pool = LLMPoolConfig(
+            providers=[
+                LLMProviderConfig(
+                    provider_id="local-ollama",
+                    base_url="http://127.0.0.1:11434",
+                    model="qwen2.5-coder",
+                    api_key_env="",
+                    priority=0,
+                    roles=(LLM_ROLE_WORKER,),
+                ),
+            ],
+            default_role=LLM_ROLE_WORKER,
+        )
+        manager.save_workspace(workspace)
+
+        manifest_path = root / "wallfacer.yaml"
+        manifest_text = manifest_path.read_text(encoding="utf-8")
+        # The empty credential name is not persisted at all, so the manifest
+        # never carries an invalid environment variable name.
+        self.assertNotIn("api_key_env", manifest_text)
+        result = validate_workspace_manifest(manifest_path)
+        self.assertTrue(result.valid, msg=f"Unexpected issues: {result.issues}")
+
+        reloaded = manager.load_workspace(str(root))
+        provider = reloaded.llm_pool.providers[0]
+        self.assertEqual(provider.provider_id, "local-ollama")
+        self.assertEqual(provider.api_key_env, "")
+        self.assertEqual(provider.priority, 0)
+        self.assertEqual(provider.roles, (LLM_ROLE_WORKER,))
+
+    def test_an_empty_api_key_env_is_accepted_by_the_schema(self) -> None:
+        result = validate_workspace_manifest(
+            {
+                "project_id": "demo",
+                "name": "Demo",
+                "sources": [],
+                "llm": {
+                    "providers": [
+                        {
+                            "provider_id": "local",
+                            "base_url": "http://127.0.0.1:11434",
+                            "model": "m",
+                            "api_key_env": "",
+                        }
+                    ]
+                },
+            }
+        )
+        self.assertTrue(result.valid, msg=f"Unexpected issues: {result.issues}")
+
+
+class ModelPoolRedactionTests(unittest.TestCase):
+    """Every provider credential must be masked, even an opaque one."""
+
+    def _config(self) -> LLMPoolConfig:
+        return LLMPoolConfig(
+            providers=[
+                LLMProviderConfig(
+                    provider_id="relay",
+                    base_url="http://127.0.0.1:8000",
+                    model="m",
+                    api_key_env="RELAY_LLM_API_KEY",
+                )
+            ]
+        )
+
+    def test_an_opaque_credential_is_masked_in_a_provider_error(self) -> None:
+        secret = "opaque-relay-credential-zzq-9127"
+        pool = build_model_pool(self._config(), env={"RELAY_LLM_API_KEY": secret})
+        client = pool.providers[0].client
+        with patch("urllib.request.urlopen", side_effect=_http_error(500, body=secret.encode())):
+            with self.assertRaises(LLMProviderError) as ctx:
+                client.complete([{"role": "user", "content": "hi"}])
+        self.assertNotIn(secret, str(ctx.exception))
+        self.assertIn("[REDACTED", str(ctx.exception))
+
+    def test_a_supplied_literal_redactor_gains_the_pool_credentials(self) -> None:
+        secret = "opaque-relay-credential-zzq-9127"
+        redactor = LiteralSecretRedactor(["another-workspace-secret-value"])
+        build_model_pool(self._config(), env={"RELAY_LLM_API_KEY": secret}, redactor=redactor)
+        self.assertNotIn(secret, redactor.redact_text(f"leaked {secret}"))
 
 if __name__ == "__main__":
     unittest.main()

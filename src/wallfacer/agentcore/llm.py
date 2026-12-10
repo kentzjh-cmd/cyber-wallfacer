@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -13,6 +14,7 @@ from typing import Any, cast, overload
 
 from wallfacer.agentcore import (
     AgentGuardrailError,
+    LiteralSecretRedactor,
     LLMClient,
     LLMClientError,
     Redactor,
@@ -24,7 +26,40 @@ from wallfacer.models import (
     LLMPoolConfig,
 )
 
-_RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+# The provider rejected the request on its own terms: the request itself is
+# wrong, so failing over to another provider would only repeat the mistake.
+_REQUEST_ERROR_STATUS_CODES = frozenset({400, 422})
+# A transient provider-side failure (rate limit or server error): fail over
+# and cool the provider down for the ordinary cooldown window.
+_TRANSIENT_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+# The provider is reachable but unusable right now (expired or revoked key,
+# suspended or unpaid account, withdrawn model): fail over as well, but park
+# the provider for a much longer cooldown so the pool stops hammering it.
+_PROVIDER_FAULT_STATUS_CODES = frozenset({401, 402, 403, 404})
+_FAULT_COOLDOWN_FACTOR = 10.0
+# A literal credential shorter than this would rewrite unrelated text, so it
+# is not masked literally; the value matches the workspace secret redactor.
+_LITERAL_SECRET_MIN_LENGTH = 8
+
+
+def _classify_status(status_code: int | None) -> str:
+    """Return the failure kind implied by an HTTP *status_code*.
+
+    The kind decides the pool reaction: ``request`` fails fast, ``transient``
+    fails over with the ordinary cooldown, and ``provider_fault`` fails over
+    with a long circuit-breaker cooldown.
+    """
+    if status_code is None:
+        return "transient"
+    if status_code in _REQUEST_ERROR_STATUS_CODES:
+        return "request"
+    if status_code in _PROVIDER_FAULT_STATUS_CODES:
+        return "provider_fault"
+    if status_code in _TRANSIENT_STATUS_CODES:
+        return "transient"
+    if 400 <= status_code < 500:
+        return "request"
+    return "transient"
 
 
 class ScriptedLLMClient:
@@ -54,10 +89,16 @@ class ScriptedLLMClient:
 class LLMProviderError(LLMClientError):
     """Raised when one provider fails, carrying the signal the pool needs to fail over.
 
-    The HTTP status and the retryability decision are preserved on the exception
-    so a ``ModelPool`` can distinguish a transient 429/500/timeout (fail over
-    to the next provider and cool this one down) from a fatal 400/401 (the
-    request itself is wrong, so failing over would only repeat the mistake).
+    The HTTP status and the failure kind are preserved on the exception so a
+    ``ModelPool`` can tell three situations apart:
+
+    * ``request`` — the provider rejected the request itself (400/422); the
+      request is wrong, so failing over would only repeat the mistake.
+    * ``transient`` — a rate limit or server error (429/5xx/timeout); fail
+      over to the next provider and cool this one down for the ordinary window.
+    * ``provider_fault`` — the provider is reachable but unusable right now
+      (401 revoked key, 403 suspended account, 404 withdrawn model); fail over
+      as well, but park the provider for a much longer cooldown.
     """
 
     def __init__(
@@ -65,13 +106,30 @@ class LLMProviderError(LLMClientError):
         message: str,
         *,
         status_code: int | None = None,
-        retryable: bool = False,
+        retryable: bool | None = None,
         provider_id: str = "",
+        failure_kind: str = "",
     ) -> None:
-        """Store the provider status metadata next to the redacted failure message."""
+        """Store the provider status metadata next to the redacted failure message.
+
+        The failure kind is derived from the status code when it is not given,
+        and the retryability is derived from the kind when it is not given, so
+        a caller that only knows the status code still gets the right pool
+        reaction.
+        """
         super().__init__(message)
         self.status_code = status_code
-        self.retryable = retryable
+        if failure_kind:
+            resolved_kind = failure_kind
+        elif status_code is None:
+            resolved_kind = "transient" if retryable else "request"
+        else:
+            resolved_kind = _classify_status(status_code)
+        self.failure_kind = resolved_kind
+        if retryable is None:
+            self.retryable = status_code is not None and resolved_kind != "request"
+        else:
+            self.retryable = retryable
         self.provider_id = provider_id
 
 
@@ -188,14 +246,15 @@ class OpenAICompatibleClient:
                 detail = self._redactor.redact_text(
                     f"HTTP {exc.code} from {endpoint}: {err_snippet or exc.reason}"
                 )
-                if exc.code in _RETRYABLE_STATUS_CODES and attempt < self.max_retries:
+                kind = _classify_status(exc.code)
+                if kind == "transient" and attempt < self.max_retries:
                     last_error_msg = detail
                     self._sleep_before_retry(attempt, retry_after)
                     continue
                 raise LLMProviderError(
                     f"LLM request failed ({detail})",
                     status_code=exc.code,
-                    retryable=exc.code in _RETRYABLE_STATUS_CODES,
+                    failure_kind=kind,
                 ) from exc
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 detail = self._redactor.redact_text(str(exc))
@@ -274,9 +333,11 @@ class ModelPool:
     (429 / 5xx / timeout), and parks the failing provider in cooldown so a
     rate-limited endpoint is not hammered again immediately.
 
-    A fatal failure (400 / 401 and any other non-transient error) is never
-    failed over: the request itself is wrong, so repeating it on another
-    provider would only repeat the mistake.
+    A request error (400 / 422) is never failed over: the request itself is
+    wrong, so repeating it on another provider would only repeat the mistake.
+    A provider fault (401 revoked key, 403 suspended account, 404 withdrawn
+    model) *is* failed over, but the provider is then parked for a much
+    longer cooldown because it is unlikely to recover on its own.
     """
 
     def __init__(
@@ -299,6 +360,9 @@ class ModelPool:
         self._clock: Callable[[], float] = clock if clock is not None else time.monotonic
         self._redactor: Redactor = redactor if redactor is not None else RegexRedactor()
         self._cooldown_until: dict[str, float] = {}
+        # The pool is shared by the concurrent workers of a run, so the
+        # cooldown bookkeeping is guarded against concurrent mutation.
+        self._lock = threading.RLock()
 
     @property
     def providers(self) -> tuple[ModelProvider, ...]:
@@ -316,10 +380,12 @@ class ModelPool:
 
     def cooldown_state(self) -> dict[str, float]:
         """Return the remaining cooldown seconds of every provider that is cooling down."""
-        now = self._clock()
+        with self._lock:
+            snapshot = dict(self._cooldown_until)
+            now = self._clock()
         return {
             provider_id: round(until - now, 3)
-            for provider_id, until in self._cooldown_until.items()
+            for provider_id, until in snapshot.items()
             if until > now
         }
 
@@ -336,10 +402,11 @@ class ModelPool:
         if not candidates:
             raise LLMClientError(f"No LLM provider is configured for role {effective_role!r}.")
 
-        now = self._clock()
         failures: list[str] = []
         for provider in candidates:
-            cooldown_until = self._cooldown_until.get(provider.provider_id, 0.0)
+            with self._lock:
+                now = self._clock()
+                cooldown_until = self._cooldown_until.get(provider.provider_id, 0.0)
             if cooldown_until > now:
                 failures.append(
                     f"{provider.provider_id}: cooling down for "
@@ -349,21 +416,39 @@ class ModelPool:
             try:
                 response = provider.client.complete(messages, tools)
             except LLMProviderError as exc:
-                failures.append(f"{provider.provider_id}: {self._redactor.redact_text(str(exc))}")
+                failures.append(self._describe_failure(provider, exc))
                 if not exc.retryable:
                     raise
-                self._cooldown_until[provider.provider_id] = now + provider.cooldown_seconds
+                cooldown = provider.cooldown_seconds
+                if exc.failure_kind == "provider_fault":
+                    # A revoked key or a withdrawn model does not recover
+                    # within the ordinary window, so the provider is parked
+                    # for much longer before it is tried again.
+                    cooldown *= _FAULT_COOLDOWN_FACTOR
+                with self._lock:
+                    # The deadline is taken when the failure happened, not
+                    # when the request started, so a slow failure cannot
+                    # expire its own cooldown immediately.
+                    self._cooldown_until[provider.provider_id] = self._clock() + cooldown
                 continue
-            except LLMClientError as exc:
-                failures.append(f"{provider.provider_id}: {self._redactor.redact_text(str(exc))}")
+            except LLMClientError:
+                # A non-provider failure carries no failover signal, so it
+                # is raised unchanged instead of being retried elsewhere.
                 raise
-            self._cooldown_until.pop(provider.provider_id, None)
+            with self._lock:
+                self._cooldown_until.pop(provider.provider_id, None)
             return response
 
         detail = "; ".join(failures) if failures else "no candidate provider"
         raise LLMClientError(
             f"All LLM providers failed for role {effective_role!r}: {detail}"
         )
+
+    def _describe_failure(self, provider: ModelProvider, exc: LLMProviderError) -> str:
+        """Return the redacted failure summary of one provider, status code included."""
+        status = exc.status_code if exc.status_code is not None else "n/a"
+        message = self._redactor.redact_text(str(exc))
+        return f"{provider.provider_id}: [{exc.failure_kind}/{status}] {message}"
 
     def _candidates(self, role: str) -> tuple[ModelProvider, ...]:
         """Return the providers that may serve *role*, in failover order.
@@ -429,6 +514,26 @@ def resolve_role_client(client: LLMClient | None, role: str) -> LLMClient | None
     return client
 
 
+def _resolve_pool_redactor(
+    redactor: Redactor | None,
+    api_keys: Sequence[str],
+) -> Redactor:
+    """Return the redactor that masks every provider credential of the pool.
+
+    The generic credential patterns cannot recognise an opaque credential of
+    a relay or of a self-hosted service, so every resolved key is masked
+    literally as well. A caller that already brings a literal redactor keeps
+    it and only gains the pool credentials.
+    """
+    if not api_keys:
+        return redactor if redactor is not None else RegexRedactor()
+    if redactor is None:
+        return LiteralSecretRedactor(api_keys, min_length=_LITERAL_SECRET_MIN_LENGTH)
+    if isinstance(redactor, LiteralSecretRedactor):
+        redactor.add_secrets(api_keys)
+    return redactor
+
+
 def build_model_pool(
     config: LLMPoolConfig,
     *,
@@ -444,26 +549,34 @@ def build_model_pool(
     multi-provider pool without storing a secret.
     """
     resolved_env: Mapping[str, str] = env if env is not None else os.environ
+    credentials: dict[str, str] = {}
+    api_keys: list[str] = []
+    for provider in config.providers:
+        if not provider.api_key_env:
+            continue
+        api_key = resolved_env.get(provider.api_key_env) or None
+        if not api_key:
+            raise ValueError(
+                f"LLM provider {provider.provider_id!r} requires environment variable "
+                f"{provider.api_key_env!r}, which is not set."
+            )
+        credentials[provider.provider_id] = api_key
+        api_keys.append(api_key)
+
+    resolved_redactor = _resolve_pool_redactor(redactor, api_keys)
+
     providers: list[ModelProvider] = []
     for provider in config.providers:
-        api_key: str | None = None
-        if provider.api_key_env:
-            api_key = resolved_env.get(provider.api_key_env) or None
-            if not api_key:
-                raise ValueError(
-                    f"LLM provider {provider.provider_id!r} requires environment variable "
-                    f"{provider.api_key_env!r}, which is not set."
-                )
         providers.append(
             ModelProvider(
                 provider_id=provider.provider_id,
                 client=OpenAICompatibleClient(
                     base_url=provider.base_url,
                     model=provider.model,
-                    api_key=api_key,
+                    api_key=credentials.get(provider.provider_id),
                     timeout_seconds=provider.timeout_seconds,
                     max_retries=provider.max_retries,
-                    redactor=redactor,
+                    redactor=resolved_redactor,
                 ),
                 priority=provider.priority,
                 roles=frozenset(provider.roles),
@@ -474,7 +587,7 @@ def build_model_pool(
         providers,
         default_role=default_role if default_role is not None else config.default_role,
         clock=clock,
-        redactor=redactor,
+        redactor=resolved_redactor,
     )
 
 

@@ -201,7 +201,10 @@ def _validate_llm_pool(raw_llm: Any, issues: list[ManifestValidationIssue]) -> N
                     )
                 )
         api_key_env = provider.get("api_key_env")
-        if api_key_env is not None:
+        # An empty name means the provider needs no credential at all (a
+        # local vLLM or Ollama endpoint), so it is accepted as unconfigured.
+        is_unset = isinstance(api_key_env, str) and not api_key_env.strip()
+        if api_key_env is not None and not is_unset:
             if not isinstance(api_key_env, str) or not _ENV_KEY_RE.match(api_key_env.strip()):
                 issues.append(
                     ManifestValidationIssue(
