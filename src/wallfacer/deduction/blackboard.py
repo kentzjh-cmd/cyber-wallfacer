@@ -41,7 +41,7 @@ from wallfacer.models import (
     VerificationTaskStatus,
 )
 from wallfacer.observability import get_logger
-from wallfacer.paths import asset_fingerprint
+from wallfacer.paths import asset_fingerprint, semantic_asset_fingerprint
 
 _logger = get_logger(__name__)
 
@@ -140,6 +140,7 @@ class CollaborationBlackboard:
         exploration: ExplorationGraph | None = None,
         workspace_root: str | Path = ".",
         allowed_roots: Sequence[str | Path] | None = None,
+        reusable_gate_keys: Sequence[tuple[str, str]] | None = None,
     ) -> None:
         self._store = store
         self._project_id = project_id
@@ -151,6 +152,10 @@ class CollaborationBlackboard:
         self._include_mitigated = include_mitigated
         self._exploration = exploration
         self._roots = normalize_roots(workspace_root, allowed_roots)
+        self._reusable_gate_keys: frozenset[tuple[str, str]] = frozenset(
+            (str(chain_id), str(gate_id))
+            for chain_id, gate_id in (reusable_gate_keys or ())
+        )
         self._lock = threading.RLock()
         self.chains: dict[str, AttackChain] = {}
         self.tasks: dict[str, VerificationTask] = {}
@@ -187,6 +192,15 @@ class CollaborationBlackboard:
     def exploration(self) -> ExplorationGraph | None:
         """Return the run-scoped exploration lineage graph shared by both agents."""
         return self._exploration
+
+    @property
+    def reusable_gate_keys(self) -> frozenset[tuple[str, str]]:
+        """Return the chain/gate pairs whose refutation still holds after a resume."""
+        return self._reusable_gate_keys
+
+    def is_gate_reusable(self, chain_id: str, gate_id: str) -> bool:
+        """Return whether one gate may be skipped because its refutation still holds."""
+        return (str(chain_id), str(gate_id)) in self._reusable_gate_keys
 
     # ------------------------------------------------------------------
     # Dual-graph exploration lineage
@@ -230,6 +244,12 @@ class CollaborationBlackboard:
             if content_fp:
                 attributes["asset_file"] = canonical_file
                 attributes["asset_content_fingerprint"] = content_fp
+                attributes["asset_fingerprint_kind"] = "content"
+            else:
+                semantic_fp = self._asset_semantic_fingerprint(asset_node_id)
+                if semantic_fp:
+                    attributes["asset_semantic_fingerprint"] = semantic_fp
+                    attributes["asset_fingerprint_kind"] = "semantic"
         graph.record_intent(
             f"verify gate {task.gate_id} of chain {task.chain_id}",
             node_id=intent_id,
@@ -249,6 +269,23 @@ class CollaborationBlackboard:
         if not file_attr.strip():
             return "", ""
         return confined_file_fingerprint(self._roots, file_attr)
+
+    def _asset_semantic_fingerprint(self, asset_node_id: str) -> str:
+        """Return the semantic fingerprint of one non-file asset node.
+
+        WAF policies, EDR policies, IAM roles and cloud security groups carry no
+        file content, so their fingerprint is derived from the canonical snapshot
+        of their attributes. A policy drift therefore changes the fingerprint
+        instead of staying invisible to an incremental resume.
+        """
+        node = self._store.get_node(asset_node_id, project_id=self._project_id)
+        if node is None:
+            return ""
+        return semantic_asset_fingerprint(
+            node.node_type.value,
+            node.layer.value,
+            node.attributes,
+        )
 
     def record_exploration_agent_intent(self, run_key: str, *, title: str = "") -> str | None:
         """Register one agent run as an exploration intent that owns worker traces."""
@@ -495,6 +532,14 @@ class CollaborationBlackboard:
             if chain is None:
                 raise ToolInputError(
                     f"AttackChain '{chain_id}' is not registered on collaboration blackboard."
+                )
+            if (
+                kind == VerificationTaskKind.GATE_VERIFY
+                and self.is_gate_reusable(chain_id, gate_id)
+            ):
+                raise ToolInputError(
+                    f"Gate '{gate_id}' of chain '{chain_id}' was already refuted and the"
+                    " underlying asset did not change, so it must not be verified again."
                 )
             target_gate = next((g for g in chain.gates if g.gate_id == gate_id), None)
             allow_mitigated_gate = (

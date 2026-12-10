@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import AgentRunResult, OpenAICompatibleClient
@@ -22,6 +23,7 @@ from wallfacer.workspace import (
     LocalWorkspaceManager,
     RunProgressTracker,
     WorkspaceStatus,
+    exploration_run_path,
     generate_run_id,
     save_run_audit,
 )
@@ -87,6 +89,10 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             # Never fail a CLI command if the workspace runs directory is read-only.
             tracker = None
 
+    # One run id is shared by the progress tracker, the audit bundle, the
+    # exploration lineage and the HTTP receipts of this invocation.
+    run_id = tracker.run_id if tracker is not None else generate_run_id()
+
     def _finalize_run(
         status: WorkspaceStatus,
         chains: list[AttackChain],
@@ -97,7 +103,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
     ) -> None:
         should_save_bundle = bool(getattr(args, "save_run", False)) or tracker is not None
         if should_save_bundle:
-            bundle_run_id = tracker.run_id if tracker is not None else generate_run_id()
+            bundle_run_id = run_id
             try:
                 save_run_audit(
                     ws.root_dir,
@@ -133,6 +139,12 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         active_sandbox_backend = ""
         exploration: ExplorationGraph | None = None
 
+        def _receipt_dir() -> Path:
+            """Return the directory that holds the HTTP receipts of this run."""
+            return exploration_run_path(
+                ws.root_dir, run_id, runs_dir=runs_dir
+            ).parent / "receipts"
+
         def _select_sandbox() -> VerificationSandbox:
             nonlocal active_sandbox_backend
             sb = _build_sandbox(
@@ -140,6 +152,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 ws,
                 args.sandbox,
                 allow_synthesis=getattr(args, "allow_synthesis", None),
+                receipt_dir=_receipt_dir(),
             )
             active_sandbox_backend = resolve_sandbox_backend(sb)
             return sb
@@ -168,6 +181,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 )
 
         exploration = service.create_exploration(ws, store)
+        reusable_gate_keys: tuple[tuple[str, str], ...] = ()
         resume_run_id = str(getattr(args, "resume_run", "") or "")
         if resume_run_id:
             resume = service.resume_exploration(
@@ -177,12 +191,14 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 runs_dir=runs_dir,
             )
             exploration = resume.graph
+            reusable_gate_keys = resume.reusable_gate_keys
             resume_summary = resume.summary()
             print(
                 f"Resumed exploration from run {resume_run_id}: "
                 f"{len(resume_summary['reused_intents'])} reusable intent(s), "
                 f"{len(resume_summary['invalidated_intents'])} invalidated intent(s), "
-                f"{len(resume_summary['open_hints'])} open hint(s).",
+                f"{len(resume_summary['open_hints'])} open hint(s), "
+                f"{len(resume_summary['reusable_gates'])} skipped gate(s).",
                 file=sys.stderr,
             )
 
@@ -329,6 +345,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     auto_close=(args.command == "run" and bool(getattr(args, "close", False))),
                     on_progress=_on_collab_progress,
                     exploration=exploration,
+                    reusable_gate_keys=reusable_gate_keys,
                 )
                 chains = list(collab_report.chains)
                 agent_runs.update(collab_report.agent_runs)
@@ -364,6 +381,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     include_mitigated=bool(args.chain),
                     on_progress=_on_collab_progress,
                     exploration=exploration,
+                    reusable_gate_keys=reusable_gate_keys,
                 )
                 chains = list(collab_report.chains)
                 agent_runs.update(collab_report.agent_runs)

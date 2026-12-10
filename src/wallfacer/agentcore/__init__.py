@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Protocol
@@ -139,6 +139,44 @@ class RegexRedactor:
         return value
 
 
+class LiteralSecretRedactor(RegexRedactor):
+    """Redactor that also masks literal secret values.
+
+    The generic credential patterns cannot recognise an opaque value such as
+    a dynamically acquired login token or a session cookie, so every value that
+    was resolved from the workspace secret environment is masked literally.
+    """
+
+    def __init__(self, secret_values: Sequence[str] = (), *, min_length: int = 1) -> None:
+        """Store the literal secret values that must never appear in output."""
+        self._min_length = max(1, int(min_length))
+        self._literals: tuple[str, ...] = tuple(
+            dict.fromkeys(
+                str(value)
+                for value in secret_values
+                if str(value) and len(str(value)) >= self._min_length
+            )
+        )
+
+    def add_secrets(self, secret_values: Sequence[str]) -> None:
+        """Append additional literal secret values (e.g. dynamic login tokens)."""
+        additions = [
+            str(value)
+            for value in secret_values
+            if str(value) and len(str(value)) >= self._min_length
+        ]
+        if additions:
+            self._literals = tuple(dict.fromkeys((*self._literals, *additions)))
+
+    def redact_text(self, text: str) -> str:
+        """Mask the known credential patterns and every literal secret value."""
+        redacted = super().redact_text(text)
+        for literal in self._literals:
+            if literal in redacted:
+                redacted = redacted.replace(literal, "[REDACTED_SECRET]")
+        return redacted
+
+
 class AgentTool(Protocol):
     """Contract for an auditable tool exposed to the Wallbreaker agent harness."""
 
@@ -171,7 +209,13 @@ def enforce_verdict_evidence(
     *,
     receipt_resolver: Callable[[str], str | None] | None = None,
 ) -> None:
-    """Enforce evidence-backed verdicts, prohibit pure-LLM WAF claims, and verify receipt quotes."""
+    """Enforce evidence-backed verdicts, prohibit pure-LLM WAF claims, and verify receipt quotes.
+
+    When a receipt resolver is supplied, every evidence that references a
+    receipt must resolve to a known receipt and must carry at least one
+    verbatim quote marker, so a forged receipt reference can never pass
+    silently.
+    """
     if gate.verdict in (GateVerdict.BLOCKED, GateVerdict.BYPASSED) and not gate.evidences:
         raise AgentGuardrailError(
             f"ControlGate '{gate.gate_id}' verdict '{gate.verdict.value}' requires at least one Evidence."
@@ -189,13 +233,16 @@ def enforce_verdict_evidence(
         for ev in gate.evidences:
             if not ev.raw_ref or not ev.raw_ref.startswith("receipt:"):
                 continue
-            quotes = _QUOTE_PATTERN.findall(ev.summary)
-            if not quotes:
-                continue
             corpus = receipt_resolver(ev.raw_ref)
             if corpus is None:
                 raise AgentGuardrailError(
                     f"ControlGate '{gate.gate_id}' references unknown receipt '{ev.raw_ref}'."
+                )
+            quotes = _QUOTE_PATTERN.findall(ev.summary)
+            if not quotes:
+                raise AgentGuardrailError(
+                    f"ControlGate '{gate.gate_id}' references receipt '{ev.raw_ref}' but carries "
+                    'no verbatim quote="..." evidence, so the receipt cannot be verified.'
                 )
             for quote in quotes:
                 if quote not in corpus:
@@ -271,6 +318,7 @@ __all__ = [
     "LLMClient",
     "LLMClientError",
     "ListWorkspaceFilesTool",
+    "LiteralSecretRedactor",
     "OpenAICompatibleClient",
     "QueryGraphTool",
     "ReadCodeContextTool",

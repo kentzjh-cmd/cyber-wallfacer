@@ -28,6 +28,7 @@ invalidates
 
 from __future__ import annotations
 
+import re
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -40,6 +41,8 @@ from wallfacer.models import (
     ExplorationNodeType,
     ExplorationStatus,
 )
+
+_SEQ_SUFFIX_RE = re.compile(r":(\d+)$")
 
 __all__ = [
     "ExplorationEdge",
@@ -125,8 +128,31 @@ class ExplorationGraph:
     # Node / edge / anchor recording
     # ------------------------------------------------------------------
     def _next_node_id(self, node_type: ExplorationNodeType) -> str:
-        self._seq += 1
-        return f"{self.project_id}:exploration:{node_type.value}:{self._seq:04d}"
+        # The counter is shared by every node type, so a resumed graph must never
+        # re-issue an id that already exists: skip until the id is free.
+        while True:
+            self._seq += 1
+            candidate = f"{self.project_id}:exploration:{node_type.value}:{self._seq:04d}"
+            if candidate not in self._nodes:
+                return candidate
+
+    def _sync_sequence(self, node_id: str) -> None:
+        """Advance the auto-id counter past an explicitly provided node id.
+
+        Only ids ending in a colon plus digits are auto-generated, for example
+        PROJECT:exploration:hint:0007. Hand-written ids such as
+        intent:task-0001 or goal:PROJECT:run carry no sequence and must not
+        move the counter.
+        """
+        match = _SEQ_SUFFIX_RE.search(str(node_id))
+        if match is None:
+            return
+        try:
+            seq = int(match.group(1))
+        except ValueError:
+            return
+        if seq > self._seq:
+            self._seq = seq
 
     def record_node(
         self,
@@ -154,6 +180,7 @@ class ExplorationGraph:
                 evidence=tuple(evidence),
             )
             self._nodes[resolved_id] = node
+            self._sync_sequence(resolved_id)
             return node
 
     def record_goal(
@@ -259,9 +286,18 @@ class ExplorationGraph:
     ) -> ExplorationEdge:
         """Record one lineage edge."""
         with self._lock:
+            source = str(source_id)
+            target = str(target_id)
+            for existing in self._edges:
+                if (
+                    existing.source_id == source
+                    and existing.target_id == target
+                    and existing.edge_type == edge_type
+                ):
+                    return existing
             edge = ExplorationEdge(
-                source_id=str(source_id),
-                target_id=str(target_id),
+                source_id=source,
+                target_id=target,
                 edge_type=edge_type,
                 attributes=dict(attributes or {}),
             )
@@ -271,9 +307,17 @@ class ExplorationGraph:
     def record_anchor(self, exploration_node_id: str, asset_node_id: str) -> AuditAnchor:
         """Bind one exploration node to one asset node of the security graph."""
         with self._lock:
+            exploration_id = str(exploration_node_id)
+            asset_id = str(asset_node_id)
+            for existing in self._anchors:
+                if (
+                    existing.exploration_node_id == exploration_id
+                    and existing.asset_node_id == asset_id
+                ):
+                    return existing
             anchor = AuditAnchor(
-                exploration_node_id=str(exploration_node_id),
-                asset_node_id=str(asset_node_id),
+                exploration_node_id=exploration_id,
+                asset_node_id=asset_id,
             )
             self._anchors.append(anchor)
             return anchor
@@ -335,6 +379,19 @@ class ExplorationGraph:
             if node is None:
                 return None
             node.status = status
+            return node
+
+    def annotate(
+        self,
+        node_id: str,
+        attributes: dict[str, Any],
+    ) -> ExplorationNode | None:
+        """Merge extra attributes into one exploration node and return it."""
+        with self._lock:
+            node = self._nodes.get(str(node_id))
+            if node is None:
+                return None
+            node.attributes.update(dict(attributes or {}))
             return node
 
     def open_hints(self) -> tuple[ExplorationNode, ...]:

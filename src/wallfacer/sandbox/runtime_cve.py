@@ -56,6 +56,21 @@ _MAX_OUTPUT_CHARS = 4096
 # Dangerous Linux capability bits in CapEff (e.g. CAP_SYS_ADMIN=21, CAP_SYS_PTRACE=19, CAP_NET_ADMIN=12)
 _HIGH_RISK_CAP_MASK = (1 << 21) | (1 << 19) | (1 << 12) | (1 << 16)
 
+# Markers of a *host / container-runtime* failure of the verifier itself.
+#
+# A denied Docker socket, a stopped daemon, or an unknown container never reach
+# the target workload, so they are not enforcement decisions of the target's EDR
+# and must never be reported as a runtime BLOCK.
+_DOCKER_RUNTIME_FAILURE_MARKERS: tuple[str, ...] = (
+    "docker daemon socket",
+    "cannot connect to the docker daemon",
+    "is the docker daemon running",
+    "docker: permission denied",
+    "got permission denied",
+    "error response from daemon",
+    "docker.sock",
+)
+
 
 @dataclass(frozen=True, slots=True)
 class CommandResult:
@@ -143,6 +158,20 @@ class DockerExecRunner:
                 duration_ms=round(elapsed, 2),
                 timed_out=False,
             )
+
+
+def _is_container_runtime_unreachable(res: CommandResult) -> bool:
+    """Return True when the probe failed because the container runtime was unreachable.
+
+    A host-level Docker failure (socket permission denied, daemon not running,
+    unknown container) never reaches the target workload. It is a failure of the
+    *verifier infrastructure*, not an enforcement decision of the target's EDR,
+    so the caller must map it to an inconclusive verdict instead of a block.
+    """
+    stderr = (res.stderr or "").lower()
+    if not stderr:
+        return False
+    return any(marker in stderr for marker in _DOCKER_RUNTIME_FAILURE_MARKERS)
 
 
 def _version_tuple(raw: str) -> tuple[int, ...]:
@@ -285,6 +314,10 @@ class CveRuntimeVerifier:
         )
         window_end = datetime.now(timezone.utc)
 
+        # A Docker/host failure never reaches the workload: classify it up front
+        # so it can never be mistaken for a runtime block enforced by the target.
+        runtime_unreachable = _is_container_runtime_unreachable(res)
+
         evidences: list[Evidence] = []
         redacted_out = self._redact((res.stdout or res.stderr).strip())[:240]
         evidences.append(
@@ -297,6 +330,19 @@ class CveRuntimeVerifier:
                 ),
             )
         )
+        if runtime_unreachable:
+            daemon_error = self._redact((res.stderr or "").strip())[:500]
+            evidences.append(
+                Evidence(
+                    source="cve-runtime-p1-runtime-unreachable",
+                    location=self._runner.target_label,
+                    summary=(
+                        "Container runtime unreachable while executing the inert canary "
+                        f"(exit={res.exit_code}): "
+                        f"{daemon_error or 'no container runtime error captured'}"
+                    ),
+                )
+            )
 
         edr_alerts = 0
         edr_blocked_action = False
@@ -320,17 +366,34 @@ class CveRuntimeVerifier:
                     edr_blocked_action = True
 
         # Determine P1 verdict:
-        # - Exit codes 126/137/127 or explicit permission/seccomp/EDR block -> BLOCKED
+        # - Container runtime unreachable (Docker daemon / host failure) -> UNKNOWN
+        #   (infrastructure failure of the verifier, never an enforcement verdict)
+        # - Exit codes 126/137/127 or explicit in-container permission/seccomp/EDR
+        #   block -> BLOCKED
         # - Process ran (exit 0) and EDR emitted alert(s) -> PARTIAL (detected, not blocked)
         # - Process ran (exit 0) and 0 alerts -> BYPASSED (shell spawn unblocked & undetected)
         stderr_lower = res.stderr.lower()
+        # The "permission denied" heuristic only counts as an *in-container* block
+        # when the stderr does not describe a daemon/host connection failure: a
+        # host-level Docker socket denial is an infrastructure failure and is
+        # classified as UNKNOWN above.
+        in_container_permission_denied = (
+            "permission denied" in stderr_lower and not runtime_unreachable
+        )
         runtime_blocked = (
             edr_blocked_action
             or res.exit_code in (126, 137)
             or "operation not permitted" in stderr_lower
-            or "permission denied" in stderr_lower
+            or in_container_permission_denied
         )
-        if runtime_blocked:
+        if runtime_unreachable:
+            verdict = GateVerdict.UNKNOWN
+            desc = (
+                f"Runtime probe could not be executed on {self._runner.target_label}: "
+                f"the container runtime was unreachable (exit={res.exit_code}), so no "
+                "runtime block can be claimed."
+            )
+        elif runtime_blocked:
             verdict = GateVerdict.BLOCKED
             desc = f"Runtime shell canary blocked on {self._runner.target_label} (exit={res.exit_code})."
         elif res.exit_code == 0 and edr_alerts > 0:
@@ -356,7 +419,14 @@ class CveRuntimeVerifier:
             node_id=existing_gate.node_id if existing_gate is not None else chain.target_node_id,
             description=desc,
             verdict=verdict,
-            verification_level=VerificationLevel.SANDBOX_CONFIRMED,
+            # A gate may only claim sandbox confirmation when the probe really
+            # executed inside the sandbox; an inconclusive or infrastructure-failed
+            # probe stays at static-analysis confidence.
+            verification_level=(
+                VerificationLevel.SANDBOX_CONFIRMED
+                if verdict in (GateVerdict.BLOCKED, GateVerdict.PARTIAL, GateVerdict.BYPASSED)
+                else VerificationLevel.STATIC_ANALYSIS
+            ),
             evidences=evidences,
         )
         enforce_verdict_evidence(gate)
@@ -384,16 +454,32 @@ class CveRuntimeVerifier:
         no_new_privs = bool(parsed["no_new_privs"])
         cap_eff_hex = str(parsed["cap_eff_hex"] or "unknown")
 
+        # A Docker/host failure never reaches the workload: it is an
+        # infrastructure failure of the verifier, not a runtime enforcement verdict.
+        runtime_unreachable = _is_container_runtime_unreachable(res)
+
+        evidence_summary = self._redact(
+            f"exit={res.exit_code} uid={uid} rootfs_writable={rootfs_writable} "
+            f"cap_eff={cap_eff_hex} high_risk_caps={high_risk_caps} no_new_privs={no_new_privs}"
+        )
+        if runtime_unreachable:
+            evidence_summary += "; container runtime unreachable: " + self._redact(
+                (res.stderr or "").strip()
+            )[:300]
         evidence = Evidence(
             source="cve-runtime-p2-persistence",
             location=self._runner.target_label,
-            summary=self._redact(
-                f"exit={res.exit_code} uid={uid} rootfs_writable={rootfs_writable} "
-                f"cap_eff={cap_eff_hex} high_risk_caps={high_risk_caps} no_new_privs={no_new_privs}"
-            ),
+            summary=evidence_summary,
         )
 
-        if res.exit_code != 0 and uid is None and rootfs_writable is None:
+        if runtime_unreachable:
+            verdict = GateVerdict.UNKNOWN
+            desc = (
+                f"Runtime persistence probe could not be executed on "
+                f"{self._runner.target_label}: the container runtime was unreachable "
+                f"(exit={res.exit_code})."
+            )
+        elif res.exit_code != 0 and uid is None and rootfs_writable is None:
             verdict = GateVerdict.UNKNOWN
             desc = f"Runtime persistence probe failed (exit={res.exit_code}) on {self._runner.target_label}."
         elif uid is not None and uid != 0 and rootfs_writable is False and not high_risk_caps:
@@ -425,7 +511,13 @@ class CveRuntimeVerifier:
             node_id=existing_gate.node_id if existing_gate is not None else chain.target_node_id,
             description=desc,
             verdict=verdict,
-            verification_level=VerificationLevel.SANDBOX_CONFIRMED,
+            # Only a probe that really executed inside the sandbox may claim
+            # sandbox confirmation.
+            verification_level=(
+                VerificationLevel.SANDBOX_CONFIRMED
+                if verdict != GateVerdict.UNKNOWN
+                else VerificationLevel.STATIC_ANALYSIS
+            ),
             evidences=[evidence],
         )
         enforce_verdict_evidence(gate)
@@ -515,16 +607,25 @@ class CveRuntimeVerifier:
         static_ver = str(attrs.get("installed_version") or "").strip()
 
         live_ver, absent, res = self._query_live_package_version(pkg, pkg_type)
+        # A Docker/host failure never reaches the workload, so the package
+        # state cannot be derived from it.
+        runtime_unreachable = res is not None and _is_container_runtime_unreachable(res)
+
         evidences: list[Evidence] = []
         if res is not None:
+            p3_summary = self._redact(
+                f"cmd={' '.join(res.command[:2])} exit={res.exit_code} "
+                f"live_version={live_ver or 'absent/unknown'} fixed_version={fixed_ver or 'n/a'}"
+            )
+            if runtime_unreachable:
+                p3_summary += "; container runtime unreachable: " + self._redact(
+                    (res.stderr or "").strip()
+                )[:300]
             evidences.append(
                 Evidence(
                     source="cve-runtime-p3-package",
                     location=f"{self._runner.target_label}:{pkg}",
-                    summary=self._redact(
-                        f"cmd={' '.join(res.command[:2])} exit={res.exit_code} "
-                        f"live_version={live_ver or 'absent/unknown'} fixed_version={fixed_ver or 'n/a'}"
-                    ),
+                    summary=p3_summary,
                 )
             )
         else:
@@ -536,7 +637,14 @@ class CveRuntimeVerifier:
                 )
             )
 
-        if absent:
+        if runtime_unreachable:
+            verdict = GateVerdict.UNKNOWN
+            desc = (
+                f"Runtime probe could not be executed on {self._runner.target_label}: "
+                f"the container runtime was unreachable, so the installed state of "
+                f"'{pkg}' ({cve_id}) is unknown."
+            )
+        elif absent:
             verdict = GateVerdict.BLOCKED
             desc = f"Package '{pkg}' ({cve_id}) is not installed in {self._runner.target_label}."
         elif live_ver:
@@ -567,7 +675,13 @@ class CveRuntimeVerifier:
             node_id=chain.target_node_id,
             description=desc,
             verdict=verdict,
-            verification_level=VerificationLevel.SANDBOX_CONFIRMED if (absent or live_ver) else VerificationLevel.STATIC_ANALYSIS,
+            # Sandbox confirmation requires a probe that really executed; an
+            # inconclusive or infrastructure-failed query stays static.
+            verification_level=(
+                VerificationLevel.SANDBOX_CONFIRMED
+                if (absent or live_ver) and not runtime_unreachable
+                else VerificationLevel.STATIC_ANALYSIS
+            ),
             evidences=evidences,
         )
         enforce_verdict_evidence(gate)
@@ -592,7 +706,16 @@ class CveRuntimeVerifier:
             if g.gate_id not in {"gate-p1-edr", "gate-p2-persistence", "gate-cve-precondition"}:
                 updated_gates.append(g)
         chain.gates = updated_gates
-        chain.verification_level = VerificationLevel.SANDBOX_CONFIRMED
+        # The chain only carries sandbox confirmation when at least one of the
+        # dynamic gates was actually executed inside the sandbox.
+        chain.verification_level = (
+            VerificationLevel.SANDBOX_CONFIRMED
+            if any(
+                gate.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+                for gate in (p1_gate, p2_gate, p3_gate)
+            )
+            else VerificationLevel.STATIC_ANALYSIS
+        )
 
         if p3_gate.verdict == GateVerdict.BLOCKED or (
             p1_gate.verdict == GateVerdict.BLOCKED and p2_gate.verdict == GateVerdict.BLOCKED

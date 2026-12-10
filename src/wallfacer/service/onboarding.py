@@ -82,6 +82,52 @@ def _validate_env_key_names(keys: list[str], field_name: str) -> tuple[str, ...]
     return tuple(cleaned)
 
 
+def validate_repo_path_entry(entry: str, workspace_root: Path) -> str:
+    """Validate one workspace ``repo_paths`` entry and return its normalized relative form.
+
+    Rejects empty entries, absolute paths, home (``~``) expansion, and any entry that
+    resolves outside the workspace root (``..`` traversal or symlink escape), so the
+    code collector and audit agent can never read files outside the workspace.
+    """
+    raw = str(entry or "").strip()
+    if not raw:
+        raise ValueError("repo_paths entry must be a non-empty workspace-relative path.")
+    if raw.startswith("~"):
+        raise ValueError(
+            f"repo_paths entry {raw!r} must be workspace-relative; ``~`` home expansion is not allowed."
+        )
+    candidate = Path(raw)
+    if candidate.is_absolute():
+        raise ValueError(
+            f"repo_paths entry {raw!r} must be workspace-relative; absolute paths are not allowed."
+        )
+    root = Path(workspace_root).resolve()
+    resolved = (root / candidate).resolve()
+    if not resolved.is_relative_to(root):
+        raise ValueError(f"repo_paths entry {raw!r} escapes the workspace root {root}.")
+    return resolved.relative_to(root).as_posix()
+
+
+def validate_snapshot_location(location: str, workspace_root: Path) -> str:
+    """Validate a file-backed (``offline_snapshot``) source location stays inside the root.
+
+    Only file-backed snapshot locations are path-confined; online/cloud locations
+    (URLs, ARNs) are never passed through this helper.
+    """
+    raw = str(location or "").strip()
+    if not raw:
+        raise ValueError("location must be a non-empty string.")
+    root = Path(workspace_root).resolve()
+    candidate = Path(raw)
+    resolved = candidate.resolve() if candidate.is_absolute() else (root / candidate).resolve()
+    if not resolved.is_relative_to(root):
+        raise ValueError(
+            f"offline_snapshot location {raw!r} resolves outside the workspace root {root}; "
+            "file-backed snapshot locations must stay inside the workspace."
+        )
+    return raw
+
+
 def _validate_manifest_dict(workspace: WorkspaceConfig) -> None:
     """Validate an in-memory WorkspaceConfig against manifest schema & secret hygiene rules."""
     payload: dict[str, Any] = {
@@ -140,6 +186,14 @@ def init_guided_workspace(
             "Set overwrite=true to regenerate it, or use wallfacer_configure_source to update it."
         )
 
+    # Validate caller-supplied repository paths BEFORE anything is persisted:
+    # every entry must stay inside the workspace root.
+    validated_repo_paths: list[str] = []
+    for repo in repo_paths or []:
+        normalized_repo = validate_repo_path_entry(repo, root)
+        if normalized_repo not in validated_repo_paths:
+            validated_repo_paths.append(normalized_repo)
+
     ws = discover_workspace(
         root,
         project_id=project_id,
@@ -150,10 +204,9 @@ def init_guided_workspace(
         edr_url=edr_url,
         edr_indexer_url=edr_indexer_url,
     )
-    if repo_paths:
-        for repo in repo_paths:
-            cleaned_repo = str(repo or "").strip()
-            if cleaned_repo and cleaned_repo not in ws.repo_paths:
+    if validated_repo_paths:
+        for cleaned_repo in validated_repo_paths:
+            if cleaned_repo not in ws.repo_paths:
                 ws.repo_paths.append(cleaned_repo)
 
     parsed_disabled = _parse_optional_layers(disabled_layers)
@@ -291,6 +344,11 @@ def configure_workspace_source(
     except ValueError as exc:
         valid_modes = ", ".join(item.value for item in ConnectorMode)
         raise ValueError(f"Invalid mode {mode!r}; expected one of: {valid_modes}.") from exc
+
+    if conn_mode == ConnectorMode.OFFLINE_SNAPSHOT:
+        # File-backed snapshot locations are read from disk: they must stay inside
+        # the workspace root. Online/cloud locations (URLs, ARNs) are used as-is.
+        validate_snapshot_location(loc, Path(ws.root_dir))
 
     env_keys = _validate_env_key_names(secret_env_keys or [], "secret_env_keys")
     source = DataSourceConfig(
@@ -586,4 +644,6 @@ __all__ = [
     "check_workspace_readiness",
     "configure_workspace_source",
     "init_guided_workspace",
+    "validate_repo_path_entry",
+    "validate_snapshot_location",
 ]

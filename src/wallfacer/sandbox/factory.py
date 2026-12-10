@@ -19,6 +19,7 @@ from wallfacer.sandbox.live import (
     validate_target_url,
 )
 from wallfacer.sandbox.local import LocalRuleSandbox
+from wallfacer.sandbox.receipt import HttpReceiptStore
 from wallfacer.sandbox.runtime_cve import CveRuntimeVerifier, DockerExecRunner, RuntimeCommandRunner
 from wallfacer.sandbox.twin import TwinSandbox, load_twin_contract
 from wallfacer.workspace import load_env_local
@@ -187,6 +188,7 @@ def build_workspace_sandbox(
     sandbox_kind: str | None = None,
     *,
     allow_synthesis: bool | None = None,
+    receipt_dir: str | Path | None = None,
 ) -> LocalRuleSandbox | LiveHttpSandbox | TwinSandbox:
     """Instantiate the verification sandbox declared by ``workspace``.
 
@@ -194,6 +196,9 @@ def build_workspace_sandbox(
     workspace's ``probe_profile`` (or dynamic URL options when ``waf_base_url``
     and ``target_base_url``/``direct_base_url`` are supplied); ``local_rule``
     (the default) selects ``LocalRuleSandbox``.
+
+    ``receipt_dir`` enables the content-addressed HTTP receipt store, so
+    every live probe exchange leaves a verifiable, redacted receipt on disk.
     """
     verification = getattr(workspace, "verification", None)
     raw_kind = sandbox_kind if sandbox_kind is not None else getattr(verification, "sandbox", "")
@@ -280,6 +285,9 @@ def build_workspace_sandbox(
             auth_provider=auth_provider,
             verify_tls=verify_tls,
             secret_values=profile.secret_values,
+            receipt_store=(
+                HttpReceiptStore(receipt_dir) if receipt_dir is not None else None
+            ),
         )
 
     if kind == "twin":
@@ -349,9 +357,21 @@ def build_cve_runtime_verifier(
     """
     verification = getattr(workspace, "verification", None)
     options = getattr(verification, "options", None) or {}
+    declared_containers = {
+        str(options.get("sandbox_container") or "").strip(),
+        str(options.get("target_container") or "").strip(),
+    } - {""}
+    requested_container = str(container_name or "").strip()
+    if requested_container and requested_container not in declared_containers:
+        raise ValueError(
+            f"Container '{requested_container}' is not declared by workspace "
+            f"'{workspace.project_id}'. Only the containers declared in "
+            "verification.options.sandbox_container / target_container may be used for "
+            "dynamic CVE runtime verification."
+        )
     if runner is None:
         resolved_container = str(
-            container_name
+            requested_container
             or options.get("sandbox_container")
             or options.get("target_container")
             or ""

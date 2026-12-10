@@ -19,17 +19,20 @@ All comparisons now use strict equality on the canonical form.
 from __future__ import annotations
 
 import hashlib
+import json
 import posixpath
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 __all__ = [
     "SourceCoord",
     "asset_fingerprint",
     "canonical_path",
     "content_fingerprint",
+    "semantic_asset_fingerprint",
     "canonicalize_uri",
     "files_match",
     "finding_fingerprint",
@@ -232,6 +235,35 @@ def asset_fingerprint(canonical_asset_id: str) -> str:
     their identity string itself is the fingerprint.
     """
     return hashlib.sha256(str(canonical_asset_id).strip().encode("utf-8")).hexdigest()[:16]
+
+
+def semantic_asset_fingerprint(
+    node_type: str,
+    layer: str,
+    attributes: Mapping[str, Any],
+) -> str:
+    """Return a stable fingerprint of the semantic state of a non-file asset.
+
+    Configuration, IAM, WAF and EDR assets carry no file content to hash,
+    so their fingerprint is derived from a canonical snapshot of their type,
+    layer and attributes. A WAF policy drifting from block to detect_only
+    therefore changes the fingerprint, which is what lets an incremental
+    resume invalidate a stale refutation instead of silently reusing it.
+    """
+    payload = json.dumps(
+        {
+            "node_type": str(node_type),
+            "layer": str(layer),
+            "attributes": {
+                str(key): value
+                for key, value in sorted(dict(attributes or {}).items())
+            },
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+        default=str,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
 def sink_node_id(finding_key: str, vuln_type: str) -> str:

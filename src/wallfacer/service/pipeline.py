@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import LLMClient
+from wallfacer.agentcore import LiteralSecretRedactor, LLMClient, Redactor
 from wallfacer.agentcore.confinement import confined_file_fingerprint, normalize_roots
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.deduction import (
@@ -33,6 +34,7 @@ from wallfacer.models import (
     ChainStatus,
     CollaborationBudget,
     ExplorationEdgeType,
+    ExplorationStatus,
     KillChainStage,
     ProofOfClosureResult,
     RelationType,
@@ -41,16 +43,46 @@ from wallfacer.models import (
     WorkspaceConfig,
 )
 from wallfacer.observability import current_log_context, get_logger, log_context
-from wallfacer.paths import asset_fingerprint
+from wallfacer.paths import asset_fingerprint, semantic_asset_fingerprint
 from wallfacer.sandbox import VerificationSandbox, build_workspace_sandbox
 from wallfacer.workspace import (
     LocalWorkspaceManager,
     WorkspaceStatus,
     append_exploration_records,
+    load_env_local,
     load_exploration_records,
 )
 
 _logger = get_logger(__name__)
+
+_FINGERPRINT_RANK: dict[str, int] = {"identity": 0, "semantic": 1, "content": 2}
+
+
+def _exploration_record_key(record: dict[str, Any]) -> str:
+    """Return a stable identity of one exploration record for de-duplication."""
+    kind = str(record.get("kind") or "")
+    if kind == "node":
+        payload: list[Any] = [
+            "node",
+            record.get("node_id"),
+            record.get("status"),
+            record.get("summary"),
+            record.get("attributes"),
+            record.get("evidence"),
+        ]
+    elif kind == "edge":
+        payload = [
+            "edge",
+            record.get("source_id"),
+            record.get("target_id"),
+            record.get("edge_type"),
+            record.get("attributes"),
+        ]
+    elif kind == "anchor":
+        payload = ["anchor", record.get("exploration_node_id"), record.get("asset_node_id")]
+    else:
+        payload = [kind, record.get("covered_assets"), record.get("total_assets")]
+    return json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
 
 
 def merge_unique_edges(
@@ -97,6 +129,8 @@ class ExplorationResume:
     open_hint_ids: tuple[str, ...] = ()
     unchanged_asset_ids: tuple[str, ...] = ()
     changed_asset_ids: tuple[str, ...] = ()
+    reusable_gate_keys: tuple[tuple[str, str], ...] = ()
+    """Chain and gate ids whose refutation still holds and may be skipped."""
 
     def summary(self) -> dict[str, Any]:
         """Return a JSON-serialisable summary of the resume decision."""
@@ -107,6 +141,7 @@ class ExplorationResume:
             "open_hints": list(self.open_hint_ids),
             "unchanged_assets": list(self.unchanged_asset_ids),
             "changed_assets": list(self.changed_asset_ids),
+            "reusable_gates": [list(key) for key in self.reusable_gate_keys],
             "coverage": self.graph.coverage(),
         }
 
@@ -240,27 +275,81 @@ class WorkspacePipelineService:
                 current[node.node_id] = content_fp
         return current
 
+    def _current_semantic_fingerprints(
+        self,
+        store: GraphStore,
+        project_id: str,
+    ) -> dict[str, str]:
+        """Return the current semantic fingerprint of every asset node.
+
+        Non-file assets (WAF policies, EDR policies, IAM roles, cloud security
+        groups) carry no content to hash, so their fingerprint is derived from
+        the canonical snapshot of their attributes. A policy drifting from block
+        to detect_only therefore changes the fingerprint instead of staying
+        invisible to an incremental resume.
+        """
+        current: dict[str, str] = {}
+        for node in store.list_nodes(project_id=project_id):
+            current[node.node_id] = semantic_asset_fingerprint(
+                node.node_type.value,
+                node.layer.value,
+                node.attributes,
+            )
+        return current
+
     @staticmethod
     def _recorded_asset_fingerprints(graph: ExplorationGraph) -> dict[str, tuple[str, str]]:
         """Return the recorded (kind, value) fingerprint of every anchored asset.
 
         The kind matters: a content fingerprint is compared against the current
-        file content, an identity fingerprint against the asset identity. A
-        content fingerprint always wins because it detects strictly more
-        changes than an identity fingerprint does.
+        file content, a semantic fingerprint against the current attribute
+        snapshot of a non-file asset, and an identity fingerprint against the
+        asset identity alone. The strongest recorded kind wins, because a
+        content fingerprint detects strictly more changes than a semantic one,
+        and a semantic one detects more than a bare identity.
         """
         recorded: dict[str, tuple[str, str]] = {}
         for node in graph.nodes():
             content_fp = str(node.attributes.get("asset_content_fingerprint") or "")
+            semantic_fp = str(node.attributes.get("asset_semantic_fingerprint") or "")
             identity_fp = str(node.attributes.get("asset_fingerprint") or "")
-            if not content_fp and not identity_fp:
+            if content_fp:
+                kind, value = "content", content_fp
+            elif semantic_fp:
+                kind, value = "semantic", semantic_fp
+            elif identity_fp:
+                kind, value = "identity", identity_fp
+            else:
                 continue
-            kind, value = ("content", content_fp) if content_fp else ("identity", identity_fp)
             for asset_node_id in graph.anchored_assets(node.node_id):
                 existing = recorded.get(asset_node_id)
-                if existing is None or (existing[0] == "identity" and kind == "content"):
+                if (
+                    existing is None
+                    or _FINGERPRINT_RANK[kind] > _FINGERPRINT_RANK[existing[0]]
+                ):
                     recorded[asset_node_id] = (kind, value)
         return recorded
+
+    @staticmethod
+    def _invalidate_intent(
+        graph: ExplorationGraph,
+        intent_id: str,
+        changed_assets: Sequence[str],
+    ) -> None:
+        """Reset one invalidated intent so it is explored again.
+
+        A refuted intent whose asset changed is no longer refuted: its status
+        is reset to open and the reason is recorded, so the next exploration
+        round picks it up instead of silently reusing a stale verdict.
+        """
+        graph.set_status(intent_id, ExplorationStatus.OPEN)
+        graph.annotate(
+            intent_id,
+            {
+                "invalidated_by_fingerprint_change": True,
+                "invalidated_assets": sorted(str(asset) for asset in changed_assets),
+            },
+        )
 
     def resume_exploration(
         self,
@@ -285,6 +374,7 @@ class WorkspacePipelineService:
             return ExplorationResume(run_id=run_id, graph=graph)
 
         current_content = self._current_content_fingerprints(ws, store)
+        current_semantic = self._current_semantic_fingerprints(store, ws.project_id)
         recorded = self._recorded_asset_fingerprints(graph)
 
         unchanged: list[str] = []
@@ -292,6 +382,8 @@ class WorkspacePipelineService:
         for asset_node_id, (kind, value) in recorded.items():
             if kind == "content":
                 now = current_content.get(asset_node_id, "")
+            elif kind == "semantic":
+                now = current_semantic.get(asset_node_id, "")
             else:
                 now = asset_fingerprint(asset_node_id)
             if now == value:
@@ -302,18 +394,29 @@ class WorkspacePipelineService:
 
         reused: list[str] = []
         invalidated: list[str] = []
+        reusable_gate_keys: list[tuple[str, str]] = []
         for intent in graph.refuted_intents():
             anchors = graph.anchored_assets(intent.node_id)
             if not anchors or any(asset_id not in recorded for asset_id in anchors):
                 # Without a recorded fingerprint the refutation cannot be proven to
                 # still hold, so the intent has to be explored again.
                 invalidated.append(intent.node_id)
+                self._invalidate_intent(graph, intent.node_id, anchors)
                 continue
             touched = [a for a in anchors if a in changed_set]
             if touched:
                 invalidated.append(intent.node_id)
+                self._invalidate_intent(graph, intent.node_id, touched)
             else:
                 reused.append(intent.node_id)
+                graph.annotate(
+                    intent.node_id,
+                    {"reuse_confirmed": True, "reused_assets": sorted(anchors)},
+                )
+                chain_id = str(intent.attributes.get("chain_id") or "")
+                gate_id = str(intent.attributes.get("gate_id") or "")
+                if chain_id and gate_id:
+                    reusable_gate_keys.append((chain_id, gate_id))
 
         return ExplorationResume(
             run_id=run_id,
@@ -323,7 +426,21 @@ class WorkspacePipelineService:
             open_hint_ids=tuple(hint.node_id for hint in graph.open_hints()),
             unchanged_asset_ids=tuple(sorted(unchanged)),
             changed_asset_ids=tuple(sorted(changed)),
+            reusable_gate_keys=tuple(sorted(set(reusable_gate_keys))),
         )
+
+    def _exploration_redactor(self, ws: WorkspaceConfig) -> Redactor:
+        """Return the redactor used for the exploration log of one workspace.
+
+        The workspace secret environment is masked literally, because a dynamic
+        login token or session cookie is not recognisable as a credential
+        pattern and would otherwise be persisted verbatim in the lineage log.
+        """
+        try:
+            secrets = [str(value) for value in load_env_local(ws.root_dir).values()]
+        except OSError:
+            secrets = []
+        return LiteralSecretRedactor(secrets, min_length=8)
 
     def persist_exploration(
         self,
@@ -333,12 +450,22 @@ class WorkspacePipelineService:
         run_id: str,
         runs_dir: str | Path | None = None,
     ) -> Path:
-        """Append the exploration lineage of one run to its append-only JSONL log."""
+        """Append the exploration lineage of one run to its append-only JSONL log.
+
+        Only records that are not on disk yet are appended, so persisting the
+        same graph twice does not duplicate its edges and anchors.
+        """
+        redactor = self._exploration_redactor(ws)
+        redacted = [redactor.redact_mapping(dict(record)) for record in graph.to_records()]
+        existing = load_exploration_records(ws.root_dir, run_id, runs_dir=runs_dir)
+        seen = {_exploration_record_key(record) for record in existing}
+        fresh = [record for record in redacted if _exploration_record_key(record) not in seen]
         return append_exploration_records(
             ws.root_dir,
             run_id,
-            graph.to_records(),
+            fresh,
             runs_dir=runs_dir,
+            redactor=redactor,
         )
 
     def sync_and_align(
@@ -532,6 +659,7 @@ class WorkspacePipelineService:
         include_mitigated: bool = False,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
         exploration: ExplorationGraph | None = None,
+        reusable_gate_keys: Sequence[tuple[str, str]] = (),
     ) -> CollaborationReport:
         """Run unified Stage 3+4 verification and optional closure via AsyncCollaborationCoordinator."""
         effective_run_id = current_log_context().get("run_id") or f"run-{uuid.uuid4().hex[:12]}"
@@ -552,6 +680,7 @@ class WorkspacePipelineService:
                 closure_planner=self.planner,
                 on_progress=on_progress,
                 exploration=exploration,
+                reusable_gate_keys=tuple(reusable_gate_keys),
             )
             report = coordinator.run_sync(
                 anchor_node_id=target_node_id,

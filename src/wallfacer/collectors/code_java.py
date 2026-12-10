@@ -17,6 +17,7 @@ All parsing uses pure Python stdlib (zero third-party AST dependencies).
 
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass
 
@@ -307,11 +308,57 @@ def extract_security_matcher_rules(text: str, file_path: str) -> list[SecurityMa
     return rules
 
 
+@functools.lru_cache(maxsize=512)
+def _ant_segment_regex(segment: str) -> re.Pattern[str]:
+    """Compile one Ant path segment into a regex honouring ``*`` and ``?``."""
+    parts: list[str] = []
+    for char in segment:
+        if char == "*":
+            parts.append("[^/]*")
+        elif char == "?":
+            parts.append("[^/]")
+        else:
+            parts.append(re.escape(char))
+    return re.compile("".join(parts))
+
+
+def _ant_split_path(value: str) -> list[str]:
+    """Split an Ant path into non-empty segments (empty tokens are ignored)."""
+    return [segment for segment in value.split("/") if segment]
+
+
+def _ant_match_segments(pattern_segments: list[str], path_segments: list[str]) -> bool:
+    """Match Ant pattern segments against path segments (``**`` spans segments)."""
+    if not pattern_segments:
+        return not path_segments
+    head = pattern_segments[0]
+    if head == "**":
+        # ``**`` matches zero or more whole path segments.
+        for consumed in range(len(path_segments) + 1):
+            if _ant_match_segments(pattern_segments[1:], path_segments[consumed:]):
+                return True
+        return False
+    if not path_segments:
+        return False
+    if _ant_segment_regex(head).fullmatch(path_segments[0]) is None:
+        return False
+    return _ant_match_segments(pattern_segments[1:], path_segments[1:])
+
+
 def _ant_pattern_matches(pattern: str, route_path: str) -> bool:
-    """Match a Spring Ant-style route pattern (``/**``, ``/*``, exact) against ``route_path``."""
-    escaped = re.escape(pattern)
-    escaped = escaped.replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
-    return bool(re.match(rf"^{escaped}$", route_path))
+    """Match a Spring Ant-style route pattern against ``route_path``.
+
+    Supported Spring ``AntPathMatcher`` semantics:
+    - literal text matches exactly;
+    - ``*`` matches zero or more characters **within** a single path segment;
+    - ``?`` matches exactly one character within a path segment;
+    - ``**`` as a whole segment matches zero or more whole path segments, so a
+      trailing ``/**`` also matches the prefix itself (``/api/**`` matches
+      ``/api``, ``/api/``, ``/api/users`` and ``/api/users/1``).
+
+    ``{name}`` URI-template placeholders are matched literally.
+    """
+    return _ant_match_segments(_ant_split_path(pattern), _ant_split_path(route_path))
 
 
 def extract_java_methods(text: str, file_path: str) -> list[JavaMethod]:

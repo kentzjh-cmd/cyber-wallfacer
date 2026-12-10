@@ -31,7 +31,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -1016,6 +1016,13 @@ class LiveHttpSandbox:
         direct_err = redactor.redact_text(direct_response.error) if direct_response.error else ""
         event_id = result["event_id"]
 
+        # A receipt is recorded for every reachable channel, so the matching
+        # evidence must carry a verbatim quote of the receipt corpus. The corpus
+        # always starts with the status line, which the redactor never touches.
+        waf_quote = (
+            f' quote="HTTP {waf_response.status}"' if waf_response.ok and not event_id else ""
+        )
+        direct_quote = f' quote="HTTP {direct_response.status}"' if direct_response.ok else ""
         waf_summary = (
             f"WAF entry unreachable ({waf_err or 'status=' + str(waf_response.status)}); "
             f"probe={probe.probe_id}"
@@ -1024,6 +1031,7 @@ class LiveHttpSandbox:
                 f"WAF entry answered {waf_response.status} "
                 f"({result['block_reason']}); probe={probe.probe_id}"
                 + (f"; event_id={event_id}" if event_id else "")
+                + waf_quote
             )
         )
         direct_summary = (
@@ -1033,6 +1041,7 @@ class LiveHttpSandbox:
             else (
                 f"Direct target answered {direct_response.status}; "
                 f"sink_triggered={result['sink_triggered']} ({result['sink_reason']})"
+                + direct_quote
             )
         )
         transport_ok = bool(result.get("transport_ok", waf_response.ok and direct_response.ok))
@@ -1105,6 +1114,10 @@ class LiveHttpSandbox:
                 channel="waf",
                 chain_id=chain_id,
                 gate_id=gate_id,
+                # The workspace redactor masks the literal secret values (an
+                # opaque login-state token cannot be matched by a regex), so
+                # they never reach the persisted receipt.
+                redactor=self._redactor,
             )
             waf_ref = self._receipt_store.save(waf_receipt)
         if direct_response.ok:
@@ -1119,9 +1132,20 @@ class LiveHttpSandbox:
                 channel="direct",
                 chain_id=chain_id,
                 gate_id=gate_id,
+                redactor=self._redactor,
             )
             direct_ref = self._receipt_store.save(direct_receipt)
         return waf_ref, direct_ref
+
+    def _receipt_resolver(self) -> Callable[[str], str | None] | None:
+        """Return the receipt corpus resolver when receipts are recorded.
+
+        The verdict evidence guard uses it to prove that every quoted evidence
+        really comes from the recorded HTTP receipt.
+        """
+        if self._receipt_store is None:
+            return None
+        return self._receipt_store.resolve_corpus
 
     @staticmethod
     def _attach_receipt_refs(
@@ -1321,7 +1345,7 @@ class LiveHttpSandbox:
                 gate.verification_level = VerificationLevel.STATIC_ANALYSIS
                 gate.verdict = GateVerdict.UNKNOWN
             gate.evidences.extend(replay.evidences)
-            enforce_verdict_evidence(gate)
+            enforce_verdict_evidence(gate, receipt_resolver=self._receipt_resolver())
             return gate
         gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
         gate.verdict = (
@@ -1330,7 +1354,7 @@ class LiveHttpSandbox:
             else GateVerdict.BYPASSED
         )
         gate.evidences.extend(replay.evidences)
-        enforce_verdict_evidence(gate)
+        enforce_verdict_evidence(gate, receipt_resolver=self._receipt_resolver())
         if self._edr_observer is not None and replay.sink_triggered:
             for candidate_gate in chain.gates:
                 if candidate_gate.stage == KillChainStage.EDR_EVASION:
