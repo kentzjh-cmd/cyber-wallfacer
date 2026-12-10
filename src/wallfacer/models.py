@@ -451,6 +451,26 @@ class RemediationOption:
 
 
 @dataclass(frozen=True, slots=True)
+class ChokePointRecommendation:
+    """Cross-chain controllable node ranked by weighted risk cut per remediation cost."""
+
+    node_id: str
+    node_type: NodeType
+    layer: ControlLayer
+    name: str
+    covered_chain_ids: tuple[str, ...]
+    newly_cut_chain_ids: tuple[str, ...]
+    total_active_chains: int
+    cut_ratio: float
+    cumulative_cut_ratio: float
+    weighted_cut_risk: float
+    remediation_cost: float
+    leverage_score: float
+    recommended_action: str
+    rationale: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class SandboxReplayResult:
     """Deterministic outcome of replaying an exploit probe inside an isolated sandbox."""
 
@@ -850,6 +870,7 @@ __all__ = [
     "AttackChain",
     "AttrLayer",
     "ChainStatus",
+    "ChokePointRecommendation",
     "CollaborationBudget",
     "ConnectorMode",
     "ConnectorStatus",

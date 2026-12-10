@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from wallfacer.models import (
     AttackChain,
+    ChainStatus,
+    ChokePointRecommendation,
     ControlLayer,
+    GateApplicability,
     GateVerdict,
+    ImpactLevel,
     KillChainStage,
     NodeType,
     ProofOfClosureResult,
@@ -42,6 +47,181 @@ _ACTION_TIEBREAK = {
     "baseline_harden": 6,
     "iam_least_privilege": 7,
 }
+
+_IMPACT_RISK_WEIGHT: dict[ImpactLevel, float] = {
+    ImpactLevel.CRITICAL: 4.0,
+    ImpactLevel.HIGH: 3.0,
+    ImpactLevel.MEDIUM: 2.0,
+    ImpactLevel.LOW: 1.0,
+}
+
+# Controllable choke-point node types mapped to (remediation_cost, recommended_action).
+_CHOKE_POINT_SPEC: dict[NodeType, tuple[float, str]] = {
+    NodeType.WAF_POLICY: (1.0, "waf_virtual_patch"),
+    NodeType.NETWORK_ENTRY: (1.2, "sg_tighten"),
+    NodeType.INGRESS_ROUTE: (1.5, "ingress_restrict"),
+    NodeType.AUTH_MIDDLEWARE: (1.5, "enforce_auth_middleware"),
+    NodeType.EDR_POLICY: (1.5, "edr_policy_harden"),
+    NodeType.BASELINE_CONTROL: (2.0, "baseline_harden"),
+    NodeType.IAM_ROLE: (2.0, "iam_least_privilege"),
+    NodeType.CONTAINER: (2.5, "base_image_or_runtime_harden"),
+    NodeType.HOST: (3.0, "host_harden"),
+}
+
+_LAYER_FALLBACK_NODE_TYPE: dict[ControlLayer, NodeType] = {
+    ControlLayer.WAF: NodeType.WAF_POLICY,
+    ControlLayer.CLOUD: NodeType.NETWORK_ENTRY,
+    ControlLayer.CODE: NodeType.AUTH_MIDDLEWARE,
+    ControlLayer.EDR: NodeType.EDR_POLICY,
+    ControlLayer.HOST: NodeType.BASELINE_CONTROL,
+    ControlLayer.IDENTITY: NodeType.IAM_ROLE,
+}
+
+
+def _blind_layers_for_chain(chain: AttackChain) -> set[ControlLayer]:
+    return {
+        gate.layer
+        for gate in chain.gates
+        if gate.applicability == GateApplicability.BLIND
+    }
+
+
+def _collect_chain_choke_candidates(
+    chain: AttackChain,
+    store: GraphStore | None,
+) -> dict[str, tuple[NodeType, ControlLayer, str]]:
+    """Return controllable node metadata reachable on ``chain``, excluding blind control layers."""
+    blind_layers = _blind_layers_for_chain(chain)
+    candidates: dict[str, tuple[NodeType, ControlLayer, str]] = {}
+
+    def _register_node(node: SecurityNode) -> None:
+        if node.node_type not in _CHOKE_POINT_SPEC:
+            return
+        if node.layer in blind_layers:
+            return
+        candidates.setdefault(node.node_id, (node.node_type, node.layer, node.name or node.node_id))
+
+    if store is not None:
+        for nid in (*chain.path_node_ids, *chain.blast_radius_node_ids):
+            node = store.get_node(nid, project_id=chain.project_id)
+            if node is not None:
+                _register_node(node)
+
+    for gate in chain.gates:
+        if gate.verdict == GateVerdict.BLOCKED or gate.applicability == GateApplicability.BLIND:
+            continue
+        if not gate.node_id:
+            continue
+        if store is not None:
+            gnode = store.get_node(gate.node_id, project_id=chain.project_id)
+            if gnode is not None:
+                _register_node(gnode)
+                continue
+        fallback_type = _LAYER_FALLBACK_NODE_TYPE.get(gate.layer)
+        if fallback_type is not None and gate.layer not in blind_layers:
+            candidates.setdefault(gate.node_id, (fallback_type, gate.layer, gate.node_id))
+
+    return candidates
+
+
+def rank_choke_points(
+    chains: Sequence[AttackChain],
+    store: GraphStore | None = None,
+    *,
+    top_n: int = 5,
+    include_mitigated: bool = False,
+) -> list[ChokePointRecommendation]:
+    """Rank Top-N cross-chain controllable choke points via greedy weighted set cover.
+
+    At each step, selects the controllable node maximizing
+    ``weighted_cut_risk / remediation_cost`` over the remaining uncovered active
+    chains, excluding control planes marked ``GateApplicability.BLIND`` on a chain.
+    """
+    if top_n < 1:
+        return []
+
+    active_chains = [
+        c
+        for c in chains
+        if c.status != ChainStatus.CLOSED
+        and (include_mitigated or c.status != ChainStatus.MITIGATED)
+    ]
+    if not active_chains:
+        return []
+
+    chain_by_id = {c.chain_id: c for c in active_chains}
+    total_active = len(chain_by_id)
+    node_meta: dict[str, tuple[NodeType, ControlLayer, str]] = {}
+    node_to_chains: dict[str, set[str]] = {}
+
+    for chain in active_chains:
+        for nid, meta in _collect_chain_choke_candidates(chain, store).items():
+            node_meta.setdefault(nid, meta)
+            node_to_chains.setdefault(nid, set()).add(chain.chain_id)
+
+    if not node_to_chains:
+        return []
+
+    uncovered: set[str] = set(chain_by_id)
+    selected: set[str] = set()
+    recommendations: list[ChokePointRecommendation] = []
+
+    while uncovered and len(recommendations) < top_n:
+        scored: list[tuple[float, int, float, float, str, set[str]]] = []
+        for nid, covered in node_to_chains.items():
+            if nid in selected:
+                continue
+            newly_cut = covered & uncovered
+            if not newly_cut:
+                continue
+            node_type, _layer, _name = node_meta[nid]
+            cost, _action = _CHOKE_POINT_SPEC[node_type]
+            weighted_risk = sum(
+                _IMPACT_RISK_WEIGHT.get(chain_by_id[cid].impact_level, 1.0)
+                for cid in newly_cut
+            )
+            leverage = weighted_risk / cost
+            scored.append((leverage, len(newly_cut), weighted_risk, cost, nid, newly_cut))
+
+        if not scored:
+            break
+
+        scored.sort(key=lambda item: (-item[0], -item[1], -item[2], item[3], item[4]))
+        leverage, _cut_count, weighted_risk, cost, best_id, newly_cut = scored[0]
+        selected.add(best_id)
+        uncovered -= newly_cut
+
+        node_type, layer, name = node_meta[best_id]
+        _cost, action = _CHOKE_POINT_SPEC[node_type]
+        all_covered = tuple(sorted(node_to_chains[best_id]))
+        newly_cut_sorted = tuple(sorted(newly_cut))
+        cut_ratio = round(len(all_covered) / total_active, 4)
+        cumulative_ratio = round((total_active - len(uncovered)) / total_active, 4)
+
+        recommendations.append(
+            ChokePointRecommendation(
+                node_id=best_id,
+                node_type=node_type,
+                layer=layer,
+                name=name,
+                covered_chain_ids=all_covered,
+                newly_cut_chain_ids=newly_cut_sorted,
+                total_active_chains=total_active,
+                cut_ratio=cut_ratio,
+                cumulative_cut_ratio=cumulative_ratio,
+                weighted_cut_risk=round(weighted_risk, 4),
+                remediation_cost=cost,
+                leverage_score=round(leverage, 4),
+                recommended_action=action,
+                rationale=(
+                    f"Cuts {len(newly_cut_sorted)}/{total_active} new active chain(s) "
+                    f"({len(all_covered)}/{total_active} total, cumulative {cumulative_ratio * 100:.1f}%) "
+                    f"via {action} on {node_type.value} '{best_id}'"
+                ),
+            )
+        )
+
+    return recommendations
 
 
 def _strip_param_prefix(hint: str) -> str:
@@ -526,6 +706,22 @@ class MinimalCostClosurePlanner:
         chain.remediations = list(options)
         return options
 
+    def plan_choke_points(
+        self,
+        chains: Sequence[AttackChain],
+        store: GraphStore | None = None,
+        *,
+        top_n: int = 5,
+        include_mitigated: bool = False,
+    ) -> list[ChokePointRecommendation]:
+        """Compute global cross-chain Top-N Choke Point convergence recommendations."""
+        return rank_choke_points(
+            chains,
+            store=store,
+            top_n=top_n,
+            include_mitigated=include_mitigated,
+        )
+
     def close_chain(
         self,
         chain: AttackChain,
@@ -549,4 +745,4 @@ class MinimalCostClosurePlanner:
         return proof
 
 
-__all__ = ["MinimalCostClosurePlanner"]
+__all__ = ["MinimalCostClosurePlanner", "rank_choke_points"]

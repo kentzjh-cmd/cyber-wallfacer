@@ -1,0 +1,110 @@
+{
+  "suite_id": "wallfacer-apt-m11-eval-v1",
+  "description": "Zero-token deterministic APT deduction & Choke-Point regression suite (M11-5): EDR blind-spot non-pruning, Crown-Jewel sinkless IAM/config discovery, and multi-chain Top-N Choke Point convergence.",
+  "cases": [
+    {
+      "case_id": "m11-edr-blind-sqli-no-p1-prune",
+      "category": "gate_applicability",
+      "mode": "deduce_all_sinks",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "0.0.0.0/0", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "ep-orders", "node_type": "code_endpoint", "layer": "code", "name": "GET /orders", "attributes": {"path": "/orders"}},
+        {"node_id": "sink-sqli", "node_type": "code_sink", "layer": "code", "name": "db.execute", "attributes": {"vuln_type": "SQLi", "cwe": "CWE-89"}},
+        {"node_id": "ctr-orders", "node_type": "container", "layer": "host", "name": "orders-api", "attributes": {"egress_open": true}},
+        {"node_id": "edr-agent", "node_type": "edr_agent", "layer": "edr", "name": "wazuh-1", "attributes": {"agent_status": "online"}},
+        {"node_id": "edr-block", "node_type": "edr_policy", "layer": "edr", "name": "block-exec", "attributes": {"policy_mode": "block", "covered_tactics": ["execution"]}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "ep-orders", "relation": "EXPOSES"},
+        {"source_id": "ep-orders", "target_id": "sink-sqli", "relation": "CALLS"},
+        {"source_id": "sink-sqli", "target_id": "ctr-orders", "relation": "DEPLOYED_ON"},
+        {"source_id": "ctr-orders", "target_id": "edr-agent", "relation": "MONITORED_BY"},
+        {"source_id": "edr-agent", "target_id": "edr-block", "relation": "DETECTED_BY"}
+      ],
+      "expected": {
+        "chain_count": 1,
+        "status": "exploitable",
+        "not_pruned": true,
+        "gate_checks": {
+          "gate-p1-edr": {
+            "verdict": "bypassed",
+            "applicability": "blind",
+            "detection_coverage": "silent"
+          }
+        }
+      }
+    },
+    {
+      "case_id": "m11-crown-jewel-sinkless-iam-escalation",
+      "category": "crown_jewel_reverse",
+      "mode": "deduce_from_crown_jewels",
+      "nodes": [
+        {"node_id": "net-pub", "node_type": "network_entry", "layer": "cloud", "name": "0.0.0.0/0", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "iam-ci-admin", "node_type": "iam_role", "layer": "identity", "name": "ci-deployer-admin", "attributes": {"is_admin": true, "permissions": ["*"]}},
+        {"node_id": "cj-prod-db", "node_type": "crown_jewel", "layer": "cloud", "name": "prod-customer-db", "attributes": {}}
+      ],
+      "edges": [
+        {"source_id": "net-pub", "target_id": "iam-ci-admin", "relation": "ALLOWS_TRAFFIC"},
+        {"source_id": "iam-ci-admin", "target_id": "cj-prod-db", "relation": "CAN_ACCESS"}
+      ],
+      "expected": {
+        "chain_count": 1,
+        "status": "exploitable",
+        "anchor_mode": "crown_jewel",
+        "impact_level": "critical",
+        "path_node_ids": ["net-pub", "iam-ci-admin", "cj-prod-db"],
+        "gate_checks": {
+          "gate-p1-edr": {
+            "verdict": "bypassed",
+            "applicability": "blind",
+            "detection_coverage": "silent"
+          },
+          "gate-p2-iam": {
+            "verdict": "bypassed",
+            "applicability": "applicable"
+          }
+        }
+      }
+    },
+    {
+      "case_id": "m11-multi-chain-choke-point-convergence",
+      "category": "choke_point_convergence",
+      "mode": "choke_points",
+      "nodes": [
+        {"node_id": "net-edge", "node_type": "network_entry", "layer": "cloud", "name": "edge-ingress", "attributes": {"public_exposed": true, "cidr": "0.0.0.0/0"}},
+        {"node_id": "waf-edge", "node_type": "waf_policy", "layer": "waf", "name": "edge-waf", "attributes": {"mode": "detection_only"}},
+        {"node_id": "ep-a", "node_type": "code_endpoint", "layer": "code", "name": "GET /a", "attributes": {"path": "/a"}},
+        {"node_id": "ep-b", "node_type": "code_endpoint", "layer": "code", "name": "GET /b", "attributes": {"path": "/b"}},
+        {"node_id": "ep-c", "node_type": "code_endpoint", "layer": "code", "name": "GET /c", "attributes": {"path": "/c"}},
+        {"node_id": "sink-a", "node_type": "code_sink", "layer": "code", "name": "sink-a", "attributes": {"vuln_type": "SQLi"}},
+        {"node_id": "sink-b", "node_type": "code_sink", "layer": "code", "name": "sink-b", "attributes": {"vuln_type": "SQLi"}},
+        {"node_id": "sink-c", "node_type": "code_sink", "layer": "code", "name": "sink-c", "attributes": {"vuln_type": "CMD_INJECTION"}},
+        {"node_id": "ctr-shared", "node_type": "container", "layer": "host", "name": "shared-api", "attributes": {"egress_open": true}},
+        {"node_id": "iam-shared-admin", "node_type": "iam_role", "layer": "identity", "name": "shared-admin", "attributes": {"is_admin": true, "permissions": ["*"]}},
+        {"node_id": "cj-db", "node_type": "crown_jewel", "layer": "cloud", "name": "prod-db", "attributes": {}}
+      ],
+      "edges": [
+        {"source_id": "net-edge", "target_id": "ep-a", "relation": "EXPOSES"},
+        {"source_id": "net-edge", "target_id": "ep-b", "relation": "EXPOSES"},
+        {"source_id": "net-edge", "target_id": "ep-c", "relation": "EXPOSES"},
+        {"source_id": "ep-a", "target_id": "waf-edge", "relation": "PROTECTED_BY"},
+        {"source_id": "ep-b", "target_id": "waf-edge", "relation": "PROTECTED_BY"},
+        {"source_id": "ep-c", "target_id": "waf-edge", "relation": "PROTECTED_BY"},
+        {"source_id": "ep-a", "target_id": "sink-a", "relation": "CALLS"},
+        {"source_id": "ep-b", "target_id": "sink-b", "relation": "CALLS"},
+        {"source_id": "ep-c", "target_id": "sink-c", "relation": "CALLS"},
+        {"source_id": "sink-a", "target_id": "ctr-shared", "relation": "DEPLOYED_ON"},
+        {"source_id": "sink-b", "target_id": "ctr-shared", "relation": "DEPLOYED_ON"},
+        {"source_id": "sink-c", "target_id": "ctr-shared", "relation": "DEPLOYED_ON"},
+        {"source_id": "ctr-shared", "target_id": "iam-shared-admin", "relation": "ASSUMES_ROLE"},
+        {"source_id": "iam-shared-admin", "target_id": "cj-db", "relation": "CAN_ACCESS"}
+      ],
+      "expected": {
+        "chain_count": 3,
+        "top_choke_point_id": "waf-edge",
+        "min_top_cut_ratio": 1.0,
+        "final_cumulative_cut_ratio": 1.0
+      }
+    }
+  ]
+}

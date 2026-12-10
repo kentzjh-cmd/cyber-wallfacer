@@ -9,7 +9,7 @@ from typing import Any
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.deduction import CodeAuditReport, CollaborationReport
 from wallfacer.graph import ConfigReconReport
-from wallfacer.models import AttackChain
+from wallfacer.models import AttackChain, ChokePointRecommendation
 from wallfacer.workspace import WorkspaceStatus
 
 
@@ -287,12 +287,32 @@ def _patch_code_lang(preview: str) -> str:
     return "text"
 
 
+def _serialize_choke_point(cp: ChokePointRecommendation) -> dict[str, Any]:
+    return {
+        "node_id": cp.node_id,
+        "node_type": cp.node_type.value,
+        "layer": cp.layer.value,
+        "name": cp.name,
+        "covered_chain_ids": list(cp.covered_chain_ids),
+        "newly_cut_chain_ids": list(cp.newly_cut_chain_ids),
+        "total_active_chains": cp.total_active_chains,
+        "cut_ratio": cp.cut_ratio,
+        "cumulative_cut_ratio": cp.cumulative_cut_ratio,
+        "weighted_cut_risk": cp.weighted_cut_risk,
+        "remediation_cost": cp.remediation_cost,
+        "leverage_score": cp.leverage_score,
+        "recommended_action": cp.recommended_action,
+        "rationale": cp.rationale,
+    }
+
+
 def _render_report(
     status: WorkspaceStatus,
     chains: list[AttackChain],
     fmt: str,
     aligned_edges_count: int = 0,
     collaboration_report: CollaborationReport | None = None,
+    choke_points: Sequence[ChokePointRecommendation] | None = None,
 ) -> str:
     if fmt == "sarif":
         return json.dumps(chains_to_sarif(status, chains), indent=2, ensure_ascii=False)
@@ -302,6 +322,8 @@ def _render_report(
             "aligned_edges_count": aligned_edges_count,
             "chains": [_serialize_chain(c) for c in chains],
         }
+        if choke_points:
+            payload["choke_points"] = [_serialize_choke_point(cp) for cp in choke_points]
         if collaboration_report is not None:
             payload["collaboration"] = _serialize_collaboration_report(collaboration_report)
         return json.dumps(
@@ -378,6 +400,17 @@ def _render_report(
                 f"| Collaboration Tokens / Latency | {tel.total_tokens} tokens / {tel.elapsed_ms:.1f} ms |"
             )
         lines.append("")
+        if choke_points:
+            lines.append("## Global Choke Points (Cross-Chain Convergence)")
+            lines.append("| Rank | Node | Type | Layer | Action | Cut % | Cumulative Cut % | Leverage |")
+            lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+            for rank, cp in enumerate(choke_points, start=1):
+                lines.append(
+                    f"| {rank} | `{cp.node_id}` | `{cp.node_type.value}` | `{cp.layer.value}` "
+                    f"| `{cp.recommended_action}` | {cp.cut_ratio * 100:.1f}% "
+                    f"| {cp.cumulative_cut_ratio * 100:.1f}% | {cp.leverage_score:.2f} |"
+                )
+            lines.append("")
         lines.append("## Deduced Attack Chains (Kill Chain P1 -> P2 -> P3)")
     else:
         lines.append(f"Workspace: {status.workspace_name} ({status.project_id})")
@@ -387,6 +420,14 @@ def _render_report(
         lines.append(
             "Sources: " + ", ".join(f"{sid}={st.value}" for sid, st in status.source_statuses.items())
         )
+        if choke_points:
+            lines.append("Top Choke Points:")
+            for rank, cp in enumerate(choke_points, start=1):
+                lines.append(
+                    f"  #{rank} {cp.node_id} ({cp.node_type.value}/{cp.recommended_action}): "
+                    f"cut={cp.cut_ratio * 100:.1f}%, cumulative={cp.cumulative_cut_ratio * 100:.1f}%, "
+                    f"leverage={cp.leverage_score:.2f}"
+                )
         lines.append("")
 
     for chain in chains:

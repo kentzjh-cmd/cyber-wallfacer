@@ -14,6 +14,7 @@ from wallfacer.agentcore import Redactor, RegexRedactor
 from wallfacer.closure.planner import MinimalCostClosurePlanner
 from wallfacer.models import (
     AttackChain,
+    ChokePointRecommendation,
     GateVerdict,
     NodeType,
     ProofOfClosureResult,
@@ -289,9 +290,31 @@ def render_pr_closure_markdown(
     return "\n".join(lines) + "\n"
 
 
+def render_choke_points_markdown(
+    choke_points: Sequence[ChokePointRecommendation],
+) -> str:
+    """Render cross-chain Top-N Choke Point convergence recommendations as Markdown."""
+    if not choke_points:
+        return ""
+    lines = [
+        "## Global Choke Points (Cross-Chain Convergence)",
+        "",
+        "| Rank | Node | Type | Layer | Action | Cut % | Cumulative Cut % | Leverage |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for rank, cp in enumerate(choke_points, start=1):
+        lines.append(
+            f"| {rank} | `{cp.node_id}` | `{cp.node_type.value}` | `{cp.layer.value}` "
+            f"| `{cp.recommended_action}` | {cp.cut_ratio * 100:.1f}% "
+            f"| {cp.cumulative_cut_ratio * 100:.1f}% | {cp.leverage_score:.2f} |"
+        )
+    return "\n".join(lines)
+
+
 __all__ = [
     "REMEDIATION_BRIEF_SCHEMA_VERSION",
     "build_remediation_brief",
+    "render_choke_points_markdown",
     "render_pr_closure_markdown",
     "select_remediation_option",
 ]

@@ -295,7 +295,7 @@ sandbox-net (internal)
 8. **M7 + M8（`✅ Done`，`v0.5.0`）**：MCP 补救简报与良性对照护栏、Go / Java Spring 静态提取器已落地；
 9. **M9（`✅ Done`，`v0.6.0`）**：真实公网蓝队试点（`usememos/memos v0.18.2` + 公网 HTTPS OWASP CRS + 远端 Wazuh + 声明式登录态闭环）已归档于 [docs/MEMOS_CLOUD_PILOT_REPORT.md](MEMOS_CLOUD_PILOT_REPORT.md)（PR `#63`–`#66`）；
 10. **M10（`✅ Done`，未发版，面向 `v0.6.0`）**：MCP 引导式接入、IDOR/BOLA 与鉴权绕过审计、CVE 可达性与 CVE 动态运行时验证已合入（PR `#68`–`#71`）；
-11. **M11（`🔜 Next`，面向 `v0.6.0`）**：确定性 APT 逆推核心（`PrimitiveType` 控制面适用性矩阵、正交 `detection_coverage`、`deduce_from_crown_jewels()` / `Assume Breach`）、跨链贪心 Choke Point 收敛，以及 0-Token 回归用例；
-12. **M12–M14（`📋 Planned`，`v0.6.5` ~ `v0.8.0`）**：双图 `ExplorationGraph`（`exploration.jsonl`）+ `TerminationReason` + `HttpReceipt` 逐字校验 + `ModelPool`（`M12`）、带租约的 `AuditIntent` 闭环 + Trivy/Semgrep Worker（nonce 隔离、不引入红队二进制工具）+ 内部剧本与 `test_skill_contract.py` + 有界 `select_many` 探针 + Coverage Delta 刹车（`M13`），以及 Identity Pivot / 局部 AND 条件 + 新平面快照 + MCP 与轻量工作台面板（`M14`），并按 [docs/TECHDEBT.md](TECHDEBT.md) 规则对触碰到的复杂度热点按需拆分。
+11. **M11（`✅ Done`，面向 `v0.6.0`）**：确定性 APT 逆推核心（`PrimitiveType` 控制面适用性矩阵、正交 `detection_coverage`、`deduce_from_crown_jewels()` / `Assume Breach`）、跨链贪心 Choke Point 收敛，以及 0-Token 回归用例（`benchmarks/eval/apt_m11_cases.json`）；
+12. **M12（`🔜 Next`，`v0.6.5`）与 M13–M14（`📋 Planned`，`v0.7.0` ~ `v0.8.0`）**：双图 `ExplorationGraph`（`exploration.jsonl`）+ `TerminationReason` + `HttpReceipt` 逐字校验 + `ModelPool`（`M12`）、带租约的 `AuditIntent` 闭环 + Trivy/Semgrep Worker（nonce 隔离、不引入红队二进制工具）+ 内部剧本与 `test_skill_contract.py` + 有界 `select_many` 探针 + Coverage Delta 刹车（`M13`），以及 Identity Pivot / 局部 AND 条件 + 新平面快照 + MCP 与轻量工作台面板（`M14`），并按 [docs/TECHDEBT.md](TECHDEBT.md) 规则对触碰到的复杂度热点按需拆分。
 
 > 完整实时状态与逐项依赖追踪请随时查看 [docs/TASKS.md](TASKS.md)。

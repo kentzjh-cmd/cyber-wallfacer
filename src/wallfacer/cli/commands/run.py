@@ -435,6 +435,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             telemetry=telemetry_payload,
             sandbox_backend=active_sandbox_backend or None,
         )
+        choke_points = service.planner.plan_choke_points(chains, store=store)
         print(
             _render_report(
                 status,
@@ -442,6 +443,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 args.format,
                 aligned_edges_count=len(aligned_edges),
                 collaboration_report=collab_report,
+                choke_points=choke_points,
             )
         )
         return 0
