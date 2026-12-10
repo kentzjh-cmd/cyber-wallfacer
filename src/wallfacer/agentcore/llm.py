@@ -552,13 +552,16 @@ def build_model_pool(
     credentials: dict[str, str] = {}
     api_keys: list[str] = []
     for provider in config.providers:
-        if not provider.api_key_env:
+        api_key_env = provider.api_key_env.strip()
+        if not api_key_env:
+            # A provider without a credential is a local endpoint, so there
+            # is no environment variable to resolve.
             continue
-        api_key = resolved_env.get(provider.api_key_env) or None
+        api_key = resolved_env.get(api_key_env) or None
         if not api_key:
             raise ValueError(
                 f"LLM provider {provider.provider_id!r} requires environment variable "
-                f"{provider.api_key_env!r}, which is not set."
+                f"{api_key_env!r}, which is not set."
             )
         credentials[provider.provider_id] = api_key
         api_keys.append(api_key)

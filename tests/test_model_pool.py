@@ -524,6 +524,20 @@ class ModelPoolManifestTests(unittest.TestCase):
         )
         self.assertEqual(pool.default_role, LLM_ROLE_PLANNER)
 
+    def test_a_blank_credential_name_needs_no_environment_variable(self) -> None:
+        config = LLMPoolConfig(
+            providers=[
+                LLMProviderConfig(
+                    provider_id="local",
+                    base_url="http://127.0.0.1:11434",
+                    model="m",
+                    api_key_env="  ",
+                )
+            ]
+        )
+        pool = build_model_pool(config, env={})
+        self.assertEqual(len(pool.providers), 1)
+
     def test_build_model_pool_fails_fast_on_a_missing_credential(self) -> None:
         config = LLMPoolConfig(
             providers=[
@@ -896,6 +910,26 @@ class ModelPoolLocalModelRoundTripTests(unittest.TestCase):
         self.assertEqual(provider.api_key_env, "")
         self.assertEqual(provider.priority, 0)
         self.assertEqual(provider.roles, (LLM_ROLE_WORKER,))
+
+    def test_a_whitespace_credential_name_is_treated_as_unconfigured(self) -> None:
+        root = Path(tempfile.mkdtemp(prefix="wallfacer-pool-blank-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        manager = LocalWorkspaceManager()
+        workspace = manager.init_workspace(str(root), "Demo", "demo")
+        workspace.llm_pool = LLMPoolConfig(
+            providers=[
+                LLMProviderConfig(
+                    provider_id="local",
+                    base_url="http://127.0.0.1:11434",
+                    model="m",
+                    api_key_env="   ",
+                ),
+            ],
+        )
+        manager.save_workspace(workspace)
+
+        reloaded = manager.load_workspace(str(root))
+        self.assertEqual(reloaded.llm_pool.providers[0].api_key_env, "")
 
     def test_an_empty_api_key_env_is_accepted_by_the_schema(self) -> None:
         result = validate_workspace_manifest(

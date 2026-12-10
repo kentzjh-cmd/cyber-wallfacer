@@ -89,7 +89,7 @@ def _parse_llm_pool(raw_llm: dict[str, Any]) -> LLMPoolConfig:
                 provider_id=str(item.get("provider_id") or ""),
                 base_url=str(item.get("base_url") or ""),
                 model=str(item.get("model") or ""),
-                api_key_env=str(item.get("api_key_env") or ""),
+                api_key_env=str(item.get("api_key_env") or "").strip(),
                 priority=_int_or_default(item.get("priority"), 100),
                 roles=tuple(str(role) for role in item.get("roles") or ()),
                 cooldown_seconds=_float_or_default(item.get("cooldown_seconds"), 60.0),

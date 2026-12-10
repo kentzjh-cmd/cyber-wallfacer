@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import (
+    LiteralSecretRedactor,
     LLMClient,
     OpenAICompatibleClient,
     build_model_pool,
@@ -65,7 +66,15 @@ def _build_llm_client(
             "WALLFACER_LLM_BASE_URL and WALLFACER_LLM_MODEL must be set in .env.local or environment "
             "when --use-llm is enabled."
         )
-    return OpenAICompatibleClient(base_url=base_url, model=model, api_key=api_key)
+    # The single-provider fallback masks its credential literally as well, so
+    # an opaque relay or self-hosted key cannot leak through an error string.
+    redactor = LiteralSecretRedactor([api_key], min_length=8) if api_key else None
+    return OpenAICompatibleClient(
+        base_url=base_url,
+        model=model,
+        api_key=api_key,
+        redactor=redactor,
+    )
 
 
 def _build_sandbox(
