@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from wallfacer.agentcore import AgentRunResult
+from wallfacer.agentcore import AgentRunResult, TerminationReason
 from wallfacer.models import (
     AttackChain,
     ControlGate,
@@ -124,6 +124,21 @@ class CollaborationReport:
     errors: tuple[str, ...] = ()
     telemetry: CollaborationTelemetry = field(default_factory=CollaborationTelemetry)
     preflight_rejections: tuple[dict[str, Any], ...] = ()
+
+    @property
+    def termination_reason(self) -> TerminationReason:
+        """Return programmatic termination reason derived from budget, errors, and agent runs."""
+        if self.budget_exhausted_reason:
+            lowered = self.budget_exhausted_reason.lower()
+            if "wall" in lowered or "clock" in lowered or "timeout" in lowered:
+                return TerminationReason.TRUNCATED_WALL_CLOCK
+            return TerminationReason.TRUNCATED_BUDGET
+        if self.errors:
+            return TerminationReason.ERROR
+        for run in self.agent_runs.values():
+            if run.termination_reason != TerminationReason.COMPLETED:
+                return run.termination_reason
+        return TerminationReason.COMPLETED
 
 
 def _resolve_triggered_hypothesis(

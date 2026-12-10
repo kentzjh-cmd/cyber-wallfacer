@@ -65,6 +65,12 @@ from wallfacer.sandbox.live import (  # noqa: E402
     synthesize_live_probe,
 )
 from wallfacer.sandbox.local import LocalRuleSandbox, generate_sandbox_compose  # noqa: E402
+from wallfacer.sandbox.receipt import (  # noqa: E402
+    HttpReceipt,
+    HttpReceiptStore,
+    build_http_receipt,
+    verify_verbatim_quote,
+)
 from wallfacer.sandbox.runtime_cve import (  # noqa: E402
     CommandResult,
     CveDynamicVerificationResult,
@@ -101,6 +107,8 @@ __all__ = [
     "EdrAlertObservation",
     "EdrAlertRecord",
     "EdrObserver",
+    "HttpReceipt",
+    "HttpReceiptStore",
     "LiveHttpSandbox",
     "LiveProbe",
     "LiveProbeProfile",
@@ -123,6 +131,7 @@ __all__ = [
     "WafRuleShim",
     "build_auth_session_provider",
     "build_cve_runtime_verifier",
+    "build_http_receipt",
     "build_workspace_sandbox",
     "contract_from_probe_profile",
     "generate_sandbox_compose",
@@ -135,4 +144,5 @@ __all__ = [
     "resolve_waf_criteria",
     "synthesize_live_probe",
     "validate_twin_contract",
+    "verify_verbatim_quote",
 ]

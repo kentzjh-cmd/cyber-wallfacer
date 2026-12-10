@@ -15,6 +15,7 @@ from wallfacer.agentcore import (
     LLMClient,
     Redactor,
     RegexRedactor,
+    TerminationReason,
     ToolCallRecord,
     ToolInputError,
 )
@@ -32,6 +33,8 @@ class AgentRunResult:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     elapsed_ms: float = 0.0
+    termination_reason: TerminationReason = TerminationReason.COMPLETED
+    termination_detail: str = ""
 
 
 def _redact_tool_calls(
@@ -103,6 +106,7 @@ class AgentHarness:
         budget: AgentBudget | None = None,
         max_consecutive_tool_errors: int = 3,
         max_tool_result_chars: int = 8000,
+        raise_on_budget: bool = True,
     ) -> None:
         self.llm_client = llm_client
         self._tools: dict[str, AgentTool] = {tool.name: tool for tool in tools}
@@ -110,9 +114,21 @@ class AgentHarness:
         self.budget: AgentBudget = budget if budget is not None else AgentBudget()
         self.max_consecutive_tool_errors = max(1, max_consecutive_tool_errors)
         self.max_tool_result_chars = max(512, max_tool_result_chars)
+        self.raise_on_budget = raise_on_budget
 
-    def run(self, system_prompt: str, user_prompt: str) -> AgentRunResult:
+    def run_bounded(self, system_prompt: str, user_prompt: str) -> AgentRunResult:
+        """Execute multi-turn tool calling and return structured truncated results on budget exhaustion."""
+        return self.run(system_prompt, user_prompt, raise_on_budget=False)
+
+    def run(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        raise_on_budget: bool | None = None,
+    ) -> AgentRunResult:
         """Execute multi-turn tool calling within ``self.budget`` and return audit records."""
+        effective_raise = self.raise_on_budget if raise_on_budget is None else raise_on_budget
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": self.redactor.redact_text(system_prompt)},
             {"role": "user", "content": self.redactor.redact_text(user_prompt)},
@@ -125,8 +141,36 @@ class AgentHarness:
         completion_tokens = 0
         tokens_used = 0
         consecutive_tool_errors = 0
+        steps_used = 0
+
+        def _truncated_result(reason: TerminationReason, detail: str) -> AgentRunResult:
+            safe_detail = self.redactor.redact_text(detail)
+            return AgentRunResult(
+                final_answer="",
+                steps_used=steps_used,
+                tool_calls_used=tool_calls_used,
+                tokens_used=tokens_used,
+                audit_log=tuple(audit_log),
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                elapsed_ms=round((time.perf_counter() - started_at) * 1000.0, 2),
+                termination_reason=reason,
+                termination_detail=safe_detail,
+            )
 
         for step in range(1, self.budget.max_steps + 1):
+            if (
+                self.budget.max_wall_clock_seconds is not None
+                and (time.perf_counter() - started_at) >= self.budget.max_wall_clock_seconds
+            ):
+                detail = (
+                    f"Agent wall-clock budget exceeded: >= {self.budget.max_wall_clock_seconds}s."
+                )
+                if effective_raise:
+                    raise AgentGuardrailError(detail)
+                return _truncated_result(TerminationReason.TRUNCATED_WALL_CLOCK, detail)
+
+            steps_used = step
             response = self.llm_client.complete(messages, tools=schemas)
             usage = response.get("usage") or {}
             step_prompt = max(0, int(usage.get("prompt_tokens") or 0))
@@ -142,9 +186,12 @@ class AgentHarness:
             completion_tokens += step_completion
             tokens_used += step_total
             if tokens_used > self.budget.max_tokens:
-                raise AgentGuardrailError(
+                detail = (
                     f"Agent token budget exceeded: {tokens_used} > {self.budget.max_tokens}."
                 )
+                if effective_raise:
+                    raise AgentGuardrailError(detail)
+                return _truncated_result(TerminationReason.TRUNCATED_BUDGET, detail)
 
             raw_calls = list(response.get("tool_calls") or [])
             content = str(response.get("content") or "")
@@ -158,6 +205,7 @@ class AgentHarness:
                     prompt_tokens=prompt_tokens,
                     completion_tokens=completion_tokens,
                     elapsed_ms=round((time.perf_counter() - started_at) * 1000.0, 2),
+                    termination_reason=TerminationReason.COMPLETED,
                 )
 
             messages.append(
@@ -171,9 +219,13 @@ class AgentHarness:
             for raw_call in raw_calls:
                 tool_calls_used += 1
                 if tool_calls_used > self.budget.max_tool_calls:
-                    raise AgentGuardrailError(
-                        f"Agent tool-call budget exceeded: {tool_calls_used} > {self.budget.max_tool_calls}."
+                    detail = (
+                        f"Agent tool-call budget exceeded: "
+                        f"{tool_calls_used} > {self.budget.max_tool_calls}."
                     )
+                    if effective_raise:
+                        raise AgentGuardrailError(detail)
+                    return _truncated_result(TerminationReason.TRUNCATED_BUDGET, detail)
 
                 call_id, tool_name, raw_args = _extract_tool_call_header(raw_call)
                 tool = self._tools.get(tool_name)
@@ -235,9 +287,12 @@ class AgentHarness:
                     }
                 )
 
-        raise AgentGuardrailError(
+        detail = (
             f"Agent step budget exceeded after {self.budget.max_steps} steps without completion."
         )
+        if effective_raise:
+            raise AgentGuardrailError(detail)
+        return _truncated_result(TerminationReason.TRUNCATED_BUDGET, detail)
 
 
 __all__ = ["AgentHarness", "AgentRunResult"]
