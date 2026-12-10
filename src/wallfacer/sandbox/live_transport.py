@@ -1,0 +1,134 @@
+"""Guarded HTTP transport for the live verification sandbox.
+
+This module owns the only socket the live sandbox opens: the resolved URL is
+validated against the configured allowlist, redirects and proxies are
+disabled, and an unreachable target is reported as a transport error instead of
+raising, so a probe verdict is never confused with a network failure.
+"""
+
+from __future__ import annotations
+
+import ssl
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import TYPE_CHECKING
+
+from wallfacer.agentcore import LiteralSecretRedactor
+from wallfacer.sandbox.probe_profile import (
+    ProbeResponse,
+    UnsafeTargetURLError,
+    _NoRedirectHandler,
+    validate_target_url,
+)
+
+if TYPE_CHECKING:
+    from wallfacer.sandbox.auth_session import AuthSessionProvider
+
+
+def perform_request(
+    method: str,
+    base_url: str,
+    entry_point: str,
+    params: dict[str, str],
+    headers: dict[str, str],
+    body: str | None,
+    host_header: str = "",
+    timeout: int = 15,
+    *,
+    allow_remote: bool,
+    verify_tls: bool,
+) -> ProbeResponse:
+    """Send one HTTP request to the validated target and return the response."""
+    validated_base = validate_target_url(
+        base_url,
+        allow_remote=allow_remote,
+        label="base_url",
+    )
+    raw_entry = entry_point.strip()
+    if raw_entry.startswith(("//", "@")) or "://" in raw_entry.split("?", 1)[0]:
+        raise UnsafeTargetURLError(
+            f"Unsafe entry_point {entry_point!r}: must not override scheme or authority"
+        )
+    normalized_entry = (
+        raw_entry if (not raw_entry or raw_entry.startswith("/")) else f"/{raw_entry}"
+    )
+    url = f"{validated_base.rstrip('/')}{normalized_entry}"
+    if params:
+        sep = "&" if "?" in url else "?"
+        url = f"{url}{sep}{urllib.parse.urlencode(params)}"
+    validate_target_url(url, allow_remote=allow_remote, label="request_url")
+    if urllib.parse.urlsplit(url).netloc != urllib.parse.urlsplit(validated_base).netloc:
+        raise UnsafeTargetURLError(
+            f"Resolved request URL {url!r} escaped base authority {validated_base!r}"
+        )
+
+    data = body.encode("utf-8") if body else None
+    request = urllib.request.Request(url, data=data, method=method)  # noqa: S310
+    request.add_header("Accept", "application/json, text/html;q=0.9")
+    request.add_header("User-Agent", "wallfacer-live-sandbox/1.0")
+    for key, value in headers.items():
+        request.add_header(key, value)
+    if host_header:
+        request.add_header("Host", host_header)
+    try:
+        handlers: list[urllib.request.BaseHandler] = [
+            urllib.request.ProxyHandler({}),
+            _NoRedirectHandler(),
+        ]
+        if not verify_tls:
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            handlers.append(urllib.request.HTTPSHandler(context=ctx))
+        opener = urllib.request.build_opener(*handlers)
+        with opener.open(request, timeout=timeout) as response:  # noqa: S310
+            payload = response.read().decode("utf-8", "replace")
+            return ProbeResponse(
+                url=url,
+                status=int(response.status),
+                body=payload,
+                headers={k.lower(): v for k, v in response.headers.items()},
+            )
+    except UnsafeTargetURLError:
+        raise
+    except urllib.error.HTTPError as exc:
+        payload = exc.read().decode("utf-8", "replace")
+        return ProbeResponse(
+            url=url,
+            status=int(exc.code),
+            body=payload,
+            headers={k.lower(): v for k, v in (exc.headers or {}).items()},
+        )
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return ProbeResponse(url=url, status=0, body="", error=str(exc))
+
+
+
+def resolve_request_headers(
+    probe_headers: dict[str, str],
+    auth_profile: str = "",
+    *,
+    force_refresh: bool = False,
+    auth_headers: dict[str, str],
+    auth_provider: AuthSessionProvider | None,
+    redactor: LiteralSecretRedactor,
+) -> dict[str, str]:
+    """Merge static auth headers, dynamic session headers, and probe headers."""
+    if auth_provider is not None:
+        session_headers = auth_provider.get_headers(
+            auth_profile or None,
+            force_refresh=force_refresh,
+        )
+        redactor.add_secrets(auth_provider.secret_values())
+        if auth_profile.strip().lower() in {"anonymous", "none", "unauthenticated"}:
+            return dict(probe_headers)
+        return {**auth_headers, **session_headers, **probe_headers}
+    return {**auth_headers, **probe_headers}
+
+
+
+__all__ = [
+    "perform_request",
+    "resolve_request_headers",
+]
