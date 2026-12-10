@@ -5,7 +5,7 @@
 > 或者某个缺陷被追溯到该函数时。本仓库**刻意不发起**`把每个数字都降下来`的运动。
 >
 > 下表的行号与复杂度分数在 `main` @ `v0.6.5`
-> （`e58fdec`）加上 live 沙箱拆分之后的代码树（提交 `1129f2d`）上，
+> （`3f6b4f8`）加上 live 沙箱与 deduction 引擎拆分之后的代码树（提交 `a13379a`）上，
 > 通过 `radon cc src/wallfacer -s -j` 实测得到。复测命令：
 >
 > ```bash
@@ -27,7 +27,7 @@
 | `lab/template.py:499` | `validate_document` | 67 | 186 |
 | `collectors/code.py:340` | `collect` | 66 | 308 |
 | `sandbox/probe_profile.py:454` | `load_probe_profile` | 63 | 165 |
-| `deduction/engine.py:905` | `_evaluate_p3_gates` | 62 | 298 |
+| `deduction/engine_p3.py:37` | `evaluate_p3_gates` | 62 | 298 |
 | `agentcore/config_tools.py:969` | `execute` | 60 | 218 |
 | `workspace/runs.py:592` | `_build_run_record` | 60 | 91 |
 | `agentcore/code_write_tools.py:132` | `execute` | 59 | 222 |
@@ -54,13 +54,12 @@
 | --- | --- | --- |
 | `web/server.py` | 1422 | 回环工作台；只读仪表盘已拆出（`#54`） |
 | `agentcore/config_tools.py` | 1274 | 受控配置侦察；下一个拆分候选 |
-| `deduction/engine.py` | 1222 | Wallbreaker P1→P3 反向推演引擎；下一个拆分候选 |
 | `collectors/code_go.py` | 1072 | Go 提取器（`M8`） |
 | `deduction/blackboard.py` | 1013 | 共享探索黑板（`M12`） |
 | `models.py` | 1008 | 核心领域模型 |
 | `deduction/collaboration.py` | 996 | 共享黑板 + 异步双 Agent 协作引擎 |
 | `cli/mcp_server.py` | 971 | 面向外部 Coding Agent 的纯标准库 JSON-RPC MCP 服务器 |
-| `sandbox/live.py` | 956 | Live HTTP 沙箱；已拆分为 `live_transport` / `live_verdict` / `live_probe` / `live_evidence` / `live_execution` / `live_observation`（`#82`） |
+| `sandbox/live.py` | 950 | Live HTTP 沙箱；已拆分为 `live_transport` / `live_verdict` / `live_probe` / `live_evidence` / `live_execution` / `live_observation`（`#82`） |
 | `agentcore/strategist_tools.py` | 949 | Pre-flight 校验位于此处（`S3-4`） |
 | `lab/builder.py` | 931 | 实验环境生命周期；测试扩充被刻意冻结 |
 | `graph/aligner.py` | 911 | 确定性对齐规则表（`S2-4`） |
@@ -69,7 +68,7 @@
 | `web/dashboard.py` | 865 | 只读进度仪表盘 |
 | `lab/render.py` | 860 | 验证环境渲染 |
 
-`src/wallfacer/` 总体积：**49 556 行**（不含 `__pycache__`）。
+`src/wallfacer/` 总体积：**49 693 行**（不含 `__pycache__`）。
 
 ## 3. 偿还规则
 
