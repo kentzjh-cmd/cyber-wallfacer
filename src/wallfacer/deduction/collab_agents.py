@@ -18,6 +18,7 @@ from wallfacer.agentcore import (
     Redactor,
     RegexRedactor,
     build_strategist_tools,
+    resolve_role_client,
 )
 from wallfacer.deduction.blackboard import (
     CollaborationBlackboard,
@@ -27,6 +28,7 @@ from wallfacer.deduction.blackboard import (
 from wallfacer.deduction.context_compiler import VerificationContextCompiler
 from wallfacer.deduction.engine import WallbreakerDeductionEngine
 from wallfacer.models import (
+    LLM_ROLE_PLANNER,
     AttackChain,
     ChainStatus,
     Evidence,
@@ -301,7 +303,9 @@ class ThreatStrategistAgent:
         deduction_engine: WallbreakerDeductionEngine | None = None,
         max_chains_per_batch: int = 4,
     ) -> None:
-        self.llm_client = llm_client
+        # The Planner is the strong-reasoning consumer of the model pool: it
+        # must reach the planner tier even when the caller hands over a pool.
+        self.llm_client = resolve_role_client(llm_client, LLM_ROLE_PLANNER)
         self.blackboard = blackboard
         self.workspace_root = workspace_root
         self.allowed_roots = tuple(allowed_roots) if allowed_roots is not None else ()
@@ -320,7 +324,7 @@ class ThreatStrategistAgent:
             exploration=getattr(blackboard, "exploration", None),
         )
         self._harness = AgentHarness(
-            llm_client=llm_client,
+            llm_client=self.llm_client,
             tools=tools,
             redactor=self.redactor,
             budget=agent_budget,

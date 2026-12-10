@@ -14,6 +14,7 @@ from wallfacer.collectors import BaseCollector, CollectorRegistry, default_conne
 from wallfacer.graph import GraphStore, SecurityGraph
 from wallfacer.graph.aligner import find_unaligned_nodes
 from wallfacer.models import (
+    LLM_ROLE_PLANNER,
     ChainStatus,
     ConnectorMode,
     ConnectorStatus,
@@ -21,6 +22,8 @@ from wallfacer.models import (
     DataSourceConfig,
     DeploymentBinding,
     LabEnvironmentRef,
+    LLMPoolConfig,
+    LLMProviderConfig,
     VerificationConfig,
     WorkspaceConfig,
 )
@@ -49,6 +52,55 @@ def _dump_manifest(data: dict[str, Any]) -> str:
         return str(yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
     except ImportError:
         return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
+def _int_or_default(value: Any, default: int) -> int:
+    """Return *value* as an int, falling back to *default* only when it is absent.
+
+    A declared zero is a meaningful value (priority 0 means preferred first),
+    so it must not be coerced into the default by a truthiness test.
+    """
+    if value is None:
+        return default
+    return int(value)
+
+
+def _float_or_default(value: Any, default: float) -> float:
+    """Return *value* as a float, falling back to *default* only when it is absent."""
+    if value is None:
+        return default
+    return float(value)
+
+
+def _parse_llm_pool(raw_llm: dict[str, Any]) -> LLMPoolConfig:
+    """Parse the declarative ``llm`` provider-pool section of a workspace manifest.
+
+    Only the *location* of every model and the *name* of the environment
+    variable holding its credential are declared, so a manifest can route
+    the Planner and the extraction workers to different providers without
+    ever storing a secret.
+    """
+    providers: list[LLMProviderConfig] = []
+    for item in raw_llm.get("providers") or []:
+        if not isinstance(item, dict):
+            continue
+        providers.append(
+            LLMProviderConfig(
+                provider_id=str(item.get("provider_id") or ""),
+                base_url=str(item.get("base_url") or ""),
+                model=str(item.get("model") or ""),
+                api_key_env=str(item.get("api_key_env") or "").strip(),
+                priority=_int_or_default(item.get("priority"), 100),
+                roles=tuple(str(role) for role in item.get("roles") or ()),
+                cooldown_seconds=_float_or_default(item.get("cooldown_seconds"), 60.0),
+                timeout_seconds=_float_or_default(item.get("timeout_seconds"), 30.0),
+                max_retries=_int_or_default(item.get("max_retries"), 0),
+            )
+        )
+    return LLMPoolConfig(
+        providers=providers,
+        default_role=str(raw_llm.get("default_role") or LLM_ROLE_PLANNER),
+    )
 
 
 def _load_manifest(raw_text: str) -> dict[str, Any]:
@@ -289,6 +341,8 @@ class LocalWorkspaceManager:
             ),
         )
 
+        llm_pool = _parse_llm_pool(raw.get("llm") or {})
+
         raw_disabled = raw.get("disabled_layers") or []
         disabled_layers: list[ControlLayer] = []
         for item in raw_disabled:
@@ -308,6 +362,7 @@ class LocalWorkspaceManager:
             deployment_bindings=bindings,
             verification=verification,
             disabled_layers=disabled_layers,
+            llm_pool=llm_pool,
         )
 
     def register_binding(
@@ -672,6 +727,28 @@ class LocalWorkspaceManager:
                 }
                 for b in workspace.deployment_bindings
             ]
+        if workspace.llm_pool.providers:
+            provider_payloads: list[dict[str, Any]] = []
+            for provider in workspace.llm_pool.providers:
+                entry: dict[str, Any] = {
+                    "provider_id": provider.provider_id,
+                    "base_url": provider.base_url,
+                    "model": provider.model,
+                }
+                # A local model needs no credential, so the key is omitted
+                # instead of being persisted as an empty, invalid env name.
+                if provider.api_key_env.strip():
+                    entry["api_key_env"] = provider.api_key_env
+                entry["priority"] = provider.priority
+                entry["roles"] = list(provider.roles)
+                entry["cooldown_seconds"] = provider.cooldown_seconds
+                entry["timeout_seconds"] = provider.timeout_seconds
+                entry["max_retries"] = provider.max_retries
+                provider_payloads.append(entry)
+            payload["llm"] = {
+                "default_role": workspace.llm_pool.default_role,
+                "providers": provider_payloads,
+            }
         manifest_path.write_text(_dump_manifest(payload), encoding="utf-8")
 
     def collect_required_env_keys(self, workspace: WorkspaceConfig) -> list[str]:
@@ -686,6 +763,10 @@ class LocalWorkspaceManager:
         for src in workspace.sources:
             for key in src.secret_env_keys:
                 _add(str(key))
+
+        for provider in workspace.llm_pool.providers:
+            if provider.api_key_env:
+                _add(provider.api_key_env)
 
         ver_opts = workspace.verification.options
         if isinstance(ver_opts, dict):

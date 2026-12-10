@@ -18,6 +18,7 @@ from wallfacer.agentcore import (
     LLMClient,
     RegexRedactor,
     build_code_audit_tools,
+    resolve_role_client,
 )
 from wallfacer.agentcore import code_tools as code_tool_helpers
 from wallfacer.agentcore.confinement import confined_file_fingerprint
@@ -26,6 +27,7 @@ from wallfacer.graph import GraphStore
 from wallfacer.graph.attributes import is_active_sink, is_stale_snapshot, is_suppressed
 from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import (
+    LLM_ROLE_WORKER,
     ControlLayer,
     NodeType,
     RelationType,
@@ -161,7 +163,9 @@ class CodeAuditAgent:
         max_batches: int = 8,
         exploration: ExplorationGraph | None = None,
     ) -> None:
-        self.llm_client = llm_client
+        # The code-audit agent is a retrieval/extraction worker: it must reach
+        # the cheap or local tier of the pool, never the Planner tier.
+        self.llm_client = resolve_role_client(llm_client, LLM_ROLE_WORKER)
         self.workspace_root = Path(workspace_root)
         self.budget = budget
         self.allowed_roots = tuple(allowed_roots) if allowed_roots is not None else ()
