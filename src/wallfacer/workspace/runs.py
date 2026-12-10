@@ -137,6 +137,7 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
         "project_id": chain.project_id,
         "target_node_id": chain.target_node_id,
         "anchor_node_id": chain.anchor_node_id,
+        "anchor_mode": chain.anchor_mode.value,
         "status": chain.status.value,
         "broken_stage": chain.broken_stage.value if chain.broken_stage else None,
         "verification_level": chain.verification_level.value,

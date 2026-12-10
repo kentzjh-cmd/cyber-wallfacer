@@ -144,6 +144,7 @@ def chains_to_sarif(
                     "project_id": status.project_id,
                     "chain_id": chain.chain_id,
                     "target_node_id": chain.target_node_id,
+                    "anchor_mode": chain.anchor_mode.value,
                     "status": chain.status.value,
                     "broken_stage": chain.broken_stage.value if chain.broken_stage else None,
                     "verification_level": chain.verification_level.value,

@@ -173,7 +173,18 @@ def _build_parser() -> argparse.ArgumentParser:
     # deduce
     ded_p = sub.add_parser("deduce", help="Run Wallbreaker P1->P2->P3 reverse deduction")
     ded_p.add_argument("--workspace", required=True)
-    ded_p.add_argument("--target", default=None, help="Optional CODE_SINK node_id")
+    ded_p.add_argument("--target", default=None, help="Optional anchor node_id (CODE_SINK, HOST, CONTAINER, IAM_ROLE, or CROWN_JEWEL)")
+    ded_p.add_argument(
+        "--assume-breach",
+        default=None,
+        dest="assume_breach",
+        help="Assume initial compromise at any declared node_id and trace post-compromise P1/P2 impact",
+    )
+    ded_p.add_argument(
+        "--include-crown-jewels",
+        action="store_true",
+        help="Also run Crown-Jewel reverse deduction to enumerate sinkless config/IAM access paths",
+    )
     ded_p.add_argument(
         "--use-llm",
         action="store_true",
@@ -254,7 +265,18 @@ def _build_parser() -> argparse.ArgumentParser:
     # run
     run_p = sub.add_parser("run", help="Sync, align, and deduce all sinks end-to-end")
     run_p.add_argument("--workspace", required=True)
-    run_p.add_argument("--target", default=None, help="Optional CODE_SINK node_id")
+    run_p.add_argument("--target", default=None, help="Optional anchor node_id (CODE_SINK, HOST, CONTAINER, IAM_ROLE, or CROWN_JEWEL)")
+    run_p.add_argument(
+        "--assume-breach",
+        default=None,
+        dest="assume_breach",
+        help="Assume initial compromise at any declared node_id and trace post-compromise P1/P2 impact",
+    )
+    run_p.add_argument(
+        "--include-crown-jewels",
+        action="store_true",
+        help="Also run Crown-Jewel reverse deduction to enumerate sinkless config/IAM access paths",
+    )
     run_p.add_argument("--verify", action="store_true", help="Run sandbox verification after deduction")
     run_p.add_argument("--close", action="store_true", help="Plan and verify minimal-cost closure")
     run_p.add_argument(
