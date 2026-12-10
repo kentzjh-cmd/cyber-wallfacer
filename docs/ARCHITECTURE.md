@@ -292,6 +292,16 @@ To solve the distortion and latency bottlenecks of a unidirectional pipeline (an
    - `has_matching_sandbox_observation` and the gate version-number mechanism strictly forbid stale `BLOCKED` receipts from overwriting the latest `TRIGGERED` bypass evidence, the inconclusive `UNKNOWN` terminal state or a Strategist's explicit re-adjudication, and enforce persistence of `enforce_verdict_evidence` to the `GraphStore`.
    - The Web workbench `POST /api/workspaces/{project_id}/collaborate` no longer holds a long-running global lock, supports `async=true` to return `202 Accepted` immediately, and polls real-time progress via `GET /api/workspaces/{project_id}/runs/{run_id}`.
 
+### 5.5 Run-Scoped Exploration Lineage Graph (`graph/exploration.py`)
+
+The asset graph answers *what exists* and stays stable across runs; the **exploration lineage graph** answers *what was tried, why, and what came out of it* for one run. It is deliberately a separate, disposable artefact:
+
+1. **Pure stdlib, Neo4j untouched**: [`src/wallfacer/graph/exploration.py`](../src/wallfacer/graph/exploration.py) implements [`ExplorationGraph`](../src/wallfacer/graph/exploration.py) with the 5 lineage node types `Goal` / `Intent` / `Fact` / `Hint` / `Finding` plus `TRACE_REF`, the 5 lineage edges `spawns` / `derived_from` / `yields` / `proves` / `invalidates`, and `AuditAnchor(exploration_node_id, asset_node_id)` bindings back onto the asset graph. There is no schema migration and no second asset model.
+2. **Append-only persistence**: [`src/wallfacer/workspace/runs.py`](../src/wallfacer/workspace/runs.py) writes the lineage to `runs/<run_id>/exploration.jsonl` (`append_exploration_records` / `load_exploration_records`), with redaction applied before anything reaches disk. The log is the forensic record of the run, so it is never rewritten.
+3. **Dual-graph blackboard**: [`src/wallfacer/deduction/blackboard.py`](../src/wallfacer/deduction/blackboard.py) holds the shared exploration graph next to the asset graph — enqueuing a verification task records an `Intent`, a sandbox observation records a `Fact` together with its worker `TRACE_REF`, and an evidence-backed gate verdict records a `Finding` that the fact `proves`. `CodeAuditAgent` and `ConfigReconAgent` share the same instance, which is how an open `Hint` produced by one worker is handed to the other.
+4. **Worker-trace lookup**: [`src/wallfacer/agentcore/exploration_tools.py`](../src/wallfacer/agentcore/exploration_tools.py) exposes `search_worker_traces` / `get_worker_trace` over the `TRACE_REF` nodes; the provider is consumed structurally, so `agentcore` keeps no import-time dependency on the graph package.
+5. **Disposable by default, resumable on demand**: exploration state is never carried into the next run implicitly. `wallfacer run --resume-run <run_id>` ([`src/wallfacer/service/pipeline.py`](../src/wallfacer/service/pipeline.py)) reloads one lineage and continues its open `Hint`s; a refuted `Intent` is skipped **only** while the canonical asset / file content fingerprints it was based on are unchanged ([`content_fingerprint()` / `asset_fingerprint()`](../src/wallfacer/paths.py)), so an edited file always invalidates the previous refutation.
+
 ---
 
 ## 6. Full-Stack Dual-Container Isolated Sandbox and Closure Regression (`sandbox/` + `closure/`)

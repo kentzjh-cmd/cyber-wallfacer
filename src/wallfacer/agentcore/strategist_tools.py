@@ -17,6 +17,10 @@ from wallfacer.agentcore import (
     ToolInputError,
     enforce_verdict_evidence,
 )
+from wallfacer.agentcore.exploration_tools import (
+    ExplorationTraceProvider,
+    build_exploration_tools,
+)
 from wallfacer.agentcore.tools import (
     DEFAULT_MAX_FILE_BYTES,
     CodeAuditSessionState,
@@ -876,15 +880,21 @@ def build_strategist_tools(
     session: CodeAuditSessionState | None = None,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     expand_anchor_fn: Callable[[str], Sequence[AttackChain]] | None = None,
+    exploration: ExplorationTraceProvider | None = None,
 ) -> list[AgentTool]:
-    """Build the controlled 13-tool surface for ThreatStrategistAgent (no sandbox execution tools)."""
+    """Build the controlled 13-tool surface for ThreatStrategistAgent (no sandbox execution tools).
+
+    When an exploration lineage is supplied, the two worker-trace lookup tools
+    are appended so the strategist can cross-check what other workers already
+    tried during the same run.
+    """
     active_redactor = redactor if redactor is not None else RegexRedactor()
     active_session = (
         session if session is not None else CodeAuditSessionState(max_file_bytes=max_file_bytes)
     )
     store = blackboard.store
     project_id = blackboard.project_id
-    return [
+    tools: list[AgentTool] = [
         QueryGraphTool(store, project_id, active_redactor),
         GetBackwardPathsTool(store, project_id),
         GetBlastRadiusTool(store, project_id, active_redactor),
@@ -923,6 +933,9 @@ def build_strategist_tools(
         RecordVerifiedGateVerdictTool(blackboard, active_redactor),
         ExpandChainAnchorTool(blackboard, expand_anchor_fn=expand_anchor_fn),
     ]
+    if exploration is not None:
+        tools.extend(build_exploration_tools(exploration, active_redactor))
+    return tools
 
 
 __all__ = [

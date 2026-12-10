@@ -27,7 +27,9 @@ from pathlib import Path
 
 __all__ = [
     "SourceCoord",
+    "asset_fingerprint",
     "canonical_path",
+    "content_fingerprint",
     "canonicalize_uri",
     "files_match",
     "finding_fingerprint",
@@ -205,6 +207,31 @@ def finding_fingerprint(canonical_file: str, start_line: int, end_line: int) -> 
     """Return a stable, source-agnostic fingerprint for one code location."""
     payload = f"{normalize_rel_path(canonical_file)}|{int(start_line)}|{int(end_line)}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def content_fingerprint(canonical_file: str, content: str | bytes) -> str:
+    """Return a stable fingerprint of the *content* of one canonical asset file.
+
+    The fingerprint binds the canonical coordinate to the byte content, so a
+    moved-but-unchanged file keeps its fingerprint while an edited file in the
+    same place does not. This is what lets an incremental resume decide that a
+    previously refuted intent is still refuted.
+    """
+    payload = content.encode("utf-8") if isinstance(content, str) else bytes(content)
+    digest = hashlib.sha256()
+    digest.update(normalize_rel_path(canonical_file).encode("utf-8"))
+    digest.update(b"\x00")
+    digest.update(payload)
+    return digest.hexdigest()[:16]
+
+
+def asset_fingerprint(canonical_asset_id: str) -> str:
+    """Return a stable fingerprint of a non-file asset identity.
+
+    Configuration, IAM, WAF and EDR assets have no file content to hash, so
+    their identity string itself is the fingerprint.
+    """
+    return hashlib.sha256(str(canonical_asset_id).strip().encode("utf-8")).hexdigest()[:16]
 
 
 def sink_node_id(finding_key: str, vuln_type: str) -> str:

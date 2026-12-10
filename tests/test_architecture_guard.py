@@ -136,10 +136,17 @@ _ALLOWED_EAGER_EDGES = frozenset(
         ("deduction", "graph"),
         ("deduction", "models"),
         ("deduction", "observability"),
+        # paths is a dependency-free leaf module (canonical coordinates and
+        # content fingerprints); the code-audit agent needs it to fingerprint
+        # the exact file bytes behind a sink.
+        ("deduction", "paths"),
         ("deduction", "sandbox"),
         ("deduction", "vulns"),
         ("graph", "agentcore"),
         ("graph", "models"),
+        # paths stays a dependency-free leaf module; config recon uses the
+        # asset-identity fingerprint to invalidate stale resume decisions.
+        ("graph", "paths"),
         ("lab", "_yaml_fallback"),
         ("lab", "collectors"),
         ("lab", "models"),
@@ -155,6 +162,10 @@ _ALLOWED_EAGER_EDGES = frozenset(
         ("service", "graph"),
         ("service", "models"),
         ("service", "observability"),
+        # paths stays a dependency-free leaf module; the pipeline service needs
+        # the canonical asset fingerprints to decide what an explicit resume may
+        # reuse.
+        ("service", "paths"),
         ("service", "sandbox"),
         ("service", "workspace"),
         ("web", "agentcore"),

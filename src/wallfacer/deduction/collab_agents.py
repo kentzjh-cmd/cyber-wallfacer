@@ -317,6 +317,7 @@ class ThreatStrategistAgent:
             expand_anchor_fn=lambda anchor_id: self._engine.deduce_chains(
                 blackboard.store, anchor_id, project_id=blackboard.project_id
             ),
+            exploration=getattr(blackboard, "exploration", None),
         )
         self._harness = AgentHarness(
             llm_client=llm_client,
@@ -344,6 +345,14 @@ class ThreatStrategistAgent:
             for idx in range(0, len(ordered), self.max_chains_per_batch)
         ]
 
+    def _open_hints(self) -> list[dict[str, Any]]:
+        """Return the open hints other workers left in the shared exploration graph."""
+        blackboard = self.blackboard
+        lister = getattr(blackboard, "exploration_hints", None)
+        if lister is None:
+            return []
+        return [dict(hint) for hint in lister()]
+
     def _resolve_verification_context(self, chain: AttackChain) -> VerificationContext:
         ctx = self.blackboard.get_verification_context(chain.chain_id)
         if ctx is not None:
@@ -367,6 +376,7 @@ class ThreatStrategistAgent:
                 )
                 for c in chains
             ],
+            "open_hints": self._open_hints(),
         }
         prompt = (
             "Analyze these uncertain AttackChains (using each chain's pre-compiled verification_context "
@@ -424,6 +434,7 @@ class ThreatStrategistAgent:
             "project_id": self.blackboard.project_id,
             "verification_contexts": verification_contexts,
             "observations": serialized_obs,
+            "open_hints": self._open_hints(),
         }
         prompt = (
             "Review these ExecutionObservations from VerificationExecutorAgent (refer to verification_contexts "

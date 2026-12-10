@@ -190,14 +190,14 @@ PYTHONPATH=src python3 -m wallfacer.cli lab down   --workspace <project>
 * **访问控制审计（M10）**：多角色 IDOR/BOLA 与鉴权绕过检测，配合差分实时探针与代码优先闭环。
 * **CVE 验证（M10）**：系统/组件 CVE 可达性与前置条件检查、升级闭环，以及在已声明沙箱容器内的非破坏性 P1–P3 动态运行时验证（`wallfacer_verify_cve_runtime`）。
 * **确定性 APT 逆推核心（M11）**：`PrimitiveType` 控制面适用性矩阵（应用层漏洞不再因 EDR 盲区被误早剪枝）、正交 `detection_coverage`（`alerting` / `silent`）、`deduce_from_crown_jewels()` + `Assume Breach` 逆向遍历、跨链贪心 **Choke Point** 排序，以及 0-Token APT 回归用例集。
-* **可复核证据收据与终止语义（M12，2/6）**：程序化 `TerminationReason`（`completed` / `truncated_budget` / `truncated_wall_clock` / `error`）、内容寻址 `HttpReceipt` 与确定性逐字引用校验、`chains.json` 保留 `raw_ref`，以及 `agent_engine.py` 协同预算透传。
+* **双图探索谱系（M12，5/6）**：纯 stdlib `ExplorationGraph`（`exploration.jsonl` + `TRACE_REF` + `audit_anchors`）按 run 追加写落盘、指纹失效的 `--resume-run`、代码审计与配置侦察 Agent 之间的 `Hint` 接力回流、基于 `TRACE_REF` 的 `search_worker_traces` / `get_worker_trace`、程序化 `TerminationReason`（`completed` / `truncated_budget` / `truncated_wall_clock` / `error`）、内容寻址 `HttpReceipt` 与确定性逐字引用校验、`chains.json` 保留 `raw_ref`，以及解除钳制的 `agent_engine.py` 协同预算。
 
 ### 路线图：M11–M14（`v0.6.0` → `v0.8.0`）
 
 | 里程碑 | 目标版本 | 状态 | 主题 | 核心交付 |
 | --- | --- | --- | --- | --- |
 | **M11** | `v0.6.0` | ✅ 已完成 (5/5) | 确定性 APT 逆推与咽喉点收敛 | 控制面适用性矩阵、正交 `detection_coverage`、Crown Jewel 逆向遍历 + `Assume Breach`、跨链贪心 Choke Point 排序、0-Token APT 回归用例 |
-| **M12** | `v0.6.5` | 🔜 下一优先 (2/6) | 双图谱系、可复核收据与 `ModelPool` | 纯 stdlib `ExplorationGraph`（`exploration.jsonl` + `TRACE_REF`）、指纹失效 `--resume-run`、线索接力、`ModelPool` 冷却与分级路由 |
+| **M12** | `v0.6.5` | 🔜 正在推进 (5/6) | 双图谱系、可复核收据与 `ModelPool` | 纯 stdlib `ExplorationGraph`（`exploration.jsonl` + `TRACE_REF`）、指纹失效 `--resume-run`、线索接力、`ModelPool` 冷却与分级路由 |
 | **M13** | `v0.7.0` | 📋 已排期 (0/5) | 意图驱动闭环与只读 Worker | `AuditIntent` / `WorkerReceipt` + 租约 + 0-intent 完成、Trivy 与 Semgrep Worker（argv 白名单 + nonce 隔离，进攻性二进制工具排除在外）、内部剧本 + 机器可校验技能契约、有界 `select_many` 探针、Coverage Delta 停滞刹车 |
 | **M14** | `v0.8.0` | 📋 已排期 (0/4) | 高级 APT 平面、MCP 暴露与工作台视图 | Identity Pivot + 局部 `requires_all` 前置条件、CI / K8s RBAC / NetworkPolicy / IAM 快照夹具、MCP 暴露（`Assume Breach` / Choke Point / 增量恢复）、SVG-Mermaid 覆盖率与谱系面板 |
 

@@ -346,6 +346,11 @@ from wallfacer.graph.config_recon import (  # noqa: E402
     ConfigReconReport,
     resolve_workspace_config_roots,
 )
+from wallfacer.graph.exploration import (  # noqa: E402
+    ExplorationEdge,
+    ExplorationGraph,
+    ExplorationNode,
+)
 from wallfacer.graph.llm_aligner import LLMEntityAligner, apply_manual_override  # noqa: E402
 from wallfacer.graph.neo4j_store import (  # noqa: E402
     Neo4jConfig,
@@ -360,6 +365,9 @@ __all__ = [
     "DEFAULT_ALIGNMENT_RULES",
     "DeterministicEntityAligner",
     "EntityAligner",
+    "ExplorationEdge",
+    "ExplorationGraph",
+    "ExplorationNode",
     "GraphStore",
     "LLMEntityAligner",
     "Neo4jConfig",

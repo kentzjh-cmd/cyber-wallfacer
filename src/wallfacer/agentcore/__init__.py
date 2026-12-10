@@ -211,6 +211,12 @@ from wallfacer.agentcore.config_tools import (  # noqa: E402
     RecordConfigFindingTool,
     build_config_recon_tools,
 )
+from wallfacer.agentcore.exploration_tools import (  # noqa: E402
+    ExplorationTraceProvider,
+    GetWorkerTraceTool,
+    SearchWorkerTracesTool,
+    build_exploration_tools,
+)
 from wallfacer.agentcore.harness import AgentHarness, AgentRunResult  # noqa: E402
 from wallfacer.agentcore.llm import OpenAICompatibleClient, ScriptedLLMClient  # noqa: E402
 from wallfacer.agentcore.strategist_tools import (  # noqa: E402
@@ -253,6 +259,8 @@ __all__ = [
     "CollaborationBlackboardProtocol",
     "DispatchVerificationTaskTool",
     "ExpandChainAnchorTool",
+    "ExplorationTraceProvider",
+    "GetWorkerTraceTool",
     "FindCallersTool",
     "FindConfigReferencesTool",
     "GetBackwardPathsTool",
@@ -277,12 +285,14 @@ __all__ = [
     "ReviewAstFindingTool",
     "ScriptedLLMClient",
     "SearchCodeTool",
+    "SearchWorkerTracesTool",
     "TerminationReason",
     "ToolCallRecord",
     "ToolInputError",
     "VerifyCveRuntimeTool",
     "build_code_audit_tools",
     "build_config_recon_tools",
+    "build_exploration_tools",
     "build_strategist_tools",
     "build_wallbreaker_tools",
     "enforce_verdict_evidence",

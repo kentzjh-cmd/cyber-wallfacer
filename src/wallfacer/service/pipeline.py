@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import LLMClient
+from wallfacer.agentcore.confinement import confined_file_fingerprint, normalize_roots
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.deduction import (
     AsyncCollaborationCoordinator,
@@ -25,10 +27,12 @@ from wallfacer.graph import (
     LLMEntityAligner,
     resolve_workspace_config_roots,
 )
+from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
     CollaborationBudget,
+    ExplorationEdgeType,
     KillChainStage,
     ProofOfClosureResult,
     RelationType,
@@ -37,8 +41,14 @@ from wallfacer.models import (
     WorkspaceConfig,
 )
 from wallfacer.observability import current_log_context, get_logger, log_context
+from wallfacer.paths import asset_fingerprint
 from wallfacer.sandbox import VerificationSandbox, build_workspace_sandbox
-from wallfacer.workspace import LocalWorkspaceManager, WorkspaceStatus
+from wallfacer.workspace import (
+    LocalWorkspaceManager,
+    WorkspaceStatus,
+    append_exploration_records,
+    load_exploration_records,
+)
 
 _logger = get_logger(__name__)
 
@@ -71,6 +81,36 @@ def resolve_workspace_collaboration_roots(ws: WorkspaceConfig) -> tuple[Path, ..
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ExplorationResume:
+    """Decision record of one explicit exploration resume.
+
+    reused_intent_ids are refuted intents whose assets did not change, so the
+    resume may skip them. invalidated_intent_ids are refuted intents whose
+    assets changed, so they must be re-explored even though they were refuted.
+    """
+
+    run_id: str
+    graph: ExplorationGraph
+    reused_intent_ids: tuple[str, ...] = ()
+    invalidated_intent_ids: tuple[str, ...] = ()
+    open_hint_ids: tuple[str, ...] = ()
+    unchanged_asset_ids: tuple[str, ...] = ()
+    changed_asset_ids: tuple[str, ...] = ()
+
+    def summary(self) -> dict[str, Any]:
+        """Return a JSON-serialisable summary of the resume decision."""
+        return {
+            "run_id": self.run_id,
+            "reused_intents": list(self.reused_intent_ids),
+            "invalidated_intents": list(self.invalidated_intent_ids),
+            "open_hints": list(self.open_hint_ids),
+            "unchanged_assets": list(self.unchanged_asset_ids),
+            "changed_assets": list(self.changed_asset_ids),
+            "coverage": self.graph.coverage(),
+        }
+
+
 class WorkspacePipelineService:
     """Shared application service orchestrating sync, align, audit, deduce, verify, and close."""
 
@@ -85,6 +125,221 @@ class WorkspacePipelineService:
         self.aligner = aligner or DeterministicEntityAligner()
         self.engine = engine or WallbreakerDeductionEngine()
         self.planner = planner or MinimalCostClosurePlanner()
+
+    # ------------------------------------------------------------------
+    # Run-scoped exploration lineage (M12-1 / M12-2)
+    # ------------------------------------------------------------------
+    def create_exploration(
+        self,
+        ws: WorkspaceConfig,
+        store: GraphStore,
+    ) -> ExplorationGraph:
+        """Create the run-scoped exploration lineage of one workspace."""
+        graph = ExplorationGraph(project_id=ws.project_id)
+        graph.total_assets = len(store.list_nodes(project_id=ws.project_id))
+        self._ensure_run_goal(graph, ws)
+        return graph
+
+    @staticmethod
+    def _ensure_run_goal(graph: ExplorationGraph, ws: WorkspaceConfig) -> None:
+        """Make sure the run carries exactly one root goal node."""
+        goal_id = f"goal:{ws.project_id}:run"
+        if graph.get_node(goal_id) is not None:
+            return
+        graph.record_goal(
+            f"explore the attack surface of {ws.project_id}",
+            node_id=goal_id,
+            attributes={"origin": "run", "project_id": ws.project_id},
+        )
+
+    def record_chain_lineage(
+        self,
+        ws: WorkspaceConfig,
+        store: GraphStore,
+        graph: ExplorationGraph,
+        chains: Sequence[AttackChain],
+    ) -> None:
+        """Record the deduced attack chains as facts and open intents of the run."""
+        for chain in chains:
+            fact_id = f"fact:{ws.project_id}:chain:{chain.chain_id}"
+            if graph.get_node(fact_id) is not None:
+                continue
+            canonical_file, content_fp = self._asset_content_fingerprint(
+                ws, store, chain.target_node_id
+            )
+            attributes: dict[str, Any] = {
+                "origin": "deduce",
+                "chain_id": chain.chain_id,
+                "status": chain.status.value,
+                "impact_level": chain.impact_level.value,
+                "target_node_id": chain.target_node_id,
+                "asset_fingerprint": asset_fingerprint(chain.target_node_id),
+            }
+            if content_fp:
+                attributes["asset_file"] = canonical_file
+                attributes["asset_content_fingerprint"] = content_fp
+            fact = graph.record_fact(
+                f"deduced attack chain {chain.chain_id}",
+                node_id=fact_id,
+                summary=f"{chain.anchor_mode.value} chain anchored at {chain.target_node_id}",
+                attributes=attributes,
+            )
+            graph.record_anchor(fact.node_id, chain.target_node_id)
+            if chain.status == ChainStatus.NEEDS_SANDBOX_CHECK:
+                intent = graph.record_intent(
+                    f"verify chain {chain.chain_id} inside the sandbox",
+                    node_id=f"intent:{ws.project_id}:chain:{chain.chain_id}",
+                    attributes={"origin": "deduce", "chain_id": chain.chain_id},
+                )
+                graph.record_edge(intent.node_id, fact.node_id, ExplorationEdgeType.DERIVED_FROM)
+
+    def _workspace_roots(self, ws: WorkspaceConfig) -> tuple[Path, ...]:
+        """Return the confined roots of one workspace (code and configuration)."""
+        return normalize_roots(
+            ws.root_dir,
+            (
+                *resolve_workspace_code_roots(ws),
+                *resolve_workspace_config_roots(ws),
+            ),
+        )
+
+    def _asset_content_fingerprint(
+        self,
+        ws: WorkspaceConfig,
+        store: GraphStore,
+        asset_node_id: str,
+    ) -> tuple[str, str]:
+        """Return the canonical coordinate and content fingerprint of one asset file."""
+        node = store.get_node(asset_node_id, project_id=ws.project_id)
+        if node is None:
+            return "", ""
+        file_attr = str(node.attributes.get("file") or "")
+        if not file_attr.strip():
+            return "", ""
+        return confined_file_fingerprint(self._workspace_roots(ws), file_attr)
+
+    def _current_content_fingerprints(
+        self,
+        ws: WorkspaceConfig,
+        store: GraphStore,
+    ) -> dict[str, str]:
+        """Return the current content fingerprint of every file-backed asset.
+
+        Assets without a readable file are absent from the mapping: they are
+        compared by identity instead, so a file that disappeared changes the
+        fingerprint instead of silently keeping the previous verdict alive.
+        """
+        roots = self._workspace_roots(ws)
+        current: dict[str, str] = {}
+        for node in store.list_nodes(project_id=ws.project_id):
+            file_attr = str(node.attributes.get("file") or "")
+            if not file_attr.strip():
+                continue
+            _canonical, content_fp = confined_file_fingerprint(roots, file_attr)
+            if content_fp:
+                current[node.node_id] = content_fp
+        return current
+
+    @staticmethod
+    def _recorded_asset_fingerprints(graph: ExplorationGraph) -> dict[str, tuple[str, str]]:
+        """Return the recorded (kind, value) fingerprint of every anchored asset.
+
+        The kind matters: a content fingerprint is compared against the current
+        file content, an identity fingerprint against the asset identity. A
+        content fingerprint always wins because it detects strictly more
+        changes than an identity fingerprint does.
+        """
+        recorded: dict[str, tuple[str, str]] = {}
+        for node in graph.nodes():
+            content_fp = str(node.attributes.get("asset_content_fingerprint") or "")
+            identity_fp = str(node.attributes.get("asset_fingerprint") or "")
+            if not content_fp and not identity_fp:
+                continue
+            kind, value = ("content", content_fp) if content_fp else ("identity", identity_fp)
+            for asset_node_id in graph.anchored_assets(node.node_id):
+                existing = recorded.get(asset_node_id)
+                if existing is None or (existing[0] == "identity" and kind == "content"):
+                    recorded[asset_node_id] = (kind, value)
+        return recorded
+
+    def resume_exploration(
+        self,
+        ws: WorkspaceConfig,
+        store: GraphStore,
+        *,
+        run_id: str,
+        runs_dir: str | Path | None = None,
+    ) -> ExplorationResume:
+        """Load a previous run exploration lineage and decide what may be skipped.
+
+        Exploration state stays disposable per run by default: nothing is carried
+        over unless the operator names the run to resume. A refuted intent may
+        only be skipped when the canonical asset / file content fingerprints it
+        was based on are unchanged.
+        """
+        records = load_exploration_records(ws.root_dir, run_id, runs_dir=runs_dir)
+        graph = ExplorationGraph.from_records(records, project_id=ws.project_id)
+        graph.total_assets = len(store.list_nodes(project_id=ws.project_id))
+        self._ensure_run_goal(graph, ws)
+        if not records:
+            return ExplorationResume(run_id=run_id, graph=graph)
+
+        current_content = self._current_content_fingerprints(ws, store)
+        recorded = self._recorded_asset_fingerprints(graph)
+
+        unchanged: list[str] = []
+        changed: list[str] = []
+        for asset_node_id, (kind, value) in recorded.items():
+            if kind == "content":
+                now = current_content.get(asset_node_id, "")
+            else:
+                now = asset_fingerprint(asset_node_id)
+            if now == value:
+                unchanged.append(asset_node_id)
+            else:
+                changed.append(asset_node_id)
+        changed_set = set(changed)
+
+        reused: list[str] = []
+        invalidated: list[str] = []
+        for intent in graph.refuted_intents():
+            anchors = graph.anchored_assets(intent.node_id)
+            if not anchors or any(asset_id not in recorded for asset_id in anchors):
+                # Without a recorded fingerprint the refutation cannot be proven to
+                # still hold, so the intent has to be explored again.
+                invalidated.append(intent.node_id)
+                continue
+            touched = [a for a in anchors if a in changed_set]
+            if touched:
+                invalidated.append(intent.node_id)
+            else:
+                reused.append(intent.node_id)
+
+        return ExplorationResume(
+            run_id=run_id,
+            graph=graph,
+            reused_intent_ids=tuple(reused),
+            invalidated_intent_ids=tuple(invalidated),
+            open_hint_ids=tuple(hint.node_id for hint in graph.open_hints()),
+            unchanged_asset_ids=tuple(sorted(unchanged)),
+            changed_asset_ids=tuple(sorted(changed)),
+        )
+
+    def persist_exploration(
+        self,
+        ws: WorkspaceConfig,
+        graph: ExplorationGraph,
+        *,
+        run_id: str,
+        runs_dir: str | Path | None = None,
+    ) -> Path:
+        """Append the exploration lineage of one run to its append-only JSONL log."""
+        return append_exploration_records(
+            ws.root_dir,
+            run_id,
+            graph.to_records(),
+            runs_dir=runs_dir,
+        )
 
     def sync_and_align(
         self,
@@ -123,6 +378,7 @@ class WorkspacePipelineService:
         target_files: Sequence[str] | None = None,
         run_deterministic: bool = True,
         fast_align: bool = False,
+        exploration: ExplorationGraph | None = None,
     ) -> tuple[ConfigReconReport, list[SecurityEdge]]:
         """Run deterministic and optional ConfigReconAgent / LLMEntityAligner cross-layer alignment."""
         aligned_edges: list[SecurityEdge] = []
@@ -149,6 +405,7 @@ class WorkspacePipelineService:
             allowed_roots=config_roots,
             run_deterministic=False,
             bindings=ws.deployment_bindings,
+            exploration=exploration,
         ).recon(
             store,
             project_id=ws.project_id,
@@ -172,6 +429,7 @@ class WorkspacePipelineService:
         llm_client: LLMClient | None = None,
         target_files: Sequence[str] | None = None,
         pre_align: bool = True,
+        exploration: ExplorationGraph | None = None,
     ) -> tuple[CodeAuditReport, list[SecurityEdge]]:
         """Execute deterministic and optional CodeAuditAgent inspection on workspace code."""
         aligned_edges: list[SecurityEdge] = []
@@ -186,6 +444,7 @@ class WorkspacePipelineService:
             llm_client=llm_client,
             workspace_root=ws.root_dir,
             allowed_roots=resolve_workspace_code_roots(ws),
+            exploration=exploration,
         ).audit(store, project_id=ws.project_id, target_files=target_files)
         if report.discovered_sink_ids:
             aligned_edges = merge_unique_edges(
@@ -272,6 +531,7 @@ class WorkspacePipelineService:
         auto_close: bool = False,
         include_mitigated: bool = False,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
+        exploration: ExplorationGraph | None = None,
     ) -> CollaborationReport:
         """Run unified Stage 3+4 verification and optional closure via AsyncCollaborationCoordinator."""
         effective_run_id = current_log_context().get("run_id") or f"run-{uuid.uuid4().hex[:12]}"
@@ -291,6 +551,7 @@ class WorkspacePipelineService:
                 auto_close=auto_close,
                 closure_planner=self.planner,
                 on_progress=on_progress,
+                exploration=exploration,
             )
             report = coordinator.run_sync(
                 anchor_node_id=target_node_id,

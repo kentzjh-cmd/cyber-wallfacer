@@ -10,6 +10,7 @@ from wallfacer.agentcore import AgentBudget, AgentRunResult, LLMClient, Terminat
 from wallfacer.deduction.collaboration import AsyncCollaborationCoordinator
 from wallfacer.deduction.engine import WallbreakerDeductionEngine
 from wallfacer.graph import GraphStore
+from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import AttackChain, CollaborationBudget
 from wallfacer.sandbox import VerificationSandbox
 
@@ -37,6 +38,7 @@ class WallbreakerAgentEngine:
         min_confidence: float = 0.75,
         allowed_roots: Sequence[str | Path] | None = None,
         collaboration_budget: CollaborationBudget | None = None,
+        exploration: ExplorationGraph | None = None,
     ) -> None:
         self.llm_client = llm_client
         self.sandbox = sandbox
@@ -45,6 +47,7 @@ class WallbreakerAgentEngine:
         self.min_confidence = min_confidence
         self.allowed_roots = tuple(allowed_roots) if allowed_roots is not None else ()
         self.collaboration_budget = collaboration_budget
+        self.exploration = exploration
         self._deterministic = WallbreakerDeductionEngine(min_confidence=min_confidence)
 
     def deduce_chains(
@@ -83,10 +86,10 @@ class WallbreakerAgentEngine:
             )
             return AgentDeductionReport(chains=tuple(initial_chains), agent_runs={})
 
-        effective_collab_budget = self.collaboration_budget or CollaborationBudget(
-            max_rounds_per_gate=1,
-            max_concurrent_verifications=1,
-        )
+        # The collaboration budget is either injected by the caller or falls back to
+        # the CollaborationBudget defaults. A hard-coded 1-round / 1-concurrency clamp
+        # would silently defeat any caller-provided budget.
+        effective_collab_budget = self.collaboration_budget or CollaborationBudget()
         coordinator = AsyncCollaborationCoordinator(
             store=store,
             project_id=project_id,
@@ -99,6 +102,7 @@ class WallbreakerAgentEngine:
             min_confidence=self.min_confidence,
             deduction_engine=self._deterministic,
             auto_close=False,
+            exploration=self.exploration,
         )
         report = coordinator.run_sync(anchor_node_id=anchor_node_id)
         return AgentDeductionReport(

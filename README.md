@@ -190,14 +190,14 @@ PYTHONPATH=src python3 -m wallfacer.cli lab down   --workspace <project>
 * **Access-Control Audit (M10)**: multi-role IDOR/BOLA and auth-bypass detection with differential live probes and code-first closure.
 * **CVE Verification (M10)**: system/component CVE reachability and precondition checks, upgrade closure, and non-destructive dynamic P1–P3 runtime verification in declared sandbox containers (`wallfacer_verify_cve_runtime`).
 * **Deterministic APT Deduction Core (M11)**: `PrimitiveType` Gate Applicability Matrix (no more P1 early pruning on EDR-blind application-layer flaws), orthogonal `detection_coverage` (`alerting` / `silent`), `deduce_from_crown_jewels()` + `Assume Breach` reverse traversal, greedy cross-chain **Choke Point** ranking, and a 0-Token APT regression suite.
-* **Verifiable Receipts & Termination Semantics (M12, 2/6)**: programmatic `TerminationReason` (`completed` / `truncated_budget` / `truncated_wall_clock` / `error`), content-addressed `HttpReceipt` with deterministic verbatim quote verification, `raw_ref` preservation in `chains.json`, and `agent_engine.py` collaboration-budget passthrough.
+* **Dual-Graph Exploration Lineage (M12, 5/6)**: a pure-stdlib `ExplorationGraph` (`exploration.jsonl` + `TRACE_REF` + `audit_anchors`) persisted append-only per run, fingerprint-invalidated `--resume-run`, `Hint` handoff between the code-audit and config-recon agents, `search_worker_traces` / `get_worker_trace` over `TRACE_REF`, programmatic `TerminationReason` (`completed` / `truncated_budget` / `truncated_wall_clock` / `error`), content-addressed `HttpReceipt` with deterministic verbatim quote verification, `raw_ref` preservation in `chains.json`, and an unclamped `agent_engine.py` collaboration budget.
 
 ### Roadmap: M11–M14 (`v0.6.0` → `v0.8.0`)
 
 | Milestone | Target | Status | Theme | Key deliverables |
 | --- | --- | --- | --- | --- |
 | **M11** | `v0.6.0` | ✅ Done (5/5) | Deterministic APT deduction & choke-point convergence | Gate Applicability Matrix, orthogonal `detection_coverage`, crown-jewel reverse traversal + `Assume Breach`, greedy cross-chain Choke Point ranking, 0-Token APT eval suite |
-| **M12** | `v0.6.5` | 🔜 Next (2/6) | Dual-graph lineage, verifiable receipts, `ModelPool` | Stdlib `ExplorationGraph` (`exploration.jsonl` + `TRACE_REF`), fingerprint-keyed `--resume-run`, hint handoff, `ModelPool` cooldown & role routing |
+| **M12** | `v0.6.5` | 🔜 In Progress (5/6) | Dual-graph lineage, verifiable receipts, `ModelPool` | Stdlib `ExplorationGraph` (`exploration.jsonl` + `TRACE_REF`), fingerprint-keyed `--resume-run`, hint handoff, `ModelPool` cooldown & role routing |
 | **M13** | `v0.7.0` | 📋 Planned (0/5) | Intent-driven loop & read-only workers | `AuditIntent` / `WorkerReceipt` + leases + 0-intent completion, Trivy & Semgrep workers (argv allowlist + nonce framing, offensive binaries out of scope), internal playbooks + machine-checked skill contracts, bounded `select_many` probes, Coverage Delta stall brake |
 | **M14** | `v0.8.0` | 📋 Planned (0/4) | Advanced APT planes, MCP exposure, workbench views | Identity Pivot + local `requires_all` preconditions, CI / K8s RBAC / NetworkPolicy / IAM snapshot fixtures, MCP exposure (`Assume Breach` / Choke Points / incremental resume), SVG-Mermaid coverage & lineage panels |
 

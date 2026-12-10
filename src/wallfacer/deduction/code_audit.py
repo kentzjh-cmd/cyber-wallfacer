@@ -20,9 +20,11 @@ from wallfacer.agentcore import (
     build_code_audit_tools,
 )
 from wallfacer.agentcore import code_tools as code_tool_helpers
+from wallfacer.agentcore.confinement import confined_file_fingerprint
 from wallfacer.deduction.policies import evaluate_edr_posture, is_blocking_edr_policy
 from wallfacer.graph import GraphStore
 from wallfacer.graph.attributes import is_active_sink, is_stale_snapshot, is_suppressed
+from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import (
     ControlLayer,
     NodeType,
@@ -31,6 +33,7 @@ from wallfacer.models import (
     VulnType,
     WorkspaceConfig,
 )
+from wallfacer.paths import asset_fingerprint
 
 AUDIT_TARGET_KINDS: tuple[str, ...] = ("changed_file", "endpoint", "sink", "high_risk_dir")
 """Entry kinds that may open an LLM audit batch, in documentation order."""
@@ -156,6 +159,7 @@ class CodeAuditAgent:
         allowed_roots: Sequence[str | Path] | None = None,
         batch_size: int = 3,
         max_batches: int = 8,
+        exploration: ExplorationGraph | None = None,
     ) -> None:
         self.llm_client = llm_client
         self.workspace_root = Path(workspace_root)
@@ -163,6 +167,7 @@ class CodeAuditAgent:
         self.allowed_roots = tuple(allowed_roots) if allowed_roots is not None else ()
         self.batch_size = max(1, batch_size)
         self.max_batches = max(1, max_batches)
+        self.exploration = exploration
 
     def audit(
         self,
@@ -200,6 +205,38 @@ class CodeAuditAgent:
             key=lambda item: (-int(item["risk_score"]), str(item["node_id"])),
         )
         audited_endpoints = tuple(str(item["node_id"]) for item in scored_eps)
+
+        exploration = self.exploration
+        inherited_hints: list[dict[str, Any]] = []
+        if exploration is not None:
+            exploration.record_goal(
+                f"audit prioritized code targets of {project_id}",
+                node_id=f"goal:{project_id}:code-audit",
+            )
+            inherited_hints = [
+                {
+                    "node_id": hint.node_id,
+                    "title": hint.title,
+                    "summary": hint.summary,
+                    "attributes": dict(hint.attributes),
+                }
+                for hint in exploration.open_hints()
+            ]
+            for item in scored_eps:
+                for hint_text in item.get("audit_hints") or []:
+                    hint_id = f"hint:{project_id}:code-audit:{item['node_id']}:{hint_text}"
+                    if exploration.get_node(hint_id) is not None:
+                        continue
+                    node = exploration.record_hint(
+                        f"{hint_text} on endpoint {item['node_id']}",
+                        node_id=hint_id,
+                        attributes={
+                            "origin": "code-audit",
+                            "endpoint_node_id": str(item["node_id"]),
+                            "audit_hint": str(hint_text),
+                        },
+                    )
+                    exploration.record_anchor(node.node_id, str(item["node_id"]))
 
         before_sink_ids = {n.node_id for n in nodes if n.node_type == NodeType.CODE_SINK}
         existing_sinks_summary = [
@@ -247,6 +284,7 @@ class CodeAuditAgent:
                 redactor=redactor,
                 allowed_roots=self.allowed_roots,
                 session=session,
+                exploration=exploration,
             )
 
             batches: list[list[dict[str, Any]]] = [
@@ -276,6 +314,7 @@ class CodeAuditAgent:
                         item for item in batch_targets if item["kind"] == "endpoint"
                     ],
                     "existing_sinks": existing_sinks_summary,
+                    "inherited_hints": inherited_hints,
                 }
                 user_prompt = (
                     "Audit this prioritized batch of targets in the project workspace. "
@@ -287,7 +326,9 @@ class CodeAuditAgent:
                     + json.dumps(redactor.redact_mapping(context_payload), ensure_ascii=False)
                 )
                 try:
-                    agent_runs[batch_key] = harness.run(_CODE_AUDIT_SYSTEM_PROMPT, user_prompt)
+                    run_res = harness.run(_CODE_AUDIT_SYSTEM_PROMPT, user_prompt)
+                    agent_runs[batch_key] = run_res
+                    self._record_batch_exploration(exploration, batch_key, run_res)
                 except AgentGuardrailError as exc:
                     batch_errors[batch_key] = redactor.redact_text(str(exc))
 
@@ -295,6 +336,8 @@ class CodeAuditAgent:
         final_sinks = [n for n in final_nodes if n.node_type == NodeType.CODE_SINK]
         after_sink_ids = {n.node_id for n in final_sinks}
         discovered_sink_ids = tuple(sorted(after_sink_ids - before_sink_ids))
+        if exploration is not None:
+            self._record_sink_facts(exploration, store, project_id, discovered_sink_ids)
         suppressed_sink_count = sum(1 for n in final_sinks if is_suppressed(n))
         stale_sink_count = sum(1 for n in final_sinks if is_stale_snapshot(n))
         active_sink_count = sum(1 for n in final_sinks if is_active_sink(n))
@@ -326,6 +369,76 @@ class CodeAuditAgent:
             llm_skipped=llm_skipped,
             skip_reason=skip_reason,
         )
+
+    def _record_batch_exploration(
+        self,
+        exploration: ExplorationGraph | None,
+        batch_key: str,
+        run_res: AgentRunResult,
+    ) -> None:
+        """Record one audit batch as an exploration intent owning its worker traces."""
+        if exploration is None:
+            return
+        intent_id = f"intent:agent:{batch_key}"
+        if exploration.get_node(intent_id) is None:
+            exploration.record_intent(
+                f"audit batch {batch_key}",
+                node_id=intent_id,
+                summary=run_res.final_answer[:400],
+                attributes={"run_key": batch_key, "kind": "code_audit_batch"},
+            )
+        for record in run_res.audit_log:
+            exploration.record_trace(
+                intent_id,
+                f"{batch_key}:step-{record.step}",
+                summary=f"{record.tool_name} on {batch_key}",
+                tool_name=record.tool_name,
+                detail=f"{record.args_summary} -> {record.result_summary}",
+            )
+
+    def _record_sink_facts(
+        self,
+        exploration: ExplorationGraph,
+        store: GraphStore,
+        project_id: str,
+        sink_ids: Sequence[str],
+    ) -> None:
+        """Record every newly confirmed sink as a fact anchored to its asset node."""
+        for sink_id in sink_ids:
+            sink_node = store.get_node(sink_id, project_id=project_id)
+            if sink_node is None:
+                continue
+            fact_id = f"fact:{project_id}:code-audit:{sink_id}"
+            if exploration.get_node(fact_id) is not None:
+                continue
+            file_attr = str(sink_node.attributes.get("file") or "")
+            canonical_file, content_fp = self._asset_fingerprint(file_attr)
+            fact = exploration.record_fact(
+                f"audit confirmed sink {sink_id}",
+                node_id=fact_id,
+                attributes={
+                    "origin": "code-audit",
+                    "sink_node_id": sink_id,
+                    "vuln_type": str(sink_node.attributes.get("vuln_type") or ""),
+                    "file": file_attr,
+                    "line": int(sink_node.attributes.get("line") or 1),
+                    "asset_file": canonical_file,
+                    "asset_content_fingerprint": content_fp,
+                    "asset_fingerprint": asset_fingerprint(sink_id),
+                },
+            )
+            exploration.record_anchor(fact.node_id, sink_id)
+
+    def _asset_fingerprint(self, file_attr: str) -> tuple[str, str]:
+        """Return the canonical coordinate and content fingerprint of one workspace file.
+
+        Both values are empty when the file is not reachable inside the allowed
+        roots, so that an unreadable asset is never mistaken for an unchanged one.
+        """
+        if not file_attr.strip():
+            return "", ""
+        roots = code_tool_helpers.normalize_roots(self.workspace_root, self.allowed_roots)
+        return confined_file_fingerprint(roots, file_attr)
 
     def _build_audit_targets(
         self,

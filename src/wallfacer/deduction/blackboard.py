@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import (
@@ -13,8 +14,10 @@ from wallfacer.agentcore import (
     ToolInputError,
     enforce_verdict_evidence,
 )
+from wallfacer.agentcore.confinement import confined_file_fingerprint, normalize_roots
 from wallfacer.deduction.context_compiler import VerificationContextCompiler
 from wallfacer.graph import GraphStore
+from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -24,6 +27,8 @@ from wallfacer.models import (
     Evidence,
     ExecutionObservation,
     ExploitHypothesis,
+    ExplorationEdgeType,
+    ExplorationStatus,
     GateVerdict,
     KillChainStage,
     ObservationOutcome,
@@ -36,6 +41,7 @@ from wallfacer.models import (
     VerificationTaskStatus,
 )
 from wallfacer.observability import get_logger
+from wallfacer.paths import asset_fingerprint
 
 _logger = get_logger(__name__)
 
@@ -131,6 +137,9 @@ class CollaborationBlackboard:
         max_expanded_anchors: int = 8,
         context_compiler: VerificationContextCompiler | None = None,
         include_mitigated: bool = False,
+        exploration: ExplorationGraph | None = None,
+        workspace_root: str | Path = ".",
+        allowed_roots: Sequence[str | Path] | None = None,
     ) -> None:
         self._store = store
         self._project_id = project_id
@@ -140,6 +149,8 @@ class CollaborationBlackboard:
             context_compiler if context_compiler is not None else VerificationContextCompiler()
         )
         self._include_mitigated = include_mitigated
+        self._exploration = exploration
+        self._roots = normalize_roots(workspace_root, allowed_roots)
         self._lock = threading.RLock()
         self.chains: dict[str, AttackChain] = {}
         self.tasks: dict[str, VerificationTask] = {}
@@ -171,6 +182,216 @@ class CollaborationBlackboard:
     @property
     def budget(self) -> CollaborationBudget:
         return self._budget
+
+    @property
+    def exploration(self) -> ExplorationGraph | None:
+        """Return the run-scoped exploration lineage graph shared by both agents."""
+        return self._exploration
+
+    # ------------------------------------------------------------------
+    # Dual-graph exploration lineage
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _intent_node_id(task_id: str) -> str:
+        """Return the exploration node id of the intent carried by one task."""
+        return f"intent:{task_id}"
+
+    @staticmethod
+    def _agent_intent_node_id(run_key: str) -> str:
+        """Return the exploration node id of the intent carried by one agent run."""
+        return f"intent:agent:{run_key}"
+
+    def record_exploration_intent(self, task: VerificationTask) -> str | None:
+        """Register one verification task as an exploration intent.
+
+        The intent is anchored to the asset behind the gate and carries the
+        fingerprint of that asset, so a later resume can tell whether the
+        refutation still holds or the underlying asset changed.
+        """
+        graph = self._exploration
+        if graph is None:
+            return None
+        intent_id = self._intent_node_id(task.task_id)
+        if graph.get_node(intent_id) is not None:
+            return intent_id
+        asset_node_id = self._gate_asset_node_id(task.chain_id, task.gate_id)
+        attributes: dict[str, Any] = {
+            "task_id": task.task_id,
+            "chain_id": task.chain_id,
+            "gate_id": task.gate_id,
+            "stage": task.stage.value,
+            "kind": task.kind.value,
+            "priority": task.priority,
+            "round_index": task.round_index,
+        }
+        if asset_node_id:
+            attributes["asset_fingerprint"] = asset_fingerprint(asset_node_id)
+            canonical_file, content_fp = self._asset_content_fingerprint(asset_node_id)
+            if content_fp:
+                attributes["asset_file"] = canonical_file
+                attributes["asset_content_fingerprint"] = content_fp
+        graph.record_intent(
+            f"verify gate {task.gate_id} of chain {task.chain_id}",
+            node_id=intent_id,
+            summary=task.rationale,
+            attributes=attributes,
+        )
+        if asset_node_id:
+            graph.record_anchor(intent_id, asset_node_id)
+        return intent_id
+
+    def _asset_content_fingerprint(self, asset_node_id: str) -> tuple[str, str]:
+        """Return the canonical coordinate and content fingerprint of one asset file."""
+        node = self._store.get_node(asset_node_id, project_id=self._project_id)
+        if node is None:
+            return "", ""
+        file_attr = str(node.attributes.get("file") or "")
+        if not file_attr.strip():
+            return "", ""
+        return confined_file_fingerprint(self._roots, file_attr)
+
+    def record_exploration_agent_intent(self, run_key: str, *, title: str = "") -> str | None:
+        """Register one agent run as an exploration intent that owns worker traces."""
+        graph = self._exploration
+        if graph is None:
+            return None
+        intent_id = self._agent_intent_node_id(run_key)
+        if graph.get_node(intent_id) is not None:
+            return intent_id
+        graph.record_intent(
+            title or f"agent run {run_key}",
+            node_id=intent_id,
+            attributes={"run_key": str(run_key), "kind": "agent_run"},
+        )
+        return intent_id
+
+    def record_exploration_trace(
+        self,
+        intent_id: str,
+        step_id: str,
+        *,
+        summary: str,
+        tool_name: str = "",
+        detail: str = "",
+    ) -> str | None:
+        """Record one worker trace step under the given exploration intent."""
+        graph = self._exploration
+        if graph is None or not intent_id:
+            return None
+        trace = graph.record_trace(
+            intent_id,
+            step_id,
+            summary=summary,
+            tool_name=tool_name,
+            detail=detail,
+        )
+        return trace.node_id
+
+    def record_exploration_fact(
+        self,
+        task: VerificationTask | None,
+        obs: ExecutionObservation,
+        *,
+        asset_node_id: str = "",
+    ) -> str | None:
+        """Record one sandbox observation as a fact derived from its intent."""
+        graph = self._exploration
+        if graph is None:
+            return None
+        intent_id = ""
+        if task is not None:
+            intent_id = self.record_exploration_intent(task) or ""
+        fact_id = f"fact:{obs.task_id}"
+        if graph.get_node(fact_id) is not None:
+            return fact_id
+        fact = graph.record_fact(
+            f"sandbox observation {obs.outcome.value} for gate {obs.gate_id}",
+            node_id=fact_id,
+            summary=obs.error_message or "",
+            attributes={
+                "task_id": obs.task_id,
+                "chain_id": obs.chain_id,
+                "gate_id": obs.gate_id,
+                "outcome": obs.outcome.value,
+                "intent_id": intent_id,
+            },
+            evidence=tuple(obs.evidences),
+        )
+        if intent_id:
+            graph.record_edge(intent_id, fact.node_id, ExplorationEdgeType.DERIVED_FROM)
+        if asset_node_id:
+            graph.record_anchor(fact.node_id, asset_node_id)
+        if obs.outcome == ObservationOutcome.BLOCKED and intent_id:
+            graph.record_edge(fact.node_id, intent_id, ExplorationEdgeType.INVALIDATES)
+        return fact.node_id
+
+    def record_exploration_finding(
+        self,
+        chain_id: str,
+        gate: ControlGate,
+        *,
+        fact_id: str = "",
+    ) -> str | None:
+        """Record one evidence-backed gate verdict as a finding."""
+        graph = self._exploration
+        if graph is None:
+            return None
+        finding_id = f"finding:{chain_id}:{gate.gate_id}"
+        if graph.get_node(finding_id) is not None:
+            return finding_id
+        finding = graph.record_finding(
+            f"gate {gate.gate_id} verdict {gate.verdict.value}",
+            node_id=finding_id,
+            summary=gate.description,
+            attributes={
+                "chain_id": chain_id,
+                "gate_id": gate.gate_id,
+                "verdict": gate.verdict.value,
+                "stage": gate.stage.value,
+                "verification_level": gate.verification_level.value,
+                "fact_id": fact_id,
+            },
+            evidence=tuple(gate.evidences),
+        )
+        if fact_id:
+            graph.record_edge(fact_id, finding.node_id, ExplorationEdgeType.PROVES)
+        if gate.node_id:
+            graph.record_anchor(finding.node_id, gate.node_id)
+        return finding.node_id
+
+    def _gate_asset_node_id(self, chain_id: str, gate_id: str) -> str:
+        """Return the asset node id backing one gate of one chain."""
+        chain = self.chains.get(chain_id)
+        if chain is None:
+            return ""
+        for gate in chain.gates:
+            if gate.gate_id == gate_id and gate.node_id:
+                return gate.node_id
+        return chain.target_node_id
+
+    def _latest_task_for_gate(self, chain_id: str, gate_id: str) -> VerificationTask | None:
+        """Return the most recently enqueued task for one gate."""
+        candidates = [
+            t for t in self.tasks.values() if t.chain_id == chain_id and t.gate_id == gate_id
+        ]
+        if not candidates:
+            return None
+        return max(candidates, key=lambda t: self._task_order.get(t.task_id, 0))
+
+    def exploration_hints(self) -> tuple[dict[str, Any], ...]:
+        """Return the open hints other workers left in the shared exploration graph."""
+        graph = self._exploration
+        if graph is None:
+            return ()
+        return tuple(
+            {
+                "node_id": hint.node_id,
+                "title": hint.title,
+                "summary": hint.summary,
+                "attributes": dict(hint.attributes),
+            }
+            for hint in graph.open_hints()
+        )
 
     def register_chain(self, chain: AttackChain) -> AttackChain:
         """Register or replace an AttackChain tracked on the blackboard."""
@@ -334,6 +555,7 @@ class CollaborationBlackboard:
             self._task_order[task_id] = self._seq
             self._task_cancel_events[task_id] = threading.Event()
             self.rounds_by_gate[gate_key] = next_round
+            self.record_exploration_intent(task)
             return task
 
     def _redact_hypothesis(self, hyp: ExploitHypothesis | None) -> ExploitHypothesis | None:
@@ -486,6 +708,11 @@ class CollaborationBlackboard:
                     else VerificationTaskStatus.COMPLETED
                 )
             self.observations.append(obs)
+            self.record_exploration_fact(
+                task,
+                obs,
+                asset_node_id=self._gate_asset_node_id(obs.chain_id, obs.gate_id),
+            )
             if task is None or task.kind != VerificationTaskKind.CLOSURE_REGRESSION:
                 gate_key = (obs.chain_id, obs.gate_id)
                 self._obs_by_gate.setdefault(gate_key, []).append(obs)
@@ -649,6 +876,13 @@ class CollaborationBlackboard:
                     reason=f"Chain blocked at stage '{stage_label}' (priority {broken_pri})",
                     min_priority=broken_pri,
                 )
+            self.record_exploration_finding(chain_id, incoming_gate)
+            if incoming_gate.verdict == GateVerdict.BLOCKED:
+                blocked_task = self._latest_task_for_gate(chain_id, incoming_gate.gate_id)
+                if blocked_task is not None:
+                    intent_id = self._intent_node_id(blocked_task.task_id)
+                    if self._exploration is not None:
+                        self._exploration.set_status(intent_id, ExplorationStatus.REFUTED)
             return _clone_chain(chain), auto_cancelled
 
     def set_chain_remediations(

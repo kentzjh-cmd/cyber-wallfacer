@@ -11,7 +11,7 @@ from typing import Any
 
 from wallfacer.agentcore import AgentGuardrailError, ToolInputError
 from wallfacer.models import Evidence
-from wallfacer.paths import canonical_path, files_match, normalize_rel_path
+from wallfacer.paths import canonical_path, content_fingerprint, files_match, normalize_rel_path
 
 _SKIP_DIRS = frozenset(
     {".git", "__pycache__", ".venv", "venv", "node_modules", ".mypy_cache", ".ruff_cache"}
@@ -262,6 +262,32 @@ def resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[
     return primary_candidate, primary_root
 
 
+def confined_file_fingerprint(
+    roots: Sequence[Path],
+    raw_path: str | None,
+) -> tuple[str, str]:
+    """Return the canonical coordinate and content fingerprint of one confined file.
+
+    Both values are empty when the file cannot be resolved inside the roots;
+    callers then fall back to the asset identity fingerprint instead of
+    pretending that an unreadable file is unchanged.
+    """
+    if raw_path is None or not str(raw_path).strip():
+        return "", ""
+    try:
+        candidate, matched_root = resolve_confined_path(roots, raw_path)
+    except AgentGuardrailError:
+        return "", ""
+    if not candidate.is_file():
+        return "", ""
+    try:
+        payload = candidate.read_bytes()
+    except OSError:
+        return "", ""
+    canonical = display_path(candidate, matched_root)
+    return canonical, content_fingerprint(canonical, payload)
+
+
 def _normalize_extensions(raw_exts: Any) -> set[str] | None:
     if not raw_exts:
         return None
@@ -461,6 +487,7 @@ __all__ = [
     "_paths_match",
     "_read_confined_text",
     "_resolve_confined_path",
+    "confined_file_fingerprint",
     "display_path",
     "iter_confined_files",
     "normalize_roots",
