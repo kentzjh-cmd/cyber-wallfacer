@@ -21,6 +21,7 @@ from wallfacer.deduction.policies import (
 from wallfacer.graph import GraphStore
 from wallfacer.graph.attributes import is_active_sink
 from wallfacer.models import (
+    AnchorMode,
     AttackChain,
     ControlGate,
     ControlLayer,
@@ -37,6 +38,43 @@ from wallfacer.models import (
     SecurityNode,
     VerificationLevel,
 )
+
+_NON_LATERAL_RELATIONS: frozenset[str] = frozenset(
+    {
+        RelationType.MONITORED_BY.value,
+        RelationType.DETECTED_BY.value,
+        RelationType.HAS_BASELINE.value,
+        RelationType.PROTECTED_BY.value,
+        RelationType.HAS_RULE.value,
+        RelationType.GUARDED_BY_AUTH.value,
+    }
+)
+
+
+def _infer_anchor_mode(anchor: SecurityNode) -> AnchorMode:
+    if anchor.node_type in (NodeType.HOST, NodeType.CONTAINER):
+        return AnchorMode.WORKLOAD
+    if anchor.node_type == NodeType.IAM_ROLE:
+        return AnchorMode.IDENTITY
+    if anchor.node_type == NodeType.CROWN_JEWEL:
+        return AnchorMode.CROWN_JEWEL
+    return AnchorMode.CODE_SINK
+
+
+def _infer_path_primitive(
+    path_nodes: Sequence[SecurityNode],
+    fallback_anchor: SecurityNode,
+) -> PrimitiveType:
+    for node in path_nodes:
+        if node.node_type == NodeType.CODE_SINK:
+            return infer_anchor_primitive(node)
+    if any(node.node_type == NodeType.IAM_ROLE for node in path_nodes):
+        return PrimitiveType.IDENTITY_ABUSE
+    if any(node.node_type == NodeType.VULNERABILITY for node in path_nodes):
+        return PrimitiveType.SUPPLY_CHAIN
+    if fallback_anchor.node_type == NodeType.CROWN_JEWEL:
+        return PrimitiveType.DATA_QUERY
+    return infer_anchor_primitive(fallback_anchor)
 
 
 def _edge_rel_name(rel: RelationType | str) -> str:
@@ -122,6 +160,8 @@ class WallbreakerDeductionEngine:
         store: GraphStore,
         anchor_node_id: str,
         project_id: str = "default",
+        *,
+        anchor_mode: AnchorMode | None = None,
     ) -> list[AttackChain]:
         """Trace and prioritize chains from ``anchor_node_id`` evaluating P1->P2->P3 gates."""
         anchor = store.get_node(anchor_node_id, project_id=project_id)
@@ -131,67 +171,40 @@ class WallbreakerDeductionEngine:
             # Dismissed or stale findings must not enter the kill chain.
             return []
 
+        resolved_mode = anchor_mode or _infer_anchor_mode(anchor)
+        if resolved_mode == AnchorMode.CROWN_JEWEL and anchor.node_type == NodeType.CROWN_JEWEL:
+            return self._deduce_single_crown_jewel(store, anchor, project_id)
+
         blast_nodes = self._collect_blast_radius(store, anchor_node_id, project_id)
-        impact_level, crown_jewels = _assess_impact(blast_nodes)
+        eval_nodes = (
+            blast_nodes
+            if anchor.node_type == NodeType.CODE_SINK
+            else self._dedupe_nodes([anchor, *blast_nodes])
+        )
+        impact_level, crown_jewels = _assess_impact(eval_nodes)
         iam_roles = sorted(
-            n.node_id for n in blast_nodes if n.node_type == NodeType.IAM_ROLE
+            n.node_id for n in eval_nodes if n.node_type == NodeType.IAM_ROLE
         )
         cloud_resources = sorted(
-            n.node_id for n in blast_nodes if n.node_type == NodeType.CLOUD_RESOURCE
+            n.node_id for n in eval_nodes if n.node_type == NodeType.CLOUD_RESOURCE
         )
 
         # P1-A: Lateral movement & objective impact (never marks missing crown jewel as BLOCKED)
-        lateral_gate: ControlGate | None = None
-        if crown_jewels:
-            lateral_gate = ControlGate(
-                gate_id="gate-p1-lateral",
-                layer=ControlLayer.IDENTITY,
-                stage=KillChainStage.LATERAL_MOVEMENT,
-                node_id=crown_jewels[0],
-                description=f"Lateral blast radius reaches crown jewels {crown_jewels}",
-                verdict=GateVerdict.BYPASSED,
-                evidences=[
-                    Evidence(
-                        source="graph-p1-blast-radius",
-                        location=f"project:{project_id}/anchor:{anchor_node_id}",
-                        summary=(
-                            f"impact={impact_level.value}, crown_jewels={crown_jewels}, "
-                            f"iam_roles={iam_roles}"
-                        ),
-                    )
-                ],
-            )
-            enforce_verdict_evidence(lateral_gate)
-        elif impact_level == ImpactLevel.HIGH:
-            lateral_gate = ControlGate(
-                gate_id="gate-p1-lateral",
-                layer=ControlLayer.IDENTITY,
-                stage=KillChainStage.LATERAL_MOVEMENT,
-                node_id=cloud_resources[0] if cloud_resources else (iam_roles[0] if iam_roles else None),
-                description=(
-                    "Lateral blast radius reaches high-impact cloud resources or privileged IAM roles "
-                    f"(cloud_resources={cloud_resources}, iam_roles={iam_roles})"
-                ),
-                verdict=GateVerdict.BYPASSED,
-                evidences=[
-                    Evidence(
-                        source="graph-p1-blast-radius",
-                        location=f"project:{project_id}/anchor:{anchor_node_id}",
-                        summary=(
-                            f"impact={impact_level.value}, cloud_resources={cloud_resources}, "
-                            f"iam_roles={iam_roles}"
-                        ),
-                    )
-                ],
-            )
-            enforce_verdict_evidence(lateral_gate)
+        lateral_gate = self._build_lateral_gate(
+            project_id=project_id,
+            anchor_node_id=anchor_node_id,
+            impact_level=impact_level,
+            crown_jewels=crown_jewels,
+            cloud_resources=cloud_resources,
+            iam_roles=iam_roles,
+        )
 
         # P1-B: EDR silent/evasion status (checked against control-plane applicability matrix)
         primitive = infer_anchor_primitive(anchor)
         edr_gate = self._evaluate_edr_gate(
             store,
             anchor_node_id,
-            blast_nodes,
+            eval_nodes,
             project_id,
             primitive=primitive,
         )
@@ -213,13 +226,14 @@ class WallbreakerDeductionEngine:
                 blast_radius_node_ids=[n.node_id for n in blast_nodes],
                 crown_jewel_ids=[],
                 impact_level=impact_level,
+                anchor_mode=resolved_mode,
             )
             pruned.refresh_status()
             store.save_chain(pruned)
             return [pruned]
 
         # P2: Persistence & Privilege Escalation
-        p2_gates = self._evaluate_p2_gates(blast_nodes, project_id, anchor_node_id)
+        p2_gates = self._evaluate_p2_gates(eval_nodes, project_id, anchor_node_id)
         for gate in p2_gates:
             enforce_verdict_evidence(gate)
 
@@ -264,12 +278,398 @@ class WallbreakerDeductionEngine:
                 blast_radius_node_ids=[n.node_id for n in blast_nodes],
                 crown_jewel_ids=list(crown_jewels),
                 impact_level=impact_level,
+                anchor_mode=resolved_mode,
             )
             chain.refresh_status()
             store.save_chain(chain)
             chains.append(chain)
 
         return chains
+
+    def deduce_from_crown_jewels(
+        self,
+        store: GraphStore,
+        project_id: str = "default",
+        *,
+        crown_jewel_ids: Sequence[str] = (),
+    ) -> list[AttackChain]:
+        """Reverse-enumerate all reachable paths ending at Crown Jewels (including sinkless config/IAM paths)."""
+        declared_ids = set(crown_jewel_ids)
+        targets_by_id: dict[str, SecurityNode] = {}
+        for node in store.list_nodes(project_id=project_id):
+            if node.node_type == NodeType.CROWN_JEWEL or node.node_id in declared_ids:
+                targets_by_id[node.node_id] = node
+        all_chains: list[AttackChain] = []
+        for nid in sorted(targets_by_id):
+            all_chains.extend(self._deduce_single_crown_jewel(store, targets_by_id[nid], project_id))
+        return all_chains
+
+    def assume_breach(
+        self,
+        store: GraphStore,
+        breached_node_id: str,
+        project_id: str = "default",
+    ) -> list[AttackChain]:
+        """Deduce post-compromise forward impact and P1/P2 controls assuming ``breached_node_id`` is compromised."""
+        anchor = store.get_node(breached_node_id, project_id=project_id)
+        if anchor is None:
+            return []
+
+        blast_nodes = self._collect_blast_radius(store, breached_node_id, project_id)
+        forward_paths = self._find_forward_paths(store, breached_node_id, project_id)
+        if not forward_paths:
+            forward_paths = [[breached_node_id]]
+
+        primitive = infer_anchor_primitive(anchor)
+        chains: list[AttackChain] = []
+        for idx, path in enumerate(forward_paths, start=1):
+            path_nodes = self._resolve_nodes(store, path, project_id)
+            control_nodes = self._collect_path_control_nodes(store, path_nodes, project_id)
+            impact_level, crown_jewels = _assess_impact(path_nodes)
+            iam_roles = sorted(
+                n.node_id for n in path_nodes if n.node_type == NodeType.IAM_ROLE
+            )
+            cloud_resources = sorted(
+                n.node_id for n in path_nodes if n.node_type == NodeType.CLOUD_RESOURCE
+            )
+
+            lateral_gate = self._build_lateral_gate(
+                project_id=project_id,
+                anchor_node_id=breached_node_id,
+                impact_level=impact_level,
+                crown_jewels=crown_jewels,
+                cloud_resources=cloud_resources,
+                iam_roles=iam_roles,
+            )
+            edr_gate = self._evaluate_edr_gate(
+                store,
+                breached_node_id,
+                control_nodes,
+                project_id,
+                primitive=primitive,
+            )
+            enforce_verdict_evidence(edr_gate)
+
+            p2_gates = self._evaluate_non_sink_p2_gates(
+                control_nodes, path_nodes, project_id, breached_node_id
+            )
+            for gate in p2_gates:
+                enforce_verdict_evidence(gate)
+
+            assumed_gate = ControlGate(
+                gate_id="gate-p3-assumed-breach",
+                layer=anchor.layer,
+                stage=KillChainStage.INITIAL_ACCESS,
+                node_id=breached_node_id,
+                description=(
+                    f"Initial compromise assumed at {breached_node_id} "
+                    f"({anchor.node_type.value})"
+                ),
+                verdict=GateVerdict.BYPASSED,
+                evidences=[
+                    Evidence(
+                        source="assume-breach",
+                        location=f"project:{project_id}/{breached_node_id}",
+                        summary=(
+                            f"Assume Breach starting point: node={breached_node_id}, "
+                            f"type={anchor.node_type.value}, primitive={primitive.value}"
+                        ),
+                    )
+                ],
+            )
+            enforce_verdict_evidence(assumed_gate)
+
+            p1_gates = ([lateral_gate] if lateral_gate is not None else []) + [edr_gate]
+            chain = AttackChain(
+                chain_id=f"{project_id}:assume-breach:{breached_node_id}:{idx}",
+                target_node_id=path[-1],
+                anchor_node_id=breached_node_id,
+                path_node_ids=path,
+                gates=[*p1_gates, *p2_gates, assumed_gate],
+                project_id=project_id,
+                blast_radius_node_ids=[n.node_id for n in blast_nodes],
+                crown_jewel_ids=list(crown_jewels),
+                impact_level=impact_level,
+                anchor_mode=AnchorMode.ASSUME_BREACH,
+            )
+            chain.refresh_status()
+            store.save_chain(chain)
+            chains.append(chain)
+
+        return chains
+
+    def _deduce_single_crown_jewel(
+        self,
+        store: GraphStore,
+        crown_jewel: SecurityNode,
+        project_id: str,
+    ) -> list[AttackChain]:
+        backward_paths = store.find_backward_paths(
+            crown_jewel.node_id,
+            project_id=project_id,
+            min_confidence=self.min_confidence,
+        )
+        if not backward_paths:
+            return []
+
+        chains: list[AttackChain] = []
+        for idx, path in enumerate(backward_paths, start=1):
+            chain_id = f"{project_id}:cj:{crown_jewel.node_id}:{idx}"
+            path_nodes = self._resolve_nodes(store, path, project_id)
+            control_nodes = self._collect_path_control_nodes(store, path_nodes, project_id)
+            primitive = _infer_path_primitive(path_nodes, crown_jewel)
+            iam_roles = sorted(
+                n.node_id for n in path_nodes if n.node_type == NodeType.IAM_ROLE
+            )
+            cloud_resources = sorted(
+                n.node_id for n in path_nodes if n.node_type == NodeType.CLOUD_RESOURCE
+            )
+
+            lateral_gate = self._build_lateral_gate(
+                project_id=project_id,
+                anchor_node_id=crown_jewel.node_id,
+                impact_level=ImpactLevel.CRITICAL,
+                crown_jewels=[crown_jewel.node_id],
+                cloud_resources=cloud_resources,
+                iam_roles=iam_roles,
+            )
+            edr_gate = self._evaluate_edr_gate(
+                store,
+                crown_jewel.node_id,
+                control_nodes,
+                project_id,
+                primitive=primitive,
+            )
+            enforce_verdict_evidence(edr_gate)
+
+            p2_gates = self._evaluate_non_sink_p2_gates(
+                control_nodes, path_nodes, project_id, crown_jewel.node_id
+            )
+            for gate in p2_gates:
+                enforce_verdict_evidence(gate)
+
+            p3_gates, hypothesis = self._evaluate_p3_gates(
+                store=store,
+                path=path,
+                anchor=crown_jewel,
+                project_id=project_id,
+                chain_id=chain_id,
+                primitive=primitive,
+            )
+            for gate in p3_gates:
+                enforce_verdict_evidence(gate)
+
+            p1_gates = ([lateral_gate] if lateral_gate is not None else []) + [edr_gate]
+            chain = AttackChain(
+                chain_id=chain_id,
+                target_node_id=crown_jewel.node_id,
+                anchor_node_id=crown_jewel.node_id,
+                path_node_ids=path,
+                gates=[*p1_gates, *p2_gates, *p3_gates],
+                project_id=project_id,
+                exploit_hypothesis=hypothesis,
+                blast_radius_node_ids=[n.node_id for n in path_nodes],
+                crown_jewel_ids=[crown_jewel.node_id],
+                impact_level=ImpactLevel.CRITICAL,
+                anchor_mode=AnchorMode.CROWN_JEWEL,
+            )
+            chain.refresh_status()
+            store.save_chain(chain)
+            chains.append(chain)
+
+        return chains
+
+    @staticmethod
+    def _dedupe_nodes(nodes: Sequence[SecurityNode]) -> list[SecurityNode]:
+        by_id: dict[str, SecurityNode] = {}
+        for node in nodes:
+            by_id.setdefault(node.node_id, node)
+        return sorted(by_id.values(), key=lambda n: n.node_id)
+
+    @staticmethod
+    def _resolve_nodes(
+        store: GraphStore,
+        node_ids: Sequence[str],
+        project_id: str,
+    ) -> list[SecurityNode]:
+        resolved: list[SecurityNode] = []
+        for nid in node_ids:
+            node = store.get_node(nid, project_id=project_id)
+            if node is not None:
+                resolved.append(node)
+        return resolved
+
+    def _collect_path_control_nodes(
+        self,
+        store: GraphStore,
+        path_nodes: Sequence[SecurityNode],
+        project_id: str,
+    ) -> list[SecurityNode]:
+        merged: dict[str, SecurityNode] = {n.node_id: n for n in path_nodes}
+        for node in path_nodes:
+            for edge in store.outgoing(node.node_id, project_id=project_id):
+                if edge.confidence < self.min_confidence:
+                    continue
+                if _edge_rel_name(edge.relation) in (
+                    RelationType.MONITORED_BY.value,
+                    RelationType.HAS_BASELINE.value,
+                    RelationType.DEPLOYED_ON.value,
+                ):
+                    target = store.get_node(edge.target_id, project_id=project_id)
+                    if target is not None:
+                        merged.setdefault(target.node_id, target)
+        return sorted(merged.values(), key=lambda n: n.node_id)
+
+    def _find_forward_paths(
+        self,
+        store: GraphStore,
+        start_id: str,
+        project_id: str,
+        *,
+        max_depth: int = 8,
+    ) -> list[list[str]]:
+        results: list[list[str]] = []
+
+        def _dfs(current_id: str, path: list[str], depth: int) -> None:
+            out_edges = [
+                edge
+                for edge in store.outgoing(current_id, project_id=project_id)
+                if edge.confidence >= self.min_confidence
+                and edge.target_id not in path
+                and _edge_rel_name(edge.relation) not in _NON_LATERAL_RELATIONS
+            ]
+            out_edges.sort(key=lambda e: (e.target_id, _edge_rel_name(e.relation)))
+            if not out_edges or depth >= max_depth:
+                if len(path) > 1:
+                    results.append(list(path))
+                return
+            for edge in out_edges:
+                _dfs(edge.target_id, [*path, edge.target_id], depth + 1)
+
+        _dfs(start_id, [start_id], 0)
+        return results
+
+    @staticmethod
+    def _build_lateral_gate(
+        *,
+        project_id: str,
+        anchor_node_id: str,
+        impact_level: ImpactLevel,
+        crown_jewels: list[str],
+        cloud_resources: list[str],
+        iam_roles: list[str],
+    ) -> ControlGate | None:
+        if crown_jewels:
+            gate = ControlGate(
+                gate_id="gate-p1-lateral",
+                layer=ControlLayer.IDENTITY,
+                stage=KillChainStage.LATERAL_MOVEMENT,
+                node_id=crown_jewels[0],
+                description=f"Lateral blast radius reaches crown jewels {crown_jewels}",
+                verdict=GateVerdict.BYPASSED,
+                evidences=[
+                    Evidence(
+                        source="graph-p1-blast-radius",
+                        location=f"project:{project_id}/anchor:{anchor_node_id}",
+                        summary=(
+                            f"impact={impact_level.value}, crown_jewels={crown_jewels}, "
+                            f"iam_roles={iam_roles}"
+                        ),
+                    )
+                ],
+            )
+            enforce_verdict_evidence(gate)
+            return gate
+        if impact_level == ImpactLevel.HIGH:
+            gate = ControlGate(
+                gate_id="gate-p1-lateral",
+                layer=ControlLayer.IDENTITY,
+                stage=KillChainStage.LATERAL_MOVEMENT,
+                node_id=(
+                    cloud_resources[0]
+                    if cloud_resources
+                    else (iam_roles[0] if iam_roles else None)
+                ),
+                description=(
+                    "Lateral blast radius reaches high-impact cloud resources or privileged IAM roles "
+                    f"(cloud_resources={cloud_resources}, iam_roles={iam_roles})"
+                ),
+                verdict=GateVerdict.BYPASSED,
+                evidences=[
+                    Evidence(
+                        source="graph-p1-blast-radius",
+                        location=f"project:{project_id}/anchor:{anchor_node_id}",
+                        summary=(
+                            f"impact={impact_level.value}, cloud_resources={cloud_resources}, "
+                            f"iam_roles={iam_roles}"
+                        ),
+                    )
+                ],
+            )
+            enforce_verdict_evidence(gate)
+            return gate
+        return None
+
+    def _evaluate_non_sink_p2_gates(
+        self,
+        control_nodes: list[SecurityNode],
+        path_nodes: list[SecurityNode],
+        project_id: str,
+        anchor_node_id: str,
+    ) -> list[ControlGate]:
+        runtimes = [
+            n for n in control_nodes if n.node_type in (NodeType.CONTAINER, NodeType.HOST)
+        ]
+        iam_roles = [n for n in path_nodes if n.node_type == NodeType.IAM_ROLE]
+        if runtimes:
+            return self._evaluate_p2_gates(control_nodes, project_id, anchor_node_id)
+        if iam_roles:
+            privileged = [r for r in iam_roles if _is_privileged_iam(r)]
+            mfa_enforced = all(bool(r.attributes.get("mfa_required")) for r in iam_roles)
+            if mfa_enforced and not privileged:
+                return [
+                    ControlGate(
+                        gate_id="gate-p2-iam",
+                        layer=ControlLayer.IDENTITY,
+                        stage=KillChainStage.PRIVILEGE_ESCALATION,
+                        node_id=iam_roles[0].node_id,
+                        description=f"IAM role {iam_roles[0].node_id} enforces MFA and least privilege",
+                        verdict=GateVerdict.BLOCKED,
+                        evidences=[
+                            Evidence(
+                                source="iam-policy",
+                                location=iam_roles[0].node_id,
+                                summary="mfa_required=True, is_admin=False",
+                            )
+                        ],
+                    )
+                ]
+            target_role = privileged[0] if privileged else iam_roles[0]
+            return [
+                ControlGate(
+                    gate_id="gate-p2-iam",
+                    layer=ControlLayer.IDENTITY,
+                    stage=KillChainStage.PRIVILEGE_ESCALATION,
+                    node_id=target_role.node_id,
+                    description=(
+                        f"Overprivileged IAM role {target_role.node_id} permits direct access/escalation"
+                        if privileged
+                        else f"IAM role {target_role.node_id} grants access without MFA/guardrail"
+                    ),
+                    verdict=GateVerdict.BYPASSED,
+                    evidences=[
+                        Evidence(
+                            source="iam-policy",
+                            location=target_role.node_id,
+                            summary=(
+                                f"is_admin={bool(target_role.attributes.get('is_admin'))}, "
+                                f"permissions={target_role.attributes.get('permissions', [])}"
+                            ),
+                        )
+                    ],
+                )
+            ]
+        return self._evaluate_p2_gates(control_nodes, project_id, anchor_node_id)
 
     def _collect_blast_radius(
         self,
@@ -521,7 +921,15 @@ class WallbreakerDeductionEngine:
         endpoint = endpoint_node if endpoint_node is not None else anchor
         ingress_nodes = [n for n in valid_nodes if n.node_type == NodeType.INGRESS_ROUTE]
         entry_path = str(endpoint.attributes.get("path") or endpoint.name)
-        vuln_type = str(anchor.attributes.get("vuln_type") or "SQLi")
+        raw_vuln = str(anchor.attributes.get("vuln_type") or "").strip()
+        if raw_vuln:
+            vuln_type = raw_vuln
+        elif anchor.node_type == NodeType.CODE_SINK:
+            vuln_type = "SQLi"
+        elif primitive == PrimitiveType.IDENTITY_ABUSE:
+            vuln_type = "AUTH_BYPASS"
+        else:
+            vuln_type = "CONFIG_MISCONFIG"
 
         # P3-A: Code Initial Access (Auth middleware)
         auth_edges = [

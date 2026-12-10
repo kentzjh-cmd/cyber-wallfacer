@@ -216,6 +216,16 @@ class DetectionCoverage(str, Enum):
     UNKNOWN = "unknown"
 
 
+class AnchorMode(str, Enum):
+    """Entry mode describing how a deduced attack chain was anchored."""
+
+    CODE_SINK = "code_sink"
+    WORKLOAD = "workload"
+    IDENTITY = "identity"
+    CROWN_JEWEL = "crown_jewel"
+    ASSUME_BREACH = "assume_breach"
+
+
 class ChainStatus(str, Enum):
     """Overall exploitability and closure state of a deduced attack chain."""
 
@@ -558,6 +568,7 @@ class AttackChain:
     closure_evidences: list[Evidence] = field(default_factory=list)
     crown_jewel_ids: list[str] = field(default_factory=list)
     impact_level: ImpactLevel = ImpactLevel.LOW
+    anchor_mode: AnchorMode = AnchorMode.CODE_SINK
 
     def __post_init__(self) -> None:
         if self.anchor_node_id is None:
@@ -835,6 +846,7 @@ class VerificationContext:
 
 
 __all__ = [
+    "AnchorMode",
     "AttackChain",
     "AttrLayer",
     "ChainStatus",
@@ -845,12 +857,14 @@ __all__ = [
     "ControlLayer",
     "DataSourceConfig",
     "DeploymentBinding",
+    "DetectionCoverage",
     "EdgeOrigin",
     "EdrProfile",
     "EntryContract",
     "Evidence",
     "ExecutionObservation",
     "ExploitHypothesis",
+    "GateApplicability",
     "GateVerdict",
     "ImpactLevel",
     "IngressRewriteStep",
@@ -858,6 +872,7 @@ __all__ = [
     "LabEnvironmentRef",
     "NodeType",
     "ObservationOutcome",
+    "PrimitiveType",
     "ProofOfClosureResult",
     "RelationType",
     "RemediationOption",

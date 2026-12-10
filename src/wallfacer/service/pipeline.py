@@ -202,18 +202,38 @@ class WorkspacePipelineService:
         store: GraphStore,
         *,
         target_node_id: str | None = None,
+        assume_breach_node_id: str | None = None,
+        include_crown_jewels: bool = False,
         include_cves: bool = False,
         min_cve_severity: str = "HIGH",
     ) -> list[AttackChain]:
         """Run deterministic P1->P2->P3 reverse deduction on ``ws.project_id``."""
         effective_run_id = current_log_context().get("run_id") or f"run-{uuid.uuid4().hex[:12]}"
         with log_context(project_id=ws.project_id, run_id=effective_run_id):
-            chains = (
-                self.engine.deduce_chains(store, target_node_id, project_id=ws.project_id)
-                if target_node_id
-                else self.engine.deduce_all_sinks(store, project_id=ws.project_id)
-            )
-            if include_cves and not target_node_id:
+            if assume_breach_node_id:
+                if store.get_node(assume_breach_node_id, project_id=ws.project_id) is None:
+                    raise KeyError(
+                        f"Assume-breach node {assume_breach_node_id!r} not found in project {ws.project_id!r}."
+                    )
+                chains = self.engine.assume_breach(
+                    store, assume_breach_node_id, project_id=ws.project_id
+                )
+            elif target_node_id:
+                chains = self.engine.deduce_chains(
+                    store, target_node_id, project_id=ws.project_id
+                )
+            else:
+                chains = self.engine.deduce_all_sinks(store, project_id=ws.project_id)
+
+            if include_crown_jewels and not assume_breach_node_id and not target_node_id:
+                cj_chains = self.engine.deduce_from_crown_jewels(
+                    store,
+                    project_id=ws.project_id,
+                    crown_jewel_ids=ws.crown_jewel_ids,
+                )
+                chains = [*chains, *cj_chains]
+
+            if include_cves and not target_node_id and not assume_breach_node_id:
                 cve_chains = self.engine.deduce_component_cves(
                     store,
                     project_id=ws.project_id,
@@ -229,6 +249,8 @@ class WorkspacePipelineService:
                     "event": "pipeline.deduce",
                     "fields": {
                         "target_node_id": target_node_id or "",
+                        "assume_breach_node_id": assume_breach_node_id or "",
+                        "include_crown_jewels": include_crown_jewels,
                         "include_cves": include_cves,
                         "chains": len(chains),
                     },

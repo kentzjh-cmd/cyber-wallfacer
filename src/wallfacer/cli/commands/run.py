@@ -257,6 +257,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 tracker.complete_stage("audit", f"Code audit added {len(audit_edges)} edge(s)")
 
         target_arg = getattr(args, "target", None)
+        assume_breach_arg = getattr(args, "assume_breach", None)
+        include_crown_jewels_arg = bool(getattr(args, "include_crown_jewels", False))
         use_collaborate = bool(getattr(args, "collaborate", False))
         use_unified_stage3 = use_collaborate or (
             llm_client is not None and args.command in ("deduce", "run")
@@ -275,11 +277,23 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             if tracker is not None:
                 tracker.start_stage("deduce", "Running P1->P2->P3 reverse deduction")
             if use_unified_stage3 and args.command in ("deduce", "run"):
+                seed_chains = (
+                    service.deduce(
+                        ws,
+                        store,
+                        target_node_id=target_arg,
+                        assume_breach_node_id=assume_breach_arg,
+                        include_crown_jewels=include_crown_jewels_arg,
+                    )
+                    if (assume_breach_arg or include_crown_jewels_arg)
+                    else None
+                )
                 collab_report = service.collaborate(
                     ws,
                     store,
                     sandbox=_select_sandbox(),
-                    target_node_id=target_arg,
+                    target_node_id=None if seed_chains is not None else target_arg,
+                    initial_chains=seed_chains,
                     llm_client=llm_client,
                     budget=collab_budget,
                     auto_close=(args.command == "run" and bool(getattr(args, "close", False))),
@@ -288,7 +302,13 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 chains = list(collab_report.chains)
                 agent_runs.update(collab_report.agent_runs)
             else:
-                chains = service.deduce(ws, store, target_node_id=target_arg)
+                chains = service.deduce(
+                    ws,
+                    store,
+                    target_node_id=target_arg,
+                    assume_breach_node_id=assume_breach_arg,
+                    include_crown_jewels=include_crown_jewels_arg,
+                )
             if tracker is not None:
                 tracker.complete_stage("deduce", f"Deduced {len(chains)} attack chain(s)")
         else:
