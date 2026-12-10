@@ -60,7 +60,7 @@
 | `sources` | `list[DataSourceConfig]` | ✅（可为空列表） | 接入的数据源清单 |
 | `deployment_bindings` | `list[DeploymentBinding]` | 可选 | 显式声明“源码服务 ↔ Ingress/自建代理/容器/主机/IAM Role”的绑定关系（当各层命名不一致时用于确定性强制缝合） |
 | `verification` | `VerificationConfig` | 可选 | Phase 2/3 验证器配置：`sandbox`（默认 `"local_rule"`）、`probe_profile`、`options`、`environment`（`template`/`file`/`overrides`/`state_dir`） |
-| `llm` | `LLMPoolConfig` | 可选 | 多供应商模型池：`default_role`（`planner` \| `worker`）与 `providers[]`（`provider_id`、`base_url`、`model`、`api_key_env`、`priority`、`roles`、`cooldown_seconds`、`timeout_seconds`、`max_retries`）。仅允许声明凭据**环境变量名**，且无需凭据的供应商（本地 vLLM / Ollama 端点）可省略 `api_key_env`；Planner 走强推理档，检索/提取 Worker 走低成本或本地档，请求错误（`400`/`422`）快速失败，而瞬时失败（`408`/`429`/`5xx`/超时）或供应商故障（`401`/`402`/`403`/`404`）会自动切换到下一个供应商 |
+| `llm` | `LLMPoolConfig` | 可选 | 多供应商模型池：`default_role`（`planner` \| `worker`）与 `providers[]`（`provider_id`、`base_url`、`model`、`api_key_env`、`priority`、`roles`、`cooldown_seconds`、`timeout_seconds`、`max_retries`）。仅允许声明凭据**环境变量名**，且无需凭据的供应商（本地 vLLM / Ollama 端点）可省略 `api_key_env`；Planner 走强推理档，检索/提取 Worker 走低成本或本地档，请求错误（`400`/`422`）快速失败，而瞬时失败（`408`/`429`/`5xx`/超时）或供应商故障（`401`/`402`/`403`/`404`）会自动切换到下一个供应商。同一角色的候选供应商按全局 `priority` 顺序尝试（绑定到其他角色的供应商永不使用，无角色限定的供应商按同一顺序参与），凭据环境变量未设置的供应商会被跳过并上报而不是让整个池失败，只有当没有任何可用供应商时池才会被拒绝，`max_retries` 默认值为 `2`，与单 Provider 客户端一致 |
 
 ### 2.2 `sources[]`（`DataSourceConfig`）字段与 `(layer, provider)` 路由表
 

@@ -98,7 +98,7 @@ def _parse_llm_pool(raw_llm: dict[str, Any]) -> LLMPoolConfig:
                 ),
                 cooldown_seconds=_float_or_default(item.get("cooldown_seconds"), 60.0),
                 timeout_seconds=_float_or_default(item.get("timeout_seconds"), 30.0),
-                max_retries=_int_or_default(item.get("max_retries"), 0),
+                max_retries=_int_or_default(item.get("max_retries"), 2),
             )
         )
     return LLMPoolConfig(

@@ -57,7 +57,14 @@ def _build_llm_client(
     env_local = load_env_local(workspace_dir)
     merged_env: dict[str, str] = {**os.environ, **env_local}
     if llm_pool is not None and llm_pool.providers:
-        return build_model_pool(llm_pool, env=merged_env)
+        pool = build_model_pool(llm_pool, env=merged_env)
+        if pool.skipped_providers:
+            print(
+                "Warning: skipped LLM provider(s) without a configured credential: "
+                + ", ".join(pool.skipped_providers),
+                file=sys.stderr,
+            )
+        return pool
     base_url = env_local.get("WALLFACER_LLM_BASE_URL") or os.environ.get("WALLFACER_LLM_BASE_URL", "")
     model = env_local.get("WALLFACER_LLM_MODEL") or os.environ.get("WALLFACER_LLM_MODEL", "")
     api_key = env_local.get("WALLFACER_LLM_API_KEY") or os.environ.get("WALLFACER_LLM_API_KEY")

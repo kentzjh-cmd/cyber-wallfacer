@@ -425,10 +425,10 @@ class LLMProviderConfig:
     roles: tuple[str, ...] = ()
     cooldown_seconds: float = 60.0
     timeout_seconds: float = 30.0
-    #: In-client retries before the pool fails over. The default of ``0``
-    #: hands the recovery to the pool, which switches to the next provider
-    #: instead of hammering the same endpoint again.
-    max_retries: int = 0
+    #: In-client retries before the pool fails over. The default of ``2``
+    #: matches the single-provider client, so a manifest behaves like the
+    #: ``WALLFACER_LLM_*`` fallback unless it declares another value.
+    max_retries: int = 2
 
 
 @dataclass(slots=True)
@@ -436,9 +436,10 @@ class LLMPoolConfig:
     """Ordered provider pool with role routing declared by a workspace manifest.
 
     Providers are ordered by ascending ``priority``, so the strongest model is
-    tried first and the cheap local model is the last resort. A provider that
-    declares one or more roles is tried before an unscoped provider, so a
-    role-specific tier always wins over the generic fallback tier.
+    tried first and the cheap local model is the last resort. The order is
+    global: a provider bound to another role is never used for this role, but
+    an unscoped provider is tried in the same priority order as a
+    role-specific one.
     """
 
     providers: list[LLMProviderConfig] = field(default_factory=list)

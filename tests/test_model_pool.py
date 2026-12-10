@@ -217,6 +217,22 @@ class ModelPoolRoleRoutingTests(unittest.TestCase):
         self.assertEqual(len(planner.calls), 1)
         self.assertEqual(worker.calls, [])
 
+    def test_the_global_priority_order_decides_between_the_tiers(self) -> None:
+        generic = _RecordingClient()
+        pool = ModelPool(
+            [
+                ModelProvider(
+                    provider_id="planner-only",
+                    client=_RecordingClient(),
+                    priority=100,
+                    roles=frozenset({LLM_ROLE_PLANNER}),
+                ),
+                ModelProvider(provider_id="generic", client=generic, priority=10),
+            ]
+        )
+        pool.for_role(LLM_ROLE_PLANNER).complete([{"role": "user", "content": "plan"}])
+        self.assertEqual(len(generic.calls), 1)
+
     def test_worker_falls_back_to_an_unscoped_provider(self) -> None:
         generic = _RecordingClient()
         pool = ModelPool(
@@ -539,7 +555,32 @@ class ModelPoolManifestTests(unittest.TestCase):
         pool = build_model_pool(config, env={})
         self.assertEqual(len(pool.providers), 1)
 
-    def test_build_model_pool_fails_fast_on_a_missing_credential(self) -> None:
+    def test_an_unconfigured_provider_is_skipped_instead_of_aborting_the_pool(self) -> None:
+        config = LLMPoolConfig(
+            providers=[
+                LLMProviderConfig(
+                    provider_id="relay",
+                    base_url="http://127.0.0.1:8000",
+                    model="relay-model",
+                    api_key_env="RELAY_LLM_API_KEY",
+                    priority=1,
+                ),
+                LLMProviderConfig(
+                    provider_id="local",
+                    base_url="http://127.0.0.1:8001",
+                    model="local-model",
+                    priority=2,
+                ),
+            ]
+        )
+        pool = build_model_pool(config, env={})
+        self.assertEqual(
+            [provider.provider_id for provider in pool.providers],
+            ["local"],
+        )
+        self.assertEqual(pool.skipped_providers, ("relay",))
+
+    def test_a_pool_without_any_usable_provider_is_rejected(self) -> None:
         config = LLMPoolConfig(
             providers=[
                 LLMProviderConfig(
@@ -550,8 +591,24 @@ class ModelPoolManifestTests(unittest.TestCase):
                 ),
             ]
         )
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ValueError) as ctx:
             build_model_pool(config, env={})
+        self.assertIn("STRONG_LLM_API_KEY", str(ctx.exception))
+
+    def test_the_manifest_default_max_retries_matches_the_client(self) -> None:
+        config = LLMPoolConfig(
+            providers=[
+                LLMProviderConfig(
+                    provider_id="local",
+                    base_url="http://127.0.0.1:8001",
+                    model="local-model",
+                )
+            ]
+        )
+        self.assertEqual(config.providers[0].max_retries, 2)
+        pool = build_model_pool(config, env={})
+        client = pool.providers[0].client
+        self.assertEqual(client.max_retries, 2)
 
 
 class ModelPoolManifestSchemaTests(unittest.TestCase):
@@ -1021,7 +1078,8 @@ class ModelPoolRedactionTests(unittest.TestCase):
         secret = "opaque-relay-credential-zzq-9127"
         pool = build_model_pool(self._config(), env={"RELAY_LLM_API_KEY": secret})
         client = pool.providers[0].client
-        with patch("urllib.request.urlopen", side_effect=_http_error(500, body=secret.encode())):
+        errors = [_http_error(500, body=secret.encode()) for _ in range(4)]
+        with patch("urllib.request.urlopen", side_effect=errors):
             with self.assertRaises(LLMProviderError) as ctx:
                 client.complete([{"role": "user", "content": "hi"}])
         self.assertNotIn(secret, str(ctx.exception))
@@ -1202,7 +1260,8 @@ class ModelPoolCredentialMaskingTests(unittest.TestCase):
             env={"RELAY_LLM_API_KEY": secret},
             redactor=RegexRedactor(),
         )
-        with patch("urllib.request.urlopen", side_effect=_http_error(500, body=secret.encode())):
+        errors = [_http_error(500, body=secret.encode()) for _ in range(4)]
+        with patch("urllib.request.urlopen", side_effect=errors):
             with self.assertRaises(LLMClientError) as ctx:
                 pool.complete([{"role": "user", "content": "hi"}])
         self.assertNotIn(secret, str(ctx.exception))
