@@ -273,7 +273,7 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 
 | ID | 状态 | 优先级 | 任务 | 依赖 | 目标文件 | 验收标准 |
 | --- | --- | --- | --- | --- | --- | --- |
-| **M13-1** | `✅ Done` | P0 | `AuditIntent` / `WorkerReceipt` 调度、意图租约与 0-intent 完成语义 | M12-1, M12-3 | `src/wallfacer/deduction/collaboration.py`, `src/wallfacer/deduction/collab_agents.py`, `src/wallfacer/deduction/blackboard.py`, `src/wallfacer/models.py` | 复用 `CollaborationPhase` FSM、取消令牌、版本门控与 `validate_dispatch_preflight`；保留 `VerificationTask` 作为 `AuditIntent` 兼容子类型；新增 `lease_expires_at` 超时回收、图变更事件唤醒与程序化“派发 0 个新意图 = 完成”推进语义。已交付：`AuditIntent` 基础契约（`lease_expires_at` / `version` / `attempts`）、作为其兼容子类型的 `VerificationTask`（保留 `task_id` 别名，既有调用点零改动）、验证执行器返回的 `WorkerReceipt`、带租约打戳与超时回收的黑板意图登记、有界图变更唤醒，以及记录在 `CollaborationReport.completion_reason`、并暴露到 CLI 报告与持久化运行包中的程序化 0-intent 完成语义（PR [#85](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/85) 与 [#86](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/86)，追踪 Issue [#84](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/84)） |
+| **M13-1** | `✅ Done` | P0 | `AuditIntent` / `WorkerReceipt` 调度、意图租约与 0-intent 完成语义 | M12-1, M12-3 | `src/wallfacer/deduction/collaboration.py`, `src/wallfacer/deduction/collab_agents.py`, `src/wallfacer/deduction/blackboard.py`, `src/wallfacer/models.py` | 复用 `CollaborationPhase` FSM、取消令牌、版本门控与 `validate_dispatch_preflight`；保留 `VerificationTask` 作为 `AuditIntent` 兼容子类型；新增 `lease_expires_at` 超时回收、图变更事件唤醒与程序化“派发 0 个新意图 = 完成”推进语义。已交付：`AuditIntent` 基础契约（`lease_expires_at` / `version` / `attempts`）、作为其兼容子类型的 `VerificationTask`（保留 `task_id` 别名，既有调用点零改动）、验证执行器返回的 `WorkerReceipt`、带租约打戳与超时回收的黑板意图登记、有界图变更唤醒，以及记录在 `CollaborationReport.completion_reason`、并暴露到 CLI 报告与持久化运行包中的程序化 0-intent 完成语义。状态机在 [#87](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/87) 中加固：被取代、被回收或已取消的意图现在会拒收迟到的 worker 回执而不是写入其观测，崩溃的验证器会释放租约而不是滞留在 `RUNNING`，`graph_wakeup_exhausted` 只在仍有待办工作时才上报（PR [#85](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/85)、[#86](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/86) 与 [#87](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/87)，追踪 Issue [#84](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/84)） |
 | **M13-2** | `📋 Planned` | P0 | 首批只读 Worker（Trivy 与 Semgrep）+ argv 白名单与 nonce 隔离 | M13-1 | 新增 `src/wallfacer/workers/`, `dev/sast/run-semgrep.sh`, `src/wallfacer/collectors/baseline.py` | 首批交付 Trivy Worker（SCA/SBOM + IaC 基线）与定向 Semgrep SAST Worker（Grype/OSV-Scanner/Checkov/OPA 预留扩展点；明确不引入 `nmap`/`ffuf`/`sqlmap`/`nuclei`）；在 Worker 边界强制单一简单命令 argv 精确前缀白名单、Schema 归一化、脱敏与 nonce 标记 Prompt-Injection Framing |
 | **M13-3** | `📋 Planned` | P0 | 内部防御剧本（衔接 `cve_verifier.py`）与机器可校验技能契约 | M13-1, M13-2 | 新增 `src/wallfacer/playbooks/`, `skills/wallfacer/SKILL.md`, `tests/test_skill_contract.py`, `pyproject.toml` | 物理区分内部 Planner 剧本（`src/wallfacer/playbooks/`，随 `package-data` 打包）与外部 `skills/wallfacer/SKILL.md`；新增机器可校验契约块（`covers_vuln_types ⊆ VulnType`、`touches_gates`、`verification_ceiling`、MCP 工具一致）并由 `tests/test_skill_contract.py` 守卫；补齐 `SKILL.md` 事实缺口（`twin`、`--collaborate`、`lab`、`source`、`serve`）；在 `cve_verifier.py` 之上派生非利用式调用链与缓解核验 Intent |
 | **M13-4** | `📋 Planned` | P1 | 有界多探针候选（`select_many`）与 `synthesize_live_probe` 拆分 | M12-5 | `src/wallfacer/sandbox/probe_profile.py`, `src/wallfacer/sandbox/probe_synthesis.py`, `src/wallfacer/sandbox/live.py` | 按 `docs/TECHDEBT.md` 拆分 CC-103 的 `synthesize_live_probe`；`select` 扩展为有界 `select_many`（上限 3–5 条非破坏性 canary 候选）；`IDOR`/`AUTH_BYPASS` 坚持 `baseline_auth_profile` 角色差分主路径；用单测固化“变体载荷可证 `BYPASSED`、绝不可证 `BLOCKED`” |
@@ -283,7 +283,7 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 
 ### 4.10.1 M13 执行队列（执行顺序、收口闸门与首批切片）
 
-> 上表是 M13 的验收契约，本小节给出**执行顺序**。它遵循该表的依赖边与 [docs/ITERATION_PLAN.md](./ITERATION_PLAN.md) §9.1 的不可妥协护栏：0-Token 确定性快路径不得退化，因此每一项 M13 任务都必须保持 `make check` 全绿、保持 `wallfacer-core-eval-v1` 20/20 且指标零漂移，并且不得削弱 `enforce_verdict_evidence`。`槽位`列给出的是推荐排序，`启动条件`列才是硬性依赖闸门，因此某槽位在其依赖已交付时可以提前启动。槽位 1（**M13-1**）已在 PR [#85](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/85) 交付，队列继续推进槽位 2（**M13-4**）与槽位 3（**M13-2**）。
+> 上表是 M13 的验收契约，本小节给出**执行顺序**。它遵循该表的依赖边与 [docs/ITERATION_PLAN.md](./ITERATION_PLAN.md) §9.1 的不可妥协护栏：0-Token 确定性快路径不得退化，因此每一项 M13 任务都必须保持 `make check` 全绿、保持 `wallfacer-core-eval-v1` 20/20 且指标零漂移，并且不得削弱 `enforce_verdict_evidence`。`槽位`列给出的是推荐排序，`启动条件`列才是硬性依赖闸门，因此某槽位在其依赖已交付时可以提前启动。槽位 1（**M13-1**）已在 PR [#85](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/85) 交付并在 PR [#87](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/87) 中加固，队列继续推进槽位 2（**M13-4**）与槽位 3（**M13-2**）。
 
 | 槽位 | 任务 | 启动条件 | 推进闸门 | 排此位次的原因 |
 | --- | --- | --- | --- | --- |
@@ -299,7 +299,7 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 2. `src/wallfacer/deduction/blackboard.py`：承载未决意图，暴露 `lease_expires_at` 超时回收与图变更唤醒信号。
 3. `src/wallfacer/deduction/collaboration.py`：复用既有 `CollaborationPhase` FSM、取消令牌、版本门控与 `validate_dispatch_preflight`，并以程序化的“派发 0 个新意图即完成”推进语义替换轮次计数。
 4. `src/wallfacer/deduction/collab_agents.py`：每个被派发意图返回一份 `WorkerReceipt`，而不是裸观测对象。
-5. `tests/test_intent_orchestration_m13.py`：租约超时回收、取消、版本门控与 0-intent 完成推进语义——全部零 LLM 调用。
+5. `tests/test_intent_orchestration_m13.py`：租约超时回收、取消、版本门控与 0-intent 完成推进语义——全部零 LLM 调用。状态机加固另外补齐了过期回执、已回收未重新派发、意图取消、验证器崩溃、单次唤醒正常收敛与唤醒预算耗尽这六组回归。
 
 **排序风险**：
 

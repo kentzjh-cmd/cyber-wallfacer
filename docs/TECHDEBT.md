@@ -7,7 +7,7 @@
 >
 > The line numbers and complexity scores below were measured on `main` @ `v0.6.5`
 > (`3f6b4f8`) plus the live-sandbox and deduction-engine decompositions, at
-> commit `8eef7a7`, with `radon cc src/wallfacer -s -j`. Re-measure with:
+> commit `e6a34f5`, with `radon cc src/wallfacer -s -j`. Re-measure with:
 >
 > ```bash
 > python3 -m radon cc src/wallfacer -s -j
@@ -26,32 +26,32 @@
 | --- | --- | --- | --- |
 | `cli/mcp_server.py:466` | `call_tool` | 125 | 396 |
 | `sandbox/probe_synthesis.py:440` | `synthesize_live_probe` | 103 | 290 |
-| `cli/commands/run.py:58` | `handle_pipeline` | 84 | 452 |
+| `cli/commands/run.py:58` | `handle_pipeline` | 85 | 455 |
 | `lab/template.py:499` | `validate_document` | 67 | 186 |
 | `collectors/code.py:340` | `collect` | 66 | 308 |
 | `sandbox/probe_profile.py:454` | `load_probe_profile` | 63 | 165 |
 | `deduction/engine_p3.py:37` | `evaluate_p3_gates` | 62 | 298 |
 | `agentcore/config_tools.py:969` | `execute` | 60 | 218 |
-| `workspace/runs.py:592` | `_build_run_record` | 60 | 91 |
+| `workspace/runs.py:595` | `_build_run_record` | 60 | 91 |
 | `agentcore/code_write_tools.py:132` | `execute` | 59 | 222 |
 | `closure/brief.py:78` | `build_remediation_brief` | 56 | 162 |
 | `service/onboarding.py:410` | `check_workspace_readiness` | 56 | 229 |
 | `workspace/discovery.py:74` | `discover_workspace` | 56 | 237 |
 | `closure/planner.py:231` | `_extract_chain_context` | 54 | 92 |
 | `collectors/cloud.py:185` | `_parse_terraform` | 54 | 146 |
+| `cli/render.py:328` | `_render_report` | 53 | 224 |
 | `deduction/code_audit.py:176` | `audit` | 53 | 199 |
 | `closure/planner.py:424` | `plan_remediations` | 51 | 284 |
 | `agentcore/strategist_tools.py:284` | `validate_dispatch_preflight` | 50 | 166 |
-| `cli/render.py:327` | `_render_report` | 49 | 218 |
 | `workspace/schema.py:324` | `validate_workspace_manifest` | 49 | 245 |
 
 **Total functions with CC >= 15:** 181 across `src/wallfacer/`.
 
 > The table above lists the 20 highest-complexity functions of those 181. Several
-> functions share the same complexity score (the two entries at the cut-off both
-> score 49), so a re-measurement may swap the entries at the cut-off without
-> invalidating the table: every row's location, function name, complexity value, and
-> line count is a direct `radon` measurement.
+> functions share the same complexity score (two entries tie at 53 and the
+> cut-off entry scores 49), so a re-measurement may swap the entries at the
+> cut-off without invalidating the table: every row's location, function name,
+> complexity value, and line count is a direct `radon` measurement.
 
 ## 2. Largest Modules by Line Count (850 lines and above)
 
@@ -60,9 +60,9 @@
 | `web/server.py` | 1422 | Loopback workbench; read-only dashboard already extracted (`#54`) |
 | `agentcore/config_tools.py` | 1274 | Controlled config recon; the next decomposition candidate |
 | `collectors/code_go.py` | 1072 | Go extractor (`M8`) |
-| `deduction/blackboard.py` | 1154 | Shared exploration blackboard and intent registry (`M12`, `M13-1`) |
+| `deduction/blackboard.py` | 1179 | Shared exploration blackboard and intent registry (`M12`, `M13-1`) |
 | `models.py` | 1092 | Core domain models |
-| `deduction/collaboration.py` | 1109 | Blackboard + async dual-agent engine + intent loop |
+| `deduction/collaboration.py` | 1147 | Blackboard + async dual-agent engine + intent loop |
 | `cli/mcp_server.py` | 971 | Stdlib JSON-RPC MCP server for external Coding Agents |
 | `sandbox/live.py` | 950 | Live HTTP sandbox; split into `live_transport` / `live_verdict` / `live_probe` / `live_evidence` / `live_execution` / `live_observation` (`#82`) |
 | `agentcore/strategist_tools.py` | 949 | Pre-flight validation lives here (`S3-4`) |
@@ -73,7 +73,7 @@
 | `web/dashboard.py` | 865 | Read-only progress dashboard |
 | `lab/render.py` | 860 | Verification environment rendering |
 
-Total `src/wallfacer/` size: **50 066 lines** (excluding `__pycache__`).
+Total `src/wallfacer/` size: **50 142 lines** (excluding `__pycache__`).
 
 ## 3. Repayment Rules
 

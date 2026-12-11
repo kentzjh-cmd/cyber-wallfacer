@@ -131,6 +131,7 @@ class _CoordinatorSession:
     zero_intent_rounds: int = 0
     graph_wakeups: int = 0
     max_graph_wakeups: int = 2
+    graph_wakeup_exhausted: bool = False
     lease_reclaims: int = 0
     last_graph_change_count: int = 0
     completion_reason: str = ""
@@ -333,8 +334,7 @@ class _CoordinatorSession:
                 include_mitigated=self.include_mitigated,
             )
 
-        if self.blackboard.intents_dispatched() - intents_before <= 0:
-            self.zero_intent_rounds += 1
+        self._note_planning_outcome(self.blackboard.intents_dispatched() - intents_before)
         self.last_graph_change_count = self.blackboard.graph_change_count()
         for seeded in self.blackboard.list_chains():
             self.maybe_trigger_streaming_closure(seeded)
@@ -526,10 +526,10 @@ class _CoordinatorSession:
         """Wake the loop up when the security graph gained work worth another look.
 
         The wake-up is bounded: a graph that keeps changing cannot keep the loop
-        alive forever, so the number of wake-ups is capped.
+        alive forever, so the number of wake-ups is capped. When work is still
+        waiting while the cap is exhausted, the loop records that it stopped
+        because the wake-up budget ran out instead of idling out silently.
         """
-        if self.graph_wakeups >= self.max_graph_wakeups:
-            return False
         current = self.blackboard.graph_change_count()
         if current <= self.last_graph_change_count:
             return False
@@ -539,15 +539,20 @@ class _CoordinatorSession:
         ]
         if not open_chains:
             return False
+        if self.graph_wakeups >= self.max_graph_wakeups:
+            self.graph_wakeup_exhausted = True
+            return False
         batch = open_chains[: self.coordinator.max_chains_per_batch]
         self.graph_wakeups += 1
         if self.strategist is not None:
             self.pending_initial_batches.append(batch)
         else:
+            intents_before = self.blackboard.intents_dispatched()
             self.det_strategist.plan_initial(
                 batch,
                 include_mitigated=self.include_mitigated,
             )
+            self._note_planning_outcome(self.blackboard.intents_dispatched() - intents_before)
         _logger.info(
             "Intent loop woke up after a graph change",
             extra={
@@ -561,14 +566,26 @@ class _CoordinatorSession:
         )
         return True
 
+    def _note_planning_outcome(self, produced: int) -> None:
+        """Record whether one planning round dispatched new intents.
+
+        A round that dispatched at least one intent clears the zero-intent
+        streak: the loop is making progress, so a later convergence must not be
+        reported as a zero-intent completion.
+        """
+        if produced > 0:
+            self.zero_intent_rounds = 0
+        else:
+            self.zero_intent_rounds += 1
+
     def resolve_completion_reason(self) -> str:
         """Return why the intent loop stopped dispatching work."""
         if self.budget_exhausted_reason:
             return "budget_exhausted"
+        if self.graph_wakeup_exhausted:
+            return "graph_wakeup_exhausted"
         if self.zero_intent_rounds > 0:
             return "zero_intents"
-        if self.graph_wakeups > 0:
-            return "graph_wakeup_exhausted"
         return "idle"
 
     async def wait_for_events(self) -> set[asyncio.Task[Any]] | None:
@@ -641,10 +658,9 @@ class _CoordinatorSession:
 
     def handle_strategist_completion(self, completed_fut: asyncio.Task[AgentRunResult]) -> None:
         produced = self.blackboard.intents_dispatched() - self.intents_before_turn
-        if produced <= 0:
-            # The strategist finished a turn without registering a new intent:
-            # this is the programmatic end of the intent loop, not a stall.
-            self.zero_intent_rounds += 1
+        # A turn that registered a new intent made progress; a turn that did
+        # not is the programmatic end of the intent loop, not a stall.
+        self._note_planning_outcome(produced)
         self.strategist_future = None
         finished_kind = self.strategist_future_kind
         run_key = self.strategist_future_key
@@ -750,13 +766,21 @@ class _CoordinatorSession:
     def handle_verifier_completion(self, done_fut: asyncio.Task[WorkerReceipt]) -> None:
         task = self.verifier_futures.pop(done_fut)
         with log_context(chain_id=task.chain_id):
-            if done_fut.cancelled() or self.blackboard.is_task_cancelled(task.task_id):
+            if done_fut.cancelled():
+                # The worker was cancelled without returning a receipt: release
+                # the lease so the intent does not stay RUNNING in the report.
+                self.blackboard.fail_intent(task.intent_id)
+                return
+            if self.blackboard.is_task_cancelled(task.task_id):
                 return
             try:
                 receipt = done_fut.result()
             except Exception as exc:
                 redacted_err = self.blackboard.redact_text(str(exc))
                 self.errors.append(f"verifier:{task.task_id}: {redacted_err}")
+                # The worker died without a receipt: release the lease instead of
+                # leaving the intent stuck in RUNNING.
+                self.blackboard.fail_intent(task.intent_id)
                 _logger.warning(
                     "Verifier execution error",
                     extra={
@@ -765,7 +789,21 @@ class _CoordinatorSession:
                     },
                 )
                 return
-            self.blackboard.apply_worker_receipt(receipt)
+            if not self.blackboard.apply_worker_receipt(receipt):
+                # A stale receipt answers a superseded attempt: it must not write
+                # an observation, because that observation belongs to an attempt
+                # the board already reclaimed.
+                _logger.warning(
+                    "Stale worker receipt was rejected",
+                    extra={
+                        "event": "collaboration.stale_receipt",
+                        "fields": {
+                            "project_id": self.coordinator.project_id,
+                            "task_id": task.task_id,
+                        },
+                    },
+                )
+                return
             obs = receipt.observation
             if obs is None:
                 self.errors.append(

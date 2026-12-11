@@ -8,6 +8,8 @@ Every case below runs without a single LLM call.
 
 from __future__ import annotations
 
+import asyncio
+import time
 import unittest
 
 from wallfacer.deduction import AsyncCollaborationCoordinator, CollaborationBlackboard
@@ -82,6 +84,67 @@ class _RecordingSandbox:
 
     def replay_chain(self, chain: AttackChain) -> SandboxReplayResult:
         return SandboxReplayResult(chain.chain_id, "gate-p3-waf", True, False, 403)
+
+
+def _observation(
+    task: VerificationTask,
+    outcome: ObservationOutcome = ObservationOutcome.BLOCKED,
+) -> ExecutionObservation:
+    """Return one sandbox observation attributed to the given task."""
+    return ExecutionObservation(
+        task_id=task.task_id,
+        chain_id=task.chain_id,
+        gate_id=task.gate_id,
+        outcome=outcome,
+        runtime_artifacts={"http_status": 403, "matched_rule_ids": ["942100"]},
+        evidences=[
+            Evidence(
+                source="recording-sandbox",
+                location=f"task:{task.task_id}",
+                summary=f"Blocked {task.chain_id}",
+            )
+        ],
+        round_index=task.round_index,
+        project_id=task.project_id,
+    )
+
+
+def _deliver_receipt(
+    session: _CoordinatorSession,
+    task: VerificationTask,
+    receipt: WorkerReceipt,
+) -> None:
+    """Deliver one worker receipt to the session as a completed verifier future."""
+
+    async def _drive() -> None:
+        async def _produce() -> WorkerReceipt:
+            return receipt
+
+        fut: asyncio.Task[WorkerReceipt] = asyncio.create_task(_produce())
+        await fut
+        session.verifier_futures[fut] = task
+        session.handle_verifier_completion(fut)
+
+    asyncio.run(_drive())
+
+
+def _deliver_failure(
+    session: _CoordinatorSession,
+    task: VerificationTask,
+    error: Exception,
+) -> None:
+    """Deliver a verifier future that raised instead of returning a receipt."""
+
+    async def _drive() -> None:
+        async def _boom() -> WorkerReceipt:
+            raise error
+
+        fut: asyncio.Task[WorkerReceipt] = asyncio.create_task(_boom())
+        await asyncio.gather(fut, return_exceptions=True)
+        session.verifier_futures[fut] = task
+        session.handle_verifier_completion(fut)
+
+    asyncio.run(_drive())
 
 
 class AuditIntentModelTests(unittest.TestCase):
@@ -334,6 +397,125 @@ class IntentLoopCompletionTests(unittest.TestCase):
         self.assertEqual(session.resolve_completion_reason(), "zero_intents")
         session.zero_intent_rounds = 0
         self.assertEqual(session.resolve_completion_reason(), "idle")
+
+
+class IntentReceiptGuardTests(unittest.TestCase):
+    """A stale, cancelled or crashed worker must never write to the blackboard."""
+
+    def setUp(self) -> None:
+        self.coordinator = AsyncCollaborationCoordinator(
+            store=SecurityGraph(), sandbox=_RecordingSandbox()
+        )
+        self.session = self.coordinator._create_session()
+        self.session.blackboard.register_chain(_chain())
+
+    def _leased_task(self) -> VerificationTask:
+        task = self.session.blackboard.enqueue_task("chain-1", "gate-p3-waf")
+        self.session.blackboard.pop_next_pending_tasks(1)
+        self.assertEqual(task.status, VerificationTaskStatus.RUNNING)
+        return task
+
+    def test_a_reclaimed_intent_rejects_the_late_receipt(self) -> None:
+        task = self._leased_task()
+        stale_receipt = WorkerReceipt(
+            intent_id=task.intent_id,
+            worker_id="verification-executor",
+            intent_version=task.version,
+            observation=_observation(task),
+        )
+        # The lease expires: the intent is reclaimed and leased again, so the
+        # late answer belongs to a superseded attempt.
+        self.session.blackboard.reclaim_expired_leases(now=time.monotonic() + 31.0)
+        self.session.blackboard.pop_next_pending_tasks(1)
+        self.assertGreater(task.version, stale_receipt.intent_version)
+
+        _deliver_receipt(self.session, task, stale_receipt)
+
+        self.assertEqual(self.session.blackboard.rejected_receipts(), 1)
+        self.assertEqual(self.session.blackboard.snapshot_observations(), ())
+        chain = self.session.blackboard.get_chain("chain-1")
+        self.assertIsNotNone(chain)
+        self.assertEqual(chain.gates[0].verdict, GateVerdict.UNKNOWN)
+
+    def test_a_reclaimed_but_not_released_intent_rejects_the_late_receipt(self) -> None:
+        task = self._leased_task()
+        late_receipt = WorkerReceipt(
+            intent_id=task.intent_id,
+            worker_id="verification-executor",
+            intent_version=task.version,
+            observation=_observation(task),
+        )
+        # The intent is reclaimed and waits for a free slot: its version token
+        # still matches, so only the running state can reject the late answer.
+        self.session.blackboard.reclaim_expired_leases(now=time.monotonic() + 31.0)
+        self.assertEqual(task.status, VerificationTaskStatus.PENDING)
+
+        self.assertFalse(self.session.blackboard.apply_worker_receipt(late_receipt))
+        self.assertEqual(self.session.blackboard.rejected_receipts(), 1)
+        self.assertEqual(task.status, VerificationTaskStatus.PENDING)
+
+    def test_a_cancelled_intent_is_not_revived_by_a_late_receipt(self) -> None:
+        task = self._leased_task()
+        late_receipt = WorkerReceipt(
+            intent_id=task.intent_id,
+            worker_id="verification-executor",
+            intent_version=task.version,
+            observation=_observation(task),
+        )
+        self.session.blackboard.cancel_chain_tasks(
+            "chain-1", reason="operator stop", min_priority=1
+        )
+        self.assertEqual(task.status, VerificationTaskStatus.CANCELLED)
+        self.assertIsNone(task.lease_expires_at)
+
+        self.assertFalse(self.session.blackboard.apply_worker_receipt(late_receipt))
+        self.assertEqual(self.session.blackboard.rejected_receipts(), 1)
+        self.assertEqual(task.status, VerificationTaskStatus.CANCELLED)
+
+        _deliver_receipt(self.session, task, late_receipt)
+        self.assertEqual(task.status, VerificationTaskStatus.CANCELLED)
+        self.assertEqual(self.session.blackboard.snapshot_observations(), ())
+
+    def test_a_crashed_verifier_releases_its_lease(self) -> None:
+        task = self._leased_task()
+        _deliver_failure(self.session, task, RuntimeError("sandbox crashed"))
+        self.assertEqual(task.status, VerificationTaskStatus.FAILED)
+        self.assertIsNone(task.lease_expires_at)
+        self.assertEqual(self.session.blackboard.pop_next_pending_tasks(1), [])
+        self.assertTrue(self.session.errors)
+        self.assertIn("sandbox crashed", self.session.errors[0])
+
+    def test_a_single_graph_wakeup_that_converges_is_reported_as_idle(self) -> None:
+        session = self.session
+        session.blackboard.register_chain(_chain("chain-2"))
+        session.last_graph_change_count = session.blackboard.graph_change_count()
+        # An earlier planning round dispatched nothing, but the graph changed.
+        session.zero_intent_rounds = 1
+        session.blackboard.register_chain(_chain("chain-3"))
+
+        self.assertTrue(session.plan_graph_wakeup())
+        self.assertEqual(session.graph_wakeups, 1)
+        # The wake-up dispatched new intents, so the zero-intent streak is gone.
+        self.assertEqual(session.zero_intent_rounds, 0)
+        self.assertFalse(session.graph_wakeup_exhausted)
+        # Nothing is waiting any more, so the loop converged normally.
+        self.assertFalse(session.plan_graph_wakeup())
+        self.assertEqual(session.resolve_completion_reason(), "idle")
+
+    def test_the_graph_wakeup_exhaustion_is_reported_when_work_stays_pending(self) -> None:
+        session = self.session
+        session.max_graph_wakeups = 1
+        session.blackboard.register_chain(_chain("chain-2"))
+        session.last_graph_change_count = session.blackboard.graph_change_count()
+        session.blackboard.register_chain(_chain("chain-3"))
+
+        self.assertTrue(session.plan_graph_wakeup())
+        self.assertEqual(session.graph_wakeups, 1)
+        # New work arrives while the wake-up budget is already exhausted.
+        session.blackboard.register_chain(_chain("chain-4"))
+        self.assertFalse(session.plan_graph_wakeup())
+        self.assertTrue(session.graph_wakeup_exhausted)
+        self.assertEqual(session.resolve_completion_reason(), "graph_wakeup_exhausted")
 
 
 if __name__ == "__main__":
