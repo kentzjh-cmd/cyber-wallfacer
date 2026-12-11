@@ -7,7 +7,7 @@
 >
 > The line numbers and complexity scores below were measured on `main` @ `v0.6.5`
 > (`3f6b4f8`) plus the live-sandbox and deduction-engine decompositions, at
-> commit `e6a34f5`, with `radon cc src/wallfacer -s -j`. Re-measure with:
+> commit `4252268`, with `radon cc src/wallfacer -s -j`. Re-measure with:
 >
 > ```bash
 > python3 -m radon cc src/wallfacer -s -j
