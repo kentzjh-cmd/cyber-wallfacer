@@ -29,7 +29,7 @@ for pack in $SEMGREP_EXTRA_CONFIGS; do
 done
 
 docker run --rm \
-  -v "$(cd "$TARGET_DIR" && pwd):/workspace" \
+  -v "$(cd "$TARGET_DIR" && pwd):/workspace:ro" \
   -v "$RAW_DIR:/out" \
   -v "$DEV_ROOT/sast:/rules:ro" \
   "$SEMGREP_IMAGE" \

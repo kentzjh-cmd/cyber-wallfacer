@@ -337,6 +337,120 @@ class CodeCollector:
             mode=ConnectorMode(config.mode),
         )
 
+    def parse_sarif_data(
+        self,
+        data: dict[str, Any],
+        *,
+        source_name: str = "semgrep.sarif.json",
+        project_id: str = "default",
+        default_service: str = "",
+        repo_ids: Sequence[str] = (),
+        repo_roots: Sequence[Path] = (),
+    ) -> tuple[list[SecurityNode], list[SecurityEdge], list[tuple[SecurityNode, str, int]]]:
+        """Normalize an in-memory SARIF 2.1.0 payload into graph nodes, edges, and sinks."""
+        nodes: list[SecurityNode] = []
+        edges: list[SecurityEdge] = []
+        sinks: list[tuple[SecurityNode, str, int]] = []
+        for run in data.get("runs") or []:
+            if not isinstance(run, dict):
+                continue
+            rules_meta: dict[str, dict[str, Any]] = {
+                str(rule.get("id")): rule
+                for rule in run.get("tool", {}).get("driver", {}).get("rules", [])
+                if isinstance(rule, dict) and rule.get("id")
+            }
+            driver = run.get("tool", {}).get("driver", {})
+            ruleset = str(driver.get("name") or "sarif")
+            ruleset_version = str(
+                driver.get("semanticVersion") or driver.get("version") or "unknown"
+            )
+            for idx, res in enumerate(run.get("results") or [], start=1):
+                if not isinstance(res, dict):
+                    continue
+                rule_id = str(res.get("ruleId") or f"rule-{idx}")
+                msg_obj = res.get("message") or {}
+                msg = str((msg_obj.get("text") if isinstance(msg_obj, dict) else None) or rule_id)
+                props = dict(res.get("properties") or {})
+                locs = res.get("locations") or []
+                first_loc = locs[0] if locs and isinstance(locs[0], dict) else {}
+                phys = first_loc.get("physicalLocation") or {}
+                art_loc = phys.get("artifactLocation") or {}
+                raw_uri = str(
+                    (art_loc.get("uri") if isinstance(art_loc, dict) else None) or "unknown.py"
+                )
+                uri = canonicalize_uri(raw_uri, repo_ids, repo_roots=repo_roots)
+                region = phys.get("region") or {}
+                line = int((region.get("startLine") if isinstance(region, dict) else None) or 1)
+                end_line = int((region.get("endLine") if isinstance(region, dict) else None) or line)
+                finding_key = finding_fingerprint(uri, line, end_line)
+                ev = Evidence(
+                    source=f"sarif:{source_name}",
+                    location=f"{uri}:{line}",
+                    summary=msg,
+                )
+                rule_info = rules_meta.get(rule_id, {})
+                rule_props = rule_info.get("properties", {})
+                cwes = extract_cwes(props, rule_props)
+                vuln_type, vuln_type_raw = _infer_vuln_type(
+                    rule_id, msg, props.get("vuln_type"), cwes
+                )
+                sink_id = str(props.get("node_id") or sink_node_id(finding_key, vuln_type))
+                service = str(props.get("service") or default_service)
+                sink_node = SecurityNode(
+                    node_id=sink_id,
+                    node_type=NodeType.CODE_SINK,
+                    layer=ControlLayer.CODE,
+                    name=str(props.get("sink_name") or rule_id),
+                    attributes={
+                        "rule_id": rule_id,
+                        "finding_key": finding_key,
+                        "file": uri,
+                        "line": line,
+                        "end_line": end_line,
+                        "vuln_type": vuln_type,
+                        "vuln_type_raw": vuln_type_raw,
+                        "service": service,
+                        "message": msg,
+                        "cwe": cwes or props.get("cwe") or rule_props.get("cwe", []),
+                        "ruleset": ruleset,
+                        "ruleset_version": ruleset_version,
+                    },
+                    project_id=project_id,
+                    evidence=(ev,),
+                )
+                vuln_id = f"vuln:{sink_id}"
+                vuln_node = SecurityNode(
+                    node_id=vuln_id,
+                    node_type=NodeType.VULNERABILITY,
+                    layer=ControlLayer.CODE,
+                    name=f"{vuln_type} ({rule_id})",
+                    attributes={
+                        "rule_id": rule_id,
+                        "vuln_type": vuln_type,
+                        "vuln_type_raw": vuln_type_raw,
+                        "file": uri,
+                        "line": line,
+                        "ruleset": ruleset,
+                        "ruleset_version": ruleset_version,
+                    },
+                    project_id=project_id,
+                    evidence=(ev,),
+                )
+                nodes.extend([sink_node, vuln_node])
+                edges.append(
+                    SecurityEdge(
+                        source_id=sink_id,
+                        target_id=vuln_id,
+                        relation=RelationType.HAS_VULNERABILITY,
+                        evidence=(ev,),
+                        origin=EdgeOrigin.DETERMINISTIC,
+                        confidence=1.0,
+                        project_id=project_id,
+                    )
+                )
+                sinks.append((sink_node, uri, line))
+        return nodes, edges, sinks
+
     def collect(
         self,
         config: DataSourceConfig,
@@ -355,100 +469,17 @@ class CodeCollector:
 
         for sarif_file in sarif_files:
             data = json.loads(sarif_file.read_text(encoding="utf-8"))
-            for run in data.get("runs", []):
-                rules_meta: dict[str, dict[str, Any]] = {
-                    str(rule.get("id")): rule
-                    for rule in run.get("tool", {}).get("driver", {}).get("rules", [])
-                    if rule.get("id")
-                }
-                driver = run.get("tool", {}).get("driver", {})
-                ruleset = str(driver.get("name") or "sarif")
-                ruleset_version = str(
-                    driver.get("semanticVersion") or driver.get("version") or "unknown"
-                )
-                for idx, res in enumerate(run.get("results") or [], start=1):
-                    if not isinstance(res, dict):
-                        continue
-                    rule_id = str(res.get("ruleId") or f"rule-{idx}")
-                    msg_obj = res.get("message") or {}
-                    msg = str((msg_obj.get("text") if isinstance(msg_obj, dict) else None) or rule_id)
-                    props = dict(res.get("properties") or {})
-                    locs = res.get("locations") or []
-                    first_loc = locs[0] if locs and isinstance(locs[0], dict) else {}
-                    phys = first_loc.get("physicalLocation") or {}
-                    art_loc = phys.get("artifactLocation") or {}
-                    raw_uri = str((art_loc.get("uri") if isinstance(art_loc, dict) else None) or "unknown.py")
-                    uri = canonicalize_uri(raw_uri, repo_ids, repo_roots=repo_roots)
-                    region = phys.get("region") or {}
-                    line = int((region.get("startLine") if isinstance(region, dict) else None) or 1)
-                    end_line = int((region.get("endLine") if isinstance(region, dict) else None) or line)
-                    finding_key = finding_fingerprint(uri, line, end_line)
-                    ev = Evidence(
-                        source=f"sarif:{sarif_file.name}",
-                        location=f"{uri}:{line}",
-                        summary=msg,
-                    )
-                    rule_info = rules_meta.get(rule_id, {})
-                    rule_props = rule_info.get("properties", {})
-                    cwes = extract_cwes(props, rule_props)
-                    vuln_type, vuln_type_raw = _infer_vuln_type(
-                        rule_id, msg, props.get("vuln_type"), cwes
-                    )
-                    sink_id = str(props.get("node_id") or sink_node_id(finding_key, vuln_type))
-                    service = str(props.get("service") or default_service)
-                    sink_node = SecurityNode(
-                        node_id=sink_id,
-                        node_type=NodeType.CODE_SINK,
-                        layer=ControlLayer.CODE,
-                        name=str(props.get("sink_name") or rule_id),
-                        attributes={
-                            "rule_id": rule_id,
-                            "finding_key": finding_key,
-                            "file": uri,
-                            "line": line,
-                            "end_line": end_line,
-                            "vuln_type": vuln_type,
-                            "vuln_type_raw": vuln_type_raw,
-                            "service": service,
-                            "message": msg,
-                            "cwe": cwes or props.get("cwe") or rule_props.get("cwe", []),
-                            "ruleset": ruleset,
-                            "ruleset_version": ruleset_version,
-                        },
-                        project_id=project_id,
-                        evidence=(ev,),
-                    )
-                    vuln_id = f"vuln:{sink_id}"
-                    vuln_node = SecurityNode(
-                        node_id=vuln_id,
-                        node_type=NodeType.VULNERABILITY,
-                        layer=ControlLayer.CODE,
-                        name=f"{vuln_type} ({rule_id})",
-                        attributes={
-                            "rule_id": rule_id,
-                            "vuln_type": vuln_type,
-                            "vuln_type_raw": vuln_type_raw,
-                            "file": uri,
-                            "line": line,
-                            "ruleset": ruleset,
-                            "ruleset_version": ruleset_version,
-                        },
-                        project_id=project_id,
-                        evidence=(ev,),
-                    )
-                    nodes.extend([sink_node, vuln_node])
-                    edges.append(
-                        SecurityEdge(
-                            source_id=sink_id,
-                            target_id=vuln_id,
-                            relation=RelationType.HAS_VULNERABILITY,
-                            evidence=(ev,),
-                            origin=EdgeOrigin.DETERMINISTIC,
-                            confidence=1.0,
-                            project_id=project_id,
-                        )
-                    )
-                    sinks.append((sink_node, uri, line))
+            sarif_nodes, sarif_edges, sarif_sinks = self.parse_sarif_data(
+                data,
+                source_name=sarif_file.name,
+                project_id=project_id,
+                default_service=default_service,
+                repo_ids=repo_ids,
+                repo_roots=repo_roots,
+            )
+            nodes.extend(sarif_nodes)
+            edges.extend(sarif_edges)
+            sinks.extend(sarif_sinks)
 
         # Non-Python targets (TypeScript/Express, Go, Java/Spring): extract HTTP routes and bind sinks
         lang_nodes, lang_edges = self._collect_language_endpoints(

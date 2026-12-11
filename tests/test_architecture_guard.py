@@ -179,6 +179,13 @@ _ALLOWED_EAGER_EDGES = frozenset(
         ("web", "sandbox"),
         ("web", "service"),
         ("web", "workspace"),
+        # workers is the read-only external-scanner boundary: it reuses
+        # agentcore (redaction & confinement), collectors (schema normalization),
+        # models (AuditIntent/WorkerReceipt/graph entities), and observability.
+        ("workers", "agentcore"),
+        ("workers", "collectors"),
+        ("workers", "models"),
+        ("workers", "observability"),
         ("workspace", "_yaml_fallback"),
         ("workspace", "agentcore"),
         ("workspace", "cli"),
@@ -270,6 +277,14 @@ _FORBIDDEN_EDGES = frozenset(
         ("sandbox", "cli"),
         ("sandbox", "web"),
         ("sandbox", "service"),
+        ("workers", "cli"),
+        ("workers", "web"),
+        ("workers", "service"),
+        ("workers", "deduction"),
+        ("workers", "closure"),
+        ("workers", "lab"),
+        ("workers", "sandbox"),
+        ("workers", "workspace"),
     }
 )
 
