@@ -5,7 +5,7 @@
 > 或者某个缺陷被追溯到该函数时。本仓库**刻意不发起**`把每个数字都降下来`的运动。
 >
 > 下表的行号与复杂度分数在 `main` @ `v0.6.5`
-> （`3f6b4f8`）加上 live 沙箱与 deduction 引擎拆分之后的代码树（提交 `8eef7a7`）上，
+> （`3f6b4f8`）加上 live 沙箱与 deduction 引擎拆分之后的代码树（提交 `e6a34f5`）上，
 > 通过 `radon cc src/wallfacer -s -j` 实测得到。复测命令：
 >
 > ```bash
@@ -23,30 +23,30 @@
 | --- | --- | --- | --- |
 | `cli/mcp_server.py:466` | `call_tool` | 125 | 396 |
 | `sandbox/probe_synthesis.py:440` | `synthesize_live_probe` | 103 | 290 |
-| `cli/commands/run.py:58` | `handle_pipeline` | 84 | 452 |
+| `cli/commands/run.py:58` | `handle_pipeline` | 85 | 455 |
 | `lab/template.py:499` | `validate_document` | 67 | 186 |
 | `collectors/code.py:340` | `collect` | 66 | 308 |
 | `sandbox/probe_profile.py:454` | `load_probe_profile` | 63 | 165 |
 | `deduction/engine_p3.py:37` | `evaluate_p3_gates` | 62 | 298 |
 | `agentcore/config_tools.py:969` | `execute` | 60 | 218 |
-| `workspace/runs.py:592` | `_build_run_record` | 60 | 91 |
+| `workspace/runs.py:595` | `_build_run_record` | 60 | 91 |
 | `agentcore/code_write_tools.py:132` | `execute` | 59 | 222 |
 | `closure/brief.py:78` | `build_remediation_brief` | 56 | 162 |
 | `service/onboarding.py:410` | `check_workspace_readiness` | 56 | 229 |
 | `workspace/discovery.py:74` | `discover_workspace` | 56 | 237 |
 | `closure/planner.py:231` | `_extract_chain_context` | 54 | 92 |
 | `collectors/cloud.py:185` | `_parse_terraform` | 54 | 146 |
+| `cli/render.py:328` | `_render_report` | 53 | 224 |
 | `deduction/code_audit.py:176` | `audit` | 53 | 199 |
 | `closure/planner.py:424` | `plan_remediations` | 51 | 284 |
 | `agentcore/strategist_tools.py:284` | `validate_dispatch_preflight` | 50 | 166 |
-| `cli/render.py:327` | `_render_report` | 49 | 218 |
 | `workspace/schema.py:324` | `validate_workspace_manifest` | 49 | 245 |
 
 **CC >= 15 的函数总数：** `src/wallfacer/` 中共 181 个。
 
-> 上表列出的是这 181 个函数中复杂度最高的 20 个。有多个函数的复杂度分数相同（位于截断处的两项都是 49 分），
-> 因此复测时可能在截断处发生行次互换，但这并不影响表格成立：每一行的位置、函数名、复杂度数值与
-> 行数都是 `radon` 的直接实测值。
+> 上表列出的是这 181 个函数中复杂度最高的 20 个。有多个函数的复杂度分数相同（有两项并列 53 分，
+> 截断处一项为 49 分），因此复测时可能在截断处发生行次互换，但这并不影响表格成立：每一行的位置、
+> 函数名、复杂度数值与行数都是 `radon` 的直接实测值。
 
 ## 2. 按行数排列的最大模块（850 行及以上）
 
@@ -55,9 +55,9 @@
 | `web/server.py` | 1422 | 回环工作台；只读仪表盘已拆出（`#54`） |
 | `agentcore/config_tools.py` | 1274 | 受控配置侦察；下一个拆分候选 |
 | `collectors/code_go.py` | 1072 | Go 提取器（`M8`） |
-| `deduction/blackboard.py` | 1154 | 共享探索黑板与意图登记册（`M12`、`M13-1`） |
+| `deduction/blackboard.py` | 1179 | 共享探索黑板与意图登记册（`M12`、`M13-1`） |
 | `models.py` | 1092 | 核心领域模型 |
-| `deduction/collaboration.py` | 1109 | 共享黑板 + 异步双 Agent 协作引擎 + 意图闭环 |
+| `deduction/collaboration.py` | 1147 | 共享黑板 + 异步双 Agent 协作引擎 + 意图闭环 |
 | `cli/mcp_server.py` | 971 | 面向外部 Coding Agent 的纯标准库 JSON-RPC MCP 服务器 |
 | `sandbox/live.py` | 950 | Live HTTP 沙箱；已拆分为 `live_transport` / `live_verdict` / `live_probe` / `live_evidence` / `live_execution` / `live_observation`（`#82`） |
 | `agentcore/strategist_tools.py` | 949 | Pre-flight 校验位于此处（`S3-4`） |
@@ -68,7 +68,7 @@
 | `web/dashboard.py` | 865 | 只读进度仪表盘 |
 | `lab/render.py` | 860 | 验证环境渲染 |
 
-`src/wallfacer/` 总体积：**50 066 行**（不含 `__pycache__`）。
+`src/wallfacer/` 总体积：**50 142 行**（不含 `__pycache__`）。
 
 ## 3. 偿还规则
 
