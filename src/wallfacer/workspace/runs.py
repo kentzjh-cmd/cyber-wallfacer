@@ -426,6 +426,7 @@ def save_run_audit(
     runs_dir: str | Path | None = None,
     telemetry: dict[str, Any] | None = None,
     sandbox_backend: str | None = None,
+    completion_reason: str | None = None,
 ) -> Path:
     """Persist redacted ``summary.json``, ``chains.json``, ``audit_log.json``, ``report.sarif.json``, and ``report.md``."""
     from wallfacer.cli.render import _render_report
@@ -461,6 +462,7 @@ def save_run_audit(
             "run_id": effective_run_id,
             "generated_at": _utc_now_iso(),
             "termination_reason": overall_termination,
+            "completion_reason": completion_reason or "",
             "workspace": _serialize_status(status),
             "telemetry": summary_telemetry,
         }
@@ -475,6 +477,7 @@ def save_run_audit(
         {
             "run_id": effective_run_id,
             "termination_reason": overall_termination,
+            "completion_reason": completion_reason or "",
             "agent_runs": {
                 cid: {
                     "final_answer": res.final_answer,

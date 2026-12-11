@@ -281,6 +281,50 @@ class IntentLoopCompletionTests(unittest.TestCase):
         self.assertFalse(session.plan_graph_wakeup())
         self.assertEqual(session.graph_wakeups, 1)
 
+    def test_the_completion_reason_reaches_the_cli_report_and_the_run_bundle(self) -> None:
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from wallfacer.cli.render import _render_report
+        from wallfacer.models import ConnectorStatus
+        from wallfacer.workspace import WorkspaceStatus, save_run_audit
+
+        report = AsyncCollaborationCoordinator(
+            store=SecurityGraph(), sandbox=_RecordingSandbox()
+        ).run_sync()
+        self.assertEqual(report.completion_reason, "zero_intents")
+
+        status = WorkspaceStatus(
+            project_id="default",
+            workspace_name="intent-lab",
+            source_statuses={"src-code": ConnectorStatus.SYNCED},
+            node_count=0,
+            edge_count=0,
+            unaligned_node_ids=[],
+            chain_counts_by_status={},
+        )
+        payload = json.loads(
+            _render_report(status, [], "json", collaboration_report=report)
+        )
+        self.assertEqual(payload["completion_reason"], "zero_intents")
+        self.assertEqual(payload["collaboration"]["completion_reason"], "zero_intents")
+        markdown = _render_report(status, [], "markdown", collaboration_report=report)
+        self.assertIn("| Completion Reason | `zero_intents` |", markdown)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            run_dir = save_run_audit(
+                tmpdir,
+                status=status,
+                chains=[],
+                run_id="run-intent-001",
+                completion_reason="zero_intents",
+            )
+            summary = json.loads((Path(run_dir) / "summary.json").read_text(encoding="utf-8"))
+            audit = json.loads((Path(run_dir) / "audit_log.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["completion_reason"], "zero_intents")
+            self.assertEqual(audit["completion_reason"], "zero_intents")
+
     def test_the_completion_reason_distinguishes_the_budget_exhaustion(self) -> None:
         session = AsyncCollaborationCoordinator(store=SecurityGraph())._create_session()
         session.budget_exhausted_reason = "Wall-clock budget of 1.0s exceeded."

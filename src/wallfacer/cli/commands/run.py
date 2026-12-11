@@ -100,6 +100,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         *,
         telemetry: dict[str, Any] | None = None,
         sandbox_backend: str | None = None,
+        completion_reason: str | None = None,
     ) -> None:
         should_save_bundle = bool(getattr(args, "save_run", False)) or tracker is not None
         if should_save_bundle:
@@ -114,6 +115,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     runs_dir=runs_dir,
                     telemetry=telemetry,
                     sandbox_backend=sandbox_backend,
+                    completion_reason=completion_reason,
                 )
                 if exploration is not None:
                     service.persist_exploration(
@@ -486,6 +488,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             agent_runs,
             telemetry=telemetry_payload,
             sandbox_backend=active_sandbox_backend or None,
+            completion_reason=(collab_report.completion_reason if collab_report is not None else None),
         )
         choke_points = service.planner.plan_choke_points(chains, store=store)
         print(

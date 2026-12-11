@@ -7,7 +7,7 @@
 >
 > The line numbers and complexity scores below were measured on `main` @ `v0.6.5`
 > (`3f6b4f8`) plus the live-sandbox and deduction-engine decompositions, at
-> commit `2b1c422`, with `radon cc src/wallfacer -s -j`. Re-measure with:
+> commit `8eef7a7`, with `radon cc src/wallfacer -s -j`. Re-measure with:
 >
 > ```bash
 > python3 -m radon cc src/wallfacer -s -j
@@ -60,9 +60,9 @@
 | `web/server.py` | 1422 | Loopback workbench; read-only dashboard already extracted (`#54`) |
 | `agentcore/config_tools.py` | 1274 | Controlled config recon; the next decomposition candidate |
 | `collectors/code_go.py` | 1072 | Go extractor (`M8`) |
-| `deduction/blackboard.py` | 1013 | Shared exploration blackboard (`M12`) |
-| `models.py` | 1008 | Core domain models |
-| `deduction/collaboration.py` | 996 | Blackboard + async dual-agent engine |
+| `deduction/blackboard.py` | 1154 | Shared exploration blackboard and intent registry (`M12`, `M13-1`) |
+| `models.py` | 1092 | Core domain models |
+| `deduction/collaboration.py` | 1109 | Blackboard + async dual-agent engine + intent loop |
 | `cli/mcp_server.py` | 971 | Stdlib JSON-RPC MCP server for external Coding Agents |
 | `sandbox/live.py` | 950 | Live HTTP sandbox; split into `live_transport` / `live_verdict` / `live_probe` / `live_evidence` / `live_execution` / `live_observation` (`#82`) |
 | `agentcore/strategist_tools.py` | 949 | Pre-flight validation lives here (`S3-4`) |
@@ -73,7 +73,7 @@
 | `web/dashboard.py` | 865 | Read-only progress dashboard |
 | `lab/render.py` | 860 | Verification environment rendering |
 
-Total `src/wallfacer/` size: **49 693 lines** (excluding `__pycache__`).
+Total `src/wallfacer/` size: **50 066 lines** (excluding `__pycache__`).
 
 ## 3. Repayment Rules
 
