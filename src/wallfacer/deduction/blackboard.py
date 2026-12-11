@@ -36,6 +36,8 @@ from wallfacer.models import (
     ObservationOutcome,
     ProofOfClosureResult,
     RemediationOption,
+    SecurityEdge,
+    SecurityNode,
     VerificationContext,
     VerificationLevel,
     VerificationTask,
@@ -745,6 +747,72 @@ class CollaborationBlackboard:
                 return False
             intent.status = receipt.status
             intent.lease_expires_at = None
+            return True
+
+    def record_worker_artifacts(
+        self,
+        receipt: WorkerReceipt,
+        *,
+        nodes: Sequence[SecurityNode] = (),
+        edges: Sequence[SecurityEdge] = (),
+        evidences: Sequence[Evidence] = (),
+    ) -> bool:
+        """Apply a defensive worker receipt and ingest its normalized graph/exploration artifacts.
+
+        A stale, cancelled, or superseded receipt is rejected before any node,
+        edge, or exploration fact is written. Accepted completed receipts write
+        nodes before edges (two-phase graph invariant), increment the graph
+        change counter so the M13-1 wake-up observes the new facts, and record
+        exploration lineage + ``audit_anchors`` when an exploration graph is bound.
+        """
+        with self._lock:
+            if not self.apply_worker_receipt(receipt):
+                return False
+            if receipt.status != VerificationTaskStatus.COMPLETED:
+                return True
+
+            mutated = False
+            for node in nodes:
+                self._store.upsert_node(node)
+                mutated = True
+            for edge in edges:
+                self._store.upsert_edge(edge)
+                mutated = True
+            if mutated:
+                self._graph_change_count += 1
+
+            graph = self._exploration
+            if graph is not None:
+                intent_node_id = self._intent_node_id(receipt.intent_id)
+                if graph.get_node(intent_node_id) is None:
+                    graph.record_intent(
+                        f"worker intent {receipt.intent_id} ({receipt.worker_id})",
+                        node_id=intent_node_id,
+                        attributes={
+                            "intent_id": receipt.intent_id,
+                            "worker_id": receipt.worker_id,
+                        },
+                    )
+                fact_id = f"fact:worker:{receipt.intent_id}"
+                if graph.get_node(fact_id) is None:
+                    fact = graph.record_fact(
+                        f"{receipt.worker_id} completed ({len(receipt.facts)} facts)",
+                        node_id=fact_id,
+                        summary=self._redactor.redact_text(
+                            "; ".join(receipt.facts[:10]) if receipt.facts else "no findings"
+                        ),
+                        attributes={
+                            "intent_id": receipt.intent_id,
+                            "worker_id": receipt.worker_id,
+                            "fact_count": len(receipt.facts),
+                            "anchor_count": len(receipt.anchors),
+                        },
+                        evidence=tuple(evidences),
+                    )
+                    graph.record_edge(intent_node_id, fact.node_id, ExplorationEdgeType.DERIVED_FROM)
+                    for anchor_id in receipt.anchors:
+                        if anchor_id:
+                            graph.record_anchor(fact.node_id, anchor_id)
             return True
 
     def fail_intent(self, intent_id: str) -> bool:

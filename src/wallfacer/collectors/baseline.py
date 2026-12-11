@@ -73,6 +73,17 @@ class BaselineCollector:
             if opt_val and not attrs.get(opt_key):
                 attrs[opt_key] = str(opt_val)
 
+    def parse_trivy_report(
+        self,
+        data: dict[str, Any],
+        *,
+        filename: str = "trivy-report.json",
+        project_id: str = "default",
+        config: DataSourceConfig | None = None,
+    ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
+        """Normalize an in-memory Trivy JSON report (fs/config/sbom) into graph nodes and edges."""
+        return self._parse_trivy(data, filename, project_id, config=config)
+
     def _parse_trivy(
         self,
         data: dict[str, Any],
@@ -81,7 +92,7 @@ class BaselineCollector:
         *,
         config: DataSourceConfig | None = None,
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
-        image = str(data.get("ArtifactName", "unknown-image"))
+        image = str(data.get("ArtifactName") or "unknown-image")
         ctr_id = f"ctr:{image}"
         ctr_attrs: dict[str, Any] = {"image": image, "scanner": "trivy"}
         self._apply_common_options(ctr_attrs, config)

@@ -200,6 +200,11 @@ When designing, implementing, or running agents in this repository:
 │   │       ├── agent.py            # gaps / discover / mcp agent-surface handlers
 │   │       ├── lab.py              # wallfacer lab verification environment lifecycle
 │   │       └── common.py           # Shared store, LLM client, sandbox, and verify/close helpers
+│   ├── workers/                    # Read-only defensive workers (Trivy & Semgrep) behind WorkerReceipt
+│   │   ├── policy.py               # Exact argv prefix allowlist, offensive-binary denylist & nonce framing
+│   │   ├── base.py                 # DefensiveScanIntent, DefensiveWorker protocol & WorkerRegistry
+│   │   ├── trivy.py                # Read-only Trivy worker (SCA/SBOM + IaC baseline)
+│   │   └── semgrep.py              # Read-only scoped Semgrep SAST worker
 │   └── web/                        # Localhost (127.0.0.1) Project Workspace workbench API & UI
 │       ├── server.py               # stdlib http.server workbench bound strictly to loopback
 │       └── dashboard.py            # Zero-dependency read-only progress & attack-chain visualization
