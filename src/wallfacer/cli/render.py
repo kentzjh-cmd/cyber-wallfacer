@@ -227,6 +227,7 @@ def _serialize_collaboration_report(report: CollaborationReport) -> dict[str, An
         "closed_chains_count": sum(1 for p in report.closure_proofs if p.closed),
         "rounds_by_gate": dict(report.rounds_by_gate),
         "budget_exhausted_reason": report.budget_exhausted_reason,
+        "completion_reason": report.completion_reason,
         "errors": list(report.errors),
         "telemetry": {
             "elapsed_ms": report.telemetry.elapsed_ms,
@@ -352,6 +353,8 @@ def _render_report(
         }
         if effective_termination is not None:
             payload["termination_reason"] = effective_termination
+        if collaboration_report is not None and collaboration_report.completion_reason:
+            payload["completion_reason"] = collaboration_report.completion_reason
         if choke_points:
             payload["choke_points"] = [_serialize_choke_point(cp) for cp in choke_points]
         if collaboration_report is not None:
@@ -420,6 +423,10 @@ def _render_report(
         )
         if effective_termination is not None:
             lines.append(f"| Termination Reason | `{effective_termination}` |")
+        if collaboration_report is not None and collaboration_report.completion_reason:
+            lines.append(
+                f"| Completion Reason | `{collaboration_report.completion_reason}` |"
+            )
         if collaboration_report is not None:
             tel = collaboration_report.telemetry
             lines.append(
