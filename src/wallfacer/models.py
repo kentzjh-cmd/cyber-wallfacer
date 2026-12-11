@@ -604,7 +604,8 @@ class AuditIntent:
     worker that never returns a :class:`WorkerReceipt` before that deadline loses
     the lease, so the intent becomes dispatchable again instead of stalling the
     loop. ``version`` is the optimistic-concurrency token: it is bumped on every
-    lease, so a late receipt for an already-reclaimed intent is rejected rather
+    lease, and on cancellation or failure, so a late receipt for an
+    already-reclaimed, cancelled or already finished intent is rejected rather
     than overwriting the newer attempt.
     """
 
