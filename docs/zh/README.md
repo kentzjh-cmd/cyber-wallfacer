@@ -198,15 +198,15 @@ PYTHONPATH=src python3 -m wallfacer.cli lab down   --workspace <project>
 | --- | --- | --- | --- | --- |
 | **M11** | `v0.6.0` | ✅ 已完成 (5/5) | 确定性 APT 逆推与咽喉点收敛 | 控制面适用性矩阵、正交 `detection_coverage`、Crown Jewel 逆向遍历 + `Assume Breach`、跨链贪心 Choke Point 排序、0-Token APT 回归用例 |
 | **M12** | `v0.6.5` | ✅ 已完成 (7/7) | 双图谱系、可复核收据与 `ModelPool` | 纯 stdlib `ExplorationGraph`（`exploration.jsonl` + `TRACE_REF`）、指纹失效 `--resume-run`、线索接力、`ModelPool` 优先级列表、冷却与分级路由 |
-| **M13** | `v0.7.0` | 📋 已排期 (0/5) | 意图驱动闭环与只读 Worker | `AuditIntent` / `WorkerReceipt` + 租约 + 0-intent 完成、Trivy 与 Semgrep Worker（argv 白名单 + nonce 隔离，进攻性二进制工具排除在外）、内部剧本 + 机器可校验技能契约、有界 `select_many` 探针、Coverage Delta 停滞刹车 |
+| **M13** | `v0.7.0` | 🔜 进行中 (2/7) | 意图驱动闭环与只读 Worker | `AuditIntent` / `WorkerReceipt` + 租约 + 0-intent 完成、Trivy 与 Semgrep Worker（argv 白名单 + nonce 隔离，进攻性二进制工具排除在外）、内部剧本 + 机器可校验技能契约、有界 `select_many` 探针、Coverage Delta 停滞刹车 |
 | **M14** | `v0.8.0` | 📋 已排期 (0/4) | 高级 APT 平面、MCP 暴露与工作台视图 | Identity Pivot + 局部 `requires_all` 前置条件、CI / K8s RBAC / NetworkPolicy / IAM 快照夹具、MCP 暴露（`Assume Breach` / Choke Point / 增量恢复）、SVG-Mermaid 覆盖率与谱系面板 |
 
-任务级状态、依赖与验收标准见 [docs/TASKS.md](TASKS.md)（§4.8 M11 · §4.9 M12 · §4.10 M13 · §4.11 M14）；M11–M14 的战略取舍与不可妥协护栏见 [docs/ITERATION_PLAN.md](ITERATION_PLAN.md) §9。
+任务级状态、依赖与验收标准见 [docs/TASKS.md](TASKS.md)（§4.8 M11 · §4.9 M12 · §4.10 M13 · §4.11 M14）；M13 的执行顺序、逐项闸门与 M13-1 首批切片见 §4.10.1；M11–M14 的战略取舍与不可妥协护栏见 [docs/ITERATION_PLAN.md](ITERATION_PLAN.md) §9。
 
 ### 下一步规划
 
 * **M12（`v0.6.5`）已交付**：纯 stdlib `ExplorationGraph`（追加写 `exploration.jsonl` + `TRACE_REF` + `audit_anchors`，Neo4j 保持冻结）、指纹失效 `--resume-run`、`CodeAuditAgent` ↔ `ConfigReconAgent` 线索接力，以及 `ModelPool` 多供应商故障转移 + 冷却 + 分级路由均已落地。
-* **M13（`v0.7.0`）**：以 `AuditIntent` / `WorkerReceipt` 闭环（意图租约 + 0-intent 完成）替代僵化的 Stage 1→2→3 瀑布流，落地首批仅支持只读模式的 Trivy 与 Semgrep Worker（argv 白名单 + nonce 隔离，`nmap`/`ffuf`/`sqlmap`/`nuclei` 等进攻性二进制工具明确排除在外），将剧本与技能绑定到领域模型并由机器校验契约，最后加入 Coverage Delta 停滞刹车。
+* **M13（`v0.7.0`）**：以 `AuditIntent` / `WorkerReceipt` 闭环（意图租约 + 0-intent 完成）替代僵化的 Stage 1→2→3 瀑布流，落地首批仅支持只读模式的 Trivy 与 Semgrep Worker（argv 白名单 + nonce 隔离，`nmap`/`ffuf`/`sqlmap`/`nuclei` 等进攻性二进制工具明确排除在外），将剧本与技能绑定到领域模型并由机器校验契约，最后加入 Coverage Delta 停滞刹车。两项按需拆分（M13-6 / M13-7）已交付；五项未完成任务的执行顺序记录在 [docs/TASKS.md](TASKS.md) §4.10.1。
 * **M14（`v0.8.0`）**：Identity Pivot 与局部 `requires_all` 前置条件、ControlPlane/CI 与 K8s RBAC/NetworkPolicy/IAM 快照夹具、通过 MCP 暴露 Assume Breach / Choke Point / 增量恢复，并在本地回环工作台补充轻量覆盖率与谱系面板。
 * **按需偿还**：按 [docs/TECHDEBT.md](TECHDEBT.md) 规则拆分被触碰模块登记的复杂度热点（如 `sandbox/live.py`、`web/server.py`、`agentcore/config_tools.py`），并扩展 MCP 编排能力（靶场生命周期控制、细粒度图谱与历史查询、受控自定义探针重放）。
 
