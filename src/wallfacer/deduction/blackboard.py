@@ -728,17 +728,40 @@ class CollaborationBlackboard:
     def apply_worker_receipt(self, receipt: WorkerReceipt) -> bool:
         """Apply one worker receipt to its intent.
 
-        A receipt whose version no longer matches the leased intent is rejected:
-        the intent was reclaimed and re-leased in the meantime, so the late
-        answer belongs to a superseded attempt.
+        A receipt is rejected unless it answers the attempt that is currently
+        leased: the intent version must still match (the intent was reclaimed
+        and re-leased in the meantime, so the late answer belongs to a
+        superseded attempt) and the intent must still be running (it was
+        cancelled, failed or already completed meanwhile). A rejected receipt
+        never overwrites the newer attempt.
         """
         with self._lock:
             intent = self._intents.get(receipt.intent_id)
             if intent is None or receipt.intent_version != intent.version:
                 self._rejected_receipts += 1
                 return False
+            if intent.status != VerificationTaskStatus.RUNNING:
+                self._rejected_receipts += 1
+                return False
             intent.status = receipt.status
             intent.lease_expires_at = None
+            return True
+
+    def fail_intent(self, intent_id: str) -> bool:
+        """Release one leased intent that ended without a worker receipt.
+
+        A verifier that crashed, or a worker future that was cancelled, must
+        not leave its intent in RUNNING: the lease is released and the intent
+        is marked FAILED, so the final report never carries a task that never
+        finished.
+        """
+        with self._lock:
+            intent = self._intents.get(intent_id)
+            if intent is None or intent.status != VerificationTaskStatus.RUNNING:
+                return False
+            intent.status = VerificationTaskStatus.FAILED
+            intent.lease_expires_at = None
+            intent.version += 1
             return True
 
     def rejected_receipts(self) -> int:
@@ -811,10 +834,7 @@ class CollaborationBlackboard:
                             reason=f"Pruned by blocked gate (priority {broken_pri})",
                         )
                         continue
-                task.status = VerificationTaskStatus.RUNNING
-                task.lease_expires_at = now + self._budget.intent_lease_seconds
-                task.version += 1
-                task.attempts += 1
+                self._stamp_lease_locked(task, now)
                 claimed.append(task)
                 if len(claimed) >= limit:
                     break
@@ -838,6 +858,11 @@ class CollaborationBlackboard:
             return False
         was_running = task.status == VerificationTaskStatus.RUNNING
         task.status = VerificationTaskStatus.CANCELLED
+        # Releasing the lease and bumping the version token turns any receipt
+        # the cancelled worker still returns into a stale one, so a cancelled
+        # intent can never be revived by a late answer.
+        task.lease_expires_at = None
+        task.version += 1
         cancel_ev = self._task_cancel_events.get(task.task_id)
         if cancel_ev is not None:
             cancel_ev.set()
