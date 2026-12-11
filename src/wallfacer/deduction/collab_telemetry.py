@@ -124,6 +124,7 @@ class CollaborationReport:
     errors: tuple[str, ...] = ()
     telemetry: CollaborationTelemetry = field(default_factory=CollaborationTelemetry)
     preflight_rejections: tuple[dict[str, Any], ...] = ()
+    completion_reason: str = ""
 
     @property
     def termination_reason(self) -> TerminationReason:

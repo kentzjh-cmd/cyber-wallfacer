@@ -320,7 +320,7 @@ class Batch1RedactionTests(unittest.TestCase):
         graph.save_chain(chain)
         sb = LocalRuleSandbox(graph)
         task = VerificationTask(
-            task_id="t-1",
+            intent_id="t-1",
             chain_id="c-1",
             gate_id="gate-p3-waf",
             kind=VerificationTaskKind.GATE_VERIFY,
@@ -439,7 +439,7 @@ class Batch1LiveSandboxSafetyTests(unittest.TestCase):
         )
         sb = LiveHttpSandbox(profile=profile, store=graph, allow_synthesis=True)
         task = VerificationTask(
-            task_id="t-destr",
+            intent_id="t-destr",
             chain_id="c-1",
             gate_id="gate-p3-waf",
             kind=VerificationTaskKind.GATE_VERIFY,
@@ -502,7 +502,7 @@ class Batch1LiveSandboxSafetyTests(unittest.TestCase):
             )
             sb = LiveHttpSandbox(profile=profile, store=graph)
             task = VerificationTask(
-                task_id="t-redir",
+                intent_id="t-redir",
                 chain_id="c-1",
                 gate_id="gate-p3-waf",
                 kind=VerificationTaskKind.GATE_VERIFY,
@@ -567,7 +567,7 @@ class Batch1LiveSandboxSafetyTests(unittest.TestCase):
             self.assertFalse(closure.replay_result.probe_executed)
 
             task = VerificationTask(
-                task_id="t-nosink",
+                intent_id="t-nosink",
                 chain_id="c-1",
                 gate_id="gate-p3-waf",
                 kind=VerificationTaskKind.CLOSURE_REGRESSION,
@@ -613,7 +613,7 @@ class Batch1LiveSandboxSafetyTests(unittest.TestCase):
         obs = sb.replay_task(
             chain,
             VerificationTask(
-                task_id="t-override-sink",
+                intent_id="t-override-sink",
                 chain_id="c-1",
                 gate_id="gate-p3-waf",
                 kind=VerificationTaskKind.GATE_VERIFY,

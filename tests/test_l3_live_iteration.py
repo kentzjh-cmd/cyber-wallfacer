@@ -172,7 +172,7 @@ class LiveSandboxPayloadProvenanceTests(unittest.TestCase):
             obs_static = sb.replay_task(
                 chain,
                 VerificationTask(
-                    task_id="t-static",
+                    intent_id="t-static",
                     chain_id=chain.chain_id,
                     gate_id="gate-p3-waf",
                 ),
@@ -183,7 +183,7 @@ class LiveSandboxPayloadProvenanceTests(unittest.TestCase):
             obs_working_override = sb.replay_task(
                 chain,
                 VerificationTask(
-                    task_id="t-working",
+                    intent_id="t-working",
                     chain_id=chain.chain_id,
                     gate_id="gate-p3-waf",
                     probe_overrides={"payload": "1' OR 1=1--"},
@@ -197,7 +197,7 @@ class LiveSandboxPayloadProvenanceTests(unittest.TestCase):
             obs_mutated = sb.replay_task(
                 chain,
                 VerificationTask(
-                    task_id="t-mutated",
+                    intent_id="t-mutated",
                     chain_id=chain.chain_id,
                     gate_id="gate-p3-waf",
                     probe_overrides={"payload": "benign-mutation"},

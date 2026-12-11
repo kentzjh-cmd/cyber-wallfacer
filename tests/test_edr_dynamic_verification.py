@@ -238,7 +238,7 @@ class EdrDynamicVerificationTests(unittest.TestCase):
             timestamp=datetime.now(timezone.utc),
         )
         task = VerificationTask(
-            task_id="t-edr-1",
+            intent_id="t-edr-1",
             chain_id=chain.chain_id,
             gate_id="gate-p1-edr",
             stage=KillChainStage.EDR_EVASION,

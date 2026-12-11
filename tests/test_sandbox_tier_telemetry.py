@@ -138,7 +138,7 @@ class LocalRuleSandboxTierTests(unittest.TestCase):
         obs_cancel = self.sandbox.replay_task(
             self.chain,
             VerificationTask(
-                task_id="t-cancel",
+                intent_id="t-cancel",
                 chain_id=self.chain.chain_id,
                 gate_id="gate-p3-waf",
             ),
@@ -151,7 +151,7 @@ class LocalRuleSandboxTierTests(unittest.TestCase):
         obs_missing_rem = self.sandbox.replay_task(
             self.chain,
             VerificationTask(
-                task_id="t-missing-rem",
+                intent_id="t-missing-rem",
                 chain_id=self.chain.chain_id,
                 gate_id="closure:waf",
                 kind=VerificationTaskKind.CLOSURE_REGRESSION,
@@ -165,7 +165,7 @@ class LocalRuleSandboxTierTests(unittest.TestCase):
         obs_closure = self.sandbox.replay_task(
             self.chain,
             VerificationTask(
-                task_id="t-closure",
+                intent_id="t-closure",
                 chain_id=self.chain.chain_id,
                 gate_id="closure:waf",
                 kind=VerificationTaskKind.CLOSURE_REGRESSION,
@@ -189,7 +189,7 @@ class LocalRuleSandboxTierTests(unittest.TestCase):
         obs_unsupported = self.sandbox.replay_task(
             self.chain,
             VerificationTask(
-                task_id="t-edr",
+                intent_id="t-edr",
                 chain_id=self.chain.chain_id,
                 gate_id="gate-p1-edr",
                 stage=KillChainStage.EDR_EVASION,
@@ -203,7 +203,7 @@ class LocalRuleSandboxTierTests(unittest.TestCase):
         obs_normal = self.sandbox.replay_task(
             self.chain,
             VerificationTask(
-                task_id="t-normal",
+                intent_id="t-normal",
                 chain_id=self.chain.chain_id,
                 gate_id="gate-p3-waf",
             ),
@@ -253,7 +253,7 @@ class LiveHttpSandboxTierTests(unittest.TestCase):
             obs = self.sandbox.replay_task(
                 self.chain,
                 VerificationTask(
-                    task_id="t-live-1",
+                    intent_id="t-live-1",
                     chain_id=self.chain.chain_id,
                     gate_id="gate-p3-waf",
                 ),
@@ -271,7 +271,7 @@ class LiveHttpSandboxTierTests(unittest.TestCase):
         obs_cancel = self.sandbox.replay_task(
             self.chain,
             VerificationTask(
-                task_id="t-live-cancel",
+                intent_id="t-live-cancel",
                 chain_id=self.chain.chain_id,
                 gate_id="gate-p3-waf",
             ),
@@ -283,7 +283,7 @@ class LiveHttpSandboxTierTests(unittest.TestCase):
         obs_missing_rem = self.sandbox.replay_task(
             self.chain,
             VerificationTask(
-                task_id="t-live-missing-rem",
+                intent_id="t-live-missing-rem",
                 chain_id=self.chain.chain_id,
                 gate_id="closure:waf",
                 kind=VerificationTaskKind.CLOSURE_REGRESSION,
@@ -294,7 +294,7 @@ class LiveHttpSandboxTierTests(unittest.TestCase):
         obs_unsupported = self.sandbox.replay_task(
             self.chain,
             VerificationTask(
-                task_id="t-live-edr",
+                intent_id="t-live-edr",
                 chain_id=self.chain.chain_id,
                 gate_id="gate-p1-edr",
                 stage=KillChainStage.EDR_EVASION,
@@ -306,7 +306,7 @@ class LiveHttpSandboxTierTests(unittest.TestCase):
         obs_no_prof = no_profile_sb.replay_task(
             self.chain,
             VerificationTask(
-                task_id="t-live-noprof",
+                intent_id="t-live-noprof",
                 chain_id=self.chain.chain_id,
                 gate_id="gate-p3-waf",
             ),
@@ -327,7 +327,7 @@ class LiveHttpSandboxTierTests(unittest.TestCase):
         obs_nomatch = self.sandbox.replay_task(
             unmatched_chain,
             VerificationTask(
-                task_id="t-live-nomatch",
+                intent_id="t-live-nomatch",
                 chain_id=unmatched_chain.chain_id,
                 gate_id="gate-p3-waf",
             ),
@@ -348,7 +348,7 @@ class LiveHttpSandboxTierTests(unittest.TestCase):
             obs_err = transport_err_sb.replay_task(
                 self.chain,
                 VerificationTask(
-                    task_id="t-live-err",
+                    intent_id="t-live-err",
                     chain_id=self.chain.chain_id,
                     gate_id="gate-p3-waf",
                 ),

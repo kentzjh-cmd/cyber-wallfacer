@@ -728,7 +728,7 @@ class LiveSandboxTests(unittest.TestCase):
                 self.assertFalse(proof.replay_result.probe_executed)
 
                 task = VerificationTask(
-                    task_id="t1",
+                    intent_id="t1",
                     chain_id="test:chain:1",
                     gate_id="gate-p3-waf",
                     stage=KillChainStage.WAF_BYPASS,
@@ -1088,7 +1088,7 @@ class LiveSandboxClosureRegressionTests(unittest.TestCase):
             "time_to_apply": "minutes",
         }
         task = VerificationTask(
-            task_id="closure-1",
+            intent_id="closure-1",
             chain_id=chain.chain_id,
             gate_id="closure:0:sg_tighten",
             stage=KillChainStage.PERIMETER_EXPOSURE,
@@ -1123,7 +1123,7 @@ class LiveSandboxClosureRegressionTests(unittest.TestCase):
 
         # 3. Missing remediation override -> INCONCLUSIVE
         bad_task = VerificationTask(
-            task_id="closure-missing",
+            intent_id="closure-missing",
             chain_id=chain.chain_id,
             gate_id="closure:0:sg_tighten",
             stage=KillChainStage.PERIMETER_EXPOSURE,

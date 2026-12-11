@@ -55,6 +55,7 @@ from wallfacer.models import (
     VerificationLevel,
     VerificationTask,
     VerificationTaskKind,
+    WorkerReceipt,
 )
 from wallfacer.observability import current_log_context, get_logger, log_context
 from wallfacer.sandbox import VerificationSandbox, resolve_sandbox_backend
@@ -111,7 +112,7 @@ class _CoordinatorSession:
     pending_initial_batches: list[list[AttackChain]] = field(default_factory=list)
     initial_batch_idx: int = 0
     include_mitigated: bool = False
-    verifier_futures: dict[asyncio.Task[ExecutionObservation], VerificationTask] = field(
+    verifier_futures: dict[asyncio.Task[WorkerReceipt], VerificationTask] = field(
         default_factory=dict
     )
     strategist_future: asyncio.Task[AgentRunResult] | None = None
@@ -126,6 +127,13 @@ class _CoordinatorSession:
     closure_in_progress: set[str] = field(default_factory=set)
     closure_options_by_chain: dict[str, list[RemediationOption]] = field(default_factory=dict)
     closure_next_index: dict[str, int] = field(default_factory=dict)
+    intents_before_turn: int = 0
+    zero_intent_rounds: int = 0
+    graph_wakeups: int = 0
+    max_graph_wakeups: int = 2
+    lease_reclaims: int = 0
+    last_graph_change_count: int = 0
+    completion_reason: str = ""
 
     def transition(self, next_phase: CollaborationPhase) -> None:
         """Advance to ``next_phase`` enforcing ``COLLABORATION_TRANSITIONS``."""
@@ -301,6 +309,7 @@ class _CoordinatorSession:
         seeded_chains: Sequence[AttackChain],
         uncertain_chains: Sequence[AttackChain],
     ) -> None:
+        intents_before = self.blackboard.intents_dispatched()
         if self.strategist is not None and (uncertain_chains or not seeded_chains):
             batches = self.strategist.build_initial_batches(list(uncertain_chains))
             single_initial_batch = len(batches) <= 1
@@ -324,6 +333,9 @@ class _CoordinatorSession:
                 include_mitigated=self.include_mitigated,
             )
 
+        if self.blackboard.intents_dispatched() - intents_before <= 0:
+            self.zero_intent_rounds += 1
+        self.last_graph_change_count = self.blackboard.graph_change_count()
         for seeded in self.blackboard.list_chains():
             self.maybe_trigger_streaming_closure(seeded)
         self.emit_progress("initialized")
@@ -447,13 +459,14 @@ class _CoordinatorSession:
                 continue
             cancel_ev = self.blackboard.get_task_cancel_event(task.task_id)
             ver_fut = asyncio.create_task(
-                asyncio.to_thread(self.executor.execute_task, queued_chain, task, cancel_ev)
+                asyncio.to_thread(self.executor.execute_intent, queued_chain, task, cancel_ev)
             )
             self.verifier_futures[ver_fut] = task
 
     def dispatch_strategist(self) -> None:
         if self.strategist is None or self.strategist_future is not None:
             return
+        self.intents_before_turn = self.blackboard.intents_dispatched()
         if self.pending_observations:
             batch_obs = list(self.pending_observations)
             self.pending_observations.clear()
@@ -483,6 +496,80 @@ class _CoordinatorSession:
             and not self.pending_initial_batches
             and not self.blackboard.has_pending_tasks()
         )
+
+    def reclaim_expired_leases(self) -> None:
+        """Reclaim the intents whose lease expired while their worker never returned.
+
+        An intent whose worker is still running is protected, so a slow worker
+        can never be dispatched twice.
+        """
+        protected = {task.intent_id for task in self.verifier_futures.values()}
+        reclaimed = self.blackboard.reclaim_expired_leases(protected=protected)
+        if not reclaimed:
+            return
+        self.lease_reclaims += len(reclaimed)
+        for intent in reclaimed:
+            _logger.warning(
+                "Intent lease expired and was reclaimed",
+                extra={
+                    "event": "collaboration.intent_lease_reclaimed",
+                    "fields": {
+                        "project_id": self.coordinator.project_id,
+                        "intent_id": intent.intent_id,
+                        "attempts": intent.attempts,
+                        "status": intent.status.value,
+                    },
+                },
+            )
+
+    def plan_graph_wakeup(self) -> bool:
+        """Wake the loop up when the security graph gained work worth another look.
+
+        The wake-up is bounded: a graph that keeps changing cannot keep the loop
+        alive forever, so the number of wake-ups is capped.
+        """
+        if self.graph_wakeups >= self.max_graph_wakeups:
+            return False
+        current = self.blackboard.graph_change_count()
+        if current <= self.last_graph_change_count:
+            return False
+        self.last_graph_change_count = current
+        open_chains = [
+            chain for chain in self.blackboard.list_chains() if self._chain_needs_verification(chain)
+        ]
+        if not open_chains:
+            return False
+        batch = open_chains[: self.coordinator.max_chains_per_batch]
+        self.graph_wakeups += 1
+        if self.strategist is not None:
+            self.pending_initial_batches.append(batch)
+        else:
+            self.det_strategist.plan_initial(
+                batch,
+                include_mitigated=self.include_mitigated,
+            )
+        _logger.info(
+            "Intent loop woke up after a graph change",
+            extra={
+                "event": "collaboration.graph_wakeup",
+                "fields": {
+                    "project_id": self.coordinator.project_id,
+                    "graph_wakeups": self.graph_wakeups,
+                    "chains": len(batch),
+                },
+            },
+        )
+        return True
+
+    def resolve_completion_reason(self) -> str:
+        """Return why the intent loop stopped dispatching work."""
+        if self.budget_exhausted_reason:
+            return "budget_exhausted"
+        if self.zero_intent_rounds > 0:
+            return "zero_intents"
+        if self.graph_wakeups > 0:
+            return "graph_wakeup_exhausted"
+        return "idle"
 
     async def wait_for_events(self) -> set[asyncio.Task[Any]] | None:
         remaining = self.deadline - time.monotonic()
@@ -553,6 +640,11 @@ class _CoordinatorSession:
             )
 
     def handle_strategist_completion(self, completed_fut: asyncio.Task[AgentRunResult]) -> None:
+        produced = self.blackboard.intents_dispatched() - self.intents_before_turn
+        if produced <= 0:
+            # The strategist finished a turn without registering a new intent:
+            # this is the programmatic end of the intent loop, not a stall.
+            self.zero_intent_rounds += 1
         self.strategist_future = None
         finished_kind = self.strategist_future_kind
         run_key = self.strategist_future_key
@@ -570,6 +662,10 @@ class _CoordinatorSession:
                     },
                 )
         self._record_strategist_traces(run_key)
+        # A graph change made *during* a planning turn belongs to that turn: the
+        # turn is the one that plans the work it just discovered. Only a change
+        # that arrives after the turn ended may wake the loop up again.
+        self.last_graph_change_count = self.blackboard.graph_change_count()
         if finished_kind == "react":
             self.reconcile_reacted_deferred_blocks()
         for ch in self.blackboard.list_chains():
@@ -651,13 +747,13 @@ class _CoordinatorSession:
                 self.pending_observations.append(obs)
         self.emit_progress(f"task:{task.task_id}")
 
-    def handle_verifier_completion(self, done_fut: asyncio.Task[ExecutionObservation]) -> None:
+    def handle_verifier_completion(self, done_fut: asyncio.Task[WorkerReceipt]) -> None:
         task = self.verifier_futures.pop(done_fut)
         with log_context(chain_id=task.chain_id):
             if done_fut.cancelled() or self.blackboard.is_task_cancelled(task.task_id):
                 return
             try:
-                obs = done_fut.result()
+                receipt = done_fut.result()
             except Exception as exc:
                 redacted_err = self.blackboard.redact_text(str(exc))
                 self.errors.append(f"verifier:{task.task_id}: {redacted_err}")
@@ -667,6 +763,13 @@ class _CoordinatorSession:
                         "event": "collaboration.verifier_error",
                         "fields": {"task_id": task.task_id, "error": redacted_err},
                     },
+                )
+                return
+            self.blackboard.apply_worker_receipt(receipt)
+            obs = receipt.observation
+            if obs is None:
+                self.errors.append(
+                    f"verifier:{task.task_id}: worker receipt carried no observation."
                 )
                 return
             if not self.blackboard.record_observation(obs):
@@ -689,7 +792,7 @@ class _CoordinatorSession:
             if self.strategist_future is not None and done_fut is self.strategist_future:
                 self.handle_strategist_completion(cast(asyncio.Task[AgentRunResult], done_fut))
             elif done_fut in self.verifier_futures:
-                self.handle_verifier_completion(cast(asyncio.Task[ExecutionObservation], done_fut))
+                self.handle_verifier_completion(cast(asyncio.Task[WorkerReceipt], done_fut))
 
     def handle_budget_exhaustion(self) -> None:
         _logger.warning(
@@ -775,6 +878,7 @@ class _CoordinatorSession:
             errors=tuple(self.errors),
             telemetry=telemetry,
             preflight_rejections=preflight_rejections,
+            completion_reason=self.completion_reason,
         )
 
 
@@ -935,6 +1039,7 @@ class AsyncCollaborationCoordinator:
             det_strategist=det_strategist,
             run_started=time.perf_counter(),
             deadline=time.monotonic() + self.budget.max_wall_clock_seconds,
+            max_graph_wakeups=self.budget.max_graph_wakeups,
         )
 
     async def run(
@@ -954,15 +1059,22 @@ class AsyncCollaborationCoordinator:
                     initial_chains,
                     include_mitigated=include_mitigated,
                 )
+                # The seeded chains are the starting point, not a wake-up trigger:
+                # the graph-change counter starts from the seeded baseline.
+                session.last_graph_change_count = session.blackboard.graph_change_count()
 
                 session.transition(CollaborationPhase.INITIAL_PLANNING)
                 await session.run_initial_planning(seeded_chains, uncertain_chains)
                 session.transition(CollaborationPhase.DISPATCHING)
 
                 while session.phase == CollaborationPhase.DISPATCHING:
+                    session.reclaim_expired_leases()
                     session.dispatch_verifiers()
                     session.dispatch_strategist()
                     if session.is_idle():
+                        if session.plan_graph_wakeup():
+                            continue
+                        session.completion_reason = session.resolve_completion_reason()
                         session.transition(CollaborationPhase.FINALIZING)
                         break
                     session.transition(CollaborationPhase.WAITING)
@@ -970,6 +1082,7 @@ class AsyncCollaborationCoordinator:
                     if done is None:
                         session.transition(CollaborationPhase.HANDLING_BUDGET)
                         session.handle_budget_exhaustion()
+                        session.completion_reason = session.resolve_completion_reason()
                         session.transition(CollaborationPhase.FINALIZING)
                         break
                     session.transition(CollaborationPhase.PROCESSING_EVENTS)

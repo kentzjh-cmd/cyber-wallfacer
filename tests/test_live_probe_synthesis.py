@@ -427,7 +427,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
         self.assertFalse(replay.probe_executed)
 
         task = VerificationTask(
-            task_id="t-no-synth",
+            intent_id="t-no-synth",
             chain_id=chain.chain_id,
             gate_id="gate-p3-waf",
             stage=KillChainStage.WAF_BYPASS,
@@ -473,7 +473,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
 
         # 1. replay_task executes synthesized probe on /edge/orders/search?keyword=...
         task1 = VerificationTask(
-            task_id="t-synth-1",
+            intent_id="t-synth-1",
             chain_id=chain.chain_id,
             gate_id="gate-p3-waf",
             stage=KillChainStage.WAF_BYPASS,
@@ -506,7 +506,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
         # 3. 3rd synthesized task hits circuit breaker with ZERO extra HTTP requests
         calls_before = len(seen_calls)
         task3 = VerificationTask(
-            task_id="t-synth-3",
+            intent_id="t-synth-3",
             chain_id=chain.chain_id,
             gate_id="gate-p3-waf",
             stage=KillChainStage.WAF_BYPASS,
@@ -544,7 +544,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
 
         # Destructive override rejected even for matched static probe
         bad_task = VerificationTask(
-            task_id="t-destructive",
+            intent_id="t-destructive",
             chain_id=chain.chain_id,
             gate_id="gate-p3-waf",
             stage=KillChainStage.WAF_BYPASS,
@@ -558,7 +558,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
 
         # Benign task uses static probe without consuming synthesis budget
         good_task = VerificationTask(
-            task_id="t-static",
+            intent_id="t-static",
             chain_id=chain.chain_id,
             gate_id="gate-p3-waf",
             stage=KillChainStage.WAF_BYPASS,
@@ -674,7 +674,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
             )
             sandbox = LiveHttpSandbox(graph, project_id="proj-synth", profile=profile)
             task = VerificationTask(
-                task_id="t-e2e",
+                intent_id="t-e2e",
                 chain_id=chain.chain_id,
                 gate_id="gate-p3-waf",
                 stage=KillChainStage.WAF_BYPASS,
@@ -784,7 +784,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
                     profile=LiveProbeProfile(profile_id="wire-test", **base_kwargs),
                 )
                 task = VerificationTask(
-                    task_id="t-wire",
+                    intent_id="t-wire",
                     chain_id=chain.chain_id,
                     gate_id="gate-p3-waf",
                     stage=KillChainStage.WAF_BYPASS,
@@ -930,7 +930,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
             static_sandbox.replay_task(
                 chain,
                 VerificationTask(
-                    task_id="t-static-url",
+                    intent_id="t-static-url",
                     chain_id=chain.chain_id,
                     gate_id="gate-p3-waf",
                     stage=KillChainStage.WAF_BYPASS,
@@ -945,7 +945,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
             static_sandbox.replay_task(
                 chain,
                 VerificationTask(
-                    task_id="t-static-dbl",
+                    intent_id="t-static-dbl",
                     chain_id=chain.chain_id,
                     gate_id="gate-p3-waf",
                     stage=KillChainStage.WAF_BYPASS,
@@ -1009,7 +1009,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
                 obs = sandbox.replay_task(
                     chain,
                     VerificationTask(
-                        task_id=f"t-{name}",
+                        intent_id=f"t-{name}",
                         chain_id=chain.chain_id,
                         gate_id="gate-p3-waf",
                         stage=KillChainStage.WAF_BYPASS,
@@ -1032,7 +1032,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
         obs_wc = wc_sandbox.replay_task(
             chain,
             VerificationTask(
-                task_id="t-wc-bad-entry",
+                intent_id="t-wc-bad-entry",
                 chain_id=chain.chain_id,
                 gate_id="gate-p3-waf",
                 stage=KillChainStage.WAF_BYPASS,
@@ -1083,7 +1083,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
 
         json_overrides = {"carrier": "json", "param": "filter", "payload": "' OR '1'='1", "method": "POST"}
         json_task = VerificationTask(
-            task_id="t-json-1",
+            intent_id="t-json-1",
             chain_id=chain.chain_id,
             gate_id="gate-p3-waf",
             stage=KillChainStage.WAF_BYPASS,
@@ -1123,7 +1123,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
             "method": "GET",
         }
         hdr_task = VerificationTask(
-            task_id="t-hdr-1",
+            intent_id="t-hdr-1",
             chain_id=chain.chain_id,
             gate_id="gate-p3-waf",
             stage=KillChainStage.WAF_BYPASS,
@@ -1145,7 +1145,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
         form_obs = sandbox.replay_task(
             chain,
             VerificationTask(
-                task_id="t-form",
+                intent_id="t-form",
                 chain_id=chain.chain_id,
                 gate_id="gate-p3-waf",
                 stage=KillChainStage.WAF_BYPASS,
@@ -1158,7 +1158,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
         raw_body_obs = sandbox.replay_task(
             chain,
             VerificationTask(
-                task_id="t-raw-body",
+                intent_id="t-raw-body",
                 chain_id=chain.chain_id,
                 gate_id="gate-p3-waf",
                 stage=KillChainStage.WAF_BYPASS,
@@ -1171,7 +1171,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
         cookie_obs = sandbox.replay_task(
             chain,
             VerificationTask(
-                task_id="t-cookie",
+                intent_id="t-cookie",
                 chain_id=chain.chain_id,
                 gate_id="gate-p3-waf",
                 stage=KillChainStage.WAF_BYPASS,
@@ -1197,7 +1197,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
         path_obs = path_sb.replay_task(
             path_chain,
             VerificationTask(
-                task_id="t-path",
+                intent_id="t-path",
                 chain_id=path_chain.chain_id,
                 gate_id="gate-p3-waf",
                 stage=KillChainStage.WAF_BYPASS,
@@ -1228,7 +1228,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
         static_obs = static_sb.replay_task(
             chain,
             VerificationTask(
-                task_id="t-static-body",
+                intent_id="t-static-body",
                 chain_id=chain.chain_id,
                 gate_id="gate-p3-waf",
                 stage=KillChainStage.WAF_BYPASS,

@@ -149,7 +149,7 @@ class SandboxProvenanceTests(unittest.TestCase):
     def _replay(self, payload: str) -> ExecutionObservation:
         chain = _chain()
         task = VerificationTask(
-            task_id="task-0001",
+            intent_id="task-0001",
             chain_id=chain.chain_id,
             gate_id="gate-p3-waf",
             hypothesis=ExploitHypothesis(

@@ -1018,7 +1018,7 @@ class AsyncCollaborationTests(unittest.TestCase):
             obs = sandbox.replay_task(
                 chain,
                 VerificationTask(
-                    task_id=f"t-{gid}",
+                    intent_id=f"t-{gid}",
                     chain_id=chain.chain_id,
                     gate_id=gid,
                     stage=unsupported_stage,
@@ -1032,7 +1032,7 @@ class AsyncCollaborationTests(unittest.TestCase):
         override_obs = sandbox.replay_task(
             chain,
             VerificationTask(
-                task_id="t-waf-override",
+                intent_id="t-waf-override",
                 chain_id=chain.chain_id,
                 gate_id="gate-p3-waf",
                 stage=KillChainStage.WAF_BYPASS,

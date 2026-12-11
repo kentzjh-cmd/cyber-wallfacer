@@ -1,0 +1,296 @@
+"""Zero-LLM tests for the M13-1 intent-driven collaboration loop.
+
+The M13-1 slice introduces the intent contract (``AuditIntent`` /
+``WorkerReceipt``), the intent lease with its timeout reclamation, the
+graph-change wake-up and the programmatic "0 new intents = done" transition.
+Every case below runs without a single LLM call.
+"""
+
+from __future__ import annotations
+
+import unittest
+
+from wallfacer.deduction import AsyncCollaborationCoordinator, CollaborationBlackboard
+from wallfacer.deduction.collaboration import _CoordinatorSession
+from wallfacer.graph import SecurityGraph
+from wallfacer.models import (
+    AttackChain,
+    AuditIntent,
+    ChainStatus,
+    CollaborationBudget,
+    ControlGate,
+    ControlLayer,
+    Evidence,
+    ExecutionObservation,
+    GateVerdict,
+    KillChainStage,
+    ObservationOutcome,
+    SandboxReplayResult,
+    VerificationTask,
+    VerificationTaskStatus,
+    WorkerReceipt,
+)
+
+
+def _gate(gate_id: str = "gate-p3-waf", verdict: GateVerdict = GateVerdict.UNKNOWN) -> ControlGate:
+    return ControlGate(
+        gate_id=gate_id,
+        layer=ControlLayer.WAF,
+        stage=KillChainStage.WAF_BYPASS,
+        description=f"Gate {gate_id}",
+        verdict=verdict,
+    )
+
+
+def _chain(chain_id: str = "chain-1", gate_id: str = "gate-p3-waf") -> AttackChain:
+    return AttackChain(
+        chain_id=chain_id,
+        target_node_id=f"sink-{chain_id}",
+        path_node_ids=[f"sink-{chain_id}"],
+        gates=[_gate(gate_id)],
+        status=ChainStatus.NEEDS_SANDBOX_CHECK,
+    )
+
+
+class _RecordingSandbox:
+    """Minimal read-only sandbox that records every replayed verification task."""
+
+    def __init__(self) -> None:
+        self.replayed: list[str] = []
+
+    def replay_task(self, chain: AttackChain, task: VerificationTask) -> ExecutionObservation:
+        self.replayed.append(task.task_id)
+        return ExecutionObservation(
+            task_id=task.task_id,
+            chain_id=chain.chain_id,
+            gate_id=task.gate_id,
+            outcome=ObservationOutcome.BLOCKED,
+            runtime_artifacts={"http_status": 403, "matched_rule_ids": ["942100"]},
+            evidences=[
+                Evidence(
+                    source="recording-sandbox",
+                    location=f"task:{task.task_id}",
+                    summary=f"Blocked {chain.chain_id}",
+                )
+            ],
+            round_index=task.round_index,
+            project_id=task.project_id,
+        )
+
+    def verify_gate(self, chain: AttackChain, gate: ControlGate) -> ControlGate:
+        return gate
+
+    def replay_chain(self, chain: AttackChain) -> SandboxReplayResult:
+        return SandboxReplayResult(chain.chain_id, "gate-p3-waf", True, False, 403)
+
+
+class AuditIntentModelTests(unittest.TestCase):
+    """The intent contract and its compatibility with the existing task shape."""
+
+    def test_verification_task_is_a_compatible_audit_intent(self) -> None:
+        task = VerificationTask("task-1", "chain-1", "gate-1")
+        self.assertIsInstance(task, AuditIntent)
+        self.assertEqual(task.intent_id, "task-1")
+        self.assertEqual(task.task_id, task.intent_id)
+        self.assertEqual(task.status, VerificationTaskStatus.PENDING)
+        self.assertIsNone(task.lease_expires_at)
+        self.assertEqual(task.version, 1)
+        self.assertEqual(task.attempts, 0)
+
+    def test_audit_intent_rejects_an_empty_identifier_and_bad_version(self) -> None:
+        with self.assertRaises(ValueError):
+            AuditIntent(intent_id="")
+        with self.assertRaises(ValueError):
+            AuditIntent(intent_id="intent-1", version=0)
+        with self.assertRaises(ValueError):
+            AuditIntent(intent_id="intent-1", attempts=-1)
+
+    def test_verification_task_still_requires_a_chain_and_a_gate(self) -> None:
+        with self.assertRaises(ValueError):
+            VerificationTask("task-1")
+
+    def test_worker_receipt_defaults_to_a_completed_verification(self) -> None:
+        receipt = WorkerReceipt(intent_id="intent-1", worker_id="verification-executor")
+        self.assertEqual(receipt.status, VerificationTaskStatus.COMPLETED)
+        self.assertEqual(receipt.intent_version, 1)
+        self.assertIsNone(receipt.observation)
+
+    def test_budget_rejects_a_non_positive_lease(self) -> None:
+        with self.assertRaises(ValueError):
+            CollaborationBudget(intent_lease_seconds=0.0)
+        with self.assertRaises(ValueError):
+            CollaborationBudget(max_intent_attempts=0)
+
+
+class IntentLeaseTests(unittest.TestCase):
+    """Intent registration, lease stamping, timeout reclamation and receipt versioning."""
+
+    def setUp(self) -> None:
+        self.now = [1000.0]
+        self.budget = CollaborationBudget(
+            intent_lease_seconds=30.0,
+            max_intent_attempts=2,
+            max_rounds_per_gate=3,
+        )
+        self.blackboard = CollaborationBlackboard(
+            store=SecurityGraph(),
+            project_id="default",
+            budget=self.budget,
+            clock=lambda: self.now[0],
+        )
+        self.blackboard.register_chain(_chain())
+
+    def test_enqueue_registers_the_intent_and_counts_the_dispatch(self) -> None:
+        task = self.blackboard.enqueue_task("chain-1", "gate-p3-waf")
+        self.assertEqual(self.blackboard.intents_dispatched(), 1)
+        intents = self.blackboard.snapshot_intents()
+        self.assertEqual(len(intents), 1)
+        self.assertIs(intents[0], task)
+        self.assertEqual(self.blackboard.get_intent(task.intent_id), task)
+
+    def test_claiming_a_task_stamps_the_lease_and_bumps_the_version(self) -> None:
+        task = self.blackboard.enqueue_task("chain-1", "gate-p3-waf")
+        claimed = self.blackboard.pop_next_pending_tasks(1)
+        self.assertEqual([t.task_id for t in claimed], [task.task_id])
+        self.assertEqual(task.status, VerificationTaskStatus.RUNNING)
+        self.assertEqual(task.lease_expires_at, 1030.0)
+        self.assertEqual(task.version, 2)
+        self.assertEqual(task.attempts, 1)
+
+    def test_expired_lease_is_reclaimed_and_dispatched_again(self) -> None:
+        task = self.blackboard.enqueue_task("chain-1", "gate-p3-waf")
+        self.blackboard.pop_next_pending_tasks(1)
+        self.now[0] = 1031.0
+        reclaimed = self.blackboard.reclaim_expired_leases()
+        self.assertEqual([i.intent_id for i in reclaimed], [task.intent_id])
+        self.assertEqual(task.status, VerificationTaskStatus.PENDING)
+        self.assertIsNone(task.lease_expires_at)
+        # The reclaimed intent is dispatchable again without burning a gate round.
+        self.assertEqual(self.blackboard.snapshot_rounds_by_gate(), {"chain-1::gate-p3-waf": 1})
+        claimed = self.blackboard.pop_next_pending_tasks(1)
+        self.assertEqual([t.task_id for t in claimed], [task.task_id])
+        self.assertEqual(task.version, 3)
+        self.assertEqual(task.attempts, 2)
+        self.assertEqual(self.blackboard.snapshot_rounds_by_gate(), {"chain-1::gate-p3-waf": 1})
+
+    def test_lease_is_cancelled_after_the_attempt_budget_is_exhausted(self) -> None:
+        task = self.blackboard.enqueue_task("chain-1", "gate-p3-waf")
+        self.blackboard.pop_next_pending_tasks(1)
+        self.now[0] = 1031.0
+        self.blackboard.reclaim_expired_leases()
+        self.blackboard.pop_next_pending_tasks(1)
+        self.now[0] = 1062.0
+        self.blackboard.reclaim_expired_leases()
+        self.assertEqual(task.status, VerificationTaskStatus.CANCELLED)
+        self.assertEqual(task.attempts, 2)
+        self.assertEqual(self.blackboard.pop_next_pending_tasks(1), [])
+
+    def test_a_running_intent_is_protected_from_reclamation(self) -> None:
+        task = self.blackboard.enqueue_task("chain-1", "gate-p3-waf")
+        self.blackboard.pop_next_pending_tasks(1)
+        self.now[0] = 1031.0
+        reclaimed = self.blackboard.reclaim_expired_leases(protected={task.intent_id})
+        self.assertEqual(reclaimed, ())
+        self.assertEqual(task.status, VerificationTaskStatus.RUNNING)
+
+    def test_a_cancelled_task_is_not_reclaimed(self) -> None:
+        task = self.blackboard.enqueue_task("chain-1", "gate-p3-waf")
+        self.blackboard.pop_next_pending_tasks(1)
+        self.blackboard.cancel_chain_tasks("chain-1", reason="operator stop", min_priority=1)
+        self.now[0] = 1031.0
+        self.assertEqual(self.blackboard.reclaim_expired_leases(), ())
+        self.assertEqual(task.status, VerificationTaskStatus.CANCELLED)
+
+    def test_a_stale_worker_receipt_is_rejected(self) -> None:
+        task = self.blackboard.enqueue_task("chain-1", "gate-p3-waf")
+        self.blackboard.pop_next_pending_tasks(1)
+        stale = WorkerReceipt(
+            intent_id=task.intent_id,
+            worker_id="verification-executor",
+            intent_version=task.version,
+        )
+        self.now[0] = 1031.0
+        self.blackboard.reclaim_expired_leases()
+        self.blackboard.pop_next_pending_tasks(1)
+        self.assertGreater(task.version, stale.intent_version)
+        self.assertFalse(self.blackboard.apply_worker_receipt(stale))
+        self.assertEqual(self.blackboard.rejected_receipts(), 1)
+        self.assertEqual(task.status, VerificationTaskStatus.RUNNING)
+
+    def test_the_current_worker_receipt_is_applied(self) -> None:
+        task = self.blackboard.enqueue_task("chain-1", "gate-p3-waf")
+        self.blackboard.pop_next_pending_tasks(1)
+        receipt = WorkerReceipt(
+            intent_id=task.intent_id,
+            worker_id="verification-executor",
+            intent_version=task.version,
+        )
+        self.assertTrue(self.blackboard.apply_worker_receipt(receipt))
+        self.assertEqual(task.status, VerificationTaskStatus.COMPLETED)
+        self.assertIsNone(task.lease_expires_at)
+        self.assertEqual(self.blackboard.rejected_receipts(), 0)
+
+
+class IntentLoopCompletionTests(unittest.TestCase):
+    """The programmatic end of the intent loop and the graph-change wake-up."""
+
+    def test_a_run_without_any_new_intent_records_the_zero_intent_completion(self) -> None:
+        coordinator = AsyncCollaborationCoordinator(store=SecurityGraph(), sandbox=_RecordingSandbox())
+        report = coordinator.run_sync()
+        self.assertEqual(report.completion_reason, "zero_intents")
+        self.assertEqual(report.errors, ())
+
+    def test_a_run_that_verifies_a_chain_completes_with_its_intent_receipt(self) -> None:
+        sandbox = _RecordingSandbox()
+        coordinator = AsyncCollaborationCoordinator(store=SecurityGraph(), sandbox=sandbox)
+        report = coordinator.run_sync(initial_chains=[_chain()])
+        self.assertEqual(report.errors, ())
+        self.assertTrue(sandbox.replayed)
+        task = report.tasks[0]
+        self.assertEqual(task.status, VerificationTaskStatus.COMPLETED)
+        self.assertIsNone(task.lease_expires_at)
+        self.assertEqual(task.version, 2)
+
+    def test_a_graph_change_outside_a_planning_turn_wakes_the_loop_up(self) -> None:
+        coordinator = AsyncCollaborationCoordinator(
+            store=SecurityGraph(), sandbox=_RecordingSandbox()
+        )
+        session = coordinator._create_session()
+        self.assertIsInstance(session, _CoordinatorSession)
+        session.blackboard.register_chain(_chain("chain-seeded"))
+        session.last_graph_change_count = session.blackboard.graph_change_count()
+        self.assertFalse(session.plan_graph_wakeup())
+        # A chain registered after the planning round is new work worth planning.
+        session.blackboard.register_chain(_chain("chain-new"))
+        self.assertTrue(session.plan_graph_wakeup())
+        self.assertEqual(session.graph_wakeups, 1)
+        # The wake-up replanned the still-open chains instead of idling out.
+        self.assertGreater(session.blackboard.intents_dispatched(), 0)
+
+    def test_the_graph_wakeup_is_bounded(self) -> None:
+        coordinator = AsyncCollaborationCoordinator(
+            store=SecurityGraph(), sandbox=_RecordingSandbox()
+        )
+        session = coordinator._create_session()
+        session.max_graph_wakeups = 1
+        session.blackboard.register_chain(_chain("chain-seeded"))
+        session.last_graph_change_count = session.blackboard.graph_change_count()
+        session.blackboard.register_chain(_chain("chain-new-0"))
+        self.assertTrue(session.plan_graph_wakeup())
+        session.blackboard.register_chain(_chain("chain-new-1"))
+        self.assertFalse(session.plan_graph_wakeup())
+        self.assertEqual(session.graph_wakeups, 1)
+
+    def test_the_completion_reason_distinguishes_the_budget_exhaustion(self) -> None:
+        session = AsyncCollaborationCoordinator(store=SecurityGraph())._create_session()
+        session.budget_exhausted_reason = "Wall-clock budget of 1.0s exceeded."
+        self.assertEqual(session.resolve_completion_reason(), "budget_exhausted")
+        session.budget_exhausted_reason = None
+        session.zero_intent_rounds = 1
+        self.assertEqual(session.resolve_completion_reason(), "zero_intents")
+        session.zero_intent_rounds = 0
+        self.assertEqual(session.resolve_completion_reason(), "idle")
+
+
+if __name__ == "__main__":
+    unittest.main()
