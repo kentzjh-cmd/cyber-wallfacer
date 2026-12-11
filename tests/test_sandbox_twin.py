@@ -280,7 +280,7 @@ class TwinSandboxBehaviorTests(unittest.TestCase):
         )
         chain = _sample_chain(entry_point="/api/ping")
         task = VerificationTask(
-            task_id="t-lat",
+            intent_id="t-lat",
             chain_id=chain.chain_id,
             gate_id="gate-p1-lateral",
             stage=KillChainStage.LATERAL_MOVEMENT,

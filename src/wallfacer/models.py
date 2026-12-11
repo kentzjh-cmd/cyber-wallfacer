@@ -593,12 +593,48 @@ class ProofOfClosureResult:
 
 
 @dataclass(slots=True)
-class VerificationTask:
-    """Task unit dispatched by ThreatStrategistAgent to VerificationExecutorAgent."""
+class AuditIntent:
+    """One dispatchable unit of work inside the intent-driven collaboration loop.
 
-    task_id: str
-    chain_id: str
-    gate_id: str
+    An intent is the unit the coordinator leases, dispatches and reclaims. It is
+    deliberately chain-agnostic: a verification intent points at one gate of one
+    chain, while a defensive-worker intent points at an asset only.
+
+    ``lease_expires_at`` is the reclamation deadline of a dispatched intent. A
+    worker that never returns a :class:`WorkerReceipt` before that deadline loses
+    the lease, so the intent becomes dispatchable again instead of stalling the
+    loop. ``version`` is the optimistic-concurrency token: it is bumped on every
+    lease, so a late receipt for an already-reclaimed intent is rejected rather
+    than overwriting the newer attempt.
+    """
+
+    intent_id: str
+    chain_id: str = ""
+    gate_id: str = ""
+    status: VerificationTaskStatus = VerificationTaskStatus.PENDING
+    lease_expires_at: float | None = None
+    version: int = 1
+    attempts: int = 0
+
+    def __post_init__(self) -> None:
+        if not self.intent_id:
+            raise ValueError("AuditIntent intent_id must not be empty.")
+        if self.version < 1:
+            raise ValueError(f"AuditIntent version must be >= 1, got {self.version!r}.")
+        if self.attempts < 0:
+            raise ValueError(f"AuditIntent attempts must be >= 0, got {self.attempts!r}.")
+
+
+@dataclass(slots=True)
+class VerificationTask(AuditIntent):
+    """Task unit dispatched by ThreatStrategistAgent to VerificationExecutorAgent.
+
+    A verification task is the specialised :class:`AuditIntent` of the
+    intent-driven loop: it inherits the intent identifier, the lease deadline and
+    the version token, and keeps ``task_id`` as a read-only alias of the inherited
+    identifier so the existing task-shaped call sites stay unchanged.
+    """
+
     stage: KillChainStage = KillChainStage.WAF_BYPASS
     kind: VerificationTaskKind = VerificationTaskKind.GATE_VERIFY
     hypothesis: ExploitHypothesis | None = None
@@ -606,10 +642,15 @@ class VerificationTask:
     priority: int | None = None
     rationale: str = ""
     probe_overrides: dict[str, Any] = field(default_factory=dict)
-    status: VerificationTaskStatus = VerificationTaskStatus.PENDING
     project_id: str = "default"
 
     def __post_init__(self) -> None:
+        AuditIntent.__post_init__(self)
+        if not self.chain_id or not self.gate_id:
+            raise ValueError(
+                "VerificationTask requires a non-empty chain_id and gate_id, got "
+                f"chain_id={self.chain_id!r} gate_id={self.gate_id!r}."
+            )
         if self.priority is None:
             self.priority = self.stage.default_priority
         if self.priority < 1:
@@ -618,6 +659,11 @@ class VerificationTask:
             raise ValueError(
                 f"VerificationTask round_index must be >= 1, got {self.round_index!r}."
             )
+
+    @property
+    def task_id(self) -> str:
+        """Return the inherited intent identifier under its legacy task-scoped name."""
+        return self.intent_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -637,6 +683,26 @@ class ExecutionObservation:
 
 
 @dataclass(frozen=True, slots=True)
+class WorkerReceipt:
+    """The receipt a worker returns for one dispatched intent.
+
+    A receipt is the auditable answer to one intent: it names the worker that
+    executed it, the facts and anchors it produced, and the runtime observation
+    when the intent was a sandbox verification. The intent version is carried so
+    a late receipt for an already-reclaimed intent can be rejected.
+    """
+
+    intent_id: str
+    worker_id: str
+    status: VerificationTaskStatus = VerificationTaskStatus.COMPLETED
+    facts: tuple[str, ...] = ()
+    anchors: tuple[str, ...] = ()
+    observation: ExecutionObservation | None = None
+    intent_version: int = 1
+    error_message: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class CollaborationBudget:
     """Execution bounds preventing strategist-verifier ping-pong loops or resource exhaustion."""
 
@@ -645,6 +711,9 @@ class CollaborationBudget:
     max_concurrent_verifications: int = 4
     max_consecutive_inconclusive: int = 2
     max_wall_clock_seconds: float = 120.0
+    intent_lease_seconds: float = 30.0
+    max_intent_attempts: int = 2
+    max_graph_wakeups: int = 2
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -660,6 +729,21 @@ class CollaborationBudget:
             raise ValueError(
                 "CollaborationBudget.max_wall_clock_seconds must be > 0, "
                 f"got {self.max_wall_clock_seconds!r}."
+            )
+        if self.intent_lease_seconds <= 0:
+            raise ValueError(
+                "CollaborationBudget.intent_lease_seconds must be > 0, "
+                f"got {self.intent_lease_seconds!r}."
+            )
+        if self.max_intent_attempts < 1:
+            raise ValueError(
+                "CollaborationBudget.max_intent_attempts must be >= 1, "
+                f"got {self.max_intent_attempts!r}."
+            )
+        if self.max_graph_wakeups < 0:
+            raise ValueError(
+                "CollaborationBudget.max_graph_wakeups must be >= 0, "
+                f"got {self.max_graph_wakeups!r}."
             )
 
 

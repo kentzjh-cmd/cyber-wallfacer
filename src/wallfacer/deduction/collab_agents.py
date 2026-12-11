@@ -39,6 +39,8 @@ from wallfacer.models import (
     VerificationContext,
     VerificationTask,
     VerificationTaskKind,
+    VerificationTaskStatus,
+    WorkerReceipt,
 )
 from wallfacer.observability import get_logger, log_context
 from wallfacer.sandbox import VerificationSandbox
@@ -106,6 +108,38 @@ class VerificationExecutorAgent:
                 ),
             ),
             project_id=task.project_id,
+        )
+
+    def execute_intent(
+        self,
+        chain: AttackChain,
+        task: VerificationTask,
+        cancel_event: threading.Event | None = None,
+    ) -> WorkerReceipt:
+        """Execute one dispatched intent and return its worker receipt.
+
+        The receipt captures the intent version that was leased *before* the
+        execution started, so a late answer for an intent that was reclaimed and
+        re-leased in the meantime is rejected instead of overwriting the newer
+        attempt.
+        """
+        leased_version = task.version
+        observation = self.execute_task(chain, task, cancel_event=cancel_event)
+        if observation.runtime_artifacts.get("cancelled"):
+            status = VerificationTaskStatus.CANCELLED
+        elif observation.outcome == ObservationOutcome.ENV_ERROR:
+            status = VerificationTaskStatus.FAILED
+        else:
+            status = VerificationTaskStatus.COMPLETED
+        return WorkerReceipt(
+            intent_id=task.intent_id,
+            worker_id="verification-executor",
+            status=status,
+            facts=(observation.outcome.value,),
+            anchors=(observation.gate_id,) if observation.gate_id else (),
+            observation=observation,
+            intent_version=leased_version,
+            error_message=observation.error_message,
         )
 
     def execute_task(

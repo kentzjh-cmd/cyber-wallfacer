@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Sequence
+import time
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from wallfacer.graph import GraphStore
 from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import (
     AttackChain,
+    AuditIntent,
     ChainStatus,
     CollaborationBudget,
     ControlGate,
@@ -39,6 +41,7 @@ from wallfacer.models import (
     VerificationTask,
     VerificationTaskKind,
     VerificationTaskStatus,
+    WorkerReceipt,
 )
 from wallfacer.observability import get_logger
 from wallfacer.paths import asset_fingerprint, semantic_asset_fingerprint
@@ -142,6 +145,7 @@ class CollaborationBlackboard:
         allowed_roots: Sequence[str | Path] | None = None,
         reusable_gate_keys: Sequence[tuple[str, str]] | None = None,
         receipt_resolver: Callable[[str], str | None] | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self._store = store
         self._project_id = project_id
@@ -177,6 +181,11 @@ class CollaborationBlackboard:
         self.cancellation_reasons: dict[str, str] = {}
         self.expanded_anchors: list[str] = []
         self.max_expanded_anchors = max(1, max_expanded_anchors)
+        self._clock: Callable[[], float] = clock if clock is not None else time.monotonic
+        self._intents: dict[str, AuditIntent] = {}
+        self._intents_dispatched = 0
+        self._graph_change_count = 0
+        self._rejected_receipts = 0
 
     @property
     def project_id(self) -> str:
@@ -433,11 +442,17 @@ class CollaborationBlackboard:
         )
 
     def register_chain(self, chain: AttackChain) -> AttackChain:
-        """Register or replace an AttackChain tracked on the blackboard."""
+        """Register or replace an AttackChain tracked on the blackboard.
+
+        A newly registered chain is new work for the intent loop, so the
+        registration is counted as a graph change: the coordinator may wake up
+        and plan the new chain instead of terminating on an idle board.
+        """
         with self._lock:
             stored = _clone_chain(chain)
             self.chains[chain.chain_id] = stored
             self._contexts.pop(chain.chain_id, None)
+            self._graph_change_count += 1
             return _clone_chain(stored)
 
     def get_chain(self, chain_id: str) -> AttackChain | None:
@@ -585,7 +600,7 @@ class CollaborationBlackboard:
                 self._redactor.redact_mapping(probe_overrides) if probe_overrides else {}
             )
             task = VerificationTask(
-                task_id=task_id,
+                intent_id=task_id,
                 chain_id=chain_id,
                 gate_id=gate_id,
                 stage=stage,
@@ -602,6 +617,8 @@ class CollaborationBlackboard:
             self._task_order[task_id] = self._seq
             self._task_cancel_events[task_id] = threading.Event()
             self.rounds_by_gate[gate_key] = next_round
+            self._intents[task.intent_id] = task
+            self._intents_dispatched += 1
             self.record_exploration_intent(task)
             return task
 
@@ -621,6 +638,121 @@ class CollaborationBlackboard:
         with self._lock:
             return any(t.status == VerificationTaskStatus.PENDING for t in self.tasks.values())
 
+    # ------------------------------------------------------------------
+    # Intent registry (M13-1)
+    # ------------------------------------------------------------------
+    def register_intent(self, intent: AuditIntent) -> AuditIntent:
+        """Register one intent in the run-scoped intent registry.
+
+        Registering an intent is what the coordinator counts as *work
+        dispatched*: a planning round that registers no new intent is the
+        programmatic end of the intent loop.
+        """
+        with self._lock:
+            self._intents[intent.intent_id] = intent
+            self._intents_dispatched += 1
+            return intent
+
+    def get_intent(self, intent_id: str) -> AuditIntent | None:
+        """Return one registered intent by identifier."""
+        with self._lock:
+            return self._intents.get(intent_id)
+
+    def snapshot_intents(self) -> tuple[AuditIntent, ...]:
+        """Return the registered intents ordered by their identifier."""
+        with self._lock:
+            return tuple(self._intents[i] for i in sorted(self._intents))
+
+    def intents_dispatched(self) -> int:
+        """Return how many intents were registered since the last reset."""
+        with self._lock:
+            return self._intents_dispatched
+
+    def reset_intents_dispatched(self) -> int:
+        """Reset the dispatch counter and return its value before the reset."""
+        with self._lock:
+            previous = self._intents_dispatched
+            self._intents_dispatched = 0
+            return previous
+
+    def graph_change_count(self) -> int:
+        """Return how many graph changes were recorded so far."""
+        with self._lock:
+            return self._graph_change_count
+
+    def lease_intent(self, intent_id: str, *, now: float | None = None) -> AuditIntent | None:
+        """Lease one pending intent for dispatch and bump its version token.
+
+        The lease stamps the reclamation deadline, so a worker that never
+        returns a receipt does not stall the intent loop forever.
+        """
+        with self._lock:
+            intent = self._intents.get(intent_id)
+            if intent is None or intent.status != VerificationTaskStatus.PENDING:
+                return None
+            self._stamp_lease_locked(intent, self._clock() if now is None else now)
+            return intent
+
+    def reclaim_expired_leases(
+        self,
+        *,
+        now: float | None = None,
+        protected: Collection[str] = (),
+    ) -> tuple[AuditIntent, ...]:
+        """Reclaim the intents whose lease expired without a worker receipt.
+
+        An intent whose worker is still running is protected: reclaiming it
+        would dispatch the same work twice. A reclaimed intent becomes
+        dispatchable again until it exhausts ``max_intent_attempts``, and is
+        cancelled after that.
+        """
+        current = self._clock() if now is None else now
+        guarded = frozenset(protected)
+        reclaimed: list[AuditIntent] = []
+        with self._lock:
+            for intent in self._intents.values():
+                if intent.status != VerificationTaskStatus.RUNNING:
+                    continue
+                if intent.intent_id in guarded:
+                    continue
+                if intent.lease_expires_at is None or intent.lease_expires_at > current:
+                    continue
+                intent.lease_expires_at = None
+                if intent.attempts >= self._budget.max_intent_attempts:
+                    intent.status = VerificationTaskStatus.CANCELLED
+                else:
+                    intent.status = VerificationTaskStatus.PENDING
+                reclaimed.append(intent)
+        return tuple(reclaimed)
+
+    def apply_worker_receipt(self, receipt: WorkerReceipt) -> bool:
+        """Apply one worker receipt to its intent.
+
+        A receipt whose version no longer matches the leased intent is rejected:
+        the intent was reclaimed and re-leased in the meantime, so the late
+        answer belongs to a superseded attempt.
+        """
+        with self._lock:
+            intent = self._intents.get(receipt.intent_id)
+            if intent is None or receipt.intent_version != intent.version:
+                self._rejected_receipts += 1
+                return False
+            intent.status = receipt.status
+            intent.lease_expires_at = None
+            return True
+
+    def rejected_receipts(self) -> int:
+        """Return how many worker receipts were rejected as stale."""
+        with self._lock:
+            return self._rejected_receipts
+
+    def _stamp_lease_locked(self, intent: AuditIntent, now: float) -> None:
+        """Mark one intent as leased until the configured deadline."""
+        intent.status = VerificationTaskStatus.RUNNING
+        intent.lease_expires_at = now + self._budget.intent_lease_seconds
+        intent.version += 1
+        intent.attempts += 1
+
     def has_active_tasks_for_gate(self, chain_id: str, gate_id: str) -> bool:
         """Return True if a task for ``(chain_id, gate_id)`` is PENDING or RUNNING."""
         with self._lock:
@@ -632,9 +764,15 @@ class CollaborationBlackboard:
             )
 
     def pop_next_pending_tasks(self, limit: int) -> list[VerificationTask]:
-        """Claim up to ``limit`` highest-priority PENDING tasks, auto-pruning blocked chains."""
+        """Claim up to ``limit`` highest-priority PENDING tasks, auto-pruning blocked chains.
+
+        A claimed task is leased: the lease deadline, the version token and the
+        attempt counter are stamped on the intent, so a worker that never
+        returns can be reclaimed and a late receipt can be rejected.
+        """
         if limit <= 0:
             return []
+        now = self._clock()
         with self._lock:
             pending = [
                 t for t in self.tasks.values() if t.status == VerificationTaskStatus.PENDING
@@ -674,6 +812,9 @@ class CollaborationBlackboard:
                         )
                         continue
                 task.status = VerificationTaskStatus.RUNNING
+                task.lease_expires_at = now + self._budget.intent_lease_seconds
+                task.version += 1
+                task.attempts += 1
                 claimed.append(task)
                 if len(claimed) >= limit:
                     break
