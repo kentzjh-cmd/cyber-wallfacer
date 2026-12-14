@@ -29,6 +29,7 @@ from wallfacer.deduction.policies import PASSING_BASELINE_STATUSES, evaluate_edr
 from wallfacer.graph import GraphStore
 from wallfacer.models import (
     AttackChain,
+    AuditIntent,
     ChainStatus,
     ControlGate,
     ControlLayer,
@@ -625,9 +626,42 @@ def deduce_cve_chains(
     return chains
 
 
+def build_cve_verification_intents(
+    assessments: Sequence[CveAssessment],
+) -> list[AuditIntent]:
+    """Emit non-exploitative call-chain & mitigation ``AuditIntent``s for CVE assessments."""
+    from wallfacer.playbooks.cve_playbook import (
+        build_cve_call_chain_intent,
+        build_cve_mitigation_intent,
+    )
+
+    intents: list[AuditIntent] = []
+    for idx, assessment in enumerate(assessments):
+        chain_id = f"cve:{assessment.cve_id}:{assessment.cve_node_id}"
+        if assessment.category == "dependency":
+            intents.append(
+                build_cve_call_chain_intent(
+                    intent_id=f"intent-cve-call-{idx}-{assessment.cve_id}",
+                    chain_id=chain_id,
+                    package_name=assessment.package_name,
+                    cve_id=assessment.cve_id,
+                )
+            )
+        intents.append(
+            build_cve_mitigation_intent(
+                intent_id=f"intent-cve-mit-{idx}-{assessment.cve_id}",
+                chain_id=chain_id,
+                package_name=assessment.package_name,
+                cve_id=assessment.cve_id,
+            )
+        )
+    return intents
+
+
 __all__ = [
     "CveAssessment",
     "assess_cve_node",
+    "build_cve_verification_intents",
     "check_package_code_reachability",
     "deduce_cve_chains",
 ]

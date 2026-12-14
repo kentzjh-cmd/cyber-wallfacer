@@ -89,6 +89,54 @@ Once ready, run the standard blue-team verification and closure loop:
 ```bash
 wallfacer discover <target-dir> --dry-run --json
 wallfacer gaps --workspace <workspace-dir> --json
+wallfacer source check --workspace <workspace-dir>
+wallfacer source catalog
+wallfacer run --workspace <workspace-dir> --sandbox twin --verify --collaborate --save-run --format markdown
 wallfacer run --workspace <workspace-dir> --verify --close --save-run --format markdown
 wallfacer run --workspace <workspace-dir> --verify --format sarif > wallfacer.sarif
+wallfacer lab status --workspace <workspace-dir>
+wallfacer serve --workspace <workspace-dir> --port 8765
 ```
+
+<!-- wallfacer-contract: {
+  "name": "wallfacer_blue_team_skill",
+  "covers_vuln_types": [
+    "SQLi",
+    "CMD_INJECTION",
+    "CODE_EXEC",
+    "SSRF",
+    "PATH_TRAVERSAL",
+    "XSS",
+    "SSTI",
+    "XXE",
+    "DESERIALIZATION",
+    "OPEN_REDIRECT",
+    "IDOR",
+    "AUTH_BYPASS"
+  ],
+  "touches_gates": [
+    "objective_impact",
+    "lateral_movement",
+    "edr_evasion",
+    "persistence",
+    "privilege_escalation",
+    "initial_access",
+    "waf_bypass",
+    "perimeter_exposure"
+  ],
+  "verification_ceiling": "live",
+  "mcp_tools": [
+    "wallfacer_workspace_status",
+    "wallfacer_discover_workspace",
+    "wallfacer_init_workspace",
+    "wallfacer_configure_source",
+    "wallfacer_check_readiness",
+    "wallfacer_list_gaps",
+    "wallfacer_run_pipeline",
+    "wallfacer_verify_gate",
+    "wallfacer_verify_cve_runtime",
+    "wallfacer_get_remediation_brief",
+    "wallfacer_close_chain"
+  ],
+  "non_destructive_only": true
+} -->

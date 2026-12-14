@@ -48,6 +48,7 @@ where = ["src"]
     "assets/compose/**/*.conf",
     "assets/templates/*.yaml",
 ]
+"wallfacer.playbooks" = ["*.json", "*.yaml", "*.md"]
 
 [tool.setuptools.exclude-package-data]
 "wallfacer.lab" = [

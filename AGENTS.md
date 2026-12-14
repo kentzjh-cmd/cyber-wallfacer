@@ -205,6 +205,10 @@ When designing, implementing, or running agents in this repository:
 │   │   ├── base.py                 # DefensiveScanIntent, DefensiveWorker protocol & WorkerRegistry
 │   │   ├── trivy.py                # Read-only Trivy worker (SCA/SBOM + IaC baseline)
 │   │   └── semgrep.py              # Read-only scoped Semgrep SAST worker
+│   ├── playbooks/                  # Internal defensive playbooks & machine-checked skill contracts (M13-3)
+│   │   ├── contracts.py            # PlaybookContract schema, Markdown parser & domain/MCP/tier validator
+│   │   ├── cve_playbook.py         # Packaged CVE defensive playbook loader & CveVerificationIntent builders
+│   │   └── cve_defensive_verification.json # Packaged declarative CVE verification contract
 │   └── web/                        # Localhost (127.0.0.1) Project Workspace workbench API & UI
 │       ├── server.py               # stdlib http.server workbench bound strictly to loopback
 │       └── dashboard.py            # Zero-dependency read-only progress & attack-chain visualization

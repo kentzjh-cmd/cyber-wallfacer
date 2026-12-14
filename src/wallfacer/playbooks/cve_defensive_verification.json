@@ -1,0 +1,25 @@
+{
+  "contract": {
+    "name": "cve_defensive_verification",
+    "covers_vuln_types": [
+      "CODE_EXEC",
+      "CMD_INJECTION",
+      "SSRF",
+      "SQLi",
+      "PATH_TRAVERSAL"
+    ],
+    "touches_gates": [
+      "lateral_movement",
+      "edr_evasion",
+      "privilege_escalation",
+      "initial_access"
+    ],
+    "verification_ceiling": "live",
+    "mcp_tools": [
+      "wallfacer_verify_cve_runtime",
+      "wallfacer_close_chain"
+    ],
+    "non_destructive_only": true
+  },
+  "description": "Non-exploitative CVE verification: checks package import/call-chain reachability, runtime container preconditions (UID, capabilities, read-only rootfs), and installed package versions without running exploit payloads."
+}
