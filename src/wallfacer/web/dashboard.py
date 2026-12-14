@@ -255,6 +255,49 @@ DASHBOARD_HTML = """<!doctype html>
       border: 1px solid rgba(31, 46, 77, 0.7);
       overflow-x: auto;
     }
+    .panel-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 16px;
+    }
+    .cp-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      margin-top: 8px;
+    }
+    .cp-table th, .cp-table td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid rgba(31, 46, 77, 0.7);
+      vertical-align: top;
+    }
+    .cp-table th {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--muted);
+    }
+    .mini-bar {
+      width: 84px;
+      height: 6px;
+      border-radius: 999px;
+      background: #0a1020;
+      border: 1px solid var(--border);
+      overflow: hidden;
+      display: inline-block;
+      vertical-align: middle;
+      margin-right: 6px;
+    }
+    .mini-bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #38bdf8, #34d399);
+    }
+    .btn-sm {
+      padding: 4px 9px;
+      font-size: 11px;
+      border-radius: 6px;
+    }
     details { margin-top: 8px; }
     summary { cursor: pointer; font-size: 12px; color: var(--accent); font-weight: 600; }
     pre {
@@ -369,6 +412,14 @@ DASHBOARD_HTML = """<!doctype html>
       return await res.json();
     }
 
+    async function apiGetOptional(path) {
+      try {
+        return await apiGet(path);
+      } catch (_err) {
+        return null;
+      }
+    }
+
     function setLiveIndicator(live, label) {
       const badge = document.getElementById('liveBadge');
       const dot = document.getElementById('liveDot');
@@ -472,6 +523,362 @@ DASHBOARD_HTML = """<!doctype html>
       return svg;
     }
 
+    function buildLineageSvg(lineage) {
+      const ns = 'http://www.w3.org/2000/svg';
+      const nodes = (lineage && lineage.nodes) || [];
+      const edges = (lineage && lineage.edges) || [];
+      const anchors = (lineage && lineage.anchors) || [];
+      const colOrder = ['goal', 'intent', 'trace_ref', 'fact', 'finding', 'hint'];
+      const typeColors = {
+        goal: '#38bdf8',
+        intent: '#a78bfa',
+        trace_ref: '#64748b',
+        fact: '#34d399',
+        finding: '#fb7185',
+        hint: '#fbbf24'
+      };
+      const grouped = new Map();
+      nodes.forEach(n => {
+        const t = String(n.node_type || 'fact');
+        if (!grouped.has(t)) grouped.set(t, []);
+        grouped.get(t).push(n);
+      });
+      const activeCols = colOrder.filter(t => grouped.has(t));
+      grouped.forEach((_list, t) => {
+        if (!activeCols.includes(t)) activeCols.push(t);
+      });
+      const uniqueAssets = [];
+      const seenAssets = new Set();
+      anchors.forEach(a => {
+        const aid = String(a.asset_node_id || '');
+        if (aid && !seenAssets.has(aid)) {
+          seenAssets.add(aid);
+          uniqueAssets.push(aid);
+        }
+      });
+
+      const colW = 190;
+      const boxW = 154;
+      const boxH = 40;
+      const rowGap = 54;
+      const padX = 18;
+      const padY = 28;
+      const totalCols = Math.max(1, activeCols.length + (uniqueAssets.length ? 1 : 0));
+      let maxRows = uniqueAssets.length;
+      activeCols.forEach(t => {
+        maxRows = Math.max(maxRows, (grouped.get(t) || []).length);
+      });
+      maxRows = Math.max(1, maxRows);
+
+      const width = Math.max(420, padX * 2 + totalCols * colW);
+      const height = Math.max(110, padY + maxRows * rowGap + 18);
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('width', String(width));
+      svg.setAttribute('height', String(height));
+      svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+
+      const pos = new Map();
+      activeCols.forEach((colType, cIdx) => {
+        const x = padX + cIdx * colW;
+        const header = document.createElementNS(ns, 'text');
+        header.setAttribute('x', String(x + boxW / 2));
+        header.setAttribute('y', '16');
+        header.setAttribute('text-anchor', 'middle');
+        header.setAttribute('fill', '#8fa3c8');
+        header.setAttribute('font-size', '10');
+        header.setAttribute('font-weight', '700');
+        header.textContent = colType.toUpperCase();
+        svg.appendChild(header);
+
+        (grouped.get(colType) || []).forEach((n, rIdx) => {
+          const y = padY + rIdx * rowGap;
+          pos.set(n.node_id, { x, y, type: colType });
+        });
+      });
+
+      const assetPos = new Map();
+      if (uniqueAssets.length) {
+        const ax = padX + activeCols.length * colW;
+        const header = document.createElementNS(ns, 'text');
+        header.setAttribute('x', String(ax + boxW / 2));
+        header.setAttribute('y', '16');
+        header.setAttribute('text-anchor', 'middle');
+        header.setAttribute('fill', '#38bdf8');
+        header.setAttribute('font-size', '10');
+        header.setAttribute('font-weight', '700');
+        header.textContent = 'ANCHORED ASSETS';
+        svg.appendChild(header);
+        uniqueAssets.forEach((aid, rIdx) => {
+          assetPos.set(aid, { x: ax, y: padY + rIdx * rowGap });
+        });
+      }
+
+      // Draw lineage edges behind boxes
+      edges.forEach(e => {
+        const src = pos.get(e.source_id);
+        const dst = pos.get(e.target_id);
+        if (!src || !dst) return;
+        const line = document.createElementNS(ns, 'line');
+        line.setAttribute('x1', String(src.x + boxW));
+        line.setAttribute('y1', String(src.y + boxH / 2));
+        line.setAttribute('x2', String(dst.x));
+        line.setAttribute('y2', String(dst.y + boxH / 2));
+        line.setAttribute('stroke', e.edge_type === 'invalidates' ? '#fb7185' : '#506a99');
+        line.setAttribute('stroke-width', '1.4');
+        svg.appendChild(line);
+      });
+
+      // Draw anchor links (dashed)
+      anchors.forEach(a => {
+        const src = pos.get(a.exploration_node_id);
+        const dst = assetPos.get(a.asset_node_id);
+        if (!src || !dst) return;
+        const line = document.createElementNS(ns, 'line');
+        line.setAttribute('x1', String(src.x + boxW));
+        line.setAttribute('y1', String(src.y + boxH / 2));
+        line.setAttribute('x2', String(dst.x));
+        line.setAttribute('y2', String(dst.y + boxH / 2));
+        line.setAttribute('stroke', '#38bdf8');
+        line.setAttribute('stroke-width', '1.1');
+        line.setAttribute('stroke-dasharray', '4 3');
+        svg.appendChild(line);
+      });
+
+      // Draw exploration nodes
+      nodes.forEach(n => {
+        const p = pos.get(n.node_id);
+        if (!p) return;
+        const stroke = typeColors[p.type] || '#38bdf8';
+        const rect = document.createElementNS(ns, 'rect');
+        rect.setAttribute('x', String(p.x));
+        rect.setAttribute('y', String(p.y));
+        rect.setAttribute('width', String(boxW));
+        rect.setAttribute('height', String(boxH));
+        rect.setAttribute('rx', '7');
+        rect.setAttribute('fill', '#111c33');
+        rect.setAttribute('stroke', stroke);
+        rect.setAttribute('stroke-width', '1.2');
+        svg.appendChild(rect);
+
+        const t1 = document.createElementNS(ns, 'text');
+        t1.setAttribute('x', String(p.x + boxW / 2));
+        t1.setAttribute('y', String(p.y + 16));
+        t1.setAttribute('text-anchor', 'middle');
+        t1.setAttribute('fill', '#e6eefc');
+        t1.setAttribute('font-size', '10');
+        t1.setAttribute('font-weight', '600');
+        const rawTitle = String(n.title || n.node_id || '');
+        t1.textContent = rawTitle.length > 20 ? rawTitle.slice(0, 18) + '…' : rawTitle;
+        svg.appendChild(t1);
+
+        const t2 = document.createElementNS(ns, 'text');
+        t2.setAttribute('x', String(p.x + boxW / 2));
+        t2.setAttribute('y', String(p.y + 31));
+        t2.setAttribute('text-anchor', 'middle');
+        t2.setAttribute('fill', stroke);
+        t2.setAttribute('font-size', '9');
+        t2.textContent = String(n.status || 'open');
+        svg.appendChild(t2);
+      });
+
+      // Draw anchored asset pills
+      uniqueAssets.forEach(aid => {
+        const p = assetPos.get(aid);
+        if (!p) return;
+        const rect = document.createElementNS(ns, 'rect');
+        rect.setAttribute('x', String(p.x));
+        rect.setAttribute('y', String(p.y + 4));
+        rect.setAttribute('width', String(boxW));
+        rect.setAttribute('height', String(boxH - 8));
+        rect.setAttribute('rx', '16');
+        rect.setAttribute('fill', 'rgba(56, 189, 248, 0.1)');
+        rect.setAttribute('stroke', '#38bdf8');
+        rect.setAttribute('stroke-width', '1.1');
+        svg.appendChild(rect);
+
+        const lbl = document.createElementNS(ns, 'text');
+        lbl.setAttribute('x', String(p.x + boxW / 2));
+        lbl.setAttribute('y', String(p.y + 24));
+        lbl.setAttribute('text-anchor', 'middle');
+        lbl.setAttribute('fill', '#cfe0ff');
+        lbl.setAttribute('font-size', '10');
+        lbl.setAttribute('font-family', 'ui-monospace, monospace');
+        lbl.textContent = aid.length > 20 ? aid.slice(0, 18) + '…' : aid;
+        svg.appendChild(lbl);
+      });
+
+      return svg;
+    }
+
+    function buildCoverageCard(coverage) {
+      const total = Number((coverage && coverage.total_assets) || 0);
+      const covered = Number((coverage && coverage.covered_assets) || 0);
+      const ratioPct = Math.round(Number((coverage && coverage.coverage_ratio) || 0) * 100);
+      const unaligned = Number((coverage && coverage.unaligned_node_count) || 0);
+      const byLayer = (coverage && coverage.nodes_by_layer) || {};
+      const layerRow = el('div', { className: 'row', style: 'margin-top:10px;' });
+      const layerEntries = Object.entries(byLayer);
+      if (layerEntries.length) {
+        layerEntries.forEach(([layer, count]) => {
+          layerRow.appendChild(el('span', { className: 'badge' }, `${layer}: ${count}`));
+        });
+      } else {
+        layerRow.appendChild(el('span', { className: 'muted' }, 'No live graph layer breakdown loaded.'));
+      }
+      return el(
+        'section',
+        { className: 'card', id: 'coveragePanel' },
+        el(
+          'h3',
+          { className: 'card-title' },
+          el('span', null, 'Asset Coverage Summary'),
+          el('span', null, `${covered} / ${total} assets (${ratioPct}%)`)
+        ),
+        el(
+          'div',
+          { className: 'kpi-grid' },
+          el('div', { className: 'kpi' },
+            el('div', { className: 'kpi-label' }, 'Covered Assets'),
+            el('div', { className: 'kpi-value', style: 'color:var(--accent);' }, `${ratioPct}%`),
+            el('div', { className: 'kpi-sub' }, `${covered} of ${total} asset node(s) anchored`)
+          ),
+          el('div', { className: 'kpi' },
+            el('div', { className: 'kpi-label' }, 'Unaligned Nodes'),
+            el('div', { className: 'kpi-value' }, String(unaligned)),
+            el('div', { className: 'kpi-sub' }, `Exploration runs: ${((coverage && coverage.exploration_runs) || []).length}`)
+          )
+        ),
+        el(
+          'div',
+          { className: 'progress-bar-wrap' },
+          el('div', { className: 'progress-bar-fill', style: `width:${Math.max(0, Math.min(100, ratioPct))}%` })
+        ),
+        layerRow
+      );
+    }
+
+    function buildChokePointsCard(chokeData) {
+      const items = (chokeData && chokeData.choke_points) || [];
+      const activeChains = Number((chokeData && chokeData.active_chains) || 0);
+      let bodyNode;
+      if (!items.length) {
+        bodyNode = el('div', { className: 'muted' }, 'No active cross-chain choke points for this view.');
+      } else {
+        const rows = items.map(cp => {
+          const cutPct = Math.round(Number(cp.cut_ratio || 0) * 100);
+          const cumPct = Math.round(Number(cp.cumulative_cut_ratio || 0) * 100);
+          return el(
+            'tr',
+            null,
+            el('td', null, el('span', { className: 'badge running' }, `#${cp.rank}`)),
+            el(
+              'td',
+              null,
+              el('div', null, el('code', null, cp.node_id || '')),
+              el('div', { className: 'muted' }, `${cp.layer || ''} · ${cp.node_type || ''}`)
+            ),
+            el(
+              'td',
+              null,
+              el('div', null,
+                el('span', { className: 'mini-bar' },
+                  el('span', { className: 'mini-bar-fill', style: `width:${Math.max(0, Math.min(100, cumPct))}%` })
+                ),
+                `${cutPct}% (cum ${cumPct}%)`
+              ),
+              el('div', { className: 'muted' }, `Cuts ${(cp.newly_cut_chain_ids || []).length}/${cp.total_active_chains || activeChains} active`)
+            ),
+            el(
+              'td',
+              null,
+              el('div', null, el('strong', null, String(Number(cp.leverage_score || 0).toFixed(2)))),
+              el('div', { className: 'muted' }, `cost=${cp.remediation_cost ?? '-'}`)
+            ),
+            el('td', null, el('span', { className: 'badge' }, cp.recommended_action || '-'))
+          );
+        });
+        bodyNode = el(
+          'table',
+          { className: 'cp-table' },
+          el(
+            'thead',
+            null,
+            el('tr', null,
+              el('th', null, 'Rank'),
+              el('th', null, 'Choke Point'),
+              el('th', null, 'Convergence'),
+              el('th', null, 'Leverage'),
+              el('th', null, 'Action')
+            )
+          ),
+          el('tbody', null, ...rows)
+        );
+      }
+      return el(
+        'section',
+        { className: 'card', id: 'chokePointsPanel' },
+        el(
+          'h3',
+          { className: 'card-title' },
+          el('span', null, 'Choke-Point Convergence'),
+          el('span', null, `${items.length} ranked · ${activeChains} active chain(s)`)
+        ),
+        bodyNode
+      );
+    }
+
+    function buildLineageCard(lineage) {
+      const nodes = (lineage && lineage.nodes) || [];
+      const edges = (lineage && lineage.edges) || [];
+      const anchors = (lineage && lineage.anchors) || [];
+      const mermaidText = (lineage && lineage.mermaid) || 'flowchart LR\n  empty["No exploration lineage recorded"]';
+
+      const copyBtn = el(
+        'button',
+        {
+          className: 'btn-sm',
+          type: 'button',
+          onclick: () => {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(mermaidText).then(() => {
+                copyBtn.textContent = 'Copied';
+                setTimeout(() => { copyBtn.textContent = 'Copy Mermaid'; }, 1200);
+              }).catch(() => {});
+            }
+          }
+        },
+        'Copy Mermaid'
+      );
+
+      const content = [];
+      if (nodes.length) {
+        content.push(el('div', { className: 'chain-svg-wrap' }, buildLineageSvg(lineage)));
+      } else {
+        content.push(el('div', { className: 'muted' }, 'No exploration lineage recorded for this run yet.'));
+      }
+      content.push(
+        el(
+          'details',
+          null,
+          el('summary', null, `Mermaid Source (${nodes.length} node(s), ${edges.length} edge(s), ${anchors.length} anchor(s))`),
+          el('div', { className: 'row', style: 'justify-content:flex-end;margin-top:6px;' }, copyBtn),
+          el('pre', null, mermaidText)
+        )
+      );
+
+      return el(
+        'section',
+        { className: 'card', id: 'lineagePanel' },
+        el(
+          'h3',
+          { className: 'card-title' },
+          el('span', null, 'Exploration Lineage (SVG / Mermaid)'),
+          el('span', null, `${nodes.length} node(s) · ${anchors.length} anchor(s)`)
+        ),
+        ...content
+      );
+    }
+
     function renderRunsSidebar(runs) {
       const list = document.getElementById('runsList');
       document.getElementById('runCount').textContent = String(runs.length);
@@ -518,14 +925,14 @@ DASHBOARD_HTML = """<!doctype html>
       list.replaceChildren(...items);
     }
 
-    function renderEmptyWorkspace(statusData) {
+    function renderEmptyWorkspace(statusData, coverageData, chokeData) {
       const main = document.getElementById('mainContent');
       const ws = (statusData && statusData.workspace) || {};
       const srcRow = el('div', { className: 'row', style: 'justify-content:center;margin-top:12px;' });
       Object.entries(ws.source_statuses || {}).forEach(([k, v]) => {
         srcRow.appendChild(el('span', { className: `badge ${safeToken(v)}` }, `${k}: ${v}`));
       });
-      main.replaceChildren(
+      const cards = [
         el(
           'section',
           { className: 'card empty-state' },
@@ -534,11 +941,15 @@ DASHBOARD_HTML = """<!doctype html>
           el('pre', { style: 'display:inline-block;text-align:left;' }, `wallfacer run --workspace <workspace-dir> --verify --close`),
           srcRow
         )
-      );
+      ];
+      if (coverageData || chokeData) {
+        cards.push(el('div', { className: 'panel-grid' }, buildCoverageCard(coverageData), buildChokePointsCard(chokeData)));
+      }
+      main.replaceChildren(...cards);
       document.getElementById('exportSarifBtn').disabled = true;
     }
 
-    function renderRunDetail(run) {
+    function renderRunDetail(run, coverageData, lineageData, chokeData) {
       const main = document.getElementById('mainContent');
       const statusCls = safeToken(run.status);
       const ws = run.workspace || (run.result && run.result.workspace) || {};
@@ -740,16 +1151,31 @@ DASHBOARD_HTML = """<!doctype html>
         ...chainNodes
       );
 
-      main.replaceChildren(progressCard, kpiCard, timelineCard, chainsCard);
+      const insightsGrid = el(
+        'div',
+        { className: 'panel-grid' },
+        buildCoverageCard(coverageData),
+        buildChokePointsCard(chokeData)
+      );
+      const lineageCard = buildLineageCard(lineageData);
+
+      main.replaceChildren(progressCard, kpiCard, insightsGrid, lineageCard, timelineCard, chainsCard);
     }
 
     async function selectRun(runId) {
       currentRunId = runId;
       renderRunsSidebar(runsCache);
       if (!currentProject || !runId) return;
+      const pid = encodeURIComponent(currentProject);
+      const rid = encodeURIComponent(runId);
       try {
-        const detail = await apiGet(`/api/workspaces/${encodeURIComponent(currentProject)}/runs/${encodeURIComponent(runId)}`);
-        renderRunDetail(detail);
+        const [detail, coverageData, lineageData, chokeData] = await Promise.all([
+          apiGet(`/api/workspaces/${pid}/runs/${rid}`),
+          apiGetOptional(`/api/workspaces/${pid}/coverage?run_id=${rid}`),
+          apiGetOptional(`/api/workspaces/${pid}/runs/${rid}/lineage`),
+          apiGetOptional(`/api/workspaces/${pid}/choke-points?run_id=${rid}&top_n=5`)
+        ]);
+        renderRunDetail(detail, coverageData, lineageData, chokeData);
       } catch (err) {
         console.error('Failed to load run detail', err);
       }
@@ -757,13 +1183,18 @@ DASHBOARD_HTML = """<!doctype html>
 
     async function refreshWorkspaceRuns(preserveSelection = true) {
       if (!currentProject) return;
-      const data = await apiGet(`/api/workspaces/${encodeURIComponent(currentProject)}/runs`);
+      const pid = encodeURIComponent(currentProject);
+      const data = await apiGet(`/api/workspaces/${pid}/runs`);
       runsCache = data.runs || [];
       if (!runsCache.length) {
         currentRunId = null;
         renderRunsSidebar([]);
-        const statusData = await apiGet(`/api/workspaces/${encodeURIComponent(currentProject)}/status`);
-        renderEmptyWorkspace(statusData);
+        const [statusData, coverageData, chokeData] = await Promise.all([
+          apiGet(`/api/workspaces/${pid}/status`),
+          apiGetOptional(`/api/workspaces/${pid}/coverage`),
+          apiGetOptional(`/api/workspaces/${pid}/choke-points?top_n=5`)
+        ]);
+        renderEmptyWorkspace(statusData, coverageData, chokeData);
         return;
       }
       if (!preserveSelection || !currentRunId || !runsCache.some(r => r.run_id === currentRunId)) {
