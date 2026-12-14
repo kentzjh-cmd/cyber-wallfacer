@@ -53,10 +53,10 @@ def _align_with_rule(rule_id: str, *nodes: SecurityNode, bindings: tuple[Deploym
 
 
 class AlignmentRegistryTests(unittest.TestCase):
-    def test_default_registry_contains_nine_unique_rules(self) -> None:
+    def test_default_registry_contains_eleven_unique_rules(self) -> None:
         rule_ids = [r.rule_id for r in DEFAULT_ALIGNMENT_RULES]
-        self.assertEqual(len(rule_ids), 9)
-        self.assertEqual(len(set(rule_ids)), 9)
+        self.assertEqual(len(rule_ids), 11)
+        self.assertEqual(len(set(rule_ids)), 11)
         aligner = DeterministicEntityAligner()
         self.assertEqual(aligner.rules, DEFAULT_ALIGNMENT_RULES)
 

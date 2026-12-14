@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **K8s RBAC/NetworkPolicy, native AWS IAM & CI runner offline snapshot collectors and fixture (M14-2)**: extended [`src/wallfacer/collectors/cloud.py`](src/wallfacer/collectors/cloud.py) to parse Kubernetes `ServiceAccount`/`Role`/`ClusterRole`/`RoleBinding`/`ClusterRoleBinding`/`NetworkPolicy`/`StatefulSet`/`DaemonSet`/`Pod` manifests, native AWS IAM `Roles` JSON (extracting MFA/ExternalId/trust-policy guardrails, admin permissions, and `sts:AssumeRole` targets), and CI runner snapshots with `requires_all` passthrough; added `iam_identity_pivot_alignment` and `network_policy_scopes_container` to [`src/wallfacer/graph/aligner.py`](src/wallfacer/graph/aligner.py), wired `NetworkPolicy` egress restriction into `evaluate_p2_gates` ([`src/wallfacer/deduction/engine_gates.py`](src/wallfacer/deduction/engine_gates.py), [`src/wallfacer/deduction/engine_paths.py`](src/wallfacer/deduction/engine_paths.py)), and added the zero-secret offline fixture [`examples/k8s-iam-ci-lab/`](examples/k8s-iam-ci-lab/) with end-to-end tests in [`tests/test_m14_2_k8s_iam_ci_snapshots.py`](tests/test_m14_2_k8s_iam_ci_snapshots.py).
+- **Orthogonal P2 applicability, Identity Pivot & local `requires_all` AND preconditions (M14-1, PR #95)**: extended `_GATE_APPLICABILITY_MATRIX` for `HOST`/`CLOUD` P2 controls, added `RelationType.CAN_ASSUME_ROLE` and orthogonal `gate-p2-identity-pivot` evaluation, and added `SecurityEdge.requires_all` / `ControlGate.requires_all` with CLI/SARIF/run-audit/Neo4j persistence.
+
 ## [0.7.0] - 2026-12-14
 
 ### Added

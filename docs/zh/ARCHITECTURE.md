@@ -83,9 +83,9 @@ flowchart LR
     B_HOST --> B_IAM
 ```
 
-> **当前代码实现对齐说明（M14-1 进展）**：
-> - **已对齐**：并行入口多路径 OR 实例化；[`src/wallfacer/deduction/policies.py`](../../src/wallfacer/deduction/policies.py) 与 [`src/wallfacer/deduction/engine_gates.py`](../../src/wallfacer/deduction/engine_gates.py) 中的 `PrimitiveType` 适用性矩阵已覆盖 `EDR`、`WAF`、`HOST`（主机/容器加固基线）与 `CLOUD`（P2 出向/持久化控制），确保纯应用/数据层漏洞（`IDOR`、`AUTH_BYPASS`、`DATA_QUERY`）在加固容器上绝不被误判为 `MITIGATED`；正交 `detection_coverage`；`disabled_layers`；多锚点推演（`CodeSink`、`Workload`、`Identity`、`CrownJewel`、`Assume Breach`）；Identity Pivot（`CAN_ASSUME_ROLE`）门控；以及局部 Gate/Edge 级 `requires_all` AND 前置条件。作用范围边界说明：在 `deduce_from_sink` 中，`path_edges` 来自 `backward_paths`（`入口 -> sink`），因此 Identity Pivot 与 `requires_all` 仅作用于入口路径，不会评估 sink 之后的前向爆炸半径边（`assume_breach` 与 `deduce_from_crown_jewels` 则完整覆盖整条路径）。
-> - **M14–M15 待推进项**：M14-2..M14-4 落地 ControlPlane/CI 与 K8s RBAC/NetworkPolicy/IAM 离线快照夹具、MCP 暴露与轻量工作台视图；M14 之后（`M15`，候选）面向基于有状态 `ProbeStep[]` 沙箱探针的应用层多漏洞级联，以及受证据门控的业务逻辑漏洞动态发现。
+> **当前代码实现对齐说明（M14-1 与 M14-2 进展）**：
+> - **已对齐**：并行入口多路径 OR 实例化；[`src/wallfacer/deduction/policies.py`](../../src/wallfacer/deduction/policies.py) 与 [`src/wallfacer/deduction/engine_gates.py`](../../src/wallfacer/deduction/engine_gates.py) 中的 `PrimitiveType` 适用性矩阵已覆盖 `EDR`、`WAF`、`HOST`（主机/容器加固基线）与 `CLOUD`（P2 出向/持久化控制），确保纯应用/数据层漏洞（`IDOR`、`AUTH_BYPASS`、`DATA_QUERY`）在加固容器上绝不被误判为 `MITIGATED`；正交 `detection_coverage`；`disabled_layers`；多锚点推演（`CodeSink`、`Workload`、`Identity`、`CrownJewel`、`Assume Breach`）；Identity Pivot（`CAN_ASSUME_ROLE`）门控；局部 Gate/Edge 级 `requires_all` AND 前置条件；以及 K8s RBAC/`NetworkPolicy`、原生 AWS IAM `Roles` 与 CI Runner 离线快照采集和跨层对齐（`examples/k8s-iam-ci-lab/`）。作用范围边界说明：在 `deduce_from_sink` 中，`path_edges` 来自 `backward_paths`（`入口 -> sink`），因此 Identity Pivot 与 `requires_all` 仅作用于入口路径，不会评估 sink 之后的前向爆炸半径边（`assume_breach` 与 `deduce_from_crown_jewels` 则完整覆盖整条路径）。
+> - **M14–M15 待推进项**：M14-3 与 M14-4 落地 MCP 暴露（`Assume Breach` / Choke Points / 增量恢复）与轻量工作台视图；M14 之后（`M15`，候选）面向基于有状态 `ProbeStep[]` 沙箱探针的应用层多漏洞级联，以及受证据门控的业务逻辑漏洞动态发现。
 
 ### 3.1 算力调度流程（P1 -> P2 -> P3 逆向剪枝）
 

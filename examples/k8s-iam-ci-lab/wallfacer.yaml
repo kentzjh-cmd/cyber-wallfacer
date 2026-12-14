@@ -1,0 +1,43 @@
+project_id: k8s-iam-ci-lab
+name: K8s RBAC, NetworkPolicy, AWS IAM & CI Runner Offline Lab
+repo_paths: []
+crown_jewel_ids:
+  - cj:prod-secrets
+  - cj:k8s-cluster-secrets
+disabled_layers:
+  - waf
+  - edr
+sources:
+  - source_id: src-k8s-manifests
+    layer: cloud
+    provider: k8s-yaml
+    mode: offline_snapshot
+    location: sources/cloud/k8s-rbac-netpol.yaml
+    secret_env_keys: []
+    status: unconfigured
+    options:
+      cluster: prod-eks-01
+      network_scope: aws-prod-vpc
+  - source_id: src-aws-iam
+    layer: cloud
+    provider: aws-iam-json
+    mode: offline_snapshot
+    location: sources/cloud/aws-iam-roles.json
+    secret_env_keys: []
+    status: unconfigured
+    options:
+      network_scope: aws-prod-vpc
+      crown_jewel_ids:
+        - cj:prod-secrets
+  - source_id: src-ci-runners
+    layer: cloud
+    provider: ci-runner-json
+    mode: offline_snapshot
+    location: sources/cloud/ci-runners.json
+    secret_env_keys: []
+    status: unconfigured
+    options:
+      network_scope: aws-prod-vpc
+      crown_jewel_ids:
+        - cj:prod-secrets
+        - cj:k8s-cluster-secrets

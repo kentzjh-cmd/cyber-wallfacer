@@ -62,6 +62,7 @@ def collect_path_control_nodes(
                 RelationType.MONITORED_BY.value,
                 RelationType.HAS_BASELINE.value,
                 RelationType.DEPLOYED_ON.value,
+                RelationType.PROTECTED_BY.value,
             ):
                 target = store.get_node(edge.target_id, project_id=project_id)
                 if target is not None:
