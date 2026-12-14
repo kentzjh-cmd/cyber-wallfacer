@@ -311,10 +311,15 @@ class AuthSessionProvider:
                 hdrs = {k.lower(): v for k, v in resp.headers.items()}
                 return int(resp.status), text, set_cookies, hdrs, ""
         except urllib.error.HTTPError as exc:
-            text = exc.read().decode("utf-8", "replace")
-            set_cookies = list(exc.headers.get_all("Set-Cookie") or []) if exc.headers else []
-            hdrs = {k.lower(): v for k, v in (exc.headers or {}).items()}
-            return int(exc.code), text, set_cookies, hdrs, ""
+            try:
+                text = exc.read().decode("utf-8", "replace")
+                set_cookies = (
+                    list(exc.headers.get_all("Set-Cookie") or []) if exc.headers else []
+                )
+                hdrs = {k.lower(): v for k, v in (exc.headers or {}).items()}
+                return int(exc.code), text, set_cookies, hdrs, ""
+            finally:
+                exc.close()
         except (urllib.error.URLError, OSError, ValueError) as exc:
             return 0, "", [], {}, str(exc)
 

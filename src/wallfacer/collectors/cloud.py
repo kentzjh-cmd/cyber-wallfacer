@@ -570,7 +570,15 @@ class CloudCollector:
                     )
         elif kind == "NetworkPolicy":
             spec = dict(doc.get("spec") or {})
-            pod_selector = dict((spec.get("podSelector") or {}).get("matchLabels") or {})
+            raw_pod_selector = spec.get("podSelector")
+            pod_selector_dict = dict(raw_pod_selector) if isinstance(raw_pod_selector, dict) else {}
+            pod_selector = dict(pod_selector_dict.get("matchLabels") or {})
+            raw_match_exprs = pod_selector_dict.get("matchExpressions")
+            pod_selector_match_expressions = (
+                [dict(e) for e in raw_match_exprs if isinstance(e, dict)]
+                if isinstance(raw_match_exprs, list)
+                else []
+            )
             policy_types = [str(t) for t in (spec.get("policyTypes") or [])]
             if not policy_types:
                 if "ingress" in spec:
@@ -579,12 +587,8 @@ class CloudCollector:
                     policy_types.append("Egress")
             egress_rules = spec.get("egress")
             ingress_rules = spec.get("ingress")
-            allows_all_egress = isinstance(egress_rules, list) and any(
-                isinstance(r, dict) and not r for r in egress_rules
-            )
-            allows_all_ingress = isinstance(ingress_rules, list) and any(
-                isinstance(r, dict) and not r for r in ingress_rules
-            )
+            allows_all_egress = self._network_policy_rule_allows_all(egress_rules, "to")
+            allows_all_ingress = self._network_policy_rule_allows_all(ingress_rules, "from")
             egress_restricted = "Egress" in policy_types and not allows_all_egress
             ingress_restricted = "Ingress" in policy_types and not allows_all_ingress
             np_attrs: dict[str, Any] = {
@@ -592,6 +596,7 @@ class CloudCollector:
                 "namespace": namespace,
                 "cluster": cluster,
                 "pod_selector": pod_selector,
+                "pod_selector_match_expressions": pod_selector_match_expressions,
                 "policy_types": policy_types,
                 "egress_restricted": egress_restricted,
                 "ingress_restricted": ingress_restricted,
@@ -610,6 +615,106 @@ class CloudCollector:
                 )
             )
         return nodes, edges
+
+    @staticmethod
+    def _network_policy_rule_allows_all(rules: Any, peer_key: str) -> bool:
+        """Return True if any K8s NetworkPolicy rule allows unrestricted traffic."""
+        if not isinstance(rules, list):
+            return False
+        for rule in rules:
+            if not isinstance(rule, dict):
+                continue
+            if not rule:
+                return True
+            peers = rule.get(peer_key)
+            if peers is None or (isinstance(peers, list) and len(peers) == 0):
+                return True
+            if isinstance(peers, list):
+                for peer in peers:
+                    if not isinstance(peer, dict):
+                        continue
+                    if not peer:
+                        return True
+                    ip_block = peer.get("ipBlock")
+                    if isinstance(ip_block, dict):
+                        cidr = str(ip_block.get("cidr") or "").strip()
+                        if cidr in ("0.0.0.0/0", "::/0"):
+                            return True
+        return False
+
+    @staticmethod
+    def _condition_requires_mfa(cond: Any) -> bool:
+        """Return True when an IAM Condition explicitly enforces truthy MFA."""
+        if not isinstance(cond, dict):
+            return False
+        truthy_ops = frozenset(
+            {"bool", "boolifexists", "stringequals", "stringequalsifexists"}
+        )
+        for op, kv in cond.items():
+            if str(op).strip().lower() not in truthy_ops or not isinstance(kv, dict):
+                continue
+            for key, val in kv.items():
+                if str(key).strip().lower() != "aws:multifactorauthpresent":
+                    continue
+                if isinstance(val, bool):
+                    if val:
+                        return True
+                elif isinstance(val, list):
+                    if val and all(
+                        (isinstance(item, bool) and item)
+                        or (isinstance(item, str) and item.strip().lower() == "true")
+                        for item in val
+                    ):
+                        return True
+                elif str(val).strip().lower() == "true":
+                    return True
+        return False
+
+    @staticmethod
+    def _condition_requires_external_id(cond: Any) -> bool:
+        """Return True when an IAM Condition enforces a non-wildcard ``sts:ExternalId``."""
+        if not isinstance(cond, dict):
+            return False
+        eq_ops = frozenset(
+            {
+                "stringequals",
+                "stringequalsifexists",
+                "stringlike",
+                "stringlikeifexists",
+                "foranyvalue:stringequals",
+                "forallvalues:stringequals",
+            }
+        )
+        for op, kv in cond.items():
+            if str(op).strip().lower() not in eq_ops or not isinstance(kv, dict):
+                continue
+            for key, val in kv.items():
+                if str(key).strip().lower() != "sts:externalid":
+                    continue
+                if isinstance(val, list):
+                    cleaned = [str(item).strip() for item in val if str(item).strip()]
+                    if cleaned and all(item != "*" for item in cleaned):
+                        return True
+                else:
+                    cleaned_val = str(val or "").strip()
+                    if cleaned_val and cleaned_val != "*":
+                        return True
+        return False
+
+    @staticmethod
+    def _statement_trust_restricted(stmt: dict[str, Any]) -> bool:
+        """Return True when a single Allow trust statement restricts both Principal and Condition."""
+        cond = stmt.get("Condition")
+        if not isinstance(cond, dict) or not cond:
+            return False
+        principal = stmt.get("Principal")
+        if not isinstance(principal, dict) or not principal:
+            return False
+        vals = list(principal.values())
+        is_wildcard_principal = any(
+            v == "*" or (isinstance(v, list) and "*" in v) for v in vals
+        )
+        return not is_wildcard_principal
 
     @staticmethod
     def _parse_policy_statements(doc_or_str: Any) -> list[dict[str, Any]]:
@@ -648,26 +753,23 @@ class CloudCollector:
             node_id = str(role.get("node_id") or f"iam:{role_name}")
 
             trust_stmts = self._parse_policy_statements(role.get("AssumeRolePolicyDocument"))
-            mfa_required = False
-            external_id_required = False
-            trust_restricted = False
-            for stmt in trust_stmts:
-                if str(stmt.get("Effect", "")).lower() != "allow":
-                    continue
-                cond = stmt.get("Condition") or {}
-                cond_text = json.dumps(cond).lower()
-                if "multifactorauthpresent" in cond_text:
-                    mfa_required = True
-                if "sts:externalid" in cond_text:
-                    external_id_required = True
-                principal = stmt.get("Principal")
-                if isinstance(principal, dict):
-                    vals = list(principal.values())
-                    is_wildcard_principal = any(
-                        v == "*" or (isinstance(v, list) and "*" in v) for v in vals
-                    )
-                    if not is_wildcard_principal and bool(cond):
-                        trust_restricted = True
+            allow_trust_stmts = [
+                stmt
+                for stmt in trust_stmts
+                if str(stmt.get("Effect", "")).lower() == "allow"
+            ]
+            mfa_required = bool(allow_trust_stmts) and all(
+                self._condition_requires_mfa(stmt.get("Condition"))
+                for stmt in allow_trust_stmts
+            )
+            external_id_required = bool(allow_trust_stmts) and all(
+                self._condition_requires_external_id(stmt.get("Condition"))
+                for stmt in allow_trust_stmts
+            )
+            trust_restricted = bool(allow_trust_stmts) and all(
+                self._statement_trust_restricted(stmt)
+                for stmt in allow_trust_stmts
+            )
 
             permissions: list[str] = []
             can_assume_roles: list[str] = []
@@ -771,12 +873,25 @@ class CloudCollector:
             if not isinstance(item, dict):
                 continue
             node_id = str(item.get("node_id") or f"ci:{item.get('name', idx)}")
-            attrs = {k: v for k, v in item.items() if k not in ("node_id", "name", "assumes_roles")}
+            attrs = {k: v for k, v in item.items() if k not in ("node_id", "name")}
             attrs.setdefault("plane", "ci_runner")
             attrs.setdefault("readonly_rootfs", False)
             attrs.setdefault("egress_open", True)
             if config is not None:
                 self._apply_common_scope_attrs(attrs, config)
+            role_targets = [
+                str(r).strip() for r in (item.get("assumes_roles") or []) if str(r).strip()
+            ]
+            if role_targets:
+                attrs["assumes_roles"] = list(role_targets)
+            if item.get("assumes_role"):
+                single_role = str(item["assumes_role"]).strip()
+                if single_role and single_role not in role_targets:
+                    role_targets.append(single_role)
+            raw_reqs = item.get("requires_all") or ()
+            requires_all = tuple(str(c).strip() for c in raw_reqs if str(c).strip())
+            if requires_all:
+                attrs["requires_all"] = list(requires_all)
             nodes.append(
                 SecurityNode(
                     node_id=node_id,
@@ -787,13 +902,6 @@ class CloudCollector:
                     project_id=project_id,
                 )
             )
-            role_targets = list(item.get("assumes_roles") or [])
-            if item.get("assumes_role"):
-                role_targets.append(str(item["assumes_role"]))
-            raw_reqs = item.get("requires_all") or ()
-            requires_all = tuple(str(c).strip() for c in raw_reqs if str(c).strip())
-            if requires_all:
-                attrs["requires_all"] = list(requires_all)
             for target_role in role_targets:
                 edges.append(
                     SecurityEdge(

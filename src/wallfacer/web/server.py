@@ -759,9 +759,10 @@ class WorkbenchState:
             self._evict_old_runs_locked()
 
         def _on_progress(progress: dict[str, Any]) -> None:
+            safe_progress = _REDACTOR.redact_mapping(dict(progress))
             with self._runs_lock:
                 if run_id in self._runs:
-                    self._runs[run_id]["progress"] = dict(progress)
+                    self._runs[run_id]["progress"] = safe_progress
 
         def _worker() -> None:
             with log_context(run_id=run_id, project_id=project_id):
@@ -1389,7 +1390,8 @@ def create_workbench_server(
                 self.close_connection = True
 
             def _emit_snapshot(runs_payload: list[dict[str, Any]]) -> None:
-                body = json.dumps({"runs": runs_payload}, ensure_ascii=False)
+                safe_payload = _REDACTOR.redact_mapping({"runs": runs_payload})
+                body = json.dumps(safe_payload, ensure_ascii=False)
                 chunk = f"event: snapshot\ndata: {body}\n\n".encode()
                 self.wfile.write(chunk)
                 self.wfile.flush()

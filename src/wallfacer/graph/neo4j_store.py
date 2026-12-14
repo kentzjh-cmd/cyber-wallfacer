@@ -11,13 +11,16 @@ from typing import Any, TypeVar, cast
 
 from wallfacer.graph.attributes import merge_attributes, resolve_owners
 from wallfacer.models import (
+    AnchorMode,
     AttackChain,
     ChainStatus,
     ControlGate,
     ControlLayer,
+    DetectionCoverage,
     EdgeOrigin,
     Evidence,
     ExploitHypothesis,
+    GateApplicability,
     GateVerdict,
     ImpactLevel,
     KillChainStage,
@@ -192,6 +195,7 @@ def _serialize_chain(chain: AttackChain) -> str:
         "blast_radius_node_ids": list(chain.blast_radius_node_ids),
         "crown_jewel_ids": list(chain.crown_jewel_ids),
         "impact_level": chain.impact_level.value,
+        "anchor_mode": chain.anchor_mode.value,
         "verification_level": chain.verification_level.value,
         "exploit_hypothesis": (
             {
@@ -215,6 +219,8 @@ def _serialize_chain(chain: AttackChain) -> str:
                 "node_id": g.node_id,
                 "verification_level": g.verification_level.value,
                 "confidence": g.confidence,
+                "applicability": g.applicability.value,
+                "detection_coverage": g.detection_coverage.value,
                 **({"requires_all": list(g.requires_all)} if g.requires_all else {}),
                 "evidences": json.loads(_serialize_evidences(g.evidences)),
             }
@@ -262,6 +268,12 @@ def _deserialize_chain(raw_json: str) -> AttackChain:
             node_id=g.get("node_id"),
             verification_level=VerificationLevel(g["verification_level"]),
             confidence=float(g.get("confidence", 1.0)),
+            applicability=GateApplicability(
+                g.get("applicability", GateApplicability.APPLICABLE.value)
+            ),
+            detection_coverage=DetectionCoverage(
+                g.get("detection_coverage", DetectionCoverage.UNKNOWN.value)
+            ),
             requires_all=_load_json_string_tuple(g.get("requires_all")),
             evidences=[
                 Evidence(
@@ -313,6 +325,7 @@ def _deserialize_chain(raw_json: str) -> AttackChain:
         closure_evidences=closure_evidences,
         crown_jewel_ids=list(data.get("crown_jewel_ids", [])),
         impact_level=ImpactLevel(data.get("impact_level", ImpactLevel.LOW.value)),
+        anchor_mode=AnchorMode(data.get("anchor_mode", AnchorMode.CODE_SINK.value)),
     )
 
 
@@ -731,7 +744,8 @@ class Neo4jGraphStore:
             "AND NOT prev IN nodes(p)"
             " }"
             ") "
-            "RETURN DISTINCT [n IN nodes(p) | n.node_id] AS path_node_ids"
+            "RETURN DISTINCT [n IN nodes(p) | n.node_id] AS path_node_ids "
+            "ORDER BY path_node_ids"
         )
         rows = self._run(
             query,
@@ -740,7 +754,9 @@ class Neo4jGraphStore:
             min_confidence=min_confidence,
             max_depth=depth,
         )
-        return [list(row["path_node_ids"]) for row in rows if row.get("path_node_ids")]
+        return sorted(
+            [list(row["path_node_ids"]) for row in rows if row.get("path_node_ids")]
+        )
 
     def find_blast_radius(
         self,

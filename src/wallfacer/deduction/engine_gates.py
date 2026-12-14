@@ -31,6 +31,7 @@ from wallfacer.models import (
     KillChainStage,
     NodeType,
     PrimitiveType,
+    RelationType,
     SecurityEdge,
     SecurityNode,
 )
@@ -104,18 +105,30 @@ def evaluate_non_sink_p2_gates(
     anchor_node_id: str,
     *,
     primitive: PrimitiveType = PrimitiveType.CODE_EXEC,
+    store: GraphStore | None = None,
+    min_confidence: float = 0.0,
 ) -> list[ControlGate]:
     runtimes = [
         n for n in control_nodes if n.node_type in (NodeType.CONTAINER, NodeType.HOST)
     ]
     iam_roles = [n for n in path_nodes if n.node_type == NodeType.IAM_ROLE]
+    gates: list[ControlGate] = []
     if runtimes:
-        return evaluate_p2_gates(control_nodes, project_id, anchor_node_id, primitive=primitive)
+        gates.extend(
+            evaluate_p2_gates(
+                control_nodes,
+                project_id,
+                anchor_node_id,
+                primitive=primitive,
+                store=store,
+                min_confidence=min_confidence,
+            )
+        )
     if iam_roles:
         privileged = [r for r in iam_roles if is_privileged_iam(r)]
         mfa_enforced = all(bool(r.attributes.get("mfa_required")) for r in iam_roles)
         if mfa_enforced and not privileged:
-            return [
+            gates.append(
                 ControlGate(
                     gate_id="gate-p2-iam",
                     layer=ControlLayer.IDENTITY,
@@ -131,33 +144,43 @@ def evaluate_non_sink_p2_gates(
                         )
                     ],
                 )
-            ]
-        target_role = privileged[0] if privileged else iam_roles[0]
-        return [
-            ControlGate(
-                gate_id="gate-p2-iam",
-                layer=ControlLayer.IDENTITY,
-                stage=KillChainStage.PRIVILEGE_ESCALATION,
-                node_id=target_role.node_id,
-                description=(
-                    f"Overprivileged IAM role {target_role.node_id} permits direct access/escalation"
-                    if privileged
-                    else f"IAM role {target_role.node_id} grants access without MFA/guardrail"
-                ),
-                verdict=GateVerdict.BYPASSED,
-                evidences=[
-                    Evidence(
-                        source="iam-policy",
-                        location=target_role.node_id,
-                        summary=(
-                            f"is_admin={bool(target_role.attributes.get('is_admin'))}, "
-                            f"permissions={target_role.attributes.get('permissions', [])}"
-                        ),
-                    )
-                ],
             )
-        ]
-    return evaluate_p2_gates(control_nodes, project_id, anchor_node_id, primitive=primitive)
+        else:
+            target_role = privileged[0] if privileged else iam_roles[0]
+            gates.append(
+                ControlGate(
+                    gate_id="gate-p2-iam",
+                    layer=ControlLayer.IDENTITY,
+                    stage=KillChainStage.PRIVILEGE_ESCALATION,
+                    node_id=target_role.node_id,
+                    description=(
+                        f"Overprivileged IAM role {target_role.node_id} permits direct access/escalation"
+                        if privileged
+                        else f"IAM role {target_role.node_id} grants access without MFA/guardrail"
+                    ),
+                    verdict=GateVerdict.BYPASSED,
+                    evidences=[
+                        Evidence(
+                            source="iam-policy",
+                            location=target_role.node_id,
+                            summary=(
+                                f"is_admin={bool(target_role.attributes.get('is_admin'))}, "
+                                f"permissions={target_role.attributes.get('permissions', [])}"
+                            ),
+                        )
+                    ],
+                )
+            )
+    if gates:
+        return gates
+    return evaluate_p2_gates(
+        control_nodes,
+        project_id,
+        anchor_node_id,
+        primitive=primitive,
+        store=store,
+        min_confidence=min_confidence,
+    )
 
 
 def evaluate_edr_gate(
@@ -272,23 +295,57 @@ def evaluate_edr_gate(
     )
 
 
+def _runtime_egress_netpol_ids(
+    rt: SecurityNode,
+    egress_restricted_netpol_ids: set[str],
+    store: GraphStore | None,
+    project_id: str,
+    min_confidence: float,
+) -> list[str]:
+    if not egress_restricted_netpol_ids:
+        return []
+    if store is None:
+        return sorted(egress_restricted_netpol_ids)
+    matched = [
+        edge.target_id
+        for edge in store.outgoing(rt.node_id, project_id=project_id)
+        if edge.confidence >= min_confidence
+        and edge_rel_name(edge.relation) == RelationType.PROTECTED_BY.value
+        and edge.target_id in egress_restricted_netpol_ids
+    ]
+    return sorted(set(matched))
+
+
 def evaluate_p2_gates(
     blast_nodes: list[SecurityNode],
     project_id: str,
     anchor_node_id: str,
     *,
     primitive: PrimitiveType = PrimitiveType.CODE_EXEC,
+    store: GraphStore | None = None,
+    min_confidence: float = 0.0,
 ) -> list[ControlGate]:
     runtimes = [
         n for n in blast_nodes if n.node_type in (NodeType.CONTAINER, NodeType.HOST)
     ]
-    egress_restricted_netpols = [
-        n
+    egress_restricted_netpol_ids = {
+        n.node_id
         for n in blast_nodes
         if n.node_type == NodeType.CLOUD_RESOURCE
         and n.attributes.get("kind") == "NetworkPolicy"
         and bool(n.attributes.get("egress_restricted"))
-    ]
+    }
+    applied_netpol_ids: set[str] = set()
+    all_runtimes_isolated = bool(runtimes)
+    for rt in runtimes:
+        rt_netpols = _runtime_egress_netpol_ids(
+            rt, egress_restricted_netpol_ids, store, project_id, min_confidence
+        )
+        egress_blocked = rt.attributes.get("egress_open") is False or bool(rt_netpols)
+        if not (egress_blocked and rt.attributes.get("readonly_rootfs") is True):
+            all_runtimes_isolated = False
+        else:
+            applied_netpol_ids.update(rt_netpols)
     persistence_app = evaluate_gate_applicability(ControlLayer.CLOUD, primitive)
     if persistence_app == GateApplicability.BLIND:
         persistence_gate = ControlGate(
@@ -313,12 +370,8 @@ def evaluate_p2_gates(
                 )
             ],
         )
-    elif runtimes and all(
-        (rt.attributes.get("egress_open") is False or bool(egress_restricted_netpols))
-        and rt.attributes.get("readonly_rootfs") is True
-        for rt in runtimes
-    ):
-        netpol_ids = [n.node_id for n in egress_restricted_netpols]
+    elif all_runtimes_isolated:
+        netpol_ids = sorted(applied_netpol_ids)
         persistence_gate = ControlGate(
             gate_id="gate-p2-persistence",
             layer=ControlLayer.CLOUD,
@@ -618,11 +671,11 @@ def evaluate_identity_pivot_gates(
         return []
 
     pivot_hops = [f"{e.source_id}->{e.target_id}" for e in pivot_edges]
-    unguarded_roles = [role for role in pivoted_roles if not _has_identity_pivot_guardrail(role)]
-    if not unguarded_roles:
+    guarded_roles = [role for role in pivoted_roles if _has_identity_pivot_guardrail(role)]
+    if guarded_roles:
         primary_role = next(
-            (role for role in pivoted_roles if is_privileged_iam(role)),
-            pivoted_roles[0],
+            (role for role in guarded_roles if is_privileged_iam(role)),
+            guarded_roles[0],
         )
         gate = ControlGate(
             gate_id="gate-p2-identity-pivot",
@@ -651,8 +704,8 @@ def evaluate_identity_pivot_gates(
         )
     else:
         primary_role = next(
-            (role for role in unguarded_roles if is_privileged_iam(role)),
-            unguarded_roles[0],
+            (role for role in pivoted_roles if is_privileged_iam(role)),
+            pivoted_roles[0],
         )
         gate = ControlGate(
             gate_id="gate-p2-identity-pivot",

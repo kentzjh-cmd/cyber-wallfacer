@@ -539,6 +539,11 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
 )
 
 
+def _is_cve_chain_id(chain_id: str) -> bool:
+    """Return True if ``chain_id`` names a system/component CVE chain."""
+    return ":cve:" in chain_id or chain_id.endswith(":cve")
+
+
 class WallfacerMcpServer:
     """Pure-stdlib JSON-RPC 2.0 MCP server for blue-team workflows."""
 
@@ -683,8 +688,62 @@ class WallfacerMcpServer:
                 found.append(entry.name)
         return found
 
+    _NON_SECRET_METADATA_KEYS: frozenset[str] = frozenset(
+        {
+            "secret_env_keys",
+            "required_env_keys",
+            "missing_env_keys",
+            "present_env_keys",
+        }
+    )
+
+    def _redact_mapping_payload(self, mapping: dict[str, Any]) -> dict[str, Any]:
+        """Recursively redact secrets in a dict payload while preserving env-key metadata."""
+        redacted: dict[str, Any] = {}
+        for key, item in mapping.items():
+            key_str = str(key)
+            cleaned = self._redact_payload(item)
+            if key_str not in self._NON_SECRET_METADATA_KEYS and self._redactor._SENSITIVE_KEY_PATTERN.search(
+                key_str
+            ):
+                if isinstance(cleaned, str) and not cleaned.startswith("[REDACTED_"):
+                    cleaned = "[REDACTED_SECRET]"
+                elif isinstance(cleaned, list):
+                    cleaned = [
+                        "[REDACTED_SECRET]"
+                        if isinstance(elem, str) and not elem.startswith("[REDACTED_")
+                        else elem
+                        for elem in cleaned
+                    ]
+                elif isinstance(cleaned, tuple):
+                    cleaned = tuple(
+                        "[REDACTED_SECRET]"
+                        if isinstance(elem, str) and not elem.startswith("[REDACTED_")
+                        else elem
+                        for elem in cleaned
+                    )
+            redacted[key] = cleaned
+        return redacted
+
+    def _redact_payload(self, value: Any) -> Any:
+        """Recursively redact secrets in MCP tool responses while preserving env-key metadata."""
+        if isinstance(value, str):
+            return self._redactor.redact_text(value)
+        if isinstance(value, list):
+            return [self._redact_payload(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(self._redact_payload(item) for item in value)
+        if isinstance(value, dict):
+            return self._redact_mapping_payload(value)
+        return value
+
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        """Dispatch an MCP tool invocation and return a structured JSON-safe dict."""
+        """Dispatch an MCP tool invocation and return a redacted, JSON-safe dict."""
+        result = self._dispatch_tool(name, arguments)
+        return self._redact_mapping_payload(result)
+
+    def _dispatch_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Internal MCP tool dispatcher prior to central response redaction."""
         if name == "wallfacer_workspace_status":
             ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
             validation = validate_workspace_manifest(ws_dir)
@@ -825,7 +884,7 @@ class WallfacerMcpServer:
             include_cves = (
                 bool(arguments["include_cves"])
                 if "include_cves" in arguments
-                else ":cve:" in chain_id
+                else _is_cve_chain_id(chain_id)
             )
             chains = service.deduce(
                 ws,
@@ -879,7 +938,7 @@ class WallfacerMcpServer:
             include_cves = (
                 bool(arguments["include_cves"])
                 if "include_cves" in arguments
-                else ":cve:" in chain_id
+                else _is_cve_chain_id(chain_id)
             )
             chains = service.deduce(
                 ws,
@@ -944,7 +1003,7 @@ class WallfacerMcpServer:
             include_cves = (
                 bool(arguments["include_cves"])
                 if "include_cves" in arguments
-                else ":cve:" in chain_id
+                else _is_cve_chain_id(chain_id)
             )
             chains = service.deduce(
                 ws,
@@ -981,7 +1040,7 @@ class WallfacerMcpServer:
                 or verification_opts.get("target_container")
                 or self._cve_runner_factory is not None
             )
-            if target_chain.chain_id.endswith(":cve") and has_cve_runtime:
+            if _is_cve_chain_id(target_chain.chain_id) and has_cve_runtime:
                 runner = self._cve_runner_factory(container_arg) if self._cve_runner_factory else None
                 verifier = build_cve_runtime_verifier(
                     ws,
@@ -1050,7 +1109,7 @@ class WallfacerMcpServer:
                 include_cves=True,
                 min_cve_severity=min_cve_severity,
             )
-            cve_chains = [c for c in chains if c.chain_id.endswith(":cve")]
+            cve_chains = [c for c in chains if _is_cve_chain_id(c.chain_id)]
             if target_chain_id is not None:
                 cve_chains = [c for c in cve_chains if c.chain_id == target_chain_id]
                 if not cve_chains:
@@ -1102,7 +1161,13 @@ class WallfacerMcpServer:
         if use_llm or audit_code_flag:
             from wallfacer.cli.commands.common import _build_llm_client
 
-            llm_client = _build_llm_client(str(ws_dir), llm_pool=ws.llm_pool)
+            try:
+                llm_client = _build_llm_client(str(ws_dir), llm_pool=ws.llm_pool)
+            except ValueError as exc:
+                warnings.append(
+                    f"llm_client: unavailable ({self._redactor.redact_text(str(exc))})"
+                )
+                llm_client = None
 
         service.sync_and_align(ws, store)
 
@@ -1296,7 +1361,11 @@ class WallfacerMcpServer:
         active_count = sum(
             1
             for c in chains
-            if c.status not in (ChainStatus.CLOSED, ChainStatus.MITIGATED)
+            if (
+                c.status != ChainStatus.CLOSED
+                if include_mitigated
+                else c.status not in (ChainStatus.CLOSED, ChainStatus.MITIGATED)
+            )
         )
         cp_result: dict[str, Any] = {
             "project_id": ws.project_id,

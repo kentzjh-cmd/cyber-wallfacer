@@ -431,6 +431,7 @@ class WorkspacePipelineService:
 
         current_content = self._current_content_fingerprints(ws, store)
         current_semantic = self._current_semantic_fingerprints(store, ws.project_id)
+        current_node_ids = {n.node_id for n in store.list_nodes(project_id=ws.project_id)}
         recorded = self._recorded_asset_fingerprints(graph)
 
         unchanged: list[str] = []
@@ -441,7 +442,11 @@ class WorkspacePipelineService:
             elif kind == "semantic":
                 now = current_semantic.get(asset_node_id, "")
             else:
-                now = asset_fingerprint(asset_node_id)
+                now = (
+                    asset_fingerprint(asset_node_id)
+                    if asset_node_id in current_node_ids
+                    else ""
+                )
             if now == value:
                 unchanged.append(asset_node_id)
             else:
@@ -883,45 +888,56 @@ class WorkspacePipelineService:
         from wallfacer.sandbox.live import LiveHttpSandbox
 
         closer: VerificationSandbox | None = None
+        owns_closer = False
         selected = [c for c in chains if chain_id is None or c.chain_id == chain_id]
         if raise_if_missing and chain_id is not None and not selected:
             raise KeyError(f"Chain {chain_id!r} not found.")
 
         proofs: list[ProofOfClosureResult] = []
-        for chain in selected:
-            if only_exploitable:
-                # A chain whose sink was confirmed by the sandbox deserves a
-                # remediation plan for its bypassed gates even when a later
-                # stage is mitigated: the reachability evidence is already
-                # there, only the fix is missing.
-                sandbox_confirmed = (
-                    chain.verification_level == VerificationLevel.SANDBOX_CONFIRMED
-                )
-                if chain.status != ChainStatus.EXPLOITABLE and not sandbox_confirmed:
-                    continue
-            elif chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
-                continue
-
-            if isinstance(self.planner, MinimalCostClosurePlanner):
-                options = self.planner.plan_remediations(chain, store=store)
-            else:
-                options = self.planner.plan_remediations(chain)
-            if apply_sandbox and options:
-                if closer is None:
-                    closer = sandbox or build_workspace_sandbox(
-                        store, ws, sandbox_kind=sandbox_kind
+        try:
+            for chain in selected:
+                if only_exploitable:
+                    # A chain whose sink was confirmed by the sandbox deserves a
+                    # remediation plan for its bypassed gates even when a later
+                    # stage is mitigated: the reachability evidence is already
+                    # there, only the fix is missing.
+                    sandbox_confirmed = (
+                        chain.verification_level == VerificationLevel.SANDBOX_CONFIRMED
                     )
-                if isinstance(closer, LiveHttpSandbox):
-                    proofs.append(self.planner.close_chain(chain, options[0], closer))
+                    if chain.status != ChainStatus.EXPLOITABLE and not sandbox_confirmed:
+                        continue
+                elif chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
+                    continue
+
+                if isinstance(self.planner, MinimalCostClosurePlanner):
+                    options = self.planner.plan_remediations(chain, store=store)
                 else:
-                    last_proof: ProofOfClosureResult | None = None
-                    for opt in options:
-                        last_proof = self.planner.close_chain(chain, opt, closer)
-                        if last_proof.closed:
-                            break
-                    if last_proof is not None:
-                        proofs.append(last_proof)
-            store.save_chain(chain)
+                    options = self.planner.plan_remediations(chain)
+                if apply_sandbox and options:
+                    if closer is None:
+                        if sandbox is not None:
+                            closer = sandbox
+                        else:
+                            closer = build_workspace_sandbox(
+                                store, ws, sandbox_kind=sandbox_kind
+                            )
+                            owns_closer = True
+                    if isinstance(closer, LiveHttpSandbox):
+                        proofs.append(self.planner.close_chain(chain, options[0], closer))
+                    else:
+                        last_proof: ProofOfClosureResult | None = None
+                        for opt in options:
+                            last_proof = self.planner.close_chain(chain, opt, closer)
+                            if last_proof.closed:
+                                break
+                        if last_proof is not None:
+                            proofs.append(last_proof)
+                store.save_chain(chain)
+        finally:
+            if owns_closer and closer is not None:
+                close_fn = getattr(closer, "close", None)
+                if callable(close_fn):
+                    close_fn()
         return selected, proofs
 
 

@@ -771,9 +771,17 @@ def _rule_deployment_bindings(ctx: AlignmentContext) -> list[AlignmentMatch]:
     return matches
 
 
-def _iam_role_tokens(role: SecurityNode) -> set[str]:
+def _iam_role_exact_tokens(role: SecurityNode) -> set[str]:
     tokens = {role.node_id.strip().lower()}
-    for key in ("arn", "role_name", "name"):
+    arn = str(role.attributes.get("arn") or "").strip().lower()
+    if arn:
+        tokens.add(arn)
+    return tokens
+
+
+def _iam_role_short_tokens(role: SecurityNode) -> set[str]:
+    tokens: set[str] = set()
+    for key in ("role_name", "name"):
         val = str(role.attributes.get(key) or "").strip().lower()
         if val:
             tokens.add(val)
@@ -782,17 +790,69 @@ def _iam_role_tokens(role: SecurityNode) -> set[str]:
     return tokens
 
 
+def _resolve_iam_role_token(
+    raw_ref: str,
+    source: SecurityNode,
+    exact_by_token: dict[str, SecurityNode],
+    short_by_token: dict[str, list[SecurityNode]],
+) -> SecurityNode | None:
+    """Resolve an IAM role reference preferring exact ID/ARN, then scoped/same-namespace short names."""
+    ref = raw_ref.strip().lower()
+    if not ref:
+        return None
+    exact = exact_by_token.get(ref)
+    if exact is not None:
+        if exact.node_id != source.node_id and _network_scopes_compatible(source, exact):
+            return exact
+        return None
+    candidates = [
+        role
+        for role in short_by_token.get(ref, [])
+        if role.node_id != source.node_id and _network_scopes_compatible(source, role)
+    ]
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+    src_ns = str(source.attributes.get("namespace") or "").strip()
+    if src_ns:
+        same_ns = [
+            role
+            for role in candidates
+            if str(role.attributes.get("namespace") or "").strip() == src_ns
+        ]
+        if len(same_ns) == 1:
+            return same_ns[0]
+        if same_ns:
+            candidates = same_ns
+    src_cluster = str(source.attributes.get("cluster") or "").strip()
+    if src_cluster:
+        same_cluster = [
+            role
+            for role in candidates
+            if str(role.attributes.get("cluster") or "").strip() == src_cluster
+        ]
+        if len(same_cluster) == 1:
+            return same_cluster[0]
+        if same_cluster:
+            candidates = same_cluster
+    return candidates[0]
+
+
 def _rule_iam_identity_pivot_alignment(ctx: AlignmentContext) -> list[AlignmentMatch]:
     """Resolve K8s IRSA, CI OIDC role ARNs, and IAM ``sts:AssumeRole`` targets into identity edges."""
     matches: list[AlignmentMatch] = []
-    iam_roles = ctx.nodes(NodeType.IAM_ROLE)
+    iam_roles = sorted(ctx.nodes(NodeType.IAM_ROLE), key=lambda n: n.node_id)
     if not iam_roles:
         return matches
 
-    role_by_token: dict[str, SecurityNode] = {}
+    exact_by_token: dict[str, SecurityNode] = {}
+    short_by_token: dict[str, list[SecurityNode]] = {}
     for role in iam_roles:
-        for tok in _iam_role_tokens(role):
-            role_by_token.setdefault(tok, role)
+        for tok in _iam_role_exact_tokens(role):
+            exact_by_token.setdefault(tok, role)
+        for tok in _iam_role_short_tokens(role):
+            short_by_token.setdefault(tok, []).append(role)
 
     # 1. Container/Host OIDC / ServiceAccount -> IAM_ROLE (ASSUMES_ROLE)
     for rt in ctx.nodes(NodeType.CONTAINER, NodeType.HOST):
@@ -802,6 +862,8 @@ def _rule_iam_identity_pivot_alignment(ctx: AlignmentContext) -> list[AlignmentM
         if sa_name:
             for role in iam_roles:
                 if role.attributes.get("kind") != "ServiceAccount":
+                    continue
+                if not _network_scopes_compatible(rt, role):
                     continue
                 if str(role.attributes.get("service_account") or "").strip() != sa_name:
                     continue
@@ -826,12 +888,24 @@ def _rule_iam_identity_pivot_alignment(ctx: AlignmentContext) -> list[AlignmentM
             if isinstance(raw_reqs, (list, tuple))
             else ()
         )
+        seen_targets: set[str] = set()
+        role_refs: list[tuple[str, str]] = []
         for ref_key in ("oidc_role_arn", "assumes_role"):
-            raw_ref = str(rt.attributes.get(ref_key) or "").strip().lower()
-            if not raw_ref:
-                continue
-            target_role = role_by_token.get(raw_ref)
-            if target_role is not None and _network_scopes_compatible(rt, target_role):
+            raw_ref = str(rt.attributes.get(ref_key) or "").strip()
+            if raw_ref:
+                role_refs.append((ref_key, raw_ref))
+        raw_assumes_list = rt.attributes.get("assumes_roles")
+        if isinstance(raw_assumes_list, (list, tuple, set)):
+            for item in raw_assumes_list:
+                cleaned = str(item).strip()
+                if cleaned:
+                    role_refs.append(("assumes_roles", cleaned))
+        for ref_key, raw_ref in role_refs:
+            target_role = _resolve_iam_role_token(
+                raw_ref, rt, exact_by_token, short_by_token
+            )
+            if target_role is not None and target_role.node_id not in seen_targets:
+                seen_targets.add(target_role.node_id)
                 matches.append(
                     AlignmentMatch(
                         source=rt,
@@ -852,13 +926,13 @@ def _rule_iam_identity_pivot_alignment(ctx: AlignmentContext) -> list[AlignmentM
         raw_list = role.attributes.get("can_assume_roles")
         if isinstance(raw_list, (list, tuple, set)):
             targets.extend(str(item).strip() for item in raw_list if str(item).strip())
+        seen_role_targets: set[str] = set()
         for raw_target in targets:
-            target_role = role_by_token.get(raw_target.lower())
-            if (
-                target_role is not None
-                and target_role.node_id != role.node_id
-                and _network_scopes_compatible(role, target_role)
-            ):
+            target_role = _resolve_iam_role_token(
+                raw_target, role, exact_by_token, short_by_token
+            )
+            if target_role is not None and target_role.node_id not in seen_role_targets:
+                seen_role_targets.add(target_role.node_id)
                 matches.append(
                     AlignmentMatch(
                         source=role,
@@ -870,6 +944,35 @@ def _rule_iam_identity_pivot_alignment(ctx: AlignmentContext) -> list[AlignmentM
     return matches
 
 
+def _match_pod_selector_expressions(labels: dict[str, Any], exprs: list[Any]) -> bool:
+    for expr in exprs:
+        if not isinstance(expr, dict):
+            return False
+        key = str(expr.get("key") or "").strip()
+        op = str(expr.get("operator") or "").strip()
+        raw_vals = expr.get("values") or []
+        vals = {str(v) for v in raw_vals} if isinstance(raw_vals, (list, tuple, set)) else set()
+        if not key:
+            return False
+        has_key = key in labels
+        val_str = str(labels.get(key, "")) if has_key else ""
+        if op == "In":
+            if not has_key or val_str not in vals:
+                return False
+        elif op == "NotIn":
+            if has_key and val_str in vals:
+                return False
+        elif op == "Exists":
+            if not has_key:
+                return False
+        elif op == "DoesNotExist":
+            if has_key:
+                return False
+        else:
+            return False
+    return True
+
+
 def _match_container_to_network_policy(ctr: SecurityNode, res: SecurityNode) -> str | None:
     if res.attributes.get("kind") != "NetworkPolicy":
         return None
@@ -877,20 +980,27 @@ def _match_container_to_network_policy(ctr: SecurityNode, res: SecurityNode) -> 
         return None
     ctr_ns = str(ctr.attributes.get("namespace") or "").strip()
     np_ns = str(res.attributes.get("namespace") or "").strip()
-    if ctr_ns and np_ns and ctr_ns != np_ns:
+    if not ctr_ns or not np_ns or ctr_ns != np_ns:
         return None
     ctr_cluster = str(ctr.attributes.get("cluster") or "").strip()
     np_cluster = str(res.attributes.get("cluster") or "").strip()
     if ctr_cluster and np_cluster and ctr_cluster != np_cluster:
         return None
     selector = res.attributes.get("pod_selector")
-    if isinstance(selector, dict) and selector:
+    match_exprs = res.attributes.get("pod_selector_match_expressions")
+    has_match_labels = isinstance(selector, dict) and bool(selector)
+    has_match_exprs = isinstance(match_exprs, list) and bool(match_exprs)
+    if has_match_labels or has_match_exprs:
         labels = ctr.attributes.get("labels")
         if not isinstance(labels, dict):
             return None
-        if not all(str(labels.get(k, "")) == str(v) for k, v in selector.items()):
+        if has_match_labels and not all(
+            str(labels.get(k, "")) == str(v) for k, v in selector.items()
+        ):
             return None
-    return f"NetworkPolicy {res.node_id} scopes container {ctr.node_id} in namespace '{np_ns or 'default'}'"
+        if has_match_exprs and not _match_pod_selector_expressions(labels, match_exprs):
+            return None
+    return f"NetworkPolicy {res.node_id} scopes container {ctr.node_id} in namespace '{np_ns}'"
 
 
 DEFAULT_ALIGNMENT_RULES: tuple[AlignmentRule, ...] = (

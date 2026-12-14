@@ -26,12 +26,14 @@ from wallfacer.models import (
     CollaborationBudget,
     ControlGate,
     ControlLayer,
+    DetectionCoverage,
     Evidence,
     ExecutionObservation,
     ExploitHypothesis,
     ExplorationEdgeType,
     ExplorationNodeType,
     ExplorationStatus,
+    GateApplicability,
     GateVerdict,
     KillChainStage,
     ObservationOutcome,
@@ -742,10 +744,20 @@ class CollaborationBlackboard:
                     continue
                 if intent.lease_expires_at is None or intent.lease_expires_at > current:
                     continue
-                intent.lease_expires_at = None
                 if intent.attempts >= self._budget.max_intent_attempts:
-                    intent.status = VerificationTaskStatus.CANCELLED
+                    if isinstance(intent, VerificationTask):
+                        self._cancel_single_task_locked(
+                            intent,
+                            reason=(
+                                f"Intent lease expired after {intent.attempts} attempt(s)"
+                            ),
+                        )
+                    else:
+                        intent.lease_expires_at = None
+                        intent.status = VerificationTaskStatus.CANCELLED
+                        intent.version += 1
                 else:
+                    intent.lease_expires_at = None
                     intent.status = VerificationTaskStatus.PENDING
                 reclaimed.append(intent)
         return tuple(reclaimed)
@@ -902,10 +914,16 @@ class CollaborationBlackboard:
             claimed: list[VerificationTask] = []
             for task in pending:
                 chain = self.chains.get(task.chain_id)
+                if chain is None:
+                    self._cancel_single_task_locked(
+                        task,
+                        reason=f"Chain '{task.chain_id}' is not registered on blackboard",
+                    )
+                    continue
                 task_priority = (
                     task.priority if task.priority is not None else task.stage.default_priority
                 )
-                if chain is not None and chain.status == ChainStatus.CLOSED:
+                if chain.status == ChainStatus.CLOSED:
                     self._cancel_single_task_locked(
                         task,
                         reason=f"Chain '{chain.chain_id}' already CLOSED",
@@ -1159,6 +1177,21 @@ class CollaborationBlackboard:
                         ),
                         verification_level=incoming_gate.verification_level,
                         confidence=incoming_gate.confidence,
+                        applicability=(
+                            incoming_gate.applicability
+                            if incoming_gate.applicability != GateApplicability.APPLICABLE
+                            else existing.applicability
+                        ),
+                        detection_coverage=(
+                            incoming_gate.detection_coverage
+                            if incoming_gate.detection_coverage != DetectionCoverage.UNKNOWN
+                            else existing.detection_coverage
+                        ),
+                        requires_all=(
+                            tuple(incoming_gate.requires_all)
+                            if incoming_gate.requires_all
+                            else tuple(existing.requires_all)
+                        ),
                     )
                     replaced = True
                     break
@@ -1286,10 +1319,24 @@ class CollaborationBlackboard:
                         bypassed_gates += 1
             expanded_count = len(self.expanded_anchors)
             graph = self._exploration
+        non_substantive_outcomes = {
+            ObservationOutcome.INCONCLUSIVE.value,
+            ObservationOutcome.ENV_ERROR.value,
+        }
         fact_count = (
-            len(graph.nodes_of_type(ExplorationNodeType.FACT)) if graph is not None else 0
+            sum(
+                1
+                for node in graph.nodes_of_type(ExplorationNodeType.FACT)
+                if node.attributes.get("outcome") not in non_substantive_outcomes
+            )
+            if graph is not None
+            else 0
         )
-        anchor_count = len(graph.anchors()) if graph is not None else 0
+        anchor_count = (
+            len({anchor.asset_node_id for anchor in graph.anchors() if anchor.asset_node_id})
+            if graph is not None
+            else 0
+        )
         return (resolved_gates, bypassed_gates, expanded_count, fact_count, anchor_count)
 
 

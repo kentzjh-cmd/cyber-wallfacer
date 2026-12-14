@@ -110,6 +110,93 @@ _JAVA_KEYWORDS = frozenset(
     }
 )
 
+_IGNORED_FIELD_TYPES = _JAVA_KEYWORDS | frozenset(
+    {
+        "String",
+        "int",
+        "long",
+        "boolean",
+        "double",
+        "float",
+        "byte",
+        "short",
+        "char",
+        "Logger",
+        "Object",
+        "void",
+        "package",
+        "import",
+        "class",
+        "interface",
+        "record",
+        "enum",
+        "extends",
+        "implements",
+        "case",
+        "default",
+        "else",
+        "try",
+        "finally",
+        "do",
+        "break",
+        "continue",
+        "instanceof",
+        "static",
+        "final",
+        "abstract",
+        "volatile",
+        "transient",
+    }
+)
+
+_QUOTED_OR_CHAR_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')
+
+
+def _strip_comments_and_strings(line: str) -> str:
+    """Strip string/char literals and trailing ``//`` comments for brace-depth tracking."""
+    no_strings = _QUOTED_OR_CHAR_RE.sub("", line)
+    comment_idx = no_strings.find("//")
+    if comment_idx >= 0:
+        no_strings = no_strings[:comment_idx]
+    return no_strings
+
+
+def _scan_class_level_fields(
+    lines: list[str],
+    class_start_idx: int,
+    class_end_line: int,
+) -> dict[str, str]:
+    """Scan only direct class-body (brace depth 1) field declarations."""
+    field_types: dict[str, str] = {}
+    body_end_idx = min(class_end_line, len(lines))
+    depth = 0
+    seen_open = False
+    for j in range(class_start_idx, body_end_idx):
+        line = lines[j]
+        stripped = line.lstrip()
+        is_comment = (
+            not stripped
+            or stripped.startswith("//")
+            or stripped.startswith("/*")
+            or stripped.startswith("*")
+        )
+        if seen_open and depth == 1 and j > class_start_idx and not is_comment:
+            fmatch = _FIELD_DECL_RE.match(line)
+            if fmatch:
+                ftype = fmatch.group("type")
+                fvar = fmatch.group("var")
+                if ftype not in _IGNORED_FIELD_TYPES and fvar not in _JAVA_KEYWORDS:
+                    field_types[fvar] = ftype
+        cleaned = _strip_comments_and_strings(line)
+        opens = cleaned.count("{")
+        closes = cleaned.count("}")
+        if opens > 0:
+            seen_open = True
+        depth += opens - closes
+        if seen_open and depth <= 0:
+            break
+    return field_types
+
 _MAPPING_TO_METHOD: dict[str, str] = {
     "GetMapping": "GET",
     "PostMapping": "POST",
@@ -418,13 +505,8 @@ def extract_java_class_fields(text: str) -> dict[str, dict[str, str]]:
     """Extract injected/declared non-primitive field types per Java class."""
     lines = text.splitlines()
     fields_by_class: dict[str, dict[str, str]] = {}
-    class_stack: list[tuple[str, int]] = []
 
     for idx, line in enumerate(lines):
-        line_no = idx + 1
-        while class_stack and line_no > class_stack[-1][1]:
-            class_stack.pop()
-
         stripped = line.lstrip()
         if not stripped or stripped.startswith("//") or stripped.startswith("/*") or stripped.startswith("*"):
             continue
@@ -433,19 +515,7 @@ def extract_java_class_fields(text: str) -> dict[str, dict[str, str]]:
         if cls_match:
             cls_name = cls_match.group("name")
             cls_end = find_brace_block_end(lines, idx, wait_for_params=False)
-            class_stack.append((cls_name, cls_end))
-            fields_by_class.setdefault(cls_name, {})
-            continue
-
-        if not class_stack:
-            continue
-
-        fmatch = _FIELD_DECL_RE.match(line)
-        if fmatch:
-            ftype = fmatch.group("type")
-            fvar = fmatch.group("var")
-            if ftype not in ("String", "int", "long", "boolean", "Logger", "Object", "void"):
-                fields_by_class[class_stack[-1][0]][fvar] = ftype
+            fields_by_class[cls_name] = _scan_class_level_fields(lines, idx, cls_end)
 
     return fields_by_class
 
@@ -532,16 +602,9 @@ def _extract_spring_route_records(
         class_auth = _extract_auth_from_annotations(cls_anns)
         class_perm_anns = _extract_permission_annotations(cls_anns)
 
-        # Scan class body for injected fields and constructor params -> field_types
-        field_types: dict[str, str] = {}
+        # Scan class body (brace depth 1) for injected fields -> field_types
         body_end_idx = min(cls_end, total_lines)
-        for j in range(idx + 1, body_end_idx):
-            fmatch = _FIELD_DECL_RE.match(lines[j])
-            if fmatch:
-                ftype = fmatch.group("type")
-                fvar = fmatch.group("var")
-                if ftype not in ("String", "int", "long", "boolean", "Logger", "Object", "void"):
-                    field_types[fvar] = ftype
+        field_types = _scan_class_level_fields(lines, idx, body_end_idx)
 
         # Scan class body for mapped controller methods
         for j in range(idx + 1, body_end_idx):

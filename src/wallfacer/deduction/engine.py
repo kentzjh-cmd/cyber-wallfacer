@@ -192,7 +192,14 @@ class WallbreakerDeductionEngine:
             return [pruned]
 
         # P2: Persistence & Privilege Escalation
-        p2_gates = evaluate_p2_gates(eval_nodes, project_id, anchor_node_id, primitive=primitive)
+        p2_gates = evaluate_p2_gates(
+            eval_nodes,
+            project_id,
+            anchor_node_id,
+            primitive=primitive,
+            store=store,
+            min_confidence=self.min_confidence,
+        )
         for gate in p2_gates:
             enforce_verdict_evidence(gate)
 
@@ -338,7 +345,13 @@ class WallbreakerDeductionEngine:
             enforce_verdict_evidence(edr_gate)
 
             p2_gates = evaluate_non_sink_p2_gates(
-                control_nodes, path_nodes, project_id, breached_node_id, primitive=primitive
+                control_nodes,
+                path_nodes,
+                project_id,
+                breached_node_id,
+                primitive=primitive,
+                store=store,
+                min_confidence=self.min_confidence,
             )
             path_edges = collect_path_edges(
                 store, path, project_id, min_confidence=self.min_confidence
@@ -445,7 +458,13 @@ class WallbreakerDeductionEngine:
             enforce_verdict_evidence(edr_gate)
 
             p2_gates = evaluate_non_sink_p2_gates(
-                control_nodes, path_nodes, project_id, crown_jewel.node_id, primitive=primitive
+                control_nodes,
+                path_nodes,
+                project_id,
+                crown_jewel.node_id,
+                primitive=primitive,
+                store=store,
+                min_confidence=self.min_confidence,
             )
             path_edges = collect_path_edges(
                 store, path, project_id, min_confidence=self.min_confidence

@@ -107,13 +107,16 @@ def perform_request(
     except UnsafeTargetURLError:
         raise
     except urllib.error.HTTPError as exc:
-        payload = exc.read().decode("utf-8", "replace")
-        return ProbeResponse(
-            url=url,
-            status=int(exc.code),
-            body=payload,
-            headers={k.lower(): v for k, v in (exc.headers or {}).items()},
-        )
+        try:
+            payload = exc.read().decode("utf-8", "replace")
+            return ProbeResponse(
+                url=url,
+                status=int(exc.code),
+                body=payload,
+                headers={k.lower(): v for k, v in (exc.headers or {}).items()},
+            )
+        finally:
+            exc.close()
     except (urllib.error.URLError, OSError, ValueError) as exc:
         return ProbeResponse(url=url, status=0, body="", error=str(exc))
 

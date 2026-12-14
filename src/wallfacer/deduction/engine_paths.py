@@ -52,21 +52,36 @@ def collect_path_control_nodes(
     project_id: str,
     *,
     min_confidence: float,
+    max_deploy_hops: int = 3,
 ) -> list[SecurityNode]:
     merged: dict[str, SecurityNode] = {n.node_id: n for n in path_nodes}
-    for node in path_nodes:
+    queue: list[tuple[SecurityNode, int]] = [(node, 0) for node in path_nodes]
+    visited_deploy: set[str] = {node.node_id for node in path_nodes}
+    idx = 0
+    while idx < len(queue):
+        node, depth = queue[idx]
+        idx += 1
         for edge in store.outgoing(node.node_id, project_id=project_id):
             if edge.confidence < min_confidence:
                 continue
-            if edge_rel_name(edge.relation) in (
+            rel = edge_rel_name(edge.relation)
+            if rel in (
                 RelationType.MONITORED_BY.value,
                 RelationType.HAS_BASELINE.value,
                 RelationType.DEPLOYED_ON.value,
                 RelationType.PROTECTED_BY.value,
             ):
                 target = store.get_node(edge.target_id, project_id=project_id)
-                if target is not None:
-                    merged.setdefault(target.node_id, target)
+                if target is None:
+                    continue
+                merged.setdefault(target.node_id, target)
+                if (
+                    rel == RelationType.DEPLOYED_ON.value
+                    and depth < max_deploy_hops
+                    and target.node_id not in visited_deploy
+                ):
+                    visited_deploy.add(target.node_id)
+                    queue.append((target, depth + 1))
     return sorted(merged.values(), key=lambda n: n.node_id)
 
 
