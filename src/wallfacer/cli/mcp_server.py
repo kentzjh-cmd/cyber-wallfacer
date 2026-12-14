@@ -48,7 +48,7 @@ from wallfacer.workspace import (
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "cyber-wallfacer"
-SERVER_VERSION = "0.5.0"
+SERVER_VERSION = "0.7.0"
 
 TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
