@@ -64,9 +64,27 @@ Once ready, run the standard blue-team verification and closure loop:
 
 1. **Discover gaps & run pipeline**: Call `wallfacer_list_gaps(workspace=..., sync=true)` and `wallfacer_run_pipeline(workspace=..., verify=true, include_cves=true)` to identify reachable code and system/component CVE chains with bypassed gates.
 2. **Dynamic CVE & APT P1–P3 runtime verification (when a sandbox container is declared)**: Call `wallfacer_verify_cve_runtime(workspace=..., container="<sandbox-container>")` to run non-destructive P1 (EDR shell canary + alert window), P2 (`Uid`/`CapEff`/`NoNewPrivs`/read-only rootfs), and P3 (live installed package version) checks inside the isolated sandbox container.
-3. **Fetch structured remediation context**: Call `wallfacer_get_remediation_brief(workspace=..., chain_id=..., preferred_action="code_patch")` to obtain exact `file:start-end`, parameter carrier, failed gates, ranked remediations (including `dependency_upgrade` / `package_upgrade` / `edr_policy_harden`), and regression contract.
+3. **Fetch structured remediation context**: Call `wallfacer_get_remediation_brief(workspace=..., chain_id=..., preferred_action="code_patch")` (pass `include_cves=true` for CVE chains, or rely on `:cve:` auto-detection) to obtain exact `file:start-end`, parameter carrier, failed gates, ranked remediations (including `dependency_upgrade` / `package_upgrade` / `edr_policy_harden`), and regression contract.
 4. **Apply minimal fix locally**: Edit the target source code (or upgrade the vulnerable dependency / harden container & EDR policy) on a feature branch, run project unit tests, and reload the isolated sandbox target if running a live lab. Never "fix" a route by deleting it or returning unconditional 403/500 responses.
 5. **Verify Proof-of-Closure & open PR**: Call `wallfacer_close_chain(workspace=..., chain_id=..., action_type="code_patch", apply_sandbox=true)` (or `include_cves=true, action_type="dependency_upgrade", container="<sandbox-container>"` for CVE chains). Only open the remediation PR once `closed == true` (and `control_passed != false`), and paste the returned `closure_proof_markdown` verbatim into the PR description.
+
+---
+
+## Choosing Pipeline Depth vs. Cost
+
+Select the lightest mode that answers the current blue-team question:
+
+- **Fast deterministic verification (default, zero LLM tokens)**: `wallfacer_run_pipeline(workspace=..., verify=true)` — syncs all layers, aligns routes/WAF/EDR, deduces P1->P3 chains, and replays declared probes in the isolated sandbox.
+- **Targeted LLM collaboration (low cost, ~1–2 min)**: pass `target="<sink-id>"`, `use_llm=true`, `collaborate=true`, `verify=true` when you need `ThreatStrategistAgent` to inspect WAF rules and confirm or refine a specific chain.
+- **Full white-box semantic audit (deep, higher cost)**: add `audit_code=true` (and optionally `target_files`) when static SARIF/AST misses business-logic flaws such as IDOR/BOLA or `AUTH_BYPASS`.
+
+## Authoring Non-Destructive Live Probes (`probes/*.probes.json`)
+
+When `CodeAuditAgent` discovers a new `IDOR`, `AUTH_BYPASS`, `SSRF`, or `PATH_TRAVERSAL` finding that has no probe yet, author a non-destructive probe profile before claiming `sandbox_confirmed`:
+
+1. **Always include a benign `control` request** alongside the probe so the sandbox proves the route is alive and distinguishes a real fix from a broken endpoint.
+2. **Use `auth_profiles` with `${ENV_VAR}` placeholders only** (never plaintext cookies/tokens) for multi-role IDOR/BOLA checks (e.g., logging in as `user` and requesting another user's resource ID).
+3. **Keep payloads strictly non-destructive** (read-only `GET`/canary URLs like `WALLFACER-INTERNAL-CANARY-OK` or benign file-existence indicators; never destructive SQL/shell commands).
 
 ---
 

@@ -36,6 +36,7 @@ from wallfacer.models import (
     WorkspaceConfig,
 )
 from wallfacer.paths import asset_fingerprint
+from wallfacer.playbooks import render_playbook_guidance, select_code_audit_playbooks
 
 AUDIT_TARGET_KINDS: tuple[str, ...] = ("changed_file", "endpoint", "sink", "high_risk_dir")
 """Entry kinds that may open an LLM audit batch, in documentation order."""
@@ -67,6 +68,62 @@ _HIGH_RISK_DIR_PER_FILE = 5
 _HIGH_RISK_DIR_FILE_CAP = 6
 _MAX_DIR_TARGETS = 5
 _MAX_DIR_FILES = 10
+_MAX_BATCH_EXISTING_SINKS = 15
+
+_NON_AUDIT_SOURCE_RE = re.compile(
+    r"(?:^|/)(?:test_[^/]+\.py|[^/]+_test\.go|[^/]+Test\.java|"
+    r"[^/]+\.(?:test|spec)\.[jt]sx?|"
+    r"[^/]+\.pb(?:\.gw)?\.go|[^/]+_gen\.go|[^/]+\.generated\.[^/]+)$",
+    re.IGNORECASE,
+)
+
+
+def _is_non_audit_source_path(path_str: str) -> bool:
+    return bool(_NON_AUDIT_SOURCE_RE.search(_normalize_target(path_str)))
+
+
+def _filter_batch_existing_sinks(
+    batch_targets: Sequence[dict[str, Any]],
+    existing_sinks: Sequence[dict[str, Any]],
+    *,
+    limit: int = _MAX_BATCH_EXISTING_SINKS,
+) -> tuple[list[dict[str, Any]], int]:
+    """Scope existing_sinks in a batch prompt to files/dirs relevant to batch_targets."""
+    if len(existing_sinks) <= limit:
+        return list(existing_sinks), 0
+    target_files: set[str] = set()
+    target_dirs: set[str] = set()
+    target_sink_ids: set[str] = set()
+    for item in batch_targets:
+        if item.get("kind") == "sink" and item.get("node_id"):
+            target_sink_ids.add(str(item["node_id"]))
+        for key in ("file", "directory"):
+            val = str(item.get(key) or "").strip()
+            if val:
+                norm = _normalize_target(val)
+                if key == "file":
+                    target_files.add(norm)
+                    target_dirs.add(_parent_rel(norm))
+                else:
+                    target_dirs.add(norm)
+        for uf in item.get("uninstrumented_files") or ():
+            norm = _normalize_target(str(uf))
+            target_files.add(norm)
+            target_dirs.add(_parent_rel(norm))
+
+    same_file: list[dict[str, Any]] = []
+    same_dir: list[dict[str, Any]] = []
+    for sink in existing_sinks:
+        sid = str(sink.get("node_id") or "")
+        sfile = _normalize_target(str(sink.get("file") or ""))
+        if sid in target_sink_ids or (sfile and sfile in target_files):
+            same_file.append(sink)
+        elif sfile and _parent_rel(sfile) in target_dirs:
+            same_dir.append(sink)
+
+    scoped = (same_file + same_dir)[:limit]
+    omitted = max(0, len(existing_sinks) - len(scoped))
+    return scoped, omitted
 
 _CODE_AUDIT_SYSTEM_PROMPT = (
     "You are Cyber Wallfacer's blue-team white-box source-code auditor. "
@@ -162,6 +219,7 @@ class CodeAuditAgent:
         batch_size: int = 3,
         max_batches: int = 8,
         exploration: ExplorationGraph | None = None,
+        use_playbooks: bool = True,
     ) -> None:
         # The code-audit agent is a retrieval/extraction worker: it must reach
         # the cheap or local tier of the pool, never the Planner tier.
@@ -172,6 +230,7 @@ class CodeAuditAgent:
         self.batch_size = max(1, batch_size)
         self.max_batches = max(1, max_batches)
         self.exploration = exploration
+        self.use_playbooks = use_playbooks
 
     def audit(
         self,
@@ -199,7 +258,11 @@ class CodeAuditAgent:
                 ):
                     matched_eps.append(ep)
         else:
-            matched_eps = endpoint_nodes
+            matched_eps = [
+                ep
+                for ep in endpoint_nodes
+                if not _is_non_audit_source_path(str(ep.attributes.get("file") or ""))
+            ]
 
         scored_eps = sorted(
             (
@@ -308,6 +371,9 @@ class CodeAuditAgent:
                     redactor=redactor,
                     budget=self.budget,
                 )
+                scoped_sinks, omitted_sinks = _filter_batch_existing_sinks(
+                    batch_targets, existing_sinks_summary
+                )
                 context_payload = {
                     "project_id": project_id,
                     "batch_index": batch_idx,
@@ -317,7 +383,8 @@ class CodeAuditAgent:
                     "prioritized_endpoints": [
                         item for item in batch_targets if item["kind"] == "endpoint"
                     ],
-                    "existing_sinks": existing_sinks_summary,
+                    "existing_sinks": scoped_sinks,
+                    "omitted_existing_sinks_count": omitted_sinks,
                     "inherited_hints": inherited_hints,
                 }
                 user_prompt = (
@@ -329,8 +396,12 @@ class CodeAuditAgent:
                     "verify from source you actually read:\n"
                     + json.dumps(redactor.redact_mapping(context_payload), ensure_ascii=False)
                 )
+                playbooks = select_code_audit_playbooks(
+                    batch_targets, use_playbooks=self.use_playbooks
+                )
+                system_prompt = _CODE_AUDIT_SYSTEM_PROMPT + render_playbook_guidance(playbooks)
                 try:
-                    run_res = harness.run(_CODE_AUDIT_SYSTEM_PROMPT, user_prompt)
+                    run_res = harness.run(system_prompt, user_prompt)
                     agent_runs[batch_key] = run_res
                     self._record_batch_exploration(exploration, batch_key, run_res)
                 except AgentGuardrailError as exc:

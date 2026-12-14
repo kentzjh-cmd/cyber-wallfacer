@@ -141,6 +141,9 @@ _ALLOWED_EAGER_EDGES = frozenset(
         # content fingerprints); the code-audit agent needs it to fingerprint
         # the exact file bytes behind a sink.
         ("deduction", "paths"),
+        # playbooks is a leaf package (depends only on models); inner deduction
+        # agents load machine-checked defensive playbooks on demand.
+        ("deduction", "playbooks"),
         ("deduction", "sandbox"),
         ("deduction", "vulns"),
         ("graph", "agentcore"),

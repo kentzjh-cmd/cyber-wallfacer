@@ -612,10 +612,24 @@ DASHBOARD_HTML = """<!doctype html>
 
       // 2. KPI Overview Card
       const counts = ws.chain_counts_by_status || {};
-      const exploitable = Number(counts.exploitable || 0);
-      const needsCheck = Number(counts.needs_sandbox_check || 0);
-      const mitigated = Number(counts.mitigated || 0);
-      const closed = Number(counts.closed || 0);
+      let exploitable = 0;
+      let needsCheck = 0;
+      let mitigated = 0;
+      let closed = 0;
+      if (chains.length > 0) {
+        chains.forEach((c) => {
+          const st = String(c.status || '').toLowerCase();
+          if (st === 'exploitable') exploitable += 1;
+          else if (st === 'needs_sandbox_check') needsCheck += 1;
+          else if (st === 'mitigated') mitigated += 1;
+          else if (st === 'closed') closed += 1;
+        });
+      } else {
+        exploitable = Number(counts.exploitable || 0);
+        needsCheck = Number(counts.needs_sandbox_check || 0);
+        mitigated = Number(counts.mitigated || 0);
+        closed = Number(counts.closed || 0);
+      }
       const totalChains = chains.length || (exploitable + needsCheck + mitigated + closed);
       const closedOrMitigated = mitigated + closed;
       const closureRate = totalChains ? Math.round((closedOrMitigated / totalChains) * 100) : 0;

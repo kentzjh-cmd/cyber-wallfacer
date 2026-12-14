@@ -250,6 +250,22 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                     "enum": ["local_rule", "twin", "live"],
                     "description": "Optional sandbox backend override",
                 },
+                "target": {
+                    "type": "string",
+                    "description": "Optional anchor node_id to focus deduction and verification",
+                },
+                "use_llm": {
+                    "type": "boolean",
+                    "description": "Enable workspace-configured LLM for config recon and dual-agent collaboration (default: false)",
+                },
+                "audit_code": {
+                    "type": "boolean",
+                    "description": "Run bounded LLM CodeAuditAgent before deduction (requires configured LLM; default: false)",
+                },
+                "collaborate": {
+                    "type": "boolean",
+                    "description": "Run AsyncCollaborationCoordinator (ThreatStrategistAgent <-> VerificationExecutorAgent; default: false)",
+                },
             },
             "required": ["workspace"],
         },
@@ -266,6 +282,14 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 "workspace": {"type": "string"},
                 "chain_id": {"type": "string"},
                 "gate_id": {"type": "string"},
+                "include_cves": {
+                    "type": "boolean",
+                    "description": "Include system/component CVE chains when locating chain_id (auto-enabled for ':cve:' chain IDs)",
+                },
+                "min_cve_severity": {
+                    "type": "string",
+                    "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"],
+                },
                 "sandbox": {"type": "string", "enum": ["local_rule", "twin", "live"]},
             },
             "required": ["workspace", "chain_id"],
@@ -290,6 +314,14 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 "verify": {
                     "type": "boolean",
                     "description": "Run isolated sandbox gate verification before compiling the brief",
+                },
+                "include_cves": {
+                    "type": "boolean",
+                    "description": "Include system/component CVE chains when locating chain_id (auto-enabled for ':cve:' chain IDs)",
+                },
+                "min_cve_severity": {
+                    "type": "string",
+                    "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"],
                 },
                 "sandbox": {"type": "string", "enum": ["local_rule", "twin", "live"]},
             },
@@ -590,37 +622,81 @@ class WallfacerMcpServer:
             ws = self._manager.load_workspace(str(ws_dir))
             store = SecurityGraph()
             service = WorkspacePipelineService(self._manager)
+            use_llm = bool(arguments.get("use_llm", False))
+            audit_code_flag = bool(arguments.get("audit_code", False))
+            collaborate_flag = bool(arguments.get("collaborate", False))
+            target_node_id = str(arguments.get("target") or "").strip() or None
+            sandbox_kind_raw = arguments.get("sandbox")
+            sandbox_kind = str(sandbox_kind_raw) if sandbox_kind_raw else None
+            llm_client = None
+            if use_llm or audit_code_flag:
+                from wallfacer.cli.commands.common import _build_llm_client
+
+                llm_client = _build_llm_client(str(ws_dir), llm_pool=ws.llm_pool)
             service.sync_and_align(ws, store)
-            chains = service.deduce(
-                ws,
-                store,
-                include_cves=bool(arguments.get("include_cves", False)),
-                min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
-            )
-            sandbox_kind = arguments.get("sandbox")
+            if use_llm and llm_client is not None:
+                service.recon_config(ws, store, llm_client=llm_client)
+            if audit_code_flag and llm_client is not None:
+                service.audit_code(ws, store, llm_client=llm_client)
+
+            collaboration_summary: dict[str, Any] | None = None
+            if collaborate_flag or (use_llm and bool(arguments.get("verify", False))):
+                report = service.collaborate(
+                    ws,
+                    store,
+                    target_node_id=target_node_id,
+                    sandbox_kind=sandbox_kind,
+                    llm_client=llm_client if use_llm else None,
+                )
+                chains = list(report.chains)
+                collaboration_summary = {
+                    "tasks_count": len(report.tasks),
+                    "observations_count": len(report.observations),
+                    "completion_reason": report.completion_reason,
+                    "errors": list(report.errors),
+                    "telemetry": {
+                        "elapsed_ms": report.telemetry.elapsed_ms,
+                        "total_tokens": report.telemetry.total_tokens,
+                        "probes_sent": report.telemetry.probes_sent,
+                        "unexecuted_probes": report.telemetry.unexecuted_probes,
+                        "sandbox_backend": report.telemetry.sandbox_backend,
+                    },
+                }
+            else:
+                chains = service.deduce(
+                    ws,
+                    store,
+                    target_node_id=target_node_id,
+                    include_cves=bool(arguments.get("include_cves", False)),
+                    min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
+                )
             if bool(arguments.get("verify", False)):
                 sandbox = build_workspace_sandbox(
                     store,
                     ws,
-                    sandbox_kind=str(sandbox_kind) if sandbox_kind else None,
+                    sandbox_kind=sandbox_kind,
                 )
                 try:
-                    for chain in chains:
-                        for gate in chain.gates:
-                            if gate.verdict == GateVerdict.UNKNOWN and gate.stage in getattr(
-                                sandbox, "supported_stages", ()
-                            ):
-                                sandbox.verify_gate(chain, gate)
-                                if gate.verdict != GateVerdict.UNKNOWN:
-                                    enforce_verdict_evidence(gate)
+                    chains, _ = service.verify_chains(
+                        ws,
+                        store,
+                        chains,
+                        sandbox=sandbox,
+                        sandbox_kind=sandbox_kind,
+                        skip_mitigated=False,
+                        skip_sandbox_confirmed=True,
+                    )
                 finally:
                     if isinstance(sandbox, TwinSandbox):
                         sandbox.close()
-            return {
+            result_payload: dict[str, Any] = {
                 "project_id": ws.project_id,
                 "chain_count": len(chains),
                 "chains": [self._serialize_chain_summary(c) for c in chains],
             }
+            if collaboration_summary is not None:
+                result_payload["collaboration"] = collaboration_summary
+            return result_payload
 
         if name == "wallfacer_verify_gate":
             ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
@@ -630,10 +706,15 @@ class WallfacerMcpServer:
             store = SecurityGraph()
             service = WorkspacePipelineService(self._manager)
             service.sync_and_align(ws, store)
+            include_cves = (
+                bool(arguments["include_cves"])
+                if "include_cves" in arguments
+                else ":cve:" in chain_id
+            )
             chains = service.deduce(
                 ws,
                 store,
-                include_cves=bool(arguments.get("include_cves", False)),
+                include_cves=include_cves,
                 min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
             )
             target_chain = next((c for c in chains if c.chain_id == chain_id), None)
@@ -677,10 +758,15 @@ class WallfacerMcpServer:
             store = SecurityGraph()
             service = WorkspacePipelineService(self._manager)
             service.sync_and_align(ws, store)
+            include_cves = (
+                bool(arguments["include_cves"])
+                if "include_cves" in arguments
+                else ":cve:" in chain_id
+            )
             chains = service.deduce(
                 ws,
                 store,
-                include_cves=bool(arguments.get("include_cves", False)),
+                include_cves=include_cves,
                 min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
             )
             target_chain = next((c for c in chains if c.chain_id == chain_id), None)
@@ -734,10 +820,15 @@ class WallfacerMcpServer:
             store = SecurityGraph()
             service = WorkspacePipelineService(self._manager)
             service.sync_and_align(ws, store)
+            include_cves = (
+                bool(arguments["include_cves"])
+                if "include_cves" in arguments
+                else ":cve:" in chain_id
+            )
             chains = service.deduce(
                 ws,
                 store,
-                include_cves=bool(arguments.get("include_cves", False)),
+                include_cves=include_cves,
                 min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
             )
             target_chain = next((c for c in chains if c.chain_id == chain_id), None)

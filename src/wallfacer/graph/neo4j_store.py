@@ -677,7 +677,7 @@ class Neo4jGraphStore:
             "(t:SecurityNode {project_id: $project_id}) "
             "RETURN s.node_id AS source_id, t.node_id AS target_id, type(r) AS relation, "
             "r.origin AS origin, r.confidence AS confidence, r.evidence_json AS evidence_json, "
-            "r.requires_all_json AS requires_all_json, r.project_id AS project_id",
+            "properties(r)['requires_all_json'] AS requires_all_json, r.project_id AS project_id",
             project_id=project_id,
         )
         return [self._row_to_edge(row) for row in rows]
@@ -689,7 +689,7 @@ class Neo4jGraphStore:
             "(t:SecurityNode {project_id: $project_id, node_id: $target_id}) "
             "RETURN s.node_id AS source_id, t.node_id AS target_id, type(r) AS relation, "
             "r.origin AS origin, r.confidence AS confidence, r.evidence_json AS evidence_json, "
-            "r.requires_all_json AS requires_all_json, r.project_id AS project_id",
+            "properties(r)['requires_all_json'] AS requires_all_json, r.project_id AS project_id",
             project_id=project_id,
             target_id=target_id,
         )
@@ -702,7 +702,7 @@ class Neo4jGraphStore:
             "[r {project_id: $project_id}]->(t:SecurityNode {project_id: $project_id}) "
             "RETURN s.node_id AS source_id, t.node_id AS target_id, type(r) AS relation, "
             "r.origin AS origin, r.confidence AS confidence, r.evidence_json AS evidence_json, "
-            "r.requires_all_json AS requires_all_json, r.project_id AS project_id",
+            "properties(r)['requires_all_json'] AS requires_all_json, r.project_id AS project_id",
             project_id=project_id,
             source_id=source_id,
         )

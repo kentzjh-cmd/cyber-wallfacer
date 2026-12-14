@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any
 
 from wallfacer.agentcore import (
@@ -27,6 +28,82 @@ from wallfacer.models import (
 if TYPE_CHECKING:
     from wallfacer.graph import GraphStore
     from wallfacer.sandbox import CveRuntimeVerifier, VerificationSandbox
+
+
+def _parse_evidence_items(
+    raw_evidences: Any,
+    *,
+    default_source: str,
+    default_location: str,
+    redactor: Redactor | None = None,
+) -> list[Evidence]:
+    """Normalize tool ``evidences`` arguments tolerant of JSON-encoded strings or string lists."""
+    if raw_evidences is None:
+        return []
+    parsed: Any = raw_evidences
+    if isinstance(parsed, str):
+        stripped = parsed.strip()
+        if not stripped:
+            return []
+        try:
+            decoded = json.loads(stripped)
+            parsed = decoded if isinstance(decoded, (list, dict)) else [stripped]
+        except json.JSONDecodeError:
+            parsed = [stripped]
+    if isinstance(parsed, dict):
+        items: list[Any] = [parsed]
+    elif isinstance(parsed, list):
+        items = parsed
+    else:
+        raise TypeError(f"evidences must be a list of objects, got {type(parsed).__name__}")
+
+    def _clean(value: str) -> str:
+        return redactor.redact_text(value) if redactor is not None else value
+
+    evidences: list[Evidence] = []
+    for item in items:
+        if isinstance(item, str):
+            text = item.strip()
+            if not text:
+                continue
+            if text.startswith("{"):
+                try:
+                    decoded_item = json.loads(text)
+                    if isinstance(decoded_item, dict):
+                        item = decoded_item
+                except json.JSONDecodeError:
+                    pass
+            if isinstance(item, str):
+                evidences.append(
+                    Evidence(
+                        source=_clean(default_source),
+                        location=_clean(default_location),
+                        summary=_clean(text),
+                    )
+                )
+                continue
+        if not isinstance(item, dict):
+            raise TypeError(f"evidence item must be an object, got {type(item).__name__}")
+        source = str(item.get("source") or default_source).strip() or default_source
+        location = str(item.get("location") or default_location).strip() or default_location
+        summary_val = (
+            item.get("summary")
+            or item.get("detail")
+            or item.get("description")
+            or item.get("quote")
+        )
+        if summary_val is None or not str(summary_val).strip():
+            raise KeyError("summary")
+        raw_ref = item.get("raw_ref")
+        evidences.append(
+            Evidence(
+                source=_clean(source),
+                location=_clean(location),
+                summary=_clean(str(summary_val)),
+                raw_ref=str(raw_ref) if raw_ref is not None else None,
+            )
+        )
+    return evidences
 
 
 def _edge_relation_name(edge: SecurityEdge) -> str:
@@ -380,15 +457,11 @@ class RecordGateVerdictTool:
             )
 
         try:
-            evidences = [
-                Evidence(
-                    source=str(ev["source"]),
-                    location=str(ev["location"]),
-                    summary=str(ev["summary"]),
-                    raw_ref=ev.get("raw_ref"),
-                )
-                for ev in args.get("evidences", [])
-            ]
+            evidences = _parse_evidence_items(
+                args.get("evidences"),
+                default_source="agent-observation",
+                default_location=chain_id,
+            )
             gate = ControlGate(
                 gate_id=str(args["gate_id"]),
                 layer=ControlLayer(args["layer"]),
