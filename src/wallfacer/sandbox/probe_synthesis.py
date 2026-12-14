@@ -437,6 +437,256 @@ def _resolve_sink_predicate(
     return {}
 
 
+def _resolve_synthesis_payload(
+    canonical_vuln: str,
+    raw_vuln: str,
+    template: dict[str, Any] | None,
+    hypothesis: ExploitHypothesis | None,
+    eff_overrides: dict[str, Any],
+) -> tuple[str, str, str, str, bool, ProbeSynthesisResult | None]:
+    """Select and safety-check the base payload before carrier adaptation."""
+    override_payload = (
+        str(eff_overrides.get("payload") or "") if "payload" in eff_overrides else ""
+    )
+    hyp_payload = str(hypothesis.minimal_payload or "") if hypothesis is not None else ""
+    template_payload = str(template.get("payload") or "") if template is not None else ""
+    is_generic_sqli_hyp = hyp_payload == '{"id":"1\\u0027 OR 1=1--"}'
+    raw_payload = (
+        override_payload or ("" if is_generic_sqli_hyp else hyp_payload) or template_payload
+    )
+    if not raw_payload and is_generic_sqli_hyp:
+        raw_payload = hyp_payload
+    if not raw_payload:
+        return (
+            "",
+            override_payload,
+            hyp_payload,
+            template_payload,
+            is_generic_sqli_hyp,
+            ProbeSynthesisResult(
+                probe=None,
+                reason="unsupported_vuln_type_for_synthesis",
+                details={"vuln_type": raw_vuln or canonical_vuln},
+            ),
+        )
+    destructive_reason = is_destructive_payload(raw_payload) or _check_overrides_destructive(
+        eff_overrides
+    )
+    if destructive_reason is not None:
+        return (
+            "",
+            override_payload,
+            hyp_payload,
+            template_payload,
+            is_generic_sqli_hyp,
+            ProbeSynthesisResult(
+                probe=None,
+                reason="destructive_payload_rejected",
+                details={"detail": destructive_reason},
+            ),
+        )
+    return raw_payload, override_payload, hyp_payload, template_payload, is_generic_sqli_hyp, None
+
+
+def _maybe_adapt_sqli_auth_payload(
+    raw_payload: str,
+    *,
+    canonical_vuln: str,
+    carrier: str,
+    raw_entry: str,
+    override_payload: str,
+    hyp_payload: str,
+    template_payload: str,
+    is_generic_sqli_hyp: bool,
+) -> tuple[str, ProbeSynthesisResult | None]:
+    """Adapt SQLi payload for body/login endpoints and re-verify non-destructiveness."""
+    if (
+        not override_payload
+        and (not hyp_payload or hyp_payload == template_payload or is_generic_sqli_hyp)
+        and canonical_vuln == VulnType.SQLI.value
+        and (
+            carrier == "body"
+            or any(tok in raw_entry.lower() for tok in ("login", "signin", "auth"))
+        )
+    ):
+        raw_payload = "' OR '1'='1'--"
+        destructive_reason = is_destructive_payload(raw_payload)
+        if destructive_reason is not None:
+            return (
+                "",
+                ProbeSynthesisResult(
+                    probe=None,
+                    reason="destructive_payload_rejected",
+                    details={"detail": destructive_reason},
+                ),
+            )
+    return raw_payload, None
+
+
+def _inject_json_carrier(
+    headers: dict[str, str],
+    eff_overrides: dict[str, Any],
+    *,
+    param_name: str,
+    sibling_fields: list[str],
+    raw_payload: str,
+    encoded_payload: str,
+    encoding: str,
+) -> str:
+    """Serialize a JSON request body with optional unicode-escape encoding."""
+    json_payload: dict[str, Any] = (
+        dict(eff_overrides["json"]) if isinstance(eff_overrides.get("json"), dict) else {}
+    )
+    for field_name in sibling_fields:
+        json_payload.setdefault(field_name, "wallfacer_probe")
+    if encoding == "unicode":
+        marker = f"__WF_UNI_{id(json_payload)}__"
+        json_payload[param_name] = marker
+        raw_json_str = json.dumps(raw_payload)
+        escaped_json_str = (
+            '"'
+            + raw_json_str[1:-1].replace('\\"', "\\u0022").replace("'", "\\u0027")
+            + '"'
+        )
+        body = json.dumps(json_payload).replace(json.dumps(marker), escaped_json_str, 1)
+    else:
+        json_payload[param_name] = encoded_payload
+        body = json.dumps(json_payload)
+    if not _has_header_ci(headers, "Content-Type"):
+        headers["Content-Type"] = "application/json"
+    return body
+
+
+def _inject_body_carrier(
+    headers: dict[str, str],
+    eff_overrides: dict[str, Any],
+    *,
+    param_name: str,
+    sibling_fields: list[str],
+    encoded_payload: str,
+    is_xml: bool,
+) -> tuple[str, str]:
+    """Serialize form or XML request body and return ``(body, injected_payload)``."""
+    raw_body = eff_overrides.get("body")
+    raw_params = eff_overrides.get("params")
+    injected_payload = encoded_payload
+    if isinstance(raw_body, dict):
+        form_data = {str(k): str(v) for k, v in raw_body.items()}
+        for field_name in sibling_fields:
+            form_data.setdefault(field_name, "wallfacer_probe")
+        form_data[param_name] = encoded_payload
+        body = urllib.parse.urlencode(form_data)
+        if not _has_header_ci(headers, "Content-Type"):
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        return body, injected_payload
+    if is_xml:
+        if isinstance(raw_body, str) and raw_body and "payload" not in eff_overrides:
+            body = raw_body
+            injected_payload = body
+        else:
+            body = encoded_payload
+        if not _has_header_ci(headers, "Content-Type"):
+            headers["Content-Type"] = "application/xml"
+        return body, injected_payload
+    if isinstance(raw_body, str) and raw_body and "payload" not in eff_overrides:
+        if not _has_header_ci(headers, "Content-Type"):
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        return raw_body, raw_body
+    form_data = (
+        {str(k): str(v) for k, v in raw_params.items()}
+        if isinstance(raw_params, dict)
+        else {}
+    )
+    for field_name in sibling_fields:
+        form_data.setdefault(field_name, "wallfacer_probe")
+    form_data[param_name] = encoded_payload
+    body = urllib.parse.urlencode(form_data)
+    if not _has_header_ci(headers, "Content-Type"):
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+    return body, injected_payload
+
+
+def _pop_cookie_header(headers: dict[str, str]) -> str:
+    """Pop any case-insensitive ``Cookie`` header from ``headers`` and return its value."""
+    existing_cookie = ""
+    for key in list(headers):
+        if key.lower() == "cookie":
+            existing_cookie = headers.pop(key)
+    return existing_cookie
+
+
+def _assemble_carrier_request(
+    *,
+    carrier: str,
+    param_name: str,
+    sibling_fields: list[str],
+    raw_query: str,
+    eff_overrides: dict[str, Any],
+    raw_payload: str,
+    encoded_payload: str,
+    encoding: str,
+    is_xml: bool,
+) -> tuple[dict[str, str], dict[str, str], str | None, str]:
+    """Assemble ``(headers, params, body, injected_payload)`` for the chosen carrier."""
+    raw_headers = eff_overrides.get("headers")
+    headers: dict[str, str] = (
+        {str(k): str(v) for k, v in raw_headers.items()}
+        if isinstance(raw_headers, dict)
+        else {}
+    )
+    params: dict[str, str] = {}
+    if raw_query:
+        for k, v in urllib.parse.parse_qsl(raw_query, keep_blank_values=True):
+            params[k] = v
+    raw_params = eff_overrides.get("params")
+    if isinstance(raw_params, dict) and carrier != "body":
+        for k, v in raw_params.items():
+            params[str(k)] = str(v)
+
+    body: str | None = None
+    injected_payload = encoded_payload
+    if carrier == "query":
+        params[param_name] = encoded_payload
+    elif carrier == "json":
+        body = _inject_json_carrier(
+            headers,
+            eff_overrides,
+            param_name=param_name,
+            sibling_fields=sibling_fields,
+            raw_payload=raw_payload,
+            encoded_payload=encoded_payload,
+            encoding=encoding,
+        )
+    elif carrier == "body":
+        body, injected_payload = _inject_body_carrier(
+            headers,
+            eff_overrides,
+            param_name=param_name,
+            sibling_fields=sibling_fields,
+            encoded_payload=encoded_payload,
+            is_xml=is_xml,
+        )
+    elif carrier == "header":
+        headers[param_name] = encoded_payload
+    elif carrier == "cookie":
+        headers["Cookie"] = _merge_cookie_header(
+            _pop_cookie_header(headers),
+            eff_overrides.get("cookies"),
+            extra_pair=(param_name, encoded_payload),
+        )
+    elif carrier != "path":
+        params[param_name] = encoded_payload
+
+    if eff_overrides.get("cookies") and carrier != "cookie":
+        merged_cookie = _merge_cookie_header(
+            _pop_cookie_header(headers),
+            eff_overrides.get("cookies"),
+        )
+        if merged_cookie:
+            headers["Cookie"] = merged_cookie
+    return headers, params, body, injected_payload
+
+
 def synthesize_live_probe(
     *,
     context: VerificationContext,
@@ -470,53 +720,32 @@ def synthesize_live_probe(
     canonical_vuln = normalize_vuln_type(raw_vuln)
     template = _SYNTHESIS_TEMPLATES.get(canonical_vuln)
 
-    override_payload = (
-        str(eff_overrides.get("payload") or "") if "payload" in eff_overrides else ""
-    )
-    hyp_payload = str(hypothesis.minimal_payload or "") if hypothesis is not None else ""
-    template_payload = str(template.get("payload") or "") if template is not None else ""
-    is_generic_sqli_hyp = hyp_payload == '{"id":"1\\u0027 OR 1=1--"}'
-    raw_payload = (
-        override_payload or ("" if is_generic_sqli_hyp else hyp_payload) or template_payload
-    )
-    if not raw_payload and is_generic_sqli_hyp:
-        raw_payload = hyp_payload
-    if not raw_payload:
-        return ProbeSynthesisResult(
-            probe=None,
-            reason="unsupported_vuln_type_for_synthesis",
-            details={"vuln_type": raw_vuln or canonical_vuln},
-        )
-
-    destructive_reason = is_destructive_payload(raw_payload) or _check_overrides_destructive(
-        eff_overrides
-    )
-    if destructive_reason is not None:
-        return ProbeSynthesisResult(
-            probe=None,
-            reason="destructive_payload_rejected",
-            details={"detail": destructive_reason},
-        )
+    (
+        raw_payload,
+        override_payload,
+        hyp_payload,
+        template_payload,
+        is_generic_sqli_hyp,
+        payload_err,
+    ) = _resolve_synthesis_payload(canonical_vuln, raw_vuln, template, hypothesis, eff_overrides)
+    if payload_err is not None:
+        return payload_err
 
     hints = _parse_param_hints(context.entry.parameter_hints)
     carrier, param_name = _resolve_carrier_and_param(hints, eff_overrides, template)
-    if (
-        not override_payload
-        and (not hyp_payload or hyp_payload == template_payload or is_generic_sqli_hyp)
-        and canonical_vuln == VulnType.SQLI.value
-        and (
-            carrier == "body"
-            or any(tok in raw_entry.lower() for tok in ("login", "signin", "auth"))
-        )
-    ):
-        raw_payload = "' OR '1'='1'--"
-        destructive_reason = is_destructive_payload(raw_payload)
-        if destructive_reason is not None:
-            return ProbeSynthesisResult(
-                probe=None,
-                reason="destructive_payload_rejected",
-                details={"detail": destructive_reason},
-            )
+    raw_payload, adapt_err = _maybe_adapt_sqli_auth_payload(
+        raw_payload,
+        canonical_vuln=canonical_vuln,
+        carrier=carrier,
+        raw_entry=raw_entry,
+        override_payload=override_payload,
+        hyp_payload=hyp_payload,
+        template_payload=template_payload,
+        is_generic_sqli_hyp=is_generic_sqli_hyp,
+    )
+    if adapt_err is not None:
+        return adapt_err
+
     method, method_err, method_details = _resolve_synthesis_method(
         context.entry.allowed_methods,
         carrier,
@@ -568,108 +797,22 @@ def synthesize_live_probe(
             details={"entry_point": final_entry_point, "detail": final_entry_err},
         )
 
-    raw_headers = eff_overrides.get("headers")
-    headers: dict[str, str] = (
-        {str(k): str(v) for k, v in raw_headers.items()}
-        if isinstance(raw_headers, dict)
-        else {}
-    )
-    params: dict[str, str] = {}
-    if raw_query:
-        for k, v in urllib.parse.parse_qsl(raw_query, keep_blank_values=True):
-            params[k] = v
-    raw_params = eff_overrides.get("params")
-    if isinstance(raw_params, dict) and carrier != "body":
-        for k, v in raw_params.items():
-            params[str(k)] = str(v)
-
-    body: str | None = None
-    injected_payload = encoded_payload
     sibling_fields = [
         name
         for prefix, name in hints
         if _normalize_carrier_name(prefix) == carrier and name and name != param_name
     ]
-    if carrier == "query":
-        params[param_name] = encoded_payload
-    elif carrier == "json":
-        json_payload: dict[str, Any] = (
-            dict(eff_overrides["json"]) if isinstance(eff_overrides.get("json"), dict) else {}
-        )
-        for field_name in sibling_fields:
-            json_payload.setdefault(field_name, "wallfacer_probe")
-        if encoding == "unicode":
-            marker = f"__WF_UNI_{id(json_payload)}__"
-            json_payload[param_name] = marker
-            raw_json_str = json.dumps(raw_payload)
-            escaped_json_str = (
-                '"'
-                + raw_json_str[1:-1].replace('\\"', "\\u0022").replace("'", "\\u0027")
-                + '"'
-            )
-            body = json.dumps(json_payload).replace(json.dumps(marker), escaped_json_str, 1)
-        else:
-            json_payload[param_name] = encoded_payload
-            body = json.dumps(json_payload)
-        if not _has_header_ci(headers, "Content-Type"):
-            headers["Content-Type"] = "application/json"
-    elif carrier == "body":
-        if isinstance(raw_body, dict):
-            form_data = {str(k): str(v) for k, v in raw_body.items()}
-            for field_name in sibling_fields:
-                form_data.setdefault(field_name, "wallfacer_probe")
-            form_data[param_name] = encoded_payload
-            body = urllib.parse.urlencode(form_data)
-            if not _has_header_ci(headers, "Content-Type"):
-                headers["Content-Type"] = "application/x-www-form-urlencoded"
-        elif is_xml:
-            if isinstance(raw_body, str) and raw_body and "payload" not in eff_overrides:
-                body = raw_body
-                injected_payload = body
-            else:
-                body = encoded_payload
-            if not _has_header_ci(headers, "Content-Type"):
-                headers["Content-Type"] = "application/xml"
-        elif isinstance(raw_body, str) and raw_body and "payload" not in eff_overrides:
-            body = raw_body
-            injected_payload = body
-            if not _has_header_ci(headers, "Content-Type"):
-                headers["Content-Type"] = "application/x-www-form-urlencoded"
-        else:
-            form_data = (
-                {str(k): str(v) for k, v in raw_params.items()}
-                if isinstance(raw_params, dict)
-                else {}
-            )
-            for field_name in sibling_fields:
-                form_data.setdefault(field_name, "wallfacer_probe")
-            form_data[param_name] = encoded_payload
-            body = urllib.parse.urlencode(form_data)
-            if not _has_header_ci(headers, "Content-Type"):
-                headers["Content-Type"] = "application/x-www-form-urlencoded"
-    elif carrier == "header":
-        headers[param_name] = encoded_payload
-    elif carrier == "cookie":
-        existing_cookie = ""
-        for k in list(headers):
-            if k.lower() == "cookie":
-                existing_cookie = headers.pop(k)
-        headers["Cookie"] = _merge_cookie_header(
-            existing_cookie,
-            eff_overrides.get("cookies"),
-            extra_pair=(param_name, encoded_payload),
-        )
-    elif carrier != "path":
-        params[param_name] = encoded_payload
-
-    if eff_overrides.get("cookies") and carrier != "cookie":
-        existing_cookie = ""
-        for k in list(headers):
-            if k.lower() == "cookie":
-                existing_cookie = headers.pop(k)
-        merged_cookie = _merge_cookie_header(existing_cookie, eff_overrides.get("cookies"))
-        if merged_cookie:
-            headers["Cookie"] = merged_cookie
+    headers, params, body, injected_payload = _assemble_carrier_request(
+        carrier=carrier,
+        param_name=param_name,
+        sibling_fields=sibling_fields,
+        raw_query=raw_query,
+        eff_overrides=eff_overrides,
+        raw_payload=raw_payload,
+        encoded_payload=encoded_payload,
+        encoding=encoding,
+        is_xml=is_xml,
+    )
 
     bad_header = _validate_headers(headers)
     if bad_header is not None:

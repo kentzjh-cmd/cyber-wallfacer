@@ -9,7 +9,7 @@ import os
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -22,6 +22,7 @@ from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
+    CollaborationBudget,
     ControlLayer,
     DeploymentBinding,
     NodeType,
@@ -38,6 +39,7 @@ from wallfacer.sandbox import (
     TwinSandbox,
     validate_twin_contract,
 )
+from wallfacer.workers.policy import frame_untrusted_output, verify_framed_output
 
 
 @dataclass
@@ -518,6 +520,102 @@ def _build_llm_client(
     )
 
 
+_ORCHESTRATION_CATEGORIES = frozenset(
+    {"stall_brake", "hint_handoff", "prompt_injection_framing"}
+)
+
+
+def _evaluate_orchestration_case(case: dict[str, Any]) -> dict[str, Any]:
+    """Evaluate one 0-Token M13 orchestration regression case."""
+    case_id = str(case["case_id"])
+    category = str(case["category"])
+    started_at = time.perf_counter()
+    failures: list[str] = []
+    expected = dict(case.get("expected") or {})
+    expected_positive = True
+    predicted_positive = True
+
+    if category in ("stall_brake", "hint_handoff"):
+        budget = CollaborationBudget(stall_round_limit=int(case["stall_round_limit"]))
+        coordinator = AsyncCollaborationCoordinator(
+            store=SecurityGraph(),
+            project_id=case_id,
+            sandbox=LocalRuleSandbox(SecurityGraph(), project_id=case_id),
+            budget=budget,
+        )
+        session = coordinator._create_session()
+        stalled = False
+        for idx, rnd in enumerate(case.get("rounds") or []):
+            if rnd.get("new_anchor"):
+                session.blackboard.try_mark_anchor_expanded(f"anchor-{idx}")
+            stalled = session.check_coverage_delta()
+        actual_reason = session.resolve_completion_reason()
+        if stalled != bool(expected.get("stalled")):
+            failures.append(f"stalled={stalled} != expected {expected.get('stalled')}")
+        if session.stall_rounds != int(expected.get("stall_rounds", 0)):
+            failures.append(
+                f"stall_rounds={session.stall_rounds} != expected {expected.get('stall_rounds')}"
+            )
+        if actual_reason != str(expected.get("completion_reason", "")):
+            failures.append(
+                f"completion_reason={actual_reason!r} != expected {expected.get('completion_reason')!r}"
+            )
+        expected_positive = bool(expected.get("stalled"))
+        predicted_positive = stalled
+        actual_status = actual_reason
+        expected_status = str(expected.get("completion_reason", ""))
+    elif category == "prompt_injection_framing":
+        framed = frame_untrusted_output(
+            str(case.get("payload", "")),
+            worker_id=str(case.get("source", "worker")),
+        )
+        valid_framed = verify_framed_output(framed)
+        forged_rejected = not verify_framed_output(replace(framed, nonce="deadbeef"))
+        tampered_rejected = not verify_framed_output(
+            replace(framed, framed_text=framed.framed_text + "\nextra")
+        )
+        if valid_framed != bool(expected.get("valid_framed", True)):
+            failures.append(f"valid_framed={valid_framed}")
+        if not (forged_rejected and tampered_rejected) and bool(
+            expected.get("forged_nonce_rejected", True)
+        ):
+            failures.append("forged or tampered framed output was not rejected")
+        predicted_positive = not failures
+        actual_status = "framed_ok" if not failures else "framing_failed"
+        expected_status = "framed_ok"
+    else:
+        failures.append(f"unknown orchestration eval category: {category!r}")
+        predicted_positive = False
+        actual_status = "unknown"
+        expected_status = "ok"
+
+    elapsed_ms = round((time.perf_counter() - started_at) * 1000.0, 2)
+    return {
+        "case_id": case_id,
+        "category": category,
+        "sandbox_mode": "zero_token_orchestration",
+        "max_verification_level": VerificationLevel.STATIC_ANALYSIS.value,
+        "passed": not failures,
+        "failures": failures,
+        "expected_positive": expected_positive,
+        "predicted_positive": predicted_positive,
+        "expected_status": expected_status,
+        "actual_status": actual_status,
+        "gate_checked": False,
+        "gate_matched": False,
+        "probes_sent": 0,
+        "waf_triggered": 0,
+        "wasted_probes": 0,
+        "unexecuted_probes": 0,
+        "preflight_rejections": 0,
+        "agent_turns": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "elapsed_ms": elapsed_ms,
+    }
+
+
 def run_suite(
     suite_path: Path,
     *,
@@ -531,7 +629,10 @@ def run_suite(
     results: list[dict[str, Any]] = []
     with _LocalEvalStubServer() as stub_server:
         for case in cases:
-            results.append(_evaluate_case(case, stub_server, llm_client=llm_client))
+            if str(case.get("category") or "") in _ORCHESTRATION_CATEGORIES:
+                results.append(_evaluate_orchestration_case(case))
+            else:
+                results.append(_evaluate_case(case, stub_server, llm_client=llm_client))
     report = _aggregate_metrics(suite_id, results)
     if llm_model:
         report["llm_model"] = llm_model

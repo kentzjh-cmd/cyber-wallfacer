@@ -715,6 +715,7 @@ class CollaborationBudget:
     intent_lease_seconds: float = 30.0
     max_intent_attempts: int = 2
     max_graph_wakeups: int = 2
+    stall_round_limit: int = 3
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -722,6 +723,7 @@ class CollaborationBudget:
             "max_total_tasks",
             "max_concurrent_verifications",
             "max_consecutive_inconclusive",
+            "stall_round_limit",
         ):
             val = getattr(self, field_name)
             if val < 1:

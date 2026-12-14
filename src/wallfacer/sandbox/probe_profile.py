@@ -187,6 +187,11 @@ def _entry_point_prefix_match(probe_path: str, hypothesis_path: str) -> bool:
     return h.startswith(p + "/") or p.startswith(h + "/")
 
 
+DEFAULT_SELECT_MANY_LIMIT = 3
+MAX_SELECT_MANY_PROBES = 5
+_ROLE_DIFF_VULN_TYPES = frozenset({VulnType.IDOR.value, VulnType.AUTH_BYPASS.value})
+
+
 @dataclass(frozen=True, slots=True)
 class BenignControlSpec:
     """Benign control request proving a remediation does not break normal endpoint traffic."""
@@ -357,18 +362,24 @@ class LiveProbeProfile:
                     break
         return blocked_status, block_markers, event_pattern
 
-    def select(self, hypothesis: ExploitHypothesis | None) -> LiveProbe | None:
-        """Pick the probe matching a hypothesis without cross-endpoint misattribution.
+    def select_many(
+        self,
+        hypothesis: ExploitHypothesis | None,
+        *,
+        max_probes: int = DEFAULT_SELECT_MANY_LIMIT,
+    ) -> tuple[LiveProbe, ...]:
+        """Select up to ``max_probes`` (bounded to ``1..5``) matching probes.
 
-        Matches concrete probes by exact entry point or path-segment prefix first
-        (requiring compatible ``vuln_type`` when specified). Only explicit wildcard
-        probes (``wildcard=True`` or ``entry_point`` in ``("*", "/*")``) may
-        match purely by ``vuln_type`` across paths. Otherwise ``None`` is returned.
+        Preserves exact -> prefix -> wildcard precedence. For ``IDOR`` and
+        ``AUTH_BYPASS``, probes declaring ``baseline_auth_profile`` (role-diff)
+        are ranked ahead of non-role-diff probes within the same match tier.
         """
         if not self.probes or hypothesis is None:
-            return None
+            return ()
+        limit = max(1, min(int(max_probes), MAX_SELECT_MANY_PROBES))
         entry_point = hypothesis.entry_point.strip()
         vuln_type = normalize_vuln_type(hypothesis.vuln_type)
+        prefer_role_diff = vuln_type in _ROLE_DIFF_VULN_TYPES
 
         def _vuln_compatible(probe: LiveProbe) -> bool:
             probe_vuln = normalize_vuln_type(probe.vuln_type)
@@ -376,28 +387,62 @@ class LiveProbeProfile:
                 return True
             return probe_vuln == vuln_type
 
+        def _order_tier(candidates: list[LiveProbe]) -> list[LiveProbe]:
+            if not prefer_role_diff:
+                return candidates
+            return sorted(
+                candidates,
+                key=lambda p: (0 if p.baseline_auth_profile else 1),
+            )
+
+        selected: list[LiveProbe] = []
+        seen_ids: set[str] = set()
+
+        def _extend_from(candidates: list[LiveProbe]) -> None:
+            for probe in _order_tier(candidates):
+                if probe.probe_id in seen_ids:
+                    continue
+                seen_ids.add(probe.probe_id)
+                selected.append(probe)
+                if len(selected) >= limit:
+                    return
+
         if entry_point:
             norm_hyp = _normalize_entry_point(entry_point)
-            for probe in self.probes:
-                if (
-                    not probe.is_wildcard
-                    and _normalize_entry_point(probe.entry_point) == norm_hyp
-                    and _vuln_compatible(probe)
-                ):
-                    return probe
-            for probe in self.probes:
-                if (
-                    not probe.is_wildcard
-                    and _entry_point_prefix_match(probe.entry_point, entry_point)
-                    and _vuln_compatible(probe)
-                ):
-                    return probe
+            _extend_from(
+                [
+                    p
+                    for p in self.probes
+                    if not p.is_wildcard
+                    and _normalize_entry_point(p.entry_point) == norm_hyp
+                    and _vuln_compatible(p)
+                ]
+            )
+            if len(selected) < limit:
+                _extend_from(
+                    [
+                        p
+                        for p in self.probes
+                        if not p.is_wildcard
+                        and _entry_point_prefix_match(p.entry_point, entry_point)
+                        and _vuln_compatible(p)
+                    ]
+                )
 
-        if vuln_type != VulnType.UNKNOWN.value:
-            for probe in self.probes:
-                if probe.is_wildcard and normalize_vuln_type(probe.vuln_type) == vuln_type:
-                    return probe
-        return None
+        if len(selected) < limit and vuln_type != VulnType.UNKNOWN.value:
+            _extend_from(
+                [
+                    p
+                    for p in self.probes
+                    if p.is_wildcard and normalize_vuln_type(p.vuln_type) == vuln_type
+                ]
+            )
+        return tuple(selected[:limit])
+
+    def select(self, hypothesis: ExploitHypothesis | None) -> LiveProbe | None:
+        """Pick the highest-priority probe matching a hypothesis without cross-endpoint misattribution."""
+        matches = self.select_many(hypothesis, max_probes=1)
+        return matches[0] if matches else None
 
 
 @dataclass(frozen=True)

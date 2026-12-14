@@ -106,6 +106,7 @@ def _package_edges() -> tuple[frozenset[tuple[str, str]], frozenset[tuple[str, s
 # reviewable. Removing one means removing it here as well.
 _ALLOWED_EAGER_EDGES = frozenset(
     {
+        ("playbooks", "models"),  # Playbook contracts bind to VulnType/KillChainStage/AuditIntent.
         ("<root>", "agentcore"),
         ("<root>", "models"),
         ("agentcore", "models"),
@@ -197,6 +198,7 @@ _ALLOWED_EAGER_EDGES = frozenset(
 
 _ALLOWED_DEFERRED_EDGES = frozenset(
     {
+        ("deduction", "playbooks"),  # cve_verifier emits non-destructive intents via playbooks.
         ("agentcore", "deduction"),
         ("agentcore", "graph"),
         ("agentcore", "models"),
