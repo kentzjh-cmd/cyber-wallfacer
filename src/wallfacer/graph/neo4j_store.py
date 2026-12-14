@@ -76,6 +76,21 @@ def _load_json_list(raw: Any) -> list[dict[str, Any]]:
     return [dict(item) for item in decoded if isinstance(item, dict)] if isinstance(decoded, list) else []
 
 
+def _load_json_string_tuple(raw: Any) -> tuple[str, ...]:
+    """Decode a persisted JSON string array into a tuple of non-empty strings."""
+    if isinstance(raw, (list, tuple)):
+        return tuple(str(item) for item in raw if str(item).strip())
+    if not raw:
+        return ()
+    try:
+        decoded = json.loads(str(raw))
+    except (TypeError, ValueError):
+        return ()
+    if not isinstance(decoded, list):
+        return ()
+    return tuple(str(item) for item in decoded if str(item).strip())
+
+
 @dataclass(frozen=True, slots=True)
 class Neo4jConfig:
     """Resolved Neo4j connection parameters without storing secrets in workspace manifests."""
@@ -200,6 +215,7 @@ def _serialize_chain(chain: AttackChain) -> str:
                 "node_id": g.node_id,
                 "verification_level": g.verification_level.value,
                 "confidence": g.confidence,
+                **({"requires_all": list(g.requires_all)} if g.requires_all else {}),
                 "evidences": json.loads(_serialize_evidences(g.evidences)),
             }
             for g in chain.gates
@@ -246,6 +262,7 @@ def _deserialize_chain(raw_json: str) -> AttackChain:
             node_id=g.get("node_id"),
             verification_level=VerificationLevel(g["verification_level"]),
             confidence=float(g.get("confidence", 1.0)),
+            requires_all=_load_json_string_tuple(g.get("requires_all")),
             evidences=[
                 Evidence(
                     source=ev["source"],
@@ -576,7 +593,8 @@ class Neo4jGraphStore:
             "MATCH (a:SecurityNode {project_id: $project_id, node_id: $source_id}), "
             "(b:SecurityNode {project_id: $project_id, node_id: $target_id}) "
             f"MERGE (a)-[r:{rel_type} {{project_id: $project_id}}]->(b) "
-            "SET r.origin = $origin, r.confidence = $confidence, r.evidence_json = $evidence_json"
+            "SET r.origin = $origin, r.confidence = $confidence, "
+            "r.evidence_json = $evidence_json, r.requires_all_json = $requires_all_json"
         )
         self._run(
             query,
@@ -586,6 +604,7 @@ class Neo4jGraphStore:
             origin=edge.origin.value,
             confidence=edge.confidence,
             evidence_json=_serialize_evidences(edge.evidence),
+            requires_all_json=json.dumps(list(edge.requires_all), ensure_ascii=False),
         )
 
     def upsert_edges_batch(self, edges: Sequence[SecurityEdge]) -> int:
@@ -603,6 +622,7 @@ class Neo4jGraphStore:
                     "origin": edge.origin.value,
                     "confidence": edge.confidence,
                     "evidence_json": _serialize_evidences(edge.evidence),
+                    "requires_all_json": json.dumps(list(edge.requires_all), ensure_ascii=False),
                 }
             )
 
@@ -615,7 +635,8 @@ class Neo4jGraphStore:
                     f"MERGE (a)-[r:{rel_type} {{project_id: row.project_id}}]->(b) "
                     "SET r.origin = row.origin, "
                     "r.confidence = row.confidence, "
-                    "r.evidence_json = row.evidence_json"
+                    "r.evidence_json = row.evidence_json, "
+                    "r.requires_all_json = row.requires_all_json"
                 )
                 self._run_on(tx, query, rows=rows)
 
@@ -656,7 +677,7 @@ class Neo4jGraphStore:
             "(t:SecurityNode {project_id: $project_id}) "
             "RETURN s.node_id AS source_id, t.node_id AS target_id, type(r) AS relation, "
             "r.origin AS origin, r.confidence AS confidence, r.evidence_json AS evidence_json, "
-            "r.project_id AS project_id",
+            "r.requires_all_json AS requires_all_json, r.project_id AS project_id",
             project_id=project_id,
         )
         return [self._row_to_edge(row) for row in rows]
@@ -668,7 +689,7 @@ class Neo4jGraphStore:
             "(t:SecurityNode {project_id: $project_id, node_id: $target_id}) "
             "RETURN s.node_id AS source_id, t.node_id AS target_id, type(r) AS relation, "
             "r.origin AS origin, r.confidence AS confidence, r.evidence_json AS evidence_json, "
-            "r.project_id AS project_id",
+            "r.requires_all_json AS requires_all_json, r.project_id AS project_id",
             project_id=project_id,
             target_id=target_id,
         )
@@ -681,7 +702,7 @@ class Neo4jGraphStore:
             "[r {project_id: $project_id}]->(t:SecurityNode {project_id: $project_id}) "
             "RETURN s.node_id AS source_id, t.node_id AS target_id, type(r) AS relation, "
             "r.origin AS origin, r.confidence AS confidence, r.evidence_json AS evidence_json, "
-            "r.project_id AS project_id",
+            "r.requires_all_json AS requires_all_json, r.project_id AS project_id",
             project_id=project_id,
             source_id=source_id,
         )
@@ -865,6 +886,7 @@ class Neo4jGraphStore:
             origin=EdgeOrigin(row.get("origin", EdgeOrigin.DETERMINISTIC.value)),
             confidence=float(row.get("confidence", 1.0)),
             project_id=row.get("project_id", "default"),
+            requires_all=_load_json_string_tuple(row.get("requires_all_json")),
         )
 
 

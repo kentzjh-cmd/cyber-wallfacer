@@ -209,6 +209,10 @@ class WallbreakerDeductionEngine:
         for idx, path in enumerate(backward_paths, start=1):
             chain_id = f"{project_id}:{anchor_node_id}:{idx}"
             path_nodes = resolve_nodes(store, path, project_id)
+            # Scope boundary: in deduce_from_sink, path_edges come from backward_paths
+            # (entry -> sink), so identity-pivot and edge requires_all gates evaluate
+            # the entry path only (not post-sink forward blast-radius edges). Use
+            # assume_breach or deduce_from_crown_jewels for full-path evaluation.
             path_edges = collect_path_edges(
                 store, path, project_id, min_confidence=self.min_confidence
             )

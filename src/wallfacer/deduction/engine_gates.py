@@ -442,16 +442,19 @@ def _is_precondition_satisfied(
         return True
 
     # 2. Explicit "<node_id>.<attr>=<value>" assertion
-    if "." in raw and "=" in raw:
+    if "=" in raw:
         lhs, expected_val = raw.split("=", 1)
-        nid, attr = lhs.split(".", 1)
-        target = node_by_id.get(nid.strip()) or store.get_node(nid.strip(), project_id=project_id)
-        if target is None:
-            return False
-        actual = target.attributes.get(attr.strip())
-        if isinstance(actual, bool):
-            return str(actual).lower() == expected_val.strip().lower()
-        return str(actual).strip().lower() == expected_val.strip().lower()
+        if "." in lhs:
+            nid, attr = lhs.rsplit(".", 1)
+            target = node_by_id.get(nid.strip()) or store.get_node(
+                nid.strip(), project_id=project_id
+            )
+            if target is None:
+                return False
+            actual = target.attributes.get(attr.strip())
+            if isinstance(actual, bool):
+                return str(actual).lower() == expected_val.strip().lower()
+            return str(actual).strip().lower() == expected_val.strip().lower()
 
     # 3. Built-in semantic predicates evaluated over the reachable context
     if lower == "credential_exposed":
@@ -459,10 +462,6 @@ def _is_precondition_satisfied(
             bool(n.attributes.get("credential_exposed"))
             or bool(n.attributes.get("imdsv1"))
             or bool(n.attributes.get("secret_exposed"))
-            or (
-                n.node_type == NodeType.IAM_ROLE
-                and not bool(n.attributes.get("mfa_required"))
-            )
             for n in context_nodes
         )
     if lower == "network_reachable":
@@ -576,31 +575,38 @@ def evaluate_edge_preconditions(
     return gates
 
 
+def _has_identity_pivot_guardrail(role: SecurityNode) -> bool:
+    """Return True if assuming ``role`` is gated by an MFA, trust-policy, or ExternalId guardrail."""
+    return (
+        bool(role.attributes.get("mfa_required"))
+        or bool(role.attributes.get("trust_policy_restricted"))
+        or bool(role.attributes.get("external_id_required"))
+    )
+
+
 def evaluate_identity_pivot_gates(
     *,
     path_nodes: Sequence[SecurityNode],
     path_edges: Sequence[SecurityEdge],
 ) -> list[ControlGate]:
-    """Evaluate Identity Pivot transitions (e.g., role-to-role ``CAN_ASSUME_ROLE``) on a path."""
+    """Evaluate Identity Pivot transitions (e.g., role-to-role ``CAN_ASSUME_ROLE``) on a path.
+
+    This gate evaluates strictly whether the role-assumption transition itself is
+    controlled by trust/MFA/ExternalId guardrails. Over-privileged IAM permissions
+    on the target role remain expressed orthogonally by ``gate-p1-lateral`` and
+    ``gate-p2-iam``.
+    """
     pivoted_roles, pivot_edges = detect_identity_pivots(path_nodes, path_edges)
     if not pivoted_roles or not pivot_edges:
         return []
 
     pivot_hops = [f"{e.source_id}->{e.target_id}" for e in pivot_edges]
-    guarded_all = all(
-        (
-            bool(role.attributes.get("mfa_required"))
-            or bool(role.attributes.get("trust_policy_restricted"))
-            or bool(role.attributes.get("external_id_required"))
+    unguarded_roles = [role for role in pivoted_roles if not _has_identity_pivot_guardrail(role)]
+    if not unguarded_roles:
+        primary_role = next(
+            (role for role in pivoted_roles if is_privileged_iam(role)),
+            pivoted_roles[0],
         )
-        and not is_privileged_iam(role)
-        for role in pivoted_roles
-    )
-    primary_role = next(
-        (role for role in pivoted_roles if is_privileged_iam(role)),
-        pivoted_roles[0],
-    )
-    if guarded_all:
         gate = ControlGate(
             gate_id="gate-p2-identity-pivot",
             layer=ControlLayer.IDENTITY,
@@ -616,22 +622,28 @@ def evaluate_identity_pivot_gates(
                     source="iam-identity-pivot",
                     location=primary_role.node_id,
                     summary=(
-                        f"pivot_hops={pivot_hops}, mfa_required="
-                        f"{bool(primary_role.attributes.get('mfa_required'))}, "
+                        f"pivot_hops={pivot_hops}, privileged={is_privileged_iam(primary_role)}, "
+                        f"mfa_required={bool(primary_role.attributes.get('mfa_required'))}, "
                         f"trust_policy_restricted="
-                        f"{bool(primary_role.attributes.get('trust_policy_restricted'))}"
+                        f"{bool(primary_role.attributes.get('trust_policy_restricted'))}, "
+                        f"external_id_required="
+                        f"{bool(primary_role.attributes.get('external_id_required'))}"
                     ),
                 )
             ],
         )
     else:
+        primary_role = next(
+            (role for role in unguarded_roles if is_privileged_iam(role)),
+            unguarded_roles[0],
+        )
         gate = ControlGate(
             gate_id="gate-p2-identity-pivot",
             layer=ControlLayer.IDENTITY,
             stage=KillChainStage.PRIVILEGE_ESCALATION,
             node_id=primary_role.node_id,
             description=(
-                f"Identity pivot permits role assumption into {primary_role.node_id} "
+                f"Identity pivot permits unguarded role assumption into {primary_role.node_id} "
                 f"(hops={pivot_hops})"
             ),
             verdict=GateVerdict.BYPASSED,
@@ -641,7 +653,11 @@ def evaluate_identity_pivot_gates(
                     location=primary_role.node_id,
                     summary=(
                         f"pivot_hops={pivot_hops}, privileged={is_privileged_iam(primary_role)}, "
-                        f"mfa_required={bool(primary_role.attributes.get('mfa_required'))}"
+                        f"mfa_required={bool(primary_role.attributes.get('mfa_required'))}, "
+                        f"trust_policy_restricted="
+                        f"{bool(primary_role.attributes.get('trust_policy_restricted'))}, "
+                        f"external_id_required="
+                        f"{bool(primary_role.attributes.get('external_id_required'))}"
                     ),
                 )
             ],

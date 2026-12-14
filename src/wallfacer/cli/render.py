@@ -61,6 +61,7 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
                 "detection_coverage": gate.detection_coverage.value,
                 "verification_level": gate.verification_level.value,
                 "description": gate.description,
+                **({"requires_all": list(gate.requires_all)} if gate.requires_all else {}),
                 "evidences": [
                     (
                         {

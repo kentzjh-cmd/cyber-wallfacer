@@ -96,30 +96,18 @@ def chains_to_sarif(
         level = _STATUS_TO_LEVEL.get(chain.status, "warning")
 
         gate_evidences = [
-            (
-                {
-                    "gate_id": gate.gate_id,
-                    "stage": gate.stage.value,
-                    "verdict": gate.verdict.value,
-                    "applicability": gate.applicability.value,
-                    "detection_coverage": gate.detection_coverage.value,
-                    "source": ev.source,
-                    "location": ev.location,
-                    "summary": ev.summary,
-                    "raw_ref": ev.raw_ref,
-                }
-                if ev.raw_ref is not None
-                else {
-                    "gate_id": gate.gate_id,
-                    "stage": gate.stage.value,
-                    "verdict": gate.verdict.value,
-                    "applicability": gate.applicability.value,
-                    "detection_coverage": gate.detection_coverage.value,
-                    "source": ev.source,
-                    "location": ev.location,
-                    "summary": ev.summary,
-                }
-            )
+            {
+                "gate_id": gate.gate_id,
+                "stage": gate.stage.value,
+                "verdict": gate.verdict.value,
+                "applicability": gate.applicability.value,
+                "detection_coverage": gate.detection_coverage.value,
+                **({"requires_all": list(gate.requires_all)} if gate.requires_all else {}),
+                "source": ev.source,
+                "location": ev.location,
+                "summary": ev.summary,
+                **({"raw_ref": ev.raw_ref} if ev.raw_ref is not None else {}),
+            }
             for gate in chain.ordered_gates()
             for ev in gate.evidences
         ]
