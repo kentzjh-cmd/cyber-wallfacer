@@ -9,8 +9,9 @@ Supports:
 - Auth guards: ``@PreAuthorize``, ``@Secured``, ``@RolesAllowed``, plus
   ``SecurityFilterChain`` / ``HttpSecurity`` ``.requestMatchers(...).authenticated()``
   / ``.hasRole(...)`` / ``.permitAll()`` rules
-- 1-hop ``Controller -> injected Service/Repository`` (including ``*Impl``
-  implementations) and same-class helper ``CALLS`` binding to ``CODE_SINK`` nodes
+- Bounded multi-hop ``Controller -> Service -> Repository/Helper`` (including
+  ``*Impl`` and ``I<Name> -> <Name>Impl`` implementations plus static helper
+  calls) and same-class helper ``CALLS`` binding to ``CODE_SINK`` nodes
 
 All parsing uses pure Python stdlib (zero third-party AST dependencies).
 """
@@ -153,6 +154,7 @@ class _JavaRouteRecord:
     end_line: int
     field_types: dict[str, str]
     auth_evidence_location: str = ""
+    permission_annotations: tuple[str, ...] = ()
 
 
 def _parse_mapping_paths(args: str | None) -> list[str]:
@@ -192,17 +194,68 @@ def _parse_mapping_methods(ann_name: str, args: str | None) -> list[str]:
     return ["ANY"]
 
 
+_AUTH_ANN_HEAD_RE = re.compile(r"@(?P<ann>PreAuthorize|Secured|RolesAllowed)\s*\(")
+
+
+def _iter_auth_annotations(ann_block: str) -> list[tuple[str, str]]:
+    """Return ``(annotation_name, args_text)`` pairs with balanced-parenthesis parsing.
+
+    SpEL expressions inside ``@PreAuthorize("...")`` commonly contain nested
+    parentheses such as ``@ss.hasPermi('system:notice:query')`` or
+    ``hasRole('ADMIN')``, so a naive ``[^)]*`` regex truncates the expression.
+    """
+    results: list[tuple[str, str]] = []
+    for match in _AUTH_ANN_HEAD_RE.finditer(ann_block):
+        ann = match.group("ann")
+        start = match.end()
+        depth = 1
+        in_quote: str | None = None
+        escaped = False
+        end = start
+        while end < len(ann_block) and depth > 0:
+            ch = ann_block[end]
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif in_quote is not None:
+                if ch == in_quote:
+                    in_quote = None
+            elif ch in ('"', "'"):
+                in_quote = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            end += 1
+        args = ann_block[start:end].strip()
+        results.append((ann, args))
+    return results
+
+
 def _extract_auth_from_annotations(ann_block: str) -> list[str]:
     guards: list[str] = []
-    for match in _AUTH_ANN_RE.finditer(ann_block):
-        ann = match.group("ann")
-        args = (match.group("args") or "").strip()
+    for ann, args in _iter_auth_annotations(ann_block):
         if ann == "PreAuthorize" and "permitAll" in args:
             continue
         label = f"@{ann}"
         if label not in guards:
             guards.append(label)
     return guards
+
+
+def _extract_permission_annotations(ann_block: str) -> list[str]:
+    """Return full permission annotation expressions (e.g. ``@PreAuthorize("@ss.hasPermi('...')")``)."""
+    annotations: list[str] = []
+    for ann, args in _iter_auth_annotations(ann_block):
+        if ann == "PreAuthorize" and "permitAll" in args:
+            continue
+        expr = f"@{ann}({args})" if args else f"@{ann}"
+        if expr not in annotations:
+            annotations.append(expr)
+    return annotations
 
 
 def _extract_signature_text(lines: list[str], start_idx: int) -> str:
@@ -361,6 +414,42 @@ def _ant_pattern_matches(pattern: str, route_path: str) -> bool:
     return _ant_match_segments(_ant_split_path(pattern), _ant_split_path(route_path))
 
 
+def extract_java_class_fields(text: str) -> dict[str, dict[str, str]]:
+    """Extract injected/declared non-primitive field types per Java class."""
+    lines = text.splitlines()
+    fields_by_class: dict[str, dict[str, str]] = {}
+    class_stack: list[tuple[str, int]] = []
+
+    for idx, line in enumerate(lines):
+        line_no = idx + 1
+        while class_stack and line_no > class_stack[-1][1]:
+            class_stack.pop()
+
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("//") or stripped.startswith("/*") or stripped.startswith("*"):
+            continue
+
+        cls_match = _CLASS_DECL_RE.match(line)
+        if cls_match:
+            cls_name = cls_match.group("name")
+            cls_end = find_brace_block_end(lines, idx, wait_for_params=False)
+            class_stack.append((cls_name, cls_end))
+            fields_by_class.setdefault(cls_name, {})
+            continue
+
+        if not class_stack:
+            continue
+
+        fmatch = _FIELD_DECL_RE.match(line)
+        if fmatch:
+            ftype = fmatch.group("type")
+            fvar = fmatch.group("var")
+            if ftype not in ("String", "int", "long", "boolean", "Logger", "Object", "void"):
+                fields_by_class[class_stack[-1][0]][fvar] = ftype
+
+    return fields_by_class
+
+
 def extract_java_methods(text: str, file_path: str) -> list[JavaMethod]:
     """Extract all Java class methods and their body line ranges from a source file."""
     lines = text.splitlines()
@@ -441,6 +530,7 @@ def _extract_spring_route_records(
                 class_prefixes = _parse_mapping_paths(m.group("args"))
                 break
         class_auth = _extract_auth_from_annotations(cls_anns)
+        class_perm_anns = _extract_permission_annotations(cls_anns)
 
         # Scan class body for injected fields and constructor params -> field_types
         field_types: dict[str, str] = {}
@@ -474,6 +564,10 @@ def _extract_spring_route_records(
             for item in method_auth:
                 if item not in combined_auth:
                     combined_auth.append(item)
+            combined_perm_anns = list(class_perm_anns)
+            for item in _extract_permission_annotations(method_anns):
+                if item not in combined_perm_anns:
+                    combined_perm_anns.append(item)
 
             for m_ann in mapping_matches:
                 ann_name = m_ann.group("ann")
@@ -521,6 +615,7 @@ def _extract_spring_route_records(
                                     end_line=method_end,
                                     field_types=dict(field_types),
                                     auth_evidence_location=auth_ev_loc,
+                                    permission_annotations=tuple(combined_perm_anns),
                                 )
                             )
         idx = body_end_idx
@@ -554,6 +649,26 @@ def _sinks_in_range(
     ]
 
 
+def _candidate_java_impl_classes(
+    target_type: str,
+    methods_by_class: dict[str, list[JavaMethod]],
+) -> list[str]:
+    """Return concrete Java class names matching an interface or class name.
+
+    Supports exact class match, ``<Type>Impl`` (``OrderService -> OrderServiceImpl``),
+    and ``I<Name> -> <Name>Impl`` (``ISysNoticeService -> SysNoticeServiceImpl``).
+    """
+    candidates: list[str] = [target_type]
+    if f"{target_type}Impl" in methods_by_class:
+        candidates.append(f"{target_type}Impl")
+    if len(target_type) > 2 and target_type[0] == "I" and target_type[1].isupper():
+        stripped = target_type[1:]
+        for alt in (stripped, f"{stripped}Impl"):
+            if alt in methods_by_class and alt not in candidates:
+                candidates.append(alt)
+    return candidates
+
+
 def _resolve_one_hop_java_callees(
     snippet: str,
     owner_class: str,
@@ -561,24 +676,23 @@ def _resolve_one_hop_java_callees(
     field_types: dict[str, str],
     methods_by_class: dict[str, list[JavaMethod]],
 ) -> list[JavaMethod]:
-    """Resolve 1-hop same-class helpers and injected Service/Repository calls."""
+    """Resolve 1-hop same-class helpers, injected Service/Repository calls, and static helpers."""
     callees: list[JavaMethod] = []
     seen: set[tuple[str, int]] = set()
 
-    # 1. Member calls on injected fields: orderService.findById(...)
+    # 1. Member calls on injected fields or static utility classes:
+    #    orderService.findById(...) or HttpUtils.sendGet(...)
     for match in _MEMBER_CALL_RE.finditer(snippet):
         obj = match.group("obj")
         called_method = match.group("method")
         if called_method in _JAVA_KEYWORDS:
             continue
         target_type = field_types.get(obj)
+        if not target_type and obj in methods_by_class:
+            target_type = obj
         if not target_type:
             continue
-        # Match exact class or Spring *Impl convention (OrderService -> OrderServiceImpl)
-        candidate_classes = [target_type]
-        if f"{target_type}Impl" in methods_by_class:
-            candidate_classes.append(f"{target_type}Impl")
-        for cls_name in candidate_classes:
+        for cls_name in _candidate_java_impl_classes(target_type, methods_by_class):
             for jm in methods_by_class.get(cls_name, ()):
                 if jm.name == called_method:
                     key = (jm.file, jm.start_line)
@@ -601,6 +715,54 @@ def _resolve_one_hop_java_callees(
     return callees
 
 
+def _resolve_java_callees_multi_hop(
+    root_snippet: str,
+    owner_class: str,
+    owner_method: str,
+    root_field_types: dict[str, str],
+    fields_by_class: dict[str, dict[str, str]],
+    methods_by_class: dict[str, list[JavaMethod]],
+    source_lines_by_file: dict[str, list[str]],
+    *,
+    max_hops: int = 4,
+) -> list[JavaMethod]:
+    """Resolve reachable Java callees via bounded BFS (Controller -> Service -> Helper)."""
+    discovered: list[JavaMethod] = []
+    visited: set[tuple[str, int]] = set()
+    frontier: list[tuple[str, str, str, dict[str, str]]] = [
+        (root_snippet, owner_class, owner_method, root_field_types)
+    ]
+
+    for _hop in range(max_hops):
+        if not frontier:
+            break
+        next_frontier: list[tuple[str, str, str, dict[str, str]]] = []
+        for snippet, cls_name, meth_name, ftypes in frontier:
+            hop_callees = _resolve_one_hop_java_callees(
+                snippet,
+                cls_name,
+                meth_name,
+                ftypes,
+                methods_by_class,
+            )
+            for callee in hop_callees:
+                key = (callee.file, callee.start_line)
+                if key in visited:
+                    continue
+                visited.add(key)
+                discovered.append(callee)
+                callee_lines = source_lines_by_file.get(callee.file, ())
+                if callee_lines:
+                    callee_snippet = "\n".join(callee_lines[callee.start_line - 1 : callee.end_line])
+                    callee_fields = fields_by_class.get(callee.class_name, {})
+                    next_frontier.append(
+                        (callee_snippet, callee.class_name, callee.name, callee_fields)
+                    )
+        frontier = next_frontier
+
+    return discovered
+
+
 class JavaSpringEndpointExtractor:
     """Zero-dependency Spring Boot / Spring MVC endpoint, auth, and ``CALLS`` extractor."""
 
@@ -617,11 +779,16 @@ class JavaSpringEndpointExtractor:
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
         security_rules: list[SecurityMatcherRule] = []
         methods_by_class: dict[str, list[JavaMethod]] = {}
+        fields_by_class: dict[str, dict[str, str]] = {}
+        source_lines_by_file: dict[str, list[str]] = {}
 
         for rel_label, text in source_texts.items():
+            source_lines_by_file[rel_label] = text.splitlines()
             security_rules.extend(extract_security_matcher_rules(text, rel_label))
             for jm in extract_java_methods(text, rel_label):
                 methods_by_class.setdefault(jm.class_name, []).append(jm)
+            for cls_name, ftypes in extract_java_class_fields(text).items():
+                fields_by_class.setdefault(cls_name, {}).update(ftypes)
 
         records: list[_JavaRouteRecord] = []
         for rel_label, text in source_texts.items():
@@ -643,14 +810,16 @@ class JavaSpringEndpointExtractor:
             handler_sinks = _sinks_in_range(route.file, rec.start_line, rec.end_line, sinks)
             seen_sink_ids = {s[0].node_id for s in handler_sinks}
 
-            src_lines = source_texts.get(route.file, "").splitlines()
+            src_lines = source_lines_by_file.get(route.file, [])
             snippet = "\n".join(src_lines[rec.start_line - 1 : rec.end_line])
-            callees = _resolve_one_hop_java_callees(
+            callees = _resolve_java_callees_multi_hop(
                 snippet,
                 rec.class_name,
                 rec.method_name,
                 rec.field_types,
+                fields_by_class,
                 methods_by_class,
+                source_lines_by_file,
             )
             for callee in callees:
                 for sink_tuple in _sinks_in_range(callee.file, callee.start_line, callee.end_line, sinks):
@@ -682,6 +851,11 @@ class JavaSpringEndpointExtractor:
                 "handler_end_line": rec.end_line,
                 "auth_required": route.auth_required,
                 **({"auth_middlewares": list(route.auth_middlewares)} if route.auth_middlewares else {}),
+                **(
+                    {"permission_annotations": list(rec.permission_annotations)}
+                    if rec.permission_annotations
+                    else {}
+                ),
                 **param_attrs,
             }
 

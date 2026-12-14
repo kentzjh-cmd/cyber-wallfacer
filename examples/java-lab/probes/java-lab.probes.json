@@ -158,6 +158,70 @@
         ]
       },
       "description": "The generic download endpoint of RuoYi resolves the requested file name against the download directory. The probe asks for a traversal sequence and matches the content of the shadow password file. It is the WAF control of this lab: the CRS rule set blocks the traversal at the perimeter entry, and the application rejects the same request on its own, so the sink must not be reachable on either leg."
+    },
+    {
+      "probe_id": "ruoyi-test-user-idor",
+      "vuln_type": "IDOR",
+      "entry_point": "/test/user/{userId}",
+      "method": "GET",
+      "params": {
+        "userId": "1"
+      },
+      "auth_profile": "operator-console",
+      "baseline_auth_profile": "admin-console",
+      "blocked_status": [
+        403,
+        406
+      ],
+      "block_markers": [
+        "403 Forbidden"
+      ],
+      "event_id_pattern": "event_id:\\s*([a-f0-9]{8,})",
+      "sink": {
+        "type": "body_regex",
+        "value": "\"username\""
+      },
+      "control": {
+        "method": "GET",
+        "entry_point": "/system/user/profile",
+        "expected_status": [
+          200
+        ],
+        "auth_profile": "operator-console"
+      },
+      "description": "Non-destructive read-only probe for GET /test/user/{userId} in TestController. Any authenticated low-privilege account can read the seeded user record because the handler lacks @PreAuthorize and ownership checks. The baseline reads the same record as the administrator and the benign control fetches the low-privilege user's own profile."
+    },
+    {
+      "probe_id": "ruoyi-test-user-auth-bypass-readonly",
+      "vuln_type": "AUTH_BYPASS",
+      "entry_point": "/test/user/{userId}",
+      "method": "GET",
+      "params": {
+        "userId": "1"
+      },
+      "auth_profile": "operator-console",
+      "baseline_auth_profile": "admin-console",
+      "blocked_status": [
+        403,
+        406
+      ],
+      "block_markers": [
+        "403 Forbidden"
+      ],
+      "event_id_pattern": "event_id:\\s*([a-f0-9]{8,})",
+      "sink": {
+        "type": "body_regex",
+        "value": "\"username\""
+      },
+      "control": {
+        "method": "GET",
+        "entry_point": "/system/user/profile",
+        "expected_status": [
+          200
+        ],
+        "auth_profile": "operator-console"
+      },
+      "description": "Read-only equivalent probe for the destructive DELETE /test/user/{userId} AUTH_BYPASS handler on TestController. Never sends DELETE against the live target; instead verifies missing authorization on the same controller route via non-destructive GET /test/user/{userId} with differential role comparison."
     }
   ]
 }

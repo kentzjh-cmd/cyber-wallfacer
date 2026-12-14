@@ -276,6 +276,88 @@ public class OrderService {
             ]
             self.assertEqual(len(auth_edges), 1)
 
+    def test_java_8_multihop_calls_and_permission_annotations(self) -> None:
+        ctrl_src = """\
+package com.ruoyi.web.controller.system;
+
+@RestController
+@RequestMapping("/system/notice")
+public class SysNoticeController {
+    @Autowired
+    private ISysNoticeService noticeService;
+
+    @PreAuthorize("@ss.hasPermi('system:notice:query')")
+    @GetMapping("/{noticeId}")
+    public AjaxResult getInfo(@PathVariable Long noticeId) {
+        return AjaxResult.success(noticeService.selectNoticeById(noticeId));
+    }
+}
+"""
+        svc_src = """\
+package com.ruoyi.system.service.impl;
+
+@Service
+public class SysNoticeServiceImpl implements ISysNoticeService {
+    @Autowired
+    private NoticeAuditHelper auditHelper;
+
+    public SysNotice selectNoticeById(Long noticeId) {
+        auditHelper.notifyWebhook(noticeId);
+        return null;
+    }
+}
+"""
+        helper_src = """\
+package com.ruoyi.system.service.impl;
+
+@Component
+public class NoticeAuditHelper {
+    public void notifyWebhook(Long noticeId) {
+        HttpUtils.sendGet("http://internal/audit?id=" + noticeId);
+    }
+}
+"""
+        util_src = """\
+package com.ruoyi.common.utils.http;
+
+public class HttpUtils {
+    public static String sendGet(String url) {
+        return new URL(url).openConnection().toString();
+    }
+}
+"""
+        # Sink sits 3 hops deep inside HttpUtils.sendGet (line 5)
+        sink_tuple = _make_sink("sink:java:ssrf:http-utils", "ruoyi/HttpUtils.java", 5)
+        extractor = JavaSpringEndpointExtractor()
+        nodes, edges = extractor.extract(
+            {
+                "ruoyi/SysNoticeController.java": ctrl_src,
+                "ruoyi/SysNoticeServiceImpl.java": svc_src,
+                "ruoyi/NoticeAuditHelper.java": helper_src,
+                "ruoyi/HttpUtils.java": util_src,
+            },
+            [sink_tuple],
+            service="ruoyi-java",
+            project_id="java-lab",
+        )
+        ep_nodes = [n for n in nodes if n.node_type == NodeType.CODE_ENDPOINT]
+        self.assertEqual(len(ep_nodes), 1)
+        ep = ep_nodes[0]
+        self.assertEqual(ep.node_id, "ep:get:/system/notice/{noticeId}")
+        self.assertEqual(ep.attributes["auth_middlewares"], ["@PreAuthorize"])
+        self.assertEqual(
+            ep.attributes["permission_annotations"],
+            ['@PreAuthorize("@ss.hasPermi(\'system:notice:query\')")'],
+        )
+        calls = [
+            e
+            for e in edges
+            if e.relation == RelationType.CALLS
+            and e.source_id == ep.node_id
+            and e.target_id == "sink:java:ssrf:http-utils"
+        ]
+        self.assertEqual(len(calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

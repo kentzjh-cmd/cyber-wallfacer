@@ -368,7 +368,10 @@ def _build_code_patch(
     loc_label = f"{file_loc}:{line}" if line else file_loc
     param = ctx_info["param_name"] or "input"
     framework = ctx_info["framework"]
-    comment_prefix = "//" if framework in ("express", "typescript", "javascript") else "#"
+    handler = ctx_info["handler"]
+    comment_prefix = (
+        "//" if framework in ("express", "typescript", "javascript", "spring_mvc", "java") else "#"
+    )
 
     if vuln_type == VulnType.SQLI.value and framework in ("express", "typescript", "javascript"):
         return (
@@ -399,15 +402,31 @@ def _build_code_patch(
             "// Escape HTML/script context before template interpolation and enforce CSP"
         )
     if vuln_type == VulnType.IDOR.value:
+        handler_suffix = f", handler={handler}" if handler else ""
+        if framework in ("spring_mvc", "java"):
+            return (
+                f"{comment_prefix} {loc_label} (entry={entry_point}{handler_suffix})\n"
+                f"{comment_prefix} Add @PreAuthorize permission / ownership check before returning '{param}':\n"
+                '@PreAuthorize("@ss.hasPermi(\'resource:query\')")\n'
+                f"// Verify currentUser owns '{param}' or holds the required permission before returning data."
+            )
         return (
-            f"{comment_prefix} {loc_label} (entry={entry_point})\n"
+            f"{comment_prefix} {loc_label} (entry={entry_point}{handler_suffix})\n"
             f"{comment_prefix} Enforce object ownership / role authorization before returning or mutating '{param}':\n"
             "if resource.owner_id != current_user.id and not current_user.is_admin:\n"
             "    return Forbidden(403)"
         )
     if vuln_type == VulnType.AUTH_BYPASS.value:
+        handler_suffix = f", handler={handler}" if handler else ""
+        if framework in ("spring_mvc", "java"):
+            return (
+                f"{comment_prefix} {loc_label} (entry={entry_point}{handler_suffix})\n"
+                f"{comment_prefix} Add @PreAuthorize / authentication guard on this controller handler:\n"
+                '@PreAuthorize("isAuthenticated() and @ss.hasPermi(\'resource:manage\')")\n'
+                "// Reject anonymous or unprivileged callers before executing the handler."
+            )
         return (
-            f"{comment_prefix} {loc_label} (entry={entry_point})\n"
+            f"{comment_prefix} {loc_label} (entry={entry_point}{handler_suffix})\n"
             f"{comment_prefix} Enforce authentication middleware on this route and reject anonymous requests:\n"
             "if current_user is None:\n"
             "    return Unauthorized(401)"
@@ -490,6 +509,40 @@ class MinimalCostClosurePlanner:
             )
             by_key.setdefault((opt.action_type, opt.target_stage), opt)
 
+        def _build_access_control_option() -> RemediationOption:
+            code_patch = _build_code_patch(
+                chain=chain,
+                entry_point=entry_point,
+                vuln_type=vuln_type,
+                ctx_info=ctx_info,
+            )
+            target_label = (
+                f"{ctx_info['file']}:{ctx_info['line']}"
+                if ctx_info["file"] and ctx_info["line"]
+                else entry_point
+            )
+            handler_name = str(ctx_info["handler"] or "").strip()
+            framework_name = str(ctx_info["framework"] or "").strip().lower()
+            if framework_name in ("spring_mvc", "java"):
+                subject = f"{handler_name} ({target_label})" if handler_name else target_label
+                title = f"Add @PreAuthorize permission / ownership check on {subject} for {vuln_type}"
+            elif handler_name:
+                title = (
+                    f"Enforce object ownership / authorization check on {handler_name} "
+                    f"({target_label}) for {vuln_type}"
+                )
+            else:
+                title = f"Enforce object ownership / authorization check for {vuln_type} at {target_label}"
+            return RemediationOption(
+                layer=ControlLayer.CODE,
+                title=title,
+                action_type="code_patch",
+                estimated_cost="low",
+                patch_preview=code_patch,
+                target_stage=KillChainStage.INITIAL_ACCESS,
+                time_to_apply="hours",
+            )
+
         for gate in chain.ordered_gates():
             if gate.verdict not in (GateVerdict.BYPASSED, GateVerdict.PARTIAL, GateVerdict.UNKNOWN):
                 continue
@@ -498,29 +551,7 @@ class MinimalCostClosurePlanner:
                 if is_access_control_vuln:
                     # WAF regex signatures cannot distinguish authenticated owner A vs non-owner B.
                     # Emit a code-level authorization patch instead of an ineffective virtual patch.
-                    code_patch = _build_code_patch(
-                        chain=chain,
-                        entry_point=entry_point,
-                        vuln_type=vuln_type,
-                        ctx_info=ctx_info,
-                    )
-                    target_label = (
-                        f"{ctx_info['file']}:{ctx_info['line']}"
-                        if ctx_info["file"] and ctx_info["line"]
-                        else entry_point
-                    )
-                    opt = RemediationOption(
-                        layer=ControlLayer.CODE,
-                        title=(
-                            f"Enforce object ownership / authorization check for {vuln_type} "
-                            f"at {target_label}"
-                        ),
-                        action_type="code_patch",
-                        estimated_cost="low",
-                        patch_preview=code_patch,
-                        target_stage=KillChainStage.INITIAL_ACCESS,
-                        time_to_apply="hours",
-                    )
+                    opt = _build_access_control_option()
                     by_key.setdefault((opt.action_type, opt.target_stage), opt)
                     continue
                 if gate.node_id is not None:
@@ -635,30 +666,29 @@ class MinimalCostClosurePlanner:
                 by_key.setdefault((opt.action_type, opt.target_stage), opt)
 
             elif gate.stage == KillChainStage.INITIAL_ACCESS:
-                code_patch = _build_code_patch(
-                    chain=chain,
-                    entry_point=entry_point,
-                    vuln_type=vuln_type,
-                    ctx_info=ctx_info,
-                )
-                target_label = (
-                    f"{ctx_info['file']}:{ctx_info['line']}"
-                    if ctx_info["file"] and ctx_info["line"]
-                    else entry_point
-                )
-                opt = RemediationOption(
-                    layer=ControlLayer.CODE,
-                    title=(
-                        f"Enforce object ownership / authorization check for {vuln_type} at {target_label}"
-                        if is_access_control_vuln
-                        else f"Patch {vuln_type} sink and validate input at {target_label}"
-                    ),
-                    action_type="code_patch",
-                    estimated_cost="low" if is_access_control_vuln else "medium",
-                    patch_preview=code_patch,
-                    target_stage=KillChainStage.INITIAL_ACCESS,
-                    time_to_apply="hours",
-                )
+                if is_access_control_vuln:
+                    opt = _build_access_control_option()
+                else:
+                    code_patch = _build_code_patch(
+                        chain=chain,
+                        entry_point=entry_point,
+                        vuln_type=vuln_type,
+                        ctx_info=ctx_info,
+                    )
+                    target_label = (
+                        f"{ctx_info['file']}:{ctx_info['line']}"
+                        if ctx_info["file"] and ctx_info["line"]
+                        else entry_point
+                    )
+                    opt = RemediationOption(
+                        layer=ControlLayer.CODE,
+                        title=f"Patch {vuln_type} sink and validate input at {target_label}",
+                        action_type="code_patch",
+                        estimated_cost="medium",
+                        patch_preview=code_patch,
+                        target_stage=KillChainStage.INITIAL_ACCESS,
+                        time_to_apply="hours",
+                    )
                 by_key.setdefault((opt.action_type, opt.target_stage), opt)
 
             elif gate.stage == KillChainStage.PRIVILEGE_ESCALATION:
@@ -694,9 +724,16 @@ class MinimalCostClosurePlanner:
                 )
                 by_key.setdefault((opt.action_type, opt.target_stage), opt)
 
+        if is_access_control_vuln and not any(
+            opt.action_type == "code_patch" for opt in by_key.values()
+        ):
+            opt = _build_access_control_option()
+            by_key.setdefault((opt.action_type, opt.target_stage), opt)
+
         options = sorted(
             by_key.values(),
             key=lambda o: (
+                0 if (is_access_control_vuln and o.action_type == "code_patch") else 1,
                 _COST_ORDER.get(o.estimated_cost, 99),
                 _TIME_ORDER.get(o.time_to_apply, 99),
                 _ACTION_TIEBREAK.get(o.action_type, 99),
