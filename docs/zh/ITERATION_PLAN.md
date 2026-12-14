@@ -1,6 +1,6 @@
 # 下一步迭代规划（Sprint 路线图 — 战略重构版）
 
-> 当前基线：`main` @ `2b1c422`（**v0.5.0** + PR `#73`、`#76`–`#87` 交付的 M11–M13，含 PR `#82`–`#83` 的 live 沙箱 / 推演引擎按需拆分，2026-12-14）。**M1–M13 里程碑已全部交付**：M1–M3-B 在 `v0.3.0`–`v0.4.0`，M4（Agent 入口）与 M5/M6（真实上游靶场闭环 + 运行时 EDR 证据）在 `v0.4.0`，M7（自动化补救闭环）与 M8（Go / Java Spring 提取器）在 `v0.5.0`，M9（真实公网蓝队试点与声明式登录态闭环，见 [docs/MEMOS_CLOUD_PILOT_REPORT.md](MEMOS_CLOUD_PILOT_REPORT.md)）、M10（MCP 引导式接入、IDOR/BOLA 审计、CVE 可达性与运行时验证）与 M11（确定性 APT 逆推核心 + 跨链咽喉点收敛，PR `#73`）面向 `v0.6.0`，M12（双图探索谱系、可复核收据与 `ModelPool` 分级路由，PR `#76`–`#81`）面向 `v0.6.5`，**M13 已交付**（`7/7`，面向 `v0.7.0`：带租约与 0-intent 完成语义的 `AuditIntent`/`WorkerReceipt` 调度器、带 argv 白名单与 nonce 隔离的 Trivy/Semgrep 只读 Worker、内部 `playbooks/` + `test_skill_contract.py`、有界 `select_many` 探针、Coverage Delta 停滞刹车与按需拆分 M13-6/M13-7）。**M14 进行中**（`v0.8.0`：M14-1 首切片——正交 `HOST`/`CLOUD` P2 适用性门控——已落地，后续继续推进 Identity Pivot、局部 `requires_all` 前置条件与 M14-2..M14-4）。M3-B 的 L2 `compose-lite` 项仍为**冻结**状态；Phase 0 继续沿用 Semgrep OSS 开源规则集，并保留 CI Py 3.12 ratchet。当前主线转向 [docs/TASKS.md](TASKS.md) 中跟踪的 **M10 之后防御侧演进路线图（M11–M14，以及 M14 之后候选方向 `M15`）**；沙箱方向另见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)，本文 §4.2 已被其收敛替代。
+> 当前基线：`main` @ `0bdd92d`（**v0.8.0**，PR `#95`–`#102` 交付的 M14-1..M14-4 与 Java Lab 工作，2026-12-14）。**M1–M14 里程碑已全部交付并发布**（M1–M3-B 与 M4–M6 在 `v0.3.0`–`v0.4.0`，M7–M8 在 `v0.5.0`，M9–M13 在 `v0.7.0`，M14 在 `v0.8.0`：M14-1 正交 `HOST`/`CLOUD` P2 适用性门控、基于 `CAN_ASSUME_ROLE` 的 Identity Pivot 切换与局部 Gate/Edge 级 `requires_all` AND 前置条件；M14-2 K8s RBAC/NetworkPolicy、AWS IAM 与 CI Runner 离线快照采集器 + `examples/k8s-iam-ci-lab/`；M14-3 MCP 暴露 Assume Breach、Choke Point、增量恢复与覆盖率；M14-4 轻量 SVG/Mermaid 工作台视图）。M3-B 的 L2 `compose-lite` 项仍为**冻结**状态；Phase 0 继续沿用 Semgrep OSS 开源规则集，并保留 CI Py 3.12 ratchet。当前主线转向 [docs/TASKS.md](TASKS.md) 中跟踪的 **M10 之后防御侧演进路线图（M11–M14，以及 M14 之后候选方向 `M15`）**；沙箱方向另见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)，本文 §4.2 已被其收敛替代。
 > 上游依据：[docs/RETROSPECTIVE.md](RETROSPECTIVE.md)（阶段复盘）及靶场成本 / Neo4j ROI / 量化评测 / 上下文对齐四项战略评估
 > 真源分工：本文档为路线图与架构取舍真源；日常实时进度与任务状态看板见 [docs/TASKS.md](TASKS.md)（对齐 GitHub Issue `#8`–`#11`）。
 
@@ -51,7 +51,7 @@
 | 量化评测 (`wallfacer-core-eval-v1`) | 未建（依赖重型单靶烟测） | **20/20 (100.0%)**；Recall `1.0000` / FPR `0.0000` / Gate `19/19` / `probes_sent=8` / `waf_triggered=5 (62.5%)` / `wasted_probes=0` / `unexecuted_probes=1` | `make eval` |
 | **radon 圈复杂度** | 785 blocks，平均 CC 6.36；`align` CC 191 / `run` CC 78 | **`align` CC 4 / `run` CC 4**（两处热点 rank F 清零，模块/会话均 `< 25`） | `radon cc src/wallfacer -s` |
 
-> 本表是一份**冻结的 Sprint 1 → Sprint 2 收敛记录**：两列都是各自具名 commit 上的实测值。**当前**基线是文首声明的那个（`main` @ `a9c3767`，v0.5.0）；§1.3 是那一收敛点冻结的复杂度排名，**当前**实测登记册见 [docs/TECHDEBT.md](TECHDEBT.md)。
+> 本表是一份**冻结的 Sprint 1 → Sprint 2 收敛记录**：两列都是各自具名 commit 上的实测值。**当前**基线是文首声明的那个（`main` @ `a47f505`，`v0.7.0`）；§1.3 是那一收敛点冻结的复杂度排名，**当前**实测登记册见 [docs/TECHDEBT.md](TECHDEBT.md)。
 
 ### 1.2 结构成本与断层实测表
 
@@ -230,7 +230,7 @@ sandbox-net (internal)
 | **M11 确定性 APT 逆推核心与全局咽喉点收敛** | S11 | — | `v0.6.0` | `✅ 5/5 (100%)` | `PrimitiveType` + 控制面适用性矩阵（严禁基于盲区控制面执行 P1 早剪枝）、正交 `detection_coverage`、`deduce_from_crown_jewels()` + `Assume Breach`、跨链贪心 Choke Point 排序，以及 `benchmarks/eval/` 0-Token 回归用例 |
 | **M12 双图探索谱系、可复核证据收据与 ModelPool 路由** | S12 | — | `v0.6.5` | `✅ 7/7 (100%)` | 纯 stdlib `ExplorationGraph`（追加写 `exploration.jsonl` + `TRACE_REF` + `audit_anchors`，Neo4j 保持冻结）、指纹失效 `--resume-run`、`CodeAuditAgent` ↔ `ConfigReconAgent` 线索回流与 `agent_engine.py` 预算透传、`TerminationReason`、`HttpReceipt` + 逐字引用校验（保留 `raw_ref`），以及 `ModelPool` 路由（优先级列表、429/500/超时自动冷却切换、Planner/Worker 分级路由） |
 | **M13 意图驱动闭环、只读防御 Worker、技能契约与刹车** | S13 | [#84](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/84) | `v0.7.0` | `✅ 7/7 (100%)` | `AuditIntent` / `WorkerReceipt` + 意图租约与 0-intent 完成语义、首批 Trivy/Semgrep 只读 Worker（argv 前缀白名单 + nonce 隔离，排除红队进攻性二进制工具）、内部 `playbooks/` + 机器可校验技能契约（`test_skill_contract.py`）、有界 `select_many` 非破坏性探针、Coverage Delta 停滞刹车，以及实弹沙箱与逆推引擎的按需拆解 |
-| **M14 高级 APT 平面、MCP 扩充与轻量可视化** | S14 | — | `v0.8.0` | `🔜 1/4 (25%)` | M14-1 已交付（正交 `HOST`/`CLOUD` P2 适用性 + Identity Pivot + 局部 Gate/Edge 级 `requires_all` AND 前置条件）；剩余：ControlPlane/CI 与 K8s RBAC/NetworkPolicy/IAM 离线快照夹具、MCP 暴露 Assume Breach / Choke Point / 增量恢复，以及 `web/` 轻量 SVG/Mermaid 覆盖率与谱系面板 |
+| **M14 高级 APT 平面、MCP 扩充与轻量可视化** | S14 | — | `v0.8.0` | `🔜 2/4 (50%)` | M14-1（PR `#95`）与 M14-2（PR `#96`）已交付（正交 `HOST`/`CLOUD` P2 适用性 + Identity Pivot + 局部 Gate/Edge 级 `requires_all` AND 前置条件 + K8s RBAC/NetworkPolicy/AWS IAM/CI Runner 离线快照采集器与 `examples/k8s-iam-ci-lab/`）；剩余：MCP 暴露 Assume Breach / Choke Point / 增量恢复（`M14-3`），以及 `web/` 轻量 SVG/Mermaid 覆盖率与谱系面板（`M14-4`） |
 
 ---
 
@@ -283,7 +283,7 @@ sandbox-net (internal)
 
 ---
 
-## 10. 当前可执行队列（v0.5.0 之后）
+## 10. 当前可执行队列（v0.7.0 之后）
 
 1. **`S3-1` + `S3-2`（`✅ Done`）**：已修复 `collaborate()` 配置根断层并落地纯 stdlib 确定性 `VerificationContextCompiler`（PR `#28`）；
 2. **`S3-3` + `S3-4`（`✅ Done`）**：已在 `ThreatStrategistAgent` 注入脱敏后的 `VerificationContext`，并在 `dispatch_verification_task` 落地确定性 Pre-flight 约束校验与 `preflight_rejections` 遥测；
@@ -294,8 +294,8 @@ sandbox-net (internal)
 7. **M5 + M6（`✅ Done`）**：真实上游 SearXNG 闭环与运行时 EDR 证据归属已归档于 [docs/SEARXNG_LAB_REPORT.md](SEARXNG_LAB_REPORT.md)；
 8. **M7 + M8（`✅ Done`，`v0.5.0`）**：MCP 补救简报与良性对照护栏、Go / Java Spring 静态提取器已落地；
 9. **M9（`✅ Done`，`v0.6.0`）**：真实公网蓝队试点（`usememos/memos v0.18.2` + 公网 HTTPS OWASP CRS + 远端 Wazuh + 声明式登录态闭环）已归档于 [docs/MEMOS_CLOUD_PILOT_REPORT.md](MEMOS_CLOUD_PILOT_REPORT.md)（PR `#63`–`#66`）；
-10. **M10（`✅ Done`，未发版，面向 `v0.6.0`）**：MCP 引导式接入、IDOR/BOLA 与鉴权绕过审计、CVE 可达性与 CVE 动态运行时验证已合入（PR `#68`–`#71`）；
-11. **M11（`✅ Done`，面向 `v0.6.0`）**：确定性 APT 逆推核心（`PrimitiveType` 控制面适用性矩阵、正交 `detection_coverage`、`deduce_from_crown_jewels()` / `Assume Breach`）、跨链贪心 Choke Point 收敛，以及 0-Token 回归用例（`benchmarks/eval/apt_m11_cases.json`）；
-12. **M12–M13（`✅ Done`，`v0.6.5` ~ `v0.7.0`）与 M14（`📋 Planned`，`v0.8.0`）**：双图 `ExplorationGraph`（`exploration.jsonl`）+ `TerminationReason` + `HttpReceipt` 逐字校验 + `ModelPool` 分级路由/冷却（`M12`）、带租约的 `AuditIntent` 闭环 + Trivy/Semgrep Worker（nonce 隔离、不引入红队二进制工具）+ 内部剧本与 `test_skill_contract.py` + 有界 `select_many` 探针 + Coverage Delta 刹车（`M13`），以及正交 P2 适用性（`HOST`/`CLOUD`）+ Identity Pivot / 局部 AND 条件 + 新平面快照 + MCP 与轻量工作台面板（`M14`），并按 [docs/TECHDEBT.md](TECHDEBT.md) 规则对触碰到的复杂度热点按需拆分。M14 之后候选方向（`M15`）：基于有状态多步沙箱探针的应用层多漏洞级联，以及受证据门控的代码侧业务逻辑漏洞动态发现。
+10. **M10（`✅ Done`，已随 `v0.7.0` 发布）**：MCP 引导式接入、IDOR/BOLA 与鉴权绕过审计、CVE 可达性与 CVE 动态运行时验证已合入（PR `#68`–`#71`）；
+11. **M11（`✅ Done`，已随 `v0.7.0` 发布）**：确定性 APT 逆推核心（`PrimitiveType` 控制面适用性矩阵、正交 `detection_coverage`、`deduce_from_crown_jewels()` / `Assume Breach`）、跨链贪心 Choke Point 收敛，以及 0-Token 回归用例（`benchmarks/eval/apt_m11_cases.json`）；
+12. **M12–M13（`✅ Done`，已随 `v0.7.0` 发布）与 M14（`🔜 In Progress 2/4`，`v0.8.0`）**：双图 `ExplorationGraph`（`exploration.jsonl`）+ `TerminationReason` + `HttpReceipt` 逐字校验 + `ModelPool` 分级路由/冷却（`M12`）、带租约的 `AuditIntent` 闭环 + Trivy/Semgrep Worker（nonce 隔离、不引入红队二进制工具）+ 内部剧本与 `test_skill_contract.py` + 有界 `select_many` 探针 + Coverage Delta 刹车（`M13`），以及正交 P2 适用性（`HOST`/`CLOUD`）+ Identity Pivot / 局部 AND 条件（`M14-1` ✅）+ K8s RBAC/NetworkPolicy/AWS IAM/CI Runner 快照采集器与夹具（`M14-2` ✅）+ 剩余 MCP（`M14-3`）与轻量工作台面板（`M14-4`），并按 [docs/TECHDEBT.md](TECHDEBT.md) 规则对触碰到的复杂度热点按需拆分。M14 之后候选方向（`M15`）：基于有状态多步沙箱探针的应用层多漏洞级联，以及受证据门控的代码侧业务逻辑漏洞动态发现。
 
 > 完整实时状态与逐项依赖追踪请随时查看 [docs/TASKS.md](TASKS.md)。

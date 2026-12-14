@@ -187,21 +187,12 @@ PYTHONPATH=src python3 -m wallfacer.cli lab down   --workspace <project>
 
 ## 版本状态、开发与文档
 
-### `v0.5.0` 核心亮点
+### `v0.8.0` 核心亮点
 
-* **自动化修复闭环（M7）**：MCP `wallfacer_get_remediation_brief`、正常流量回归守卫（拦截“修坏业务”的补丁）以及 PR 级 `pr_proof_block` 证明块。
-* **多语言静态提取器（M8）**：在 Python 与 TypeScript/Express 基础上，新增零依赖 **Go**（`net/http`、Gin、Echo、Chi）与 **Java Spring** 路由/鉴权/调用图提取。
-* **AI Agent 原生入口（M4）**：零依赖 `wallfacer mcp`、`wallfacer gaps --json`、`wallfacer discover --dry-run` 与 `skills/wallfacer/SKILL.md`。
-* **真实项目与运行时 EDR 实证（M5 & M6）**：SearXNG 真实 SSRF 闭环与 Wazuh 工作负载级运行时告警归因。
-
-### `main` 上尚未发版的内容（面向 `v0.6.0`）
-
-* **真实公网试点与登录态闭环（M9）**：声明式 HTTP 登录（`AuthSessionProvider`）、`verify_tls`、跨文件 Go 路由组。
-* **MCP 引导式接入（M10）**：`wallfacer_init_workspace` / `wallfacer_configure_source` / `wallfacer_check_readiness` 与可选 `disabled_layers`，实现零配置冷启动。
-* **访问控制审计（M10）**：多角色 IDOR/BOLA 与鉴权绕过检测，配合差分实时探针与代码优先闭环。
-* **CVE 验证（M10）**：系统/组件 CVE 可达性与前置条件检查、升级闭环，以及在已声明沙箱容器内的非破坏性 P1–P3 动态运行时验证（`wallfacer_verify_cve_runtime`）。
-* **确定性 APT 逆推核心（M11）**：`PrimitiveType` 控制面适用性矩阵（应用层漏洞不再因 EDR 盲区被误早剪枝）、正交 `detection_coverage`（`alerting` / `silent`）、`deduce_from_crown_jewels()` + `Assume Breach` 逆向遍历、跨链贪心 **Choke Point** 排序，以及 0-Token APT 回归用例集。
-* **双图探索谱系与 `ModelPool`（M12，7/7）**：纯 stdlib `ExplorationGraph`（`exploration.jsonl` + `TRACE_REF` + `audit_anchors`）按 run 追加写落盘、指纹失效的 `--resume-run`、代码审计与配置侦察 Agent 之间的 `Hint` 接力回流、基于 `TRACE_REF` 的 `search_worker_traces` / `get_worker_trace`、程序化 `TerminationReason`（`completed` / `truncated_budget` / `truncated_wall_clock` / `error`）、内容寻址 `HttpReceipt` 与确定性逐字引用校验、`chains.json` 保留 `raw_ref`、解除钳制的 `agent_engine.py` 协同预算，以及多供应商 `ModelPool`：优先级列表、429/500/超时自动故障转移并按 Provider 冷却、按角色分级路由（Planner 走强推理档，检索/提取 Worker 走低成本或本地档）。
+* **高级 APT 平面与离线快照夹具（M14-1 & M14-2）**：为 `HOST`/`CLOUD` P2 控制点扩展 `_GATE_APPLICABILITY_MATRIX`，新增 `RelationType.CAN_ASSUME_ROLE` 与 `gate-p2-identity-pivot`，支持局部 `SecurityEdge.requires_all` / `ControlGate.requires_all` AND 前置条件，并新增 K8s RBAC/NetworkPolicy/工作负载、原生 AWS IAM `Roles` JSON 与 CI Runner 快照采集器及零密钥离线夹具 [examples/k8s-iam-ci-lab/](../../examples/k8s-iam-ci-lab)。
+* **MCP 暴露 Assume Breach、咽喉点与增量恢复（M14-3）**：扩展 `wallfacer_run_pipeline`、`wallfacer_verify_gate`、`wallfacer_get_remediation_brief` 与 `wallfacer_close_chain`，支持 `assume_breach_node_id`、`include_crown_jewels`、`save_run`/`resume_run_id`、Choke Point 排序与资产覆盖率统计，并新增专用 `wallfacer_plan_choke_points` 与 `wallfacer_get_coverage` MCP 工具。
+* **轻量 Web 覆盖率、探索谱系与咽喉点面板（M14-4）**：新增只读 `/api/workspaces/<id>/coverage`、`/lineage`、`/runs/<run_id>/lineage` 与 `/choke-points` 接口，在本地回环工作台以纯 DOM/SVG 与脱敏 Mermaid `flowchart LR` 渲染。
+* **Java / Spring Boot 靶场与后续改进（`JAVA-1`–`JAVA-8`）**：[examples/java-lab/](../../examples/java-lab)（`RuoYi-Vue v3.9.3`）、`code_java.py` 有界多跳 BFS 调用解析与权限注解保留、`IDOR`/`AUTH_BYPASS` 代码优先修复排序与非破坏性只读探针。
 
 ### 路线图：M11–M14（`v0.6.0` → `v0.8.0`）
 
@@ -209,20 +200,18 @@ PYTHONPATH=src python3 -m wallfacer.cli lab down   --workspace <project>
 | --- | --- | --- | --- | --- |
 | **M11** | `v0.6.0` | ✅ 已完成 (5/5) | 确定性 APT 逆推与咽喉点收敛 | 控制面适用性矩阵、正交 `detection_coverage`、Crown Jewel 逆向遍历 + `Assume Breach`、跨链贪心 Choke Point 排序、0-Token APT 回归用例 |
 | **M12** | `v0.6.5` | ✅ 已完成 (7/7) | 双图谱系、可复核收据与 `ModelPool` | 纯 stdlib `ExplorationGraph`（`exploration.jsonl` + `TRACE_REF`）、指纹失效 `--resume-run`、线索接力、`ModelPool` 优先级列表、冷却与分级路由 |
-| **M13** | `v0.7.0` | 🔜 进行中 (3/7) | 意图驱动闭环与只读 Worker | `AuditIntent` / `WorkerReceipt` + 租约 + 0-intent 完成、Trivy 与 Semgrep Worker（argv 白名单 + nonce 隔离，进攻性二进制工具排除在外）、内部剧本 + 机器可校验技能契约、有界 `select_many` 探针、Coverage Delta 停滞刹车 |
-| **M14** | `v0.8.0` | 📋 已排期 (0/4) | 高级 APT 平面、MCP 暴露与工作台视图 | Identity Pivot + 局部 `requires_all` 前置条件、CI / K8s RBAC / NetworkPolicy / IAM 快照夹具、MCP 暴露（`Assume Breach` / Choke Point / 增量恢复）、SVG-Mermaid 覆盖率与谱系面板 |
+| **M13** | `v0.7.0` | ✅ 已完成 (7/7) | 意图驱动闭环与只读 Worker | `AuditIntent` / `WorkerReceipt` + 租约 + 0-intent 完成、Trivy 与 Semgrep Worker（argv 白名单 + nonce 隔离，进攻性二进制工具排除在外）、内部剧本 + 机器可校验技能契约、有界 `select_many` 探针、Coverage Delta 停滞刹车 |
+| **M14** | `v0.8.0` | ✅ 已完成 (4/4) | 高级 APT 平面、MCP 暴露与工作台视图 | Identity Pivot + 局部 `requires_all` 前置条件（`M14-1`）、CI / K8s RBAC / NetworkPolicy / IAM 快照采集器与夹具（`M14-2`）、MCP 暴露（`Assume Breach` / Choke Point / 增量恢复，`M14-3`）、SVG-Mermaid 覆盖率与谱系面板（`M14-4`） |
 
-任务级状态、依赖与验收标准见 [docs/TASKS.md](TASKS.md)（§4.8 M11 · §4.9 M12 · §4.10 M13 · §4.11 M14）；M13 的执行顺序、逐项闸门与 M13-1 首批切片见 §4.10.1；M11–M14 的战略取舍与不可妥协护栏见 [docs/ITERATION_PLAN.md](ITERATION_PLAN.md) §9。
+任务级状态、依赖与验收标准见 [docs/TASKS.md](TASKS.md)（§4.8 M11 · §4.9 M12 · §4.10 M13 · §4.11 M14）；M11–M14 的战略取舍与不可妥协护栏见 [docs/ITERATION_PLAN.md](ITERATION_PLAN.md) §9。
 
 ### 下一步规划
 
-* **M12（`v0.6.5`）已交付**：纯 stdlib `ExplorationGraph`（追加写 `exploration.jsonl` + `TRACE_REF` + `audit_anchors`，Neo4j 保持冻结）、指纹失效 `--resume-run`、`CodeAuditAgent` ↔ `ConfigReconAgent` 线索接力，以及 `ModelPool` 多供应商故障转移 + 冷却 + 分级路由均已落地。
-* **M13（`v0.7.0`）**：以 `AuditIntent` / `WorkerReceipt` 闭环（意图租约 + 0-intent 完成）替代僵化的 Stage 1→2→3 瀑布流，落地首批仅支持只读模式的 Trivy 与 Semgrep Worker（argv 白名单 + nonce 隔离，`nmap`/`ffuf`/`sqlmap`/`nuclei` 等进攻性二进制工具明确排除在外），将剧本与技能绑定到领域模型并由机器校验契约，最后加入 Coverage Delta 停滞刹车。意图驱动内核（M13-1）与两项按需拆分（M13-6 / M13-7）已交付；剩余未完成任务的执行顺序记录在 [docs/TASKS.md](TASKS.md) §4.10.1。
-* **M14（`v0.8.0`）**：Identity Pivot 与局部 `requires_all` 前置条件、ControlPlane/CI 与 K8s RBAC/NetworkPolicy/IAM 快照夹具、通过 MCP 暴露 Assume Breach / Choke Point / 增量恢复，并在本地回环工作台补充轻量覆盖率与谱系面板。
-* **按需偿还**：按 [docs/TECHDEBT.md](TECHDEBT.md) 规则拆分被触碰模块登记的复杂度热点（如 `sandbox/live.py`、`web/server.py`、`agentcore/config_tools.py`），并扩展 MCP 编排能力（靶场生命周期控制、细粒度图谱与历史查询、受控自定义探针重放）。
+* **M11–M14（`v0.7.0`–`v0.8.0`）已全部交付**：后 M14 候选方向（`M15`）聚焦多漏洞应用级串联、有状态多步沙箱探针与证据门控的业务逻辑缺陷动态发现。
+* **按需偿还**：按 [docs/TECHDEBT.md](TECHDEBT.md) 规则拆分被触碰模块登记的复杂度热点（如 `cli/mcp_server.py`、`collectors/cloud.py`、`web/server.py`、`agentcore/config_tools.py`），并扩展 MCP 编排能力（靶场生命周期控制、细粒度图谱与历史查询、受控自定义探针重放）。
 
 <details>
-<summary>已完成里程碑历史（M1–M11）</summary>
+<summary>已完成里程碑历史（M1–M14）</summary>
 
 | 里程碑 | 版本 | 状态 | 核心交付 |
 | --- | --- | --- | --- |
@@ -234,9 +223,12 @@ PYTHONPATH=src python3 -m wallfacer.cli lab down   --workspace <project>
 | **M6** 运行时 EDR 证据闭环 | `v0.4.0` | 已完成 | 运行时告警归因，将 EDR 判定从静态快照升级为动态实证 |
 | **M7** 自动化修复闭环 | `v0.5.0` | 已完成 | `wallfacer_get_remediation_brief`、正常流量回归守卫、`pr_proof_block` |
 | **M8** Go 与 Java Spring 提取器 | `v0.5.0` | 已完成 | 零依赖 Go（`net/http`/Gin/Echo/Chi）与 Java Spring 路由/鉴权/CALLS 提取 |
-| **M9** 真实公网试点与登录态闭环 | `v0.6.0`（未发版） | 已完成 | `AuthSessionProvider`、`verify_tls`、Memos `v0.18.2` 公网试点（[报告](MEMOS_CLOUD_PILOT_REPORT.md)） |
-| **M10** 接入、IDOR 审计与 CVE 验证 | `v0.6.0`（未发版） | 已完成 | MCP 引导式接入、IDOR/BOLA 与鉴权绕过审计、CVE 可达性 + 运行时验证 |
-| **M11** 确定性 APT 逆推与咽喉点收敛 | `v0.6.0`（未发版） | 已完成 | `PrimitiveType` 控制面适用性矩阵、正交 `detection_coverage`、`deduce_from_crown_jewels()` / `Assume Breach`、跨链 Choke Point 排序、0-Token APT 回归用例 |
+| **M9** 真实公网试点与登录态闭环 | `v0.7.0` | 已完成 | `AuthSessionProvider`、`verify_tls`、Memos `v0.18.2` 公网试点（[报告](MEMOS_CLOUD_PILOT_REPORT.md)） |
+| **M10** 接入、IDOR 审计与 CVE 验证 | `v0.7.0` | 已完成 | MCP 引导式接入、IDOR/BOLA 与鉴权绕过审计、CVE 可达性 + 运行时验证 |
+| **M11** 确定性 APT 逆推与咽喉点收敛 | `v0.7.0` | 已完成 | `PrimitiveType` 控制面适用性矩阵、正交 `detection_coverage`、`deduce_from_crown_jewels()` / `Assume Breach`、跨链 Choke Point 排序、0-Token APT 回归用例 |
+| **M12** 双图谱系、可复核收据与 `ModelPool` | `v0.7.0` | 已完成 | 纯 stdlib `ExplorationGraph`（`exploration.jsonl` + `TRACE_REF`）、指纹失效 `--resume-run`、线索接力、`TerminationReason`、`HttpReceipt` 逐字校验、`ModelPool` 故障转移与分级路由 |
+| **M13** 意图驱动闭环、防御 Worker 与停滞刹车 | `v0.7.0` | 已完成 | `AuditIntent`/`WorkerReceipt` + 租约、只读 Trivy 与 Semgrep Worker（argv 白名单 + nonce 隔离）、内部 `playbooks/` + 技能契约、有界 `select_many` 探针、Coverage Delta 停滞刹车 |
+| **M14** 高级 APT 平面、MCP 暴露与工作台视图 | `v0.8.0` | 已完成 | 正交 P2 适用性 + Identity Pivot + `requires_all`、K8s/AWS IAM/CI 采集器与夹具、MCP Assume Breach / Choke Point / 增量恢复、轻量 SVG/Mermaid 覆盖率与谱系面板 |
 
 </details>
 

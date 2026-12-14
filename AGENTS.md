@@ -66,23 +66,25 @@ When designing, implementing, or running agents in this repository:
 │   ├── INPUT_SPEC.md               # Agent/LLM-ready Phase 1 manifest, 5-layer schemas, & join keys
 │   ├── TABLETOP_SIMULATION.md      # Logic tabletop scenarios & feasibility verification
 │   ├── TENCENT_RANGE_REGRESSION_REPORT.md # Tencent Cloud range regression report & fixed defects
-│   ├── ITERATION_PLAN.md           # Authoritative Sprint M1-M4 roadmap & freeze boundaries
+│   ├── ITERATION_PLAN.md           # Authoritative Sprint M1-M14 roadmap & freeze boundaries
 │   ├── TASKS.md                    # Live milestone & sprint execution task board
 │   ├── BENCHMARK.md                # Quantitative regression benchmark report & commands
 │   ├── SANDBOX_PLAN.md             # Sandbox tier ladder, coverage matrix & claim strength
 │   ├── RETROSPECTIVE.md            # Stage retrospective & strategic evaluations
 │   ├── LAB_ENV_REPRODUCTION.md     # Live-lab environment reproduction guide
-│   ├── SEARXNG_LAB_REPORT.md        # Real-upstream-project lab closure verification report
-│   ├── JAVA_LAB_REPORT.md           # Java / Spring Boot range lab report, remediation drill & closure proof
-│   ├── MEMOS_CLOUD_PILOT_REPORT.md  # Real cloud blue-team pilot & login-state closure report
+│   ├── SEARXNG_LAB_REPORT.md       # Real-upstream-project lab closure verification report
+│   ├── JAVA_LAB_REPORT.md          # Java / Spring Boot range lab report, remediation drill & closure proof
+│   ├── AGY_RANGE_E2E_REPORT.md # Antigravity (`agy`) MCP/skill integration, live range E2E & ablation report
+│   ├── MEMOS_CLOUD_PILOT_REPORT.md # Real cloud blue-team pilot & login-state closure report
 │   ├── E2E_LIVE_LLM_VALIDATION.md  # End-to-end live-LLM validation log
-│   ├── TECHDEBT.md                # Measured technical-debt register & repayment rules
-│   └── zh/                         # Frozen archive of the original Chinese documents
+│   ├── TECHDEBT.md                 # Measured technical-debt register & repayment rules
+│   └── zh/                         # Parallel Chinese mirror of the documentation set
 ├── examples/
 │   ├── orders-benchmark/           # Built-in 5-layer zero-secret benchmark workspace
 │   ├── juice-shop-lab/             # Live target workspace (KVM Juice Shop + SafeLine CE + Wazuh)
 │   ├── searxng-lab/                # Real upstream SearXNG target workspace (five-layer closure)
-│   └── java-lab/                   # Real upstream RuoYi-Vue (Spring Boot) target workspace on a Tencent Cloud range node
+│   ├── java-lab/                   # Real upstream RuoYi-Vue (Spring Boot) target workspace on a Tencent Cloud range node
+│   └── k8s-iam-ci-lab/             # Zero-secret offline K8s RBAC/NetworkPolicy, AWS IAM & CI runner fixture (M14-2)
 ├── templates/                      # Shared verification environment templates (repository library)
 │   ├── juice-shop-node.yaml        # Full-stack KVM target + SafeLine CE + Wazuh + Neo4j
 │   └── juice-shop-container.yaml   # Full-stack container target + SafeLine CE + Wazuh + Neo4j
@@ -124,17 +126,19 @@ When designing, implementing, or running agents in this repository:
 │   ├── graph/                      # GraphStore protocol, Neo4j adapter, InMemory SecurityGraph, & alignment
 │   │   ├── aligner.py              # Deterministic cross-layer entity resolution & unaligned-node detection
 │   │   ├── attributes.py           # Layer-aware attribute ownership & node-level evidence merge policy
+│   │   ├── exploration.py          # Pure-stdlib ExplorationGraph lineage (`exploration.jsonl` + `TRACE_REF`)
 │   │   ├── neo4j_store.py          # Neo4j GraphStore adapter with parameterized Cypher & lazy driver loading
 │   │   ├── config_recon.py         # Multi-turn autonomous configuration reconnaissance
 │   │   └── llm_aligner.py          # LLM-assisted alignment with confidence gating & manual override
 │   ├── agentcore/                  # ARTEX-inspired lightweight kernel (Redactor, budget, evidence guardrails)
 │   │   ├── harness.py              # Auditable tool-calling harness with redaction & budget enforcement
-│   │   ├── llm.py                  # Zero-dependency OpenAI-compatible HTTP client & scripted mock
+│   │   ├── llm.py                  # Zero-dependency OpenAI-compatible HTTP client, ModelPool & scripted mock
 │   │   ├── tools.py                # Controlled Wallbreaker & CodeAudit tool composition
 │   │   ├── code_tools.py           # Confined workspace file helpers & read-only code navigation
 │   │   ├── code_write_tools.py     # Graph-mutating code audit tools (record_code_finding, review_ast_finding)
 │   │   ├── config_tools.py         # Controlled configuration reconnaissance & alignment tools
 │   │   ├── confinement.py          # Workspace path confinement, secret-file filtering, evidence-ref verification
+│   │   ├── exploration_tools.py    # ExplorationGraph worker-trace lookup tools (`search_worker_traces`, `get_worker_trace`)
 │   │   ├── graph_tools.py          # Graph query, WAF inspection, and sandbox replay/verdict tools
 │   │   └── strategist_tools.py     # Controlled blackboard tools exposed to ThreatStrategistAgent
 │   ├── deduction/                  # Wallbreaker P1->P2->P3 Cyber Kill Chain reverse-deduction engine
@@ -166,6 +170,7 @@ When designing, implementing, or running agents in this repository:
 │   │   ├── payload.py              # Probe payload provenance helpers shared by the sandbox adapters
 │   │   ├── probe_profile.py        # Live probe profile contracts, URL/secret validation, sink predicates
 │   │   ├── probe_synthesis.py      # Controlled, non-destructive live probe synthesis & payload guardrails
+│   │   ├── receipt.py              # Content-addressed HTTP receipts & deterministic verbatim quote verification
 │   │   ├── auth_session.py         # Declarative HTTP login, session refresh & multi-role `auth_profiles` for live verification
 │   │   ├── runtime_cve.py          # Non-destructive dynamic P1-P3 CVE runtime verifier (`DockerExecRunner`, `CveRuntimeVerifier`)
 │   │   ├── waf_criteria.py         # Pluggable WAF backend block & rule-ID extraction criteria
@@ -217,11 +222,12 @@ When designing, implementing, or running agents in this repository:
 │   └── web/                        # Localhost (127.0.0.1) Project Workspace workbench API & UI
 │       ├── server.py               # stdlib http.server workbench bound strictly to loopback
 │       └── dashboard.py            # Zero-dependency read-only progress & attack-chain visualization
-├── scripts/                         # Developer tooling (eval runners, corpus materialisers)
+├── scripts/                         # Developer tooling (eval runners, corpus materialisers, doc mirror tooling)
 │   ├── run_eval.py                 # Chain-level quantitative regression runner (wallfacer-core-eval-v1)
 │   ├── eval_phase0.py              # Phase 0 static-audit evaluator (phase0-sast-v2-semgrep)
 │   ├── fetch_owasp_benchmark.py    # Materialise the pinned OWASP Benchmark corpus (no vendored source)
-│   └── make-trivy-fixture.py       # Build the shared Trivy baseline fixture used by both labs
+│   ├── make-trivy-fixture.py       # Build the shared Trivy baseline fixture used by both labs
+│   └── mirror_links.py             # Rewrite and check relative links in `docs/zh/` mirrors
 ├── benchmarks/
 │   ├── eval/                       # Chain-level suite + baseline (wallfacer-core-eval-v1)
 │   └── phase0/                     # Phase 0 baseline on OWASP Benchmark (phase0-sast-v2-semgrep)
@@ -266,7 +272,7 @@ Translation discipline for the Chinese set:
 | [docs/PRD.md](docs/PRD.md) | Product requirements, workspace UX, & milestones | [docs/zh/PRD.md](docs/zh/PRD.md) |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design, Neo4j schema, & Kill Chain reverse flow | [docs/zh/ARCHITECTURE.md](docs/zh/ARCHITECTURE.md) |
 | [docs/INPUT_SPEC.md](docs/INPUT_SPEC.md) | Agent/LLM-ready Phase 1 manifest, 5-layer schemas, & join keys | [docs/zh/INPUT_SPEC.md](docs/zh/INPUT_SPEC.md) |
-| [docs/ITERATION_PLAN.md](docs/ITERATION_PLAN.md) | Authoritative Sprint M1-M8 roadmap & freeze boundaries | [docs/zh/ITERATION_PLAN.md](docs/zh/ITERATION_PLAN.md) |
+| [docs/ITERATION_PLAN.md](docs/ITERATION_PLAN.md) | Authoritative Sprint M1-M14 roadmap & freeze boundaries | [docs/zh/ITERATION_PLAN.md](docs/zh/ITERATION_PLAN.md) |
 | [docs/TASKS.md](docs/TASKS.md) | Live milestone & sprint execution task board | [docs/zh/TASKS.md](docs/zh/TASKS.md) |
 | [docs/BENCHMARK.md](docs/BENCHMARK.md) | Quantitative regression benchmark report & commands | [docs/zh/BENCHMARK.md](docs/zh/BENCHMARK.md) |
 | [docs/SANDBOX_PLAN.md](docs/SANDBOX_PLAN.md) | Sandbox tier ladder, coverage matrix & claim strength | [docs/zh/SANDBOX_PLAN.md](docs/zh/SANDBOX_PLAN.md) |
