@@ -10,7 +10,9 @@ from wallfacer.deduction.cve_verifier import deduce_cve_chains
 from wallfacer.deduction.engine_gates import (
     build_lateral_gate,
     clone_gate,
+    evaluate_edge_preconditions,
     evaluate_edr_gate,
+    evaluate_identity_pivot_gates,
     evaluate_non_sink_p2_gates,
     evaluate_p2_gates,
 )
@@ -18,6 +20,7 @@ from wallfacer.deduction.engine_impact import assess_impact, collect_blast_radiu
 from wallfacer.deduction.engine_p3 import evaluate_p3_gates
 from wallfacer.deduction.engine_paths import (
     collect_path_control_nodes,
+    collect_path_edges,
     dedupe_nodes,
     find_forward_paths,
     resolve_nodes,
@@ -189,7 +192,7 @@ class WallbreakerDeductionEngine:
             return [pruned]
 
         # P2: Persistence & Privilege Escalation
-        p2_gates = evaluate_p2_gates(eval_nodes, project_id, anchor_node_id)
+        p2_gates = evaluate_p2_gates(eval_nodes, project_id, anchor_node_id, primitive=primitive)
         for gate in p2_gates:
             enforce_verdict_evidence(gate)
 
@@ -205,6 +208,24 @@ class WallbreakerDeductionEngine:
         chains: list[AttackChain] = []
         for idx, path in enumerate(backward_paths, start=1):
             chain_id = f"{project_id}:{anchor_node_id}:{idx}"
+            path_nodes = resolve_nodes(store, path, project_id)
+            # Scope boundary: in deduce_from_sink, path_edges come from backward_paths
+            # (entry -> sink), so identity-pivot and edge requires_all gates evaluate
+            # the entry path only (not post-sink forward blast-radius edges). Use
+            # assume_breach or deduce_from_crown_jewels for full-path evaluation.
+            path_edges = collect_path_edges(
+                store, path, project_id, min_confidence=self.min_confidence
+            )
+            context_nodes = dedupe_nodes([*path_nodes, *eval_nodes])
+            pivot_gates = evaluate_identity_pivot_gates(
+                path_nodes=path_nodes, path_edges=path_edges
+            )
+            precond_gates = evaluate_edge_preconditions(
+                store=store,
+                path_edges=path_edges,
+                context_nodes=context_nodes,
+                project_id=project_id,
+            )
             p3_gates, hypothesis = evaluate_p3_gates(
                 store=store,
                 path=path,
@@ -228,6 +249,8 @@ class WallbreakerDeductionEngine:
                 gates=[
                     *p1_gates,
                     *(clone_gate(g) for g in p2_gates),
+                    *pivot_gates,
+                    *precond_gates,
                     *p3_gates,
                 ],
                 project_id=project_id,
@@ -315,7 +338,19 @@ class WallbreakerDeductionEngine:
             enforce_verdict_evidence(edr_gate)
 
             p2_gates = evaluate_non_sink_p2_gates(
-                control_nodes, path_nodes, project_id, breached_node_id
+                control_nodes, path_nodes, project_id, breached_node_id, primitive=primitive
+            )
+            path_edges = collect_path_edges(
+                store, path, project_id, min_confidence=self.min_confidence
+            )
+            pivot_gates = evaluate_identity_pivot_gates(
+                path_nodes=path_nodes, path_edges=path_edges
+            )
+            precond_gates = evaluate_edge_preconditions(
+                store=store,
+                path_edges=path_edges,
+                context_nodes=dedupe_nodes([*control_nodes, *path_nodes]),
+                project_id=project_id,
             )
             for gate in p2_gates:
                 enforce_verdict_evidence(gate)
@@ -349,7 +384,7 @@ class WallbreakerDeductionEngine:
                 target_node_id=path[-1],
                 anchor_node_id=breached_node_id,
                 path_node_ids=path,
-                gates=[*p1_gates, *p2_gates, assumed_gate],
+                gates=[*p1_gates, *p2_gates, *pivot_gates, *precond_gates, assumed_gate],
                 project_id=project_id,
                 blast_radius_node_ids=[n.node_id for n in blast_nodes],
                 crown_jewel_ids=list(crown_jewels),
@@ -410,7 +445,19 @@ class WallbreakerDeductionEngine:
             enforce_verdict_evidence(edr_gate)
 
             p2_gates = evaluate_non_sink_p2_gates(
-                control_nodes, path_nodes, project_id, crown_jewel.node_id
+                control_nodes, path_nodes, project_id, crown_jewel.node_id, primitive=primitive
+            )
+            path_edges = collect_path_edges(
+                store, path, project_id, min_confidence=self.min_confidence
+            )
+            pivot_gates = evaluate_identity_pivot_gates(
+                path_nodes=path_nodes, path_edges=path_edges
+            )
+            precond_gates = evaluate_edge_preconditions(
+                store=store,
+                path_edges=path_edges,
+                context_nodes=dedupe_nodes([*control_nodes, *path_nodes]),
+                project_id=project_id,
             )
             for gate in p2_gates:
                 enforce_verdict_evidence(gate)
@@ -433,7 +480,7 @@ class WallbreakerDeductionEngine:
                 target_node_id=crown_jewel.node_id,
                 anchor_node_id=crown_jewel.node_id,
                 path_node_ids=path,
-                gates=[*p1_gates, *p2_gates, *p3_gates],
+                gates=[*p1_gates, *p2_gates, *pivot_gates, *precond_gates, *p3_gates],
                 project_id=project_id,
                 exploit_hypothesis=hypothesis,
                 blast_radius_node_ids=[n.node_id for n in path_nodes],

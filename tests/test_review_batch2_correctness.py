@@ -150,7 +150,7 @@ class Batch2DeductionPolicyTests(unittest.TestCase):
             graph = SecurityGraph()
             for n in (
                 _node("ep", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "/x", path="/x"),
-                _node("sink", NodeType.CODE_SINK, ControlLayer.CODE, "sql", vuln_type="SQLi"),
+                _node("sink", NodeType.CODE_SINK, ControlLayer.CODE, "cmd", vuln_type="CMD_INJECTION"),
                 _node("host", NodeType.HOST, ControlLayer.HOST, "h1", egress_open=True, readonly_rootfs=False),
                 _node("base", NodeType.BASELINE_CONTROL, ControlLayer.HOST, "cis-1", status=bad_status),
                 _node("cj", NodeType.CROWN_JEWEL, ControlLayer.CLOUD, "db"),
@@ -175,7 +175,7 @@ class Batch2DeductionPolicyTests(unittest.TestCase):
         graph_ok = SecurityGraph()
         for n in (
             _node("ep", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "/x", path="/x"),
-            _node("sink", NodeType.CODE_SINK, ControlLayer.CODE, "sql", vuln_type="SQLi"),
+            _node("sink", NodeType.CODE_SINK, ControlLayer.CODE, "cmd", vuln_type="CMD_INJECTION"),
             _node("host", NodeType.HOST, ControlLayer.HOST, "h1"),
             _node("base", NodeType.BASELINE_CONTROL, ControlLayer.HOST, "cis-1", status="Compliant"),
             _node("cj", NodeType.CROWN_JEWEL, ControlLayer.CLOUD, "db"),

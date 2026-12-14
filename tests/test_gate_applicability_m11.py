@@ -173,6 +173,79 @@ class GateApplicabilityAndDetectionTests(unittest.TestCase):
             evaluate_gate_applicability(ControlLayer.WAF, PrimitiveType.DATA_QUERY),
             GateApplicability.APPLICABLE,
         )
+        for layer in (ControlLayer.HOST, ControlLayer.CLOUD):
+            self.assertEqual(
+                evaluate_gate_applicability(layer, PrimitiveType.DATA_QUERY),
+                GateApplicability.BLIND,
+            )
+            self.assertEqual(
+                evaluate_gate_applicability(layer, PrimitiveType.IDENTITY_ABUSE),
+                GateApplicability.BLIND,
+            )
+            self.assertEqual(
+                evaluate_gate_applicability(layer, PrimitiveType.CODE_EXEC),
+                GateApplicability.APPLICABLE,
+            )
+            self.assertEqual(
+                evaluate_gate_applicability(layer, PrimitiveType.SUPPLY_CHAIN),
+                GateApplicability.APPLICABLE,
+            )
+            self.assertEqual(
+                evaluate_gate_applicability(layer, PrimitiveType.NETWORK_PIVOT),
+                GateApplicability.APPLICABLE,
+            )
+
+    def test_hardened_host_baseline_never_mitigates_app_layer_flaws_but_blocks_code_exec(
+        self,
+    ) -> None:
+        def _attach_hardened_baseline(store: SecurityGraph) -> None:
+            container = store.get_node("ctr-app")
+            if container is None:
+                self.fail("Expected ctr-app container node")
+            container.attributes["egress_open"] = False
+            container.attributes["readonly_rootfs"] = True
+            container.attributes["privileged"] = False
+            store.upsert_node(container)
+            store.upsert_node(
+                SecurityNode(
+                    "base:non-root",
+                    NodeType.BASELINE_CONTROL,
+                    ControlLayer.HOST,
+                    "Container runs as non-root with read-only rootfs",
+                    {"status": "passed"},
+                )
+            )
+            store.upsert_edge(
+                SecurityEdge("ctr-app", "base:non-root", RelationType.HAS_BASELINE)
+            )
+
+        for vuln_type in ("IDOR", "AUTH_BYPASS", "SQLi"):
+            with self.subTest(vuln_type=vuln_type):
+                store = _build_workload_graph(
+                    vuln_type=vuln_type, edr_mode="block", waf_mode="detection_only"
+                )
+                _attach_hardened_baseline(store)
+                chains = WallbreakerDeductionEngine().deduce_all_sinks(store)
+                self.assertEqual(len(chains), 1)
+                chain = chains[0]
+                self.assertNotEqual(chain.status.value, "mitigated")
+                gates = {g.gate_id: g for g in chain.gates}
+                for gid in ("gate-p2-persistence", "gate-p2-priv-esc"):
+                    self.assertEqual(gates[gid].applicability, GateApplicability.BLIND)
+                    self.assertEqual(gates[gid].verdict, GateVerdict.BYPASSED)
+
+        # Execution-plane primitive (CMD_INJECTION) is still blocked by hardened host/egress controls.
+        store_cmd = _build_workload_graph(
+            vuln_type="CMD_INJECTION", edr_mode="detect_only", waf_mode="detection_only"
+        )
+        _attach_hardened_baseline(store_cmd)
+        cmd_chains = WallbreakerDeductionEngine().deduce_all_sinks(store_cmd)
+        self.assertEqual(len(cmd_chains), 1)
+        self.assertEqual(cmd_chains[0].status.value, "mitigated")
+        cmd_gates = {g.gate_id: g for g in cmd_chains[0].gates}
+        for gid in ("gate-p2-persistence", "gate-p2-priv-esc"):
+            self.assertEqual(cmd_gates[gid].applicability, GateApplicability.APPLICABLE)
+            self.assertEqual(cmd_gates[gid].verdict, GateVerdict.BLOCKED)
 
     def test_blind_edr_never_prunes_app_layer_idor_or_sqli(self) -> None:
         for vuln_type in ("IDOR", "AUTH_BYPASS", "SQLi"):

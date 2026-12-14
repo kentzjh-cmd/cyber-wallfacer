@@ -51,31 +51,69 @@ flowchart TD
 
 ---
 
-## 3. Cyber Kill Chain 局部逆推与剪枝流程
+## 3. 正交控制点模型与 Cyber Kill Chain 局部逆推
+
+### 3.0 六大控制点正交角色与并行分支语义
+
+**评估优先级（`P1 -> P2 -> P3`）是算力调度顺序，而不是必经的串行攻击路径。**
+一个漏洞并不需要依次穿透 WAF、主机加固基线、EDR 和 IAM 提权才能造成危害。Cyber Wallfacer 在架构上严格区分**可达拓扑**、**能力产生型漏洞**、**按边/原语挂载的防御控制面**以及**彼此独立的后渗透并行分支**，对应六大相互正交的控制点：
+
+| # | 控制点 | 架构角色 | 作用边界（何时生效 / 何时旁路或无关） |
+| :--- | :--- | :--- | :--- |
+| **1** | **Web 入口路由路径** | 应用层可达拓扑与 HTTP 请求契约 | 指向同一处理函数的多条入口（公网 WAF、内网旁路、直连服务）构成彼此独立的**并行 OR 入口分支**；决定路径重写、HTTP Method、参数载体与鉴权中间件。 |
+| **2** | **WAF 外部入口防护规则** | 挂载在入口边上的过滤控制面 | **仅**对经过该 WAF 的入口边及特征/解析可检测漏洞（SQLi、SSRF、目录穿越等）生效；对旁路入口无关，对对象归属/业务逻辑漏洞（`IDOR`、`AUTH_BYPASS`）天然**盲区（Blind）**。 |
+| **3** | **代码侧逻辑与注入漏洞** | 能力/状态产生器（攻击节点，而非防御控制点） | 产出利用原语或状态（越权读写数据、伪造身份、SSRF、RCE）。它既可以直接造成业务危害，也可以把状态/凭据传递给下一个漏洞形成**多漏洞级联**。 |
+| **4** | **主机/容器层基线** | (a) OS/组件/镜像 **CVE** = 能力产生器（与代码漏洞平行）<br>(b) **加固控制项**（`non-root`、`readonly_rootfs`、`privileged=false`、`CapEff`、`NoNewPrivs`）= 执行面防御控制面 | (a) 组件 CVE 可独立成链或作为本地提权原语。<br>(b) 主机/容器加固基线**仅**约束主机/容器执行面分支（提权、逃逸、持久化），**无法**阻断纯应用/数据层漏洞（`IDOR`、`AUTH_BYPASS`、`DATA_QUERY`）。 |
+| **5** | **EDR 运行时防护** | 主机/进程执行面的阻断与检测控制面 | **仅**对触及 OS/进程/容器执行面的原语（`CODE_EXEC`、`SUPPLY_CHAIN`、`NETWORK_PIVOT`）生效，且**阻断（`GateVerdict`）与检测可见性（`detection_coverage`）正交**；对纯应用/数据/身份滥用天然**盲区**。 |
+| **6** | **云配置基线（安全组、IAM、RBAC）** | 明确拆分为两类角色：<br>(a) **安全组 / NetworkPolicy** = 网络边连通性约束<br>(b) **IAM Role / K8s RBAC** = 并行身份扩展分支及其权限边界 | (a) 安全组 / NetworkPolicy 只约束入向、出向与横向网络边。<br>(b) **IAM 提权是并行分支而非必经节点**：最小权限 IAM 仅阻断云身份分支，绝不能把应用层直接越权拖库判为已缓解。 |
+
+```mermaid
+flowchart LR
+    CALLER["调用者 (外部 / 内部)"] --> ENT_A["入口 A (入向安全组 + 挂 WAF 规则控制)"]
+    CALLER --> ENT_B["入口 B (内网 / 旁路路由, 无 WAF)"]
+    ENT_A --> ROUTE["Web 路由路径与鉴权契约"]
+    ENT_B --> ROUTE
+    ROUTE --> CODE["代码侧逻辑 / 注入漏洞 (能力产生器)"]
+    CVE["主机 / 组件 CVE (平行能力产生器)"] --> B_HOST
+
+    CODE --> B_APP["分支 1: 直接业务影响 (数据/逻辑滥用; 主机基线/EDR/IAM 不适用)"]
+    CODE --> B_CHAIN["分支 2: 多漏洞级联 (状态/凭据传递给下一个漏洞)"]
+    CODE --> B_HOST["分支 3: 主机/容器执行面 (受主机加固基线 + EDR 阻断/检测约束)"]
+    CODE --> B_IAM["分支 4: 云身份/IAM 扩展 (并行分支; 受 IAM/RBAC + 出向安全组约束)"]
+    B_HOST --> B_IAM
+```
+
+> **当前代码实现对齐说明（M14-1 进展）**：
+> - **已对齐**：并行入口多路径 OR 实例化；[`src/wallfacer/deduction/policies.py`](../../src/wallfacer/deduction/policies.py) 与 [`src/wallfacer/deduction/engine_gates.py`](../../src/wallfacer/deduction/engine_gates.py) 中的 `PrimitiveType` 适用性矩阵已覆盖 `EDR`、`WAF`、`HOST`（主机/容器加固基线）与 `CLOUD`（P2 出向/持久化控制），确保纯应用/数据层漏洞（`IDOR`、`AUTH_BYPASS`、`DATA_QUERY`）在加固容器上绝不被误判为 `MITIGATED`；正交 `detection_coverage`；`disabled_layers`；多锚点推演（`CodeSink`、`Workload`、`Identity`、`CrownJewel`、`Assume Breach`）；Identity Pivot（`CAN_ASSUME_ROLE`）门控；以及局部 Gate/Edge 级 `requires_all` AND 前置条件。作用范围边界说明：在 `deduce_from_sink` 中，`path_edges` 来自 `backward_paths`（`入口 -> sink`），因此 Identity Pivot 与 `requires_all` 仅作用于入口路径，不会评估 sink 之后的前向爆炸半径边（`assume_breach` 与 `deduce_from_crown_jewels` 则完整覆盖整条路径）。
+> - **M14–M15 待推进项**：M14-2..M14-4 落地 ControlPlane/CI 与 K8s RBAC/NetworkPolicy/IAM 离线快照夹具、MCP 暴露与轻量工作台视图；M14 之后（`M15`，候选）面向基于有状态 `ProbeStep[]` 沙箱探针的应用层多漏洞级联，以及受证据门控的业务逻辑漏洞动态发现。
+
+### 3.1 算力调度流程（P1 -> P2 -> P3 逆向剪枝）
+
+在某控制层**确实适用**的具体分支上，引擎依然采用尾优先（`P1 -> P2 -> P3`）的调度顺序，避免在已确定性阻断的分支上浪费沙箱与 LLM 算力：
 
 ```mermaid
 flowchart TD
-    ANCHOR["锚点: 代码侧 Sink 或暴露工作负载 (anchor_node_id)"] --> P1_LAT["P1-A: 查询 Neo4j 横向移动与 IAM 爆炸半径"]
-    P1_LAT --> P1_EDR["P1-B: 评估 EDR 探针覆盖与阻断策略 (EDR_EVASION)"]
-    P1_EDR --> P1_DEC{"P1 是否已确定性阻断 (无横向/无 Crown Jewel 且 EDR 强阻断)?"}
+    ANCHOR["锚点: 代码侧 Sink、CVE 或暴露工作负载 (anchor_node_id)"] --> P1_LAT["P1-A: 查询横向移动与并行 IAM / Crown Jewel 爆炸半径"]
+    P1_LAT --> P1_EDR["P1-B: 评估适用 EDR 探针覆盖与阻断策略 (EDR_EVASION; Blind 原语绝不剪枝)"]
+    P1_EDR --> P1_DEC{"P1 是否已确定性阻断 (LOW 影响且适用 EDR 处于 block 模式)?"}
 
     P1_DEC -- "是 (剪枝降噪)" --> DONE_P1["标记 MITIGATED (跳过 P3 沙箱, 节省算力)"]
-    P1_DEC -- "否 (存在静默/扩散威胁)" --> P2["P2: 倒推持久化通道 (PERSISTENCE) 与基线/提权缺口 (PRIVILEGE_ESCALATION)"]
+    P1_DEC -- "否 (存在适用风险或盲区控制面)" --> P2["P2: 评估适用的主机/容器加固基线 (PRIVILEGE_ESCALATION) 与出向/持久化控制 (PERSISTENCE)"]
 
-    P2 --> P2_DEC{"P2 是否已确定性阻断?"}
+    P2 --> P2_DEC{"当前分支上是否存在适用的 P2 门控被确定性 BLOCKED?"}
     P2_DEC -- "是" --> DONE_P2["标记 MITIGATED (附 P2 证据)"]
     P2_DEC -- "否" --> P3_INIT["P3-A: Wallbreaker 分析路由鉴权与提取 ExploitHypothesis"]
 
-    P3_INIT --> P3_WAF["P3-B: 静态 SecRule 初筛 + 全栈双容器沙箱重放 (WAF_BYPASS & Sink 触发)"]
-    P3_WAF --> P3_NET["P3-C: 核验 ALB / Ingress / 安全组外网暴露 (PERIMETER_EXPOSURE)"]
-    P3_NET --> VERIFY{"是否存在任意全路径 BYPASSED?"}
+    P3_INIT --> P3_WAF["P3-B: 静态 SecRule 初筛 + 含 WAF 入口边的沙箱重放 (WAF_BYPASS & Sink 触发)"]
+    P3_WAF --> P3_NET["P3-C: 核验 ALB / Ingress / 入向安全组暴露面 (PERIMETER_EXPOSURE)"]
+    P3_NET --> VERIFY{"是否存在任意并行入口/影响分支达到 BYPASSED?"}
 
-    VERIFY -- "任一路径全通" --> EXP["标记 EXPLOITABLE -> 进入 closure/"]
-    VERIFY -- "全部路径被阻断" --> MIT["标记 MITIGATED (附沙箱规则命中证据)"]
+    VERIFY -- "任一分支全通" --> EXP["标记 EXPLOITABLE -> 进入 closure/"]
+    VERIFY -- "全部分支被阻断" --> MIT["标记 MITIGATED (附沙箱规则命中证据)"]
 
-    EXP --> PATCH["按成本排序修复方案: WAF 虚拟补丁 / 代码补丁 / SG·IAM·EDR 收敛"]
-    PATCH --> REPLAY["沙箱加载补丁重放同一 PoC"]
-    REPLAY --> CLOSED["验证 waf_blocked 或 sink_not_triggered -> 标记 CLOSED 并回写 Neo4j"]
+    EXP --> PATCH["按成本与 Choke Point 排序修复方案: WAF 虚拟补丁 / 代码补丁 / SG·IAM·基线·EDR 收敛"]
+    PATCH --> REPLAY["沙箱加载补丁重放 PoC + 良性对照请求"]
+    REPLAY --> CLOSED["验证 waf_blocked 或 sink_not_triggered -> 标记 CLOSED 并回写 GraphStore"]
 ```
 
 ---
@@ -126,7 +164,7 @@ Phase 0 要回答的问题只有一个：**这条结论属于哪一类弱点？*
 
 ```text
 SQLi | CMD_INJECTION | PATH_TRAVERSAL | CODE_EXEC | SSRF | XSS | SSTI | XXE
-DESERIALIZATION | OPEN_REDIRECT | UNKNOWN
+DESERIALIZATION | OPEN_REDIRECT | IDOR | AUTH_BYPASS | UNKNOWN
 ```
 
 | 原语 | 职责 |
@@ -514,5 +552,6 @@ spec:
 ### 后续迭代演进（v0.4+）
 - **受控在线按需只读补采（Online On-Demand Read-Only Connector Probing）**：为 `AgentHarness` 增加厂商无关的语义化只读探针工具（`resolve_network_endpoint`、`fetch_proxy_or_waf_config`、`describe_iam_policy`），在 Agent 发现未知内网 upstream IP 或跨账号 Role 时由 `CollectorRegistry` 按 `network_scope` 路由至对应云/SSM/只读 API 增量拉取配置落盘并过 `RegexRedactor` 脱敏，再经 `record_alignment_edge` 带快照证据入图；并扩展 AWS/阿里云、Defender/Qualys、主流 EDR 与多语言（Go/Java/TS）AST 提取器。
 - **Agent-Native 外部 Coding Agent 调度形态（Coding-Agent-First Orchestration）**：将 Cyber Wallfacer 作为“白盒安全内核 + 确定性护栏引擎”直接暴露给外部 Coding Agent（Claude Code / Codex / Cursor / Antigravity 等）调度，消除人工填写 YAML/Web 表单的配置摩擦；规划交付 `wallfacer discover`（零配置目录自动嗅探与候选 `DeploymentBinding` 生成）、`wallfacer gaps`（面向 Agent 的结构化缺口清单与下一步行动建议）、基于 Python stdlib 零依赖的 `wallfacer mcp`（stdio MCP Server，把 `agentcore/` 带证据/权限护栏的图谱与沙箱工具直接开放给外脑）以及内置 `skills/wallfacer/SKILL.md` 剧本，形成“日常由外部 Coding Agent 调度并直接改代码/配置闭环 + CI/CD 由内置 Agent 无人值守运行”的双脑协同模式。
-- **`v0.5.0` 之后已交付（未发版，M10）**：MCP 引导式接入（`wallfacer_init_workspace`、`wallfacer_check_readiness`、`disabled_layers`）、IDOR/BOLA 与鉴权绕过差分验证（§6.7.1），以及系统/组件 CVE 可达性与动态运行时验证（§6.7.2）。
+- **`v0.5.0` 之后已交付（未发版，M10–M13）**：MCP 引导式接入（`wallfacer_init_workspace`、`wallfacer_check_readiness`、`disabled_layers`）、IDOR/BOLA 与鉴权绕过差分验证（§6.7.1）、系统/组件 CVE 可达性与动态运行时验证（§6.7.2）、确定性 APT 逆推核心与 Choke Point 收敛（`M11`）、双图 `ExplorationGraph` + 可验证 `HttpReceipt` + `ModelPool`（`M12`），以及带只读 Trivy/Semgrep Worker、机检技能契约与 Coverage Delta 停滞刹车的意图驱动 `AuditIntent`/`WorkerReceipt` 闭环（`M13`）。
+- **进行中（`M14`，`v0.8.0`）与候选方向（`M15`）**：`M14-1` 已落地正交 `HOST`/`CLOUD` P2 适用性门控，后续推进 Identity Pivot + 局部 `requires_all` AND 前置条件，以及 ControlPlane/CI 与 K8s RBAC/NetworkPolicy/IAM 快照夹具（`M14-2`）、MCP 暴露（`M14-3`）与轻量工作台面板（`M14-4`）；`M15`（候选）面向应用层多漏洞级联（`ProbeStep[]`）与受证据门控的业务逻辑漏洞动态发现。实时里程碑看板见 [docs/TASKS.md](TASKS.md) 与 [docs/ITERATION_PLAN.md](ITERATION_PLAN.md)。
 - **企业级治理**：自动化修复 PR 创建、云 WAF 策略审批流下发与周期性回归监控；维持核心图谱 Schema、采集器协议与 Kill Chain 逆推引擎 MIT 开源。

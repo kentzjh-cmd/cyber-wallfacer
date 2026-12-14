@@ -248,7 +248,7 @@ sources:
 | `cloud_resources` | `CLOUD_RESOURCE`（若 `node_id` 在 `crown_jewel_ids` 则升级 `CROWN_JEWEL`） | `service`, `network_scope` |
 | `iam_roles` | `IAM_ROLE` | `permissions` (`list[str]`) 等 |
 | `crown_jewels` | `CROWN_JEWEL` | `sensitivity`, `network_scope` |
-| `edges` | `SecurityEdge` | 每项需含 `source_id`, `target_id`, `relation`（全部 14 个 `RelationType`：`EXPOSES` / `CALLS` / `GUARDED_BY_AUTH` / `DEPLOYED_ON` / `PROTECTED_BY` / `ALLOWS_TRAFFIC` / `EXPOSED_TO` / `ASSUMES_ROLE` / `CAN_ACCESS` / `HAS_VULNERABILITY` / `HAS_RULE` / `HAS_BASELINE` / `MONITORED_BY` / `DETECTED_BY`）, 可选 `summary` |
+| `edges` | `SecurityEdge` | 每项需含 `source_id`, `target_id`, `relation`（全部 15 个 `RelationType`：`EXPOSES` / `CALLS` / `GUARDED_BY_AUTH` / `DEPLOYED_ON` / `PROTECTED_BY` / `ALLOWS_TRAFFIC` / `EXPOSED_TO` / `ASSUMES_ROLE` / `CAN_ASSUME_ROLE` / `CAN_ACCESS` / `HAS_VULNERABILITY` / `HAS_RULE` / `HAS_BASELINE` / `MONITORED_BY` / `DETECTED_BY`）, 可选 `summary`、`requires_all` |
 
 > **关键行为**：当 `egress_open=False` **且** `readonly_rootfs=True` 时，`gate-p2-persistence = BLOCKED`；否则 `BYPASSED`。当 `NETWORK_ENTRY.isolated=True` 且 `public_exposed=False` 时，`gate-p3-perimeter = BLOCKED`。当 `INGRESS_ROUTE.waf_enabled` 显式设为 `False` 时，不会绑定 WAF 策略。
 

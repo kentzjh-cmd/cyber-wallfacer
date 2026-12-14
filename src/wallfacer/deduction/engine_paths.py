@@ -12,7 +12,7 @@ from collections.abc import Sequence
 
 from wallfacer.deduction.engine_graph import edge_rel_name
 from wallfacer.graph import GraphStore
-from wallfacer.models import RelationType, SecurityNode
+from wallfacer.models import NodeType, RelationType, SecurityEdge, SecurityNode
 
 _NON_LATERAL_RELATIONS: frozenset[str] = frozenset(
     {
@@ -99,9 +99,66 @@ def find_forward_paths(
     return results
 
 
+def collect_path_edges(
+    store: GraphStore,
+    path: Sequence[str],
+    project_id: str,
+    *,
+    min_confidence: float,
+) -> list[SecurityEdge]:
+    """Return all qualifying directed edges connecting consecutive nodes along ``path``."""
+    matched: list[SecurityEdge] = []
+    for idx in range(len(path) - 1):
+        src_id = path[idx]
+        dst_id = path[idx + 1]
+        step_edges = [
+            edge
+            for edge in store.outgoing(src_id, project_id=project_id)
+            if edge.target_id == dst_id and edge.confidence >= min_confidence
+        ]
+        step_edges.sort(key=lambda e: (edge_rel_name(e.relation), e.target_id))
+        matched.extend(step_edges)
+    return matched
+
+
+def detect_identity_pivots(
+    path_nodes: Sequence[SecurityNode],
+    path_edges: Sequence[SecurityEdge],
+) -> tuple[list[SecurityNode], list[SecurityEdge]]:
+    """Return ``(pivoted_roles, pivot_edges)`` when ``path`` transitions between identities.
+
+    An Identity Pivot occurs when a path traverses ``CAN_ASSUME_ROLE`` or transitions
+    from one ``IAM_ROLE`` node to another ``IAM_ROLE`` node (e.g., cross-account or
+    chained role assumption).
+    """
+    node_by_id = {n.node_id: n for n in path_nodes}
+    pivot_edges: list[SecurityEdge] = []
+    target_roles: dict[str, SecurityNode] = {}
+    for edge in path_edges:
+        rel = edge_rel_name(edge.relation)
+        src = node_by_id.get(edge.source_id)
+        dst = node_by_id.get(edge.target_id)
+        if dst is None:
+            continue
+        is_role_to_role = (
+            src is not None
+            and src.node_type == NodeType.IAM_ROLE
+            and dst.node_type == NodeType.IAM_ROLE
+        )
+        is_explicit_assume = (
+            rel == RelationType.CAN_ASSUME_ROLE.value and dst.node_type == NodeType.IAM_ROLE
+        )
+        if is_role_to_role or is_explicit_assume:
+            pivot_edges.append(edge)
+            target_roles[dst.node_id] = dst
+    return [target_roles[nid] for nid in sorted(target_roles)], pivot_edges
+
+
 __all__ = [
     "collect_path_control_nodes",
+    "collect_path_edges",
     "dedupe_nodes",
+    "detect_identity_pivots",
     "find_forward_paths",
     "resolve_nodes",
 ]

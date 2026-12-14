@@ -96,6 +96,7 @@ class _FakeSession:
                     "origin": row["origin"],
                     "confidence": row["confidence"],
                     "evidence_json": row["evidence_json"],
+                    "requires_all_json": row.get("requires_all_json"),
                 }
             return _FakeResult([])
 
@@ -125,6 +126,7 @@ class _FakeSession:
                 "origin": params["origin"],
                 "confidence": params["confidence"],
                 "evidence_json": params["evidence_json"],
+                "requires_all_json": params.get("requires_all_json"),
             }
             return _FakeResult([])
 
@@ -564,6 +566,64 @@ class Neo4jGraphStoreTests(unittest.TestCase):
             {ev.source for ev in fetched.evidence},
             {"code-audit-read", "sarif"},
         )
+
+    def test_requires_all_round_trip_on_edges_and_chains(self) -> None:
+        driver = _FakeNeo4jDriver()
+        store = Neo4jGraphStore(driver)
+        src = SecurityNode("host:10.0.0.5", NodeType.HOST, ControlLayer.HOST, "host-5", project_id="p1")
+        dst = SecurityNode("role:deploy", NodeType.IAM_ROLE, ControlLayer.IDENTITY, "deploy", project_id="p1")
+        store.upsert_nodes_batch([src, dst])
+        edge = SecurityEdge(
+            "host:10.0.0.5",
+            "role:deploy",
+            RelationType.ASSUMES_ROLE,
+            project_id="p1",
+            requires_all=("credential_exposed", "host:10.0.0.5.privileged=true"),
+        )
+        store.upsert_edge(edge)
+        fetched_edges = store.list_edges(project_id="p1")
+        self.assertEqual(len(fetched_edges), 1)
+        self.assertEqual(
+            fetched_edges[0].requires_all,
+            ("credential_exposed", "host:10.0.0.5.privileged=true"),
+        )
+
+        # Also test batch edge upsert round-trip
+        edge2 = SecurityEdge(
+            "role:deploy",
+            "host:10.0.0.5",
+            RelationType.CAN_ACCESS,
+            project_id="p1",
+            requires_all=("network_reachable",),
+        )
+        store.upsert_edges_batch([edge2])
+        incoming = store.incoming("host:10.0.0.5", project_id="p1")
+        self.assertEqual(len(incoming), 1)
+        self.assertEqual(incoming[0].requires_all, ("network_reachable",))
+
+        # Chain gate requires_all round-trip
+        gate = ControlGate(
+            gate_id="gate-precond-1",
+            layer=ControlLayer.IDENTITY,
+            stage=KillChainStage.PRIVILEGE_ESCALATION,
+            description="Precondition check",
+            verdict=GateVerdict.BLOCKED,
+            requires_all=("credential_exposed",),
+            evidences=[Evidence("edge-precondition", "host:10.0.0.5->role:deploy", "missing")],
+        )
+        chain = AttackChain(
+            chain_id="p1:chain-req",
+            target_node_id="role:deploy",
+            anchor_node_id="host:10.0.0.5",
+            path_node_ids=["host:10.0.0.5", "role:deploy"],
+            gates=[gate],
+            project_id="p1",
+            status=ChainStatus.MITIGATED,
+        )
+        store.save_chain(chain)
+        loaded = store.get_chain("p1:chain-req", project_id="p1")
+        assert loaded is not None
+        self.assertEqual(loaded.gates[0].requires_all, ("credential_exposed",))
 
 
 if __name__ == "__main__":

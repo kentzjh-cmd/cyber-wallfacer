@@ -120,7 +120,10 @@ Starting from the code-side anchor (`anchor_node_id`, e.g. a microservice interf
    * **WAF bypass empirical verification (`WAF_BYPASS`)**: first screen `WAF_RULE` with static rule matching; for chains suspected of parser differentials or observe-only policies, replay the minimal payload in the full-stack dual-container isolated sandbox to confirm `waf_blocked` and `sink_triggered`.
    * **External perimeter exposure (`PERIMETER_EXPOSURE`)**: verify whether `NETWORK_ENTRY` / `INGRESS_ROUTE` allow traffic from untrusted sources to reach the workload.
 
-> **Multi-path OR semantics constraint**: if the same code Sink has several independent entry paths (e.g. Path A is intercepted by the WAF, while Path B goes through an internal bypass Ingress with no WAF attached), each candidate path is instantiated independently as an `AttackChain`; only when **all** candidate paths are blocked by at least one `ControlGate(BLOCKED)` on their own chains is the risk of that Sink considered fully converged.
+> **Orthogonal control points & parallel-branch semantics (non-serial rule)**:
+> - **P1 → P2 → P3 is an evaluation scheduling order, not a mandatory serial attack path.** IAM privilege escalation, host/container execution, multi-vulnerability chaining, and direct business-data impact are **parallel branches**; a code-side logic flaw (e.g. `IDOR` / `AUTH_BYPASS`) can directly compromise business data without traversing host hardening, EDR, or IAM.
+> - **Control planes only govern their applicable edge or primitive**: WAF rules govern only entry routes passing through that WAF (and are blind to object-ownership/logic flaws); host/container hardening baselines and EDR govern only host/process execution branches (never blocking pure app/data-layer abuse); cloud security groups / NetworkPolicies constrain network edges, while IAM/RBAC bounds only the parallel cloud-identity branch.
+> - **Multi-path OR semantics constraint**: if the same code Sink or flaw has several independent entry paths (e.g. Path A is intercepted by the WAF, while Path B goes through an internal bypass Ingress with no WAF attached), each candidate path is instantiated independently as an `AttackChain`; only when **all** candidate paths are blocked by at least one applicable `ControlGate(BLOCKED)` on their own chains is the risk considered fully converged.
 
 ---
 
