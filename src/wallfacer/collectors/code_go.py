@@ -327,14 +327,43 @@ def _extract_package_name(text: str) -> str:
 
 
 def _package_dirs(source_texts: Mapping[str, str]) -> dict[str, str]:
-    """Map every source directory to the Go package name declared inside it."""
+    """Map every source directory to the Go package name declared inside it.
+
+    Non-test files take precedence over ``*_test.go`` files so a black-box
+    ``package foo_test`` file never shadows the real package clause of its
+    directory.
+    """
     dirs: dict[str, str] = {}
+    test_dirs: dict[str, str] = {}
     for rel_label, text in source_texts.items():
         directory = rel_label.rsplit("/", 1)[0] if "/" in rel_label else ""
+        if not directory:
+            continue
         package = _extract_package_name(text)
-        if directory and directory not in dirs:
-            dirs[directory] = package
+        if rel_label.endswith("_test.go"):
+            test_dirs.setdefault(directory, package)
+        else:
+            dirs.setdefault(directory, package)
+    for directory, package in test_dirs.items():
+        dirs.setdefault(directory, package)
     return dirs
+
+
+def _directory_import_candidates(directory: str) -> tuple[str, ...]:
+    """Return the import-path suffixes that can legitimately identify ``directory``.
+
+    ``directory`` is either a repo-relative path (``plugin/http-getter``) or a
+    canonical ``{repo_id}/{rel_path}`` label (``memos/plugin/http-getter``).
+    When it has at least three segments, stripping the leading ``repo_id``
+    segment preserves a multi-segment relative path so a checkout directory
+    whose name differs from the Go module path still resolves, without ever
+    collapsing a nested directory down to a single bare segment such as
+    ``http`` or ``util``.
+    """
+    parts = [part for part in directory.split("/") if part]
+    if len(parts) >= 3:
+        return (directory, "/".join(parts[1:]))
+    return (directory,)
 
 
 def _package_name_for_import(import_path: str, package_dirs: Mapping[str, str]) -> str:
@@ -343,40 +372,42 @@ def _package_name_for_import(import_path: str, package_dirs: Mapping[str, str]) 
     The import path of a project-local package rarely matches its package
     clause (github.com/org/project/plugin/http-getter declares "package
     getter"), so the import path is matched against the source directories of
-    the workspace. When no directory matches, the last path segment is used as
-    a best effort.
+    the workspace. When no local directory matches unambiguously, an empty
+    string is returned so standard-library and third-party imports never
+    collide with a same-named local package.
     """
-    parts = [part for part in import_path.split("/") if part]
-    if not parts:
+    normalized = import_path.strip("/")
+    if not normalized:
         return ""
-    for depth in range(min(len(parts), 4), 0, -1):
-        suffix = "/".join(parts[-depth:])
-        matches = {
-            package
-            for directory, package in package_dirs.items()
-            if directory == suffix or directory.endswith("/" + suffix)
-        }
-        if len(matches) == 1:
-            return next(iter(matches))
-    return parts[-1]
+    matches: set[str] = set()
+    for directory, package in package_dirs.items():
+        for candidate in _directory_import_candidates(directory):
+            if normalized == candidate or normalized.endswith("/" + candidate):
+                matches.add(package)
+                break
+    if len(matches) == 1:
+        return next(iter(matches))
+    return ""
 
 
-def _import_alias_map(text: str, package_dirs: Mapping[str, str]) -> dict[str, str]:
-    """Map every import qualifier of a Go file to the package it refers to.
+def _parse_file_imports(
+    text: str,
+    package_dirs: Mapping[str, str],
+) -> tuple[dict[str, str], frozenset[str]]:
+    """Parse a Go file's imports into ``(local_aliases, external_qualifiers)``.
 
-    Only project-local imports are resolved to a package clause; a qualifier
-    that cannot be resolved to a local package stays unknown so that a call
-    through it is never linked to an unrelated function.
+    ``local_aliases`` maps each project-local import qualifier to its declared
+    package clause. ``external_qualifiers`` records qualifiers of standard-
+    library and third-party imports so calls through them (e.g. ``http.Get``)
+    are never misidentified as same-package receiver method calls.
     """
-    aliases: dict[str, str] = {}
-    block = re.search(r"import\s*\((.*?)\)", text, re.DOTALL)
-    if block:
-        specs = [line.strip() for line in block.group(1).splitlines() if line.strip()]
-    else:
-        specs = [
-            match.group(1).strip()
-            for match in re.finditer(r"^\s*import\s+(.+)$", text, re.MULTILINE)
-        ]
+    local_aliases: dict[str, str] = {}
+    external_qualifiers: set[str] = set()
+    specs: list[str] = []
+    for block in re.finditer(r"\bimport\s*\((.*?)\)", text, re.DOTALL):
+        specs.extend(line.strip() for line in block.group(1).splitlines() if line.strip())
+    for line_match in re.finditer(r"^\s*import\s+([^\s(].*)$", text, re.MULTILINE):
+        specs.append(line_match.group(1).strip())
     for spec in specs:
         spec = spec.split("//")[0].strip()
         match = re.match(
@@ -387,11 +418,23 @@ def _import_alias_map(text: str, package_dirs: Mapping[str, str]) -> dict[str, s
             continue
         path = match.group("path")
         alias = match.group("alias")
-        package = _package_name_for_import(path, package_dirs)
-        if not package:
+        if alias == "_":
             continue
-        aliases[alias or package] = package
-    return aliases
+        package = _package_name_for_import(path, package_dirs)
+        if package:
+            local_aliases[alias or package] = package
+        else:
+            tail = path.rsplit("/", 1)[-1]
+            qualifier = alias or tail
+            if qualifier:
+                external_qualifiers.add(qualifier)
+    return local_aliases, frozenset(external_qualifiers)
+
+
+def _import_alias_map(text: str, package_dirs: Mapping[str, str]) -> dict[str, str]:
+    """Map every project-local import qualifier of a Go file to its package."""
+    local_aliases, _ = _parse_file_imports(text, package_dirs)
+    return local_aliases
 
 
 def extract_go_functions(text: str, file_path: str) -> list[GoFunction]:
@@ -951,43 +994,52 @@ def _one_hop_helpers(
     owner_pkg: str,
     functions: list[GoFunction],
     import_aliases: Mapping[str, str] | None = None,
+    external_qualifiers: frozenset[str] = frozenset(),
 ) -> list[GoFunction]:
     """Find 1-hop helper functions called inside the given snippet.
 
-    Unqualified calls resolve inside the package of the caller. A qualified
-    call (helper.DoWork(...)) resolves inside the package its import
-    qualifier refers to, so a helper that lives in another package of the same
-    project is reachable as well. A qualifier that cannot be resolved to a
-    local package never links, which keeps unrelated functions with the same
-    name out of the call graph.
+    Unqualified calls resolve to top-level functions in the caller's package.
+    Qualified calls through a local import alias (``getter.GetImage(...)``)
+    resolve to top-level functions in the imported package. Qualified calls
+    through a non-import receiver/variable (``h.runQuery(...)``) resolve to
+    receiver methods in the caller's package. External package qualifiers
+    (e.g. ``http.Get(...)``) never link to local functions or methods.
     """
     aliases = dict(import_aliases or {})
     same_pkg_calls: set[str] = set()
+    same_pkg_method_calls: set[str] = set()
     qualified_calls: set[tuple[str, str]] = set()
     for match in _CALL_IDENT_RE.finditer(snippet):
         name = match.group("name")
         qualifier = (match.group("obj") or "").strip()
         if qualifier:
             target_pkg = aliases.get(qualifier, "")
-            if not target_pkg:
+            if target_pkg:
+                if target_pkg == owner_pkg and name == owner_name:
+                    continue
+                qualified_calls.add((name, target_pkg))
                 continue
-            if target_pkg == owner_pkg and name == owner_name:
+            if qualifier in external_qualifiers or name in _GO_KEYWORDS or name == owner_name:
                 continue
-            qualified_calls.add((name, target_pkg))
+            same_pkg_method_calls.add(name)
             continue
         if name in _GO_KEYWORDS or name == owner_name:
             continue
         same_pkg_calls.add(name)
-    if not same_pkg_calls and not qualified_calls:
+    if not same_pkg_calls and not same_pkg_method_calls and not qualified_calls:
         return []
 
     helpers: list[GoFunction] = []
     seen_keys: set[tuple[str, int]] = set()
     for fn in functions:
-        if fn.name in same_pkg_calls:
-            if fn.package != owner_pkg:
-                continue
-        elif (fn.name, fn.package) not in qualified_calls:
+        matched = False
+        if not fn.receiver and fn.name in same_pkg_calls and fn.package == owner_pkg:
+            matched = True
+        elif fn.receiver and fn.name in same_pkg_method_calls and fn.package == owner_pkg:
+            matched = True
+        elif not fn.receiver and (fn.name, fn.package) in qualified_calls:
+            matched = True
+        if not matched:
             continue
         key = (fn.file, fn.start_line)
         if key not in seen_keys:
@@ -1016,8 +1068,8 @@ class GoEndpointExtractor:
 
         delegate_bindings = _collect_group_delegate_bindings(source_texts)
         package_dirs = _package_dirs(source_texts)
-        import_aliases = {
-            rel_label: _import_alias_map(text, package_dirs)
+        parsed_imports = {
+            rel_label: _parse_file_imports(text, package_dirs)
             for rel_label, text in source_texts.items()
         }
 
@@ -1054,12 +1106,14 @@ class GoEndpointExtractor:
                 handler_sinks.extend(_sinks_in_range(handler_file, handler_start, handler_end, sinks))
                 src_lines = source_texts.get(handler_file, "").splitlines()
                 body_snippets.append("\n".join(src_lines[handler_start - 1 : handler_end]))
+                local_aliases, ext_qualifiers = parsed_imports.get(handler_file, ({}, frozenset()))
                 helpers = _one_hop_helpers(
                     body_snippets[0],
                     "<inline>",
                     handler_pkg,
                     functions,
-                    import_aliases.get(handler_file, {}),
+                    local_aliases,
+                    ext_qualifiers,
                 )
             else:
                 fn = _resolve_handler_function(route.handler, route.file, handler_pkg, functions)
@@ -1073,12 +1127,14 @@ class GoEndpointExtractor:
                     src_lines = source_texts.get(fn.file, "").splitlines()
                     snippet = "\n".join(src_lines[fn.start_line - 1 : fn.end_line])
                     body_snippets.append(snippet)
+                    local_aliases, ext_qualifiers = parsed_imports.get(fn.file, ({}, frozenset()))
                     helpers = _one_hop_helpers(
                         snippet,
                         fn.name,
                         fn.package,
                         functions,
-                        import_aliases.get(fn.file, {}),
+                        local_aliases,
+                        ext_qualifiers,
                     )
 
             seen_sink_ids = {s[0].node_id for s in handler_sinks}

@@ -70,7 +70,7 @@ def _rule_file_slug(path: Path) -> str:
     """
     parts = [part for part in path.parts[-2:]]
     slug = "-".join(re.sub(r"[^A-Za-z0-9_.-]+", "-", part) for part in parts)
-    return f"{slug}-" if slug else "rule-"
+    return slug or "rule"
 
 
 def _declares_include(path: Path) -> bool:

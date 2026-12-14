@@ -206,6 +206,7 @@ rules:
           - pattern: http.Post($URL, ...)
           - pattern: http.PostForm($URL, ...)
           - pattern: http.NewRequest($METHOD, $URL, ...)
+          - pattern: http.NewRequestWithContext($CTX, $METHOD, $URL, ...)
       - metavariable-pattern:
           metavariable: $URL
           patterns:

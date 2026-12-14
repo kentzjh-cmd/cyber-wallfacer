@@ -291,6 +291,7 @@ class CollectorTests(unittest.TestCase):
             rules = [n for n in nodes if n.node_type == NodeType.WAF_RULE]
             self.assertEqual(len(rules), 2)
             self.assertEqual(len({n.node_id for n in rules}), 2)
+            self.assertTrue(all("--line-" not in n.node_id for n in rules))
             policy = next(n for n in nodes if n.node_type == NodeType.WAF_POLICY)
             self.assertEqual(policy.attributes["rule_count"], 2)
 
