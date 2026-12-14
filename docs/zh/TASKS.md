@@ -322,6 +322,17 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 
 ---
 
+### 4.12 腾讯云靶场回归测试（M9 重跑）
+
+> Goal: 在真实腾讯云靶场（`usememos/memos v0.18.2` + 原生 Nginx ModSecurity OWASP CRS + 远端 `wazuh-agent`）上重跑 **M9 真实云蓝队试点**，并与归档的结论矩阵逐项比对。该演练是质量门禁而非新里程碑：它必须复现两阶段结论、暴露 **通用** 缺陷，并在结束后把靶场恢复原状。实测数据归档于 [docs/TENCENT_RANGE_REGRESSION_REPORT.md](./TENCENT_RANGE_REGRESSION_REPORT.md)。
+
+| ID | 状态 | 优先级 | 任务 | 目标文件 | 验收标准 / 交付记录 |
+| --- | --- | --- | --- | --- | --- |
+| **REG-1** | `✅ Done` | P0 | 靶场回归工装（工作区重建、只读层快照、本地 EDR 控制平面、SSH 正向 / 反向隧道） | 试点工作区（本地，位于仓库之外） | 1039 节点 / 941 边 / 210 条对齐边；62 个 Echo 端点；**795** 条 WAF 规则；EDR agent `range-host-memos` **在线**；拦截阶段收口 **151** 条链（`waf_bypass = blocked (sandbox_confirmed)`、良性对照 `200`、每条 5 条实时证据），仅检测阶段报 `bypassed (sandbox_confirmed)`、收口 **0** 条并把 `waf_virtual_patch` 排在首位——与 M9 试点结论一致；演练后靶场恢复为 `SecRuleEngine On` + `VP-99001` |
+| **REG-2** | `✅ Done` | P0 | Go 提取器：位于**其他包**的 helper 内的 sink 关联回端点（**通用**） | `src/wallfacer/collectors/code_go.py` | 调用的 import 限定符解析到它真正指向的包（含别名导入）；无法解析的限定符绝不连边；`tests/test_code_go.py` 新增 3 例 |
+| **REG-3** | `✅ Done` | P0 | WAF 采集器：每个来源一个策略节点，取生效的 `SecRuleEngine` 模式与真实规则数（**通用**） | `src/wallfacer/collectors/waf.py` | 策略模式取自包含其他规则文件的那份配置（阶段 1B 为 `block`，阶段 1A 为 `detection_only`）；`rule_count` 为真实总数（795）；无 `id` 规则跨文件保持唯一；`tests/test_collectors.py` 新增 3 例 |
+| **REG-4** | `✅ Done` | P1 | 实验室 SAST 配置：补 Go CWE-918 规则，使试点攻击链可由仓库复现 | `dev/sast/lab.rules.yaml` | `wallfacer-go-outgoing-http-request-with-variable-url` 把标准库 HTTP 客户端调用中的非字面量 URL 映射到 `CWE-918`；memos 扫描得到 **8** 个 SSRF sink 与 `ep:get:/o/get/image -> CALLS -> sink:...:ssrf` |
+
 ## 5. 已完成归档（Sprint 1 / M1 — Issue `#8`）
 
 | ID | 状态 | 任务 | 交付记录 |

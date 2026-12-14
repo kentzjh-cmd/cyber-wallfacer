@@ -33,6 +33,7 @@
 | [SEARXNG_LAB_REPORT.md](./SEARXNG_LAB_REPORT.md) | [SEARXNG_LAB_REPORT.md](../SEARXNG_LAB_REPORT.md) |
 | [MEMOS_CLOUD_PILOT_REPORT.md](./MEMOS_CLOUD_PILOT_REPORT.md) | [MEMOS_CLOUD_PILOT_REPORT.md](../MEMOS_CLOUD_PILOT_REPORT.md) |
 | [TABLETOP_SIMULATION.md](./TABLETOP_SIMULATION.md) | [TABLETOP_SIMULATION.md](../TABLETOP_SIMULATION.md) |
+| [TENCENT_RANGE_REGRESSION_REPORT.md](./TENCENT_RANGE_REGRESSION_REPORT.md) | [TENCENT_RANGE_REGRESSION_REPORT.md](../TENCENT_RANGE_REGRESSION_REPORT.md) |
 | [dev/README.md](./dev/README.md) | [README.md](../../dev/README.md) |
 | [examples/juice-shop-lab/README.md](./examples/juice-shop-lab/README.md) | [README.md](../../examples/juice-shop-lab/README.md) |
 | [examples/searxng-lab/README.md](./examples/searxng-lab/README.md) | [README.md](../../examples/searxng-lab/README.md) |

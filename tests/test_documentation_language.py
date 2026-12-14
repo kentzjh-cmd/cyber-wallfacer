@@ -44,6 +44,7 @@ _ENGLISH_DOCUMENTS = (
     "docs/SEARXNG_LAB_REPORT.md",
     "docs/TASKS.md",
     "docs/TABLETOP_SIMULATION.md",
+    "docs/TENCENT_RANGE_REGRESSION_REPORT.md",
     "docs/TECHDEBT.md",
     "dev/README.md",
     "examples/juice-shop-lab/README.md",

@@ -65,6 +65,7 @@ When designing, implementing, or running agents in this repository:
 │   ├── ARCHITECTURE.md             # System design, Neo4j schema, & Kill Chain reverse flow
 │   ├── INPUT_SPEC.md               # Agent/LLM-ready Phase 1 manifest, 5-layer schemas, & join keys
 │   ├── TABLETOP_SIMULATION.md      # Logic tabletop scenarios & feasibility verification
+│   ├── TENCENT_RANGE_REGRESSION_REPORT.md # Tencent Cloud range regression report & fixed defects
 │   ├── ITERATION_PLAN.md           # Authoritative Sprint M1-M4 roadmap & freeze boundaries
 │   ├── TASKS.md                    # Live milestone & sprint execution task board
 │   ├── BENCHMARK.md                # Quantitative regression benchmark report & commands
@@ -266,6 +267,7 @@ Translation discipline for the Chinese set:
 | [docs/BENCHMARK.md](docs/BENCHMARK.md) | Quantitative regression benchmark report & commands | [docs/zh/BENCHMARK.md](docs/zh/BENCHMARK.md) |
 | [docs/SANDBOX_PLAN.md](docs/SANDBOX_PLAN.md) | Sandbox tier ladder, coverage matrix & claim strength | [docs/zh/SANDBOX_PLAN.md](docs/zh/SANDBOX_PLAN.md) |
 | [docs/TABLETOP_SIMULATION.md](docs/TABLETOP_SIMULATION.md) | Logic tabletop scenarios & feasibility verification | [docs/zh/TABLETOP_SIMULATION.md](docs/zh/TABLETOP_SIMULATION.md) |
+| [docs/TENCENT_RANGE_REGRESSION_REPORT.md](docs/TENCENT_RANGE_REGRESSION_REPORT.md) | Tencent Cloud range regression report, M9 pilot re-run & fixed defects | [docs/zh/TENCENT_RANGE_REGRESSION_REPORT.md](docs/zh/TENCENT_RANGE_REGRESSION_REPORT.md) |
 | [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md) | Stage retrospective & strategic evaluations | [docs/zh/RETROSPECTIVE.md](docs/zh/RETROSPECTIVE.md) |
 | [docs/LAB_ENV_REPRODUCTION.md](docs/LAB_ENV_REPRODUCTION.md) | Live-lab environment reproduction guide | [docs/zh/LAB_ENV_REPRODUCTION.md](docs/zh/LAB_ENV_REPRODUCTION.md) |
 | [docs/SEARXNG_LAB_REPORT.md](docs/SEARXNG_LAB_REPORT.md) | Real-upstream-project lab closure verification report | [docs/zh/SEARXNG_LAB_REPORT.md](docs/zh/SEARXNG_LAB_REPORT.md) |
