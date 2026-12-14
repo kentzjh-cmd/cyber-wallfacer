@@ -77,6 +77,7 @@ def _clone_gate(gate: ControlGate) -> ControlGate:
         confidence=gate.confidence,
         applicability=gate.applicability,
         detection_coverage=gate.detection_coverage,
+        requires_all=tuple(gate.requires_all),
     )
 
 
@@ -96,6 +97,7 @@ def _clone_chain(chain: AttackChain) -> AttackChain:
         closure_evidences=list(chain.closure_evidences),
         crown_jewel_ids=list(chain.crown_jewel_ids),
         impact_level=chain.impact_level,
+        anchor_mode=chain.anchor_mode,
     )
 
 

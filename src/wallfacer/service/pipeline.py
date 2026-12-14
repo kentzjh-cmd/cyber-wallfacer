@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import LiteralSecretRedactor, LLMClient, Redactor
+from wallfacer.agentcore import (
+    LiteralSecretRedactor,
+    LLMClient,
+    Redactor,
+    enforce_verdict_evidence,
+)
 from wallfacer.agentcore.confinement import confined_file_fingerprint, normalize_roots
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.deduction import (
@@ -45,7 +50,7 @@ from wallfacer.models import (
 )
 from wallfacer.observability import current_log_context, get_logger, log_context
 from wallfacer.paths import asset_fingerprint, semantic_asset_fingerprint
-from wallfacer.sandbox import VerificationSandbox, build_workspace_sandbox
+from wallfacer.sandbox import TwinSandbox, VerificationSandbox, build_workspace_sandbox
 from wallfacer.workspace import (
     LocalWorkspaceManager,
     WorkspaceStatus,
@@ -720,39 +725,43 @@ class WorkspacePipelineService:
             active_sandbox = sandbox or build_workspace_sandbox(
                 store, ws, sandbox_kind=sandbox_kind
             )
-            additional_chains: list[AttackChain] = []
-            if include_cves:
-                additional_chains = list(
-                    self.engine.deduce_component_cves(
-                        store,
-                        project_id=ws.project_id,
-                        code_roots=resolve_workspace_code_roots(ws),
-                        min_severity=min_cve_severity,
+            try:
+                additional_chains: list[AttackChain] = []
+                if include_cves:
+                    additional_chains = list(
+                        self.engine.deduce_component_cves(
+                            store,
+                            project_id=ws.project_id,
+                            code_roots=resolve_workspace_code_roots(ws),
+                            min_severity=min_cve_severity,
+                        )
                     )
+                    for chain in additional_chains:
+                        store.save_chain(chain)
+                coordinator = AsyncCollaborationCoordinator(
+                    store=store,
+                    project_id=ws.project_id,
+                    sandbox=active_sandbox,
+                    llm_client=llm_client,
+                    workspace_root=ws.root_dir,
+                    allowed_roots=resolve_workspace_collaboration_roots(ws),
+                    budget=budget,
+                    deduction_engine=self.engine,
+                    auto_close=auto_close,
+                    closure_planner=self.planner,
+                    on_progress=on_progress,
+                    exploration=exploration,
+                    reusable_gate_keys=tuple(reusable_gate_keys),
                 )
-                for chain in additional_chains:
-                    store.save_chain(chain)
-            coordinator = AsyncCollaborationCoordinator(
-                store=store,
-                project_id=ws.project_id,
-                sandbox=active_sandbox,
-                llm_client=llm_client,
-                workspace_root=ws.root_dir,
-                allowed_roots=resolve_workspace_collaboration_roots(ws),
-                budget=budget,
-                deduction_engine=self.engine,
-                auto_close=auto_close,
-                closure_planner=self.planner,
-                on_progress=on_progress,
-                exploration=exploration,
-                reusable_gate_keys=tuple(reusable_gate_keys),
-            )
-            report = coordinator.run_sync(
-                anchor_node_id=target_node_id,
-                initial_chains=initial_chains,
-                include_mitigated=include_mitigated,
-                additional_chains=additional_chains or None,
-            )
+                report = coordinator.run_sync(
+                    anchor_node_id=target_node_id,
+                    initial_chains=initial_chains,
+                    include_mitigated=include_mitigated,
+                    additional_chains=additional_chains or None,
+                )
+            finally:
+                if sandbox is None and isinstance(active_sandbox, TwinSandbox):
+                    active_sandbox.close()
             _logger.info(
                 "Collaboration pipeline finished",
                 extra={
@@ -785,6 +794,8 @@ class WorkspacePipelineService:
         skip_sandbox_confirmed: bool = True,
         include_closed: bool = False,
         raise_if_missing: bool = False,
+        exploration: ExplorationGraph | None = None,
+        skip_gate_keys: Collection[tuple[str, str]] = (),
     ) -> tuple[list[AttackChain], list[dict[str, Any]]]:
         """Replay WAF / initial-access gates for selected chains inside the workspace sandbox."""
         verifier = sandbox or build_workspace_sandbox(store, ws, sandbox_kind=sandbox_kind)
@@ -792,50 +803,67 @@ class WorkspacePipelineService:
         if raise_if_missing and chain_id is not None and not selected:
             raise KeyError(f"Chain {chain_id!r} not found.")
 
+        skip_keys = set(skip_gate_keys)
         replay_results: list[dict[str, Any]] = []
-        for chain in selected:
-            was_closed = chain.status == ChainStatus.CLOSED
-            if was_closed and not include_closed:
-                continue
-            if skip_mitigated and chain.status == ChainStatus.MITIGATED:
-                continue
-            ordered = chain.ordered_gates()
-            vuln_type = (
-                chain.exploit_hypothesis.vuln_type.strip().upper()
-                if chain.exploit_hypothesis is not None
-                else ""
-            )
-            stage_order = (
-                (KillChainStage.INITIAL_ACCESS, KillChainStage.WAF_BYPASS)
-                if vuln_type in ("IDOR", "AUTH_BYPASS")
-                else (KillChainStage.WAF_BYPASS, KillChainStage.INITIAL_ACCESS)
-            )
-            candidates = [
-                g
-                for stage in stage_order
-                for g in ordered
-                if g.stage == stage
-                and (
-                    not skip_sandbox_confirmed
-                    or g.verification_level != VerificationLevel.SANDBOX_CONFIRMED
+        try:
+            for chain in selected:
+                was_closed = chain.status == ChainStatus.CLOSED
+                if was_closed and not include_closed:
+                    continue
+                if skip_mitigated and chain.status == ChainStatus.MITIGATED:
+                    continue
+                if chain.status == ChainStatus.MITIGATED and any(
+                    (chain.chain_id, g.gate_id) in skip_keys for g in chain.gates
+                ):
+                    continue
+                ordered = chain.ordered_gates()
+                vuln_type = (
+                    chain.exploit_hypothesis.vuln_type.strip().upper()
+                    if chain.exploit_hypothesis is not None
+                    else ""
                 )
-            ]
-            if not candidates:
-                continue
-            target_gate = candidates[0]
-            verifier.verify_gate(chain, target_gate)
-            if was_closed:
-                # Closure evidence stays authoritative; only gate evidence is upgraded.
-                chain.status = ChainStatus.CLOSED
-            store.save_chain(chain)
-            replay_results.append(
-                {
-                    "chain_id": chain.chain_id,
-                    "gate_id": target_gate.gate_id,
-                    "verdict": target_gate.verdict.value,
-                    "chain_status": chain.status.value,
-                }
-            )
+                stage_order = (
+                    (KillChainStage.INITIAL_ACCESS, KillChainStage.WAF_BYPASS)
+                    if vuln_type in ("IDOR", "AUTH_BYPASS")
+                    else (KillChainStage.WAF_BYPASS, KillChainStage.INITIAL_ACCESS)
+                )
+                candidates = [
+                    g
+                    for stage in stage_order
+                    for g in ordered
+                    if g.stage == stage
+                    and (
+                        not skip_sandbox_confirmed
+                        or g.verification_level != VerificationLevel.SANDBOX_CONFIRMED
+                    )
+                ]
+                if not candidates:
+                    continue
+                target_gate = candidates[0]
+                if (chain.chain_id, target_gate.gate_id) in skip_keys:
+                    continue
+                verifier.verify_gate(chain, target_gate)
+                if target_gate.verdict != GateVerdict.UNKNOWN:
+                    enforce_verdict_evidence(target_gate)
+                    if exploration is not None:
+                        self.record_gate_verification_lineage(
+                            ws, store, exploration, chain, target_gate
+                        )
+                if was_closed:
+                    # Closure evidence stays authoritative; only gate evidence is upgraded.
+                    chain.status = ChainStatus.CLOSED
+                store.save_chain(chain)
+                replay_results.append(
+                    {
+                        "chain_id": chain.chain_id,
+                        "gate_id": target_gate.gate_id,
+                        "verdict": target_gate.verdict.value,
+                        "chain_status": chain.status.value,
+                    }
+                )
+        finally:
+            if sandbox is None and isinstance(verifier, TwinSandbox):
+                verifier.close()
         return selected, replay_results
 
     def close_chains(

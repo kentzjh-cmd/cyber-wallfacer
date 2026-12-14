@@ -1106,33 +1106,6 @@ class WallfacerMcpServer:
 
         service.sync_and_align(ws, store)
 
-        if use_llm:
-            if llm_client is None:
-                warnings.append(
-                    "use_llm=true but no LLM client is available; "
-                    "configuration reconnaissance was skipped."
-                )
-            else:
-                recon_report, _ = service.recon_config(ws, store, llm_client=llm_client)
-                warnings.extend(
-                    self._collect_stage_warnings("config_recon", recon_report.batch_errors)
-                )
-        if audit_code_flag:
-            if llm_client is None:
-                warnings.append(
-                    "audit_code=true but no LLM client is available; code audit was skipped."
-                )
-            else:
-                audit_report, _ = service.audit_code(ws, store, llm_client=llm_client)
-                warnings.extend(
-                    self._collect_stage_warnings("code_audit", audit_report.batch_errors)
-                )
-                if audit_report.llm_skipped:
-                    warnings.append(
-                        "code_audit: LLM stage skipped "
-                        f"({audit_report.skip_reason or 'unknown reason'})."
-                    )
-
         resume_summary: dict[str, Any] | None = None
         reusable_gate_keys: set[tuple[str, str]] = set()
         if resume_run_id is not None:
@@ -1143,15 +1116,84 @@ class WallfacerMcpServer:
         else:
             exploration = service.create_exploration(ws, store)
 
+        if use_llm:
+            if llm_client is None:
+                warnings.append(
+                    "use_llm=true but no LLM client is available; "
+                    "configuration reconnaissance was skipped."
+                )
+            else:
+                recon_report, _ = service.recon_config(
+                    ws, store, llm_client=llm_client, exploration=exploration
+                )
+                warnings.extend(
+                    self._collect_stage_warnings("config_recon", recon_report.batch_errors)
+                )
+                exploration.total_assets = len(store.list_nodes(project_id=ws.project_id))
+        if audit_code_flag:
+            if llm_client is None:
+                warnings.append(
+                    "audit_code=true but no LLM client is available; code audit was skipped."
+                )
+            else:
+                audit_report, _ = service.audit_code(
+                    ws, store, llm_client=llm_client, exploration=exploration
+                )
+                warnings.extend(
+                    self._collect_stage_warnings("code_audit", audit_report.batch_errors)
+                )
+                if audit_report.llm_skipped:
+                    warnings.append(
+                        "code_audit: LLM stage skipped "
+                        f"({audit_report.skip_reason or 'unknown reason'})."
+                    )
+                exploration.total_assets = len(store.list_nodes(project_id=ws.project_id))
+
+        initial_chains = service.deduce(
+            ws,
+            store,
+            target_node_id=target_node_id,
+            assume_breach_node_id=assume_breach_node_id,
+            include_crown_jewels=include_crown_jewels,
+            include_cves=include_cves,
+            min_cve_severity=min_cve_severity,
+        )
+
+        skipped_reusable_gates: list[list[str]] = []
+        if resume_run_id is not None and reusable_gate_keys:
+            for chain in initial_chains:
+                reused_any = False
+                for gate in chain.gates:
+                    if (chain.chain_id, gate.gate_id) in reusable_gate_keys:
+                        gate.verdict = GateVerdict.BLOCKED
+                        gate.evidences.append(
+                            Evidence(
+                                source="exploration_resume",
+                                location=f"runs/{resume_run_id}/{EXPLORATION_FILENAME}",
+                                summary=(
+                                    f"Reused verified BLOCKED verdict for gate '{gate.gate_id}' "
+                                    f"from unchanged exploration run '{resume_run_id}'."
+                                ),
+                                raw_ref=resume_run_id,
+                            )
+                        )
+                        enforce_verdict_evidence(gate)
+                        reused_any = True
+                        skipped_reusable_gates.append([chain.chain_id, gate.gate_id])
+                if reused_any:
+                    chain.refresh_status()
+                    store.save_chain(chain)
+
         collaboration_summary: dict[str, Any] | None = None
         if collaborate_flag or (use_llm and verify):
             report = service.collaborate(
                 ws,
                 store,
                 target_node_id=target_node_id,
+                initial_chains=initial_chains,
                 sandbox_kind=sandbox_kind_str,
                 llm_client=llm_client if use_llm else None,
-                include_cves=include_cves,
+                include_cves=False,
                 min_cve_severity=min_cve_severity,
                 exploration=exploration,
                 reusable_gate_keys=sorted(reusable_gate_keys),
@@ -1171,18 +1213,9 @@ class WallfacerMcpServer:
                 },
             }
         else:
-            chains = service.deduce(
-                ws,
-                store,
-                target_node_id=target_node_id,
-                assume_breach_node_id=assume_breach_node_id,
-                include_crown_jewels=include_crown_jewels,
-                include_cves=include_cves,
-                min_cve_severity=min_cve_severity,
-            )
+            chains = initial_chains
         service.record_chain_lineage(ws, store, exploration, chains)
 
-        skipped_reusable_gates: list[list[str]] = []
         if verify and collaboration_summary is None:
             sandbox = build_workspace_sandbox(
                 store,
@@ -1190,39 +1223,16 @@ class WallfacerMcpServer:
                 sandbox_kind=sandbox_kind_str,
             )
             try:
-                for chain in chains:
-                    reused_any = False
-                    for gate in chain.gates:
-                        gate_key = (chain.chain_id, gate.gate_id)
-                        if gate_key in reusable_gate_keys and resume_run_id is not None:
-                            gate.verdict = GateVerdict.BLOCKED
-                            gate.evidences.append(
-                                Evidence(
-                                    source="exploration_resume",
-                                    location=f"runs/{resume_run_id}/{EXPLORATION_FILENAME}",
-                                    summary=(
-                                        f"Reused verified BLOCKED verdict for gate '{gate.gate_id}' "
-                                        f"from unchanged exploration run '{resume_run_id}'."
-                                    ),
-                                    raw_ref=resume_run_id,
-                                )
-                            )
-                            enforce_verdict_evidence(gate)
-                            reused_any = True
-                            skipped_reusable_gates.append([chain.chain_id, gate.gate_id])
-                            continue
-                        if gate.verdict in (
-                            GateVerdict.UNKNOWN,
-                            GateVerdict.PARTIAL,
-                        ) and gate.stage in getattr(sandbox, "supported_stages", ()):
-                            sandbox.verify_gate(chain, gate)
-                            if gate.verdict != GateVerdict.UNKNOWN:
-                                enforce_verdict_evidence(gate)
-                                service.record_gate_verification_lineage(
-                                    ws, store, exploration, chain, gate
-                                )
-                    if reused_any:
-                        chain.refresh_status()
+                service.verify_chains(
+                    ws,
+                    store,
+                    chains,
+                    sandbox=sandbox,
+                    skip_mitigated=False,
+                    skip_sandbox_confirmed=True,
+                    exploration=exploration,
+                    skip_gate_keys=reusable_gate_keys,
+                )
             finally:
                 if isinstance(sandbox, TwinSandbox):
                     sandbox.close()
