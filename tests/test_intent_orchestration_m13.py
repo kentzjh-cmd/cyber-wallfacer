@@ -518,5 +518,90 @@ class IntentReceiptGuardTests(unittest.TestCase):
         self.assertEqual(session.resolve_completion_reason(), "graph_wakeup_exhausted")
 
 
+class CoverageStallAndOrchestrationEvalTests(unittest.TestCase):
+    """M13-5: Coverage Delta stall brake and 0-Token orchestration eval suite."""
+
+    def test_stall_brake_rejects_invalid_budget_and_triggers_after_k_rounds(self) -> None:
+        with self.assertRaises(ValueError):
+            CollaborationBudget(stall_round_limit=0)
+
+        coordinator = AsyncCollaborationCoordinator(
+            store=SecurityGraph(),
+            project_id="proj-stall",
+            sandbox=_RecordingSandbox(),
+            budget=CollaborationBudget(stall_round_limit=2),
+        )
+        session = coordinator._create_session()
+        blackboard = session.blackboard
+        self.assertFalse(session.check_coverage_delta())
+        self.assertEqual(session.stall_rounds, 1)
+        self.assertFalse(session.coverage_stalled)
+
+        # Expanding an anchor increases coverage_signature and resets stall_rounds.
+        self.assertTrue(blackboard.try_mark_anchor_expanded("anchor-1"))
+        self.assertFalse(session.check_coverage_delta())
+        self.assertEqual(session.stall_rounds, 0)
+
+        # Two consecutive zero-delta rounds trip the stall brake.
+        self.assertFalse(session.check_coverage_delta())
+        self.assertTrue(session.check_coverage_delta())
+        self.assertTrue(session.coverage_stalled)
+        self.assertEqual(session.resolve_completion_reason(), "coverage_stall")
+
+    def test_m13_orchestration_eval_suite_zero_token(self) -> None:
+        import json
+        from pathlib import Path
+
+        from wallfacer.workers.policy import frame_untrusted_output, verify_framed_output
+
+        suite_path = (
+            Path(__file__).resolve().parents[1]
+            / "benchmarks"
+            / "eval"
+            / "m13_orchestration_cases.json"
+        )
+        suite = json.loads(suite_path.read_text(encoding="utf-8"))
+        self.assertEqual(suite["suite_id"], "wallfacer-m13-orchestration-eval-v1")
+        for case in suite["cases"]:
+            cat = case["category"]
+            if cat in ("stall_brake", "hint_handoff"):
+                budget = CollaborationBudget(stall_round_limit=int(case["stall_round_limit"]))
+                coordinator = AsyncCollaborationCoordinator(
+                    store=SecurityGraph(),
+                    project_id=case["case_id"],
+                    sandbox=_RecordingSandbox(),
+                    budget=budget,
+                )
+                session = coordinator._create_session()
+                blackboard = session.blackboard
+                stalled = False
+                for idx, rnd in enumerate(case["rounds"]):
+                    if rnd.get("new_anchor"):
+                        blackboard.try_mark_anchor_expanded(f"anchor-{idx}")
+                    stalled = session.check_coverage_delta()
+                exp = case["expected"]
+                self.assertEqual(stalled, exp["stalled"], case["case_id"])
+                self.assertEqual(session.stall_rounds, exp["stall_rounds"], case["case_id"])
+                self.assertEqual(
+                    session.resolve_completion_reason(),
+                    exp["completion_reason"],
+                    case["case_id"],
+                )
+            elif cat == "prompt_injection_framing":
+                from dataclasses import replace
+
+                framed = frame_untrusted_output(
+                    case["payload"],
+                    worker_id=case["source"],
+                )
+                self.assertTrue(verify_framed_output(framed))
+                self.assertFalse(verify_framed_output(replace(framed, nonce="deadbeef")))
+                self.assertFalse(
+                    verify_framed_output(replace(framed, framed_text=framed.framed_text + "\nextra"))
+                )
+            else:
+                self.fail(f"Unknown eval case category: {cat!r}")
+
+
 if __name__ == "__main__":
     unittest.main()

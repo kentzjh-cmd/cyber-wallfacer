@@ -30,6 +30,7 @@ from wallfacer.models import (
     ExecutionObservation,
     ExploitHypothesis,
     ExplorationEdgeType,
+    ExplorationNodeType,
     ExplorationStatus,
     GateVerdict,
     KillChainStage,
@@ -1235,6 +1236,18 @@ class CollaborationBlackboard:
         """Return recorded observations in chronological order."""
         with self._lock:
             return tuple(self.observations)
+
+    def coverage_signature(self) -> tuple[int, int, int, int]:
+        """Return a monotone coverage tuple: (observations, expanded_anchors, facts, audit_anchors)."""
+        with self._lock:
+            obs_count = len(self.observations)
+            expanded_count = len(self.expanded_anchors)
+            graph = self._exploration
+        fact_count = (
+            len(graph.nodes_of_type(ExplorationNodeType.FACT)) if graph is not None else 0
+        )
+        anchor_count = len(graph.anchors()) if graph is not None else 0
+        return (obs_count, expanded_count, fact_count, anchor_count)
 
 
 __all__ = [
