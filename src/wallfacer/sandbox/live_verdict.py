@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 
+from wallfacer.models import GateVerdict
 from wallfacer.sandbox.probe_profile import LiveProbe, LiveProbeProfile, ProbeResponse
 from wallfacer.sandbox.waf_criteria import WafBackendCriteria, normalize_matched_rule_ids
 
@@ -117,9 +118,29 @@ def extract_matched_rule_ids(
     return event_id, normalized
 
 
+def evaluate_variant_probe_verdict(
+    primary_verdict: GateVerdict,
+    variant_verdict: GateVerdict,
+) -> GateVerdict:
+    """Combine a primary probe verdict with a variant-payload verdict.
+
+    Variant payloads from ``select_many`` may confirm ``BYPASSED`` (proving a
+    WAF/control evasion exists), but may **never** promote an inconclusive or
+    unknown primary result to ``BLOCKED``.
+    """
+    if variant_verdict == GateVerdict.BYPASSED:
+        return GateVerdict.BYPASSED
+    if primary_verdict == GateVerdict.BYPASSED:
+        return GateVerdict.BYPASSED
+    if primary_verdict == GateVerdict.BLOCKED:
+        return GateVerdict.BLOCKED
+    return GateVerdict.UNKNOWN
+
+
 __all__ = [
     "classify_response",
     "effective_waf_criteria",
+    "evaluate_variant_probe_verdict",
     "extract_event_id",
     "extract_matched_rule_ids",
 ]

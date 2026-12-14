@@ -70,7 +70,7 @@ from wallfacer.sandbox.live_observation import (
 )
 from wallfacer.sandbox.live_probe import resolve_static_probe_overrides
 from wallfacer.sandbox.live_transport import perform_request, resolve_request_headers
-from wallfacer.sandbox.live_verdict import classify_response
+from wallfacer.sandbox.live_verdict import classify_response, evaluate_variant_probe_verdict
 from wallfacer.sandbox.probe_profile import (
     DEFAULT_MAX_SYNTHESIZED_PROBES,
     BenignControlSpec,
@@ -351,6 +351,17 @@ class LiveHttpSandbox:
             self._synthesized_probes_executed += 1
 
         return synth.probe, True, "", dict(synth.details)
+
+    def select_candidate_probes(
+        self,
+        hypothesis: ExploitHypothesis | None,
+        *,
+        max_probes: int = 3,
+    ) -> tuple[LiveProbe, ...]:
+        """Return up to ``max_probes`` bounded non-destructive candidates from the active profile."""
+        if self._profile is None:
+            return ()
+        return self._profile.select_many(hypothesis, max_probes=max_probes)
 
     def _resolve_probe(
         self,
@@ -941,6 +952,7 @@ __all__ = [
     "WAF_BACKEND_PRESETS",
     "WafBackendCriteria",
     "evaluate_sink",
+    "evaluate_variant_probe_verdict",
     "is_destructive_payload",
     "load_probe_profile",
     "normalize_matched_rule_ids",
