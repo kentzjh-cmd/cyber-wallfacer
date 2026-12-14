@@ -187,21 +187,12 @@ PYTHONPATH=src python3 -m wallfacer.cli lab down   --workspace <project>
 
 ## Release Status & Development
 
-### What's in `v0.5.0`
+### What's in `v0.8.0`
 
-* **Automated Remediation Loop (M7)**: MCP `wallfacer_get_remediation_brief`, benign control closure regression guard (catches broken-functionality patches), and PR-ready `pr_proof_block` generation.
-* **Multi-Language Static Extractors (M8)**: Zero-dependency route, auth-middleware, and call-graph extraction for **Go** (`net/http`, Gin, Echo, Chi) and **Java Spring** alongside Python and TypeScript/Express.
-* **AI Agent Entrypoint (M4)**: Zero-dependency `wallfacer mcp` server, `wallfacer gaps --json`, `wallfacer discover --dry-run`, and `skills/wallfacer/SKILL.md`.
-* **Verified Real-World Closure (M5 & M6)**: End-to-end SSRF closure on SearXNG and runtime workload-scoped EDR evidence attribution on Wazuh.
-
-### Unreleased on `main` (targeting `v0.6.0`)
-
-* **Real Cloud Pilot & Login-State Closure (M9)**: declarative HTTP login (`AuthSessionProvider`), `verify_tls`, cross-file Go route groups.
-* **Guided MCP Onboarding (M10)**: `wallfacer_init_workspace` / `wallfacer_configure_source` / `wallfacer_check_readiness` and optional `disabled_layers` for zero-config cold start.
-* **Access-Control Audit (M10)**: multi-role IDOR/BOLA and auth-bypass detection with differential live probes and code-first closure.
-* **CVE Verification (M10)**: system/component CVE reachability and precondition checks, upgrade closure, and non-destructive dynamic P1–P3 runtime verification in declared sandbox containers (`wallfacer_verify_cve_runtime`).
-* **Deterministic APT Deduction Core (M11)**: `PrimitiveType` Gate Applicability Matrix (no more P1 early pruning on EDR-blind application-layer flaws), orthogonal `detection_coverage` (`alerting` / `silent`), `deduce_from_crown_jewels()` + `Assume Breach` reverse traversal, greedy cross-chain **Choke Point** ranking, and a 0-Token APT regression suite.
-* **Dual-Graph Exploration Lineage & `ModelPool` (M12, 7/7)**: a pure-stdlib `ExplorationGraph` (`exploration.jsonl` + `TRACE_REF` + `audit_anchors`) persisted append-only per run, fingerprint-invalidated `--resume-run`, `Hint` handoff between the code-audit and config-recon agents, `search_worker_traces` / `get_worker_trace` over `TRACE_REF`, programmatic `TerminationReason` (`completed` / `truncated_budget` / `truncated_wall_clock` / `error`), content-addressed `HttpReceipt` with deterministic verbatim quote verification, `raw_ref` preservation in `chains.json`, an unclamped `agent_engine.py` collaboration budget, and a multi-provider `ModelPool` with a priority list, automatic 429/500/timeout failover with per-provider cooldown, and role-based routing (the Planner reaches the strong reasoning tier while the retrieval/extraction workers reach the cheap or local tier).
+* **Advanced APT Planes & Offline Snapshot Fixture (M14-1 & M14-2)**: orthogonal `HOST`/`CLOUD` P2 applicability in `_GATE_APPLICABILITY_MATRIX`, `RelationType.CAN_ASSUME_ROLE` and `gate-p2-identity-pivot`, local `SecurityEdge.requires_all` / `ControlGate.requires_all` AND preconditions, plus K8s RBAC/NetworkPolicy/workload, native AWS IAM `Roles` JSON, and CI runner snapshot collectors backed by [examples/k8s-iam-ci-lab/](examples/k8s-iam-ci-lab/).
+* **MCP Exposure for Assume Breach, Choke Points & Incremental Resume (M14-3)**: extended `wallfacer_run_pipeline`, `wallfacer_verify_gate`, `wallfacer_get_remediation_brief`, and `wallfacer_close_chain` with `assume_breach_node_id`, `include_crown_jewels`, `save_run`/`resume_run_id`, Choke Point ranking, and asset coverage, plus dedicated `wallfacer_plan_choke_points` and `wallfacer_get_coverage` MCP tools.
+* **Lightweight Web Coverage, Lineage & Choke-Point Panels (M14-4)**: read-only `/api/workspaces/<id>/coverage`, `/lineage`, `/runs/<run_id>/lineage`, and `/choke-points` endpoints with pure DOM/SVG rendering and sanitized Mermaid `flowchart LR` generation in the loopback workbench.
+* **Java / Spring Boot Range Lab & Follow-ups (`JAVA-1`–`JAVA-8`)**: [examples/java-lab/](examples/java-lab/) (`RuoYi-Vue v3.9.3`), bounded multi-hop BFS Java call resolution and permission-annotation preservation in `code_java.py`, code-first remediation ranking for `IDOR`/`AUTH_BYPASS`, and non-destructive read-only probes.
 
 ### Roadmap: M11–M14 (`v0.6.0` → `v0.8.0`)
 
@@ -209,20 +200,18 @@ PYTHONPATH=src python3 -m wallfacer.cli lab down   --workspace <project>
 | --- | --- | --- | --- | --- |
 | **M11** | `v0.6.0` | ✅ Done (5/5) | Deterministic APT deduction & choke-point convergence | Gate Applicability Matrix, orthogonal `detection_coverage`, crown-jewel reverse traversal + `Assume Breach`, greedy cross-chain Choke Point ranking, 0-Token APT eval suite |
 | **M12** | `v0.6.5` | ✅ Done (7/7) | Dual-graph lineage, verifiable receipts, `ModelPool` | Stdlib `ExplorationGraph` (`exploration.jsonl` + `TRACE_REF`), fingerprint-keyed `--resume-run`, hint handoff, `ModelPool` priority list, cooldown & role routing |
-| **M13** | `v0.7.0` | 🔜 In Progress (3/7) | Intent-driven loop & read-only workers | `AuditIntent` / `WorkerReceipt` + leases + 0-intent completion, Trivy & Semgrep workers (argv allowlist + nonce framing, offensive binaries out of scope), internal playbooks + machine-checked skill contracts, bounded `select_many` probes, Coverage Delta stall brake |
-| **M14** | `v0.8.0` | 📋 Planned (0/4) | Advanced APT planes, MCP exposure, workbench views | Identity Pivot + local `requires_all` preconditions, CI / K8s RBAC / NetworkPolicy / IAM snapshot fixtures, MCP exposure (`Assume Breach` / Choke Points / incremental resume), SVG-Mermaid coverage & lineage panels |
+| **M13** | `v0.7.0` | ✅ Done (7/7) | Intent-driven loop & read-only workers | `AuditIntent` / `WorkerReceipt` + leases + 0-intent completion, Trivy & Semgrep workers (argv allowlist + nonce framing, offensive binaries out of scope), internal playbooks + machine-checked skill contracts, bounded `select_many` probes, Coverage Delta stall brake |
+| **M14** | `v0.8.0` | ✅ Done (4/4) | Advanced APT planes, MCP exposure, workbench views | Identity Pivot + local `requires_all` preconditions (`M14-1`), CI / K8s RBAC / NetworkPolicy / IAM snapshot collectors & fixture (`M14-2`), MCP exposure (`Assume Breach` / Choke Points / incremental resume, `M14-3`), SVG-Mermaid coverage & lineage panels (`M14-4`) |
 
-Task-level status, dependencies and acceptance criteria live in [docs/TASKS.md](docs/TASKS.md) (§4.8 M11 · §4.9 M12 · §4.10 M13 · §4.11 M14); the M13 execution order, the per-item gates and the M13-1 first slice are in §4.10.1; the strategic rationale and the non-negotiable guardrails for M11–M14 are in [docs/ITERATION_PLAN.md](docs/ITERATION_PLAN.md) §9.
+Task-level status, dependencies and acceptance criteria live in [docs/TASKS.md](docs/TASKS.md) (§4.8 M11 · §4.9 M12 · §4.10 M13 · §4.11 M14); the strategic rationale and the non-negotiable guardrails for M11–M14 are in [docs/ITERATION_PLAN.md](docs/ITERATION_PLAN.md) §9.
 
 ### What's Next
 
-* **M12 (`v0.6.5`) is delivered**: stdlib `ExplorationGraph` (append-only `exploration.jsonl` + `TRACE_REF` + `audit_anchors`, Neo4j stays frozen), fingerprint-keyed `--resume-run`, `CodeAuditAgent` ↔ `ConfigReconAgent` hint handoff, and `ModelPool` multi-provider failover with cooldown & role routing are all landed.
-* **M13 (`v0.7.0`)**: replace the rigid Stage 1→2→3 waterfall with an `AuditIntent` / `WorkerReceipt` loop (intent leases + 0-intent completion), land the first read-only Trivy & Semgrep workers behind an argv allowlist with nonce framing (offensive binaries such as `nmap`/`ffuf`/`sqlmap`/`nuclei` stay out of scope), bind playbooks and skills to domain models via machine-checked contracts, and add the Coverage Delta stall brake. The intent-driven core (M13-1) and the two on-demand decompositions (M13-6 / M13-7) are delivered; the execution order for the remaining open items is recorded in [docs/TASKS.md](docs/TASKS.md) §4.10.1.
-* **M14 (`v0.8.0`)**: Identity Pivot with local `requires_all` preconditions, ControlPlane/CI and K8s RBAC/NetworkPolicy/IAM snapshot fixtures, MCP exposure of Assume Breach / Choke Points / incremental resume, and lightweight coverage & lineage panels in the loopback workbench.
-* **On demand**: decompose the complexity hotspots that touched modules register in [docs/TECHDEBT.md](docs/TECHDEBT.md) (e.g. `sandbox/live.py`, `web/server.py`, `agentcore/config_tools.py`), and extend MCP orchestration (lab lifecycle control, fine-grained graph/run-history queries, controlled custom probe replay).
+* **M11–M14 (`v0.7.0`–`v0.8.0`) are complete**: post-M14 candidate work (`M15`) focuses on multi-vulnerability application chaining with stateful multi-step sandbox probes and evidence-gated dynamic discovery of business-logic flaws.
+* **On demand**: decompose the complexity hotspots that touched modules register in [docs/TECHDEBT.md](docs/TECHDEBT.md) (e.g. `cli/mcp_server.py`, `collectors/cloud.py`, `web/server.py`, `agentcore/config_tools.py`), and extend MCP orchestration (lab lifecycle control, fine-grained graph/run-history queries, controlled custom probe replay).
 
 <details>
-<summary>Completed Milestones History (M1–M11)</summary>
+<summary>Completed Milestones History (M1–M14)</summary>
 
 | Milestone | Release | Status | Summary |
 | --- | --- | --- | --- |
@@ -234,9 +223,12 @@ Task-level status, dependencies and acceptance criteria live in [docs/TASKS.md](
 | **M6** Runtime EDR evidence closure | `v0.4.0` | Done | Runtime alert attribution upgrading EDR verdicts beyond static posture snapshots |
 | **M7** Automated remediation loop | `v0.5.0` | Done | `wallfacer_get_remediation_brief`, benign control regression guard, `pr_proof_block` |
 | **M8** Go & Java Spring extractors | `v0.5.0` | Done | Zero-dep Go (`net/http`/Gin/Echo/Chi) and Java Spring route/auth/CALLS extractors |
-| **M9** Real cloud pilot & login-state closure | `v0.6.0` (unreleased) | Done | `AuthSessionProvider`, `verify_tls`, Memos `v0.18.2` cloud pilot ([report](docs/MEMOS_CLOUD_PILOT_REPORT.md)) |
-| **M10** Onboarding, IDOR audit & CVE verification | `v0.6.0` (unreleased) | Done | Guided MCP onboarding, IDOR/BOLA & auth-bypass audit, CVE reachability + runtime verification |
-| **M11** Deterministic APT deduction & choke-point convergence | `v0.6.0` (unreleased) | Done | `PrimitiveType` Gate Applicability Matrix, orthogonal `detection_coverage`, `deduce_from_crown_jewels()` / `Assume Breach`, cross-chain Choke Point ranking, 0-Token APT eval suite |
+| **M9** Real cloud pilot & login-state closure | `v0.7.0` | Done | `AuthSessionProvider`, `verify_tls`, Memos `v0.18.2` cloud pilot ([report](docs/MEMOS_CLOUD_PILOT_REPORT.md)) |
+| **M10** Onboarding, IDOR audit & CVE verification | `v0.7.0` | Done | Guided MCP onboarding, IDOR/BOLA & auth-bypass audit, CVE reachability + runtime verification |
+| **M11** Deterministic APT deduction & choke-point convergence | `v0.7.0` | Done | `PrimitiveType` Gate Applicability Matrix, orthogonal `detection_coverage`, `deduce_from_crown_jewels()` / `Assume Breach`, cross-chain Choke Point ranking, 0-Token APT eval suite |
+| **M12** Dual-graph lineage, verifiable receipts & `ModelPool` | `v0.7.0` | Done | Stdlib `ExplorationGraph` (`exploration.jsonl` + `TRACE_REF`), fingerprint-keyed `--resume-run`, hint handoff, `TerminationReason`, `HttpReceipt` verbatim checks, `ModelPool` failover & role routing |
+| **M13** Intent-driven loop, defensive workers & stall brake | `v0.7.0` | Done | `AuditIntent`/`WorkerReceipt` + leases, read-only Trivy & Semgrep workers (argv allowlist + nonce framing), internal `playbooks/` + skill contracts, bounded `select_many` probes, Coverage Delta stall brake |
+| **M14** Advanced APT planes, MCP exposure & workbench views | `v0.8.0` | Done | Orthogonal P2 applicability + Identity Pivot + `requires_all`, K8s/AWS IAM/CI collectors & fixture, MCP Assume Breach / Choke Points / resume, lightweight SVG/Mermaid coverage & lineage panels |
 
 </details>
 

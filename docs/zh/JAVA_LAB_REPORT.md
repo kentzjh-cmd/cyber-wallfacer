@@ -136,7 +136,7 @@ Wallfacer 靶场此前已覆盖 Node.js 目标（Juice Shop）、Python 目标�
 | `GET /test/user/{userId}` | **确实在线** - 该处理器位于 `ruoyi-admin/src/main/java`，因此随部署产物一起发布。未认证访问被框架的拒绝信封 `{"code":401,...}` 拒绝；**任意**已认证账号（包括零权限的探针账号）都能读到种子用户记录，其 JSON 中包含**明文密码字段** |
 | `DELETE /test/user/{userId}` | 同一处理器的破坏性分支：既无 `@PreAuthorize` 注解，也无归属校验，并且没有审计注解。沙箱**没有**重放它，因为破坏性探针超出非破坏性契约 |
 
-这两条路由正是演练后仍为 `exploitable` 的两条链（`java-lab:sink:3fe6ad9e309bc689:idor:1` 与 `java-lab:sink:3d1b07ff8899866f:auth_bypass:1`）。它们被有意留开：平台不应在真实企业目标上破坏状态，而其中的 IDOR 需要一条专门的非破坏性探针才能闭环。
+这两条路由正是演练后仍为 `exploitable` 的两条链（`java-lab:sink:3fe6ad9e309bc689:idor:1` 与 `java-lab:sink:3d1b07ff8899866f:auth_bypass:1`）。它们在首次演练中被有意留开：平台不应在真实企业目标上破坏状态，而其中的 IDOR 需要一条专门的非破坏性探针才能闭环。*（报告后补充：PR `#100` 的 `JAVA-7` 已在 [`examples/java-lab/probes/java-lab.probes.json`](../../examples/java-lab/probes/java-lab.probes.json) 中补充非破坏性只读 `GET /test/user/{userId}` 探针 `ruoyi-test-user-idor` 与 `ruoyi-test-user-auth-bypass-readonly`。）*
 
 ---
 
@@ -146,12 +146,12 @@ Wallfacer 靶场此前已覆盖 Node.js 目标（Juice Shop）、Python 目标�
 
 1. **12 条 Semgrep 发现全是候选，不是已确认漏洞。** 它们全部位于工具类（HTTP 工具、MD5 与 UUID 工具、MyBatis 配置、代码生成器、Quartz 调用器）或 SQL 种子文件中，**没有任何请求可达的路由能到达它们**。Java 抽取器只解析一跳调用链，因此平台无法为其中任何一条构造出 source-to-sink 路径；它们被记为 `UNKNOWN` 汇，并被裁剪为 `mitigated` 链。
 2. **多数汇的类型只有在 LLM 轮次之后才确定。** 12 条 Semgrep 发现以 12 个 `vuln_type = UNKNOWN` 的汇进入图谱，因为 Semgrep 的规则 id 并不是漏洞类别。代码审计 agent 为它贡献的 5 个汇定了级（3 个 `IDOR`、1 个 `AUTH_BYPASS`、1 个 `PATH_TRAVERSAL`），并产出了那 6 条 `CALLS` 边。若没有这一轮，第 4 节的两条 IDOR 链根本不会存在。
-3. **Java 抽取器只解析一跳调用链，且不做污点传播。** 它能把路由连到看得见的处理器、把处理器连到看得见的服务方法，但不会跨层传播被污染的值。因此真实 Java 应用中「请求可达的注入」对当前靶场来说仍然超出能力范围。
-4. **推荐的修复与实际施加的修复不符。** 闭环证明把修复标注为 `sg_tighten`（「将容器监听绑定限制到 127.0.0.1」），而实际施加的修复是 `@PreAuthorize` 权限注解。根因在 [`closure/planner.py`](../../src/wallfacer/closure/planner.py)：修复选项是**按 gate 阶段**（`WAF_BYPASS`、`PERIMETER_EXPOSURE`）生成的，而动作排序把网络层的 `sg_tighten` 排在 `code_patch` 之前，因此应用层授权缺陷永远会被呈现为「网络层收紧」这一条修复建议。本次演练正好量化了它的危害：真实修复前后，WAF 侧都是 `200`，也就是说收紧网络对这条链完全没有作用。闭环*证据*本身是正确的 - 它包含重放的探针、角色差异与良性对照 - 但首条修复建议具有误导性，已在看板上以 `JAVA-6` 跟踪。
+3. **首次演练时，Java 抽取器只解析一跳调用链，且不做污点传播。** 它能把路由连到看得见的处理器、把处理器连到看得见的服务方法，但不会跨层传播被污染的值。*（报告后补充：PR `#100` 的 `JAVA-8` 已扩展 [`src/wallfacer/collectors/code_java.py`](../../src/wallfacer/collectors/code_java.py)，支持有界多跳 BFS 调用解析 `Controller -> IService/ServiceImpl -> Helper/StaticUtil` 与 `permission_annotations` 保留；跨层数据流污点传播仍不在零依赖静态抽取器范围内。）*
+4. **首次演练中，推荐的修复与实际施加的修复不符。** 闭环证明把修复标注为 `sg_tighten`（「将容器监听绑定限制到 127.0.0.1」），而实际施加的修复是 `@PreAuthorize` 权限注解。根因在 [`closure/planner.py`](../../src/wallfacer/closure/planner.py)：修复选项是**按 gate 阶段**（`WAF_BYPASS`、`PERIMETER_EXPOSURE`）生成的，而动作排序把网络层的 `sg_tighten` 排在 `code_patch` 之前，因此应用层授权缺陷会被呈现为「网络层收紧」这一条修复建议。本次演练正好量化了它的危害：真实修复前后，WAF 侧都是 `200`，也就是说收紧网络对这条链完全没有作用。闭环*证据*本身是正确的 - 它包含重放的探针、角色差异与良性对照 - 而首条推荐排序缺陷已在看板上以 `JAVA-6` 跟踪并随后在 PR `#100` 中修复（对 `IDOR` / `AUTH_BYPASS` 将 `code_patch` 排在 `sg_tighten` 之前）。
 5. **闭环只在运维打补丁的那段时间内成立。** 演练之后靶场已恢复到上游构建（见第 7 节），两条 IDOR 路由在运行中的目标上重新可利用。
 6. **Trivy 基线携带的是 RuoYi 产品自身 CVE，而非第三方依赖 CVE。** 16 条发现全部是针对 `com.ruoyi:ruoyi` 与 `com.ruoyi:ruoyi-common` 本身的公告。对本项目做 pom 级 SCA 扫描并不能产出 Maven 依赖 CVE 覆盖，因此本靶场的主机层度量的是产品本身，而不是它的依赖树。
 7. **入库的 Semgrep 快照已脱敏。** 上游在 `sql/ry_20261117.sql` 中自带默认管理员口令的 bcrypt 哈希，而 SAST 发现原文引用了它。入库快照把该字面量替换为占位符，发现本身（规则、路径、行号）保持不变。
-8. **没有做 MCP 端到端 agent 演练。** 与 `memos` 试点不同，本次演练驱动的是 CLI 流水线（`source pull` -> `sync` -> `align` -> `audit` -> `deduce` -> `verify` -> `close`），而不是 stdio MCP 服务。
+8. **本次首次 CLI 演练未做 MCP 端到端 agent 演练。** 与 `memos` 试点不同，本次演练驱动的是 CLI 流水线（`source pull` -> `sync` -> `align` -> `audit` -> `deduce` -> `verify` -> `close`），而不是 stdio MCP 服务。*（报告后补充：针对 `examples/java-lab` 的端到端 Antigravity `agy` stdio MCP 验证已随后完成并归档于 [docs/AGY_RANGE_E2E_REPORT.md](AGY_RANGE_E2E_REPORT.md)。）*
 9. **EDR 层看到的是噪声，不是滥用。** EDR 对 WAF 拦截、SQL 控制台探针和平台自身的 400 报出了 6/7 级告警，但对成功的跨角色对象读取**没有任何**告警。以 WAF 为中心的检测态势覆盖不到业务逻辑滥用 - 两条已闭环链的 EDR 规避门之所以是 `bypassed`，原因正在于此。
 
 ---
