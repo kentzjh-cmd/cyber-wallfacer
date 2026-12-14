@@ -45,6 +45,13 @@ from wallfacer.sandbox import VerificationSandbox, build_workspace_sandbox
 from wallfacer.service import WorkspacePipelineService
 from wallfacer.web import WebServerConfig
 from wallfacer.web.dashboard import DASHBOARD_HTML
+from wallfacer.web.insights import (
+    build_choke_points_payload,
+    build_coverage_payload,
+    build_exploration_lineage_payload,
+    parse_query_bool,
+    parse_query_top_n,
+)
 from wallfacer.workspace import (
     LocalWorkspaceManager,
     WorkspaceStatus,
@@ -219,6 +226,7 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
         "project_id": chain.project_id,
         "target_node_id": chain.target_node_id,
         "anchor_node_id": chain.anchor_node_id,
+        "anchor_mode": chain.anchor_mode.value,
         "status": chain.status.value,
         "broken_stage": chain.broken_stage.value if chain.broken_stage else None,
         "verification_level": chain.verification_level.value,
@@ -233,8 +241,11 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
                 "stage": g.stage.value,
                 "layer": g.layer.value,
                 "verdict": g.verdict.value,
+                "applicability": g.applicability.value,
                 "verification_level": g.verification_level.value,
                 "description": g.description,
+                **({"node_id": g.node_id} if g.node_id else {}),
+                **({"requires_all": list(g.requires_all)} if g.requires_all else {}),
                 "evidences": [
                     {"source": e.source, "location": e.location, "summary": e.summary}
                     for e in g.evidences
@@ -963,6 +974,67 @@ class WorkbenchState:
             chains = self.store.list_chains(project_id=project_id)
             return _REDACTOR.redact_mapping(chains_to_sarif(status, chains))
 
+    def get_coverage(self, project_id: str, *, run_id: str | None = None) -> dict[str, Any]:
+        """Return read-only asset coverage summary for ``project_id`` (optionally scoped to ``run_id``)."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+            status = self.manager.get_status(ws, store=self.store)
+            store_nodes = self.store.list_nodes(project_id=project_id)
+
+        payload = build_coverage_payload(
+            ws,
+            store_nodes,
+            len(status.unaligned_node_ids),
+            run_id=run_id,
+            get_run_fn=self.get_run,
+        )
+        return _REDACTOR.redact_mapping(payload)
+
+    def get_exploration_lineage(
+        self,
+        project_id: str,
+        *,
+        run_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Return exploration lineage graph and sanitized Mermaid diagram for a run."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+            store_node_count = len(self.store.list_nodes(project_id=project_id))
+
+        payload = build_exploration_lineage_payload(
+            ws,
+            store_node_count,
+            run_id=run_id,
+            get_run_fn=self.get_run,
+        )
+        return _REDACTOR.redact_mapping(payload)
+
+    def get_choke_points(
+        self,
+        project_id: str,
+        *,
+        run_id: str | None = None,
+        top_n: int = 5,
+        include_mitigated: bool = False,
+    ) -> dict[str, Any]:
+        """Return ranked cross-chain Choke-Point convergence recommendations."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+            store_nodes = self.store.list_nodes(project_id=project_id)
+            live_chains = self.store.list_chains(project_id=project_id)
+
+        payload = build_choke_points_payload(
+            ws,
+            self.store,
+            store_nodes,
+            live_chains,
+            run_id=run_id,
+            top_n=top_n,
+            include_mitigated=include_mitigated,
+            get_run_fn=self.get_run,
+        )
+        return _REDACTOR.redact_mapping(payload)
+
 
 def create_workbench_server(
     workspace_dirs: Sequence[str] = (),
@@ -1172,6 +1244,59 @@ def create_workbench_server(
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "workspaces" and parts[3] == "events":
                 self._stream_workspace_events(parts[2], parsed_url.query)
                 return
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "workspaces" and parts[3] == "coverage":
+                query = urllib.parse.parse_qs(parsed_url.query)
+                run_vals = query.get("run_id")
+                try:
+                    self._send_json(
+                        200,
+                        state.get_coverage(parts[2], run_id=run_vals[0] if run_vals else None),
+                    )
+                except KeyError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "workspaces" and parts[3] == "lineage":
+                query = urllib.parse.parse_qs(parsed_url.query)
+                run_vals = query.get("run_id")
+                try:
+                    self._send_json(
+                        200,
+                        state.get_exploration_lineage(
+                            parts[2], run_id=run_vals[0] if run_vals else None
+                        ),
+                    )
+                except KeyError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+            if (
+                len(parts) == 4
+                and parts[0] == "api"
+                and parts[1] == "workspaces"
+                and parts[3] == "choke-points"
+            ):
+                query = urllib.parse.parse_qs(parsed_url.query)
+                run_vals = query.get("run_id")
+                try:
+                    top_n = parse_query_top_n(query, default=5)
+                    include_mitigated = parse_query_bool(query, "include_mitigated", default=False)
+                    self._send_json(
+                        200,
+                        state.get_choke_points(
+                            parts[2],
+                            run_id=run_vals[0] if run_vals else None,
+                            top_n=top_n,
+                            include_mitigated=include_mitigated,
+                        ),
+                    )
+                except KeyError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
             if (
                 len(parts) == 5
                 and parts[0] == "api"
@@ -1194,6 +1319,23 @@ def create_workbench_server(
             ):
                 try:
                     self._send_json(200, state.get_run_sarif(parts[2], parts[4]))
+                except KeyError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+            if (
+                len(parts) == 6
+                and parts[0] == "api"
+                and parts[1] == "workspaces"
+                and parts[3] == "runs"
+                and parts[5] == "lineage"
+            ):
+                try:
+                    self._send_json(
+                        200,
+                        state.get_exploration_lineage(parts[2], run_id=parts[4]),
+                    )
                 except KeyError as exc:
                     self._send_json(404, {"error": str(exc)})
                 except ValueError as exc:
