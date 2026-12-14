@@ -53,10 +53,24 @@ def perform_request(
     normalized_entry = (
         raw_entry if (not raw_entry or raw_entry.startswith("/")) else f"/{raw_entry}"
     )
+    # The code extractors emit REST route templates ("/system/notice/{noticeId}"),
+    # so a probe parameter that names a path placeholder has to be substituted
+    # into the path instead of being sent as a query parameter: the target would
+    # otherwise answer the literal template with HTTP 400 and the probe would
+    # report a false negative.
+    path_params = dict(params)
+    for name in list(params):
+        token = "{" + name + "}"
+        if token not in normalized_entry:
+            continue
+        normalized_entry = normalized_entry.replace(
+            token, urllib.parse.quote(str(params[name]), safe="")
+        )
+        path_params.pop(name, None)
     url = f"{validated_base.rstrip('/')}{normalized_entry}"
-    if params:
+    if path_params:
         sep = "&" if "?" in url else "?"
-        url = f"{url}{sep}{urllib.parse.urlencode(params)}"
+        url = f"{url}{sep}{urllib.parse.urlencode(path_params)}"
     validate_target_url(url, allow_remote=allow_remote, label="request_url")
     if urllib.parse.urlsplit(url).netloc != urllib.parse.urlsplit(validated_base).netloc:
         raise UnsafeTargetURLError(

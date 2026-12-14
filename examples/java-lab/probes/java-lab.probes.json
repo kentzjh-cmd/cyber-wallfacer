@@ -1,0 +1,163 @@
+{
+  "profile_id": "java-lab-crs",
+  "description": "RuoYi-Vue v3.9.3 behind the Nginx + ModSecurity OWASP CRS entry of the Tencent Cloud Java range node. Every probe is replayed twice: once through the WAF entry and once against the direct target, so the engine can tell a blocked request from a reachable sink. All probes are read-only: the role probes only read objects, the Druid console query is a SELECT 1 and the traversal attempt reads a file the target already refuses to serve.",
+  "timeout": 20,
+  "waf": {
+    "base_url": "https://127.0.0.1:15085"
+  },
+  "direct": {
+    "base_url": "http://127.0.0.1:18095"
+  },
+  "probes": [
+    {
+      "probe_id": "ruoyi-notice-idor",
+      "vuln_type": "IDOR",
+      "entry_point": "/system/notice/{noticeId}",
+      "method": "GET",
+      "params": {
+        "noticeId": "1"
+      },
+      "auth_profile": "operator-console",
+      "baseline_auth_profile": "admin-console",
+      "blocked_status": [
+        403,
+        406
+      ],
+      "block_markers": [
+        "403 Forbidden"
+      ],
+      "event_id_pattern": "event_id:\\s*([a-f0-9]{8,})",
+      "sink": {
+        "type": "body_regex",
+        "value": "\"noticeContent\""
+      },
+      "control": {
+        "method": "GET",
+        "entry_point": "/system/notice/list",
+        "expected_status": [
+          200
+        ],
+        "auth_profile": "operator-console"
+      },
+      "description": "GET /system/notice/{noticeId} carries no permission annotation, so the object lookup is only guarded by the session. The probe reads the notice that the administrator created with the low-privilege role of the seeded common account, and the baseline request reads the same object as the administrator, so the role difference is measured instead of asserted. The benign control lists the notices the low-privilege role may see, which is the traffic a remediation must not break."
+    },
+    {
+      "probe_id": "ruoyi-role-menu-treeselect-idor",
+      "vuln_type": "IDOR",
+      "entry_point": "/system/menu/roleMenuTreeselect/{roleId}",
+      "method": "GET",
+      "params": {
+        "roleId": "1"
+      },
+      "auth_profile": "operator-console",
+      "baseline_auth_profile": "admin-console",
+      "blocked_status": [
+        403,
+        406
+      ],
+      "block_markers": [
+        "403 Forbidden"
+      ],
+      "event_id_pattern": "event_id:\\s*([a-f0-9]{8,})",
+      "sink": {
+        "type": "body_regex",
+        "value": "\"menus\""
+      },
+      "control": {
+        "method": "GET",
+        "entry_point": "/system/menu/list",
+        "expected_status": [
+          200
+        ],
+        "auth_profile": "operator-console"
+      },
+      "description": "The role menu tree endpoint resolves the permission tree of any role identifier and, like the notice endpoint, carries no permission annotation. The probe asks for the administrator role tree with the low-privilege role and the baseline asks for the same tree as the administrator; the benign control lists the menus of the low-privilege role itself."
+    },
+    {
+      "probe_id": "ruoyi-druid-sql-console-default-credential",
+      "vuln_type": "AUTH_BYPASS",
+      "entry_point": "/druid/sql.json",
+      "method": "GET",
+      "params": {
+        "sql": "SELECT 1"
+      },
+      "auth_profile": "druid-console",
+      "blocked_status": [
+        403,
+        406
+      ],
+      "block_markers": [
+        "403 Forbidden"
+      ],
+      "event_id_pattern": "event_id:\\s*([a-f0-9]{8,})",
+      "sink": {
+        "type": "body_regex",
+        "value": "\"ExecuteAndResultSetHoldTime\""
+      },
+      "control": {
+        "method": "GET",
+        "entry_point": "/druid/datasource.json",
+        "expected_status": [
+          200
+        ],
+        "auth_profile": "druid-console"
+      },
+      "description": "The Alibaba Druid monitor console that RuoYi embeds is published under /druid and guards itself with the upstream default console credential, so an unauthenticated attacker only has to know the shipped default to reach the SQL console. The probe logs in with that default credential and executes a read-only SELECT 1, which the console answers with its statement statistics - proof that the console executes SQL against the application database. The benign control reads the datasource list of the same console, so a remediation that disables the console or rotates the credential is measured on normal admin-console traffic as well."
+    },
+    {
+      "probe_id": "ruoyi-springdoc-openapi-disclosure",
+      "vuln_type": "UNKNOWN",
+      "entry_point": "/v3/api-docs",
+      "method": "GET",
+      "blocked_status": [
+        403,
+        406
+      ],
+      "block_markers": [
+        "403 Forbidden"
+      ],
+      "event_id_pattern": "event_id:\\s*([a-f0-9]{8,})",
+      "sink": {
+        "type": "body_regex",
+        "value": "\"openapi\""
+      },
+      "control": {
+        "method": "GET",
+        "entry_point": "/",
+        "expected_status": [
+          200
+        ]
+      },
+      "description": "RuoYi ships springdoc enabled, so the complete OpenAPI description of the admin console - every route, every parameter and every security requirement of the management API - is served to an unauthenticated client. The probe reads the document and matches the OpenAPI envelope; the benign control asks for the public landing page, which proves that the remediation (disabling springdoc in a production profile) does not have to break the application itself."
+    },
+    {
+      "probe_id": "ruoyi-common-download-path-traversal",
+      "vuln_type": "PATH_TRAVERSAL",
+      "entry_point": "/common/download",
+      "method": "GET",
+      "params": {
+        "fileName": "../../../../etc/passwd"
+      },
+      "blocked_status": [
+        403,
+        406
+      ],
+      "block_markers": [
+        "403 Forbidden"
+      ],
+      "event_id_pattern": "event_id:\\s*([a-f0-9]{8,})",
+      "sink": {
+        "type": "body_regex",
+        "value": "^root:"
+      },
+      "control": {
+        "method": "GET",
+        "entry_point": "/captchaImage",
+        "expected_status": [
+          200
+        ]
+      },
+      "description": "The generic download endpoint of RuoYi resolves the requested file name against the download directory. The probe asks for a traversal sequence and matches the content of the shadow password file. It is the WAF control of this lab: the CRS rule set blocks the traversal at the perimeter entry, and the application rejects the same request on its own, so the sink must not be reachable on either leg."
+    }
+  ]
+}

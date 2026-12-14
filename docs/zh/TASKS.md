@@ -335,6 +335,22 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 | **REG-3** | `✅ Done` | P0 | WAF 采集器：每个来源一个策略节点，取生效的 `SecRuleEngine` 模式与真实规则数（**通用**） | `src/wallfacer/collectors/waf.py` | 策略模式取自包含其他规则文件的那份配置（阶段 1B 为 `block`，阶段 1A 为 `detection_only`）；`rule_count` 为真实总数（795）；无 `id` 规则跨文件保持唯一；`tests/test_collectors.py` 新增 3 例 |
 | **REG-4** | `✅ Done` | P1 | 实验室 SAST 配置：补 Go CWE-918 规则，使试点攻击链可由仓库复现 | `dev/sast/lab.rules.yaml` | `wallfacer-go-outgoing-http-request-with-variable-url` 把标准库 HTTP 客户端调用中的非字面量 URL 映射到 `CWE-918`；memos 扫描得到 **8** 个 SSRF sink 与 `ep:get:/o/get/image -> CALLS -> sink:...:ssrf` |
 
+### 4.13 Java / Spring Boot 靶场覆盖（第二个腾讯云节点上的 `RuoYi-Vue v3.9.3`）
+
+> 目标：在第二个云靶场节点上，用一个真实的上游企业级应用补齐靶场的 Java 维度，并端到端跑通（五层采集、对齐、逆向推导、实弹验证、运维修复、闭环证明），同时修复演练暴露出的每一个通用平台缺陷。
+
+| ID | 状态 | 优先级 | 任务 | 依赖 | 目标文件 | 验收标准 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **JAVA-1** | `✅ Done` | P0 | 第二个腾讯云靶场节点上的真实 Java 目标 | M9、M10 | `examples/java-lab/**` | `RuoYi-Vue v3.9.3`（Spring Boot `4.1.2`、MyBatis、springdoc、Druid 控制台、Quartz）以原生方式运行在靶场节点上，位于 Nginx + ModSecurity CRS `3.3.8` TLS 入口之后；MySQL `8.4` 与 Redis `8` 仅绑定回环地址；目标自身从不被公网直接触达 |
+| **JAVA-2** | `✅ Done` | P0 | Java 工作区的五层采集、对齐与逆向推导 | JAVA-1 | `examples/java-lab/wallfacer.yaml`、`examples/java-lab/sources/**` | 1001 节点 / 1433 边 / 481 条对齐边 / 0 个未对齐节点；解析出 147 个 Java 路由与 17 个汇；796 个 WAF 规则节点；16 条 SCA 发现；推导出 18 条攻击链（14 条 mitigated、2 条 exploitable、2 条在演练后闭环） |
+| **JAVA-3** | `✅ Done` | P0 | 实弹验证、运维修复与闭环证明 | JAVA-2 | `examples/java-lab/probes/java-lab.probes.json` | 两条 IDOR 链在带真实登录态的运行中目标上被命中（`bypass_confirmed=True`），在运维施加 `@PreAuthorize` 后翻转为 `BLOCKED`，并各自带着 6 条闭环证据与 `closure_verified=True` 完成闭环 |
+| **JAVA-4** | `✅ Done` | P0 | 演练暴露的通用平台缺陷 | JAVA-3 | `src/wallfacer/collectors/edr.py`、`src/wallfacer/sandbox/live_transport.py`、`src/wallfacer/sandbox/live.py` | 隧道 agent 的 EDR 机器身份、实时传输层的 REST 路径模板替换、重复验证时的实时证据替换三项均已修复，并各自配齐回归测试 |
+| **JAVA-5** | `✅ Done` | P1 | 演练后恢复靶场原状，并在报告中写明本靶场没有证明什么 | JAVA-3 | `docs/JAVA_LAB_REPORT.md` | 上游 jar 已恢复（`sha256sum` 完全一致）、服务为 `active`、节点上的临时凭据文件已删除，报告把实测事实与仍然开放的边界分开陈述 |
+| **JAVA-6** | `📋 Planned` | P0 | 应用层漏洞的修复建议排序 | JAVA-3 | `src/wallfacer/closure/planner.py` | 对 `IDOR` / `AUTH_BYPASS`，首要修复必须是 `code_patch` 且排在网络层动作之前；建议要指名控制器与权限注解，而不是监听绑定 - 演练已实测收紧网络无法让这类链被修复 |
+| **JAVA-7** | `📋 Planned` | P0 | 为破坏性汇补一条只读探针 | JAVA-3 | `examples/java-lab/probes/java-lab.probes.json` | 破坏性处理器（`DELETE /test/user/{userId}`）要有一条只读等价探针，使状态变更型路由上的 `AUTH_BYPASS` 链可以在不改动目标的前提下闭环 |
+| **JAVA-8** | `📋 Planned` | P1 | Java 抽取器的多跳与注解感知 | JAVA-2 | `src/wallfacer/collectors/code_java.py` | Java 抽取器解析多跳调用链并带上处理器的权限注解，使「请求可达的汇」可以由代码层直接推导，而不是只能依赖 LLM 审计 |
+
+---
 ## 5. 已完成归档（Sprint 1 / M1 — Issue `#8`）
 
 | ID | 状态 | 任务 | 交付记录 |

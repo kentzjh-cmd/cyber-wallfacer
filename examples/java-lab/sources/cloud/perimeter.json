@@ -1,0 +1,96 @@
+{
+  "network_entries": [
+    {
+      "node_id": "net-range-public",
+      "name": "Public TLS entry of the range node (Nginx + ModSecurity OWASP CRS)",
+      "public_exposed": true,
+      "isolated": false,
+      "cidr": "0.0.0.0/0"
+    },
+    {
+      "node_id": "net-range-loopback",
+      "name": "Range node loopback (Java target, canary, MySQL, Redis)",
+      "public_exposed": false,
+      "isolated": true,
+      "cidr": "127.0.0.0/8"
+    }
+  ],
+  "ingress_routes": [
+    {
+      "node_id": "ingress-waf-ruoyi",
+      "name": "CRS WAF ingress for the RuoYi admin console",
+      "path_prefix": "/",
+      "service": "ruoyi",
+      "waf_policy_id": "waf-crs-java-range",
+      "upstream_targets": [
+        "http://127.0.0.1:18080"
+      ],
+      "deployment_kind": "self_hosted_proxy",
+      "proxy_engine": "nginx",
+      "host_id": "host-range-ruoyi",
+      "host": "range-ruoyi.lab.local",
+      "network_scope": "lab"
+    }
+  ],
+  "hosts": [
+    {
+      "node_id": "host-range-ruoyi",
+      "name": "Range node hosting RuoYi-Vue natively (Ubuntu 26.04 LTS)",
+      "os": "Ubuntu 26.04 LTS",
+      "hostname": "VM-0-16-ubuntu",
+      "public_exposed": false,
+      "isolated": true,
+      "network_scope": "lab"
+    }
+  ],
+  "crown_jewels": [
+    {
+      "node_id": "ry-vue-db",
+      "name": "RuoYi business database (MySQL 8.4, schema ry_vue)",
+      "resource_type": "database",
+      "service": "ruoyi",
+      "criticality": "high",
+      "network_scope": "lab"
+    },
+    {
+      "node_id": "ruoyi-session-store",
+      "name": "RuoYi login session and token store (Redis 8.0)",
+      "resource_type": "cache",
+      "service": "ruoyi",
+      "criticality": "medium",
+      "network_scope": "lab"
+    }
+  ],
+  "edges": [
+    {
+      "source_id": "net-range-public",
+      "target_id": "waf-crs-java-range",
+      "relation": "EXPOSES",
+      "summary": "The TLS listener on port 5080 publishes the ModSecurity CRS policy in front of the Java target and is IP allow-listed to the operator workstation"
+    },
+    {
+      "source_id": "net-range-loopback",
+      "target_id": "host-range-ruoyi",
+      "relation": "ALLOWS_TRAFFIC",
+      "summary": "The Java target, the internal canary, MySQL and Redis are reachable from the range node loopback only"
+    },
+    {
+      "source_id": "host-range-ruoyi",
+      "target_id": "ry-vue-db",
+      "relation": "CAN_ACCESS",
+      "summary": "The RuoYi application holds read-write credentials on the ry_vue schema"
+    },
+    {
+      "source_id": "host-range-ruoyi",
+      "target_id": "ruoyi-session-store",
+      "relation": "CAN_ACCESS",
+      "summary": "The RuoYi application stores login tokens and captcha state in Redis"
+    },
+    {
+      "source_id": "ingress-waf-ruoyi",
+      "target_id": "host-range-ruoyi",
+      "relation": "DEPLOYED_ON",
+      "summary": "The Nginx + ModSecurity proxy runs natively on the same range node as the Java target"
+    }
+  ]
+}

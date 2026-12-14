@@ -18,6 +18,27 @@ from wallfacer.models import (
     SecurityNode,
 )
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "0:0:0:0:0:0:0:1"})
+
+
+def _machine_identity(reported_host: str, agent_name: str) -> str:
+    """Return the machine identity of an EDR agent.
+
+    An agent that reaches its manager through an SSH reverse tunnel reports the
+    tunnel endpoint (127.0.0.1) instead of the monitored machine. A loopback
+    address therefore identifies the transport, not the host, and every
+    tunneled agent would look like the very same machine - the EDR layer would
+    then attribute one range host's agent to another one. The name the manager
+    registered for the agent is the machine identity in that case, so it is
+    used instead and the reported address is preserved as evidence.
+    """
+    host = str(reported_host or "").strip()
+    if not host:
+        return ""
+    if host.lower() not in _LOOPBACK_HOSTS:
+        return host
+    return str(agent_name or "").strip()
+
 
 class EdrCollector:
     """Read-only collector for EDR agent coverage and policy enforcement snapshots."""
@@ -102,10 +123,14 @@ class EdrCollector:
 
             for agent in data.get("agents", []):
                 agent_id = str(agent["agent_id"])
+                reported_host = str(agent.get("host") or "")
+                machine_identity = _machine_identity(
+                    reported_host, str(agent.get("name") or "")
+                )
                 agent_attrs: dict[str, Any] = {
                     "agent_id": agent_id,
                     "agent_status": str(agent.get("agent_status", "online")),
-                    "host": str(agent.get("host") or config.options.get("host") or ""),
+                    "host": machine_identity or str(config.options.get("host") or ""),
                     "service": str(agent.get("service") or config.options.get("service") or ""),
                     "cluster": str(agent.get("cluster") or config.options.get("cluster") or ""),
                     "version": str(agent.get("version", "")),
@@ -113,6 +138,8 @@ class EdrCollector:
                 }
                 if "policy_mode" in agent and str(agent["policy_mode"]).strip():
                     agent_attrs["policy_mode"] = str(agent["policy_mode"])
+                if reported_host and reported_host != agent_attrs["host"]:
+                    agent_attrs["reported_host"] = reported_host
                 if config.options.get("network_scope") and not agent.get("network_scope"):
                     agent_attrs["network_scope"] = str(config.options["network_scope"])
                 for extra_key, extra_value in agent.items():

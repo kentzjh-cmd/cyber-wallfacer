@@ -169,6 +169,51 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(len(nodes), 2)
             self.assertEqual(edges[0].relation, RelationType.DETECTED_BY)
 
+    def test_edr_collector_tunneled_agent_uses_machine_identity(self) -> None:
+        """A tunneled agent reports the tunnel endpoint, not its machine.
+
+        Every agent that reaches the manager through an SSH reverse tunnel
+        reports 127.0.0.1, so the loopback address cannot identify the
+        monitored machine: the collector has to fall back to the registered
+        agent name, otherwise one range host's agent is attributed to another.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            edr_file = Path(tmp) / "edr.json"
+            edr_file.write_text(
+                json.dumps(
+                    {
+                        "provider": "wazuh",
+                        "policies": [{"policy_id": "pol-1", "policy_mode": "block"}],
+                        "agents": [
+                            {
+                                "agent_id": "ag-tunnel",
+                                "name": "range-node-java",
+                                "host": "127.0.0.1",
+                                "agent_status": "online",
+                                "policy_id": "pol-1",
+                            },
+                            {
+                                "agent_id": "ag-direct",
+                                "name": "lab-node",
+                                "host": "172.21.0.9",
+                                "agent_status": "online",
+                                "policy_id": "pol-1",
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg = DataSourceConfig("edr", ControlLayer.EDR, "wazuh", location=str(edr_file))
+            nodes, _ = EdrCollector().collect(cfg, project_id="p1")
+            agents = {n.node_id: n for n in nodes if n.node_type == NodeType.EDR_AGENT}
+            tunneled = agents["ag-tunnel"]
+            self.assertEqual(tunneled.attributes["host"], "range-node-java")
+            self.assertEqual(tunneled.attributes["reported_host"], "127.0.0.1")
+            direct = agents["ag-direct"]
+            self.assertEqual(direct.attributes["host"], "172.21.0.9")
+            self.assertNotIn("reported_host", direct.attributes)
+
     def test_cloud_collector_terraform_and_k8s_yaml(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tf = Path(tmp) / "tf.json"

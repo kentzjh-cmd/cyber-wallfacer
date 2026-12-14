@@ -1,0 +1,214 @@
+{
+  "SchemaVersion": 2,
+  "Trivy": {
+    "Version": "0.77.0"
+  },
+  "ReportID": "01a272c2-8488-7cbe-a489-78ef8b93aeaf",
+  "CreatedAt": "2026-12-14T12:14:40.264837067+08:00",
+  "ArtifactID": "sha256:ce0cbdb263ed06d581f8e5389512528040ee5fd9450ec26ce4512920c53bd7e9",
+  "ArtifactName": "examples/java-lab/repos/ruoyi-vue",
+  "ArtifactType": "repository",
+  "Metadata": {
+    "RepoURL": "https://github.com/yangzongzhuan/RuoYi-Vue.git",
+    "Tags": [
+      "v3.9.3"
+    ],
+    "Commit": "e7e155063cfd8d6993625835b5bd3910260cc981",
+    "CommitMsg": "若依 3.9.3",
+    "Author": "RuoYi <yzz_ivy@163.com>",
+    "Committer": "RuoYi <yzz_ivy@163.com>"
+  },
+  "Results": [
+    {
+      "Target": "pom.xml",
+      "Class": "lang-pkgs",
+      "Type": "pom",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2023-49371",
+          "PkgName": "com.ruoyi:ruoyi",
+          "InstalledVersion": "3.9.3",
+          "Severity": "CRITICAL",
+          "Title": "RuoYi vulnerable to SQL injection vulnerability",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-49371"
+        },
+        {
+          "VulnerabilityID": "CVE-2023-27025",
+          "PkgName": "com.ruoyi:ruoyi",
+          "InstalledVersion": "3.9.3",
+          "FixedVersion": "4.7.7",
+          "Severity": "HIGH",
+          "Title": "RuoYi vulnerable to arbitrary file download",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-27025"
+        },
+        {
+          "VulnerabilityID": "CVE-2024-57436",
+          "PkgName": "com.ruoyi:ruoyi",
+          "InstalledVersion": "3.9.3",
+          "Severity": "HIGH",
+          "Title": "RuoYi allowed unauthorized attackers to view the session ID of the admin in the system monitoring",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-57436"
+        },
+        {
+          "VulnerabilityID": "CVE-2022-32065",
+          "PkgName": "com.ruoyi:ruoyi",
+          "InstalledVersion": "3.9.3",
+          "FixedVersion": "4.7.4",
+          "Severity": "MEDIUM",
+          "Title": "RuoYi 4.7.3 vulnerable to arbitrary file upload in background management module",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2022-32065"
+        },
+        {
+          "VulnerabilityID": "CVE-2024-57438",
+          "PkgName": "com.ruoyi:ruoyi",
+          "InstalledVersion": "3.9.3",
+          "Severity": "MEDIUM",
+          "Title": "RuoYi has insecure permissions",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-57438"
+        },
+        {
+          "VulnerabilityID": "CVE-2024-57439",
+          "PkgName": "com.ruoyi:ruoyi",
+          "InstalledVersion": "3.9.3",
+          "Severity": "MEDIUM",
+          "Title": "RuoYi vulnerable to Denial of Service by attackers with admin privileges",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-57439"
+        },
+        {
+          "VulnerabilityID": "CVE-2023-3163",
+          "PkgName": "com.ruoyi:ruoyi",
+          "InstalledVersion": "3.9.3",
+          "Severity": "LOW",
+          "Title": "RuoYi Uncontrolled Resource Consumption vulnerability",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-3163"
+        },
+        {
+          "VulnerabilityID": "CVE-2023-3815",
+          "PkgName": "com.ruoyi:ruoyi",
+          "InstalledVersion": "3.9.3",
+          "Severity": "LOW",
+          "Title": "RuoYi vulnerable to Cross-site Scripting",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2023-3815"
+        },
+        {
+          "VulnerabilityID": "CVE-2022-4348",
+          "PkgName": "com.ruoyi:ruoyi-common",
+          "InstalledVersion": "3.9.3",
+          "Severity": "MEDIUM",
+          "Title": "RuoYi-Cloud Cross-site Scripting vulnerability",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2022-4348"
+        },
+        {
+          "VulnerabilityID": "CVE-2022-4348",
+          "PkgName": "com.ruoyi:ruoyi-common",
+          "InstalledVersion": "3.9.3",
+          "Severity": "MEDIUM",
+          "Title": "RuoYi-Cloud Cross-site Scripting vulnerability",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2022-4348"
+        },
+        {
+          "VulnerabilityID": "CVE-2022-4348",
+          "PkgName": "com.ruoyi:ruoyi-common",
+          "InstalledVersion": "3.9.3",
+          "Severity": "MEDIUM",
+          "Title": "RuoYi-Cloud Cross-site Scripting vulnerability",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2022-4348"
+        },
+        {
+          "VulnerabilityID": "CVE-2022-4348",
+          "PkgName": "com.ruoyi:ruoyi-common",
+          "InstalledVersion": "3.9.3",
+          "Severity": "MEDIUM",
+          "Title": "RuoYi-Cloud Cross-site Scripting vulnerability",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2022-4348"
+        }
+      ]
+    },
+    {
+      "Target": "ruoyi-admin/pom.xml",
+      "Class": "lang-pkgs",
+      "Type": "pom"
+    },
+    {
+      "Target": "ruoyi-common/pom.xml",
+      "Class": "lang-pkgs",
+      "Type": "pom",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2022-4348",
+          "PkgName": "com.ruoyi:ruoyi-common",
+          "InstalledVersion": "3.9.3",
+          "Severity": "MEDIUM",
+          "Title": "RuoYi-Cloud Cross-site Scripting vulnerability",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2022-4348"
+        }
+      ]
+    },
+    {
+      "Target": "ruoyi-framework/pom.xml",
+      "Class": "lang-pkgs",
+      "Type": "pom"
+    },
+    {
+      "Target": "ruoyi-generator/pom.xml",
+      "Class": "lang-pkgs",
+      "Type": "pom",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2022-4348",
+          "PkgName": "com.ruoyi:ruoyi-common",
+          "InstalledVersion": "3.9.3",
+          "Severity": "MEDIUM",
+          "Title": "RuoYi-Cloud Cross-site Scripting vulnerability",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2022-4348"
+        }
+      ]
+    },
+    {
+      "Target": "ruoyi-quartz/pom.xml",
+      "Class": "lang-pkgs",
+      "Type": "pom",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2022-4348",
+          "PkgName": "com.ruoyi:ruoyi-common",
+          "InstalledVersion": "3.9.3",
+          "Severity": "MEDIUM",
+          "Title": "RuoYi-Cloud Cross-site Scripting vulnerability",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2022-4348"
+        }
+      ]
+    },
+    {
+      "Target": "ruoyi-system/pom.xml",
+      "Class": "lang-pkgs",
+      "Type": "pom",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2022-4348",
+          "PkgName": "com.ruoyi:ruoyi-common",
+          "InstalledVersion": "3.9.3",
+          "Severity": "MEDIUM",
+          "Title": "RuoYi-Cloud Cross-site Scripting vulnerability",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2022-4348"
+        }
+      ]
+    }
+  ]
+}
