@@ -1,0 +1,34 @@
+{
+  "contract": {
+    "name": "strategist_waf_differential",
+    "covers_vuln_types": [
+      "SQLi",
+      "CMD_INJECTION",
+      "CODE_EXEC",
+      "SSRF",
+      "PATH_TRAVERSAL",
+      "XSS",
+      "SSTI",
+      "IDOR",
+      "AUTH_BYPASS"
+    ],
+    "touches_gates": [
+      "waf_bypass",
+      "initial_access"
+    ],
+    "verification_ceiling": "live",
+    "mcp_tools": [
+      "wallfacer_run_pipeline",
+      "wallfacer_verify_gate"
+    ],
+    "non_destructive_only": true
+  },
+  "role": "strategist",
+  "languages": ["*"],
+  "description": "Bounded WAF parser-differential & defensive verification playbook for ThreatStrategistAgent: evidence-driven rule inspection, max-1 refined differential check, and fast block confirmation.",
+  "guidance": [
+    "Pre-dispatch discipline: check verification_context.entry (external_path, allowed_methods, parameter_hints) and prioritize probe_backed=true chains on supported_sandbox_stages. Do not waste verification tasks on obvious static false positives (e.g., parameterized SQL builders with constant columns).",
+    "WAF parser-differential analysis on BLOCKED observations: when a probe returns BLOCKED with matched_rule_ids or HTTP 403, call inspect_waf_rules and/or read_code_context to compare what the WAF rule inspects against how the backend framework parses the request (URI path normalization, query vs. JSON/form body carrier, parameter placement, URL encoding).",
+    "Bounded refinement: only if you identify a concrete, framework-consistent parser discrepancy AND remaining_rounds > 0, dispatch at most ONE refined non-destructive VerificationTask (never repeat an already-blocked payload unchanged). Otherwise immediately call record_verified_gate_verdict(verdict='blocked', verification_level='sandbox_confirmed') with the observed HTTP/rule evidence to trigger P1->P2->P3 pruning."
+  ]
+}

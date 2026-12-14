@@ -12,6 +12,7 @@ Coding Agents can guide users through:
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from collections.abc import Callable
@@ -526,6 +527,23 @@ def check_workspace_readiness(
             or ver_opts.get("direct_base_url")
             or ""
         ).strip()
+        if not base_url and ws.verification.probe_profile:
+            profile_path = Path(ws.verification.probe_profile)
+            if not profile_path.is_absolute():
+                profile_path = Path(ws.root_dir or workspace_dir) / profile_path
+            if profile_path.is_file():
+                try:
+                    raw_profile = json.loads(profile_path.read_text(encoding="utf-8"))
+                    if isinstance(raw_profile, dict):
+                        waf_cfg = raw_profile.get("waf")
+                        direct_cfg = raw_profile.get("direct")
+                        base_url = str(
+                            (waf_cfg.get("base_url") if isinstance(waf_cfg, dict) else "")
+                            or (direct_cfg.get("base_url") if isinstance(direct_cfg, dict) else "")
+                            or ""
+                        ).strip()
+                except (OSError, ValueError):
+                    pass
         try:
             provider = build_auth_session_provider(
                 ver_opts,

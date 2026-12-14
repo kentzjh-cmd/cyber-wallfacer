@@ -37,12 +37,14 @@ from wallfacer.models import (
     KillChainStage,
     ObservationOutcome,
     VerificationContext,
+    VerificationLevel,
     VerificationTask,
     VerificationTaskKind,
     VerificationTaskStatus,
     WorkerReceipt,
 )
 from wallfacer.observability import get_logger, log_context
+from wallfacer.playbooks import render_playbook_guidance, select_strategist_playbooks
 from wallfacer.sandbox import VerificationSandbox
 
 _logger = get_logger(__name__)
@@ -336,6 +338,7 @@ class ThreatStrategistAgent:
         redactor: Redactor | None = None,
         deduction_engine: WallbreakerDeductionEngine | None = None,
         max_chains_per_batch: int = 4,
+        use_playbooks: bool = True,
     ) -> None:
         # The Planner is the strong-reasoning consumer of the model pool: it
         # must reach the planner tier even when the caller hands over a pool.
@@ -347,6 +350,7 @@ class ThreatStrategistAgent:
         self.redactor: Redactor = redactor if redactor is not None else RegexRedactor()
         self._engine = deduction_engine or WallbreakerDeductionEngine()
         self.max_chains_per_batch = max(1, max_chains_per_batch)
+        self.use_playbooks = use_playbooks
         tools = build_strategist_tools(
             blackboard=blackboard,
             workspace_root=workspace_root,
@@ -364,18 +368,48 @@ class ThreatStrategistAgent:
             budget=agent_budget,
         )
 
-    def build_initial_batches(self, chains: Sequence[AttackChain]) -> list[list[AttackChain]]:
-        """Sort uncertain chains by highest-priority open gate and partition into bounded batches."""
+    def build_initial_batches(
+        self,
+        chains: Sequence[AttackChain],
+        *,
+        probe_backed_ids: set[str] | frozenset[str] = frozenset(),
+        supported_stages: set[KillChainStage] | frozenset[KillChainStage] = frozenset(),
+    ) -> list[list[AttackChain]]:
+        """Sort uncertain chains by probe availability, supported open gate, and priority."""
         if not chains:
             return [[]]
 
-        def _sort_key(chain: AttackChain) -> tuple[int, str]:
+        def _sort_key(chain: AttackChain) -> tuple[int, int, int, str]:
+            is_probe_backed = 0 if chain.chain_id in probe_backed_ids else 1
+            has_supported_gate = (
+                0
+                if (
+                    not supported_stages
+                    or any(
+                        g.stage in supported_stages
+                        and (
+                            g.verdict in (GateVerdict.PARTIAL, GateVerdict.UNKNOWN)
+                            or (
+                                chain.chain_id in probe_backed_ids
+                                and g.verification_level != VerificationLevel.SANDBOX_CONFIRMED
+                            )
+                        )
+                        for g in chain.gates
+                    )
+                )
+                else 1
+            )
             open_priorities = [
                 g.priority if g.priority is not None else g.stage.default_priority
                 for g in chain.ordered_gates()
                 if g.verdict in (GateVerdict.PARTIAL, GateVerdict.UNKNOWN)
             ]
-            return (min(open_priorities) if open_priorities else 99, chain.chain_id)
+            return (
+                is_probe_backed,
+                has_supported_gate,
+                min(open_priorities) if open_priorities else 99,
+                chain.chain_id,
+            )
 
         ordered = sorted(chains, key=_sort_key)
         return [
@@ -399,9 +433,15 @@ class ThreatStrategistAgent:
             self.blackboard.store, chain, project_id=self.blackboard.project_id
         )
 
-    def plan_initial(self, chains: Sequence[AttackChain]) -> AgentRunResult:
+    def plan_initial(
+        self,
+        chains: Sequence[AttackChain],
+        *,
+        probe_backed_ids: set[str] | frozenset[str] = frozenset(),
+        supported_stages: set[KillChainStage] | frozenset[KillChainStage] = frozenset(),
+    ) -> AgentRunResult:
         """Analyze uncertain chains and dispatch initial P1->P3 verification tasks."""
-        payload = {
+        payload: dict[str, Any] = {
             "phase": "initial_planning",
             "project_id": self.blackboard.project_id,
             "budget": {
@@ -410,20 +450,38 @@ class ThreatStrategistAgent:
             },
             "chains": [
                 self._summarize_chain(
-                    c, verification_context=self._resolve_verification_context(c)
+                    c,
+                    verification_context=self._resolve_verification_context(c),
+                    probe_backed=c.chain_id in probe_backed_ids,
                 )
                 for c in chains
             ],
             "open_hints": self._open_hints(),
         }
+        if supported_stages:
+            payload["supported_sandbox_stages"] = sorted(s.value for s in supported_stages)
         prompt = (
             "Analyze these uncertain AttackChains (using each chain's pre-compiled verification_context "
             "for exact external_path, allowed_methods, parameter_hints, WAF rules, EDR posture, and sink criteria; "
-            "and/or inspect graph anchors via query_graph / expand_chain_anchor) and dispatch Round-1 "
-            "VerificationTasks via dispatch_verification_task:\n"
+            "prioritize chains with probe_backed=true and dispatch gates whose stage is in supported_sandbox_stages "
+            "such as waf_bypass or initial_access rather than unsupported stages. "
+            "For any chain with probe_backed=true whose waf_bypass or initial_access gate still has "
+            "verification_level='static_analysis' (not 'sandbox_confirmed'), ALWAYS dispatch a VerificationTask "
+            "for that gate even if its static verdict is 'blocked' or 'bypassed' so the sandbox confirms it empirically) "
+            "and dispatch Round-1 VerificationTasks via dispatch_verification_task:\n"
             + json.dumps(self.redactor.redact_mapping(payload), ensure_ascii=False)
         )
-        return self._harness.run(_STRATEGIST_SYSTEM_PROMPT, prompt)
+        has_waf_context = any(
+            g.stage in (KillChainStage.WAF_BYPASS, KillChainStage.INITIAL_ACCESS)
+            for c in chains
+            for g in c.gates
+        )
+        system_prompt = _STRATEGIST_SYSTEM_PROMPT + render_playbook_guidance(
+            select_strategist_playbooks(
+                has_waf_context=has_waf_context, use_playbooks=self.use_playbooks
+            )
+        )
+        return self._harness.run(system_prompt, prompt)
 
     def react_to_observations(
         self, observations: Sequence[ExecutionObservation]
@@ -482,7 +540,18 @@ class ThreatStrategistAgent:
             "For pivot signals, call expand_chain_anchor if new blast-radius paths become reachable:\n"
             + json.dumps(self.redactor.redact_mapping(payload), ensure_ascii=False)
         )
-        return self._harness.run(_STRATEGIST_SYSTEM_PROMPT, prompt)
+        has_waf_context = any(
+            "waf" in (obs.gate_id or "").lower()
+            or bool((obs.runtime_artifacts or {}).get("matched_rule_ids"))
+            or (obs.runtime_artifacts or {}).get("waf_blocked") is not None
+            for obs in observations
+        )
+        system_prompt = _STRATEGIST_SYSTEM_PROMPT + render_playbook_guidance(
+            select_strategist_playbooks(
+                has_waf_context=has_waf_context, use_playbooks=self.use_playbooks
+            )
+        )
+        return self._harness.run(system_prompt, prompt)
 
     @staticmethod
     def _summarize_chain(
@@ -490,6 +559,7 @@ class ThreatStrategistAgent:
         verification_context: VerificationContext | None = None,
         *,
         max_blast_radius: int = 25,
+        probe_backed: bool = False,
     ) -> dict[str, Any]:
         prioritized_blast = [
             nid for nid in chain.blast_radius_node_ids if not nid.startswith("vuln:")
@@ -497,7 +567,7 @@ class ThreatStrategistAgent:
             nid for nid in chain.blast_radius_node_ids if nid.startswith("vuln:")
         ]
         capped_blast = prioritized_blast[: max(0, max_blast_radius)]
-        return {
+        summary: dict[str, Any] = {
             "chain_id": chain.chain_id,
             "target_node_id": chain.target_node_id,
             "status": chain.status.value,
@@ -532,12 +602,16 @@ class ThreatStrategistAgent:
                     "layer": g.layer.value,
                     "priority": g.priority if g.priority is not None else g.stage.default_priority,
                     "verdict": g.verdict.value,
+                    "verification_level": g.verification_level.value,
                     "node_id": g.node_id,
                     "description": g.description,
                 }
                 for g in chain.ordered_gates()
             ],
         }
+        if probe_backed:
+            summary["probe_backed"] = True
+        return summary
 
 
 class DeterministicStrategist:

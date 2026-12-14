@@ -734,9 +734,19 @@ class WorkspacePipelineService:
             if skip_mitigated and chain.status == ChainStatus.MITIGATED:
                 continue
             ordered = chain.ordered_gates()
+            vuln_type = (
+                chain.exploit_hypothesis.vuln_type.strip().upper()
+                if chain.exploit_hypothesis is not None
+                else ""
+            )
+            stage_order = (
+                (KillChainStage.INITIAL_ACCESS, KillChainStage.WAF_BYPASS)
+                if vuln_type in ("IDOR", "AUTH_BYPASS")
+                else (KillChainStage.WAF_BYPASS, KillChainStage.INITIAL_ACCESS)
+            )
             candidates = [
                 g
-                for stage in (KillChainStage.WAF_BYPASS, KillChainStage.INITIAL_ACCESS)
+                for stage in stage_order
                 for g in ordered
                 if g.stage == stage
                 and (

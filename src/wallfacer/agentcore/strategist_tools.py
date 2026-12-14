@@ -21,6 +21,7 @@ from wallfacer.agentcore.exploration_tools import (
     ExplorationTraceProvider,
     build_exploration_tools,
 )
+from wallfacer.agentcore.graph_tools import _parse_evidence_items
 from wallfacer.agentcore.tools import (
     DEFAULT_MAX_FILE_BYTES,
     CodeAuditSessionState,
@@ -39,7 +40,6 @@ from wallfacer.models import (
     CollaborationBudget,
     ControlGate,
     ControlLayer,
-    Evidence,
     ExecutionObservation,
     ExploitHypothesis,
     GateVerdict,
@@ -696,15 +696,12 @@ class RecordVerifiedGateVerdictTool:
             self._blackboard.register_chain(stored)
 
         try:
-            evidences = [
-                Evidence(
-                    source=self._redactor.redact_text(str(ev["source"])),
-                    location=self._redactor.redact_text(str(ev["location"])),
-                    summary=self._redactor.redact_text(str(ev["summary"])),
-                    raw_ref=ev.get("raw_ref"),
-                )
-                for ev in args.get("evidences", [])
-            ]
+            evidences = _parse_evidence_items(
+                args.get("evidences"),
+                default_source="strategist-observation",
+                default_location=chain_id,
+                redactor=self._redactor,
+            )
             gate = ControlGate(
                 gate_id=str(args["gate_id"]).strip(),
                 layer=ControlLayer(str(args["layer"]).strip()),

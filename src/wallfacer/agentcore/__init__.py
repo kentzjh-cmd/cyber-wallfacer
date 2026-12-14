@@ -38,7 +38,7 @@ class AgentBudget:
 
     max_steps: int = 12
     max_tool_calls: int = 24
-    max_tokens: int = 64_000
+    max_tokens: int = 128_000
     max_wall_clock_seconds: float | None = None
 
 

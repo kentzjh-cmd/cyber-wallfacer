@@ -210,8 +210,10 @@ When designing, implementing, or running agents in this repository:
 │   │   └── semgrep.py              # Read-only scoped Semgrep SAST worker
 │   ├── playbooks/                  # Internal defensive playbooks & machine-checked skill contracts (M13-3)
 │   │   ├── contracts.py            # PlaybookContract schema, Markdown parser & domain/MCP/tier validator
+│   │   ├── agent_playbooks.py      # On-demand inner-agent playbook loader & WALLFACER_PLAYBOOKS ablation selector
 │   │   ├── cve_playbook.py         # Packaged CVE defensive playbook loader & CveVerificationIntent builders
-│   │   └── cve_defensive_verification.json # Packaged declarative CVE verification contract
+│   │   ├── cve_defensive_verification.json # Packaged declarative CVE verification contract
+│   │   └── strategist_waf_differential.json # Ablation-verified WAF parser-differential playbook for ThreatStrategistAgent
 │   └── web/                        # Localhost (127.0.0.1) Project Workspace workbench API & UI
 │       ├── server.py               # stdlib http.server workbench bound strictly to loopback
 │       └── dashboard.py            # Zero-dependency read-only progress & attack-chain visualization
@@ -274,6 +276,7 @@ Translation discipline for the Chinese set:
 | [docs/LAB_ENV_REPRODUCTION.md](docs/LAB_ENV_REPRODUCTION.md) | Live-lab environment reproduction guide | [docs/zh/LAB_ENV_REPRODUCTION.md](docs/zh/LAB_ENV_REPRODUCTION.md) |
 | [docs/SEARXNG_LAB_REPORT.md](docs/SEARXNG_LAB_REPORT.md) | Real-upstream-project lab closure verification report | [docs/zh/SEARXNG_LAB_REPORT.md](docs/zh/SEARXNG_LAB_REPORT.md) |
 | [docs/JAVA_LAB_REPORT.md](docs/JAVA_LAB_REPORT.md) | Java / Spring Boot range lab report, remediation drill & closure proof | [docs/zh/JAVA_LAB_REPORT.md](docs/zh/JAVA_LAB_REPORT.md) |
+| [docs/AGY_TENCENT43_E2E_REPORT.md](docs/AGY_TENCENT43_E2E_REPORT.md) | Antigravity (`agy`) MCP/skill integration, live range verification & workflow gaps | [docs/zh/AGY_TENCENT43_E2E_REPORT.md](docs/zh/AGY_TENCENT43_E2E_REPORT.md) |
 | [docs/MEMOS_CLOUD_PILOT_REPORT.md](docs/MEMOS_CLOUD_PILOT_REPORT.md) | Real cloud blue-team pilot & login-state closure report | [docs/zh/MEMOS_CLOUD_PILOT_REPORT.md](docs/zh/MEMOS_CLOUD_PILOT_REPORT.md) |
 | [docs/E2E_LIVE_LLM_VALIDATION.md](docs/E2E_LIVE_LLM_VALIDATION.md) | End-to-end live-LLM validation log | [docs/zh/E2E_LIVE_LLM_VALIDATION.md](docs/zh/E2E_LIVE_LLM_VALIDATION.md) |
 | [docs/TECHDEBT.md](docs/TECHDEBT.md) | Measured technical-debt register & repayment rules | [docs/zh/TECHDEBT.md](docs/zh/TECHDEBT.md) |

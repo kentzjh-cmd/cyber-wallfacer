@@ -346,9 +346,9 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 | **JAVA-3** | `✅ Done` | P0 | 实弹验证、运维修复与闭环证明 | JAVA-2 | `examples/java-lab/probes/java-lab.probes.json` | 两条 IDOR 链在带真实登录态的运行中目标上被命中（`bypass_confirmed=True`），在运维施加 `@PreAuthorize` 后翻转为 `BLOCKED`，并各自带着 6 条闭环证据与 `closure_verified=True` 完成闭环 |
 | **JAVA-4** | `✅ Done` | P0 | 演练暴露的通用平台缺陷 | JAVA-3 | `src/wallfacer/collectors/edr.py`、`src/wallfacer/sandbox/live_transport.py`、`src/wallfacer/sandbox/live.py` | 隧道 agent 的 EDR 机器身份、实时传输层的 REST 路径模板替换、重复验证时的实时证据替换三项均已修复，并各自配齐回归测试 |
 | **JAVA-5** | `✅ Done` | P1 | 演练后恢复靶场原状，并在报告中写明本靶场没有证明什么 | JAVA-3 | `docs/JAVA_LAB_REPORT.md` | 上游 jar 已恢复（`sha256sum` 完全一致）、服务为 `active`、节点上的临时凭据文件已删除，报告把实测事实与仍然开放的边界分开陈述 |
-| **JAVA-6** | `📋 Planned` | P0 | 应用层漏洞的修复建议排序 | JAVA-3 | `src/wallfacer/closure/planner.py` | 对 `IDOR` / `AUTH_BYPASS`，首要修复必须是 `code_patch` 且排在网络层动作之前；建议要指名控制器与权限注解，而不是监听绑定 - 演练已实测收紧网络无法让这类链被修复 |
-| **JAVA-7** | `📋 Planned` | P0 | 为破坏性汇补一条只读探针 | JAVA-3 | `examples/java-lab/probes/java-lab.probes.json` | 破坏性处理器（`DELETE /test/user/{userId}`）要有一条只读等价探针，使状态变更型路由上的 `AUTH_BYPASS` 链可以在不改动目标的前提下闭环 |
-| **JAVA-8** | `📋 Planned` | P1 | Java 抽取器的多跳与注解感知 | JAVA-2 | `src/wallfacer/collectors/code_java.py` | Java 抽取器解析多跳调用链并带上处理器的权限注解，使「请求可达的汇」可以由代码层直接推导，而不是只能依赖 LLM 审计 |
+| **JAVA-6** | `✅ Done` | P0 | 应用层漏洞的修复建议排序 | JAVA-3 | `src/wallfacer/closure/planner.py` | 已交付：对 `IDOR` / `AUTH_BYPASS`，`code_patch` 恒优先于网络层动作（`sg_tighten`）并指名控制器/处理器与 `@PreAuthorize` 权限检查（回归测试见 `tests/test_idor_auth_verification.py`） |
+| **JAVA-7** | `✅ Done` | P0 | 为破坏性汇补一条只读探针 | JAVA-3 | `examples/java-lab/probes/java-lab.probes.json` | 已交付：为 `/test/user/{userId}` 补充非破坏性只读 `GET` 探针（`ruoyi-test-user-idor` 与 `ruoyi-test-user-auth-bypass-readonly`）及双角色差异比对，使 `TestController` 越权/未授权链无需改动目标即可验证 |
+| **JAVA-8** | `✅ Done` | P1 | Java 抽取器的多跳与注解感知 | JAVA-2 | `src/wallfacer/collectors/code_java.py` | 已交付：有界多跳 BFS 调用链解析（`Controller -> IService/ServiceImpl -> Helper/StaticUtil`）并在 `CODE_ENDPOINT` 节点保留完整 `permission_annotations`（`@PreAuthorize`/`@Secured`/`@RolesAllowed`，回归测试见 `tests/test_code_java.py`） |
 
 ---
 ## 5. 已完成归档（Sprint 1 / M1 — Issue `#8`）

@@ -189,6 +189,7 @@ class CollaborationBlackboard:
         self._intents_dispatched = 0
         self._graph_change_count = 0
         self._rejected_receipts = 0
+        self._probe_backed_chain_ids: set[str] = set()
 
     @property
     def project_id(self) -> str:
@@ -444,6 +445,25 @@ class CollaborationBlackboard:
             for hint in graph.open_hints()
         )
 
+    def set_probe_backed_chains(self, chain_ids: Sequence[str] | set[str]) -> None:
+        """Record chain IDs that have a matching live probe profile for empirical confirmation."""
+        with self._lock:
+            self._probe_backed_chain_ids = set(chain_ids)
+
+    def _allows_empirical_gate_confirmation(
+        self,
+        chain_id: str,
+        target_gate: ControlGate | None,
+        kind: VerificationTaskKind,
+    ) -> bool:
+        return (
+            chain_id in self._probe_backed_chain_ids
+            and kind != VerificationTaskKind.CLOSURE_REGRESSION
+            and target_gate is not None
+            and target_gate.stage in (KillChainStage.WAF_BYPASS, KillChainStage.INITIAL_ACCESS)
+            and target_gate.verification_level != VerificationLevel.SANDBOX_CONFIRMED
+        )
+
     def register_chain(self, chain: AttackChain) -> AttackChain:
         """Register or replace an AttackChain tracked on the blackboard.
 
@@ -567,7 +587,7 @@ class CollaborationBlackboard:
                 and kind != VerificationTaskKind.CLOSURE_REGRESSION
                 and target_gate is not None
                 and target_gate.verdict in (GateVerdict.PARTIAL, GateVerdict.UNKNOWN)
-            )
+            ) or self._allows_empirical_gate_confirmation(chain_id, target_gate, kind)
             if chain.is_blocked and not allow_mitigated_gate:
                 broken_name = chain.broken_stage.value if chain.broken_stage else "blocked"
                 raise ToolInputError(
@@ -893,10 +913,18 @@ class CollaborationBlackboard:
                     broken_pri = self._broken_priority(chain)
                     target_gate = next((g for g in chain.gates if g.gate_id == task.gate_id), None)
                     gate_already_blocked = (
-                        target_gate is not None and target_gate.verdict == GateVerdict.BLOCKED
+                        target_gate is not None
+                        and target_gate.verdict == GateVerdict.BLOCKED
+                        and not self._allows_empirical_gate_confirmation(
+                            chain.chain_id, target_gate, task.kind
+                        )
                     )
                     if gate_already_blocked or (
-                        not self._include_mitigated and broken_pri <= task_priority
+                        not self._include_mitigated
+                        and not self._allows_empirical_gate_confirmation(
+                            chain.chain_id, target_gate, task.kind
+                        )
+                        and broken_pri <= task_priority
                     ):
                         self._cancel_single_task_locked(
                             task,

@@ -138,6 +138,8 @@ class _CoordinatorSession:
     lease_reclaims: int = 0
     last_graph_change_count: int = 0
     completion_reason: str = ""
+    probe_backed_chain_ids: set[str] = field(default_factory=set)
+    supported_sandbox_stages: frozenset[KillChainStage] = field(default_factory=frozenset)
 
     def transition(self, next_phase: CollaborationPhase) -> None:
         """Advance to ``next_phase`` enforcing ``COLLABORATION_TRANSITIONS``."""
@@ -172,6 +174,9 @@ class _CoordinatorSession:
             )
         for chain in seeded_chains:
             self.blackboard.register_chain(chain)
+        self.supported_sandbox_stages = frozenset(
+            getattr(self.coordinator.sandbox, "supported_stages", ()) or ()
+        )
         uncertain_chains = [
             c
             for c in seeded_chains
@@ -186,6 +191,47 @@ class _CoordinatorSession:
                 )
             )
         ]
+        probe_selector = getattr(self.coordinator.sandbox, "select_candidate_probes", None)
+        if callable(probe_selector):
+            probe_backed_ids: set[str] = set()
+            existing_ids = {c.chain_id for c in uncertain_chains}
+            promoted_keys: set[tuple[str, str]] = set()
+            promoted_chains: list[AttackChain] = []
+            verifiable_stages = (
+                self.supported_sandbox_stages
+                & {KillChainStage.WAF_BYPASS, KillChainStage.INITIAL_ACCESS}
+            ) or frozenset({KillChainStage.WAF_BYPASS, KillChainStage.INITIAL_ACCESS})
+            for c in seeded_chains:
+                if c.status == ChainStatus.CLOSED:
+                    continue
+                try:
+                    matched_probes = probe_selector(c.exploit_hypothesis, max_probes=1)
+                except Exception:
+                    matched_probes = ()
+                if not matched_probes:
+                    continue
+                probe_backed_ids.add(c.chain_id)
+                if c.chain_id in existing_ids:
+                    continue
+                has_unconfirmed_stage = any(
+                    g.stage in verifiable_stages
+                    and g.verification_level != VerificationLevel.SANDBOX_CONFIRMED
+                    for g in c.gates
+                )
+                if not has_unconfirmed_stage:
+                    continue
+                entry_key = (
+                    c.target_node_id,
+                    c.exploit_hypothesis.entry_point if c.exploit_hypothesis else "",
+                )
+                if entry_key in promoted_keys:
+                    continue
+                promoted_keys.add(entry_key)
+                promoted_chains.append(c)
+            self.probe_backed_chain_ids = probe_backed_ids
+            self.blackboard.set_probe_backed_chains(probe_backed_ids)
+            if promoted_chains:
+                uncertain_chains = promoted_chains + uncertain_chains
         if self.blackboard.reusable_gate_keys:
             # A gate whose refutation still holds after an explicit resume must
             # not be verified again, so such chains leave the uncertain work set.
@@ -315,7 +361,11 @@ class _CoordinatorSession:
     ) -> None:
         intents_before = self.blackboard.intents_dispatched()
         if self.strategist is not None and (uncertain_chains or not seeded_chains):
-            batches = self.strategist.build_initial_batches(list(uncertain_chains))
+            batches = self.strategist.build_initial_batches(
+                list(uncertain_chains),
+                probe_backed_ids=self.probe_backed_chain_ids,
+                supported_stages=self.supported_sandbox_stages,
+            )
             single_initial_batch = len(batches) <= 1
             if batches:
                 self.initial_batch_idx = 1
@@ -324,7 +374,10 @@ class _CoordinatorSession:
                 )
                 try:
                     init_result = await asyncio.to_thread(
-                        self.strategist.plan_initial, batches[0]
+                        self.strategist.plan_initial,
+                        batches[0],
+                        probe_backed_ids=self.probe_backed_chain_ids,
+                        supported_stages=self.supported_sandbox_stages,
                     )
                     self.agent_runs[run_key_init] = init_result
                 except AgentGuardrailError as exc:
@@ -488,7 +541,12 @@ class _CoordinatorSession:
             self.strategist_future_kind = "initial"
             self.strategist_future_key = f"strategist:initial:{self.initial_batch_idx}"
             self.strategist_future = asyncio.create_task(
-                asyncio.to_thread(self.strategist.plan_initial, next_batch)
+                asyncio.to_thread(
+                    self.strategist.plan_initial,
+                    next_batch,
+                    probe_backed_ids=self.probe_backed_chain_ids,
+                    supported_stages=self.supported_sandbox_stages,
+                )
             )
 
     def is_idle(self) -> bool:

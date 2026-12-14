@@ -316,6 +316,130 @@ class IdorAndAuthBypassTests(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_java_6_idor_and_auth_bypass_code_patch_outranks_sg_tighten_with_controller_hint(
+        self,
+    ) -> None:
+        graph = SecurityGraph()
+        graph.upsert_node(
+            SecurityNode(
+                node_id="ep:get:/system/notice/{noticeId}",
+                node_type=NodeType.CODE_ENDPOINT,
+                layer=ControlLayer.CODE,
+                name="GET /system/notice/{noticeId}",
+                attributes={
+                    "framework": "spring_mvc",
+                    "handler": "SysNoticeController.getInfo",
+                    "path_params": ["noticeId"],
+                },
+                project_id="java-lab",
+            )
+        )
+        graph.upsert_node(
+            SecurityNode(
+                node_id="sink:notice-idor",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="SysNoticeController.getInfo",
+                attributes={
+                    "file": "SysNoticeController.java",
+                    "line": 50,
+                    "vuln_type": "IDOR",
+                },
+                project_id="java-lab",
+            )
+        )
+        graph.upsert_node(
+            SecurityNode(
+                node_id="container:ruoyi",
+                node_type=NodeType.CONTAINER,
+                layer=ControlLayer.HOST,
+                name="ruoyi",
+                project_id="java-lab",
+            )
+        )
+
+        for vuln_type in ("IDOR", "AUTH_BYPASS"):
+            chain = AttackChain(
+                chain_id=f"java-lab:{vuln_type.lower()}:1",
+                project_id="java-lab",
+                target_node_id="sink:notice-idor",
+                path_node_ids=[
+                    "container:ruoyi",
+                    "ep:get:/system/notice/{noticeId}",
+                    "sink:notice-idor",
+                ],
+                status=ChainStatus.EXPLOITABLE,
+                exploit_hypothesis=ExploitHypothesis(
+                    vuln_type=vuln_type,
+                    vector="GET /system/notice/{noticeId}",
+                    entry_point="/system/notice/{noticeId}",
+                ),
+                gates=[
+                    ControlGate(
+                        gate_id="gate-p2-perimeter",
+                        layer=ControlLayer.CLOUD,
+                        stage=KillChainStage.PERIMETER_EXPOSURE,
+                        description="Container port binding",
+                        verdict=GateVerdict.BYPASSED,
+                    ),
+                    ControlGate(
+                        gate_id="gate-p3-waf",
+                        layer=ControlLayer.WAF,
+                        stage=KillChainStage.WAF_BYPASS,
+                        description="WAF cannot enforce business authorization",
+                        verdict=GateVerdict.BYPASSED,
+                    ),
+                    ControlGate(
+                        gate_id="gate-p3-auth",
+                        layer=ControlLayer.CODE,
+                        stage=KillChainStage.INITIAL_ACCESS,
+                        description="Missing @PreAuthorize on handler",
+                        verdict=GateVerdict.BYPASSED,
+                    ),
+                ],
+            )
+            options = MinimalCostClosurePlanner().plan_remediations(chain, store=graph)
+            self.assertGreaterEqual(len(options), 2)
+            self.assertEqual(options[0].action_type, "code_patch")
+            self.assertIn("SysNoticeController.getInfo", options[0].title)
+            self.assertIn("@PreAuthorize", options[0].title)
+            self.assertIn("@PreAuthorize", options[0].patch_preview)
+            self.assertNotIn("127.0.0.1", options[0].title)
+
+    def test_java_7_probe_profile_provides_readonly_probes_for_test_user_route(self) -> None:
+        from pathlib import Path
+
+        from wallfacer.sandbox.probe_profile import load_probe_profile
+
+        probe_path = (
+            Path(__file__).resolve().parents[1]
+            / "examples"
+            / "java-lab"
+            / "probes"
+            / "java-lab.probes.json"
+        )
+        profile = load_probe_profile(probe_path)
+        for probe in profile.probes:
+            self.assertEqual(
+                probe.method.upper(),
+                "GET",
+                f"Java lab probe {probe.probe_id!r} must be non-destructive GET",
+            )
+
+        for vuln_type in ("IDOR", "AUTH_BYPASS"):
+            selected = profile.select(
+                ExploitHypothesis(
+                    vuln_type=vuln_type,
+                    vector=f"GET /test/user/{{userId}} ({vuln_type})",
+                    entry_point="/test/user/{userId}",
+                )
+            )
+            self.assertIsNotNone(selected, f"Missing read-only probe for {vuln_type} /test/user/{{userId}}")
+            assert selected is not None
+            self.assertEqual(selected.method.upper(), "GET")
+            self.assertEqual(selected.baseline_auth_profile, "admin-console")
+            self.assertEqual(selected.auth_profile, "operator-console")
+
 
 if __name__ == "__main__":
     unittest.main()
