@@ -321,6 +321,17 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 
 ---
 
+### 4.12 Tencent Cloud Range Regression (M9 Re-run)
+
+> Goal: re-run the **M9 real-cloud blue-team pilot** against the live Tencent Cloud range (`usememos/memos v0.18.2` + native Nginx ModSecurity OWASP CRS + a remote `wazuh-agent`) and compare the result with the archived verdict matrix. The drill is a quality gate, not a new milestone: it must reproduce the two-phase verdicts, it must expose **general** defects, and it must leave the range in its original state. The measured data is archived in [docs/TENCENT_RANGE_REGRESSION_REPORT.md](TENCENT_RANGE_REGRESSION_REPORT.md).
+
+| ID | Status | Priority | Task | Target Files | Acceptance Criteria / Delivery Record |
+| --- | --- | --- | --- | --- | --- |
+| **REG-1** | `✅ Done` | P0 | Range regression harness (workspace rebuild, read-only layer snapshots, local EDR control plane, SSH forward / reverse tunnels) | pilot workspace (local, outside the repository) | 1039 nodes / 941 edges / 210 aligned edges; 62 Echo endpoints; **795** WAF rules; EDR agent `range-host-memos` **online**; the enforcing phase closes **151** chains (`waf_bypass = blocked (sandbox_confirmed)`, benign control `200`, 5 live evidence records each) and the detection-only phase reports `bypassed (sandbox_confirmed)` with **0** closed chains and `waf_virtual_patch` ranked first — the same verdicts as the M9 pilot; the range is restored to `SecRuleEngine On` + `VP-99001` afterwards |
+| **REG-2** | `✅ Done` | P0 | Go extractor: a sink inside a helper of **another** package is linked to its endpoint (**general**) | `src/wallfacer/collectors/code_go.py` | The import qualifier of a call resolves to the package it refers to (aliased imports included); an unresolvable qualifier never links; 3 new tests in `tests/test_code_go.py` |
+| **REG-3** | `✅ Done` | P0 | WAF collector: one policy per source, with the effective `SecRuleEngine` mode and the real rule count (**general**) | `src/wallfacer/collectors/waf.py` | The policy mode follows the directive of the configuration file that includes the other rule files (`block` in Phase 1B, `detection_only` in Phase 1A); `rule_count` is the real total (795); id-less rules stay unique across files; 3 new tests in `tests/test_collectors.py` |
+| **REG-4** | `✅ Done` | P1 | Lab SAST profile: a Go CWE-918 rule so the pilot chain is reproducible from the repository | `dev/sast/lab.rules.yaml` | `wallfacer-go-outgoing-http-request-with-variable-url` maps a non-literal URL in a standard library HTTP client call onto `CWE-918`; the memos scan yields **8** SSRF sinks and `ep:get:/o/get/image -> CALLS -> sink:...:ssrf` |
+
 ## 5. Completed Archive (Sprint 1 / M1 — Issue `#8`)
 
 | ID | Status | Task | Delivery Record |

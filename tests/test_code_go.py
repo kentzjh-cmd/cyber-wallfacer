@@ -326,5 +326,251 @@ func GetImage(c echo.Context) error {
         self.assertTrue(any(e.source_id == "ep:get:/o/get/image" for e in edges))
 
 
+class GoCrossPackageHelperTests(unittest.TestCase):
+    """A sink inside a helper of another package must stay reachable."""
+
+    ROUTER = """package v1
+
+import "github.com/labstack/echo/v4"
+
+func Register(g *echo.Group) {
+	g.GET("/image", GetImage)
+}
+"""
+
+    HANDLER = """package v1
+
+import (
+	"github.com/labstack/echo/v4"
+
+	getter "example.com/project/plugin/http-getter"
+)
+
+func GetImage(c echo.Context) error {
+	urlStr := c.QueryParam("url")
+	image, err := getter.GetImage(urlStr)
+	_ = image
+	return err
+}
+"""
+
+    HELPER = """package getter
+
+import "net/http"
+
+func GetImage(urlStr string) ([]byte, error) {
+	response, err := http.Get(urlStr)
+	if err != nil {
+		return nil, err
+	}
+	return response.Body, nil
+}
+"""
+
+    def _extract(self, sources: dict[str, str], sink_line: int = 6):
+        sink = SecurityNode(
+            node_id="sink:helper:ssrf",
+            node_type=NodeType.CODE_SINK,
+            layer=ControlLayer.CODE,
+            name="SSRF sink",
+            attributes={"file": "plugin/http-getter/image.go", "line": sink_line},
+            project_id="test",
+        )
+        return GoEndpointExtractor().extract(
+            sources,
+            sinks=[(sink, "plugin/http-getter/image.go", sink_line)],
+            service="memos",
+            project_id="proj-memos",
+        )
+
+    def test_sink_inside_an_imported_package_helper_is_linked(self) -> None:
+        nodes, edges = self._extract(
+            {
+                "api/v1/router.go": self.ROUTER,
+                "api/v1/http_getter.go": self.HANDLER,
+                "plugin/http-getter/image.go": self.HELPER,
+            }
+        )
+        ep_ids = {n.node_id for n in nodes if n.node_type == NodeType.CODE_ENDPOINT}
+        self.assertIn("ep:get:/image", ep_ids)
+        calls = [
+            e
+            for e in edges
+            if e.relation == RelationType.CALLS and e.source_id == "ep:get:/image"
+        ]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].target_id, "sink:helper:ssrf")
+        self.assertIn("plugin/http-getter/image.go:6", calls[0].evidence[0].location)
+
+    def test_unresolvable_qualifier_never_links_a_helper(self) -> None:
+        handler = self.HANDLER.replace("getter.GetImage(urlStr)", "unknownpkg.Fetch(urlStr)")
+        nodes, edges = self._extract(
+            {
+                "api/v1/router.go": self.ROUTER,
+                "api/v1/http_getter.go": handler,
+                "plugin/http-getter/image.go": self.HELPER,
+            }
+        )
+        calls = [
+            e
+            for e in edges
+            if e.relation == RelationType.CALLS and e.source_id == "ep:get:/image"
+        ]
+        self.assertEqual(calls, [])
+
+    def test_same_named_function_of_another_package_is_not_linked(self) -> None:
+        other_helper = self.HELPER.replace("package getter", "package other")
+        nodes, edges = self._extract(
+            {
+                "api/v1/router.go": self.ROUTER,
+                "api/v1/http_getter.go": self.HANDLER,
+                "plugin/http-getter/image.go": self.HELPER,
+                "plugin/other/image.go": other_helper,
+            }
+        )
+        calls = [
+            e
+            for e in edges
+            if e.relation == RelationType.CALLS and e.source_id == "ep:get:/image"
+        ]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].target_id, "sink:helper:ssrf")
+
+    def test_external_imports_never_link_same_named_local_packages_or_methods(self) -> None:
+        handler = """package v1
+
+import (
+\t"net/http"
+
+\t"github.com/ext/util"
+\t"github.com/labstack/echo/v4"
+)
+
+type Service struct{}
+
+func (s *Service) Get(url string) {
+\t_ = url
+}
+
+func GetImage(c echo.Context) error {
+\turlStr := c.QueryParam("url")
+\t_, _ = http.Get(urlStr)
+\t_ = util.Fetch(urlStr)
+\treturn nil
+}
+"""
+        local_http = """package http
+
+func Get(url string) {
+\t_ = url
+}
+"""
+        local_util = """package util
+
+func Fetch(url string) {
+\t_ = url
+}
+"""
+        sinks = [
+            _make_sink("sink:local:http", "internal/http/client.go", 4),
+            _make_sink("sink:local:util", "pkg/util/helper.go", 4),
+            _make_sink("sink:local:method", "api/v1/http_getter.go", 13),
+        ]
+        _, edges = GoEndpointExtractor().extract(
+            {
+                "api/v1/router.go": self.ROUTER,
+                "api/v1/http_getter.go": handler,
+                "internal/http/client.go": local_http,
+                "pkg/util/helper.go": local_util,
+            },
+            sinks=sinks,
+            service="memos",
+            project_id="proj-memos",
+        )
+        calls = [
+            e
+            for e in edges
+            if e.relation == RelationType.CALLS and e.source_id == "ep:get:/image"
+        ]
+        self.assertEqual(calls, [])
+
+    def test_multiple_and_mixed_import_blocks_are_all_resolved(self) -> None:
+        handler = """package v1
+
+import "github.com/labstack/echo/v4"
+
+import (
+\t"fmt"
+)
+
+import (
+\tgetter "example.com/project/plugin/http-getter"
+)
+
+func GetImage(c echo.Context) error {
+\turlStr := c.QueryParam("url")
+\t_ = fmt.Sprint(urlStr)
+\timage, err := getter.GetImage(urlStr)
+\t_ = image
+\treturn err
+}
+"""
+        _, edges = self._extract(
+            {
+                "api/v1/router.go": self.ROUTER,
+                "api/v1/http_getter.go": handler,
+                "plugin/http-getter/image.go": self.HELPER,
+            }
+        )
+        calls = [
+            e
+            for e in edges
+            if e.relation == RelationType.CALLS and e.source_id == "ep:get:/image"
+        ]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].target_id, "sink:helper:ssrf")
+
+    def test_same_package_receiver_method_helper_remains_linked(self) -> None:
+        router = """package orders
+
+import "github.com/gin-gonic/gin"
+
+func Register(r *gin.Engine, h *OrderHandler) {
+\tr.GET("/orders/:id", h.GetOrder)
+}
+"""
+        handler = """package orders
+
+import "github.com/gin-gonic/gin"
+
+type OrderHandler struct{}
+
+func (h *OrderHandler) GetOrder(c *gin.Context) {
+\tid := c.Param("id")
+\th.runQuery(id)
+}
+
+func (h *OrderHandler) runQuery(id string) {
+\tdb.Raw("SELECT * FROM orders WHERE id = " + id)
+}
+"""
+        _, edges = GoEndpointExtractor().extract(
+            {
+                "orders-svc/router.go": router,
+                "orders-svc/handler.go": handler,
+            },
+            sinks=[_make_sink("sink:sqli:method", "orders-svc/handler.go", 13)],
+            service="orders-svc",
+            project_id="proj-go",
+        )
+        calls = [
+            e
+            for e in edges
+            if e.relation == RelationType.CALLS and e.source_id == "ep:get:/orders/:id"
+        ]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].target_id, "sink:sqli:method")
+
+
 if __name__ == "__main__":
     unittest.main()

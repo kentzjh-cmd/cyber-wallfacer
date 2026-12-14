@@ -425,7 +425,7 @@ class AuthSessionFlowTests(unittest.TestCase):
         graph = SecurityGraph()
         graph.upsert_node(
             SecurityNode(
-                node_id="ing-nginx-115",
+                node_id="ing-nginx-range",
                 node_type=NodeType.INGRESS_ROUTE,
                 layer=ControlLayer.CLOUD,
                 name="Nginx ModSecurity CRS",
@@ -434,10 +434,10 @@ class AuthSessionFlowTests(unittest.TestCase):
         )
         graph.upsert_node(
             SecurityNode(
-                node_id="host-115",
+                node_id="host-range",
                 node_type=NodeType.HOST,
                 layer=ControlLayer.HOST,
-                name="tencent-115-memos",
+                name="range-host-memos",
             )
         )
         graph.upsert_node(
@@ -452,8 +452,8 @@ class AuthSessionFlowTests(unittest.TestCase):
             chain_id="chain-self-hosted",
             anchor_node_id="sink-ssrf",
             target_node_id="sink-ssrf",
-            path_node_ids=["ing-nginx-115", "sink-ssrf"],
-            blast_radius_node_ids=["host-115"],
+            path_node_ids=["ing-nginx-range", "sink-ssrf"],
+            blast_radius_node_ids=["host-range"],
             gates=[
                 ControlGate(
                     gate_id="gate-p3-perimeter",

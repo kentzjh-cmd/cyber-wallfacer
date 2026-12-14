@@ -220,6 +220,81 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(types["aws_rds_cluster.prod"], NodeType.CROWN_JEWEL)
             self.assertEqual(types["ing:orders-ing:1:1"], NodeType.INGRESS_ROUTE)
 
+    def test_waf_collector_aggregates_the_secrule_files_of_one_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "main.conf").write_text(
+                "SecRuleEngine DetectionOnly\n"
+                "Include /etc/modsecurity/crs/rules/*.conf\n",
+                encoding="utf-8",
+            )
+            (root / "rules.conf").write_text(
+                'SecRule ARGS "@rx foo" "id:9001,phase:2,deny,log,msg:\'x\'"\n',
+                encoding="utf-8",
+            )
+            cfg = DataSourceConfig(
+                source_id="waf",
+                layer=ControlLayer.WAF,
+                provider="coraza",
+                location=str(root),
+                options={"policy_id": "waf-main", "service": "orders"},
+            )
+            nodes, edges = WafCollector().collect(cfg, project_id="p1")
+            policies = [n for n in nodes if n.node_type == NodeType.WAF_POLICY]
+            self.assertEqual(len(policies), 1)
+            policy = policies[0]
+            self.assertEqual(policy.attributes["mode"], "detection_only")
+            self.assertEqual(policy.attributes["rule_count"], 1)
+            self.assertEqual(len([n for n in nodes if n.node_type == NodeType.WAF_RULE]), 1)
+            self.assertEqual(len(edges), 1)
+            self.assertEqual(edges[0].relation, RelationType.HAS_RULE)
+            self.assertEqual(edges[0].source_id, "waf-main")
+
+    def test_waf_collector_prefers_the_including_configuration_directive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "main.conf").write_text(
+                "SecRuleEngine On\nInclude /etc/modsecurity/crs/rules/*.conf\n",
+                encoding="utf-8",
+            )
+            (root / "exclusion.conf").write_text(
+                "SecRuleEngine DetectionOnly\n",
+                encoding="utf-8",
+            )
+            cfg = DataSourceConfig(
+                source_id="waf",
+                layer=ControlLayer.WAF,
+                provider="coraza",
+                location=str(root),
+                options={"policy_id": "waf-main"},
+            )
+            nodes, _ = WafCollector().collect(cfg, project_id="p1")
+            policy = next(n for n in nodes if n.node_type == NodeType.WAF_POLICY)
+            self.assertEqual(policy.attributes["mode"], "block")
+
+    def test_waf_collector_keeps_id_less_rules_of_different_files_apart(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("a.conf", "b.conf"):
+                (root / name).write_text(
+                    'SecRule ARGS "@rx foo" "phase:2,deny,log,msg:\'x\'"\n',
+                    encoding="utf-8",
+                )
+            cfg = DataSourceConfig(
+                source_id="waf",
+                layer=ControlLayer.WAF,
+                provider="coraza",
+                location=str(root),
+                options={"policy_id": "waf-main"},
+            )
+            nodes, _ = WafCollector().collect(cfg, project_id="p1")
+            rules = [n for n in nodes if n.node_type == NodeType.WAF_RULE]
+            self.assertEqual(len(rules), 2)
+            self.assertEqual(len({n.node_id for n in rules}), 2)
+            self.assertTrue(all("--line-" not in n.node_id for n in rules))
+            policy = next(n for n in nodes if n.node_type == NodeType.WAF_POLICY)
+            self.assertEqual(policy.attributes["rule_count"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

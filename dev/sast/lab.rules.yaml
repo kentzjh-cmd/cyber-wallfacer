@@ -178,6 +178,41 @@ rules:
       - pattern: os.system(...)
 
   # ---------------------------------------------------------------------
+  # Go / Echo targets
+  # ---------------------------------------------------------------------
+  # The registry packs do not cover the request-to-outgoing-request path of
+  # Go web applications, so the lab ships a rule that maps it onto CWE-918.
+  # The rule is generic: it matches the standard library HTTP client calls
+  # whose URL is not a literal, so a request controlled value that reaches such
+  # a call becomes a server-side request forgery sink.
+  - id: wallfacer-go-outgoing-http-request-with-variable-url
+    languages: [go]
+    severity: ERROR
+    message: >-
+      An outgoing HTTP request uses a non-literal URL, so a request controlled
+      value can turn the call site into a server-side request forgery sink.
+    metadata:
+      category: security
+      cwe: "CWE-918: Server-Side Request Forgery (SSRF)"
+      owasp: "A10:2021 - Server-Side Request Forgery (SSRF)"
+      confidence: MEDIUM
+      impact: HIGH
+      likelihood: MEDIUM
+      subcategory: [vuln]
+    patterns:
+      - pattern-either:
+          - pattern: http.Get($URL)
+          - pattern: http.Head($URL)
+          - pattern: http.Post($URL, ...)
+          - pattern: http.PostForm($URL, ...)
+          - pattern: http.NewRequest($METHOD, $URL, ...)
+          - pattern: http.NewRequestWithContext($CTX, $METHOD, $URL, ...)
+      - metavariable-pattern:
+          metavariable: $URL
+          patterns:
+            - pattern-not-regex: '^"[^"]*"$'
+
+  # ---------------------------------------------------------------------
   # Server side templates
   # ---------------------------------------------------------------------
   # A template expression that is rendered without escaping is a cross site

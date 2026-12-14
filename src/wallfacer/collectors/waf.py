@@ -60,6 +60,28 @@ def _extract_action_mode(actions: str) -> str:
     return "log"
 
 
+def _rule_file_slug(path: Path) -> str:
+    """Return a stable, file scoped fragment for a rule file identifier.
+
+    Rule files that carry no explicit rule id (the chained continuation of a
+    rule, for example) are identified by their line number, which is only
+    unique inside one file. The slug keeps such identifiers unique across the
+    files of a snapshot.
+    """
+    parts = [part for part in path.parts[-2:]]
+    slug = "-".join(re.sub(r"[^A-Za-z0-9_.-]+", "-", part) for part in parts)
+    return slug or "rule"
+
+
+def _declares_include(path: Path) -> bool:
+    """Return whether a rule file includes other rule files."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return any(line.strip().lower().startswith("include") for line in text.splitlines())
+
+
 class WafCollector:
     """Read-only collector for Coraza/ModSecurity ``SecRule`` files and JSON WAF policies."""
 
@@ -87,7 +109,15 @@ class WafCollector:
         config: DataSourceConfig,
         project_id: str = "default",
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
-        """Parse WAF policies and rules into ``WAF_POLICY`` and ``WAF_RULE`` nodes."""
+        """Parse WAF policies and rules into ``WAF_POLICY`` and ``WAF_RULE`` nodes.
+
+        A SecRule snapshot is normally a *set* of files (the main ModSecurity
+        configuration, the rule set it includes and the virtual patches), all
+        of them belonging to one policy. They are therefore aggregated into a
+        single policy node whose enforcement mode is the effective
+        ``SecRuleEngine`` directive of the snapshot and whose rule count is
+        the number of rules the snapshot really carries.
+        """
         loc = Path(config.location)
         files = (
             [loc]
@@ -100,27 +130,42 @@ class WafCollector:
         )
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
+        secrule_files: list[Path] = []
 
         for file_path in files:
             if file_path.suffix == ".json":
                 n, e = self._parse_json_policy(file_path, config, project_id)
+                nodes.extend(n)
+                edges.extend(e)
             else:
-                n, e = self._parse_secrule_conf(file_path, config, project_id)
-            nodes.extend(n)
-            edges.extend(e)
+                secrule_files.append(file_path)
+
+        if secrule_files:
+            policy_nodes, rule_nodes, policy_edges = self._parse_secrule_policy(
+                secrule_files,
+                config,
+                project_id,
+            )
+            nodes.extend(policy_nodes)
+            nodes.extend(rule_nodes)
+            edges.extend(policy_edges)
         return nodes, edges
 
-    def _parse_secrule_conf(
+    def _parse_secrule_file(
         self,
         path: Path,
         config: DataSourceConfig,
         project_id: str,
-    ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
+        policy_id: str,
+    ) -> tuple[str | None, list[SecurityNode], list[SecurityEdge]]:
+        """Parse one SecRule file into its rules and the engine mode it declares.
+
+        The returned mode is ``None`` when the file does not declare a
+        ``SecRuleEngine`` directive, so that the caller can tell an explicit
+        directive apart from the default.
+        """
         text = path.read_text(encoding="utf-8")
-        mode = "block"
-        policy_id = str(config.options.get("policy_id") or f"waf-{path.stem}")
-        service = str(config.options.get("service") or "")
-        scope_path = str(config.options.get("scope_path") or "/")
+        mode: str | None = None
 
         rule_nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
@@ -152,7 +197,11 @@ class WafCollector:
             transforms = _TRANSFORM_RE.findall(actions)
             action = _extract_action_mode(actions)
 
-            rule_node_id = f"waf-rule:{rule_id}"
+            rule_node_id = (
+                f"waf-rule:{rule_id}"
+                if id_match
+                else f"waf-rule:{_rule_file_slug(path)}-line-{lineno}"
+            )
             rule_nodes.append(
                 SecurityNode(
                     node_id=rule_node_id,
@@ -191,9 +240,53 @@ class WafCollector:
                 )
             )
 
+        return mode, rule_nodes, edges
+
+    def _parse_secrule_policy(
+        self,
+        files: list[Path],
+        config: DataSourceConfig,
+        project_id: str,
+    ) -> tuple[list[SecurityNode], list[SecurityNode], list[SecurityEdge]]:
+        """Aggregate the SecRule files of one source into a single policy node.
+
+        The effective enforcement mode is the ``SecRuleEngine`` directive of
+        the snapshot: the directive of the configuration file that includes the
+        other rule files wins, because that is the file the WAF actually
+        loads. Without an explicit directive the policy is treated as
+        blocking, which is the ModSecurity default.
+        """
+        policy_id = str(config.options.get("policy_id") or f"waf-{files[0].stem}")
+        service = str(config.options.get("service") or "")
+        scope_path = str(config.options.get("scope_path") or "/")
+
+        rule_nodes: list[SecurityNode] = []
+        edges: list[SecurityEdge] = []
+        directives: list[tuple[Path, str]] = []
+        includers: list[Path] = []
+
+        for path in files:
+            mode, file_rules, file_edges = self._parse_secrule_file(
+                path,
+                config,
+                project_id,
+                policy_id,
+            )
+            rule_nodes.extend(file_rules)
+            edges.extend(file_edges)
+            if mode is not None:
+                directives.append((path, mode))
+            if _declares_include(path):
+                includers.append(path)
+
+        effective_mode = "block"
+        if directives:
+            preferred = [item for item in directives if item[0] in includers]
+            effective_mode = (preferred or directives)[-1][1]
+
         policy_attrs: dict[str, Any] = {
             "policy_id": policy_id,
-            "mode": mode,
+            "mode": effective_mode,
             "service": service,
             "scope_path": scope_path,
             "rule_count": len(rule_nodes),
@@ -204,11 +297,11 @@ class WafCollector:
             node_id=policy_id,
             node_type=NodeType.WAF_POLICY,
             layer=ControlLayer.WAF,
-            name=f"WAF Policy ({path.name})",
+            name=f"WAF Policy ({policy_id})",
             attributes=policy_attrs,
             project_id=project_id,
         )
-        return [policy_node, *rule_nodes], edges
+        return [policy_node], rule_nodes, edges
 
     def _parse_json_policy(
         self,
