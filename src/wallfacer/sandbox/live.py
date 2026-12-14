@@ -460,62 +460,29 @@ class LiveHttpSandbox:
         return self._receipt_store.resolve_corpus
 
 
-    def replay_chain(
+    @staticmethod
+    def _replay_result_to_gate_verdict(replay: SandboxReplayResult) -> GateVerdict:
+        """Map a single-probe ``SandboxReplayResult`` to its ``GateVerdict``."""
+        if not replay.probe_executed:
+            return GateVerdict.UNKNOWN
+        if replay.waf_blocked or not replay.sink_triggered:
+            return GateVerdict.BLOCKED
+        return GateVerdict.BYPASSED
+
+    def _replay_single_probe(
         self,
         chain: AttackChain,
+        executed_probe: LiveProbe,
+        hypothesis: ExploitHypothesis | None,
         *,
-        prefer_recorded: bool = False,
+        synthesized: bool,
+        details: dict[str, Any],
+        record_probe: bool = True,
     ) -> SandboxReplayResult:
-        """Replay the chain hypothesis against the live WAF and target."""
-        hypothesis = chain.exploit_hypothesis
-        recorded_probe: LiveProbe | None = None
-        if prefer_recorded:
-            with self._recorded_probes_lock:
-                recorded_probe = self._recorded_probes.get(chain.chain_id)
-        if recorded_probe is not None:
-            executed_probe: LiveProbe | None = recorded_probe
-            synthesized = False
-            fail_reason = ""
-            details: dict[str, Any] = {"replayed_recorded_probe": True}
-        else:
-            executed_probe, synthesized, fail_reason, details = self._resolve_probe(
-                chain, hypothesis, {}
-            )
-        if executed_probe is None:
-            if fail_reason in ("no_probe_match", "missing_probe_profile"):
-                ev = Evidence(
-                    source="live-target-probe",
-                    location="probe-profile",
-                    summary=(
-                        "No live probe is configured for this chain; the WAF control "
-                        "stays unverified"
-                    ),
-                )
-            else:
-                ev = Evidence(
-                    source="live-target-probe",
-                    location="probe-synthesis",
-                    summary=(
-                        f"No live probe executed ({fail_reason}): synthesis did not "
-                        "produce a replayable probe"
-                    ),
-                )
-            return SandboxReplayResult(
-                chain_id=chain.chain_id,
-                gate_id="gate-p3-waf",
-                waf_blocked=False,
-                sink_triggered=False,
-                http_status=None,
-                matched_rule_ids=(),
-                evidences=(ev,),
-                probe_executed=False,
-                sandbox_tier=self.SANDBOX_TIER,
-            )
-
         selected_wildcard = bool(details.get("selected_wildcard"))
         hypothesis_entry = str(hypothesis.entry_point if hypothesis else "").strip()
         result = self._execute(executed_probe)
-        if result["transport_ok"]:
+        if record_probe and result["transport_ok"]:
             with self._recorded_probes_lock:
                 self._recorded_probes[chain.chain_id] = executed_probe
         waf_ref, direct_ref = record_receipts(
@@ -599,6 +566,129 @@ class LiveHttpSandbox:
             evidences=tuple(evidences),
             sandbox_tier=self.SANDBOX_TIER,
         )
+
+    def replay_chain(
+        self,
+        chain: AttackChain,
+        *,
+        prefer_recorded: bool = False,
+    ) -> SandboxReplayResult:
+        """Replay the chain hypothesis against the live WAF and target.
+
+        When the profile declares multiple candidate probes for the hypothesis
+        (``select_candidate_probes``) and the primary probe does not confirm a
+        bypass, bounded variant probes are replayed and combined with
+        ``evaluate_variant_probe_verdict`` so a variant may confirm ``BYPASSED``
+        without ever promoting an ``UNKNOWN`` primary verdict to ``BLOCKED``.
+        """
+        hypothesis = chain.exploit_hypothesis
+        recorded_probe: LiveProbe | None = None
+        if prefer_recorded:
+            with self._recorded_probes_lock:
+                recorded_probe = self._recorded_probes.get(chain.chain_id)
+        if recorded_probe is not None:
+            executed_probe: LiveProbe | None = recorded_probe
+            synthesized = False
+            fail_reason = ""
+            details: dict[str, Any] = {"replayed_recorded_probe": True}
+        else:
+            executed_probe, synthesized, fail_reason, details = self._resolve_probe(
+                chain, hypothesis, {}
+            )
+        if executed_probe is None:
+            if fail_reason in ("no_probe_match", "missing_probe_profile"):
+                ev = Evidence(
+                    source="live-target-probe",
+                    location="probe-profile",
+                    summary=(
+                        "No live probe is configured for this chain; the WAF control "
+                        "stays unverified"
+                    ),
+                )
+            else:
+                ev = Evidence(
+                    source="live-target-probe",
+                    location="probe-synthesis",
+                    summary=(
+                        f"No live probe executed ({fail_reason}): synthesis did not "
+                        "produce a replayable probe"
+                    ),
+                )
+            return SandboxReplayResult(
+                chain_id=chain.chain_id,
+                gate_id="gate-p3-waf",
+                waf_blocked=False,
+                sink_triggered=False,
+                http_status=None,
+                matched_rule_ids=(),
+                evidences=(ev,),
+                probe_executed=False,
+                sandbox_tier=self.SANDBOX_TIER,
+            )
+
+        primary_replay = self._replay_single_probe(
+            chain,
+            executed_probe,
+            hypothesis,
+            synthesized=synthesized,
+            details=details,
+            record_probe=True,
+        )
+        primary_verdict = self._replay_result_to_gate_verdict(primary_replay)
+        if (
+            recorded_probe is not None
+            or synthesized
+            or primary_verdict == GateVerdict.BYPASSED
+        ):
+            return primary_replay
+
+        candidates = self.select_candidate_probes(hypothesis)
+        variant_probes = [p for p in candidates if p.probe_id != executed_probe.probe_id]
+        if not variant_probes:
+            return primary_replay
+
+        for variant_probe in variant_probes:
+            variant_replay = self._replay_single_probe(
+                chain,
+                variant_probe,
+                hypothesis,
+                synthesized=False,
+                details={"selected_wildcard": variant_probe.wildcard},
+                record_probe=False,
+            )
+            variant_verdict = self._replay_result_to_gate_verdict(variant_replay)
+            combined = evaluate_variant_probe_verdict(primary_verdict, variant_verdict)
+            if combined == GateVerdict.BYPASSED and variant_verdict == GateVerdict.BYPASSED:
+                with self._recorded_probes_lock:
+                    self._recorded_probes[chain.chain_id] = variant_probe
+                combined_evidences = (
+                    *primary_replay.evidences,
+                    *variant_replay.evidences,
+                    Evidence(
+                        source="live-target-probe:variant",
+                        location=f"{variant_probe.probe_id}@{variant_probe.entry_point}",
+                        summary=(
+                            f"Variant probe '{variant_probe.probe_id}' confirmed BYPASSED "
+                            f"after primary probe '{executed_probe.probe_id}' "
+                            f"({primary_verdict.value})"
+                        ),
+                    ),
+                )
+                return SandboxReplayResult(
+                    chain_id=chain.chain_id,
+                    gate_id="gate-p3-waf",
+                    waf_blocked=False,
+                    sink_triggered=True,
+                    http_status=variant_replay.http_status,
+                    matched_rule_ids=variant_replay.matched_rule_ids,
+                    evidences=combined_evidences,
+                    probe_executed=True,
+                    sandbox_tier=self.SANDBOX_TIER,
+                )
+
+        # No variant confirmed BYPASSED: evaluate_variant_probe_verdict never
+        # promotes UNKNOWN to BLOCKED, so preserve primary_replay intact.
+        return primary_replay
 
     def verify_gate(self, chain: AttackChain, gate: ControlGate) -> ControlGate:
         """Replay the live probe for ``gate`` and record the verdict.

@@ -5,11 +5,19 @@ from __future__ import annotations
 import unittest
 
 from wallfacer.graph import SecurityGraph
-from wallfacer.models import ExploitHypothesis, GateVerdict
+from wallfacer.models import (
+    AttackChain,
+    ControlGate,
+    ControlLayer,
+    ExploitHypothesis,
+    GateVerdict,
+    KillChainStage,
+)
 from wallfacer.sandbox.live import (
     LiveHttpSandbox,
     LiveProbe,
     LiveProbeProfile,
+    ProbeResponse,
     evaluate_variant_probe_verdict,
 )
 from wallfacer.sandbox.probe_profile import MAX_SELECT_MANY_PROBES
@@ -123,6 +131,162 @@ class SelectManyAndVariantVerdictTests(unittest.TestCase):
             evaluate_variant_probe_verdict(GateVerdict.BYPASSED, GateVerdict.BLOCKED),
             GateVerdict.BYPASSED,
         )
+
+    def test_live_sandbox_replay_chain_confirms_bypass_via_variant_probe(self) -> None:
+        p1 = LiveProbe(
+            probe_id="sqli-primary",
+            vuln_type="SQLi",
+            entry_point="/api/orders",
+            method="GET",
+            params={"q": "' OR 1=1--"},
+            sink={"type": "body_regex", "value": "sql_canary"},
+        )
+        p2 = LiveProbe(
+            probe_id="sqli-variant",
+            vuln_type="SQLi",
+            entry_point="/api/orders",
+            method="GET",
+            params={"q": "/*!50000OR*/ 1=1"},
+            sink={"type": "body_regex", "value": "sql_canary"},
+        )
+        profile = LiveProbeProfile(
+            profile_id="variant-bypass",
+            waf_base_url="http://127.0.0.1:8080",
+            direct_base_url="http://127.0.0.1:8081",
+            probes=(p1, p2),
+        )
+        chain = AttackChain(
+            chain_id="chain-variant-1",
+            target_node_id="sink-1",
+            path_node_ids=["sink-1"],
+            gates=[
+                ControlGate(
+                    gate_id="gate-p3-waf",
+                    layer=ControlLayer.WAF,
+                    stage=KillChainStage.WAF_BYPASS,
+                    description="WAF gate",
+                    verdict=GateVerdict.UNKNOWN,
+                )
+            ],
+            exploit_hypothesis=ExploitHypothesis(
+                vuln_type="SQLi",
+                vector="query",
+                entry_point="/api/orders",
+                expected_indicator="sql_canary",
+            ),
+        )
+
+        class _StubLiveSandbox(LiveHttpSandbox):
+            def __init__(self) -> None:
+                super().__init__(store=SecurityGraph(), profile=profile)
+                self.seen_params: list[str] = []
+
+            def _request(
+                self,
+                method: str,
+                base_url: str,
+                entry_point: str,
+                params: dict[str, str],
+                headers: dict[str, str],
+                body: str | None,
+                host_header: str = "",
+                timeout: int = 15,
+            ) -> ProbeResponse:
+                q = params.get("q", "")
+                self.seen_params.append(f"{base_url}:{q}")
+                if "8080" in base_url and "OR 1=1--" in q:
+                    return ProbeResponse(
+                        status=403, body="blocked by waf", headers={}, url=base_url
+                    )
+                return ProbeResponse(
+                    status=200, body="ok sql_canary", headers={}, url=base_url
+                )
+
+        sandbox = _StubLiveSandbox()
+        replay = sandbox.replay_chain(chain)
+        self.assertTrue(replay.probe_executed)
+        self.assertFalse(replay.waf_blocked)
+        self.assertTrue(replay.sink_triggered)
+        self.assertTrue(any(ev.source == "live-target-probe:variant" for ev in replay.evidences))
+        # Variant probe should be recorded so prefer_recorded replays the winning variant.
+        sandbox.seen_params.clear()
+        recorded_replay = sandbox.replay_chain(chain, prefer_recorded=True)
+        self.assertTrue(recorded_replay.sink_triggered)
+        self.assertTrue(all("/*!50000OR*/" in call for call in sandbox.seen_params))
+
+    def test_live_sandbox_replay_chain_never_promotes_unknown_primary_to_blocked(self) -> None:
+        p1 = LiveProbe(
+            probe_id="sqli-primary-err",
+            vuln_type="SQLi",
+            entry_point="/api/orders",
+            method="GET",
+            params={"q": "primary_payload"},
+            sink={"type": "body_regex", "value": "sql_canary"},
+        )
+        p2 = LiveProbe(
+            probe_id="sqli-variant-blocked",
+            vuln_type="SQLi",
+            entry_point="/api/orders",
+            method="GET",
+            params={"q": "variant_payload"},
+            sink={"type": "body_regex", "value": "sql_canary"},
+        )
+        profile = LiveProbeProfile(
+            profile_id="variant-no-promote",
+            waf_base_url="http://127.0.0.1:8080",
+            direct_base_url="http://127.0.0.1:8081",
+            probes=(p1, p2),
+        )
+        chain = AttackChain(
+            chain_id="chain-variant-2",
+            target_node_id="sink-2",
+            path_node_ids=["sink-2"],
+            gates=[
+                ControlGate(
+                    gate_id="gate-p3-waf",
+                    layer=ControlLayer.WAF,
+                    stage=KillChainStage.WAF_BYPASS,
+                    description="WAF gate",
+                    verdict=GateVerdict.UNKNOWN,
+                )
+            ],
+            exploit_hypothesis=ExploitHypothesis(
+                vuln_type="SQLi",
+                vector="query",
+                entry_point="/api/orders",
+                expected_indicator="sql_canary",
+            ),
+        )
+
+        class _StubLiveSandbox(LiveHttpSandbox):
+            def __init__(self) -> None:
+                super().__init__(store=SecurityGraph(), profile=profile)
+
+            def _request(
+                self,
+                method: str,
+                base_url: str,
+                entry_point: str,
+                params: dict[str, str],
+                headers: dict[str, str],
+                body: str | None,
+                host_header: str = "",
+                timeout: int = 15,
+            ) -> ProbeResponse:
+                q = params.get("q", "")
+                if q == "primary_payload":
+                    return ProbeResponse(
+                        status=0, body="", headers={}, url=base_url, error="timeout"
+                    )
+                return ProbeResponse(
+                    status=403, body="blocked by waf", headers={}, url=base_url
+                )
+
+        sandbox = _StubLiveSandbox()
+        replay = sandbox.replay_chain(chain)
+        self.assertFalse(replay.probe_executed)
+        self.assertFalse(replay.waf_blocked)
+        self.assertFalse(replay.sink_triggered)
 
 
 if __name__ == "__main__":
