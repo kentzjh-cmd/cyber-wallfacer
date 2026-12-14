@@ -6,7 +6,7 @@
 > into it. There is deliberately **no campaign** to reduce every number below.
 >
 > The line numbers and complexity scores below were measured on `kentzjh-cmd/cyber-wallfacer`
-> `main` @ `a47f505` (`v0.7.0` + M14-1/M14-2 & Java Lab follow-ups), with `radon cc src/wallfacer -s -j`. Re-measure with:
+> `main` @ `0bdd92d` (`v0.8.0`, M14-1..M14-4 + Java Lab + PRs `#101`–`#102`), with `radon cc src/wallfacer -s -j`. Re-measure with:
 >
 > ```bash
 > python3 -m radon cc src/wallfacer -s -j
@@ -19,19 +19,19 @@
 > that decision introduced new functions, so the register is larger than the
 > original 10-entry snapshot.
 
-## 1. Complexity Hotspots (the 20 highest of the 184 functions with CC >= 15)
+## 1. Complexity Hotspots (the 20 highest of the 204 functions with CC >= 15)
 
 | Location | Function | Cyclomatic complexity | Lines |
 | --- | --- | --- | --- |
-| `cli/mcp_server.py:498` | `call_tool` | 136 | 455 |
+| `cli/mcp_server.py:686` | `call_tool` | 125 | 390 |
 | `collectors/cloud.py:345` | `_parse_k8s` | 111 | 268 |
 | `cli/commands/run.py:58` | `handle_pipeline` | 85 | 455 |
-| `service/onboarding.py:411` | `check_workspace_readiness` | 67 | 246 |
 | `lab/template.py:499` | `validate_document` | 67 | 186 |
+| `service/onboarding.py:440` | `check_workspace_readiness` | 66 | 247 |
 | `sandbox/probe_profile.py:499` | `load_probe_profile` | 63 | 165 |
 | `deduction/engine_p3.py:37` | `evaluate_p3_gates` | 62 | 298 |
 | `agentcore/config_tools.py:969` | `execute` | 60 | 218 |
-| `workspace/runs.py:596` | `_build_run_record` | 60 | 91 |
+| `workspace/runs.py:597` | `_build_run_record` | 60 | 91 |
 | `agentcore/code_write_tools.py:132` | `execute` | 59 | 222 |
 | `workspace/discovery.py:74` | `discover_workspace` | 56 | 237 |
 | `deduction/code_audit.py:235` | `audit` | 56 | 211 |
@@ -44,10 +44,10 @@
 | `workspace/schema.py:324` | `validate_workspace_manifest` | 49 | 245 |
 | `sandbox/live_execution.py:56` | `execute_probe` | 46 | 286 |
 
-**Total functions with CC >= 15:** 184 across `src/wallfacer/`.
+**Total functions with CC >= 15:** 204 across `src/wallfacer/`.
 
-> The table above lists the 20 highest-complexity functions of those 184. Several
-> functions share the same complexity score (ties at 67, 60, 56, 54, and 53), so a
+> The table above lists the 20 highest-complexity functions of those 204. Several
+> functions share the same complexity score (ties at 60, 56, 54, and 53), so a
 > re-measurement may swap entries at a tie or cut-off without invalidating the table:
 > every row's location, function name, complexity value, and line count is a direct
 > `radon` measurement.
@@ -56,25 +56,26 @@
 
 | Module | Lines | Note |
 | --- | --- | --- |
-| `web/server.py` | 1422 | Loopback workbench; read-only dashboard already extracted (`#54`) |
-| `deduction/blackboard.py` | 1301 | Shared exploration blackboard and intent registry (`M12`, `M13-1`, `M13-5`) |
+| `web/server.py` | 1564 | Loopback workbench (`M14-4` coverage/lineage/choke-point API); read-only dashboard already extracted (`#54`) |
+| `cli/mcp_server.py` | 1458 | Stdlib JSON-RPC MCP server for external Coding Agents (`M14-3`) |
+| `web/dashboard.py` | 1311 | Read-only progress, coverage, Choke-Point & SVG/Mermaid lineage dashboard (`M14-4`) |
+| `deduction/blackboard.py` | 1303 | Shared exploration blackboard and intent registry (`M12`, `M13-1`, `M13-5`) |
 | `agentcore/config_tools.py` | 1274 | Controlled config recon; the next decomposition candidate |
-| `deduction/collaboration.py` | 1238 | Blackboard + async dual-agent engine + intent loop (`M13-1`, `M13-5`) |
+| `deduction/collaboration.py` | 1246 | Blackboard + async dual-agent engine + intent loop (`M13-1`, `M13-5`) |
 | `collectors/code_go.py` | 1236 | Go extractor (`M8`, cross-package call resolution) |
 | `models.py` | 1098 | Core domain models |
 | `sandbox/live.py` | 1069 | Live HTTP sandbox; split into `live_transport` / `live_verdict` / `live_probe` / `live_evidence` / `live_execution` / `live_observation` (`#82`, `M13-4`) |
-| `cli/mcp_server.py` | 1062 | Stdlib JSON-RPC MCP server for external Coding Agents |
 | `graph/aligner.py` | 1051 | Deterministic alignment rule table (`S2-4`, `M14-2`) |
 | `agentcore/strategist_tools.py` | 946 | Pre-flight validation lives here (`S3-4`) |
-| `collectors/code_java.py` | 934 | Java Spring extractor (`M8`, `JAVA-8` multi-hop BFS & permission annotations) |
 | `collectors/code.py` | 934 | Python / SARIF collector |
+| `collectors/code_java.py` | 934 | Java Spring extractor (`M8`, `JAVA-8` multi-hop BFS & permission annotations) |
+| `service/pipeline.py` | 932 | Shared workspace pipeline service (`M14-3` lineage & resume) |
 | `lab/builder.py` | 931 | Lab lifecycle; deliberately frozen for test expansion |
 | `graph/neo4j_store.py` | 893 | Neo4j adapter |
 | `sandbox/probe_synthesis.py` | 883 | Controlled probe synthesis; `synthesize_live_probe` split from CC 103 to CC 39 (`M13-4`) |
-| `web/dashboard.py` | 879 | Read-only progress dashboard |
 | `lab/render.py` | 860 | Verification environment rendering |
 
-Total `src/wallfacer/` size: **54 464 lines** (excluding `__pycache__`).
+Total `src/wallfacer/` size: **56 089 lines** (excluding `__pycache__`).
 
 ## 3. Repayment Rules
 
