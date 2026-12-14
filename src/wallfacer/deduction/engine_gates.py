@@ -282,6 +282,13 @@ def evaluate_p2_gates(
     runtimes = [
         n for n in blast_nodes if n.node_type in (NodeType.CONTAINER, NodeType.HOST)
     ]
+    egress_restricted_netpols = [
+        n
+        for n in blast_nodes
+        if n.node_type == NodeType.CLOUD_RESOURCE
+        and n.attributes.get("kind") == "NetworkPolicy"
+        and bool(n.attributes.get("egress_restricted"))
+    ]
     persistence_app = evaluate_gate_applicability(ControlLayer.CLOUD, primitive)
     if persistence_app == GateApplicability.BLIND:
         persistence_gate = ControlGate(
@@ -307,22 +314,32 @@ def evaluate_p2_gates(
             ],
         )
     elif runtimes and all(
-        rt.attributes.get("egress_open") is False and rt.attributes.get("readonly_rootfs") is True
+        (rt.attributes.get("egress_open") is False or bool(egress_restricted_netpols))
+        and rt.attributes.get("readonly_rootfs") is True
         for rt in runtimes
     ):
+        netpol_ids = [n.node_id for n in egress_restricted_netpols]
         persistence_gate = ControlGate(
             gate_id="gate-p2-persistence",
             layer=ControlLayer.CLOUD,
             stage=KillChainStage.PERSISTENCE,
-            node_id=runtimes[0].node_id,
-            description="Egress blocked and root filesystem is read-only",
+            node_id=netpol_ids[0] if netpol_ids else runtimes[0].node_id,
+            description=(
+                f"Egress blocked by NetworkPolicy {netpol_ids} and root filesystem is read-only"
+                if netpol_ids
+                else "Egress blocked and root filesystem is read-only"
+            ),
             verdict=GateVerdict.BLOCKED,
             applicability=persistence_app,
             evidences=[
                 Evidence(
-                    source="runtime-config",
-                    location=runtimes[0].node_id,
-                    summary="egress_open=False, readonly_rootfs=True",
+                    source="k8s-networkpolicy" if netpol_ids else "runtime-config",
+                    location=netpol_ids[0] if netpol_ids else runtimes[0].node_id,
+                    summary=(
+                        f"egress_restricted=True, network_policies={netpol_ids}, readonly_rootfs=True"
+                        if netpol_ids
+                        else "egress_open=False, readonly_rootfs=True"
+                    ),
                 )
             ],
         )

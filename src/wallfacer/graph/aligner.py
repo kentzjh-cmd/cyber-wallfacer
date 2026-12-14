@@ -209,6 +209,7 @@ class AlignmentMatch:
     origin: EdgeOrigin = EdgeOrigin.DETERMINISTIC
     evidence_source: str = "deterministic-aligner"
     location: str | None = None
+    requires_all: tuple[str, ...] = ()
 
     def to_edge(self, project_id: str) -> SecurityEdge:
         """Convert this match into an evidence-backed :class:`SecurityEdge`."""
@@ -226,6 +227,7 @@ class AlignmentMatch:
             origin=self.origin,
             confidence=1.0,
             project_id=project_id,
+            requires_all=self.requires_all,
         )
 
 
@@ -769,6 +771,128 @@ def _rule_deployment_bindings(ctx: AlignmentContext) -> list[AlignmentMatch]:
     return matches
 
 
+def _iam_role_tokens(role: SecurityNode) -> set[str]:
+    tokens = {role.node_id.strip().lower()}
+    for key in ("arn", "role_name", "name"):
+        val = str(role.attributes.get(key) or "").strip().lower()
+        if val:
+            tokens.add(val)
+    if role.name:
+        tokens.add(role.name.strip().lower())
+    return tokens
+
+
+def _rule_iam_identity_pivot_alignment(ctx: AlignmentContext) -> list[AlignmentMatch]:
+    """Resolve K8s IRSA, CI OIDC role ARNs, and IAM ``sts:AssumeRole`` targets into identity edges."""
+    matches: list[AlignmentMatch] = []
+    iam_roles = ctx.nodes(NodeType.IAM_ROLE)
+    if not iam_roles:
+        return matches
+
+    role_by_token: dict[str, SecurityNode] = {}
+    for role in iam_roles:
+        for tok in _iam_role_tokens(role):
+            role_by_token.setdefault(tok, role)
+
+    # 1. Container/Host OIDC / ServiceAccount -> IAM_ROLE (ASSUMES_ROLE)
+    for rt in ctx.nodes(NodeType.CONTAINER, NodeType.HOST):
+        sa_name = str(rt.attributes.get("service_account") or "").strip()
+        rt_ns = str(rt.attributes.get("namespace") or "").strip()
+        rt_cluster = str(rt.attributes.get("cluster") or "").strip()
+        if sa_name:
+            for role in iam_roles:
+                if role.attributes.get("kind") != "ServiceAccount":
+                    continue
+                if str(role.attributes.get("service_account") or "").strip() != sa_name:
+                    continue
+                role_ns = str(role.attributes.get("namespace") or "").strip()
+                role_cluster = str(role.attributes.get("cluster") or "").strip()
+                if rt_ns and role_ns and rt_ns != role_ns:
+                    continue
+                if rt_cluster and role_cluster and rt_cluster != role_cluster:
+                    continue
+                matches.append(
+                    AlignmentMatch(
+                        source=rt,
+                        target=role,
+                        relation=RelationType.ASSUMES_ROLE,
+                        reason=f"Workload {rt.node_id} bound to ServiceAccount {role.node_id}",
+                    )
+                )
+
+        raw_reqs = rt.attributes.get("requires_all")
+        rt_requires_all = (
+            tuple(str(c).strip() for c in raw_reqs if str(c).strip())
+            if isinstance(raw_reqs, (list, tuple))
+            else ()
+        )
+        for ref_key in ("oidc_role_arn", "assumes_role"):
+            raw_ref = str(rt.attributes.get(ref_key) or "").strip().lower()
+            if not raw_ref:
+                continue
+            target_role = role_by_token.get(raw_ref)
+            if target_role is not None and _network_scopes_compatible(rt, target_role):
+                matches.append(
+                    AlignmentMatch(
+                        source=rt,
+                        target=target_role,
+                        relation=RelationType.ASSUMES_ROLE,
+                        reason=f"Workload {rt.node_id} assumes IAM role {target_role.node_id} via {ref_key}",
+                        requires_all=rt_requires_all,
+                    )
+                )
+
+    # 2. IAM_ROLE / ServiceAccount (IRSA / sts:AssumeRole) -> IAM_ROLE (CAN_ASSUME_ROLE)
+    for role in iam_roles:
+        targets: list[str] = []
+        for key in ("assumes_iam_role", "aws_role_arn", "gcp_service_account"):
+            val = str(role.attributes.get(key) or "").strip()
+            if val:
+                targets.append(val)
+        raw_list = role.attributes.get("can_assume_roles")
+        if isinstance(raw_list, (list, tuple, set)):
+            targets.extend(str(item).strip() for item in raw_list if str(item).strip())
+        for raw_target in targets:
+            target_role = role_by_token.get(raw_target.lower())
+            if (
+                target_role is not None
+                and target_role.node_id != role.node_id
+                and _network_scopes_compatible(role, target_role)
+            ):
+                matches.append(
+                    AlignmentMatch(
+                        source=role,
+                        target=target_role,
+                        relation=RelationType.CAN_ASSUME_ROLE,
+                        reason=f"Identity {role.node_id} can assume role {target_role.node_id}",
+                    )
+                )
+    return matches
+
+
+def _match_container_to_network_policy(ctr: SecurityNode, res: SecurityNode) -> str | None:
+    if res.attributes.get("kind") != "NetworkPolicy":
+        return None
+    if not _network_scopes_compatible(ctr, res):
+        return None
+    ctr_ns = str(ctr.attributes.get("namespace") or "").strip()
+    np_ns = str(res.attributes.get("namespace") or "").strip()
+    if ctr_ns and np_ns and ctr_ns != np_ns:
+        return None
+    ctr_cluster = str(ctr.attributes.get("cluster") or "").strip()
+    np_cluster = str(res.attributes.get("cluster") or "").strip()
+    if ctr_cluster and np_cluster and ctr_cluster != np_cluster:
+        return None
+    selector = res.attributes.get("pod_selector")
+    if isinstance(selector, dict) and selector:
+        labels = ctr.attributes.get("labels")
+        if not isinstance(labels, dict):
+            return None
+        if not all(str(labels.get(k, "")) == str(v) for k, v in selector.items()):
+            return None
+    return f"NetworkPolicy {res.node_id} scopes container {ctr.node_id} in namespace '{np_ns or 'default'}'"
+
+
 DEFAULT_ALIGNMENT_RULES: tuple[AlignmentRule, ...] = (
     _make_pairwise_rule(
         rule_id="ingress_exposes_endpoint",
@@ -852,6 +976,22 @@ DEFAULT_ALIGNMENT_RULES: tuple[AlignmentRule, ...] = (
         target_types=(NodeType.HOST, NodeType.CONTAINER, NodeType.INGRESS_ROUTE),
         relation=RelationType.ALLOWS_TRAFFIC,
         evaluate=_rule_ingress_upstream_traffic,
+    ),
+    AlignmentRule(
+        rule_id="iam_identity_pivot_alignment",
+        description="Resolve K8s ServiceAccount/IRSA, CI OIDC role ARNs, and IAM sts:AssumeRole identity pivots.",
+        source_types=(NodeType.CONTAINER, NodeType.HOST, NodeType.IAM_ROLE),
+        target_types=(NodeType.IAM_ROLE,),
+        relation=None,
+        evaluate=_rule_iam_identity_pivot_alignment,
+    ),
+    _make_pairwise_rule(
+        rule_id="network_policy_scopes_container",
+        description="Link containers to matching Kubernetes NetworkPolicies by namespace and podSelector.",
+        source_types=(NodeType.CONTAINER,),
+        target_types=(NodeType.CLOUD_RESOURCE,),
+        relation=RelationType.PROTECTED_BY,
+        predicate=_match_container_to_network_policy,
     ),
 )
 

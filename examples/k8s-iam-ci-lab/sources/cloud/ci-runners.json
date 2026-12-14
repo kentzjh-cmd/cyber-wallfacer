@@ -1,0 +1,49 @@
+{
+  "network_entries": [
+    {
+      "node_id": "net:github-pr-webhook",
+      "name": "github-pr-webhook",
+      "public_exposed": true,
+      "cidr": "0.0.0.0/0"
+    }
+  ],
+  "ci_runners": [
+    {
+      "node_id": "ci:github-deploy-runner",
+      "name": "github-deploy-runner",
+      "service": "ci-deploy",
+      "oidc_role_arn": "arn:aws:iam::111122223333:role/ci-oidc-deploy",
+      "credential_exposed": true,
+      "network_reachable": true,
+      "egress_open": true,
+      "readonly_rootfs": false,
+      "requires_all": ["credential_exposed", "network_reachable"]
+    }
+  ],
+  "crown_jewels": [
+    {
+      "node_id": "cj:prod-secrets",
+      "name": "prod-secrets-manager",
+      "sensitivity": "critical"
+    },
+    {
+      "node_id": "cj:k8s-cluster-secrets",
+      "name": "k8s-cluster-secrets",
+      "sensitivity": "critical"
+    }
+  ],
+  "edges": [
+    {
+      "source_id": "net:github-pr-webhook",
+      "target_id": "ci:github-deploy-runner",
+      "relation": "ALLOWS_TRAFFIC",
+      "summary": "Public GitHub PR webhook triggers deploy runner workflow"
+    },
+    {
+      "source_id": "k8s-clusterrole:secret-reader-admin",
+      "target_id": "cj:k8s-cluster-secrets",
+      "relation": "CAN_ACCESS",
+      "summary": "ClusterRole secret-reader-admin reads all Kubernetes cluster secrets"
+    }
+  ]
+}
