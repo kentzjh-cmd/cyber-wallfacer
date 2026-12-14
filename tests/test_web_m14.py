@@ -265,6 +265,76 @@ class WebM14PanelsTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=3)
 
+    def test_persisted_chain_without_gate_node_id_does_not_fabricate_choke_point(self) -> None:
+        from wallfacer.closure import rank_choke_points
+        from wallfacer.web.insights import chain_from_persisted_dict
+
+        chain = chain_from_persisted_dict(
+            {
+                "chain_id": "chain:legacy-no-node-id",
+                "project_id": "orders-benchmark",
+                "target_node_id": "sink:sql",
+                "anchor_node_id": "sink:sql",
+                "status": "exploitable",
+                "impact_level": "high",
+                "gates": [
+                    {
+                        "gate_id": "gate-p3-waf",
+                        "priority": 3,
+                        "stage": "waf_bypass",
+                        "layer": "waf",
+                        "verdict": "bypassed",
+                        "description": "Legacy persisted gate without node_id",
+                    },
+                    {
+                        "gate_id": "gate-p1-edr",
+                        "priority": 1,
+                        "stage": "lateral_movement",
+                        "layer": "edr",
+                        "verdict": "bypassed",
+                        "description": "Legacy EDR gate without node_id",
+                    },
+                ],
+            },
+            "orders-benchmark",
+        )
+        self.assertEqual(len(chain.gates), 2)
+        self.assertIsNone(chain.gates[0].node_id)
+        self.assertIsNone(chain.gates[1].node_id)
+
+        ranked = rank_choke_points([chain], store=None, top_n=5)
+        node_ids = {rec.node_id for rec in ranked}
+        self.assertNotIn("gate-p3-waf", node_ids)
+        self.assertNotIn("gate-p1-edr", node_ids)
+
+    def test_exploration_only_mcp_run_directory_is_discovered(self) -> None:
+        ws = LocalWorkspaceManager().load_workspace(str(self.orders_dir))
+        self._seed_exploration_log(self.orders_dir, ws.project_id, "mcp-expl-only-1")
+
+        server = create_workbench_server(
+            [str(self.orders_dir)],
+            config=WebServerConfig(host="127.0.0.1", port=0, open_browser=False, read_only=True),
+        )
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+            code, cov = _http_get_json(f"{base}/api/workspaces/{ws.project_id}/coverage")
+            self.assertEqual(code, 200)
+            run_ids = [r["run_id"] for r in cov["exploration_runs"]]  # type: ignore[index]
+            self.assertIn("mcp-expl-only-1", run_ids)
+            self.assertEqual(cov["run_id"], "mcp-expl-only-1")
+
+            code, lineage = _http_get_json(f"{base}/api/workspaces/{ws.project_id}/lineage")
+            self.assertEqual(code, 200)
+            self.assertEqual(lineage["run_id"], "mcp-expl-only-1")
+            self.assertGreaterEqual(len(lineage["nodes"]), 2)  # type: ignore[arg-type]
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
 
 if __name__ == "__main__":
     unittest.main()

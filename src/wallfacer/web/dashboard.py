@@ -1175,6 +1175,7 @@ DASHBOARD_HTML = """<!doctype html>
           apiGetOptional(`/api/workspaces/${pid}/runs/${rid}/lineage`),
           apiGetOptional(`/api/workspaces/${pid}/choke-points?run_id=${rid}&top_n=5`)
         ]);
+        if (currentRunId !== runId) return;
         renderRunDetail(detail, coverageData, lineageData, chokeData);
       } catch (err) {
         console.error('Failed to load run detail', err);
