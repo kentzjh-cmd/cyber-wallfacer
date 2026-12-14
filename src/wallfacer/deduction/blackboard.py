@@ -1237,17 +1237,30 @@ class CollaborationBlackboard:
         with self._lock:
             return tuple(self.observations)
 
-    def coverage_signature(self) -> tuple[int, int, int, int]:
-        """Return a monotone coverage tuple: (observations, expanded_anchors, facts, audit_anchors)."""
+    def coverage_signature(self) -> tuple[int, int, int, int, int]:
+        """Return a monotone knowledge-progress tuple.
+
+        Tracks genuine new knowledge rather than raw observation appends so
+        repeated ``INCONCLUSIVE`` / ``ENV_ERROR`` rounds on the same gate do
+        not reset the Coverage Delta stall brake:
+        ``(resolved_gates, bypassed_gates, expanded_anchors, facts, audit_anchors)``.
+        """
         with self._lock:
-            obs_count = len(self.observations)
+            resolved_gates = 0
+            bypassed_gates = 0
+            for chain in self.chains.values():
+                for gate in chain.gates:
+                    if gate.verdict in (GateVerdict.BLOCKED, GateVerdict.BYPASSED):
+                        resolved_gates += 1
+                    if gate.verdict == GateVerdict.BYPASSED:
+                        bypassed_gates += 1
             expanded_count = len(self.expanded_anchors)
             graph = self._exploration
         fact_count = (
             len(graph.nodes_of_type(ExplorationNodeType.FACT)) if graph is not None else 0
         )
         anchor_count = len(graph.anchors()) if graph is not None else 0
-        return (obs_count, expanded_count, fact_count, anchor_count)
+        return (resolved_gates, bypassed_gates, expanded_count, fact_count, anchor_count)
 
 
 __all__ = [

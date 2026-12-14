@@ -131,7 +131,7 @@ class _CoordinatorSession:
     zero_intent_rounds: int = 0
     stall_rounds: int = 0
     coverage_stalled: bool = False
-    last_coverage_signature: tuple[int, int, int, int] = (0, 0, 0, 0)
+    last_coverage_signature: tuple[int, int, int, int, int] = (0, 0, 0, 0, 0)
     graph_wakeups: int = 0
     max_graph_wakeups: int = 2
     graph_wakeup_exhausted: bool = False
@@ -850,6 +850,26 @@ class _CoordinatorSession:
             elif done_fut in self.verifier_futures:
                 self.handle_verifier_completion(cast(asyncio.Task[WorkerReceipt], done_fut))
 
+    def cancel_in_flight_work(self, reason: str) -> None:
+        """Cancel in-flight futures and pending/running blackboard intents, releasing leases."""
+        for fut, task in list(self.verifier_futures.items()):
+            self.blackboard.cancel_chain_tasks(
+                task.chain_id,
+                reason=reason,
+                min_priority=1,
+            )
+            if not fut.done():
+                fut.cancel()
+        if self.strategist_future is not None and not self.strategist_future.done():
+            self.strategist_future.cancel()
+        for chain in self.blackboard.list_chains():
+            self.blackboard.cancel_chain_tasks(
+                chain.chain_id,
+                reason=reason,
+                min_priority=1,
+            )
+        self.cancel_pending_futures()
+
     def handle_budget_exhaustion(self) -> None:
         _logger.warning(
             "Collaboration budget exhausted",
@@ -861,22 +881,7 @@ class _CoordinatorSession:
                 },
             },
         )
-        for fut, task in list(self.verifier_futures.items()):
-            self.blackboard.cancel_chain_tasks(
-                task.chain_id,
-                reason=self.budget_exhausted_reason or "Wall-clock budget exceeded.",
-                min_priority=1,
-            )
-            if not fut.done():
-                fut.cancel()
-        if self.strategist_future is not None and not self.strategist_future.done():
-            self.strategist_future.cancel()
-        for chain in self.blackboard.list_chains():
-            self.blackboard.cancel_chain_tasks(
-                chain.chain_id,
-                reason=self.budget_exhausted_reason or "Wall-clock budget exceeded.",
-                min_priority=1,
-            )
+        self.cancel_in_flight_work(self.budget_exhausted_reason or "Wall-clock budget exceeded.")
 
     def flush_deferred_blocked_observations(self) -> None:
         for gate_key, (deferred_obs, expected_ver) in list(self.deferred_blocked_obs.items()):
@@ -1116,8 +1121,9 @@ class AsyncCollaborationCoordinator:
                     include_mitigated=include_mitigated,
                 )
                 # The seeded chains are the starting point, not a wake-up trigger:
-                # the graph-change counter starts from the seeded baseline.
+                # the graph-change counter and coverage baseline start from them.
                 session.last_graph_change_count = session.blackboard.graph_change_count()
+                session.last_coverage_signature = session.blackboard.coverage_signature()
 
                 session.transition(CollaborationPhase.INITIAL_PLANNING)
                 await session.run_initial_planning(seeded_chains, uncertain_chains)
@@ -1146,6 +1152,10 @@ class AsyncCollaborationCoordinator:
                     session.process_done_futures(done)
                     session.transition(CollaborationPhase.DISPATCHING)
                     if had_worker_event and session.check_coverage_delta():
+                        session.cancel_in_flight_work(
+                            f"Coverage stall brake triggered after {session.stall_rounds} "
+                            "rounds without new coverage."
+                        )
                         session.completion_reason = session.resolve_completion_reason()
                         session.transition(CollaborationPhase.FINALIZING)
                         break

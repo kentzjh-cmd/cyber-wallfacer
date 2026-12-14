@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import time
 import unittest
+from typing import Any
 
 from wallfacer.deduction import AsyncCollaborationCoordinator, CollaborationBlackboard
 from wallfacer.deduction.collaboration import _CoordinatorSession
@@ -547,6 +548,112 @@ class CoverageStallAndOrchestrationEvalTests(unittest.TestCase):
         self.assertTrue(session.check_coverage_delta())
         self.assertTrue(session.coverage_stalled)
         self.assertEqual(session.resolve_completion_reason(), "coverage_stall")
+
+    def test_consecutive_inconclusive_observations_trigger_stall_and_cancel_in_flight(self) -> None:
+        """Real INCONCLUSIVE record_observation() calls must not reset coverage_signature,
+        and tripping coverage_stall must cancel in-flight futures and release leases."""
+        coordinator = AsyncCollaborationCoordinator(
+            store=SecurityGraph(),
+            project_id="proj-stall-real",
+            sandbox=_RecordingSandbox(),
+            budget=CollaborationBudget(stall_round_limit=2),
+        )
+        session = coordinator._create_session()
+        chain = _chain("chain-stall")
+        session.blackboard.register_chain(chain)
+        session.last_coverage_signature = session.blackboard.coverage_signature()
+
+        # Enqueue and lease a second task to simulate an in-flight worker on another chain.
+        other_chain = _chain("chain-inflight")
+        session.blackboard.register_chain(other_chain)
+        inflight_task = session.blackboard.enqueue_task("chain-inflight", "gate-p3-waf")
+        session.blackboard.pop_next_pending_tasks(1)
+        self.assertEqual(inflight_task.status, VerificationTaskStatus.RUNNING)
+        self.assertIsNotNone(inflight_task.lease_expires_at)
+
+        async def _verify_stall_and_cancel() -> None:
+            pending_future: asyncio.Task[WorkerReceipt] = asyncio.create_task(asyncio.sleep(30))  # type: ignore[arg-type]
+            session.verifier_futures[pending_future] = inflight_task
+
+            # Round 1 & 2: real INCONCLUSIVE observations recorded via blackboard.record_observation().
+            for round_idx in (1, 2):
+                task = session.blackboard.enqueue_task("chain-stall", "gate-p3-waf")
+                obs = ExecutionObservation(
+                    task_id=task.task_id,
+                    chain_id="chain-stall",
+                    gate_id="gate-p3-waf",
+                    outcome=ObservationOutcome.INCONCLUSIVE,
+                    round_index=round_idx,
+                    evidences=(
+                        Evidence(
+                            source="sandbox:test",
+                            location=f"round-{round_idx}",
+                            summary="inconclusive probe",
+                        ),
+                    ),
+                )
+                self.assertTrue(session.blackboard.record_observation(obs))
+                stalled = session.check_coverage_delta()
+                if round_idx == 1:
+                    self.assertFalse(stalled)
+                    self.assertEqual(session.stall_rounds, 1)
+                else:
+                    self.assertTrue(stalled)
+                    self.assertTrue(session.coverage_stalled)
+
+            session.cancel_in_flight_work("Coverage stall brake triggered.")
+            await asyncio.sleep(0)
+            self.assertTrue(pending_future.cancelled())
+            self.assertEqual(inflight_task.status, VerificationTaskStatus.CANCELLED)
+            self.assertIsNone(inflight_task.lease_expires_at)
+            for t in session.blackboard.snapshot_tasks():
+                self.assertNotEqual(t.status, VerificationTaskStatus.RUNNING)
+
+        asyncio.run(_verify_stall_and_cancel())
+
+    def test_full_coordinator_run_trips_coverage_stall_on_repeated_inconclusive(self) -> None:
+        """End-to-end AsyncCollaborationCoordinator.run() stops with coverage_stall
+        when consecutive verifier rounds return INCONCLUSIVE without new knowledge."""
+
+        class _InconclusiveSandbox(_RecordingSandbox):
+            def replay_task(
+                self,
+                chain: AttackChain,
+                task: VerificationTask,
+                cancel_event: Any = None,
+            ) -> ExecutionObservation:
+                self.replayed.append(task.task_id)
+                return ExecutionObservation(
+                    task_id=task.task_id,
+                    chain_id=chain.chain_id,
+                    gate_id=task.gate_id,
+                    outcome=ObservationOutcome.INCONCLUSIVE,
+                    round_index=task.round_index,
+                    evidences=(
+                        Evidence(
+                            source="sandbox:inconclusive",
+                            location=f"{chain.chain_id}::{task.gate_id}",
+                            summary="probe returned inconclusive",
+                        ),
+                    ),
+                )
+
+        sandbox = _InconclusiveSandbox()
+        chains = [_chain("chain-inc-1"), _chain("chain-inc-2"), _chain("chain-inc-3")]
+        coordinator = AsyncCollaborationCoordinator(
+            store=SecurityGraph(),
+            project_id="proj-stall-e2e",
+            sandbox=sandbox,
+            budget=CollaborationBudget(
+                max_concurrent_verifications=1,
+                stall_round_limit=2,
+            ),
+        )
+        report = asyncio.run(coordinator.run(initial_chains=chains))
+        self.assertEqual(report.completion_reason, "coverage_stall")
+        self.assertEqual(len(sandbox.replayed), 2)
+        for task in report.tasks:
+            self.assertNotEqual(task.status, VerificationTaskStatus.RUNNING)
 
     def test_m13_orchestration_eval_suite_zero_token(self) -> None:
         import json
