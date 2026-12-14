@@ -51,31 +51,69 @@ flowchart TD
 
 ---
 
-## 3. Cyber Kill Chain Local Reverse Deduction and Pruning Flow
+## 3. Orthogonal Control-Point Model and Cyber Kill Chain Reverse Deduction
+
+### 3.0 Six Orthogonal Control Points and Parallel-Branch Semantics
+
+**Evaluation priority (`P1 -> P2 -> P3`) is a compute-scheduling order, NOT a mandatory serial attack path.**
+A vulnerability does not have to pass through WAF, host hardening, EDR, and IAM privilege escalation in sequence to cause impact. Instead, Cyber Wallfacer separates **reachability topology**, **capability-producing vulnerabilities**, **edge/primitive-scoped defense controls**, and **independent post-exploitation parallel branches** across six orthogonal control points:
+
+| # | Control point | Architectural role | Enforcement boundary (when applicable vs. bypassed/irrelevant) |
+| :--- | :--- | :--- | :--- |
+| **1** | **Web ingress & route path** | Application reachability topology & HTTP request contract | Multiple routes to the same handler (public WAF ingress, internal bypass, direct service) are independent **parallel OR entry branches**; determines rewrites, HTTP methods, parameter carriers, and auth middlewares. |
+| **2** | **WAF perimeter rules** | Edge-scoped filtering control plane | Applies **only** to entry edges routed through that WAF and to signature/parser-detectable classes (SQLi, SSRF, traversal, etc.); irrelevant to bypass routes and **blind** to object-ownership / business-logic flaws (`IDOR`, `AUTH_BYPASS`). |
+| **3** | **Code-side logic & injection flaws** | Capability / state producer (attack node, not a defense control) | Produces an exploitation primitive or state (unauthorized data read/write, forged identity, SSRF, RCE). It can cause direct business impact on its own **or** feed state/credentials into a downstream vulnerability (**multi-vulnerability chaining**). |
+| **4** | **Host / container baseline** | (a) OS/package/image **CVEs** = capability producer (parallel to code flaws)<br>(b) **Hardening controls** (`non-root`, `readonly_rootfs`, `privileged=false`, `CapEff`, `NoNewPrivs`) = execution-plane defense control | (a) Component CVEs can open independent chains or act as local escalation primitives.<br>(b) Host/container hardening constrains **only** host/container execution branches (privilege escalation, escape, persistence); it **cannot** block pure application/data-layer flaws (`IDOR`, `AUTH_BYPASS`, `DATA_QUERY`). |
+| **5** | **EDR runtime protection** | Host/process execution-plane prevention & detection control | Applies **only** to primitives that touch OS/process/container execution (`CODE_EXEC`, `SUPPLY_CHAIN`, `NETWORK_PIVOT`), with **prevention (`GateVerdict`) orthogonal to detection visibility (`detection_coverage`)**; **blind** to pure app/data/identity abuse. |
+| **6** | **Cloud configuration baseline (SG, IAM, RBAC)** | Explicitly split into two roles:<br>(a) **Security Groups / NetworkPolicy** = network edge connectivity constraint<br>(b) **IAM Roles / K8s RBAC** = parallel identity-expansion branch & permission boundary | (a) SG / NetworkPolicy constrains inbound, outbound, and lateral network edges only.<br>(b) **IAM privilege escalation is a parallel branch, not a mandatory hop**: least-privilege IAM blocks the cloud-identity branch but never mitigates a direct app-layer data breach. |
+
+```mermaid
+flowchart LR
+    CALLER["Caller (External / Internal)"] --> ENT_A["Entry A (Inbound SG + WAF Rule Control)"]
+    CALLER --> ENT_B["Entry B (Internal / Bypass Route, No WAF)"]
+    ENT_A --> ROUTE["Web Route Path & Auth Contract"]
+    ENT_B --> ROUTE
+    ROUTE --> CODE["Code-Side Logic / Injection Flaw (Capability Producer)"]
+    CVE["Host / Component CVE (Parallel Capability Producer)"] --> B_HOST
+
+    CODE --> B_APP["Branch 1: Direct Business Impact (Data / Logic Abuse; Host Baseline, EDR & IAM Not Applicable)"]
+    CODE --> B_CHAIN["Branch 2: Multi-Vulnerability Chaining (State / Credential Handoff to Next Flaw)"]
+    CODE --> B_HOST["Branch 3: Host / Container Execution (Scoped by Host Hardening Baseline + EDR Prevention/Detection)"]
+    CODE --> B_IAM["Branch 4: Cloud Identity / IAM Expansion (Parallel Branch; Scoped by IAM / RBAC + Egress SG)"]
+    B_HOST --> B_IAM
+```
+
+> **Current-implementation alignment note (M14-1 progress)**:
+> - **Aligned**: Multi-path OR instantiation for parallel entry routes; `PrimitiveType` applicability matrix covering `EDR`, `WAF`, `HOST` (host/container hardening), and `CLOUD` (egress/persistence P2 controls) in [`src/wallfacer/deduction/policies.py`](../src/wallfacer/deduction/policies.py) and [`src/wallfacer/deduction/engine_gates.py`](../src/wallfacer/deduction/engine_gates.py) so pure app/data-layer flaws (`IDOR`, `AUTH_BYPASS`, `DATA_QUERY`) are never falsely mitigated on hardened containers; orthogonal `detection_coverage`; `disabled_layers`; and multi-anchor deduction (`CodeSink`, `Workload`, `Identity`, `CrownJewel`, `Assume Breach`).
+> - **Remaining M14–M15 work**: M14-1 completes Identity Pivot and local Gate/Edge `requires_all` AND preconditions; M14-2..M14-4 deliver ControlPlane/CI & K8s RBAC/NetworkPolicy/IAM snapshot fixtures, MCP exposure, and lightweight workbench views; post-M14 (`M15`, candidate) targets multi-vulnerability application chaining with stateful `ProbeStep[]` sandbox probes and evidence-gated dynamic discovery of business-logic flaws.
+
+### 3.1 Compute-Scheduling Flow (P1 -> P2 -> P3 Reverse Pruning)
+
+Within any branch where a control layer is **applicable**, the engine still schedules verification tail-first (`P1 -> P2 -> P3`) to avoid burning sandbox/LLM compute on deterministically blocked branches:
 
 ```mermaid
 flowchart TD
-    ANCHOR["Anchor: code-side Sink or exposed workload (anchor_node_id)"] --> P1_LAT["P1-A: query Neo4j lateral movement and IAM blast radius"]
-    P1_LAT --> P1_EDR["P1-B: assess EDR probe coverage and blocking policy (EDR_EVASION)"]
-    P1_EDR --> P1_DEC{"Is P1 deterministically blocked (no lateral movement / no Crown Jewel and strong EDR blocking)?"}
+    ANCHOR["Anchor: code-side Sink, CVE, or exposed workload (anchor_node_id)"] --> P1_LAT["P1-A: query lateral movement and parallel IAM / Crown Jewel blast radius"]
+    P1_LAT --> P1_EDR["P1-B: assess applicable EDR coverage and blocking policy (EDR_EVASION; Blind primitives never prune)"]
+    P1_EDR --> P1_DEC{"Is P1 deterministically blocked (LOW impact AND applicable EDR in block mode)?"}
 
     P1_DEC -- "Yes (prune to reduce noise)" --> DONE_P1["Mark MITIGATED (skip P3 sandbox, save compute)"]
-    P1_DEC -- "No (silence / spread threat exists)" --> P2["P2: deduce persistence channels (PERSISTENCE) and baseline / privilege escalation gaps (PRIVILEGE_ESCALATION)"]
+    P1_DEC -- "No (applicable risk or blind control)" --> P2["P2: evaluate applicable host/container hardening (PRIVILEGE_ESCALATION) and egress/persistence controls (PERSISTENCE)"]
 
-    P2 --> P2_DEC{"Is P2 deterministically blocked?"}
+    P2 --> P2_DEC{"Is an applicable P2 gate deterministically BLOCKED on this branch?"}
     P2_DEC -- "Yes" --> DONE_P2["Mark MITIGATED (with P2 evidence)"]
     P2_DEC -- "No" --> P3_INIT["P3-A: Wallbreaker analyses route auth and extracts ExploitHypothesis"]
 
-    P3_INIT --> P3_WAF["P3-B: static SecRule pre-filter + full-stack dual-container sandbox replay (WAF_BYPASS & Sink trigger)"]
-    P3_WAF --> P3_NET["P3-C: verify ALB / Ingress / security group internet exposure (PERIMETER_EXPOSURE)"]
-    P3_NET --> VERIFY{"Does any full path reach BYPASSED?"}
+    P3_INIT --> P3_WAF["P3-B: static SecRule pre-filter + sandbox replay on WAF-bearing entry edges (WAF_BYPASS & Sink trigger)"]
+    P3_WAF --> P3_NET["P3-C: verify ALB / Ingress / inbound security group exposure (PERIMETER_EXPOSURE)"]
+    P3_NET --> VERIFY{"Does any parallel entry/impact branch reach BYPASSED?"}
 
-    VERIFY -- "Any path fully open" --> EXP["Mark EXPLOITABLE -> enter closure/"]
-    VERIFY -- "All paths blocked" --> MIT["Mark MITIGATED (with sandbox rule-hit evidence)"]
+    VERIFY -- "Any branch fully open" --> EXP["Mark EXPLOITABLE -> enter closure/"]
+    VERIFY -- "All branches blocked" --> MIT["Mark MITIGATED (with sandbox rule-hit evidence)"]
 
-    EXP --> PATCH["Cost-ordered remediation plans: WAF virtual patch / code patch / SG·IAM·EDR convergence"]
-    PATCH --> REPLAY["Sandbox loads the patch and replays the same PoC"]
-    REPLAY --> CLOSED["Verify waf_blocked or sink_not_triggered -> mark CLOSED and write back to Neo4j"]
+    EXP --> PATCH["Cost-ordered remediation & Choke Point ranking: WAF virtual patch / code patch / SG·IAM·Baseline·EDR convergence"]
+    PATCH --> REPLAY["Sandbox loads the patch and replays PoC + benign control"]
+    REPLAY --> CLOSED["Verify waf_blocked or sink_not_triggered -> mark CLOSED and write back to GraphStore"]
 ```
 
 ---
@@ -126,7 +164,7 @@ Phase 0 answers only one question: **which class of weakness does this conclusio
 
 ```text
 SQLi | CMD_INJECTION | PATH_TRAVERSAL | CODE_EXEC | SSRF | XSS | SSTI | XXE
-DESERIALIZATION | OPEN_REDIRECT | UNKNOWN
+DESERIALIZATION | OPEN_REDIRECT | IDOR | AUTH_BYPASS | UNKNOWN
 ```
 
 | Primitive | Responsibility |
@@ -515,5 +553,6 @@ To balance lightweight local development with production-grade full deployment, 
 ### Evolution in Later Iterations (v0.4+)
 - **Controlled on-demand read-only online collection (Online On-Demand Read-Only Connector Probing)**: add vendor-agnostic semantic read-only probe tools to `AgentHarness` (`resolve_network_endpoint`, `fetch_proxy_or_waf_config`, `describe_iam_policy`); when an Agent discovers an unknown internal upstream IP or a cross-account Role, `CollectorRegistry` routes by `network_scope` to the corresponding cloud/SSM/read-only API to incrementally pull configuration to disk and redact it through `RegexRedactor`, then enter the graph via `record_alignment_edge` with snapshot evidence; and extend AWS/Alibaba Cloud, Defender/Qualys, mainstream EDR and multi-language (Go/Java/TS) AST extractors.
 - **Agent-Native external Coding Agent orchestration form (Coding-Agent-First Orchestration)**: expose Cyber Wallfacer directly to external Coding Agents (Claude Code / Codex / Cursor / Antigravity etc.) as a "white-box security kernel + deterministic guardrail engine", eliminating the configuration friction of manually filling YAML/Web forms; planned delivery of `wallfacer discover` (zero-config directory auto-sniffing and candidate `DeploymentBinding` generation), `wallfacer gaps` (a structured gap list and next-step action advice oriented to Agents), a zero-dependency Python-stdlib `wallfacer mcp` (stdio MCP Server that opens the evidence- and permission-guarded graph and sandbox tools of `agentcore/` directly to the external brain) and the built-in `skills/wallfacer/SKILL.md` playbook, forming a dual-brain collaboration model of "daily orchestration by an external Coding Agent that directly changes code/configuration and closes the loop + CI/CD run unattended by the built-in Agent".
-- **Delivered since `v0.5.0` (unreleased, M10)**: guided MCP onboarding (`wallfacer_init_workspace`, `wallfacer_check_readiness`, `disabled_layers`), IDOR/BOLA and auth-bypass differential verification (§6.7.1), and system/component CVE reachability plus dynamic runtime verification (§6.7.2).
+- **Delivered since `v0.5.0` (unreleased, M10–M13)**: guided MCP onboarding (`wallfacer_init_workspace`, `wallfacer_check_readiness`, `disabled_layers`), IDOR/BOLA and auth-bypass differential verification (§6.7.1), system/component CVE reachability plus dynamic runtime verification (§6.7.2), deterministic APT deduction core with Choke-Point convergence (`M11`), dual-graph `ExplorationGraph` + verifiable `HttpReceipt` + `ModelPool` (`M12`), and the intent-driven `AuditIntent`/`WorkerReceipt` loop with read-only Trivy/Semgrep workers, machine-checked skill contracts, and Coverage Delta stall brake (`M13`).
+- **In progress (`M14`, `v0.8.0`) & candidate (`M15`)**: `M14-1` has landed orthogonal `HOST`/`CLOUD` P2 applicability gating and continues with Identity Pivot + local `requires_all` AND preconditions, followed by ControlPlane/CI & K8s RBAC/NetworkPolicy/IAM snapshot fixtures (`M14-2`), MCP exposure (`M14-3`), and lightweight workbench panels (`M14-4`); `M15` (candidate) covers multi-vulnerability application chaining (`ProbeStep[]`) and evidence-gated dynamic business-logic flaw discovery. For the live milestone board see [docs/TASKS.md](TASKS.md) and [docs/ITERATION_PLAN.md](ITERATION_PLAN.md).
 - **Enterprise-grade governance**: automated remediation PR creation, cloud WAF policy approval-flow distribution and periodic regression monitoring; keeping the core graph Schema, collector protocols and the Kill Chain reverse deduction engine MIT open source.

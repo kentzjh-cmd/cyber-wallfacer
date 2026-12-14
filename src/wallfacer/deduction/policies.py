@@ -241,6 +241,20 @@ _GATE_APPLICABILITY_MATRIX: dict[ControlLayer, dict[PrimitiveType, GateApplicabi
         PrimitiveType.SUPPLY_CHAIN: GateApplicability.APPLICABLE,
         PrimitiveType.IDENTITY_ABUSE: GateApplicability.BLIND,
     },
+    ControlLayer.HOST: {
+        PrimitiveType.CODE_EXEC: GateApplicability.APPLICABLE,
+        PrimitiveType.SUPPLY_CHAIN: GateApplicability.APPLICABLE,
+        PrimitiveType.NETWORK_PIVOT: GateApplicability.APPLICABLE,
+        PrimitiveType.DATA_QUERY: GateApplicability.BLIND,
+        PrimitiveType.IDENTITY_ABUSE: GateApplicability.BLIND,
+    },
+    ControlLayer.CLOUD: {
+        PrimitiveType.CODE_EXEC: GateApplicability.APPLICABLE,
+        PrimitiveType.SUPPLY_CHAIN: GateApplicability.APPLICABLE,
+        PrimitiveType.NETWORK_PIVOT: GateApplicability.APPLICABLE,
+        PrimitiveType.DATA_QUERY: GateApplicability.BLIND,
+        PrimitiveType.IDENTITY_ABUSE: GateApplicability.BLIND,
+    },
 }
 
 

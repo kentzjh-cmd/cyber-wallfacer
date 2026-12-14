@@ -120,7 +120,10 @@ my-app-workspace/                   # 每个项目对应独立 Workspace 目录�
    * **WAF 绕过实证（`WAF_BYPASS`）**：先对 `WAF_RULE` 做静态规则匹配初筛；对疑似存在解析器差异或策略仅观察的链路，在全栈双容器隔离沙箱中重放最小载荷，确认 `waf_blocked` 与 `sink_triggered`。
    * **外网暴露面（`PERIMETER_EXPOSURE`）**：核验 `NETWORK_ENTRY` / `INGRESS_ROUTE` 是否允许不可信来源流量到达工作负载。
 
-> **多路径 OR 语义约束**：同一代码 Sink 若存在多条独立入口路径（如 Path A 被 WAF 拦截，但 Path B 走内网旁路 Ingress 未挂 WAF），每条候选路径独立实例化为 `AttackChain`；仅当**所有**候选路径均被各自链上的至少一个 `ControlGate(BLOCKED)` 阻断时，该 Sink 的风险才视为彻底收敛。
+> **正交控制点与并行分支语义（非串行约束）**：
+> - **P1 → P2 → P3 是评估调度顺序，而非必经的串行攻击路径。** IAM 提权、主机/容器执行面、多漏洞级联与直接业务数据危害均属于**并行分支**；代码侧逻辑漏洞（如 `IDOR` / `AUTH_BYPASS`）无需经过主机加固、EDR 或 IAM 即可直接造成业务数据泄露。
+> - **各控制面仅约束其适用的边或原语**：WAF 规则仅约束经过该 WAF 的入口路径（且对对象归属/业务逻辑漏洞天然盲区）；主机/容器加固基线与 EDR 仅约束主机/进程执行面分支（绝不阻断纯应用/数据层滥用）；云安全组 / NetworkPolicy 约束网络边，而 IAM/RBAC 仅界定并行的云身份扩展分支。
+> - **多路径 OR 语义约束**：同一代码 Sink 或漏洞若存在多条独立入口路径（如 Path A 被 WAF 拦截，但 Path B 走内网旁路 Ingress 未挂 WAF），每条候选路径独立实例化为 `AttackChain`；仅当**所有**候选路径均被各自链上的至少一个适用 `ControlGate(BLOCKED)` 阻断时，该风险才视为彻底收敛。
 
 ---
 

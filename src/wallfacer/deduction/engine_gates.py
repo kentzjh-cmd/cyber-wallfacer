@@ -7,8 +7,12 @@ that cannot be evidenced stays unresolved instead of being guessed.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from wallfacer.agentcore import enforce_verdict_evidence
+from wallfacer.deduction.engine_graph import edge_rel_name
 from wallfacer.deduction.engine_impact import is_privileged_iam
+from wallfacer.deduction.engine_paths import detect_identity_pivots
 from wallfacer.deduction.policies import (
     PASSING_BASELINE_STATUSES,
     evaluate_edr_posture,
@@ -27,6 +31,7 @@ from wallfacer.models import (
     KillChainStage,
     NodeType,
     PrimitiveType,
+    SecurityEdge,
     SecurityNode,
 )
 
@@ -97,13 +102,15 @@ def evaluate_non_sink_p2_gates(
     path_nodes: list[SecurityNode],
     project_id: str,
     anchor_node_id: str,
+    *,
+    primitive: PrimitiveType = PrimitiveType.CODE_EXEC,
 ) -> list[ControlGate]:
     runtimes = [
         n for n in control_nodes if n.node_type in (NodeType.CONTAINER, NodeType.HOST)
     ]
     iam_roles = [n for n in path_nodes if n.node_type == NodeType.IAM_ROLE]
     if runtimes:
-        return evaluate_p2_gates(control_nodes, project_id, anchor_node_id)
+        return evaluate_p2_gates(control_nodes, project_id, anchor_node_id, primitive=primitive)
     if iam_roles:
         privileged = [r for r in iam_roles if is_privileged_iam(r)]
         mfa_enforced = all(bool(r.attributes.get("mfa_required")) for r in iam_roles)
@@ -150,7 +157,7 @@ def evaluate_non_sink_p2_gates(
                 ],
             )
         ]
-    return evaluate_p2_gates(control_nodes, project_id, anchor_node_id)
+    return evaluate_p2_gates(control_nodes, project_id, anchor_node_id, primitive=primitive)
 
 
 def evaluate_edr_gate(
@@ -269,11 +276,37 @@ def evaluate_p2_gates(
     blast_nodes: list[SecurityNode],
     project_id: str,
     anchor_node_id: str,
+    *,
+    primitive: PrimitiveType = PrimitiveType.CODE_EXEC,
 ) -> list[ControlGate]:
     runtimes = [
         n for n in blast_nodes if n.node_type in (NodeType.CONTAINER, NodeType.HOST)
     ]
-    if runtimes and all(
+    persistence_app = evaluate_gate_applicability(ControlLayer.CLOUD, primitive)
+    if persistence_app == GateApplicability.BLIND:
+        persistence_gate = ControlGate(
+            gate_id="gate-p2-persistence",
+            layer=ControlLayer.CLOUD,
+            stage=KillChainStage.PERSISTENCE,
+            node_id=runtimes[0].node_id if runtimes else None,
+            description=(
+                f"Egress/rootfs persistence isolation is not applicable to {primitive.value} "
+                "primitive (pure application/identity access does not require host persistence)"
+            ),
+            verdict=GateVerdict.BYPASSED,
+            applicability=GateApplicability.BLIND,
+            evidences=[
+                Evidence(
+                    source="gate-applicability-matrix",
+                    location=f"project:{project_id}/{anchor_node_id}",
+                    summary=(
+                        f"layer=cloud, gate=gate-p2-persistence, "
+                        f"primitive={primitive.value}, applicability=blind"
+                    ),
+                )
+            ],
+        )
+    elif runtimes and all(
         rt.attributes.get("egress_open") is False and rt.attributes.get("readonly_rootfs") is True
         for rt in runtimes
     ):
@@ -284,6 +317,7 @@ def evaluate_p2_gates(
             node_id=runtimes[0].node_id,
             description="Egress blocked and root filesystem is read-only",
             verdict=GateVerdict.BLOCKED,
+            applicability=persistence_app,
             evidences=[
                 Evidence(
                     source="runtime-config",
@@ -300,6 +334,7 @@ def evaluate_p2_gates(
             node_id=runtimes[0].node_id if runtimes else None,
             description="Outbound egress or writable runtime permits persistence/C2",
             verdict=GateVerdict.BYPASSED,
+            applicability=persistence_app,
             evidences=[
                 Evidence(
                     source="runtime-config",
@@ -309,6 +344,7 @@ def evaluate_p2_gates(
             ],
         )
 
+    host_app = evaluate_gate_applicability(ControlLayer.HOST, primitive)
     baselines = [n for n in blast_nodes if n.node_type == NodeType.BASELINE_CONTROL]
     any_privileged = any(bool(rt.attributes.get("privileged")) for rt in runtimes)
     non_passing_ids = [
@@ -319,7 +355,30 @@ def evaluate_p2_gates(
     ]
     all_hardened = bool(baselines) and not non_passing_ids and not any_privileged
 
-    if all_hardened:
+    if host_app == GateApplicability.BLIND:
+        priv_gate = ControlGate(
+            gate_id="gate-p2-priv-esc",
+            layer=ControlLayer.HOST,
+            stage=KillChainStage.PRIVILEGE_ESCALATION,
+            node_id=baselines[0].node_id if baselines else None,
+            description=(
+                f"Host/container hardening baseline is not applicable to {primitive.value} "
+                "primitive (cannot block pure application/identity abuse)"
+            ),
+            verdict=GateVerdict.BYPASSED,
+            applicability=GateApplicability.BLIND,
+            evidences=[
+                Evidence(
+                    source="gate-applicability-matrix",
+                    location=f"project:{project_id}/{anchor_node_id}",
+                    summary=(
+                        f"layer=host, gate=gate-p2-priv-esc, "
+                        f"primitive={primitive.value}, applicability=blind"
+                    ),
+                )
+            ],
+        )
+    elif all_hardened:
         priv_gate = ControlGate(
             gate_id="gate-p2-priv-esc",
             layer=ControlLayer.HOST,
@@ -327,6 +386,7 @@ def evaluate_p2_gates(
             node_id=baselines[0].node_id,
             description="All host/container baseline controls passed",
             verdict=GateVerdict.BLOCKED,
+            applicability=host_app,
             evidences=[
                 Evidence(
                     source="baseline-snapshot",
@@ -347,6 +407,7 @@ def evaluate_p2_gates(
                 else "No hardened baseline controls verified on target workload"
             ),
             verdict=GateVerdict.BYPASSED,
+            applicability=host_app,
             evidences=[
                 Evidence(
                     source="baseline-snapshot",
@@ -357,6 +418,236 @@ def evaluate_p2_gates(
         )
 
     return [persistence_gate, priv_gate]
+
+
+def _is_precondition_satisfied(
+    condition: str,
+    *,
+    store: GraphStore,
+    project_id: str,
+    context_nodes: Sequence[SecurityNode],
+) -> bool:
+    """Deterministically evaluate a single local ``requires_all`` precondition token."""
+    raw = condition.strip()
+    if not raw:
+        return True
+    lower = raw.lower()
+    node_by_id = {n.node_id: n for n in context_nodes}
+
+    # 1. Explicit node presence / reachability check: "node:<id>" or direct node_id in context
+    if lower.startswith("node:"):
+        target_id = raw[5:].strip()
+        return target_id in node_by_id
+    if raw in node_by_id:
+        return True
+
+    # 2. Explicit "<node_id>.<attr>=<value>" assertion
+    if "." in raw and "=" in raw:
+        lhs, expected_val = raw.split("=", 1)
+        nid, attr = lhs.split(".", 1)
+        target = node_by_id.get(nid.strip()) or store.get_node(nid.strip(), project_id=project_id)
+        if target is None:
+            return False
+        actual = target.attributes.get(attr.strip())
+        if isinstance(actual, bool):
+            return str(actual).lower() == expected_val.strip().lower()
+        return str(actual).strip().lower() == expected_val.strip().lower()
+
+    # 3. Built-in semantic predicates evaluated over the reachable context
+    if lower == "credential_exposed":
+        return any(
+            bool(n.attributes.get("credential_exposed"))
+            or bool(n.attributes.get("imdsv1"))
+            or bool(n.attributes.get("secret_exposed"))
+            or (
+                n.node_type == NodeType.IAM_ROLE
+                and not bool(n.attributes.get("mfa_required"))
+            )
+            for n in context_nodes
+        )
+    if lower == "network_reachable":
+        return any(
+            n.node_type in (NodeType.NETWORK_ENTRY, NodeType.INGRESS_ROUTE)
+            or bool(n.attributes.get("public_exposed"))
+            or bool(n.attributes.get("network_reachable"))
+            or bool(n.attributes.get("egress_open"))
+            for n in context_nodes
+        )
+    if lower in ("no_mfa", "mfa_disabled"):
+        iam_roles = [n for n in context_nodes if n.node_type == NodeType.IAM_ROLE]
+        return bool(iam_roles) and any(not bool(r.attributes.get("mfa_required")) for r in iam_roles)
+    if lower == "privileged_runtime":
+        return any(
+            n.node_type in (NodeType.HOST, NodeType.CONTAINER)
+            and bool(n.attributes.get("privileged"))
+            for n in context_nodes
+        )
+
+    # 4. Generic boolean fact or declared satisfied_preconditions tag on any context node
+    for node in context_nodes:
+        if node.attributes.get(raw) is True or node.attributes.get(lower) is True:
+            return True
+        declared = node.attributes.get("satisfied_preconditions")
+        if isinstance(declared, (list, tuple, set)) and (raw in declared or lower in declared):
+            return True
+    return False
+
+
+def evaluate_edge_preconditions(
+    *,
+    store: GraphStore,
+    path_edges: Sequence[SecurityEdge],
+    context_nodes: Sequence[SecurityNode],
+    project_id: str,
+) -> list[ControlGate]:
+    """Evaluate local ``requires_all`` AND preconditions attached to edges on a chain path."""
+    gates: list[ControlGate] = []
+    node_by_id = {n.node_id: n for n in context_nodes}
+    for idx, edge in enumerate(path_edges, start=1):
+        conditions = tuple(c.strip() for c in edge.requires_all if str(c).strip())
+        if not conditions:
+            continue
+        missing = [
+            cond
+            for cond in conditions
+            if not _is_precondition_satisfied(
+                cond,
+                store=store,
+                project_id=project_id,
+                context_nodes=context_nodes,
+            )
+        ]
+        target_node = node_by_id.get(edge.target_id) or store.get_node(
+            edge.target_id, project_id=project_id
+        )
+        layer = target_node.layer if target_node is not None else ControlLayer.IDENTITY
+        stage = (
+            KillChainStage.LATERAL_MOVEMENT
+            if target_node is not None
+            and target_node.node_type in (NodeType.CLOUD_RESOURCE, NodeType.CROWN_JEWEL)
+            else KillChainStage.PRIVILEGE_ESCALATION
+        )
+        rel_name = edge_rel_name(edge.relation)
+        if missing:
+            gate = ControlGate(
+                gate_id=f"gate-precond-{idx}-{edge.source_id}->{edge.target_id}",
+                layer=layer,
+                stage=stage,
+                node_id=edge.target_id,
+                description=(
+                    f"Edge precondition unsatisfied on {edge.source_id} -[{rel_name}]-> "
+                    f"{edge.target_id}: missing {missing}"
+                ),
+                verdict=GateVerdict.BLOCKED,
+                requires_all=conditions,
+                evidences=[
+                    Evidence(
+                        source="edge-precondition",
+                        location=f"{edge.source_id}->{edge.target_id}",
+                        summary=(
+                            f"requires_all={list(conditions)}, missing={missing}, "
+                            f"satisfied={[c for c in conditions if c not in missing]}"
+                        ),
+                    )
+                ],
+            )
+        else:
+            gate = ControlGate(
+                gate_id=f"gate-precond-{idx}-{edge.source_id}->{edge.target_id}",
+                layer=layer,
+                stage=stage,
+                node_id=edge.target_id,
+                description=(
+                    f"All edge preconditions satisfied on {edge.source_id} -[{rel_name}]-> "
+                    f"{edge.target_id}: {list(conditions)}"
+                ),
+                verdict=GateVerdict.BYPASSED,
+                requires_all=conditions,
+                evidences=[
+                    Evidence(
+                        source="edge-precondition",
+                        location=f"{edge.source_id}->{edge.target_id}",
+                        summary=f"requires_all={list(conditions)}, all_satisfied=True",
+                    )
+                ],
+            )
+        enforce_verdict_evidence(gate)
+        gates.append(gate)
+    return gates
+
+
+def evaluate_identity_pivot_gates(
+    *,
+    path_nodes: Sequence[SecurityNode],
+    path_edges: Sequence[SecurityEdge],
+) -> list[ControlGate]:
+    """Evaluate Identity Pivot transitions (e.g., role-to-role ``CAN_ASSUME_ROLE``) on a path."""
+    pivoted_roles, pivot_edges = detect_identity_pivots(path_nodes, path_edges)
+    if not pivoted_roles or not pivot_edges:
+        return []
+
+    pivot_hops = [f"{e.source_id}->{e.target_id}" for e in pivot_edges]
+    guarded_all = all(
+        (
+            bool(role.attributes.get("mfa_required"))
+            or bool(role.attributes.get("trust_policy_restricted"))
+            or bool(role.attributes.get("external_id_required"))
+        )
+        and not is_privileged_iam(role)
+        for role in pivoted_roles
+    )
+    primary_role = next(
+        (role for role in pivoted_roles if is_privileged_iam(role)),
+        pivoted_roles[0],
+    )
+    if guarded_all:
+        gate = ControlGate(
+            gate_id="gate-p2-identity-pivot",
+            layer=ControlLayer.IDENTITY,
+            stage=KillChainStage.PRIVILEGE_ESCALATION,
+            node_id=primary_role.node_id,
+            description=(
+                f"Identity pivot blocked by trust/MFA guardrails on {primary_role.node_id} "
+                f"(hops={pivot_hops})"
+            ),
+            verdict=GateVerdict.BLOCKED,
+            evidences=[
+                Evidence(
+                    source="iam-identity-pivot",
+                    location=primary_role.node_id,
+                    summary=(
+                        f"pivot_hops={pivot_hops}, mfa_required="
+                        f"{bool(primary_role.attributes.get('mfa_required'))}, "
+                        f"trust_policy_restricted="
+                        f"{bool(primary_role.attributes.get('trust_policy_restricted'))}"
+                    ),
+                )
+            ],
+        )
+    else:
+        gate = ControlGate(
+            gate_id="gate-p2-identity-pivot",
+            layer=ControlLayer.IDENTITY,
+            stage=KillChainStage.PRIVILEGE_ESCALATION,
+            node_id=primary_role.node_id,
+            description=(
+                f"Identity pivot permits role assumption into {primary_role.node_id} "
+                f"(hops={pivot_hops})"
+            ),
+            verdict=GateVerdict.BYPASSED,
+            evidences=[
+                Evidence(
+                    source="iam-identity-pivot",
+                    location=primary_role.node_id,
+                    summary=(
+                        f"pivot_hops={pivot_hops}, privileged={is_privileged_iam(primary_role)}, "
+                        f"mfa_required={bool(primary_role.attributes.get('mfa_required'))}"
+                    ),
+                )
+            ],
+        )
+    enforce_verdict_evidence(gate)
+    return [gate]
 
 
 def clone_gate(gate: ControlGate) -> ControlGate:
@@ -373,13 +664,16 @@ def clone_gate(gate: ControlGate) -> ControlGate:
         confidence=gate.confidence,
         applicability=gate.applicability,
         detection_coverage=gate.detection_coverage,
+        requires_all=gate.requires_all,
     )
 
 
 __all__ = [
     "build_lateral_gate",
     "clone_gate",
+    "evaluate_edge_preconditions",
     "evaluate_edr_gate",
+    "evaluate_identity_pivot_gates",
     "evaluate_non_sink_p2_gates",
     "evaluate_p2_gates",
 ]

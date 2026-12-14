@@ -50,6 +50,7 @@ class RelationType(str, Enum):
     ALLOWS_TRAFFIC = "ALLOWS_TRAFFIC"
     EXPOSED_TO = "EXPOSED_TO"
     ASSUMES_ROLE = "ASSUMES_ROLE"
+    CAN_ASSUME_ROLE = "CAN_ASSUME_ROLE"
     CAN_ACCESS = "CAN_ACCESS"
     HAS_VULNERABILITY = "HAS_VULNERABILITY"
     HAS_RULE = "HAS_RULE"
@@ -489,6 +490,7 @@ class SecurityEdge:
     origin: EdgeOrigin = EdgeOrigin.DETERMINISTIC
     confidence: float = 1.0
     project_id: str = "default"
+    requires_all: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _validate_confidence(self.confidence, "SecurityEdge")
@@ -510,6 +512,7 @@ class ControlGate:
     confidence: float = 1.0
     applicability: GateApplicability = GateApplicability.APPLICABLE
     detection_coverage: DetectionCoverage = DetectionCoverage.UNKNOWN
+    requires_all: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.priority is None:
