@@ -1235,8 +1235,13 @@ DASHBOARD_HTML = """<!doctype html>
             if (!runsCache.length) {
               currentRunId = null;
               renderRunsSidebar([]);
-              const statusData = await apiGet(`/api/workspaces/${encodeURIComponent(currentProject)}/status`);
-              renderEmptyWorkspace(statusData);
+              const pid = encodeURIComponent(currentProject);
+              const [statusData, coverageData, chokeData] = await Promise.all([
+                apiGet(`/api/workspaces/${pid}/status`),
+                apiGetOptional(`/api/workspaces/${pid}/coverage`),
+                apiGetOptional(`/api/workspaces/${pid}/choke-points?top_n=5`)
+              ]);
+              renderEmptyWorkspace(statusData, coverageData, chokeData);
               return;
             }
             const activeStillExists = currentRunId && runsCache.some(r => r.run_id === currentRunId);

@@ -397,6 +397,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     skip_mitigated=False,
                     skip_sandbox_confirmed=True,
                     raise_if_missing=bool(args.chain),
+                    exploration=exploration,
+                    skip_gate_keys=reusable_gate_keys,
                 )
             if tracker is not None:
                 tracker.complete_stage(
@@ -453,6 +455,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     skip_mitigated=False,
                     skip_sandbox_confirmed=True,
                     include_closed=True,
+                    exploration=exploration,
+                    skip_gate_keys=reusable_gate_keys,
                 )
                 if tracker is not None:
                     tracker.complete_stage(

@@ -693,7 +693,10 @@ class LabBuilder:
             ) as response:
                 return int(response.status) == expected
         except urllib.error.HTTPError as exc:
-            return int(exc.code) == expected
+            try:
+                return int(exc.code) == expected
+            finally:
+                exc.close()
         except OSError:
             return False
 

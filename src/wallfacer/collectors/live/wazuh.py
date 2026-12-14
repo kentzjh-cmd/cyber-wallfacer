@@ -166,24 +166,27 @@ class WazuhClient:
                 with opener.open(request, timeout=self.timeout) as response:
                     payload = response.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
-            _logger.warning(
-                "Wazuh API HTTP error",
-                extra={
-                    "event": "collectors.wazuh.http_error",
-                    "fields": {
-                        "host": host_label,
-                        "path": parsed_url.path,
-                        "status": exc.code,
-                    },
-                },
-            )
-            payload = exc.read().decode("utf-8", "replace")
             try:
-                decoded = json.loads(payload)
-            except json.JSONDecodeError:
-                return {"err": f"http_{exc.code}", "msg": payload[:400]}
-            decoded.setdefault("err", f"http_{exc.code}")
-            return dict(decoded)
+                _logger.warning(
+                    "Wazuh API HTTP error",
+                    extra={
+                        "event": "collectors.wazuh.http_error",
+                        "fields": {
+                            "host": host_label,
+                            "path": parsed_url.path,
+                            "status": exc.code,
+                        },
+                    },
+                )
+                payload = exc.read().decode("utf-8", "replace")
+                try:
+                    decoded = json.loads(payload)
+                except json.JSONDecodeError:
+                    return {"err": f"http_{exc.code}", "msg": payload[:400]}
+                decoded.setdefault("err", f"http_{exc.code}")
+                return dict(decoded)
+            finally:
+                exc.close()
         except urllib.error.URLError as exc:
             _logger.warning(
                 "Wazuh API unreachable",
@@ -639,6 +642,8 @@ class WazuhIndexerClient:
                     payload = response.read().decode("utf-8", "replace")
             decoded = json.loads(payload)
         except (urllib.error.HTTPError, urllib.error.URLError, OSError, json.JSONDecodeError, ValueError) as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
             host_label = _safe_host_label(parsed_url)
             _logger.warning(
                 "Wazuh indexer alert query failed",

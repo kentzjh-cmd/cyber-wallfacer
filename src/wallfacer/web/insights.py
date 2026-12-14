@@ -203,6 +203,8 @@ def _is_safe_run_id(run_id: str) -> bool:
 def list_exploration_run_summaries(
     ws: WorkspaceConfig,
     total_assets_hint: int,
+    *,
+    limit: int = 50,
 ) -> list[dict[str, Any]]:
     """Return persisted runs that carry exploration lineage records (newest first).
 
@@ -234,9 +236,12 @@ def list_exploration_run_summaries(
         candidates.append((mtime, entry.name))
 
     candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    max_runs = max(1, int(limit)) if limit > 0 else len(candidates)
 
     summaries: list[dict[str, Any]] = []
     for _mtime, rid in candidates:
+        if len(summaries) >= max_runs:
+            break
         records = load_exploration_records(ws.root_dir, rid)
         if not records:
             continue
@@ -365,7 +370,7 @@ def build_exploration_lineage_payload(
     project_id = ws.project_id
     selected_run_id = run_id.strip() if isinstance(run_id, str) and run_id.strip() else None
     if selected_run_id is None:
-        summaries = list_exploration_run_summaries(ws, store_node_count)
+        summaries = list_exploration_run_summaries(ws, store_node_count, limit=1)
         if summaries:
             selected_run_id = str(summaries[0]["run_id"])
         else:

@@ -109,15 +109,32 @@ def validate_repo_path_entry(entry: str, workspace_root: Path) -> str:
     return resolved.relative_to(root).as_posix()
 
 
-def validate_snapshot_location(location: str, workspace_root: Path) -> str:
-    """Validate a file-backed (``offline_snapshot``) source location stays inside the root.
+_REMOTE_LOCATION_PREFIXES: tuple[str, ...] = (
+    "http://",
+    "https://",
+    "arn:",
+)
 
-    Only file-backed snapshot locations are path-confined; online/cloud locations
-    (URLs, ARNs) are never passed through this helper.
+
+def _is_remote_source_location(location: str) -> bool:
+    """Return True when ``location`` is a remote URI/ARN rather than a local filesystem path."""
+    lowered = str(location or "").strip().lower()
+    return lowered.startswith(_REMOTE_LOCATION_PREFIXES)
+
+
+def validate_snapshot_location(location: str, workspace_root: Path) -> str:
+    """Validate a file-backed source location stays inside the workspace root.
+
+    Rejects empty values, ``~`` home expansion, and any path (relative or absolute,
+    including via symlinks) that resolves outside ``workspace_root``.
     """
     raw = str(location or "").strip()
     if not raw:
         raise ValueError("location must be a non-empty string.")
+    if raw.startswith("~"):
+        raise ValueError(
+            f"location {raw!r} must stay inside the workspace root; ``~`` home expansion is not allowed."
+        )
     root = Path(workspace_root).resolve()
     candidate = Path(raw)
     resolved = candidate.resolve() if candidate.is_absolute() else (root / candidate).resolve()
@@ -346,10 +363,26 @@ def configure_workspace_source(
         valid_modes = ", ".join(item.value for item in ConnectorMode)
         raise ValueError(f"Invalid mode {mode!r}; expected one of: {valid_modes}.") from exc
 
-    if conn_mode == ConnectorMode.OFFLINE_SNAPSHOT:
-        # File-backed snapshot locations are read from disk: they must stay inside
-        # the workspace root. Online/cloud locations (URLs, ARNs) are used as-is.
-        validate_snapshot_location(loc, Path(ws.root_dir))
+    ws_root = Path(ws.root_dir)
+    if conn_mode == ConnectorMode.OFFLINE_SNAPSHOT or not _is_remote_source_location(loc):
+        # File-backed locations (including non-URL locations supplied under online_readonly)
+        # are read from disk by collectors and must stay strictly inside the workspace root.
+        validate_snapshot_location(loc, ws_root)
+
+    if options is not None and not isinstance(options, dict):
+        raise ValueError("options must be a JSON object.")
+    normalized_options: dict[str, Any] = dict(options or {})
+    raw_repo_paths = normalized_options.get("repo_paths")
+    if raw_repo_paths is not None:
+        if isinstance(raw_repo_paths, str):
+            repo_items = [raw_repo_paths]
+        elif isinstance(raw_repo_paths, list):
+            repo_items = [str(item) for item in raw_repo_paths]
+        else:
+            raise ValueError("options.repo_paths must be a list of workspace-relative paths.")
+        normalized_options["repo_paths"] = [
+            validate_repo_path_entry(rp, ws_root) for rp in repo_items
+        ]
 
     env_keys = _validate_env_key_names(secret_env_keys or [], "secret_env_keys")
     source = DataSourceConfig(
@@ -360,7 +393,7 @@ def configure_workspace_source(
         location=loc,
         secret_env_keys=env_keys,
         status=ConnectorStatus.UNCONFIGURED,
-        options=dict(options or {}),
+        options=normalized_options,
     )
     # Re-enable the layer automatically if the user explicitly configures a source for it.
     ws.disabled_layers = [item for item in ws.disabled_layers if item != target_layer]

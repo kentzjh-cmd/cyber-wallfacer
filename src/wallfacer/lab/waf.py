@@ -94,15 +94,18 @@ def _send_safeline_mutation(
             with opener.open(req, timeout=client.timeout) as resp:
                 raw_text = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
-        err_text = exc.read().decode("utf-8", "replace")
         try:
-            decoded = json.loads(err_text)
-        except json.JSONDecodeError:
+            err_text = exc.read().decode("utf-8", "replace")
+            try:
+                decoded = json.loads(err_text)
+            except json.JSONDecodeError:
+                return {"err": f"http_{exc.code}", "msg": err_text[:400]}
+            if isinstance(decoded, dict):
+                decoded.setdefault("err", f"http_{exc.code}")
+                return dict(decoded)
             return {"err": f"http_{exc.code}", "msg": err_text[:400]}
-        if isinstance(decoded, dict):
-            decoded.setdefault("err", f"http_{exc.code}")
-            return dict(decoded)
-        return {"err": f"http_{exc.code}", "msg": err_text[:400]}
+        finally:
+            exc.close()
     except urllib.error.URLError as exc:
         return {"err": "unreachable", "msg": str(exc.reason)}
     try:

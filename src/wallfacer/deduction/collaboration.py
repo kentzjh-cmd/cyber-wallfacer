@@ -261,20 +261,38 @@ class _CoordinatorSession:
     def _chain_needs_verification(self, chain: AttackChain) -> bool:
         """Return whether one chain still has a gate that must be verified.
 
-        A chain whose uncertain gates were all refuted in an earlier run and
-        whose assets did not change needs no sandbox budget at all.
+        A chain that is already closed, or whose uncertain gates were all
+        refuted in an earlier run and whose assets did not change, needs no
+        sandbox budget. Chains with no uncertain gates are only kept open when
+        they are explicitly probe-backed and still have an unconfirmed
+        sandbox-verifiable gate.
         """
+        if chain.status == ChainStatus.CLOSED:
+            return False
         uncertain = [
             gate
             for gate in chain.gates
             if gate.verdict in (GateVerdict.PARTIAL, GateVerdict.UNKNOWN)
         ]
-        if not uncertain:
-            return True
-        return any(
-            not self.blackboard.is_gate_reusable(chain.chain_id, gate.gate_id)
-            for gate in uncertain
-        )
+        if uncertain:
+            if chain.is_blocked and not self.include_mitigated:
+                return False
+            return any(
+                not self.blackboard.is_gate_reusable(chain.chain_id, gate.gate_id)
+                for gate in uncertain
+            )
+        if chain.chain_id in self.probe_backed_chain_ids:
+            verifiable_stages = (
+                self.supported_sandbox_stages
+                & {KillChainStage.WAF_BYPASS, KillChainStage.INITIAL_ACCESS}
+            ) or frozenset({KillChainStage.WAF_BYPASS, KillChainStage.INITIAL_ACCESS})
+            return any(
+                gate.stage in verifiable_stages
+                and gate.verification_level != VerificationLevel.SANDBOX_CONFIRMED
+                and not self.blackboard.is_gate_reusable(chain.chain_id, gate.gate_id)
+                for gate in chain.gates
+            )
+        return False
 
     def emit_progress(self, event: str) -> None:
         if self.coordinator.on_progress is None:
@@ -515,6 +533,11 @@ class _CoordinatorSession:
         for task in self.blackboard.pop_next_pending_tasks(avail):
             queued_chain = self.blackboard.get_chain(task.chain_id)
             if queued_chain is None:
+                self.blackboard.cancel_chain_tasks(
+                    task.chain_id,
+                    reason=f"Chain '{task.chain_id}' disappeared before verifier dispatch",
+                    min_priority=1,
+                )
                 continue
             cancel_ev = self.blackboard.get_task_cancel_event(task.task_id)
             ver_fut = asyncio.create_task(
