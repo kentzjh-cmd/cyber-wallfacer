@@ -1,0 +1,130 @@
+project_id: java-lab
+name: Java Lab (RuoYi-Vue on a Tencent Cloud range node + CRS WAF + Wazuh EDR + Neo4j)
+repo_paths:
+- repos/ruoyi-vue
+crown_jewels:
+- ry-vue-db
+- ruoyi-session-store
+sources:
+- source_id: src-code
+  layer: code
+  provider: semgrep-sarif
+  mode: offline_snapshot
+  location: sources/code/semgrep.sarif.json
+  secret_env_keys: []
+  status: synced
+  options:
+    service: ruoyi
+- source_id: src-waf
+  layer: waf
+  provider: coraza
+  mode: offline_snapshot
+  location: sources/waf/crs
+  secret_env_keys: []
+  status: synced
+  options:
+    service: ruoyi
+    scope_path: /
+    policy_id: waf-crs-java-range
+- source_id: src-edr
+  layer: edr
+  provider: wazuh
+  mode: online_readonly
+  location: sources/edr/wazuh
+  secret_env_keys:
+  - WAZUH_API_PASSWORD
+  - WAZUH_INDEXER_PASSWORD
+  status: synced
+  options:
+    api_base_url: https://127.0.0.1:55000
+    username: wazuh-wui
+    service: ruoyi
+    # Runtime alert store of the EDR layer: a live verification run queries it
+    # inside the probe window so the edr_evasion gate carries runtime evidence
+    # instead of a posture snapshot. Credentials are never declared here.
+    indexer_url: https://127.0.0.1:9200
+    indexer_username: admin
+- source_id: src-baseline
+  layer: host
+  provider: trivy
+  mode: offline_snapshot
+  location: sources/baseline
+  secret_env_keys: []
+  status: synced
+  options:
+    # The EDR layer matches a runtime workload to an agent by machine
+    # identity. The range node reaches its manager through an SSH reverse
+    # tunnel, so the agent reports the tunnel endpoint; the node hostname is
+    # the identity that ties the agent, the host node and the scanned
+    # workload to the same machine.
+    host: VM-0-16-ubuntu
+    service: ruoyi
+    network_scope: lab
+- source_id: src-cloud
+  layer: cloud
+  provider: json
+  mode: offline_snapshot
+  location: sources/cloud
+  secret_env_keys: []
+  status: synced
+  options:
+    network_scope: lab
+    crown_jewels:
+    - ry-vue-db
+    - ruoyi-session-store
+verification:
+  sandbox: live
+  probe_profile: probes/java-lab.probes.json
+  options:
+    # The range entry terminates TLS with a self-signed certificate, exactly
+    # like the staging WAF of the Tencent Cloud pilot.
+    verify_tls: false
+    auth_profiles:
+      druid-console:
+        login:
+          path: /druid/submitLogin
+          method: POST
+          form_body:
+            loginUsername: ${RUOYI_DRUID_USER}
+            loginPassword: ${RUOYI_DRUID_PASSWORD}
+          cookie_names:
+          - JSESSIONID
+      admin-console:
+        login:
+          path: /login
+          method: POST
+          json_body:
+            username: ${RUOYI_ADMIN_USER}
+            password: ${RUOYI_ADMIN_PASSWORD}
+          extract_json_token_path: token
+          token_header: Authorization
+          token_prefix: "Bearer "
+      operator-console:
+        login:
+          path: /login
+          method: POST
+          json_body:
+            username: ${RUOYI_OPERATOR_USER}
+            password: ${RUOYI_OPERATOR_PASSWORD}
+          extract_json_token_path: token
+          token_header: Authorization
+          token_prefix: "Bearer "
+deployment_bindings:
+- binding_id: bind-ruoyi
+  service: ruoyi
+  repo_path: repos/ruoyi-vue
+  network_scope: lab
+  deployment_kind: host
+  ingress_ids:
+  - ingress-waf-ruoyi
+  proxy_host: ruoyi.lab.local
+  container_ids: []
+  host_ids:
+  - host-range-ruoyi
+  image: ruoyi-admin.jar
+  cluster: lab
+  namespace: java-lab
+  iam_role_id: ''
+  notes: The RuoYi-Vue v3.9.3 backend runs natively on the Tencent Cloud range node
+    as a systemd service on 127.0.0.1:18080. The Nginx + ModSecurity CRS entry
+    publishes the only public path (TLS 5080) and proxies to that loopback port.

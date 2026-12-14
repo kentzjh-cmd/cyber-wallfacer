@@ -469,6 +469,23 @@ class LiveHttpSandbox:
             return GateVerdict.BLOCKED
         return GateVerdict.BYPASSED
 
+    def _replace_live_evidence(
+        self, gate: ControlGate, evidences: Sequence[Evidence]
+    ) -> None:
+        """Replace the live probe evidence of a gate with the evidence of this run.
+
+        A re-verification must not keep the live evidence of an earlier run:
+        its receipts belong to the receipt store of that run, so the guardrail
+        would resolve a receipt that does not exist any more and reject the
+        whole verdict.
+        """
+        gate.evidences = [
+            ev
+            for ev in gate.evidences
+            if not str(ev.source).startswith("live-target-probe")
+        ]
+        gate.evidences.extend(evidences)
+
     def _replay_single_probe(
         self,
         chain: AttackChain,
@@ -724,7 +741,7 @@ class LiveHttpSandbox:
             ):
                 gate.verification_level = VerificationLevel.STATIC_ANALYSIS
                 gate.verdict = GateVerdict.UNKNOWN
-            gate.evidences.extend(replay.evidences)
+            self._replace_live_evidence(gate, replay.evidences)
             enforce_verdict_evidence(gate, receipt_resolver=self.receipt_resolver())
             return gate
         gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
@@ -733,7 +750,7 @@ class LiveHttpSandbox:
             if (replay.waf_blocked or not replay.sink_triggered)
             else GateVerdict.BYPASSED
         )
-        gate.evidences.extend(replay.evidences)
+        self._replace_live_evidence(gate, replay.evidences)
         enforce_verdict_evidence(gate, receipt_resolver=self.receipt_resolver())
         if self._edr_observer is not None and replay.sink_triggered:
             for candidate_gate in chain.gates:

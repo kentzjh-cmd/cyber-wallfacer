@@ -73,6 +73,7 @@ When designing, implementing, or running agents in this repository:
 │   ├── RETROSPECTIVE.md            # Stage retrospective & strategic evaluations
 │   ├── LAB_ENV_REPRODUCTION.md     # Live-lab environment reproduction guide
 │   ├── SEARXNG_LAB_REPORT.md        # Real-upstream-project lab closure verification report
+│   ├── JAVA_LAB_REPORT.md           # Java / Spring Boot range lab report, remediation drill & closure proof
 │   ├── MEMOS_CLOUD_PILOT_REPORT.md  # Real cloud blue-team pilot & login-state closure report
 │   ├── E2E_LIVE_LLM_VALIDATION.md  # End-to-end live-LLM validation log
 │   ├── TECHDEBT.md                # Measured technical-debt register & repayment rules
@@ -80,7 +81,8 @@ When designing, implementing, or running agents in this repository:
 ├── examples/
 │   ├── orders-benchmark/           # Built-in 5-layer zero-secret benchmark workspace
 │   ├── juice-shop-lab/             # Live target workspace (KVM Juice Shop + SafeLine CE + Wazuh)
-│   └── searxng-lab/                # Real upstream SearXNG target workspace (five-layer closure)
+│   ├── searxng-lab/                # Real upstream SearXNG target workspace (five-layer closure)
+│   └── java-lab/                   # Real upstream RuoYi-Vue (Spring Boot) target workspace on a Tencent Cloud range node
 ├── templates/                      # Shared verification environment templates (repository library)
 │   ├── juice-shop-node.yaml        # Full-stack KVM target + SafeLine CE + Wazuh + Neo4j
 │   └── juice-shop-container.yaml   # Full-stack container target + SafeLine CE + Wazuh + Neo4j
@@ -271,11 +273,13 @@ Translation discipline for the Chinese set:
 | [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md) | Stage retrospective & strategic evaluations | [docs/zh/RETROSPECTIVE.md](docs/zh/RETROSPECTIVE.md) |
 | [docs/LAB_ENV_REPRODUCTION.md](docs/LAB_ENV_REPRODUCTION.md) | Live-lab environment reproduction guide | [docs/zh/LAB_ENV_REPRODUCTION.md](docs/zh/LAB_ENV_REPRODUCTION.md) |
 | [docs/SEARXNG_LAB_REPORT.md](docs/SEARXNG_LAB_REPORT.md) | Real-upstream-project lab closure verification report | [docs/zh/SEARXNG_LAB_REPORT.md](docs/zh/SEARXNG_LAB_REPORT.md) |
+| [docs/JAVA_LAB_REPORT.md](docs/JAVA_LAB_REPORT.md) | Java / Spring Boot range lab report, remediation drill & closure proof | [docs/zh/JAVA_LAB_REPORT.md](docs/zh/JAVA_LAB_REPORT.md) |
 | [docs/MEMOS_CLOUD_PILOT_REPORT.md](docs/MEMOS_CLOUD_PILOT_REPORT.md) | Real cloud blue-team pilot & login-state closure report | [docs/zh/MEMOS_CLOUD_PILOT_REPORT.md](docs/zh/MEMOS_CLOUD_PILOT_REPORT.md) |
 | [docs/E2E_LIVE_LLM_VALIDATION.md](docs/E2E_LIVE_LLM_VALIDATION.md) | End-to-end live-LLM validation log | [docs/zh/E2E_LIVE_LLM_VALIDATION.md](docs/zh/E2E_LIVE_LLM_VALIDATION.md) |
 | [docs/TECHDEBT.md](docs/TECHDEBT.md) | Measured technical-debt register & repayment rules | [docs/zh/TECHDEBT.md](docs/zh/TECHDEBT.md) |
 | [README.md](README.md) | Project overview, quickstart, & feature tour | [docs/zh/README.md](docs/zh/README.md) |
 | [dev/README.md](dev/README.md) | Local dev lab topology & operations | [docs/zh/dev/README.md](docs/zh/dev/README.md) |
+| [examples/java-lab/README.md](examples/java-lab/README.md) | Java lab workspace guide | [docs/zh/examples/java-lab/README.md](docs/zh/examples/java-lab/README.md) |
 | [examples/juice-shop-lab/README.md](examples/juice-shop-lab/README.md) | Juice Shop lab workspace guide | [docs/zh/examples/juice-shop-lab/README.md](docs/zh/examples/juice-shop-lab/README.md) |
 | [examples/searxng-lab/README.md](examples/searxng-lab/README.md) | SearXNG lab workspace guide | [docs/zh/examples/searxng-lab/README.md](docs/zh/examples/searxng-lab/README.md) |
 | [docs/zh/](docs/zh/) | Chinese mirror of the whole documentation set | — |
