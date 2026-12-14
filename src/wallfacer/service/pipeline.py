@@ -35,6 +35,7 @@ from wallfacer.models import (
     CollaborationBudget,
     ExplorationEdgeType,
     ExplorationStatus,
+    GateVerdict,
     KillChainStage,
     ProofOfClosureResult,
     RelationType,
@@ -227,6 +228,56 @@ class WorkspacePipelineService:
                     attributes={"origin": "deduce", "chain_id": chain.chain_id},
                 )
                 graph.record_edge(intent.node_id, fact.node_id, ExplorationEdgeType.DERIVED_FROM)
+
+    def record_gate_verification_lineage(
+        self,
+        ws: WorkspaceConfig,
+        store: GraphStore,
+        graph: ExplorationGraph,
+        chain: AttackChain,
+        gate: Any,
+    ) -> str:
+        """Record a verified gate's exploration intent and fingerprint for incremental resume."""
+        asset_node_id = str(getattr(gate, "node_id", "") or chain.target_node_id or "")
+        intent_id = f"intent:{ws.project_id}:gate:{chain.chain_id}:{gate.gate_id}"
+        attributes: dict[str, Any] = {
+            "origin": "verify",
+            "chain_id": chain.chain_id,
+            "gate_id": gate.gate_id,
+            "verdict": gate.verdict.value,
+        }
+        if asset_node_id:
+            attributes["asset_fingerprint"] = asset_fingerprint(asset_node_id)
+            canonical_file, content_fp = self._asset_content_fingerprint(ws, store, asset_node_id)
+            if content_fp:
+                attributes["asset_file"] = canonical_file
+                attributes["asset_content_fingerprint"] = content_fp
+                attributes["asset_fingerprint_kind"] = "content"
+            else:
+                node = store.get_node(asset_node_id, project_id=ws.project_id)
+                if node is not None:
+                    attributes["asset_semantic_fingerprint"] = semantic_asset_fingerprint(
+                        node.node_type.value,
+                        node.layer.value,
+                        node.attributes,
+                    )
+                    attributes["asset_fingerprint_kind"] = "semantic"
+        if graph.get_node(intent_id) is None:
+            graph.record_intent(
+                f"verify gate {gate.gate_id} of chain {chain.chain_id}",
+                node_id=intent_id,
+                summary=f"verified {gate.stage.value} gate ({gate.verdict.value})",
+                attributes=attributes,
+            )
+        else:
+            graph.annotate(intent_id, attributes)
+        if asset_node_id:
+            graph.record_anchor(intent_id, asset_node_id)
+        if gate.verdict == GateVerdict.BLOCKED:
+            graph.set_status(intent_id, ExplorationStatus.REFUTED)
+        elif gate.verdict == GateVerdict.BYPASSED:
+            graph.set_status(intent_id, ExplorationStatus.CLOSED)
+        return intent_id
 
     def _workspace_roots(self, ws: WorkspaceConfig) -> tuple[Path, ...]:
         """Return the confined roots of one workspace (code and configuration)."""

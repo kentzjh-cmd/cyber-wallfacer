@@ -62,11 +62,12 @@ Whenever `required_env_keys` is non-empty:
 ### Step 6 — Deduction, Verification & Automated Remediation Closure Loop
 Once ready, run the standard blue-team verification and closure loop:
 
-1. **Discover gaps & run pipeline**: Call `wallfacer_list_gaps(workspace=..., sync=true)` and `wallfacer_run_pipeline(workspace=..., verify=true, include_cves=true)` to identify reachable code and system/component CVE chains with bypassed gates.
-2. **Dynamic CVE & APT P1–P3 runtime verification (when a sandbox container is declared)**: Call `wallfacer_verify_cve_runtime(workspace=..., container="<sandbox-container>")` to run non-destructive P1 (EDR shell canary + alert window), P2 (`Uid`/`CapEff`/`NoNewPrivs`/read-only rootfs), and P3 (live installed package version) checks inside the isolated sandbox container.
-3. **Fetch structured remediation context**: Call `wallfacer_get_remediation_brief(workspace=..., chain_id=..., preferred_action="code_patch")` (pass `include_cves=true` for CVE chains, or rely on `:cve:` auto-detection) to obtain exact `file:start-end`, parameter carrier, failed gates, ranked remediations (including `dependency_upgrade` / `package_upgrade` / `edr_policy_harden`), and regression contract.
-4. **Apply minimal fix locally**: Edit the target source code (or upgrade the vulnerable dependency / harden container & EDR policy) on a feature branch, run project unit tests, and reload the isolated sandbox target if running a live lab. Never "fix" a route by deleting it or returning unconditional 403/500 responses.
-5. **Verify Proof-of-Closure & open PR**: Call `wallfacer_close_chain(workspace=..., chain_id=..., action_type="code_patch", apply_sandbox=true)` (or `include_cves=true, action_type="dependency_upgrade", container="<sandbox-container>"` for CVE chains). Only open the remediation PR once `closed == true` (and `control_passed != false`), and paste the returned `closure_proof_markdown` verbatim into the PR description.
+1. **Discover gaps & run pipeline**: Call `wallfacer_list_gaps(workspace=..., sync=true)` and `wallfacer_run_pipeline(workspace=..., verify=true, include_cves=true, save_run=true)` to identify reachable code and system/component CVE chains with bypassed gates, cross-chain Choke Points, and asset coverage. For post-compromise / internal blast-radius analysis, pass `assume_breach_node_id="<node-id>"` (or `include_crown_jewels=true`). On subsequent runs, pass `resume_run_id="<run-id>"` (or inspect via `wallfacer_get_coverage(workspace=..., run_id="<run-id>")`) to reuse unchanged refuted gates while automatically invalidating changed assets.
+2. **Prioritize cross-chain Choke Points**: Call `wallfacer_plan_choke_points(workspace=..., top_n=5)` (optionally with `assume_breach_node_id` or `include_crown_jewels=true`) to rank single-point mitigations that cut the highest fraction of active attack chains.
+3. **Dynamic CVE & APT P1–P3 runtime verification (when a sandbox container is declared)**: Call `wallfacer_verify_cve_runtime(workspace=..., container="<sandbox-container>")` to run non-destructive P1 (EDR shell canary + alert window), P2 (`Uid`/`CapEff`/`NoNewPrivs`/read-only rootfs), and P3 (live installed package version) checks inside the isolated sandbox container.
+4. **Fetch structured remediation context**: Call `wallfacer_get_remediation_brief(workspace=..., chain_id=..., preferred_action="code_patch")` (pass `include_cves=true` for CVE chains, or rely on `:cve:` auto-detection) to obtain exact `file:start-end`, parameter carrier, failed gates, ranked remediations (including `dependency_upgrade` / `package_upgrade` / `edr_policy_harden`), and regression contract.
+5. **Apply minimal fix locally**: Edit the target source code (or upgrade the vulnerable dependency / harden container & EDR policy) on a feature branch, run project unit tests, and reload the isolated sandbox target if running a live lab. Never "fix" a route by deleting it or returning unconditional 403/500 responses.
+6. **Verify Proof-of-Closure & open PR**: Call `wallfacer_close_chain(workspace=..., chain_id=..., action_type="code_patch", apply_sandbox=true)` (or `include_cves=true, action_type="dependency_upgrade", container="<sandbox-container>"` for CVE chains). Only open the remediation PR once `closed == true` (and `control_passed != false`), and paste the returned `closure_proof_markdown` verbatim into the PR description.
 
 ---
 
@@ -96,7 +97,9 @@ When `CodeAuditAgent` discovers a new `IDOR`, `AUTH_BYPASS`, `SSRF`, or `PATH_TR
 - `wallfacer_check_readiness` — check graph backend (`memory`/`neo4j`), `.env.local` key presence (no secret echo), source health, and optional `auth_profiles` login test.
 - `wallfacer_workspace_status` — validate `wallfacer.yaml` schema/secret hygiene, `disabled_layers`, `required_env_keys`, and source statuses.
 - `wallfacer_list_gaps` — emit `wallfacer.gaps.v1` action queue (respecting `disabled_layers`).
-- `wallfacer_run_pipeline` — sync, align, deduce, and optionally verify chains.
+- `wallfacer_run_pipeline` — sync, align, deduce (including `assume_breach_node_id` and `include_crown_jewels`), rank Choke Points, resume incrementally via `resume_run_id` / `save_run`, and optionally verify chains.
+- `wallfacer_plan_choke_points` — compute global cross-chain Top-N Choke Point convergence recommendations and asset coverage (supports `assume_breach_node_id` and `include_crown_jewels`).
+- `wallfacer_get_coverage` — return workspace asset coverage summary (`covered_assets` / `total_assets` / `coverage_ratio`, per-layer counts) and optional `run_id` incremental resume diff.
 - `wallfacer_verify_gate` — verify a specific chain/gate in sandbox (`enforce_verdict_evidence` enforced).
 - `wallfacer_verify_cve_runtime` — run non-destructive P1 (EDR shell canary), P2 (UID/CapEff/read-only rootfs), and P3 (live package version) dynamic verification against a declared sandbox container.
 - `wallfacer_get_remediation_brief` — emit a redacted `wallfacer.remediation_brief.v1` package.
@@ -151,6 +154,8 @@ wallfacer serve --workspace <workspace-dir> --port 8765
     "wallfacer_check_readiness",
     "wallfacer_list_gaps",
     "wallfacer_run_pipeline",
+    "wallfacer_plan_choke_points",
+    "wallfacer_get_coverage",
     "wallfacer_verify_gate",
     "wallfacer_verify_cve_runtime",
     "wallfacer_get_remediation_brief",

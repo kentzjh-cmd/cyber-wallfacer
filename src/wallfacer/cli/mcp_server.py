@@ -14,7 +14,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
 
-from wallfacer.agentcore import RegexRedactor, enforce_verdict_evidence
+from wallfacer import __version__
+from wallfacer.agentcore import AgentGuardrailError, RegexRedactor, enforce_verdict_evidence
 from wallfacer.closure import (
     MinimalCostClosurePlanner,
     build_remediation_brief,
@@ -24,6 +25,8 @@ from wallfacer.closure import (
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
     ChainStatus,
+    ChokePointRecommendation,
+    Evidence,
     GateVerdict,
     ProofOfClosureResult,
 )
@@ -41,14 +44,16 @@ from wallfacer.service import (
     init_guided_workspace,
 )
 from wallfacer.workspace import (
+    EXPLORATION_FILENAME,
     LocalWorkspaceManager,
     discover_workspace,
+    generate_run_id,
     validate_workspace_manifest,
 )
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "cyber-wallfacer"
-SERVER_VERSION = "0.7.0"
+SERVER_VERSION = __version__
 
 TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
@@ -228,14 +233,29 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
         "name": "wallfacer_run_pipeline",
         "description": (
-            "Run read-only sync, alignment, Kill Chain reverse deduction, and optional isolated "
-            "sandbox verification on a workspace."
+            "Run read-only sync, alignment, Kill Chain reverse deduction (including optional "
+            "Assume Breach anchor and Crown Jewel deduction), cross-chain Choke Point ranking, "
+            "optional incremental run_id resume, and isolated sandbox verification on a workspace."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "workspace": {"type": "string", "description": "Path to workspace directory"},
                 "verify": {"type": "boolean", "description": "Run isolated sandbox verification"},
+                "assume_breach_node_id": {
+                    "type": "string",
+                    "description": (
+                        "Optional compromised asset node ID for Assume Breach deduction "
+                        "(evaluates internal/post-compromise blast radius and identity pivots)"
+                    ),
+                },
+                "include_crown_jewels": {
+                    "type": "boolean",
+                    "description": (
+                        "Include crown-jewel reverse-deduction chains when assume_breach_node_id "
+                        "is not set (default: false)"
+                    ),
+                },
                 "include_cves": {
                     "type": "boolean",
                     "description": "Include system and component CVE reachability/precondition chains (default: false)",
@@ -266,6 +286,100 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                     "type": "boolean",
                     "description": "Run AsyncCollaborationCoordinator (ThreatStrategistAgent <-> VerificationExecutorAgent; default: false)",
                 },
+                "resume_run_id": {
+                    "type": "string",
+                    "description": (
+                        "Optional prior run_id under runs/<run_id>/exploration.jsonl to resume "
+                        "incrementally (unchanged refuted gates are skipped; changed assets are "
+                        "invalidated and re-verified)"
+                    ),
+                },
+                "save_run": {
+                    "type": "boolean",
+                    "description": (
+                        "Persist run exploration lineage under runs/<run_id>/exploration.jsonl "
+                        "for future incremental resume (default: false)"
+                    ),
+                },
+                "run_id": {
+                    "type": "string",
+                    "description": "Optional explicit run_id when save_run=true (alphanumeric/._- only)",
+                },
+                "include_choke_points": {
+                    "type": "boolean",
+                    "description": "Include global cross-chain Top-N Choke Point convergence recommendations (default: true)",
+                },
+                "choke_point_top_n": {
+                    "type": "integer",
+                    "description": "Maximum number of Choke Points to return (default: 5, range: 1-50)",
+                },
+            },
+            "required": ["workspace"],
+        },
+    },
+    {
+        "name": "wallfacer_plan_choke_points",
+        "description": (
+            "Compute global cross-chain Top-N Choke Point convergence recommendations and asset "
+            "coverage for a workspace (read-only; supports Assume Breach and Crown Jewel deduction)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace": {"type": "string", "description": "Path to workspace directory"},
+                "assume_breach_node_id": {
+                    "type": "string",
+                    "description": "Optional compromised asset node ID for Assume Breach deduction",
+                },
+                "include_crown_jewels": {
+                    "type": "boolean",
+                    "description": "Include crown-jewel reverse-deduction chains (default: false)",
+                },
+                "include_cves": {
+                    "type": "boolean",
+                    "description": "Include system/component CVE chains (default: false)",
+                },
+                "min_cve_severity": {
+                    "type": "string",
+                    "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"],
+                    "description": "Minimum CVE severity when include_cves=true (default: HIGH)",
+                },
+                "top_n": {
+                    "type": "integer",
+                    "description": "Maximum number of Choke Points to return (default: 5, range: 1-50)",
+                },
+                "include_mitigated": {
+                    "type": "boolean",
+                    "description": "Include already-mitigated chains when ranking Choke Points (default: false)",
+                },
+            },
+            "required": ["workspace"],
+        },
+    },
+    {
+        "name": "wallfacer_get_coverage",
+        "description": (
+            "Return workspace asset coverage summary (covered_assets / total_assets / "
+            "coverage_ratio and per-layer counts). When run_id is provided, also evaluates "
+            "incremental resume against runs/<run_id>/exploration.jsonl to report reusable vs. "
+            "invalidated intents and changed assets."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace": {"type": "string", "description": "Path to workspace directory"},
+                "run_id": {
+                    "type": "string",
+                    "description": "Optional prior run_id to inspect incremental exploration resume status",
+                },
+                "assume_breach_node_id": {
+                    "type": "string",
+                    "description": "Optional Assume Breach node ID when computing live coverage without run_id",
+                },
+                "include_crown_jewels": {
+                    "type": "boolean",
+                    "description": "Include crown-jewel chains when computing live coverage without run_id (default: false)",
+                },
             },
             "required": ["workspace"],
         },
@@ -290,6 +404,8 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                     "type": "string",
                     "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"],
                 },
+                "assume_breach_node_id": {"type": "string"},
+                "include_crown_jewels": {"type": "boolean"},
                 "sandbox": {"type": "string", "enum": ["local_rule", "twin", "live"]},
             },
             "required": ["workspace", "chain_id"],
@@ -311,6 +427,8 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                     "type": "string",
                     "description": "Preferred remediation action_type (default: code_patch)",
                 },
+                "assume_breach_node_id": {"type": "string"},
+                "include_crown_jewels": {"type": "boolean"},
                 "verify": {
                     "type": "boolean",
                     "description": "Run isolated sandbox gate verification before compiling the brief",
@@ -360,6 +478,8 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                     "type": "boolean",
                     "description": "Include PR-ready closure_proof_markdown block in output (default: true)",
                 },
+                "assume_breach_node_id": {"type": "string"},
+                "include_crown_jewels": {"type": "boolean"},
                 "include_cves": {
                     "type": "boolean",
                     "description": "Include system/component CVE chains when locating chain_id (default: false)",
@@ -479,7 +599,11 @@ class WallfacerMcpServer:
     def _serialize_chain_summary(self, chain: Any) -> dict[str, Any]:
         return {
             "chain_id": chain.chain_id,
+            "target_node_id": chain.target_node_id,
+            "anchor_node_id": chain.anchor_node_id,
+            "anchor_mode": chain.anchor_mode.value,
             "status": chain.status.value,
+            "broken_stage": chain.broken_stage.value if chain.broken_stage else None,
             "impact_level": chain.impact_level.value,
             "verification_level": chain.verification_level.value,
             "gates": [
@@ -488,8 +612,10 @@ class WallfacerMcpServer:
                     "stage": g.stage.value,
                     "layer": g.layer.value,
                     "verdict": g.verdict.value,
+                    "applicability": g.applicability.value,
                     "verification_level": g.verification_level.value,
                     "evidence_count": len(g.evidences),
+                    **({"requires_all": list(g.requires_all)} if g.requires_all else {}),
                 }
                 for g in chain.gates
             ],
@@ -502,6 +628,60 @@ class WallfacerMcpServer:
             message = self._redactor.redact_text(str(batch_errors[key]))
             warnings.append(f"{stage}: {key}: {message}")
         return warnings
+
+    @staticmethod
+    def _serialize_choke_point(cp: ChokePointRecommendation) -> dict[str, Any]:
+        return {
+            "node_id": cp.node_id,
+            "node_type": cp.node_type.value,
+            "layer": cp.layer.value,
+            "name": cp.name,
+            "covered_chain_ids": list(cp.covered_chain_ids),
+            "newly_cut_chain_ids": list(cp.newly_cut_chain_ids),
+            "total_active_chains": cp.total_active_chains,
+            "cut_ratio": cp.cut_ratio,
+            "cumulative_cut_ratio": cp.cumulative_cut_ratio,
+            "weighted_cut_risk": cp.weighted_cut_risk,
+            "remediation_cost": cp.remediation_cost,
+            "leverage_score": cp.leverage_score,
+            "recommended_action": cp.recommended_action,
+            "rationale": cp.rationale,
+        }
+
+    @staticmethod
+    def _clamped_top_n(raw: Any, default: int = 5) -> int:
+        if raw is None or isinstance(raw, bool):
+            return default
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            return default
+        return max(1, min(50, value))
+
+    @staticmethod
+    def _asset_coverage_summary(
+        store: SecurityGraph,
+        project_id: str,
+        exploration: Any,
+    ) -> dict[str, Any]:
+        cov = dict(exploration.coverage())
+        nodes_by_layer: dict[str, int] = {}
+        for node in store.list_nodes(project_id=project_id):
+            layer_key = node.layer.value
+            nodes_by_layer[layer_key] = nodes_by_layer.get(layer_key, 0) + 1
+        cov["nodes_by_layer"] = dict(sorted(nodes_by_layer.items()))
+        return cov
+
+    @staticmethod
+    def _list_exploration_runs(workspace_root: str | Path) -> list[str]:
+        runs_base = Path(workspace_root) / "runs"
+        if not runs_base.is_dir():
+            return []
+        found: list[str] = []
+        for entry in sorted(runs_base.iterdir(), key=lambda p: p.name, reverse=True):
+            if entry.is_dir() and (entry / EXPLORATION_FILENAME).is_file():
+                found.append(entry.name)
+        return found
 
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Dispatch an MCP tool invocation and return a structured JSON-safe dict."""
@@ -626,114 +806,13 @@ class WallfacerMcpServer:
             return analyze_workspace_gaps(self._manager, store, ws, chains=chains)
 
         if name == "wallfacer_run_pipeline":
-            ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
-            ws = self._manager.load_workspace(str(ws_dir))
-            store = SecurityGraph()
-            service = WorkspacePipelineService(self._manager)
-            use_llm = bool(arguments.get("use_llm", False))
-            audit_code_flag = bool(arguments.get("audit_code", False))
-            collaborate_flag = bool(arguments.get("collaborate", False))
-            target_node_id = str(arguments.get("target") or "").strip() or None
-            include_cves = bool(arguments.get("include_cves", False))
-            min_cve_severity = str(arguments.get("min_cve_severity") or "HIGH")
-            sandbox_kind_raw = arguments.get("sandbox")
-            sandbox_kind = str(sandbox_kind_raw) if sandbox_kind_raw else None
-            warnings: list[str] = []
-            llm_client = None
-            if use_llm or audit_code_flag:
-                from wallfacer.cli.commands.common import _build_llm_client
+            return self._handle_run_pipeline(arguments)
 
-                llm_client = _build_llm_client(str(ws_dir), llm_pool=ws.llm_pool)
-            service.sync_and_align(ws, store)
-            if use_llm:
-                if llm_client is None:
-                    warnings.append(
-                        "use_llm=true but no LLM client is available; "
-                        "configuration reconnaissance was skipped."
-                    )
-                else:
-                    recon_report, _ = service.recon_config(ws, store, llm_client=llm_client)
-                    warnings.extend(
-                        self._collect_stage_warnings("config_recon", recon_report.batch_errors)
-                    )
-            if audit_code_flag:
-                if llm_client is None:
-                    warnings.append(
-                        "audit_code=true but no LLM client is available; code audit was skipped."
-                    )
-                else:
-                    audit_report, _ = service.audit_code(ws, store, llm_client=llm_client)
-                    warnings.extend(
-                        self._collect_stage_warnings("code_audit", audit_report.batch_errors)
-                    )
-                    if audit_report.llm_skipped:
-                        warnings.append(
-                            "code_audit: LLM stage skipped "
-                            f"({audit_report.skip_reason or 'unknown reason'})."
-                        )
+        if name == "wallfacer_plan_choke_points":
+            return self._handle_plan_choke_points(arguments)
 
-            collaboration_summary: dict[str, Any] | None = None
-            if collaborate_flag or (use_llm and bool(arguments.get("verify", False))):
-                report = service.collaborate(
-                    ws,
-                    store,
-                    target_node_id=target_node_id,
-                    sandbox_kind=sandbox_kind,
-                    llm_client=llm_client if use_llm else None,
-                    include_cves=include_cves,
-                    min_cve_severity=min_cve_severity,
-                )
-                chains = list(report.chains)
-                collaboration_summary = {
-                    "tasks_count": len(report.tasks),
-                    "observations_count": len(report.observations),
-                    "completion_reason": report.completion_reason,
-                    "errors": list(report.errors),
-                    "telemetry": {
-                        "elapsed_ms": report.telemetry.elapsed_ms,
-                        "total_tokens": report.telemetry.total_tokens,
-                        "probes_sent": report.telemetry.probes_sent,
-                        "unexecuted_probes": report.telemetry.unexecuted_probes,
-                        "sandbox_backend": report.telemetry.sandbox_backend,
-                    },
-                }
-            else:
-                chains = service.deduce(
-                    ws,
-                    store,
-                    target_node_id=target_node_id,
-                    include_cves=include_cves,
-                    min_cve_severity=min_cve_severity,
-                )
-            if bool(arguments.get("verify", False)):
-                sandbox = build_workspace_sandbox(
-                    store,
-                    ws,
-                    sandbox_kind=sandbox_kind,
-                )
-                try:
-                    chains, _ = service.verify_chains(
-                        ws,
-                        store,
-                        chains,
-                        sandbox=sandbox,
-                        sandbox_kind=sandbox_kind,
-                        skip_mitigated=False,
-                        skip_sandbox_confirmed=True,
-                    )
-                finally:
-                    if isinstance(sandbox, TwinSandbox):
-                        sandbox.close()
-            result_payload: dict[str, Any] = {
-                "project_id": ws.project_id,
-                "chain_count": len(chains),
-                "chains": [self._serialize_chain_summary(c) for c in chains],
-            }
-            if collaboration_summary is not None:
-                result_payload["collaboration"] = collaboration_summary
-            if warnings:
-                result_payload["warnings"] = warnings
-            return result_payload
+        if name == "wallfacer_get_coverage":
+            return self._handle_get_coverage(arguments)
 
         if name == "wallfacer_verify_gate":
             ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
@@ -751,6 +830,8 @@ class WallfacerMcpServer:
             chains = service.deduce(
                 ws,
                 store,
+                assume_breach_node_id=str(arguments.get("assume_breach_node_id") or "").strip() or None,
+                include_crown_jewels=bool(arguments.get("include_crown_jewels", False)),
                 include_cves=include_cves,
                 min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
             )
@@ -803,6 +884,8 @@ class WallfacerMcpServer:
             chains = service.deduce(
                 ws,
                 store,
+                assume_breach_node_id=str(arguments.get("assume_breach_node_id") or "").strip() or None,
+                include_crown_jewels=bool(arguments.get("include_crown_jewels", False)),
                 include_cves=include_cves,
                 min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
             )
@@ -818,9 +901,10 @@ class WallfacerMcpServer:
                 )
                 try:
                     for gate in target_chain.gates:
-                        if gate.verdict == GateVerdict.UNKNOWN and gate.stage in getattr(
-                            sandbox, "supported_stages", ()
-                        ):
+                        if gate.verdict in (
+                            GateVerdict.UNKNOWN,
+                            GateVerdict.PARTIAL,
+                        ) and gate.stage in getattr(sandbox, "supported_stages", ()):
                             sandbox.verify_gate(target_chain, gate)
                             if gate.verdict != GateVerdict.UNKNOWN:
                                 enforce_verdict_evidence(gate)
@@ -865,6 +949,8 @@ class WallfacerMcpServer:
             chains = service.deduce(
                 ws,
                 store,
+                assume_breach_node_id=str(arguments.get("assume_breach_node_id") or "").strip() or None,
+                include_crown_jewels=bool(arguments.get("include_crown_jewels", False)),
                 include_cves=include_cves,
                 min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
             )
@@ -988,6 +1074,269 @@ class WallfacerMcpServer:
 
         raise KeyError(f"Unknown MCP tool: {name!r}")
 
+    def _handle_run_pipeline(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Run the unified pipeline with optional LLM stages, collaboration, and resume support."""
+        ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
+        ws = self._manager.load_workspace(str(ws_dir))
+        store = SecurityGraph()
+        service = WorkspacePipelineService(self._manager)
+        use_llm = bool(arguments.get("use_llm", False))
+        audit_code_flag = bool(arguments.get("audit_code", False))
+        collaborate_flag = bool(arguments.get("collaborate", False))
+        verify = bool(arguments.get("verify", False))
+        target_node_id = str(arguments.get("target") or "").strip() or None
+        include_cves = bool(arguments.get("include_cves", False))
+        min_cve_severity = str(arguments.get("min_cve_severity") or "HIGH")
+        assume_breach_node_id = str(arguments.get("assume_breach_node_id") or "").strip() or None
+        include_crown_jewels = bool(arguments.get("include_crown_jewels", False))
+        resume_run_id = str(arguments.get("resume_run_id") or "").strip() or None
+        save_run = bool(arguments.get("save_run", False))
+        explicit_run_id = str(arguments.get("run_id") or "").strip() or None
+        include_choke_points = bool(arguments.get("include_choke_points", True))
+        choke_point_top_n = self._clamped_top_n(arguments.get("choke_point_top_n"), default=5)
+        sandbox_kind = arguments.get("sandbox")
+        sandbox_kind_str = str(sandbox_kind) if sandbox_kind else None
+
+        warnings: list[str] = []
+        llm_client = None
+        if use_llm or audit_code_flag:
+            from wallfacer.cli.commands.common import _build_llm_client
+
+            llm_client = _build_llm_client(str(ws_dir), llm_pool=ws.llm_pool)
+
+        service.sync_and_align(ws, store)
+
+        if use_llm:
+            if llm_client is None:
+                warnings.append(
+                    "use_llm=true but no LLM client is available; "
+                    "configuration reconnaissance was skipped."
+                )
+            else:
+                recon_report, _ = service.recon_config(ws, store, llm_client=llm_client)
+                warnings.extend(
+                    self._collect_stage_warnings("config_recon", recon_report.batch_errors)
+                )
+        if audit_code_flag:
+            if llm_client is None:
+                warnings.append(
+                    "audit_code=true but no LLM client is available; code audit was skipped."
+                )
+            else:
+                audit_report, _ = service.audit_code(ws, store, llm_client=llm_client)
+                warnings.extend(
+                    self._collect_stage_warnings("code_audit", audit_report.batch_errors)
+                )
+                if audit_report.llm_skipped:
+                    warnings.append(
+                        "code_audit: LLM stage skipped "
+                        f"({audit_report.skip_reason or 'unknown reason'})."
+                    )
+
+        resume_summary: dict[str, Any] | None = None
+        reusable_gate_keys: set[tuple[str, str]] = set()
+        if resume_run_id is not None:
+            resume = service.resume_exploration(ws, store, run_id=resume_run_id)
+            exploration = resume.graph
+            reusable_gate_keys = set(resume.reusable_gate_keys)
+            resume_summary = resume.summary()
+        else:
+            exploration = service.create_exploration(ws, store)
+
+        collaboration_summary: dict[str, Any] | None = None
+        if collaborate_flag or (use_llm and verify):
+            report = service.collaborate(
+                ws,
+                store,
+                target_node_id=target_node_id,
+                sandbox_kind=sandbox_kind_str,
+                llm_client=llm_client if use_llm else None,
+                include_cves=include_cves,
+                min_cve_severity=min_cve_severity,
+                exploration=exploration,
+                reusable_gate_keys=sorted(reusable_gate_keys),
+            )
+            chains = list(report.chains)
+            collaboration_summary = {
+                "tasks_count": len(report.tasks),
+                "observations_count": len(report.observations),
+                "completion_reason": report.completion_reason,
+                "errors": list(report.errors),
+                "telemetry": {
+                    "elapsed_ms": report.telemetry.elapsed_ms,
+                    "total_tokens": report.telemetry.total_tokens,
+                    "probes_sent": report.telemetry.probes_sent,
+                    "unexecuted_probes": report.telemetry.unexecuted_probes,
+                    "sandbox_backend": report.telemetry.sandbox_backend,
+                },
+            }
+        else:
+            chains = service.deduce(
+                ws,
+                store,
+                target_node_id=target_node_id,
+                assume_breach_node_id=assume_breach_node_id,
+                include_crown_jewels=include_crown_jewels,
+                include_cves=include_cves,
+                min_cve_severity=min_cve_severity,
+            )
+        service.record_chain_lineage(ws, store, exploration, chains)
+
+        skipped_reusable_gates: list[list[str]] = []
+        if verify and collaboration_summary is None:
+            sandbox = build_workspace_sandbox(
+                store,
+                ws,
+                sandbox_kind=sandbox_kind_str,
+            )
+            try:
+                for chain in chains:
+                    reused_any = False
+                    for gate in chain.gates:
+                        gate_key = (chain.chain_id, gate.gate_id)
+                        if gate_key in reusable_gate_keys and resume_run_id is not None:
+                            gate.verdict = GateVerdict.BLOCKED
+                            gate.evidences.append(
+                                Evidence(
+                                    source="exploration_resume",
+                                    location=f"runs/{resume_run_id}/{EXPLORATION_FILENAME}",
+                                    summary=(
+                                        f"Reused verified BLOCKED verdict for gate '{gate.gate_id}' "
+                                        f"from unchanged exploration run '{resume_run_id}'."
+                                    ),
+                                    raw_ref=resume_run_id,
+                                )
+                            )
+                            enforce_verdict_evidence(gate)
+                            reused_any = True
+                            skipped_reusable_gates.append([chain.chain_id, gate.gate_id])
+                            continue
+                        if gate.verdict in (
+                            GateVerdict.UNKNOWN,
+                            GateVerdict.PARTIAL,
+                        ) and gate.stage in getattr(sandbox, "supported_stages", ()):
+                            sandbox.verify_gate(chain, gate)
+                            if gate.verdict != GateVerdict.UNKNOWN:
+                                enforce_verdict_evidence(gate)
+                                service.record_gate_verification_lineage(
+                                    ws, store, exploration, chain, gate
+                                )
+                    if reused_any:
+                        chain.refresh_status()
+            finally:
+                if isinstance(sandbox, TwinSandbox):
+                    sandbox.close()
+
+        persisted_run_id: str | None = None
+        if save_run:
+            persisted_run_id = explicit_run_id or resume_run_id or generate_run_id()
+            service.persist_exploration(ws, exploration, run_id=persisted_run_id)
+
+        payload: dict[str, Any] = {
+            "project_id": ws.project_id,
+            "chain_count": len(chains),
+            "chains": [self._serialize_chain_summary(c) for c in chains],
+            "coverage": self._asset_coverage_summary(store, ws.project_id, exploration),
+        }
+        if assume_breach_node_id is not None:
+            payload["assume_breach_node_id"] = assume_breach_node_id
+        if collaboration_summary is not None:
+            payload["collaboration"] = collaboration_summary
+        if include_choke_points:
+            choke_points = service.planner.plan_choke_points(
+                chains, store=store, top_n=choke_point_top_n
+            )
+            payload["choke_points"] = [self._serialize_choke_point(cp) for cp in choke_points]
+        if resume_summary is not None:
+            resume_summary["skipped_reusable_gates"] = skipped_reusable_gates
+            payload["resume"] = resume_summary
+        if persisted_run_id is not None:
+            payload["run_id"] = persisted_run_id
+        if warnings:
+            payload["warnings"] = warnings
+        return payload
+
+    def _handle_plan_choke_points(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
+        ws = self._manager.load_workspace(str(ws_dir))
+        store = SecurityGraph()
+        service = WorkspacePipelineService(self._manager)
+        service.sync_and_align(ws, store)
+        assume_breach_node_id = str(arguments.get("assume_breach_node_id") or "").strip() or None
+        include_crown_jewels = bool(arguments.get("include_crown_jewels", False))
+        top_n = self._clamped_top_n(arguments.get("top_n"), default=5)
+        include_mitigated = bool(arguments.get("include_mitigated", False))
+
+        exploration = service.create_exploration(ws, store)
+        chains = service.deduce(
+            ws,
+            store,
+            assume_breach_node_id=assume_breach_node_id,
+            include_crown_jewels=include_crown_jewels,
+            include_cves=bool(arguments.get("include_cves", False)),
+            min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
+        )
+        service.record_chain_lineage(ws, store, exploration, chains)
+        choke_points = service.planner.plan_choke_points(
+            chains,
+            store=store,
+            top_n=top_n,
+            include_mitigated=include_mitigated,
+        )
+        active_count = sum(
+            1
+            for c in chains
+            if c.status not in (ChainStatus.CLOSED, ChainStatus.MITIGATED)
+        )
+        cp_result: dict[str, Any] = {
+            "project_id": ws.project_id,
+            "chain_count": len(chains),
+            "active_chain_count": active_count,
+            "choke_points": [self._serialize_choke_point(cp) for cp in choke_points],
+            "coverage": self._asset_coverage_summary(store, ws.project_id, exploration),
+        }
+        if assume_breach_node_id is not None:
+            cp_result["assume_breach_node_id"] = assume_breach_node_id
+        return cp_result
+
+    def _handle_get_coverage(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
+        ws = self._manager.load_workspace(str(ws_dir))
+        store = SecurityGraph()
+        service = WorkspacePipelineService(self._manager)
+        status, _aligned = service.sync_and_align(ws, store)
+        run_id = str(arguments.get("run_id") or "").strip() or None
+        available_runs = self._list_exploration_runs(ws.root_dir)
+
+        if run_id is not None:
+            resume = service.resume_exploration(ws, store, run_id=run_id)
+            return {
+                "project_id": ws.project_id,
+                "run_id": run_id,
+                "coverage": self._asset_coverage_summary(store, ws.project_id, resume.graph),
+                "resume": resume.summary(),
+                "unaligned_node_count": len(status.unaligned_node_ids),
+                "available_exploration_runs": available_runs,
+            }
+
+        assume_breach_node_id = str(arguments.get("assume_breach_node_id") or "").strip() or None
+        include_crown_jewels = bool(arguments.get("include_crown_jewels", False))
+        exploration = service.create_exploration(ws, store)
+        chains = service.deduce(
+            ws,
+            store,
+            assume_breach_node_id=assume_breach_node_id,
+            include_crown_jewels=include_crown_jewels,
+        )
+        service.record_chain_lineage(ws, store, exploration, chains)
+        return {
+            "project_id": ws.project_id,
+            "chain_count": len(chains),
+            "coverage": self._asset_coverage_summary(store, ws.project_id, exploration),
+            "unaligned_node_count": len(status.unaligned_node_ids),
+            "available_exploration_runs": available_runs,
+        }
+
     def handle_message(self, request: dict[str, Any]) -> dict[str, Any] | None:
         """Process one JSON-RPC 2.0 request and return a response dict (or None for notifications)."""
         req_id = request.get("id")
@@ -1044,12 +1393,12 @@ class WallfacerMcpServer:
                 "id": req_id,
                 "error": {"code": -32601, "message": f"Method not found: {method}"},
             }
-        except (PermissionError, ValueError, KeyError, FileNotFoundError) as exc:
+        except (PermissionError, ValueError, KeyError, FileNotFoundError, AgentGuardrailError) as exc:
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
-                    "content": [{"type": "text", "text": f"Error: {exc}"}],
+                    "content": [{"type": "text", "text": f"Error: {self._redactor.redact_text(str(exc))}"}],
                     "isError": True,
                 },
             }
