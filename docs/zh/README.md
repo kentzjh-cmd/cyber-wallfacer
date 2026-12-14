@@ -27,7 +27,7 @@
 Cyber Wallfacer 已在真实上游开源项目、真实 WAF/EDR 靶场与定量回归基准上完成端到端实证：
 
 * **真实云端蓝队试点 — `usememos/memos v0.18.2`（`CVE-2024-29029`）**：在 2c2g 远程 Ubuntu 云主机（公网 HTTPS Nginx + ModSecurity OWASP CRS `3.3.5` 916 → 917 规则、SSH 隧道直连通道、跨网络 `wazuh-agent 4.14.11`）上完成全链路实证：静态提取 **62** 条 Echo 路由（**48** 条带 `JWTMiddleware` 保护），图谱对齐 **208 节点 / 315 边 / 0 未对齐**，实测重放真实 SSRF（`DetectionOnly` 观察模式 `200` 放行 → 部署虚拟补丁 `VP-99001` 后 `403` 阻断），自动登录获取 JWT Cookie 校验正常业务回归（`GET /api/v1/user/me` 返回 `200`，`control_passed=True`），并通过 `wallfacer mcp` 实现零密钥泄露闭环。详见 [真实云环境蓝队试点报告](MEMOS_CLOUD_PILOT_REPORT.md)。
-* **Java / Spring Boot 靶场与 Antigravity（`agy`）端到端实测 — `yangzongzhuan/RuoYi-Vue v3.9.3`**：在腾讯云靶场节点（Nginx + ModSecurity CRS `3.3.8` 796 规则、`wazuh-agent 4.14.11` 与 Neo4j `5.26.2`）上完成 5 层接入（**1001 节点 / 1433 边 / 0 未对齐 / 18 条攻击链**），实测多角色 JWT 差分 IDOR / 鉴权绕过探针（`admin-console` 对比 `operator-console`）、Wazuh EDR 实时时间窗静默确认（`sandbox_confirmed`）、Antigravity（`agy`）stdio MCP 整合、10 项实证流程缺口（G2–G3 与 G5–G10 已修复并实测复验）及内层 Agent playbook 消融优化（`strategist_waf_differential` 耗时降 `23.3%`、`CodeAuditAgent` 128K 预算与上下文裁剪）。详见 [Java 靶场实验报告](JAVA_LAB_REPORT.md) · [Antigravity（`agy`）整合与靶场实测报告](AGY_TENCENT43_E2E_REPORT.md)。
+* **Java / Spring Boot 靶场与 Antigravity（`agy`）端到端实测 — `yangzongzhuan/RuoYi-Vue v3.9.3`**：在腾讯云靶场节点（Nginx + ModSecurity CRS `3.3.8` 796 规则、`wazuh-agent 4.14.11` 与 Neo4j `5.26.2`）上完成 5 层接入（**1001 节点 / 1433 边 / 0 未对齐 / 18 条攻击链**），实测多角色 JWT 差分 IDOR / 鉴权绕过探针（`admin-console` 对比 `operator-console`）、Wazuh EDR 实时时间窗静默确认（`sandbox_confirmed`）、Antigravity（`agy`）stdio MCP 整合、10 项实证流程缺口（G2–G3 与 G5–G10 已修复并实测复验）及内层 Agent playbook 消融优化（`strategist_waf_differential` 耗时降 `23.3%`、`CodeAuditAgent` 128K 预算与上下文裁剪）。详见 [Java 靶场实验报告](JAVA_LAB_REPORT.md) · [Antigravity（`agy`）整合与靶场实测报告](AGY_RANGE_E2E_REPORT.md)。
 * **真实上游项目 — SearXNG（commit `4101794`）**：完整 5 层白盒闭环将 **182 条原始 SAST 告警 → 152 条攻击链 → 20 条可达 Source-to-Sink 路径 → 真实 SSRF 实证确认 → 5 条按成本排序的修复方案**。详见 [SearXNG 真实靶场闭环报告](SEARXNG_LAB_REPORT.md)。
 * **真实 WAF + EDR 靶场 — OWASP Juice Shop（KVM + 雷池 SafeLine CE + Wazuh）**：同一条 SQLi 载荷经雷池 WAF 返回 **HTTP 403**（附真实 `event_id`），直连靶机返回 **HTTP 200** 且注入成立，引擎据此将 `gate-p3-waf` 自动从 `PARTIAL` 升级为 `BLOCKED (sandbox_confirmed)`。拓扑与复现详见 [dev/README.md](dev/README.md)。
 * **定量基准与多语言覆盖**：`wallfacer-core-eval-v1` 20 用例回归套件 **20/20** 全过（[BENCHMARK.md](BENCHMARK.md)），内置零第三方依赖静态提取器，覆盖 **Python**、**TypeScript/Express**、**Go**（`net/http`、Gin、Echo、Chi）与 **Java Spring**（`@RestController`、`@PreAuthorize`）。
@@ -138,7 +138,7 @@ PYTHONPATH=src python3 -m wallfacer.cli serve --workspace examples/orders-benchm
 ln -sfn /path/to/cyber-wallfacer/skills/wallfacer ~/.gemini/config/skills/wallfacer
 ```
 
-* **Claude Code / Cursor / Codex**：将相同的 `mcpServers` 配置写入项目 `.mcp.json`。完整实测结果与当前已发现的 MCP 流程缺口见 [Antigravity（`agy`）整合与靶场实测报告](AGY_TENCENT43_E2E_REPORT.md)。
+* **Claude Code / Cursor / Codex**：将相同的 `mcpServers` 配置写入项目 `.mcp.json`。完整实测结果与当前已发现的 MCP 流程缺口见 [Antigravity（`agy`）整合与靶场实测报告](AGY_RANGE_E2E_REPORT.md)。
 
 ### 自带大模型（BYOK LLM）
 
@@ -261,7 +261,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 * [系统架构设计 (ARCHITECTURE.md)](ARCHITECTURE.md) — 5 层架构、Kill Chain P1→P3 流程图、Neo4j Schema、`agentcore` 护栏与沙箱体系
 * [真实云环境蓝队试点报告 (MEMOS_CLOUD_PILOT_REPORT.md)](MEMOS_CLOUD_PILOT_REPORT.md) — `usememos/memos v0.18.2`（`CVE-2024-29029`）公网 HTTPS ModSecurity WAF + 跨网 Wazuh EDR + 登录态 MCP 闭环实测数据
 * [Java 靶场实验报告 (JAVA_LAB_REPORT.md)](JAVA_LAB_REPORT.md) — Spring Boot（`RuoYi-Vue v3.9.3`）5 层实时靶场验证、修复演练与闭环证明
-* [Antigravity（`agy`）整合与靶场实测报告 (AGY_TENCENT43_E2E_REPORT.md)](AGY_TENCENT43_E2E_REPORT.md) — Antigravity MCP/Skill 整合、腾讯云靶场实测、截图验证与发现的流程缺口
+* [Antigravity（`agy`）整合与靶场实测报告 (AGY_RANGE_E2E_REPORT.md)](AGY_RANGE_E2E_REPORT.md) — Antigravity MCP/Skill 整合、腾讯云靶场实测、截图验证与发现的流程缺口
 * [SearXNG 真实靶场闭环报告 (SEARXNG_LAB_REPORT.md)](SEARXNG_LAB_REPORT.md) — 真实上游项目的完整实测闭环数据
 * [定量评估基准 (BENCHMARK.md)](BENCHMARK.md) — `wallfacer-core-eval-v1` 20 用例回归基准与复现命令
 * [Phase 1 输入契约规范 (INPUT_SPEC.md)](INPUT_SPEC.md) — `wallfacer.yaml` 与 5 层数据源字段及对齐键

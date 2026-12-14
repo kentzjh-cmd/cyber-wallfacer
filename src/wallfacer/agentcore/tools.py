@@ -99,7 +99,12 @@ def build_wallbreaker_tools(
         ),
         InspectWafRulesTool(store, project_id, active_redactor),
         ReplayInSandboxTool(store, project_id, sandbox, verified_sandbox_gates=verified_sandbox_gates),
-        RecordGateVerdictTool(store, project_id, verified_sandbox_gates=verified_sandbox_gates),
+        RecordGateVerdictTool(
+            store,
+            project_id,
+            verified_sandbox_gates=verified_sandbox_gates,
+            redactor=active_redactor,
+        ),
     ]
     if cve_verifier is not None:
         tools.append(VerifyCveRuntimeTool(store, project_id, cve_verifier))

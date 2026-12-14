@@ -441,10 +441,12 @@ class RecordGateVerdictTool:
         store: GraphStore,
         project_id: str,
         verified_sandbox_gates: dict[tuple[str, str], set[GateVerdict]] | None = None,
+        redactor: Redactor | None = None,
     ) -> None:
         self._store = store
         self._project_id = project_id
         self._verified_sandbox_gates = verified_sandbox_gates
+        self._redactor = redactor
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         chain_id = str(args["chain_id"])
@@ -461,12 +463,16 @@ class RecordGateVerdictTool:
                 args.get("evidences"),
                 default_source="agent-observation",
                 default_location=chain_id,
+                redactor=self._redactor,
             )
+            description = str(args["description"])
+            if self._redactor is not None:
+                description = self._redactor.redact_text(description)
             gate = ControlGate(
                 gate_id=str(args["gate_id"]),
                 layer=ControlLayer(args["layer"]),
                 stage=KillChainStage(args["stage"]),
-                description=str(args["description"]),
+                description=description,
                 verdict=GateVerdict(args["verdict"]),
                 verification_level=VerificationLevel(
                     args.get("verification_level", VerificationLevel.STATIC_ANALYSIS.value)

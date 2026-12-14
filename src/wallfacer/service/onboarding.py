@@ -408,6 +408,35 @@ def configure_workspace_source(
     }
 
 
+def _resolve_workspace_probe_profile(
+    ws: WorkspaceConfig,
+    workspace_dir: Path,
+) -> tuple[Path | None, str]:
+    """Resolve ``verification.probe_profile`` strictly inside the workspace root.
+
+    Returns the resolved profile path plus a rejection note. The note is
+    non-empty only when the manifest declares a profile whose resolved path
+    escapes the workspace root, so a hostile manifest can never make the
+    readiness check read an arbitrary file outside the project.
+    """
+    raw = str(ws.verification.probe_profile or "").strip()
+    if not raw:
+        return None, ""
+    workspace_root = Path(ws.root_dir or workspace_dir).resolve()
+    candidate = Path(raw)
+    resolved = (
+        candidate.resolve() if candidate.is_absolute() else (workspace_root / candidate).resolve()
+    )
+    if resolved != workspace_root and workspace_root not in resolved.parents:
+        return None, (
+            "verification.probe_profile points outside the workspace root and was ignored: "
+            f"{raw}"
+        )
+    if not resolved.is_file():
+        return None, ""
+    return resolved, ""
+
+
 def check_workspace_readiness(
     manager: LocalWorkspaceManager,
     workspace_dir: Path,
@@ -513,6 +542,7 @@ def check_workspace_readiness(
     # 5. Optional live auth-profile login verification (strictly redacted)
     auth_checks: list[dict[str, Any]] = []
     auth_failed = False
+    probe_profile_note = ""
     ver_opts = ws.verification.options if isinstance(ws.verification.options, dict) else {}
     raw_profiles = ver_opts.get("auth_profiles")
     raw_auth = ver_opts.get("auth")
@@ -528,10 +558,8 @@ def check_workspace_readiness(
             or ""
         ).strip()
         if not base_url and ws.verification.probe_profile:
-            profile_path = Path(ws.verification.probe_profile)
-            if not profile_path.is_absolute():
-                profile_path = Path(ws.root_dir or workspace_dir) / profile_path
-            if profile_path.is_file():
+            profile_path, probe_profile_note = _resolve_workspace_probe_profile(ws, workspace_dir)
+            if profile_path is not None:
                 try:
                     raw_profile = json.loads(profile_path.read_text(encoding="utf-8"))
                     if isinstance(raw_profile, dict):
@@ -621,6 +649,8 @@ def check_workspace_readiness(
         next_steps.append(
             "Verify target reachability and credentials for failing auth_profiles in '.env.local'."
         )
+    if probe_profile_note:
+        next_steps.append(active_redactor.redact_text(probe_profile_note))
     unconfigured_optional = [
         layer.value
         for layer in _CORE_LAYERS

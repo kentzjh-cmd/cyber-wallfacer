@@ -157,6 +157,7 @@ class _CoordinatorSession:
         initial_chains: Sequence[AttackChain] | None,
         *,
         include_mitigated: bool = False,
+        additional_chains: Sequence[AttackChain] | None = None,
     ) -> tuple[list[AttackChain], list[AttackChain]]:
         self.include_mitigated = include_mitigated
         if initial_chains is not None:
@@ -172,6 +173,8 @@ class _CoordinatorSession:
                 self.coordinator.store,
                 project_id=self.coordinator.project_id,
             )
+        if additional_chains:
+            seeded_chains = [*seeded_chains, *additional_chains]
         for chain in seeded_chains:
             self.blackboard.register_chain(chain)
         self.supported_sandbox_stages = frozenset(
@@ -1074,6 +1077,7 @@ class AsyncCollaborationCoordinator:
         initial_chains: Sequence[AttackChain] | None = None,
         *,
         include_mitigated: bool = False,
+        additional_chains: Sequence[AttackChain] | None = None,
     ) -> CollaborationReport:
         """Synchronous wrapper executing ``run()`` cleanly even inside an active event loop."""
         try:
@@ -1084,6 +1088,7 @@ class AsyncCollaborationCoordinator:
                     anchor_node_id=anchor_node_id,
                     initial_chains=initial_chains,
                     include_mitigated=include_mitigated,
+                    additional_chains=additional_chains,
                 )
             )
 
@@ -1098,6 +1103,7 @@ class AsyncCollaborationCoordinator:
                             anchor_node_id=anchor_node_id,
                             initial_chains=initial_chains,
                             include_mitigated=include_mitigated,
+                            additional_chains=additional_chains,
                         )
                     )
                 )
@@ -1167,6 +1173,7 @@ class AsyncCollaborationCoordinator:
         initial_chains: Sequence[AttackChain] | None = None,
         *,
         include_mitigated: bool = False,
+        additional_chains: Sequence[AttackChain] | None = None,
     ) -> CollaborationReport:
         """Execute explicit-FSM blackboard collaboration loop bounded by ``self.budget``."""
         effective_run_id = current_log_context().get("run_id") or f"run-{uuid.uuid4().hex[:12]}"
@@ -1177,6 +1184,7 @@ class AsyncCollaborationCoordinator:
                     anchor_node_id,
                     initial_chains,
                     include_mitigated=include_mitigated,
+                    additional_chains=additional_chains,
                 )
                 # The seeded chains are the starting point, not a wake-up trigger:
                 # the graph-change counter and coverage baseline start from them.

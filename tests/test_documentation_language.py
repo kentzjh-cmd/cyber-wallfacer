@@ -31,7 +31,7 @@ _ENGLISH_DOCUMENTS = (
     "CONTRIBUTING.md",
     "SECURITY.md",
     "CHANGELOG.md",
-    "docs/AGY_TENCENT43_E2E_REPORT.md",
+    "docs/AGY_RANGE_E2E_REPORT.md",
     "docs/ARCHITECTURE.md",
     "docs/BENCHMARK.md",
     "docs/E2E_LIVE_LLM_VALIDATION.md",

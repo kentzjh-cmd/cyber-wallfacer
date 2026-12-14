@@ -619,7 +619,7 @@ class WorkspacePipelineService:
                 )
                 chains = [*chains, *cj_chains]
 
-            if include_cves and not target_node_id and not assume_breach_node_id:
+            if include_cves:
                 cve_chains = self.engine.deduce_component_cves(
                     store,
                     project_id=ws.project_id,
@@ -657,6 +657,8 @@ class WorkspacePipelineService:
         budget: CollaborationBudget | None = None,
         auto_close: bool = False,
         include_mitigated: bool = False,
+        include_cves: bool = False,
+        min_cve_severity: str = "HIGH",
         on_progress: Callable[[dict[str, Any]], None] | None = None,
         exploration: ExplorationGraph | None = None,
         reusable_gate_keys: Sequence[tuple[str, str]] = (),
@@ -667,6 +669,18 @@ class WorkspacePipelineService:
             active_sandbox = sandbox or build_workspace_sandbox(
                 store, ws, sandbox_kind=sandbox_kind
             )
+            additional_chains: list[AttackChain] = []
+            if include_cves:
+                additional_chains = list(
+                    self.engine.deduce_component_cves(
+                        store,
+                        project_id=ws.project_id,
+                        code_roots=resolve_workspace_code_roots(ws),
+                        min_severity=min_cve_severity,
+                    )
+                )
+                for chain in additional_chains:
+                    store.save_chain(chain)
             coordinator = AsyncCollaborationCoordinator(
                 store=store,
                 project_id=ws.project_id,
@@ -686,6 +700,7 @@ class WorkspacePipelineService:
                 anchor_node_id=target_node_id,
                 initial_chains=initial_chains,
                 include_mitigated=include_mitigated,
+                additional_chains=additional_chains or None,
             )
             _logger.info(
                 "Collaboration pipeline finished",

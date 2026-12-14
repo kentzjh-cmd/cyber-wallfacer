@@ -495,6 +495,14 @@ class WallfacerMcpServer:
             ],
         }
 
+    def _collect_stage_warnings(self, stage: str, batch_errors: dict[str, str]) -> list[str]:
+        """Convert per-batch agent errors into redacted, caller-visible warnings."""
+        warnings: list[str] = []
+        for key in sorted(batch_errors):
+            message = self._redactor.redact_text(str(batch_errors[key]))
+            warnings.append(f"{stage}: {key}: {message}")
+        return warnings
+
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Dispatch an MCP tool invocation and return a structured JSON-safe dict."""
         if name == "wallfacer_workspace_status":
@@ -626,18 +634,43 @@ class WallfacerMcpServer:
             audit_code_flag = bool(arguments.get("audit_code", False))
             collaborate_flag = bool(arguments.get("collaborate", False))
             target_node_id = str(arguments.get("target") or "").strip() or None
+            include_cves = bool(arguments.get("include_cves", False))
+            min_cve_severity = str(arguments.get("min_cve_severity") or "HIGH")
             sandbox_kind_raw = arguments.get("sandbox")
             sandbox_kind = str(sandbox_kind_raw) if sandbox_kind_raw else None
+            warnings: list[str] = []
             llm_client = None
             if use_llm or audit_code_flag:
                 from wallfacer.cli.commands.common import _build_llm_client
 
                 llm_client = _build_llm_client(str(ws_dir), llm_pool=ws.llm_pool)
             service.sync_and_align(ws, store)
-            if use_llm and llm_client is not None:
-                service.recon_config(ws, store, llm_client=llm_client)
-            if audit_code_flag and llm_client is not None:
-                service.audit_code(ws, store, llm_client=llm_client)
+            if use_llm:
+                if llm_client is None:
+                    warnings.append(
+                        "use_llm=true but no LLM client is available; "
+                        "configuration reconnaissance was skipped."
+                    )
+                else:
+                    recon_report, _ = service.recon_config(ws, store, llm_client=llm_client)
+                    warnings.extend(
+                        self._collect_stage_warnings("config_recon", recon_report.batch_errors)
+                    )
+            if audit_code_flag:
+                if llm_client is None:
+                    warnings.append(
+                        "audit_code=true but no LLM client is available; code audit was skipped."
+                    )
+                else:
+                    audit_report, _ = service.audit_code(ws, store, llm_client=llm_client)
+                    warnings.extend(
+                        self._collect_stage_warnings("code_audit", audit_report.batch_errors)
+                    )
+                    if audit_report.llm_skipped:
+                        warnings.append(
+                            "code_audit: LLM stage skipped "
+                            f"({audit_report.skip_reason or 'unknown reason'})."
+                        )
 
             collaboration_summary: dict[str, Any] | None = None
             if collaborate_flag or (use_llm and bool(arguments.get("verify", False))):
@@ -647,6 +680,8 @@ class WallfacerMcpServer:
                     target_node_id=target_node_id,
                     sandbox_kind=sandbox_kind,
                     llm_client=llm_client if use_llm else None,
+                    include_cves=include_cves,
+                    min_cve_severity=min_cve_severity,
                 )
                 chains = list(report.chains)
                 collaboration_summary = {
@@ -667,8 +702,8 @@ class WallfacerMcpServer:
                     ws,
                     store,
                     target_node_id=target_node_id,
-                    include_cves=bool(arguments.get("include_cves", False)),
-                    min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
+                    include_cves=include_cves,
+                    min_cve_severity=min_cve_severity,
                 )
             if bool(arguments.get("verify", False)):
                 sandbox = build_workspace_sandbox(
@@ -696,6 +731,8 @@ class WallfacerMcpServer:
             }
             if collaboration_summary is not None:
                 result_payload["collaboration"] = collaboration_summary
+            if warnings:
+                result_payload["warnings"] = warnings
             return result_payload
 
         if name == "wallfacer_verify_gate":
