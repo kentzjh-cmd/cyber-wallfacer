@@ -132,26 +132,33 @@ def _package_import_patterns(package_name: str) -> list[re.Pattern[str]]:
 def check_package_code_reachability(
     package_name: str,
     code_roots: Sequence[str | Path],
-) -> tuple[bool, tuple[Evidence, ...]]:
-    """Scan local source files to verify whether ``package_name`` is actually imported in code."""
+) -> tuple[bool | None, tuple[Evidence, ...]]:
+    """Scan local source files to verify whether ``package_name`` is actually imported in code.
+
+    Returns ``(True, evidences)`` when an import/reference is found, ``(False, ())`` when all
+    files were scanned with no match, and ``(None, ())`` when scanning stopped at
+    ``_MAX_SCAN_FILES`` without finding a match (inconclusive / truncated).
+    """
     patterns = _package_import_patterns(package_name)
     if not patterns or not code_roots:
         return False, ()
 
     evidences: list[Evidence] = []
     scanned = 0
+    truncated = False
     for raw_root in code_roots:
         root = Path(raw_root)
         if not root.exists():
             continue
         files = [root] if root.is_file() else sorted(root.rglob("*"))
         for fpath in files:
-            if scanned >= _MAX_SCAN_FILES:
-                break
             if not fpath.is_file() or fpath.suffix.lower() not in _SOURCE_EXTS:
                 continue
             if any(part in _SKIP_DIRS for part in fpath.parts):
                 continue
+            if scanned >= _MAX_SCAN_FILES:
+                truncated = True
+                break
             try:
                 if fpath.stat().st_size > _MAX_FILE_BYTES:
                     continue
@@ -179,6 +186,10 @@ def check_package_code_reachability(
                     )
                 )
                 return True, tuple(evidences)
+        if truncated:
+            break
+    if truncated:
+        return None, ()
     return False, ()
 
 
@@ -322,11 +333,11 @@ def assess_cve_node(
     reachability_status = "unverified"
     if category == "dependency" and pkg and code_roots:
         imported, code_evs = check_package_code_reachability(pkg, code_roots)
-        if imported:
+        if imported is True:
             reachability_status = "reachable_in_code"
             preconditions.append("package_imported_in_source")
             evidences.extend(code_evs)
-        else:
+        elif imported is False:
             reachability_status = "unused_in_code"
             mitigations.append("package_not_imported_in_source")
             evidences.append(
@@ -336,6 +347,18 @@ def assess_cve_node(
                     summary=(
                         f"Package '{pkg}' ({cve_id}) was not found imported in scanned workspace "
                         "source files; downgraded as unused dependency."
+                    ),
+                )
+            )
+        else:
+            reachability_status = "unverified"
+            evidences.append(
+                Evidence(
+                    source="cve-code-reachability",
+                    location=cve_node.node_id,
+                    summary=(
+                        f"Source scan for package '{pkg}' ({cve_id}) reached the "
+                        f"{_MAX_SCAN_FILES}-file limit without a match; reachability unverified."
                     ),
                 )
             )
@@ -531,7 +554,14 @@ def deduce_cve_chains(
 
         # P2: Persistence & privilege-escalation barrier (readOnlyRootFilesystem / non-privileged / hardened baseline)
         is_privileged = bool(workload.attributes.get("privileged")) if workload is not None else False
-        read_only_fs = bool(workload.attributes.get("read_only_root_fs")) if workload is not None else False
+        read_only_fs = (
+            bool(
+                workload.attributes.get("readonly_rootfs")
+                or workload.attributes.get("read_only_root_fs")
+            )
+            if workload is not None
+            else False
+        )
         persistence_blocked = (
             not is_privileged
             and read_only_fs
@@ -593,35 +623,30 @@ def deduce_cve_chains(
         enforce_verdict_evidence(gate_precond)
         gates.append(gate_precond)
 
-        chain_status = (
-            ChainStatus.EXPLOITABLE
-            if gate_precond.verdict == GateVerdict.BYPASSED
-            else ChainStatus.NEEDS_SANDBOX_CHECK
-        )
-        chains.append(
-            AttackChain(
-                chain_id=f"{project_id}:{cve_node.node_id}:cve",
-                project_id=project_id,
-                target_node_id=cve_node.node_id,
-                anchor_node_id=cve_node.node_id,
-                path_node_ids=path_ids,
-                blast_radius_node_ids=sorted(n.node_id for n in blast_nodes),
-                impact_level=impact,
-                crown_jewel_ids=crown_jewels,
-                status=chain_status,
-                verification_level=VerificationLevel.STATIC_ANALYSIS,
-                exploit_hypothesis=ExploitHypothesis(
-                    vuln_type=f"CVE:{assessment.cve_id}",
-                    vector=(
-                        f"Reachable {assessment.category} package '{assessment.package_name}' "
-                        f"({assessment.installed_version or 'unknown'}) on '{assessment.workload_node_id}'"
-                    ),
-                    entry_point=path_ids[0],
-                    expected_indicator=assessment.cve_id,
+        chain = AttackChain(
+            chain_id=f"{project_id}:{cve_node.node_id}:cve",
+            project_id=project_id,
+            target_node_id=cve_node.node_id,
+            anchor_node_id=cve_node.node_id,
+            path_node_ids=path_ids,
+            blast_radius_node_ids=sorted(n.node_id for n in blast_nodes),
+            impact_level=impact,
+            crown_jewel_ids=crown_jewels,
+            status=ChainStatus.NEEDS_SANDBOX_CHECK,
+            verification_level=VerificationLevel.STATIC_ANALYSIS,
+            exploit_hypothesis=ExploitHypothesis(
+                vuln_type=f"CVE:{assessment.cve_id}",
+                vector=(
+                    f"Reachable {assessment.category} package '{assessment.package_name}' "
+                    f"({assessment.installed_version or 'unknown'}) on '{assessment.workload_node_id}'"
                 ),
-                gates=gates,
-            )
+                entry_point=path_ids[0],
+                expected_indicator=assessment.cve_id,
+            ),
+            gates=gates,
         )
+        chain.refresh_status()
+        chains.append(chain)
 
     return chains
 

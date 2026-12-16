@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import threading
+import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -103,6 +104,23 @@ class HttpReceipt:
         )
 
 
+def _redact_url_credentials(url: str, redactor: Redactor) -> str:
+    """Strip URL userinfo and redact query/path tokens before persisting."""
+    text = str(url)
+    try:
+        parsed = urllib.parse.urlsplit(text)
+    except ValueError:
+        return redactor.redact_text(text)
+    netloc = parsed.netloc
+    if "@" in netloc:
+        _, hostport = netloc.rsplit("@", 1)
+        netloc = f"[REDACTED_SECRET]@{hostport}"
+    rebuilt = urllib.parse.urlunsplit(
+        (parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment)
+    )
+    return redactor.redact_text(rebuilt)
+
+
 def build_http_receipt(
     *,
     method: str,
@@ -119,7 +137,7 @@ def build_http_receipt(
 ) -> HttpReceipt:
     """Create a redacted, content-addressed :class:`HttpReceipt`."""
     active_redactor = redactor or RegexRedactor()
-    safe_url = active_redactor.redact_text(str(url))
+    safe_url = _redact_url_credentials(str(url), active_redactor)
     safe_req_headers = _redact_headers(request_headers or {}, active_redactor)
     safe_req_body = active_redactor.redact_text(str(request_body or ""))[:_MAX_SNIPPET_CHARS]
     safe_resp_headers = _redact_headers(response_headers or {}, active_redactor)

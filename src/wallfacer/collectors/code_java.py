@@ -86,9 +86,10 @@ _NAMED_ATTR_RE = re.compile(r"(?:value|name)\s*=\s*\"([^\"]+)\"")
 
 # SecurityFilterChain / HttpSecurity matcher rules
 _SEC_MATCHER_RE = re.compile(
-    r"\.(?:requestMatchers|antMatchers|mvcMatchers)\s*\((?P<patterns>[^)]*)\)"
+    r"\.(?:(?P<kind>requestMatchers|antMatchers|mvcMatchers)\s*\((?P<patterns>[^)]*)\)|(?P<any_kind>anyRequest)\s*\(\s*\))"
     r"\s*\.\s*(?P<action>permitAll|authenticated|hasRole|hasAnyRole|hasAuthority|hasAnyAuthority)\s*\(",
 )
+_HTTP_METHOD_RE = re.compile(r"\bHttpMethod\.(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\b")
 
 _MEMBER_CALL_RE = re.compile(r"(?P<obj>[A-Za-z_]\w*)\s*\.\s*(?P<method>[A-Za-z_]\w*)\s*\(")
 _DIRECT_CALL_RE = re.compile(r"(?<![.\w])(?P<method>[A-Za-z_]\w*)\s*\(")
@@ -230,6 +231,7 @@ class SecurityMatcherRule:
     action: str
     file: str
     line: int
+    http_method: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -427,14 +429,33 @@ def _collect_preceding_annotations(lines: list[str], decl_idx: int) -> str:
 
 def extract_security_matcher_rules(text: str, file_path: str) -> list[SecurityMatcherRule]:
     """Extract Spring Security ``SecurityFilterChain`` / ``HttpSecurity`` matcher rules."""
-    if "requestMatchers" not in text and "antMatchers" not in text and "mvcMatchers" not in text:
+    if (
+        "requestMatchers" not in text
+        and "antMatchers" not in text
+        and "mvcMatchers" not in text
+        and "anyRequest" not in text
+    ):
         return []
     rules: list[SecurityMatcherRule] = []
     for match in _SEC_MATCHER_RE.finditer(text):
-        patterns_raw = match.group("patterns")
         action = match.group("action")
         line_no = text.count("\n", 0, match.start()) + 1
         auth_required = action != "permitAll"
+        if match.group("any_kind"):
+            rules.append(
+                SecurityMatcherRule(
+                    pattern="/**",
+                    auth_required=auth_required,
+                    action=action,
+                    file=file_path,
+                    line=line_no,
+                    http_method=None,
+                )
+            )
+            continue
+        patterns_raw = match.group("patterns") or ""
+        method_match = _HTTP_METHOD_RE.search(patterns_raw)
+        http_method = method_match.group(1) if method_match else None
         for pattern in _QUOTED_STR_RE.findall(patterns_raw):
             rules.append(
                 SecurityMatcherRule(
@@ -443,6 +464,7 @@ def extract_security_matcher_rules(text: str, file_path: str) -> list[SecurityMa
                     action=action,
                     file=file_path,
                     line=line_no,
+                    http_method=http_method,
                 )
             )
     return rules
@@ -462,20 +484,25 @@ def _ant_segment_regex(segment: str) -> re.Pattern[str]:
     return re.compile("".join(parts))
 
 
-def _ant_split_path(value: str) -> list[str]:
+def _ant_split_path(value: str) -> tuple[str, ...]:
     """Split an Ant path into non-empty segments (empty tokens are ignored)."""
-    return [segment for segment in value.split("/") if segment]
+    return tuple(segment for segment in value.split("/") if segment)
 
 
-def _ant_match_segments(pattern_segments: list[str], path_segments: list[str]) -> bool:
+@functools.lru_cache(maxsize=4096)
+def _ant_match_segments(pattern_segments: tuple[str, ...], path_segments: tuple[str, ...]) -> bool:
     """Match Ant pattern segments against path segments (``**`` spans segments)."""
     if not pattern_segments:
         return not path_segments
     head = pattern_segments[0]
     if head == "**":
+        # Collapse consecutive ``**`` segments to prevent redundant branching.
+        rest_pattern = pattern_segments[1:]
+        while rest_pattern and rest_pattern[0] == "**":
+            rest_pattern = rest_pattern[1:]
         # ``**`` matches zero or more whole path segments.
         for consumed in range(len(path_segments) + 1):
-            if _ant_match_segments(pattern_segments[1:], path_segments[consumed:]):
+            if _ant_match_segments(rest_pattern, path_segments[consumed:]):
                 return True
         return False
     if not path_segments:
@@ -640,22 +667,28 @@ def _extract_spring_route_records(
                 for prefix in class_prefixes:
                     for sub_path in sub_paths:
                         full_path = join_route_paths(prefix, sub_path)
-                        route_auth = list(combined_auth)
-                        auth_ev_loc = f"{file_path}:{j + 1}"
-
-                        # Apply SecurityFilterChain rules when method/class annotations do not already guard
-                        for rule in security_rules:
-                            if _ant_pattern_matches(rule.pattern, full_path):
-                                if rule.auth_required:
-                                    label = f"SecurityFilterChain:{rule.action}({rule.pattern})"
-                                    if label not in route_auth:
-                                        route_auth.append(label)
-                                    if not combined_auth:
-                                        auth_ev_loc = f"{rule.file}:{rule.line}"
-                                break
-
                         params = _extract_java_params(sig, full_path)
                         for http_method in http_methods:
+                            route_auth = list(combined_auth)
+                            auth_ev_loc = f"{file_path}:{j + 1}"
+
+                            # Apply SecurityFilterChain rules per HTTP method when matching
+                            for rule in security_rules:
+                                if (
+                                    rule.http_method is not None
+                                    and http_method != "ANY"
+                                    and rule.http_method != http_method
+                                ):
+                                    continue
+                                if _ant_pattern_matches(rule.pattern, full_path):
+                                    if rule.auth_required:
+                                        label = f"SecurityFilterChain:{rule.action}({rule.pattern})"
+                                        if label not in route_auth:
+                                            route_auth.append(label)
+                                        if not combined_auth:
+                                            auth_ev_loc = f"{rule.file}:{rule.line}"
+                                    break
+
                             records.append(
                                 _JavaRouteRecord(
                                     route=ExtractedRoute(

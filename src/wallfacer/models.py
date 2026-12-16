@@ -776,6 +776,10 @@ class AttackChain:
     def __post_init__(self) -> None:
         if self.anchor_node_id is None:
             self.anchor_node_id = self.target_node_id
+        if self.status == ChainStatus.CLOSED and not self.closure_evidences:
+            raise ValueError(
+                "AttackChain with status CLOSED requires at least one closure Evidence artifact."
+            )
 
     @property
     def is_blocked(self) -> bool:
@@ -813,12 +817,32 @@ class AttackChain:
             self.status = ChainStatus.NEEDS_SANDBOX_CHECK
         return self.status
 
-    def mark_closed(self, evidences: list[Evidence]) -> ChainStatus:
+    def mark_closed(
+        self,
+        evidences: list[Evidence],
+        *,
+        verification_level: VerificationLevel | None = None,
+        sandbox_tier: SandboxTier | None = None,
+    ) -> ChainStatus:
         """Transition chain to CLOSED only when verifiable closure evidence is provided."""
         if not evidences:
             raise ValueError("Closing an attack chain requires at least one Evidence artifact.")
+        for ev in evidences:
+            if not (ev.source.strip() and ev.location.strip() and ev.summary.strip()):
+                raise ValueError(
+                    "Closure Evidence artifacts must have non-empty source, location, and summary."
+                )
         self.closure_evidences.extend(evidences)
-        self.verification_level = VerificationLevel.SANDBOX_CONFIRMED
+        if verification_level is not None:
+            self.verification_level = verification_level
+        elif sandbox_tier is not None:
+            self.verification_level = (
+                VerificationLevel.SANDBOX_CONFIRMED
+                if sandbox_tier.confirms_empirically
+                else VerificationLevel.STATIC_ANALYSIS
+            )
+        else:
+            self.verification_level = VerificationLevel.SANDBOX_CONFIRMED
         self.status = ChainStatus.CLOSED
         return self.status
 

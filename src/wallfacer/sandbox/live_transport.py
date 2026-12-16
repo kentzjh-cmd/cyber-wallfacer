@@ -8,6 +8,7 @@ raising, so a probe verdict is never confused with a network failure.
 
 from __future__ import annotations
 
+import contextlib
 import ssl
 import urllib.error
 import urllib.parse
@@ -116,7 +117,8 @@ def perform_request(
                 headers={k.lower(): v for k, v in (exc.headers or {}).items()},
             )
         finally:
-            exc.close()
+            with contextlib.suppress(Exception):
+                exc.close()
     except (urllib.error.URLError, OSError, ValueError) as exc:
         return ProbeResponse(url=url, status=0, body="", error=str(exc))
 

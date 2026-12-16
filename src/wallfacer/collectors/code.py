@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from collections import deque
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -39,15 +40,26 @@ from wallfacer.vulns import (
 )
 
 _ROUTE_METHODS = frozenset({"get", "post", "put", "delete", "patch", "route", "options", "head"})
-_AUTH_HINT_TOKENS = (
-    "auth",
-    "login_required",
-    "jwt",
-    "permission",
-    "rbac",
-    "current_user",
-    "verify_token",
+_AUTH_HINT_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:auth(?!or\b|ored\b|oring\b|orship\b)|oauth|login_required|jwt|permission|rbac|current_user|verify_token)",
+    re.IGNORECASE,
 )
+_OPTIONAL_AUTH_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:optional|anonymous|anon|public|no_auth|unauth|allow_any|skip_auth|bypass_auth)",
+    re.IGNORECASE,
+)
+
+
+def _is_python_auth_hint(raw_name: str) -> bool:
+    """Return True when ``raw_name`` looks like a mandatory auth guard (not optional/author)."""
+    cleaned = raw_name.strip()
+    if not cleaned:
+        return False
+    # Split camelCase so `OptionalCurrentUser` -> `Optional Current User`
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", cleaned)
+    if _OPTIONAL_AUTH_RE.search(spaced):
+        return False
+    return bool(_AUTH_HINT_RE.search(spaced))
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,13 +155,13 @@ def _extract_route_from_decorator(dec: ast.AST) -> tuple[str, str] | None:
 
 
 def _extract_auth_from_expr(expr: ast.AST) -> str | None:
-    name = _decorator_name(expr).lower()
-    if "depends" in name and isinstance(expr, ast.Call) and expr.args:
-        dep_name = _decorator_name(expr.args[0]).lower()
-        if any(tok in dep_name for tok in _AUTH_HINT_TOKENS):
-            return _decorator_name(expr.args[0])
-    elif any(tok in name for tok in _AUTH_HINT_TOKENS):
-        return _decorator_name(expr)
+    name = _decorator_name(expr)
+    if "depends" in name.lower() and isinstance(expr, ast.Call) and expr.args:
+        dep_name = _decorator_name(expr.args[0])
+        if _is_python_auth_hint(dep_name):
+            return dep_name
+    elif _is_python_auth_hint(name):
+        return name
     return None
 
 
@@ -181,9 +193,9 @@ def _extract_router_auth_guards(tree: ast.Module) -> dict[str, str]:
 
 def _has_auth_guard(func: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
     for dec in func.decorator_list:
-        name = _decorator_name(dec).lower()
-        if any(tok in name for tok in _AUTH_HINT_TOKENS):
-            return _decorator_name(dec)
+        name = _decorator_name(dec)
+        if _is_python_auth_hint(name):
+            return name
         if isinstance(dec, ast.Call):
             for kw in dec.keywords:
                 if kw.arg != "dependencies":

@@ -32,6 +32,7 @@ from wallfacer.models import (
     SecurityNode,
     VerificationLevel,
 )
+from wallfacer.vulns import normalize_vuln_type
 
 
 def evaluate_p3_gates(
@@ -79,22 +80,40 @@ def evaluate_p3_gates(
             enforced_auth = True
             break
 
+    auth_bypass_or_idor = (
+        normalize_vuln_type(vuln_type) in ("IDOR", "AUTH_BYPASS")
+        or primitive == PrimitiveType.IDENTITY_ABUSE
+    )
+    if enforced_auth and auth_bypass_or_idor:
+        auth_verdict = GateVerdict.PARTIAL
+        auth_desc = (
+            f"Endpoint {entry_path} enforces generic authentication middleware, but "
+            f"{vuln_type} requires object-level authorization / auth-bypass verification"
+        )
+        auth_summary = (
+            f"GUARDED_BY_AUTH enforced (authn only; insufficient to prove {vuln_type} mitigation)"
+        )
+    elif enforced_auth:
+        auth_verdict = GateVerdict.BLOCKED
+        auth_desc = "Endpoint enforces authentication middleware"
+        auth_summary = "GUARDED_BY_AUTH enforced"
+    else:
+        auth_verdict = GateVerdict.BYPASSED
+        auth_desc = f"Endpoint {entry_path} lacks authentication middleware"
+        auth_summary = "No auth middleware found on route"
+
     auth_gate = ControlGate(
         gate_id="gate-p3-auth",
         layer=ControlLayer.CODE,
         stage=KillChainStage.INITIAL_ACCESS,
         node_id=endpoint.node_id,
-        description=(
-            "Endpoint enforces authentication middleware"
-            if enforced_auth
-            else f"Endpoint {entry_path} lacks authentication middleware"
-        ),
-        verdict=GateVerdict.BLOCKED if enforced_auth else GateVerdict.BYPASSED,
+        description=auth_desc,
+        verdict=auth_verdict,
         evidences=[
             Evidence(
                 source="code-ast",
                 location=f"{endpoint.attributes.get('file', endpoint.node_id)}:{endpoint.attributes.get('line', 1)}",
-                summary="GUARDED_BY_AUTH enforced" if enforced_auth else "No auth middleware found on route",
+                summary=auth_summary,
             )
         ],
     )

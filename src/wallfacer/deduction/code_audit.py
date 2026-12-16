@@ -404,7 +404,7 @@ class CodeAuditAgent:
                     run_res = harness.run(system_prompt, user_prompt)
                     agent_runs[batch_key] = run_res
                     self._record_batch_exploration(exploration, batch_key, run_res)
-                except AgentGuardrailError as exc:
+                except Exception as exc:
                     batch_errors[batch_key] = redactor.redact_text(str(exc))
 
         final_nodes = store.list_nodes(project_id=project_id)

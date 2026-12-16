@@ -694,7 +694,7 @@ class Batch3SandboxClosureAgentTests(unittest.TestCase):
                 )
 
         proof = planner.close_chain(chain, waf_opts[0], _NoReplaySandbox())  # type: ignore[arg-type]
-        self.assertTrue(proof.closed)
+        self.assertFalse(proof.closed)
         self.assertNotEqual(chain.status, ChainStatus.CLOSED)
 
         self.assertEqual(

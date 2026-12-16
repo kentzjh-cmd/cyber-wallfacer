@@ -456,6 +456,17 @@ class WorkbenchState:
             self._try_init_sandbox(ws)
             return ws
 
+    def shutdown(self) -> None:
+        """Close all managed sandboxes (e.g. TwinSandbox servers) and background executor."""
+        with self._lock:
+            sandboxes = list(self.sandboxes.values())
+            self.sandboxes.clear()
+        for sb in sandboxes:
+            close_fn = getattr(sb, "close", None)
+            if callable(close_fn):
+                close_fn()
+        self._executor.shutdown(wait=False)
+
     def _require_ws(self, project_id: str) -> WorkspaceConfig:
         ws = self.workspaces.get(project_id)
         if ws is None:
@@ -522,6 +533,9 @@ class WorkbenchState:
                     raise ValueError("'options.repo_paths' must be a list of paths.")
                 for rp in repo_items:
                     _confine_under_root(rp, ws_root)
+            raw_ca_bundle = str(options.get("ca_bundle") or "").strip()
+            if raw_ca_bundle:
+                _confine_under_root(raw_ca_bundle, ws_root)
 
             src = DataSourceConfig(
                 source_id=source_id,
@@ -870,7 +884,7 @@ class WorkbenchState:
             ws = self._require_ws(project_id)
         with self._runs_lock:
             mem_parts = [
-                f"{rid}:{job.get('status')}:{len(job.get('progress') or {})}"
+                f"{rid}:{job.get('status')}:{json.dumps(job.get('progress') or {}, sort_keys=True, default=str)}"
                 for rid, job in sorted(self._runs.items())
                 if job.get("project_id") == project_id
             ]
@@ -1544,10 +1558,18 @@ def create_workbench_server(
                 self._send_json(400, {"error": str(exc)})
 
     bind_host = cfg.host.strip("[]")
-    server_cls: type[ThreadingHTTPServer] = (
+    base_cls: type[ThreadingHTTPServer] = (
         _IPv6ThreadingHTTPServer if ":" in bind_host else ThreadingHTTPServer
     )
-    server = server_cls((bind_host, cfg.port), _Handler)
+
+    class _ManagedWorkbenchServer(base_cls):  # type: ignore[valid-type,misc]
+        def server_close(self) -> None:
+            try:
+                state.shutdown()
+            finally:
+                super().server_close()
+
+    server = _ManagedWorkbenchServer((bind_host, cfg.port), _Handler)
     _logger.info(
         "Workbench server bound",
         extra={

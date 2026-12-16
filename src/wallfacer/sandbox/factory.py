@@ -206,11 +206,15 @@ def build_workspace_sandbox(
 
     if kind == "live":
         options = getattr(verification, "options", None) or {}
-        allow_remote = bool(options.get("allow_remote", False))
+        allow_remote = _coerce_bool(options.get("allow_remote"), default=False)
         eff_allow_synthesis = (
             bool(allow_synthesis)
             if allow_synthesis is not None
-            else (bool(options["allow_synthesis"]) if "allow_synthesis" in options else None)
+            else (
+                _coerce_bool(options["allow_synthesis"], default=True)
+                if "allow_synthesis" in options
+                else None
+            )
         )
         max_synthesized_probes = (
             int(options["max_synthesized_probes"])
@@ -295,7 +299,7 @@ def build_workspace_sandbox(
         eff_allow_synthesis = (
             bool(allow_synthesis)
             if allow_synthesis is not None
-            else bool(options.get("allow_synthesis", True))
+            else _coerce_bool(options.get("allow_synthesis"), default=True)
         )
         max_synthesized_probes = (
             int(options["max_synthesized_probes"])
@@ -386,7 +390,9 @@ def build_cve_runtime_verifier(
     edr_observer = _build_edr_observer(
         workspace,
         options,
-        allow_remote=bool(allow_remote_edr or options.get("allow_remote", False)),
+        allow_remote=bool(
+            allow_remote_edr or _coerce_bool(options.get("allow_remote"), default=False)
+        ),
     )
     return CveRuntimeVerifier(
         runner,

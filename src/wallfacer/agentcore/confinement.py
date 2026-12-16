@@ -147,9 +147,39 @@ class CodeAuditSessionState:
         return entry
 
 
+_SECRET_FILE_SUFFIXES: frozenset[str] = frozenset(
+    {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"}
+)
+_SECRET_FILE_NAMES: frozenset[str] = frozenset(
+    {
+        ".env",
+        ".envrc",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        ".htpasswd",
+        "id_rsa",
+        "id_ed25519",
+        "id_ecdsa",
+        "id_dsa",
+    }
+)
+
+
 def _is_secret_env_file(path: Path) -> bool:
-    name = path.name
-    return name == ".env" or (name.startswith(".env.") and not name.endswith(".example"))
+    name_lower = path.name.lower()
+    if name_lower in _SECRET_FILE_NAMES:
+        return True
+    if name_lower.startswith(".env.") and not any(
+        name_lower.endswith(suffix) for suffix in (".example", ".sample", ".template")
+    ):
+        return True
+    if path.suffix.lower() in _SECRET_FILE_SUFFIXES:
+        return True
+    parts_lower = tuple(part.lower() for part in path.parts)
+    if len(parts_lower) >= 2 and parts_lower[-2] == ".aws" and parts_lower[-1] == "credentials":
+        return True
+    return False
 
 
 def normalize_roots(

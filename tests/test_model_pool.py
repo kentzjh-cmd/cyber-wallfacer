@@ -1298,7 +1298,16 @@ class ModelPoolWorkspaceLoadTests(unittest.TestCase):
                 )
             ],
         )
-        manager.save_workspace(workspace)
+        with self.assertRaises(ValueError) as save_ctx:
+            manager.save_workspace(workspace)
+        self.assertIn("llm.providers[0].priority", str(save_ctx.exception))
+
+        manifest = root / "wallfacer.yaml"
+        manifest.write_text(
+            manifest.read_text(encoding="utf-8")
+            + "\nllm:\n  providers:\n    - provider_id: strong\n      base_url: http://127.0.0.1:8000\n      model: strong-model\n      priority: high\n",
+            encoding="utf-8",
+        )
         with self.assertRaises(ValueError) as ctx:
             manager.load_workspace(str(root))
         self.assertIn("llm.providers[0].priority", str(ctx.exception))

@@ -133,18 +133,21 @@ class TwinSandbox:
             )
         )
         self._server = TwinHttpServer(contract=contract, waf_shim=self._waf_shim).start()
-
-        bound_profile = self._bind_profile(profile, contract, block_marker, block_status)
-        self._delegate = LiveHttpSandbox(
-            self._store,
-            project_id=project_id,
-            profile=bound_profile,
-            allow_synthesis=allow_synthesis,
-            max_synthesized_probes=max_synthesized_probes,
-            edr_observer=edr_observer,
-            auth_headers=self._auth_headers,
-            secret_values=secret_values,
-        )
+        try:
+            bound_profile = self._bind_profile(profile, contract, block_marker, block_status)
+            self._delegate = LiveHttpSandbox(
+                self._store,
+                project_id=project_id,
+                profile=bound_profile,
+                allow_synthesis=allow_synthesis,
+                max_synthesized_probes=max_synthesized_probes,
+                edr_observer=edr_observer,
+                auth_headers=self._auth_headers,
+                secret_values=secret_values,
+            )
+        except Exception:
+            self._server.stop()
+            raise
 
     def _bind_profile(
         self,

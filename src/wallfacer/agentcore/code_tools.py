@@ -89,13 +89,35 @@ class ReadCodeContextTool:
         if not lines:
             start, end = 0, 0
             redacted_snippet = ""
+            truncated = False
         else:
-            start = max(1, min(len(lines), int(args.get("start_line", 1))))
-            end = max(start, min(len(lines), int(args.get("end_line", start + 49))))
-            snippet = "\n".join(f"{idx}: {lines[idx - 1]}" for idx in range(start, end + 1))
-            redacted_snippet = self._redactor.redact_text(snippet)
+            raw_start = args.get("start_line", 1)
+            raw_end = args.get("end_line")
+            try:
+                start = max(1, min(len(lines), int(1 if raw_start is None else raw_start)))
+                requested_end = start + 49 if raw_end is None else int(raw_end)
+            except (TypeError, ValueError) as exc:
+                raise ToolInputError(f"start_line/end_line must be integers: {exc}") from exc
+            max_read_lines = 200
+            max_read_chars = 16_000
+            capped_end = max(start, min(len(lines), requested_end, start + max_read_lines - 1))
+            truncated = requested_end > capped_end
+            collected: list[str] = []
+            total_chars = 0
+            actual_end = start - 1
+            for idx in range(start, capped_end + 1):
+                formatted = self._redactor.redact_text(f"{idx}: {lines[idx - 1]}")
+                projected = total_chars + len(formatted) + (1 if collected else 0)
+                if collected and projected > max_read_chars:
+                    truncated = True
+                    break
+                collected.append(formatted)
+                total_chars = projected
+                actual_end = idx
+            end = actual_end
+            redacted_snippet = "\n".join(collected)
 
-        if self._session is not None:
+        if self._session is not None and end >= start and start > 0:
             self._session.mark_read(candidate, start, end)
 
         rel_display = _display_path(candidate, matched_root)
@@ -104,6 +126,7 @@ class ReadCodeContextTool:
             "start_line": start,
             "end_line": end,
             "total_lines": len(lines),
+            "truncated": truncated,
             "content": redacted_snippet,
             "evidences": [
                 {

@@ -13,12 +13,13 @@ from unittest.mock import patch
 from wallfacer.cli.mcp_server import WallfacerMcpServer, _is_cve_chain_id
 from wallfacer.collectors.cloud import CloudCollector
 from wallfacer.collectors.code_java import extract_java_class_fields
+from wallfacer.graph import SecurityGraph
 from wallfacer.graph.aligner import DeterministicEntityAligner
 from wallfacer.graph.exploration import ExplorationGraph
-from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
+    ConnectorMode,
     ControlGate,
     ControlLayer,
     DataSourceConfig,
@@ -32,7 +33,6 @@ from wallfacer.models import (
     RelationType,
     RemediationOption,
     SecurityNode,
-    ConnectorMode,
     VerificationConfig,
     WorkspaceConfig,
 )

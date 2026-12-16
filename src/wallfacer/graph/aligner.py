@@ -6,6 +6,7 @@ import ipaddress
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from wallfacer.graph import GraphStore
 from wallfacer.models import (
@@ -155,10 +156,22 @@ def _node_ports(node: SecurityNode) -> set[int]:
     return ports
 
 
+def _strip_dot_slash(path_str: str) -> str:
+    cleaned = path_str.replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned
+
+
 def _path_matches_repo(node_file: str, repo_path: str) -> bool:
-    nf = node_file.strip().lstrip("./").replace("\\", "/")
-    rp = repo_path.strip().strip("/").lstrip("./").replace("\\", "/")
-    if not nf or not rp:
+    raw_rp = repo_path.strip().replace("\\", "/")
+    nf = _strip_dot_slash(node_file.strip()).lstrip("/")
+    if not nf:
+        return False
+    if raw_rp in (".", "./"):
+        return True
+    rp = _strip_dot_slash(raw_rp).strip("/")
+    if not rp:
         return False
     repo_name = rp.rsplit("/", 1)[-1]
     return (
@@ -867,6 +880,8 @@ def _rule_iam_identity_pivot_alignment(ctx: AlignmentContext) -> list[AlignmentM
                     continue
                 if str(role.attributes.get("service_account") or "").strip() != sa_name:
                     continue
+                if not _network_scopes_compatible(rt, role):
+                    continue
                 role_ns = str(role.attributes.get("namespace") or "").strip()
                 role_cluster = str(role.attributes.get("cluster") or "").strip()
                 if rt_ns and role_ns and rt_ns != role_ns:
@@ -986,19 +1001,22 @@ def _match_container_to_network_policy(ctr: SecurityNode, res: SecurityNode) -> 
     np_cluster = str(res.attributes.get("cluster") or "").strip()
     if ctr_cluster and np_cluster and ctr_cluster != np_cluster:
         return None
-    selector = res.attributes.get("pod_selector")
-    match_exprs = res.attributes.get("pod_selector_match_expressions")
-    has_match_labels = isinstance(selector, dict) and bool(selector)
-    has_match_exprs = isinstance(match_exprs, list) and bool(match_exprs)
-    if has_match_labels or has_match_exprs:
+    raw_selector = res.attributes.get("pod_selector")
+    selector_dict = raw_selector if isinstance(raw_selector, dict) else {}
+    raw_match_exprs = (
+        res.attributes.get("pod_selector_match_expressions")
+        or res.attributes.get("pod_selector_expressions")
+    )
+    expr_list = raw_match_exprs if isinstance(raw_match_exprs, list) else []
+    if selector_dict or expr_list:
         labels = ctr.attributes.get("labels")
         if not isinstance(labels, dict):
             return None
-        if has_match_labels and not all(
-            str(labels.get(k, "")) == str(v) for k, v in selector.items()
+        if selector_dict and not all(
+            str(labels.get(k, "")) == str(v) for k, v in selector_dict.items()
         ):
             return None
-        if has_match_exprs and not _match_pod_selector_expressions(labels, match_exprs):
+        if expr_list and not _match_pod_selector_expressions(labels, expr_list):
             return None
     return f"NetworkPolicy {res.node_id} scopes container {ctr.node_id} in namespace '{np_ns}'"
 
@@ -1140,15 +1158,25 @@ class DeterministicEntityAligner:
             nodes_by_id=nodes_by_id,
             bindings=bindings,
         )
-        created: list[SecurityEdge] = []
+        created_by_key: dict[tuple[str, str, RelationType | str], SecurityEdge] = {}
         # Persist each rule's edges immediately so downstream rules (e.g. loopback upstream resolution)
         # observe DEPLOYED_ON edges produced by earlier rules in the same align() pass.
+        # Never overwrite an existing MANUAL_OVERRIDE edge with a lower-precedence deterministic edge.
         for rule in self._rules:
             for match in rule.evaluate(ctx):
                 edge = match.to_edge(project_id)
+                if edge.origin != EdgeOrigin.MANUAL_OVERRIDE:
+                    existing_manual = any(
+                        ex.target_id == edge.target_id
+                        and ex.relation == edge.relation
+                        and ex.origin == EdgeOrigin.MANUAL_OVERRIDE
+                        for ex in store.outgoing(edge.source_id, project_id=project_id)
+                    )
+                    if existing_manual:
+                        continue
                 store.upsert_edge(edge)
-                created.append(edge)
-        return created
+                created_by_key[(edge.source_id, edge.target_id, edge.relation)] = edge
+        return list(created_by_key.values())
 
 
 __all__ = [

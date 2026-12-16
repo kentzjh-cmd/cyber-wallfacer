@@ -221,7 +221,15 @@ def validate_simple_command_argv(
                     f"Worker argv[{idx}] contains forbidden shell metacharacter {meta!r}."
                 )
 
-    exe_name = normalize_executable_name(tokens[0])
+    raw_exe = tokens[0]
+    if "/" in raw_exe or "\\" in raw_exe:
+        exe_path = Path(raw_exe)
+        if not exe_path.is_absolute() or ".." in exe_path.parts:
+            raise WorkerCommandPolicyError(
+                f"Worker executable {raw_exe!r} must be a bare command name or clean absolute path."
+            )
+
+    exe_name = normalize_executable_name(raw_exe)
     if exe_name in DISALLOWED_OFFENSIVE_BINARIES:
         raise WorkerCommandPolicyError(
             f"Binary '{exe_name}' is explicitly forbidden at the defensive worker boundary."

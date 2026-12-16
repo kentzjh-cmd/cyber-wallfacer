@@ -160,7 +160,8 @@ def build_remediation_brief(
             if node.node_type == NodeType.CODE_ENDPOINT:
                 attrs = node.attributes
                 entry_method = str(attrs.get("method") or entry_method)
-                entry_route = str(attrs.get("route") or attrs.get("path") or entry_route)
+                if not entry_route:
+                    entry_route = str(attrs.get("route") or attrs.get("path") or "")
                 entry_handler = str(attrs.get("handler") or entry_handler)
                 entry_framework = str(attrs.get("framework") or entry_framework)
                 if "auth_required" in attrs and entry_auth_required is None:
@@ -193,7 +194,7 @@ def build_remediation_brief(
             ),
         }
         for gate in chain.gates
-        if gate.verdict in (GateVerdict.BYPASSED, GateVerdict.UNKNOWN)
+        if gate.verdict in (GateVerdict.BYPASSED, GateVerdict.PARTIAL, GateVerdict.UNKNOWN)
     ]
 
     brief: dict[str, Any] = {

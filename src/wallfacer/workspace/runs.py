@@ -93,11 +93,18 @@ def _find_persisted_run_dir(
     return None
 
 
-def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+_EXPLORATION_APPEND_LOCK = threading.Lock()
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
     tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     tmp_path.write_text(text, encoding="utf-8")
     os.replace(str(tmp_path), str(path))
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    _atomic_write_text(path, text)
 
 
 def _read_json_if_exists(path: Path) -> dict[str, Any] | None:
@@ -522,7 +529,7 @@ def save_run_audit(
             termination_reason=overall_termination,
         )
     )
-    (run_dir / "report.md").write_text(markdown_report + "\n", encoding="utf-8")
+    _atomic_write_text(run_dir / "report.md", markdown_report + "\n")
     return run_dir
 
 
@@ -559,11 +566,12 @@ def append_exploration_records(
         lines.append(json.dumps(payload, ensure_ascii=False, sort_keys=True))
     if not lines:
         return path
-    with path.open("a", encoding="utf-8") as handle:
-        for line in lines:
-            handle.write(line + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
+    with _EXPLORATION_APPEND_LOCK:
+        with path.open("a", encoding="utf-8") as handle:
+            for line in lines:
+                handle.write(line + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
     return path
 
 

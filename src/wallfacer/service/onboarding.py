@@ -383,6 +383,9 @@ def configure_workspace_source(
         normalized_options["repo_paths"] = [
             validate_repo_path_entry(rp, ws_root) for rp in repo_items
         ]
+    raw_ca_bundle = str(normalized_options.get("ca_bundle") or "").strip()
+    if raw_ca_bundle:
+        validate_snapshot_location(raw_ca_bundle, ws_root)
 
     env_keys = _validate_env_key_names(secret_env_keys or [], "secret_env_keys")
     source = DataSourceConfig(

@@ -1127,7 +1127,10 @@ class RecordConfigFindingTool:
         merged_attrs["end_line"] = end_line
         merged_attrs["snippet"] = snippet
         merged_attrs["summary"] = summary
-        merged_attrs["detector"] = str(base_attrs.get("detector") or "config-recon-agent")
+        if protect_deterministic:
+            merged_attrs["detector"] = str(base_attrs.get("detector") or "deterministic-collector")
+        else:
+            merged_attrs["detector"] = str(base_attrs.get("detector") or "config-recon-agent")
         merged_attrs["agent_reviewed"] = True
         merged_attrs["config_evidences"] = existing_evidences
 

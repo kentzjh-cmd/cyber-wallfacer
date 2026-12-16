@@ -1197,7 +1197,12 @@ class LiveAdapterTlsTests(unittest.TestCase):
         from wallfacer.collectors.live import SafeLineClient, WazuhClient
 
         for client_cls in (SafeLineClient, WazuhClient):
-            insecure = client_cls("https://127.0.0.1:9443")
+            default_client = client_cls("https://127.0.0.1:9443")
+            ctx_default = default_client._ssl_context()
+            self.assertEqual(ctx_default.verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(ctx_default.check_hostname)
+
+            insecure = client_cls("https://127.0.0.1:9443", verify_tls=False)
             ctx_insecure = insecure._ssl_context()
             self.assertEqual(ctx_insecure.verify_mode, ssl.CERT_NONE)
             self.assertFalse(ctx_insecure.check_hostname)

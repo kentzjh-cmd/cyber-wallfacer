@@ -11,6 +11,7 @@ stays read-only; the distinction is deliberate and documented.
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
 import urllib.error
@@ -48,7 +49,17 @@ def _is_lab_host(host: str, allowed_hosts: set[str]) -> bool:
         addr = ipaddress.ip_address(norm)
     except ValueError:
         return False
-    return bool(addr.is_private or addr.is_loopback) and not addr.is_unspecified
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    if (
+        addr.is_link_local
+        or addr.is_unspecified
+        or addr.is_multicast
+        or addr.is_reserved
+        or str(addr).lower() in {"169.254.169.254", "100.100.100.200", "fd00:ec2::254"}
+    ):
+        return False
+    return bool(addr.is_private or addr.is_loopback)
 
 
 def _validate_upstream(upstream: str, allowed_hosts: set[str]) -> None:
@@ -105,7 +116,8 @@ def _send_safeline_mutation(
                 return dict(decoded)
             return {"err": f"http_{exc.code}", "msg": err_text[:400]}
         finally:
-            exc.close()
+            with contextlib.suppress(Exception):
+                exc.close()
     except urllib.error.URLError as exc:
         return {"err": "unreachable", "msg": str(exc.reason)}
     try:

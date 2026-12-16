@@ -76,23 +76,50 @@ class RegexRedactor:
             ),
             "[REDACTED_PRIVATE_KEY]",
         ),
-        (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_ACCESS_KEY]"),
+        (
+            re.compile(
+                r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*",
+            ),
+            "[REDACTED_PRIVATE_KEY]",
+        ),
+        (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED_AWS_ACCESS_KEY]"),
         (re.compile(r"\bLTAI[0-9A-Za-z]{12,24}\b"), "[REDACTED_ALIYUN_ACCESS_KEY]"),
         (
             re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9\-._~+/]+=*"),
             r"\1[REDACTED_TOKEN]",
         ),
         (
+            re.compile(r"(?i)(Basic\s+)[A-Za-z0-9+/]{8,}={0,2}"),
+            r"\1[REDACTED_TOKEN]",
+        ),
+        (
+            re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+:[^/\s@]+)@"),
+            r"\1[REDACTED_SECRET]@",
+        ),
+        (
             re.compile(
-                r"(?i)\b([a-z0-9_]*?(?:api[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|secret[_-]?key))([\"']?\s*[:=]\s*[\"']?)([^\s\"',;}{]+)"
+                r"\b(?:sk-[A-Za-z0-9_-]{20,}|gh[po]_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,})\b"
+            ),
+            "[REDACTED_TOKEN]",
+        ),
+        (
+            re.compile(
+                r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"
+            ),
+            "[REDACTED_TOKEN]",
+        ),
+        (
+            re.compile(
+                r"(?i)\b([a-z0-9_]*?(?:api[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|secret[_-]?key|token))([\"']?\s*[:=]\s*[\"']?)([^\s\"',;}{]+)"
             ),
             r"\1\2[REDACTED_SECRET]",
         ),
     )
 
     _SENSITIVE_KEY_PATTERN = re.compile(
-        r"(?i)(?:api[_-]?key|secret|password|passwd|token|private[_-]?key|access[_-]?key)"
+        r"(?i)(?:api[_-]?key|secret|password|passwd|token|private[_-]?key|access[_-]?key|authorization|cookie|set[_-]?cookie|credential|session[_-]?id)"
     )
+    _FULLY_REDACTED_RE = re.compile(r"^\[REDACTED_[A-Z_]+\]$")
 
     def redact_text(self, text: str) -> str:
         """Mask known credential patterns in ``text``."""
@@ -106,21 +133,21 @@ class RegexRedactor:
         masked: dict[str, Any] = {}
         for key, val in data.items():
             redacted_val = self._redact_value(val)
-            if self._SENSITIVE_KEY_PATTERN.search(key):
+            if self._SENSITIVE_KEY_PATTERN.search(str(key)):
                 if isinstance(redacted_val, str):
-                    if not redacted_val.startswith("[REDACTED_"):
+                    if not self._FULLY_REDACTED_RE.match(redacted_val):
                         redacted_val = "[REDACTED_SECRET]"
                 elif isinstance(redacted_val, list):
                     redacted_val = [
                         "[REDACTED_SECRET]"
-                        if isinstance(item, str) and not item.startswith("[REDACTED_")
+                        if isinstance(item, str) and not self._FULLY_REDACTED_RE.match(item)
                         else item
                         for item in redacted_val
                     ]
                 elif isinstance(redacted_val, tuple):
                     redacted_val = tuple(
                         "[REDACTED_SECRET]"
-                        if isinstance(item, str) and not item.startswith("[REDACTED_")
+                        if isinstance(item, str) and not self._FULLY_REDACTED_RE.match(item)
                         else item
                         for item in redacted_val
                     )
@@ -150,13 +177,12 @@ class LiteralSecretRedactor(RegexRedactor):
     def __init__(self, secret_values: Sequence[str] = (), *, min_length: int = 1) -> None:
         """Store the literal secret values that must never appear in output."""
         self._min_length = max(1, int(min_length))
-        self._literals: tuple[str, ...] = tuple(
-            dict.fromkeys(
-                str(value)
-                for value in secret_values
-                if str(value) and len(str(value)) >= self._min_length
-            )
+        unique = dict.fromkeys(
+            str(value)
+            for value in secret_values
+            if str(value) and len(str(value)) >= self._min_length
         )
+        self._literals: tuple[str, ...] = tuple(sorted(unique, key=len, reverse=True))
 
     def add_secrets(self, secret_values: Sequence[str]) -> None:
         """Append additional literal secret values (e.g. dynamic login tokens)."""
@@ -166,7 +192,8 @@ class LiteralSecretRedactor(RegexRedactor):
             if str(value) and len(str(value)) >= self._min_length
         ]
         if additions:
-            self._literals = tuple(dict.fromkeys((*self._literals, *additions)))
+            merged = dict.fromkeys((*self._literals, *additions))
+            self._literals = tuple(sorted(merged, key=len, reverse=True))
 
     def redact_text(self, text: str) -> str:
         """Mask the known credential patterns and every literal secret value."""

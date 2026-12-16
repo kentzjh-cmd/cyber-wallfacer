@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from wallfacer.agentcore import (
@@ -442,11 +443,13 @@ class RecordGateVerdictTool:
         project_id: str,
         verified_sandbox_gates: dict[tuple[str, str], set[GateVerdict]] | None = None,
         redactor: Redactor | None = None,
+        receipt_resolver: Callable[[str], str | None] | None = None,
     ) -> None:
         self._store = store
         self._project_id = project_id
         self._verified_sandbox_gates = verified_sandbox_gates
         self._redactor = redactor
+        self._receipt_resolver = receipt_resolver
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         chain_id = str(args["chain_id"])
@@ -483,8 +486,19 @@ class RecordGateVerdictTool:
         except (KeyError, TypeError, ValueError) as exc:
             raise ToolInputError(f"Invalid ControlGate argument: {exc}") from exc
 
+        existing_gate = next((g for g in chain.gates if g.gate_id == gate.gate_id), None)
+        if existing_gate is not None and existing_gate.layer == ControlLayer.WAF:
+            if gate.layer != ControlLayer.WAF:
+                raise AgentGuardrailError(
+                    f"Cannot change layer of existing WAF ControlGate '{gate.gate_id}' "
+                    f"from 'waf' to '{gate.layer.value}'."
+                )
+
         if (
-            gate.layer == ControlLayer.WAF
+            (
+                gate.layer == ControlLayer.WAF
+                or (existing_gate is not None and existing_gate.layer == ControlLayer.WAF)
+            )
             and gate.verdict in (GateVerdict.BLOCKED, GateVerdict.BYPASSED)
             and gate.verification_level != VerificationLevel.SANDBOX_CONFIRMED
         ):
@@ -505,7 +519,7 @@ class RecordGateVerdictTool:
                     "replay_in_sandbox result in this session."
                 )
 
-        enforce_verdict_evidence(gate)
+        enforce_verdict_evidence(gate, receipt_resolver=self._receipt_resolver)
 
         replaced = False
         for idx, existing in enumerate(chain.gates):

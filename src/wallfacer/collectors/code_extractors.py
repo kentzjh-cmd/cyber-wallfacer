@@ -118,6 +118,7 @@ def find_brace_block_end(
     paren_depth = 0
     seen_param_open = False
     params_closed = not wait_for_params
+    angle_depth = 0
     depth = 0
     opened = False
     in_quote = ""
@@ -172,6 +173,19 @@ def find_brace_block_end(
                 i += 1
                 continue
 
+            if not opened:
+                if ch == "<":
+                    angle_depth += 1
+                    i += 1
+                    continue
+                if ch == ">" and angle_depth > 0:
+                    angle_depth -= 1
+                    i += 1
+                    continue
+                if angle_depth > 0:
+                    i += 1
+                    continue
+
             if ch == "{":
                 depth += 1
                 opened = True
@@ -179,6 +193,12 @@ def find_brace_block_end(
                 if opened:
                     depth -= 1
                     if depth <= 0:
+                        # Handle inline return types like Go `struct{ ID string } {` on the header line
+                        if index == start_index and "{" in line[i + 1 :]:
+                            opened = False
+                            depth = 0
+                            i += 1
+                            continue
                         return index + 1
             elif ch == ";" and not opened:
                 # Abstract / interface method declaration without a body.

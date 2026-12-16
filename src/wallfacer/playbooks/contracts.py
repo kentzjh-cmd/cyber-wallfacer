@@ -51,6 +51,11 @@ def parse_skill_contracts(markdown_text: str) -> list[PlaybookContract]:
         raw = json.loads(match.group(1))
         if not isinstance(raw, dict):
             raise ValueError("wallfacer-contract block must be a JSON object")
+        raw_nd = raw.get("non_destructive_only", True)
+        if not isinstance(raw_nd, bool):
+            raise ValueError(
+                f"PlaybookContract {raw.get('name')!r}: non_destructive_only must be a boolean, got {raw_nd!r}"
+            )
         contracts.append(
             PlaybookContract(
                 name=str(raw["name"]),
@@ -58,7 +63,7 @@ def parse_skill_contracts(markdown_text: str) -> list[PlaybookContract]:
                 touches_gates=tuple(str(g) for g in raw.get("touches_gates", [])),
                 verification_ceiling=str(raw["verification_ceiling"]),
                 mcp_tools=tuple(str(t) for t in raw.get("mcp_tools", [])),
-                non_destructive_only=bool(raw.get("non_destructive_only", True)),
+                non_destructive_only=raw_nd,
             )
         )
     return contracts
@@ -83,6 +88,10 @@ def validate_skill_contract(
         if gate not in valid_stages:
             errors.append(f"{contract.name}: unknown KillChainStage {gate!r}")
 
+    if max_sandbox_tier not in SANDBOX_TIER_ORDER:
+        errors.append(
+            f"{contract.name}: unknown max_sandbox_tier {max_sandbox_tier!r}"
+        )
     if contract.verification_ceiling not in SANDBOX_TIER_ORDER:
         errors.append(
             f"{contract.name}: unknown verification_ceiling {contract.verification_ceiling!r}"

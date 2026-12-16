@@ -75,7 +75,10 @@ class CloudCollector:
 
         for file_path in files:
             for doc in _load_structured_docs(file_path):
-                if "planned_values" in doc or "values" in doc:
+                if (
+                    (isinstance(doc.get("planned_values"), dict) and "root_module" in doc["planned_values"])
+                    or (isinstance(doc.get("values"), dict) and "root_module" in doc["values"])
+                ):
                     n, e = self._parse_terraform(doc, file_path.name, crown_jewel_ids, project_id, config)
                 elif "apiVersion" in doc and "kind" in doc:
                     n, e = self._parse_k8s(doc, file_path.name, project_id, config)
@@ -400,8 +403,10 @@ class CloudCollector:
                 pod_labels = dict((tpl.get("metadata") or {}).get("labels") or meta.get("labels") or {})
             sa_name = str(pod_spec.get("serviceAccountName") or "").strip()
             for ctr in pod_spec.get("containers", []):
+                if not isinstance(ctr, dict):
+                    continue
                 ctr_id = f"ctr:{name}:{ctr.get('name', 'app')}"
-                sec_ctx = dict(ctr.get("securityContext", {}))
+                sec_ctx = dict(ctr.get("securityContext") or {})
                 ctr_attrs: dict[str, Any] = {
                     "service": name,
                     "image": str(ctr.get("image", "")),
@@ -597,6 +602,7 @@ class CloudCollector:
                 "cluster": cluster,
                 "pod_selector": pod_selector,
                 "pod_selector_match_expressions": pod_selector_match_expressions,
+                "pod_selector_selects_all": not pod_selector and not pod_selector_match_expressions,
                 "policy_types": policy_types,
                 "egress_restricted": egress_restricted,
                 "ingress_restricted": ingress_restricted,
