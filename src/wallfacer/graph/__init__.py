@@ -157,7 +157,12 @@ class SecurityGraph:
                     evidence=merge_evidence(existing.evidence, node.evidence),
                 )
             project_nodes[node.node_id] = stored
-            if node.project_id == "default" or node.node_id not in self.nodes:
+            existing_flat = self.nodes.get(node.node_id)
+            if (
+                node.project_id == "default"
+                or existing_flat is None
+                or existing_flat.project_id == node.project_id
+            ):
                 self.nodes[node.node_id] = stored
 
     def upsert_edge(self, edge: SecurityEdge) -> None:

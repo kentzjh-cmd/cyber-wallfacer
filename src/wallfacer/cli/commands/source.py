@@ -35,7 +35,7 @@ def _resolve_tls_options(ws: Any, options: dict[str, Any]) -> tuple[bool, str]:
 
     raw_verify = options.get("verify_tls")
     if raw_verify is None:
-        verify_tls = bool(ca_bundle)
+        verify_tls = True
     elif isinstance(raw_verify, str):
         lowered = raw_verify.strip().lower()
         if lowered in ("true", "1", "yes"):
@@ -62,9 +62,16 @@ def _pull_live_source(
     location = source.location or ""
     if not location:
         return [], "no location configured"
+    ws_root = Path(ws.root_dir).resolve()
     target = Path(location)
     if not target.is_absolute():
-        target = Path(ws.root_dir) / location
+        target = ws_root / location
+    resolved_target = target.resolve()
+    if not resolved_target.is_relative_to(ws_root):
+        raise ValueError(
+            f"Refusing to write live snapshot outside workspace root ({ws_root}): {location!r}"
+        )
+    target = resolved_target
     options = dict(source.options)
     password = _resolve_secret(env, source)
     verify_tls, ca_bundle = _resolve_tls_options(ws, options)

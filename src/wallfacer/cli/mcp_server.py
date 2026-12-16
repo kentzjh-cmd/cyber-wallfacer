@@ -561,8 +561,15 @@ class WallfacerMcpServer:
         self._redactor = RegexRedactor()
         self._cve_runner_factory = cve_runner_factory
 
+    @staticmethod
+    def _is_cve_chain_id(chain_id: str) -> bool:
+        return ":cve:" in chain_id or chain_id.endswith(":cve")
+
     def _resolve_workspace_path(self, raw_path: str) -> Path:
-        candidate = Path(str(raw_path or "").strip()).resolve()
+        raw = str(raw_path or "").strip()
+        if not raw:
+            raise ValueError("'workspace' path is required.")
+        candidate = Path(raw).resolve()
         if self._allowed_roots is not None:
             if not any(
                 candidate == root or root in candidate.parents for root in self._allowed_roots
@@ -1418,15 +1425,15 @@ class WallfacerMcpServer:
 
     def handle_message(self, request: dict[str, Any]) -> dict[str, Any] | None:
         """Process one JSON-RPC 2.0 request and return a response dict (or None for notifications)."""
-        req_id = request.get("id")
+        # Per JSON-RPC 2.0, notifications omit the 'id' member and require no response.
+        # Requests carrying '"id": null' are valid requests and MUST receive a response.
+        if "id" not in request:
+            return None
+        req_id = request["id"]
         method = str(request.get("method") or "")
         params = request.get("params") or {}
         if not isinstance(params, dict):
             params = {}
-
-        # Notifications have no 'id' and require no response.
-        if req_id is None and method.startswith("notifications/"):
-            return None
 
         try:
             if method == "initialize":
@@ -1452,7 +1459,7 @@ class WallfacerMcpServer:
                 tool_args = params.get("arguments") or {}
                 if not isinstance(tool_args, dict):
                     raise ValueError("tools/call arguments must be a JSON object")
-                payload = self.call_tool(tool_name, tool_args)
+                payload = self._redact_mapping_payload(self.call_tool(tool_name, tool_args))
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,

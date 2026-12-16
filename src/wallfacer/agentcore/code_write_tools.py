@@ -137,12 +137,20 @@ class RecordCodeFindingTool:
             )
 
         lines = _read_confined_text(candidate, str(args["file_path"]), self._max_file_bytes).splitlines()
-        start_line = int(args["start_line"])
+        raw_start = args.get("start_line")
+        try:
+            start_line = int(raw_start)  # type: ignore[arg-type]
+        except (TypeError, ValueError) as exc:
+            raise ToolInputError(f"start_line must be an integer, got {raw_start!r}.") from exc
         if start_line < 1 or start_line > len(lines):
             raise ToolInputError(
                 f"start_line {start_line} out of range (1..{len(lines)}) for {args['file_path']!r}."
             )
-        end_line = int(args.get("end_line", start_line))
+        raw_end = args.get("end_line")
+        try:
+            end_line = start_line if raw_end is None else int(raw_end)
+        except (TypeError, ValueError) as exc:
+            raise ToolInputError(f"end_line must be an integer, got {raw_end!r}.") from exc
         if end_line < start_line or end_line > len(lines):
             raise ToolInputError(
                 f"end_line {end_line} out of range ({start_line}..{len(lines)}) for {args['file_path']!r}."
@@ -163,7 +171,11 @@ class RecordCodeFindingTool:
         if not vuln_type_raw or not sink_name or not summary:
             raise ToolInputError("vuln_type, sink_name, and summary must all be non-empty.")
 
-        confidence = float(args.get("confidence", 0.85))
+        raw_conf = args.get("confidence", 0.85)
+        try:
+            confidence = float(0.85 if raw_conf is None else raw_conf)
+        except (TypeError, ValueError) as exc:
+            raise ToolInputError(f"confidence must be a number, got {raw_conf!r}.") from exc
         if not (0.0 <= confidence <= 1.0):
             raise ToolInputError(f"confidence must be between 0.0 and 1.0, got {confidence!r}.")
 
@@ -231,7 +243,17 @@ class RecordCodeFindingTool:
             finding_key = finding_fingerprint(rel_path, start_line, end_line)
             sink_id = requested_sink_id or sink_node_id(finding_key, vuln_type)
             existing_by_id = self._store.get_node(sink_id, project_id=self._project_id)
+            if existing_by_id is not None and existing_by_id.node_type != NodeType.CODE_SINK:
+                raise ToolInputError(
+                    f"sink_id '{sink_id}' already exists with non-CODE_SINK type "
+                    f"'{existing_by_id.node_type.value}' and cannot be overwritten."
+                )
             base_attrs = dict(existing_by_id.attributes) if existing_by_id is not None else {}
+
+        if endpoint_node_id is not None and endpoint_node_id == sink_id:
+            raise ToolInputError(
+                f"Self-loop CALLS edge from endpoint '{endpoint_node_id}' to itself is not allowed."
+            )
 
         vuln_id = f"vuln:{sink_id}"
         rule_id = str(base_attrs.get("rule_id") or f"agent.code-audit.{vuln_type.lower()}")
@@ -447,7 +469,11 @@ class ReviewAstFindingTool:
             )
 
         lines = _read_confined_text(candidate, str(args["file_path"]), self._max_file_bytes).splitlines()
-        start_line = int(args["start_line"])
+        raw_start = args.get("start_line")
+        try:
+            start_line = int(raw_start)  # type: ignore[arg-type]
+        except (TypeError, ValueError) as exc:
+            raise ToolInputError(f"start_line must be an integer, got {raw_start!r}.") from exc
         if start_line < 1 or start_line > len(lines):
             raise ToolInputError(
                 f"start_line {start_line} out of range (1..{len(lines)}) for {args['file_path']!r}."
@@ -469,6 +495,10 @@ class ReviewAstFindingTool:
         if not (0.0 <= target_conf <= 1.0):
             raise ToolInputError(f"confidence must be between 0.0 and 1.0, got {target_conf!r}.")
 
+        sink_line = int(sink_node.attributes.get("line") or 0)
+        sink_end = max(sink_line, int(sink_node.attributes.get("end_line") or sink_line))
+        anchor_start = sink_line if 1 <= sink_line <= len(lines) else start_line
+        anchor_end = min(len(lines), sink_end) if 1 <= sink_line <= len(lines) else start_line
         evidence_refs, ref_evidences = verify_evidence_refs(
             args.get("evidence_refs"),
             roots=self._roots,
@@ -476,8 +506,8 @@ class ReviewAstFindingTool:
             max_file_bytes=self._max_file_bytes,
             anchor_path=candidate,
             anchor_display=rel_path,
-            anchor_start=start_line,
-            anchor_end=start_line,
+            anchor_start=anchor_start,
+            anchor_end=anchor_end,
             tool_name="review_ast_finding",
         )
         updated_attrs = dict(sink_node.attributes)

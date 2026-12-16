@@ -67,14 +67,37 @@ SEMGREP_COMMAND_POLICY = CommandPrefixPolicy(
 )
 
 
-def _normalize_sarif_workspace_uris(data: dict[str, Any]) -> dict[str, Any]:
-    """Strip container ``/workspace/`` prefixes in SARIF URIs, matching ``dev/sast/run-semgrep.sh``."""
+def _normalize_sarif_workspace_uris(
+    data: dict[str, Any],
+    *,
+    matched_root: Path | None = None,
+    repo_ids: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Normalize SARIF URIs by stripping ``/workspace/`` and canonicalizing multi-root relative paths."""
+    multi_root = len(repo_ids) > 1
+    matched_repo_id = matched_root.name if matched_root is not None else ""
+    known_repo_prefixes = {f"{rid}/" for rid in repo_ids if rid}
 
     def _strip(uri: str) -> str:
+        cleaned = uri
         for prefix in ("/workspace/", "workspace/"):
-            if uri.startswith(prefix):
-                return uri[len(prefix) :]
-        return uri
+            if cleaned.startswith(prefix):
+                cleaned = cleaned[len(prefix) :]
+                break
+        if (
+            multi_root
+            and matched_repo_id
+            and cleaned
+            and not cleaned.startswith("/")
+            and "://" not in cleaned
+            and not any(cleaned.startswith(pref) for pref in known_repo_prefixes)
+        ):
+            rel = cleaned.removeprefix("./")
+            while rel.startswith("./"):
+                rel = rel[2:]
+            if rel:
+                return f"{matched_repo_id}/{rel}"
+        return cleaned
 
     runs = data.get("runs")
     if not isinstance(runs, list):
@@ -279,8 +302,12 @@ class SemgrepWorker:
                 intent, leased_version, argv, err, exit_code=run_out.returncode
             )
 
-        normalized_sarif = _normalize_sarif_workspace_uris(parsed)
         repo_ids = tuple(dict.fromkeys(r.name for r in roots if r.name))
+        normalized_sarif = _normalize_sarif_workspace_uris(
+            parsed,
+            matched_root=matched_root,
+            repo_ids=repo_ids,
+        )
         raw_nodes, raw_edges, _ = self._collector.parse_sarif_data(
             normalized_sarif,
             source_name=f"semgrep-{intent.intent_id}.sarif.json",

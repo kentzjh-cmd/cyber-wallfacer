@@ -39,6 +39,7 @@ from wallfacer.models import (
     ObservationOutcome,
     ProofOfClosureResult,
     RemediationOption,
+    SandboxTier,
     SecurityEdge,
     SecurityNode,
     VerificationContext,
@@ -1022,6 +1023,17 @@ class CollaborationBlackboard:
                 return True
             return task_id in self._cancelled_in_flight
 
+    def snapshot_cancelled_task_ids(self) -> tuple[str, ...]:
+        """Return a thread-safe snapshot of cancelled task IDs."""
+        with self._lock:
+            return tuple(self.cancelled_task_ids)
+
+    def task_version(self, task_id: str) -> int:
+        """Return the current version of ``task_id`` under lock."""
+        with self._lock:
+            task = self.tasks.get(task_id)
+            return task.version if task is not None else 0
+
     def record_observation(self, obs: ExecutionObservation) -> bool:
         """Persist a Verifier observation unless its task was already cancelled."""
         with self._lock:
@@ -1254,6 +1266,8 @@ class CollaborationBlackboard:
         remediation: RemediationOption,
         evidences: Sequence[Evidence],
         save_to_store: bool = True,
+        *,
+        sandbox_tier: SandboxTier | None = None,
     ) -> AttackChain:
         """Transition ``chain_id`` to CLOSED with proof evidences and cancel leftover tasks."""
         with self._lock:
@@ -1262,9 +1276,16 @@ class CollaborationBlackboard:
                 raise ToolInputError(
                     f"AttackChain '{chain_id}' is not registered on collaboration blackboard."
                 )
+            if self._receipt_resolver is not None:
+                for ev in evidences:
+                    ref = (ev.raw_ref or "").strip()
+                    if ref.startswith("http-receipt:") and self._receipt_resolver(ref) is None:
+                        raise ValueError(
+                            f"Closure evidence references unresolvable receipt '{ref}'."
+                        )
             if remediation not in chain.remediations:
                 chain.remediations.append(remediation)
-            chain.mark_closed(list(evidences))
+            chain.mark_closed(list(evidences), sandbox_tier=sandbox_tier)
             self.cancel_chain_tasks(
                 chain_id,
                 reason=f"Chain '{chain_id}' closed by remediation '{remediation.action_type}'",
@@ -1319,24 +1340,30 @@ class CollaborationBlackboard:
                         bypassed_gates += 1
             expanded_count = len(self.expanded_anchors)
             graph = self._exploration
-        non_substantive_outcomes = {
+        non_progress_outcomes = {
             ObservationOutcome.INCONCLUSIVE.value,
             ObservationOutcome.ENV_ERROR.value,
         }
-        fact_count = (
-            sum(
-                1
+        if graph is not None:
+            non_progress_fact_ids = {
+                node.node_id
                 for node in graph.nodes_of_type(ExplorationNodeType.FACT)
-                if node.attributes.get("outcome") not in non_substantive_outcomes
+                if str(node.attributes.get("outcome") or "").lower() in non_progress_outcomes
+            }
+            fact_count = (
+                len(graph.nodes_of_type(ExplorationNodeType.FACT)) - len(non_progress_fact_ids)
             )
-            if graph is not None
-            else 0
-        )
-        anchor_count = (
-            len({anchor.asset_node_id for anchor in graph.anchors() if anchor.asset_node_id})
-            if graph is not None
-            else 0
-        )
+            anchor_count = len(
+                {
+                    anchor.asset_node_id
+                    for anchor in graph.anchors()
+                    if anchor.asset_node_id
+                    and anchor.exploration_node_id not in non_progress_fact_ids
+                }
+            )
+        else:
+            fact_count = 0
+            anchor_count = 0
         return (resolved_gates, bypassed_gates, expanded_count, fact_count, anchor_count)
 
 

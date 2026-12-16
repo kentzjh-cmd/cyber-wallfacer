@@ -615,6 +615,18 @@ class LabBuilder:
         except (OSError, ValueError):
             paths["pid"].unlink(missing_ok=True)
             return
+        if pid <= 0:
+            paths["pid"].unlink(missing_ok=True)
+            return
+        proc_cmdline = Path(f"/proc/{pid}/cmdline")
+        if proc_cmdline.is_file():
+            try:
+                cmdline_text = proc_cmdline.read_bytes().decode("utf-8", errors="ignore").lower()
+            except OSError:
+                cmdline_text = ""
+            if cmdline_text and "qemu" not in cmdline_text:
+                paths["pid"].unlink(missing_ok=True)
+                return
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError:
@@ -677,27 +689,44 @@ class LabBuilder:
 
     def health_url(self) -> str:
         """Return the URL of the target health endpoint."""
+        import urllib.parse
+
         app = self.target.get("app") or {}
         health = self.target.get("health") or {}
-        return f"http://127.0.0.1:{int(app.get('host_port', 18080))}{health.get('path', '/')}"
+        raw_path = str(health.get("path", "/"))
+        if (
+            not raw_path.startswith("/")
+            or raw_path.startswith("//")
+            or "@" in raw_path
+            or "://" in raw_path
+            or any(ch.isspace() for ch in raw_path)
+        ):
+            raise ValueError(f"Invalid target health path: {raw_path!r}")
+        url = f"http://127.0.0.1:{int(app.get('host_port', 18080))}{raw_path}"
+        if urllib.parse.urlsplit(url).hostname != "127.0.0.1":
+            raise ValueError(f"Health URL escaped loopback host: {url!r}")
+        return url
 
     def check_health(self) -> bool:
         """Return whether the workload answers on its health endpoint."""
         import urllib.error
         import urllib.request
 
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req: Any, fp: Any, code: Any, msg: Any, headers: Any, newurl: Any) -> None:
+                return None
+
         expected = int((self.target.get("health") or {}).get("expect_status", 200))
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
         try:
-            with urllib.request.urlopen(  # noqa: S310
-                self.health_url(), timeout=5
-            ) as response:
+            with opener.open(self.health_url(), timeout=5) as response:
                 return int(response.status) == expected
         except urllib.error.HTTPError as exc:
             try:
                 return int(exc.code) == expected
             finally:
                 exc.close()
-        except OSError:
+        except (OSError, ValueError):
             return False
 
     def wait_for_health(self, attempts: int = 120, delay: int = 5) -> bool:

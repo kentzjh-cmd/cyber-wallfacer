@@ -217,7 +217,52 @@ def evaluate_edr_gate(
             ],
         )
 
-    agents = [n for n in blast_nodes if n.node_type == NodeType.EDR_AGENT]
+    # Scope EDR agents to the anchor's direct runtime(s) so an unrelated hardened
+    # downstream host in the blast radius cannot mask an unmonitored anchor runtime.
+    anchor_node = store.get_node(anchor_node_id, project_id=project_id)
+    direct_runtimes: list[SecurityNode] = []
+    if anchor_node is not None and anchor_node.node_type in (NodeType.CONTAINER, NodeType.HOST):
+        direct_runtimes.append(anchor_node)
+    for edge in store.outgoing(anchor_node_id, project_id=project_id):
+        if edge.confidence < min_confidence:
+            continue
+        if edge_rel_name(edge.relation) == RelationType.DEPLOYED_ON.value:
+            target = store.get_node(edge.target_id, project_id=project_id)
+            if target is not None and target.node_type in (NodeType.CONTAINER, NodeType.HOST):
+                direct_runtimes.append(target)
+
+    if direct_runtimes:
+        scoped_agents_by_id: dict[str, SecurityNode] = {}
+        # Expand one hop of DEPLOYED_ON (e.g., CONTAINER -> HOST) for host-level EDR.
+        runtime_frontier = list(direct_runtimes)
+        seen_rt_ids = {rt.node_id for rt in direct_runtimes}
+        for rt in list(runtime_frontier):
+            for edge in store.outgoing(rt.node_id, project_id=project_id):
+                if edge.confidence < min_confidence:
+                    continue
+                rel = edge_rel_name(edge.relation)
+                target = store.get_node(edge.target_id, project_id=project_id)
+                if target is None:
+                    continue
+                if rel == RelationType.MONITORED_BY.value and target.node_type == NodeType.EDR_AGENT:
+                    scoped_agents_by_id[target.node_id] = target
+                elif (
+                    rel == RelationType.DEPLOYED_ON.value
+                    and target.node_type in (NodeType.CONTAINER, NodeType.HOST)
+                    and target.node_id not in seen_rt_ids
+                ):
+                    seen_rt_ids.add(target.node_id)
+                    runtime_frontier.append(target)
+                    for host_edge in store.outgoing(target.node_id, project_id=project_id):
+                        if host_edge.confidence < min_confidence:
+                            continue
+                        if edge_rel_name(host_edge.relation) == RelationType.MONITORED_BY.value:
+                            ag = store.get_node(host_edge.target_id, project_id=project_id)
+                            if ag is not None and ag.node_type == NodeType.EDR_AGENT:
+                                scoped_agents_by_id[ag.node_id] = ag
+        agents = sorted(scoped_agents_by_id.values(), key=lambda n: n.node_id)
+    else:
+        agents = [n for n in blast_nodes if n.node_type == NodeType.EDR_AGENT]
     if not agents:
         return ControlGate(
             gate_id="gate-p1-edr",
@@ -297,15 +342,25 @@ def evaluate_edr_gate(
 
 def _runtime_egress_netpol_ids(
     rt: SecurityNode,
-    egress_restricted_netpol_ids: set[str],
+    egress_restricted_netpols: dict[str, SecurityNode],
     store: GraphStore | None,
     project_id: str,
     min_confidence: float,
 ) -> list[str]:
-    if not egress_restricted_netpol_ids:
+    if not egress_restricted_netpols:
         return []
     if store is None:
-        return sorted(egress_restricted_netpol_ids)
+        rt_ns = str(rt.attributes.get("namespace") or "").strip().lower()
+        return sorted(
+            nid
+            for nid, np in egress_restricted_netpols.items()
+            if not (
+                rt_ns
+                and str(np.attributes.get("namespace") or "").strip().lower()
+                and rt_ns != str(np.attributes.get("namespace") or "").strip().lower()
+            )
+        )
+    egress_restricted_netpol_ids = set(egress_restricted_netpols)
     matched = [
         edge.target_id
         for edge in store.outgoing(rt.node_id, project_id=project_id)
@@ -328,8 +383,8 @@ def evaluate_p2_gates(
     runtimes = [
         n for n in blast_nodes if n.node_type in (NodeType.CONTAINER, NodeType.HOST)
     ]
-    egress_restricted_netpol_ids = {
-        n.node_id
+    egress_restricted_netpols = {
+        n.node_id: n
         for n in blast_nodes
         if n.node_type == NodeType.CLOUD_RESOURCE
         and n.attributes.get("kind") == "NetworkPolicy"
@@ -339,7 +394,7 @@ def evaluate_p2_gates(
     all_runtimes_isolated = bool(runtimes)
     for rt in runtimes:
         rt_netpols = _runtime_egress_netpol_ids(
-            rt, egress_restricted_netpol_ids, store, project_id, min_confidence
+            rt, egress_restricted_netpols, store, project_id, min_confidence
         )
         egress_blocked = rt.attributes.get("egress_open") is False or bool(rt_netpols)
         if not (egress_blocked and rt.attributes.get("readonly_rootfs") is True):
@@ -496,6 +551,7 @@ def _is_precondition_satisfied(
     store: GraphStore,
     project_id: str,
     context_nodes: Sequence[SecurityNode],
+    target_node: SecurityNode | None = None,
 ) -> bool:
     """Deterministically evaluate a single local ``requires_all`` precondition token."""
     raw = condition.strip()
@@ -536,13 +592,21 @@ def _is_precondition_satisfied(
         )
     if lower == "network_reachable":
         return any(
-            n.node_type in (NodeType.NETWORK_ENTRY, NodeType.INGRESS_ROUTE)
+            (
+                n.node_type in (NodeType.NETWORK_ENTRY, NodeType.INGRESS_ROUTE)
+                and n.attributes.get("public", True) is not False
+                and n.attributes.get("public_exposed", True) is not False
+                and n.attributes.get("network_reachable", True) is not False
+                and not bool(n.attributes.get("isolated"))
+            )
             or bool(n.attributes.get("public_exposed"))
             or bool(n.attributes.get("network_reachable"))
             or bool(n.attributes.get("egress_open"))
             for n in context_nodes
         )
     if lower in ("no_mfa", "mfa_disabled"):
+        if target_node is not None and target_node.node_type == NodeType.IAM_ROLE:
+            return not bool(target_node.attributes.get("mfa_required"))
         iam_roles = [n for n in context_nodes if n.node_type == NodeType.IAM_ROLE]
         return bool(iam_roles) and any(not bool(r.attributes.get("mfa_required")) for r in iam_roles)
     if lower == "privileged_runtime":
@@ -576,6 +640,9 @@ def evaluate_edge_preconditions(
         conditions = tuple(c.strip() for c in edge.requires_all if str(c).strip())
         if not conditions:
             continue
+        target_node = node_by_id.get(edge.target_id) or store.get_node(
+            edge.target_id, project_id=project_id
+        )
         missing = [
             cond
             for cond in conditions
@@ -584,11 +651,9 @@ def evaluate_edge_preconditions(
                 store=store,
                 project_id=project_id,
                 context_nodes=context_nodes,
+                target_node=target_node,
             )
         ]
-        target_node = node_by_id.get(edge.target_id) or store.get_node(
-            edge.target_id, project_id=project_id
-        )
         layer = target_node.layer if target_node is not None else ControlLayer.IDENTITY
         stage = (
             KillChainStage.LATERAL_MOVEMENT

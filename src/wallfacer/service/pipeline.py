@@ -429,6 +429,7 @@ class WorkspacePipelineService:
         if not records:
             return ExplorationResume(run_id=run_id, graph=graph)
 
+        current_node_ids = {node.node_id for node in store.list_nodes(project_id=ws.project_id)}
         current_content = self._current_content_fingerprints(ws, store)
         current_semantic = self._current_semantic_fingerprints(store, ws.project_id)
         current_node_ids = {n.node_id for n in store.list_nodes(project_id=ws.project_id)}
@@ -447,7 +448,7 @@ class WorkspacePipelineService:
                     if asset_node_id in current_node_ids
                     else ""
                 )
-            if now == value:
+            if now and now == value:
                 unchanged.append(asset_node_id)
             else:
                 changed.append(asset_node_id)
@@ -896,6 +897,8 @@ class WorkspacePipelineService:
         proofs: list[ProofOfClosureResult] = []
         try:
             for chain in selected:
+                if chain.status == ChainStatus.CLOSED:
+                    continue
                 if only_exploitable:
                     # A chain whose sink was confirmed by the sandbox deserves a
                     # remediation plan for its bypassed gates even when a later

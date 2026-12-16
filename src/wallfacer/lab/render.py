@@ -703,7 +703,13 @@ def render_qemu_args(document: dict[str, Any], paths: dict[str, Path]) -> list[s
     app_port = int(app.get("port", 3000))
     host_port = int(app.get("host_port", 18080))
     lab_gw_addr = ipaddress.IPv4Address(str(spec_network.get("gateway", "172.21.0.1")))
-    if lab_gw_addr.is_unspecified or not lab_gw_addr.is_private:
+    if (
+        lab_gw_addr.is_unspecified
+        or lab_gw_addr.is_link_local
+        or lab_gw_addr.is_multicast
+        or lab_gw_addr.is_reserved
+        or not lab_gw_addr.is_private
+    ):
         raise ValueError(f"spec.network.gateway must be private non-unspecified IPv4, got {lab_gw_addr}")
     lab_gateway = str(lab_gw_addr)
     name = _require_safe_name(str(target.get("name", "wallfacer-target")), "spec.target.name")

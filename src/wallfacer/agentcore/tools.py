@@ -104,6 +104,11 @@ def build_wallbreaker_tools(
             project_id,
             verified_sandbox_gates=verified_sandbox_gates,
             redactor=active_redactor,
+            receipt_resolver=(
+                getattr(sandbox, "receipt_resolver")()  # noqa: B009
+                if callable(getattr(sandbox, "receipt_resolver", None))
+                else None
+            ),
         ),
     ]
     if cve_verifier is not None:

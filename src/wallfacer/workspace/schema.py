@@ -103,13 +103,25 @@ def _scan_plaintext_secrets(
         for idx, item in enumerate(value):
             _scan_plaintext_secrets(item, f"{path}[{idx}]", issues)
     elif isinstance(value, str):
-        if _PLAINTEXT_SECRET_VALUE_RE.match(value.strip()):
+        stripped = value.strip()
+        if _PLAINTEXT_SECRET_VALUE_RE.match(stripped):
             issues.append(
                 ManifestValidationIssue(
                     field_path=path,
                     severity="error",
                     message=(
                         "Plaintext bearer/API token value detected in manifest; "
+                        "store secrets in .env.local and reference env var names only."
+                    ),
+                )
+            )
+        elif _url_has_userinfo(stripped):
+            issues.append(
+                ManifestValidationIssue(
+                    field_path=path,
+                    severity="error",
+                    message=(
+                        "Embedded URL credentials detected in manifest; "
                         "store secrets in .env.local and reference env var names only."
                     ),
                 )
@@ -340,7 +352,13 @@ def validate_workspace_manifest(
             )
             return ManifestValidationResult(valid=False, issues=tuple(issues))
         try:
-            raw = load_yaml_or_json(path.read_text(encoding="utf-8"))
+            text = path.read_text(encoding="utf-8")
+            try:
+                import yaml
+            except ImportError:
+                raw = load_yaml_or_json(text)
+            else:
+                raw = yaml.safe_load(text) or {}
         except Exception as exc:
             issues.append(
                 ManifestValidationIssue(
@@ -503,10 +521,10 @@ def validate_workspace_manifest(
                                 issues.append(
                                     ManifestValidationIssue(
                                         field_path=f"{sp}.secret_env_keys[{k_idx}]",
-                                        severity="warning",
+                                        severity="error",
                                         message=(
-                                            f"Environment variable name {env_key!r} should be "
-                                            "UPPER_SNAKE_CASE."
+                                            f"Environment variable name {env_key!r} must be "
+                                            "UPPER_SNAKE_CASE (never a plaintext secret)."
                                         ),
                                     )
                                 )

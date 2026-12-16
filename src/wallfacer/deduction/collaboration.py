@@ -14,7 +14,6 @@ from typing import Any, cast
 
 from wallfacer.agentcore import (
     AgentBudget,
-    AgentGuardrailError,
     AgentRunResult,
     LLMClient,
     RegexRedactor,
@@ -269,6 +268,8 @@ class _CoordinatorSession:
         """
         if chain.status == ChainStatus.CLOSED:
             return False
+        if chain.status == ChainStatus.MITIGATED and not self.include_mitigated:
+            return False
         uncertain = [
             gate
             for gate in chain.gates
@@ -401,7 +402,7 @@ class _CoordinatorSession:
                         supported_stages=self.supported_sandbox_stages,
                     )
                     self.agent_runs[run_key_init] = init_result
-                except AgentGuardrailError as exc:
+                except Exception as exc:
                     redacted_err = self.blackboard.redact_text(str(exc))
                     self.errors.append(f"{run_key_init}: {redacted_err}")
                 self.pending_initial_batches = list(batches[1:])
@@ -540,8 +541,15 @@ class _CoordinatorSession:
                 )
                 continue
             cancel_ev = self.blackboard.get_task_cancel_event(task.task_id)
+            leased_version = self.blackboard.task_version(task.task_id)
             ver_fut = asyncio.create_task(
-                asyncio.to_thread(self.executor.execute_intent, queued_chain, task, cancel_ev)
+                asyncio.to_thread(
+                    self.executor.execute_intent,
+                    queued_chain,
+                    task,
+                    cancel_ev,
+                    leased_version=leased_version,
+                )
             )
             self.verifier_futures[ver_fut] = task
 
@@ -769,21 +777,23 @@ class _CoordinatorSession:
         if not completed_fut.cancelled():
             try:
                 self.agent_runs[run_key] = completed_fut.result()
-            except AgentGuardrailError as exc:
+            except Exception as exc:
                 redacted_err = self.blackboard.redact_text(str(exc))
                 self.errors.append(f"{run_key}: {redacted_err}")
                 _logger.warning(
-                    "Strategist agent guardrail error",
+                    "Strategist agent error",
                     extra={
-                        "event": "collaboration.guardrail_error",
+                        "event": "collaboration.strategist_error",
                         "fields": {"run_key": run_key, "error": redacted_err},
                     },
                 )
         self._record_strategist_traces(run_key)
-        # A graph change made *during* a planning turn belongs to that turn: the
-        # turn is the one that plans the work it just discovered. Only a change
-        # that arrives after the turn ended may wake the loop up again.
-        self.last_graph_change_count = self.blackboard.graph_change_count()
+        # A graph change made *during* a planning turn by the strategist belongs
+        # to that turn, unless a concurrent verifier worker modified the graph
+        # while the strategist was in flight.
+        if not getattr(self, "_worker_graph_changed_during_turn", False):
+            self.last_graph_change_count = self.blackboard.graph_change_count()
+        self._worker_graph_changed_during_turn = False
         if finished_kind == "react":
             self.reconcile_reacted_deferred_blocks()
         for ch in self.blackboard.list_chains():
@@ -804,22 +814,44 @@ class _CoordinatorSession:
             if 0 <= opt_idx < len(chain_opts):
                 remediation = chain_opts[opt_idx]
         if remediation is not None:
-            closed = obs.outcome == ObservationOutcome.BLOCKED and bool(obs.evidences)
+            replay = obs.replay_result
+            control_passed = obs.runtime_artifacts.get("control_passed")
+            replay_ok = (
+                True
+                if replay is None
+                else (
+                    replay.probe_executed
+                    and (replay.waf_blocked or not replay.sink_triggered)
+                )
+            )
+            closed = (
+                obs.outcome == ObservationOutcome.BLOCKED
+                and bool(obs.evidences)
+                and replay_ok
+                and obs.runtime_artifacts.get("canonical_payload_match") is not False
+                and control_passed is not False
+            )
+            if closed:
+                try:
+                    self.blackboard.mark_chain_closed(
+                        obs.chain_id,
+                        remediation,
+                        obs.evidences,
+                        save_to_store=True,
+                        sandbox_tier=replay.sandbox_tier if replay is not None else None,
+                    )
+                except ValueError:
+                    closed = False
             proof = ProofOfClosureResult(
                 chain_id=obs.chain_id,
                 remediation=remediation,
                 closed=closed,
                 replay_result=obs.replay_result,
                 evidences=obs.evidences,
+                control_passed=control_passed if isinstance(control_passed, bool) else None,
             )
             self.blackboard.record_closure_proof(proof)
             if closed:
-                self.blackboard.mark_chain_closed(
-                    obs.chain_id,
-                    remediation,
-                    obs.evidences,
-                    save_to_store=True,
-                )
                 self.sync_cancelled_verifier_futures()
             else:
                 self.schedule_next_closure_option(obs.chain_id)
@@ -914,10 +946,16 @@ class _CoordinatorSession:
                 return
             if not self.blackboard.record_observation(obs):
                 return
+            graph_before = self.blackboard.graph_change_count()
             if task.kind == VerificationTaskKind.CLOSURE_REGRESSION:
                 self.handle_closure_observation(task, obs)
             else:
                 self.handle_gate_observation(task, obs)
+            if (
+                self.strategist_future is not None
+                and self.blackboard.graph_change_count() > graph_before
+            ):
+                self._worker_graph_changed_during_turn = True
 
     def cancel_pending_futures(self) -> None:
         """Cancel any in-flight verifier or strategist tasks during cleanup."""
@@ -1015,7 +1053,7 @@ class _CoordinatorSession:
             chains=tuple(self.blackboard.list_chains()),
             tasks=self.blackboard.snapshot_tasks(),
             observations=observations,
-            cancelled_task_ids=tuple(self.blackboard.cancelled_task_ids),
+            cancelled_task_ids=self.blackboard.snapshot_cancelled_task_ids(),
             closure_proofs=self.blackboard.snapshot_closure_proofs(),
             agent_runs=self.agent_runs,
             rounds_by_gate=self.blackboard.snapshot_rounds_by_gate(),

@@ -92,10 +92,13 @@ def find_forward_paths(
     *,
     max_depth: int = 8,
     min_confidence: float,
+    max_paths: int = 256,
 ) -> list[list[str]]:
     results: list[list[str]] = []
 
     def _dfs(current_id: str, path: list[str], depth: int) -> None:
+        if len(results) >= max_paths:
+            return
         out_edges = [
             edge
             for edge in store.outgoing(current_id, project_id=project_id)
@@ -103,13 +106,15 @@ def find_forward_paths(
             and edge.target_id not in path
             and edge_rel_name(edge.relation) not in _NON_LATERAL_RELATIONS
         ]
-        out_edges.sort(key=lambda e: (e.target_id, edge_rel_name(e.relation)))
-        if not out_edges or depth >= max_depth:
+        next_ids = sorted({edge.target_id for edge in out_edges})
+        if not next_ids or depth >= max_depth:
             if len(path) > 1:
                 results.append(list(path))
             return
-        for edge in out_edges:
-            _dfs(edge.target_id, [*path, edge.target_id], depth + 1)
+        for next_id in next_ids:
+            if len(results) >= max_paths:
+                return
+            _dfs(next_id, [*path, next_id], depth + 1)
 
     _dfs(start_id, [start_id], 0)
     return results

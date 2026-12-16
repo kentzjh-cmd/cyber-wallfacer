@@ -396,7 +396,12 @@ def load_yaml_or_json(text: str) -> Any:
         lines = lines[:-1]
     if not lines:
         return {}
-    parsed, _ = _parse_block(lines, 0, lines[0][0])
+    parsed, next_index = _parse_block(lines, 0, lines[0][0])
+    if next_index < len(lines):
+        bad_indent, bad_content = lines[next_index]
+        raise ValueError(
+            f"Unexpected trailing YAML content at indent {bad_indent}: {bad_content!r}"
+        )
     return parsed
 
 

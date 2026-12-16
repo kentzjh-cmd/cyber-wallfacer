@@ -139,6 +139,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         aligned_edges: list[SecurityEdge] = []
         agent_runs: dict[str, AgentRunResult] = {}
         active_sandbox_backend = ""
+        created_sandboxes: list[VerificationSandbox] = []
         exploration: ExplorationGraph | None = None
 
         def _receipt_dir() -> Path:
@@ -156,6 +157,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 allow_synthesis=getattr(args, "allow_synthesis", None),
                 receipt_dir=_receipt_dir(),
             )
+            created_sandboxes.append(sb)
             active_sandbox_backend = resolve_sandbox_backend(sb)
             return sb
 
@@ -419,6 +421,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     skip_mitigated=False,
                     skip_sandbox_confirmed=True,
                     raise_if_missing=bool(args.chain),
+                    exploration=exploration,
+                    skip_gate_keys=reusable_gate_keys,
                 )
                 if tracker is not None:
                     tracker.complete_stage("verify", "Pre-closure sandbox check complete")
@@ -506,11 +510,19 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             )
         )
         return 0
+    except SystemExit as exc:
+        if tracker is not None and exc.code not in (None, 0):
+            tracker.fail(f"Aborted with exit code {exc.code}")
+        raise
     except Exception as exc:
         if tracker is not None:
             tracker.fail(str(exc))
         raise
     finally:
+        for sb in created_sandboxes:
+            sb_close = getattr(sb, "close", None)
+            if callable(sb_close):
+                sb_close()
         close_fn = getattr(store, "close", None)
         if should_close and callable(close_fn):
             close_fn()

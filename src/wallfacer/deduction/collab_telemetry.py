@@ -11,8 +11,10 @@ from wallfacer.models import (
     AttackChain,
     ControlGate,
     ControlLayer,
+    DetectionCoverage,
     ExecutionObservation,
     ExploitHypothesis,
+    GateApplicability,
     GateVerdict,
     KillChainStage,
     ObservationOutcome,
@@ -228,6 +230,17 @@ def _build_gate_from_observation(
         verdict=verdict,
         verification_level=resolved_level,
         evidences=evidences,
+        applicability=(
+            existing_gate.applicability
+            if existing_gate is not None
+            else GateApplicability.APPLICABLE
+        ),
+        detection_coverage=(
+            existing_gate.detection_coverage
+            if existing_gate is not None
+            else DetectionCoverage.UNKNOWN
+        ),
+        requires_all=existing_gate.requires_all if existing_gate is not None else (),
     )
 
 

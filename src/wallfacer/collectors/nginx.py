@@ -394,6 +394,22 @@ class NginxProxyCollector:
 
             proxy_pass_raw = ""
             rewrite_target = ""
+            # Handle single-line location blocks, e.g. `location /api { proxy_pass http://app:8000; }`
+            if "{" in sub:
+                inline_body = sub.split("{", 1)[1]
+                if loc_end == j + 1 and "}" in inline_body:
+                    inline_body = inline_body.rsplit("}", 1)[0]
+                for stmt in inline_body.split(";"):
+                    stmt_clean = stmt.strip()
+                    if not stmt_clean:
+                        continue
+                    stmt_with_semi = stmt_clean + ";"
+                    pm = _PROXY_PASS_RE.match(stmt_with_semi)
+                    if pm and not proxy_pass_raw:
+                        proxy_pass_raw = pm.group(1).strip()
+                    rm = _REWRITE_RE.match(stmt_with_semi)
+                    if rm and not rewrite_target:
+                        rewrite_target = rm.group(1).strip()
             k = j + 1
             while k < loc_end:
                 loc_line = _strip_nginx_comment(lines[k])

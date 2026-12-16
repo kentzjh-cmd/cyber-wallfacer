@@ -601,6 +601,10 @@ class ExplorationGraph:
                 node_type = _as_enum(raw.get("node_type"), ExplorationNodeType)
                 if not isinstance(node_type, ExplorationNodeType):
                     continue
+                status = _as_enum(raw.get("status"), ExplorationStatus)
+                if not isinstance(status, ExplorationStatus):
+                    status = ExplorationStatus.OPEN
+                raw_node_id = str(raw.get("node_id") or "").strip()
                 evidence = tuple(
                     e
                     for e in (_evidence_from_dict(item) for item in raw.get("evidence") or [])
@@ -609,9 +613,9 @@ class ExplorationGraph:
                 graph.record_node(
                     node_type,
                     str(raw.get("title") or ""),
-                    node_id=str(raw.get("node_id") or ""),
+                    node_id=raw_node_id or None,
                     summary=str(raw.get("summary") or ""),
-                    status=_as_enum(raw.get("status"), ExplorationStatus),
+                    status=status,
                     attributes=dict(raw.get("attributes") or {}),
                     evidence=evidence,
                 )
@@ -619,17 +623,22 @@ class ExplorationGraph:
                 edge_type = _as_enum(raw.get("edge_type"), ExplorationEdgeType)
                 if not isinstance(edge_type, ExplorationEdgeType):
                     continue
+                src_id = str(raw.get("source_id") or "").strip()
+                dst_id = str(raw.get("target_id") or "").strip()
+                if not src_id or not dst_id:
+                    continue
                 graph.record_edge(
-                    str(raw.get("source_id") or ""),
-                    str(raw.get("target_id") or ""),
+                    src_id,
+                    dst_id,
                     edge_type,
                     attributes=dict(raw.get("attributes") or {}),
                 )
             elif kind == "anchor":
-                graph.record_anchor(
-                    str(raw.get("exploration_node_id") or ""),
-                    str(raw.get("asset_node_id") or ""),
-                )
+                exp_id = str(raw.get("exploration_node_id") or "").strip()
+                asset_id = str(raw.get("asset_node_id") or "").strip()
+                if not exp_id or not asset_id:
+                    continue
+                graph.record_anchor(exp_id, asset_id)
         return graph
 
     def to_dict(self) -> dict[str, Any]:

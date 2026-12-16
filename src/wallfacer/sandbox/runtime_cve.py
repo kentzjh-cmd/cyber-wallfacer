@@ -174,29 +174,98 @@ def _is_container_runtime_unreachable(res: CommandResult) -> bool:
     return any(marker in stderr for marker in _DOCKER_RUNTIME_FAILURE_MARKERS)
 
 
+def _split_version_parts(
+    raw: str,
+) -> tuple[int, tuple[int, ...], str] | None:
+    """Parse ``[epoch:]upstream[-revision]`` into ``(epoch, upstream_nums, suffix)``."""
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    epoch = 0
+    if ":" in cleaned:
+        epoch_str, rest = cleaned.split(":", 1)
+        if epoch_str.isdigit():
+            epoch = int(epoch_str)
+            cleaned = rest
+    cleaned = cleaned.lstrip("vV")
+    m = re.match(r"^(\d+(?:\.\d+)*)(.*)$", cleaned)
+    if m is None:
+        nums = [int(tok) for tok in re.findall(r"\d+", cleaned)]
+        return (epoch, tuple(nums), "") if nums else None
+    upstream = tuple(int(tok) for tok in m.group(1).split("."))
+    suffix = m.group(2)
+    return epoch, upstream, suffix
+
+
+def _compare_version_suffix(left: str, right: str) -> int:
+    """Compare Debian/RPM/semver suffixes where ``~`` sorts before empty/release.
+
+    Returns ``-1`` if ``left < right``, ``0`` if equal, ``1`` if ``left > right``.
+    """
+    if left == right:
+        return 0
+    # Split on '~' first: in Debian/RPM/Alpine versioning, '~' always sorts before
+    # end-of-string (e.g. 1.0~rc1 < 1.0, 1-1~deb12u1 < 1-1~deb12u2 < 1-1).
+    l_parts = left.split("~")
+    r_parts = right.split("~")
+    for idx in range(max(len(l_parts), len(r_parts))):
+        l_has = idx < len(l_parts)
+        r_has = idx < len(r_parts)
+        if not l_has:
+            # Left ended cleanly (no '~'), right has '~...' -> left > right.
+            return 1
+        if not r_has:
+            # Left has '~...', right ended cleanly -> left < right.
+            return -1
+        lp, rp = l_parts[idx], r_parts[idx]
+        if lp == rp:
+            continue
+        # Compare segment-by-segment using numeric vs lexical tokens.
+        l_tokens = re.findall(r"\d+|[^\d]+", lp)
+        r_tokens = re.findall(r"\d+|[^\d]+", rp)
+        for ti in range(max(len(l_tokens), len(r_tokens))):
+            if ti >= len(l_tokens):
+                return -1
+            if ti >= len(r_tokens):
+                return 1
+            lt, rt = l_tokens[ti], r_tokens[ti]
+            if lt == rt:
+                continue
+            if lt.isdigit() and rt.isdigit():
+                li, ri = int(lt), int(rt)
+                if li != ri:
+                    return -1 if li < ri else 1
+            else:
+                return -1 if lt < rt else 1
+    return 0
+
+
 def _version_tuple(raw: str) -> tuple[int, ...]:
     """Extract a comparable numeric version tuple from semver / PEP440 / distro version strings."""
-    cleaned = raw.strip()
-    if ":" in cleaned:
-        # Strip Debian/RPM epoch prefix like "1:3.0.11-1~deb12u2"
-        cleaned = cleaned.split(":", 1)[1]
-    cleaned = cleaned.lstrip("vV")
-    # Split off distro/build metadata after '-' or '+' for primary version comparison
-    primary = re.split(r"[-+~]", cleaned, maxsplit=1)[0]
-    nums = [int(tok) for tok in re.findall(r"\d+", primary)]
-    return tuple(nums)
+    parsed = _split_version_parts(raw)
+    if parsed is None:
+        return ()
+    return parsed[1]
 
 
 def is_version_fixed(live_version: str, fixed_version: str) -> bool | None:
     """Return True if ``live_version >= fixed_version``, False if older, None if incomparable."""
-    lv = _version_tuple(live_version)
-    fv = _version_tuple(fixed_version)
+    lv_parsed = _split_version_parts(live_version)
+    fv_parsed = _split_version_parts(fixed_version)
+    if lv_parsed is None or fv_parsed is None:
+        return None
+    l_epoch, lv, l_suffix = lv_parsed
+    f_epoch, fv, f_suffix = fv_parsed
     if not lv or not fv:
         return None
+    if l_epoch != f_epoch:
+        return l_epoch > f_epoch
     max_len = max(len(lv), len(fv))
     lv_padded = lv + (0,) * (max_len - len(lv))
     fv_padded = fv + (0,) * (max_len - len(fv))
-    return lv_padded >= fv_padded
+    if lv_padded != fv_padded:
+        return lv_padded > fv_padded
+    return _compare_version_suffix(l_suffix, f_suffix) >= 0
 
 
 def _parse_proc_status(stdout: str) -> dict[str, Any]:
@@ -529,7 +598,12 @@ class CveRuntimeVerifier:
         Returns ``(version_str, package_absent, command_result)``.
         """
         cleaned_pkg = pkg.strip()
-        if not cleaned_pkg or not _PKG_NAME_RE.match(cleaned_pkg):
+        if (
+            not cleaned_pkg
+            or cleaned_pkg.startswith("-")
+            or ".." in cleaned_pkg
+            or not _PKG_NAME_RE.match(cleaned_pkg)
+        ):
             return "", False, None
 
         pt = pkg_type.strip().lower()
@@ -553,17 +627,17 @@ class CveRuntimeVerifier:
                 ]
             )
         elif pt in ("debian", "ubuntu", "apt"):
-            candidates.append(["dpkg-query", "-W", "-f=${Version}\n", cleaned_pkg])
+            candidates.append(["dpkg-query", "-W", "-f=${Version}\n", "--", cleaned_pkg])
         elif pt in ("alpine", "apk"):
-            candidates.append(["apk", "info", "-v", cleaned_pkg])
+            candidates.append(["apk", "info", "-v", "--", cleaned_pkg])
         elif pt in ("redhat", "centos", "rpm", "rocky", "alma"):
-            candidates.append(["rpm", "-q", "--qf", "%{VERSION}-%{RELEASE}\n", cleaned_pkg])
+            candidates.append(["rpm", "-q", "--qf", "%{VERSION}-%{RELEASE}\n", "--", cleaned_pkg])
         else:
             candidates.extend(
                 [
-                    ["dpkg-query", "-W", "-f=${Version}\n", cleaned_pkg],
-                    ["apk", "info", "-v", cleaned_pkg],
-                    ["rpm", "-q", "--qf", "%{VERSION}-%{RELEASE}\n", cleaned_pkg],
+                    ["dpkg-query", "-W", "-f=${Version}\n", "--", cleaned_pkg],
+                    ["apk", "info", "-v", "--", cleaned_pkg],
+                    ["rpm", "-q", "--qf", "%{VERSION}-%{RELEASE}\n", "--", cleaned_pkg],
                 ]
             )
 

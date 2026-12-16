@@ -25,6 +25,7 @@ operator and ``verify_closure`` only re-runs the probe to observe the effect.
 from __future__ import annotations
 
 import threading
+import urllib.parse
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Protocol
@@ -187,14 +188,17 @@ class LiveHttpSandbox:
         self._lock = threading.RLock()
         self._synthesized_probes_executed = 0
         provider_secrets = auth_provider.secret_values() if auth_provider is not None else ()
-        effective_secrets = tuple(
-            dict.fromkeys(
-                (
-                    *(secret_values or (profile.secret_values if profile is not None else ())),
-                    *provider_secrets,
-                )
-            )
+        raw_secrets = (
+            *(secret_values or (profile.secret_values if profile is not None else ())),
+            *provider_secrets,
+            *(v for v in self._auth_headers.values() if v),
         )
+        encoded_secrets = tuple(
+            urllib.parse.quote(val, safe="")
+            for val in raw_secrets
+            if val and urllib.parse.quote(val, safe="") != val
+        )
+        effective_secrets = tuple(dict.fromkeys((*raw_secrets, *encoded_secrets)))
         self._redactor = _SecretRedactor(effective_secrets)
 
     @property

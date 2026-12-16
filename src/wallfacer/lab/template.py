@@ -275,7 +275,14 @@ def _check_private_ipv4(value: Any, field: str, errors: list[str]) -> str | None
     except ipaddress.AddressValueError:
         errors.append(f"{field} must be a valid IPv4 address, got {text!r}")
         return None
-    if addr.is_unspecified or not addr.is_private:
+    if (
+        addr.is_unspecified
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or str(addr) in {"169.254.169.254", "100.100.100.200"}
+        or not addr.is_private
+    ):
         errors.append(f"{field} must be a non-unspecified private/loopback IPv4 address, got {text!r}")
         return None
     return str(addr)
@@ -293,7 +300,13 @@ def _check_private_cidr(value: Any, field: str, errors: list[str]) -> None:
     except ipaddress.NetmaskValueError:
         errors.append(f"{field} must be a valid IPv4 CIDR, got {text!r}")
         return
-    if net.network_address.is_unspecified or not net.is_private:
+    if (
+        net.network_address.is_unspecified
+        or net.is_link_local
+        or net.is_multicast
+        or net.is_reserved
+        or not net.is_private
+    ):
         errors.append(f"{field} must be a private IPv4 CIDR, got {text!r}")
 
 
@@ -336,7 +349,10 @@ def _validate_container_volume(entry: Any, index: int, errors: list[str]) -> Non
         )
         return
     if source.startswith("/"):
-        normalized = source.rstrip("/") or "/"
+        import posixpath
+
+        collapsed = re.sub(r"^/+", "/", posixpath.normpath(source))
+        normalized = collapsed.rstrip("/") or "/"
         is_system = any(
             normalized == prefix or (prefix != "/" and normalized.startswith(prefix + "/"))
             for prefix in _DISALLOWED_HOST_MOUNT_PREFIXES
@@ -662,7 +678,18 @@ def validate_document(document: dict[str, Any]) -> list[str]:
     if not isinstance(health, dict) or not str(health.get("path", "")):
         errors.append("spec.target.health.path is required")
     else:
-        _check_no_newlines(health.get("path"), "spec.target.health.path", errors)
+        health_path = str(health.get("path", ""))
+        _check_no_newlines(health_path, "spec.target.health.path", errors)
+        if (
+            not health_path.startswith("/")
+            or health_path.startswith("//")
+            or "@" in health_path
+            or "://" in health_path
+            or any(ch.isspace() for ch in health_path)
+        ):
+            errors.append(
+                f"spec.target.health.path must be a relative URL path starting with '/', got {health_path!r}"
+            )
 
     source = target.get("source")
     if isinstance(source, dict):

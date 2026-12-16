@@ -165,14 +165,27 @@ def _check_secret_mapping(mapping: Any, context: str) -> None:
             if (
                 key_str.lower() not in _AUTH_META_FIELD_NAMES
                 and _FORBIDDEN_SECRET_OPTION_RE.search(key_str)
-                and isinstance(v, str)
-                and v.strip()
-                and not _ENV_PLACEHOLDER_ONLY_RE.match(v.strip())
             ):
-                raise ValueError(
-                    f"Plaintext credential option '{context}.{key_str}' is forbidden in wallfacer.yaml; "
-                    "reference it via secret_env_keys and store the value in .env.local."
-                )
+                if isinstance(v, str) and v.strip() and not _ENV_PLACEHOLDER_ONLY_RE.match(v.strip()):
+                    raise ValueError(
+                        f"Plaintext credential option '{context}.{key_str}' is forbidden in wallfacer.yaml; "
+                        "reference it via secret_env_keys and store the value in .env.local."
+                    )
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    raise ValueError(
+                        f"Plaintext credential option '{context}.{key_str}' is forbidden in wallfacer.yaml; "
+                        "reference it via secret_env_keys and store the value in .env.local."
+                    )
+                if isinstance(v, (list, tuple)) and any(
+                    isinstance(item, str)
+                    and item.strip()
+                    and not _ENV_PLACEHOLDER_ONLY_RE.match(item.strip())
+                    for item in v
+                ):
+                    raise ValueError(
+                        f"Plaintext credential option '{context}.{key_str}' is forbidden in wallfacer.yaml; "
+                        "reference it via secret_env_keys and store the value in .env.local."
+                    )
             _check_secret_mapping(v, f"{context}.{key_str}")
     elif isinstance(mapping, (list, tuple)):
         for idx, item in enumerate(mapping):
@@ -362,6 +375,8 @@ class LocalWorkspaceManager:
                 state_dir=str(raw_environment.get("state_dir") or ""),
             ),
         )
+        _check_secret_mapping(verification.options, "verification.options")
+        _check_secret_mapping(verification.environment.overrides, "verification.environment.overrides")
 
         raw_llm = raw.get("llm") or {}
         _validate_llm_pool_section(raw_llm)
@@ -661,7 +676,7 @@ class LocalWorkspaceManager:
     ) -> DataSourceConfig:
         root = Path(workspace.root_dir)
         location = source.location
-        if location and not Path(location).is_absolute():
+        if location and "://" not in location and not Path(location).is_absolute():
             location = str((root / location).resolve())
 
         resolved_repos = [
@@ -773,7 +788,10 @@ class LocalWorkspaceManager:
                 "default_role": workspace.llm_pool.default_role,
                 "providers": provider_payloads,
             }
-        manifest_path.write_text(_dump_manifest(payload), encoding="utf-8")
+            _validate_llm_pool_section(payload["llm"])
+        tmp_path = manifest_path.with_name(f".{manifest_path.name}.{os.getpid()}.tmp")
+        tmp_path.write_text(_dump_manifest(payload), encoding="utf-8")
+        os.replace(str(tmp_path), str(manifest_path))
 
     def collect_required_env_keys(self, workspace: WorkspaceConfig) -> list[str]:
         """Collect all declared secret environment variable names from sources and auth config."""

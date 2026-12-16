@@ -217,6 +217,16 @@ class AgentHarness:
             )
 
             for raw_call in raw_calls:
+                if (
+                    self.budget.max_wall_clock_seconds is not None
+                    and (time.perf_counter() - started_at) >= self.budget.max_wall_clock_seconds
+                ):
+                    detail = (
+                        f"Agent wall-clock budget exceeded: >= {self.budget.max_wall_clock_seconds}s."
+                    )
+                    if effective_raise:
+                        raise AgentGuardrailError(detail)
+                    return _truncated_result(TerminationReason.TRUNCATED_WALL_CLOCK, detail)
                 tool_calls_used += 1
                 if tool_calls_used > self.budget.max_tool_calls:
                     detail = (

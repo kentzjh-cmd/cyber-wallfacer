@@ -117,6 +117,8 @@ class VerificationExecutorAgent:
         chain: AttackChain,
         task: VerificationTask,
         cancel_event: threading.Event | None = None,
+        *,
+        leased_version: int | None = None,
     ) -> WorkerReceipt:
         """Execute one dispatched intent and return its worker receipt.
 
@@ -125,7 +127,7 @@ class VerificationExecutorAgent:
         re-leased in the meantime is rejected instead of overwriting the newer
         attempt.
         """
-        leased_version = task.version
+        effective_version = leased_version if leased_version is not None else task.version
         observation = self.execute_task(chain, task, cancel_event=cancel_event)
         if observation.runtime_artifacts.get("cancelled"):
             status = VerificationTaskStatus.CANCELLED
@@ -140,7 +142,7 @@ class VerificationExecutorAgent:
             facts=(observation.outcome.value,),
             anchors=(observation.gate_id,) if observation.gate_id else (),
             observation=observation,
-            intent_version=leased_version,
+            intent_version=effective_version,
             error_message=observation.error_message,
         )
 
@@ -248,6 +250,7 @@ class VerificationExecutorAgent:
                                     "remediation_action_type": remediation.action_type,
                                     "remediation_title": remediation.title,
                                     "closure_verified": bool(proof.closed),
+                                    "control_passed": proof.control_passed,
                                     "waf_blocked": (
                                         bool(proof.replay_result.waf_blocked)
                                         if proof.replay_result is not None

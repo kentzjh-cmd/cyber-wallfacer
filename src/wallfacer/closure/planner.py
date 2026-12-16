@@ -771,6 +771,8 @@ class MinimalCostClosurePlanner:
         verified_safe = (
             proof.closed
             and proof.chain_id == chain.chain_id
+            and bool(proof.evidences)
+            and proof.control_passed is not False
             and replay is not None
             and replay.probe_executed
             and (replay.waf_blocked or not replay.sink_triggered)
@@ -778,7 +780,20 @@ class MinimalCostClosurePlanner:
         if verified_safe:
             if remediation not in chain.remediations:
                 chain.remediations.append(remediation)
-            chain.mark_closed(list(proof.evidences))
+            chain.mark_closed(
+                list(proof.evidences),
+                sandbox_tier=replay.sandbox_tier if replay is not None else None,
+            )
+            return proof
+        if proof.closed:
+            return ProofOfClosureResult(
+                chain_id=proof.chain_id,
+                remediation=proof.remediation,
+                closed=False,
+                replay_result=proof.replay_result,
+                evidences=proof.evidences,
+                control_passed=proof.control_passed,
+            )
         return proof
 
 

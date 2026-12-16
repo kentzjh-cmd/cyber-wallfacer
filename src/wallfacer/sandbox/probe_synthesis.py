@@ -143,12 +143,26 @@ def is_destructive_payload(payload: str) -> str | None:
         return None
     once = urllib.parse.unquote_plus(raw)
     twice = urllib.parse.unquote_plus(once)
+    unicode_decoded = re.sub(
+        r"\\u([0-9a-fA-F]{4})",
+        lambda m: chr(int(m.group(1), 16)),
+        twice,
+    )
     candidates: list[str] = []
-    for base in dict.fromkeys((raw, once, twice)):
+    for base in dict.fromkeys((raw, once, twice, unicode_decoded)):
         candidates.append(base)
-        normalized_comments = re.sub(r"/\*.*?\*/", " ", base, flags=re.DOTALL)
-        if normalized_comments != base:
-            candidates.append(normalized_comments)
+        # Unwrap MySQL executable comments (/*!50000DROP*/ -> DROP) first so
+        # comment stripping cannot hide executable SQL inside versioned comments.
+        unwrapped = re.sub(r"/\*!\d*(.*?)\*/", r" \1 ", base, flags=re.DOTALL)
+        if unwrapped != base:
+            candidates.append(unwrapped)
+        for variant in dict.fromkeys((base, unwrapped)):
+            spaced_comments = re.sub(r"/\*.*?\*/", " ", variant, flags=re.DOTALL)
+            if spaced_comments != variant:
+                candidates.append(spaced_comments)
+            glued_comments = re.sub(r"/\*.*?\*/", "", variant, flags=re.DOTALL)
+            if glued_comments != variant:
+                candidates.append(glued_comments)
     for candidate in dict.fromkeys(candidates):
         for pattern in _DESTRUCTIVE_PAYLOAD_PATTERNS:
             if pattern.search(candidate):

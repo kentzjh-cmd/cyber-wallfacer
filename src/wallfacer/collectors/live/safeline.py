@@ -24,8 +24,11 @@ consumed by :class:`wallfacer.collectors.waf.WafCollector`:
 from __future__ import annotations
 
 import base64
+import contextlib
+import http.client
 import json
 import os
+import re
 import shutil
 import ssl
 import subprocess
@@ -40,6 +43,19 @@ from wallfacer.observability import get_logger
 
 _logger = get_logger(__name__)
 _STDLIB_URLOPEN = urllib.request.urlopen
+_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+_MAX_ERROR_BYTES = 65536
+
+
+def _read_bounded(response: Any, max_bytes: int) -> bytes:
+    """Read up to ``max_bytes`` from an HTTP response, supporting no-arg test doubles."""
+    try:
+        raw = response.read(max_bytes + 1)
+    except TypeError:
+        raw = response.read()
+    if len(raw) > max_bytes:
+        raise ValueError(f"SafeLine API response exceeded {max_bytes} byte limit")
+    return bytes(raw)
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -207,20 +223,24 @@ def encrypt_safeline_password(password: str, aes_key: str) -> str:
 
     # The plaintext is piped through stdin and the ciphertext comes back on
     # stdout, so the console password never touches the filesystem.
-    proc = subprocess.run(  # noqa: S603
-        [
-            openssl,
-            "enc",
-            f"-{cipher}",
-            "-K",
-            key_bytes.hex(),
-            "-iv",
-            iv_bytes.hex(),
-        ],
-        input=password.encode("utf-8"),
-        capture_output=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(  # noqa: S603
+            [
+                openssl,
+                "enc",
+                f"-{cipher}",
+                "-K",
+                key_bytes.hex(),
+                "-iv",
+                iv_bytes.hex(),
+            ],
+            input=password.encode("utf-8"),
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("openssl encryption timed out after 10s") from exc
     if proc.returncode != 0:
         detail = (proc.stderr or b"").decode("utf-8", "replace").strip()
         raise RuntimeError(f"openssl encryption failed: {detail or proc.returncode}")
@@ -235,7 +255,7 @@ class SafeLineClient:
     username: str = "admin"
     password: str = field(default="", repr=False)
     timeout: int = 30
-    verify_tls: bool = False
+    verify_tls: bool = True
     ca_bundle: str = ""
     token: str | None = field(default=None, init=False, repr=False)
 
@@ -266,10 +286,26 @@ class SafeLineClient:
             raise PermissionError(
                 f"SafeLineClient is strictly read-only; refused {upper_method} {norm_path!r}"
             )
+        parsed_base = urllib.parse.urlsplit(self.base_url.strip())
+        if (
+            parsed_base.scheme.lower() not in ("http", "https")
+            or not parsed_base.hostname
+            or parsed_base.query
+            or parsed_base.fragment
+            or parsed_base.username is not None
+            or parsed_base.password is not None
+        ):
+            raise ValueError(
+                f"SafeLine base_url must be a clean http/https origin without query, fragment, or userinfo, got {self.base_url!r}"
+            )
         url = f"{self.base_url.rstrip('/')}/api/open/{path.lstrip('/')}"
         parsed_url = urllib.parse.urlsplit(url)
         if parsed_url.scheme.lower() not in ("http", "https") or not parsed_url.hostname:
             raise ValueError(f"SafeLine URL must use http or https scheme with host, got {url!r}")
+        if upper_method == "POST" and not parsed_url.path.rstrip("/").endswith("/api/open/auth/login"):
+            raise PermissionError(
+                f"SafeLineClient is strictly read-only; refused POST to resolved path {parsed_url.path!r}"
+            )
         data = json.dumps(body).encode("utf-8") if body is not None else None
         request = urllib.request.Request(url, data=data, method=upper_method)  # noqa: S310
         request.add_header("Content-Type", "application/json")
@@ -284,7 +320,7 @@ class SafeLineClient:
                 with urllib.request.urlopen(  # noqa: S310
                     request, timeout=self.timeout, context=ssl_ctx
                 ) as response:
-                    payload = response.read().decode("utf-8", "replace")
+                    payload = _read_bounded(response, _MAX_RESPONSE_BYTES).decode("utf-8", "replace")
             else:
                 opener = urllib.request.build_opener(
                     _NoRedirectHandler(),
@@ -292,30 +328,36 @@ class SafeLineClient:
                     urllib.request.HTTPSHandler(context=ssl_ctx),
                 )
                 with opener.open(request, timeout=self.timeout) as response:
-                    payload = response.read().decode("utf-8", "replace")
+                    payload = _read_bounded(response, _MAX_RESPONSE_BYTES).decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
-            try:
-                _logger.warning(
-                    "SafeLine API HTTP error",
-                    extra={
-                        "event": "collectors.safeline.http_error",
-                        "fields": {
-                            "host": host_label,
-                            "path": parsed_url.path,
-                            "status": exc.code,
-                        },
+            _logger.warning(
+                "SafeLine API HTTP error",
+                extra={
+                    "event": "collectors.safeline.http_error",
+                    "fields": {
+                        "host": host_label,
+                        "path": parsed_url.path,
+                        "status": exc.code,
                     },
-                )
-                payload = exc.read().decode("utf-8", "replace")
-                try:
-                    decoded = json.loads(payload)
-                except json.JSONDecodeError:
-                    return {"err": f"http_{exc.code}", "msg": payload[:400]}
-                decoded.setdefault("err", f"http_{exc.code}")
-                return dict(decoded)
+                },
+            )
+            try:
+                payload = _read_bounded(exc, _MAX_ERROR_BYTES).decode("utf-8", "replace")
+            except Exception:
+                payload = ""
             finally:
-                exc.close()
-        except urllib.error.URLError as exc:
+                with contextlib.suppress(Exception):
+                    exc.close()
+            try:
+                decoded = json.loads(payload)
+            except json.JSONDecodeError:
+                return {"err": f"http_{exc.code}", "msg": payload[:400]}
+            if not isinstance(decoded, dict):
+                return {"err": f"http_{exc.code}", "msg": payload[:400]}
+            decoded.setdefault("err", f"http_{exc.code}")
+            return dict(decoded)
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            reason = str(exc.reason) if isinstance(exc, urllib.error.URLError) else str(exc)
             _logger.warning(
                 "SafeLine API unreachable",
                 extra={
@@ -323,11 +365,20 @@ class SafeLineClient:
                     "fields": {
                         "host": host_label,
                         "path": parsed_url.path,
-                        "reason": str(exc.reason),
+                        "reason": reason,
                     },
                 },
             )
-            return {"err": "unreachable", "msg": str(exc.reason)}
+            return {"err": "unreachable", "msg": reason}
+        except ValueError as exc:
+            _logger.warning(
+                "SafeLine API response too large",
+                extra={
+                    "event": "collectors.safeline.response_too_large",
+                    "fields": {"host": host_label, "path": parsed_url.path, "error": str(exc)},
+                },
+            )
+            return {"err": "response_too_large", "msg": str(exc)}
         try:
             decoded = json.loads(payload)
         except json.JSONDecodeError:
@@ -370,8 +421,13 @@ class SafeLineClient:
         return self.token if self.token else self.login()
 
     def get_data(self, path: str) -> dict[str, Any]:
-        """GET an endpoint and return its ``data`` object."""
+        """GET an endpoint and return its ``data`` object, raising on API/transport errors."""
         response = self.request("GET", path, token=self.ensure_token())
+        err = response.get("err")
+        if err:
+            raise RuntimeError(
+                f"SafeLine API error on {path}: err={err} msg={response.get('msg', '')}"
+            )
         data = response.get("data")
         return data if isinstance(data, dict) else {}
 
@@ -557,7 +613,11 @@ class SafeLineSnapshotExporter:
                     "library_rule_count": len(library_rules),
                 },
             }
-            path = out_dir / f"safeline-site-{site_id}.json"
+            raw_site_id = str(site.get("id", "unknown")).strip()
+            safe_site_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_site_id).strip("._") or "unknown"
+            path = (out_dir / f"safeline-site-{safe_site_id}.json").resolve()
+            if not path.is_relative_to(out_dir.resolve()):
+                raise ValueError(f"Refusing to write SafeLine snapshot outside output directory: {path}")
             path.write_text(json.dumps(policy, indent=2, ensure_ascii=False), encoding="utf-8")
             written.append(path)
 

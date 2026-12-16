@@ -14,6 +14,7 @@ Supports:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -253,14 +254,17 @@ class AuthSessionProvider:
                 self._refresh_counts[key] = used + 1
 
             headers = dict(profile.static_headers)
+            login_failed = False
             if profile.login is not None:
                 dynamic_headers, err = self._perform_login(profile.login)
                 if err:
                     self._last_errors[key] = err
+                    login_failed = True
                 else:
                     self._last_errors.pop(key, None)
                     headers.update(dynamic_headers)
-            self._cached_headers[key] = dict(headers)
+            if not login_failed:
+                self._cached_headers[key] = dict(headers)
             return dict(headers)
 
     def _build_opener(self) -> urllib.request.OpenerDirector:
@@ -319,7 +323,8 @@ class AuthSessionProvider:
                 hdrs = {k.lower(): v for k, v in (exc.headers or {}).items()}
                 return int(exc.code), text, set_cookies, hdrs, ""
             finally:
-                exc.close()
+                with contextlib.suppress(Exception):
+                    exc.close()
         except (urllib.error.URLError, OSError, ValueError) as exc:
             return 0, "", [], {}, str(exc)
 

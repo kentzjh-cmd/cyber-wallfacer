@@ -70,7 +70,10 @@ def normalize_rel_path(raw: str) -> str:
         return ""
     while norm.startswith("./"):
         norm = norm[2:]
-    return norm.strip("/")
+    cleaned = norm.strip("/")
+    if not cleaned or cleaned == ".." or cleaned.startswith("../") or "/../" in cleaned or cleaned.endswith("/.."):
+        return ""
+    return cleaned
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,7 +107,7 @@ class SourceCoord:
 def canonical_path(repo_id: str, rel_path: str) -> str:
     """Build the canonical coordinate for ``rel_path`` inside ``repo_id``."""
     normalized = normalize_rel_path(rel_path)
-    clean_repo = str(repo_id).strip().strip("/")
+    clean_repo = normalize_rel_path(str(repo_id))
     if not clean_repo:
         return normalized
     if not normalized:

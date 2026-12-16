@@ -21,6 +21,8 @@ The exporter maps the manager state onto the snapshot contract consumed by
 from __future__ import annotations
 
 import base64
+import contextlib
+import http.client
 import json
 import ssl
 import urllib.error
@@ -38,6 +40,20 @@ if TYPE_CHECKING:
 
 _logger = get_logger(__name__)
 _STDLIB_URLOPEN = urllib.request.urlopen
+_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+_MAX_ERROR_BYTES = 65536
+_MAX_PAGINATION_PAGES = 50
+
+
+def _read_bounded(response: Any, max_bytes: int) -> bytes:
+    """Read up to ``max_bytes`` from an HTTP response, supporting no-arg test doubles."""
+    try:
+        raw = response.read(max_bytes + 1)
+    except TypeError:
+        raw = response.read()
+    if len(raw) > max_bytes:
+        raise ValueError(f"Wazuh API response exceeded {max_bytes} byte limit")
+    return bytes(raw)
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -100,7 +116,7 @@ class WazuhClient:
     username: str = "wazuh-wui"
     password: str = field(default="", repr=False)
     timeout: int = 30
-    verify_tls: bool = False
+    verify_tls: bool = True
     ca_bundle: str = ""
     token: str | None = field(default=None, init=False, repr=False)
 
@@ -134,10 +150,28 @@ class WazuhClient:
             raise PermissionError(
                 f"WazuhClient is strictly read-only; refused {upper_method} {norm_path!r}"
             )
+        parsed_base = urllib.parse.urlsplit(self.base_url.strip())
+        if (
+            parsed_base.scheme.lower() not in ("http", "https")
+            or not parsed_base.hostname
+            or parsed_base.query
+            or parsed_base.fragment
+            or parsed_base.username is not None
+            or parsed_base.password is not None
+        ):
+            raise ValueError(
+                f"Wazuh base_url must be a clean http/https origin without query, fragment, or userinfo, got {self.base_url!r}"
+            )
         url = f"{self.base_url.rstrip('/')}/{path.lstrip('/')}"
         parsed_url = urllib.parse.urlsplit(url)
         if parsed_url.scheme.lower() not in ("http", "https") or not parsed_url.hostname:
             raise ValueError(f"Wazuh URL must use http or https scheme with host, got {url!r}")
+        if upper_method == "POST" and not parsed_url.path.rstrip("/").endswith(
+            "/security/user/authenticate"
+        ):
+            raise PermissionError(
+                f"WazuhClient is strictly read-only; refused POST to resolved path {parsed_url.path!r}"
+            )
         data = json.dumps(body).encode("utf-8") if body is not None else None
         request = urllib.request.Request(url, data=data, method=upper_method)  # noqa: S310
         request.add_header("Content-Type", "application/json")
@@ -156,7 +190,7 @@ class WazuhClient:
                 with urllib.request.urlopen(  # noqa: S310
                     request, timeout=self.timeout, context=ssl_ctx
                 ) as response:
-                    payload = response.read().decode("utf-8", "replace")
+                    payload = _read_bounded(response, _MAX_RESPONSE_BYTES).decode("utf-8", "replace")
             else:
                 opener = urllib.request.build_opener(
                     _NoRedirectHandler(),
@@ -164,30 +198,36 @@ class WazuhClient:
                     urllib.request.HTTPSHandler(context=ssl_ctx),
                 )
                 with opener.open(request, timeout=self.timeout) as response:
-                    payload = response.read().decode("utf-8", "replace")
+                    payload = _read_bounded(response, _MAX_RESPONSE_BYTES).decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
-            try:
-                _logger.warning(
-                    "Wazuh API HTTP error",
-                    extra={
-                        "event": "collectors.wazuh.http_error",
-                        "fields": {
-                            "host": host_label,
-                            "path": parsed_url.path,
-                            "status": exc.code,
-                        },
+            _logger.warning(
+                "Wazuh API HTTP error",
+                extra={
+                    "event": "collectors.wazuh.http_error",
+                    "fields": {
+                        "host": host_label,
+                        "path": parsed_url.path,
+                        "status": exc.code,
                     },
-                )
-                payload = exc.read().decode("utf-8", "replace")
-                try:
-                    decoded = json.loads(payload)
-                except json.JSONDecodeError:
-                    return {"err": f"http_{exc.code}", "msg": payload[:400]}
-                decoded.setdefault("err", f"http_{exc.code}")
-                return dict(decoded)
+                },
+            )
+            try:
+                payload = _read_bounded(exc, _MAX_ERROR_BYTES).decode("utf-8", "replace")
+            except Exception:
+                payload = ""
             finally:
-                exc.close()
-        except urllib.error.URLError as exc:
+                with contextlib.suppress(Exception):
+                    exc.close()
+            try:
+                decoded = json.loads(payload)
+            except json.JSONDecodeError:
+                return {"err": f"http_{exc.code}", "msg": payload[:400]}
+            if not isinstance(decoded, dict):
+                return {"err": f"http_{exc.code}", "msg": payload[:400]}
+            decoded.setdefault("err", f"http_{exc.code}")
+            return dict(decoded)
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            reason = str(exc.reason) if isinstance(exc, urllib.error.URLError) else str(exc)
             _logger.warning(
                 "Wazuh API unreachable",
                 extra={
@@ -195,11 +235,20 @@ class WazuhClient:
                     "fields": {
                         "host": host_label,
                         "path": parsed_url.path,
-                        "reason": str(exc.reason),
+                        "reason": reason,
                     },
                 },
             )
-            return {"err": "unreachable", "msg": str(exc.reason)}
+            return {"err": "unreachable", "msg": reason}
+        except ValueError as exc:
+            _logger.warning(
+                "Wazuh API response too large",
+                extra={
+                    "event": "collectors.wazuh.response_too_large",
+                    "fields": {"host": host_label, "path": parsed_url.path, "error": str(exc)},
+                },
+            )
+            return {"err": "response_too_large", "msg": str(exc)}
         try:
             decoded = json.loads(payload)
         except json.JSONDecodeError:
@@ -242,16 +291,38 @@ class WazuhClient:
         return self.token if self.token else self.login()
 
     def get_data(self, path: str) -> dict[str, Any]:
-        """GET an endpoint and return its ``data`` object."""
+        """GET an endpoint and return its ``data`` object, raising on API/transport errors."""
         response = self.request("GET", path, token=self.ensure_token())
+        err = response.get("err")
+        error_code = response.get("error")
+        if err or (isinstance(error_code, int) and error_code != 0):
+            raise RuntimeError(
+                f"Wazuh API error on {path}: err={err or error_code} "
+                f"msg={response.get('msg') or response.get('detail') or ''}"
+            )
         data = response.get("data")
         return data if isinstance(data, dict) else {}
 
     def list_agents(self, limit: int = 500) -> list[dict[str, Any]]:
-        """Return every agent registered with the manager."""
-        data = self.get_data(f"agents?limit={limit}")
-        items = data.get("affected_items")
-        return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+        """Return every agent registered with the manager, paginating via ``offset``."""
+        page_size = max(1, int(limit))
+        collected: list[dict[str, Any]] = []
+        offset = 0
+        for _ in range(_MAX_PAGINATION_PAGES):
+            query = f"agents?limit={page_size}" if offset == 0 else f"agents?limit={page_size}&offset={offset}"
+            data = self.get_data(query)
+            items = data.get("affected_items")
+            if not isinstance(items, list) or not items:
+                break
+            page_dicts = [item for item in items if isinstance(item, dict)]
+            collected.extend(page_dicts)
+            total = data.get("total_affected_items")
+            if isinstance(total, int) and total >= 0 and len(collected) >= total:
+                break
+            if len(items) < page_size:
+                break
+            offset += len(items)
+        return collected
 
     def agent_config(self, agent_id: str, component: str, configuration: str) -> dict[str, Any]:
         """Return one section of an agent configuration.
@@ -301,18 +372,37 @@ class WazuhClient:
     def enabled_rules(self, limit: int = 500) -> list[str]:
         """Return the ids of the rules enabled in the manager ruleset.
 
-        The 4.x API has no per-agent rule status endpoint, so the manager
-        ruleset is used as the coverage proxy: agents of the default group
-        share the same ruleset.
+        Paginates with ``offset`` so rule sets larger than a single page
+        (e.g. Wazuh default rulesets with thousands of rules including IDs >= 2502)
+        are collected completely.
         """
-        try:
-            data = self.get_data(f"rules?status=enabled&limit={limit}")
-        except RuntimeError:
-            return []
-        items = data.get("affected_items")
-        if not isinstance(items, list):
-            return []
-        return [str(item.get("id")) for item in items if isinstance(item, dict) and item.get("id")]
+        page_size = max(1, int(limit))
+        rule_ids: list[str] = []
+        seen: set[str] = set()
+        offset = 0
+        for _ in range(_MAX_PAGINATION_PAGES):
+            query = (
+                f"rules?status=enabled&limit={page_size}"
+                if offset == 0
+                else f"rules?status=enabled&limit={page_size}&offset={offset}"
+            )
+            data = self.get_data(query)
+            items = data.get("affected_items")
+            if not isinstance(items, list) or not items:
+                break
+            for item in items:
+                if isinstance(item, dict) and item.get("id"):
+                    rid = str(item["id"])
+                    if rid not in seen:
+                        seen.add(rid)
+                        rule_ids.append(rid)
+            total = data.get("total_affected_items")
+            if isinstance(total, int) and total >= 0 and offset + len(items) >= total:
+                break
+            if len(items) < page_size:
+                break
+            offset += len(items)
+        return rule_ids
 
     def agent_groups(self) -> list[str]:
         """Return the ids of the agent groups defined on the manager."""
@@ -521,7 +611,7 @@ class WazuhIndexerClient:
     username: str = "admin"
     password: str = field(default="", repr=False)
     timeout: int = 15
-    verify_tls: bool = False
+    verify_tls: bool = True
     ca_bundle: str = ""
 
     def _ssl_context(self) -> ssl.SSLContext:
@@ -601,9 +691,31 @@ class WazuhIndexerClient:
             "sort": [{"@timestamp": {"order": "desc"}}],
             "query": {"bool": {"filter": must_filters}},
         }
+        parsed_base = urllib.parse.urlsplit(self.base_url.strip())
+        if (
+            parsed_base.scheme.lower() not in ("http", "https")
+            or not parsed_base.hostname
+            or parsed_base.query
+            or parsed_base.fragment
+            or parsed_base.username is not None
+            or parsed_base.password is not None
+        ):
+            return EdrAlertObservation(
+                window_start=start_iso,
+                window_end=end_iso,
+                alerts_found=0,
+                enforced=False,
+                source="live-wazuh-indexer",
+                query_error=f"Invalid Wazuh Indexer base_url {self.base_url!r}",
+                summary="Wazuh indexer query skipped: invalid base_url",
+            )
         url = f"{self.base_url.rstrip('/')}/wazuh-alerts-*/_search"
         parsed_url = urllib.parse.urlsplit(url)
-        if parsed_url.scheme.lower() not in ("http", "https") or not parsed_url.hostname:
+        if (
+            parsed_url.scheme.lower() not in ("http", "https")
+            or not parsed_url.hostname
+            or not parsed_url.path.rstrip("/").endswith("/wazuh-alerts-*/_search")
+        ):
             return EdrAlertObservation(
                 window_start=start_iso,
                 window_end=end_iso,
@@ -643,7 +755,8 @@ class WazuhIndexerClient:
             decoded = json.loads(payload)
         except (urllib.error.HTTPError, urllib.error.URLError, OSError, json.JSONDecodeError, ValueError) as exc:
             if isinstance(exc, urllib.error.HTTPError):
-                exc.close()
+                with contextlib.suppress(Exception):
+                    exc.close()
             host_label = _safe_host_label(parsed_url)
             _logger.warning(
                 "Wazuh indexer alert query failed",

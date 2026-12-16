@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import threading
@@ -162,7 +163,15 @@ class OpenAICompatibleClient:
         self.max_response_bytes = max(1, max_response_bytes)
         self.max_retries = max(0, max_retries)
         self.retry_backoff_seconds = max(0.0, retry_backoff_seconds)
-        self._redactor: Redactor = redactor if redactor is not None else RegexRedactor()
+        self._redactor: Redactor
+        if redactor is not None:
+            if isinstance(redactor, LiteralSecretRedactor) and api_key:
+                redactor.add_secrets((api_key,))
+            self._redactor = redactor
+        elif api_key:
+            self._redactor = LiteralSecretRedactor((api_key,))
+        else:
+            self._redactor = RegexRedactor()
 
     def _endpoint(self) -> str:
         if self.base_url.endswith("/chat/completions"):
@@ -227,6 +236,7 @@ class OpenAICompatibleClient:
         body_bytes = json.dumps(payload).encode("utf-8")
         started_at = time.perf_counter()
         raw_bytes: bytes | None = None
+        raw: dict[str, Any] | None = None
         last_error_msg = ""
         last_status_code: int | None = None
 
@@ -240,7 +250,6 @@ class OpenAICompatibleClient:
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:  # noqa: S310
                     raw_bytes = self._read_bounded(resp)
-                break
             except LLMClientError:
                 raise
             except urllib.error.HTTPError as exc:
@@ -265,7 +274,7 @@ class OpenAICompatibleClient:
                     status_code=exc.code,
                     failure_kind=kind,
                 ) from exc
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
                 detail = self._redactor.redact_text(str(exc))
                 if attempt < self.max_retries:
                     last_error_msg = detail
@@ -276,26 +285,57 @@ class OpenAICompatibleClient:
                     retryable=True,
                 ) from exc
 
-        if raw_bytes is None:
+            try:
+                parsed_raw = json.loads(raw_bytes.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise LLMProviderError(
+                    f"Invalid JSON in LLM response: {self._redactor.redact_text(str(exc))}",
+                    retryable=True,
+                ) from exc
+            if not isinstance(parsed_raw, dict):
+                raise LLMProviderError("LLM response JSON root must be an object.", retryable=False)
+            if parsed_raw.get("error"):
+                err_val = parsed_raw["error"]
+                err_msg = (
+                    str(err_val.get("message") or err_val)
+                    if isinstance(err_val, dict)
+                    else str(err_val)
+                )
+                detail = self._redactor.redact_text(
+                    f"HTTP 200 error payload from {endpoint}: {err_msg}"
+                )
+                if attempt < self.max_retries:
+                    last_error_msg = detail
+                    raw_bytes = None
+                    self._sleep_before_retry(attempt)
+                    continue
+                raise LLMProviderError(
+                    f"LLM request failed ({detail})",
+                    status_code=200,
+                    failure_kind="transient",
+                    retryable=True,
+                )
+            raw = parsed_raw
+            break
+
+        if raw is None:
             raise LLMProviderError(
                 f"LLM request exhausted retries: {self._redactor.redact_text(last_error_msg)}",
                 status_code=last_status_code,
                 retryable=True,
             )
 
-        try:
-            raw = json.loads(raw_bytes.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise LLMProviderError(
-                f"Invalid JSON in LLM response: {self._redactor.redact_text(str(exc))}",
-                retryable=True,
-            ) from exc
-        if not isinstance(raw, dict):
-            raise LLMProviderError("LLM response JSON root must be an object.", retryable=False)
-
         elapsed_ms = round((time.perf_counter() - started_at) * 1000.0, 2)
 
-        choice = (raw.get("choices") or [{}])[0]
+        choices = raw.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise LLMProviderError(
+                "LLM response contained no valid choices.",
+                status_code=200,
+                failure_kind="transient",
+                retryable=True,
+            )
+        choice = choices[0]
         message = choice.get("message") or {}
         usage = raw.get("usage") or {}
         prompt_tokens = max(0, int(usage.get("prompt_tokens") or 0))

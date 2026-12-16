@@ -112,11 +112,45 @@ def validate_target_url(
 
     host = hostname.lower().rstrip(".")
     ip_str = host.split("%", 1)[0]
+    _disallowed_metadata_hosts = {
+        "metadata.google.internal",
+        "metadata.goog",
+        "metadata.azure.internal",
+        "instance-data",
+        "instance-data.ec2.internal",
+    }
+    _disallowed_metadata_ips = {
+        "169.254.169.254",
+        "100.100.100.200",
+        "fd00:ec2::254",
+    }
+    if host in _disallowed_metadata_hosts or any(
+        host.endswith(f".{blocked}") for blocked in _disallowed_metadata_hosts
+    ):
+        raise UnsafeTargetURLError(
+            f"{label} URL {cleaned!r} targets disallowed cloud metadata hostname {hostname!r}"
+        )
+
     parsed_ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
     try:
         parsed_ip = ipaddress.ip_address(ip_str)
     except ValueError:
         parsed_ip = None
+
+    # Reject non-canonical numeric IP encodings (decimal/hex/octal IPv4 like
+    # 2852039166, 0x7f000001, 0251.0376.0251.0376) that bypass literal IP checks.
+    if parsed_ip is None and ip_str:
+        if ip_str.isdigit() or (ip_str.startswith("0x") and all(c in "0123456789abcdef" for c in ip_str[2:])):
+            raise UnsafeTargetURLError(
+                f"{label} URL {cleaned!r} uses non-canonical numeric host {hostname!r}"
+            )
+        if "." in ip_str and all(
+            part and (part.isdigit() or part.startswith("0x"))
+            for part in ip_str.split(".")
+        ):
+            raise UnsafeTargetURLError(
+                f"{label} URL {cleaned!r} uses non-canonical dotted-numeric host {hostname!r}"
+            )
 
     if parsed_ip is not None:
         if isinstance(parsed_ip, ipaddress.IPv6Address) and parsed_ip.ipv4_mapped is not None:
@@ -124,7 +158,8 @@ def validate_target_url(
         if (
             parsed_ip.is_link_local
             or parsed_ip.is_unspecified
-            or str(parsed_ip).lower() == "fd00:ec2::254"
+            or parsed_ip.is_multicast
+            or str(parsed_ip).lower() in _disallowed_metadata_ips
         ):
             raise UnsafeTargetURLError(
                 f"{label} URL {cleaned!r} targets disallowed link-local/metadata/unspecified address {str(parsed_ip)!r}"

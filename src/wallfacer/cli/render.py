@@ -408,7 +408,7 @@ def _render_report(
             f"| Verified Closed | {status_counts.get('closed', 0)} |"
         )
         lines.append(
-            f"| Unverified / Needs Triage | {status_counts.get('needs_verification', 0)} |"
+            f"| Unverified / Needs Triage | {status_counts.get('needs_sandbox_check', 0)} |"
         )
         lines.append(
             f"| Sandbox-Confirmed Chains | {sandbox_confirmed} / {len(chains)} |"

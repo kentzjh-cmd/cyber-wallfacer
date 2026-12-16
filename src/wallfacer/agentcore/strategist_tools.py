@@ -37,6 +37,7 @@ from wallfacer.agentcore.tools import (
 )
 from wallfacer.models import (
     AttackChain,
+    ChainStatus,
     CollaborationBudget,
     ControlGate,
     ControlLayer,
@@ -542,7 +543,17 @@ class DispatchVerificationTaskTool:
             raise ToolInputError(f"Invalid task stage or kind: {exc}") from exc
 
         priority_raw = args.get("priority")
-        priority = int(priority_raw) if priority_raw is not None else None
+        priority: int | None
+        if priority_raw is not None:
+            try:
+                parsed_priority = int(priority_raw)
+            except (TypeError, ValueError) as exc:
+                raise ToolInputError(f"priority must be an integer >= 1, got {priority_raw!r}.") from exc
+            if parsed_priority < 1:
+                raise ToolInputError(f"priority must be >= 1, got {parsed_priority!r}.")
+            priority = parsed_priority
+        else:
+            priority = None
         raw_hypothesis = args.get("hypothesis")
         hypothesis = _merge_hypothesis(chain.exploit_hypothesis, raw_hypothesis, self._redactor)
         rationale = self._redactor.redact_text(str(args.get("rationale") or "").strip())
@@ -694,6 +705,12 @@ class RecordVerifiedGateVerdictTool:
                     f"AttackChain '{chain_id}' not found in project '{self._blackboard.project_id}'."
                 )
             self._blackboard.register_chain(stored)
+            chain = stored
+
+        if chain is not None and chain.status == ChainStatus.CLOSED:
+            raise AgentGuardrailError(
+                f"Cannot mutate gate on CLOSED AttackChain '{chain_id}'."
+            )
 
         try:
             evidences = _parse_evidence_items(
@@ -719,8 +736,23 @@ class RecordVerifiedGateVerdictTool:
         except (KeyError, TypeError, ValueError) as exc:
             raise ToolInputError(f"Invalid ControlGate argument: {exc}") from exc
 
+        existing_gate = (
+            next((g for g in chain.gates if g.gate_id == gate.gate_id), None)
+            if chain is not None
+            else None
+        )
+        if existing_gate is not None and existing_gate.layer == ControlLayer.WAF:
+            if gate.layer != ControlLayer.WAF:
+                raise AgentGuardrailError(
+                    f"Cannot change layer of existing WAF ControlGate '{gate.gate_id}' "
+                    f"from 'waf' to '{gate.layer.value}'."
+                )
+
         if (
-            gate.layer == ControlLayer.WAF
+            (
+                gate.layer == ControlLayer.WAF
+                or (existing_gate is not None and existing_gate.layer == ControlLayer.WAF)
+            )
             and gate.verdict in (GateVerdict.BLOCKED, GateVerdict.BYPASSED)
             and gate.verification_level != VerificationLevel.SANDBOX_CONFIRMED
         ):
