@@ -699,6 +699,7 @@ class WallfacerMcpServer:
         self._cve_runner_factory = cve_runner_factory
         self._http_session_factory = http_session_factory
         self._http_sessions: dict[str, SandboxHttpSession] = {}
+        self._stateful_findings_lock = threading.Lock()
 
     @staticmethod
     def _is_cve_chain_id(chain_id: str) -> bool:
@@ -843,22 +844,23 @@ class WallfacerMcpServer:
 
     def _persist_stateful_finding(self, ws: Any, node: SecurityNode) -> Path:
         path = self._stateful_findings_path(ws)
-        existing = {item.node_id: item for item in self._load_stateful_findings(ws)}
-        existing[node.node_id] = node
-        payload = {
-            "project_id": ws.project_id,
-            "findings": [
-                self._serialize_stateful_node(item)
-                for item in sorted(existing.values(), key=lambda item: item.node_id)
-            ],
-        }
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        tmp.write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
-        os.replace(str(tmp), str(path))
+        with self._stateful_findings_lock:
+            existing = {item.node_id: item for item in self._load_stateful_findings(ws)}
+            existing[node.node_id] = node
+            payload = {
+                "project_id": ws.project_id,
+                "findings": [
+                    self._serialize_stateful_node(item)
+                    for item in sorted(existing.values(), key=lambda item: item.node_id)
+                ],
+            }
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(str(tmp), str(path))
         return path
 
     def _overlay_stateful_findings(self, ws: Any, store: SecurityGraph) -> None:
@@ -1122,14 +1124,12 @@ class WallfacerMcpServer:
             ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
             ws = self._manager.load_workspace(str(ws_dir))
             store = SecurityGraph()
+            self._overlay_stateful_findings(ws, store)
             chains = None
             if bool(arguments.get("sync", True)):
                 service = WorkspacePipelineService(self._manager)
                 service.sync_and_align(ws, store)
-                self._overlay_stateful_findings(ws, store)
                 chains = service.deduce(ws, store)
-            else:
-                self._overlay_stateful_findings(ws, store)
             return analyze_workspace_gaps(self._manager, store, ws, chains=chains)
 
         if name == "wallfacer_run_pipeline":
@@ -1148,8 +1148,8 @@ class WallfacerMcpServer:
             ws = self._manager.load_workspace(str(ws_dir))
             store = SecurityGraph()
             service = WorkspacePipelineService(self._manager)
-            service.sync_and_align(ws, store)
             self._overlay_stateful_findings(ws, store)
+            service.sync_and_align(ws, store)
             include_cves = (
                 bool(arguments["include_cves"])
                 if "include_cves" in arguments
@@ -1203,8 +1203,8 @@ class WallfacerMcpServer:
             ws = self._manager.load_workspace(str(ws_dir))
             store = SecurityGraph()
             service = WorkspacePipelineService(self._manager)
-            service.sync_and_align(ws, store)
             self._overlay_stateful_findings(ws, store)
+            service.sync_and_align(ws, store)
             include_cves = (
                 bool(arguments["include_cves"])
                 if "include_cves" in arguments
@@ -1269,8 +1269,8 @@ class WallfacerMcpServer:
             container_arg = self._resolve_declared_container(ws, arguments.get("container"))
             store = SecurityGraph()
             service = WorkspacePipelineService(self._manager)
-            service.sync_and_align(ws, store)
             self._overlay_stateful_findings(ws, store)
+            service.sync_and_align(ws, store)
             include_cves = (
                 bool(arguments["include_cves"])
                 if "include_cves" in arguments
@@ -1373,8 +1373,8 @@ class WallfacerMcpServer:
             container_arg = self._resolve_declared_container(ws, arguments.get("container"))
             store = SecurityGraph()
             service = WorkspacePipelineService(self._manager)
-            service.sync_and_align(ws, store)
             self._overlay_stateful_findings(ws, store)
+            service.sync_and_align(ws, store)
             chains = service.deduce(
                 ws,
                 store,
@@ -1479,6 +1479,7 @@ class WallfacerMcpServer:
                 "session_id": session_id or "*",
                 "cleared_cookie_jars": 0,
                 "cleared_steps": 0,
+                "steps_used": 0,
                 "steps_remaining": 0,
             }
         result = session.reset(session_id=session_id, clear_history=clear_history)
@@ -1554,8 +1555,8 @@ class WallfacerMcpServer:
                 )
                 llm_client = None
 
-        service.sync_and_align(ws, store)
         self._overlay_stateful_findings(ws, store)
+        service.sync_and_align(ws, store)
 
         resume_summary: dict[str, Any] | None = None
         reusable_gate_keys: set[tuple[str, str]] = set()
@@ -1722,8 +1723,8 @@ class WallfacerMcpServer:
         ws = self._manager.load_workspace(str(ws_dir))
         store = SecurityGraph()
         service = WorkspacePipelineService(self._manager)
-        service.sync_and_align(ws, store)
         self._overlay_stateful_findings(ws, store)
+        service.sync_and_align(ws, store)
         assume_breach_node_id = str(arguments.get("assume_breach_node_id") or "").strip() or None
         include_crown_jewels = bool(arguments.get("include_crown_jewels", False))
         top_n = self._clamped_top_n(arguments.get("top_n"), default=5)
@@ -1770,8 +1771,8 @@ class WallfacerMcpServer:
         ws = self._manager.load_workspace(str(ws_dir))
         store = SecurityGraph()
         service = WorkspacePipelineService(self._manager)
-        status, _aligned = service.sync_and_align(ws, store)
         self._overlay_stateful_findings(ws, store)
+        status, _aligned = service.sync_and_align(ws, store)
         run_id = str(arguments.get("run_id") or "").strip() or None
         available_runs = self._list_exploration_runs(ws.root_dir)
 

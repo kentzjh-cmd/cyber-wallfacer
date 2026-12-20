@@ -14,6 +14,10 @@ from wallfacer.collectors.code_extractors import find_brace_block_end
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
     ChainStatus,
+    ConnectorMode,
+    ControlLayer,
+    DataSourceConfig,
+    DeploymentBinding,
     VerificationConfig,
     WorkspaceConfig,
 )
@@ -131,6 +135,101 @@ class McpStatefulFindingPersistenceTests(unittest.TestCase):
                 1,
             )
 
+            # Resetting an uninitialized workspace session still reports steps_used=0.
+            empty_reset = restarted.call_tool(
+                "wallfacer_sandbox_session_reset",
+                {"workspace": str(ws_dir)},
+            )
+            self.assertEqual(empty_reset["steps_used"], 0)
+            self.assertEqual(empty_reset["steps_remaining"], 0)
+
+    def test_persisted_stateful_finding_participates_in_alignment(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws_dir = Path(tmp) / "ws"
+            ws_dir.mkdir()
+            cloud_snapshot = ws_dir / "cloud.json"
+            cloud_snapshot.write_text(
+                json.dumps(
+                    {
+                        "hosts": [
+                            {
+                                "node_id": "host:orders-1",
+                                "name": "orders-1",
+                                "ip": "10.0.0.10",
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            manager = LocalWorkspaceManager()
+            ws = WorkspaceConfig(
+                project_id="m15-align",
+                name="M15 Align",
+                root_dir=str(ws_dir),
+                sources=[
+                    DataSourceConfig(
+                        source_id="cloud-snap",
+                        layer=ControlLayer.CLOUD,
+                        provider="aws_snapshot",
+                        location=str(cloud_snapshot),
+                        mode=ConnectorMode.OFFLINE_SNAPSHOT,
+                    )
+                ],
+                deployment_bindings=[
+                    DeploymentBinding(
+                        binding_id="b-orders",
+                        repo_path="app",
+                        host_ids=("host:orders-1",),
+                    )
+                ],
+                verification=VerificationConfig(
+                    sandbox="live",
+                    options={"target_base_url": "http://127.0.0.1:9999"},
+                ),
+            )
+            manager.save_workspace(ws)
+            session = SandboxHttpSession(
+                direct_base_url="http://127.0.0.1:9999",
+                requester=_stub_requester,
+            )
+            server = WallfacerMcpServer(
+                manager=manager,
+                allowed_roots=(ws_dir,),
+                http_session_factory=lambda _ws: session,
+            )
+            step = server.call_tool(
+                "wallfacer_sandbox_request",
+                {
+                    "workspace": str(ws_dir),
+                    "method": "POST",
+                    "path": "/orders/ord-1/approve",
+                },
+            )
+            server.call_tool(
+                "wallfacer_record_stateful_finding",
+                {
+                    "workspace": str(ws_dir),
+                    "title": "Approval bypass",
+                    "vuln_type": "workflow_bypass",
+                    "summary": "Attacker approved an order",
+                    "file_path": "app/orders.py",
+                    "receipt_ids": [step["receipt_id"]],
+                },
+            )
+            restarted = WallfacerMcpServer(manager=manager, allowed_roots=(ws_dir,))
+            coverage = restarted.call_tool(
+                "wallfacer_get_coverage",
+                {"workspace": str(ws_dir)},
+            )
+            self.assertEqual(coverage["unaligned_node_count"], 0)
+            self.assertEqual(coverage["coverage"]["total_assets"], 2)
+            pipeline = restarted.call_tool(
+                "wallfacer_run_pipeline",
+                {"workspace": str(ws_dir)},
+            )
+            self.assertEqual(pipeline["chain_count"], 1)
+
 
 class WorkspaceConfinementTests(unittest.TestCase):
     def _workspace(self, root: Path, **overrides: Any) -> WorkspaceConfig:
@@ -217,6 +316,8 @@ class ManifestUserinfoValidationTests(unittest.TestCase):
                 "options": {
                     "git_remote": "git@github.com:org/repo.git",
                     "contact": "admin@example.com",
+                    "query_url": "https://example.com?contact=admin@example.com",
+                    "fragment_url": "https://example.com#user@host",
                 },
             },
         }
