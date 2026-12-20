@@ -4,7 +4,7 @@
 > 它是一份**登记册，而不是任务看板**：其中的条目只在**按需偿还**时被处理 —— 即当某次改动触碰到该函数，
 > 或者某个缺陷被追溯到该函数时。本仓库**刻意不发起**`把每个数字都降下来`的运动。
 >
-> 下表的行号与复杂度分数在 `kentzjh-cmd/cyber-wallfacer` `main` @ `0bdd92d`（`v0.8.0`，M14-1..M14-4 + Java Lab + PR `#101`–`#102`）代码树上，通过 `radon cc src/wallfacer -s -j` 实测得到。复测命令：
+> 下表的行号与复杂度分数在 `kentzjh-cmd/cyber-wallfacer` `main` @ `d5759d9`（`v0.8.0` + PR `#104` 与 `#107` 全仓加固）代码树上，通过 `radon cc src/wallfacer -s -j` 实测得到。复测命令：
 >
 > ```bash
 > python3 -m radon cc src/wallfacer -s -j
@@ -15,34 +15,34 @@
 > **定向战役**被清理的；其余条目一律**按需偿还**。在该决策之后交付的 M3/M4/M5–M14 里程碑引入了新的函数，
 > 因此本登记册的规模大于最初的 10 条快照。
 
-## 1. 复杂度热点（204 个 CC >= 15 函数中复杂度最高的 20 个）
+## 1. 复杂度热点（208 个 CC >= 15 函数中复杂度最高的 20 个）
 
 | 位置 | 函数 | 圈复杂度 | 行数 |
 | --- | --- | --- | --- |
-| `cli/mcp_server.py:686` | `call_tool` | 125 | 390 |
-| `collectors/cloud.py:345` | `_parse_k8s` | 111 | 268 |
-| `cli/commands/run.py:58` | `handle_pipeline` | 85 | 455 |
-| `lab/template.py:499` | `validate_document` | 67 | 186 |
-| `service/onboarding.py:440` | `check_workspace_readiness` | 66 | 247 |
-| `sandbox/probe_profile.py:499` | `load_probe_profile` | 63 | 165 |
-| `deduction/engine_p3.py:37` | `evaluate_p3_gates` | 62 | 298 |
-| `agentcore/config_tools.py:969` | `execute` | 60 | 218 |
-| `workspace/runs.py:597` | `_build_run_record` | 60 | 91 |
-| `agentcore/code_write_tools.py:132` | `execute` | 59 | 222 |
+| `cli/mcp_server.py:752` | `_dispatch_tool` | 125 | 390 |
+| `collectors/cloud.py:348` | `_parse_k8s` | 111 | 276 |
+| `cli/commands/run.py:58` | `handle_pipeline` | 90 | 471 |
+| `lab/template.py:515` | `validate_document` | 73 | 197 |
+| `agentcore/code_write_tools.py:132` | `execute` | 68 | 244 |
+| `service/onboarding.py:476` | `check_workspace_readiness` | 66 | 247 |
+| `deduction/engine_p3.py:38` | `evaluate_p3_gates` | 63 | 316 |
+| `sandbox/probe_profile.py:534` | `load_probe_profile` | 63 | 165 |
+| `agentcore/config_tools.py:969` | `execute` | 62 | 221 |
+| `workspace/runs.py:605` | `_build_run_record` | 60 | 91 |
+| `closure/brief.py:78` | `build_remediation_brief` | 57 | 163 |
 | `workspace/discovery.py:74` | `discover_workspace` | 56 | 237 |
 | `deduction/code_audit.py:235` | `audit` | 56 | 211 |
-| `closure/brief.py:78` | `build_remediation_brief` | 56 | 162 |
-| `collectors/cloud.py:198` | `_parse_terraform` | 54 | 146 |
+| `collectors/cloud.py:201` | `_parse_terraform` | 54 | 146 |
 | `closure/planner.py:231` | `_extract_chain_context` | 54 | 92 |
 | `closure/planner.py:443` | `plan_remediations` | 53 | 302 |
 | `cli/render.py:329` | `_render_report` | 53 | 224 |
-| `agentcore/strategist_tools.py:284` | `validate_dispatch_preflight` | 50 | 166 |
-| `workspace/schema.py:324` | `validate_workspace_manifest` | 49 | 245 |
-| `sandbox/live_execution.py:56` | `execute_probe` | 46 | 286 |
+| `workspace/schema.py:336` | `validate_workspace_manifest` | 52 | 251 |
+| `agentcore/strategist_tools.py:285` | `validate_dispatch_preflight` | 50 | 166 |
+| `collectors/live/wazuh.py:643` | `query_alerts` | 48 | 199 |
 
-**CC >= 15 的函数总数：** `src/wallfacer/` 中共 204 个。
+**CC >= 15 的函数总数：** `src/wallfacer/` 中共 208 个。
 
-> 上表列出的是这 204 个函数中复杂度最高的 20 个。有多个函数的复杂度分数相同（在 60、56、54、53 处存在并列），
+> 上表列出的是这 208 个函数中复杂度最高的 20 个。有多个函数的复杂度分数相同（在 63、56、54、53 处存在并列），
 > 因此复测时可能在并列或截断处发生行次互换，但这并不影响表格成立：每一行的位置、
 > 函数名、复杂度数值与行数都是 `radon` 的直接实测值。
 
@@ -50,26 +50,31 @@
 
 | 模块 | 行数 | 说明 |
 | --- | --- | --- |
-| `web/server.py` | 1564 | 回环工作台（`M14-4` 覆盖率/谱系/咽喉点接口）；只读仪表盘已拆出（`#54`） |
-| `cli/mcp_server.py` | 1458 | 面向外部 Coding Agent 的纯标准库 JSON-RPC MCP 服务器（`M14-3`） |
-| `web/dashboard.py` | 1311 | 只读进度、覆盖率、Choke Point 与 SVG/Mermaid 谱系仪表盘（`M14-4`） |
-| `deduction/blackboard.py` | 1303 | 共享探索黑板与意图登记册（`M12`、`M13-1`、`M13-5`） |
-| `agentcore/config_tools.py` | 1274 | 受控配置侦察；下一个拆分候选 |
-| `deduction/collaboration.py` | 1246 | 共享黑板 + 异步双 Agent 协作引擎 + 意图闭环（`M13-1`、`M13-5`） |
+| `web/server.py` | 1588 | 回环工作台（`M14-4` 覆盖率/谱系/咽喉点接口）；只读仪表盘已拆出（`#54`） |
+| `cli/mcp_server.py` | 1534 | 面向外部 Coding Agent 的纯标准库 JSON-RPC MCP 服务器（`M14-3`） |
+| `deduction/blackboard.py` | 1377 | 共享探索黑板与意图登记册（`M12`、`M13-1`、`M13-5`） |
+| `web/dashboard.py` | 1316 | 只读进度、覆盖率、Choke Point 与 SVG/Mermaid 谱系仪表盘（`M14-4`） |
+| `deduction/collaboration.py` | 1307 | 共享黑板 + 异步双 Agent 协作引擎 + 意图闭环（`M13-1`、`M13-5`） |
+| `agentcore/config_tools.py` | 1277 | 受控配置侦察；下一个拆分候选 |
 | `collectors/code_go.py` | 1236 | Go 提取器（`M8`，跨包调用解析） |
-| `models.py` | 1098 | 核心领域模型 |
-| `sandbox/live.py` | 1069 | Live HTTP 沙箱；已拆分为 `live_transport` / `live_verdict` / `live_probe` / `live_evidence` / `live_execution` / `live_observation`（`#82`、`M13-4`） |
-| `graph/aligner.py` | 1051 | 确定性对齐规则表（`S2-4`、`M14-2`） |
-| `agentcore/strategist_tools.py` | 946 | Pre-flight 校验位于此处（`S3-4`） |
-| `collectors/code.py` | 934 | Python / SARIF 采集器 |
-| `collectors/code_java.py` | 934 | Java Spring 提取器（`M8`，`JAVA-8` 多跳 BFS 与权限注解保留） |
-| `service/pipeline.py` | 932 | 共享工作区流水线服务（`M14-3` 探索谱系与增量恢复） |
-| `lab/builder.py` | 931 | 实验环境生命周期；测试扩充被刻意冻结 |
-| `graph/neo4j_store.py` | 893 | Neo4j 适配器 |
-| `sandbox/probe_synthesis.py` | 883 | 受控探针合成；`synthesize_live_probe` 已从 CC 103 拆降至 CC 39（`M13-4`） |
-| `lab/render.py` | 860 | 验证环境渲染 |
+| `graph/aligner.py` | 1189 | 确定性对齐规则表（`S2-4`、`M14-2`） |
+| `models.py` | 1122 | 核心领域模型 |
+| `sandbox/live.py` | 1073 | Live HTTP 沙箱；已拆分为 `live_transport` / `live_verdict` / `live_probe` / `live_evidence` / `live_execution` / `live_observation`（`#82`、`M13-4`） |
+| `collectors/code_java.py` | 1030 | Java Spring 提取器（`M8`，`JAVA-8` 多跳 BFS 与权限注解保留） |
+| `agentcore/strategist_tools.py` | 978 | Pre-flight 校验位于此处（`S3-4`） |
+| `lab/builder.py` | 963 | 实验环境生命周期；测试扩充被刻意冻结 |
+| `service/pipeline.py` | 951 | 共享工作区流水线服务（`M14-3` 探索谱系与增量恢复） |
+| `collectors/code.py` | 946 | Python / SARIF 采集器 |
+| `collectors/cloud.py` | 939 | 只读云配置、IAM、Terraform 与 K8s IaC 采集器（`M14-2`） |
+| `graph/neo4j_store.py` | 909 | Neo4j 适配器 |
+| `sandbox/probe_synthesis.py` | 897 | 受控探针合成；`synthesize_live_probe` 已从 CC 103 拆降至 CC 39（`M13-4`） |
+| `sandbox/probe_profile.py` | 875 | 实时探针画像契约与有界候选选择（`M13-4`） |
+| `lab/render.py` | 866 | 验证环境渲染 |
+| `workspace/manager.py` | 854 | 本地工作区生命周期、密钥隔离与来源同步 |
+| `collectors/live/wazuh.py` | 853 | 只读 Wazuh 管理端适配器与分页告警查询 |
+| `sandbox/runtime_cve.py` | 852 | 非破坏性 P1–P3 动态 CVE 运行时验证器（`M10`） |
 
-`src/wallfacer/` 总体积：**56 089 行**（不含 `__pycache__`）。
+`src/wallfacer/` 总体积：**57 835 行**（不含 `__pycache__`）。
 
 ## 3. 偿还规则
 
