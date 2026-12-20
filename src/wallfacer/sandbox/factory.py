@@ -10,6 +10,11 @@ from wallfacer.graph import GraphStore
 from wallfacer.models import ControlLayer, WorkspaceConfig
 from wallfacer.sandbox.auth_session import build_auth_session_provider
 from wallfacer.sandbox.edr_plane import EdrObserver
+from wallfacer.sandbox.http_session import (
+    DEFAULT_SESSION_MAX_STEPS,
+    SandboxHttpSession,
+    SessionRequester,
+)
 from wallfacer.sandbox.live import (
     DEFAULT_BLOCKED_STATUS,
     DEFAULT_EVENT_PATTERN,
@@ -401,8 +406,100 @@ def build_cve_runtime_verifier(
     )
 
 
+def build_workspace_http_session(
+    workspace: WorkspaceConfig,
+    *,
+    receipt_dir: str | Path | None = None,
+    max_steps: int | None = None,
+    allow_delete: bool | None = None,
+    requester: SessionRequester | None = None,
+) -> SandboxHttpSession:
+    """Instantiate an interactive :class:`SandboxHttpSession` for ``workspace``.
+
+    Resolves target URLs from (in order): ``verification.options``
+    (``waf_base_url``, ``direct_base_url`` / ``target_base_url``) and an optional
+    ``verification.probe_profile``. Does **not** require ``probe_profile`` to
+    exist when URLs are declared directly in ``verification.options``.
+    """
+    verification = getattr(workspace, "verification", None)
+    options = getattr(verification, "options", None) or {}
+    allow_remote = _coerce_bool(options.get("allow_remote"), default=False)
+    verify_tls = _coerce_bool(options.get("verify_tls"), default=True)
+
+    waf_url = str(options.get("waf_base_url") or "").strip()
+    direct_url = str(
+        options.get("direct_base_url") or options.get("target_base_url") or ""
+    ).strip()
+    waf_host_header = str(options.get("waf_host_header") or "").strip()
+    timeout = int(options["timeout"]) if options.get("timeout") is not None else 15
+    secret_values: list[str] = []
+
+    profile_rel = str(getattr(verification, "probe_profile", "") or "").strip()
+    if profile_rel and (not waf_url or not direct_url):
+        profile_path = Path(profile_rel)
+        if not profile_path.is_absolute():
+            profile_path = Path(workspace.root_dir) / profile_rel
+        if profile_path.is_file():
+            profile = load_probe_profile(
+                profile_path,
+                allow_remote=allow_remote,
+                secrets=_resolve_secret_environment(workspace),
+            )
+            if not waf_url:
+                waf_url = profile.waf_base_url
+            if not direct_url:
+                direct_url = profile.direct_base_url
+            if not waf_host_header:
+                waf_host_header = profile.waf_host_header
+            timeout = profile.timeout
+            secret_values.extend(profile.secret_values)
+
+    if not waf_url and not direct_url:
+        raise ValueError(
+            "Workspace has no live HTTP target configured for SandboxHttpSession. "
+            "Set verification.options.waf_base_url / target_base_url (or verification.probe_profile)."
+        )
+
+    auth_headers = _resolve_auth_headers(workspace, options)
+    auth_provider = build_auth_session_provider(
+        options,
+        _resolve_secret_environment(workspace),
+        base_url=direct_url or waf_url,
+        allow_remote=allow_remote,
+        verify_tls=verify_tls,
+        timeout=timeout,
+        fallback_static_headers=auth_headers,
+    )
+    eff_max_steps = (
+        int(max_steps)
+        if max_steps is not None
+        else int(options.get("session_max_steps") or DEFAULT_SESSION_MAX_STEPS)
+    )
+    eff_allow_delete = (
+        bool(allow_delete)
+        if allow_delete is not None
+        else _coerce_bool(options.get("session_allow_delete"), default=False)
+    )
+    return SandboxHttpSession(
+        waf_base_url=waf_url,
+        direct_base_url=direct_url,
+        waf_host_header=waf_host_header,
+        allow_remote=allow_remote,
+        verify_tls=verify_tls,
+        timeout=timeout,
+        max_steps=eff_max_steps,
+        allow_delete=eff_allow_delete,
+        auth_headers=auth_headers,
+        auth_provider=auth_provider,
+        secret_values=secret_values,
+        receipt_store=(HttpReceiptStore(receipt_dir) if receipt_dir is not None else None),
+        requester=requester,
+    )
+
+
 __all__ = [
     "build_cve_runtime_verifier",
+    "build_workspace_http_session",
     "build_workspace_sandbox",
     "resolve_sandbox_backend",
 ]

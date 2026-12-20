@@ -42,6 +42,12 @@ from wallfacer.agentcore.graph_tools import (
     _edge_relation_name,
     _merge_preserving_authoritative_edge,
 )
+from wallfacer.agentcore.session_tools import (
+    HttpSessionRunner,
+    SandboxHttpRequestTool,
+    SandboxSessionResetTool,
+    build_session_tools,
+)
 
 if TYPE_CHECKING:
     from wallfacer.graph import GraphStore
@@ -59,6 +65,7 @@ def build_wallbreaker_tools(
     session: CodeAuditSessionState | None = None,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     cve_verifier: CveRuntimeVerifier | None = None,
+    http_session: HttpSessionRunner | None = None,
 ) -> list[AgentTool]:
     """Build the controlled Wallbreaker tools for a workspace."""
     active_redactor = redactor if redactor is not None else RegexRedactor()
@@ -113,6 +120,8 @@ def build_wallbreaker_tools(
     ]
     if cve_verifier is not None:
         tools.append(VerifyCveRuntimeTool(store, project_id, cve_verifier))
+    if http_session is not None:
+        tools.extend(build_session_tools(http_session))
     return tools
 
 
@@ -196,6 +205,7 @@ __all__ = [
     "GetBackwardPathsTool",
     "GetBlastRadiusTool",
     "GetFileOutlineTool",
+    "HttpSessionRunner",
     "InspectWafRulesTool",
     "ListWorkspaceFilesTool",
     "QueryGraphTool",
@@ -204,8 +214,11 @@ __all__ = [
     "RecordGateVerdictTool",
     "ReplayInSandboxTool",
     "ReviewAstFindingTool",
+    "SandboxHttpRequestTool",
+    "SandboxSessionResetTool",
     "SearchCodeTool",
     "VerifyCveRuntimeTool",
+    "build_session_tools",
     "_call_dotted_name",
     "_display_path",
     "_edge_relation_name",
