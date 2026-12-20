@@ -30,6 +30,27 @@ from wallfacer.sandbox.twin import TwinSandbox, load_twin_contract
 from wallfacer.workspace import load_env_local
 
 
+def _resolve_workspace_confined_path(
+    workspace: WorkspaceConfig,
+    raw_path: str,
+    *,
+    label: str,
+) -> Path:
+    """Resolve a workspace-relative file path and reject escapes outside the workspace root."""
+    workspace_root = Path(str(workspace.root_dir or ".")).resolve()
+    candidate = Path(raw_path)
+    resolved = (
+        candidate.resolve()
+        if candidate.is_absolute()
+        else (workspace_root / candidate).resolve()
+    )
+    if resolved != workspace_root and workspace_root not in resolved.parents:
+        raise ValueError(
+            f"{label} must stay inside the workspace root: {raw_path!r}"
+        )
+    return resolved
+
+
 def _resolve_auth_headers(
     workspace: WorkspaceConfig,
     options: dict[str, object],
@@ -228,9 +249,11 @@ def build_workspace_sandbox(
         )
         profile_rel = str(getattr(verification, "probe_profile", "") or "").strip()
         if profile_rel:
-            profile_path = Path(profile_rel)
-            if not profile_path.is_absolute():
-                profile_path = Path(workspace.root_dir) / profile_rel
+            profile_path = _resolve_workspace_confined_path(
+                workspace,
+                profile_rel,
+                label="verification.probe_profile",
+            )
             if not profile_path.is_file():
                 raise FileNotFoundError(f"Probe profile not found: {profile_path}")
             profile = load_probe_profile(
@@ -314,16 +337,20 @@ def build_workspace_sandbox(
         contract_rel = str(options.get("twin_contract") or "").strip()
         contract = None
         if contract_rel:
-            contract_path = Path(contract_rel)
-            if not contract_path.is_absolute():
-                contract_path = Path(workspace.root_dir) / contract_rel
+            contract_path = _resolve_workspace_confined_path(
+                workspace,
+                contract_rel,
+                label="verification.options.twin_contract",
+            )
             contract = load_twin_contract(contract_path)
         profile_rel = str(getattr(verification, "probe_profile", "") or "").strip()
         twin_profile: LiveProbeProfile | None = None
         if profile_rel:
-            profile_path = Path(profile_rel)
-            if not profile_path.is_absolute():
-                profile_path = Path(workspace.root_dir) / profile_rel
+            profile_path = _resolve_workspace_confined_path(
+                workspace,
+                profile_rel,
+                label="verification.probe_profile",
+            )
             if not profile_path.is_file():
                 raise FileNotFoundError(f"Probe profile not found: {profile_path}")
             twin_profile = load_probe_profile(
@@ -436,9 +463,11 @@ def build_workspace_http_session(
 
     profile_rel = str(getattr(verification, "probe_profile", "") or "").strip()
     if profile_rel and (not waf_url or not direct_url):
-        profile_path = Path(profile_rel)
-        if not profile_path.is_absolute():
-            profile_path = Path(workspace.root_dir) / profile_rel
+        profile_path = _resolve_workspace_confined_path(
+            workspace,
+            profile_rel,
+            label="verification.probe_profile",
+        )
         if profile_path.is_file():
             profile = load_probe_profile(
                 profile_path,

@@ -129,8 +129,10 @@ def _scan_plaintext_secrets(
 
 
 def _url_has_userinfo(url: str) -> bool:
-    """Return whether *url* embeds credentials in its authority component."""
-    remainder = url.split("://", 1)[-1]
+    """Return whether a URL with a scheme embeds credentials in its authority component."""
+    if "://" not in url:
+        return False
+    remainder = url.split("://", 1)[1]
     authority = remainder.split("/", 1)[0]
     return "@" in authority
 

@@ -9,7 +9,9 @@ sandbox proof-of-closure (no evidence-less ``CLOSED`` transitions allowed).
 from __future__ import annotations
 
 import json
+import os
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
@@ -30,9 +32,12 @@ from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
     ChainStatus,
     ChokePointRecommendation,
+    ControlLayer,
     Evidence,
     GateVerdict,
+    NodeType,
     ProofOfClosureResult,
+    SecurityNode,
 )
 from wallfacer.sandbox import (
     RuntimeCommandRunner,
@@ -611,7 +616,10 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 },
                 "clear_history": {
                     "type": "boolean",
-                    "description": "Also clear the step history counter (default: false)",
+                    "description": (
+                        "Also clear recorded step history without resetting the "
+                        "execution budget (default: false)"
+                    ),
                 },
             },
             "required": ["workspace"],
@@ -738,6 +746,124 @@ class WallfacerMcpServer:
                 "verification."
             )
         return container
+
+    @staticmethod
+    def _stateful_findings_path(ws: Any) -> Path:
+        return Path(str(ws.root_dir)) / "runs" / "mcp-stateful-findings.json"
+
+    @staticmethod
+    def _serialize_stateful_node(node: SecurityNode) -> dict[str, Any]:
+        return {
+            "node_id": node.node_id,
+            "node_type": node.node_type.value,
+            "layer": node.layer.value,
+            "name": node.name,
+            "attributes": dict(node.attributes),
+            "project_id": node.project_id,
+            "evidence": [
+                {
+                    "source": ev.source,
+                    "location": ev.location,
+                    "summary": ev.summary,
+                    "raw_ref": ev.raw_ref,
+                }
+                for ev in node.evidence
+            ],
+        }
+
+    @staticmethod
+    def _deserialize_stateful_node(raw: Any) -> SecurityNode | None:
+        if not isinstance(raw, dict):
+            return None
+        node_id = str(raw.get("node_id") or "").strip()
+        project_id = str(raw.get("project_id") or "").strip()
+        if not node_id or not project_id:
+            return None
+        try:
+            node_type = NodeType(str(raw.get("node_type") or ""))
+            layer = ControlLayer(str(raw.get("layer") or ""))
+        except ValueError:
+            return None
+        raw_attributes = raw.get("attributes")
+        attributes: dict[str, Any] = (
+            dict(raw_attributes) if isinstance(raw_attributes, dict) else {}
+        )
+        evidences: list[Evidence] = []
+        raw_evidence = raw.get("evidence")
+        if isinstance(raw_evidence, list):
+            for item in raw_evidence:
+                if not isinstance(item, dict):
+                    continue
+                source = str(item.get("source") or "").strip()
+                location = str(item.get("location") or "").strip()
+                summary = str(item.get("summary") or "").strip()
+                if not (source and location and summary):
+                    continue
+                raw_ref = item.get("raw_ref")
+                evidences.append(
+                    Evidence(
+                        source=source,
+                        location=location,
+                        summary=summary,
+                        raw_ref=str(raw_ref) if raw_ref else None,
+                    )
+                )
+        return SecurityNode(
+            node_id=node_id,
+            node_type=node_type,
+            layer=layer,
+            name=str(raw.get("name") or node_id),
+            attributes=attributes,
+            project_id=project_id,
+            evidence=tuple(evidences),
+        )
+
+    def _load_stateful_findings(self, ws: Any) -> list[SecurityNode]:
+        path = self._stateful_findings_path(ws)
+        if not path.is_file():
+            return []
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        if isinstance(raw, dict):
+            if str(raw.get("project_id") or ws.project_id) != str(ws.project_id):
+                return []
+            entries = raw.get("findings")
+        else:
+            entries = raw
+        if not isinstance(entries, list):
+            return []
+        nodes: list[SecurityNode] = []
+        for entry in entries:
+            node = self._deserialize_stateful_node(entry)
+            if node is not None and node.project_id == str(ws.project_id):
+                nodes.append(node)
+        return nodes
+
+    def _persist_stateful_finding(self, ws: Any, node: SecurityNode) -> Path:
+        path = self._stateful_findings_path(ws)
+        existing = {item.node_id: item for item in self._load_stateful_findings(ws)}
+        existing[node.node_id] = node
+        payload = {
+            "project_id": ws.project_id,
+            "findings": [
+                self._serialize_stateful_node(item)
+                for item in sorted(existing.values(), key=lambda item: item.node_id)
+            ],
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(str(tmp), str(path))
+        return path
+
+    def _overlay_stateful_findings(self, ws: Any, store: SecurityGraph) -> None:
+        for node in self._load_stateful_findings(ws):
+            store.upsert_node(node)
 
     def _serialize_chain_summary(self, chain: Any) -> dict[str, Any]:
         return {
@@ -1000,7 +1126,10 @@ class WallfacerMcpServer:
             if bool(arguments.get("sync", True)):
                 service = WorkspacePipelineService(self._manager)
                 service.sync_and_align(ws, store)
+                self._overlay_stateful_findings(ws, store)
                 chains = service.deduce(ws, store)
+            else:
+                self._overlay_stateful_findings(ws, store)
             return analyze_workspace_gaps(self._manager, store, ws, chains=chains)
 
         if name == "wallfacer_run_pipeline":
@@ -1020,6 +1149,7 @@ class WallfacerMcpServer:
             store = SecurityGraph()
             service = WorkspacePipelineService(self._manager)
             service.sync_and_align(ws, store)
+            self._overlay_stateful_findings(ws, store)
             include_cves = (
                 bool(arguments["include_cves"])
                 if "include_cves" in arguments
@@ -1074,6 +1204,7 @@ class WallfacerMcpServer:
             store = SecurityGraph()
             service = WorkspacePipelineService(self._manager)
             service.sync_and_align(ws, store)
+            self._overlay_stateful_findings(ws, store)
             include_cves = (
                 bool(arguments["include_cves"])
                 if "include_cves" in arguments
@@ -1139,6 +1270,7 @@ class WallfacerMcpServer:
             store = SecurityGraph()
             service = WorkspacePipelineService(self._manager)
             service.sync_and_align(ws, store)
+            self._overlay_stateful_findings(ws, store)
             include_cves = (
                 bool(arguments["include_cves"])
                 if "include_cves" in arguments
@@ -1242,6 +1374,7 @@ class WallfacerMcpServer:
             store = SecurityGraph()
             service = WorkspacePipelineService(self._manager)
             service.sync_and_align(ws, store)
+            self._overlay_stateful_findings(ws, store)
             chains = service.deduce(
                 ws,
                 store,
@@ -1356,13 +1489,24 @@ class WallfacerMcpServer:
         ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
         ws = self._manager.load_workspace(str(ws_dir))
         session = self._get_or_create_http_session(ws_dir, ws)
+        store = SecurityGraph()
+        self._overlay_stateful_findings(ws, store)
         tool = RecordStatefulFindingTool(
             session,
+            store=store,
             project_id=ws.project_id,
             redactor=self._redactor,
         )
         out = tool.execute(arguments)
         out["project_id"] = ws.project_id
+        node_id = str(out.get("node_id") or "")
+        node = store.get_node(node_id, project_id=ws.project_id) if node_id else None
+        if node is None:
+            out["persisted"] = False
+            return out
+        path = self._persist_stateful_finding(ws, node)
+        out["persisted"] = True
+        out["findings_path"] = str(path)
         return out
 
     def _handle_replay_stateful_closure(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -1411,6 +1555,7 @@ class WallfacerMcpServer:
                 llm_client = None
 
         service.sync_and_align(ws, store)
+        self._overlay_stateful_findings(ws, store)
 
         resume_summary: dict[str, Any] | None = None
         reusable_gate_keys: set[tuple[str, str]] = set()
@@ -1578,6 +1723,7 @@ class WallfacerMcpServer:
         store = SecurityGraph()
         service = WorkspacePipelineService(self._manager)
         service.sync_and_align(ws, store)
+        self._overlay_stateful_findings(ws, store)
         assume_breach_node_id = str(arguments.get("assume_breach_node_id") or "").strip() or None
         include_crown_jewels = bool(arguments.get("include_crown_jewels", False))
         top_n = self._clamped_top_n(arguments.get("top_n"), default=5)
@@ -1625,6 +1771,7 @@ class WallfacerMcpServer:
         store = SecurityGraph()
         service = WorkspacePipelineService(self._manager)
         status, _aligned = service.sync_and_align(ws, store)
+        self._overlay_stateful_findings(ws, store)
         run_id = str(arguments.get("run_id") or "").strip() or None
         available_runs = self._list_exploration_runs(ws.root_dir)
 
