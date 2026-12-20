@@ -501,7 +501,7 @@ class Neo4jGraphStore:
         deduped: list[dict[str, Any]] = []
         seen_index: dict[tuple[str, str, str], int] = {}
         for item in merged_evidence:
-            evidence_key = (item["source"], item["location"], item["summary"])
+            evidence_key = (str(item["source"]), str(item["location"]), str(item["summary"]))
             existing_idx = seen_index.get(evidence_key)
             if existing_idx is not None:
                 if deduped[existing_idx].get("raw_ref") is None and item.get("raw_ref") is not None:

@@ -1304,8 +1304,14 @@ class ModelPoolWorkspaceLoadTests(unittest.TestCase):
 
         manifest = root / "wallfacer.yaml"
         manifest.write_text(
-            manifest.read_text(encoding="utf-8")
-            + "\nllm:\n  providers:\n    - provider_id: strong\n      base_url: http://127.0.0.1:8000\n      model: strong-model\n      priority: high\n",
+            "project_id: demo\n"
+            "name: Demo\n"
+            "llm:\n"
+            "  providers:\n"
+            "    - provider_id: strong\n"
+            "      base_url: http://127.0.0.1:8000\n"
+            "      model: strong-model\n"
+            "      priority: high\n",
             encoding="utf-8",
         )
         with self.assertRaises(ValueError) as ctx:

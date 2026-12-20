@@ -84,7 +84,7 @@ class JsonLineFormatter(logging.Formatter):
         fields = record.__dict__.get("fields")
         if isinstance(fields, dict) and fields:
             payload["fields"] = self._redactor.redact_mapping(dict(fields))
-        if record.exc_info is not None:
+        if isinstance(record.exc_info, tuple):
             payload["exc_info"] = self._redactor.redact_text(self.formatException(record.exc_info))
         return json.dumps(payload, ensure_ascii=False, default=str)
 
