@@ -161,7 +161,9 @@ wallfacer serve --workspace <workspace-dir> --port 8765
     "wallfacer_get_remediation_brief",
     "wallfacer_close_chain",
     "wallfacer_sandbox_request",
-    "wallfacer_sandbox_session_reset"
+    "wallfacer_sandbox_session_reset",
+    "wallfacer_record_stateful_finding",
+    "wallfacer_replay_stateful_closure"
   ],
   "non_destructive_only": true
 } -->

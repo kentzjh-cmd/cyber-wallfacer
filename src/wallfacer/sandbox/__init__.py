@@ -58,6 +58,7 @@ from wallfacer.sandbox.http_session import (  # noqa: E402
     SessionBudgetError,
     SessionRequester,
     SessionStepRecord,
+    StatefulClosureReplayResult,
 )
 from wallfacer.sandbox.live import (  # noqa: E402
     SAFE_SYNTHESIS_METHODS,
@@ -132,6 +133,7 @@ __all__ = [
     "SessionBudgetError",
     "SessionRequester",
     "SessionStepRecord",
+    "StatefulClosureReplayResult",
     "WAF_BACKEND_PRESETS",
     "WafBackendCriteria",
     "TwinAuthRequirement",

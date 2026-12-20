@@ -44,6 +44,8 @@ from wallfacer.agentcore.graph_tools import (
 )
 from wallfacer.agentcore.session_tools import (
     HttpSessionRunner,
+    RecordStatefulFindingTool,
+    ReplayStatefulClosureTool,
     SandboxHttpRequestTool,
     SandboxSessionResetTool,
     build_session_tools,
@@ -121,7 +123,14 @@ def build_wallbreaker_tools(
     if cve_verifier is not None:
         tools.append(VerifyCveRuntimeTool(store, project_id, cve_verifier))
     if http_session is not None:
-        tools.extend(build_session_tools(http_session))
+        tools.extend(
+            build_session_tools(
+                http_session,
+                store=store,
+                project_id=project_id,
+                redactor=active_redactor,
+            )
+        )
     return tools
 
 
@@ -134,6 +143,7 @@ def build_code_audit_tools(
     session: CodeAuditSessionState | None = None,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     exploration: ExplorationTraceProvider | None = None,
+    http_session: HttpSessionRunner | None = None,
 ) -> list[AgentTool]:
     """Build the 9 controlled source-code audit tools for a local workspace.
 
@@ -195,6 +205,15 @@ def build_code_audit_tools(
     ]
     if exploration is not None:
         tools.extend(build_exploration_tools(exploration, active_redactor))
+    if http_session is not None:
+        tools.extend(
+            build_session_tools(
+                http_session,
+                store=store,
+                project_id=project_id,
+                redactor=active_redactor,
+            )
+        )
     return tools
 
 
@@ -212,7 +231,9 @@ __all__ = [
     "ReadCodeContextTool",
     "RecordCodeFindingTool",
     "RecordGateVerdictTool",
+    "RecordStatefulFindingTool",
     "ReplayInSandboxTool",
+    "ReplayStatefulClosureTool",
     "ReviewAstFindingTool",
     "SandboxHttpRequestTool",
     "SandboxSessionResetTool",

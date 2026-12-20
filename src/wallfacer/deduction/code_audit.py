@@ -207,6 +207,47 @@ class CodeAuditReport:
     skip_reason: str = ""
 
 
+def _resource_group_key(target: dict[str, Any]) -> str:
+    """Group related workflow targets by first API resource segment or source file."""
+    raw_path = str(target.get("path") or "").strip()
+    if raw_path.startswith("/"):
+        segments = [
+            seg
+            for seg in raw_path.split("/")
+            if seg and not seg.startswith("{") and seg.lower() not in {"api", "v1", "v2"}
+        ]
+        if segments:
+            return f"resource:{segments[0].lower()}"
+    raw_file = str(target.get("file") or "").strip()
+    if raw_file:
+        return f"file:{raw_file}"
+    return f"other:{target.get('kind', 'unknown')}"
+
+
+def _partition_audit_batches(
+    targets: list[dict[str, Any]],
+    *,
+    batch_size: int,
+    max_batches: int,
+    group_by_resource: bool,
+) -> list[list[dict[str, Any]]]:
+    if not group_by_resource:
+        return [
+            targets[idx : idx + batch_size]
+            for idx in range(0, len(targets), batch_size)
+        ][:max_batches]
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for target in targets:
+        grouped.setdefault(_resource_group_key(target), []).append(target)
+    batches: list[list[dict[str, Any]]] = []
+    for items in grouped.values():
+        for idx in range(0, len(items), batch_size):
+            batches.append(items[idx : idx + batch_size])
+            if len(batches) >= max_batches:
+                return batches
+    return batches
+
+
 class CodeAuditAgent:
     """Graph-prioritized local source-code audit orchestrator complementing static collectors."""
 
@@ -220,10 +261,14 @@ class CodeAuditAgent:
         max_batches: int = 8,
         exploration: ExplorationGraph | None = None,
         use_playbooks: bool = True,
+        llm_role: str = LLM_ROLE_WORKER,
+        group_by_resource: bool = False,
+        http_session: Any = None,
     ) -> None:
-        # The code-audit agent is a retrieval/extraction worker: it must reach
-        # the cheap or local tier of the pool, never the Planner tier.
-        self.llm_client = resolve_role_client(llm_client, LLM_ROLE_WORKER)
+        # Default to the worker tier for routine triage, while allowing callers
+        # to opt into LLM_ROLE_PLANNER for deep cross-endpoint business-logic audits.
+        self.llm_role = str(llm_role or LLM_ROLE_WORKER).strip() or LLM_ROLE_WORKER
+        self.llm_client = resolve_role_client(llm_client, self.llm_role)
         self.workspace_root = Path(workspace_root)
         self.budget = budget
         self.allowed_roots = tuple(allowed_roots) if allowed_roots is not None else ()
@@ -231,6 +276,8 @@ class CodeAuditAgent:
         self.max_batches = max(1, max_batches)
         self.exploration = exploration
         self.use_playbooks = use_playbooks
+        self.group_by_resource = bool(group_by_resource)
+        self.http_session = http_session
 
     def audit(
         self,
@@ -352,12 +399,15 @@ class CodeAuditAgent:
                 allowed_roots=self.allowed_roots,
                 session=session,
                 exploration=exploration,
+                http_session=self.http_session,
             )
 
-            batches: list[list[dict[str, Any]]] = [
-                targets[idx : idx + self.batch_size]
-                for idx in range(0, len(targets), self.batch_size)
-            ][: self.max_batches]
+            batches = _partition_audit_batches(
+                targets,
+                batch_size=self.batch_size,
+                max_batches=self.max_batches,
+                group_by_resource=self.group_by_resource,
+            )
 
             for batch_idx, batch_targets in enumerate(batches, start=1):
                 batch_key = (

@@ -16,6 +16,10 @@ from typing import Any, TextIO
 
 from wallfacer import __version__
 from wallfacer.agentcore import AgentGuardrailError, RegexRedactor, enforce_verdict_evidence
+from wallfacer.agentcore.session_tools import (
+    RecordStatefulFindingTool,
+    ReplayStatefulClosureTool,
+)
 from wallfacer.closure import (
     MinimalCostClosurePlanner,
     build_remediation_brief,
@@ -609,6 +613,53 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                     "type": "boolean",
                     "description": "Also clear the step history counter (default: false)",
                 },
+            },
+            "required": ["workspace"],
+        },
+    },
+    {
+        "name": "wallfacer_record_stateful_finding",
+        "description": (
+            "Record an evidence-backed multi-step or business-logic finding verified via "
+            "wallfacer_sandbox_request. Mechanically verifies every cited receipt_id and "
+            "optional verbatim_quotes against the sandbox receipt store."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace": {"type": "string", "description": "Path to workspace directory"},
+                "title": {"type": "string"},
+                "vuln_type": {"type": "string"},
+                "summary": {"type": "string"},
+                "receipt_ids": {"type": "array", "items": {"type": "string"}},
+                "verbatim_quotes": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                },
+                "entry_point": {"type": "string"},
+                "file_path": {"type": "string"},
+                "start_line": {"type": "integer"},
+                "remediation_title": {"type": "string"},
+                "remediation_patch_preview": {"type": "string"},
+            },
+            "required": ["workspace", "title", "vuln_type", "summary", "receipt_ids"],
+        },
+    },
+    {
+        "name": "wallfacer_replay_stateful_closure",
+        "description": (
+            "Replay a recorded multi-step attack sequence and benign control steps against "
+            "the sandbox after a code fix. Returns closed=true only when the attack is "
+            "neutralized and every benign control step still succeeds."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace": {"type": "string", "description": "Path to workspace directory"},
+                "attack_receipt_ids": {"type": "array", "items": {"type": "string"}},
+                "attack_steps": {"type": "array", "items": {"type": "object"}},
+                "attack_indicator_quote": {"type": "string"},
+                "benign_steps": {"type": "array", "items": {"type": "object"}},
             },
             "required": ["workspace"],
         },
@@ -1225,6 +1276,12 @@ class WallfacerMcpServer:
         if name == "wallfacer_sandbox_session_reset":
             return self._handle_sandbox_session_reset(arguments)
 
+        if name == "wallfacer_record_stateful_finding":
+            return self._handle_record_stateful_finding(arguments)
+
+        if name == "wallfacer_replay_stateful_closure":
+            return self._handle_replay_stateful_closure(arguments)
+
         raise KeyError(f"Unknown MCP tool: {name!r}")
 
     def _get_or_create_http_session(self, ws_dir: Path, ws: Any) -> SandboxHttpSession:
@@ -1294,6 +1351,28 @@ class WallfacerMcpServer:
         result = session.reset(session_id=session_id, clear_history=clear_history)
         result["project_id"] = ws.project_id
         return result
+
+    def _handle_record_stateful_finding(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
+        ws = self._manager.load_workspace(str(ws_dir))
+        session = self._get_or_create_http_session(ws_dir, ws)
+        tool = RecordStatefulFindingTool(
+            session,
+            project_id=ws.project_id,
+            redactor=self._redactor,
+        )
+        out = tool.execute(arguments)
+        out["project_id"] = ws.project_id
+        return out
+
+    def _handle_replay_stateful_closure(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
+        ws = self._manager.load_workspace(str(ws_dir))
+        session = self._get_or_create_http_session(ws_dir, ws)
+        tool = ReplayStatefulClosureTool(session)
+        out = tool.execute(arguments)
+        out["project_id"] = ws.project_id
+        return out
 
     def _handle_run_pipeline(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """Run the unified pipeline with optional LLM stages, collaboration, and resume support."""

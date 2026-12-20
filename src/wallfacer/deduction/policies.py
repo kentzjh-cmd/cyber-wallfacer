@@ -258,6 +258,23 @@ _GATE_APPLICABILITY_MATRIX: dict[ControlLayer, dict[PrimitiveType, GateApplicabi
 }
 
 
+_APP_LOGIC_RAW_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "business_logic",
+        "workflow",
+        "state_transition",
+        "state_bypass",
+        "mass_assignment",
+        "race_condition",
+        "idempotency",
+        "privilege",
+        "tenant",
+        "approval",
+        "logic_flaw",
+    }
+)
+
+
 def infer_anchor_primitive(anchor: SecurityNode) -> PrimitiveType:
     """Deterministically infer the ``PrimitiveType`` of a deduction anchor node."""
     explicit = str(anchor.attributes.get("primitive_type") or "").strip().lower()
@@ -275,11 +292,14 @@ def infer_anchor_primitive(anchor: SecurityNode) -> PrimitiveType:
         return PrimitiveType.NETWORK_PIVOT
 
     raw_vuln = str(anchor.attributes.get("vuln_type") or "").strip()
+    raw_label = str(anchor.attributes.get("vuln_type_raw") or raw_vuln).strip().lower()
     if raw_vuln:
         canonical = normalize_vuln_type(raw_vuln)
         mapped = _VULN_TO_PRIMITIVE.get(canonical)
         if mapped is not None:
             return mapped
+    if raw_label and any(kw in raw_label for kw in _APP_LOGIC_RAW_KEYWORDS):
+        return PrimitiveType.IDENTITY_ABUSE
     return PrimitiveType.CODE_EXEC
 
 

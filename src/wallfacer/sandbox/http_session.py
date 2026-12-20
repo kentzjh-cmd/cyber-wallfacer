@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 from wallfacer.agentcore import LiteralSecretRedactor
+from wallfacer.models import Evidence
 from wallfacer.sandbox.live_transport import perform_request, resolve_request_headers
 from wallfacer.sandbox.probe_profile import (
     ProbeResponse,
@@ -32,7 +33,12 @@ from wallfacer.sandbox.probe_profile import (
     validate_target_url,
 )
 from wallfacer.sandbox.probe_synthesis import is_destructive_payload
-from wallfacer.sandbox.receipt import HttpReceipt, HttpReceiptStore, build_http_receipt
+from wallfacer.sandbox.receipt import (
+    HttpReceipt,
+    HttpReceiptStore,
+    build_http_receipt,
+    verify_verbatim_quote,
+)
 
 if TYPE_CHECKING:
     from wallfacer.sandbox.auth_session import AuthSessionProvider
@@ -100,6 +106,52 @@ class SessionStepRecord:
             "cookie_names": list(self.cookie_names),
             "error": self.error,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class StatefulClosureReplayResult:
+    """Evidence-backed result of replaying a multi-step attack + benign control sequence."""
+
+    closed: bool
+    attack_blocked: bool
+    control_passed: bool
+    attack_receipt_ids: tuple[str, ...]
+    benign_receipt_ids: tuple[str, ...]
+    summary: str
+    evidences: tuple[Evidence, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "closed": self.closed,
+            "attack_blocked": self.attack_blocked,
+            "control_passed": self.control_passed,
+            "attack_receipt_ids": list(self.attack_receipt_ids),
+            "benign_receipt_ids": list(self.benign_receipt_ids),
+            "summary": self.summary,
+            "evidence_count": len(self.evidences),
+            "evidences": [
+                {
+                    "source": ev.source,
+                    "location": ev.location,
+                    "summary": ev.summary,
+                    "raw_ref": ev.raw_ref,
+                }
+                for ev in self.evidences
+            ],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class _RecordedRequestSpec:
+    """Internal replay specification captured per receipt_id."""
+
+    method: str
+    path: str
+    params: dict[str, str]
+    headers: dict[str, str]
+    body: str | None
+    auth_profile: str
+    channel: str
 
 
 def _parse_cookie_header(raw_cookie: str) -> dict[str, str]:
@@ -219,6 +271,8 @@ class SandboxHttpSession:
         self._lock = threading.RLock()
         self._cookie_jars: dict[tuple[str, str], dict[str, str]] = {}
         self._steps: list[SessionStepRecord] = []
+        self._specs_by_receipt: dict[str, _RecordedRequestSpec] = {}
+        self._replay_counter = 0
 
     def _default_request(
         self,
@@ -524,7 +578,180 @@ class SandboxHttpSession:
                 error=safe_error,
             )
             self._steps.append(step_record)
+            self._specs_by_receipt[receipt.receipt_id] = _RecordedRequestSpec(
+                method=norm_method,
+                path=path,
+                params=dict(clean_params),
+                headers=dict(clean_headers),
+                body=effective_body,
+                auth_profile=clean_profile,
+                channel=eff_channel,
+            )
             return step_record
+
+    def _resolve_replay_steps(
+        self,
+        *,
+        receipt_ids: Sequence[str] = (),
+        steps: Sequence[Mapping[str, Any]] = (),
+    ) -> list[dict[str, Any]]:
+        if steps:
+            return [dict(step) for step in steps]
+        resolved: list[dict[str, Any]] = []
+        with self._lock:
+            for raw_rid in receipt_ids:
+                rid = raw_rid[len("receipt:") :] if raw_rid.startswith("receipt:") else raw_rid
+                spec = self._specs_by_receipt.get(rid)
+                if spec is None:
+                    raise ValueError(
+                        f"Receipt '{raw_rid}' was not recorded by this sandbox session and cannot be replayed."
+                    )
+                resolved.append(
+                    {
+                        "method": spec.method,
+                        "path": spec.path,
+                        "params": dict(spec.params),
+                        "headers": dict(spec.headers),
+                        "body": spec.body,
+                        "auth_profile": spec.auth_profile,
+                        "channel": spec.channel,
+                    }
+                )
+        return resolved
+
+    def replay_closure(
+        self,
+        *,
+        attack_receipt_ids: Sequence[str] = (),
+        attack_steps: Sequence[Mapping[str, Any]] = (),
+        attack_indicator_quote: str = "",
+        attack_blocked_statuses: Sequence[int] = (400, 401, 403, 404, 409, 422),
+        benign_steps: Sequence[Mapping[str, Any]] = (),
+        benign_expected_statuses: Sequence[int] = (200, 201, 202, 204),
+    ) -> StatefulClosureReplayResult:
+        """Replay a multi-step attack sequence and optional benign control sequence after a fix.
+
+        Returns ``closed=True`` only when the attack sequence is blocked/neutralized
+        AND every benign control step still succeeds (preventing over-broad fixes).
+        """
+        attack_plan = self._resolve_replay_steps(
+            receipt_ids=attack_receipt_ids,
+            steps=attack_steps,
+        )
+        if not attack_plan:
+            raise ValueError(
+                "replay_closure requires at least one entry in attack_receipt_ids or attack_steps."
+            )
+
+        with self._lock:
+            self._replay_counter += 1
+            replay_tag = f"closure-replay-{self._replay_counter}"
+
+        evidences: list[Evidence] = []
+        benign_rids: list[str] = []
+        control_passed = True
+        allowed_benign = {int(s) for s in benign_expected_statuses}
+        if benign_steps:
+            benign_sid = f"{replay_tag}-benign"
+            try:
+                for idx, step in enumerate(benign_steps, start=1):
+                    rec = self.request(
+                        method=str(step.get("method") or "GET"),
+                        path=str(step.get("path") or "/"),
+                        params=step.get("params"),
+                        headers=step.get("headers"),
+                        body=step.get("body"),
+                        json_body=step.get("json_body"),
+                        auth_profile=str(step.get("auth_profile") or ""),
+                        channel=str(step.get("channel") or ""),
+                        session_id=benign_sid,
+                    )
+                    benign_rids.append(rec.receipt_id)
+                    step_ok = rec.error == "" and rec.status_code in allowed_benign
+                    if not step_ok:
+                        control_passed = False
+                    evidences.append(
+                        Evidence(
+                            source="sandbox:stateful-closure-control",
+                            location=f"{rec.method} {rec.path}#benign-{idx}",
+                            summary=(
+                                f"Benign control step {idx} returned HTTP {rec.status_code} "
+                                f"({'PASS' if step_ok else 'FAIL'})"
+                            ),
+                            raw_ref=rec.raw_ref,
+                        )
+                    )
+            finally:
+                self.reset(session_id=benign_sid)
+
+        attack_sid = f"{replay_tag}-attack"
+        attack_rids: list[str] = []
+        final_attack_record: SessionStepRecord | None = None
+        try:
+            for idx, step in enumerate(attack_plan, start=1):
+                rec = self.request(
+                    method=str(step.get("method") or "GET"),
+                    path=str(step.get("path") or "/"),
+                    params=step.get("params"),
+                    headers=step.get("headers"),
+                    body=step.get("body"),
+                    json_body=step.get("json_body"),
+                    auth_profile=str(step.get("auth_profile") or ""),
+                    channel=str(step.get("channel") or ""),
+                    session_id=attack_sid,
+                )
+                attack_rids.append(rec.receipt_id)
+                final_attack_record = rec
+                evidences.append(
+                    Evidence(
+                        source="sandbox:stateful-closure-replay",
+                        location=f"{rec.method} {rec.path}#attack-{idx}",
+                        summary=f"Attack replay step {idx} returned HTTP {rec.status_code}",
+                        raw_ref=rec.raw_ref,
+                    )
+                )
+        finally:
+            self.reset(session_id=attack_sid)
+
+        if final_attack_record is None:
+            raise RuntimeError("replay_closure executed zero attack steps.")
+        final_receipt = self._receipt_store.load(final_attack_record.raw_ref)
+        if final_attack_record.error:
+            attack_blocked = False
+        elif attack_indicator_quote.strip():
+            still_vulnerable = final_receipt is not None and verify_verbatim_quote(
+                attack_indicator_quote, final_receipt
+            )
+            attack_blocked = not still_vulnerable
+        else:
+            blocked_set = {int(s) for s in attack_blocked_statuses}
+            attack_blocked = final_attack_record.status_code in blocked_set
+
+        closed = bool(attack_blocked and control_passed)
+        if closed:
+            summary = (
+                f"Closure verified: multi-step attack neutralized across {len(attack_rids)} step(s) "
+                f"and {len(benign_rids)} benign control step(s) passed."
+            )
+        elif not control_passed:
+            summary = (
+                "Closure rejected: benign control regression failed after fix "
+                f"(attack_blocked={attack_blocked})."
+            )
+        else:
+            summary = (
+                f"Closure failed: multi-step attack still succeeded on final step "
+                f"(HTTP {final_attack_record.status_code})."
+            )
+        return StatefulClosureReplayResult(
+            closed=closed,
+            attack_blocked=attack_blocked,
+            control_passed=control_passed,
+            attack_receipt_ids=tuple(attack_rids),
+            benign_receipt_ids=tuple(benign_rids),
+            summary=summary,
+            evidences=tuple(evidences),
+        )
 
 
 __all__ = [
@@ -534,4 +761,5 @@ __all__ = [
     "SessionBudgetError",
     "SessionRequester",
     "SessionStepRecord",
+    "StatefulClosureReplayResult",
 ]
