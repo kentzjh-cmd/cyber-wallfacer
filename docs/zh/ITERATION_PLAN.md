@@ -1,6 +1,6 @@
 # 下一步迭代规划（Sprint 路线图 — 战略重构版）
 
-> 当前基线：`main` @ `0bdd92d`（**v0.8.0**，PR `#95`–`#102` 交付的 M14-1..M14-4 与 Java Lab 工作，2026-12-14）。**M1–M14 里程碑已全部交付并发布**（M1–M3-B 与 M4–M6 在 `v0.3.0`–`v0.4.0`，M7–M8 在 `v0.5.0`，M9–M13 在 `v0.7.0`，M14 在 `v0.8.0`：M14-1 正交 `HOST`/`CLOUD` P2 适用性门控、基于 `CAN_ASSUME_ROLE` 的 Identity Pivot 切换与局部 Gate/Edge 级 `requires_all` AND 前置条件；M14-2 K8s RBAC/NetworkPolicy、AWS IAM 与 CI Runner 离线快照采集器 + `examples/k8s-iam-ci-lab/`；M14-3 MCP 暴露 Assume Breach、Choke Point、增量恢复与覆盖率；M14-4 轻量 SVG/Mermaid 工作台视图）。M3-B 的 L2 `compose-lite` 项仍为**冻结**状态；Phase 0 继续沿用 Semgrep OSS 开源规则集，并保留 CI Py 3.12 ratchet。当前主线转向 [docs/TASKS.md](TASKS.md) 中跟踪的 **M10 之后防御侧演进路线图（M11–M14，以及 M14 之后候选方向 `M15`）**；沙箱方向另见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)，本文 §4.2 已被其收敛替代。
+> 当前基线：`main` @ `d5759d9`（**v0.8.0** + 发布后加固：PR `#95`–`#102` 交付的 M14-1..M14-4 与 Java Lab 工作，叠加 PR `#104` 与 `#107` 的全仓收敛加固）。**M1–M14 里程碑已全部交付并发布**（M1–M3-B 与 M4–M6 在 `v0.3.0`–`v0.4.0`，M7–M8 在 `v0.5.0`，M9–M13 在 `v0.7.0`，M14 在 `v0.8.0`：M14-1 正交 `HOST`/`CLOUD` P2 适用性门控、基于 `CAN_ASSUME_ROLE` 的 Identity Pivot 切换与局部 Gate/Edge 级 `requires_all` AND 前置条件；M14-2 K8s RBAC/NetworkPolicy、AWS IAM 与 CI Runner 离线快照采集器 + `examples/k8s-iam-ci-lab/`；M14-3 MCP 暴露 Assume Breach、Choke Point、增量恢复与覆盖率；M14-4 轻量 SVG/Mermaid 工作台视图）。M3-B 的 L2 `compose-lite` 项仍为**冻结**状态；Phase 0 继续沿用 Semgrep OSS 开源规则集，并保留 CI Py 3.12 ratchet。当前主线转向 [docs/TASKS.md](TASKS.md) 中跟踪的 **M10 之后防御侧演进路线图（M11–M14，以及 M14 之后候选方向 `M15`）**；沙箱方向另见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)，本文 §4.2 已被其收敛替代。
 > 上游依据：[docs/RETROSPECTIVE.md](RETROSPECTIVE.md)（阶段复盘）及靶场成本 / Neo4j ROI / 量化评测 / 上下文对齐四项战略评估
 > 真源分工：本文档为路线图与架构取舍真源；日常实时进度与任务状态看板见 [docs/TASKS.md](TASKS.md)（对齐 GitHub Issue `#8`–`#11`）。
 
@@ -51,7 +51,7 @@
 | 量化评测 (`wallfacer-core-eval-v1`) | 未建（依赖重型单靶烟测） | **20/20 (100.0%)**；Recall `1.0000` / FPR `0.0000` / Gate `19/19` / `probes_sent=8` / `waf_triggered=5 (62.5%)` / `wasted_probes=0` / `unexecuted_probes=1` | `make eval` |
 | **radon 圈复杂度** | 785 blocks，平均 CC 6.36；`align` CC 191 / `run` CC 78 | **`align` CC 4 / `run` CC 4**（两处热点 rank F 清零，模块/会话均 `< 25`） | `radon cc src/wallfacer -s` |
 
-> 本表是一份**冻结的 Sprint 1 → Sprint 2 收敛记录**：两列都是各自具名 commit 上的实测值。**当前**基线是文首声明的那个（`main` @ `0bdd92d`，`v0.8.0`）；§1.3 是那一收敛点冻结的复杂度排名，**当前**实测登记册见 [docs/TECHDEBT.md](TECHDEBT.md)。
+> 本表是一份**冻结的 Sprint 1 → Sprint 2 收敛记录**：两列都是各自具名 commit 上的实测值。**当前**基线是文首声明的那个（`main` @ `d5759d9`，`v0.8.0` + 发布后加固）；§1.3 是那一收敛点冻结的复杂度排名，**当前**实测登记册见 [docs/TECHDEBT.md](TECHDEBT.md)。
 
 ### 1.2 结构成本与断层实测表
 
