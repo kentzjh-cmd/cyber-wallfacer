@@ -16,6 +16,7 @@ from wallfacer.models import (
     ChokePointRecommendation,
     ControlGate,
     ControlLayer,
+    Evidence,
     ExplorationNodeType,
     GateApplicability,
     GateVerdict,
@@ -156,6 +157,24 @@ def chain_from_persisted_dict(raw: dict[str, Any], project_id: str) -> AttackCha
                 requires_all=tuple(str(item) for item in (raw_gate.get("requires_all") or ())),
             )
         )
+    closure_evidences: list[Evidence] = []
+    for raw_evidence in raw.get("closure_evidences") or ():
+        if not isinstance(raw_evidence, dict):
+            continue
+        source = str(raw_evidence.get("source") or "").strip()
+        location = str(raw_evidence.get("location") or "").strip()
+        summary = str(raw_evidence.get("summary") or "").strip()
+        if not (source and location and summary):
+            continue
+        raw_ref = raw_evidence.get("raw_ref")
+        closure_evidences.append(
+            Evidence(
+                source=source,
+                location=location,
+                summary=summary,
+                raw_ref=str(raw_ref) if raw_ref is not None else None,
+            )
+        )
     return AttackChain(
         chain_id=str(raw.get("chain_id") or ""),
         project_id=str(raw.get("project_id") or project_id),
@@ -164,15 +183,16 @@ def chain_from_persisted_dict(raw: dict[str, Any], project_id: str) -> AttackCha
         anchor_mode=_safe_enum(AnchorMode, raw.get("anchor_mode"), AnchorMode.CODE_SINK),
         path_node_ids=[str(n) for n in (raw.get("path_node_ids") or ())],
         blast_radius_node_ids=[str(n) for n in (raw.get("blast_radius_node_ids") or ())],
-        impact_level=_safe_enum(ImpactLevel, raw.get("impact_level"), ImpactLevel.LOW),
-        crown_jewel_ids=[str(n) for n in (raw.get("crown_jewel_ids") or ())],
-        gates=gates,
-        status=_safe_enum(ChainStatus, raw.get("status"), ChainStatus.NEEDS_SANDBOX_CHECK),
         verification_level=_safe_enum(
             VerificationLevel,
             raw.get("verification_level"),
             VerificationLevel.STATIC_ANALYSIS,
         ),
+        closure_evidences=closure_evidences,
+        impact_level=_safe_enum(ImpactLevel, raw.get("impact_level"), ImpactLevel.LOW),
+        crown_jewel_ids=[str(n) for n in (raw.get("crown_jewel_ids") or ())],
+        gates=gates,
+        status=_safe_enum(ChainStatus, raw.get("status"), ChainStatus.NEEDS_SANDBOX_CHECK),
     )
 
 

@@ -164,7 +164,10 @@ class SandboxHttpRequestTool(AgentTool):
 
 
 class SandboxSessionResetTool(AgentTool):
-    """Reset stored cookies for a sandbox HTTP session (or all sessions)."""
+    """Reset stored cookies for a sandbox HTTP session (or all sessions).
+
+    Clearing step history never replenishes the monotonic ``max_steps`` budget.
+    """
 
     name = "sandbox_session_reset"
     description = (
@@ -181,7 +184,10 @@ class SandboxSessionResetTool(AgentTool):
             "clear_history": {
                 "type": "boolean",
                 "default": False,
-                "description": "If true, also clear the in-memory step history counter.",
+                "description": (
+                    "If true, also clear recorded step history (does not reset the "
+                    "max_steps execution budget)."
+                ),
             },
         },
     }

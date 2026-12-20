@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from wallfacer._yaml_fallback import load_yaml_or_json
 from wallfacer.models import LLM_ROLES, ConnectorMode, ControlLayer
@@ -129,10 +130,14 @@ def _scan_plaintext_secrets(
 
 
 def _url_has_userinfo(url: str) -> bool:
-    """Return whether *url* embeds credentials in its authority component."""
-    remainder = url.split("://", 1)[-1]
-    authority = remainder.split("/", 1)[0]
-    return "@" in authority
+    """Return whether a URL with a scheme embeds credentials in its authority component."""
+    if "://" not in url:
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    return parsed.username is not None or parsed.password is not None
 
 
 def _validate_llm_pool(raw_llm: Any, issues: list[ManifestValidationIssue]) -> None:

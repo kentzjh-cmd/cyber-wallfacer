@@ -273,6 +273,10 @@ class SandboxHttpSession:
         self._steps: list[SessionStepRecord] = []
         self._specs_by_receipt: dict[str, _RecordedRequestSpec] = {}
         self._replay_counter = 0
+        # Monotonic execution counter backing the step budget. It is deliberately
+        # separate from the clearable step history so ``reset(clear_history=True)``
+        # can never replenish an exhausted budget.
+        self._step_count = 0
 
     def _default_request(
         self,
@@ -305,7 +309,7 @@ class SandboxHttpSession:
     @property
     def steps_used(self) -> int:
         with self._lock:
-            return len(self._steps)
+            return self._step_count
 
     @property
     def receipt_store(self) -> HttpReceiptStore:
@@ -329,7 +333,10 @@ class SandboxHttpSession:
         *,
         clear_history: bool = False,
     ) -> dict[str, Any]:
-        """Clear stored cookies for ``session_id`` (or all sessions) and optionally step history."""
+        """Clear stored cookies for ``session_id`` (or all sessions) and optionally step history.
+
+        Clearing history never replenishes the monotonic ``max_steps`` execution budget.
+        """
         with self._lock:
             cleared_jars = 0
             if session_id is None:
@@ -355,7 +362,8 @@ class SandboxHttpSession:
                 "session_id": session_id or "*",
                 "cleared_cookie_jars": cleared_jars,
                 "cleared_steps": cleared_steps,
-                "steps_remaining": max(0, self._max_steps - len(self._steps)),
+                "steps_used": self._step_count,
+                "steps_remaining": max(0, self._max_steps - self._step_count),
             }
 
     def _resolve_channel(self, channel: str) -> tuple[str, str, str]:
@@ -470,7 +478,7 @@ class SandboxHttpSession:
         jar_key = (clean_sid, clean_profile.lower() or "default")
 
         with self._lock:
-            if len(self._steps) >= self._max_steps:
+            if self._step_count >= self._max_steps:
                 raise SessionBudgetError(
                     f"Sandbox HTTP session exceeded max_steps={self._max_steps}."
                 )
@@ -546,10 +554,11 @@ class SandboxHttpSession:
         safe_error = self._redactor.redact_text(response.error) if response.error else ""
 
         with self._lock:
-            if len(self._steps) >= self._max_steps:
+            if self._step_count >= self._max_steps:
                 raise SessionBudgetError(
                     f"Sandbox HTTP session exceeded max_steps={self._max_steps}."
                 )
+            self._step_count += 1
             if cookie_updates:
                 jar = self._cookie_jars.setdefault(jar_key, {})
                 for c_name, c_val, deleted in cookie_updates:
@@ -562,7 +571,7 @@ class SandboxHttpSession:
             active_jar = self._cookie_jars.get(jar_key, {})
             cookie_names = tuple(sorted(active_jar.keys()))
             step_record = SessionStepRecord(
-                step_index=len(self._steps) + 1,
+                step_index=self._step_count,
                 session_id=clean_sid,
                 auth_profile=clean_profile or "default",
                 channel=eff_channel,

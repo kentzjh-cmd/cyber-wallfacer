@@ -104,6 +104,23 @@ def is_auth_middleware_name(name: str) -> bool:
     return bool(_AUTH_TOKEN_RE.search(spaced))
 
 
+def _looks_like_generic_open(line: str, index: int) -> bool:
+    """Return whether ``line[index] == '<'`` plausibly opens a generic/type argument list.
+
+    Avoids Go channel arrows (``<-`` / ``chan<-``), comparisons and shift operators
+    that would otherwise leave ``angle_depth`` open and scan to EOF.
+    """
+    if index <= 0 or index + 1 >= len(line):
+        return False
+    prev = index - 1
+    while prev >= 0 and line[prev].isspace():
+        prev -= 1
+    if prev < 0 or not (line[prev].isalnum() or line[prev] in "_$"):
+        return False
+    nxt = line[index + 1]
+    return nxt not in " \t=<-/>|&+*!?"
+
+
 def find_brace_block_end(
     lines: list[str],
     start_index: int,
@@ -174,11 +191,15 @@ def find_brace_block_end(
                 continue
 
             if not opened:
-                if ch == "<":
+                if ch == "<" and _looks_like_generic_open(line, i):
                     angle_depth += 1
                     i += 1
                     continue
                 if ch == ">" and angle_depth > 0:
+                    # Ignore the ">" in "=>" / "->" while still handling nested ">>".
+                    if i > 0 and line[i - 1] in "=-":
+                        i += 1
+                        continue
                     angle_depth -= 1
                     i += 1
                     continue
