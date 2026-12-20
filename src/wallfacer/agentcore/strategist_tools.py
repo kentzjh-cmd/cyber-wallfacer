@@ -292,8 +292,15 @@ def validate_dispatch_preflight(
     probe_overrides: dict[str, Any],
     prior_observations: Sequence[ExecutionObservation],
     get_task_fn: Callable[[str], VerificationTask | None],
+    *,
+    advisory_preflight: bool = False,
 ) -> dict[str, Any] | None:
-    """Reject only deterministic route, method, or duplicate-rule-block conflicts pre-enqueue."""
+    """Reject deterministic route, method, or duplicate-rule-block conflicts pre-enqueue.
+
+    When ``advisory_preflight=True``, route and HTTP method mismatches are not
+    hard-rejected so Agents can freely explore cross-endpoint workflows and
+    verb-tampering hypotheses while duplicate WAF blocks remain deduplicated.
+    """
     if kind == VerificationTaskKind.CLOSURE_REGRESSION:
         return None
 
@@ -308,7 +315,8 @@ def validate_dispatch_preflight(
     norm_req_path = _normalize_request_path(str(requested_path_raw)) if requested_path_raw else ""
 
     if (
-        context is not None
+        not advisory_preflight
+        and context is not None
         and context.entry.endpoint_node_id is not None
         and context.entry.external_path
         and norm_req_path
@@ -348,7 +356,8 @@ def validate_dispatch_preflight(
 
     requested_method = _extract_requested_method(raw_hypothesis, probe_overrides)
     if (
-        context is not None
+        not advisory_preflight
+        and context is not None
         and context.entry.allowed_methods
         and requested_method is not None
     ):

@@ -42,6 +42,14 @@ from wallfacer.agentcore.graph_tools import (
     _edge_relation_name,
     _merge_preserving_authoritative_edge,
 )
+from wallfacer.agentcore.session_tools import (
+    HttpSessionRunner,
+    RecordStatefulFindingTool,
+    ReplayStatefulClosureTool,
+    SandboxHttpRequestTool,
+    SandboxSessionResetTool,
+    build_session_tools,
+)
 
 if TYPE_CHECKING:
     from wallfacer.graph import GraphStore
@@ -59,6 +67,7 @@ def build_wallbreaker_tools(
     session: CodeAuditSessionState | None = None,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     cve_verifier: CveRuntimeVerifier | None = None,
+    http_session: HttpSessionRunner | None = None,
 ) -> list[AgentTool]:
     """Build the controlled Wallbreaker tools for a workspace."""
     active_redactor = redactor if redactor is not None else RegexRedactor()
@@ -113,6 +122,15 @@ def build_wallbreaker_tools(
     ]
     if cve_verifier is not None:
         tools.append(VerifyCveRuntimeTool(store, project_id, cve_verifier))
+    if http_session is not None:
+        tools.extend(
+            build_session_tools(
+                http_session,
+                store=store,
+                project_id=project_id,
+                redactor=active_redactor,
+            )
+        )
     return tools
 
 
@@ -125,6 +143,7 @@ def build_code_audit_tools(
     session: CodeAuditSessionState | None = None,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     exploration: ExplorationTraceProvider | None = None,
+    http_session: HttpSessionRunner | None = None,
 ) -> list[AgentTool]:
     """Build the 9 controlled source-code audit tools for a local workspace.
 
@@ -186,6 +205,15 @@ def build_code_audit_tools(
     ]
     if exploration is not None:
         tools.extend(build_exploration_tools(exploration, active_redactor))
+    if http_session is not None:
+        tools.extend(
+            build_session_tools(
+                http_session,
+                store=store,
+                project_id=project_id,
+                redactor=active_redactor,
+            )
+        )
     return tools
 
 
@@ -196,16 +224,22 @@ __all__ = [
     "GetBackwardPathsTool",
     "GetBlastRadiusTool",
     "GetFileOutlineTool",
+    "HttpSessionRunner",
     "InspectWafRulesTool",
     "ListWorkspaceFilesTool",
     "QueryGraphTool",
     "ReadCodeContextTool",
     "RecordCodeFindingTool",
     "RecordGateVerdictTool",
+    "RecordStatefulFindingTool",
     "ReplayInSandboxTool",
+    "ReplayStatefulClosureTool",
     "ReviewAstFindingTool",
+    "SandboxHttpRequestTool",
+    "SandboxSessionResetTool",
     "SearchCodeTool",
     "VerifyCveRuntimeTool",
+    "build_session_tools",
     "_call_dotted_name",
     "_display_path",
     "_edge_relation_name",

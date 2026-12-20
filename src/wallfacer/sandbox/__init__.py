@@ -47,8 +47,18 @@ from wallfacer.sandbox.edr_plane import (  # noqa: E402
 )
 from wallfacer.sandbox.factory import (  # noqa: E402
     build_cve_runtime_verifier,
+    build_workspace_http_session,
     build_workspace_sandbox,
     resolve_sandbox_backend,
+)
+from wallfacer.sandbox.http_session import (  # noqa: E402
+    DEFAULT_BODY_SNIPPET_LIMIT,
+    DEFAULT_SESSION_MAX_STEPS,
+    SandboxHttpSession,
+    SessionBudgetError,
+    SessionRequester,
+    SessionStepRecord,
+    StatefulClosureReplayResult,
 )
 from wallfacer.sandbox.live import (  # noqa: E402
     SAFE_SYNTHESIS_METHODS,
@@ -103,6 +113,8 @@ __all__ = [
     "CompiledWafRule",
     "CveDynamicVerificationResult",
     "CveRuntimeVerifier",
+    "DEFAULT_BODY_SNIPPET_LIMIT",
+    "DEFAULT_SESSION_MAX_STEPS",
     "DockerExecRunner",
     "EdrAlertObservation",
     "EdrAlertRecord",
@@ -117,6 +129,11 @@ __all__ = [
     "ProbeSynthesisResult",
     "RuntimeCommandRunner",
     "SAFE_SYNTHESIS_METHODS",
+    "SandboxHttpSession",
+    "SessionBudgetError",
+    "SessionRequester",
+    "SessionStepRecord",
+    "StatefulClosureReplayResult",
     "WAF_BACKEND_PRESETS",
     "WafBackendCriteria",
     "TwinAuthRequirement",
@@ -132,6 +149,7 @@ __all__ = [
     "build_auth_session_provider",
     "build_cve_runtime_verifier",
     "build_http_receipt",
+    "build_workspace_http_session",
     "build_workspace_sandbox",
     "contract_from_probe_profile",
     "generate_sandbox_compose",

@@ -451,12 +451,27 @@ class MinimalCostClosurePlanner:
         raw_entry = chain.exploit_hypothesis.entry_point if chain.exploit_hypothesis else "/"
         entry_point = raw_entry.replace("\r", " ").replace("\n", " ")
         escaped_entry = entry_point.replace("\\", "\\\\").replace('"', '\\"')
-        vuln_type = normalize_vuln_type(
+        raw_vuln_str = str(
             chain.exploit_hypothesis.vuln_type if chain.exploit_hypothesis else ""
-        )
+        ).strip()
+        vuln_type = normalize_vuln_type(raw_vuln_str)
         ctx_info = _extract_chain_context(chain, store, context)
         by_key: dict[tuple[str, KillChainStage | None], RemediationOption] = {}
-        is_access_control_vuln = vuln_type in (VulnType.IDOR.value, VulnType.AUTH_BYPASS.value)
+        # Preserve any concrete agent-supplied remediations attached to the chain.
+        agent_supplied_keys: set[tuple[str, KillChainStage | None]] = set()
+        for existing_opt in chain.remediations:
+            key = (existing_opt.action_type, existing_opt.target_stage)
+            by_key.setdefault(key, existing_opt)
+            agent_supplied_keys.add(key)
+
+        waf_blind = any(
+            g.layer == ControlLayer.WAF and g.applicability == GateApplicability.BLIND
+            for g in chain.gates
+        )
+        is_access_control_vuln = (
+            vuln_type in (VulnType.IDOR.value, VulnType.AUTH_BYPASS.value)
+            or (vuln_type == VulnType.UNKNOWN.value and waf_blind)
+        )
 
         # Component / system CVE upgrade remediation when anchored at a VULNERABILITY node
         cve_node = (
@@ -733,6 +748,7 @@ class MinimalCostClosurePlanner:
         options = sorted(
             by_key.values(),
             key=lambda o: (
+                0 if (o.action_type, o.target_stage) in agent_supplied_keys else 1,
                 0 if (is_access_control_vuln and o.action_type == "code_patch") else 1,
                 _COST_ORDER.get(o.estimated_cost, 99),
                 _TIME_ORDER.get(o.time_to_apply, 99),
