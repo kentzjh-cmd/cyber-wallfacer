@@ -436,6 +436,7 @@ def save_run_audit(
     telemetry: dict[str, Any] | None = None,
     sandbox_backend: str | None = None,
     completion_reason: str | None = None,
+    anchoring_metrics: dict[str, Any] | None = None,
 ) -> Path:
     """Persist redacted ``summary.json``, ``chains.json``, ``audit_log.json``, ``report.sarif.json``, and ``report.md``."""
     from wallfacer.cli.render import _render_report
@@ -466,16 +467,20 @@ def save_run_audit(
         (r for r in termination_reasons if r != "completed"),
         "completed",
     )
-    summary_payload = redactor.redact_mapping(
-        {
-            "run_id": effective_run_id,
-            "generated_at": _utc_now_iso(),
-            "termination_reason": overall_termination,
-            "completion_reason": completion_reason or "",
-            "workspace": _serialize_status(status),
-            "telemetry": summary_telemetry,
-        }
-    )
+    summary_raw: dict[str, Any] = {
+        "run_id": effective_run_id,
+        "generated_at": _utc_now_iso(),
+        "termination_reason": overall_termination,
+        "completion_reason": completion_reason or "",
+        "workspace": _serialize_status(status),
+        "telemetry": summary_telemetry,
+    }
+    if anchoring_metrics is not None:
+        summary_raw["observations_by_grade"] = dict(
+            anchoring_metrics.get("observations_by_grade") or {}
+        )
+        summary_raw["white_box_anchoring_rate"] = anchoring_metrics.get("white_box_anchoring_rate")
+    summary_payload = redactor.redact_mapping(summary_raw)
     chains_payload = redactor.redact_mapping(
         {
             "run_id": effective_run_id,

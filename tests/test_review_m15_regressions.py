@@ -198,6 +198,14 @@ class McpStatefulFindingPersistenceTests(unittest.TestCase):
                 allowed_roots=(ws_dir,),
                 http_session_factory=lambda _ws: session,
             )
+            app_dir = ws_dir / "app"
+            app_dir.mkdir(parents=True, exist_ok=True)
+            orders_py = app_dir / "orders.py"
+            orders_py.write_text(
+                "def approve_order(order_id):\n"
+                "    return {'id': order_id, 'status': 'APPROVED'}\n",
+                encoding="utf-8",
+            )
             step = server.call_tool(
                 "wallfacer_sandbox_request",
                 {
@@ -206,7 +214,7 @@ class McpStatefulFindingPersistenceTests(unittest.TestCase):
                     "path": "/orders/ord-1/approve",
                 },
             )
-            server.call_tool(
+            obs = server.call_tool(
                 "wallfacer_record_stateful_finding",
                 {
                     "workspace": str(ws_dir),
@@ -217,14 +225,33 @@ class McpStatefulFindingPersistenceTests(unittest.TestCase):
                     "receipt_ids": [step["receipt_id"]],
                 },
             )
+            self.assertEqual(obs["evidence_grade"], "observed")
+            self.assertEqual(obs["node_type"], "runtime_observation")
+
+            # Unanchored observation does NOT produce chains yet.
             restarted = WallfacerMcpServer(manager=manager, allowed_roots=(ws_dir,))
-            coverage = restarted.call_tool(
-                "wallfacer_get_coverage",
+            pipeline_unanchored = restarted.call_tool(
+                "wallfacer_run_pipeline",
                 {"workspace": str(ws_dir)},
             )
-            self.assertEqual(coverage["unaligned_node_count"], 0)
-            self.assertEqual(coverage["coverage"]["total_assets"], 2)
-            pipeline = restarted.call_tool(
+            self.assertEqual(pipeline_unanchored["chain_count"], 0)
+
+            # Once anchored with verified code_quotes, it promotes to CODE_SINK and aligns.
+            anchored = restarted.call_tool(
+                "wallfacer_anchor_runtime_observation",
+                {
+                    "workspace": str(ws_dir),
+                    "observation_id": obs["node_id"],
+                    "evidence_refs": ["app/orders.py:1-2"],
+                    "code_quotes": {"app/orders.py:1-2": "def approve_order(order_id):"},
+                    "rationale": "Missing owner authorization check in approve_order.",
+                },
+            )
+            self.assertTrue(anchored["anchored"])
+            self.assertEqual(anchored["evidence_grade"], "code_anchored")
+
+            restarted_after = WallfacerMcpServer(manager=manager, allowed_roots=(ws_dir,))
+            pipeline = restarted_after.call_tool(
                 "wallfacer_run_pipeline",
                 {"workspace": str(ws_dir)},
             )

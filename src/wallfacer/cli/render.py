@@ -326,6 +326,20 @@ def _serialize_choke_point(cp: ChokePointRecommendation) -> dict[str, Any]:
     }
 
 
+def _serialize_runtime_observation(node: Any) -> dict[str, Any]:
+    return {
+        "node_id": node.node_id,
+        "name": node.name,
+        "evidence_grade": str(node.attributes.get("evidence_grade") or "observed"),
+        "vuln_type": str(node.attributes.get("vuln_type") or ""),
+        "entry_point": str(node.attributes.get("entry_point") or ""),
+        "summary": str(node.attributes.get("summary") or ""),
+        "receipt_ids": list(node.attributes.get("receipt_ids") or ()),
+        "hint_file": str(node.attributes.get("hint_file") or ""),
+        "hint_line": int(node.attributes.get("hint_line") or 0),
+    }
+
+
 def _render_report(
     status: WorkspaceStatus,
     chains: list[AttackChain],
@@ -334,15 +348,26 @@ def _render_report(
     collaboration_report: CollaborationReport | None = None,
     choke_points: Sequence[ChokePointRecommendation] | None = None,
     termination_reason: str | None = None,
+    runtime_observations: Sequence[Any] | None = None,
 ) -> str:
     effective_termination = termination_reason or (
         collaboration_report.termination_reason.value
         if collaboration_report is not None
         else None
     )
+    pending_observations = [
+        obs
+        for obs in (runtime_observations or ())
+        if str(obs.attributes.get("evidence_grade") or "observed") == "observed"
+    ]
     if fmt == "sarif":
         return json.dumps(
-            chains_to_sarif(status, chains, termination_reason=effective_termination),
+            chains_to_sarif(
+                status,
+                chains,
+                termination_reason=effective_termination,
+                runtime_observations=pending_observations or None,
+            ),
             indent=2,
             ensure_ascii=False,
         )
@@ -358,6 +383,10 @@ def _render_report(
             payload["completion_reason"] = collaboration_report.completion_reason
         if choke_points:
             payload["choke_points"] = [_serialize_choke_point(cp) for cp in choke_points]
+        if pending_observations:
+            payload["runtime_observations"] = [
+                _serialize_runtime_observation(obs) for obs in pending_observations
+            ]
         if collaboration_report is not None:
             payload["collaboration"] = _serialize_collaboration_report(collaboration_report)
         return json.dumps(
@@ -548,6 +577,28 @@ def _render_report(
                 lines.append(f"  Proof-of-Closure: {closure_summary}")
 
         lines.append("")
+
+    if pending_observations:
+        if is_md:
+            lines.append("## Runtime Observations (Pending Code Anchor)")
+            lines.append("| Observation ID | Title | Type | Entry Point | Grade |")
+            lines.append("| --- | --- | --- | --- | --- |")
+            for obs in pending_observations:
+                lines.append(
+                    f"| `{obs.node_id}` | {_escape_md_cell(obs.name)} "
+                    f"| `{obs.attributes.get('vuln_type', '')}` "
+                    f"| `{obs.attributes.get('entry_point', '')}` "
+                    f"| `{obs.attributes.get('evidence_grade', 'observed')}` |"
+                )
+            lines.append("")
+        else:
+            lines.append("Runtime Observations (pending code anchor):")
+            for obs in pending_observations:
+                lines.append(
+                    f"  [OBSERVED] {obs.node_id} ({obs.attributes.get('vuln_type', '')}) "
+                    f"at {obs.attributes.get('entry_point', '')} - {obs.name}"
+                )
+            lines.append("")
 
     return "\n".join(lines).rstrip()
 

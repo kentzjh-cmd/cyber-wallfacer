@@ -1,0 +1,16 @@
+{
+  "suite_id": "wallfacer-m16-evidence-grade-v1",
+  "description": "Zero-token deterministic regression catalog for M16-A runtime observation evidence grading and code anchoring.",
+  "cases": [
+    {"id": "m16-01-observed-no-chain", "kind": "grade_isolation", "expected_grade": "observed", "expected_chains": 0},
+    {"id": "m16-02-file-path-hint-only", "kind": "grade_isolation", "expected_grade": "observed", "expected_chains": 0},
+    {"id": "m16-03-forged-code-quote-rejected", "kind": "anchor_guard", "expected_error": "code_quotes mismatch"},
+    {"id": "m16-04-non-code-manifest-rejected", "kind": "anchor_guard", "expected_error": "not a source code file"},
+    {"id": "m16-05-path-escape-rejected", "kind": "anchor_guard", "expected_error": "rejected"},
+    {"id": "m16-06-anchor-promotes-with-calls", "kind": "anchor_promotion", "expected_grade": "code_anchored", "expected_chains": 1},
+    {"id": "m16-07-unanchored-closure-ineligible", "kind": "closure_guard", "expected_closure_eligible": false, "expected_reason": "no_code_anchor"},
+    {"id": "m16-08-legacy-sink-migration", "kind": "migration", "expected_grade": "observed", "expected_node_type": "runtime_observation"},
+    {"id": "m16-09-refute-requires-evidence", "kind": "refutation", "expected_grade": "refuted"},
+    {"id": "m16-10-auto-anchor-intent-scripted", "kind": "orchestration", "expected_anchored": 1, "expected_rate": 1.0}
+  ]
+}

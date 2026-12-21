@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from wallfacer import __version__
 from wallfacer.agentcore import RegexRedactor
-from wallfacer.models import AttackChain, ChainStatus
+from wallfacer.models import AttackChain, ChainStatus, EvidenceGrade, NodeType, SecurityNode
 
 if TYPE_CHECKING:
     from wallfacer.workspace import WorkspaceStatus
@@ -68,6 +68,7 @@ def chains_to_sarif(
     chains: Sequence[AttackChain],
     *,
     termination_reason: str | None = None,
+    runtime_observations: Sequence[SecurityNode] | None = None,
 ) -> dict[str, Any]:
     """Convert ``AttackChain`` objects into a valid SARIF 2.1.0 report mapping."""
     redactor = RegexRedactor()
@@ -167,6 +168,71 @@ def chains_to_sarif(
                     "crown_jewel_ids": list(chain.crown_jewel_ids),
                     "evidences": gate_evidences,
                     "closure_evidences": closure_evidences,
+                },
+            }
+        )
+
+    for obs in runtime_observations or ():
+        if obs.node_type != NodeType.RUNTIME_OBSERVATION:
+            continue
+        grade = str(obs.attributes.get("evidence_grade") or EvidenceGrade.OBSERVED.value)
+        if grade != EvidenceGrade.OBSERVED.value:
+            continue
+        vuln_type = str(obs.attributes.get("vuln_type") or "runtime_observation")
+        obs_rule_id = f"wallfacer/runtime-observation/{vuln_type.lower().replace(' ', '-')}"
+        if obs_rule_id not in rules_by_id:
+            rules_by_id[obs_rule_id] = {
+                "id": obs_rule_id,
+                "name": _safe_rule_name(f"RuntimeObservation_{vuln_type}"),
+                "shortDescription": {
+                    "text": f"Unanchored runtime observation for {vuln_type} (pending code anchor)",
+                },
+                "properties": {"tags": ["security", "blue-team", "runtime-observation"]},
+            }
+        entry_point = str(obs.attributes.get("entry_point") or obs.node_id)
+        obs_evidences = [
+            {
+                "source": ev.source,
+                "location": ev.location,
+                "summary": ev.summary,
+                **({"raw_ref": ev.raw_ref} if ev.raw_ref is not None else {}),
+            }
+            for ev in obs.evidence
+        ]
+        results.append(
+            {
+                "ruleId": obs_rule_id,
+                "level": "note",
+                "message": {
+                    "text": (
+                        f"Runtime observation '{obs.node_id}' ({obs.name}) is observed via "
+                        f"sandbox receipts and pending code anchoring at '{entry_point}'."
+                    )
+                },
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {
+                                "uri": urllib.parse.quote(entry_point.lstrip("/"), safe="/._-")
+                                or "endpoint"
+                            }
+                        },
+                        "logicalLocations": [
+                            {
+                                "name": entry_point,
+                                "fullyQualifiedName": obs.node_id,
+                                "kind": "endpoint",
+                            }
+                        ],
+                    }
+                ],
+                "properties": {
+                    "project_id": status.project_id,
+                    "observation_id": obs.node_id,
+                    "evidence_grade": grade,
+                    "vuln_type": vuln_type,
+                    "entry_point": entry_point,
+                    "evidences": obs_evidences,
                 },
             }
         )

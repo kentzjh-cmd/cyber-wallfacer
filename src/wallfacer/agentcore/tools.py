@@ -43,8 +43,10 @@ from wallfacer.agentcore.graph_tools import (
     _merge_preserving_authoritative_edge,
 )
 from wallfacer.agentcore.session_tools import (
+    AnchorRuntimeObservationTool,
     HttpSessionRunner,
     RecordStatefulFindingTool,
+    RefuteRuntimeObservationTool,
     ReplayStatefulClosureTool,
     SandboxHttpRequestTool,
     SandboxSessionResetTool,
@@ -123,12 +125,16 @@ def build_wallbreaker_tools(
     if cve_verifier is not None:
         tools.append(VerifyCveRuntimeTool(store, project_id, cve_verifier))
     if http_session is not None:
+        session_roots = _normalize_roots(workspace_root, allowed_roots)
         tools.extend(
             build_session_tools(
                 http_session,
                 store=store,
                 project_id=project_id,
                 redactor=active_redactor,
+                code_roots=session_roots,
+                code_session=active_session,
+                max_file_bytes=max_file_bytes,
             )
         )
     return tools
@@ -205,6 +211,7 @@ def build_code_audit_tools(
     ]
     if exploration is not None:
         tools.extend(build_exploration_tools(exploration, active_redactor))
+    session_roots = _normalize_roots(workspace_root, allowed_roots)
     if http_session is not None:
         tools.extend(
             build_session_tools(
@@ -212,13 +219,38 @@ def build_code_audit_tools(
                 store=store,
                 project_id=project_id,
                 redactor=active_redactor,
+                code_roots=session_roots,
+                code_session=active_session,
+                max_file_bytes=max_file_bytes,
             )
+        )
+    else:
+        tools.extend(
+            [
+                AnchorRuntimeObservationTool(
+                    store=store,
+                    project_id=project_id,
+                    redactor=active_redactor,
+                    code_roots=session_roots,
+                    code_session=active_session,
+                    max_file_bytes=max_file_bytes,
+                ),
+                RefuteRuntimeObservationTool(
+                    store=store,
+                    project_id=project_id,
+                    redactor=active_redactor,
+                    code_roots=session_roots,
+                    code_session=active_session,
+                    max_file_bytes=max_file_bytes,
+                ),
+            ]
         )
     return tools
 
 
 __all__ = [
     "DEFAULT_MAX_FILE_BYTES",
+    "AnchorRuntimeObservationTool",
     "CodeAuditSessionState",
     "FindCallersTool",
     "GetBackwardPathsTool",
@@ -232,6 +264,7 @@ __all__ = [
     "RecordCodeFindingTool",
     "RecordGateVerdictTool",
     "RecordStatefulFindingTool",
+    "RefuteRuntimeObservationTool",
     "ReplayInSandboxTool",
     "ReplayStatefulClosureTool",
     "ReviewAstFindingTool",

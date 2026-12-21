@@ -19,7 +19,9 @@ from typing import Any, TextIO
 from wallfacer import __version__
 from wallfacer.agentcore import AgentGuardrailError, RegexRedactor, enforce_verdict_evidence
 from wallfacer.agentcore.session_tools import (
+    AnchorRuntimeObservationTool,
     RecordStatefulFindingTool,
+    RefuteRuntimeObservationTool,
     ReplayStatefulClosureTool,
 )
 from wallfacer.closure import (
@@ -28,15 +30,19 @@ from wallfacer.closure import (
     render_pr_closure_markdown,
     select_remediation_option,
 )
+from wallfacer.deduction import resolve_workspace_code_roots
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
     ChainStatus,
     ChokePointRecommendation,
     ControlLayer,
     Evidence,
+    EvidenceGrade,
     GateVerdict,
     NodeType,
     ProofOfClosureResult,
+    RelationType,
+    SecurityEdge,
     SecurityNode,
 )
 from wallfacer.sandbox import (
@@ -54,6 +60,7 @@ from wallfacer.service import (
     configure_workspace_source,
     init_guided_workspace,
 )
+from wallfacer.service.gaps import compute_observation_anchoring_metrics
 from wallfacer.workspace import (
     EXPLORATION_FILENAME,
     LocalWorkspaceManager,
@@ -629,8 +636,9 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
         "name": "wallfacer_record_stateful_finding",
         "description": (
             "Record an evidence-backed multi-step or business-logic finding verified via "
-            "wallfacer_sandbox_request. Mechanically verifies every cited receipt_id and "
-            "optional verbatim_quotes against the sandbox receipt store."
+            "wallfacer_sandbox_request. Without verified evidence_refs + code_quotes it is "
+            "recorded as an observed RUNTIME_OBSERVATION (pending code anchor); with verified "
+            "code anchors it is promoted directly to a code_anchored CODE_SINK."
         ),
         "inputSchema": {
             "type": "object",
@@ -647,6 +655,11 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 "entry_point": {"type": "string"},
                 "file_path": {"type": "string"},
                 "start_line": {"type": "integer"},
+                "evidence_refs": {"type": "array", "items": {"type": "string"}},
+                "code_quotes": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                },
                 "remediation_title": {"type": "string"},
                 "remediation_patch_preview": {"type": "string"},
             },
@@ -654,16 +667,65 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
         },
     },
     {
-        "name": "wallfacer_replay_stateful_closure",
+        "name": "wallfacer_anchor_runtime_observation",
         "description": (
-            "Replay a recorded multi-step attack sequence and benign control steps against "
-            "the sandbox after a code fix. Returns closed=true only when the attack is "
-            "neutralized and every benign control step still succeeds."
+            "Bind an observed RUNTIME_OBSERVATION to machine-verified source-code lines "
+            "(evidence_refs + verbatim code_quotes), promoting it to a code_anchored CODE_SINK "
+            "linked via OBSERVED_AS and CALLS."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "workspace": {"type": "string", "description": "Path to workspace directory"},
+                "observation_id": {"type": "string"},
+                "evidence_refs": {"type": "array", "items": {"type": "string"}},
+                "code_quotes": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                },
+                "rationale": {"type": "string"},
+                "endpoint_node_id": {"type": "string"},
+                "remediation_title": {"type": "string"},
+                "remediation_patch_preview": {"type": "string"},
+            },
+            "required": ["workspace", "observation_id", "evidence_refs", "code_quotes"],
+        },
+    },
+    {
+        "name": "wallfacer_refute_runtime_observation",
+        "description": (
+            "Mark an observed RUNTIME_OBSERVATION as refuted/suppressed with verifiable "
+            "code (evidence_refs + code_quotes) or receipt evidence."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace": {"type": "string", "description": "Path to workspace directory"},
+                "observation_id": {"type": "string"},
+                "rationale": {"type": "string"},
+                "evidence_refs": {"type": "array", "items": {"type": "string"}},
+                "code_quotes": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                },
+                "receipt_ids": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["workspace", "observation_id", "rationale"],
+        },
+    },
+    {
+        "name": "wallfacer_replay_stateful_closure",
+        "description": (
+            "Replay a recorded multi-step attack sequence and benign control steps against "
+            "the sandbox after a code fix. Returns closed=true only when the attack is "
+            "neutralized and every benign control step still succeeds; closure_eligible=true "
+            "requires binding to a code_anchored finding_id."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace": {"type": "string", "description": "Path to workspace directory"},
+                "finding_id": {"type": "string"},
                 "attack_receipt_ids": {"type": "array", "items": {"type": "string"}},
                 "attack_steps": {"type": "array", "items": {"type": "object"}},
                 "attack_indicator_quote": {"type": "string"},
@@ -809,6 +871,22 @@ class WallfacerMcpServer:
                         raw_ref=str(raw_ref) if raw_ref else None,
                     )
                 )
+        # Legacy M15 migration: unanchored stateful CODE_SINK nodes without verified
+        # evidence_refs are downgraded to RUNTIME_OBSERVATION (evidence_grade=observed).
+        if (
+            node_type == NodeType.CODE_SINK
+            and bool(attributes.get("verified_by_stateful_session"))
+            and not attributes.get("evidence_refs")
+            and str(attributes.get("evidence_grade") or "") != EvidenceGrade.CODE_ANCHORED.value
+        ):
+            node_type = NodeType.RUNTIME_OBSERVATION
+            if node_id.startswith("sink:stateful:"):
+                node_id = "obs:stateful:" + node_id[len("sink:stateful:") :]
+            attributes["evidence_grade"] = EvidenceGrade.OBSERVED.value
+            if "file" in attributes and "hint_file" not in attributes:
+                attributes["hint_file"] = attributes.pop("file")
+            if "line" in attributes and "hint_line" not in attributes:
+                attributes["hint_line"] = attributes.pop("line")
         return SecurityNode(
             node_id=node_id,
             node_type=node_type,
@@ -819,39 +897,135 @@ class WallfacerMcpServer:
             evidence=tuple(evidences),
         )
 
-    def _load_stateful_findings(self, ws: Any) -> list[SecurityNode]:
+    @staticmethod
+    def _relation_str(relation: RelationType | str) -> str:
+        return relation.value if isinstance(relation, RelationType) else str(relation)
+
+    @classmethod
+    def _serialize_stateful_edge(cls, edge: SecurityEdge) -> dict[str, Any]:
+        return {
+            "source_id": edge.source_id,
+            "target_id": edge.target_id,
+            "relation": cls._relation_str(edge.relation),
+            "confidence": edge.confidence,
+            "project_id": edge.project_id,
+            "evidence": [
+                {
+                    "source": ev.source,
+                    "location": ev.location,
+                    "summary": ev.summary,
+                    "raw_ref": ev.raw_ref,
+                }
+                for ev in edge.evidence
+            ],
+        }
+
+    @staticmethod
+    def _deserialize_stateful_edge(raw: Any) -> SecurityEdge | None:
+        if not isinstance(raw, dict):
+            return None
+        source_id = str(raw.get("source_id") or "").strip()
+        target_id = str(raw.get("target_id") or "").strip()
+        project_id = str(raw.get("project_id") or "").strip()
+        if not (source_id and target_id and project_id):
+            return None
+        try:
+            relation = RelationType(str(raw.get("relation") or ""))
+        except ValueError:
+            return None
+        evidences: list[Evidence] = []
+        raw_ev = raw.get("evidence")
+        if isinstance(raw_ev, list):
+            for item in raw_ev:
+                if not isinstance(item, dict):
+                    continue
+                src = str(item.get("source") or "").strip()
+                loc = str(item.get("location") or "").strip()
+                summ = str(item.get("summary") or "").strip()
+                if src and loc and summ:
+                    raw_ref = item.get("raw_ref")
+                    evidences.append(
+                        Evidence(
+                            source=src,
+                            location=loc,
+                            summary=summ,
+                            raw_ref=str(raw_ref) if raw_ref else None,
+                        )
+                    )
+        return SecurityEdge(
+            source_id=source_id,
+            target_id=target_id,
+            relation=relation,
+            confidence=float(raw.get("confidence", 1.0) or 1.0),
+            evidence=tuple(evidences),
+            project_id=project_id,
+        )
+
+    def _load_stateful_state(self, ws: Any) -> tuple[list[SecurityNode], list[SecurityEdge]]:
         path = self._stateful_findings_path(ws)
         if not path.is_file():
-            return []
+            return [], []
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return []
+            return [], []
+        raw_edges: Any = []
         if isinstance(raw, dict):
             if str(raw.get("project_id") or ws.project_id) != str(ws.project_id):
-                return []
+                return [], []
             entries = raw.get("findings")
+            raw_edges = raw.get("edges") or []
         else:
             entries = raw
         if not isinstance(entries, list):
-            return []
+            return [], []
         nodes: list[SecurityNode] = []
         for entry in entries:
             node = self._deserialize_stateful_node(entry)
             if node is not None and node.project_id == str(ws.project_id):
                 nodes.append(node)
+        edges: list[SecurityEdge] = []
+        if isinstance(raw_edges, list):
+            for entry in raw_edges:
+                edge = self._deserialize_stateful_edge(entry)
+                if edge is not None and edge.project_id == str(ws.project_id):
+                    edges.append(edge)
+        return nodes, edges
+
+    def _load_stateful_findings(self, ws: Any) -> list[SecurityNode]:
+        nodes, _edges = self._load_stateful_state(ws)
         return nodes
 
-    def _persist_stateful_finding(self, ws: Any, node: SecurityNode) -> Path:
+    def _persist_stateful_state(
+        self,
+        ws: Any,
+        nodes: list[SecurityNode],
+        edges: list[SecurityEdge] | None = None,
+    ) -> Path:
         path = self._stateful_findings_path(ws)
         with self._stateful_findings_lock:
-            existing = {item.node_id: item for item in self._load_stateful_findings(ws)}
-            existing[node.node_id] = node
-            payload = {
+            existing_nodes_list, existing_edges_list = self._load_stateful_state(ws)
+            existing_nodes = {item.node_id: item for item in existing_nodes_list}
+            for node in nodes:
+                existing_nodes[node.node_id] = node
+            existing_edges = {
+                (e.source_id, self._relation_str(e.relation), e.target_id): e
+                for e in existing_edges_list
+            }
+            for edge in edges or ():
+                existing_edges[(edge.source_id, self._relation_str(edge.relation), edge.target_id)] = edge
+            payload: dict[str, Any] = {
                 "project_id": ws.project_id,
                 "findings": [
                     self._serialize_stateful_node(item)
-                    for item in sorted(existing.values(), key=lambda item: item.node_id)
+                    for item in sorted(existing_nodes.values(), key=lambda item: item.node_id)
+                ],
+                "edges": [
+                    self._serialize_stateful_edge(item)
+                    for item in sorted(
+                        existing_edges.values(),
+                        key=lambda e: (e.source_id, self._relation_str(e.relation), e.target_id),
+                    )
                 ],
             }
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -863,9 +1037,15 @@ class WallfacerMcpServer:
             os.replace(str(tmp), str(path))
         return path
 
+    def _persist_stateful_finding(self, ws: Any, node: SecurityNode) -> Path:
+        return self._persist_stateful_state(ws, [node])
+
     def _overlay_stateful_findings(self, ws: Any, store: SecurityGraph) -> None:
-        for node in self._load_stateful_findings(ws):
+        nodes, edges = self._load_stateful_state(ws)
+        for node in nodes:
             store.upsert_node(node)
+        for edge in edges:
+            store.upsert_edge(edge)
 
     def _serialize_chain_summary(self, chain: Any) -> dict[str, Any]:
         return {
@@ -1412,6 +1592,12 @@ class WallfacerMcpServer:
         if name == "wallfacer_record_stateful_finding":
             return self._handle_record_stateful_finding(arguments)
 
+        if name == "wallfacer_anchor_runtime_observation":
+            return self._handle_anchor_runtime_observation(arguments)
+
+        if name == "wallfacer_refute_runtime_observation":
+            return self._handle_refute_runtime_observation(arguments)
+
         if name == "wallfacer_replay_stateful_closure":
             return self._handle_replay_stateful_closure(arguments)
 
@@ -1492,11 +1678,14 @@ class WallfacerMcpServer:
         session = self._get_or_create_http_session(ws_dir, ws)
         store = SecurityGraph()
         self._overlay_stateful_findings(ws, store)
+        if arguments.get("evidence_refs"):
+            WorkspacePipelineService(self._manager).sync_and_align(ws, store)
         tool = RecordStatefulFindingTool(
             session,
             store=store,
             project_id=ws.project_id,
             redactor=self._redactor,
+            code_roots=resolve_workspace_code_roots(ws),
         )
         out = tool.execute(arguments)
         out["project_id"] = ws.project_id
@@ -1505,18 +1694,91 @@ class WallfacerMcpServer:
         if node is None:
             out["persisted"] = False
             return out
-        path = self._persist_stateful_finding(ws, node)
+        edges_to_save = [
+            e
+            for e in store.list_edges(project_id=ws.project_id)
+            if e.target_id == node_id and e.relation == RelationType.CALLS
+        ]
+        path = self._persist_stateful_state(ws, [node], edges_to_save)
         out["persisted"] = True
         out["findings_path"] = str(path)
+        return out
+
+    def _handle_anchor_runtime_observation(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
+        ws = self._manager.load_workspace(str(ws_dir))
+        store = SecurityGraph()
+        self._overlay_stateful_findings(ws, store)
+        WorkspacePipelineService(self._manager).sync_and_align(ws, store)
+        tool = AnchorRuntimeObservationTool(
+            store=store,
+            project_id=ws.project_id,
+            redactor=self._redactor,
+            code_roots=resolve_workspace_code_roots(ws),
+        )
+        out = tool.execute(arguments)
+        out["project_id"] = ws.project_id
+        obs_id = str(out.get("observation_id") or "")
+        sink_id = str(out.get("sink_node_id") or "")
+        nodes_to_save = [
+            n
+            for nid in (obs_id, sink_id)
+            if nid and (n := store.get_node(nid, project_id=ws.project_id)) is not None
+        ]
+        edges_to_save = [
+            e
+            for e in store.list_edges(project_id=ws.project_id)
+            if e.target_id == sink_id and e.relation in (RelationType.OBSERVED_AS, RelationType.CALLS)
+        ]
+        path = self._persist_stateful_state(ws, nodes_to_save, edges_to_save)
+        out["persisted"] = True
+        out["findings_path"] = str(path)
+        return out
+
+    def _handle_refute_runtime_observation(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
+        ws = self._manager.load_workspace(str(ws_dir))
+        store = SecurityGraph()
+        self._overlay_stateful_findings(ws, store)
+        cache_key = str(ws_dir.resolve())
+        session = self._http_sessions.get(cache_key)
+        tool = RefuteRuntimeObservationTool(
+            session,
+            store=store,
+            project_id=ws.project_id,
+            redactor=self._redactor,
+            code_roots=resolve_workspace_code_roots(ws),
+        )
+        out = tool.execute(arguments)
+        out["project_id"] = ws.project_id
+        obs_id = str(out.get("observation_id") or "")
+        node = store.get_node(obs_id, project_id=ws.project_id) if obs_id else None
+        if node is not None:
+            path = self._persist_stateful_state(ws, [node])
+            out["persisted"] = True
+            out["findings_path"] = str(path)
+        else:
+            out["persisted"] = False
         return out
 
     def _handle_replay_stateful_closure(self, arguments: dict[str, Any]) -> dict[str, Any]:
         ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
         ws = self._manager.load_workspace(str(ws_dir))
         session = self._get_or_create_http_session(ws_dir, ws)
-        tool = ReplayStatefulClosureTool(session)
+        store = SecurityGraph()
+        self._overlay_stateful_findings(ws, store)
+        tool = ReplayStatefulClosureTool(
+            session,
+            store=store,
+            project_id=ws.project_id,
+        )
         out = tool.execute(arguments)
         out["project_id"] = ws.project_id
+        if out.get("closure_eligible"):
+            target_id = str(out.get("resolved_finding_id") or out.get("finding_id") or "")
+            node = store.get_node(target_id, project_id=ws.project_id) if target_id else None
+            if node is not None:
+                self._persist_stateful_state(ws, [node])
         return out
 
     def _handle_run_pipeline(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -1694,12 +1956,30 @@ class WallfacerMcpServer:
             persisted_run_id = explicit_run_id or resume_run_id or generate_run_id()
             service.persist_exploration(ws, exploration, run_id=persisted_run_id)
 
+        all_nodes = store.list_nodes(project_id=ws.project_id)
+        anchoring = compute_observation_anchoring_metrics(all_nodes)
+        pending_obs = [
+            {
+                "observation_id": n.node_id,
+                "title": n.name,
+                "vuln_type": str(n.attributes.get("vuln_type") or ""),
+                "entry_point": str(n.attributes.get("entry_point") or ""),
+                "evidence_grade": str(n.attributes.get("evidence_grade") or "observed"),
+            }
+            for n in all_nodes
+            if n.node_type == NodeType.RUNTIME_OBSERVATION
+            and str(n.attributes.get("evidence_grade") or "observed") == EvidenceGrade.OBSERVED.value
+        ]
         payload: dict[str, Any] = {
             "project_id": ws.project_id,
             "chain_count": len(chains),
             "chains": [self._serialize_chain_summary(c) for c in chains],
             "coverage": self._asset_coverage_summary(store, ws.project_id, exploration),
+            "observations_by_grade": anchoring["observations_by_grade"],
+            "white_box_anchoring_rate": anchoring["white_box_anchoring_rate"],
         }
+        if pending_obs:
+            payload["runtime_observations"] = pending_obs
         if assume_breach_node_id is not None:
             payload["assume_breach_node_id"] = assume_breach_node_id
         if collaboration_summary is not None:

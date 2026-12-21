@@ -29,6 +29,7 @@ from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import (
     LLM_ROLE_WORKER,
     ControlLayer,
+    EvidenceGrade,
     NodeType,
     RelationType,
     SecurityNode,
@@ -818,6 +819,112 @@ class CodeAuditAgent:
             "object_id_candidate": object_id_candidate,
             "audit_hints": audit_hints,
             "risk_score": risk_score,
+        }
+
+    def anchor_runtime_observations(
+        self,
+        store: GraphStore,
+        project_id: str,
+        workspace_root: str | Path,
+        *,
+        allowed_roots: Sequence[str | Path] | None = None,
+        max_observations: int = 5,
+    ) -> dict[str, Any]:
+        """Consume unanchored ``RUNTIME_OBSERVATION`` nodes via bounded code-audit turns.
+
+        Uses the worker LLM tier to read candidate handler source code and invoke
+        ``anchor_runtime_observation`` or ``refute_runtime_observation``. Unresolved
+        observations remain ``observed`` without blocking the main workflow.
+        """
+        pending = sorted(
+            (
+                n
+                for n in store.list_nodes(project_id)
+                if n.node_type == NodeType.RUNTIME_OBSERVATION
+                and str(n.attributes.get("evidence_grade") or EvidenceGrade.OBSERVED.value)
+                == EvidenceGrade.OBSERVED.value
+                and not bool(n.attributes.get("suppressed"))
+            ),
+            key=lambda n: n.node_id,
+        )[: max(0, max_observations)]
+
+        if not pending or self.llm_client is None:
+            return {
+                "processed": 0,
+                "anchored": 0,
+                "refuted": 0,
+                "remaining_observed": len(pending),
+                "llm_skipped": True,
+            }
+
+        redactor = RegexRedactor()
+        tools = build_code_audit_tools(
+            store,
+            project_id,
+            workspace_root,
+            redactor=redactor,
+            allowed_roots=allowed_roots,
+        )
+        harness = AgentHarness(
+            llm_client=self.llm_client,
+            tools=tools,
+            budget=self.budget,
+            redactor=redactor,
+        )
+        anchored = 0
+        refuted = 0
+        for obs in pending:
+            prompt = json.dumps(
+                {
+                    "task": "code_anchor",
+                    "observation_id": obs.node_id,
+                    "title": obs.name,
+                    "vuln_type": obs.attributes.get("vuln_type", ""),
+                    "entry_point": obs.attributes.get("entry_point", ""),
+                    "method": obs.attributes.get("method", ""),
+                    "summary": obs.attributes.get("summary", ""),
+                    "hint_file": obs.attributes.get("hint_file", ""),
+                    "hint_line": obs.attributes.get("hint_line", 0),
+                    "instruction": (
+                        "Locate and read the source code responsible for this runtime observation "
+                        "using read_code_context, then call anchor_runtime_observation with "
+                        "verified evidence_refs, or refute_runtime_observation if it is expected."
+                    ),
+                },
+                ensure_ascii=False,
+            )
+            harness.run(
+                system_prompt=(
+                    "You are a blue-team code auditor anchoring runtime observations to verified "
+                    "source code lines. Always read files with read_code_context before citing."
+                ),
+                user_prompt=prompt,
+            )
+            refreshed = store.get_node(obs.node_id, project_id=project_id)
+            grade = (
+                str(refreshed.attributes.get("evidence_grade") or EvidenceGrade.OBSERVED.value)
+                if refreshed is not None
+                else EvidenceGrade.OBSERVED.value
+            )
+            if grade == EvidenceGrade.CODE_ANCHORED.value:
+                anchored += 1
+            elif grade == EvidenceGrade.REFUTED.value:
+                refuted += 1
+
+        remaining = sum(
+            1
+            for n in store.list_nodes(project_id)
+            if n.node_type == NodeType.RUNTIME_OBSERVATION
+            and str(n.attributes.get("evidence_grade") or EvidenceGrade.OBSERVED.value)
+            == EvidenceGrade.OBSERVED.value
+            and not bool(n.attributes.get("suppressed"))
+        )
+        return {
+            "processed": len(pending),
+            "anchored": anchored,
+            "refuted": refuted,
+            "remaining_observed": remaining,
+            "llm_skipped": False,
         }
 
 

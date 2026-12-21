@@ -501,6 +501,147 @@ def verify_evidence_refs(
     return tuple(canonical), tuple(evidences)
 
 
+_NON_CODE_ANCHOR_SUFFIXES: frozenset[str] = frozenset(
+    {
+        ".md",
+        ".markdown",
+        ".rst",
+        ".txt",
+        ".yaml",
+        ".yml",
+        ".json",
+        ".toml",
+        ".ini",
+        ".cfg",
+        ".conf",
+        ".csv",
+        ".log",
+        ".lock",
+    }
+)
+_MIN_CODE_QUOTE_CHARS = 4
+
+
+def _normalize_code_ws(text: str) -> str:
+    return " ".join(text.split())
+
+
+def verify_code_anchor(
+    raw_refs: Any,
+    *,
+    roots: Sequence[Path],
+    session: CodeAuditSessionState | None = None,
+    code_quotes: Any = None,
+    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    tool_name: str = "anchor_runtime_observation",
+) -> tuple[tuple[str, ...], tuple[Evidence, ...], str, int, int]:
+    """Validate machine-checkable code anchors for runtime-observation promotion.
+
+    - Every ref must resolve inside ``roots``, point to an existing source-code
+      file (rejecting manifests, docs, and config snapshots), and have a valid
+      in-range line span.
+    - When ``session`` is provided (internal agent), every line span must have
+      been read via ``read_code_context``.
+    - When ``session`` is ``None`` (external MCP agent), ``code_quotes`` must
+      supply a verbatim snippet (>= 4 non-whitespace chars) for each ref that
+      matches the file's text in that line range after whitespace normalization.
+
+    Returns ``(canonical_refs, evidences, primary_rel_path, primary_start, primary_end)``.
+    """
+    if not isinstance(raw_refs, (list, tuple)) or not raw_refs:
+        raise ToolInputError(f"{tool_name} requires non-empty evidence_refs.")
+    if not roots:
+        raise ToolInputError(f"{tool_name} requires at least one confined code root.")
+
+    quotes_map: dict[str, str] = {}
+    if session is None:
+        if not isinstance(code_quotes, dict) or not code_quotes:
+            raise ToolInputError(
+                f"{tool_name} requires code_quotes mapping each evidence_ref to a "
+                "verbatim code snippet from that line range."
+            )
+        for k, v in code_quotes.items():
+            quotes_map[str(k).strip()] = str(v or "")
+
+    canonical: list[str] = []
+    evidences: list[Evidence] = []
+    seen: set[str] = set()
+    primary_rel = ""
+    primary_start = 0
+    primary_end = 0
+
+    for raw in raw_refs:
+        raw_str = str(raw or "").strip()
+        ref_path, start, end = parse_evidence_ref(raw_str)
+        try:
+            candidate, matched_root = _resolve_confined_path(roots, ref_path)
+        except AgentGuardrailError as exc:
+            raise ToolInputError(f"evidence_refs entry rejected: {exc}") from exc
+        if not candidate.is_file():
+            raise ToolInputError(f"evidence_refs entry points at a missing file: {ref_path!r}.")
+        suffix = candidate.suffix.lower()
+        if suffix in _NON_CODE_ANCHOR_SUFFIXES or candidate.name.lower() == "wallfacer.yaml":
+            raise ToolInputError(
+                f"evidence_refs entry {ref_path!r} is not a source code file; "
+                "manifests, documentation, and config snapshots cannot serve as code anchors."
+            )
+        lines = _read_confined_text(candidate, ref_path, max_file_bytes).splitlines()
+        if start < 1 or end < start or end > len(lines):
+            raise ToolInputError(
+                f"evidence_refs entry {ref_path}:{start}-{end} is out of range (1..{len(lines)})."
+            )
+
+        rel = _display_path(candidate, matched_root)
+        ref = f"{rel}:{start}-{end}"
+
+        if session is not None:
+            if not session.has_read_range(candidate, start, end):
+                raise ToolInputError(
+                    f"evidence_refs entry {ref_path}:{start}-{end} was not read via "
+                    "read_code_context; a search_code hit does not count as reading those lines."
+                )
+        else:
+            candidate_keys = [raw_str, ref, f"{ref_path}:{start}-{end}"]
+            if start == end:
+                candidate_keys.extend([f"{rel}:{start}", f"{ref_path}:{start}"])
+            quote = ""
+            for key in candidate_keys:
+                if key in quotes_map:
+                    quote = quotes_map[key]
+                    break
+            norm_quote = _normalize_code_ws(quote)
+            if len(norm_quote) < _MIN_CODE_QUOTE_CHARS:
+                raise ToolInputError(
+                    f"code_quotes must provide a verbatim snippet (at least "
+                    f"{_MIN_CODE_QUOTE_CHARS} non-whitespace characters) for {raw_str!r}."
+                )
+            excerpt = _normalize_code_ws("\n".join(lines[start - 1 : end]))
+            if norm_quote not in excerpt:
+                raise ToolInputError(
+                    f"code_quotes mismatch for {ref}: snippet does not appear in lines {start}-{end}."
+                )
+
+        if not primary_rel:
+            primary_rel = rel
+            primary_start = start
+            primary_end = end
+
+        if ref in seen:
+            continue
+        seen.add(ref)
+        canonical.append(ref)
+        evidences.append(
+            Evidence(
+                source="code-anchor-verified",
+                location=ref,
+                summary=f"Verified code anchor at {rel} lines {start}-{end}",
+                raw_ref=ref,
+            )
+        )
+
+    return tuple(canonical), tuple(evidences), primary_rel, primary_start, primary_end
+
+
 
 __all__ = [
     "DEFAULT_MAX_FILE_BYTES",
@@ -523,5 +664,6 @@ __all__ = [
     "normalize_roots",
     "parse_evidence_ref",
     "resolve_confined_path",
+    "verify_code_anchor",
     "verify_evidence_refs",
 ]

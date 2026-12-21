@@ -12,8 +12,10 @@ from wallfacer.models import (
     ChainStatus,
     ConnectorStatus,
     ControlLayer,
+    EvidenceGrade,
     GateVerdict,
     NodeType,
+    SecurityNode,
     WorkspaceConfig,
 )
 from wallfacer.workspace import LocalWorkspaceManager
@@ -54,6 +56,42 @@ class GapItem:
             "recommended_command": self.recommended_command,
             "details": dict(self.details),
         }
+
+
+def compute_observation_anchoring_metrics(
+    nodes: list[SecurityNode] | tuple[SecurityNode, ...],
+) -> dict[str, Any]:
+    """Summarize runtime-observation grades and the white-box anchoring rate."""
+    observed = 0
+    code_anchored = 0
+    refuted = 0
+    for node in nodes:
+        if node.node_type == NodeType.RUNTIME_OBSERVATION:
+            grade = str(node.attributes.get("evidence_grade") or EvidenceGrade.OBSERVED.value)
+            if grade == EvidenceGrade.CODE_ANCHORED.value:
+                code_anchored += 1
+            elif grade == EvidenceGrade.REFUTED.value:
+                refuted += 1
+            else:
+                observed += 1
+        elif (
+            node.node_type == NodeType.CODE_SINK
+            and bool(node.attributes.get("verified_by_stateful_session"))
+            and str(node.attributes.get("evidence_grade") or "") == EvidenceGrade.CODE_ANCHORED.value
+            and not str(node.attributes.get("observation_id") or "").strip()
+        ):
+            # Directly anchored on first record without a separate RUNTIME_OBSERVATION node.
+            code_anchored += 1
+    denom = observed + code_anchored
+    rate = round(code_anchored / denom, 4) if denom > 0 else None
+    return {
+        "observations_by_grade": {
+            "observed": observed,
+            "code_anchored": code_anchored,
+            "refuted": refuted,
+        },
+        "white_box_anchoring_rate": rate,
+    }
 
 
 def analyze_workspace_gaps(
@@ -162,6 +200,41 @@ def analyze_workspace_gaps(
                 recommended_tool="wallfacer_verify_gate",
                 recommended_command=f"wallfacer verify --workspace {ws_ref}",
                 details={"auth_middleware_count": len(auth_nodes)},
+            )
+        )
+
+    # 4b. Unanchored runtime observations (M16-A)
+    for node in store.list_nodes(workspace.project_id):
+        if node.node_type != NodeType.RUNTIME_OBSERVATION:
+            continue
+        grade = str(node.attributes.get("evidence_grade") or EvidenceGrade.OBSERVED.value)
+        if grade != EvidenceGrade.OBSERVED.value or bool(node.attributes.get("suppressed")):
+            continue
+        entry_point = str(node.attributes.get("entry_point") or "")
+        gaps.append(
+            GapItem(
+                gap_id=f"gap-anchor-{node.node_id}",
+                category="unanchored_runtime_observation",
+                severity="medium",
+                summary=(
+                    f"Runtime observation '{node.node_id}' ({node.name}) is only backed by "
+                    "HTTP receipts and requires verified source-code anchoring before it can "
+                    "produce attack chains or close."
+                ),
+                target_id=node.node_id,
+                recommended_tool="wallfacer_anchor_runtime_observation",
+                recommended_command=(
+                    f"wallfacer_anchor_runtime_observation(workspace={ws_ref!r}, "
+                    f"observation_id={node.node_id!r}, evidence_refs=[...], code_quotes={{...}})"
+                ),
+                details={
+                    "observation_id": node.node_id,
+                    "evidence_grade": grade,
+                    "vuln_type": str(node.attributes.get("vuln_type") or ""),
+                    "entry_point": entry_point,
+                    "hint_file": str(node.attributes.get("hint_file") or ""),
+                    "hint_line": int(node.attributes.get("hint_line") or 0),
+                },
             )
         )
 
