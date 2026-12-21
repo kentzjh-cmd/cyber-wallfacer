@@ -13,6 +13,9 @@ paths = [
   # Never real credentials.
   '''^tests/test_live_lab\.py$''',
   '''^tests/test_config_recon_agent\.py$''',
+  # Synthetic mock credentials used strictly in redaction and LLM client error unit tests.
+  '''^tests/test_security_hardening_batch1\.py$''',
+  '''^tests/test_collectors_storage_resilience_batch3\.py$''',
   # Vendored verbatim from the upstream wazuh/wazuh-docker repository: these are
   # the published demo bcrypt hashes of "SecretPassword", never real credentials.
   # The compose stack now ships inside the package, so the path moved with it.
