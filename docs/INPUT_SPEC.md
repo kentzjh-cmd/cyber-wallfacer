@@ -248,7 +248,7 @@ sources:
 | `cloud_resources` | `CLOUD_RESOURCE` (upgraded to `CROWN_JEWEL` if `node_id` is in `crown_jewel_ids`) | `service`, `network_scope` |
 | `iam_roles` | `IAM_ROLE` | `permissions` (`list[str]`) etc. |
 | `crown_jewels` | `CROWN_JEWEL` | `sensitivity`, `network_scope` |
-| `edges` | `SecurityEdge` | Each item must contain `source_id`, `target_id`, `relation` (all 15 `RelationType` values: `EXPOSES` / `CALLS` / `GUARDED_BY_AUTH` / `DEPLOYED_ON` / `PROTECTED_BY` / `ALLOWS_TRAFFIC` / `EXPOSED_TO` / `ASSUMES_ROLE` / `CAN_ASSUME_ROLE` / `CAN_ACCESS` / `HAS_VULNERABILITY` / `HAS_RULE` / `HAS_BASELINE` / `MONITORED_BY` / `DETECTED_BY`), optional `summary`, `requires_all` |
+| `edges` | `SecurityEdge` | Each item must contain `source_id`, `target_id`, `relation` (all 16 `RelationType` values: `EXPOSES` / `CALLS` / `GUARDED_BY_AUTH` / `DEPLOYED_ON` / `PROTECTED_BY` / `ALLOWS_TRAFFIC` / `EXPOSED_TO` / `ASSUMES_ROLE` / `CAN_ASSUME_ROLE` / `CAN_ACCESS` / `HAS_VULNERABILITY` / `HAS_RULE` / `HAS_BASELINE` / `MONITORED_BY` / `DETECTED_BY` / `OBSERVED_AS`), optional `summary`, `requires_all` |
 
 > **Key behaviour**: when `egress_open=False` **and** `readonly_rootfs=True`, `gate-p2-persistence = BLOCKED`; otherwise `BYPASSED`. When `NETWORK_ENTRY.isolated=True` and `public_exposed=False`, `gate-p3-perimeter = BLOCKED`. When `INGRESS_ROUTE.waf_enabled` is explicitly set to `False`, no WAF policy is bound.
 

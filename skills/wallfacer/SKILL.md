@@ -163,6 +163,8 @@ wallfacer serve --workspace <workspace-dir> --port 8765
     "wallfacer_sandbox_request",
     "wallfacer_sandbox_session_reset",
     "wallfacer_record_stateful_finding",
+    "wallfacer_anchor_runtime_observation",
+    "wallfacer_refute_runtime_observation",
     "wallfacer_replay_stateful_closure"
   ],
   "non_destructive_only": true

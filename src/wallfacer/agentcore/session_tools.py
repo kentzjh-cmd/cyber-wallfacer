@@ -6,12 +6,99 @@ introduces an eager import dependency on ``wallfacer.sandbox``.
 
 from __future__ import annotations
 
+import re
+import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any, Protocol
 
 from wallfacer.agentcore import AgentTool, Redactor, RegexRedactor, ToolInputError
-from wallfacer.models import ControlLayer, Evidence, NodeType, SecurityNode, VulnType
+from wallfacer.agentcore.confinement import (
+    DEFAULT_MAX_FILE_BYTES,
+    CodeAuditSessionState,
+    normalize_roots,
+    verify_code_anchor,
+)
+from wallfacer.models import (
+    ControlLayer,
+    Evidence,
+    EvidenceGrade,
+    NodeType,
+    RelationType,
+    SecurityEdge,
+    SecurityNode,
+    VulnType,
+)
 from wallfacer.vulns import normalize_vuln_type
+
+_TEMPLATE_SEG_RE = re.compile(r"(\{[^/}]+\}|:[A-Za-z_][A-Za-z0-9_]*|<[^/>]+>)")
+
+
+def _normalize_http_path(raw: str) -> str:
+    text = str(raw or "").strip()
+    if "://" in text:
+        text = urllib.parse.urlsplit(text).path
+    else:
+        text = text.split("?", 1)[0].split("#", 1)[0]
+    cleaned = "/" + text.strip("/") if text.strip("/") else "/"
+    return cleaned
+
+
+def _endpoint_path_matches(template_path: str, observed_path: str) -> bool:
+    norm_tpl = _normalize_http_path(template_path)
+    norm_obs = _normalize_http_path(observed_path)
+    if norm_tpl == norm_obs:
+        return True
+    if not _TEMPLATE_SEG_RE.search(norm_tpl):
+        return False
+    parts: list[str] = []
+    pos = 0
+    for match in _TEMPLATE_SEG_RE.finditer(norm_tpl):
+        parts.append(re.escape(norm_tpl[pos : match.start()]))
+        parts.append(r"[^/]+")
+        pos = match.end()
+    parts.append(re.escape(norm_tpl[pos:]))
+    pattern = "^" + "".join(parts) + "$"
+    return re.match(pattern, norm_obs) is not None
+
+
+def _match_endpoint_for_observation(
+    store: Any,
+    project_id: str,
+    method: str,
+    entry_point: str,
+) -> str | None:
+    if store is None or not hasattr(store, "list_nodes"):
+        return None
+    obs_method = str(method or "").strip().upper()
+    obs_path = _normalize_http_path(entry_point)
+    candidates = sorted(
+        (
+            n
+            for n in store.list_nodes(project_id=project_id)
+            if n.node_type == NodeType.CODE_ENDPOINT
+        ),
+        key=lambda n: n.node_id,
+    )
+    for ep in candidates:
+        ep_methods_raw = ep.attributes.get("methods") or ep.attributes.get("method")
+        if ep_methods_raw:
+            if isinstance(ep_methods_raw, (list, tuple, set)):
+                ep_methods = {str(m).strip().upper() for m in ep_methods_raw if str(m).strip()}
+            else:
+                ep_methods = {str(ep_methods_raw).strip().upper()}
+            if obs_method and ep_methods and obs_method not in ep_methods and "ANY" not in ep_methods and "*" not in ep_methods:
+                continue
+        ep_path = str(
+            ep.attributes.get("path")
+            or ep.attributes.get("route")
+            or ep.attributes.get("entry_point")
+            or ep.name
+            or ""
+        )
+        if ep_path and _endpoint_path_matches(ep_path, obs_path):
+            return str(ep.node_id)
+    return None
 
 
 class HttpSessionRunner(Protocol):
@@ -235,8 +322,18 @@ class RecordStatefulFindingTool(AgentTool):
                 "description": "Optional map of receipt_id -> exact substring expected in that receipt",
             },
             "entry_point": {"type": "string", "description": "Primary HTTP entry path"},
-            "file_path": {"type": "string", "description": "Optional source file path"},
-            "start_line": {"type": "integer", "description": "Optional source start line"},
+            "file_path": {"type": "string", "description": "Optional hint source file path (does not promote without evidence_refs)"},
+            "start_line": {"type": "integer", "description": "Optional hint source start line"},
+            "evidence_refs": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Optional machine-checked source refs ('path:start-end') to immediately grade as code_anchored",
+            },
+            "code_quotes": {
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+                "description": "Required with evidence_refs when no code-read session is active (MCP): ref -> verbatim code snippet",
+            },
             "remediation_title": {"type": "string", "description": "Optional code-grounded fix title"},
             "remediation_patch_preview": {
                 "type": "string",
@@ -253,11 +350,19 @@ class RecordStatefulFindingTool(AgentTool):
         store: Any = None,
         project_id: str = "default",
         redactor: Redactor | None = None,
+        code_roots: Sequence[str | Path] | None = None,
+        code_session: CodeAuditSessionState | None = None,
+        max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     ) -> None:
         self._session = session
         self._store = store
         self._project_id = project_id
         self._redactor: Redactor = redactor if redactor is not None else RegexRedactor()
+        self._code_roots: tuple[Path, ...] = (
+            tuple(normalize_roots(code_roots[0], code_roots)) if code_roots else ()
+        )
+        self._code_session = code_session
+        self._max_file_bytes = max_file_bytes
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         title = self._redactor.redact_text(str(args.get("title") or "").strip())
@@ -303,16 +408,41 @@ class RecordStatefulFindingTool(AgentTool):
                         "quote does not appear in the recorded sandbox response."
                     )
 
+        raw_code_refs = args.get("evidence_refs")
+        canonical_code_refs: tuple[str, ...] = ()
+        code_evidences: tuple[Evidence, ...] = ()
+        anchored_rel = ""
+        anchored_start = 0
+        anchored_end = 0
+        if raw_code_refs is not None:
+            if not self._code_roots:
+                raise ToolInputError(
+                    "evidence_refs cannot be verified because no confined code roots are configured."
+                )
+            canonical_code_refs, code_evidences, anchored_rel, anchored_start, anchored_end = (
+                verify_code_anchor(
+                    raw_code_refs,
+                    roots=self._code_roots,
+                    session=self._code_session,
+                    code_quotes=args.get("code_quotes"),
+                    max_file_bytes=self._max_file_bytes,
+                    tool_name=self.name,
+                )
+            )
+
+        is_anchored = bool(canonical_code_refs)
+        grade = EvidenceGrade.CODE_ANCHORED if is_anchored else EvidenceGrade.OBSERVED
         canonical_vuln = normalize_vuln_type(vuln_raw)
         primitive = (
             "identity_abuse"
             if canonical_vuln in (VulnType.IDOR.value, VulnType.AUTH_BYPASS.value, VulnType.UNKNOWN.value)
             else ""
         )
-        entry_point = str(args.get("entry_point") or resolved_receipts[-1].url or "/").strip()
-        file_path = str(args.get("file_path") or "").strip()
+        last_rcpt = resolved_receipts[-1]
+        entry_point = str(args.get("entry_point") or last_rcpt.url or "/").strip()
+        hint_file = str(args.get("file_path") or "").strip()
         raw_line = args.get("start_line")
-        start_line = int(raw_line) if isinstance(raw_line, int) and raw_line > 0 else 0
+        hint_line = int(raw_line) if isinstance(raw_line, int) and raw_line > 0 else 0
         rem_title = self._redactor.redact_text(str(args.get("remediation_title") or "").strip())
         rem_patch = self._redactor.redact_text(
             str(args.get("remediation_patch_preview") or "").strip()
@@ -327,29 +457,45 @@ class RecordStatefulFindingTool(AgentTool):
             )
             for rcpt in resolved_receipts
         ]
-        node_id = f"sink:stateful:{resolved_receipts[-1].receipt_id}"
+        evidences.extend(code_evidences)
+
+        node_type = NodeType.CODE_SINK if is_anchored else NodeType.RUNTIME_OBSERVATION
+        node_id = (
+            f"sink:stateful:{last_rcpt.receipt_id}"
+            if is_anchored
+            else f"obs:stateful:{last_rcpt.receipt_id}"
+        )
+        matched_endpoint: str | None = None
         if self._store is not None and hasattr(self._store, "upsert_node"):
             attrs: dict[str, Any] = {
                 "vuln_type": canonical_vuln,
                 "vuln_type_raw": vuln_raw,
                 "summary": summary,
                 "entry_point": entry_point,
+                "method": str(getattr(last_rcpt, "method", "") or "").upper(),
                 "receipt_ids": [r.receipt_id for r in resolved_receipts],
                 "verified_by_stateful_session": True,
+                "evidence_grade": grade.value,
             }
             if primitive:
                 attrs["primitive_type"] = primitive
-            if file_path:
-                attrs["file"] = file_path
-            if start_line:
-                attrs["line"] = start_line
+            if is_anchored:
+                attrs["evidence_refs"] = list(canonical_code_refs)
+                attrs["file"] = anchored_rel
+                attrs["line"] = anchored_start
+                attrs["end_line"] = anchored_end
+            else:
+                if hint_file:
+                    attrs["hint_file"] = hint_file
+                if hint_line:
+                    attrs["hint_line"] = hint_line
             if rem_title:
                 attrs["remediation_title"] = rem_title
             if rem_patch:
                 attrs["remediation_patch_preview"] = rem_patch
             node = SecurityNode(
                 node_id=node_id,
-                node_type=NodeType.CODE_SINK,
+                node_type=node_type,
                 layer=ControlLayer.CODE,
                 name=title,
                 attributes=attrs,
@@ -357,10 +503,30 @@ class RecordStatefulFindingTool(AgentTool):
                 project_id=self._project_id,
             )
             self._store.upsert_node(node)
+            if is_anchored and hasattr(self._store, "upsert_edge"):
+                matched_endpoint = _match_endpoint_for_observation(
+                    self._store,
+                    self._project_id,
+                    str(getattr(last_rcpt, "method", "") or ""),
+                    entry_point,
+                )
+                if matched_endpoint is not None:
+                    self._store.upsert_edge(
+                        SecurityEdge(
+                            source_id=matched_endpoint,
+                            target_id=node_id,
+                            relation=RelationType.CALLS,
+                            confidence=0.9,
+                            evidence=code_evidences,
+                            project_id=self._project_id,
+                        )
+                    )
 
-        return {
+        out: dict[str, Any] = {
             "recorded": True,
             "node_id": node_id,
+            "node_type": node_type.value,
+            "evidence_grade": grade.value,
             "title": title,
             "vuln_type": canonical_vuln,
             "vuln_type_raw": vuln_raw,
@@ -368,6 +534,346 @@ class RecordStatefulFindingTool(AgentTool):
             "verified_receipt_ids": [r.receipt_id for r in resolved_receipts],
             "evidence_count": len(evidences),
             "remediation_title": rem_title,
+        }
+        if is_anchored:
+            out["evidence_refs"] = list(canonical_code_refs)
+            out["endpoint_node_id"] = matched_endpoint
+            out["endpoint_unresolved"] = matched_endpoint is None
+        else:
+            out["next_action"] = "anchor_runtime_observation"
+        return out
+
+
+class AnchorRuntimeObservationTool(AgentTool):
+    """Promote an ``observed`` runtime observation to a ``code_anchored`` ``CODE_SINK``."""
+
+    name = "anchor_runtime_observation"
+    description = (
+        "Bind an observed runtime finding (obs:stateful:...) to verified source-code lines "
+        "(evidence_refs + code_quotes when no read session is active), promoting it to a "
+        "code_anchored CODE_SINK linked via OBSERVED_AS and CALLS."
+    )
+    input_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "observation_id": {
+                "type": "string",
+                "description": "Node ID of the RUNTIME_OBSERVATION to anchor (e.g. obs:stateful:<id>)",
+            },
+            "evidence_refs": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Verified source-code line references ('path:start-end')",
+            },
+            "code_quotes": {
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+                "description": "Verbatim code snippet per evidence_ref (required when no code-read session is active)",
+            },
+            "rationale": {
+                "type": "string",
+                "description": "Explanation of how the referenced code causes the observed behavior",
+            },
+            "endpoint_node_id": {
+                "type": "string",
+                "description": "Optional explicit CODE_ENDPOINT node_id to link via CALLS",
+            },
+            "remediation_title": {"type": "string"},
+            "remediation_patch_preview": {"type": "string"},
+        },
+        "required": ["observation_id", "evidence_refs"],
+    }
+
+    def __init__(
+        self,
+        *,
+        store: Any = None,
+        project_id: str = "default",
+        redactor: Redactor | None = None,
+        code_roots: Sequence[str | Path] | None = None,
+        code_session: CodeAuditSessionState | None = None,
+        max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    ) -> None:
+        self._store = store
+        self._project_id = project_id
+        self._redactor: Redactor = redactor if redactor is not None else RegexRedactor()
+        self._code_roots: tuple[Path, ...] = (
+            tuple(normalize_roots(code_roots[0], code_roots)) if code_roots else ()
+        )
+        self._code_session = code_session
+        self._max_file_bytes = max_file_bytes
+
+    def execute(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self._store is None or not hasattr(self._store, "get_node"):
+            raise ToolInputError("anchor_runtime_observation requires an active graph store.")
+        obs_id = str(args.get("observation_id") or "").strip()
+        if not obs_id:
+            raise ToolInputError("'observation_id' must be non-empty.")
+        obs_node = self._store.get_node(obs_id, project_id=self._project_id)
+        if obs_node is None or obs_node.node_type != NodeType.RUNTIME_OBSERVATION:
+            raise ToolInputError(
+                f"Runtime observation '{obs_id}' not found in project '{self._project_id}'."
+            )
+        if obs_node.attributes.get("evidence_grade") == EvidenceGrade.REFUTED.value:
+            raise ToolInputError(
+                f"Runtime observation '{obs_id}' has been refuted and cannot be anchored."
+            )
+        if not self._code_roots:
+            raise ToolInputError(
+                "anchor_runtime_observation requires confined code roots to verify evidence_refs."
+            )
+
+        canonical_refs, code_evidences, primary_rel, primary_start, primary_end = (
+            verify_code_anchor(
+                args.get("evidence_refs"),
+                roots=self._code_roots,
+                session=self._code_session,
+                code_quotes=args.get("code_quotes"),
+                max_file_bytes=self._max_file_bytes,
+                tool_name=self.name,
+            )
+        )
+
+        explicit_ep = str(args.get("endpoint_node_id") or "").strip()
+        matched_endpoint: str | None = None
+        if explicit_ep:
+            ep_node = self._store.get_node(explicit_ep, project_id=self._project_id)
+            if ep_node is None or ep_node.node_type != NodeType.CODE_ENDPOINT:
+                raise ToolInputError(
+                    f"endpoint_node_id '{explicit_ep}' does not refer to a CODE_ENDPOINT."
+                )
+            matched_endpoint = ep_node.node_id
+        else:
+            matched_endpoint = _match_endpoint_for_observation(
+                self._store,
+                self._project_id,
+                str(obs_node.attributes.get("method") or ""),
+                str(obs_node.attributes.get("entry_point") or ""),
+            )
+
+        suffix = obs_id[len("obs:stateful:") :] if obs_id.startswith("obs:stateful:") else obs_id
+        sink_id = f"sink:stateful:{suffix}"
+        rationale = self._redactor.redact_text(str(args.get("rationale") or "").strip())
+        rem_title = self._redactor.redact_text(
+            str(args.get("remediation_title") or obs_node.attributes.get("remediation_title") or "").strip()
+        )
+        rem_patch = self._redactor.redact_text(
+            str(
+                args.get("remediation_patch_preview")
+                or obs_node.attributes.get("remediation_patch_preview")
+                or ""
+            ).strip()
+        )
+
+        sink_attrs = dict(obs_node.attributes)
+        sink_attrs.pop("hint_file", None)
+        sink_attrs.pop("hint_line", None)
+        sink_attrs["evidence_grade"] = EvidenceGrade.CODE_ANCHORED.value
+        sink_attrs["evidence_refs"] = list(canonical_refs)
+        sink_attrs["file"] = primary_rel
+        sink_attrs["line"] = primary_start
+        sink_attrs["end_line"] = primary_end
+        sink_attrs["observation_id"] = obs_id
+        if rationale:
+            sink_attrs["anchor_rationale"] = rationale
+        if rem_title:
+            sink_attrs["remediation_title"] = rem_title
+        if rem_patch:
+            sink_attrs["remediation_patch_preview"] = rem_patch
+
+        sink_node = SecurityNode(
+            node_id=sink_id,
+            node_type=NodeType.CODE_SINK,
+            layer=ControlLayer.CODE,
+            name=obs_node.name,
+            attributes=sink_attrs,
+            evidence=tuple(obs_node.evidence) + code_evidences,
+            project_id=self._project_id,
+        )
+        self._store.upsert_node(sink_node)
+
+        updated_obs_attrs = dict(obs_node.attributes)
+        updated_obs_attrs["evidence_grade"] = EvidenceGrade.CODE_ANCHORED.value
+        updated_obs_attrs["promoted_node_id"] = sink_id
+        updated_obs_attrs["evidence_refs"] = list(canonical_refs)
+        updated_obs = SecurityNode(
+            node_id=obs_node.node_id,
+            node_type=NodeType.RUNTIME_OBSERVATION,
+            layer=obs_node.layer,
+            name=obs_node.name,
+            attributes=updated_obs_attrs,
+            evidence=tuple(obs_node.evidence) + code_evidences,
+            project_id=self._project_id,
+        )
+        self._store.upsert_node(updated_obs)
+
+        created_edges: list[dict[str, str]] = []
+        if hasattr(self._store, "upsert_edge"):
+            self._store.upsert_edge(
+                SecurityEdge(
+                    source_id=obs_id,
+                    target_id=sink_id,
+                    relation=RelationType.OBSERVED_AS,
+                    confidence=1.0,
+                    evidence=code_evidences,
+                    project_id=self._project_id,
+                )
+            )
+            created_edges.append(
+                {"source_id": obs_id, "target_id": sink_id, "relation": RelationType.OBSERVED_AS.value}
+            )
+            if matched_endpoint is not None:
+                self._store.upsert_edge(
+                    SecurityEdge(
+                        source_id=matched_endpoint,
+                        target_id=sink_id,
+                        relation=RelationType.CALLS,
+                        confidence=0.9,
+                        evidence=code_evidences,
+                        project_id=self._project_id,
+                    )
+                )
+                created_edges.append(
+                    {
+                        "source_id": matched_endpoint,
+                        "target_id": sink_id,
+                        "relation": RelationType.CALLS.value,
+                    }
+                )
+
+        return {
+            "anchored": True,
+            "observation_id": obs_id,
+            "sink_node_id": sink_id,
+            "evidence_grade": EvidenceGrade.CODE_ANCHORED.value,
+            "evidence_refs": list(canonical_refs),
+            "file": primary_rel,
+            "line": primary_start,
+            "endpoint_node_id": matched_endpoint,
+            "endpoint_unresolved": matched_endpoint is None,
+            "created_edges": created_edges,
+        }
+
+
+class RefuteRuntimeObservationTool(AgentTool):
+    """Mark an ``observed`` runtime observation as ``refuted`` with verifiable evidence."""
+
+    name = "refute_runtime_observation"
+    description = (
+        "Mark a RUNTIME_OBSERVATION as refuted/suppressed when code or receipt evidence "
+        "proves the observed behavior is expected or non-exploitable."
+    )
+    input_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "observation_id": {"type": "string"},
+            "rationale": {"type": "string"},
+            "evidence_refs": {"type": "array", "items": {"type": "string"}},
+            "code_quotes": {
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+            },
+            "receipt_ids": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["observation_id", "rationale"],
+    }
+
+    def __init__(
+        self,
+        session: HttpSessionRunner | None = None,
+        *,
+        store: Any = None,
+        project_id: str = "default",
+        redactor: Redactor | None = None,
+        code_roots: Sequence[str | Path] | None = None,
+        code_session: CodeAuditSessionState | None = None,
+        max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    ) -> None:
+        self._session = session
+        self._store = store
+        self._project_id = project_id
+        self._redactor: Redactor = redactor if redactor is not None else RegexRedactor()
+        self._code_roots: tuple[Path, ...] = (
+            tuple(normalize_roots(code_roots[0], code_roots)) if code_roots else ()
+        )
+        self._code_session = code_session
+        self._max_file_bytes = max_file_bytes
+
+    def execute(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self._store is None or not hasattr(self._store, "get_node"):
+            raise ToolInputError("refute_runtime_observation requires an active graph store.")
+        obs_id = str(args.get("observation_id") or "").strip()
+        rationale = self._redactor.redact_text(str(args.get("rationale") or "").strip())
+        if not obs_id or not rationale:
+            raise ToolInputError("'observation_id' and 'rationale' must both be non-empty.")
+        obs_node = self._store.get_node(obs_id, project_id=self._project_id)
+        if obs_node is None or obs_node.node_type != NodeType.RUNTIME_OBSERVATION:
+            raise ToolInputError(
+                f"Runtime observation '{obs_id}' not found in project '{self._project_id}'."
+            )
+
+        extra_evidences: list[Evidence] = []
+        raw_refs = args.get("evidence_refs")
+        if raw_refs:
+            if not self._code_roots:
+                raise ToolInputError(
+                    "evidence_refs cannot be verified without confined code roots."
+                )
+            _refs, code_ev, *_ = verify_code_anchor(
+                raw_refs,
+                roots=self._code_roots,
+                session=self._code_session,
+                code_quotes=args.get("code_quotes"),
+                max_file_bytes=self._max_file_bytes,
+                tool_name=self.name,
+            )
+            extra_evidences.extend(code_ev)
+
+        raw_rids = args.get("receipt_ids")
+        if raw_rids:
+            if self._session is None:
+                raise ToolInputError("receipt_ids cannot be verified without an active HTTP session.")
+            resolver = self._session.receipt_resolver()
+            for item in raw_rids:
+                rid = str(item or "").strip()
+                rcpt = resolver(rid)
+                if rcpt is None:
+                    raise ToolInputError(f"Receipt '{rid}' not found in sandbox session store.")
+                extra_evidences.append(
+                    Evidence(
+                        source="sandbox:stateful-refutation",
+                        location=f"{rcpt.method} {rcpt.url}",
+                        summary=f"Refutation receipt {rcpt.receipt_id} returned HTTP {rcpt.status_code}",
+                        raw_ref=rcpt.raw_ref,
+                    )
+                )
+
+        if not extra_evidences:
+            raise ToolInputError(
+                "refute_runtime_observation requires verifiable evidence (evidence_refs or receipt_ids)."
+            )
+
+        updated_attrs = dict(obs_node.attributes)
+        updated_attrs["evidence_grade"] = EvidenceGrade.REFUTED.value
+        updated_attrs["review_status"] = "suppressed"
+        updated_attrs["suppressed"] = True
+        updated_attrs["refutation_rationale"] = rationale
+
+        updated = SecurityNode(
+            node_id=obs_node.node_id,
+            node_type=NodeType.RUNTIME_OBSERVATION,
+            layer=obs_node.layer,
+            name=obs_node.name,
+            attributes=updated_attrs,
+            evidence=tuple(obs_node.evidence) + tuple(extra_evidences),
+            project_id=self._project_id,
+        )
+        self._store.upsert_node(updated)
+        return {
+            "refuted": True,
+            "observation_id": obs_id,
+            "evidence_grade": EvidenceGrade.REFUTED.value,
+            "evidence_count": len(updated.evidence),
         }
 
 
@@ -378,11 +884,16 @@ class ReplayStatefulClosureTool(AgentTool):
     description = (
         "Replay a multi-step attack sequence (by recorded receipt_ids or explicit steps) and "
         "benign control steps after a code patch. Returns closed=true only when the attack is "
-        "neutralized AND every benign control step still succeeds."
+        "neutralized AND every benign control step still succeeds; closure_eligible=true requires "
+        "a code_anchored finding_id."
     )
     input_schema: dict[str, Any] = {
         "type": "object",
         "properties": {
+            "finding_id": {
+                "type": "string",
+                "description": "Optional finding/observation node_id to bind closure proof to",
+            },
             "attack_receipt_ids": {
                 "type": "array",
                 "items": {"type": "string"},
@@ -405,14 +916,23 @@ class ReplayStatefulClosureTool(AgentTool):
         },
     }
 
-    def __init__(self, session: HttpSessionRunner) -> None:
+    def __init__(
+        self,
+        session: HttpSessionRunner,
+        *,
+        store: Any = None,
+        project_id: str = "default",
+    ) -> None:
         self._session = session
+        self._store = store
+        self._project_id = project_id
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         attack_rids = args.get("attack_receipt_ids") or ()
         attack_steps = args.get("attack_steps") or ()
         benign_steps = args.get("benign_steps") or ()
         indicator = str(args.get("attack_indicator_quote") or "")
+        finding_id = str(args.get("finding_id") or "").strip()
         try:
             result = self._session.replay_closure(
                 attack_receipt_ids=attack_rids,
@@ -422,7 +942,62 @@ class ReplayStatefulClosureTool(AgentTool):
             )
         except (ValueError, RuntimeError) as exc:
             raise ToolInputError(str(exc)) from exc
-        return result.to_dict() if hasattr(result, "to_dict") else dict(result)
+        out = result.to_dict() if hasattr(result, "to_dict") else dict(result)
+        replay_closed = bool(out.get("closed"))
+
+        if finding_id:
+            out["finding_id"] = finding_id
+            node = (
+                self._store.get_node(finding_id, project_id=self._project_id)
+                if self._store is not None and hasattr(self._store, "get_node")
+                else None
+            )
+            if node is not None and node.node_type == NodeType.RUNTIME_OBSERVATION:
+                promoted_id = str(node.attributes.get("promoted_node_id") or "").strip()
+                if promoted_id and self._store is not None:
+                    promoted = self._store.get_node(promoted_id, project_id=self._project_id)
+                    if promoted is not None:
+                        node = promoted
+                        out["resolved_finding_id"] = promoted.node_id
+            if node is None:
+                out["closure_eligible"] = False
+                out["closure_reason"] = "finding_not_found"
+            elif (
+                node.node_type == NodeType.RUNTIME_OBSERVATION
+                or node.attributes.get("evidence_grade") != EvidenceGrade.CODE_ANCHORED.value
+            ):
+                out["closure_eligible"] = False
+                out["closure_reason"] = "no_code_anchor"
+            elif replay_closed:
+                out["closure_eligible"] = True
+                out["closure_reason"] = "verified_closed"
+                if self._store is not None and hasattr(self._store, "upsert_node"):
+                    updated_attrs = dict(node.attributes)
+                    updated_attrs["closure_verified"] = True
+                    updated_attrs["closure_summary"] = str(out.get("summary") or "")
+                    closure_ev = Evidence(
+                        source="sandbox:stateful-closure",
+                        location=node.node_id,
+                        summary=str(out.get("summary") or "Stateful closure replay verified"),
+                    )
+                    self._store.upsert_node(
+                        SecurityNode(
+                            node_id=node.node_id,
+                            node_type=node.node_type,
+                            layer=node.layer,
+                            name=node.name,
+                            attributes=updated_attrs,
+                            evidence=tuple(node.evidence) + (closure_ev,),
+                            project_id=self._project_id,
+                        )
+                    )
+            else:
+                out["closure_eligible"] = False
+                out["closure_reason"] = "replay_not_closed"
+        else:
+            out["closure_eligible"] = False
+            out["closure_reason"] = "unbound_finding"
+        return out
 
 
 def build_session_tools(
@@ -431,6 +1006,9 @@ def build_session_tools(
     store: Any = None,
     project_id: str = "default",
     redactor: Redactor | None = None,
+    code_roots: Sequence[str | Path] | None = None,
+    code_session: CodeAuditSessionState | None = None,
+    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
 ) -> list[AgentTool]:
     """Return the interactive sandbox HTTP session tool suite for an Agent."""
     return [
@@ -441,14 +1019,40 @@ def build_session_tools(
             store=store,
             project_id=project_id,
             redactor=redactor,
+            code_roots=code_roots,
+            code_session=code_session,
+            max_file_bytes=max_file_bytes,
         ),
-        ReplayStatefulClosureTool(session),
+        AnchorRuntimeObservationTool(
+            store=store,
+            project_id=project_id,
+            redactor=redactor,
+            code_roots=code_roots,
+            code_session=code_session,
+            max_file_bytes=max_file_bytes,
+        ),
+        RefuteRuntimeObservationTool(
+            session,
+            store=store,
+            project_id=project_id,
+            redactor=redactor,
+            code_roots=code_roots,
+            code_session=code_session,
+            max_file_bytes=max_file_bytes,
+        ),
+        ReplayStatefulClosureTool(
+            session,
+            store=store,
+            project_id=project_id,
+        ),
     ]
 
 
 __all__ = [
+    "AnchorRuntimeObservationTool",
     "HttpSessionRunner",
     "RecordStatefulFindingTool",
+    "RefuteRuntimeObservationTool",
     "ReplayStatefulClosureTool",
     "SandboxHttpRequestTool",
     "SandboxSessionResetTool",

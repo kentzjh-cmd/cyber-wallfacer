@@ -23,6 +23,7 @@ class NodeType(str, Enum):
 
     CODE_ENDPOINT = "code_endpoint"
     CODE_SINK = "code_sink"
+    RUNTIME_OBSERVATION = "runtime_observation"
     AUTH_MIDDLEWARE = "auth_middleware"
     INGRESS_ROUTE = "ingress_route"
     NETWORK_ENTRY = "network_entry"
@@ -57,6 +58,7 @@ class RelationType(str, Enum):
     HAS_BASELINE = "HAS_BASELINE"
     MONITORED_BY = "MONITORED_BY"
     DETECTED_BY = "DETECTED_BY"
+    OBSERVED_AS = "OBSERVED_AS"
 
 
 class KillChainStage(str, Enum):
@@ -151,6 +153,14 @@ class VerificationLevel(str, Enum):
     STATIC_ANALYSIS = "static_analysis"
     LLM_DEDUCED = "llm_deduced"
     SANDBOX_CONFIRMED = "sandbox_confirmed"
+
+
+class EvidenceGrade(str, Enum):
+    """Evidence maturity grade for runtime-discovered observations."""
+
+    OBSERVED = "observed"
+    CODE_ANCHORED = "code_anchored"
+    REFUTED = "refuted"
 
 
 class SandboxTier(str, Enum):

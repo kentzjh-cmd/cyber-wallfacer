@@ -28,6 +28,7 @@ from wallfacer.models import (
     ControlLayer,
     DetectionCoverage,
     Evidence,
+    EvidenceGrade,
     ExecutionObservation,
     ExploitHypothesis,
     ExplorationEdgeType,
@@ -36,6 +37,7 @@ from wallfacer.models import (
     GateApplicability,
     GateVerdict,
     KillChainStage,
+    NodeType,
     ObservationOutcome,
     ProofOfClosureResult,
     RemediationOption,
@@ -680,6 +682,34 @@ class CollaborationBlackboard:
             self._intents[intent.intent_id] = intent
             self._intents_dispatched += 1
             return intent
+
+    def register_code_anchor_intents(
+        self,
+        store: GraphStore,
+        project_id: str,
+    ) -> list[AuditIntent]:
+        """Register bounded ``code_anchor`` intents for unanchored runtime observations."""
+        registered: list[AuditIntent] = []
+        nodes = sorted(store.list_nodes(project_id), key=lambda n: n.node_id)
+        for node in nodes:
+            if node.node_type != NodeType.RUNTIME_OBSERVATION:
+                continue
+            grade = str(node.attributes.get("evidence_grade") or EvidenceGrade.OBSERVED.value)
+            if grade != EvidenceGrade.OBSERVED.value or bool(node.attributes.get("suppressed")):
+                continue
+            intent_id = f"code-anchor:{node.node_id}"
+            with self._lock:
+                if intent_id in self._intents:
+                    continue
+                intent = AuditIntent(
+                    intent_id=intent_id,
+                    chain_id=node.node_id,
+                    gate_id="code_anchor",
+                )
+                self._intents[intent_id] = intent
+                self._intents_dispatched += 1
+                registered.append(intent)
+        return registered
 
     def get_intent(self, intent_id: str) -> AuditIntent | None:
         """Return one registered intent by identifier."""

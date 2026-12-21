@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from typing import Protocol
 
 from wallfacer.graph.attributes import merge_attributes, merge_evidence, resolve_owners
-from wallfacer.models import AttackChain, SecurityEdge, SecurityNode
+from wallfacer.models import AttackChain, RelationType, SecurityEdge, SecurityNode
 
 
 class GraphStore(Protocol):
@@ -238,7 +238,9 @@ class SecurityGraph:
                 incoming_edges = [
                     edge
                     for edge in self.incoming(current_id, project_id=project_id)
-                    if edge.confidence >= min_confidence and edge.source_id not in reverse_path
+                    if edge.confidence >= min_confidence
+                    and edge.source_id not in reverse_path
+                    and edge.relation != RelationType.OBSERVED_AS
                 ]
                 if not incoming_edges or depth >= max_depth:
                     if len(reverse_path) > 1:
