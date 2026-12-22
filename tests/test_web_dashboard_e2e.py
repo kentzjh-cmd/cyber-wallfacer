@@ -541,7 +541,12 @@ class WebDashboardE2ETests(unittest.TestCase):
             dom = ""
             deadline = time.monotonic() + 15.0
             while time.monotonic() < deadline:
-                dom = str(cdp.eval_js("document.documentElement.outerHTML") or "")
+                dom = str(
+                    cdp.eval_js(
+                        "document.documentElement ? document.documentElement.outerHTML : ''"
+                    )
+                    or ""
+                )
                 if (
                     "java-lab" in dom
                     and "SSE Live" in dom
