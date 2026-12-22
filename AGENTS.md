@@ -271,11 +271,12 @@ Translation discipline for the Chinese set:
 
 | Document | Purpose | Chinese counterpart |
 | --- | --- | --- |
-| [docs/PRD.md](docs/PRD.md) | Product requirements, workspace UX, & milestones | [docs/zh/PRD.md](docs/zh/PRD.md) |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design, Neo4j schema, & Kill Chain reverse flow | [docs/zh/ARCHITECTURE.md](docs/zh/ARCHITECTURE.md) |
+| [docs/PRD.md](docs/PRD.md) | Product requirements, multi-layer context model, & normative semantics | [docs/zh/PRD.md](docs/zh/PRD.md) |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design, multi-layer data model, & attack-chain deduction | [docs/zh/ARCHITECTURE.md](docs/zh/ARCHITECTURE.md) |
 | [docs/INPUT_SPEC.md](docs/INPUT_SPEC.md) | Agent/LLM-ready Phase 1 manifest, 5-layer schemas, & join keys | [docs/zh/INPUT_SPEC.md](docs/zh/INPUT_SPEC.md) |
-| [docs/ITERATION_PLAN.md](docs/ITERATION_PLAN.md) | Authoritative Sprint M1-M14 roadmap & freeze boundaries | [docs/zh/ITERATION_PLAN.md](docs/zh/ITERATION_PLAN.md) |
-| [docs/TASKS.md](docs/TASKS.md) | Live milestone & sprint execution task board | [docs/zh/TASKS.md](docs/zh/TASKS.md) |
+| [docs/ITERATION_PLAN.md](docs/ITERATION_PLAN.md) | Authoritative N1-N4 roadmap, trade-offs, & freeze boundaries | [docs/zh/ITERATION_PLAN.md](docs/zh/ITERATION_PLAN.md) |
+| [docs/TASKS.md](docs/TASKS.md) | Live stage & task execution board | [docs/zh/TASKS.md](docs/zh/TASKS.md) |
+| [docs/DELIVERED_MILESTONES.md](docs/DELIVERED_MILESTONES.md) | Archive of delivered M1-M16-A boards & pre-v0.9 planning | [docs/zh/DELIVERED_MILESTONES.md](docs/zh/DELIVERED_MILESTONES.md) |
 | [docs/BENCHMARK.md](docs/BENCHMARK.md) | Quantitative regression benchmark report & commands | [docs/zh/BENCHMARK.md](docs/zh/BENCHMARK.md) |
 | [docs/SANDBOX_PLAN.md](docs/SANDBOX_PLAN.md) | Sandbox tier ladder, coverage matrix & claim strength | [docs/zh/SANDBOX_PLAN.md](docs/zh/SANDBOX_PLAN.md) |
 | [docs/TABLETOP_SIMULATION.md](docs/TABLETOP_SIMULATION.md) | Logic tabletop scenarios & feasibility verification | [docs/zh/TABLETOP_SIMULATION.md](docs/zh/TABLETOP_SIMULATION.md) |

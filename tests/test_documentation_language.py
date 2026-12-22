@@ -34,6 +34,7 @@ _ENGLISH_DOCUMENTS = (
     "docs/AGY_RANGE_E2E_REPORT.md",
     "docs/ARCHITECTURE.md",
     "docs/BENCHMARK.md",
+    "docs/DELIVERED_MILESTONES.md",
     "docs/E2E_LIVE_LLM_VALIDATION.md",
     "docs/GOGS_LAB_REPORT.md",
     "docs/INPUT_SPEC.md",

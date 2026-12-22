@@ -1,172 +1,243 @@
 # Cyber Wallfacer（面壁者）产品需求文档（PRD）
 
-> **文档状态**：演进设计基线（v0.3）  
-> **核心定位**：站在甲方/蓝队全知视角，围绕 **项目工作空间（Project Workspace）** 承载多维防御上下文，以 **Cyber Kill Chain 尾部优先局部逆推** 为核心引擎的 AI 安全治理与风险闭环平台。
+> **文档状态**：v0.9——多层上下文版（在 v0.8.1 Gogs 靶场回归之后重写）
+> **基线**：`v0.8.1` + Gogs 靶场缺陷修复 D1–D4（`e107cf4`）；已交付里程碑 M1–M15 与 M16-A。
+> **配套文档**：[系统架构设计](ARCHITECTURE.md) · [输入契约](INPUT_SPEC.md) · [Gogs 靶场报告](GOGS_LAB_REPORT.md) · [沙箱计划](SANDBOX_PLAN.md) · [迭代计划](ITERATION_PLAN.md) · [实时任务看板](TASKS.md) · [技术债登记](TECHDEBT.md) · [已交付里程碑归档](DELIVERED_MILESTONES.md) · [仓库约定](../../AGENTS.md)
 
 ---
 
-## 1. 产品愿景与核心差异化
+## 1. 产品定位
 
-传统安全工具面临两重割裂：
-1. **红队/黑盒盲测视角**：在缺乏代码逻辑、内网拓扑与防护策略的情况下反复试错，高成本、低覆盖且存在生产破坏风险。
-2. **多源扫描孤岛**：SAST、主机/镜像基线（Defender / Qualys / Trivy）、EDR 监控、云 IAM 与 WAF 控制面各自产生大量孤立告警，既无法识别“已拦截误报”，也难以发现“多点串联的 APT 静默击穿路径”。
+**Cyber Wallfacer 是一个蓝队安全平台，其核心能力是把多层防御上下文组合成一张有证据支撑的风险图景。**
 
-**Cyber Wallfacer（面壁者）** 通过以下 3 个核心支柱解决这一问题：
-1. **统一项目工作空间（Project Workspace）**：消除多源配置与 CLI 割裂感，以一个业务评估空间承载本地源码、5 类异构安全数据源、持久化 Neo4j 图谱、隔离沙箱与历史证据链。
-2. **Cyber Kill Chain 尾部优先局部逆推（Tail-First Local Reverse Deduction）**：
-   * 虽然锚定在**代码侧潜在缺陷或暴露工作负载**，但验证顺序反过来从 **APT 成立条件与静默扩张态** 出发：
-   * **P1（最高优先级）**：横向移动与影响半径（`OBJECTIVE_IMPACT` / `LATERAL_MOVEMENT`）+ **EDR 静默与检测盲区**（`EDR_EVASION`）
-   * **P2（中优先级）**：持久化与外联通道（`PERSISTENCE`）+ 提权与宿主基线缺口（`PRIVILEGE_ESCALATION`）
-   * **P3（按需深度实证）**：代码鉴权与初始突破（`INITIAL_ACCESS`）→ WAF 绕过沙箱实测（`WAF_BYPASS`）→ 外网暴露面（`PERIMETER_EXPOSURE`）
-3. **证据闭环与最小代价修复（Proof of Closure）**：所有穿透/阻断结论必须附带可验证证据（禁止纯 LLM 幻觉下结论）；针对未断链的高危路径给出按成本排序的跨层修复方案，并在隔离沙箱内加载补丁重放同一 PoC 完成断链回归。
+代码分析只是其中一层、一种证据来源，不是产品中心。产品存在的意义，是回答蓝队真正会问的问题：
+
+1. 从某个暴露资产、身份、工作负载或代码缺陷出发，**攻击者能到达什么**——跨过哪些层？
+2. 这条路径上**哪些控制适用**（WAF、鉴权、主机/容器基线、EDR、安全组 / NetworkPolicy、IAM / RBAC），它们只是*已配置*，还是真正*有效*？
+3. **爆炸半径是什么**——能到哪些 Crown Jewel、身份与云资源——移动有多静默？
+4. **最小成本修复是什么**——哪个控制点能一次切断最多路径（Choke Point）？
+5. **能否证明闭合**：攻击已经失效，同时良性对照请求仍然正常？
+
+本产品与两类错位思路的区别：
+
+| 思路 | 局限 | Cyber Wallfacer 的回答 |
+| --- | --- | --- |
+| 纯代码 SAST / ASPM | 把"某一层没有告警"当成安全；无法判断 WAF、EDR、基线或 IAM 控制是否使一个发现可被利用或已经失效 | 在一个 Project Workspace 中组合五层数据，并只在控制的适用范围内评估它 |
+| 黑盒红队 agent | 缺少防御方上下文就探测；成本高；可能影响生产 | 基于资产图的白盒推演，只在隔离沙箱中做经验性重放 |
+| 扫描器孤岛 | 各工具只报自己的告警；没人把"已被拦截"与"可静默到达"关联起来 | 单一项目隔离图、携带来源的跨层对齐，以及跨链 Choke Point 排序 |
+
+### 1.1 产品支柱
+
+1. **统一的多层上下文工作区**——代码/路由、云/网络/IAM、主机/容器基线、EDR 与 WAF 快照位于同一个项目目录与同一个按 `project_id` 隔离的图中。
+2. **组合上下文的风险推演**——每一层都是一等上下文来源。任意一层都可以提出风险信号；其余层提供可达性、前置条件、控制有效性、影响或观测证据。P1 → P2 → P3 是计算调度顺序，而不是攻击发生的时间顺序。
+3. **证据分级的验证与闭合证明**——没有可验证证据就没有 verdict、`EXPLOITABLE` 或 `CLOSED` 状态；沙箱分层明确说明各自能证明什么；闭合同时要求攻击被中和且良性对照保持通过。
+4. **确定性核心、可选 LLM、Agent 原生界面**——零 LLM 的确定性路径必须始终可用；LLM 为可选 BYOK；外部 Coding Agent 通过 MCP、CLI 与 SARIF 驱动同一引擎。
+
+### 1.2 本产品不是什么
+
+- 不是自动化生产攻击工具，也不是攻击性扫描工具集。
+- 不是 SAST 规则库，也不是单语言代码审计器。
+- 不是仅聚合扫描器告警的被动仪表盘。
+- 不是多租户 SaaS，也不是图数据库产品。
+
+### 1.3 推理范围与非声称
+
+Cyber Wallfacer 把攻击链建模为**控制姿态加权的资产可达性 + 证据闭合**，而不是完整的因果攻击图或 TTP 模拟器。
+
+- 一条链是带类型的图路径加控制门控、证据与前置条件；它不声称枚举了现实世界中的全部攻击路径。
+- 每个结论都受采集保真度与跨层对齐质量约束；错误的提取或对齐（例如路由前缀或端点身份错误）会使建立在其上的结论失效，这正是上下文保真度属于产品门禁的原因（§6.9）。
+- 经验确认只存在于 `compose` 与 `lab` 沙箱层级；静态分析、LLM 推演以及本地规则/twin 层级都明确标注为更弱的结论强度（§6.8）。
+- 带能力传递的状态化多步级联是下一阶段契约（§6.4），不是当前行为。
+- 产品不声称完整覆盖 ATT&CK；八个阶段是控制检查关卡，而不是完整 TTP 目录（§6.5）。
 
 ---
 
-## 2. 目标用户与端到端使用旅程
+## 2. 目标用户与待办任务
 
-### 2.1 目标用户画像
-* **蓝队 AppSec / 产品安全工程师**：需要判断 SAST 告警在当前 WAF、容器基线、EDR 与云权限下是否构成真实可利用风险，并输出最小代价修复方案。
-* **云原生安全 / DevSecOps 工程师**：需要评估微服务与云资产联动后的横向移动路径、IAM 爆炸半径及虚拟补丁回归效果。
+| 用户 | 主要任务 | 自然入口 | 成功的表现 |
+| --- | --- | --- | --- |
+| **蓝队 AppSec / 产品安全工程师** | 在真实 WAF、鉴权、EDR、基线与 IAM 上下文下，判断 SAST/CVE/基线发现是否真的可被利用，以及先修什么 | CLI / MCP / 本地 Web 工作台 | 噪声收敛为少量有证据的可达路径；每个修复都对应到某个控制 |
+| **云原生安全 / DevSecOps 工程师** | 梳理暴露 → 身份 → 云资源 → Crown Jewel；理解 IAM 爆炸半径与网络路径 | Workspace + CLI / MCP | 跨层路径、身份切换与一次切断多条路径的 Choke Point |
+| **Coding Agent / CI 流水线** | 获取结构化修复简报、修补代码、重放攻击与良性对照、产出 PR 证明块 | MCP + SKILL + SARIF | 修复-验证闭环以机器可读证明闭合链路 |
+| **验证控制态势的安全工程师** | 理解哪些控制只是被配置、是否有效、哪些检测是静默的 | CLI / Web 工作台 / gaps API | 按层的上下文覆盖、未被消费的信号与明确的覆盖缺口，而不是虚假的安心感 |
 
-### 2.2 基于项目工作空间的端到端体验
+---
+
+## 3. 五层防御上下文模型
+
+Workspace 声明**五类数据源**（`code`、`cloud`、`baseline`、`edr`、`waf`）。引擎建模**六个控制平面**（`code`、`waf`、`host`、`edr`、`cloud`、`identity`），因为云配置被拆分为网络/边缘控制与身份分支。
+
+| 数据源层 | 控制平面 | 代表性图实体 | 在上下文组合中的主要角色 |
+| --- | --- | --- | --- |
+| **1. 代码与路由** | `code` | `CODE_ENDPOINT`、`CODE_SINK`、`AUTH_MIDDLEWARE`、`VULNERABILITY`、`RUNTIME_OBSERVATION` | 能力产生者（缺陷）、请求契约（路由/方法/参数载体）、鉴权边界 |
+| **2. 云与 IaC** | `cloud` | `NETWORK_ENTRY`、`INGRESS_ROUTE`、`CLOUD_RESOURCE`、`CROWN_JEWEL` | 暴露拓扑、可达性、出站/持久化约束、影响目标 |
+| **3. 身份**（位于云配置中） | `identity` | `IAM_ROLE` | 并行的身份扩展分支、身份切换、爆炸半径、权限边界 |
+| **4. 主机与容器基线** | `host` | `HOST`、`CONTAINER`、`BASELINE_CONTROL`、`VULNERABILITY`（CVE） | 运行时上下文、加固控制、组件 CVE 能力产生者 |
+| **5. EDR** | `edr` | `EDR_AGENT`、`EDR_POLICY` | 阻断态势与正交的检测可见性（`alerting` / `silent` / `unknown`）、运行时观测 |
+| **6. WAF** | `waf` | `WAF_POLICY`、`WAF_RULE` | 边缘范围过滤控制；规则匹配与沙箱确认的拦截 |
+
+### 3.1 组合原则（规范性）
+
+1. **每一层都是对等的上下文来源。** 蓝队结论是多层事实的组合，而不是单一层的输出。当前默认推演仍从 `CODE_SINK` 起步；改为层无关的信号锚点是下一阶段的 P0 要求（§6）。
+2. **控制只管辖其适用范围。** WAF 规则只管辖经过该 WAF 的路由，且看不到对象归属/逻辑缺陷；主机加固与 EDR 只管辖主机/进程执行分支；安全组 / NetworkPolicy 管辖网络边；IAM/RBAC 只管辖身份分支。
+3. **上下文缺失是覆盖缺口，不是缓解。** 未配置或缺失的层必须产生明确缺口，绝不能静默变成 `BLOCKED`。
+4. **多路径 OR 语义。** 指向同一缺陷/影响的每条独立入口路径都是独立链；单条路径只有在某个有效控制实际阻断它时才收敛；全部路径都收敛，风险才算收敛。
+5. **观测边界属于结论的一部分。** 靶场 loopback 隔离不等于"生产边界拦住了攻击者"；结论必须写明环境作用域。
+6. **每一层同时承担四种角色。** 一层可以提供风险信号、控制上下文、影响目标或观测证据——常常同时承担多个角色。上下文组合指的是跨层组合这些角色，而不是把扫描器输出并排相加。
+
+---
+
+## 4. 端到端产品旅程
 
 ```text
-my-app-workspace/                   # 每个项目对应独立 Workspace 目录与 Neo4j project_id 命名空间
-├── wallfacer.yaml                  # 项目清单：源码路径、5类数据源元信息、Crown Jewels（零明文密钥）
-├── .env.local                      # (.gitignore) 本地隔离密钥：云只读 Key、WAF/EDR/LLM Token
-├── repos/                          # 本地 git clone 的业务源码仓库（或路径引用）
-├── sources/                        # 双模式统一快照目录（在线只读拉取 & 离线导入共用此边界）
-│   ├── code/                       # Semgrep SARIF、Web 路由与鉴权中间件提取产物
-│   ├── cloud/                      # AWS/阿里云只读拓扑与 IAM 快照，或 Terraform/K8s YAML
-│   ├── baseline/                   # Microsoft Defender / Qualys / Trivy 主机与容器基线数据
-│   ├── edr/                        # EDR 探针覆盖率、拦截/观察策略与运行态告警快照
-│   └── waf/                        # WAF 管理控制面策略与 Coraza/ModSecurity SecRule 快照
-├── sandbox/                        # 该项目专属的全栈双容器沙箱编排（WAF + Target App + Canary/Mock IMDS）
-└── runs/                           # 历次推导轨迹、脱敏审计日志、沙箱重放包与闭环报告
+workspace/                     # 一个项目，一个 project_id 命名空间
+├── wallfacer.yaml             # manifest：sources、bindings、crown jewels、可选 llm providers（不含密钥）
+├── .env.local                 # 密钥值，在 manifest 中只以环境变量名引用
+├── repos/                     # 本地源码仓库
+├── sources/{code,cloud,baseline,edr,waf}/
+├── sandbox/                   # 声明沙箱时生成的编排产物
+└── runs/<run_id>/             # summary.json、chains.json、audit_log.json、report.md、report.sarif.json、exploration.jsonl、receipts/
 ```
 
-**用户核心操作流**：
-1. **建空间**：在本地 Web 工作台或 CLI 创建项目空间，挂载本地 `git clone` 源码目录并标注核心资产（Crown Jewels）。
-2. **接数据源**：通过工作台表单或 CLI 配置 5 类数据源（支持只读 API 在线拉取或离线快照导入），本地敏感凭据仅写入 `.env.local`，并通过一键连通性检测验证最小只读权限。
-3. **双轨深度审计、同步建图与对齐**：把 5 类数据标准化写入 `sources/<layer>/` 存入 Neo4j（按 `project_id` 隔离）；由确定性 AST/调用链与局部源码代理 `CodeAuditAgent` 补齐代码侧 Sink 与调用链，由确定性锚点与多轮自主配置摸排代理 `ConfigReconAgent`（对等能力级别，通过翻阅 Terraform/K8s/Ingress/Compose/Nginx/WAF 配置并附带 `file:line` 证据）完成跨层图谱缝合与配置缺陷识别，并支持工作台/CLI 人工覆写确认（`manual_override`）。
-4. **Kill Chain 局部逆推（Wallbreaker）**：从代码锚点出发，按 **P1 → P2 → P3** 优先级评估控制门；若 P1/P2 已确认不存在横向空间且 EDR 处于强阻断状态，可直接剪枝降噪，避免把昂贵的 Agent/沙箱算力浪费在低价值噪音上。
-5. **全栈双容器沙箱验证**：对 P1/P2 未断链的高价值路径，在无外网隔离的 **WAF + Target App + Canary** 沙箱中重放最小验证载荷，实证 WAF 是否绕过以及后端 Sink 是否被触发。
-6. **最小代价闭环与回归**：按成本排序输出修复选项（WAF 虚拟补丁 / 代码修复 / SG·IAM·基线·EDR 策略收敛），支持在沙箱内加载补丁重放同一 PoC 证明链条已 `CLOSED`。
+1. **创建 / 打开 Workspace**（`wallfacer workspace init`、`wallfacer discover --dry-run|--write`、MCP onboarding 工具）。
+2. **只读接入数据源**——在线只读拉取（SafeLine、Wazuh、本地仓库）或离线快照（SARIF、Trivy/Defender/Qualys、Terraform/K8s/IAM/CI 快照、CRS 规则）。凭证只允许环境变量名。
+3. **同步与对齐**——归一化进五层图；确定性对齐加可选 `ConfigReconAgent`；来源为 `deterministic` / `llm_inferred` / `manual_override` 并带置信度。
+4. **查看上下文**——按层覆盖度、未对齐孤岛、缺口、未被消费的信号、Choke Point。
+5. **推演**——从锚点评估 P1 → P2 → P3 反向推演链；当前锚点包括代码 sink、工作负载、身份、Crown Jewel、Assume Breach 与组件 CVE。
+6. **验证**——在分层沙箱中重放探针，记录 receipt；静态结论与经验结论严格分开。
+7. **闭合 / 修复**——跨层排序最小成本修复，重放攻击与良性对照，输出 SARIF/PR 证明块。
 
 ---
 
-## 3. 交互入口设计：本地 Web 工作台 + 模块化 CLI
+## 5. 交互界面
 
-本地 Web 工作台（`127.0.0.1`）与模块化 CLI 共享同一套 `WorkspaceManager` 服务层与 Neo4j 图谱状态，保证桌面交互与 CI/CD 无头执行行为一致。
-
-### 3.1 模块化 CLI 命令契约
-
-| 命令 | 子命令 / 参数 | 职责与产出 |
-| :--- | :--- | :--- |
-| `wallfacer workspace` | `init` / `status` / `reset` | 初始化项目空间目录与 `wallfacer.yaml`、查看数据源健康/图谱覆盖率/风险统计、清空已持久化的图谱节点与链条 |
-| `wallfacer graph` | `check` | 校验 Neo4j Bolt 连通性与持久化图谱存储的 schema 约束 |
-| `wallfacer source` | `add` / `check` / `sync` / `pull` / `catalog` | 注册 5 类异构数据源、查看支持的多厂商连接器目录与最小输入要求、执行只读连通性校验、从实时控制面（SafeLine / Wazuh）只读拉取最新快照并同步入图 |
-| `wallfacer binding` | `add` / `list` | 在 `wallfacer.yaml` 中声明应用代码（`service`/`repo_path`）与云/自建代理/容器/主机/IAM 实体的显式部署绑定（`DeploymentBinding`） |
-| `wallfacer audit` | `--target-file ... --use-llm` | 运行 Python AST/调用链扫描与受控多轮源码审计代理 `CodeAuditAgent`，将带证据 Sink 写入图谱 |
-| `wallfacer align` | `--use-llm` / `--store neo4j` | 执行确定性跨层锚点对齐，并在 `--use-llm` 下启用多轮自主配置摸排代理 `ConfigReconAgent`（及单轮快筛回退）写入带 `origin`/`confidence`/文件证据的跨层边 |
-| `wallfacer deduce` | `--target <node_id> --use-llm` | 启动 Wallbreaker 引擎执行 P1 → P2 → P3 Kill Chain 局部逆推；仅对未剪枝的不确定链唤醒多轮核验 Agent |
-| `wallfacer verify` | `--chain <chain_id>` | 拉起全栈双容器隔离沙箱，重放验证载荷并写回 `SANDBOX_CONFIRMED` 证据 |
-| `wallfacer close` | `--chain <id> --apply-sandbox` | 生成跨层最小代价修复建议，并在沙箱加载补丁验证 Proof-of-Closure（`CLOSED`） |
-| `wallfacer run` | `--audit-code --use-llm --save-run --format sarif` | 一键串联 `sync → audit → align → deduce → verify → close` 并导出文本/Markdown/JSON/SARIF 2.1.0 及脱敏 `runs/` 审计包 |
-| `wallfacer lab` | `init` / `render` / `build` / `up` / `down` / `status` / `destroy` | 操作模板化的沙箱验证环境：把声明式文档渲染为制品、构建并启动靶机及其控制面、并拆除该环境 |
-| `wallfacer gaps` | `--json` / `--store` | 输出稳定、带版本号（`wallfacer.gaps.v1`）的蓝队可见性/验证/闭环缺口结构化列表 |
-| `wallfacer discover` | `--dry-run` / `--write` | 自动发现工作空间数据源与端点；默认仅预览，只有带 `--write` 才落盘到 `wallfacer.yaml` |
-| `wallfacer mcp` | `--allow-root <dir>` | 对外提供零依赖的 stdio JSON-RPC 2.0 MCP 服务，供外部 Coding Agent 编排 |
-| `wallfacer serve` | `--port 8765` / `--allow-mutations` | 启动本地 `localhost` Web 工作台（仅绑定 `127.0.0.1`）；除非显式传入 `--allow-mutations`，否则会拒绝会改写状态的 `POST` 端点 |
-
-### 3.2 本地 Web 工作台核心视图（`wallfacer serve`）
-1. **工作空间总览（Workspace Overview）**：5 类数据源连通状态卡片（`unconfigured` / `connected` / `synced` / `error`）、图谱覆盖率与未对齐孤岛提醒。
-2. **数据源接入表单（Connector Hub）**：支持为每个源切换 `online_readonly` / `offline_snapshot` 模式、填写只读凭据环境变量引用（仅写入 `.env.local`）及执行一键只读测试。
-3. **双轨审计与跨层对齐审核（Code Audit, Config Recon & Alignment）**：支持在工作台触发 `Audit Code`（源码 AST/调用链与 `CodeAuditAgent`）及配置摸排与实体对齐，展示 `Code ↔ Host/Baseline ↔ EDR ↔ Cloud/IAM ↔ WAF` 链路并突出 `LLM_INFERRED` 边及其 `file:line` 证据，支持人工一键覆写为 `manual_override`。
-4. **Kill Chain 逆推与沙箱面板（Wallbreaker & Sandbox）**：按 **P1 → P2 → P3** 优先序展示每条攻击链的控制门状态、断链阶段（`broken_stage`）、IAM 爆炸半径与沙箱审计日志。
-5. **修复与断链证明中心（Closure Center）**：对比 Code / WAF / Host·EDR / Cloud·IAM 修复成本与生效时间，触发沙箱补丁重放并导出 Proof-of-Closure 报告。
+- **CLI**——`wallfacer {workspace,graph,source,binding,align,audit,deduce,verify,close,run,lab,gaps,discover,mcp,skill,serve}`。
+- **MCP**——`wallfacer mcp` 通过 stdio JSON-RPC 2.0 提供 19 个工具：onboarding/readiness、gaps、流水线运行、gate/choke-point/coverage 查询、修复简报与闭合、运行时观测锚定/反驳、状态化沙箱请求/会话/finding/闭合重放、CVE 运行时验证。打包的技能通过 `wallfacer skill install` 安装。
+- **本地 Web 工作台**——只绑定 `127.0.0.1`；默认只读；写端点需要 `--allow-mutations`；启用 CSP 与来源校验。
+- **格式与产物包**——Markdown、JSON、**SARIF 2.1.0**，以及脱敏的 `runs/<run_id>/` 产物包（含 receipts 与 exploration 谱系）。
+- **证据 API**——`wallfacer gaps --json`（`wallfacer.gaps.v1`）、覆盖率、观测锚定指标。
 
 ---
 
-## 4. 五类数据源双模式接入规范（Phase 1）
+## 6. 产品语义（规范性要求）
 
-所有连接器均采用 **「多厂商 `(layer, provider)` 路由 + 统一离线快照/规范连接键边界（`online_readonly` 按需补采列为 v0.4+ 后续迭代）」**：
+本节是在按真实攻击链评估设计之后达成的产品级契约。状态标签区分 `v0.8.1` 已交付内容与下一阶段的目标契约。
 
-> 用户默认通过 `wallfacer.yaml` 的 `sources`（声明 `layer`/`provider`/`location`/`options` 规范连接键如 `network_scope`/`host_id`）与可选 `deployment_bindings`（显式声明代码仓与云主机/自建 Nginx/K8s/IAM 绑定关系）完成配置串联，也可通过 `wallfacer source catalog` 或 `GET /api/connectors/catalog` 自查每个连接器所需输入文件与可选参数；面向 Agent / LLM 的逐字段输入 Schema 与最小示例见 [docs/INPUT_SPEC.md](INPUT_SPEC.md)。
+### 6.1 锚点：层无关的风险信号
 
-| 数据源层级 | `ControlLayer` | Phase 1 离线快照（Offline） | Phase 1 在线只读优先级（Online Read-Only） | 最小提取实体与控制门属性 |
-| :--- | :--- | :--- | :--- | :--- |
-| **1. 代码与路由** | `code` | 本地源码 + Semgrep SARIF + 路由/鉴权导出 | **Phase 1 核心**：直接扫描本地 `git clone` 仓库 | `CODE_ENDPOINT`、`AUTH_MIDDLEWARE`、`CODE_SINK`、`VULNERABILITY` |
-| **2. 云配置与 IAM** | `cloud` / `identity` | Terraform State / Plan JSON、K8s Ingress/RBAC YAML | **Phase 1 首批**：AWS / 阿里云只读 API（`SecurityAudit` / `Describe*` / `Get*`） | `INGRESS_ROUTE`、`NETWORK_ENTRY`、`CLOUD_RESOURCE`、`IAM_ROLE`、`CROWN_JEWEL` |
-| **3. 主机与基线** | `host` | Defender / Qualys / Trivy 导出的 JSON 报告 | **Phase 1 标准导入适配器**；SaaS API 在线直连归入 Phase 2 | `HOST`、`CONTAINER`、`BASELINE_CONTROL`（硬化/配置状态）、`VULNERABILITY` |
-| **4. EDR 运行态** | `edr` | EDR 探针覆盖清单、检测/拦截策略快照、告警 JSON | **Phase 1 标准导入适配器**；EDR API 在线直连归入 Phase 2 | `EDR_AGENT`（探针版本/在线状态）、`EDR_POLICY`（`block` vs `detect_only` vs `disabled`） |
-| **5. WAF 控制面** | `waf` | Coraza / ModSecurity `SecRule` 文件、云 WAF 策略 JSON | **Phase 1 首批**：WAF 管理控制面只读策略同步（域名/Path/动作模式） | `WAF_POLICY`（`block` / `detection_only`）、`WAF_RULE`（Rule ID/解码链/作用域） |
+- **[目标，P0]** 任意层都可以提出风险锚点（信号）：公网 `NETWORK_ENTRY` / `INGRESS_ROUTE`、过度授权或信任通配的 `IAM_ROLE`、`BASELINE_CONTROL` 缺口或特权运行时、组件 CVE、`EDR_POLICY` `detect_only`/离线/规则缺口、`WAF_POLICY` `detection_only`/规则缺口、缺失鉴权中间件，以及 `CODE_SINK`。
+- **[目标，P0]** 默认推演路径枚举所有层的信号，并执行显式去重、排序与按层限量（在真实产品夹具验证限量后切换默认），同时在 coverage/gaps 输出中暴露 `unconsumed_signals`。没有代码层的项目也必须能从其云、基线、EDR 与 WAF 上下文产出有意义的链。
+- **[已实现——`v0.8.1`]** 推演支持显式 `--target`（代码 sink、工作负载、身份、Crown Jewel）、`--assume-breach`、`--include-crown-jewels`、`--include-cves`；默认仍然只有 `deduce_all_sinks`。
 
----
+### 6.2 门控判定：configured / effective / verified
 
-## 5. Cyber Kill Chain 局部逆推逻辑与剪枝规则
+- **[目标，P0]** 控制门控报告认识论状态：`configured`（姿态仅声明了控制，未经适用性/绕过/作用域验证）、`effective`（确定性适用性与静态/规则绕过分析并记录 `scope` 后表明其仍约束该路径原语），或 `verified`（`compose`/`lab` 沙箱/运行时经验证据）。纯 `configured` 绝不能单独剪枝链、报告 `MITIGATED` 或 `CLOSED`。`effective` 门控可剪枝低影响分支或为向后兼容映射为旧 `ChainStatus.MITIGATED`，但保持 `epistemic_state = "effective"`（绝不宣称 `"verified"`、`CLOSED` 或 `SANDBOX_CONFIRMED`）。只有 `verified` 可以驱动 `CLOSED`（同时保持良性对照通过）或经验确认的缓解。
+- **[目标，P0]** 每个 verdict 都携带其环境作用域（作用域内可达性边界）；"从观测点不可达"绝不能报成"控制拦住了攻击者"。
+- **[已实现——`v0.8.1`]** `ControlGate` 携带 `verdict`（`blocked`/`bypassed`/`partial`/`unknown`）、`applicability`（`applicable`/`blind`）、`detection_coverage`、`requires_all` 前置条件、`verification_level` 与证据。沙箱分层禁止非 `compose`/`live` 层级产出 `SANDBOX_CONFIRMED`。
 
-从代码侧锚点（`anchor_node_id`，如带高危 Sink 的微服务接口）出发，引擎按以下三档优先级顺序评估：
+- **[目标，P0]** 预防与检测正交：`detection_coverage` 与拦截判定分开报告。可达且静默无监控的路径是监控缺口，而不是已阻断的链；已确认被阻断但没有告警的路径仍然是检测缺口。
+- **[已实现——`v0.8.1`]** `GateVerdict` 与 `DetectionCoverage`（`alerting`/`silent`/`unknown`）是独立字段，`silent` 可达性会作为 EDR 检测缺口暴露。
 
-1. **P1（Priority 1）— APT 横向与静默态势筛查（先图谱、后沙箱）**
-   * **目标影响（`OBJECTIVE_IMPACT`）与横向移动（`LATERAL_MOVEMENT`）**：沿 `DEPLOYED_ON → ASSUMES_ROLE → CAN_ACCESS` 与 VPC 连通边计算爆炸半径，确认是否可触达 `CROWN_JEWEL`。
-   * **EDR 静默与盲区（`EDR_EVASION`）**：检查目标宿主机/容器是否存在 `MONITORED_BY` 关联的 `EDR_AGENT`；若探针缺失、离线或 `EDR_POLICY` 仅处于观察态/容器逃逸规则缺失，则该门判定为 `BYPASSED`（APT 具备静默立足与横向条件）。
-   * **P1 剪枝策略**：若既无可达的 `CROWN_JEWEL`/横向路径 **且** EDR 处于强拦截阻断态（`BLOCKED`），立即将链条标记为 `MITIGATED`（`broken_stage = EDR_EVASION` 或 `LATERAL_MOVEMENT`），**跳过昂贵的 P3 多轮 Agent 与双容器沙箱重放**。
-2. **P2（Priority 2）— 持久化与提权条件**
-   * **持久化通道（`PERSISTENCE`）**：检查出站安全组/NAT 策略、容器可写挂载及外部回连条件。
-   * **提权与基线缺口（`PRIVILEGE_ESCALATION`）**：结合 Defender/Qualys/Trivy 基线数据，判断是否存在容器特权模式、高危内核 CVE 或 IMDSv1 凭据窃取窗口。
-3. **P3（Priority 3）— 初始突破与边界穿透实证（投入 Wallbreaker Agent + 全栈沙箱）**
-   * **代码初始突破（`INITIAL_ACCESS`）**：分析路由是否绕过 `AUTH_MIDDLEWARE`，提取最小利用原语（`ExploitHypothesis`）。
-   * **WAF 绕过实证（`WAF_BYPASS`）**：先对 `WAF_RULE` 做静态规则匹配初筛；对疑似存在解析器差异或策略仅观察的链路，在全栈双容器隔离沙箱中重放最小载荷，确认 `waf_blocked` 与 `sink_triggered`。
-   * **外网暴露面（`PERIMETER_EXPOSURE`）**：核验 `NETWORK_ENTRY` / `INGRESS_ROUTE` 是否允许不可信来源流量到达工作负载。
+### 6.3 链状态：可达性与可利用性正交
 
-> **正交控制点与并行分支语义（非串行约束）**：
-> - **P1 → P2 → P3 是评估调度顺序，而非必经的串行攻击路径。** IAM 提权、主机/容器执行面、多漏洞级联与直接业务数据危害均属于**并行分支**；代码侧逻辑漏洞（如 `IDOR` / `AUTH_BYPASS`）无需经过主机加固、EDR 或 IAM 即可直接造成业务数据泄露。
-> - **各控制面仅约束其适用的边或原语**：WAF 规则仅约束经过该 WAF 的入口路径（且对对象归属/业务逻辑漏洞天然盲区）；主机/容器加固基线与 EDR 仅约束主机/进程执行面分支（绝不阻断纯应用/数据层滥用）；云安全组 / NetworkPolicy 约束网络边，而 IAM/RBAC 仅界定并行的云身份扩展分支。
-> - **多路径 OR 语义约束**：同一代码 Sink 或漏洞若存在多条独立入口路径（如 Path A 被 WAF 拦截，但 Path B 走内网旁路 Ingress 未挂 WAF），每条候选路径独立实例化为 `AttackChain`；仅当**所有**候选路径均被各自链上的至少一个适用 `ControlGate(BLOCKED)` 阻断时，该风险才视为彻底收敛。
+- **[目标，P0]** 链分别报告 `reachability`（`unknown` / `no_route` / `reachable`）与 `exploitability`（`candidate` / `partial` / `confirmed` / `closed`）。没有已知入口路径的发现是覆盖缺口或候选，不是 `exploitable` 链，也不参与 Choke Point 风险权重。
+- **[已实现——`v0.8.1`]** 单一 `ChainStatus`（`exploitable` / `mitigated` / `needs_sandbox_check` / `closed`）；无入口发现只在报告中加注。
 
----
+### 6.4 链步骤：状态与能力传递
 
-## 6. 内置五层靶场验收标准（Hero Benchmark）
+- **[目标，P1]** 链步骤建模为：前置条件 → 原语 → 适用控制 → 后置条件/能力增量（凭证、token、执行、身份、文件写入）。多漏洞级联通过能力传递组合步骤；M15 的状态化探针 receipt 提供后置条件。
+- **[已实现——`v0.8.1`]** 链是带类型图路径 + 门控 + 单点 `ExploitHypothesis`；M15 提供状态化 HTTP 会话、共享 receipt 与闭合重放。
 
-Phase 1 交付必须通过仓库内置靶场的 4 类标准化端到端验证：
+### 6.5 阶段模型
 
-1. **Case 1 — APT 静默横向击穿到 Proof-of-Closure 断链（`EXPLOITABLE → CLOSED`）**
-   * 场景：公网暴露的订单接口存在未鉴权 SQLi/SSRF Sink；WAF 存在规则盲区/解析器差异；容器未覆写特权基线且 EDR 处于仅观察模式（`detect_only`）；实例绑定高权 IAM Role 可读核心库 `CROWN_JEWEL`。
-   * 预期：P1 检出高爆炸半径 + EDR 静默 `BYPASSED` → P2 检出基线缺口 → P3 双容器沙箱实证 `waf_blocked=False, sink_triggered=True` → 链状态 `EXPLOITABLE` → 生成按成本排序的修复补丁 → 在沙箱加载最低成本补丁重放同一 PoC 证明 `waf_blocked=True, sink_triggered=False` → 状态变为 `CLOSED` 并附完整证据。
-2. **Case 2 — P1 早剪枝省算力（`MITIGATED`，沙箱调用次数 = 0）**
-   * 场景：SAST 报出内部代码缺陷，但运行环境具备强阻断模式 EDR + 零横向/无敏感资产可达路径。
-   * 预期：引擎在 P1 阶段确认断链（`MITIGATED`），不触发 P3 全栈沙箱重放。
-3. **Case 3 — P3 WAF 沙箱实证误报降噪（`MITIGATED`）**
-   * 场景：P1/P2 风险成立，进入 P3 验证，但前端 Coraza 拦截规则确定性阻断该漏洞利用载荷。
-   * 预期：沙箱重放返回 `waf_blocked=True, sink_triggered=False` + 命中规则 ID 证据，链状态置为 `MITIGATED`（`broken_stage = WAF_BYPASS`）。
-4. **Case 4 — 对抗性与安全护栏验证**
-   * 包括：多路径 OR 语义不误消警、低置信度 LLM 推断边过滤、双工作空间 `project_id` 零串扰、入模前自动脱敏拦截明文密钥、以及无证据时禁止写回 `BLOCKED`/`BYPASSED`/`CLOSED`。
+- **[目标，P2]** 将 `KillChainStage` 与真实攻击进程对齐，补齐执行、凭证访问、发现、命令与控制、收集/外泄与影响，同时保留防御方评估顺序 P1 → P2 → P3（排期在 N4，待 `ChainStep` 模型落地后进行）。
+- **[已实现——`v0.8.1`]** 八个控制检查阶段（影响、横向移动、EDR 规避、持久化、提权、初始访问、WAF 绕过、边界暴露）。
 
----
+### 6.6 分层证据锚定
 
-## 7. 非功能要求与安全红线
+- **[目标，P1]** "已验证锚点"是按层分型的：代码引用（文件 + 行范围 + 内容指纹）、配置/策略引用（文件 + 哈希/行范围）、云/K8s 只读 API receipt、运行时观测窗口。代码锚定只是其中一种子类型，而不是验证的定义本身。
+- **[已实现——`v0.8.1`]** `EvidenceGrade`（`observed`/`code_anchored`/`refuted`）、`verify_code_anchor`、`wallfacer_anchor_runtime_observation` / `wallfacer_refute_runtime_observation`、`white_box_anchoring_rate` 与 `unanchored_runtime_observation` 缺口。
 
-1. **只读采集**：所有外部采集器（云/K8s/WAF/主机/EDR）仅使用最小只读权限；禁止任何修改生产配置的写操作。
-2. **凭证本地隔离**：云 AK/SK、API Token 严禁进入 `wallfacer.yaml`、Neo4j 节点属性、运行日志或 LLM 上下文；必须经 `Redactor` 脱敏后再送入模型。
-3. **隔离沙箱零外网**：沙箱容器网络必须配置 `internal: true`，仅允许访问沙箱内 Mock IMDS / Canary 桩服务。
-4. **预算与熔断**：Wallbreaker Agent 强制受 `AgentBudget`（步数、工具调用数、Token 上限）约束，防止死循环。
+### 6.7 带类型的攻击转移
+
+- **[目标，P1]** 路径搜索按关系类型使用显式的攻击转移允许表（不再对混合上下文/控制边做通用 DFS），并对路径加权排序。
+- **[已实现——`v0.8.1`]** 正向遍历过滤非横向关系；反向遍历与爆炸半径范围更宽（已知限制记录于 [ARCHITECTURE.md](ARCHITECTURE.md) §9）。
+- **[目标，P1]** 爆炸半径按攻击转移语义计算：只有攻击者实际可穿越的边才计入可达影响，并按转移权重对路径排序。
+- **[已实现——`v0.8.1`]** `find_blast_radius` 遍历所有边类型，因此属于过近似（记录于 [ARCHITECTURE.md](ARCHITECTURE.md) §9）。
+
+### 6.8 剪枝健全性与经验结论强度
+
+- **[目标，P0]** 纯 `configured` 姿态绝不能剪枝链、报告 `MITIGATED` 或闭合。剪枝或旧 `MITIGATED` 映射至少需要经适用性/绕过分析且记录环境 `scope` 的 `effective` 门控判定（绝不报告为 `verified` 或 `SANDBOX_CONFIRMED`）；`CLOSED` 与经验确认的缓解需要 `verified` 证据（`compose`/`lab` 层级）且良性对照保持通过。
+- **[已实现——`v0.8.1`]** `enforce_verdict_evidence` 与 `AttackChain.mark_closed` 是硬门控；本地规则与 twin 层级不得产出 `SANDBOX_CONFIRMED`；闭合会记录闭合 receipt。
+- **[目标，P1]** 每个剪枝决策都记录支撑它的门控、证据与环境作用域，并在对齐或输入快照变化时失效（与 run/resume 指纹联动）。
+- **[目标，P1]** M15 状态化 receipt 挂接到链步骤作为后置条件证据，而不是停留在 run 级产物。
+
+### 6.9 上下文保真度作为产品门禁
+
+- **[目标，P0]** 采集、提取与对齐错误是产品缺陷，不是可接受的噪声。路由组前缀传播、冲突端点身份、产物身份与 handler 内鉴权守卫都是正确性要求。
+- **[已实现——`v0.8.1`]** Gogs D1–D4 修复及其回归 harness 已存在；修复前后计数记录于 [GOGS_LAB_REPORT.md](GOGS_LAB_REPORT.md)。
+- **[目标，P0]** 每层的 extractor/collector 变更都由未修改上游回归 harness 把关，并公布修复前后计数与可复现命令；真实产品回归不得仅被合成评测套件掩盖。
 
 ---
 
-## 8. Phase 1 分里程碑研发排期
+## 7. 验收场景与指标
 
-| 里程碑 | 核心交付物 | 验收方式 |
-| :--- | :--- | :--- |
-| **M0（本次）** | 文档基线（`PRD` / `ARCHITECTURE` / `TABLETOP_SIMULATION`）+ 核心领域模型与模块契约 + 可执行逻辑沙盘推演 | `unittest` 全通过（含沙盘 4 大场景） |
-| **M1** | `WorkspaceManager` + `Neo4jGraphStore`（Docker Compose）+ 5 类离线快照采集器 | CLI 创建空间并导入靶场 5 类快照，Neo4j 查询验证多跳关系 |
-| **M2** | `agentcore/` 轻量内核（脱敏/预算/证据守卫）+ LLM 辅助对齐 + Wallbreaker P1→P2→P3 推导引擎 + 首批云/WAF 在线只读连接器 | 跑通 P1 早剪枝、多路径推导与低置信度过滤测试 |
-| **M3** | 全栈双容器隔离沙箱（Coraza/ModSecurity + Target App + Canary）+ `closure/` 补丁排序与沙箱 Proof-of-Closure | 靶场 Case 1~3 全自动从 `EXPLOITABLE` 验证至 `CLOSED` |
-| **M4** | 完整模块化 CLI + 本地 Web 工作台（`127.0.0.1`）+ 报告导出（MD/JSON/SARIF） | 通过工作台与 CLI 无头模式完整复现 Hero Benchmark |
+### 7.1 已测基线（`v0.8.1` + Gogs D1–D4 修复）
+
+| 检查项 | 实测结果 |
+| --- | --- |
+| 确定性链评测 `wallfacer-core-eval-v1` | 20/20，Recall 1.0，FPR 0.0，零 LLM 调用（[benchmarks/eval/cases.json](../../benchmarks/eval/cases.json)） |
+| 其他确定性套件 | APT/门控适用性、Crown Jewel 反向推演、Choke Point 收敛、twin 沙箱、M13 编排、M16 证据分级 |
+| 真实上游 Gogs `v0.14.4`（未修改发布包） | 255 条 SAST 发现；报告基线：1384 节点 / 2298 边、236 条链（8 条带 source-to-sink 路径）、91 个 CVE、706 条 CRS 规则（4.31.0）。D1–D4 修复后：210 条 Go 路由记录 → **210** 个不同端点节点（端点节点共 217 个）；6 个 `AUTH_MIDDLEWARE` 节点与 187 条 `GUARDED_BY_AUTH` 边；Trivy 产物身份为 `wallfacer-gogs-target:0.14.4` |
+| Gogs 实战验证 | 探针经 CRS 代理取得 `sandbox_confirmed` WAF 拦截证据；8 条 source-to-sink 候选链为静态资源误报，未确认可利用链——如实记录于 [GOGS_LAB_REPORT.md](GOGS_LAB_REPORT.md) §5 |
+| 真实上游 SearXNG | 182 条发现 → 152 条链 → 20 条 source-to-sink 路径 → 实战确认 SSRF → 5 条排序修复 |
+| 真实云试点（memos） | 62 条路由 / 48 条受保护，208 节点 / 315 边 / 0 未对齐，SSRF 经虚拟补丁 200 → 403，良性对照通过 |
+| Java / Spring Boot 靶场（RuoYi） | 1001 节点 / 1433 边 / 0 未对齐 / 18 条链，多角色 IDOR/auth-bypass 与运行时 EDR 静默 |
+| 闭合纪律 | `CLOSED` 需要闭合证据且良性对照保持通过；本地规则/twin 层级不得产出 `SANDBOX_CONFIRMED` |
+| 文档治理 | 中英镜像一致性、英文文档无 CJK、相对链接可解析，均由 CI 强制检查 |
+
+### 7.2 下一阶段验收标准（目标）
+
+1. **层优先推演**：无代码层的 Workspace 能从暴露/身份/基线/EDR/WAF 信号产出排序链；纯代码 Workspace 仍可用且 20/20 基线零回归。
+2. **三态门控**：纯 `configured` 姿态不能单独剪枝、缓解或闭合；经适用性/绕过分析且记录 `scope` 的 `effective` 可剪枝或映射为旧 `MITIGATED`（保持 `wallfacer-core-eval-v1` 20/20 不变）但不闭合；只有 `verified` 可闭合或经验确认；测试覆盖 `configured`/`effective`/`verified` 转移与剪枝失效。
+3. **正交链状态**：`no_route` 链不参与风险权重与 Choke Point 贡献；`reachable` 与 `exploitability` 分别报告。
+4. **真实产品精度基线**：至少一个未修改上游产品的按层信号召回/精确率与噪声削减指标，由无 Docker 可运行的离线五层快照夹具与可选实时靶场 harness 共同支撑。
+5. **状态化级联**：多步能力传递（例如泄露 → 凭证 → 特权操作）可表示为一条链，并可在状态化沙箱中重放。
+6. **分层证据锚定**：非代码发现具有与机器验证代码引用同等严谨度的可验证锚点。
+
+7. **上下文保真度门禁**：extractor 与对齐缺陷（路由分组、端点身份、产物身份、handler 内鉴权守卫）必须在公布修复前后计数并运行未修改上游回归后关闭。
 
 ---
 
-## 9. 远期产品演进设想（v0.4+）
+## 8. 非功能要求与安全红线
 
-1. **受控在线按需只读补采（Online On-Demand Read-Only Probing）**：在 Agent 发现未知内网 upstream 或跨账号 IAM Role 时，经最小只读权限与 `Redactor` 脱敏增量拉取对应云/WAF/K8s 配置快照补全图谱。
-2. **Coding-Agent-First 零手工填表调度体验**：支持外部 Coding Agent 通过 `wallfacer discover` + `wallfacer gaps` + 零依赖 `wallfacer mcp` + 内置 `SKILL.md` 全自动完成资产发现、缺口追问、路径推演、沙箱验证与代码/配置修复闭环，避免大量人工前置配置操作。
+1. **只读采集器。** 生产采集器绝不修改远端控制平面（只有一次登录握手与 GET 请求；唯一例外是 `lab/waf.py` 对项目自己声明的靶场 WAF 防护应用的操作）。不向生产发送攻击流量；主动重放只发生在隔离沙箱或已声明的授权目标中。
+2. **证据支撑的结论。** `enforce_verdict_evidence` 与 `AttackChain.mark_closed` 是硬门控，而非文档约定。
+3. **密钥卫生。** Manifest 只引用环境变量名；`.env.local` 隔离且不被 agent 读取；所有 prompt、遥测与 runs 都经过脱敏器。
+4. **核心零三方运行时依赖。** 核心包保持纯 stdlib；LLM 与 Neo4j 驱动是可选适配器；`make check` 与 `wallfacer-core-eval-v1` 必须在零 LLM 调用下运行。
+5. **本地工作台仅回环**、来源/Host 校验、CSP 安全响应头、写操作需显式开启。
+6. **冻结边界。** Neo4j 增量开发保持冻结（stdlib `SecurityGraph` 为一等公民）；L2 `compose-lite` 执行器保持冻结；不新增靶场模板；Phase 0 沿用 Semgrep OSS 规则集；防御性 worker 不包含攻击性二进制。
+7. **质量门禁。** Ruff（含安全规则）、`mypy --strict`、核心包覆盖率棘轮、架构守卫、文档守卫、SARIF/链接检查，以及 Gogs 回归 harness。
+
+---
+
+## 9. 路线图与交付边界
+
+### 9.1 已交付基线（M1–M15、M16-A、Gogs 修复）
+
+- **M1–M3**：质量门禁与遥测、确定性评测基线、静态审计 ↔ 运行时上下文对齐、沙箱分层。
+- **M4–M10**：轻量 Agent 入口（CLI/MCP/SKILL）、真实产品靶场（SearXNG、云端 memos、Java RuoYi）、运行时 EDR 归因、带良性对照守卫的修复闭环、多语言 extractor、onboarding、IDOR/BOLA/auth-bypass、CVE 可达性与动态运行时验证。
+- **M11–M14**：确定性 APT 推演核心、正交 `HOST`/`CLOUD` 适用性、检测覆盖、Crown Jewel 反向推演 / Assume Breach、跨链 Choke Point、双图 exploration 谱系、可验证 receipt、`ModelPool`、带只读 worker 与技能契约的意图驱动循环、K8s/IAM/CI 快照、高级流程的 MCP 暴露、轻量 Web 面板。
+- **M15 与 M16-A**：Agent 原生的状态化 HTTP 会话验证与闭合、证据分级与机器验证代码锚定；干净客户端 wheel、`wallfacer skill` CLI、本地良性对照验证。
+- **Gogs 靶场与 D1–D4 修复**：真实未修改上游回归；Macaron 路由组前缀、冲突端点 id 消歧（`@{file}:{line}`）、Trivy 基线产物身份、handler 内鉴权守卫。
+
+### 9.2 后续阶段（产品产出；实时任务见 [TASKS.md](TASKS.md)）
+
+| 阶段 | 主题 | 退出标准 |
+| --- | --- | --- |
+| **N1（P0）** | 面向真实攻击链的语义纠偏 | 带限量与 `unconsumed_signals` 的层优先信号；带剪枝失效的三态门控；正交可达性/可利用性；证据携带环境作用域；带类型转移规则；离线真实产品精度基线；20/20 评测零回归 |
+| **N2（P1）** | 分发与产品化 | 面向未修改仓库及纯 IaC/K8s/Trivy 目录的免 Docker 上手路径；PR 门禁 / diff-aware SARIF + GitHub Action；报告首屏展示噪声削减、确认链数、锚定率、闭合证明数；层优先 Web 上下文矩阵；MCP 层信号工具 |
+| **N3（P1）** | 证据与状态连续性 | 分层锚定验证；链步骤前置/后置条件/能力模型；M15 receipt 挂接链步骤；M16-B 锚定策略阈值 |
+| **N4（P2）** | 层间对等与阶段深度 | 云/K8s 在线只读连接器；ATT&CK 对齐阶段模型；组合式多漏洞级联；真实产品按层精确率/召回率指标 |
+
+战略权衡见 [ITERATION_PLAN.md](ITERATION_PLAN.md)，实时任务看板与依赖跟踪见 [TASKS.md](TASKS.md)。

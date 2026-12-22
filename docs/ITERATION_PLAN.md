@@ -1,302 +1,198 @@
-# Next Iteration Plan (Sprint Roadmap — Strategic Restructuring Edition)
+# Next Iteration Plan (N1–N4 Roadmap — Multi-Layer Context Edition)
 
-> Current baseline: `main` @ `779a22f` (**v0.8.1** + Gogs lab D1–D4 fixes: M14-1..M14-4 & Java Lab in PRs `#95`–`#102`, full-codebase consolidation/hardening in PRs `#104` & `#107`, M15 stateful sandbox verification in PRs `#109` & `#111`, M16-A runtime observation grading & code anchoring in PR `#112`, real upstream Gogs v0.14.4 lab in PR `#113`, and blank-client wheel packaging / `wallfacer skill` CLI / local benign-control verification in PR `#114`). Milestones **M1–M15 & M16-A are delivered and released** (M1–M3-B & M4–M6 in `v0.3.0`–`v0.4.0`, M7–M8 in `v0.5.0`, M9–M13 in `v0.7.0`, M14 in `v0.8.0`, M15 & M16-A in `v0.8.1`). The M3-B L2 `compose-lite` item remains **frozen**; Phase 0 keeps the Semgrep OSS open-source rule set with the CI Py 3.12 ratchet. Live task status is tracked in [docs/TASKS.md](TASKS.md); for the sandbox direction see [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) — §4.2 of this document has been superseded by it.
-> Upstream basis: [docs/RETROSPECTIVE.md](RETROSPECTIVE.md) (stage retrospective) and four strategic assessments: lab cost / Neo4j ROI / quantitative evaluation / context alignment
-> Division of the source of truth: this document is the source of truth for the roadmap and the architectural trade-offs; for day-to-day live progress and the task status board see [docs/TASKS.md](TASKS.md) (aligned with GitHub Issue `#8`–`#11`).
-
----
-
-## 0. Strategic Correction and Completed Convergence (Stage A)
-
-### 0.1 Four Strategic Principles (the core additions and subtractions)
-
-1. **Freeze the basic lab form so that maintenance cost does not overtake the main objective**:
-   - Keep the **container-only mode** (`templates/juice-shop-container.yaml`) and a lightweight local HTTP target stub as the reproducible baseline;
-   - Mark the KVM mode (`templates/juice-shop-node.yaml`, `dev/vm/`) as `frozen / manual-only`, and **stop expanding new lab templates horizontally**;
-   - Only add security-boundary unit tests for the control plane's single write path [src/wallfacer/lab/waf.py](../src/wallfacer/lab/waf.py) and for config rendering [src/wallfacer/lab/render.py](../src/wallfacer/lab/render.py); **drop the originally planned low-ROI lifecycle tests for `lab/builder.py` / `lab/target.py`**.
-2. **Clarify the return-on-investment (ROI) boundary of Neo4j 5**:
-   - Keep the existing `GraphStore` Protocol isolation and the CI baseline, and **make no incremental feature investment**;
-   - For day-to-day development, evaluation benchmarks and single-project runs, always treat the pure-stdlib `SecurityGraph` (+ lightweight JSON snapshot) as the first-class path;
-   - Until there is a clear "attack-chain decision that can only be made by relying on multi-repo / 10k-node / cross-account IAM trust-chain multi-hop graph traversal", **stop requiring every model fine-tune to extend Cypher queries in lockstep**.
-3. **Bring the quantitative evaluation baseline forward (shift from "making a single target work" to "hard-metric regression")**:
-   - Without depending on a heavy KVM/SafeLine stack, build a regression evaluation set covering four scenario classes — **true positives (TP), negative samples (TN to prevent false positives), effective WAF blocking, configuration drift / route rewriting** — on top of a lightweight controllable HTTP target stub + `LocalRuleSandbox` + real rule snapshots;
-   - Every Prompt adjustment, model switch or core engine refactor must produce a Recall / FPR / Gate accuracy / WAF trigger rate / wasted probe rate / Token (`prompt` + `completion`) / elapsed-time P50/P95 comparison.
-4. **Deepen the core moat: precise alignment of static audit with runtime context**:
-   - Use the deterministic `VerificationContextCompiler` to compile the real routes, Nginx/Ingress rewrites, HTTP Method, parameter carriers, authentication requirements and WAF policies collected by `ConfigReconAgent` and the read-only live collectors directly into strongly constrained inputs for Stage 3/4;
-   - Combined with the Pre-flight validation of `dispatch_verification_task` and parameterized controlled probe synthesis, eliminate wasted probes and noisy alerts before a packet is sent.
-
-### 0.2 Completed Convergence (Stage A)
-
-| Action | Result |
-| --- | --- |
-| PR #6 `fix/p0-impact-gate-and-web-security` | CLOSED (superseded by #7) |
-| PR #7 `feat/lab-container-env` | MERGED → squash `4c54ca9` |
-| Remote feature branches | Both deleted; `origin/` retains only `main` |
-| P0 semantics | `ImpactLevel` decoupled from the gate; `gate-p1-lateral` is no longer judged `BLOCKED` for having "no crown jewel" |
-| Web hardening | Zero `innerHTML` residue; `Origin`/`Sec-Fetch-Site` validation + CSP/X-Frame-Options/X-Content-Type-Options |
-| Regression | 189 unit tests passed; `chain_counts_by_status == {'mitigated':1,'closed':2}` unchanged |
+> **Baseline**: @ `e107cf4` / `v0.8.1` (after Gogs lab defect fixes D1–D4).
+> **Document status**: v0.9 — rewritten after the multi-layer defense-context PRD. Delivered milestones M1–M16-A are archived in [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md).
+> **Companion documents**: [PRD](PRD.md) · [Architecture](ARCHITECTURE.md) · [Live task board](TASKS.md) · [Delivered milestones](DELIVERED_MILESTONES.md) · [Technical-debt register](TECHDEBT.md) · [Sandbox plan](SANDBOX_PLAN.md) · [Repository conventions](../AGENTS.md)
 
 ---
 
-## 1. Measured Baselines and Structural Diagnosis
+## 0. Document Roles and Baseline
 
-### 1.1 Measured Engineering Metrics Comparison (convergence starting point `4c54ca9` → Sprint 2 convergence `50b7048`)
+| Document | Owns | Does not own |
+| --- | --- | --- |
+| [PRD](PRD.md) | Product positioning, normative semantics (§6), acceptance criteria | Sprint sequencing, file-level plans |
+| [Architecture](ARCHITECTURE.md) | System design, data model, known limitations L1–L10 | Release scheduling |
+| [ITERATION_PLAN.md](ITERATION_PLAN.md) | Stage sequencing, trade-offs, risks, freeze list | Live task status |
+| [TASKS.md](TASKS.md) | Live task board, dependencies, target files, acceptance | Strategic rationale |
+| [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md) | Historical M1–M16-A boards and pre-v0.9 planning | Current work |
 
-| Metric | Starting value (`4c54ca9`) | Sprint 2 convergence (`50b7048`) | Collection command |
-| --- | --- | --- | --- |
-| Line coverage of the 7 core packages | — (81% repo-wide) | **89.96%** (gate `--cov-fail-under=85`) | `make coverage` |
-| Unit tests passing | 185 passed / 4 skipped | **205 tests OK** (skipped=4) | `make test` |
-| Ruff (`src/tests/scripts` + `S`) | All checks passed | **0 issue** (including `--select S`) | `make lint && make security-lint` |
-| `mypy --strict` | **19 errors / 10 files** | **0 errors (65 files, `strict = true`)** | `make typecheck` |
-| Quantitative evaluation (`wallfacer-core-eval-v1`) | Not yet established (depends on a heavy single-target smoke test) | **20/20 (100.0%)**; Recall `1.0000` / FPR `0.0000` / Gate `19/19` / `probes_sent=8` / `waf_triggered=5 (62.5%)` / `wasted_probes=0` / `unexecuted_probes=1` | `make eval` |
-| **radon cyclomatic complexity** | 785 blocks, average CC 6.36; `align` CC 191 / `run` CC 78 | **`align` CC 4 / `run` CC 4** (both hotspots cleared from rank F; module/session both `< 25`) | `radon cc src/wallfacer -s` |
-
-> This table is a **frozen Sprint 1 → Sprint 2 convergence record**: both columns are measurements taken at the named commits. The live baseline is the one declared in the header above (`main` @ `d5759d9`, `v0.8.0` + post-release hardening); §1.3 is the complexity ranking frozen at that convergence point, and the **current** measured register is [docs/TECHDEBT.md](TECHDEBT.md).
-
-### 1.2 Measured Structural Cost and Discontinuity Table
-
-| Dimension | Measured fact | File location | Planning decision |
-| --- | --- | --- | --- |
-| Lab code share | `src/wallfacer/lab/` totals ~2,400 LOC (>11% of the source code, excluding `dev/` and the templates), of which `builder.py` is 856 lines, `render.py` 759 lines, `template.py` 421 lines, `target.py` 271 lines | `src/wallfacer/lab/*` | **Freeze the form**, test only the safe write path |
-| Graph backend complexity | `Neo4jGraphStore` 700 LOC; the core engine only calls `find_backward_paths` and `find_blast_radius`, which the pure-stdlib `SecurityGraph` (329 LOC) already fully covers | `src/wallfacer/graph/neo4j_store.py`, `graph/__init__.py` | **Freeze incremental Neo4j development**, default to `SecurityGraph` |
-| Telemetry gap | Only the merged `tokens_used` (`total_tokens`) is recorded; the `prompt`/`completion` split, the per-stage `elapsed_ms` and the probe/WAF/wasted-probe counters are missing | `src/wallfacer/agentcore/harness.py:29,98-118`, `agentcore/llm.py:64-96` | **Fill in during Sprint 1**, to serve the Sprint 2 evaluation |
-| Collaboration config-root discontinuity | `collaborate()` only passes `resolve_workspace_code_roots(ws)` and omits `resolve_workspace_config_roots(ws)` | `src/wallfacer/service/pipeline.py:181-215` (L205) | **First fix item of Sprint 3** |
-| Missing first-round context | `plan_initial()` only serializes a minimal `chain` summary and injects no Nginx rewrite / Method / authentication or WAF rule summary | `src/wallfacer/deduction/collaboration.py:903-980` | **Introduce `VerificationContextCompiler` in Sprint 3** |
-| Static probe coupling | `replay_task()` requires a hit on the static `probe.json` before sending anything, otherwise it returns `INCONCLUSIVE / no_probe_match` | `src/wallfacer/sandbox/live.py:863-900` | **Switch to controlled parameterized probe synthesis in Sprint 3** |
-
-### 1.3 Top 10 by Complexity (radon, measured on `main` @ `v0.5.0` / `a9c3767`)
-
-| CC | File:line | Function | Handling strategy |
-| --- | --- | --- | --- |
-| **192/191 → 3/4** | `graph/aligner.py` | `DeterministicEntityAligner` / `.align` (`S2-4` already split into a 9-rule registry) | `✅ Done` (PR `#16` / `16a8d7c`) |
-| **78 → 4** | `deduction/collaboration.py` | `AsyncCollaborationCoordinator.run` (`S2-5` already split into a `CollaborationPhase` FSM) | `✅ Done` (`S2-5`) |
-| 103 | `sandbox/probe_synthesis.py:440` | `synthesize_live_probe` | Register in [docs/TECHDEBT.md](TECHDEBT.md), split on demand |
-| 79 | `cli/commands/run.py:54` | `handle_pipeline` | Register in [docs/TECHDEBT.md](TECHDEBT.md), split on demand |
-| 67 | `lab/template.py:499` | `validate_document` | Register in [docs/TECHDEBT.md](TECHDEBT.md), split on demand |
-| 60 | `workspace/runs.py:482` | `_build_run_record` | Register in [docs/TECHDEBT.md](TECHDEBT.md), split on demand |
-| 60 | `sandbox/probe_profile.py:447` | `load_probe_profile` | Register in [docs/TECHDEBT.md](TECHDEBT.md), split on demand |
-| 56 | `closure/brief.py:77` | `build_remediation_brief` | Register in [docs/TECHDEBT.md](TECHDEBT.md), split on demand |
-| 56 | `workspace/discovery.py:74` | `discover_workspace` | Register in [docs/TECHDEBT.md](TECHDEBT.md), split on demand |
-| 50 | `agentcore/strategist_tools.py:280` | `validate_dispatch_preflight` | Register in [docs/TECHDEBT.md](TECHDEBT.md), split on demand |
-| 47 | `closure/planner.py:49` | `_extract_chain_context` | Register in [docs/TECHDEBT.md](TECHDEBT.md), split on demand |
-| 46 | `agentcore/config_tools.py:190` | `_parse_yaml_sections` | Register in [docs/TECHDEBT.md](TECHDEBT.md), split on demand |
-
-### 1.4 Coverage Valleys and Handling Strategy
-
-| Module | Coverage | Uncovered | Handling strategy |
-| --- | --- | --- | --- |
-| `lab/waf.py` | **0%** | 29 | **Must be tested in Sprint 1** (the only write path in the whole repo allowed to change the control plane) |
-| `lab/builder.py` / `lab/target.py` | 31% / 33% | 303 / 93 | **Frozen; do not chase test coverage** (keep `lab/` out of the core-package gate) |
-| `cli/commands/{workspace,lab,common,source}.py` | 31%~60% | 174 | Add tests on demand alongside the entry points and the evaluation; do not list as a separate high-priority Sprint |
-| `agentcore/llm.py` | 48% | 26 | **Tested in Sprint 1 together with the telemetry split** |
-| `collectors/live/{wazuh,safeline}.py` | 53% / 67% | 97 / 73 | **Read-only contract tests added in Sprint 3 along with the context alignment** |
-
-### 1.5 Local Environment Notes (affect reproduction)
-
-- pip defaults to `http://mirrors.tencentyun.com/pypi/simple`, whose mirror proxy has been reset → **you must switch to an explicit index**;
-- The system has no `ensurepip` → **a venv with pip cannot be created**, so only `--user --break-system-packages` can be used;
-- pypi.org and files.pythonhosted.org are directly reachable.
-
-```bash
-python3 -m pip install --user --break-system-packages \
-  --index-url https://pypi.org/simple pytest pytest-cov ruff mypy radon
-```
+This plan delivers the target contracts of PRD §6 in four stages (N1–N4). Release version numbers are tentative: `v0.9.0` for N1, `v0.10.0` for N2, `v0.10.x` for N3, `v0.11.0` for N4.
 
 ---
 
-## 2. Sprint 1 — Quality Gate Consolidation and Telemetry Foundation (Issue `#8`, completed)
+## 1. Where the Product Stands
 
-> Goal: with heavy infrastructure frozen, lock down the engineering gates and complete the fine-grained cost and behaviour telemetry required by the Sprint 2 quantitative evaluation.
+Cyber Wallfacer has a strong **reasoning kernel** and an incomplete **product shell**. The graph, alignment, deterministic deduction, evidence gates, sandbox tiers, MCP surface, and real-product labs already work. What is missing is fidelity of the semantic model for real attack chains and a shortest path from a real repository or non-code IaC/K8s snapshot directory to a real decision.
 
-| ID | Status | Task | Files | Acceptance criteria | Effort |
+| Dimension | Measured state (`v0.8.1` + D1–D4) | Gap that drives N1–N4 |
+| --- | --- | --- |
+| Multi-layer graph and alignment | 17 node types, 16 relation types, 6 control layers; Gogs 210 routes → 210 endpoint nodes; RuoYi 1001 nodes / 1433 edges / 0 unaligned; memos 208 nodes / 0 unaligned | Default deduction still starts from code sinks only (L7) |
+| Control evaluation | `GateVerdict` (4), `GateApplicability` (2), `DetectionCoverage` (3), `requires_all`, evidence guards | Verdicts conflate configured, effective, and verified; no environment scope (L2, L3) |
+| Chain semantics | `wallfacer-core-eval-v1` 20/20, Recall 1.0, FPR 0.0, zero LLM calls; APT/Crown-Jewel/Choke-Point/twin/M13/M16 suites | `no_route` chains can still be exploitable; blast radius traverses all edges; stage vocabulary incomplete (L4, L5, L6) |
+| Evidence and closure | Receipts with verbatim quotes, M15 stateful sessions, M16-A code anchoring, closure planner with benign control | No attacker state / capability handoff; layered anchoring absent; empirical tier above `compose` frozen (L1, L8, L10) |
+| Productization | CLI 16 commands, MCP 19 tools, loopback Web workbench, SARIF 2.1.0, documented guard suites | Real-product precision unmeasured (L9); product-shell gap — no-Docker onboarding, PR diff gate, and layer-first reports missing (~61,699 source lines with 228 CC≥15 functions per [TECHDEBT.md](TECHDEBT.md)) — addressed in N2 |
+
+### 1.1 Known Limitations Carried into This Plan
+
+The authoritative limitation register is [ARCHITECTURE.md](ARCHITECTURE.md) §9.2. Identifiers `L1–L10` match that table 1-to-1:
+
+| ID | Limitation (`ARCHITECTURE.md` §9.2) | Addressed by |
+| --- | --- | --- |
+| L1 | Chain has no attacker state / capability handoff | N3-2, N3-3, N3-5, N4-3 |
+| L2 | Static posture can produce optimistic `blocked` | N1-2 |
+| L3 | Environment boundary conflated with control effectiveness | N1-2 |
+| L4 | Reachability and exploitability conflated | N1-3 |
+| L5 | Generic DFS over mixed edge semantics | N1-4 |
+| L6 | Stage model is a control-check abstraction | N4-2 |
+| L7 | Default path is code-first (`deduce_all_sinks`) | N1-1 |
+| L8 | Evidence anchoring is code-only | N3-1, N3-4 |
+| L9 | Collector/alignment fidelity bounds chain validity | N1-5 |
+| L10 | Empirical confirmation is hard to automate | N3-5, N4-4 |
+
+*(Note: productization items — no-Docker onboarding, PR gate, decision-first report, layer-first Web matrix, and MCP layer queries — are driven by the product-shell gap tracked directly in N2-1..N2-6 rather than a separate `L#` row.)*
+
+---
+
+## 2. Strategic Principles for N1–N4
+
+1. **Layer parity before code depth.** Any layer can originate a chain; code analysis is one evidence source, not the entry point.
+2. **Sound claims over impressive counts.** A chain that cannot state reachability, control scope, and claim strength is noise.
+3. **Context fidelity is a feature.** Extraction and alignment errors are product defects with regression harnesses attached.
+4. **One deterministic core, agent-native surfaces.** Every capability works offline with zero LLM calls and is exposed through CLI, MCP, SARIF, and runs.
+5. **Guardrails survive the rewrite.** Deterministic eval stays green, the core stays stdlib-only, collectors stay read-only, and the freeze list holds.
+6. **Ship the shortest path to a real decision.** Deliver semantic correctness (N1) and immediately put a no-Docker product path (N2) in front of real repositories and IaC/K8s workspaces before deepening multi-step state continuity (N3).
+
+---
+
+## 3. Stage Overview
+
+| Stage | Priority | Theme | Release (tentative) | Primary outcome | Exit gate |
 | --- | --- | --- | --- | --- | --- |
-| **S1-1** | `✅ Done` | Core-package coverage gate and ratchet | `.github/workflows/ci.yml`, `pyproject.toml` | For the core engine packages (`models/graph/deduction/agentcore/sandbox/closure/service`), CI applies `--cov-fail-under=85`, so that the frozen `lab/` does not drag the number down (PR `#12` / `a090d6a`) | 0.5d |
-| **S1-2** | `✅ Done` | Convergence of the 19 `mypy --strict` errors and enabling the switch | `pyproject.toml`, `deduction/collaboration.py` and 10 files in total | `strict = true` reaches **0 errors**, with no blanket ignore (PR `#12` / `a090d6a`) | 1d |
-| **S1-3** | `✅ Done` | Unifying the Ruff rule scope | `pyproject.toml:49`, `AGENTS.md` §4 | Define the scope of the `S` security rules and keep local and CI consistent (PR `#12` / `a090d6a`) | 0.2d |
-| **S1-4** | `✅ Done` | Security unit tests for the only control-plane write path `lab/waf.py` | `tests/test_lab_waf.py` | Cover the rejection of undeclared apps / out-of-scope targets and the zero write operations; `lab/waf.py` reaches **100%** coverage (PR `#12` / `a090d6a`) | 0.5d |
-| **S1-5** | `✅ Done` | Fine-grained cost and behaviour telemetry instrumentation | `agentcore/llm.py`, `agentcore/harness.py`, `deduction/collaboration.py`, `workspace/runs.py` | Split `prompt_tokens` / `completion_tokens`, record `elapsed_ms`, `probes_sent` / `waf_triggered` / `wasted_probes`, and persist them via `--save-run` (PR `#12` / `a090d6a`) | 1d |
-| **S1-6** | `✅ Done` | Version alignment and declaration of the frozen boundary | `pyproject.toml`, `CHANGELOG.md`, `AGENTS.md` | `0.3.0` aligned with the `[0.3.0]` CHANGELOG (`815c787`) | 0.2d |
-
-**Sprint 1 exit criteria**: the CI core-package coverage gate and `mypy --strict src` (0 errors) are all green; `tests/test_lab_waf.py` passes; the telemetry JSON can be written to disk (Issue `#8` is closed).
+| **N1** | P0 | Semantic correction for real attack chains | `v0.9.0` | Layer-first signals with caps and `unconsumed_signals`, three-state gates with scope and pruning invalidation, orthogonal reachability/exploitability, typed transitions, offline real-product fidelity baseline | PRD §7.2 items 1–4 plus zero regression on 20/20 eval |
+| **N2** | P1 | Distribution and productization | `v0.10.0` | No-Docker onboarding for unmodified repos and non-code IaC/K8s/Trivy directories, PR gate and Action, decision-first report, layer-first Web matrix, MCP layer tools | A new user reaches a ranked risk decision on an unmodified repo or IaC/K8s directory without Docker, in one guided path |
+| **N3** | P1 | Evidence and state continuity | `v0.10.x` | Layered anchors, chain-step capability model, M15 receipts attached to steps, anchoring policy thresholds | PRD §7.2 items 5–6 plus stateful closed-loop replay |
+| **N4** | P2 | Layer parity and stage depth | `v0.11.0` | Online read-only cloud/K8s connectors, ATT&CK-aligned stages, composed multi-vulnerability chaining, per-layer precision metrics | Per-layer recall/precision measured on real products; cloud/K8s layers reachable without offline dumps |
 
 ---
 
-## 3. Sprint 2 — Quantitative Evaluation Baseline + Precise Hotspot Refactoring (Issue `#9`, completed)
+## 4. Stage Details
 
-> Goal: build a quantitative evaluation system that does not depend on heavy container/KVM stacks, providing hard-metric anchors for the subsequent Prompt tuning, model switching and context alignment; and under that guardrail, split only the 2 core complexity hotspots that directly affect audit precision.
-> Note: **explicitly drop the originally planned `S2-7` (lifecycle tests for `lab/builder.py` / `lab/target.py`) as well as the batch CC clearance unrelated to core reasoning.**
+### 4.1 N1 — Semantic Correction for Real Attack Chains (P0)
 
-| ID | Status | Task | Files / carrier | Acceptance criteria | Effort |
-| --- | --- | --- | --- | --- | --- |
-| **S2-1** | `✅ Done` | Lightweight evaluation runner and metrics panel | `benchmarks/eval/`, `scripts/run_eval.py` | Pure stdlib + local lightweight HTTP target stub + `LocalRuleSandbox`, zero Docker/KVM dependency, aggregating Recall / FPR / Gate / WAF / Token / P50 & P95 (PR `#13` / `e9abfe8`) | 3d |
-| **S2-2** | `✅ Done` | 20-case regression evaluation sample set | `benchmarks/eval/cases.json` | Covers **TP(6) / TN(6) / WAF blocking(4) / configuration drift and route rewriting(4)**, 20/20 PASS (PR `#13` / `e9abfe8`) | 4d |
-| **S2-3** | `✅ Done` | Freezing the evaluation baseline and the CI regression | `docs/BENCHMARK.md`, `benchmarks/eval/baseline.json`, `.github/workflows/ci.yml` | Produce a baseline and wire it into the `--baseline` diff and the `--fail-on-regression` CI check (PR `#13` / `e9abfe8`) | 1d |
-| **S2-3b** | `✅ Done` | Telemetry semantics fix, pure-stdlib structured logging and release engineering convergence | `deduction/collaboration.py`, `observability.py`, `py.typed`, `Makefile`, `.github/workflows/release.yml` | 1) By `probe_executed`, clearly split `probes_sent` / `wasted_probes` / `unexecuted_probes`, and fix the `waf_triggered` criterion and the evaluation denominator, then recompute `baseline.json`; 2) Add the pure-stdlib `wallfacer.observability` (`contextvars` + JSON line) and hook it into the execution chain; 3) Add `src/wallfacer/py.typed`, the top-level `Makefile` (`make check`) and the `release.yml` `SHA256SUMS` + provenance attestation (PR `#14` / `50b7048`) | 0.5d |
-| **S2-4** | `✅ Done` | Precise refactor #1: turning `aligner.align` into a rule table | `src/wallfacer/graph/aligner.py`, `tests/test_aligner_rules.py` | Extract `AlignmentRule` / `AlignmentContext` / `AlignmentMatch` and a 9-rule `DEFAULT_ALIGNMENT_RULES` table, bringing `align` down from CC 191 to **CC 4** (the highest CC in the whole module is 18); add boundary tests for every rule, fixed-seed invariants and a golden regression over the 12 `orders-benchmark` alignment edges, with zero regression on the evaluation baseline (PR `#16` / `16a8d7c`) | 3d |
-| **S2-5** | `✅ Done` | Precise refactor #2: making the `collaboration.run` state machine explicit | `src/wallfacer/deduction/collaboration.py`, `tests/test_collaboration_fsm.py` | Extract the `CollaborationPhase` enum + `COLLABORATION_TRANSITIONS` transition table + `_CoordinatorSession`, bringing `run` down from CC 78 to **CC 4** (the highest CC among the new methods is 11); add table-driven state machine / version / priority-pruning and concurrency-interleaving invariant tests, with **zero regression on the evaluation baseline** | 3d |
+N1 fixes the semantic model so the platform reasons the way the PRD promises. It is the highest-leverage stage because N2–N4 build on its contracts. Stage vocabulary renaming is intentionally deferred out of N1 and consolidated into N4-2 (after `ChainStep` lands in N3-2).
 
-**Sprint 2 exit criteria**: a single command completes the full evaluation and generates the `docs/BENCHMARK.md` baseline; both rank F hotspots `aligner.align` and `collaboration.run` are cleared with no regression in the evaluation score; and the iron rule is established: "before changing the Prompt / switching the model / changing the engine, run an eval diff first".
+- **Layer-first anchors (N1-1).** Introduce the `RiskSignal` contract (ARCH §4.2), enumerate signals across all five layers with explicit deduplication, ranking, and per-layer caps, expose `unconsumed_signals` in `gaps`/`coverage`, and switch to `deduce_all_signals()` as default only after validating caps on real-product fixtures (keeping `deduce_all_sinks()` compatible).
+- **Epistemic gate states, scope, and invalidation (N1-2).** Add `configured` / `effective` / `verified` and environment `scope` to control gates:
+  - `configured` (posture only, without applicability/bypass/scope verification) MUST NEVER alone prune, report `MITIGATED`, or close.
+  - `effective` (applicability + static/rule bypass analysis with recorded `scope`) may prune a low-impact branch or map to legacy `ChainStatus.MITIGATED` for backward compatibility (preserving `wallfacer-core-eval-v1` 20/20 unchanged), while never claiming `verified`, `CLOSED`, or `SANDBOX_CONFIRMED`.
+  - `verified` (`compose`/`lab` empirical evidence) is the only state that may drive `CLOSED` (with benign-control preservation) or empirically confirmed mitigation.
+  - Every pruning decision records gate, evidence, and `scope`, and is invalidated when alignment or input snapshots change (tied to run/resume fingerprints).
+- **Orthogonal chain state (N1-3).** Split `reachability` (`unknown`/`no_route`/`reachable`) from `exploitability` (`candidate`/`partial`/`confirmed`/`closed`); exclude `no_route` chains from Choke-Point risk weighting.
+- **Typed transitions (N1-4).** Replace denylist path filtering with an explicit attack-transition allowlist for forward paths, backward paths, and blast radius, with deterministic weights (`ARCH §4.4, §9.2 L5`).
+- **Offline real-product precision baseline (N1-5).** Freeze offline five-layer snapshots and annotated fixtures for Gogs (and/or SearXNG) runnable on pure stdlib `SecurityGraph` with zero Docker so CI executes it on every PR (keeping the live Docker/Neo4j lab harness optional). Depends on `N1-3` so noise-reduction metrics reflect both three-state gates and `no_route` exclusion.
+- **Eval and documentation refresh (N1-6).** Add zero-token cases for the new contracts, keep the existing 20/20 suite untouched, and keep English/Chinese mirrors in sync.
 
----
+**Exit criteria:** PRD §7.2 criteria 1–4 are demonstrated by tests; `wallfacer-core-eval-v1` remains 20/20; offline real-product fixture runs in CI without Docker; `make check` and `make docs-guard` pass; no frozen boundary is reopened.
 
-## 4. Sprint 3 — Core Deep-Water Zone (Issue `#10`, two-stage delivery)
+**Out of scope:** online cloud APIs, stage vocabulary renaming / ATT&CK STIX ingestion (deferred to N4-2), new lab templates, Neo4j query expansion, and empirical tiers beyond `compose`/`lab`.
 
-> To prevent 12 tasks from running in parallel within the same iteration cycle and blurring the mainline, Sprint 3 is explicitly split into two consecutive delivery stages:
-> - **M3-A (mainline context alignment · `v0.4.0-rc1`)**: `S3-1`..`S3-6` close the loop first, not blocked by the container emulation infrastructure;
-> - **M3-B (runtime emulation sandbox · `v0.4.0`)**: `SB-1`..`SB-5` are delivered afterwards, once the M3-A mainline metrics are validated (`SB-6` stays deferred at P3).
+### 4.2 N2 — Distribution and Productization (P1)
 
-### 4.1 M3-A — Precise Alignment of Static Audit and Runtime Context (`S3-1..S3-6`)
+Promoted ahead of Evidence & State Continuity so a blue-team engineer or coding agent gets a working, no-Docker risk decision immediately after N1, feeding real-world usage back into the N3 state model.
 
-> Goal: close the data discontinuity between `ConfigReconAgent` / the read-only live collectors and the Stage 3/4 payload verification, drive the probes with precise static + runtime constraints, and significantly reduce the false positive rate, the wasted probe rate and the Token consumption.
+- **No-Docker onboarding (N2-1):** one guided command path from an unmodified repository **or a non-code IaC/K8s/Trivy snapshot directory** to a ranked risk report using static and offline snapshot layers, with explicit coverage gaps.
+- **PR gate and GitHub Action (N2-2):** diff-aware gating with SARIF upload, baseline suppression, and deterministic verdicts.
+- **Decision-first report (N2-3):** first screen shows noise reduction, confirmed chains, anchoring rate, and closure proofs.
+- **Layer-first Web context matrix (N2-4):** per-layer coverage, signal sources, control posture, and gaps in the local workbench.
+- **MCP layer tools (N2-5):** expose layer signals, `unconsumed_signals`, and context queries to external coding agents.
+- **Packaging and docs (N2-6):** distribution artifacts, quickstart, and mirror updates.
 
-| ID | Status | Task | Files | Acceptance criteria | Effort |
-| --- | --- | --- | --- | --- | --- |
-| **S3-1** | `✅ Done` | Fixing the collaboration-stage config-root discontinuity | `src/wallfacer/service/pipeline.py` (`resolve_workspace_collaboration_roots`) | `collaborate()` passes to `AsyncCollaborationCoordinator` the merged `resolve_workspace_code_roots(ws) + resolve_workspace_config_roots(ws)`, so that Stage 3/4 can read the Nginx/Compose/WAF configuration files | 0.5d |
-| **S3-2** | `✅ Done` | Deterministic `VerificationContextCompiler` | `src/wallfacer/models.py`, `src/wallfacer/deduction/context_compiler.py` | Zero LLM Token cost; along the `AttackChain`, compiles a strongly typed `VerificationContext`: 1) **Entry contract** (the real external path after applying the Nginx/Ingress `location`/`rewrite`, the HTTP Method, the parameter carrier, the authentication prerequisites); 2) **Defence profile** (WAF `block`/`detect_only`, the effective rule families / regex summaries, the EDR policies); 3) **Sink criteria** (the vulnerability type and the harmless trigger characteristics) | 4d |
-| **S3-3** | `✅ Done` | First-round constraint injection in `ThreatStrategistAgent` | `src/wallfacer/deduction/collaboration.py`, `agentcore/strategist_tools.py` | `plan_initial()`, `react_to_observations()` and `expand_chain_anchor` automatically carry the redacted compiled `VerificationContext` (PR [#29](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/29) / `3d50692`) | 2d |
-| **S3-4** | `✅ Done` | `dispatch_verification_task` Pre-flight constraint validation | `src/wallfacer/agentcore/strategist_tools.py`, `deduction/collaboration.py` | Deterministically intercept the probe requests before they are enqueued (route deviation / Method mismatch / repeatedly hitting a payload already blocked by a rule) and return a structured reason; they are not counted as sent packets and the `preflight_rejections` telemetry is recorded (PR [#29](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/29) / `3d50692`) | 3d |
-| **S3-5** | `✅ Done` | Parameterized controlled probe synthesis in `LiveHttpSandbox` | `src/wallfacer/sandbox/live.py`, `tests/test_live_{probe_synthesis,collectors_contract}.py` | While strictly honouring the loopback/RFC1918, the non-destructive canary and the budget circuit-breaker boundaries, support the automatic instantiation of requests from `VerificationContext` + `ExploitHypothesis`, escaping the hard binding to the static hand-written `probe.json`; add read-only contract unit tests for `collectors/live/{safeline,wazuh}.py` (`feat/m3a-live-probe-synthesis`) | 4d |
-| **S3-6** | `✅ Done` | Multi-model evaluation comparison and regression acceptance | `docs/BENCHMARK.md` | On the same Sprint 2 evaluation set (covering at least **2 different LLM models**), produce a before/after comparison that verifies **a drop in FPR, a drop in the wasted probe rate, a rise in the WAF blocking accuracy rate, and a drop in the per-audit Token cost and the average number of rounds** | 2d |
+**Exit criteria:** a fresh user completes the guided path on an unmodified repository or non-code IaC/K8s/Trivy directory without Docker, uploads SARIF in CI, and sees the decision-first report.
 
-**M3-A exit criteria**: prove on `docs/BENCHMARK.md` that the alignment-enhanced version is significantly better than the Sprint 2 baseline on 2 different models (three positive improvements: FPR, wasted probe rate, Token cost), and that the `juice-shop-container` live-fire smoke test covers the target path without any hand-written dedicated new probe.
+### 4.3 N3 — Evidence and State Continuity (P1)
 
-### 4.2 M3-B — Runtime Emulation Sandbox (`SB-1..SB-6`)
+Informed by real-repository feedback from N2, N3 turns evidence from a code-only, run-level artifact into a layer-typed, chain-attached contract.
 
-> **⚠️ Superseded by the convergence of [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) (2026-12-04)**: the `SB-1`..`SB-6` of this section are retained as the historical basis of the proposal,
-> while the actual execution follows the `S0`..`S5` of SANDBOX_PLAN (milestones `SB-A`/`SB-B`/`SB-C`). Differences: added **L1 contract target (zero Docker)**
-> and **conclusion-strength tiering**, **trivy moved out of CI**, plus new **real-experiment integration constraints** (SANDBOX_PLAN §11). The item-by-item mapping is in SANDBOX_PLAN §9.
+- **Layered anchor verification (N3-1):** config quote (file + hash + line range), cloud/K8s read-only receipt, runtime observation window alongside code quotes.
+- **Chain-step capability model (N3-2):** `ChainStep` with precondition, primitive, applicable controls, postcondition/capability delta (credential, token, execution, identity, file write).
+- **Receipt attachment (N3-3):** M15 stateful receipts attach to specific steps as postcondition evidence.
+- **Anchoring policy (N3-4):** M16-B thresholds and gating policy for layered anchoring rates and runtime observations.
+- **Stateful multi-step eval (N3-5):** evaluate a multi-step chain (for example leak → credential → privileged action) end to end, including closure replay.
 
-> Goal: turn the current "paper" full-stack dual-container orchestration (`generate_sandbox_compose` only renders a YAML string, with no executor) into a **self-contained, deterministic runtime emulation environment that can enter CI**, empirically proving three classes of gates: **runtime environment configuration inspection**, **system vulnerability analysis** and **WAF rule analysis**, and for the first time upgrade **EDR silence (`EDR_EVASION`) from static snapshot inference to sandbox-measured evidence**.
-> Positioning: complementary to `S3-5` (parameterized probe synthesis) — S3-5 answers "where do the probes come from", this section answers "where do the probes hit and what to look at afterwards". It does not touch the frozen `lab/` template system.
+**Exit criteria:** PRD §7.2 criteria 5–6 demonstrated; a multi-step chain is represented as one chain, verified with receipts, and closed with benign-control preservation.
 
-#### Topology (single compose, `internal: true`, published ports bound only to `127.0.0.1`)
+### 4.4 N4 — Layer Parity and Stage Depth (P2)
 
-```text
-sandbox-net (internal)
-├─ waf-nginx        nginx + modsecurity (CRS), audit log exposed for event_id parsing
-│    └─→ target      Ubuntu container: web app + SQLite (DB merged inside the target container, zero extra containers)
-│                     ├─ provisioning → runtime-config.json (real routes/nginx rewrites/auth/env snapshot)
-│                     └─ trivy scan → baseline.json (system vulnerability baseline snapshot)
-├─ edr-manager      EDR control plane (CI tier: pure stdlib MockEdrControlPlane)
-│    └─← edr-agent   agent stub inside the target container (heartbeat + policy-driven alert reporting)
-└─ canary-imds      Real Mock IMDS (169.254.169.254 path + fixed credential response)
-```
+N4 closes the layer and causal-model gaps intentionally left out of N1–N3.
 
-Key trade-off: **the DB uses SQLite merged inside the target container** (consistent with the `orders-benchmark` semantics, one container fewer); the `wazuh-manager` single-container acceptance tier (reusing the read-only `collectors/live/wazuh.py` adapter) is deferred as an optional profile and does not enter CI.
+- **Online read-only cloud/K8s connectors (N4-1):** `Describe*`/`Get*`/`List*` permissions only, with credential references by environment-variable name.
+- **ATT&CK-aligned stage vocabulary and preconditions (N4-2):** absorbs the stage-naming work previously planned as N1-5; adds execution, credential access, discovery, command-and-control, collection/exfiltration, and impact stages plus optional precondition metadata without breaking P1→P2→P3 order or legacy stage loading.
+- **Composed multi-vulnerability chaining (N4-3):** capability handoff across vulnerabilities and layers, using the N3 step model and receipts.
+- **Per-layer precision evaluation (N4-4):** per-layer recall/precision on real products and optional empirical tiers.
 
-| ID | Status | Priority | Task | Files | Acceptance criteria | Effort |
-| --- | --- | --- | --- | --- | --- | --- |
-| **SB-1** | `✅ Done` | P1 | Hardening the compose topology: Real Mock IMDS (169.254 path + canary credential), coraza audit log mounting, healthcheck, image pinning, resource limits and read-only mounts | `src/wallfacer/sandbox/local.py` (`generate_sandbox_compose`), `templates/` | The rendered compose has a meaningful canary response; the audit log can be parsed by `event_id_pattern`; all images pin a tag, with no `latest`; the template unit tests cover the new semantics | 1d |
-| **SB-2** | `✅ Done` | P1 | `MockEdrControlPlane` (a pure stdlib HTTP control plane): agent registration / heartbeat (`agent_status: online/offline`), policy distribution (`policy_mode: block/detect_only`), an alert query API + an agent stub inside the target container (heartbeat + policy-rule-driven alert reporting) | new `src/wallfacer/sandbox/edr_plane.py` | Exposes the same read-only snapshot contract as `EdrCollector` to the upper layers; zero third-party dependencies; a `policy_mode` switch takes effect immediately; the unit tests cover all three faces: heartbeat / policy / alerts | 2d |
-| **SB-3** | `✅ Done` | P1 | In-sandbox snapshot producers: provisioning produces `runtime-config.json` (real routes/nginx rewrites/Method/auth/env) + trivy produces `baseline.json` → mounted into `sandbox/artifacts/` and fed as-is into the existing `collectors/{nginx,baseline}.py` offline pipeline and then into the graph | `sandbox/` provisioning script, `src/wallfacer/sandbox/` | The configuration drift detection (static audit vs runtime snapshot) and the P2 gate decisions consume the sandbox-measured snapshots; zero new decision code, snapshot generation only | 1.5d |
-| **SB-4** | `✅ Done` | P1 | EDR silence live measurement: extend the sandbox `SUPPORTED_STAGES` with `EDR_EVASION`, add the `observe_edr(chain, window)` protocol method; after the probe replay, query the control plane for alerts within the relevance window (reusing the `WAZUH_RULE_TACTICS` tactics mapping) | `src/wallfacer/sandbox/{__init__,local,live}.py`, `src/wallfacer/deduction/engine.py` | sink triggered + no alert within the window → `edr_silent_observed` evidence + `BYPASSED`; sink triggered + only a detect_only alert → “visible but not blockable” evidence; `gate-p1-edr` may optionally consume the measured evidence (the static snapshot inference is retained as the degraded path) | 2d |
-| **SB-5** | `❄️ Frozen` | P2 | Third factory tier `kind: compose` executor (`up → health → replay → down`, with an explicit subprocess argument list) + graceful degradation to L0 when docker is unavailable or times out, recording the `sandbox_backend=downgraded` telemetry; add an L1 smoke case to `benchmarks/eval` (skipped in CI when there is no docker) | `src/wallfacer/sandbox/factory.py`, `benchmarks/` | The degraded path concludes `INCONCLUSIVE` rather than a false success; the eval smoke case is skipped without going red in a docker-less environment | 2d |
-| **SB-6** | `❄️ Deferred` | P3 | `wazuh-manager` single-container acceptance tier (only 55000/1514/1515, without pulling indexer/dashboard) wired to a `collectors/live/wazuh.py` smoke test | `templates/`, `docs/` | manual-only optional profile; the `EdrCollector` snapshot contract matches the Mock tier, switched by a factory flag | deferred |
-
-**SB exit criteria**: E2E starts one set with memory ≤ 512MB (the wazuh acceptance tier counted separately); CI runs only the Mock tier; the EDR silence scenario produces persistable `Evidence` (the guardrail forbidding a conclusion without evidence is unchanged); no new Python third-party dependency is added.
+**Exit criteria:** at least one online cloud/K8s layer is live read-only, multi-step composition is evaluated, and per-layer metrics are reported in [BENCHMARK.md](BENCHMARK.md).
 
 ---
 
-## 5. Sprint 4 — Lightweight Agent Entry-Point Exposure (Issue `#11`, completed)
+## 5. Ordering, Dependencies, and Sequencing
 
-> Goal: once the audit core and the evaluation metrics are solid, expose the capabilities to external Coding Agents and CI pipelines with minimal friction. The deep cosmetic work on the Web workbench and the complex connectors are deferred.
+The critical path runs N1 → N2 → N3 → N4 (with N2 and N3 able to overlap once N1-6 freezes the core semantic contracts; N2-5 can start right after N1-1).
 
-| ID | Status | Task | Acceptance criteria | Effort |
+| Dependency | Consumes | Unblocks | Note |
+| --- | --- | --- | --- |
+| N1-1 → N1-2 → N1-3 → N1-4 | Sequential within N1 | N1-5, N3-2, N3-5, N4-3 | Signal contract first, then gates, status, transitions |
+| N1-5 | After N1-3 | N1-6, N4-4 | Noise-reduction metrics need N1-2 gates and N1-3 `no_route` exclusion; offline snapshot runs in CI without Docker |
+| N1-6 | After N1-1..N1-5 | Stage gate | Eval and documentation freeze point |
+| N2-1..N2-6 | N1 user-visible semantics (N2-5 after N1-1) | Real-repo feedback into N3 | Productization promoted ahead of N3 |
+| N3-2 + N3-3 | N1-4 (and N1-2/N1-3) | N3-5, N4-2, N4-3 | Capability model and receipt attachment |
+
+---
+
+## 6. Metrics and Stage Gates
+
+| Metric | Current (`v0.8.1` + D1–D4) | N1 target | N2 target | N3 / N4 target |
 | --- | --- | --- | --- | --- |
-| **S4-1** | `✅ Done` | `wallfacer gaps --json` | Outputs a stable, versioned structured gap list (`{gap_type, evidence, impacted_chains, suggested_action}`), with the actions mapping one-to-one onto the `agentcore` tools | 3d |
-| **S4-2** | `✅ Done` | Lightweight manifest Schema validation + `wallfacer discover --dry-run` | A stdlib implementation of the `wallfacer.yaml` and `options` validation (with precise error paths); `discover` auto-sniffs the source / IaC / proxy configuration to produce a candidate manifest diff, **does not write to disk by default** and requires `--write` | 5d |
-| **S4-3** | `✅ Done` | Zero-dependency `wallfacer mcp` (stdio MCP Server) + out-of-scope tests | Exposes `record_gate_verdict` / `query_graph` / `replay_in_sandbox` / `read_code_context`, **all reusing the `agentcore` evidence and permission guardrails**; must include a negative unit test in which an external Agent tries to write `CLOSED` without evidence and is blocked | 5d |
-| **S4-4** | `✅ Done` | `skills/wallfacer/SKILL.md` + unattended CI in this repo | Provides a standard playbook for Claude Code / Codex; this repository's CI wires in `wallfacer run --format sarif` to produce SARIF scan results | 2d |
-
-**Sprint 4 exit criteria**: an external Coding Agent can complete the end-to-end verification and fix loop via `discover` → `gaps --json` → `mcp`, and it is structurally impossible to bypass `enforce_verdict_evidence`.
-
----
-
-## 6. Milestones and Releases
-
-| Milestone | Covered Sprint | Issue | Version | Current progress | Release criteria |
-| --- | --- | --- | --- | --- | --- |
-| **M1 Gates and telemetry** | S1 | `#8` | `v0.3.0` | `✅ 6/6 (100%)` | The core-package coverage and `mypy --strict` gates take effect; `lab/waf.py` gets its supplementary tests; the fine-grained Token / elapsed-time / probe telemetry goes live; the version number is aligned |
-| **M2 Evaluation and precise clearance** | S2 | `#9` | `v0.3.1` | `✅ 6/6 (100%)` | The 20-case evaluation set, the orthogonal telemetry semantics, the stdlib logging, `docs/BENCHMARK.md` and the rank F clearance of `aligner.align` / `collaboration.run` are all complete, with zero evaluation regression |
-| **M3-A Precise context alignment** | S3 (mainline) | `#10` | `v0.4.0-rc1` | `✅ 6/6 (100%)` | `VerificationContextCompiler` + Pre-flight validation + parameterized probes go live; beats the M2 baseline metrics on ≥2 LLM models (dual real LLMs `glm-5.3-flash` / `deepseek-v4.1-flash`, 0.0000 FPR, ~3.8k–5.6k tokens/turn) |
-| **M3-B Runtime emulation sandbox** | S3 (supplementary) | `#10` | `v0.4.0` | `✅ 18/28 (64%, L2 Frozen)` | Delivered per the `SB-A`/`SB-B`/`SB-C` milestones of [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md): `S0`, `S1` (L1 contract target, zero Docker), `S2-5` (pluggable WAF criteria), `S4` (EDR dynamic observation) and `S5-3`/`S5-4` are delivered; the remaining L2 `compose-lite` item is **frozen** in favour of the local L3 live-fire lab + L1 Twin combination |
-| **M4 Agent entry-point closed loop** | S4 | `#11` | `v0.4.0` | `✅ 4/4 (100%)` | `gaps --json` + `discover` + `mcp` + `SKILL.md` are all in place, and the external Agent closed loop plus the negative evidence-guardrail tests pass |
-| **M5 Real upstream lab closure** | S5 | — | `v0.4.0` | `✅ 6/6 (100%)` | A real upstream open-source project (SearXNG, commit `4101794`) is driven through the full white-box loop: 182 findings → 152 chains → 20 with source-to-sink paths → live-fire SSRF confirmed → 5 ranked remediation items; 4 **general** platform defects are fixed along the way |
-| **M6 Runtime EDR evidence closure** | S6 | — | `v0.4.0` | `✅ 3/3 (100%)` | The `edr_evasion` gate is upgraded from a static posture snapshot to runtime evidence, attributed precisely to the EDR agent monitoring the chain's target workload; the live measurement overturned the snapshot conclusion (`policy_mode=block` → `edr_silent_observed`, gate flipped to bypassed) |
-| **M7 Automated remediation loop** | S7 | — | `v0.5.0` | `✅ 4/4 (100%)` | The MCP `wallfacer_get_remediation_brief` tool, the benign-control closure regression guard (which catches over-broad fixes that break benign requests), and the PR-ready `pr_proof_block` are all delivered |
-| **M8 Multi-language static extractors** | S8 | — | `v0.5.0` | `✅ 4/4 (100%)` | Zero-dependency route, auth-middleware, and call-graph extraction for **Go** (`net/http`, Gin, Echo, Chi) and **Java Spring** (Spring Boot / Spring MVC) alongside Python and TypeScript/Express, behind the shared `CodeStructureExtractor` protocol |
-| **M9 Real cloud blue-team pilot & login-state closure** | S9 | — | `v0.6.0` | `✅ 4/4 (100%)` | End-to-end blue-team pilot on a remote cloud host (`usememos/memos v0.18.2` + public HTTPS ModSecurity OWASP CRS + SSH direct tunnel + remote `wazuh-agent` → local manager), delivering `AuthSessionProvider` + `verify_tls`, Go cross-file route-group propagation, `${ENV_VAR}` placeholder hygiene, and self-hosted Nginx/host remediations ([docs/MEMOS_CLOUD_PILOT_REPORT.md](MEMOS_CLOUD_PILOT_REPORT.md)) |
-| **M10 Coding-agent onboarding, access-control audit & CVE verification** | S10 | — | `v0.6.0` | `✅ 4/4 (100%)` | Guided MCP cold-start onboarding with `disabled_layers`, multi-role IDOR/BOLA & auth-bypass audit with differential probes, system/component CVE reachability with upgrade closure, and non-destructive dynamic P1–P3 CVE runtime verification (PRs `#68`–`#71`, see [docs/TASKS.md](TASKS.md) §4.7) |
-| **M11 Deterministic APT deduction & global choke-point convergence** | S11 | — | `v0.6.0` | `✅ 5/5 (100%)` | `PrimitiveType` + Gate Applicability Matrix (no P1 early pruning on blind controls), orthogonal `detection_coverage`, `deduce_from_crown_jewels()` + `Assume Breach`, cross-chain greedy Choke Point ranking, and 0-Token regression cases in `benchmarks/eval/` |
-| **M12 Dual-graph exploration lineage, verifiable receipts & ModelPool** | S12 | — | `v0.6.5` | `✅ 7/7 (100%)` | Stdlib `ExplorationGraph` (append-only `exploration.jsonl` + `TRACE_REF` + `audit_anchors`, Neo4j stays frozen), fingerprint-invalidated `--resume-run`, `CodeAuditAgent` ↔ `ConfigReconAgent` hint handoff + `agent_engine.py` budget passthrough, `TerminationReason`, `HttpReceipt` + verbatim quote verification (`raw_ref` preserved), and `ModelPool` routing (priority list, 429/500/timeout failover with cooldown, Planner/worker role routing) |
-| **M13 Intent-driven loop, defensive workers, skill contracts & brake** | S13 | [#84](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/84) | `v0.7.0` | `✅ 7/7 (100%)` | `AuditIntent` / `WorkerReceipt` + intent leases & 0-intent completion, first-wave read-only Trivy & Semgrep workers (argv prefix allowlist + nonce framing; offensive binaries excluded), internal `playbooks/` + machine-verified skill contracts (`test_skill_contract.py`), bounded `select_many` non-destructive probes, Coverage Delta stall brake, and on-demand live-sandbox / deduction-engine decompositions |
-| **M14 Advanced APT planes, MCP expansion & lightweight workbench views** | S14 | — | `v0.8.0` | `✅ 4/4 (100%)` | M14-1 (PR `#95`), M14-2 (PR `#96`), M14-3 (PR `#98`), and M14-4 (PR `#99`) delivered: orthogonal `HOST`/`CLOUD` P2 applicability + Identity Pivot + local Gate/Edge `requires_all` AND preconditions, K8s RBAC/NetworkPolicy/AWS IAM/CI-runner offline snapshot collectors & `examples/k8s-iam-ci-lab/`, MCP exposure of Assume Breach / Choke Point / incremental resume (`M14-3`), and lightweight SVG/Mermaid coverage & lineage panels in `web/` (`M14-4`) |
+| Default anchor coverage | Code sink only | All five layers with ranked/capped signals and `unconsumed_signals` | Exposed in MCP, report, and Web matrix | N3: step preconditions; N4: online cloud/K8s signals |
+| Gate epistemic state | 4-value verdict, no epistemic state | `configured`/`effective`/`verified` + `scope` + pruning invalidation | Surfaced in decision-first report and PR gate | N3: layered anchors verified; N4: extended preconditions |
+| Chain state model | Single `ChainStatus` | Orthogonal reachability × exploitability; `no_route` excluded | Filtered in PR gate and Choke-Point UI | N3: capability handoff across steps; N4: composed multi-vuln chains |
+| Deterministic eval (`wallfacer-core-eval-v1`) | 20/20, Recall 1.0, FPR 0.0 | 20/20 unchanged (`effective` legacy mapping) + new N1 zero-token suite | PR gate deterministic checks green | N3: multi-step stateful suite; N4: full suites green |
+| Real-product fidelity | Gogs D1–D4 counts recorded | Offline five-layer fixture runs in CI without Docker; per-layer recall/precision & noise reduction | Verified on unmodified repo and non-code IaC/K8s dir | N3: anchor coverage on same fixture; N4: ≥2 real products |
+| Quality and doc guards | `make check`, `make docs-guard`, Gogs harness green | All green; new tests for each contract | All green; clean wheel quickstart | All green |
 
 ---
 
 ## 7. Risks and Countermeasures
 
-| Risk | Probability/Impact | Countermeasure |
+| Risk | Impact | Countermeasure |
 | --- | --- | --- |
-| The evaluation set samples are themselves biased or overfit to the target stub | Medium/Medium | The samples must include negative samples and rewritten samples taken from real code / configuration / WAF rule snapshots; run the comparison on at least 2 different LLMs |
-| The `VerificationContext` compilation loses edge cases and wrongly blocks legitimate probes | Medium/High | Pre-flight validation only intercepts "deterministic conflicts" (such as a non-existent route / an absolute Method mismatch); when uncertain it lets the probe through and tracks the Recall change in the evaluation set |
-| Splitting `aligner.align` and `collaboration.run` introduces subtle regressions | Medium/High | Land the S2-1~S2-3 evaluation baseline first, then refactor; keep a single PR ≤ 400 lines, using the 12 `orders-benchmark` alignment edges + the evaluation set as double insurance |
-| After the coverage gate goes live, fluctuations in the frozen directories turn CI red | Medium/Medium | The gate scope is explicitly limited to the core engine packages (`models/graph/deduction/agentcore/sandbox/closure/service`) and is not bound to `lab/` |
-| An external Agent bypasses the evidence guardrail through MCP | Low/High | The MCP server forcibly reuses `agentcore.enforce_verdict_evidence` and the red-line validation, backed by negative regression tests |
-| Re-using refuted `Intent` records across `run_id` hides newly introduced vulnerabilities after code/config edits | Medium/High | Bind every exploration-graph refutation cache key to canonical asset/file content fingerprints (`paths.py` / `attributes.py` staleness) so any changed target invalidates prior refutations |
-| Wrapping too many external security CLIs in M13 bloats subprocess security boundaries and CI matrices | High/Medium | Converge M13 first wave to **Trivy** (SCA/SBOM + IaC) and **Semgrep** (scoped SAST) behind the unified `WorkerReceipt` protocol; keep Grype/OSV-Scanner/Checkov/OPA as protocol extension points |
-| Generic AND-OR hypergraph traversal explodes path counts and breaks `AttackChain` / SARIF / MCP consumers | Medium/High | Restrict M14 conjunctions to local Gate/Edge-level `requires_all` preconditions rather than full hypergraph path enumeration, keeping `AttackChain` wire compatibility intact |
-| Autonomous Planner loops burn tokens or stall without producing new coverage | High/Medium | `ModelPool` role-based routing/cooldown landed in M12 (the Planner reaches the strong tier, the extraction workers the cheap/local tier); enforce a Coverage Delta stall brake inside `CollaborationBudget` in M13 |
+| Layer-first signals flood the report with low-signal chains | Users lose trust; noise reduction reverses | Explicit per-layer caps and deduplication; validate caps on Gogs/eval before switching default; keep `unconsumed_signals` visible; exclude `no_route` from Choke-Point weights |
+| Serialization changes break `chains.json`, SARIF, MCP, or Web consumers | Existing workflows and agents break | Additive fields with legacy mapping (`effective` → legacy `MITIGATED` without `CLOSED`); golden tests for each surface |
+| Extractor or alignment regressions return silently | Conclusions built on wrong context (the Gogs D1–D4 lesson) | Offline unmodified-upstream fixture as a required no-Docker CI gate; publish before/after counts; live lab harness optional |
+| Scope creep into frozen infrastructure | Delivery stalls on Neo4j, new labs, or sandbox rewrites | Freeze list enforced in review and PR checklist |
+| Evidence overclaiming | Static posture mistaken for verified closure | Separate `configured`/`effective`/`verified`; only `verified` closes or emits `SANDBOX_CONFIRMED`; `enforce_verdict_evidence` |
+| Growing hotspot complexity while adding N1–N3 features | Maintenance slows in CC≥50 functions | Repay on contact per [TECHDEBT.md](TECHDEBT.md) (e.g., dispatch-table split for `cli/mcp_server.py:_dispatch_tool`) |
 
 ---
 
-## 8. Explicit Non-Goals and Frozen List (this round)
+## 8. Non-Goals and Freeze List
 
-- ❄️ **Freeze the expansion of the lab form**: the KVM mode (`templates/juice-shop-node.yaml`, `dev/vm/`) is marked for read-only maintenance, **no new lab templates are added**, and no low-ROI coverage tests for `lab/builder.py` / `lab/target.py` are written;
-- ❄️ **Freeze the development of new Neo4j features**: keep the `GraphStore` interface compatible and the existing CI integration, add no more heavy Cypher logic for single-machine analysis, and default to `SecurityGraph`;
-- ❌ **Do not introduce new runtime third-party dependencies**: keep `models.py` and the core paths purely portable Python stdlib;
-- ❌ **Do not run a broad CC-reduction campaign**: apart from `aligner.align` and `collaboration.run`, the remaining high-CC functions are only registered in [docs/TECHDEBT.md](TECHDEBT.md) for on-demand refactoring;
-- ❌ **Defer the low-leverage features**: the deep cosmetic work on the Web workbench UI, the AWS/Alibaba Cloud/Defender online connectors, multi-tenancy and the approval flow. (The Go/Java AST extractors and the Web SSE live-update channel were originally listed here; both have since been delivered as **M8** and as part of the `#54` read-only dashboard work, and are no longer deferred.)
-- ❌ **Explicitly abandon the heavy platform infrastructure outside the core flow (ARTEX benchmark convergence)**: the cross-run persistent memory store / general Agent Memory DB, the OpenAPI contract, the process-level worker concurrency rewrite, the standalone ADR directory and the contributor extension handbook are all excluded from this round's Sprint, keeping the single-person iteration focused on the M2 refactor and the M3 static-runtime context alignment. (The Web SSE live-update channel was originally listed here; it has since been delivered as part of the `#54` read-only dashboard work and is no longer abandoned.)
+| Item | Scope | Status | Rationale |
+| --- | --- | --- | --- |
+| Heavyweight lab expansion | New KVM/container templates, `lab/builder.py`/`target.py` expansion | Frozen | Infrastructure orchestration must not displace core reasoning |
+| Graph database expansion | Extending heavyweight Neo4j Cypher queries for single-project analysis | Frozen | stdlib `SecurityGraph` covers single-project traversal; interface and CI baseline stay unchanged |
+| Non-core platform infrastructure | Cross-run memory store, Web SSE/OpenAPI/UI beautification, worker concurrency rewrite, standalone ADR, new runtime dependencies | Dropped | Keeps the zero-dependency deterministic core and the shortest product path |
+| Sandbox form expansion | Original SB-1..SB-6 (paper compose + full CRS rule set + Trivy in CI), new lab templates, separate probe contract | Converged-Superseded | Executed through L0/L1/L2/L3 of [SANDBOX_PLAN.md](SANDBOX_PLAN.md); the L2 `compose-lite` executor stays frozen |
 
----
-
-## 9. Post-M10 Defensive Evolution Roadmap (`M11–M14`, `v0.6.0` ~ `v0.8.0`)
-
-> **Positioning**: Strictly preserves Cyber Wallfacer's blue-team white-box defense and **Non-Exploitative Verification** posture — no active exploit payloads or automated offensive execution. Upgrades two mainlines: (1) **Agent orchestration & dual-graph data exchange** (`ExplorationGraph` + `AuditIntent` + read-only defensive workers + `ModelPool`) and (2) **APT-grade reverse attack-chain deduction** (`PrimitiveType` applicability matrix + Crown-Jewel reverse traversal + Identity Pivot / local AND preconditions + cross-chain Choke Point convergence).
-> **Sequencing rationale**: Prioritizes zero-token deterministic engine fixes and global choke-point ranking first (`M11`), then dual-graph lineage and multi-model resilience (`M12`), before opening autonomous `AuditIntent` loops with a stall brake (`M13`) and advanced APT plane collectors/MCP/UI (`M14`).
-
-### 9.1 Non-Negotiable Guardrails for `M11–M14`
-
-1. **0-Token deterministic fast path must never degrade**: source sync, cross-layer alignment, deterministic P1–P3 pruning, `cve_verifier.py` static pre-screening, and the `wallfacer-core-eval-v1` (20/20) regression suite must remain runnable with zero LLM calls.
-2. **Evidence binding & prompt-injection isolation**: every conclusion keeps `evidence_refs` / line-range verification and `enforce_verdict_evidence`; external scanner output and code comments undergo schema normalization and Prompt-Injection Framing before entering the Planner.
-3. **Lightweight stdlib kernel & frozen boundaries**: continue evolving `src/wallfacer/agentcore/` with zero new runtime third-party Python dependencies; **Neo4j remains frozen** (persist `ExplorationGraph` and `audit_anchors` purely via stdlib under `runs/<run_id>/`).
-
-### 9.2 Phase Overview
-
-| Milestone | Target Version | Theme | Primary Pain Point Addressed | Key Deliverables |
-| --- | --- | --- | --- | --- |
-| **M11** | `v0.6.0` | Deterministic APT Deduction Core & Choke-Point Convergence | Blind P1 EDR pruning on app-layer flaws (`IDOR`/`AUTH_BYPASS`), single `CODE_SINK` anchor limit, low-leverage per-chain fixes | `PrimitiveType` Gate Applicability Matrix, orthogonal `detection_coverage`, `deduce_from_crown_jewels()` + `Assume Breach`, greedy cross-chain Choke Point ranking, 0-Token eval cases |
-| **M12** | `v0.6.5` | Dual-Graph Lineage, Verifiable Receipts & `ModelPool` | Stages drop intermediate hints; budget exhaustion looks like completion; `chains.json` drops `raw_ref`; single-model 429/500 stalls runs | Stdlib `ExplorationGraph` (`exploration.jsonl` + `TRACE_REF`) + `audit_anchors`, fingerprint-keyed `--resume-run`, `agent_engine.py` budget passthrough, `TerminationReason`, `HttpReceipt` + verbatim quote check, `ModelPool` cooldown & role routing |
-| **M13** | `v0.7.0` | Intent-Driven Loop, Read-Only Workers, Skill Contracts & Brake | Rigid waterfall; lack of reusable SCA/SAST/IaC workers & deep CVE playbooks; unverified skill-to-model drift; single-probe limit | `AuditIntent` / `WorkerReceipt` + leases & 0-intent completion, Trivy & Semgrep workers (argv allowlist + nonce framing; no offensive binaries), internal `playbooks/` + `test_skill_contract.py`, bounded `select_many` non-destructive probes, Coverage Delta stall brake |
-| **M14** | `v0.8.0` | Advanced APT Planes, MCP Exposure & Lightweight Views | Unscoped P2 host/egress gating on app-layer flaws, missing identity-pivot / multi-precondition chains, thin CI/K8s/IAM snapshot coverage, limited workbench visibility | Orthogonal P2 applicability (`HOST`/`CLOUD`) + Identity Pivot + local Gate/Edge `requires_all` preconditions, ControlPlane/CI & K8s RBAC/NetworkPolicy/IAM snapshot fixtures, MCP exposure (`Assume Breach` / Choke Points / resume), lightweight SVG/Mermaid workbench panels |
+Additional standing boundaries: read-only collectors, no offensive binaries in defensive workers, Phase 0 keeps the Semgrep OSS rule set, and only `compose`/`lab` sandbox tiers can emit `SANDBOX_CONFIRMED`.
 
 ---
 
-## 10. Current Executable Queue (post-v0.8.1)
+## 9. Delivered Baseline
 
-1. **`S3-1` + `S3-2` (`✅ Done`)**: the `collaborate()` config-root discontinuity has been fixed and the pure-stdlib deterministic `VerificationContextCompiler` has landed (PR `#28`);
-2. **`S3-3` + `S3-4` (`✅ Done`)**: in `ThreatStrategistAgent` the redacted `VerificationContext` has been injected, and in `dispatch_verification_task` the deterministic Pre-flight constraint validation plus the `preflight_rejections` telemetry has landed;
-3. **`S3-5` (`✅ Done`)**: the controlled parameterized probe synthesis has landed in `LiveHttpSandbox` (including the non-destructive canary, the safe Method and the synthesis budget circuit-breaker guardrails), and the HTTP-level read-only contract unit tests for `collectors/live/{safeline,wazuh}.py` have been added (`feat/m3a-live-probe-synthesis`);
-4. **`S3-6` (`✅ Done`)**: the `≥2` model comparison acceptance has been wired in and the **M3-A** exit is met (dual real LLMs `glm-5.3-flash` / `deepseek-v4.1-flash`, 0.0000 FPR, ~3.8k–5.6k tokens/turn);
-5. **M3-B (`✅ Done (L2 Frozen)`)**: the `S0`–`S5` convergence of [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) is delivered; the L2 `compose-lite` executor stays frozen in favour of the local L3 live-fire lab + L1 Twin combination;
-6. **M4 (`✅ Done`)**: `wallfacer gaps --json`, `wallfacer discover --dry-run`, the zero-dependency `wallfacer mcp` server, and `skills/wallfacer/SKILL.md` are all in place;
-7. **M5 + M6 (`✅ Done`)**: the real upstream SearXNG closure and the runtime EDR evidence attribution are archived in [docs/SEARXNG_LAB_REPORT.md](SEARXNG_LAB_REPORT.md);
-8. **M7 + M8 (`✅ Done`, `v0.5.0`)**: the MCP remediation brief with the benign-control closure guard and the Go / Java Spring static extractors have landed;
-9. **M9 (`✅ Done`, `v0.6.0`)**: the real cloud blue-team pilot (`usememos/memos v0.18.2` + public HTTPS OWASP CRS + remote Wazuh + declarative login-state closure) is archived in [docs/MEMOS_CLOUD_PILOT_REPORT.md](MEMOS_CLOUD_PILOT_REPORT.md) (PRs `#63`–`#66`);
-10. **M10 (`✅ Done`, shipped in `v0.7.0`)**: guided MCP onboarding, the IDOR/BOLA and auth-bypass audit, CVE reachability and dynamic CVE runtime verification are merged (PRs `#68`–`#71`);
-11. **M11 (`✅ Done`, shipped in `v0.7.0`)**: deterministic APT deduction core (`PrimitiveType` Gate Applicability Matrix, orthogonal `detection_coverage`, `deduce_from_crown_jewels()` / `Assume Breach`), cross-chain greedy Choke Point convergence, and 0-Token regression cases (`benchmarks/eval/apt_m11_cases.json`);
-12. **M12–M13 (`✅ Done`, shipped in `v0.7.0`) & M14 (`✅ Done`, shipped in `v0.8.0`)**: dual-graph `ExplorationGraph` (`exploration.jsonl`) + `TerminationReason` + `HttpReceipt` verbatim verification + `ModelPool` role routing / cooldown (`M12`), `AuditIntent` loop with leases + Trivy/Semgrep workers (nonce framing, no offensive binaries) + internal playbooks & `test_skill_contract.py` + bounded `select_many` probes + Coverage Delta brake (`M13`), and orthogonal P2 applicability (`HOST`/`CLOUD`) + Identity Pivot / local AND preconditions (`M14-1`) + K8s RBAC/NetworkPolicy/AWS IAM/CI-runner snapshot collectors & fixture (`M14-2`) + MCP exposure of Assume Breach / Choke Points / incremental resume (`M14-3`) + lightweight SVG/Mermaid workbench views (`M14-4`), plus on-demand decomposition of touched complexity hotspots per [docs/TECHDEBT.md](TECHDEBT.md);
-13. **M15 + M16-A & Gogs Lab (`✅ Done`, shipped in `v0.8.1` + D1–D4 fixes)**: agent-native interactive stateful sandbox verification & closure (`M15`, PRs `#109`/`#111`), runtime observation evidence grading & machine-verified code anchoring (`M16-A`, PR `#112`), blank-client wheel packaging + `wallfacer skill` CLI + local benign-control verification (PR `#114`), and real upstream Gogs `v0.14.4` five-layer lab (PR `#113`) with all four surfaced platform defects (D1–D4) resolved.
+M1–M16-A, the Sprint 1–4 planning era, and the Gogs D1–D4 fix records are preserved in [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md). The current product contracts live in [PRD.md](PRD.md) §6 and [ARCHITECTURE.md](ARCHITECTURE.md) §4–§6.
 
-> For the complete live status and the item-by-item dependency tracking, see [docs/TASKS.md](TASKS.md) at any time.
+---
+
+## 10. Starting Executable Queue (N1)
+
+The first executable slice is N1-1 through N1-6 in [TASKS.md](TASKS.md) §2. Recommended start order: N1-1 → N1-2 → N1-3 → N1-4 → N1-5 → N1-6 (with annotated offline fixture preparation for N1-5 able to begin in parallel once N1-1 lands, and final noise-reduction baseline frozen after N1-3).

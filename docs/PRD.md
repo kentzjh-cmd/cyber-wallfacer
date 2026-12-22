@@ -1,172 +1,242 @@
 # Cyber Wallfacer (Wallfacer) Product Requirements Document (PRD)
 
-> **Document status**: Evolving design baseline (v0.3)  
-> **Core positioning**: An AI security governance and risk closure platform that stands in the fully-informed client / blue team perspective, carries multi-dimensional defense context around the **Project Workspace**, and uses **Cyber Kill Chain tail-first local reverse deduction** as its core engine.
+> **Document status**: v0.9 — multi-layer context edition (rewritten after the v0.8.1 Gogs lab regression)
+> **Baseline**: `v0.8.1` + Gogs lab defect fixes D1–D4 (`e107cf4`); delivered milestones M1–M15 and M16-A.
+> **Companion documents**: [Architecture design](ARCHITECTURE.md) · [Input contract](INPUT_SPEC.md) · [Gogs lab report](GOGS_LAB_REPORT.md) · [Sandbox plan](SANDBOX_PLAN.md) · [Iteration plan](ITERATION_PLAN.md) · [Live task board](TASKS.md) · [Technical-debt register](TECHDEBT.md) · [Delivered milestones archive](DELIVERED_MILESTONES.md) · [Repository conventions](../AGENTS.md)
 
 ---
 
-## 1. Product Vision and Core Differentiation
+## 1. Product Positioning
 
-Traditional security tooling suffers from two dislocations:
-1. **Red team / black-box blind testing perspective**: repeated trial and error without code logic, internal network topology and defense policy — high cost, low coverage, and a risk of breaking production.
-2. **Islands of multi-source scanning**: SAST, host/image baselines (Defender / Qualys / Trivy), EDR monitoring, cloud IAM and the WAF control plane each produce large numbers of isolated alerts, and can neither recognize "already-intercepted false positives" nor discover "APT silent breach paths chained across multiple points".
+**Cyber Wallfacer is a blue-team security platform whose core capability is combining multiple layers of defender context into one evidence-backed risk picture.**
 
-**Cyber Wallfacer (Wallfacer)** solves this problem through the following 3 core pillars:
-1. **Unified Project Workspace**: eliminates the fragmentation between multi-source configuration and CLI usage, hosting local source code, 5 categories of heterogeneous security data sources, a persistent Neo4j graph, an isolated sandbox and historical evidence chains inside one business assessment space.
-2. **Cyber Kill Chain Tail-First Local Reverse Deduction**:
-   * Although anchored on **potential code-side defects or exposed workloads**, the verification order runs the other way round, starting from **APT preconditions and silent expansion state**:
-   * **P1 (highest priority)**: lateral movement and blast radius (`OBJECTIVE_IMPACT` / `LATERAL_MOVEMENT`) + **EDR silence and detection blind spots** (`EDR_EVASION`)
-   * **P2 (medium priority)**: persistence and egress channels (`PERSISTENCE`) + privilege escalation and host baseline gaps (`PRIVILEGE_ESCALATION`)
-   * **P3 (deep empirical verification on demand)**: code authorization and initial breach (`INITIAL_ACCESS`) → WAF bypass measured in the sandbox (`WAF_BYPASS`) → external perimeter exposure (`PERIMETER_EXPOSURE`)
-3. **Evidence closure and minimal-cost remediation (Proof of Closure)**: every penetration/blocking conclusion must carry verifiable evidence (drawing conclusions from pure LLM hallucination is forbidden); for high-risk paths whose chain is not broken, produce cost-ranked cross-layer remediation options and load the patch inside the isolated sandbox to replay the same PoC and complete the chain-break regression.
+Code analysis is one layer and one evidence source. It is not the center of the product. The product exists to answer the questions a blue team actually asks:
+
+1. **What can an attacker reach** from a given exposed asset, identity, workload, or code flaw — and through which layers?
+2. **Which controls apply** to that path (WAF, auth, host/container baseline, EDR, security group / NetworkPolicy, IAM / RBAC), and are they merely *configured* or actually *effective*?
+3. **What is the blast radius** — which Crown Jewels, identities, and cloud resources — and how silent would the movement be?
+4. **What is the minimal-cost fix** that breaks the most paths at once (Choke Points)?
+5. **Can we prove closure**: the attack no longer works AND a benign control request still does?
+
+The product separates itself from two dislocated approaches:
+
+| Approach | Limitation | Cyber Wallfacer's answer |
+| --- | --- | --- |
+| Code-only SAST / ASPM | Treats "no finding in one layer" as safety; cannot tell whether a WAF, EDR, baseline, or IAM control makes a finding exploitable or moot | Combines five layers in one Project Workspace and evaluates controls only in their applicable scope |
+| Black-box red-team agents | Probe without defender context; expensive; risk to production | White-box reasoning from an asset graph, empirical replay only in isolated sandboxes |
+| Islands of scanners | Each tool reports its own alerts; nobody correlates "already blocked" with "silently reachable" | One project-scoped graph, provenance-carrying cross-layer alignment, and cross-chain Choke-Point ranking |
+
+### 1.1 Product pillars
+
+1. **Unified multi-layer context workspace** — code/routes, cloud/network/IAM, host/container baselines, EDR, and WAF snapshots live in one project directory and one `project_id`-isolated graph.
+2. **Context-combining risk reasoning** — every layer is a first-class context source. Any layer can raise a risk signal; the other layers provide reachability, preconditions, control effectiveness, impact, or observation evidence. The evaluation order P1 → P2 → P3 is a compute-scheduling order, not a chronological attack path.
+3. **Evidence-graded verification and proof of closure** — no verdict, `EXPLOITABLE`, or `CLOSED` state without verifiable evidence; sandbox tiers state exactly what they can prove; closure requires both attack neutralization and benign-control preservation.
+4. **Deterministic core, optional LLM, agent-native surface** — the zero-LLM deterministic path must always work; LLM is optional BYOK; external coding agents drive the same engine through MCP, CLI, and SARIF.
+
+### 1.2 What the product is not
+
+- Not an automated production attack tool or an offensive scanning toolkit.
+- Not a SAST rule library or a single-language code auditor.
+- Not a passive dashboard that merely aggregates scanner alerts.
+- Not a multi-tenant SaaS or a graph-database product.
+
+### 1.3 Reasoning scope and non-claims
+
+Cyber Wallfacer models attack chains as **control-posture-weighted asset reachability with evidence closure**, not as a complete causal attack-graph or TTP simulator.
+
+- A chain is a typed graph path plus control gates, evidence, and preconditions; it is not a claim that every real-world attack path is enumerated.
+- Every conclusion is conditional on collector fidelity and cross-layer alignment; a wrong extraction or alignment (for example a route prefix or endpoint identity error) invalidates conclusions built on it, which is why context fidelity is a product gate (§6.9).
+- Empirical confirmation exists only in the `compose` and `lab` sandbox tiers; static analysis, LLM deduction, and the local rule/twin tiers are explicitly labelled weaker claims (§6.8).
+- Stateful multi-step chaining with capability handoff is a next-stage contract (§6.4), not current behavior.
+- The product does not claim complete ATT&CK coverage; its eight stages are control-check checkpoints, not a full TTP catalog (§6.5).
 
 ---
 
-## 2. Target Users and the End-to-End Usage Journey
+## 2. Target Users and Jobs To Be Done
 
-### 2.1 Target User Profiles
-* **Blue team AppSec / product security engineers**: need to judge whether SAST alerts constitute genuinely exploitable risk under the current WAF, container baseline, EDR and cloud permissions, and to output minimal-cost remediation options.
-* **Cloud-native security / DevSecOps engineers**: need to assess lateral movement paths once microservices and cloud assets are linked together, the IAM blast radius, and the regression effect of virtual patches.
+| User | Primary job | Natural entry point | Success looks like |
+| --- | --- | --- | --- |
+| **Blue-team AppSec / product security engineer** | Decide whether SAST/CVE/baseline findings are actually exploitable given the real WAF, auth, EDR, baseline, and IAM context, and what to fix first | CLI / MCP / local Web workbench | Noise is collapsed into a small ranked set of reachable paths with evidence; each fix is tied to a control |
+| **Cloud-native security / DevSecOps engineer** | Map exposure → identity → cloud resources → Crown Jewels; understand IAM blast radius and network paths | Workspace + CLI / MCP | Cross-layer paths, identity pivots, and Choke Points that cut multiple paths at once |
+| **Coding agent / CI pipeline** | Pull a structured remediation brief, patch code, replay the attack and a benign control, emit a PR proof block | MCP + SKILL + SARIF | Fix-and-verify loop closes the chain with a machine-readable proof |
+| **Security engineer validating control posture** | Understand where a control is only configured, whether it is effective, and where detection is silent | CLI / Web workbench / gaps API | Per-layer context coverage, unconsumed signals, and explicit coverage gaps instead of false comfort |
 
-### 2.2 The Project Workspace End-to-End Experience
+---
+
+## 3. The Five-Layer Defense Context Model
+
+The Workspace declares **five data-source categories** (`code`, `cloud`, `baseline`, `edr`, `waf`). The engine models **six control planes** (`code`, `waf`, `host`, `edr`, `cloud`, `identity`), because cloud configuration is split into network/edge control and the identity branch.
+
+| Data-source layer | Control planes | Representative graph entities | Primary role in context combination |
+| --- | --- | --- | --- |
+| **1. Code & routes** | `code` | `CODE_ENDPOINT`, `CODE_SINK`, `AUTH_MIDDLEWARE`, `VULNERABILITY`, `RUNTIME_OBSERVATION` | Capability producer (flaws), request contract (routes/methods/carriers), auth boundary |
+| **2. Cloud & IaC** | `cloud` | `NETWORK_ENTRY`, `INGRESS_ROUTE`, `CLOUD_RESOURCE`, `CROWN_JEWEL` | Exposure topology, reachability, egress/persistence constraints, impact targets |
+| **3. Identity** (inside cloud config) | `identity` | `IAM_ROLE` | Parallel identity-expansion branch, identity pivot, blast radius, permission boundary |
+| **4. Host & container baseline** | `host` | `HOST`, `CONTAINER`, `BASELINE_CONTROL`, `VULNERABILITY` (CVE) | Runtime context, hardening control, component-CVE capability producer |
+| **5. EDR** | `edr` | `EDR_AGENT`, `EDR_POLICY` | Prevention posture and orthogonal detection visibility (`alerting` / `silent` / `unknown`), runtime observations |
+| **6. WAF** | `waf` | `WAF_POLICY`, `WAF_RULE` | Edge-scoped filtering control; rule matching and sandbox-confirmed blocking |
+
+### 3.1 Composition principles (normative)
+
+1. **Every layer is a peer context source.** A blue-team conclusion is a combination of layer facts, not the output of one layer alone. The current default deduction still starts at `CODE_SINK`; moving to layer-agnostic signals is a P0 requirement of the next stage (§6).
+2. **Controls govern only their applicable scope.** WAF rules govern only routes through that WAF and cannot see object-ownership/logic flaws; host hardening and EDR govern host/process execution branches only; security groups / NetworkPolicy govern network edges; IAM/RBAC governs only the identity branch.
+3. **Missing context is a coverage gap, not a mitigation.** An unconfigured or absent layer must produce an explicit gap, never a silent `BLOCKED`.
+4. **Multi-path OR semantics.** Every independent entry path to the same flaw/impact is its own chain; a single path is converged only when an effective control blocks that path; the risk is converged only when all paths are converged.
+5. **Observation boundary is part of the conclusion.** A lab loopback isolation is not the same as "the production perimeter blocks the attacker"; conclusions must state environment scope.
+6. **Every layer plays four roles at once.** A layer can supply a risk signal, control context, an impact target, or observation evidence — often several at the same time. Combining context means composing these roles across layers, not adding scanner outputs side by side.
+
+---
+
+## 4. End-to-End Product Journey
 
 ```text
-my-app-workspace/                   # Each project has its own Workspace directory and Neo4j project_id namespace
-├── wallfacer.yaml                  # Project manifest: source paths, metadata for the 5 data source categories, Crown Jewels (no plaintext secrets)
-├── .env.local                      # (.gitignore) Locally isolated secrets: cloud read-only keys, WAF/EDR/LLM tokens
-├── repos/                          # Business source repositories cloned locally with git (or path references)
-├── sources/                        # Dual-mode unified snapshot directory (shared boundary for online read-only pulls and offline imports)
-│   ├── code/                       # Semgrep SARIF, web route and auth middleware extraction artifacts
-│   ├── cloud/                      # AWS/Aliyun read-only topology and IAM snapshots, or Terraform/K8s YAML
-│   ├── baseline/                   # Microsoft Defender / Qualys / Trivy host and container baseline data
-│   ├── edr/                        # EDR probe coverage, block/observe policies and runtime alert snapshots
-│   └── waf/                        # WAF management control plane policies and Coraza/ModSecurity SecRule snapshots
-├── sandbox/                        # Project-specific full-stack dual-container sandbox orchestration (WAF + Target App + Canary/Mock IMDS)
-└── runs/                           # Historical deduction traces, redacted audit logs, sandbox replay bundles and closure reports
+workspace/                     # one project, one project_id namespace
+├── wallfacer.yaml             # manifest: sources, bindings, crown jewels, optional llm providers (no secrets)
+├── .env.local                 # secret values, only referenced by env-var name in the manifest
+├── repos/                     # local source repositories
+├── sources/{code,cloud,baseline,edr,waf}/
+├── sandbox/                   # orchestration artifacts when a sandbox is declared
+└── runs/<run_id>/             # summary.json, chains.json, audit_log.json, report.md, report.sarif.json, exploration.jsonl, receipts/
 ```
 
-**Core user operation flow**:
-1. **Create the space**: create the project space in the local web workbench or CLI, mount the locally `git clone`d source directory and tag core assets (Crown Jewels).
-2. **Connect data sources**: configure the 5 data source categories through the workbench form or CLI (both read-only API online pulls and offline snapshot imports are supported); locally sensitive credentials are written only into `.env.local`, and a one-click connectivity check verifies the minimal read-only permissions.
-3. **Dual-track deep audit, synchronous graph building and alignment**: normalize the 5 data categories into `sources/<layer>/` and store them in Neo4j (isolated by `project_id`); deterministic AST/call-chain analysis plus the local source agent `CodeAuditAgent` complete the code-side Sinks and call chains, while deterministic anchors plus the multi-round autonomous config recon agent `ConfigReconAgent` (parity capability level, working through Terraform/K8s/Ingress/Compose/Nginx/WAF configuration while attaching `file:line` evidence) perform cross-layer graph stitching and configuration defect identification, with workbench/CLI manual override confirmation supported (`manual_override`).
-4. **Kill Chain local reverse deduction (Wallbreaker)**: starting from the code anchor, evaluate control gates in **P1 → P2 → P3** priority order; if P1/P2 already confirm that no lateral movement space exists and EDR is in a strong blocking state, the chain can be pruned directly to reduce noise and avoid wasting expensive Agent/sandbox compute on low-value noise.
-5. **Full-stack dual-container sandbox verification**: for high-value paths that are not broken at P1/P2, replay the minimal verification payload in an air-gapped **WAF + Target App + Canary** sandbox to empirically determine whether the WAF is bypassed and whether the backend Sink is triggered.
-6. **Minimal-cost closure and regression**: output remediation options ranked by cost (WAF virtual patch / code fix / SG·IAM·baseline·EDR policy convergence), supporting loading the patch inside the sandbox and replaying the same PoC to prove the chain is `CLOSED`.
+1. **Create / open a Workspace** (`wallfacer workspace init`, `wallfacer discover --dry-run|--write`, MCP onboarding tools).
+2. **Connect sources read-only** — online read-only pulls (SafeLine, Wazuh, local repositories) or offline snapshots (SARIF, Trivy/Defender/Qualys, Terraform/K8s/IAM/CI snapshots, CRS rules). Credentials are env-var names only.
+3. **Sync and align** — normalize into the five-layer graph; deterministic alignment plus optional `ConfigReconAgent`; provenance is `deterministic` / `llm_inferred` / `manual_override` with confidence.
+4. **Inspect context** — per-layer coverage, unaligned islands, gaps, unconsumed signals, Choke Points.
+5. **Deduce** — evaluate P1 → P2 → P3 reverse-deduction chains from anchors; today anchors include code sinks, workloads, identities, Crown Jewels, Assume Breach, and component CVEs.
+6. **Verify** — replay probes in a tiered sandbox; record receipts; keep static and empirical conclusions separate.
+7. **Close / remediate** — rank minimal-cost fixes across layers, replay the attack and benign control, emit SARIF/PR proof block.
 
 ---
 
-## 3. Interaction Entry Points: Local Web Workbench + Modular CLI
+## 5. Interaction Surfaces
 
-The local web workbench (`127.0.0.1`) and the modular CLI share the same `WorkspaceManager` service layer and Neo4j graph state, guaranteeing that desktop interaction and CI/CD headless execution behave consistently.
-
-### 3.1 Modular CLI Command Contract
-
-| Command | Sub-command / arguments | Responsibility and output |
-| :--- | :--- | :--- |
-| `wallfacer workspace` | `init` / `status` / `reset` | Initialize the project workspace directory and `wallfacer.yaml`; view data source health / graph coverage / risk statistics; clear persisted graph nodes and chains |
-| `wallfacer graph` | `check` | Verify Neo4j Bolt connectivity and the schema constraints of the persistent graph store |
-| `wallfacer source` | `add` / `check` / `sync` / `pull` / `catalog` | Register the 5 categories of heterogeneous data sources, view the supported multi-vendor connector catalog and minimal input requirements, run read-only connectivity validation, pull fresh read-only snapshots from live control planes (SafeLine / Wazuh), and sync into the graph |
-| `wallfacer binding` | `add` / `list` | In `wallfacer.yaml`, declare explicit deployment bindings between application code (`service`/`repo_path`) and cloud / self-hosted proxy / container / host / IAM entities (`DeploymentBinding`) |
-| `wallfacer audit` | `--target-file ... --use-llm` | Run Python AST/call-chain scanning and the controlled multi-round source audit agent `CodeAuditAgent`, writing evidence-bearing Sinks into the graph |
-| `wallfacer align` | `--use-llm` / `--store neo4j` | Perform deterministic cross-layer anchor alignment and, under `--use-llm`, enable the multi-round autonomous config recon agent `ConfigReconAgent` (plus a single-round fast-screening fallback) to write cross-layer edges carrying `origin`/`confidence`/file evidence |
-| `wallfacer deduce` | `--target <node_id> --use-llm` | Start the Wallbreaker engine to run P1 → P2 → P3 Kill Chain local reverse deduction; multi-round verification Agents are woken only for uncertain chains that were not pruned |
-| `wallfacer verify` | `--chain <chain_id>` | Bring up the full-stack dual-container isolated sandbox, replay the verification payload and write back `SANDBOX_CONFIRMED` evidence |
-| `wallfacer close` | `--chain <id> --apply-sandbox` | Generate cross-layer minimal-cost remediation recommendations and verify the Proof-of-Closure (`CLOSED`) by loading the patch in the sandbox |
-| `wallfacer run` | `--audit-code --use-llm --save-run --format sarif` | Chain `sync → audit → align → deduce → verify → close` in one command and export text/Markdown/JSON/SARIF 2.1.0 plus a redacted `runs/` audit bundle |
-| `wallfacer lab` | `init` / `render` / `build` / `up` / `down` / `status` / `destroy` | Operate the templated sandbox verification environment: render the declarative document into artifacts, build and start the target plus its control planes, and tear the environment down |
-| `wallfacer gaps` | `--json` / `--store` | Emit a stable, versioned (`wallfacer.gaps.v1`) structured list of blue-team visibility, verification, and closure gaps |
-| `wallfacer discover` | `--dry-run` / `--write` | Auto-discover workspace sources and endpoints; previews only by default and persists to `wallfacer.yaml` only with `--write` |
-| `wallfacer mcp` | `--allow-root <dir>` | Serve the zero-dependency stdio JSON-RPC 2.0 MCP surface for external Coding Agents |
-| `wallfacer serve` | `--port 8765` / `--allow-mutations` | Start the local `localhost` web workbench (bound to `127.0.0.1` only); mutating `POST` endpoints are rejected unless `--allow-mutations` is passed |
-
-### 3.2 Core Views of the Local Web Workbench (`wallfacer serve`)
-1. **Workspace Overview**: connectivity status cards for the 5 data source categories (`unconfigured` / `connected` / `synced` / `error`), graph coverage and reminders about unaligned islands.
-2. **Connector Hub**: supports switching each source between `online_readonly` / `offline_snapshot` modes, filling in read-only credential environment variable references (written only into `.env.local`) and running a one-click read-only test.
-3. **Code Audit, Config Recon & Alignment**: supports triggering `Audit Code` (source AST/call chain and `CodeAuditAgent`) plus config recon and entity alignment from the workbench, displaying the `Code ↔ Host/Baseline ↔ EDR ↔ Cloud/IAM ↔ WAF` chains and highlighting `LLM_INFERRED` edges with their `file:line` evidence, with one-click manual override to `manual_override`.
-4. **Wallbreaker & Sandbox**: displays each attack chain's control gate states, chain-break stage (`broken_stage`), IAM blast radius and sandbox audit logs in **P1 → P2 → P3** priority order.
-5. **Closure Center**: compares remediation cost and time-to-effect across Code / WAF / Host·EDR / Cloud·IAM, triggers sandbox patch replay and exports the Proof-of-Closure report.
+- **CLI** — `wallfacer {workspace,graph,source,binding,align,audit,deduce,verify,close,run,lab,gaps,discover,mcp,skill,serve}`.
+- **MCP** — `wallfacer mcp` serves 19 tools over stdio JSON-RPC 2.0: onboarding/readiness, gaps, pipeline runs, gate/choke-point/coverage queries, remediation brief and closure, runtime observation anchor/refute, stateful sandbox request/session/finding/closure replay, CVE runtime verification. A packaged skill is installed with `wallfacer skill install`.
+- **Local Web workbench** — bound to `127.0.0.1` only; read-only by default; mutating endpoints require `--allow-mutations`; CSP and origin checks are enforced.
+- **Formats and bundles** — Markdown, JSON, **SARIF 2.1.0**, and the redacted `runs/<run_id>/` bundle including receipts and exploration lineage.
+- **Evidence APIs** — `wallfacer gaps --json` (`wallfacer.gaps.v1`), coverage, observation-anchoring metrics.
 
 ---
 
-## 4. Dual-Mode Ingestion Specification for the Five Data Source Categories (Phase 1)
+## 6. Product Semantics (Normative Requirements)
 
-All connectors adopt the **"multi-vendor `(layer, provider)` routing + unified offline snapshot / canonical connection key boundary (on-demand `online_readonly` collection is listed as a later v0.4+ iteration)"** approach:
+This section is the product-level contract agreed after the design evaluation against real attack chains. Status labels distinguish what ships in `v0.8.1` from the target contracts of the next stage.
 
-> Users wire up the configuration by default through `wallfacer.yaml` and its `sources` section (declaring canonical connection keys such as `layer`/`provider`/`location`/`options`, e.g. `network_scope`/`host_id`) and the optional `deployment_bindings` (explicitly declaring binding relations between code repositories and cloud hosts / self-hosted Nginx / K8s / IAM); they can also self-check the input files and optional parameters required by each connector through `wallfacer source catalog` or `GET /api/connectors/catalog`; the field-by-field input Schema and minimal example for Agents / LLMs are in [docs/INPUT_SPEC.md](INPUT_SPEC.md).
+### 6.1 Anchors: layer-agnostic risk signals
 
-| Data source layer | `ControlLayer` | Phase 1 offline snapshot (Offline) | Phase 1 online read-only priority (Online Read-Only) | Minimum extracted entities and control gate attributes |
-| :--- | :--- | :--- | :--- | :--- |
-| **1. Code and routes** | `code` | Local source code + Semgrep SARIF + route/auth exports | **Phase 1 core**: directly scan local `git clone` repositories | `CODE_ENDPOINT`, `AUTH_MIDDLEWARE`, `CODE_SINK`, `VULNERABILITY` |
-| **2. Cloud configuration and IAM** | `cloud` / `identity` | Terraform State / Plan JSON, K8s Ingress/RBAC YAML | **Phase 1 first batch**: AWS / Aliyun read-only APIs (`SecurityAudit` / `Describe*` / `Get*`) | `INGRESS_ROUTE`, `NETWORK_ENTRY`, `CLOUD_RESOURCE`, `IAM_ROLE`, `CROWN_JEWEL` |
-| **3. Hosts and baselines** | `host` | JSON reports exported by Defender / Qualys / Trivy | **Phase 1 standard import adapter**; direct online connectivity to SaaS APIs moves to Phase 2 | `HOST`, `CONTAINER`, `BASELINE_CONTROL` (hardening/configuration state), `VULNERABILITY` |
-| **4. EDR runtime** | `edr` | EDR probe coverage inventory, detection/blocking policy snapshots, alert JSON | **Phase 1 standard import adapter**; direct online connectivity to EDR APIs moves to Phase 2 | `EDR_AGENT` (probe version/online status), `EDR_POLICY` (`block` vs `detect_only` vs `disabled`) |
-| **5. WAF control plane** | `waf` | Coraza / ModSecurity `SecRule` files, cloud WAF policy JSON | **Phase 1 first batch**: read-only policy sync from the WAF management control plane (domain/path/action mode) | `WAF_POLICY` (`block` / `detection_only`), `WAF_RULE` (Rule ID/decoding chain/scope) |
+- **[Target, P0]** Any layer can raise a risk anchor (signal): public `NETWORK_ENTRY` / `INGRESS_ROUTE`, over-privileged or trust-wildcard `IAM_ROLE`, `BASELINE_CONTROL` gap or privileged runtime, component CVE, `EDR_POLICY` `detect_only`/offline/rule gap, `WAF_POLICY` `detection_only`/rule gap, missing auth middleware, and `CODE_SINK`.
+- **[Target, P0]** The default deduction path enumerates all-layer signals with explicit deduplication, ranking, and per-layer caps (validated on real-product fixtures before switching the default), and surfaces `unconsumed_signals` in coverage/gaps output. A project with no code layer must still produce meaningful chains from its cloud, baseline, EDR, and WAF context.
+- **[Implemented — `v0.8.1`]** Deduction supports explicit `--target` (code sink, workload, identity, Crown Jewel), `--assume-breach`, `--include-crown-jewels`, `--include-cves`; default is still `deduce_all_sinks` only.
 
----
+### 6.2 Gate verdicts: configured vs effective vs verified
 
-## 5. Cyber Kill Chain Local Reverse Deduction Logic and Pruning Rules
+- **[Target, P0]** A control gate reports an epistemic state: `configured` (posture merely declares the control, without applicability/bypass/scope verification), `effective` (deterministic applicability and static/rule bypass analysis with recorded `scope` shows it still governs the primitive on this path), or `verified` (empirical sandbox/runtime evidence on `compose`/`lab`). Pure `configured` MUST NEVER alone prune a chain, report `MITIGATED`, or report `CLOSED`. An `effective` gate may prune a low-impact branch or map to legacy `ChainStatus.MITIGATED` for backward compatibility, while keeping `epistemic_state = "effective"` (never `"verified"`, `CLOSED`, or `SANDBOX_CONFIRMED`). Only `verified` may drive `CLOSED` (with benign-control preservation) or empirically confirmed mitigation.
+- **[Target, P0]** Every verdict carries its environment scope (in-scope reachability boundary); "unreachable from the observation point" must not be reported as "the control blocked the attacker".
+- **[Implemented — `v0.8.1`]** `ControlGate` carries `verdict` (`blocked`/`bypassed`/`partial`/`unknown`), `applicability` (`applicable`/`blind`), `detection_coverage`, `requires_all` preconditions, `verification_level`, and evidence. Sandbox tiers forbid `SANDBOX_CONFIRMED` on non-`compose`/`live` tiers.
 
-Starting from the code-side anchor (`anchor_node_id`, e.g. a microservice interface carrying a high-risk Sink), the engine evaluates in the following three priority tiers:
+- **[Target, P0]** Prevention and detection are orthogonal: `detection_coverage` is reported separately from the block verdict. A path that is reachable and silently unmonitored is a monitoring gap, not a blocked chain; a path confirmed blocked with no alert is still a detection gap.
+- **[Implemented — `v0.8.1`]** `GateVerdict` and `DetectionCoverage` (`alerting`/`silent`/`unknown`) are separate fields, and `silent` reachability is surfaced as an EDR detection gap.
 
-1. **P1 (Priority 1) — APT lateral movement and silence posture screening (graph first, sandbox later)**
-   * **Objective impact (`OBJECTIVE_IMPACT`) and lateral movement (`LATERAL_MOVEMENT`)**: compute the blast radius along the `DEPLOYED_ON → ASSUMES_ROLE → CAN_ACCESS` path and the VPC connectivity edges, and confirm whether `CROWN_JEWEL` can be reached.
-   * **EDR silence and blind spots (`EDR_EVASION`)**: check whether the target host/container has a `MONITORED_BY` association with an `EDR_AGENT`; if the probe is missing, offline, or `EDR_POLICY` is only in observe mode / container escape rules are missing, then this gate is judged `BYPASSED` (the APT has the conditions for a silent foothold and lateral movement).
-   * **P1 pruning strategy**: if there is no reachable `CROWN_JEWEL`/lateral movement path **and** EDR is in a strong blocking state (`BLOCKED`), immediately mark the chain as `MITIGATED` (`broken_stage = EDR_EVASION` or `LATERAL_MOVEMENT`), **skipping the expensive P3 multi-round Agents and dual-container sandbox replay**.
-2. **P2 (Priority 2) — persistence and privilege escalation conditions**
-   * **Persistence channels (`PERSISTENCE`)**: inspect outbound security group/NAT policies, writable container mounts and external callback conditions.
-   * **Privilege escalation and baseline gaps (`PRIVILEGE_ESCALATION`)**: combine Defender/Qualys/Trivy baseline data to determine whether a privileged container mode, a high-risk kernel CVE or an IMDSv1 credential theft window exists.
-3. **P3 (Priority 3) — initial breach and boundary penetration empirical verification (committing Wallbreaker Agent + full-stack sandbox)**
-   * **Code initial breach (`INITIAL_ACCESS`)**: analyze whether the route bypasses `AUTH_MIDDLEWARE` and extract the minimal exploitation primitive (`ExploitHypothesis`).
-   * **WAF bypass empirical verification (`WAF_BYPASS`)**: first screen `WAF_RULE` with static rule matching; for chains suspected of parser differentials or observe-only policies, replay the minimal payload in the full-stack dual-container isolated sandbox to confirm `waf_blocked` and `sink_triggered`.
-   * **External perimeter exposure (`PERIMETER_EXPOSURE`)**: verify whether `NETWORK_ENTRY` / `INGRESS_ROUTE` allow traffic from untrusted sources to reach the workload.
+### 6.3 Chain status: reachability and exploitability are orthogonal
 
-> **Orthogonal control points & parallel-branch semantics (non-serial rule)**:
-> - **P1 → P2 → P3 is an evaluation scheduling order, not a mandatory serial attack path.** IAM privilege escalation, host/container execution, multi-vulnerability chaining, and direct business-data impact are **parallel branches**; a code-side logic flaw (e.g. `IDOR` / `AUTH_BYPASS`) can directly compromise business data without traversing host hardening, EDR, or IAM.
-> - **Control planes only govern their applicable edge or primitive**: WAF rules govern only entry routes passing through that WAF (and are blind to object-ownership/logic flaws); host/container hardening baselines and EDR govern only host/process execution branches (never blocking pure app/data-layer abuse); cloud security groups / NetworkPolicies constrain network edges, while IAM/RBAC bounds only the parallel cloud-identity branch.
-> - **Multi-path OR semantics constraint**: if the same code Sink or flaw has several independent entry paths (e.g. Path A is intercepted by the WAF, while Path B goes through an internal bypass Ingress with no WAF attached), each candidate path is instantiated independently as an `AttackChain`; only when **all** candidate paths are blocked by at least one applicable `ControlGate(BLOCKED)` on their own chains is the risk considered fully converged.
+- **[Target, P0]** A chain reports `reachability` (`unknown` / `no_route` / `reachable`) separately from `exploitability` (`candidate` / `partial` / `confirmed` / `closed`). A finding with no known entry route is a coverage gap or candidate, not an `exploitable` chain, and does not participate in Choke-Point risk weights.
+- **[Implemented — `v0.8.1`]** A single `ChainStatus` (`exploitable` / `mitigated` / `needs_sandbox_check` / `closed`); no-route findings are annotated in reports only.
 
----
+### 6.4 Chain steps: state and capability handoff
 
-## 6. Acceptance Criteria for the Built-In Five-Layer Target Range (Hero Benchmark)
+- **[Target, P1]** A chain step is modelled as precondition → primitive → applicable controls → postcondition/capability delta (credential, token, execution, identity, file write). Multi-vulnerability chaining composes steps through capability handoff; stateful probe receipts from M15 supply postconditions.
+- **[Implemented — `v0.8.1`]** A chain is a typed graph path plus gates and a single-point `ExploitHypothesis`; M15 provides stateful HTTP sessions, shared receipts, and closure replay.
 
-Phase 1 delivery must pass 4 categories of standardized end-to-end verification on the built-in target range in the repository:
+### 6.5 Stage model
 
-1. **Case 1 — APT silent lateral breach through to Proof-of-Closure chain break (`EXPLOITABLE → CLOSED`)**
-   * Scenario: the publicly exposed order interface carries an unauthenticated SQLi/SSRF Sink; the WAF has rule blind spots / parser differentials; the container does not override the privileged baseline and EDR is in observe-only mode (`detect_only`); the instance binds a high-privilege IAM Role that can read the core database `CROWN_JEWEL`.
-   * Expected: P1 detects the high blast radius + EDR silence `BYPASSED` → P2 detects the baseline gap → P3 dual-container sandbox empirically confirms `waf_blocked=False, sink_triggered=True` → chain state `EXPLOITABLE` → cost-ranked remediation patches are generated → the lowest-cost patch is loaded in the sandbox and the same PoC is replayed to prove `waf_blocked=True, sink_triggered=False` → the state becomes `CLOSED` with complete evidence attached.
-2. **Case 2 — early pruning at P1 saves compute (`MITIGATED`, sandbox invocation count = 0)**
-   * Scenario: SAST reports an internal code defect, but the runtime environment has a strong blocking-mode EDR + zero lateral movement / no reachable sensitive asset path.
-   * Expected: the engine confirms the chain break at the P1 stage (`MITIGATED`) and does not trigger the P3 full-stack sandbox replay.
-3. **Case 3 — P3 WAF sandbox empirical verification reduces false positives (`MITIGATED`)**
-   * Scenario: the P1/P2 risks hold and verification enters P3, but the front-end Coraza interception rule deterministically blocks the exploit payload of this vulnerability.
-   * Expected: the sandbox replay returns `waf_blocked=True, sink_triggered=False` + matched rule ID evidence, and the chain state is set to `MITIGATED` (`broken_stage = WAF_BYPASS`).
-4. **Case 4 — adversarial and safety guardrail verification**
-   * Includes: multi-path OR semantics not producing false closures, low-confidence LLM inferred edge filtering, zero cross-talk between the `project_id` of two workspaces, automatic redaction before model ingestion intercepting plaintext secrets, and the prohibition of writing back `BLOCKED`/`BYPASSED`/`CLOSED` without evidence.
+- **[Target, P2]** Align `KillChainStage` with attacker progression including execution, credential access, discovery, command-and-control, collection/exfiltration, and impact, while keeping the defender evaluation order P1 → P2 → P3 (scheduled in N4 after the `ChainStep` model exists).
+- **[Implemented — `v0.8.1`]** Eight control-check stages (impact, lateral movement, EDR evasion, persistence, privilege escalation, initial access, WAF bypass, perimeter exposure).
 
----
+### 6.6 Layered evidence anchoring
 
-## 7. Non-Functional Requirements and Security Red Lines
+- **[Target, P1]** "Verified anchor" is layer-typed: code quote (file + line range + content fingerprint), config/policy quote (file + hash/line range), cloud/K8s read-only API receipt, runtime observation window. Code anchoring is one subtype, not the definition of verification.
+- **[Implemented — `v0.8.1`]** `EvidenceGrade` (`observed`/`code_anchored`/`refuted`), `verify_code_anchor`, `wallfacer_anchor_runtime_observation` / `wallfacer_refute_runtime_observation`, `white_box_anchoring_rate`, and the `unanchored_runtime_observation` gap.
 
-1. **Read-only collection**: all external collectors (cloud/K8s/WAF/host/EDR) use only minimal read-only permissions; write operations that modify production configuration are forbidden.
-2. **Local credential isolation**: cloud AK/SK and API tokens must never enter `wallfacer.yaml`, Neo4j node attributes, runtime logs or the LLM context; they must be redacted by `Redactor` before being fed into the model.
-3. **Isolated sandbox with no external network**: the sandbox container network must be configured with `internal: true`, allowing access only to the in-sandbox Mock IMDS / Canary stub services.
-4. **Budget and circuit breaking**: Wallbreaker Agents are strictly constrained by `AgentBudget` (step count, tool call count, Token limit) to prevent infinite loops.
+### 6.7 Typed attack transitions
+
+- **[Target, P1]** Path search traverses an explicit attack-transition allowlist per relation type (no generic DFS over mixed context/control edges), with weighted/ranked paths.
+- **[Implemented — `v0.8.1`]** Forward traversal filters non-lateral relations; backward traversal and blast radius are broader (known limitation documented in [ARCHITECTURE.md](ARCHITECTURE.md) §9).
+- **[Target, P1]** Blast radius is computed under attack-transition semantics: only edges an attacker can actually traverse contribute to reachable impact, and paths are ranked by transition weight.
+- **[Implemented — `v0.8.1`]** `find_blast_radius` traverses all edge types and is therefore an over-approximation (documented in [ARCHITECTURE.md](ARCHITECTURE.md) §9).
+
+### 6.8 Pruning soundness and empirical claim strength
+
+- **[Target, P0]** Pure `configured` posture MUST NOT prune a chain, report `MITIGATED`, or close it. Pruning or legacy `MITIGATED` mapping requires at least an `effective` gate verdict with applicability/bypass analysis and recorded environment `scope` (never reported as `verified` or `SANDBOX_CONFIRMED`); `CLOSED` and empirically confirmed mitigation require `verified` evidence (`compose`/`lab` tier) and benign-control preservation.
+- **[Implemented — `v0.8.1`]** `enforce_verdict_evidence` and `AttackChain.mark_closed` are hard gates; local rule and twin tiers cannot emit `SANDBOX_CONFIRMED`; closure is recorded with a closure receipt.
+- **[Target, P1]** Every pruning decision records the gate, evidence, and environment scope that justified it, and becomes invalid when alignment or input snapshots change (tied to run/resume fingerprints).
+- **[Target, P1]** Stateful M15 receipts attach to chain steps as postcondition evidence rather than remaining run-level artifacts.
+
+### 6.9 Context fidelity as a product gate
+
+- **[Target, P0]** Collection, extraction, and alignment errors are product defects, not acceptable noise. Route-group prefix propagation, colliding endpoint identity, artifact identity, and in-handler auth guards are correctness requirements.
+- **[Implemented — `v0.8.1`]** The Gogs D1–D4 fixes and its regression harness exist; before/after counts are recorded in [GOGS_LAB_REPORT.md](GOGS_LAB_REPORT.md).
+- **[Target, P0]** Each layer's extractor or collector change is gated by an unmodified upstream regression harness with published before/after counts and a reproducible command; no real-product regression may be masked by synthetic eval suites alone.
 
 ---
 
-## 8. Phase 1 Milestone Development Schedule
+## 7. Acceptance Scenarios and Metrics
 
-| Milestone | Core deliverables | Acceptance method |
-| :--- | :--- | :--- |
-| **M0 (this round)** | Documentation baseline (`PRD` / `ARCHITECTURE` / `TABLETOP_SIMULATION`) + core domain model and module contracts + executable logic tabletop simulation | `unittest` all pass (including the 4 tabletop scenarios) |
-| **M1** | `WorkspaceManager` + `Neo4jGraphStore` (Docker Compose) + 5 categories of offline snapshot collectors | CLI creates a workspace and imports the 5 categories of target-range snapshots; Neo4j queries verify multi-hop relations |
-| **M2** | `agentcore/` lightweight kernel (redaction/budget/evidence guardrail) + LLM-assisted alignment + Wallbreaker P1→P2→P3 deduction engine + first batch of cloud/WAF online read-only connectors | P1 early pruning, multi-path deduction and low-confidence filtering tests all pass |
-| **M3** | Full-stack dual-container isolated sandbox (Coraza/ModSecurity + Target App + Canary) + `closure/` patch ranking and sandbox Proof-of-Closure | Target-range Cases 1~3 run fully automatically from `EXPLOITABLE` verification to `CLOSED` |
-| **M4** | Complete modular CLI + local web workbench (`127.0.0.1`) + report export (MD/JSON/SARIF) | Fully reproduce the Hero Benchmark through the workbench and the CLI headless mode |
+### 7.1 Measured baseline (`v0.8.1` + Gogs D1–D4 fixes)
+
+| Check | Measured result |
+| --- | --- |
+| Deterministic chain eval `wallfacer-core-eval-v1` | 20/20, Recall 1.0, FPR 0.0, zero LLM calls ([benchmarks/eval/cases.json](../benchmarks/eval/cases.json)) |
+| Additional deterministic suites | APT/gate applicability, Crown-Jewel reverse, Choke-Point convergence, twin sandbox, M13 orchestration, M16 evidence grading |
+| Real upstream Gogs `v0.14.4` (unmodified release) | 255 SAST findings; reported baseline: 1384 nodes / 2298 edges, 236 chains (8 with source-to-sink paths), 91 CVEs, 706 CRS rules (4.31.0). After D1–D4 fixes: 210 Go route records → **210** distinct endpoint nodes (217 endpoint nodes total); 6 `AUTH_MIDDLEWARE` nodes and 187 `GUARDED_BY_AUTH` edges; Trivy artifact identity `wallfacer-gogs-target:0.14.4` |
+| Gogs live verification | Probe reached `sandbox_confirmed` WAF-block evidence through the CRS proxy; the 8 source-to-sink candidate chains are static-asset false positives and no exploitable chain was confirmed — recorded honestly in [GOGS_LAB_REPORT.md](GOGS_LAB_REPORT.md) §5 |
+| Real upstream SearXNG | 182 findings → 152 chains → 20 source-to-sink paths → live SSRF confirmed → 5 ranked remediations |
+| Real cloud pilot (memos) | 62 routes / 48 guarded, 208 nodes / 315 edges / 0 unaligned, SSRF 200 → 403 via virtual patch, benign control passed |
+| Java / Spring Boot lab (RuoYi) | 1001 nodes / 1433 edges / 0 unaligned / 18 chains, multi-role IDOR/auth-bypass and runtime EDR silence |
+| Closure discipline | `CLOSED` requires closure evidence and benign-control preservation; local rule/twin tiers cannot emit `SANDBOX_CONFIRMED` |
+| Documentation governance | English + Chinese mirror parity, CJK absence in English docs, and relative-link resolution enforced by CI |
+
+### 7.2 Next-stage acceptance criteria (target)
+
+1. **Layer-first deduction**: a workspace with no code layer yields ranked chains from exposure/identity/baseline/EDR/WAF signals; a code-only workspace still works with zero regression on the 20/20 baseline.
+2. **Three-state gates**: pure `configured` posture cannot alone prune, mitigate, or close; `effective` with applicability/bypass analysis and recorded `scope` may prune or map to legacy `MITIGATED` (preserving `wallfacer-core-eval-v1` 20/20 unchanged) without closing; only `verified` closes or empirically confirms; tests cover `configured`/`effective`/`verified` transitions and pruning invalidation.
+3. **Orthogonal chain status**: `no_route` chains are excluded from risk weighting and Choke-Point contribution; `reachable` and `exploitability` are reported separately.
+4. **Real-product precision baseline**: per-layer signal recall/precision and noise-reduction metrics on at least one unmodified upstream product, backed by offline five-layer snapshot fixtures runnable without Docker alongside live lab harnesses.
+5. **Stateful chaining**: a multi-step capability handoff (for example, leak → credential → privileged action) is representable as one chain and replayable in the stateful sandbox.
+6. **Layered evidence anchors**: non-code findings have verifiable anchors with the same rigor as machine-verified code quotes.
+7. **Context fidelity gate**: extractor and alignment defects (route grouping, endpoint identity, artifact identity, in-handler auth guards) are fixed with published before/after counts and an unmodified-upstream regression run.
 
 ---
 
-## 9. Long-Term Product Evolution Ideas (v0.4+)
+## 8. Non-Functional Requirements and Safety Red Lines
 
-1. **Controlled online on-demand read-only probing (Online On-Demand Read-Only Probing)**: when an Agent discovers an unknown internal upstream or a cross-account IAM Role, incrementally pull the corresponding cloud/WAF/K8s configuration snapshots under minimal read-only permissions and `Redactor` redaction to complete the graph.
-2. **Coding-Agent-First orchestration experience with zero manual form filling**: support external Coding Agents in fully automating asset discovery, gap interrogation, path deduction, sandbox verification and the code/configuration remediation closure through `wallfacer discover` + `wallfacer gaps` + the zero-dependency `wallfacer mcp` + the built-in `SKILL.md`, avoiding a large amount of manual up-front configuration work.
+1. **Read-only collectors.** Production collectors never mutate remote control planes (one login handshake and GET requests only, except the declared lab WAF protection app through `lab/waf.py`). No production attack traffic; active replay happens only in isolated sandboxes or declared authorized targets.
+2. **Evidence-backed conclusions.** `enforce_verdict_evidence` and `AttackChain.mark_closed` are hard gates, not documentation conventions.
+3. **Secret hygiene.** Manifest references env-var names only; `.env.local` is isolated and never read by agents; all prompts, telemetry, and runs pass through the redactor.
+4. **Zero third-party runtime dependencies for the core.** Core packages stay pure stdlib; LLM and Neo4j drivers are optional adapters; `make check` and `wallfacer-core-eval-v1` must run with zero LLM calls.
+5. **Loopback-only local workbench**, origin/host validation, CSP security headers, mutation opt-in.
+6. **Frozen boundaries.** Neo4j incremental development stays frozen (the stdlib `SecurityGraph` is first-class); the L2 `compose-lite` executor stays frozen; no new lab templates; Phase 0 keeps the Semgrep OSS rule set; no offensive binaries in defensive workers.
+7. **Quality gates.** Ruff (including security rules), `mypy --strict`, core-package coverage ratchet, architecture guard, documentation guard, SARIF/link checks, and Gogs regression harness.
+
+---
+
+## 9. Roadmap and Delivery Boundaries
+
+### 9.1 Delivered baseline (M1–M15, M16-A, Gogs fixes)
+
+- **M1–M3**: quality gates and telemetry, deterministic evaluation baseline, static-audit ↔ runtime-context alignment, sandbox tiering.
+- **M4–M10**: lightweight agent entry (CLI/MCP/SKILL), real product labs (SearXNG, cloud memos, Java RuoYi), runtime EDR attribution, remediation loop with benign-control guard, multi-language extractors, onboarding, IDOR/BOLA/auth-bypass, CVE reachability and dynamic runtime verification.
+- **M11–M14**: deterministic APT deduction core, orthogonal `HOST`/`CLOUD` applicability, detection coverage, Crown-Jewel reverse deduction / Assume Breach, cross-chain Choke Points, dual-graph exploration lineage, verifiable receipts, `ModelPool`, intent-driven loop with read-only workers and skill contracts, K8s/IAM/CI snapshots, MCP exposure of advanced flows, lightweight Web panels.
+- **M15 & M16-A**: agent-native stateful HTTP session verification and closure, evidence grading and machine-verified code anchoring; blank-client wheel, `wallfacer skill` CLI, local benign-control verification.
+- **Gogs lab and D1–D4 fixes**: real unmodified upstream regression; Macaron route-group prefix, colliding endpoint-ID disambiguation (`@{file}:{line}`), Trivy baseline artifact identity, in-handler auth guards.
+
+### 9.2 Next stages (product outcomes; live tasks in [TASKS.md](TASKS.md))
+
+| Stage | Theme | Exit criteria |
+| --- | --- | --- |
+| **N1 (P0)** | Semantic correction for real attack chains | Layer-first signals with caps and `unconsumed_signals`; three-state gates with pruning invalidation; orthogonal reachability/exploitability; environment scope in evidence; typed transition rules; offline real-product precision baseline; no regression on 20/20 eval |
+| **N2 (P1)** | Distribution and productization | No-Docker onboarding path for unmodified repositories and non-code IaC/K8s/Trivy directories; PR gate / diff-aware SARIF + GitHub Action; report first screen shows noise reduction, confirmed chains, anchoring rate, closure proofs; layer-first Web context matrix; MCP layer-signal tools |
+| **N3 (P1)** | Evidence and state continuity | Layered anchor verification; chain step precondition/postcondition/capability model; M15 receipts attach to chain steps; M16-B anchoring policy thresholds |
+| **N4 (P2)** | Layer parity and stage depth | Online read-only cloud/K8s connectors; ATT&CK-aligned stage model; composed multi-vulnerability chaining; per-layer precision/recall metrics on real products |
+
+See [ITERATION_PLAN.md](ITERATION_PLAN.md) for strategic trade-offs and [TASKS.md](TASKS.md) for the live task board and dependency tracking.

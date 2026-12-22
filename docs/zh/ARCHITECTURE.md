@@ -1,557 +1,406 @@
 # Cyber Wallfacer（面壁者）架构设计文档
 
-> **架构基线**：v0.3（对接 [PRD.md](PRD.md) 与 [AGENTS.md](../../AGENTS.md)）
+> **架构基线**：v0.9——多层上下文版（对接 [PRD.md](PRD.md)、[INPUT_SPEC.md](INPUT_SPEC.md) 与 [AGENTS.md](../../AGENTS.md)）
+> **代码基线**：`v0.8.1` + Gogs 靶场缺陷修复 D1–D4（`e107cf4`），包含 M15 状态化验证与 M16-A 证据分级。
+> **配套文档**：[PRD](PRD.md) · [输入契约](INPUT_SPEC.md) · [沙箱计划](SANDBOX_PLAN.md) · [迭代计划](ITERATION_PLAN.md) · [实时任务看板](TASKS.md) · [已交付里程碑](DELIVERED_MILESTONES.md) · [技术债登记](TECHDEBT.md) · [Gogs 靶场报告](GOGS_LAB_REPORT.md)
+
+本文中 **[已实现]** 表示该行为存在于 `v0.8.1`；**[目标]** 表示下一阶段的设计契约（见 [PRD.md](PRD.md) §6 与 §9）。目标契约不得被当作已实现行为引用。
 
 ---
 
-## 1. 设计目标与核心问题反转
+## 1. 设计目标、不变量与范围
 
-Cyber Wallfacer 站在**甲方/蓝队全知透明视角**，解决传统安全运营的两大顽疾：
-1. **消除信息割裂**：通过 **Project Workspace** 聚合本地源码、云/IAM、主机基线（Defender / Qualys / Trivy）、EDR 与 WAF 控制面 5 类数据，并沉淀到按 `project_id` 隔离的 **Neo4j 持久化知识图谱**。
-2. **反转攻防推理方向（Cyber Kill Chain 局部逆推）**：不同于红队黑盒从外网边界向上盲打，Wallbreaker 以代码侧缺陷/暴露工作负载为锚点，**优先验证 P1（横向移动与爆炸半径 + EDR 静默/盲区）→ 再倒推 P2（持久化与宿主提权）→ 最后对未断链高危路径在 P3 投入多步 Agent 与全栈双容器沙箱做 WAF 绕过与代码突破实证**。
+Cyber Wallfacer 站在完全知情的防御方 / 蓝队视角。它的目标是**组合多层防御上下文**——代码与路由、云与网络拓扑、身份/IAM、主机/容器基线、EDR 与 WAF——汇入一张按项目隔离的图，再用证据推理风险与闭合。
+
+### 1.1 不可妥协的不变量
+
+1. **蓝队上下文，而非黑盒探测。** 系统先基于已声明的防御上下文进行推理；主动重放只发生在隔离沙箱或明确声明的授权靶场目标中。
+2. **生产采集只读。** 采集器只做只读读取，必要时加一次登录握手。唯一允许修改控制平面的模块是 [lab/waf.py](../../src/wallfacer/lab/waf.py)，且范围限于项目自己声明的防护应用。
+3. **无证据不下结论。** `enforce_verdict_evidence` 与 `AttackChain.mark_closed` 是代码路径上的硬门控。gate verdict、`EXPLOITABLE` 与 `CLOSED` 状态都需要可验证证据。
+4. **确定性核心、零三方运行时依赖。** 确定性路径（同步、对齐、P1→P3 推演、本地验证、闭合规划、20/20 评测）在零 LLM 调用、纯 stdlib 下运行。LLM 与 Neo4j 驱动是可选适配器。
+5. **项目隔离。** 所有图读写、runs、exploration 谱系与 receipt 都按 `project_id` 隔离。
+6. **冻结边界。** Neo4j 增量开发冻结；stdlib `SecurityGraph` 为一等路径。L2 `compose-lite` 执行器保持冻结；不新增靶场模板；Phase 0 沿用 Semgrep OSS 规则集；防御性 worker 不包含攻击性二进制。
+
+### 1.2 层优先的定位约束
+
+产品的重心是**多层的组合**，而不是代码层。因此架构必须保持以下对等承诺：任意一层都可以贡献风险信号（提出问题），其余层贡献可达性、前置条件、控制有效性、影响或运行时证据（回答问题）。当前引擎在"回答问题"方向覆盖较广，但默认推演仍从 `CODE_SINK` 起步；纠正这一不对称是本版本主要的 **[目标]** 架构变更。
 
 ---
 
-## 2. 总体架构图
+## 2. 系统总览
 
 ```mermaid
 flowchart TD
-    UI["双入口交互层: 本地 Web 工作台 (127.0.0.1) & 模块化 CLI"] --> WS["Workspace 服务层 (workspace/)"]
-    WS --> CFG["本地清单与隔离凭据: wallfacer.yaml + .env.local"]
-
-    WS --> COL["只读双模式采集层 (collectors/)"]
-    COL --> C1["Code / SAST / Routes"]
-    COL --> C2["Cloud / IaC / IAM 只读"]
-    COL --> C3["Baseline (Defender / Qualys / Trivy)"]
-    COL --> C4["EDR 探针与策略"]
-    COL --> C5["WAF 控制面与 SecRule"]
-
-    C1 --> SNAP["统一快照目录 (sources/layer/)"]
+    UI["交互面：CLI / MCP stdio / 本地 Web 工作台 / SARIF"] --> SVC["共享服务层（service/: pipeline, onboarding, gaps）"]
+    SVC --> WS["Workspace（workspace/: manifest、.env.local、sources/、runs/）"]
+    WS --> COL["只读采集器"]
+    COL --> C1["code / 路由 / SARIF / AST"]
+    COL --> C2["cloud / IaC / IAM / K8s / CI"]
+    COL --> C3["主机与容器基线"]
+    COL --> C4["EDR 快照与告警"]
+    COL --> C5["WAF 策略与 SecRule"]
+    C1 --> SNAP["sources/<layer>/ 快照"]
     C2 --> SNAP
     C3 --> SNAP
     C4 --> SNAP
     C5 --> SNAP
-
-    SNAP --> GRAPH["统一安全图谱层 (graph/: Neo4j 与 InMemory 黑板)"]
-    CODE_AGENT["源码审查代理 (CodeAuditAgent: 多轮 AST/调用链审计)"] --> GRAPH
-    CONFIG_AGENT["配置摸排与对齐代理 (ConfigReconAgent + 确定性锚点)"] --> GRAPH
-    GRAPH --> CODE_AGENT
-    GRAPH --> CONFIG_AGENT
-
-    GRAPH --> AGENT["破壁核验代理 (WallbreakerAgentEngine: P1->P2->P3 逆推)"]
-    AGENT --> GUARD["ARTEX 风格守卫 (agentcore/: Redactor + Budget + Evidence Gate)"]
-    CODE_AGENT --> GUARD
-    CONFIG_AGENT --> GUARD
-    AGENT --> SBX["全栈双容器隔离沙箱 (sandbox/: WAF + Target App + Canary)"]
-    SBX --> GUARD
-    AGENT --> CLOSE["闭环规划与回归 (closure/)"]
-    CLOSE --> SBX
+    SNAP --> GRAPH["GraphStore（内存 SecurityGraph / 可选 Neo4j）"]
+    ALIGN["确定性对齐器 + 可选 ConfigReconAgent"] --> GRAPH
+    GRAPH --> SIG["风险信号与上下文编译 [目标：信号优先]"]
+    SIG --> DED["Wallbreaker 推演：P1 -> P2 -> P3"]
+    DED --> VER["分层沙箱验证 + receipt"]
+    VER --> CLOSE["闭合规划：Choke Point + 修复"]
     CLOSE --> GRAPH
+    DED --> OUT["链、缺口、报告、SARIF、runs/<run_id>/"]
+    VER --> OUT
+    CLOSE --> OUT
 ```
+
+| 子系统 | 职责 | 主要模块 |
+| --- | --- | --- |
+| `workspace/` | Manifest 校验、密钥隔离、发现、源同步、脱敏 runs 产物包 | `manager.py`、`schema.py`、`runs.py`、`discovery.py` |
+| `collectors/` | 把在线/离线产物归一化为节点与边；不做推演 | registry + 各层采集器 + `live/` 只读适配器 |
+| `graph/` | 持久化、对齐、属性归属、exploration 谱系 | `__init__.py`、`aligner.py`、`attributes.py`、`exploration.py`、`neo4j_store.py` |
+| `deduction/` | 上下文编译、P1→P3 门控推演、协作、代码审计、CVE 验证 | `engine*.py`、`policies.py`、`collaboration.py`、`blackboard.py`、`context_compiler.py`、`code_audit.py`、`cve_verifier.py` |
+| `sandbox/` | 分层验证、实战探针、状态化会话、receipt、运行时 CVE 检查 | `factory.py`、`live*.py`、`http_session.py`、`receipt.py`、`local.py`、`twin/`、`runtime_cve.py` |
+| `closure/` | 最小成本修复排序、Choke Point、闭合证明 | `planner.py`、`brief.py` |
+| `agentcore/` | Harness、脱敏、预算、路径约束、工具组合、LLM 池、会话工具 | `harness.py`、`__init__.py`、`confinement.py`、`tools.py`、`session_tools.py`、`llm.py` |
+| `service/` | CLI/MCP/Web 共享工作流 | `pipeline.py`、`onboarding.py`、`gaps.py` |
+| `cli/` / `web/` | 轻量交互面 | `cli/app.py`、`cli/mcp_server.py`、`cli/render.py`、`cli/sarif.py`、`web/server.py`、`web/dashboard.py` |
+| `workers/` / `playbooks/` | 只读防御 worker 与机器校验剧本 | `workers/policy.py`、`trivy.py`、`semgrep.py`、`playbooks/contracts.py` |
 
 ---
 
-## 3. 正交控制点模型与 Cyber Kill Chain 局部逆推
+## 3. 多层数据模型与采集接入
 
-### 3.0 六大控制点正交角色与并行分支语义
+### 3.1 层、节点与关系
 
-**评估优先级（`P1 -> P2 -> P3`）是算力调度顺序，而不是必经的串行攻击路径。**
-一个漏洞并不需要依次穿透 WAF、主机加固基线、EDR 和 IAM 提权才能造成危害。Cyber Wallfacer 在架构上严格区分**可达拓扑**、**能力产生型漏洞**、**按边/原语挂载的防御控制面**以及**彼此独立的后渗透并行分支**，对应六大相互正交的控制点：
+Workspace 声明**五类数据源**——`code`、`cloud`、`baseline`、`edr`、`waf`——而领域模型提供**六个控制平面**（[models.py](../../src/wallfacer/models.py)）：
 
-| # | 控制点 | 架构角色 | 作用边界（何时生效 / 何时旁路或无关） |
-| :--- | :--- | :--- | :--- |
-| **1** | **Web 入口路由路径** | 应用层可达拓扑与 HTTP 请求契约 | 指向同一处理函数的多条入口（公网 WAF、内网旁路、直连服务）构成彼此独立的**并行 OR 入口分支**；决定路径重写、HTTP Method、参数载体与鉴权中间件。 |
-| **2** | **WAF 外部入口防护规则** | 挂载在入口边上的过滤控制面 | **仅**对经过该 WAF 的入口边及特征/解析可检测漏洞（SQLi、SSRF、目录穿越等）生效；对旁路入口无关，对对象归属/业务逻辑漏洞（`IDOR`、`AUTH_BYPASS`）天然**盲区（Blind）**。 |
-| **3** | **代码侧逻辑与注入漏洞** | 能力/状态产生器（攻击节点，而非防御控制点） | 产出利用原语或状态（越权读写数据、伪造身份、SSRF、RCE）。它既可以直接造成业务危害，也可以把状态/凭据传递给下一个漏洞形成**多漏洞级联**。 |
-| **4** | **主机/容器层基线** | (a) OS/组件/镜像 **CVE** = 能力产生器（与代码漏洞平行）<br>(b) **加固控制项**（`non-root`、`readonly_rootfs`、`privileged=false`、`CapEff`、`NoNewPrivs`）= 执行面防御控制面 | (a) 组件 CVE 可独立成链或作为本地提权原语。<br>(b) 主机/容器加固基线**仅**约束主机/容器执行面分支（提权、逃逸、持久化），**无法**阻断纯应用/数据层漏洞（`IDOR`、`AUTH_BYPASS`、`DATA_QUERY`）。 |
-| **5** | **EDR 运行时防护** | 主机/进程执行面的阻断与检测控制面 | **仅**对触及 OS/进程/容器执行面的原语（`CODE_EXEC`、`SUPPLY_CHAIN`、`NETWORK_PIVOT`）生效，且**阻断（`GateVerdict`）与检测可见性（`detection_coverage`）正交**；对纯应用/数据/身份滥用天然**盲区**。 |
-| **6** | **云配置基线（安全组、IAM、RBAC）** | 明确拆分为两类角色：<br>(a) **安全组 / NetworkPolicy** = 网络边连通性约束<br>(b) **IAM Role / K8s RBAC** = 并行身份扩展分支及其权限边界 | (a) 安全组 / NetworkPolicy 只约束入向、出向与横向网络边。<br>(b) **IAM 提权是并行分支而非必经节点**：最小权限 IAM 仅阻断云身份分支，绝不能把应用层直接越权拖库判为已缓解。 |
+- `ControlLayer`：`code`、`waf`、`host`、`edr`、`cloud`、`identity`。
+- `NodeType`（17 种）：`CODE_ENDPOINT`、`CODE_SINK`、`RUNTIME_OBSERVATION`、`AUTH_MIDDLEWARE`、`INGRESS_ROUTE`、`NETWORK_ENTRY`、`VULNERABILITY`、`HOST`、`CONTAINER`、`BASELINE_CONTROL`、`EDR_AGENT`、`EDR_POLICY`、`CLOUD_RESOURCE`、`IAM_ROLE`、`WAF_POLICY`、`WAF_RULE`、`CROWN_JEWEL`。
+- `RelationType`（16 种）：`EXPOSES`、`CALLS`、`GUARDED_BY_AUTH`、`DEPLOYED_ON`、`PROTECTED_BY`、`ALLOWS_TRAFFIC`、`EXPOSED_TO`、`ASSUMES_ROLE`、`CAN_ASSUME_ROLE`、`CAN_ACCESS`、`HAS_VULNERABILITY`、`HAS_RULE`、`HAS_BASELINE`、`MONITORED_BY`、`DETECTED_BY`、`OBSERVED_AS`。
 
-```mermaid
-flowchart LR
-    CALLER["调用者 (外部 / 内部)"] --> ENT_A["入口 A (入向安全组 + 挂 WAF 规则控制)"]
-    CALLER --> ENT_B["入口 B (内网 / 旁路路由, 无 WAF)"]
-    ENT_A --> ROUTE["Web 路由路径与鉴权契约"]
-    ENT_B --> ROUTE
-    ROUTE --> CODE["代码侧逻辑 / 注入漏洞 (能力产生器)"]
-    CVE["主机 / 组件 CVE (平行能力产生器)"] --> B_HOST
+典型跨层链：
 
-    CODE --> B_APP["分支 1: 直接业务影响 (数据/逻辑滥用; 主机基线/EDR/IAM 不适用)"]
-    CODE --> B_CHAIN["分支 2: 多漏洞级联 (状态/凭据传递给下一个漏洞)"]
-    CODE --> B_HOST["分支 3: 主机/容器执行面 (受主机加固基线 + EDR 阻断/检测约束)"]
-    CODE --> B_IAM["分支 4: 云身份/IAM 扩展 (并行分支; 受 IAM/RBAC + 出向安全组约束)"]
-    B_HOST --> B_IAM
-```
+- **入口 / P3**：`NETWORK_ENTRY -[ALLOWS_TRAFFIC]-> INGRESS_ROUTE -[PROTECTED_BY]-> WAF_POLICY -[HAS_RULE]-> WAF_RULE`；`INGRESS_ROUTE -[EXPOSES]-> CODE_ENDPOINT -[GUARDED_BY_AUTH]-> AUTH_MIDDLEWARE`；`CODE_ENDPOINT -[CALLS]-> CODE_SINK`。
+- **主机 / P2**：`CODE_ENDPOINT -[DEPLOYED_ON]-> CONTAINER -[DEPLOYED_ON]-> HOST -[HAS_BASELINE]-> BASELINE_CONTROL`。
+- **EDR / P1**：`HOST|CONTAINER -[MONITORED_BY]-> EDR_AGENT -[DETECTED_BY]-> EDR_POLICY`。
+- **身份 / P1**：`CONTAINER|HOST -[ASSUMES_ROLE]-> IAM_ROLE -[CAN_ACCESS]-> CLOUD_RESOURCE|CROWN_JEWEL`；角色到角色的 `CAN_ASSUME_ROLE` 标记身份切换。
+- **证据**：`RUNTIME_OBSERVATION -[OBSERVED_AS]-> CODE_SINK`（机器验证锚定，M16-A）。
 
-> **当前代码实现对齐说明（`M14` 已完成，`v0.8.0`）**：
-> - **已对齐**：并行入口多路径 OR 实例化；[`src/wallfacer/deduction/policies.py`](../../src/wallfacer/deduction/policies.py) 与 [`src/wallfacer/deduction/engine_gates.py`](../../src/wallfacer/deduction/engine_gates.py) 中的 `PrimitiveType` 适用性矩阵已覆盖 `EDR`、`WAF`、`HOST`（主机/容器加固基线）与 `CLOUD`（P2 出向/持久化控制），确保纯应用/数据层漏洞（`IDOR`、`AUTH_BYPASS`、`DATA_QUERY`）在加固容器上绝不被误判为 `MITIGATED`；正交 `detection_coverage`；`disabled_layers`；多锚点推演（`CodeSink`、`Workload`、`Identity`、`CrownJewel`、`Assume Breach`）；Identity Pivot（`CAN_ASSUME_ROLE`）门控；局部 Gate/Edge 级 `requires_all` AND 前置条件；K8s RBAC/`NetworkPolicy`、原生 AWS IAM `Roles` 与 CI Runner 离线快照采集和跨层对齐（`examples/k8s-iam-ci-lab/`）；MCP 暴露（`assume_breach_node_id`、`include_crown_jewels`、`save_run`/`resume_run_id`、`wallfacer_plan_choke_points`、`wallfacer_get_coverage`）；以及轻量 SVG/Mermaid 工作台覆盖率、探索谱系与咽喉点面板。作用范围边界说明：在 `deduce_from_sink` 中，`path_edges` 来自 `backward_paths`（`入口 -> sink`），因此 Identity Pivot 与 `requires_all` 仅作用于入口路径，不会评估 sink 之后的前向爆炸半径边（`assume_breach` 与 `deduce_from_crown_jewels` 则完整覆盖整条路径）。
-> - **M14 之后候选方向（`M15`，暂未排期）**：面向基于有状态 `ProbeStep[]` 沙箱探针的应用层多漏洞级联，以及受证据门控的业务逻辑漏洞动态发现。
+节点属性按层归属解析（[attributes.py](../../src/wallfacer/graph/attributes.py)）；节点级证据在多个写入方之间累积。
 
-### 3.1 算力调度流程（P1 -> P2 -> P3 逆向剪枝）
+### 3.2 工作区与密钥隔离
 
-在某控制层**确实适用**的具体分支上，引擎依然采用尾优先（`P1 -> P2 -> P3`）的调度顺序，避免在已确定性阻断的分支上浪费沙箱与 LLM 算力：
+`workspace/schema.py` 用零依赖 schema 解析器校验 `wallfacer.yaml`：sources、deployment bindings、Crown Jewel、可选 `disabled_layers` 与 LLM providers。只接受密钥**名称**；纯文本凭证会被拒绝。密钥值位于 `.env.local`（git 忽略、建议 `0600`），workspace 路径约束让 agent 无法读取 `.env*`。`workspace/manager.py` 负责生命周期与源同步；`workspace/runs.py` 写入脱敏产物包：
 
-```mermaid
-flowchart TD
-    ANCHOR["锚点: 代码侧 Sink、CVE 或暴露工作负载 (anchor_node_id)"] --> P1_LAT["P1-A: 查询横向移动与并行 IAM / Crown Jewel 爆炸半径"]
-    P1_LAT --> P1_EDR["P1-B: 评估适用 EDR 探针覆盖与阻断策略 (EDR_EVASION; Blind 原语绝不剪枝)"]
-    P1_EDR --> P1_DEC{"P1 是否已确定性阻断 (LOW 影响且适用 EDR 处于 block 模式)?"}
+- `summary.json`、`chains.json`、`audit_log.json`、`report.md`、`report.sarif.json`；
+- `exploration.jsonl`（仅追加谱系）、`receipts/` 下的 receipt，以及用于实时进度的 `progress.json`。
 
-    P1_DEC -- "是 (剪枝降噪)" --> DONE_P1["标记 MITIGATED (跳过 P3 沙箱, 节省算力)"]
-    P1_DEC -- "否 (存在适用风险或盲区控制面)" --> P2["P2: 评估适用的主机/容器加固基线 (PRIVILEGE_ESCALATION) 与出向/持久化控制 (PERSISTENCE)"]
+### 3.3 采集器与注册表
 
-    P2 --> P2_DEC{"当前分支上是否存在适用的 P2 门控被确定性 BLOCKED?"}
-    P2_DEC -- "是" --> DONE_P2["标记 MITIGATED (附 P2 证据)"]
-    P2_DEC -- "否" --> P3_INIT["P3-A: Wallbreaker 分析路由鉴权与提取 ExploitHypothesis"]
+[registry.py](../../src/wallfacer/collectors/registry.py) 按 `(layer, provider)` 路由，并以 `(layer, "*")` 兜底：
 
-    P3_INIT --> P3_WAF["P3-B: 静态 SecRule 初筛 + 含 WAF 入口边的沙箱重放 (WAF_BYPASS & Sink 触发)"]
-    P3_WAF --> P3_NET["P3-C: 核验 ALB / Ingress / 入向安全组暴露面 (PERIMETER_EXPOSURE)"]
-    P3_NET --> VERIFY{"是否存在任意并行入口/影响分支达到 BYPASSED?"}
+| 层 | Provider / 采集器 | 模式 **[已实现]** |
+| --- | --- | --- |
+| Code | `CodeCollector` + Python AST、SARIF、TS/Express、Go（`net/http`、Gin、Echo、Chi、Macaron）、Java Spring extractor | 本地仓库扫描；离线 SARIF 导入 |
+| Cloud / IaC | `CloudCollector`（归一化云、Terraform、K8s RBAC/NetworkPolicy/Ingress、AWS IAM 角色/策略、CI runner 快照）、`NginxProxyCollector` | 离线快照与 git 本地配置；**尚无在线云 API 连接器** |
+| Host / baseline | `BaselineCollector`（Trivy、Defender、Qualys JSON） | 离线报告导入；产物身份归一化为声明的负载 |
+| EDR | `EdrCollector`；只读在线 `collectors/live/wazuh.py` | 离线快照与只读 Wazuh manager 查询 |
+| WAF | `WafCollector`（Coraza/ModSecurity/CRS、SafeLine）；只读在线 `collectors/live/safeline.py` | 离线规则导出与只读 SafeLine CE 同步 |
 
-    VERIFY -- "任一分支全通" --> EXP["标记 EXPLOITABLE -> 进入 closure/"]
-    VERIFY -- "全部分支被阻断" --> MIT["标记 MITIGATED (附沙箱规则命中证据)"]
+采集保真度是一等架构关切：图拓扑错误会一对一传导到链路径与门控判定。Gogs 回归（`examples/gogs-lab/scripts/run-zero-probe-regression.sh`）是端到端保真门禁。缺陷 D1–D4——Macaron 路由组前缀丢失、端点 id 冲突、Trivy 临时目录产物身份、Go handler 内鉴权守卫——已在 `9443d76` 修复，实测复验记录于 [GOGS_LAB_REPORT.md](GOGS_LAB_REPORT.md)。
 
-    EXP --> PATCH["按成本与 Choke Point 排序修复方案: WAF 虚拟补丁 / 代码补丁 / SG·IAM·基线·EDR 收敛"]
-    PATCH --> REPLAY["沙箱加载补丁重放 PoC + 良性对照请求"]
-    REPLAY --> CLOSED["验证 waf_blocked 或 sink_not_triggered -> 标记 CLOSED 并回写 GraphStore"]
-```
+### 3.4 对齐与来源
+
+[aligner.py](../../src/wallfacer/graph/aligner.py) 是由九条确定性规则组成的表，基于规范连接键（`service`、`host`、`image`、`network_scope`、`private_ips`、`upstream_targets`、`cluster`、`namespace`）。每条边携带 `origin`（`deterministic`、`llm_inferred`、`manual_override`）、`[0.0, 1.0]` 内的 `confidence` 与序列化的 `evidence_json`。默认对齐阈值为 `0.75`。用户可以声明 `deployment_bindings`（持久化为 `manual_override`）、启用 `ConfigReconAgent` 生成 `llm_inferred` 边，或在 Web 工作台覆盖边。跨账号/VPC 的连接要求 `network_scope` 一致，避免把不同网络内的私网 IP 误合并。
 
 ---
 
-## 4. 统一知识图谱与 Neo4j Schema 规范 (`graph/`)
+## 4. 多层上下文与风险信号
 
-代码层通过 [`GraphStore`](../../src/wallfacer/graph/__init__.py) 抽象持久化边界：
-- **生产/开发持久化后端**：`Neo4jGraphStore`（Docker Compose 启动 Neo4j，支持 Cypher 多跳路径检索与 Neo4j Browser 可视化）。
-- **测试与轻量沙箱后端**：[`SecurityGraph`](../../src/wallfacer/graph/__init__.py)（零外部依赖的内存 `GraphStore` 实现，提供完全一致的 `project_id` 隔离、防环路反向查询与爆炸半径遍历）。
+### 4.1 各层的上下文角色 **[目标模型]**
 
-### 4.1 节点与主键规范
-所有节点以 `(project_id, node_id)` 作为唯一幂等 `MERGE` 复合主键，Neo4j Label 与 [`NodeType`](../../src/wallfacer/models.py) 枚举一一对应：
+每一层可以同时扮演四种角色：
 
-| 层级 (`ControlLayer`) | 节点类型 (`NodeType`) | 关键属性示例 |
-| :--- | :--- | :--- |
-| `code` | `CODE_ENDPOINT`, `AUTH_MIDDLEWARE`, `CODE_SINK`, `VULNERABILITY` | `method`, `path`, `file`, `line`, `sink_type`, `cwe`, `sarif_rule` |
-| `waf` | `WAF_POLICY`, `WAF_RULE` | `mode` (`block`/`detection_only`), `rule_id`, `scope_path`, `secrule_expr` |
-| `host` | `HOST`, `CONTAINER`, `BASELINE_CONTROL`, `VULNERABILITY` | `image_digest`, `os`, `privileged`, `cve_id`, `scanner` (`defender`/`qualys`/`trivy`) |
-| `edr` | `EDR_AGENT`, `EDR_POLICY` | `agent_status`, `version`, `policy_mode` (`block`/`detect_only`/`disabled`) |
-| `cloud` / `identity` | `NETWORK_ENTRY`, `INGRESS_ROUTE`, `CLOUD_RESOURCE`, `IAM_ROLE`, `CROWN_JEWEL` | `cidr`, `port`, `public_exposed`, `deployment_kind` (`managed_lb`/`self_hosted_proxy`/`k8s_ingress`), `network_scope`, `upstream_targets`, `role_arn`, `permissions`, `sensitivity` |
+| 角色 | 含义 | 典型例子 |
+| --- | --- | --- |
+| **风险信号** | 提出值得推演的问题 | 公网 `NETWORK_ENTRY`、通配 `IAM_ROLE`、特权容器、可达 CVE、`detect_only` EDR 策略、`detection_only` WAF 策略、路由缺失鉴权、`CODE_SINK` |
+| **控制上下文** | 对适用的原语收窄或否决路径 | WAF 规则、鉴权中间件、基线加固、EDR 阻断 + 检测覆盖、SG/NetworkPolicy、IAM 边界 |
+| **影响目标** | 定义攻击者获得什么 | `CROWN_JEWEL`、`CLOUD_RESOURCE`、特权 `IAM_ROLE`、主机/容器 |
+| **观测证据** | 在运行时确认或反驳 | `RUNTIME_OBSERVATION`、告警窗口、`HttpReceipt`、探针记录 |
 
-### 4.1.1 Phase 0 规范源码坐标（`paths.py`）
+**[已实现]** 各层目前主要是代码 sink 链的*控制上下文*与*影响*。**[目标]** 任意层还必须能充当*风险信号*锚点，这样没有代码层的 Workspace 也能产出排序链。
 
-Phase 0 的两块审查（确定性静态审查 / LLM 分析审查）会把**不同来源**的结论写回同一张图：SARIF 结果、AST 命中、Agent 复核。因此所有指向源码文件的引用必须落在**同一个坐标系**内，否则同一个缺陷会被重复计数、或完全对不上。
+### 4.2 RiskSignal 契约 **[目标]**
 
-规范形式（[`src/wallfacer/paths.py`](../../src/wallfacer/paths.py)）：
+一个位于图之上的显式信号投影：
 
 ```text
-{repo_id}/{rel_path}          # repo_id = 仓库根目录名；rel_path = 相对该根的 POSIX 路径
+RiskSignal {
+  signal_id, layer, subject_node_id,
+  condition / control_gap,          # 什么出错或缺失
+  produced_by: collector/provider,
+  preconditions: [node/attribute predicates],
+  evidence: [Evidence],
+  confidence, scope                 # 环境 / 可达性边界
+}
 ```
 
-| 原语 | 职责 |
-| :--- | :--- |
-| `normalize_rel_path` | 剥离 `file://` / `./` 前缀、统一 `\\` → `/` |
-| `canonical_path` | 由 `repo_id` + 相对路径拼装规范坐标 |
-| `canonicalize_uri` | 把扫描器 artifact URI 映射进规范空间（已规范则保留；单仓库则加前缀；多仓库时以 `repo_id` 路径段锚定，**绝不猜测**） |
-| `files_match` | **严格相等**比较（旧实现是后缀匹配，会让 `a/app.py` 命中 `app.py`，导致跨仓库串扰） |
-| `finding_fingerprint` | 位置指纹 `sha1(canonical_file|start_line|end_line)[:16]`，与来源无关 |
-| `sink_node_id` | `sink:{finding_key}:{vuln_type}`，使 SARIF / AST / Agent 三条线的同一位置收敛为同一节点 |
+需要从现有层数据投影的信号族：
 
-配套约束：
-- **Agent 工具与采集器必须用同一套坐标**：`agentcore/code_tools.py` 的 `_display_path` 恒定输出规范坐标；`_iter_confined_files` 按**最具体的根**遍历，因此嵌套在 workspace 下的仓库文件归属于仓库根而非 workspace 根。
-- **属性写入方向不对称**：采集器写节点属性是全量替换，Agent 工具写节点属性是增量合并（`{**base_attrs, ...}`）。二者的差异由 Issue `#18` 的 L4 层（属性分层写入）收口。
+| 层 | 信号示例 |
+| --- | --- |
+| Cloud / network | 公网 `NETWORK_ENTRY`、开放 ingress、`0.0.0.0/0` 安全组、暴露路由 |
+| Identity | 管理员/通配 `IAM_ROLE`、无 external-id/MFA 条件的开放信任、cluster-admin RBAC 绑定 |
+| Baseline | 特权运行时、可写 rootfs、开放出站、加固控制失败、可达 HIGH/CRITICAL CVE |
+| EDR | 策略 `detect_only`/禁用、agent 离线、适用原语检测缺口 |
+| WAF | 策略 `detection_only`、未保护路径、sink 类别规则缺口 |
+| Code / auth | 缺失鉴权中间件、注入/逻辑 sink、auth-bypass/IDOR 候选、弱路由暴露 |
 
-### 4.1.2 Phase 0 漏洞词表与规则集版本（`vulns.py`）
+### 4.3 锚点：当前与目标
 
-Phase 0 要回答的问题只有一个：**这条结论属于哪一类弱点？** 自由格式标签（`python.lang.security.audit.templates-injection`、`RCE`、`"path traversal"`）无法度量，也无法让 WAF 规则匹配与沙箱载荷选择对齐。因此所有代码类结论都归一到受控词表 [`src/wallfacer/vulns.py`](../../src/wallfacer/vulns.py) / `models.VulnType`：
+**[已实现]** `AnchorMode` 有五个值——`code_sink`、`workload`、`identity`、`crown_jewel`、`assume_breach`——另加以 `VULNERABILITY` 为锚点的 CVE 链。`_infer_anchor_mode` 把 `HOST`/`CONTAINER` 映射为 workload、`IAM_ROLE` 映射为 identity、`CROWN_JEWEL` 映射为 crown jewel，**其余节点类型一律回退为 `code_sink`**（[engine.py](../../src/wallfacer/deduction/engine.py)）。`PipelineService.deduce()` 默认调用 `deduce_all_sinks()`；`--target`、`--assume-breach`、`--include-crown-jewels`、`--include-cves` 均为显式开启（[pipeline.py](../../src/wallfacer/service/pipeline.py)）。
+
+**[目标]**
+- 为暴露、身份、基线、CVE、EDR 姿态、WAF 姿态与鉴权缺口增加显式信号锚点；未知锚点不再回退为 `code_sink`。
+- 引入 `deduce_all_signals()` 并作为默认流水线路径，同时保持 `deduce_all_sinks()` 兼容。
+- 保持 `wallfacer-core-eval-v1` 的零回归契约。
+
+### 4.4 带类型的攻击转移
+
+**[已实现]** 从失守节点出发的正向遍历排除非横向关系（`MONITORED_BY`、`DETECTED_BY`、`HAS_BASELINE`、`PROTECTED_BY`、`HAS_RULE`、`GUARDED_BY_AUTH`，见 [engine_paths.py](../../src/wallfacer/deduction/engine_paths.py)），而反向路径搜索与爆炸半径 BFS 使用更宽的图遍历（见 §9 已知限制）。
+
+**[目标]** 定义显式的按关系类型攻击转移允许表（含方向与前置条件），并让反向、正向与爆炸半径遍历对称使用；按可行性/代价对路径排序，而非无权 DFS。
+
+---
+
+## 5. 攻击链推演
+
+### 5.1 链表示
+
+**[已实现]** `AttackChain`（[models.py](../../src/wallfacer/models.py)）包含 `chain_id`、`target_node_id`、`anchor_node_id`、`anchor_mode`、`path_node_ids`、`gates`、`blast_radius_node_ids`、`crown_jewel_ids`、`impact_level`、`exploit_hypothesis`（单个 `vuln_type`、`vector`、`entry_point`、`minimal_payload`、`expected_indicator`）、`verification_level`、`remediations` 与闭合证据。没有攻击者状态字段。
+
+**[目标]** 将每条链建模为有序步骤：
 
 ```text
-SQLi | CMD_INJECTION | PATH_TRAVERSAL | CODE_EXEC | SSRF | XSS | SSTI | XXE
-DESERIALIZATION | OPEN_REDIRECT | IDOR | AUTH_BYPASS | UNKNOWN
+ChainStep {
+  precondition   # 攻击者能力 / 图状态
+  primitive      # PrimitiveType + 利用向量
+  controls       # 适用门控，带 configured/effective/verified 状态
+  postcondition  # 能力增量：凭证、token、执行、身份、写入
+  evidence       # 代码/配置/API/运行时锚点与 receipt
+}
 ```
 
-| 原语 | 职责 |
-| :--- | :--- |
-| `extract_cwes` | 从 `properties.cwe`（`[95]` 或 `["CWE-95"]`）、`properties.tags`（`"CWE-95: ..."`）等形态中提取 `CWE-<n>` |
-| `vuln_type_from_cwes` | **CWE → 类**权威映射（`CWE-95` → `CODE_EXEC`，`CWE-1336` → `SSTI`） |
-| `normalize_vuln_type` | 任意标签 → 词表；无法识别时返回 `UNKNOWN`（**绝不冒充**某个真实类别） |
-| `classify_vuln_type` | 分层分类：**CWE → 显式标签 → rule_id / message 词序列**，返回 `(category, original label)` |
+这是支持组合式多漏洞级联（例如信息泄露 → 凭证 → 特权操作）的基础，也让 M15 状态化会话 receipt 提供后置条件。
 
-配套约束：
-- **双字段、不丢信息**：节点属性 `vuln_type` 恒为词表类别，原始标签保留在 `vuln_type_raw`；`UNKNOWN` 意味着“当前词表不覆盖该类”，而不是“没有漏洞”。
-- **文本启发式必须按词序列匹配**，不得用裸子串：`rce` 会命中 `source`（硬编码凭据 → 误判为代码执行）。真实 Semgrep 规则集上验证过这一点。
-- **规则集必须版本化**：每个结论都带 `ruleset` / `ruleset_version`（SARIF 取 `tool.driver.name` + `semanticVersion`，如 `Semgrep OSS / 1.188.0`；Agent 取 `wallfacer-code-audit` / `v1`），指标才能归因到具体规则集版本。
-- **检测外包给开源引擎**：sink 检测由外部 SAST（Semgrep / CodeQL，任何 SARIF 生产者）承担，wallfacer 自身只做 SARIF 归一化 + 路由/鉴权/调用图结构分析——自研检测规则在单一语料上必然过拟合，已被移除。
-- **词表覆盖率是 Phase 0 指标**：`scripts/eval_phase0.py` 报告 `vocabulary_coverage` 并纳入基线棘轮，分类能力的退化会被 CI 拦住。
+### 5.2 正交控制点与评估顺序
 
----
+六个正交控制点：Web 入口/路由、WAF 边缘、代码侧逻辑/注入、主机/容器基线（CVE 产生者 + 加固控制）、EDR 运行时阻断/检测，以及云配置拆分为安全组/NetworkPolicy 网络控制与 IAM/RBAC 身份分支。**P1 → P2 → P3 是计算调度顺序，不是必须串行的攻击路径。** `PrimitiveType`（`code_exec`、`data_query`、`identity_abuse`、`network_pivot`、`supply_chain`）驱动门控适用性矩阵，使纯应用/数据/身份滥用不会被主机、EDR 或 WAF 控制错误缓解（[policies.py](../../src/wallfacer/deduction/policies.py)、[engine_gates.py](../../src/wallfacer/deduction/engine_gates.py)）。
 
-### 4.1.3 Phase 0 分层属性写入与节点级证据（`graph/attributes.py`）
+### 5.3 门控语义与认识论状态
 
-Phase 0 的两块审查写回同一张图：**确定性扫描**会反复重跑，而 **Agent 复核**与**人工裁定**是稀疏事件。如果扫描器的写回是“整块替换”，一次 `source sync` 就会抹掉复核结论（`review_status` / `false_positive` / `exploit_hypothesis`），反之如果完全不替换，过期事实又会永远残留。因此属性写入按**归属层**划分（[`src/wallfacer/graph/attributes.py`](../../src/wallfacer/graph/attributes.py)）：
+**[已实现]** `ControlGate` 字段：`gate_id`、`layer`、`stage`、`node_id`、`description`、`verdict`（`blocked` / `bypassed` / `partial` / `unknown`）、`evidences`、`priority`、`verification_level`（`static_analysis` / `llm_deduced` / `sandbox_confirmed`）、`confidence`、`applicability`（`applicable` / `blind`）、`detection_coverage`（`alerting` / `silent` / `unknown`）、`requires_all`。
 
-| 层 | 写入方 | 语义 |
-| :--- | :--- | :--- |
-| `deterministic` | 采集器（SARIF / AST） | 扫描事实，可被下一次扫描刷新 |
-| `agent` | `agentcore/code_tools.py` | 复核结论、假设、摘要、证据 |
-| `manual` | 人工裁定 | 人工优先结论 |
+当前评估的具体门控：
 
-| 原语 | 职责 |
-| :--- | :--- |
-| `merge_attributes` | **归属感知**合并：写入方只能改写自己拥有的键；他人拥有的键原样保留 |
-| `merge_evidence` | 证据**累加**（按 source/location/summary 去重），同一 sink 可同时展示 SARIF / AST / Agent 三类证据 |
-| `is_suppressed` | 显式抑制信号（`suppressed`，兼容旧 `false_positive`），被抑制的 sink 不进入攻击链 |
-| `resolve_owners` | 为未显式声明归属的键补齐默认归属 |
+- **P1**：`gate-p1-lateral`（爆炸半径到达 Crown Jewel/高影响资源）、`gate-p1-edr`（按运行时限定范围的 EDR 姿态；盲区原语为 `bypassed` 且 applicability 为 `blind`）。
+- **P2**：`gate-p2-persistence`（出站受限 + 只读 rootfs）、`gate-p2-priv-esc`（基线通过 + 非特权运行时）、`gate-p2-iam`（MFA + 最小权限 vs 过度授权角色）。
+- **路径局部**：身份切换门控（`CAN_ASSUME_ROLE` / 角色到角色）、边级 `requires_all` 前置条件。
+- **P3**：`gate-p3-auth`（中间件存在；`IDOR`/`AUTH_BYPASS` 为 `partial`）、`gate-p3-waf`（静态规则命中 = `partial`，缺失/非阻断 = `bypassed`，沙箱确认拦截 = `blocked`）、`gate-p3-perimeter`（暴露）。
+- **Assume Breach**：`gate-p3-assumed-breach` 记录被假设的初始失守点。
 
-配套约束：
-- **节点也带证据**：`SecurityNode.evidence` 与 `attr_owners` 一并持久化（Neo4j 为 `evidence_json` / `attr_owners_json`），图写入前先读回旧值再合并。
-- **Agent 不覆盖扫描器的话**：`record_code_finding` 把自己的结论写进 `agent_summary`，而 `message` / `vuln_type` 等扫描器字段保持原样。
-- **快照指纹**：每次 `source sync` 计算一个 `snapshot_id` 并盖在被写入的节点上；同层中不再被新快照报告的节点会被标记 `stale_snapshot`（**标记而非删除**，避免误删人工节点）。
-- **判定词表与属性层正交**：`vuln_type` 是**类别**，`vuln_type_raw` 是**原始标签**，两者都随节点持久化。
+**[目标]——三态门控契约**
+- `configured`：姿态仅声明了控制（未经适用性/绕过/作用域验证）；绝不能单独剪枝链、报告 `MITIGATED` 或闭合。
+- `effective`：确定性适用性与静态/规则绕过分析并记录 `scope` 后表明控制仍约束该路径原语；可剪枝低影响分支或为向后兼容映射为旧 `ChainStatus.MITIGATED`，但不得报告为 `verified`、`CLOSED` 或 `SANDBOX_CONFIRMED`。
+- `verified`：`compose`/`lab` 层级的沙箱/运行时经验证据（§6）。
+- 每个 verdict 携带 `scope`（作用域内可达性边界）；"从观测点不可达"是覆盖/环境属性，而不是控制有效性。
+- 只有 `verified` 可以驱动 `CLOSED`（同时保持良性对照通过）或经验确认的缓解（`SANDBOX_CONFIRMED`）。
 
----
+这一加固是必要的，因为当前静态 `BLOCKED` 语义可能偏乐观（例如已有账号的攻击者面对鉴权中间件、EDR `block` 策略但无运行时覆盖，或靶场 loopback 网络被当作边界拦截）。
 
-### 4.2 多云/混合环境连接器架构与用户声明式串联（`collectors/` + `workspace/`）
+### 5.4 链状态：可达性与可利用性
 
-为应对生产环境中**多云并发接入、云托管 LB 与云主机自建 Nginx 混部**的异构场景，系统采用“**双维路由注册表 + 规范连接键 + 四阶渐进串联**”（字段级输入契约与最小可用样例见 [Phase 1 输入契约规范](INPUT_SPEC.md)）：
+**[已实现]** `ChainStatus`（`exploitable`、`mitigated`、`needs_sandbox_check`、`closed`）由 `refresh_status()` 推导：
 
-1. **双维 `(layer, provider)` 注册表与目录契约（`CollectorRegistry` + `ConnectorSpec`）**：
-   - 支持同层多厂商同时接入（例如同一 Workspace 内并发配置 `cloud/aws`、`cloud/k8s` 与自建代理 `cloud/nginx`），未精确命中 `provider` 时回退至 `(layer, "*")` 默认规范化解析器。
-   - 用户可通过 `wallfacer source catalog` 或 `GET /api/connectors/catalog` 查看每个连接器声明的 `expected_inputs`、`required_permissions`、`recommended_options` 与产出节点类型。
-2. **托管 LB 与自建 Nginx/代理拓扑解耦**：
-   - **云托管 LB（`deployment_kind="managed_lb"`）**：仅作 P3 流量分发入口（`NETWORK_ENTRY -> WAF_POLICY -> INGRESS_ROUTE -[ALLOWS_TRAFFIC/EXPOSES]-> backend`），无 `DEPLOYED_ON -> HOST` 边。
-   - **云主机自建 Nginx（`NginxProxyCollector`，`deployment_kind="self_hosted_proxy"`）**：除解析 `upstream`/`location`/`proxy_pass`/`rewrite` 生成 P3 转发边外，还绑定 `INGRESS_ROUTE -[DEPLOYED_ON]-> HOST`，从而把代理主机自身的基线漏洞、EDR 静默状态与宿主 IAM 爆炸半径纳入 P1/P2 逆推。
-3. **跨云规范连接键（Canonical Join Keys）**：
-   - `network_scope`（VPC/账号/机房隔离域）、`private_ips` / `public_ips`、`upstream_targets`、`service`、`image`、`cluster`、`namespace`。
-   - `DeterministicEntityAligner` 对 `upstream_targets` 中的内网 IP 进行严格 `network_scope` 一致性校验，防止不同 VPC/云账号间同网段私网 IP 误连。
-4. **用户四阶渐进串联入口**：
-   - **Stage 1 自动对齐**：采集快照中附带一致的 `service` / `host` / `image` / `network_scope` / `upstream_targets`，同步后自动连通；
-   - **Stage 2 声明式绑定（`deployment_bindings`）**：当应用代码与云上载体命名不一致或存在外部代理时，用户直接在 `wallfacer.yaml` 或通过 `wallfacer binding add` / `POST /api/workspaces/{project_id}/bindings` 声明 `DeploymentBinding`（指定 `service` / `repo_path` -> `ingress_ids` / `proxy_host` / `container_ids` / `host_ids` / `iam_role_id`），以 `MANUAL_OVERRIDE (1.0)` 持久化串联；
-   - **Stage 3 多轮自主摸排**：启用 `ConfigReconAgent`（`wallfacer align --use-llm`）阅读工作空间配置与注解，补齐带 `file:line` 证据的 `LLM_INFERRED` 边；
-   - **Stage 4 工作台人工覆写**：对低置信度边通过 Web UI 或 `POST .../edges/override` 一键确权。
+1. `closed` 只在有闭合证据时保留；
+2. 任意门控 `blocked` → `mitigated`；
+3. 全部门控 `bypassed` → `exploitable`；
+4. 否则 `needs_sandbox_check`。
 
-### 4.3 关系与溯源规范
-所有有向边与 [`RelationType`](../../src/wallfacer/models.py) 一一对应，并强制携带以下元数据属性：
-- `project_id`: 工作空间命名空间隔离键
-- `origin`: `deterministic` | `llm_inferred` | `manual_override`
-- `confidence`: `[0.0, 1.0]`（确定性边默认为 `1.0`；`llm_inferred` 边在推导阶段默认受阈值如 `>= 0.75` 约束，低于阈值标记为待人工审核）
-- `evidence_json`: 序列化的 [`Evidence`](../../src/wallfacer/models.py) 列表
+当不存在反向路径时，引擎仍会实例化单节点链 `[anchor]`；报告会加注 `candidate: no route reaches the sink`，但状态仍独立计算。
 
-核心关系链条示例：
-- **P3 入口链**：`NETWORK_ENTRY -[ALLOWS_TRAFFIC]-> INGRESS_ROUTE -[PROTECTED_BY]-> WAF_POLICY -[HAS_RULE]-> WAF_RULE`；`INGRESS_ROUTE -[EXPOSES]-> CODE_ENDPOINT -[GUARDED_BY_AUTH]-> AUTH_MIDDLEWARE`；`CODE_ENDPOINT -[CALLS]-> CODE_SINK -[HAS_VULNERABILITY]-> VULNERABILITY`
-- **P2 宿主/基线链**：`CODE_ENDPOINT -[DEPLOYED_ON]-> CONTAINER -[DEPLOYED_ON]-> HOST -[HAS_BASELINE]-> BASELINE_CONTROL`
-- **P1 EDR 与横向链**：`HOST|CONTAINER -[MONITORED_BY]-> EDR_AGENT -[DETECTED_BY]-> EDR_POLICY`；`CONTAINER|HOST -[ASSUMES_ROLE]-> IAM_ROLE -[CAN_ACCESS]-> CLOUD_RESOURCE|CROWN_JEWEL`
+**[目标]** 拆分为分别报告的两个维度：
+- `reachability`：`unknown` | `no_route` | `reachable`；
+- `exploitability`：`candidate` | `partial` | `confirmed` | `closed`。
 
-### 4.4 核心 Cypher 查询模板（供 Neo4j 适配器实现）
+`no_route` 链必须被排除在 Choke Point 风险权重与修复优先级之外，并作为覆盖缺口呈现。
 
-```cypher
-// P1: 从工作负载/锚点查询可触达的 Crown Jewels 与横向半径
-MATCH p = (anchor {project_id: $project_id, node_id: $anchor_id})
-          -[r:DEPLOYED_ON|ASSUMES_ROLE|CAN_ACCESS|ALLOWS_TRAFFIC*1..6]->(target)
-WHERE ALL(rel IN r WHERE rel.confidence >= $min_confidence)
-  AND (target:CROWN_JEWEL OR target:IAM_ROLE)
-RETURN p
+### 5.5 阶段模型
 
-// P1: 检查承载工作负载的 Host/Container 的 EDR 监控状态
-MATCH (anchor {project_id: $project_id, node_id: $anchor_id})
-      -[:DEPLOYED_ON*0..3]->(runtime)
-      -[:MONITORED_BY]->(agent:EDR_AGENT)-[:DETECTED_BY]->(policy:EDR_POLICY)
-WHERE anchor.project_id = $project_id
-RETURN runtime.node_id, agent.agent_status, policy.policy_mode
+**[已实现]** `KillChainStage` 有八个值：`objective_impact`、`lateral_movement`、`edr_evasion`、`persistence`、`privilege_escalation`、`initial_access`、`waf_bypass`、`perimeter_exposure`。P1 包含前三个；P2 为接下来两个；P3 为最后三个。
 
-// P3: 从代码 Sink 反向检索所有入口到达路径
-MATCH p = (entry:NETWORK_ENTRY {project_id: $project_id})
-          -[r*1..8]->(sink:CODE_SINK {project_id: $project_id, node_id: $sink_id})
-WHERE ALL(rel IN r WHERE rel.confidence >= $min_confidence)
-RETURN [n IN nodes(p) | n.node_id] AS path_node_ids
-```
+**[目标]** 将阶段词汇与真实攻击进程对齐——补齐执行、凭证访问、发现、命令与控制、收集/外泄与影响——同时保留 P1→P2→P3 作为防御方调度顺序，并增加阶段前置条件检查。
+
+### 5.6 多路径 OR 与纵深防御语义
+
+通往锚点的每条反向路径都会成为独立的 `AttackChain`（多路径 OR），对应攻击者在入口路由之间的选择。在同一条路径上，控制是串联的：路径上某个有效阻断门控即缓解该路径。整体风险只有在**全部**候选路径都被缓解时才收敛。该模型只有在以下前提成立时才健全：(a) 门控 `blocked` 判定真正有效；(b) 路径枚举完备——这正是 §5.3 与 §4.4 的必要性所在。
+
+### 5.7 剪枝与健全性
+
+**[已实现]** P1 提前剪枝仅在 `impact_level == LOW` **且** EDR 适用并 `blocked` 时触发，返回单条剪枝链。`ImpactLevel` 与"没有 Crown Jewel"解耦（低影响意味着没有建模的 Crown Jewel/高影响资源/特权运行时），盲区原语永不剪枝。
+
+**[目标]** 纯 `configured` 姿态不能单独剪枝；剪枝至少需要记录 `scope` 的 `effective` 门控（经验确认需要 `verified`），记录支撑剪枝的门控/证据/作用域，并在对齐或输入快照变化时失效。
+
+### 5.8 推演模块与流程
+
+- [engine.py](../../src/wallfacer/deduction/engine.py)：门面 `deduce_chains`、`deduce_all_sinks`、`deduce_component_cves`、`deduce_from_crown_jewels`、`assume_breach`。
+- [engine_paths.py](../../src/wallfacer/deduction/engine_paths.py)：反向/正向路径遍历、路径边/控制节点、身份切换。
+- [engine_impact.py](../../src/wallfacer/deduction/engine_impact.py)：爆炸半径、特权 IAM 检测、`ImpactLevel`。
+- [engine_gates.py](../../src/wallfacer/deduction/engine_gates.py)：P1 EDR/横向、P2 非 sink 门控、边前置条件、身份切换门控。
+- [engine_p3.py](../../src/wallfacer/deduction/engine_p3.py)：P3 鉴权、WAF、边界门控与 `ExploitHypothesis`。
+- [policies.py](../../src/wallfacer/deduction/policies.py)：原语适用性矩阵、WAF 策略收集、EDR 姿态。
+- [context_compiler.py](../../src/wallfacer/deduction/context_compiler.py)：面向 agent/探针的确定性 `VerificationContext` 编译。
+- [collaboration.py](../../src/wallfacer/deduction/collaboration.py) + [blackboard.py](../../src/wallfacer/deduction/blackboard.py)：异步双 agent 协作、意图租约、黑板、覆盖增量刹车。
+- [code_audit.py](../../src/wallfacer/deduction/code_audit.py)、[cve_verifier.py](../../src/wallfacer/deduction/cve_verifier.py)：有界代码审计与 CVE 可达性/运行时前置条件检查。
+
+默认流程 **[已实现]**：同步 → 对齐 → `deduce_all_sinks` → 验证不确定门控 → 闭合。可选流程：显式 `--target` 锚点、`assume_breach`（从失守节点正向推演）、`deduce_from_crown_jewels`（无 sink 的配置/身份路径）、`--include-cves`（组件 CVE 链）。
 
 ---
 
-## 5. 双轨局部自主审查、多阶段协同与轻量内核 (`agentcore/` + `deduction/` + `graph/`)
+## 6. 证据、验证与沙箱架构
 
-### 5.1 双轨对等的局部自主审查代理（`CodeAuditAgent` ↔ `ConfigReconAgent`）
+### 6.1 证据契约与强制执行
 
-Cyber Wallfacer 将“源码纵深审计”与“运行环境配置摸排 + 跨层图谱整合”置于**完全对等的能力等级**：二者共享同一套 `AgentHarness` 多轮工具调用循环、工作空间文件隔离（禁止越界与读取 `.env*` 密钥）、`RegexRedactor` 自动脱敏、资源熔断与磁盘证据写入护栏。
+`Evidence` 记录 `source`、`location`、`summary` 与来源指针。`enforce_verdict_evidence()` 拒绝没有证据的 `blocked`/`bypassed` verdict；`AttackChain.mark_closed()` 拒绝没有闭合证据的 `closed`。良性对照守卫阻止过宽的修复在破坏正常请求时闭合链；闭合要求攻击被中和且良性对照通过。
 
-| 能力维度 | 源码审查代理 (`CodeAuditAgent`) | 配置摸排与整合代理 (`ConfigReconAgent`) |
-| :--- | :--- | :--- |
-| **执行内核与熔断** | `AgentHarness` + `AgentBudget` + `RegexRedactor` | 完全一致：`AgentHarness` + `AgentBudget` + `RegexRedactor` |
-| **确定性基线底座** | `CodeCollector`（SARIF 摄入 + 零依赖 Python AST Sink 扫描 + 路由/Router 鉴权 + 跨文件 BFS 调用链） | 4 类环境采集器（Cloud/Baseline/EDR/WAF）+ `DeterministicEntityAligner`（6 类确定性跨层边） |
-| **多轮自主摸排范围** | 隐式/自定义 Sink、跨函数/跨文件数据流、装饰器或局部鉴权绕过、业务逻辑隐患 | Nginx/Envoy/Ingress `rewrite-target`、Helm/Compose/Dockerfile 镜像与服务绑定、Terraform 变量解析、IAM 条件/通配符、K8s NetworkPolicy/RBAC、EDR 排除目录与 WAF 作用域缺口 |
-| **只读探索工具集** | `list_workspace_files`、`search_code`、`read_code_context`、`find_callers`、`query_graph`、`get_backward_paths` | `list_workspace_files`、`search_code`、`read_code_context`、`query_graph`、`get_blast_radius`、`inspect_waf_rules` + 专项工具 `inspect_config_section`、`find_config_references` |
-| **图谱写工具与护栏** | `record_code_finding`：落盘前校验工作空间路径、真实文件与行号范围及端点存在性，**并要求 `evidence_refs` 机器可验**（引用必须落在工作空间内、指向真实且在范围内的行、且由 `read_code_context` 实际读过并覆盖待写区间；`search_code` 命中不算读过），写入 `CODE_SINK`/`VULNERABILITY`/`CALLS`（`origin=llm_inferred`） | `record_alignment_edge` & `record_config_finding`：落盘前校验跨层节点存在性与磁盘 `file:start-end` 证据，写入跨层边及配置缺陷（`origin=llm_inferred` + `confidence` 门控，支持 `manual_override`） |
-| **轻量快速退化路径** | `llm_client=None` 时退化为确定性 SARIF + AST/调用链汇总（0 Token） | 保留单轮 `LLMEntityAligner` 作为无多轮探查需求的快速对齐路径，深度整合默认由多轮 `ConfigReconAgent` 承担 |
+### 6.2 证据分级与分层锚定
 
-### 5.2 多阶段子 Agent 协同形态（Graph-as-Blackboard 与最小权限分权）
+**[已实现——M16-A]**
+- `EvidenceGrade`：`observed` / `code_anchored` / `refuted`。
+- 只有在 `verify_code_anchor` 校验逐字代码引用或内部读取状态（拒绝路径逃逸与非代码文件）之后，`NodeType.RUNTIME_OBSERVATION` + `RelationType.OBSERVED_AS` 才把运行时观测提升为代码锚定发现。
+- `AnchorRuntimeObservationTool` / `RefuteRuntimeObservationTool`（MCP：`wallfacer_anchor_runtime_observation`、`wallfacer_refute_runtime_observation`）把观测链接到 `CODE_SINK` 节点与匹配的端点 `CALLS` 边。
+- `compute_observation_anchoring_metrics()` 报告 `white_box_anchoring_rate` 与 `observations_by_grade`；`unanchored_runtime_observation` 作为缺口暴露在 render/SARIF/run summary 中。
+- 仅含 receipt 的发现不再直接提升为 `CODE_SINK`；未锚定观测在锚定之前不进入推演、Choke Point 排序与 `CLOSED` 资格。
 
-各阶段局部子 Agent **不采用自由群聊或对话上下文接力**，而是以按 `project_id` 隔离的 `GraphStore` 作为唯一共享黑板（Blackboard），通过“短生命周期独立 `AgentHarness` + 最小写权限分权 + 溯源置信度传递（`origin` / `confidence`）”实现零串扰接力：
+**[目标]** 把"已验证锚点"泛化为按层分型：代码引用（文件 + 行范围 + 内容指纹）、配置/策略引用（文件 + 哈希/行范围）、云/K8s 只读 API receipt、运行时观测窗口。保持代码锚定作为其中一种子类型，并为未锚定观测定义阈值/阻断策略（M16-B）。
 
-```mermaid
-flowchart LR
-    COL["Stage 0: 五类只读 Collector (deterministic / 1.0)"] -->|"写入基础实体"| BB["共享黑板 GraphStore (project_id 隔离)"]
-    BB -->|"读端点与已有 Sink"| CA["Stage 1: CodeAuditAgent (仅写 CODE_SINK / CALLS)"]
-    CA -->|"file:line 实证写入"| BB
-    BB -->|"读未对齐孤岛与候选资产"| CR["Stage 2: ConfigReconAgent (仅写跨层对齐边与配置发现)"]
-    CR -->|"file:line 实证写入"| BB
-    BB -->|"过滤 confidence >= 0.75"| DET["Stage 3: Wallbreaker P1->P2->P3 确定性剪枝"]
-    DET -->|"P1 剪枝 -> MITIGATED (0 LLM)"| BB
-    DET -->|"待核验链 NEEDS_SANDBOX_CHECK"| WA["Stage 3: WallbreakerAgentEngine (仅写 ControlGate 结论)"]
-    WA -->|"enforce_verdict_evidence + 沙箱重放"| BB
-    BB -->|"EXPLOITABLE"| CL["Stage 4: ClosurePlanner + Sandbox (Proof-of-Closure -> CLOSED)"]
-```
+### 6.3 Receipt 与逐字校验
 
-* **上下文零串扰**：下游 Agent 不继承上游模型的长对话历史，仅接收图谱当前状态摘要；所有阶段产出的 `AgentRunResult` 经 CLI 聚合后通过 `save_run_audit` 统一脱敏落盘至 `runs/`。
-* **越权写保护**：`CodeAuditAgent` 无法篡改 `AttackChain` 或闭环状态；`ConfigReconAgent` 仅能整合跨层拓扑与配置发现，不能跳过逆推直接下结论；`WallbreakerAgentEngine` 无法篡改底层图谱拓扑，且任何 Agent 均无法绕过沙箱证据直接标记 `CLOSED`。
+[sandbox/receipt.py](../../src/wallfacer/sandbox/receipt.py) 实现内容寻址的 `HttpReceipt` 记录，保存在 `runs/<run_id>/receipts/`，在 `chains.json` 中保留 `raw_ref`，并对证据引用的响应逐字引用做机器校验。闭合重放优先使用记录的原始请求。
 
-### 5.3 借鉴 ARTEX 的轻量 `agentcore/` 内核
+### 6.4 沙箱分层与结论强度
 
-不引入 LangChain/LangGraph 等重型黑盒编排框架，借鉴 ARTEX 的 `agentcore / tool / permission / harness` 模式实现约 200~300 行可完全审计的内核（定义在 [`src/wallfacer/agentcore/__init__.py`](../../src/wallfacer/agentcore/__init__.py)）：
-
-| 组件 | 核心职责 | 安全与防幻觉护栏 |
-| :--- | :--- | :--- |
-| **`LLMClient`** | 统一对话/Tool-Calling 适配协议 | 支持 OpenAI 兼容 / Anthropic / Ollama / Mock，不绑定单一模型厂商 |
-| **`ModelPool`** | 多供应商优先级池：角色路由、冷却与自动故障转移（定义在 [`src/wallfacer/agentcore/llm.py`](../../src/wallfacer/agentcore/llm.py)） | 供应商列表在工作空间清单 `llm.providers` 中声明，且**仅**声明凭据环境变量名；无需凭据的供应商（本地 vLLM / Ollama 端点）直接省略 `api_key_env`。供应商失败分为三类：请求错误（`400`/`422`）直接上抛而不重试，瞬时失败（`408`/`429`/`5xx`/超时）自动切换到下一个供应商并将故障供应商置入冷却，供应商故障（`401`/`402`/`403`/`404`，如 Key 被吊销或模型下线）同样切换，但该供应商会被置入 10 倍长的熔断冷却。冷却截止时间取自失败发生的时刻（而非请求发起时刻），且共享的冷却状态由锁保护，单次运行的并发 Worker 无法破坏它；所有已解析的供应商凭据按字面值脱敏。角色路由让 Planner（`ThreatStrategistAgent`）走强推理档，检索/提取 Worker（`CodeAuditAgent`、`ConfigReconAgent`、`LLMEntityAligner`）走低成本或本地档。同一角色的候选供应商按全局优先级顺序尝试（无角色限定的供应商与角色专属供应商按同一顺序参与，而绑定到其他角色的供应商永不使用）；凭据环境变量未设置的供应商会被跳过并上报，而不是让整个池失败，只有当没有任何可用供应商时池才会被拒绝 |
-| **`RegexRedactor` (`Redactor`)** | 入模前自动脱敏中间件 | 拦截 AWS `AKIA*`、Aliyun `LTAI*`、Bearer JWT、私钥块与 `password/secret/token=` 字段，并强制拦截敏感 `.env*` 文件读取 |
-| **`AgentBudget`** | 资源熔断边界 | 强制 `max_steps`、`max_tool_calls`、`max_tokens` 上限，超限抛出 `AgentGuardrailError` |
-| **`enforce_verdict_evidence`** | 结论证据门禁 | 无 `Evidence` 禁止将控制门标记为 `BLOCKED`/`BYPASSED`；WAF 层禁止纯 `LLM_DEDUCED` 结论 |
-| **受控工具集（分阶段授权）** | 1. **破壁核验（11 工具）**：`query_graph` / `get_backward_paths` / `get_blast_radius` / `list_workspace_files` / `get_file_outline` / `search_code` / `read_code_context` / `find_callers` / `inspect_waf_rules` / `replay_in_sandbox` / `record_gate_verdict`<br>2. **源码审查（9 工具）**：`list_workspace_files` / `get_file_outline` / `search_code` / `read_code_context` / `find_callers` / `query_graph` / `get_backward_paths` / `record_code_finding` / `review_ast_finding`<br>3. **配置摸排**：共用文件检索/图谱只读工具 + `inspect_config_section` / `find_config_references` / `record_alignment_edge` / `record_config_finding`<br>4. **异步威胁规划（13 工具，`ThreatStrategistAgent`）**：9 个只读白盒检查工具 + `dispatch_verification_task` / `cancel_chain_tasks` / `record_verified_gate_verdict` / `expand_chain_anchor`（严格禁用 `replay_in_sandbox`） | 所有工具入参/出参均经 `ToolCallRecord` 审计落盘，写入型工具均强制磁盘位置与图谱/回执实证双校验 |
-
-### 5.4 共享黑板 + 双 Agent 异步协作推演（`ThreatStrategistAgent` ↔ `VerificationExecutorAgent`）
-
-为解决单向管道（分析完再一次性验证）在真实攻防中的失真与延迟瓶颈，[`src/wallfacer/deduction/collaboration.py`](../../src/wallfacer/deduction/collaboration.py) 在保留单向权限隔离的前提下，引入了基于 `asyncio` 与线程安全 **`CollaborationBlackboard`**（底层 [`SecurityGraph`](../../src/wallfacer/graph/__init__.py) 与链快照均受 `RLock` 保护）的双向异步协作机制，并将 Stage 3 验真与 Stage 4 闭环回归收编为统一流式异步流水线（兼容 `--collaborate` / `--close` CLI 与 `/collaborate` / `/runs` Web 接口）：
-
-1. **职责与权限严格隔离**：
-   - **`ThreatStrategistAgent`**（威胁分析与规划 Agent）：拥有全量白盒只读视角（图谱、源码、WAF/IaC 配置），**无任何沙箱或网络执行工具**；初始规划支持按门控优先级分批（`max_chains_per_batch`）并发重叠推演，消费运行时回执并修正后续轮次假设（确认 `TRIGGERED` 绕过后自动将绕过 `ExploitHypothesis` 写回攻击链与持久化图谱），以及在发现横向/跳板信号时调用 `expand_chain_anchor` 动态扩链。
-   - **`VerificationExecutorAgent`**（沙箱执行与验证 Agent）：**零 LLM、零工作空间文件或图谱写权限**，仅持有隔离沙箱 `VerificationSandbox`；校验沙箱支持阶段（`supported_stages`，`LocalRuleSandbox` 仅裁决 WAF/代码入口层，非支持层返回 `INCONCLUSIVE`），消费 `probe_overrides`（编码/请求头/载荷覆盖）与无状态任务级补丁（`CLOSURE_REGRESSION`），支持基于 `threading.Event` 取消令牌（`cancel_event`）的协作式提前中止与瞬态错误本地重试。
-2. **异步契约、实时协调与 Stage 4 事件驱动流式闭环**：
-   - 基于 [`VerificationTask`](../../src/wallfacer/models.py) ↔ [`ExecutionObservation`](../../src/wallfacer/models.py) 强类型契约与 `asyncio.wait(..., FIRST_COMPLETED)` 驱动；多链并发执行期间即可异步唤醒 `ThreatStrategistAgent` 消化早期回执。
-   - **链级流式闭环（`auto_close=True`）**：任一链一旦确认为 `EXPLOITABLE`，无需等待其他慢链收敛，立即调用 `MinimalCostClosurePlanner` 生成成本排序补丁，按 `priority=4` 派发 `VerificationTaskKind.CLOSURE_REGRESSION` 任务；Stage 3 高优任务（P1–P3）天然抢占闭环回归，若 `options[0]` 回归未阻断则自动按成本顺序回退验证下一候选方案直至 `CLOSED`。
-3. **P1→P2→P3 异步早剪枝取消**：
-   - 任务队列按 `KillChainStage.default_priority`（P1 → P2 → P3）调度；一旦某条链任一门控被确认为 `BLOCKED`，黑板自动取消该链同级及更低优先级（`min_priority=broken_pri`）的待执行/飞行中任务并置位 `cancel_event`，同时丢弃迟到回执。
-4. **防乒乓硬预算、版本门禁与非阻塞 Web 异步作业**：
-   - [`CollaborationBudget`](../../src/wallfacer/models.py) 强制 `max_rounds_per_gate`、`max_total_tasks`、`max_concurrent_verifications`、`max_consecutive_inconclusive` 与 `max_wall_clock_seconds`。
-   - `has_matching_sandbox_observation` 与门控版本号机制严禁过时 `BLOCKED` 回执反向覆写最新 `TRIGGERED` 绕过实证、无结论 `UNKNOWN` 终态或 Strategist 显式改判结论，并强制 `enforce_verdict_evidence` 持久化至 `GraphStore`。
-   - Web 工作台 `POST /api/workspaces/{project_id}/collaborate` 已解除长耗时全局锁占用，支持 `async=true` 立即返回 `202 Accepted` 并通过 `GET /api/workspaces/{project_id}/runs/{run_id}` 轮询实时进度。
-
-### 5.5 单次运行探索谱系图（`graph/exploration.py`）
-
-资产拓扑图回答“存在什么”，并跨运行保持稳定；**探索谱系图**回答“这一次运行试了什么、为什么试、试出了什么”。它被刻意设计为独立且可丢弃的产物：
-
-1. **纯 stdlib，Neo4j 不变**：[`src/wallfacer/graph/exploration.py`](../../src/wallfacer/graph/exploration.py) 实现 [`ExplorationGraph`](../../src/wallfacer/graph/exploration.py)，包含 5 类谱系节点 `Goal` / `Intent` / `Fact` / `Hint` / `Finding` 以及 `TRACE_REF`、5 类谱系边 `spawns` / `derived_from` / `yields` / `proves` / `invalidates`，以及回指资产拓扑图的 `AuditAnchor(exploration_node_id, asset_node_id)` 绑定。既无 Schema 迁移，也不引入第二套资产模型。
-2. **追加写落盘**：[`src/wallfacer/workspace/runs.py`](../../src/wallfacer/workspace/runs.py) 将谱系写入 `runs/<run_id>/exploration.jsonl`（`append_exploration_records` / `load_exploration_records`），落盘前先完成脱敏。该日志是本次运行的取证材料，因此从不被改写。
-3. **双图黑板**：[`src/wallfacer/deduction/blackboard.py`](../../src/wallfacer/deduction/blackboard.py) 将共享的探索谱系图与资产拓扑图并置——派发验证任务记为 `Intent`，沙箱观测记为 `Fact` 并附带其 Worker `TRACE_REF`，有证据支撑的门控裁决记为由该事实 `proves` 的 `Finding`。`CodeAuditAgent` 与 `ConfigReconAgent` 共享同一实例，这正是某一个 Worker 产出的未闭环 `Hint` 能够接力给另一个 Worker 的通道。
-4. **轨迹互查**：[`src/wallfacer/agentcore/exploration_tools.py`](../../src/wallfacer/agentcore/exploration_tools.py) 基于 `TRACE_REF` 节点暴露 `search_worker_traces` / `get_worker_trace`；数据源以结构化协议消费，因此 `agentcore` 在导入期不依赖 graph 包。
-5. **默认可丢弃、按需可续跑**：探索状态绝不会被隐式带入下一次运行。`wallfacer run --resume-run <run_id>`（[`src/wallfacer/service/pipeline.py`](../../src/wallfacer/service/pipeline.py)）重新载入某条谱系并续跑其未闭环的 `Hint`；已证伪的 `Intent` **仅在**其依据的规范资产/文件内容指纹未变更时才被跳过（[`content_fingerprint()` / `asset_fingerprint()`](../../src/wallfacer/paths.py)），因此文件一旦被修改，先前的证伪结论必然失效。
-
-
-### 5.6 续跑闭环、边界收敛与收据可核验不变量
-
-M12 质量收口把首轮 M12 交付留下的边界全部封死。以下每条规则都由机制强制，并有对应的负向回归单测：
-
-1. **探索谱系图在续跑后仍然保持身份唯一**：`from_records()` 会依据落盘的节点 ID 恢复自动发号计数器，`_next_node_id()` 也不会再发出已存在的 ID，因此续跑不再可能覆盖历史节点。边与锚点写入是幂等的，重放同一条谱系不会产生重复。
-2. **续跑真正改变本次运行**：失效的 `Intent` 会被复位为 `OPEN` 并标注 `invalidated_by_fingerprint_change`；而证伪仍然成立的 `Intent` 会以可复用的 `(chain_id, gate_id)` 对上报，黑板拒绝再次验证它（`enqueue_task()` 直接拒绝，`DeterministicStrategist` 跳过，该链也不再进入待验证工作集）。 复用判定作用于协同循环；确定性的 `--verify` 重放路径始终在沙箱内重新验证，这是保守方向——它绝不信任过期的证伪结论。
-3. **非文件资产按语义指纹比对**：WAF 规则、EDR 策略、IAM 角色或云安全组没有文件内容，其指纹取自类型、层级与属性的规范化快照（[`semantic_asset_fingerprint()`](../../src/wallfacer/paths.py)）。因此策略从 `block` 漂移到 `detect_only` 时，其既有证伪必然失效，而不会被未变的 node id 掩盖。
-4. **谱系日志去重并脱敏字面量密钥**：`persist_exploration()` 只追加尚未落盘的记录，工作空间密钥环境按字面量掩码（[`LiteralSecretRedactor`](../../src/wallfacer/agentcore/__init__.py)），因为动态获取的登录令牌无法被凭据正则识别。
-5. **引用收据的证据必须可核验**：只要提供了收据解析器，每条指向 `receipt:` 的证据都必须解析到已知收据，并携带至少一条逐字 `quote="..."` 且该引用必须出现在收据语料中，收据再也无法被无凭据地引用。
-6. **MCP 面收敛到工作空间声明范围**：CVE 运行时工具的 `container` 参数必须指向 `verification.options.sandbox_container` / `target_container` 中声明的容器（[`src/wallfacer/sandbox/factory.py`](../../src/wallfacer/sandbox/factory.py)、[`src/wallfacer/cli/mcp_server.py`](../../src/wallfacer/cli/mcp_server.py)），`repo_paths` 与离线快照 `location` 必须留在工作空间根目录内（[`src/wallfacer/service/onboarding.py`](../../src/wallfacer/service/onboarding.py)）。
-7. **探针故障绝不等同于阻断**：Docker daemon 故障一律判为 `UNKNOWN` 并附上 daemon 错误原文，`UNKNOWN` 裁决绝不会被标记为 `SANDBOX_CONFIRMED`，工作台同时限制 SSE 并发流数量，避免泄漏的事件流耗尽服务线程。
-
----
-
-## 6. 全栈双容器隔离沙箱与闭环回归 (`sandbox/` + `closure/`)
-
-### 6.0 沙箱分层与结论强度
-
-沙箱按**最小真实度**分层，层与层共用同一套引擎语义与同一份探针契约（`LiveProbeProfile`），区别只在「证据由谁产生」以及**允许声明的结论强度**：
-
-| 层 (`SandboxTier`) | 形态 | `Evidence.source` 前缀 | 成本 | 可证明 | **不可**证明 |
-| --- | --- | --- | --- | --- | --- |
-| **L0 `rule`** | 纯进程内确定性规则模拟（`LocalRuleSandbox`） | `rule:local-rule-sandbox` | 0 容器 / 0 依赖 | 我方判定逻辑、overlay 语义、状态机与证据管道正确 | 真实 WAF 是否拦截、真实 sink 是否触发 |
-| **L1 `twin`** | 进程内 loopback 契约靶标 + 规则快照 WAF 垫片（规划中） | `twin-*` | 0 容器 / 0 依赖 | 探针合成 / Pre-flight / 上下文编译 / 编排 FSM 与契约一致；回归确定性 | 同上（契约由人声明，非被测系统实测） |
-| **L2 `compose`** | 真实 `waf` + `target` + `canary`（≤3 容器，`internal` 网络） | `compose-*` | 3 容器 / 0 依赖 | 真实 WAF 拦截、真实 sink 触发、真实路由改写与漂移、canary 凭证可达 | 生产等价性 |
-| **L3 `lab`** | `LiveHttpSandbox` 对接 KVM / SafeLine CE / Wazuh / Neo4j 全栈靶场（§6.5、§6.6） | `live-target-probe*` | 重 | 人工验收与全栈联调 | — |
-
-#### 遥测与机器可判读标签
-
-- `SandboxTier`（`src/wallfacer/models.py`）定义 `rule` / `twin` / `compose` / `lab` 四个枚举值，并写入 `SandboxReplayResult.sandbox_tier` 与 `ExecutionObservation.runtime_artifacts["sandbox_tier"]`。
-- `resolve_sandbox_backend()`（`src/wallfacer/sandbox/factory.py`）将活跃后端归一化为 `sandbox_backend`（`rule` / `live` / `downgraded`），由 `CollaborationTelemetry` 与 `save_run_audit()` 写入 `runs/<run_id>/summary.json` 的 `telemetry.sandbox_backend`。
-- 结论强度收紧采用**两步落地**：**S0** 仅写入 `SandboxTier` 与 `sandbox_backend` 标签而不改变 `LocalRuleSandbox.verify_gate()` 的 `SANDBOX_CONFIRMED` 判定，确保已有基线零回退；**S5-3** 再启用「非 `compose`/`live` 层禁止声明 `SANDBOX_CONFIRMED`」护栏并同步刷新评测基线。
-
-#### 验证需求 × 最小真实度覆盖矩阵（V1–V10）
-
-| # | 验证需求 | 判定对象 | 最小真实度 | 轻量载体 |
+| 层级（`SandboxTier`） | 形态 | 成本 | 能证明 | 不能证明 |
 | --- | --- | --- | --- | --- |
-| V1 | WAF 门（P3 `gate-p3-waf`）真实拦截有效性 | 真实 WAF 引擎 | **L2 `compose`** | 单 `waf` 容器 + 真实 audit log |
-| V2 | 解析器差异 / 编码绕过（unicode、url、double-url） | 真实 WAF transforms | **L2 `compose`** | 同上（L0 仅规则模拟） |
-| V3 | Sink 是否真实触发 | 真实 target | **L2 `compose`** | 单 `target` 容器 |
-| V4 | 路由改写 / Method / 参数位 / 鉴权 / 配置漂移 | 运行时快照 | **L2 `compose`** | `runtime-config.json` → `collectors/nginx.py` |
-| V5 | 系统漏洞基线（P2 baseline 门） | 镜像/包清单 | **L0 fixture**（CI）+ 手动 trivy | 预计算 `baseline.json` |
-| V6 | EDR 静默（P1 `EDR_EVASION`） | 控制面策略 + 告警窗口 | **L1-Mock**（设计验证）+ 手动 wazuh | 纯 stdlib `MockEdrControlPlane` |
-| V7 | 横向移动 / 影响可达性（P1） | canary 凭证可达 | **L2 `compose`** | 真 `169.254` 语义 canary + 图谱爆炸半径 |
-| V8 | 闭环证明（proof-of-closure） | 同层重放 | 与原判定**同层** | L0 overlay / L1 契约补丁 / L2 虚拟补丁挂载 |
-| V9 | 回归评测（eval 硬指标） | 确定性 + 速度 | **L0 + L1** | 进程内 loopback |
-| V10 | 探针合成 / Pre-flight 拦截（S3-4、S3-5） | 契约一致性 | **L1 `twin`** | 声明式 target 契约 |
+| **L0 `rule`** | 进程内确定性规则模拟（`LocalRuleSandbox`） | 零依赖 | 决策逻辑、覆盖层、状态机、证据流水线 | 真实 WAF 拦截、真实 sink 触发 |
+| **L1 `twin`** | 进程内回环孪生目标 + 规则快照 WAF shim | 零依赖 | 探针合成/预检/上下文/编排与声明契约一致 | 同 L0（契约由人声明，而非对被测系统测量） |
+| **L2 `compose`** | 真实 WAF + target + canary 容器（≤3，`internal` 网络） | 容器 | 真实拦截/sink/重写/canary 可达性 | 生产等价；**执行器已冻结** |
+| **L3 `lab`** | 对全栈靶场（SafeLine CE、Wazuh、CRS、KVM/容器）运行 `LiveHttpSandbox` | 重，需人工 | 全栈集成与经验性重放 | — |
 
-分层预算、任务拆分与真实实验对接见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)。
+`SandboxTier.confirms_empirically` 仅对 `compose` 与 `lab` 为真；非经验层级禁止产出 `SANDBOX_CONFIRMED`。`resolve_sandbox_backend()` 将 `sandbox_backend`（`rule`/`live`/`downgraded`）归一化写入遥测与 `summary.json`。
 
-> 现状说明：§6.1 描述的是 **L2 目标态**；当前 `generate_sandbox_compose()` 只渲染编排 YAML、**尚无执行器**，canary 亦无 `169.254` 语义。落地计划见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) §5（`S2-1`..`S2-5`）。
+验证需求覆盖（V1–V10）：真实 WAF 拦截与解析器差异（V1–V2）、sink 触发（V3）、路由重写/方法/鉴权/漂移（V4）、基线夹具 + 手动 Trivy（V5）、经 mock 控制平面的 EDR 静默 + 手动 Wazuh（V6）、canary 可达性（V7）、同层闭合证明（V8）、L0+L1 确定性评测（V9）、L1 探针合成/预检（V10）。详见 [SANDBOX_PLAN.md](SANDBOX_PLAN.md)。
 
-### 6.1 隔离网络拓扑
-每个 Workspace 在 `sandbox/` 下生成受控 Docker Compose 编排文件，所有容器运行在 `internal: true`（零外网路由）的桥接网络中：
-1. **WAF 代理容器**：Coraza / ModSecurity + Nginx，加载当前 Workspace 同步下来的 `SecRule` 与策略模式。
-2. **目标应用容器**：运行待测项目代码或最小复现路由服务，挂载测试数据库/SQLite 桩。
-3. **Canary / Mock IMDS 桩容器**：提供模拟内网元数据服务（`169.254.169.254` 等价桩）与 SSRF/SQLi 触发探针标记，捕获“后端 Sink 是否真实执行”的确定性证据。
+### 6.5 实战靶场与状态化验证
 
-### 6.2 闭环排序与 Proof-of-Closure
-[`ClosurePlanner`](../../src/wallfacer/closure/__init__.py) 对所有确认 `EXPLOITABLE` 的攻击链生成候选修复方案，按 `(estimated_cost, time_to_apply)` 排序：
-- **低成本即时止血**：`waf_virtual_patch`（精确针对目标 Path/参数的 Coraza `SecRule`）或 `sg_tighten`（收敛入站/出站 CIDR）
-- **中/高成本根因消除**：`code_patch`（补齐鉴权中间件或参数化查询）、`iam_least_privilege`（收敛 Role 权限）、`edr_policy_harden`（将 EDR 切换为拦截态）
+实战靶场（`sandbox/live*.py`）对真实 WAF 入口与直连目标重放预定义/合成的非破坏性探针，提取 WAF 判定、规则 ID、receipt 与 EDR 告警窗口；`auth_session.py` 执行声明式多角色登录/刷新；`runtime_cve.py` 在声明的容器中执行非破坏性 P1–P3 CVE 检查。在线采集器保持只读；探针受 `probe_profile.py` 与 `probe_synthesis.py` 约束（安全方法、仅 canary、预算熔断）。
 
-当用户选择某项方案执行 `close` 时，沙箱把该补丁挂载/热加载到对应的 WAF 规则目录或应用配置中，**重放同一条攻击链的最小验证载荷**，仅当确认 `waf_blocked == True` 或 `sink_triggered == False` 且生成新 `Evidence` 时，[`AttackChain.mark_closed()`](../../src/wallfacer/models.py) 才允许把状态流转为 `CLOSED`。
+**[已实现——M15]** `sandbox/http_session.py` 提供 `SandboxHttpSession`：多步状态化 HTTP 工作流、按 `(session_id, auth_profile)` 的 cookie 隔离、主机/SSRF 约束、非破坏性守卫、脱敏、内容寻址 receipt 与 `SessionBudgetError`；`session_tools.py` 暴露 `sandbox_http_request`、`sandbox_session_reset`、`record_stateful_finding`、`replay_stateful_closure`（存在对应 MCP 工具）。每个引用的 `receipt_id` 与 `verbatim_quotes` 都会被机械校验；闭合同时要求攻击被中和且良性对照通过。
+
+**[目标]** 把状态化会话 receipt 挂接到 `ChainStep` 后置条件，并自动回流到推演/锚定，而不是只通过 agent 驱动的 finding 调用使用。
+
+### 6.6 闭合规划与证明
+
+[closure/planner.py](../../src/wallfacer/closure/planner.py) 按成本/时间排序跨层修复方案（WAF 虚拟补丁、SG 收紧、代码补丁、IAM 最小权限、基线/EDR 加固），按加权切断风险/修复成本计算跨链 Choke Point，并对逻辑/IDOR 类跳过无效的 WAF 虚拟补丁。[closure/brief.py](../../src/wallfacer/closure/brief.py) 构建结构化修复简报，包含脱敏片段、攻击探针、良性对照探针与可入 PR 的证明块。闭合只在沙箱/声明靶场中执行；生产变更始终由操作者完成。
 
 ---
 
-## 6.5 真实靶场白盒闭环 (`dev/` + `collectors/live/` + `sandbox/live.py`)
+## 7. Agent 内核、工具与编排
 
-第 6 节的隔离沙箱回答「补丁在受控环境里是否成立」；**真实靶场**回答「在真实部署里，
-这条链到底成不成立」。两者共用同一套引擎语义，区别只在于证据来自真实组件。
-本节即 §6.0 分层中的 **L3 `lab`** 层；它与 L1/L2 共用同一份探针契约（`LiveProbeProfile`），
-因此轻量层的预演结论可以外推到实弹（对接约束见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md) §11）。
+### 7.1 `agentcore` 护栏
 
-实靶场沙箱的实现拆分在 `sandbox/live*.py` 同级模块中：`live.py` 保留 `LiveHttpSandbox` 门面与
-`VerificationSandbox` 契约，而 `live_transport.py`（受控 HTTP）、`live_verdict.py`（WAF 判据）、
-`live_probe.py`（静态探针解析）、`live_evidence.py`（证据与回执）、`live_execution.py`（探针执行器）
-与 `live_observation.py`（观测构造器）承载具体实现。
+`AgentHarness` 强制脱敏（`Redactor`）、token/探针预算（`AgentBudget`）、工具调用审计、workspace 路径约束、密钥文件过滤与证据引用校验（[confinement.py](../../src/wallfacer/agentcore/confinement.py)）。`llm.py` 提供零依赖 OpenAI 兼容客户端、脚本化 mock，以及带优先级故障转移、冷却与角色路由的 `ModelPool`。运行输出在持久化前脱敏。
 
-### 6.5.1 拓扑
+### 7.2 工具与 MCP 界面
 
-```text
-SAST (semgrep)  ──► SARIF ──► CODE_SINK / CODE_ENDPOINT
-                                  │
-SafeLine CE ─┐                   ▼
-Wazuh OSS ───┴─► 快照 JSON ──► 采集器 ──► 图谱对齐 ──► Wallbreaker P1→P2→P3
-                                                          │
-                                    LiveHttpSandbox ◄─────┘
-                                          │
-                              ┌───────────┴───────────┐
-                              ▼                       ▼
-                    WAF 入口（真实拦截）        直连靶机（真实 Sink）
-```
+工具组：图查询、WAF 检查、沙箱重放/判定、代码导航/写入、配置 recon/对齐、exploration 轨迹查询与状态化会话工具。`wallfacer mcp`（[cli/mcp_server.py](../../src/wallfacer/cli/mcp_server.py)）提供 19 个工具：`wallfacer_discover_workspace`、`wallfacer_init_workspace`、`wallfacer_configure_source`、`wallfacer_check_readiness`、`wallfacer_workspace_status`、`wallfacer_list_gaps`、`wallfacer_run_pipeline`、`wallfacer_get_coverage`、`wallfacer_plan_choke_points`、`wallfacer_verify_gate`、`wallfacer_get_remediation_brief`、`wallfacer_close_chain`、`wallfacer_verify_cve_runtime`、`wallfacer_sandbox_request`、`wallfacer_sandbox_session_reset`、`wallfacer_record_stateful_finding`、`wallfacer_replay_stateful_closure`、`wallfacer_anchor_runtime_observation`、`wallfacer_refute_runtime_observation`。技能随包打包，通过 `wallfacer skill install --target agy|agents` 安装。
 
-### 6.5.2 三条关键设计
+### 7.3 Exploration 谱系、恢复与终止
 
-1. **只读适配器落盘为既有快照契约**。`collectors/live/` 只发 `GET`（外加一次登录），
-   把在线控制面导出成 `collectors/` 已经理解的 JSON。引擎语义因此**不变**：
-   同步、判定、闭环仍走同一条代码路径。
-2. **保护面必须按真实语义建模**。SafeLine 的内置防护由全局语义表（`m_sqli` 等）驱动，
-   而非 skynet 规则库；只导规则库会让每个站点都显示“未防护”，尽管引擎确实在拦截。
-   采集器据此为每个防护应用派生「生效规则集」，
-   并与官方攻击日志（`rule_id=m_sqli`）交叉验证。
-3. **证据来自对照实验**。同一条载荷打两次：WAF 入口得到「控制是否生效」，
-   直连靶机得到「Sink 是否真的执行」。二者组合才能把 `gate-p3-waf` 从
-   `PARTIAL`（静态命中候选规则）升级为 `BLOCKED / SANDBOX_CONFIRMED`。
+[exploration.py](../../src/wallfacer/graph/exploration.py) 持久化仅追加的 `exploration.jsonl`（Goal/Intent/Fact/Hint/Finding 节点、`TRACE_REF`、`audit_anchors`）。`--resume-run` 校验规范资产/指纹：未变且已反驳的 intent 可跳过，变化的资产会使其失效。`TerminationReason` 区分正常完成与预算/墙钟截断及错误。生命周期 intent 携带租约；覆盖增量停滞刹车会在无新事实/锚点时终止运行。
 
-### 6.5.3 边界
+### 7.4 Worker 与 Playbook
 
-- 探针载荷**预先定义**在 `probes/*.json`，沙箱不接受任意载荷；
-- 修复动作由操作者在靶机执行，沙箱只**复现观测**，从不改变外部状态；
-- 采集器、探针与图谱写入均只落在本地与被测靶机之间。
+[workers/](../../src/wallfacer/workers/policy.py) 在 `DefensiveScanIntent`/`WorkerReceipt` 之后实现只读 `Trivy` 与限定范围 `Semgrep` worker：精确简单命令 argv 前缀 + flag 允许表、净化环境变量、攻击性二进制拒绝表，以及 nonce 分隔的 prompt-injection 框定。[playbooks/](../../src/wallfacer/playbooks/contracts.py) 提供打包的防御性剧本与机器校验技能契约，由 `tests/test_skill_contract.py` 强制。
 
 ---
 
-## 6.6 可模板化的沙箱验证环境 (`lab/` + `templates/`)
+## 8. 交互面与运行
 
-真实靶场是**逐项目**的：靶机形态、WAF/EDR 组合、网络拓扑各不相同。若每个项目都手写
-一套构建脚本，「造一个能验的环境」本身就会变成项目成本。因此验证环境被建模成一份
-**声明式文档**，工具链负责把它变成可运行、可观测的靶场。
-
-### 6.6.1 文档模型与解析顺序
-
-```yaml
-apiVersion: wallfacer.dev/v1
-kind: VerificationEnvironment
-metadata: { name: juice-shop-container }
-spec:
-  network:    { name: lab-shared, subnet: 172.21.0.0/16, gateway: 172.21.0.1 }
-  components: [ { id: neo4j, kind: graph, compose: {...} },
-                { id: wazuh, kind: edr,  compose: {...}, secret_env_keys: [...] },
-                { id: safeline, kind: waf, external: true, site: { upstream: ... } } ]
-  target:     { kind: kvm | container, image: {...}, runtime: {...}, app: {...}, health: {...} }
-```
-
-解析固定为三步（[`lab/template.py`](../../src/wallfacer/lab/template.py)）：
-
-1. **定位**：`template:` → 仓库根 `templates/` 共享库 → 包内置 `assets/templates/`；
-   或 `file:` → 项目自带的 `environment.yaml`。
-2. **覆盖**：点号路径深合并，列表按 `id` 寻址（`components.wazuh.env.X`），
-   因此项目可以复用模板而无需改写模板本身。
-3. **校验**：在**任何构建动作之前**完成结构校验——组件必须自洽、靶机必备字段齐全、
-   端口在合法区间、**宿主发布地址只能是 `127.0.0.1` 或实验网网关**。
-
-### 6.6.2 两种靶机运行时
-
-| | `kind: kvm` | `kind: container` |
-|---|---|---|
-| 载体 | QEMU guest（Ubuntu cloud image） | 一个 Ubuntu 镜像的 docker 容器 |
-| 交付 | cloud-init seed + 源码 CD（ISO 9660 + Rock Ridge） | 只读挂载源码包 + 生成的 provisioning 脚本 |
-| 供给 | cloud-init → systemd unit | apt + runtime 安装 → 后台工作负载 |
-| 成本 | 磁盘构建分钟级，首次引导数分钟 | 构建秒级，依赖装完即可用 |
-| 适用 | 需要真实 OS 语义（EDR agent、内核、systemd） | 只需要业务负载与控制面联动 |
-
-两者对上层暴露**同一套生命周期**（`build / start / stop / status`），
-[`lab/target.py`](../../src/wallfacer/lab/target.py) 持有各自实现，builder 与 CLI 与运行时无关。
-
-### 6.6.3 边界
-
-- 模板值**从不经过 shell 求值**：`subprocess` 一律使用显式参数列表；
-- 明文密钥**永不进模板**：组件只声明 `secret_env_keys`，值由工作空间 `.env.local`
-  解析后注入 `0600` 权限的 env 文件；
-- 采集器依旧只读；**唯一**允许改动控制面的位置是 [`lab/waf.py`](../../src/wallfacer/lab/waf.py)，
-  且只改项目自己声明的那条保护应用（上游地址与监听名）；
-- 沙箱不复现修复动作，修复始终由操作者执行。
-
-## 6.7 访问控制审计与系统/组件 CVE 验证（`deduction/` + `sandbox/` + `closure/`）
-
-除注入类 Sink 外，引擎还把攻击链锚定到另外两类证据。两者遵循同一规则：**先静态可达性，再运行时确认，只有确定性重放证据才能闭环**。
-
-### 6.7.1 IDOR/BOLA 与鉴权绕过（`VulnType.IDOR` / `VulnType.AUTH_BYPASS`）
-
-- [`code_audit.py`](../../src/wallfacer/deduction/code_audit.py) 优先处理带对象 ID 的端点，并附带归属/鉴权审计提示。
-- `LiveProbe.baseline_auth_profile` 让 [`LiveHttpSandbox`](../../src/wallfacer/sandbox/live.py) 以属主/基线角色和未授权/攻击者角色重放同一请求（证据 `live-target-probe:role-diff`）。若基线角色自身失败，则不产生结论，从而避免误报。
-- 登录态由声明式 [`AuthSessionProvider`](../../src/wallfacer/sandbox/auth_session.py) 提供（`${ENV_VAR}` 密钥插值、Cookie/JWT/CSRF、有上限的 `401` 刷新、多角色 `auth_profiles`、对已获取令牌的字面量脱敏）。
-- [`ClosurePlanner`](../../src/wallfacer/closure/__init__.py) 优先输出代码级归属/鉴权补丁，并对这两类漏洞**跳过 WAF 虚拟补丁**，因为 WAF 无法表达对象归属。
-
-### 6.7.2 系统/组件 CVE 攻击链
-
-- [`baseline.py`](../../src/wallfacer/collectors/baseline.py) 保留 Trivy 的 `InstalledVersion` / `FixedVersion` / `Class` / `Type` / `Title`，以及 Defender/Qualys 的 `vulnerabilities[]`。
-- [`cve_verifier.py`](../../src/wallfacer/deduction/cve_verifier.py)（`assess_cve_node`、`check_package_code_reachability`、`deduce_cve_chains`）依据白盒源码导入判断 `reachable_in_code` 与 `unused_in_code`，依据暴露面、权限与 EDR 前置条件判断 `runtime_precondition_met` 与 `mitigated_by_runtime`。通过 `WorkspacePipelineService.deduce()` 的 `include_cves` 选择启用。
-- [`runtime_cve.py`](../../src/wallfacer/sandbox/runtime_cve.py)（`RuntimeCommandRunner`、`DockerExecRunner`、`CveRuntimeVerifier`）**仅在已声明的沙箱容器内**执行严格非破坏性检查：P1 为惰性 shell canary 加 `EdrObserver` 告警窗口，P2 为 `Uid` / `CapEff` / `NoNewPrivs` 与自清理的只读根文件系统检查，P3 为在线查询包版本并与 `fixed_version` 对比。确认后的攻击链升级为 `VerificationLevel.SANDBOX_CONFIRMED`。
-- 闭环输出带具体目标版本的 `dependency_upgrade` / `package_upgrade` 修复项，并可在线复验。工具 `verify_cve_runtime`（`build_wallbreaker_tools()`）与 `wallfacer_verify_cve_runtime`（MCP）把这一闭环暴露给 Agent。
+- **CLI**：`workspace`、`graph`、`source`、`binding`、`align`、`audit`、`deduce`、`verify`、`close`、`run`、`lab`、`gaps`、`discover`、`mcp`、`skill`、`serve`。
+- **共享服务**：[service/pipeline.py](../../src/wallfacer/service/pipeline.py) 统一 CLI/Web/MCP 工作流；[service/gaps.py](../../src/wallfacer/service/gaps.py) 输出 `wallfacer.gaps.v1`；[service/onboarding.py](../../src/wallfacer/service/onboarding.py) 负责引导式就绪检查。
+- **本地 Web 工作台**：[web/server.py](../../src/wallfacer/web/server.py) 只绑定 `127.0.0.1`，校验 Host/Origin/Sec-Fetch-Site，设置 CSP/frame/content-type 响应头，未传 `--allow-mutations` 时拒绝写操作，并提供只读仪表盘的覆盖/谱系/Choke Point 视图（[web/dashboard.py](../../src/wallfacer/web/dashboard.py)）。
+- **报告与格式**：Markdown、JSON、SARIF 2.1.0（[cli/sarif.py](../../src/wallfacer/cli/sarif.py)）、含 receipt/谱系的脱敏 runs 产物包；经纯 stdlib `observability` 提供结构化日志。
+- **评测**：`scripts/run_eval.py` 汇总 Recall/FPR/Gate/WAF/Token/延迟；确定性套件位于 `benchmarks/eval/`（`cases.json`、`apt_m11_cases.json`、`twin_cases.json`、`m13_orchestration_cases.json`、`m16_evidence_grade_cases.json`）。
 
 ---
 
+## 9. 面向真实攻击链的设计评估
+
+本设计是一个**控制姿态加权、带证据闭合的资产可达性模型**，而不是带攻击者状态的完整因果攻击图模拟器。这种抽象适合蓝队优先级排序与低成本确定性推理；下表记录已知缺口及其目标解决方案。
+
+### 9.1 优势
+
+| 优势 | 对真实攻击链的意义 |
+| --- | --- |
+| 从影响反向推演并采用 P1→P2→P3 调度 | 契合防御方的排序方式：先问"如果这里被到达，能否扩散、是否静默、影响多大"，再决定是否花验证成本 |
+| 正交控制适用性（`PrimitiveType` 矩阵） | 避免类别错误，例如让 EDR 或主机加固"缓解"纯应用/身份缺陷 |
+| 多路径 OR 实例化 | 对应攻击者在入口路由之间的选择以及单路径上的纵深防御 |
+| 跨层边带来源与置信度 | 让图拼接可审计，而不是隐含假设 |
+| 硬证据门控、receipt、逐字引用、良性对照 | 防止攻击链工具最常见的失败：凭直觉宣布路径被阻断 |
+| 带明确结论强度的分层沙箱 | 防止静态、仿真与经验结论互相混淆 |
+| 状态化多步 HTTP 会话（M15） | 为验证真实多步链提供了正确原语 |
+
+### 9.2 局限与目标解决方案
+
+| # | 局限 | 代码证据 | 对真实攻击链的后果 | 目标解决方案 |
+| --- | --- | --- | --- | --- |
+| L1 | 链缺少攻击者状态/能力传递 | `AttackChain` = 路径 + 门控 + 单个 `ExploitHypothesis`（[models.py](../../src/wallfacer/models.py)）；M15 会话在验证侧 | 不手工建模传递边就无法组合多漏洞级联 | `ChainStep` 前置/后置条件 + 能力模型；接入 M15 receipt |
+| L2 | 静态姿态可产生乐观的 `blocked` | 鉴权中间件对非 IDOR 为 `blocked`（[engine_p3.py](../../src/wallfacer/deduction/engine_p3.py)）；EDR 快照 block 为 `blocked` 且可剪枝（[engine_gates.py](../../src/wallfacer/deduction/engine_gates.py)、[engine.py](../../src/wallfacer/deduction/engine.py)） | 单个乐观静态门控即可把链标成 `mitigated`；WAF 比鉴权/EDR 更严格（`partial`） | 三态 `configured`/`effective`/`verified`；纯 `configured` 不能缓解/剪枝；带记录 `scope` 的 `effective` 可剪枝或映射为旧 `MITIGATED`；只有 `verified` 可闭合或经验确认 |
+| L3 | 环境边界与控制有效性混为一谈 | 靶场 loopback 使所有链的边界门控为 `blocked`（[GOGS_LAB_REPORT.md](GOGS_LAB_REPORT.md) §5） | 隔离靶场系统性地把结论推向 mitigated | verdict/证据携带显式 `scope`；把不可达与已阻断分开 |
+| L4 | 可达性与可利用性混用 | 无反向路径仍生成 `path=[anchor]` 链（[engine.py](../../src/wallfacer/deduction/engine.py)）；仅报告加注（[render.py](../../src/wallfacer/cli/render.py)） | 不可达静态发现可能计为 `exploitable` 并进入 Choke Point 权重 | 正交 `reachability` × `exploitability` 轴；排除 `no_route` |
+| L5 | 混合边语义上的通用 DFS | 正向过滤非横向关系，但反向只排除 `OBSERVED_AS`（[graph/__init__.py](../../src/wallfacer/graph/__init__.py)）；爆炸半径遍历所有边 | 类别错误路径与过度近似的爆炸半径；深度/路径上限无排序 | 按关系转移允许表 + 加权/排序路径搜索 |
+| L6 | 阶段模型是控制检查抽象 | 8 个 `KillChainStage`；缺少执行/凭证/发现/C2/外泄/影响 | "Kill Chain"高估保真度；没有阶段前置条件检查 | ATT&CK 对齐阶段或显式改名；阶段前置条件 |
+| L7 | 默认路径以代码为先 | `deduce()` 默认 `deduce_all_sinks()`；Crown Jewel/CVE 开关为 opt-in；`_infer_anchor_mode` 回退 `code_sink` | 无代码层的 Workspace 默认产出 0 条链，与多层定位冲突 | 信号优先默认（`deduce_all_signals`）+ 全层信号锚点 |
+| L8 | 证据锚定仅限代码 | `code_anchored`、`verify_code_anchor`、`white_box_anchoring_rate` | 非代码结论缺少同等严谨度；锚定率只是展示指标而非策略门禁 | 分层锚点验证；M16-B 阈值/策略 |
+| L9 | 采集/对齐保真度决定链有效性上限 | Gogs D1–D4 证明拓扑错误会传导到 verdict | 假阴性（错误路由）、错绑（端点塌缩）、错误归因（临时产物） | 已在 `9443d76` 修复；Gogs harness 作为回归门禁；保持 extractor 精度测试 |
+| L10 | 经验确认难以自动化 | 只有 `compose`/`lab` 可经验确认；`compose` 冻结；CI 默认 L0/L1 | 大量链停留在静态候选；真实证明依赖人工靶场或 agent 驱动会话 | 保留 M15 状态化路径；在有明确需求时规划可扩展经验层级 |
+
 ---
 
-## 7. 本地低资源开发与完整运行时分层
+## 10. 验证、质量门禁与指标
 
-为兼顾本地轻量开发与生产级完整部署，系统采用**双运行档案（Runtime Profiles）**：
-- **Core / Tabletop Profile（零容器、纯 Python 3.12 stdlib）**：使用 `SecurityGraph` 内存图谱 + Mock 沙箱 + Mock LLM，在毫瓦级资源下完成规则引擎、Kill Chain 逆推算法、脱敏守卫与闭环状态机的全部逻辑验证（见 [TABLETOP_SIMULATION.md](TABLETOP_SIMULATION.md)）。
-- **Full Stack Profile（Docker Compose）**：按需拉起 Neo4j + Coraza/Target App 双容器沙箱，接入真实 LLM API 完成端到端验证。
+- **`make check`**：`lint`、`security-lint`（Ruff S）、`typecheck`（`mypy --strict`）、`arch-guard`、`docs-guard`、`test`、`coverage`（核心包棘轮）、`eval`、`phase0-eval`、`smoke`。
+- **架构守卫**：核心契约保持纯 stdlib；依赖分层由测试强制。
+- **文档守卫**：英文规范文档集不含 CJK；中文镜像存在且已翻译；所有相对链接可解析。
+- **确定性评测**：`wallfacer-core-eval-v1` 20/20，Recall 1.0，FPR 0.0，零 LLM 调用，固定 baseline 差异门禁；其他套件覆盖 APT 适用性、Crown Jewel 反向推演、Choke Point 收敛、twin 沙箱、M13 编排、M16 证据分级。
+- **CI**：lint/typecheck、Python 3.10–3.12 矩阵、实时 Neo4j 集成、干净客户端 wheel MCP E2E；安全工作流覆盖 CodeQL、Ruff 安全规则与 Gitleaks。
+- **端到端靶场**：SearXNG、memos 云试点、Java RuoYi、Gogs 未修改上游回归 harness。
+- **零回归规则**：每次变更都保持 `wallfacer-core-eval-v1` 20/20 且指标零差异，绝不削弱 `enforce_verdict_evidence`。
 
 ---
 
-## 8. 演进路线图 (Roadmap)
+## 11. 演进路线与冻结边界
 
-### 已交付基线（v0.1.0 ~ v0.3.0-dev）
-- **Workspace 与统一图谱层**：完成 `LocalWorkspaceManager`（`.env.local` 凭据隔离）、`(layer, provider)` 多厂商 `CollectorRegistry` + `ConnectorSpec` 目录、自建代理 `NginxProxyCollector`、声明式 `DeploymentBinding` 串联、5 类只读离线采集器、`Neo4jGraphStore`（Neo4j 5 Community CI 验证）与跨云作用域隔离的 `DeterministicEntityAligner`。
-- **双轨自主代理底座（`CodeAuditAgent` + `ConfigReconAgent`）**：交付 Python AST 主动 Sink 扫描与多轮 `CodeAuditAgent`、结构化配置段解析与多轮 `ConfigReconAgent`（共享 `AgentHarness`、Read-before-Write 与权威边保护门禁），以及 CLI `audit`/`align`/`source catalog`/`binding` 与 Web 工作台集成。
-- **Kill Chain 逆推与闭环工程化**：交付 P1→P2→P3 确定性剪枝、`WallbreakerAgentEngine`、**共享黑板 + 异步双 Agent 协作引擎（`AsyncCollaborationCoordinator` / `ThreatStrategistAgent` ↔ `VerificationExecutorAgent`）**、`LocalRuleSandbox`、`MinimalCostClosurePlanner`、SARIF 2.1.0 导出及 `runs/` 全量脱敏审计包。
+**[已实现至 `v0.8.1` + `e107cf4`]**：M1–M15、M16-A；干净客户端 wheel、`wallfacer skill`、本地良性对照验证；Gogs 靶场与 D1–D4 修复（`9443d76`）。
 
-### 下一阶段核心演进（v0.3.0 收尾）
-- **Neo4j 一等证据图谱化模型**：将 `AttackChain -> TARGETS -> SecurityNode`、`AttackChain -> HAS_GATE -> ControlGate -> SUPPORTED_BY -> Evidence` 物化为一等图节点与关系，支持原生 Cypher 证据反查。
-- **全栈双容器真实隔离沙箱**：落地 Coraza/ModSecurity + Target App + Canary 的 `internal: true` 容器执行器。
+**[下一阶段目标契约——详见 [ITERATION_PLAN.md](ITERATION_PLAN.md) 与 [TASKS.md](TASKS.md)]**
+1. **N1 语义纠偏**：带限量与 `unconsumed_signals` 的信号优先机制；带剪枝失效的三态门控；正交可达性/可利用性；环境作用域；带类型转移允许表；离线真实产品精度基线。
+2. **N2 产品化**：面向未修改仓库与纯 IaC/K8s/Trivy 目录的免 Docker 路径；PR 门禁 / diff-aware SARIF + GitHub Action；决策优先报告；层优先 Web 上下文矩阵；MCP 层信号工具。
+3. **N3 证据与状态**：按层分型的锚点验证；`ChainStep` 模型；M15 receipt 接入链步骤；M16-B 锚定阈值。
+4. **N4 层间对等与深度**：云/K8s 在线只读连接器；ATT&CK 对齐阶段与前置条件；组合式多漏洞级联。
 
-### 后续迭代演进（v0.4+）
-- **受控在线按需只读补采（Online On-Demand Read-Only Connector Probing）**：为 `AgentHarness` 增加厂商无关的语义化只读探针工具（`resolve_network_endpoint`、`fetch_proxy_or_waf_config`、`describe_iam_policy`），在 Agent 发现未知内网 upstream IP 或跨账号 Role 时由 `CollectorRegistry` 按 `network_scope` 路由至对应云/SSM/只读 API 增量拉取配置落盘并过 `RegexRedactor` 脱敏，再经 `record_alignment_edge` 带快照证据入图；并扩展 AWS/阿里云、Defender/Qualys、主流 EDR 与多语言（Go/Java/TS）AST 提取器。
-- **Agent-Native 外部 Coding Agent 调度形态（Coding-Agent-First Orchestration）**：将 Cyber Wallfacer 作为“白盒安全内核 + 确定性护栏引擎”直接暴露给外部 Coding Agent（Claude Code / Codex / Cursor / Antigravity 等）调度，消除人工填写 YAML/Web 表单的配置摩擦；规划交付 `wallfacer discover`（零配置目录自动嗅探与候选 `DeploymentBinding` 生成）、`wallfacer gaps`（面向 Agent 的结构化缺口清单与下一步行动建议）、基于 Python stdlib 零依赖的 `wallfacer mcp`（stdio MCP Server，把 `agentcore/` 带证据/权限护栏的图谱与沙箱工具直接开放给外脑）以及内置 `skills/wallfacer/SKILL.md` 剧本，形成“日常由外部 Coding Agent 调度并直接改代码/配置闭环 + CI/CD 由内置 Agent 无人值守运行”的双脑协同模式。
-- **已随 `v0.7.0` 交付（`M9`–`M13`）**：MCP 引导式接入（`wallfacer_init_workspace`、`wallfacer_check_readiness`、`disabled_layers`）、IDOR/BOLA 与鉴权绕过差分验证（§6.7.1）、系统/组件 CVE 可达性与动态运行时验证（§6.7.2）、确定性 APT 逆推核心与 Choke Point 收敛（`M11`）、双图 `ExplorationGraph` + 可验证 `HttpReceipt` + `ModelPool`（`M12`），以及带只读 Trivy/Semgrep Worker、机检技能契约与 Coverage Delta 停滞刹车的意图驱动 `AuditIntent`/`WorkerReceipt` 闭环（`M13`）。
-- **已随 `v0.8.0` 交付（`M14`）与候选方向（`M15`）**：正交 `HOST`/`CLOUD` P2 适用性门控、Identity Pivot（`CAN_ASSUME_ROLE`）+ 局部 `requires_all` AND 前置条件（`M14-1`）、ControlPlane/CI 与 K8s RBAC/NetworkPolicy/IAM 快照采集器与夹具（`M14-2`）、MCP 暴露 `Assume Breach` / Choke Point / 增量恢复（`M14-3`）与轻量 SVG/Mermaid 工作台面板（`M14-4`）；`M15`（候选）面向应用层多漏洞级联（`ProbeStep[]`）与受证据门控的业务逻辑漏洞动态发现。实时里程碑看板见 [docs/TASKS.md](TASKS.md) 与 [docs/ITERATION_PLAN.md](ITERATION_PLAN.md)。
-- **企业级治理**：自动化修复 PR 创建、云 WAF 策略审批流下发与周期性回归监控；维持核心图谱 Schema、采集器协议与 Kill Chain 逆推引擎 MIT 开源。
+**冻结项**：Neo4j 增量开发、L2 `compose` 执行器、新增靶场模板、Phase 0 Semgrep OSS 规则集（CI Py 3.12 棘轮）、worker 中的攻击性二进制、生产主动测试。
