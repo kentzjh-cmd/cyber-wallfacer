@@ -6,6 +6,7 @@ import json
 import os
 import re
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -558,9 +559,21 @@ class LocalWorkspaceManager:
             for node in nodes:
                 seen_node_ids.add(node.node_id)
 
+        # N4-0 / PRD §6.10: per-layer collection time + mode.  A graph
+        # assembled from layers collected at different times is an explicitly
+        # time-skewed graph.  Each source may declare its own snapshot timestamp
+        # (options["collected_at"]); otherwise the synchronisation time is used.
+        default_collected_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        collected_at_by_source: dict[str, str] = {}
+        for source in workspace.sources:
+            declared = str((source.options or {}).get("collected_at") or "").strip()
+            collected_at_by_source[source.source_id] = declared or default_collected_at
+
         stamped_batches: list[list[Any]] = []
         edge_batches: list[list[Any]] = []
         for source, nodes, edges in collected:
+            collected_at = collected_at_by_source.get(source.source_id, default_collected_at)
+            mode_value = getattr(source.mode, "value", str(source.mode))
             stamped_batches.append(
                 [
                     replace(
@@ -571,6 +584,8 @@ class LocalWorkspaceManager:
                             "snapshot_id": snapshot_id,
                             "stale_snapshot": False,
                             "stale_since_snapshot": None,
+                            "collected_at": collected_at,
+                            "collection_mode": mode_value,
                         },
                     )
                     for node in nodes

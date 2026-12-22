@@ -14,6 +14,10 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import AgentRunResult, Redactor, RegexRedactor
+from wallfacer.agentcore.layer_freshness import (
+    DEFAULT_MAX_TIME_DRIFT_SECONDS,
+    invalidate_pruning_for_layers,
+)
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.models import AttackChain, ChokePointRecommendation
 from wallfacer.workspace import WorkspaceStatus
@@ -816,6 +820,8 @@ def invalidate_stale_pruning_decisions(
     *,
     alignment_fingerprint: str | None = None,
     snapshot_fingerprint: str | None = None,
+    layer_timestamps: dict[str, str] | None = None,
+    max_time_drift_seconds: float | None = None,
 ) -> list[str]:
     """Return the chain IDs whose recorded pruning decision is now stale (PRD §6.2).
 
@@ -825,6 +831,12 @@ def invalidate_stale_pruning_decisions(
     re-evaluated instead of silently staying pruned. The input `chains_payload`
     is the persisted `chains.json` list; the returned IDs are those whose
     `pruning_decision` no longer matches the supplied fingerprints.
+
+    N4-0 / PRD §6.10: invalidation is also keyed on **per-layer collection
+    timestamps**. When `layer_timestamps` (layer -> ISO-8601 collected_at) shows
+    a cross-layer time drift beyond `max_time_drift_seconds`, a decision that
+    depends on a skewed layer is invalidated and re-evaluated — a re-collect of
+    one layer therefore invalidates only the decisions that depend on it.
     """
     stale: list[str] = []
     for entry in chains_payload or []:
@@ -840,6 +852,21 @@ def invalidate_stale_pruning_decisions(
             stale.append(chain_id)
         elif snapshot_fingerprint is not None and snapshot_fingerprint != recorded_snapshot:
             stale.append(chain_id)
+
+    if layer_timestamps:
+        threshold = (
+            float(max_time_drift_seconds)
+            if max_time_drift_seconds is not None
+            else DEFAULT_MAX_TIME_DRIFT_SECONDS
+        )
+        skewed = invalidate_pruning_for_layers(
+            chains_payload or [],
+            layer_timestamps=layer_timestamps,
+            threshold_seconds=threshold,
+        )
+        for chain_id in skewed:
+            if chain_id not in stale:
+                stale.append(chain_id)
     return stale
 
 

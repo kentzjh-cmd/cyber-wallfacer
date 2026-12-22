@@ -58,11 +58,33 @@ def build_pruning_decision(
     project_id: str,
     reason: str = "",
 ) -> PruningDecision:
-    """Build a :class:`PruningDecision` recording gate, evidence, scope, and fingerprints."""
+    """Build a :class:`PruningDecision` recording gate, evidence, scope, and fingerprints.
+
+    N4-0 / PRD §6.10: the decision also records the layers it depends on (the
+    gate's layer plus the layers of the nodes that carry the justification)
+    and the per-layer snapshot timestamps observed now, so a later per-layer
+    time drift inside those layers invalidates it.
+    """
     alignment_fp, snapshot_fp = _store_fingerprint(store, project_id)
     evidence_summary = tuple(
         f"{ev.source}: {ev.summary}" for ev in gate.evidences[:4] if ev.summary
     )
+    layers: set[str] = {gate.layer.value}
+    layer_timestamps: dict[str, str] = {}
+    for node in store.list_nodes(project_id=project_id):
+        collected_at = str((node.attributes or {}).get("collected_at") or "").strip()
+        if not collected_at:
+            continue
+        layer_name = node.layer.value
+        if layer_name in layers:
+            # Keep the newest timestamp seen for each layer.
+            prev = layer_timestamps.get(layer_name)
+            if prev is None or collected_at > prev:
+                layer_timestamps[layer_name] = collected_at
+    if gate.node_id:
+        node = store.get_node(gate.node_id, project_id=project_id)
+        if node is not None:
+            layers.add(node.layer.value)
     return PruningDecision(
         gate_id=gate.gate_id,
         epistemic_state=gate.resolved_epistemic_state,
@@ -71,6 +93,8 @@ def build_pruning_decision(
         alignment_fingerprint=alignment_fp,
         snapshot_fingerprint=snapshot_fp,
         reason=reason,
+        layers=tuple(sorted(layers)),
+        layer_timestamps=layer_timestamps,
     )
 
 

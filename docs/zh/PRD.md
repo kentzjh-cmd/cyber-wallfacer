@@ -209,6 +209,7 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 - **[目标，P2]** 当各层采集时间戳的跨度超过可配置阈值时，运行报告**跨层时间漂移缺口**并降低受影响结论的强度：控制层与可达性层的采集时间落在阈值之外的路径上，门控不得报告为 `effective`，建立在该路径上的剪枝决策随之失效。
 - **[目标，P2]** 剪枝失效（§6.8）以按层采集时间戳为键，因此重新采集某一层只会使依赖该层的结论失效。N1–N3 基于同批次离线快照与 run 级指纹运行；一旦在线云/K8s 连接器（N4-1）将在线层与离线层混入同一张图，按层新鲜度成为必选门禁。
 - **[已实现——`v0.8.1`]** `SecurityNode` 不携带采集时间戳；唯一的时间元数据位于各个证据载荷内部，run/resume 指纹是 run 级的。
+- **[已实现——N4-0]** `sync_sources()` 给每个节点打上 `collected_at` + `collection_mode`（`online_readonly` vs `offline_snapshot`）；`agentcore/layer_freshness.py` 输出 `wallfacer.layer_freshness.v1` 报告，并当各层跨度超过 `verification.options.freshness.max_time_drift_seconds`（默认 3600）时由 `analyze_workspace_gaps()` 报告 `gap-cross-layer-time-drift`；`degrade_gates_on_skewed_layers()` 把偏斜层上的 `effective` 门控声称降级为 `configured`；`PruningDecision.layers`/`layer_timestamps` + `invalidate_stale_pruning_decisions(layer_timestamps=…)` 只失效时间真的移动了的层上的决策。
 
 ### 6.11 截断关键攻击途径：建议性 Choke Point 与闭合边界
 

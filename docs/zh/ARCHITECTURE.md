@@ -118,6 +118,8 @@ Workspace 声明**五类数据源**——`code`、`cloud`、`baseline`、`edr`�
 
 **[已实现]** `SecurityNode` 不携带采集时间戳，因此图没有"每一层是何时被观测到的"这一按层概念。时间元数据只存在于各个证据载荷内部（例如查询窗口中使用的 Wazuh `@timestamp`），run/resume 指纹（[exploration.py](../../src/wallfacer/graph/exploration.py)）是 run 级的。
 
+**[已实现——N4-0]** [agentcore/layer_freshness.py](../../src/wallfacer/agentcore/layer_freshness.py) 实现了按层新鲜度契约（`wallfacer.layer_freshness.v1`）：`LayerSnapshot` / `collect_layer_snapshots()` / `evaluate_layer_freshness()` 读取由 `sync_sources()` 打上的 `collected_at` 与 `collection_mode`（`online_readonly` vs `offline_snapshot`），来源也可以自行声明 `options.collected_at`。当各层时间戳的跨度超过 `verification.options.freshness.max_time_drift_seconds`（默认 3600）时，运行报告**跨层时间漂移缺口**（`analyze_workspace_gaps()` 中的 `gap-cross-layer-time-drift`，同时返回 `layer_freshness` 报告）。`degrade_gates_on_skewed_layers()` 把偏斜层上的 `effective` 门控声称降级为 `configured`，使其不再能剪枝、缓解或闭合；`PruningDecision.layers`/`layer_timestamps` + `invalidate_stale_pruning_decisions(layer_timestamps=…)` 只失效时间真的移动了的层上的决策。由 [tests/test_n4_layer_freshness.py](../../tests/test_n4_layer_freshness.py) 覆盖。
+
 **[目标——N4]——按层新鲜度。** 排期在 N4 作为在线云/K8s 连接器（N4-1）的前置条件，因为只有在线层与离线层混跑时时间偏斜才会成为实际痛点（N1–N3 基于同批次离线快照与 run 级指纹运行）。每个来源记录快照时间戳与其采集模式（离线快照还是在线只读拉取）。由不同时间采集的层拼装出的图是显式时间偏斜的图。当各层时间戳的跨度超过可配置阈值时，运行发出**跨层时间漂移缺口**，跨越偏斜层的结论随之降级：控制层与可达性层采集时间落在阈值之外的路径上，门控不得报告为 `effective`，建立在该路径上的剪枝决策随之失效。剪枝失效（§5.7）以按层时间戳为键，使重新采集某一层只失效依赖它的结论。
 
 ---
@@ -430,7 +432,7 @@ ChainStep {
 | L10 | 经验确认难以自动化 | 只有 `compose`/`lab` 可经验确认；`compose` 冻结；CI 默认 L0/L1 | 大量链停留在静态候选；真实证明依赖人工靶场或 agent 驱动会话 | 保留 M15 状态化路径；在有明确需求时规划可扩展经验层级 |
 | L11 | 锚点角色由节点类型推断并回退为 `code_sink` | `_infer_anchor_mode`（[engine.py](../../src/wallfacer/deduction/engine.py)）只映射 `HOST`/`CONTAINER`/`IAM_ROLE`/`CROWN_JEWEL`；`backward_paths = [[anchor]]` 回退；`_collect_chain_choke_candidates`（[planner.py](../../src/wallfacer/closure/planner.py)）在 `anchor_mode == CODE_SINK` 时排除锚点；`assess_impact` 对 `CROWN_JEWEL` 是二值的；`discover_workspace` 输出空 `crown_jewel_ids` | 暴露/控制类锚点被误分类为代码 sink、伪造单节点链，并被移出 Choke Point 候选集合；高价值目标既不被提出也不被分级 | 显式锚点角色（§4.3）（**[已实现——N1-1a]**）；无路径则不生成单节点链（**[已实现——N1-3]**）；锚点绝不被排除在可控集合之外（**[已实现——N1-1a]**）；分级的高价值目标与发现提出的候选（**[已实现——N1-1a]**） |
 | L12 | Choke Point 排序在候选集合与成本模型上不健全 | 候选包含 `blast_radius_node_ids`（过近似，L5）；`_CHOKE_POINT_SPEC` 是节点类型成本表；缺 K8s `NetworkPolicy`/RBAC 动作类型；良性对照在所有层级都是仅 HTTP | `cut_ratio` / `cumulative_cut_ratio` 偏乐观；"N 条 WAF 规则 vs 一刀 IAM"在类型常量上比较；非 HTTP 修复永远无法达到 `verified` | **[已实现——N1-4]** 候选只来自带类型转移路径（`_collect_chain_choke_candidates` → `typed_path_node_ids`/`typed_blast_radius_nodes`）；**[已实现——N3-6]** 动作实例成本（`_action_instance_cost`）、K8s 建议性动作类型（`k8s_network_policy_deny`/`k8s_rbac_least_privilege`）以及基于 `ChainStep` 前置条件的 AND/OR 截断杠杆门控（`_chain_step_cut_eligible`）；**[已实现——N2-1]** 非 HTTP 修复标注为建议性且在仅 HTTP 验证下不可闭合（§6.6） |
-| L13 | 缺少按层上下文新鲜度 | `SecurityNode` 无采集时间戳；时间元数据位于证据载荷内部；run/resume 指纹是 run 级的 | 在线层与离线层在同一张图内无法区分；`effective` 判定可能建立在过期的控制层上；剪枝失效无法定位到变化的层 | 后移至 N4 随在线云/K8s 连接器（N4-1）落地：按层快照时间戳与采集模式；跨层时间漂移缺口；跨偏斜层降级 `effective` 声称并使剪枝失效（§3.4） |
+| L13 | 缺少按层上下文新鲜度 | `SecurityNode` 无采集时间戳；时间元数据位于证据载荷内部；run/resume 指纹是 run 级的 | 在线层与离线层在同一张图内无法区分；`effective` 判定可能建立在过期的控制层上；剪枝失效无法定位到变化的层 | **[已实现——N4-0]** `sync_sources()` 打上的按层 `collected_at` + `collection_mode`；`wallfacer.layer_freshness.v1` 报告；`gap-cross-layer-time-drift` 缺口；`degrade_gates_on_skewed_layers()` 降级偏斜层的 `effective` 声称；`invalidate_stale_pruning_decisions(layer_timestamps=…)` 只失效时间移动的层（§3.4、`agentcore/layer_freshness.py`、`tests/test_n4_layer_freshness.py`） |
 
 ---
 

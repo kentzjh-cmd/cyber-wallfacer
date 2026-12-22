@@ -24,6 +24,11 @@ from wallfacer.service.anchoring_policy import (
     evaluate_anchoring_policy,
     resolve_anchoring_policy,
 )
+from wallfacer.agentcore.layer_freshness import (
+    collect_layer_snapshots,
+    evaluate_layer_freshness,
+    resolve_freshness_policy,
+)
 from wallfacer.workspace import LocalWorkspaceManager
 from wallfacer.workspace.schema import validate_workspace_manifest
 
@@ -377,6 +382,43 @@ def analyze_workspace_gaps(
                 )
             )
 
+    # 7. N4-0 / PRD §6.10: per-layer context freshness and the cross-layer
+    #    time-drift gap.
+    freshness_options = (
+        workspace.verification.options.get("freshness")
+        if isinstance(workspace.verification.options, dict)
+        else None
+    )
+    freshness_policy = resolve_freshness_policy(freshness_options)
+    freshness_report = evaluate_layer_freshness(
+        collect_layer_snapshots(all_nodes),
+        policy=freshness_policy,
+    )
+    if not freshness_report["policy_ok"]:
+        gaps.append(
+            GapItem(
+                gap_id="gap-cross-layer-time-drift",
+                category="cross_layer_time_drift",
+                severity="medium",
+                summary=(
+                    f"Layer snapshots span {freshness_report['measured_time_drift_seconds']:.0f}s, "
+                    f"beyond the {freshness_report['max_time_drift_seconds']:.0f}s threshold "
+                    f"({freshness_report['oldest_layer']} -> {freshness_report['newest_layer']}); "
+                    "effective claims and pruning decisions across the skewed layers are invalidated."
+                ),
+                target_id="layer_freshness",
+                recommended_tool="wallfacer_workspace_status",
+                recommended_command=f"wallfacer gaps --workspace {ws_ref} --json",
+                details={
+                    "measured_time_drift_seconds": freshness_report["measured_time_drift_seconds"],
+                    "max_time_drift_seconds": freshness_report["max_time_drift_seconds"],
+                    "oldest_layer": freshness_report["oldest_layer"],
+                    "newest_layer": freshness_report["newest_layer"],
+                    "skewed_layers": list(freshness_report["skewed_layers"]),
+                },
+            )
+        )
+
     by_severity: dict[str, int] = {}
     by_category: dict[str, int] = {}
     for g in gaps:
@@ -395,6 +437,7 @@ def analyze_workspace_gaps(
         },
         "unconsumed_signals": signal_summary,
         "anchoring_policy": policy_report,
+        "layer_freshness": freshness_report,
         "gaps": [g.to_dict() for g in gaps],
     }
 

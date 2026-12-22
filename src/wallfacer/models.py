@@ -1072,9 +1072,14 @@ class PruningDecision:
     alignment_fingerprint: str = ""
     snapshot_fingerprint: str = ""
     reason: str = ""
+    #: N4-0 / PRD §6.10: the layers this decision depends on, and the per-layer
+    #: collection timestamps observed when it was taken.  A subsequent per-layer
+    #: time drift inside ``layers`` invalidates the decision.
+    layers: tuple[str, ...] = ()
+    layer_timestamps: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "gate_id": self.gate_id,
             "epistemic_state": self.epistemic_state.value,
             "scope": self.scope,
@@ -1083,6 +1088,11 @@ class PruningDecision:
             "snapshot_fingerprint": self.snapshot_fingerprint,
             "reason": self.reason,
         }
+        if self.layers:
+            payload["layers"] = list(self.layers)
+        if self.layer_timestamps:
+            payload["layer_timestamps"] = dict(self.layer_timestamps)
+        return payload
 
     def is_valid_for(
         self,
