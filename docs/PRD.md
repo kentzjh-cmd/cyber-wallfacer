@@ -8,14 +8,14 @@
 
 ## 1. Product Positioning
 
-**Cyber Wallfacer is a blue-team security platform whose core capability is combining multiple layers of defender context into one evidence-backed risk picture.**
+**Cyber Wallfacer focuses on effective cross-layer integrated discovery of vulnerabilities and risks by combining multiple layers of defender context into one evidence-backed risk picture.**
 
-Code analysis is one layer and one evidence source. It is not the center of the product. The product exists to answer the questions a blue team actually asks:
+Code analysis is one layer and one evidence source, not the center of the system. Rather than locking into a single rigid user persona, the design prioritizes **MCP as the primary usability surface** and treats **risk convergence** (noise reduction and advisory Choke-Point cutting) as the value-elevation layer. It exists to answer the questions defenders and agents actually ask:
 
 1. **What can an attacker reach** from a given exposed asset, identity, workload, or code flaw — and through which layers?
 2. **Which controls apply** to that path (WAF, auth, host/container baseline, EDR, security group / NetworkPolicy, IAM / RBAC), and are they merely *configured* or actually *effective*?
 3. **What is the blast radius** — which Crown Jewels, identities, and cloud resources — and how silent would the movement be?
-4. **What is the minimal-cost fix** that breaks the most paths at once (Choke Points)?
+4. **What are the highest-leverage advisory cuts** that interrupt the most paths at once (Choke Points)?
 5. **Can we prove closure**: the attack no longer works AND a benign control request still does?
 
 The product separates itself from two dislocated approaches:
@@ -125,10 +125,10 @@ This section is the product-level contract agreed after the design evaluation ag
 
 ### 6.1 Anchors: layer-agnostic risk signals
 
-- **[Target, P0]** Any layer can raise a risk anchor (signal): public `NETWORK_ENTRY` / `INGRESS_ROUTE`, over-privileged or trust-wildcard `IAM_ROLE`, `BASELINE_CONTROL` gap or privileged runtime, component CVE, `EDR_POLICY` `detect_only`/offline/rule gap, `WAF_POLICY` `detection_only`/rule gap, missing auth middleware, and `CODE_SINK`.
-- **[Target, P0]** Every anchor declares an **anchor role**, and the role decides how it may start a chain:
-  - **Terminal / high-value anchors** — Crown Jewels, privileged `IAM_ROLE`/RBAC subjects, core workloads and data stores. These are the default first-class trunk of reverse deduction: the engine starts from the declared target and reasons backwards to the entries that can reach it.
-  - **Exposure / defect signals** — code sinks, reachable CVEs, exposed entries, missing auth. These start a chain only when they connect to a terminal anchor or to a modelled impact.
+- **[Target, P0]** Any layer can raise a risk anchor (signal): public `NETWORK_ENTRY` / `INGRESS_ROUTE`, explicit trust-wildcard `IAM_ROLE` posture flaw, `BASELINE_CONTROL` gap or privileged runtime, component CVE, `EDR_POLICY` `detect_only`/offline/rule gap, `WAF_POLICY` `detection_only`/rule gap, missing auth middleware, and `CODE_SINK`.
+- **[Target, P0]** Every anchor declares an **anchor role**, and the role decides how it produces a **potential exposure corridor** versus an **attack chain**:
+  - **Terminal / high-value anchors** — Crown Jewels, privileged `IAM_ROLE`/RBAC subjects, core workloads and data stores. These are the default first-class trunk of reverse deduction: the engine starts from the declared target and reasons backwards to the entries that can reach it, forming **potential exposure corridors** (Assume Breach / blast-radius context). Because Cyber Wallfacer cannot judge whether an IAM configuration matches legitimate business intent, a pure topological corridor with no vulnerability or explicit posture defect is **not** instantiated as an `EXPLOITABLE` attack chain and does not compete for Choke-Point risk weights.
+  - **Exposure / defect signals** — code sinks, reachable CVEs, missing auth, explicit posture flaws (such as unconditional wildcard trust policies). An `AttackChain` is instantiated when an exposure/defect primitive confluences with a corridor leading to a terminal anchor or a modelled impact.
   - **Control-context modifiers** — `WAF_POLICY` `detection_only`, `EDR_POLICY` `detect_only`/offline, baseline gaps. These are *not* chain origins; they modify the risk of a path that already reaches a terminal anchor. A control gap with no reachable protected workload behind it is a coverage gap, not a chain.
 - **[Target, P0]** Ranking is driven by **reachability to a high-value target and impact level**, not by per-layer quota alone. Per-layer caps remain a volume safeguard on top of that ranking, never the primary ordering, and `unconsumed_signals` stays visible in coverage/gaps output.
 - **[Target, P0]** The default deduction path enumerates all-layer signals with explicit deduplication, ranking, and per-layer caps (validated on real-product fixtures before switching the default). A project with no code layer must still produce meaningful chains from its cloud, baseline, EDR, and WAF context.
@@ -183,7 +183,7 @@ This section is the product-level contract agreed after the design evaluation ag
 
 - **[Target, P0]** Pure `configured` posture MUST NOT prune a chain, report `MITIGATED`, or close it. Pruning or legacy `MITIGATED` mapping requires at least an `effective` gate verdict with applicability/bypass analysis and recorded environment `scope` (never reported as `verified` or `SANDBOX_CONFIRMED`); `CLOSED` and empirically confirmed mitigation require `verified` evidence (`compose`/`lab` tier) and benign-control preservation.
 - **[Implemented — `v0.8.1`]** `enforce_verdict_evidence` and `AttackChain.mark_closed` are hard gates; local rule and twin tiers cannot emit `SANDBOX_CONFIRMED`; closure is recorded with a closure receipt.
-- **[Target, P1]** Every pruning decision records the gate, evidence, and environment scope that justified it, and becomes invalid when alignment or input snapshots change (tied to run/resume fingerprints). Invalidation is driven by per-layer collection timestamps (§6.10), not only by a run-level fingerprint.
+- **[Target, P1]** Every pruning decision records the gate, evidence, and environment scope that justified it, and becomes invalid when alignment or input snapshots change (tied to run/resume fingerprints in N1, and extended to per-layer collection timestamps in §6.10 when live connectors land in N4).
 - **[Target, P1]** Stateful M15 receipts attach to chain steps as postcondition evidence rather than remaining run-level artifacts.
 
 ### 6.9 Context fidelity as a product gate
@@ -192,22 +192,22 @@ This section is the product-level contract agreed after the design evaluation ag
 - **[Implemented — `v0.8.1`]** The Gogs D1–D4 fixes and its regression harness exist; before/after counts are recorded in [GOGS_LAB_REPORT.md](GOGS_LAB_REPORT.md).
 - **[Target, P0]** Each layer's extractor or collector change is gated by an unmodified upstream regression harness with published before/after counts and a reproducible command; no real-product regression may be masked by synthetic eval suites alone.
 
-### 6.10 Cross-layer context freshness
+### 6.10 Cross-layer context freshness (scheduled in N4 with live connectors)
 
-- **[Target, P1]** Every layer carries collection-time metadata (per-source snapshot timestamp and collection mode, offline snapshot vs. live read-only pull). A graph assembled from layers collected at different times is an explicitly time-skewed graph, not a single point-in-time picture.
-- **[Target, P1]** When the spread between layer collection timestamps exceeds a configurable threshold, the run reports a **cross-layer time-drift gap** and degrades the claim strength of the affected conclusions: a gate may not be reported `effective` on a path whose control layer and reachability layer were collected outside the threshold, and pruning decisions built on such a path are invalidated.
-- **[Target, P1]** Pruning invalidation (§6.8) is keyed on per-layer collection timestamps, so re-collecting one layer invalidates only the conclusions that depend on it. A run-level fingerprint alone is not sufficient once live and offline layers are mixed in one graph.
+- **[Target, P2]** Every layer carries collection-time metadata (per-source snapshot timestamp and collection mode, offline snapshot vs. live read-only pull). A graph assembled from layers collected at different times is an explicitly time-skewed graph, not a single point-in-time picture.
+- **[Target, P2]** When the spread between layer collection timestamps exceeds a configurable threshold, the run reports a **cross-layer time-drift gap** and degrades the claim strength of the affected conclusions: a gate may not be reported `effective` on a path whose control layer and reachability layer were collected outside the threshold, and pruning decisions built on such a path are invalidated.
+- **[Target, P2]** Pruning invalidation (§6.8) is keyed on per-layer collection timestamps, so re-collecting one layer invalidates only the conclusions that depend on it. While N1–N3 operate on synchronized offline snapshots with run-level fingerprints, per-layer freshness becomes mandatory once online cloud/K8s connectors (N4-1) mix live and offline layers in one graph.
 - **[Implemented — `v0.8.1`]** `SecurityNode` carries no collection timestamp; the only time metadata is inside individual evidence payloads, and run/resume fingerprints are run-level.
 
-### 6.11 Cutting critical attack paths: Choke Points and closure
+### 6.11 Cutting critical attack paths: advisory Choke Points and closure boundaries
 
-- **[Target, P0]** The controllable-node candidate set is derived from **typed attack-transition paths only** (§6.7). Nodes that appear only in an over-approximated blast radius must not be counted as cutting a chain; `cut_ratio` and `cumulative_cut_ratio` must not be optimistic.
+- **[Target, P0]** Cross-layer Choke-Point cutting is **advisory decision support**, not a guaranteed-effect production enforcement claim. Cyber Wallfacer ranks where to cut based on graph leverage and cost without promising that a production change will preserve every unmodelled business dependency.
+- **[Target, P0]** The controllable-node candidate set is derived from **typed attack-transition paths only** (§6.7). Nodes that appear only in an over-approximated blast radius must not be counted as cutting a chain; `cut_ratio` and `cumulative_cut_ratio` must not be optimistic. Potential exposure corridors without a defect primitive do not enter Choke-Point risk weights.
 - **[Target, P0]** Exposure and control anchors (`NETWORK_ENTRY`, `INGRESS_ROUTE`, `WAF_POLICY`, `EDR_POLICY`, `BASELINE_CONTROL`, `IAM_ROLE`) are **never** excluded from the controllable-node set. An anchor-role misclassification that removes a preferred cut point from the candidate set is a defect.
 - **[Target, P1]** Remediation cost is an **action-instance** cost, not a node-type lookup: the marginal cost of adding N rules to one `WAF_POLICY` differs from tightening one shared `IAM_ROLE` or security group. Ranking compares "N rules at the edge" against "one cut at a shared control" on comparable cost terms.
 - **[Target, P1]** Cross-layer minimum-cut / set-cover modelling over AND/OR path semantics is scheduled after the `ChainStep` precondition/postcondition model (§6.4) exists. Until then, a node appearing on a path is treated as cutting that path, which over-approximates single-point leverage wherever `requires_all` preconditions or typed transitions make a cut conditional.
-- **[Target, P0]** A remediation whose verification path does not exist must be reported honestly: a non-HTTP-layer fix (security group, IAM least privilege, K8s RBAC/NetworkPolicy, baseline hardening) is reported as `effective` at best and explicitly labelled **not closable with the current verification contract**, never silently presented as a closable option.
-- **[Target, P1]** A non-HTTP closure contract (declarative policy diff or offline policy simulation for IAM / NetworkPolicy / baseline, with a business-connectivity benign control) defines what "attack neutralized AND benign traffic preserved" means without HTTP probes.
-- **[Target, P1]** Kubernetes control dimensions (`NetworkPolicy`, RBAC bindings) have their own remediation action types instead of degrading to generic network-tightening actions.
+- **[Target, P0]** A remediation whose verification path does not exist must be reported honestly: a non-HTTP-layer fix (security group, IAM least privilege, K8s RBAC/NetworkPolicy, baseline hardening) is presented as an **advisory recommendation** (`effective` at best) and explicitly labelled **not closable with the current HTTP-only verification contract**, never silently presented as a guaranteed or closable fix. Building a heavy offline non-HTTP policy simulator is intentionally out of scope.
+- **[Target, P1]** Kubernetes control dimensions (`NetworkPolicy`, RBAC bindings) have their own advisory remediation action types instead of degrading to generic network-tightening actions.
 - **[Implemented — `v0.8.1`]** `rank_choke_points` performs cross-chain greedy weighted set cover (weighted cut risk / node-type cost), the default pipeline computes Choke Points and renders them above the raw chain list, and `plan_remediations` already emits `sg_tighten` / `iam_least_privilege` / `baseline_harden` / `edr_policy_harden`. Benign-control verification is HTTP-probe based in every sandbox tier, so non-HTTP remediations cannot reach `verified`.
 
 ---
@@ -237,11 +237,11 @@ This section is the product-level contract agreed after the design evaluation ag
 5. **Stateful chaining**: a multi-step capability handoff (for example, leak → credential → privileged action) is representable as one chain and replayable in the stateful sandbox.
 6. **Layered evidence anchors**: non-code findings have verifiable anchors with the same rigor as machine-verified code quotes.
 7. **Context fidelity gate**: extractor and alignment defects (route grouping, endpoint identity, artifact identity, in-handler auth guards) are fixed with published before/after counts and an unmodified-upstream regression run.
-8. **Anchor-role correctness**: an unrecognized anchor type does not fall back to `code_sink`; an anchor with no backward path yields `reachability = no_route` instead of a fabricated single-node chain; a control-gap signal never forms a chain alone; exposure and control anchors stay in the Choke-Point controllable-node set. Each assertion has a zero-token test.
-9. **Crown Jewels as a first-class input**: discovery proposes crown-jewel candidates, impact assessment grades high-value targets instead of a binary `CROWN_JEWEL` check, and reverse deduction from declared high-value targets participates in the default path.
+8. **Anchor-role correctness and corridor confluence**: an unrecognized anchor type does not fall back to `code_sink`; an anchor with no backward path yields `reachability = no_route` instead of a fabricated single-node chain; a control-gap signal never forms a chain alone; a pure topological path to a high-value target without a defect primitive is reported as a potential exposure corridor rather than an `EXPLOITABLE` chain; exposure and control anchors stay in the Choke-Point controllable-node set. Each assertion has a zero-token test.
+9. **Crown Jewels as a first-class input**: discovery proposes crown-jewel candidates, impact assessment grades high-value targets instead of a binary `CROWN_JEWEL` check, and reverse deduction from declared high-value targets builds the default corridor trunk.
 10. **Code-less workspace fixture**: criterion 1 is demonstrated on a **non-code** offline fixture (Terraform/K8s/IAM snapshots), not only on code repositories such as Gogs/SearXNG.
-11. **Choke-Point soundness**: candidate nodes come from typed attack-transition paths only, `cut_ratio` / `cumulative_cut_ratio` are not inflated by blast-radius over-approximation, remediation cost is action-instance based, and non-HTTP remediations are labelled as not closable under the current verification contract.
-12. **Cross-layer freshness**: per-layer collection timestamps exist, a cross-layer time-drift gap is reported when the spread exceeds the threshold, and `effective` claims plus pruning decisions degrade or invalidate accordingly.
+11. **Choke-Point soundness (advisory)**: candidate nodes come from typed attack-transition paths only, `cut_ratio` / `cumulative_cut_ratio` are not inflated by blast-radius over-approximation or defect-free corridors, remediation cost is action-instance based, and non-HTTP remediations are labelled as advisory and not closable under the current HTTP-only verification contract.
+12. **Cross-layer freshness (N4)**: per-layer collection timestamps exist before live connectors mix with offline snapshots, a cross-layer time-drift gap is reported when the spread exceeds the threshold, and `effective` claims plus pruning decisions degrade or invalidate accordingly.
 
 ---
 
@@ -272,8 +272,8 @@ This section is the product-level contract agreed after the design evaluation ag
 | Stage | Theme | Exit criteria |
 | --- | --- | --- |
 | **N1 (P0)** | Semantic correction for real attack chains | Layer-first signals with caps and `unconsumed_signals`; three-state gates with pruning invalidation; orthogonal reachability/exploitability; environment scope in evidence; typed transition rules; offline real-product precision baseline; no regression on 20/20 eval |
-| **N2 (P1)** | Distribution and productization | No-Docker onboarding path for unmodified repositories and non-code IaC/K8s/Trivy directories; PR gate / diff-aware SARIF + GitHub Action; report first screen shows noise reduction, confirmed chains, anchoring rate, closure proofs, and **Top Choke Points** (§6.11) ahead of the raw chain list; non-HTTP remediations labelled as not closable under the current verification contract; layer-first Web context matrix; MCP layer-signal tools |
-| **N3 (P1)** | Evidence and state continuity | Layered anchor verification; chain step precondition/postcondition/capability model; M15 receipts attach to chain steps; M16-B anchoring policy thresholds |
-| **N4 (P2)** | Layer parity and stage depth | Online read-only cloud/K8s connectors; ATT&CK-aligned stage model; composed multi-vulnerability chaining; per-layer precision/recall metrics on real products |
+| **N2 (P1)** | MCP-first usability and productization | MCP layer-signal, corridor, and context-query tools prioritized first; no-Docker onboarding path for unmodified repositories and non-code IaC/K8s/Trivy directories; PR gate / diff-aware SARIF + GitHub Action; report first screen shows noise reduction, confirmed chains, anchoring rate, closure proofs, and **Top Choke Points** (§6.11) ahead of the raw chain list; non-HTTP remediations labelled as advisory and not closable under the current verification contract; layer-first Web context matrix |
+| **N3 (P1)** | Evidence and state continuity | Layered anchor verification; chain step precondition/postcondition/capability model; M15 receipts attach to chain steps; M16-B anchoring policy thresholds; action-instance cut cost, K8s advisory action types, and AND/OR cut-leverage modelling |
+| **N4 (P2)** | Layer parity and stage depth | Per-layer context freshness & cross-layer time-drift guard (§6.10); online read-only cloud/K8s connectors; ATT&CK-aligned stage model; composed multi-vulnerability chaining; per-layer precision/recall metrics on real products |
 
 See [ITERATION_PLAN.md](ITERATION_PLAN.md) for strategic trade-offs and [TASKS.md](TASKS.md) for the live task board and dependency tracking.

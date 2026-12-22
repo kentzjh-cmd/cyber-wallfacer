@@ -118,7 +118,7 @@ Workspace 声明**五类数据源**——`code`、`cloud`、`baseline`、`edr`�
 
 **[已实现]** `SecurityNode` 不携带采集时间戳，因此图没有"每一层是何时被观测到的"这一按层概念。时间元数据只存在于各个证据载荷内部（例如查询窗口中使用的 Wazuh `@timestamp`），run/resume 指纹（[exploration.py](../../src/wallfacer/graph/exploration.py)）是 run 级的。
 
-**[目标]——按层新鲜度。** 每个来源记录快照时间戳与其采集模式（离线快照还是在线只读拉取）。由不同时间采集的层拼装出的图是显式时间偏斜的图。当各层时间戳的跨度超过可配置阈值时，运行发出**跨层时间漂移缺口**，跨越偏斜层的结论随之降级：控制层与可达性层采集时间落在阈值之外的路径上，门控不得报告为 `effective`，建立在该路径上的剪枝决策随之失效。剪枝失效（§5.7）以按层时间戳为键，使重新采集某一层只失效依赖它的结论。这是在线云/K8s 连接器（N4-1）的前置条件，否则在线层与离线层在同一张图内将无法区分。
+**[目标——N4]——按层新鲜度。** 排期在 N4 作为在线云/K8s 连接器（N4-1）的前置条件，因为只有在线层与离线层混跑时时间偏斜才会成为实际痛点（N1–N3 基于同批次离线快照与 run 级指纹运行）。每个来源记录快照时间戳与其采集模式（离线快照还是在线只读拉取）。由不同时间采集的层拼装出的图是显式时间偏斜的图。当各层时间戳的跨度超过可配置阈值时，运行发出**跨层时间漂移缺口**，跨越偏斜层的结论随之降级：控制层与可达性层采集时间落在阈值之外的路径上，门控不得报告为 `effective`，建立在该路径上的剪枝决策随之失效。剪枝失效（§5.7）以按层时间戳为键，使重新采集某一层只失效依赖它的结论。
 
 ---
 
@@ -157,7 +157,7 @@ RiskSignal {
 | 层 | 信号示例 |
 | --- | --- |
 | Cloud / network | 公网 `NETWORK_ENTRY`、开放 ingress、`0.0.0.0/0` 安全组、暴露路由 |
-| Identity | 管理员/通配 `IAM_ROLE`、无 external-id/MFA 条件的开放信任、cluster-admin RBAC 绑定 |
+| Identity | 无 external-id/MFA 条件的开放信任（明确姿态缺陷信号）；管理员/通配 `IAM_ROLE` 与 cluster-admin RBAC（走廊高价值/爆炸半径上下文，不判断是否符合业务诉求） |
 | Baseline | 特权运行时、可写 rootfs、开放出站、加固控制失败、可达 HIGH/CRITICAL CVE |
 | EDR | 策略 `detect_only`/禁用、agent 离线、适用原语检测缺口 |
 | WAF | 策略 `detection_only`、未保护路径、sink 类别规则缺口 |
@@ -172,12 +172,12 @@ RiskSignal {
 - 引入 `deduce_all_signals()` 并作为默认流水线路径，同时保持 `deduce_all_sinks()` 兼容。
 - 保持 `wallfacer-core-eval-v1` 的零回归契约。
 
-**[目标]——锚点角色。** 决定一个锚点如何起链的不是节点类型，而是**锚点角色**（PRD §6.1）：
+**[目标]——锚点角色与走廊-攻击链合流。** 决定锚点行为的不是节点类型，而是**锚点角色**——它决定产出的是**潜在暴露走廊**还是**攻击链**（PRD §6.1）：
 
-| 锚点角色 | 成员 | 如何起链 |
+| 锚点角色 | 成员 | 产出语义 |
 | --- | --- | --- |
-| 终局 / 高价值 | `CROWN_JEWEL`、特权 `IAM_ROLE`/RBAC 主体、核心工作负载或数据存储 | 逆向推演默认的一等主干：从目标出发，反向推理到能到达它的入口 |
-| 暴露 / 缺陷 | `CODE_SINK`、可达 `VULNERABILITY`、暴露的 `NETWORK_ENTRY`/`INGRESS_ROUTE`、缺失鉴权 | 只有在连通到终局锚点或已建模影响时才起链 |
+| 终局 / 高价值 | `CROWN_JEWEL`、特权 `IAM_ROLE`/RBAC 主体、核心工作负载或数据存储 | 逆向推演默认的一等主干：从目标出发反向追踪到入口，形成**潜在暴露走廊（Potential Exposure Corridor）**（Assume Breach / 爆炸半径上下文）。因系统无法判断 IAM 配置是否符合业务诉求，无缺陷走廊不成为 `EXPLOITABLE` `AttackChain`，也不参与 Choke Point 权重 |
+| 暴露 / 缺陷 | `CODE_SINK`、可达 `VULNERABILITY`、缺失鉴权、明确信任通配姿态缺陷 | 与走廊合流（因 `CODE_SINK` 与 `VULNERABILITY` 是挂在端点/工作负载上的出边叶子节点，而非走廊中间跳），实例化为通往终局锚点或已建模影响的 `AttackChain` |
 | 控制上下文修饰器 | `WAF_POLICY` `detection_only`、`EDR_POLICY` `detect_only`/离线、`BASELINE_CONTROL` 缺口 | 绝不作为链的起点；只修饰已经到达终局锚点的路径的风险 |
 
 排序由到高价值目标的可达性与影响等级驱动；按层限量是该排序之上的体积保护手段，而不是主排序依据。
@@ -187,7 +187,7 @@ RiskSignal {
 1. 未识别的锚点节点类型绝不能静默回退为 `code_sink`；
 2. 没有反向路径的锚点绝不能被实例化为单节点链——当前的 `backward_paths = [[anchor_node_id]]` 回退（[engine.py](../../src/wallfacer/deduction/engine.py)）制造了图中并不存在的路径，必须改为 `reachability = no_route` 加覆盖缺口；
 3. 暴露类或控制类锚点绝不能被排除在喂给 Choke Point 排序的可控节点集合之外（[closure/planner.py](../../src/wallfacer/closure/planner.py) 当前在 `anchor_mode == CODE_SINK` 时把锚点节点排除，恰好移除了 `NETWORK_ENTRY`/`INGRESS_ROUTE`/`WAF_POLICY` 这些首选截断点）；
-4. 控制缺口信号绝不能单独成链。
+4. 控制缺口信号绝不能单独成链，不含缺陷原语的纯拓扑走廊必须保持为潜在暴露走廊而非 `EXPLOITABLE` `AttackChain`。
 
 **[目标]——Crown Jewel 作为一等输入。** `assess_impact`（[engine_impact.py](../../src/wallfacer/deduction/engine_impact.py)）当前在爆炸半径包含 `CROWN_JEWEL` 时返回二值 `CRITICAL`，而 `discover_workspace`（[discovery.py](../../src/wallfacer/workspace/discovery.py)）输出空的 `crown_jewel_ids`。目标契约是分级的高价值目标评估，加上由发现提出、供人工确认的 crown jewel 候选，并让从已声明高价值目标出发的逆向推演参与默认路径，而不是藏在 `--include-crown-jewels` 之后。
 
@@ -352,7 +352,7 @@ ChainStep {
 
 **[目标]——AND/OR 截断建模。** 集合覆盖假设出现在路径上的节点切断该路径。边级 `requires_all` 前置条件已经使某些截断成为有条件动作，带类型转移（§4.4）会引入更多，因此在截断依赖同时成立的条件之处，单点杠杆被过近似。跨层最小割 / 集合覆盖建模（AND/OR 语义）排在 `ChainStep` 前置/后置条件落地之后（N3-2），因为正是步骤模型说明了哪些条件必须被一并满足。
 
-**[目标]——非 HTTP 闭合的诚实性。** 由于良性对照验证仅支持 HTTP，规划器已经产出的非 HTTP 修复永远无法达到 `verified`。在声明式闭合契约（针对 IAM / NetworkPolicy / 基线的策略 diff 或离线策略模拟，附业务连通性良性对照）出现之前，这类修复最多报告为 `effective`，并显式标注**在当前验证契约下不可闭合**——绝不能被静默呈现为可闭合选项。一旦 Workspace 是纯 IaC/K8s 目录，这一点就很重要。
+**[目标]——建议性截断与非 HTTP 闭合诚实性。** 跨层 Choke Point 截断定位于**建议性决策支持（Advisory）**，而非拍胸脯保证生产效果的自动化执行。由于良性对照验证仅支持 HTTP，非 HTTP 修复（`sg_tighten`、`iam_least_privilege`、`baseline_harden`、`edr_policy_harden` 及 K8s `NetworkPolicy`/RBAC 建议性动作）最多报告为 `effective`，并显式标注**建议性 / 在当前仅 HTTP 验证契约下不可闭合**——绝不能被静默呈现为有效果保证或可闭合选项。刻意不构建重型非 HTTP 离线策略模拟器。
 
 ---
 
@@ -417,8 +417,8 @@ ChainStep {
 | L9 | 采集/对齐保真度决定链有效性上限 | Gogs D1–D4 证明拓扑错误会传导到 verdict | 假阴性（错误路由）、错绑（端点塌缩）、错误归因（临时产物） | 已在 `9443d76` 修复；Gogs harness 作为回归门禁；保持 extractor 精度测试 |
 | L10 | 经验确认难以自动化 | 只有 `compose`/`lab` 可经验确认；`compose` 冻结；CI 默认 L0/L1 | 大量链停留在静态候选；真实证明依赖人工靶场或 agent 驱动会话 | 保留 M15 状态化路径；在有明确需求时规划可扩展经验层级 |
 | L11 | 锚点角色由节点类型推断并回退为 `code_sink` | `_infer_anchor_mode`（[engine.py](../../src/wallfacer/deduction/engine.py)）只映射 `HOST`/`CONTAINER`/`IAM_ROLE`/`CROWN_JEWEL`；`backward_paths = [[anchor]]` 回退；`_collect_chain_choke_candidates`（[planner.py](../../src/wallfacer/closure/planner.py)）在 `anchor_mode == CODE_SINK` 时排除锚点；`assess_impact` 对 `CROWN_JEWEL` 是二值的；`discover_workspace` 输出空 `crown_jewel_ids` | 暴露/控制类锚点被误分类为代码 sink、伪造单节点链，并被移出 Choke Point 候选集合；高价值目标既不被提出也不被分级 | 显式锚点角色（§4.3）；无路径则不生成单节点链；锚点绝不被排除在可控集合之外；分级的高价值目标与发现提出的候选 |
-| L12 | Choke Point 排序在候选集合与成本模型上不健全 | 候选包含 `blast_radius_node_ids`（过近似，L5）；`_CHOKE_POINT_SPEC` 是节点类型成本表；缺 K8s `NetworkPolicy`/RBAC 动作类型；良性对照在所有层级都是仅 HTTP | `cut_ratio` / `cumulative_cut_ratio` 偏乐观；"N 条 WAF 规则 vs 一刀 IAM"在类型常量上比较；非 HTTP 修复永远无法达到 `verified` | 候选只来自带类型转移路径；动作实例成本；K8s 动作类型；在声明式闭合契约出现前，非 HTTP 修复标注为不可闭合（§6.6） |
-| L13 | 缺少按层上下文新鲜度 | `SecurityNode` 无采集时间戳；时间元数据位于证据载荷内部；run/resume 指纹是 run 级的 | 在线层与离线层在同一张图内无法区分；`effective` 判定可能建立在过期的控制层上；剪枝失效无法定位到变化的层 | 按层快照时间戳与采集模式；跨层时间漂移缺口；跨偏斜层降级 `effective` 声称并使剪枝失效（§3.4） |
+| L12 | Choke Point 排序在候选集合与成本模型上不健全 | 候选包含 `blast_radius_node_ids`（过近似，L5）；`_CHOKE_POINT_SPEC` 是节点类型成本表；缺 K8s `NetworkPolicy`/RBAC 动作类型；良性对照在所有层级都是仅 HTTP | `cut_ratio` / `cumulative_cut_ratio` 偏乐观；"N 条 WAF 规则 vs 一刀 IAM"在类型常量上比较；非 HTTP 修复永远无法达到 `verified` | 候选只来自带类型转移路径（不含无缺陷走廊）；动作实例成本；K8s 建议性动作类型；非 HTTP 修复标注为建议性且在仅 HTTP 验证下不可闭合（§6.6） |
+| L13 | 缺少按层上下文新鲜度 | `SecurityNode` 无采集时间戳；时间元数据位于证据载荷内部；run/resume 指纹是 run 级的 | 在线层与离线层在同一张图内无法区分；`effective` 判定可能建立在过期的控制层上；剪枝失效无法定位到变化的层 | 后移至 N4 随在线云/K8s 连接器（N4-1）落地：按层快照时间戳与采集模式；跨层时间漂移缺口；跨偏斜层降级 `effective` 声称并使剪枝失效（§3.4） |
 
 ---
 
@@ -440,8 +440,8 @@ ChainStep {
 
 **[下一阶段目标契约——详见 [ITERATION_PLAN.md](ITERATION_PLAN.md) 与 [TASKS.md](TASKS.md)]**
 1. **N1 语义纠偏**：带限量与 `unconsumed_signals` 的信号优先机制；带剪枝失效的三态门控；正交可达性/可利用性；环境作用域；带类型转移允许表；离线真实产品精度基线。
-2. **N2 产品化**：面向未修改仓库与纯 IaC/K8s/Trivy 目录的免 Docker 路径；PR 门禁 / diff-aware SARIF + GitHub Action；决策优先报告；层优先 Web 上下文矩阵；MCP 层信号工具。
-3. **N3 证据与状态**：按层分型的锚点验证；`ChainStep` 模型；M15 receipt 接入链步骤；M16-B 锚定阈值。
-4. **N4 层间对等与深度**：云/K8s 在线只读连接器；ATT&CK 对齐阶段与前置条件；组合式多漏洞级联。
+2. **N2 MCP 优先的易用性与产品化**：优先交付 MCP 层信号/走廊工具；面向未修改仓库及纯 IaC/K8s/Trivy 目录的免 Docker 上手；PR 门禁 / diff-aware SARIF + GitHub Action；决策优先报告；层优先 Web 上下文矩阵。
+3. **N3 证据与状态**：分层锚定验证；`ChainStep` 模型；M15 receipt 写入链步骤；M16-B 锚定阈值；动作实例截断成本、K8s 建议性动作类型与 AND/OR 截断杠杆建模。
+4. **N4 层间对等与深度**：按层上下文新鲜度（`L13`）+ 在线只读云/K8s 连接器；ATT&CK 对齐阶段与前置条件；组合式多漏洞级联。
 
 **冻结项**：Neo4j 增量开发、L2 `compose` 执行器、新增靶场模板、Phase 0 Semgrep OSS 规则集（CI Py 3.12 棘轮）、worker 中的攻击性二进制、生产主动测试。

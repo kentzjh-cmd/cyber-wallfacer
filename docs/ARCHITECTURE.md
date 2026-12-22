@@ -118,7 +118,7 @@ Collector fidelity is a first-class architecture concern: graph topology errors 
 
 **[Implemented]** `SecurityNode` carries no collection timestamp, so the graph has no per-layer notion of *when* each layer was observed. Time metadata exists only inside individual evidence payloads (for example the Wazuh `@timestamp` used in query windows), and run/resume fingerprints ([exploration.py](../src/wallfacer/graph/exploration.py)) are run-level.
 
-**[Target] — per-layer freshness.** Each source records a snapshot timestamp and its collection mode (offline snapshot vs. live read-only pull). A graph assembled from layers collected at different times is an explicitly time-skewed graph. When the spread between layer timestamps exceeds a configurable threshold, the run emits a **cross-layer time-drift gap**, and conclusions that span the skewed layers degrade: a gate may not be reported `effective` on a path whose control layer and reachability layer were collected outside the threshold, and pruning decisions built on that path are invalidated. Pruning invalidation (§5.7) is keyed on per-layer timestamps so that re-collecting one layer invalidates only the conclusions depending on it. This is a prerequisite for the online cloud/K8s connectors (N4-1), because live and offline layers will otherwise be indistinguishable inside one graph.
+**[Target — N4] — per-layer freshness.** Scheduled as a prerequisite right alongside online cloud/K8s connectors (N4-1), where mixing live and offline layers makes time skew material (N1–N3 operate on synchronized offline snapshots with run-level fingerprints). Each source records a snapshot timestamp and its collection mode (offline snapshot vs. live read-only pull). A graph assembled from layers collected at different times is an explicitly time-skewed graph. When the spread between layer timestamps exceeds a configurable threshold, the run emits a **cross-layer time-drift gap**, and conclusions that span the skewed layers degrade: a gate may not be reported `effective` on a path whose control layer and reachability layer were collected outside the threshold, and pruning decisions built on that path are invalidated. Pruning invalidation (§5.7) is keyed on per-layer timestamps so that re-collecting one layer invalidates only the conclusions depending on it.
 
 ---
 
@@ -157,7 +157,7 @@ Signal families to project from existing layer data:
 | Layer | Signal examples |
 | --- | --- |
 | Cloud / network | Public `NETWORK_ENTRY`, open ingress, `0.0.0.0/0` security group, exposed route |
-| Identity | Admin/wildcard `IAM_ROLE`, open trust with no external-id/MFA condition, cluster-admin RBAC binding |
+| Identity | Open trust with no external-id/MFA condition (defect signal); admin/wildcard `IAM_ROLE` & cluster-admin RBAC (corridor high-value / blast-radius context, not judged against business intent) |
 | Baseline | Privileged runtime, writable rootfs, open egress, failing hardening control, reachable HIGH/CRITICAL CVE |
 | EDR | Policy `detect_only`/disabled, agent offline, detection gap for applicable primitive |
 | WAF | Policy `detection_only`, unprotected path, rule gap for the sink class |
@@ -172,12 +172,12 @@ Signal families to project from existing layer data:
 - Introduce `deduce_all_signals()` and make it the default pipeline path while keeping `deduce_all_sinks()` compatible.
 - Keep the zero-regression contract on `wallfacer-core-eval-v1`.
 
-**[Target] — anchor roles.** The node type alone does not decide how an anchor may start a chain; the **anchor role** does (PRD §6.1):
+**[Target] — anchor roles and corridor-to-chain confluence.** The node type alone does not decide how an anchor behaves; the **anchor role** decides whether it produces a **potential exposure corridor** or an **attack chain** (PRD §6.1):
 
-| Anchor role | Members | How it may start a chain |
+| Anchor role | Members | Output semantics |
 | --- | --- | --- |
-| Terminal / high-value | `CROWN_JEWEL`, privileged `IAM_ROLE`/RBAC subject, core workload or data store | Default first-class trunk of reverse deduction: start at the target, reason backwards to the entries that reach it |
-| Exposure / defect | `CODE_SINK`, reachable `VULNERABILITY`, exposed `NETWORK_ENTRY`/`INGRESS_ROUTE`, missing auth | Starts a chain only when it connects to a terminal anchor or a modelled impact |
+| Terminal / high-value | `CROWN_JEWEL`, privileged `IAM_ROLE`/RBAC subject, core workload or data store | Default first-class trunk of reverse deduction: start at the target and trace backwards to entries to form **potential exposure corridors** (Assume Breach / blast-radius context). Because Cyber Wallfacer cannot judge whether an IAM config matches legitimate business intent, a defect-free corridor does not become an `EXPLOITABLE` `AttackChain` or enter Choke-Point weights |
+| Exposure / defect | `CODE_SINK`, reachable `VULNERABILITY`, missing auth, explicit trust-wildcard posture flaw | Confluences with a corridor (because `CODE_SINK` and `VULNERABILITY` hang off endpoints/workloads as leaf edges, not mid-corridor hops) to instantiate an `AttackChain` reaching a terminal anchor or modelled impact |
 | Control-context modifier | `WAF_POLICY` `detection_only`, `EDR_POLICY` `detect_only`/offline, `BASELINE_CONTROL` gap | Never a chain origin; modifies the risk of a path that already reaches a terminal anchor |
 
 Ranking is driven by reachability to a high-value target and impact level; per-layer caps stay a volume safeguard on top of that ranking rather than the primary ordering.
@@ -187,7 +187,7 @@ Four consequences are asserted by tests rather than left to review:
 1. an unrecognized anchor node type must not silently fall back to `code_sink`;
 2. an anchor with no backward path must not be instantiated as a single-node chain — the current `backward_paths = [[anchor_node_id]]` fallback ([engine.py](../src/wallfacer/deduction/engine.py)) manufactures a path the graph does not contain, and must become `reachability = no_route` plus a coverage gap;
 3. an exposure or control anchor must never be excluded from the controllable-node set that feeds Choke-Point ranking ([closure/planner.py](../src/wallfacer/closure/planner.py) currently excludes the anchor node when `anchor_mode == CODE_SINK`, which removes exactly the `NETWORK_ENTRY`/`INGRESS_ROUTE`/`WAF_POLICY` nodes that are preferred cut points);
-4. a control-gap signal must not form a chain on its own.
+4. a control-gap signal must not form a chain on its own, and a pure topological corridor with no defect primitive must remain a potential exposure corridor rather than an `EXPLOITABLE` `AttackChain`.
 
 **[Target] — Crown Jewels as a first-class input.** `assess_impact` ([engine_impact.py](../src/wallfacer/deduction/engine_impact.py)) currently returns a binary `CRITICAL` when the blast radius contains a `CROWN_JEWEL` and `discover_workspace` ([discovery.py](../src/wallfacer/workspace/discovery.py)) emits an empty `crown_jewel_ids`. The target contract is graded high-value-target assessment plus discovery-proposed crown-jewel candidates for human confirmation, with reverse deduction from declared high-value targets participating in the default path instead of behind `--include-crown-jewels`.
 
@@ -352,7 +352,7 @@ The live range (`sandbox/live*.py`) replays predefined/synthesized non-destructi
 
 **[Target] — AND/OR cut modelling.** Set cover assumes that a node appearing on a path cuts that path. Edge-level `requires_all` preconditions already make some cuts conditional, and typed transitions (§4.4) will add more, so single-point leverage is over-approximated wherever a cut depends on co-occurring conditions. Cross-layer minimum-cut / set-cover modelling over AND/OR semantics is scheduled after `ChainStep` preconditions/postconditions exist (N3-2), because the step model is what states which conditions a cut must satisfy together.
 
-**[Target] — non-HTTP closure honesty.** Because benign-control verification is HTTP-only, the non-HTTP remediations the planner already emits can never reach `verified`. Until a declarative closure contract exists (policy diff or offline policy simulation for IAM / NetworkPolicy / baseline, with a business-connectivity benign control), such remediations must be reported as `effective` at best and explicitly labelled **not closable under the current verification contract** — never silently presented as closable options. This matters as soon as a workspace is a pure IaC/K8s directory.
+**[Target] — advisory cutting and non-HTTP closure honesty.** Cross-layer Choke-Point cutting is designed as **advisory decision support**, not a guaranteed-effect enforcement promise. Because benign-control verification is HTTP-only, non-HTTP remediations (`sg_tighten`, `iam_least_privilege`, `baseline_harden`, `edr_policy_harden`, and K8s `NetworkPolicy`/RBAC advisory actions) remain `effective` at best and are explicitly labelled **advisory / not closable under the current HTTP-only verification contract** — never silently presented as guaranteed or closable options. Building a heavy offline non-HTTP policy simulator is intentionally out of scope.
 
 ---
 
@@ -417,8 +417,8 @@ The design is a **control-posture-weighted asset-reachability model with evidenc
 | L9 | Collector/alignment fidelity bounds chain validity | Gogs D1–D4 showed topology errors propagate to verdicts | False negatives (wrong route), mis-binding (collapsed endpoints), wrong attribution (temp artifact) | Fixed in `9443d76`; Gogs harness as regression gate; keep extractor precision tests |
 | L10 | Empirical confirmation is hard to automate | Only `compose`/`lab` confirm empirically; `compose` frozen; L0/L1 are default in CI | Many chains remain static candidates; real proof needs manual labs or agent-driven sessions | Keep M15 stateful path; plan scalable empirical tier when justified |
 | L11 | Anchor role is inferred from node type with a `code_sink` fallback | `_infer_anchor_mode` ([engine.py](../src/wallfacer/deduction/engine.py)) maps only `HOST`/`CONTAINER`/`IAM_ROLE`/`CROWN_JEWEL`; `backward_paths = [[anchor]]` fallback; `_collect_chain_choke_candidates` ([planner.py](../src/wallfacer/closure/planner.py)) excludes the anchor when `anchor_mode == CODE_SINK`; `assess_impact` is binary on `CROWN_JEWEL`; `discover_workspace` emits empty `crown_jewel_ids` | Exposure/control anchors are misclassified as code sinks, fabricate single-node chains, and are dropped from the Choke-Point candidate set; high-value targets are neither proposed nor graded | Explicit anchor roles (§4.3); no single-node chain without a route; anchors never excluded from the controllable set; graded high-value targets with discovery-proposed candidates |
-| L12 | Choke-Point ranking is unsound in candidate set and cost model | candidates include `blast_radius_node_ids` (over-approximated, L5); `_CHOKE_POINT_SPEC` is a node-type cost table; no K8s `NetworkPolicy`/RBAC action types; benign control is HTTP-only in every tier | `cut_ratio` / `cumulative_cut_ratio` are optimistic; "N WAF rules vs one IAM cut" is compared on type constants; non-HTTP remediations can never reach `verified` | Candidates from typed transition paths only; action-instance cost; K8s action types; non-HTTP fixes labelled not closable until a declarative closure contract exists (§6.6) |
-| L13 | No per-layer context freshness | `SecurityNode` has no collection timestamp; time metadata lives inside evidence payloads; run/resume fingerprints are run-level | Live and offline layers are indistinguishable in one graph; an `effective` verdict can rest on a stale control layer; pruning invalidation cannot target the layer that changed | Per-layer snapshot timestamps and collection mode; cross-layer time-drift gap; degrade `effective` claims and invalidate pruning across skewed layers (§3.4) |
+| L12 | Choke-Point ranking is unsound in candidate set and cost model | candidates include `blast_radius_node_ids` (over-approximated, L5); `_CHOKE_POINT_SPEC` is a node-type cost table; no K8s `NetworkPolicy`/RBAC action types; benign control is HTTP-only in every tier | `cut_ratio` / `cumulative_cut_ratio` are optimistic; "N WAF rules vs one IAM cut" is compared on type constants; non-HTTP remediations can never reach `verified` | Candidates from typed transition paths only (excluding defect-free corridors); action-instance cost; K8s advisory action types; non-HTTP fixes labelled advisory and not closable under HTTP-only verification (§6.6) |
+| L13 | No per-layer context freshness | `SecurityNode` has no collection timestamp; time metadata lives inside evidence payloads; run/resume fingerprints are run-level | Live and offline layers are indistinguishable in one graph; an `effective` verdict can rest on a stale control layer; pruning invalidation cannot target the layer that changed | Deferred to N4 alongside online cloud/K8s connectors (N4-1): per-layer snapshot timestamps and collection mode; cross-layer time-drift gap; degrade `effective` claims and invalidate pruning across skewed layers (§3.4) |
 
 ---
 
@@ -440,8 +440,8 @@ The design is a **control-posture-weighted asset-reachability model with evidenc
 
 **[Target contracts for the next stage — details in [ITERATION_PLAN.md](ITERATION_PLAN.md) and [TASKS.md](TASKS.md)]**
 1. **N1 semantic correction**: signal-first signals with caps and `unconsumed_signals`; three-state gates with pruning invalidation; orthogonal reachability/exploitability; environment scope; typed transition allowlist; offline real-product precision baseline.
-2. **N2 productization**: no-Docker onboarding for unmodified repos and non-code IaC/K8s/Trivy directories; PR gate / diff-aware SARIF + GitHub Action; decision-first report; layer-first Web context matrix; MCP layer-signal tools.
-3. **N3 evidence and state**: layer-typed anchor verification; `ChainStep` model; M15 receipts into chain steps; M16-B anchoring thresholds.
-4. **N4 layer parity and depth**: online read-only cloud/K8s connectors; ATT&CK-aligned stages and preconditions; composed multi-vulnerability chaining.
+2. **N2 MCP-first usability and productization**: MCP layer-signal/corridor tools first; no-Docker onboarding for unmodified repos and non-code IaC/K8s/Trivy directories; PR gate / diff-aware SARIF + GitHub Action; decision-first report; layer-first Web context matrix.
+3. **N3 evidence and state**: layer-typed anchor verification; `ChainStep` model; M15 receipts into chain steps; M16-B anchoring thresholds; action-instance cut cost, K8s advisory action types, and AND/OR cut-leverage modelling.
+4. **N4 layer parity and depth**: per-layer context freshness (`L13`) + online read-only cloud/K8s connectors; ATT&CK-aligned stages and preconditions; composed multi-vulnerability chaining.
 
 **Frozen**: Neo4j incremental development, L2 `compose` executor, new lab templates, Phase 0 Semgrep OSS rule set (CI Py 3.12 ratchet), offensive binaries in workers, production active testing.
