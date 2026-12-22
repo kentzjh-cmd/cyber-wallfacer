@@ -245,7 +245,7 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 2. **三态门控**：纯 `configured` 姿态不能单独剪枝、缓解或闭合；经适用性/绕过分析且记录 `scope` 的 `effective` 可剪枝或映射为旧 `MITIGATED`（保持 `wallfacer-core-eval-v1` 20/20 不变）但不闭合；只有 `verified` 可闭合或经验确认；测试覆盖 `configured`/`effective`/`verified` 转移与剪枝失效。
 3. **正交链状态**：`no_route` 链不参与风险权重与 Choke Point 贡献；`reachable` 与 `exploitability` 分别报告。
 4. **真实产品精度基线**：至少一个未修改上游产品的按层信号召回/精确率与噪声削减指标，由无 Docker 可运行的离线五层快照夹具与可选实时靶场 harness 共同支撑。
-5. **状态化级联**：多步能力传递（例如泄露 → 凭证 → 特权操作）可表示为一条链，并可在状态化沙箱中重放。
+5. **状态化级联**：多步能力传递（例如泄露 → 凭证 → 特权操作）可表示为一条链，并可在状态化沙箱中重放。**[已实现——N3-5]** [closure/stateful.py](../../src/wallfacer/closure/stateful.py) 的 `evaluate_stateful_closure()` 规范化步骤级闭合判定（`wallfacer.stateful_closure.v1`），MCP `wallfacer_replay_stateful_closure(chain_id=...)` 返回它，零 token 套件 [n3_stateful_closure_cases.json](../../benchmarks/eval/n3_stateful_closure_cases.json) 覆盖该链 — 闭合要求每一步被中和且良性对照保持。
 6. **分层证据锚定**：非代码发现具有与机器验证代码引用同等严谨度的可验证锚点。
 
 7. **上下文保真度门禁**：extractor 与对齐缺陷（路由分组、端点身份、产物身份、handler 内鉴权守卫）必须在公布修复前后计数并运行未修改上游回归后关闭。

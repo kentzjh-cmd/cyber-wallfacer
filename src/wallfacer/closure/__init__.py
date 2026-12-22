@@ -33,11 +33,21 @@ from wallfacer.closure.brief import (  # noqa: E402
     select_remediation_option,
 )
 from wallfacer.closure.planner import MinimalCostClosurePlanner, rank_choke_points  # noqa: E402
+from wallfacer.closure.stateful import (  # noqa: E402
+    STATEFUL_CLOSURE_SCHEMA_VERSION,
+    StepClosureResult,
+    evaluate_stateful_closure,
+    step_receipt_map,
+)
 
 __all__ = [
     "ClosurePlanner",
     "MinimalCostClosurePlanner",
     "REMEDIATION_BRIEF_SCHEMA_VERSION",
+    "STATEFUL_CLOSURE_SCHEMA_VERSION",
+    "StepClosureResult",
+    "evaluate_stateful_closure",
+    "step_receipt_map",
     "build_remediation_brief",
     "rank_choke_points",
     "render_choke_points_markdown",

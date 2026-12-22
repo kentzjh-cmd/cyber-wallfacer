@@ -347,6 +347,8 @@ ChainStep {
 
 [closure/planner.py](../../src/wallfacer/closure/planner.py) 按成本/时间排序跨层修复方案（WAF 虚拟补丁、SG 收紧、代码补丁、IAM 最小权限、基线/EDR 加固），按加权切断风险/修复成本计算跨链 Choke Point，并对逻辑/IDOR 类跳过无效的 WAF 虚拟补丁。[closure/brief.py](../../src/wallfacer/closure/brief.py) 构建结构化修复简报，包含脱敏片段、攻击探针、良性对照探针与可入 PR 的证明块。闭合只在沙箱/声明靶场中执行；生产变更始终由操作者完成。
 
+**[已实现——N3-5]** [closure/stateful.py](../../src/wallfacer/closure/stateful.py)（`evaluate_stateful_closure()`、`step_receipt_map()`，schema `wallfacer.stateful_closure.v1`）以步骤粒度评估多步链：闭合要求 M15 重放报告 `attack_blocked` 与 `control_passed`，且每个携带 receipt 的 `ChainStep` 都被中和；MCP `wallfacer_replay_stateful_closure` 接受可选 `chain_id` 并返回步骤级 `stateful_closure` 结果。新增零 token 套件（[benchmarks/eval/n3_stateful_closure_cases.json](../../benchmarks/eval/n3_stateful_closure_cases.json)、[tests/test_n3_stateful_closure.py](../../tests/test_n3_stateful_closure.py)）覆盖泄露 → 凭证 → 特权操作。
+
 **[已实现]** `rank_choke_points` 是跨链贪心加权集合覆盖（`weighted_cut_risk / cost`，每轮挑选新增覆盖最大者）——而不是逐链排序。默认流水线会计算 Choke Point，[render.py](../../src/wallfacer/cli/render.py) 把它们打印在原始链列表之上；Web 工作台提供 Choke Point 面板。`plan_remediations` 已产出 `sg_tighten`、`iam_least_privilege`、`baseline_harden` 与 `edr_policy_harden`。良性对照验证在所有沙箱层级都是基于 HTTP 探针的（[live.py](../../src/wallfacer/sandbox/live.py)、[local.py](../../src/wallfacer/sandbox/local.py)、[twin/sandbox.py](../../src/wallfacer/sandbox/twin/sandbox.py)），修复简报的 `regression_contract` 也是围绕 HTTP 重放写的。
 
 **[目标]——Choke Point 健全性。** 当前排序与可信的"最小成本截断"结论之间存在三个正确性问题：

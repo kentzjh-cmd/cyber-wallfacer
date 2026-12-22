@@ -1,0 +1,40 @@
+{
+  "suite_id": "wallfacer-n3-stateful-closure-v1",
+  "description": "Zero-token deterministic regression catalog for N3-5 stateful multi-step closure: leak -> credential -> privileged action represented as one chain, verified with receipts, closed with benign-control preservation.",
+  "cases": [
+    {
+      "id": "n3-01-multistep-chain-steps",
+      "kind": "chain_steps",
+      "expected_steps": 3,
+      "expected_capabilities": [
+        "token",
+        "execution"
+      ]
+    },
+    {
+      "id": "n3-02-receipts-bound-to-steps",
+      "kind": "step_receipts",
+      "expected_bound_steps": 3
+    },
+    {
+      "id": "n3-03-closure-requires-all-steps-blocked",
+      "kind": "closure_gate",
+      "expected_closed": false
+    },
+    {
+      "id": "n3-04-closure-with-benign-preservation",
+      "kind": "closure_gate",
+      "expected_closed": true
+    },
+    {
+      "id": "n3-05-closure-without-benign-control",
+      "kind": "closure_gate",
+      "expected_closed": false
+    },
+    {
+      "id": "n3-06-step-handoff-chain",
+      "kind": "capability_handoff",
+      "expected_handoffs": 1
+    }
+  ]
+}

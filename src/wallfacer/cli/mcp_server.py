@@ -32,6 +32,7 @@ from wallfacer.agentcore.session_tools import (
 from wallfacer.closure import (
     MinimalCostClosurePlanner,
     build_remediation_brief,
+    evaluate_stateful_closure,
     render_pr_closure_markdown,
     select_remediation_option,
 )
@@ -742,6 +743,13 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 "attack_steps": {"type": "array", "items": {"type": "object"}},
                 "attack_indicator_quote": {"type": "string"},
                 "benign_steps": {"type": "array", "items": {"type": "object"}},
+                "chain_id": {
+                    "type": "string",
+                    "description": (
+                        "Optional chain_id: when given, also return step-level "
+                        "stateful_closure (wallfacer.stateful_closure.v1) for that chain"
+                    ),
+                },
             },
             "required": ["workspace"],
         },
@@ -1927,6 +1935,18 @@ class WallfacerMcpServer:
         )
         out = tool.execute(arguments)
         out["project_id"] = ws.project_id
+        chain_id = str(arguments.get("chain_id") or "").strip()
+        if chain_id:
+            chains = store.list_chains(project_id=ws.project_id)
+            target_chain = next((c for c in chains if c.chain_id == chain_id), None)
+            if target_chain is not None:
+                out["stateful_closure"] = evaluate_stateful_closure(
+                    target_chain,
+                    closed_attack=bool(out.get("attack_blocked")),
+                    control_passed=bool(out.get("control_passed")),
+                    blocked_receipt_ids=list(out.get("attack_receipt_ids") or []),
+                    attack_receipt_ids=list(out.get("attack_receipt_ids") or []),
+                )
         if out.get("closure_eligible"):
             target_id = str(out.get("resolved_finding_id") or out.get("finding_id") or "")
             node = store.get_node(target_id, project_id=ws.project_id) if target_id else None
