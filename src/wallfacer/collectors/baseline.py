@@ -89,10 +89,15 @@ class BaselineCollector:
         cleaned = name.strip()
         if not cleaned:
             return False
-        normalized = cleaned.replace("\\", "/")
-        return (
-            normalized.startswith(("/tmp/", "/var/tmp/", "/var/folders/", "/private/tmp/"))
-            or normalized in ("/tmp", "/var/tmp")
+        parts = tuple(p for p in cleaned.replace("\\", "/").split("/") if p)
+        if not cleaned.startswith(("/", "\\")) or not parts:
+            return False
+        if parts[0] == "tmp":
+            return True
+        return len(parts) >= 2 and parts[:2] in (
+            ("var", "tmp"),
+            ("var", "folders"),
+            ("private", "tmp"),
         )
 
     @classmethod
