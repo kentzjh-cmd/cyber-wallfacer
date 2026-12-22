@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from wallfacer.cli.sarif import chains_to_sarif
+from wallfacer.service.decision_report import build_decision_report
 from wallfacer.deduction import CodeAuditReport, CollaborationReport
 from wallfacer.graph import ConfigReconReport
 from wallfacer.models import AttackChain, ChokePointRecommendation
@@ -358,6 +359,7 @@ def _render_report(
     choke_points: Sequence[ChokePointRecommendation] | None = None,
     termination_reason: str | None = None,
     runtime_observations: Sequence[Any] | None = None,
+    nodes: Sequence[Any] | None = None,
 ) -> str:
     effective_termination = termination_reason or (
         collaboration_report.termination_reason.value
@@ -380,10 +382,16 @@ def _render_report(
             indent=2,
             ensure_ascii=False,
         )
+    decision_report = build_decision_report(
+        chains,
+        choke_points=list(choke_points or ()),
+        nodes=list(nodes or runtime_observations or ()),
+    )
     if fmt == "json":
         payload: dict[str, Any] = {
             "workspace": _serialize_status(status),
             "aligned_edges_count": aligned_edges_count,
+            "decision_report": decision_report,
             "chains": [_serialize_chain(c) for c in chains],
         }
         if effective_termination is not None:
@@ -431,6 +439,42 @@ def _render_report(
             for cj in ch.crown_jewel_ids:
                 if cj not in crown_jewels:
                     crown_jewels.append(cj)
+
+        lines.append("## Decision Summary")
+        lines.append("_Five decision views before the raw chain list (N2-3)._")
+        lines.append("| Decision View | Value |")
+        lines.append("| --- | --- |")
+        nr = decision_report["noise_reduction"]
+        lines.append(
+            f"| Noise Reduction | {nr['signal_chains']}/{nr['total_chains']} signal chains "
+            f"({nr['noise_reduction'] * 100:.1f}%; {nr['noise_chains']} noise) |"
+        )
+        cf = decision_report["confirmed_chains"]
+        lines.append(f"| Confirmed Chains | {cf['count']} |")
+        ar = decision_report["anchoring_rate"]
+        rate = ar["white_box_anchoring_rate"]
+        lines.append(
+            f"| Anchoring Rate | {'n/a' if rate is None else f'{rate * 100:.1f}%'} "
+            f"(grades: {ar['observations_by_grade']}) |"
+        )
+        cp_views = decision_report["closure_proofs"]
+        lines.append(
+            f"| Closure Proofs | {cp_views['closed_chains']} closed "
+            f"({cp_views['chains_with_closure_evidence']} with closure evidence) |"
+        )
+        tcp = decision_report["top_choke_points"]
+        lines.append(
+            "| Top Choke Points | "
+            + (
+                ", ".join(
+                    f"`{cp['node_id']}` (cuts {cp['cut_ratio'] * 100:.1f}%)" for cp in tcp[:5]
+                )
+                if tcp
+                else "none"
+            )
+            + " |"
+        )
+        lines.append("")
 
         lines.append("## Executive Summary")
         lines.append("| Metric | Value |")
@@ -497,6 +541,19 @@ def _render_report(
         )
         lines.append(
             "Sources: " + ", ".join(f"{sid}={st.value}" for sid, st in status.source_statuses.items())
+        )
+        nr_t = decision_report["noise_reduction"]
+        cf_t = decision_report["confirmed_chains"]
+        ar_t = decision_report["anchoring_rate"]
+        cl_t = decision_report["closure_proofs"]
+        lines.append(
+            "Decision Summary: "
+            f"noise_reduction={nr_t['noise_reduction'] * 100:.1f}% "
+            f"(noise={nr_t['noise_chains']}/{nr_t['total_chains']}), "
+            f"confirmed={cf_t['count']}, "
+            f"anchoring_rate={ar_t['white_box_anchoring_rate']}, "
+            f"closure_proofs={cl_t['closed_chains']}, "
+            f"top_choke_points={len(decision_report['top_choke_points'])}"
         )
         if choke_points:
             lines.append("Top Choke Points:")

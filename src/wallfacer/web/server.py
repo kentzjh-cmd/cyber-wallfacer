@@ -42,7 +42,7 @@ from wallfacer.models import (
 )
 from wallfacer.observability import configure_logging_from_env, get_logger, log_context
 from wallfacer.sandbox import VerificationSandbox, build_workspace_sandbox
-from wallfacer.service import WorkspacePipelineService
+from wallfacer.service import WorkspacePipelineService, build_decision_report
 from wallfacer.web import WebServerConfig
 from wallfacer.web.dashboard import DASHBOARD_HTML
 from wallfacer.web.insights import (
@@ -497,17 +497,25 @@ class WorkbenchState:
             ]
 
     def get_status(self, project_id: str) -> dict[str, Any]:
-        """Return workspace status and persisted attack chains."""
+        """Return workspace status, persisted attack chains, and the decision-first report."""
         with self._lock:
             ws = self._require_ws(project_id)
             status = self.manager.get_status(ws, store=self.store)
             chains = self.store.list_chains(project_id=project_id)
-            return _REDACTOR.redact_mapping(
-                {
-                    "workspace": _serialize_status(status),
-                    "chains": [_serialize_chain(c) for c in chains],
-                }
-            )
+            nodes = self.store.list_nodes(project_id=project_id)
+        choke_points = self.get_choke_points(project_id).get("choke_points", [])
+        decision_report = build_decision_report(
+            chains,
+            choke_points=choke_points,
+            nodes=nodes,
+        )
+        return _REDACTOR.redact_mapping(
+            {
+                "workspace": _serialize_status(status),
+                "decision_report": decision_report,
+                "chains": [_serialize_chain(c) for c in chains],
+            }
+        )
 
     def add_source(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Register or update a data source inside the workspace manifest."""
@@ -720,10 +728,17 @@ class WorkbenchState:
             ws = self._require_ws(project_id)
             chains = self.service.deduce(ws, self.store, target_node_id=target_node_id)
             status = self.manager.get_status(ws, store=self.store)
-            return {
+            nodes = self.store.list_nodes(project_id=project_id)
+        choke_points = self.get_choke_points(project_id).get("choke_points", [])
+        return _REDACTOR.redact_mapping(
+            {
                 "workspace": _serialize_status(status),
+                "decision_report": build_decision_report(
+                    chains, choke_points=choke_points, nodes=nodes
+                ),
                 "chains": [_serialize_chain(c) for c in chains],
             }
+        )
 
     def collaborate(
         self,

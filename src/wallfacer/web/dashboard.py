@@ -757,6 +757,33 @@ DASHBOARD_HTML = """<!doctype html>
       );
     }
 
+    function buildDecisionCard(decision) {
+      if (!decision) return null;
+      const nr = decision.noise_reduction || {};
+      const cf = decision.confirmed_chains || {};
+      const ar = decision.anchoring_rate || {};
+      const cl = decision.closure_proofs || {};
+      const tcp = decision.top_choke_points || [];
+      const rate = ar.white_box_anchoring_rate;
+      const rows = [
+        ['Noise Reduction', `${nr.signal_chains ?? '-'}/${nr.total_chains ?? '-'} signal (${Math.round((nr.noise_reduction || 0) * 100)}%)`],
+        ['Confirmed Chains', String(cf.count ?? 0)],
+        ['Anchoring Rate', rate === null || rate === undefined ? 'n/a' : `${Math.round(rate * 100)}%`],
+        ['Closure Proofs', `${cl.closed_chains ?? 0} closed (${cl.chains_with_closure_evidence ?? 0} with evidence)`],
+        ['Top Choke Points', tcp.length ? tcp.slice(0, 3).map(cp => `${cp.node_id} (${Math.round((cp.cut_ratio || 0) * 100)}%)`).join(', ') : 'none'],
+      ];
+      return el(
+        'section',
+        { className: 'card', id: 'decisionSummaryCard' },
+        el('h3', { className: 'card-title' }, el('span', null, 'Decision Summary'), el('span', null, decision.schema_version || '')),
+        el(
+          'table',
+          { className: 'cp-table' },
+          el('tbody', null, ...rows.map(([k, v]) => el('tr', null, el('td', null, el('strong', null, k)), el('td', null, v))))
+        )
+      );
+    }
+
     function buildChokePointsCard(chokeData) {
       const items = (chokeData && chokeData.choke_points) || [];
       const activeChains = Number((chokeData && chokeData.active_chains) || 0);
@@ -932,7 +959,9 @@ DASHBOARD_HTML = """<!doctype html>
       Object.entries(ws.source_statuses || {}).forEach(([k, v]) => {
         srcRow.appendChild(el('span', { className: `badge ${safeToken(v)}` }, `${k}: ${v}`));
       });
+      const decisionCard = buildDecisionCard(statusData && statusData.decision_report);
       const cards = [
+        ...(decisionCard ? [decisionCard] : []),
         el(
           'section',
           { className: 'card empty-state' },
@@ -1172,8 +1201,17 @@ DASHBOARD_HTML = """<!doctype html>
         buildChokePointsCard(chokeData)
       );
       const lineageCard = buildLineageCard(lineageData);
+      const decisionCard = buildDecisionCard((run.result && run.result.decision_report) || null);
 
-      main.replaceChildren(progressCard, kpiCard, insightsGrid, lineageCard, timelineCard, chainsCard);
+      main.replaceChildren(
+        progressCard,
+        ...(decisionCard ? [decisionCard] : []),
+        kpiCard,
+        insightsGrid,
+        lineageCard,
+        timelineCard,
+        chainsCard
+      );
     }
 
     async function selectRun(runId) {

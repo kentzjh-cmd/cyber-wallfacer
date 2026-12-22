@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from wallfacer.service.decision_report import (
+    DECISION_REPORT_SCHEMA_VERSION,
+    build_decision_report,
+)
 from wallfacer.service.diff_gate import (
     BASELINE_SCHEMA_VERSION,
     GATE_SCHEMA_VERSION,
@@ -27,6 +31,8 @@ from wallfacer.service.pipeline import (
 
 __all__ = [
     "BASELINE_SCHEMA_VERSION",
+    "DECISION_REPORT_SCHEMA_VERSION",
+    "build_decision_report",
     "GAPS_SCHEMA_VERSION",
     "GATE_SCHEMA_VERSION",
     "GateFinding",
