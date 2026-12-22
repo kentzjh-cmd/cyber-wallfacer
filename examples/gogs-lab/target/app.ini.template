@@ -1,0 +1,62 @@
+# Gogs configuration of the Wallfacer lab target.
+#
+# This is deployment state, not application code: the released binary reads
+# it at start-up. The placeholders are substituted by the entrypoint from
+# the container environment.
+#
+# The key names follow the shipped template of the release itself
+# (conf/app.ini of gogs v0.14.4): the binary rejects unknown keys and falls
+# back to its defaults, so a stale key name would silently switch the
+# database backend.
+RUN_MODE = prod
+
+[server]
+EXTERNAL_URL = __EXTERNAL_URL__
+DOMAIN = __DOMAIN__
+PROTOCOL = http
+HTTP_ADDR = 0.0.0.0
+HTTP_PORT = __HTTP_PORT__
+LANDING_URL = /
+OFFLINE_MODE = true
+DISABLE_ROUTER_LOG = true
+DISABLE_SSH = false
+START_SSH_SERVER = true
+SSH_DOMAIN = __DOMAIN__
+SSH_PORT = 22
+SSH_LISTEN_HOST = 0.0.0.0
+SSH_LISTEN_PORT = 2222
+APP_DATA_PATH = data
+
+[repository]
+ROOT = __REPO_ROOT__
+
+[database]
+TYPE = sqlite3
+PATH = __DB_PATH__
+
+[security]
+INSTALL_LOCK = true
+SECRET_KEY = __SECRET_KEY__
+COOKIE_SECURE = false
+
+[session]
+PROVIDER = file
+PROVIDER_CONFIG = data/sessions
+COOKIE_SECURE = false
+
+[auth]
+DISABLE_REGISTRATION = true
+REQUIRE_SIGNIN_VIEW = false
+REQUIRE_EMAIL_CONFIRMATION = false
+
+[log]
+ROOT_PATH = __LOG_ROOT__
+MODE = file
+LEVEL = Info
+
+[email]
+ENABLED = false
+
+[webhook]
+DELIVER_TIMEOUT = 30
+SKIP_TLS_VERIFY = true

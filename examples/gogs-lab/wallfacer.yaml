@@ -1,0 +1,129 @@
+# Gogs lab: a real upstream product verified in its own deployment form.
+#
+# The workspace points at the *unmodified* Gogs v0.14.4 release that the lab
+# runs as a server-style deployment. Nothing in the target is patched,
+# instrumented or proxied: the white-box evidence comes from the source tree,
+# the WAF rules of the live CRS proxy, the runtime EDR telemetry of the
+# Wazuh agent and the baseline of the running container.
+project_id: gogs-lab
+name: Gogs Lab (real upstream release on a server-style Ubuntu base + CRS WAF + Wazuh EDR + Neo4j)
+repo_paths:
+- repos/gogs
+crown_jewels:
+- gogs-user-db
+- gogs-repo-store
+sources:
+- source_id: src-code
+  layer: code
+  provider: semgrep-sarif
+  mode: offline_snapshot
+  location: sources/code/semgrep.sarif.json
+  secret_env_keys: []
+  status: synced
+  options:
+    service: gogs
+- source_id: src-waf
+  layer: waf
+  provider: coraza
+  mode: offline_snapshot
+  location: sources/waf/crs
+  secret_env_keys: []
+  status: synced
+  options:
+    service: gogs
+    scope_path: /
+    policy_id: waf-crs-gogs
+- source_id: src-edr
+  layer: edr
+  provider: wazuh
+  mode: online_readonly
+  location: sources/edr/wazuh
+  secret_env_keys:
+  - WAZUH_API_PASSWORD
+  - WAZUH_INDEXER_PASSWORD
+  status: synced
+  options:
+    api_base_url: https://127.0.0.1:55000
+    username: wazuh-wui
+    service: gogs
+    # Runtime alert store of the EDR layer: a live verification run queries it
+    # inside the probe window so the edr_evasion gate carries runtime evidence
+    # instead of a posture snapshot.
+    indexer_url: https://127.0.0.1:9200
+    indexer_username: admin
+    # The lab manager serves a self-signed certificate.
+    verify_tls: false
+- source_id: src-baseline
+  layer: host
+  provider: trivy
+  mode: offline_snapshot
+  location: sources/baseline
+  secret_env_keys: []
+  status: synced
+  options:
+    # The EDR layer matches a runtime workload to an agent by machine
+    # identity. The agent of the target reports under the host name of the
+    # container, which is the identity that ties the agent, the host node and
+    # the scanned workload to the same machine.
+    host: wallfacer-gogs.lab.local
+    service: gogs
+    network_scope: lab
+- source_id: src-cloud
+  layer: cloud
+  provider: json
+  mode: offline_snapshot
+  location: sources/cloud
+  secret_env_keys: []
+  status: synced
+  options:
+    network_scope: lab
+    crown_jewels:
+    - gogs-user-db
+    - gogs-repo-store
+verification:
+  sandbox: live
+  probe_profile: probes/gogs-crs.probes.json
+  options:
+    # The WAF entry terminates no TLS in this lab, so the self-signed
+    # certificate of the entry is not verified.
+    verify_tls: false
+    auth_profiles:
+      admin-console:
+        login:
+          path: /user/login
+          method: POST
+          # The release protects its forms with a CSRF token that is handed out
+          # as a cookie and accepted through the X-Csrf-Token header.
+          csrf_preflight_path: /user/login
+          csrf_header: X-Csrf-Token
+          csrf_cookie_name: _csrf
+          form_body:
+            user_name: ${GOGS_ADMIN_USER}
+            password: ${GOGS_ADMIN_PASSWORD}
+          cookie_names:
+          - i_like_gogs
+deployment_bindings:
+- binding_id: bind-gogs
+  service: gogs
+  repo_path: repos/gogs
+  network_scope: lab
+  deployment_kind: container
+  ingress_ids:
+  - ingress-waf-gogs
+  proxy_host: gogs.lab.local
+  container_ids:
+  - wallfacer-gogs
+  host_ids:
+  - host-wallfacer-gogs
+  image: wallfacer-gogs-target:0.14.4
+  cluster: lab
+  namespace: gogs-lab
+  iam_role_id: ''
+  notes: >-
+    The Gogs release runs as a server-style deployment inside the container.
+    The upstream release binary of v0.14.4 (sha256 verified against the
+    upstream checksum file) is executed on a plain Ubuntu 24.04 base, and the
+    Wazuh agent is baked into the image. The CRS proxy publishes
+    127.0.0.1:8082 for the gogs.lab.local host header and forwards to the
+    target; the target itself binds 127.0.0.1:18082 on the host and is never
+    publicly reachable.
