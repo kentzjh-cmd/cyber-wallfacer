@@ -722,6 +722,7 @@ class ChainStep:
     controls: tuple[str, ...] = ()
     postcondition: tuple[str, ...] = ()
     capability_delta: tuple[str, ...] = ()
+    receipt_ids: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -734,6 +735,8 @@ class ChainStep:
             "postcondition": list(self.postcondition),
             "capability_delta": list(self.capability_delta),
         }
+        if self.receipt_ids:
+            payload["receipt_ids"] = list(self.receipt_ids)
         return payload
 
     @classmethod
@@ -754,6 +757,7 @@ class ChainStep:
             controls=tuple(str(x) for x in (data.get("controls") or ())),
             postcondition=tuple(str(x) for x in (data.get("postcondition") or ())),
             capability_delta=tuple(str(x) for x in (data.get("capability_delta") or ())),
+            receipt_ids=tuple(str(x) for x in (data.get("receipt_ids") or ())),
         )
 
 

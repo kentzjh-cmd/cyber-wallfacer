@@ -193,6 +193,7 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 - **[已实现——`v0.8.1`]** `enforce_verdict_evidence` 与 `AttackChain.mark_closed` 是硬门控；本地规则与 twin 层级不得产出 `SANDBOX_CONFIRMED`；闭合会记录闭合 receipt。
 - **[目标，P1]** 每个剪枝决策都记录支撑它的门控、证据与环境作用域，并在对齐或输入快照变化时失效（N1 与 run/resume 指纹联动，待 N4 在线连接器落地后按 §6.10 扩展至按层采集时间戳）。
 - **[目标，P1]** M15 状态化 receipt 挂接到链步骤作为后置条件证据，而不是停留在 run 级产物。
+- **[已实现——N3-3]** `derive_chain_steps()` 从节点的状态化会话 `receipt_ids` 填充 `ChainStep.receipt_ids`，仅非空时序列化，在 `summary.json` 中以 `step_receipt_ids` 暴露，并在 CLI Markdown/文本报告中渲染带绑定 receipt 的 Steps 表；run 产物保持向后兼容（`tests/test_n3_step_receipts.py`）。
 
 ### 6.9 上下文保真度作为产品门禁
 

@@ -337,6 +337,8 @@ ChainStep {
 
 **[已实现——M15]** `sandbox/http_session.py` 提供 `SandboxHttpSession`：多步状态化 HTTP 工作流、按 `(session_id, auth_profile)` 的 cookie 隔离、主机/SSRF 约束、非破坏性守卫、脱敏、内容寻址 receipt 与 `SessionBudgetError`；`session_tools.py` 暴露 `sandbox_http_request`、`sandbox_session_reset`、`record_stateful_finding`、`replay_stateful_closure`（存在对应 MCP 工具）。每个引用的 `receipt_id` 与 `verbatim_quotes` 都会被机械校验；闭合同时要求攻击被中和且良性对照通过。
 
+**[已实现——N3-3]** `derive_chain_steps()` 从节点的状态化会话 `receipt_ids` 属性填充 `ChainStep.receipt_ids`，因此 `record_stateful_finding` 产生的 sink 在到达它的步骤上携带 M15 receipt；`receipt_ids` 仅非空时序列化，run `summary.json` 携带 `step_receipt_ids`，CLI Markdown/文本报告渲染带绑定 receipt 的 Steps 表。run 产物保持向后兼容（无步骤的旧链仍可加载）。由 `tests/test_n3_step_receipts.py` 覆盖。
+
 **[目标]** 把状态化会话 receipt 挂接到 `ChainStep` 后置条件，并自动回流到推演/锚定，而不是只通过 agent 驱动的 finding 调用使用。
 
 ### 6.6 闭合规划与证明

@@ -193,6 +193,7 @@ This section is the product-level contract agreed after the design evaluation ag
 - **[Implemented — `v0.8.1`]** `enforce_verdict_evidence` and `AttackChain.mark_closed` are hard gates; local rule and twin tiers cannot emit `SANDBOX_CONFIRMED`; closure is recorded with a closure receipt.
 - **[Target, P1]** Every pruning decision records the gate, evidence, and environment scope that justified it, and becomes invalid when alignment or input snapshots change (tied to run/resume fingerprints in N1, and extended to per-layer collection timestamps in §6.10 when live connectors land in N4).
 - **[Target, P1]** Stateful M15 receipts attach to chain steps as postcondition evidence rather than remaining run-level artifacts.
+- **[Implemented — N3-3]** `ChainStep.receipt_ids` is populated from the node's stateful-session `receipt_ids` by `derive_chain_steps()`, serialized only when non-empty, surfaced in `summary.json` as `step_receipt_ids`, and rendered as a Steps table with the bound receipts in CLI Markdown/text reports; run artifacts stay backward-compatible (`tests/test_n3_step_receipts.py`).
 
 ### 6.9 Context fidelity as a product gate
 

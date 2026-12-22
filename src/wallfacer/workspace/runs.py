@@ -517,6 +517,14 @@ def save_run_audit(
             anchoring_metrics.get("observations_by_grade") or {}
         )
         summary_raw["white_box_anchoring_rate"] = anchoring_metrics.get("white_box_anchoring_rate")
+    step_receipts = {
+        step.step_id: list(step.receipt_ids)
+        for chain in chains
+        for step in chain.steps
+        if step.receipt_ids
+    }
+    if step_receipts:
+        summary_raw["step_receipt_ids"] = step_receipts
     summary_payload = redactor.redact_mapping(summary_raw)
     chains_payload = redactor.redact_mapping(
         {

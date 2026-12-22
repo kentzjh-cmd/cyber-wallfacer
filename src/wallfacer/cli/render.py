@@ -615,6 +615,30 @@ def _render_report(
                     f"{gate.verdict.value} - {gate.description}"
                 )
 
+        if chain.steps:
+            if is_md:
+                lines.append("")
+                lines.append("- Steps (ChainStep capability handoff):")
+                lines.append("| # | Node | Stage | Primitive | Precondition | Controls | Postcondition | Receipts |")
+                lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+                for idx, step in enumerate(chain.steps):
+                    lines.append(
+                        f"| {idx} | `{step.node_id}` | `{step.stage.value if step.stage else '-'}` "
+                        f"| `{step.primitive or '-'}` | {', '.join(step.precondition) or '-'} "
+                        f"| {', '.join(step.controls) or '-'} "
+                        f"| {', '.join(step.postcondition) or '-'} "
+                        f"| {', '.join(step.receipt_ids) or '-'} |"
+                    )
+            else:
+                lines.append("  Steps:")
+                for idx, step in enumerate(chain.steps):
+                    receipts = f" receipts={','.join(step.receipt_ids)}" if step.receipt_ids else ""
+                    lines.append(
+                        f"    step{idx} {step.node_id} "
+                        f"(stage={step.stage.value if step.stage else '-'}, "
+                        f"primitive={step.primitive or '-'}{receipts})"
+                    )
+
         if chain.remediations:
             if is_md:
                 lines.append("")

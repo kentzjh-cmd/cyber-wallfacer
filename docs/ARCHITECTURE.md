@@ -337,6 +337,8 @@ The live range (`sandbox/live*.py`) replays predefined/synthesized non-destructi
 
 **[Implemented — M15]** `sandbox/http_session.py` provides `SandboxHttpSession` with multi-step stateful HTTP workflows, per-`(session_id, auth_profile)` cookie isolation, host/SSRF confinement, non-destructive guardrails, redaction, content-addressed receipts, and `SessionBudgetError`; `session_tools.py` exposes `sandbox_http_request`, `sandbox_session_reset`, `record_stateful_finding`, `replay_stateful_closure` (MCP equivalents exist). Every cited `receipt_id` and `verbatim_quotes` is mechanically verified; closure requires both attack neutralization and benign-control pass.
 
+**[Implemented — N3-3]** `derive_chain_steps()` populates `ChainStep.receipt_ids` from a node's stateful-session `receipt_ids` attribute, so a `record_stateful_finding` sink carries its M15 receipts on the step that reaches it; `receipt_ids` is serialized only when non-empty, run `summary.json` carries `step_receipt_ids`, and the CLI Markdown/text report renders a Steps table with the bound receipts. Run artifacts stay backward-compatible (legacy chains without steps still load). Covered by `tests/test_n3_step_receipts.py`.
+
 **[Target]** Attach stateful session receipts to `ChainStep` postconditions and feed them back into deduction/anchoring automatically, rather than only through agent-driven finding calls.
 
 ### 6.6 Closure planner and proof

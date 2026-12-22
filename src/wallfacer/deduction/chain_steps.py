@@ -119,6 +119,13 @@ def derive_chain_steps(
         primitive = ""
         if node_type is not None:
             primitive = node_type.value
+        receipt_ids: tuple[str, ...] = ()
+        if node is not None:
+            receipt_ids = tuple(
+                str(rid).strip()
+                for rid in (node.attributes.get("receipt_ids") or ())
+                if str(rid).strip()
+            )
         steps.append(
             ChainStep(
                 step_id=f"{chain.chain_id}:step{position}",
@@ -129,6 +136,7 @@ def derive_chain_steps(
                 controls=controls,
                 postcondition=postcondition,
                 capability_delta=capability_delta,
+                receipt_ids=receipt_ids,
             )
         )
     return steps
