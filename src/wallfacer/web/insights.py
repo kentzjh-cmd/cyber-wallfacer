@@ -58,6 +58,7 @@ def serialize_choke_point(rank: int, rec: ChokePointRecommendation) -> dict[str,
         "leverage_score": rec.leverage_score,
         "recommended_action": rec.recommended_action,
         "rationale": rec.rationale,
+        "advisory": rec.advisory,
     }
 
 

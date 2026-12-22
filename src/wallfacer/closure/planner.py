@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from wallfacer.models import (
+    ADVISORY_ACTION_TYPES,
     AnchorMode,
     AttackChain,
     ChainStatus,
@@ -52,6 +53,8 @@ _ACTION_TIEBREAK = {
     "code_patch": 5,
     "baseline_harden": 6,
     "iam_least_privilege": 7,
+    "k8s_network_policy_deny": 8,
+    "k8s_rbac_least_privilege": 9,
 }
 
 _IMPACT_RISK_WEIGHT: dict[ImpactLevel, float] = {
@@ -73,6 +76,95 @@ _CHOKE_POINT_SPEC: dict[NodeType, tuple[float, str]] = {
     NodeType.CONTAINER: (2.5, "base_image_or_runtime_harden"),
     NodeType.HOST: (3.0, "host_harden"),
 }
+
+#: N3-6: action-instance cost model.  A node-type constant cannot tell
+#: "add N rules to one WAF policy" from "one cut at a shared control", so the
+#: cost of acting on a controllable node is derived from what the *action
+#: instance* has to touch: rule count for a WAF policy, the blast surface for
+#: a NetworkPolicy, the number of covered chains for a shared role/control.
+_ACTION_INSTANCE_BASE_COST: dict[NodeType, float] = {
+    node: cost for node, (cost, _a) in _CHOKE_POINT_SPEC.items()
+}
+
+#: Action type used for Kubernetes NetworkPolicy / RBAC action instances.
+#: ``Role`` / ``ClusterRole`` are included because the collector records the
+#: bound role (not the binding) as the graph node on the chain path; acting on
+#: a role is still an RBAC least-privilege cut.
+_K8S_ACTION_TYPE: dict[str, str] = {
+    "NetworkPolicy": "k8s_network_policy_deny",
+    "RoleBinding": "k8s_rbac_least_privilege",
+    "ClusterRoleBinding": "k8s_rbac_least_privilege",
+    "Role": "k8s_rbac_least_privilege",
+    "ClusterRole": "k8s_rbac_least_privilege",
+}
+
+
+def _action_instance_cost(node: SecurityNode | None, node_type: NodeType) -> float:
+    """Return the action-instance cost for acting on *node* (N3-6).
+
+    The static _CHOKE_POINT_SPEC cost is the baseline; extra cost is added
+    for what the action instance must actually touch:
+
+    * a WAF policy with many rules costs more than one with few;
+    * a NetworkPolicy that selects all pods costs more than a narrow one;
+    * a Kubernetes RBAC binding (RoleBinding/ClusterRoleBinding) inherits the
+      role cost model.
+    """
+    base = _ACTION_INSTANCE_BASE_COST.get(node_type, 2.0)
+    if node is None:
+        return base
+    attrs = node.attributes
+    if node_type == NodeType.WAF_POLICY:
+        try:
+            rule_count = int(attrs.get("rule_count") or 0)
+        except (TypeError, ValueError):
+            rule_count = 0
+        if rule_count > 0:
+            return round(base + min(2.0, rule_count * 0.05), 4)
+        return base
+    if node_type == NodeType.CLOUD_RESOURCE:
+        if bool(attrs.get("pod_selector_selects_all")):
+            return round(base + 1.0, 4)
+        return base
+    return base
+
+
+def _k8s_action_type(node: SecurityNode | None) -> str | None:
+    """Return the Kubernetes advisory action type for a K8s control node, if any."""
+    if node is None:
+        return None
+    kind = str(node.attributes.get("kind") or "").strip()
+    return _K8S_ACTION_TYPE.get(kind)
+
+
+def _chain_step_cut_eligible(chain: AttackChain, node_id: str) -> bool:
+    """AND/OR cut leverage: is cutting *node_id* enough to cut *chain*? (N3-6)
+
+    Set cover assumes any node on the path cuts the chain.  That over-approximates
+    single-point leverage when the chain carries :class:`ChainStep` preconditions:
+    a step whose AND precondition is never produced by an earlier step is
+    unreachable, and so are every step after it.  Cutting such a node is not a
+    cut — the chain is already gated off (for example a `requires_all` AND
+    condition that the context never satisfies).
+
+    Returns True when the chain carries no steps (legacy chains) or when
+    *node_id* is on a reachable step; False when it sits on an unreachable one.
+    """
+    steps = chain.steps
+    if not steps:
+        return True
+    produced: set[str] = set()
+    reachable = True
+    for step in steps:
+        if not all(need in produced for need in step.precondition):
+            reachable = False
+        if step.node_id == node_id and not reachable:
+            return False
+        produced.update(step.postcondition)
+        produced.update(step.capability_delta)
+    # A node not on any step is unaffected by step-level gating.
+    return True
+
 
 _LAYER_FALLBACK_NODE_TYPE: dict[ControlLayer, NodeType] = {
     ControlLayer.WAF: NodeType.WAF_POLICY,
@@ -202,11 +294,23 @@ def rank_choke_points(
 
     for chain in active_chains:
         for nid, meta in _collect_chain_choke_candidates(chain, store).items():
+            # N3-6: AND/OR cut leverage — a node behind an unmet ChainStep
+            # precondition is not a single-point cut for this chain.
+            if not _chain_step_cut_eligible(chain, nid):
+                continue
             node_meta.setdefault(nid, meta)
             node_to_chains.setdefault(nid, set()).add(chain.chain_id)
 
     if not node_to_chains:
         return []
+
+    node_objects: dict[str, SecurityNode | None] = {}
+    for nid in node_to_chains:
+        node_objects[nid] = (
+            store.get_node(nid, project_id=active_chains[0].project_id)
+            if store is not None
+            else None
+        )
 
     uncovered: set[str] = set(chain_by_id)
     selected: set[str] = set()
@@ -221,7 +325,7 @@ def rank_choke_points(
             if not newly_cut:
                 continue
             node_type, _layer, _name = node_meta[nid]
-            cost, _action = _CHOKE_POINT_SPEC[node_type]
+            cost = _action_instance_cost(node_objects.get(nid), node_type)
             weighted_risk = sum(
                 _IMPACT_RISK_WEIGHT.get(chain_by_id[cid].impact_level, 1.0)
                 for cid in newly_cut
@@ -239,6 +343,9 @@ def rank_choke_points(
 
         node_type, layer, name = node_meta[best_id]
         _cost, action = _CHOKE_POINT_SPEC[node_type]
+        k8s_action = _k8s_action_type(node_objects.get(best_id))
+        if k8s_action is not None:
+            action = k8s_action
         all_covered = tuple(sorted(node_to_chains[best_id]))
         newly_cut_sorted = tuple(sorted(newly_cut))
         cut_ratio = round(len(all_covered) / total_active, 4)
@@ -264,6 +371,7 @@ def rank_choke_points(
                     f"({len(all_covered)}/{total_active} total, cumulative {cumulative_ratio * 100:.1f}%) "
                     f"via {action} on {node_type.value} '{best_id}'"
                 ),
+                advisory=action in ADVISORY_ACTION_TYPES,
             )
         )
 
@@ -481,6 +589,78 @@ def _build_code_patch(
         "@require_auth\n"
         f"# Replace unsafe sink usage at {loc_label} (entry={entry_point}) with validated binding"
     )
+
+
+def _k8s_advisory_options(
+    chain: AttackChain,
+    store: GraphStore | None,
+) -> list[RemediationOption]:
+    """Return Kubernetes advisory remediation options for *chain* (N3-6).
+
+    A Kubernetes ``NetworkPolicy`` node on the chain yields a
+    ``k8s_network_policy_deny`` option; a ``RoleBinding`` / ``ClusterRoleBinding``
+    (or a namespace default-deny) yields ``k8s_rbac_least_privilege``.  Both
+    action types live in :data:`ADVISORY_ACTION_TYPES` — they cannot be closed
+    by the HTTP-only benign-control contract.
+    """
+    if store is None:
+        return []
+    options: list[RemediationOption] = []
+    seen: set[str] = set()
+    for node_id in chain.path_node_ids:
+        node = store.get_node(node_id, project_id=chain.project_id)
+        if node is None:
+            continue
+        action = _k8s_action_type(node)
+        if action is None or action in seen:
+            continue
+        seen.add(action)
+        namespace = str(node.attributes.get("namespace") or "").strip()
+        name = node.name or node.node_id
+        if action == "k8s_network_policy_deny":
+            title = f"Enforce a default-deny Kubernetes NetworkPolicy for {name}"
+            patch = (
+                "apiVersion: networking.k8s.io/v1\n"
+                "kind: NetworkPolicy\n"
+                "metadata:\n"
+                f"  name: {name}-deny-all\n"
+                + (f"  namespace: {namespace}\n" if namespace else "")
+                + "spec:\n"
+                "  podSelector: {}\n"
+                "  policyTypes: [Ingress, Egress]\n"
+                "  ingress: []\n"
+                "  egress: []"
+            )
+            layer = ControlLayer.CLOUD
+            stage = KillChainStage.LATERAL_MOVEMENT
+            cost = "low"
+        else:
+            title = f"Reduce Kubernetes RBAC binding {name} to least privilege"
+            patch = (
+                "# Replace wildcard verbs/resources on the bound Role/ClusterRole\n"
+                "rules:\n"
+                "- apiGroups: [\"\"]\n"
+                "  resources: [\"secrets\"]\n"
+                "  verbs: [\"get\"]\n"
+                "- apiGroups: [\"\"]\n"
+                "  resources: [\"pods/exec\"]\n"
+                "  verbs: []"
+            )
+            layer = ControlLayer.IDENTITY
+            stage = KillChainStage.PRIVILEGE_ESCALATION
+            cost = "medium"
+        options.append(
+            RemediationOption(
+                layer=layer,
+                title=title,
+                action_type=action,
+                estimated_cost=cost,
+                patch_preview=patch,
+                target_stage=stage,
+                time_to_apply="minutes",
+            )
+        )
+    return options
 
 
 class MinimalCostClosurePlanner:
@@ -790,6 +970,13 @@ class MinimalCostClosurePlanner:
         ):
             opt = _build_access_control_option()
             by_key.setdefault((opt.action_type, opt.target_stage), opt)
+
+        # N3-6: Kubernetes NetworkPolicy / RBAC controls get their own advisory
+        # action types, so the plan says what the operator has to change instead
+        # of degrading to a generic cloud SG/identity option.  Both are
+        # non-HTTP and stay explicitly advisory (not closable).
+        for k8s_opt in _k8s_advisory_options(chain, store):
+            by_key.setdefault((k8s_opt.action_type, k8s_opt.target_stage), k8s_opt)
 
         options = sorted(
             by_key.values(),

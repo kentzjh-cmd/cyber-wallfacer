@@ -334,6 +334,7 @@ def _serialize_choke_point(cp: ChokePointRecommendation) -> dict[str, Any]:
         "leverage_score": cp.leverage_score,
         "recommended_action": cp.recommended_action,
         "rationale": cp.rationale,
+        "advisory": cp.advisory,
     }
 
 
@@ -525,13 +526,14 @@ def _render_report(
         lines.append("")
         if choke_points:
             lines.append("## Global Choke Points (Cross-Chain Convergence)")
-            lines.append("| Rank | Node | Type | Layer | Action | Cut % | Cumulative Cut % | Leverage |")
-            lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+            lines.append("| Rank | Node | Type | Layer | Action | Cut % | Cumulative Cut % | Leverage | Advisory |")
+            lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
             for rank, cp in enumerate(choke_points, start=1):
                 lines.append(
                     f"| {rank} | `{cp.node_id}` | `{cp.node_type.value}` | `{cp.layer.value}` "
                     f"| `{cp.recommended_action}` | {cp.cut_ratio * 100:.1f}% "
-                    f"| {cp.cumulative_cut_ratio * 100:.1f}% | {cp.leverage_score:.2f} |"
+                    f"| {cp.cumulative_cut_ratio * 100:.1f}% | {cp.leverage_score:.2f} "
+                    f"| {'advisory' if cp.advisory else 'closable'} |"
                 )
             lines.append("")
         lines.append("## Deduced Attack Chains (Kill Chain P1 -> P2 -> P3)")
@@ -562,7 +564,8 @@ def _render_report(
                 lines.append(
                     f"  #{rank} {cp.node_id} ({cp.node_type.value}/{cp.recommended_action}): "
                     f"cut={cp.cut_ratio * 100:.1f}%, cumulative={cp.cumulative_cut_ratio * 100:.1f}%, "
-                    f"leverage={cp.leverage_score:.2f}"
+                    f"leverage={cp.leverage_score:.2f}, "
+                    f"{'advisory' if cp.advisory else 'closable'}"
                 )
         lines.append("")
 

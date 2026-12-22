@@ -1235,6 +1235,7 @@ class WallfacerMcpServer:
             "leverage_score": cp.leverage_score,
             "recommended_action": cp.recommended_action,
             "rationale": cp.rationale,
+            "advisory": cp.advisory,
         }
 
     @staticmethod

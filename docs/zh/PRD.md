@@ -216,9 +216,11 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 - **[目标，P0]** 可控节点候选集合只来自**带类型的攻击转移路径**（§6.7）。只出现在过近似爆炸半径中的节点绝不能被计为切断了一条链；`cut_ratio` 与 `cumulative_cut_ratio` 不得乐观。不含缺陷原语的潜在暴露走廊不参与 Choke Point 风险权重。
 - **[目标，P0]** 暴露类与控制类锚点（`NETWORK_ENTRY`、`INGRESS_ROUTE`、`WAF_POLICY`、`EDR_POLICY`、`BASELINE_CONTROL`、`IAM_ROLE`）**绝不**被排除在可控节点集合之外。因锚点角色误分类而把首选截断点移出候选集合，是缺陷。
 - **[目标，P1]** 修复成本是**动作实例**成本，而不是节点类型查表：向一个 `WAF_POLICY` 增加 N 条规则的边际成本，不同于收紧一个共享 `IAM_ROLE` 或安全组。排序必须在可比成本口径上比较"边缘加 N 条规则"与"在共享控制处一刀截断"。
+- **[已实现——N3-6]** 修复成本按动作实例推导：`_action_instance_cost()` 保留 `_CHOKE_POINT_SPEC` 基线，并叠加 WAF 策略的 `rule_count`（封顶 +2.0）与选中全部 Pod 的 Kubernetes NetworkPolicy（`pod_selector_selects_all`，+1.0）。跨层集合覆盖通过 `_chain_step_cut_eligible()` 遵守 `ChainStep` 前置条件，把位于未满足 AND 前置条件之后的节点移出候选集合，使单点杠杆不再被过近似。
 - **[目标，P1]** 跨层最小割 / 集合覆盖建模（AND/OR 路径语义）排在 `ChainStep` 前置/后置条件模型（§6.4）落地之后。在此之前，出现在路径上的节点被视为切断该路径，这会在 `requires_all` 前置条件或带类型转移使截断成为有条件动作的地方，过近似单点杠杆。
 - **[目标，P0]** 验证路径不存在的修复必须如实报告：非 HTTP 层的修复（安全组、IAM 最小权限、K8s RBAC/NetworkPolicy、基线加固）作为**截断建议**呈现（最多报告为 `effective`），并显式标注**在当前仅 HTTP 验证契约下不可闭合**，绝不能被静默呈现为有效果保证或可闭合的选项。刻意不做重型非 HTTP 离线策略模拟器。
 - **[目标，P1]** Kubernetes 控制维度（`NetworkPolicy`、RBAC 绑定）拥有自己的建议性修复动作类型，而不是退化为通用网络收紧动作。
+- **[已实现——N3-6]** Kubernetes `NetworkPolicy` / `RoleBinding` / `ClusterRoleBinding`（以及被绑定的 `Role` / `ClusterRole`）映射到建议性动作类型 `k8s_network_policy_deny` 与 `k8s_rbac_least_privilege`；两者都在 `ADVISORY_ACTION_TYPES` 中，在仅 HTTP 良性对照契约下永不可闭合。`ChokePointRecommendation.advisory` 在 JSON、MCP、Web、决策报告与 Markdown 输出中呈现。
 - **[已实现——`v0.8.1`]** `rank_choke_points` 执行跨链贪心加权集合覆盖（加权切断风险 / 节点类型成本），默认流水线会计算 Choke Point 并渲染在原始链列表之上，`plan_remediations` 已产出 `sg_tighten` / `iam_least_privilege` / `baseline_harden` / `edr_policy_harden`。良性对照验证在所有沙箱层级都是基于 HTTP 探针的，因此非 HTTP 修复无法达到 `verified`。
 
 ---

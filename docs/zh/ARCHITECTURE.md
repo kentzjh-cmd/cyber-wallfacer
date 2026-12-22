@@ -359,6 +359,8 @@ ChainStep {
 
 **[目标]——AND/OR 截断建模。** 集合覆盖假设出现在路径上的节点切断该路径。边级 `requires_all` 前置条件已经使某些截断成为有条件动作，带类型转移（§4.4）会引入更多，因此在截断依赖同时成立的条件之处，单点杠杆被过近似。跨层最小割 / 集合覆盖建模（AND/OR 语义）排在 `ChainStep` 前置/后置条件落地之后（N3-2），因为正是步骤模型说明了哪些条件必须被一并满足。
 
+**[已实现——N3-6]** [closure/planner.py](../../src/wallfacer/closure/planner.py) 中的 `_action_instance_cost()` 取代了裸节点类型常量：基线仍为 `_CHOKE_POINT_SPEC`（经 `_ACTION_INSTANCE_BASE_COST` 映射），动作实例按 WAF 策略的 `rule_count`（封顶 +2.0）与选中全部 Pod 的 Kubernetes NetworkPolicy（`pod_selector_selects_all`，+1.0）叠加成本，使"边缘加 N 条规则"与"在共享控制处一刀截断"在可比成本上排序。Kubernetes `NetworkPolicy` / `RoleBinding` / `ClusterRoleBinding`（以及被绑定的 `Role` / `ClusterRole`）拥有自己的建议性动作类型——`k8s_network_policy_deny` 与 `k8s_rbac_least_privilege`——它们加入 `ADVISORY_ACTION_TYPES`，由 `_k8s_action_type()` 同时映射到 Choke Point 的 `recommended_action` 与 `plan_remediations()` 选项；`ChokePointRecommendation.advisory` 在 JSON/MCP/Web/决策报告/Markdown 中渲染。跨层集合覆盖遵守 `ChainStep` 前置条件：`_chain_step_cut_eligible()` 把位于未满足 AND 前置条件之后的节点（以及其后的所有步骤）移出候选集合，因为切断一个不可达步骤不是单点杠杆。由 [tests/test_n3_action_cost.py](../../tests/test_n3_action_cost.py) 覆盖；20/20 的 `wallfacer-core-eval-v1` 基线保持不变。
+
 **[目标]——建议性截断与非 HTTP 闭合诚实性。** 跨层 Choke Point 截断定位于**建议性决策支持（Advisory）**，而非拍胸脯保证生产效果的自动化执行。由于良性对照验证仅支持 HTTP，非 HTTP 修复（`sg_tighten`、`iam_least_privilege`、`baseline_harden`、`edr_policy_harden` 及 K8s `NetworkPolicy`/RBAC 建议性动作）最多报告为 `effective`，并显式标注**建议性 / 在当前仅 HTTP 验证契约下不可闭合**——绝不能被静默呈现为有效果保证或可闭合选项。刻意不构建重型非 HTTP 离线策略模拟器。
 
 **[已实现——N2-1]** `RemediationOption` 带有由 `ADVISORY_ACTION_TYPES`（`sg_tighten`、`iam_least_privilege`、`baseline_harden`、`edr_policy_harden`）推导出的 `advisory` / `closable` / `closure_note`。所有沙箱层级（rule/twin/live）都拒绝对建议性修复报告闭合，流式自动闭合循环从不为建议性选项排程，`select_remediation_option` 优先选择可闭合选项。`wallfacer onboard` / `run_guided_onboarding()` 在 JSON、Markdown、文本、runs 产物包与修复简报中呈现该标注。
@@ -427,7 +429,7 @@ ChainStep {
 | L9 | 采集/对齐保真度决定链有效性上限 | Gogs D1–D4 证明拓扑错误会传导到 verdict | 假阴性（错误路由）、错绑（端点塌缩）、错误归因（临时产物） | 已在 `9443d76` 修复；Gogs harness 作为回归门禁；保持 extractor 精度测试；**[已实现——N1-5]** 离线真实产品精确率基线（`benchmarks/real/fixtures.json` + `scripts/run_real_product_baseline.py`）每次 PR 免 Docker 运行，覆盖 Gogs/SearXNG 与非代码 K8s/IAM/CI 夹具 |
 | L10 | 经验确认难以自动化 | 只有 `compose`/`lab` 可经验确认；`compose` 冻结；CI 默认 L0/L1 | 大量链停留在静态候选；真实证明依赖人工靶场或 agent 驱动会话 | 保留 M15 状态化路径；在有明确需求时规划可扩展经验层级 |
 | L11 | 锚点角色由节点类型推断并回退为 `code_sink` | `_infer_anchor_mode`（[engine.py](../../src/wallfacer/deduction/engine.py)）只映射 `HOST`/`CONTAINER`/`IAM_ROLE`/`CROWN_JEWEL`；`backward_paths = [[anchor]]` 回退；`_collect_chain_choke_candidates`（[planner.py](../../src/wallfacer/closure/planner.py)）在 `anchor_mode == CODE_SINK` 时排除锚点；`assess_impact` 对 `CROWN_JEWEL` 是二值的；`discover_workspace` 输出空 `crown_jewel_ids` | 暴露/控制类锚点被误分类为代码 sink、伪造单节点链，并被移出 Choke Point 候选集合；高价值目标既不被提出也不被分级 | 显式锚点角色（§4.3）（**[已实现——N1-1a]**）；无路径则不生成单节点链（**[已实现——N1-3]**）；锚点绝不被排除在可控集合之外（**[已实现——N1-1a]**）；分级的高价值目标与发现提出的候选（**[已实现——N1-1a]**） |
-| L12 | Choke Point 排序在候选集合与成本模型上不健全 | 候选包含 `blast_radius_node_ids`（过近似，L5）；`_CHOKE_POINT_SPEC` 是节点类型成本表；缺 K8s `NetworkPolicy`/RBAC 动作类型；良性对照在所有层级都是仅 HTTP | `cut_ratio` / `cumulative_cut_ratio` 偏乐观；"N 条 WAF 规则 vs 一刀 IAM"在类型常量上比较；非 HTTP 修复永远无法达到 `verified` | **[已实现——N1-4]** 候选只来自带类型转移路径（`_collect_chain_choke_candidates` → `typed_path_node_ids`/`typed_blast_radius_nodes`）；**[目标——N3-6]** 动作实例成本；K8s 建议性动作类型；**[已实现——N2-1]** 非 HTTP 修复标注为建议性且在仅 HTTP 验证下不可闭合（§6.6） |
+| L12 | Choke Point 排序在候选集合与成本模型上不健全 | 候选包含 `blast_radius_node_ids`（过近似，L5）；`_CHOKE_POINT_SPEC` 是节点类型成本表；缺 K8s `NetworkPolicy`/RBAC 动作类型；良性对照在所有层级都是仅 HTTP | `cut_ratio` / `cumulative_cut_ratio` 偏乐观；"N 条 WAF 规则 vs 一刀 IAM"在类型常量上比较；非 HTTP 修复永远无法达到 `verified` | **[已实现——N1-4]** 候选只来自带类型转移路径（`_collect_chain_choke_candidates` → `typed_path_node_ids`/`typed_blast_radius_nodes`）；**[已实现——N3-6]** 动作实例成本（`_action_instance_cost`）、K8s 建议性动作类型（`k8s_network_policy_deny`/`k8s_rbac_least_privilege`）以及基于 `ChainStep` 前置条件的 AND/OR 截断杠杆门控（`_chain_step_cut_eligible`）；**[已实现——N2-1]** 非 HTTP 修复标注为建议性且在仅 HTTP 验证下不可闭合（§6.6） |
 | L13 | 缺少按层上下文新鲜度 | `SecurityNode` 无采集时间戳；时间元数据位于证据载荷内部；run/resume 指纹是 run 级的 | 在线层与离线层在同一张图内无法区分；`effective` 判定可能建立在过期的控制层上；剪枝失效无法定位到变化的层 | 后移至 N4 随在线云/K8s 连接器（N4-1）落地：按层快照时间戳与采集模式；跨层时间漂移缺口；跨偏斜层降级 `effective` 声称并使剪枝失效（§3.4） |
 
 ---
@@ -447,7 +449,7 @@ ChainStep {
 
 ## 11. 演进路线与冻结边界
 
-**[已实现至 `v0.8.1` + `e107cf4`]**：M1–M15、M16-A；干净客户端 wheel、`wallfacer skill`、本地良性对照验证；Gogs 靶场与 D1–D4 修复（`9443d76`）。
+**[已实现至 `v0.8.1` + `e107cf4`]**：M1–M15、M16-A；干净客户端 wheel、`wallfacer skill`、本地良性对照验证；Gogs 靶场与 D1–D4 修复（`9443d76`）。**N1、N2、N3 均已实现**（[TASKS.md](TASKS.md) 看板 2–4）：语义修正、MCP 优先产品化、证据与状态连续性。
 
 **[下一阶段目标契约——详见 [ITERATION_PLAN.md](ITERATION_PLAN.md) 与 [TASKS.md](TASKS.md)]**
 1. **N1 语义纠偏**：带限量与 `unconsumed_signals` 的信号优先机制；带剪枝失效的三态门控；正交可达性/可利用性；环境作用域；带类型转移允许表；离线真实产品精度基线。

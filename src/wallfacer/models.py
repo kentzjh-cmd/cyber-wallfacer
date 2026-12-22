@@ -771,6 +771,11 @@ ADVISORY_ACTION_TYPES: frozenset[str] = frozenset(
         "iam_least_privilege",
         "baseline_harden",
         "edr_policy_harden",
+        # N3-6: Kubernetes NetworkPolicy and RBAC bindings get their own
+        # advisory action types instead of degrading to generic network
+        # tightening; both are non-HTTP and stay explicitly advisory.
+        "k8s_network_policy_deny",
+        "k8s_rbac_least_privilege",
     }
 )
 
@@ -832,6 +837,9 @@ class ChokePointRecommendation:
     leverage_score: float
     recommended_action: str
     rationale: str = ""
+    #: N3-6: True when ``recommended_action`` is an advisory action type (it
+    #: cannot be verified by the HTTP-only benign-control contract).
+    advisory: bool = False
 
 
 @dataclass(frozen=True, slots=True)

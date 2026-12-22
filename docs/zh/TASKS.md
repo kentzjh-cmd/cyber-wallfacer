@@ -54,7 +54,7 @@
 
 ---
 
-## 4. 计划看板 — N3（证据与状态连续性）
+## 4. 看板 — N3（证据与状态连续性）
 
 | ID | 状态 | 优先级 | 任务 | PRD / ARCH 引用 | 依赖 | 目标文件 | 验收标准 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -63,7 +63,7 @@
 | **N3-3** | ✅ Done | P1 | 将 M15 状态化 receipt 作为后置条件证据挂接到链步骤 | PRD §6.4、§6.8；ARCH §6.3、§6.5、§9.2 L1 | N3-2 | `src/wallfacer/agentcore/session_tools.py`、`src/wallfacer/sandbox/http_session.py`、`src/wallfacer/workspace/runs.py` | receipt 绑定到步骤 ID；run 产物保持向后兼容；报告中出现步骤级证据 | 已实现（`derive_chain_steps()` 从节点的状态化会话 `receipt_ids` 填充 `ChainStep.receipt_ids`，仅非空时序列化；run `summary.json` 携带 `step_receipt_ids`；CLI Markdown/文本报告渲染带 receipt 的 Steps 表；`tests/test_n3_step_receipts.py`）；20/20 eval 不变 |
 | **N3-4** | ✅ Done | P1 | M16-B 锚定策略：分层锚定与运行时观测的阈值与门控规则 | PRD §6.6；ARCH §6.2、§9.2 L8 | N3-1 | `src/wallfacer/agentcore/`、`src/wallfacer/service/gaps.py` | 锚定率与未锚定观测缺口使用分层规则；阈值可配置并有测试 | 已实现（`service/anchoring_policy.py` 的 `AnchoringPolicy`/`resolve_anchoring_policy`/`evaluate_anchoring_policy` 输出 `wallfacer.anchoring_policy.v1`，`min_anchoring_rate`/`layers`/`require_layered_anchor` 阈值读取自 `verification.options.anchoring_policy`；`analyze_workspace_gaps()` 报告策略结果并在违规时产出 `gap-anchoring-<rule>` 缺口；`tests/test_n3_anchoring_policy.py`）；20/20 eval 不变 |
 | **N3-5** | ✅ Done | P1 | 状态化多步闭合评测（例如泄露 → 凭证 → 特权操作） | PRD §7.2 第 5 条；ARCH §6.5–§6.6、§9.2 L1/L10 | N3-2、N3-3 | `benchmarks/eval/`（新增状态化套件）、`src/wallfacer/closure/planner.py` | 多步链表示为一条链，经 receipt 验证，并在保持良性对照下闭合 | 已实现（`closure/stateful.py` 的 `evaluate_stateful_closure()`/`step_receipt_map()` 输出 `wallfacer.stateful_closure.v1` — 闭合要求每一步都被中和且良性对照保持；MCP `wallfacer_replay_stateful_closure` 接受可选 `chain_id` 并返回步骤级 `stateful_closure`；新增零 token 套件 `benchmarks/eval/n3_stateful_closure_cases.json` + `tests/test_n3_stateful_closure.py`）；20/20 eval 不变 |
-| **N3-6** | 📋 Planned | P1 | 动作实例截断成本、Kubernetes 建议性动作类型，以及 `ChainStep` 之后的跨层 AND/OR 截断杠杆建模 | PRD §6.11；ARCH §6.6、§9.2 L12 | N3-2、N1-4 | `src/wallfacer/closure/planner.py`、`src/wallfacer/closure/brief.py`、`src/wallfacer/models.py` | `_CHOKE_POINT_SPEC` 节点类型常量被动作实例成本（规则条数、受影响工作负载、爆炸面）替换，使"边缘加 N 条规则"与"在共享控制处一刀截断"可比；Kubernetes `NetworkPolicy` 与 RBAC 绑定拥有自己的建议性修复动作类型；跨层最小割 / 集合覆盖建模遵守 `ChainStep` 前置条件，使 `requires_all` 条件不再过近似单点杠杆；非 HTTP 修复保持显式建议性（不做重型离线策略模拟器） |
+| **N3-6** | ✅ Done | P1 | 动作实例截断成本、Kubernetes 建议性动作类型，以及 `ChainStep` 之后的跨层 AND/OR 截断杠杆建模 | PRD §6.11；ARCH §6.6、§9.2 L12 | N3-2、N1-4 | `src/wallfacer/closure/planner.py`、`src/wallfacer/closure/brief.py`、`src/wallfacer/models.py` | `_CHOKE_POINT_SPEC` 节点类型常量被动作实例成本（规则条数、受影响工作负载、爆炸面）替换，使"边缘加 N 条规则"与"在共享控制处一刀截断"可比；Kubernetes `NetworkPolicy` 与 RBAC 绑定拥有自己的建议性修复动作类型；跨层最小割 / 集合覆盖建模遵守 `ChainStep` 前置条件，使 `requires_all` 条件不再过近似单点杠杆；非 HTTP 修复保持显式建议性（不做重型离线策略模拟器） | Implemented（`_action_instance_cost()` 在节点类型基线上叠加动作实例成本（WAF `rule_count`、NetworkPolicy `pod_selector_selects_all`）；`k8s_network_policy_deny` / `k8s_rbac_least_privilege` 加入 `ADVISORY_ACTION_TYPES`，并由 `_k8s_action_type()` + `plan_remediations()` 产出；`ChokePointRecommendation.advisory` 在 JSON/MCP/Web/决策报告/Markdown 中渲染；`_chain_step_cut_eligible()` 把位于未满足 `ChainStep` AND 前置条件之后的节点移出集合覆盖；`tests/test_n3_action_cost.py`）；20/20 eval 不变 |
 
 ---
 

@@ -312,14 +312,15 @@ def render_choke_points_markdown(
     lines = [
         "## Global Choke Points (Cross-Chain Convergence)",
         "",
-        "| Rank | Node | Type | Layer | Action | Cut % | Cumulative Cut % | Leverage |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| Rank | Node | Type | Layer | Action | Cut % | Cumulative Cut % | Leverage | Advisory |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for rank, cp in enumerate(choke_points, start=1):
         lines.append(
             f"| {rank} | `{cp.node_id}` | `{cp.node_type.value}` | `{cp.layer.value}` "
             f"| `{cp.recommended_action}` | {cp.cut_ratio * 100:.1f}% "
-            f"| {cp.cumulative_cut_ratio * 100:.1f}% | {cp.leverage_score:.2f} |"
+            f"| {cp.cumulative_cut_ratio * 100:.1f}% | {cp.leverage_score:.2f} "
+            f"| {'advisory' if cp.advisory else 'closable'} |"
         )
     return "\n".join(lines)
 

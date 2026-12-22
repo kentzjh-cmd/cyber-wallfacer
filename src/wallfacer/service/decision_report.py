@@ -85,6 +85,7 @@ def build_decision_report(
                 "newly_cut_chain_ids": list(cp.get("newly_cut_chain_ids") or []),
                 "total_active_chains": cp.get("total_active_chains"),
                 "weighted_cut_risk": cp.get("weighted_cut_risk"),
+                "advisory": bool(cp.get("advisory")),
             }
         return {
             "node_id": cp.node_id,
@@ -98,6 +99,7 @@ def build_decision_report(
             "newly_cut_chain_ids": list(cp.newly_cut_chain_ids),
             "total_active_chains": cp.total_active_chains,
             "weighted_cut_risk": cp.weighted_cut_risk,
+            "advisory": cp.advisory,
         }
 
     top_choke_points = [_cp_view(cp) for cp in choke_points]
