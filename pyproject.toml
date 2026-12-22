@@ -35,11 +35,16 @@ dev = [
 [project.scripts]
 wallfacer = "wallfacer.cli:main"
 
+[tool.setuptools]
+# Only ship files explicitly declared in package-data so untracked runtime artifacts
+# (such as locally generated Wazuh SSL certs/keys) can never break wheel builds or leak.
+include-package-data = false
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-# Ship PEP 561 type marker plus built-in lab compose stacks and templates.
+# Ship PEP 561 type marker plus built-in lab compose stacks, templates, and packaged skill/playbooks.
 # Enumerate config extensions explicitly so runtime-generated certs/keys are never packaged.
 "wallfacer" = ["py.typed"]
 "wallfacer.lab" = [
@@ -53,8 +58,11 @@ where = ["src"]
 [tool.setuptools.exclude-package-data]
 "wallfacer.lab" = [
     "assets/compose/wazuh/config/wazuh_indexer_ssl_certs/*",
+    "assets/compose/wazuh/config/wazuh_indexer_ssl_certs/**",
     "*.pem",
+    "**/*.pem",
     "*.key",
+    "**/*.key",
 ]
 
 [tool.pytest.ini_options]

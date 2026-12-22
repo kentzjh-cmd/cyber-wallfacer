@@ -21,10 +21,19 @@ from wallfacer.playbooks import (
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SKILL_MD = REPO_ROOT / "skills" / "wallfacer" / "SKILL.md"
+PACKAGED_SKILL_MD = REPO_ROOT / "src" / "wallfacer" / "playbooks" / "SKILL.md"
 
 
 class SkillContractTests(unittest.TestCase):
     """Enforce parity between skills/wallfacer/SKILL.md, internal playbooks, and domain models."""
+
+    def test_packaged_skill_md_matches_repo_skill_md(self) -> None:
+        self.assertTrue(PACKAGED_SKILL_MD.is_file(), "Packaged SKILL.md must exist in wallfacer.playbooks")
+        self.assertEqual(
+            PACKAGED_SKILL_MD.read_text(encoding="utf-8"),
+            SKILL_MD.read_text(encoding="utf-8"),
+            "src/wallfacer/playbooks/SKILL.md must stay byte-identical to skills/wallfacer/SKILL.md",
+        )
 
     def test_skill_md_contracts_are_valid_and_match_mcp_tools(self) -> None:
         text = SKILL_MD.read_text(encoding="utf-8")

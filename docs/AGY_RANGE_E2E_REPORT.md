@@ -158,3 +158,22 @@ After fixing G2–G3 and G5–G10, we ran live-LLM E2E pipelines (`--use-llm --a
 2. **Kept**: Inner-agent structural improvements — default `AgentBudget.max_tokens` raised from `64_000` to **`128_000`** ([`agentcore/__init__.py`](../src/wallfacer/agentcore/__init__.py)), batch-scoped `existing_sinks` filtering (cap 15, `-62%` per-batch token overhead), and default filtering of test & generated files (`*_test.go`, `*Test.java`, `*.pb.go`, `*.pb.gw.go`, `*_gen.go`) in [`code_audit.py`](../src/wallfacer/deduction/code_audit.py).
 3. **Pruned**: `code_audit_core`, `code_audit_go`, `code_audit_java`, and `code_audit_python_ts` prompt checklists were removed after ablation showed they did not outperform the clean baseline once structural bottlenecks were resolved.
 4. **Outer Skill Enhanced**: [`skills/wallfacer/SKILL.md`](../skills/wallfacer/SKILL.md) updated with pipeline depth/cost selection guidance and non-destructive `probes/*.probes.json` authoring rules.
+
+---
+
+## 7. Blank-Client Installation & Pure-MCP E2E Validation (2026-12-22)
+
+To validate the real external-user experience without relying on a local source checkout or `PYTHONPATH`, we ran a fresh blank-client installation and pure-MCP end-to-end test:
+
+1. **Isolated wheel install**: built and installed `cyber-wallfacer==0.8.0` into a brand-new Python 3.12 virtual environment (`env -u PYTHONPATH wallfacer --help`).
+2. **Standard `agy` onboarding**: registered the installed console script via `agy mcp add wallfacer-fresh -- <venv>/bin/wallfacer mcp --allow-root <blank-project>` and installed the packaged skill via `wallfacer skill install`.
+3. **Pure-MCP `agy` loop**: ran `agy --no-server -p` against a blank FastAPI app (`app/main.py` SQLi + `sast.sarif` + `waf/rules.conf`, no `wallfacer.yaml`). All **7** MCP tool calls (`discover` -> `init` -> `check_readiness` -> `list_gaps` -> `run_pipeline` -> `get_remediation_brief` -> code patch -> `close_chain`) succeeded on the first attempt (`closed=true`, `1m28s`, zero CLI fallback).
+
+### Blank-Client Friction Discovered & Fixed
+
+| ID | Area | Observed Blank-Client Symptom | Fix & Verification |
+| --- | --- | --- | --- |
+| **B1** | Wheel Packaging | Building from a working tree containing locally generated root-owned Wazuh SSL certs failed with `Permission denied` (`include-package-data` defaulted to `true`). | Set `include-package-data = false` and `**/*.pem`/`**/*.key` exclusions in [`pyproject.toml`](../pyproject.toml); verified clean build directly from dirty tree (`818 ms`). |
+| **B2** | Packaged Skill Distribution | `SKILL.md` was not bundled inside the wheel, leaving `pip install` users without the agent playbook. | Bundled `SKILL.md` in `wallfacer.playbooks` (byte-parity tested in [`tests/test_skill_contract.py`](../tests/test_skill_contract.py)) and added `wallfacer skill show\|install` CLI. |
+| **B3** | Cold-Start `repo_paths` Discovery | Workspaces with `app/main.py` + `sast.sarif` left `repo_paths: []`, causing route extraction to be skipped and `entry.route` to fall back to the Semgrep rule ID. | Extended `_detect_repo_paths` in [`src/wallfacer/workspace/discovery.py`](../src/wallfacer/workspace/discovery.py) to detect Java markers, common source subdirs (`app/`, `cmd/`, `pkg/`, `api/`, `backend/`, `server/`), and workspace source files; verified `/api/orders/search` extraction in [`tests/test_blank_client_onboarding.py`](../tests/test_blank_client_onboarding.py). |
+| **B4** | Docs & Control Feedback | `README.md` still documented 11 MCP tools + manual `PYTHONPATH` JSON editing, and `local_rule` closure returned `control_passed=null` without explanation. | Updated [`README.md`](../README.md), [`docs/zh/README.md`](zh/README.md), and [`skills/wallfacer/SKILL.md`](../skills/wallfacer/SKILL.md) to 19 tools + `agy mcp add` + `wallfacer skill install`; added `control_note` in `wallfacer_close_chain` when `control_passed is None`. |

@@ -278,6 +278,30 @@ def _preprocess_lines(text: str) -> list[tuple[int, str]]:
     return parsed
 
 
+def _consume_plain_continuations(
+    lines: list[tuple[int, str]],
+    index: int,
+    min_indent: int,
+    val_str: str,
+) -> tuple[str, int]:
+    """Fold YAML plain-scalar continuation lines indented deeper than ``min_indent``."""
+    if not val_str or val_str[0] in ("'", '"', "[", "{"):
+        return val_str, index
+    parts = [val_str]
+    while index < len(lines):
+        next_indent, next_content = lines[index]
+        if (
+            next_indent <= min_indent
+            or next_content.startswith("- ")
+            or next_content == "-"
+            or _split_kv(next_content) is not None
+        ):
+            break
+        parts.append(next_content)
+        index += 1
+    return " ".join(parts), index
+
+
 def _parse_mapping(
     lines: list[tuple[int, str]],
     index: int,
@@ -295,8 +319,8 @@ def _parse_mapping(
             break
         key, val_str = kv
         if val_str:
+            val_str, index = _consume_plain_continuations(lines, index + 1, indent, val_str)
             result[key] = _parse_scalar(val_str)
-            index += 1
         else:
             index += 1
             if index < len(lines):
@@ -348,6 +372,7 @@ def _parse_sequence(
         item_dict: dict[str, Any] = {}
         index += 1
         if val_str:
+            val_str, index = _consume_plain_continuations(lines, index, key_col, val_str)
             item_dict[key] = _parse_scalar(val_str)
         elif index < len(lines) and lines[index][0] > key_col:
             child, index = _parse_block(lines, index, lines[index][0])

@@ -53,7 +53,13 @@ def _iter_workspace_files(root: Path, *, max_depth: int = 4) -> list[Path]:
     return results
 
 
-def _detect_repo_paths(root: Path) -> list[str]:
+_SOURCE_EXTENSIONS = frozenset({".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".java"})
+_NON_APP_TOP_DIRS = frozenset(
+    {"sources", "probes", "waf", "edr", "cloud", "baseline", "docs", "tests", "test"}
+)
+
+
+def _detect_repo_paths(root: Path, files: list[Path] | None = None) -> list[str]:
     repo_paths: list[str] = []
     repos_dir = root / "repos"
     if repos_dir.is_dir():
@@ -61,13 +67,37 @@ def _detect_repo_paths(root: Path) -> list[str]:
             if child.is_dir() and not child.name.startswith("."):
                 repo_paths.append(child.relative_to(root).as_posix())
     if not repo_paths:
-        code_markers = ("package.json", "pyproject.toml", "requirements.txt", "go.mod")
+        code_markers = (
+            "package.json",
+            "pyproject.toml",
+            "requirements.txt",
+            "go.mod",
+            "pom.xml",
+            "build.gradle",
+            "build.gradle.kts",
+        )
         for marker in code_markers:
             if (root / marker).is_file():
                 repo_paths.append(".")
                 break
-        if not repo_paths and ((root / "src").is_dir() or (root / "routes").is_dir()):
+        if not repo_paths and any(
+            (root / d).is_dir()
+            for d in ("src", "routes", "app", "cmd", "pkg", "api", "backend", "server")
+        ):
             repo_paths.append(".")
+        if not repo_paths and files:
+            root_resolved = root.resolve()
+            for p in files:
+                if p.suffix.lower() not in _SOURCE_EXTENSIONS:
+                    continue
+                try:
+                    rel_parts = p.resolve().relative_to(root_resolved).parts
+                except ValueError:
+                    continue
+                if len(rel_parts) > 1 and rel_parts[0].lower() in _NON_APP_TOP_DIRS:
+                    continue
+                repo_paths.append(".")
+                break
     return repo_paths
 
 
@@ -88,8 +118,8 @@ def discover_workspace(
     effective_project_id = project_id.strip() or slug or "wallfacer-project"
     effective_name = name.strip() or root.name or effective_project_id
 
-    repo_paths = _detect_repo_paths(root)
     files = _iter_workspace_files(root) if root.exists() else []
+    repo_paths = _detect_repo_paths(root, files=files)
     sources: list[DataSourceConfig] = []
 
     # 1. Code / SAST SARIF sources

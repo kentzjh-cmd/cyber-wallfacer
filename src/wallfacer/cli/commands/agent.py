@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from importlib import resources as importlib_resources
 from pathlib import Path
 from typing import Any
 
@@ -119,4 +120,54 @@ def handle_mcp(manager: LocalWorkspaceManager, args: Any) -> int:
     return server.serve_stdio()
 
 
-__all__ = ["handle_discover", "handle_gaps", "handle_mcp"]
+def _read_packaged_skill() -> str:
+    """Load the packaged ``SKILL.md`` playbook bundled inside ``wallfacer.playbooks``."""
+    skill_res = importlib_resources.files("wallfacer.playbooks").joinpath("SKILL.md")
+    if not skill_res.is_file():
+        raise FileNotFoundError(
+            "Packaged wallfacer SKILL.md not found in wallfacer.playbooks."
+        )
+    return skill_res.read_text(encoding="utf-8")
+
+
+def handle_skill(args: Any) -> int:
+    """Execute ``wallfacer skill show|install`` for blank-client agent onboarding."""
+    action = str(getattr(args, "skill_action", "") or "").strip()
+    content = _read_packaged_skill()
+
+    if action == "show":
+        sys.stdout.write(content)
+        if not content.endswith("\n"):
+            sys.stdout.write("\n")
+        return 0
+
+    if action == "install":
+        custom_dir = str(getattr(args, "dir", "") or "").strip()
+        target = str(getattr(args, "target", "agy") or "agy").strip().lower()
+        force = bool(getattr(args, "force", False))
+
+        if custom_dir:
+            dest_dir = Path(custom_dir).expanduser().resolve()
+        elif target == "agy":
+            dest_dir = Path.home() / ".gemini" / "config" / "skills" / "wallfacer"
+        elif target == "agents":
+            dest_dir = Path.cwd() / ".agents" / "skills" / "wallfacer"
+        else:
+            raise ValueError(f"Unsupported skill target {target!r}; expected 'agy' or 'agents'.")
+
+        dest_file = dest_dir / "SKILL.md"
+        if (dest_file.exists() or dest_file.is_symlink()) and not force:
+            raise FileExistsError(
+                f"Skill already exists at '{dest_file}'. Pass --force to overwrite."
+            )
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        if dest_file.is_symlink():
+            dest_file.unlink()
+        dest_file.write_text(content, encoding="utf-8")
+        print(f"Installed Cyber Wallfacer skill to {dest_file}")
+        return 0
+
+    raise ValueError(f"Unknown skill action {action!r}; expected 'show' or 'install'.")
+
+
+__all__ = ["handle_discover", "handle_gaps", "handle_mcp", "handle_skill"]

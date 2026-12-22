@@ -158,3 +158,22 @@ ln -sfn <repo-root>/skills/wallfacer ~/.gemini/config/skills/wallfacer
 2. **保留**：内层 Agent 结构性补足——默认 `AgentBudget.max_tokens` 从 `64_000` 提升至 **`128_000`**（[`agentcore/__init__.py`](../../src/wallfacer/agentcore/__init__.py)）、按批次文件/目录过滤 `existing_sinks`（上限 15 条，单批 token 开销降 62%），以及在 [`code_audit.py`](../../src/wallfacer/deduction/code_audit.py) 中默认过滤测试与生成文件（`*_test.go`、`*Test.java`、`*.pb.go`、`*.pb.gw.go`、`*_gen.go`）。
 3. **裁剪**：`code_audit_core`、`code_audit_go`、`code_audit_java`、`code_audit_python_ts` 在解决内层结构瓶颈后未能稳定胜出简洁基线，已从默认加载中移除。
 4. **外层 Skill 增强**：[`skills/wallfacer/SKILL.md`](../../skills/wallfacer/SKILL.md) 补充了流水线深度与成本选择指南及无害 `probes/*.probes.json` 编写规范。
+
+---
+
+## 7. 空白客户端安装与纯 MCP 闭环验证（2026-12-22）
+
+为验证外部用户脱离本地源码仓库与 `PYTHONPATH` 时的真实接入体验，我们执行了一轮完整的空白客户端安装与纯 MCP 端到端测试：
+
+1. **隔离 wheel 安装**：在全新 Python 3.12 虚拟环境中构建并安装 `cyber-wallfacer==0.8.0`（`env -u PYTHONPATH wallfacer --help` 正常运行）。
+2. **标准 `agy` 接入**：通过 `agy mcp add wallfacer-fresh -- <venv>/bin/wallfacer mcp --allow-root <blank-project>` 注册已安装的命令行入口，并通过 `wallfacer skill install` 安装随包分发的技能文件。
+3. **纯 MCP 驱动闭环**：在无 `wallfacer.yaml` 的空白 FastAPI 项目（`app/main.py` SQL 注入 + `sast.sarif` + `waf/rules.conf`）中启动 `agy --no-server -p`，全程仅调用 MCP 工具完成 7 步闭环（`discover` → `init` → `check_readiness` → `list_gaps` → `run_pipeline` → `get_remediation_brief` → 源码修复 → `close_chain`），一次通过（`closed=true`，耗时 `1m28s`，零 CLI 回退）。
+
+### 空白客户端实测发现的问题与修复
+
+| 编号 | 领域 | 空白客户端观察现象 | 修复与验证 |
+| --- | --- | --- | --- |
+| **B1** | Wheel 打包 | 在含本地 Docker 生成的 Wazuh SSL 证书的工作目录构建安装包时触发 `Permission denied`（`include-package-data` 默认为 `true`）。 | 在 [`pyproject.toml`](../../pyproject.toml) 显式设置 `include-package-data = false` 并补全 `**/*.pem`/`**/*.key` 排除规则；脏目录直接构建安装通过（`818 ms`）。 |
+| **B2** | Skill 随包分发 | `SKILL.md` 未打入 wheel，纯 `pip install` 用户无法获取 Agent 工作流技能。 | 将 `SKILL.md` 纳入 `wallfacer.playbooks` 包数据（[`tests/test_skill_contract.py`](../../tests/test_skill_contract.py) 强制字节一致），并新增 `wallfacer skill show\|install` 命令。 |
+| **B3** | 冷启动 `repo_paths` 发现 | 仅含 `app/main.py` + `sast.sarif` 的空白项目生成 `repo_paths: []`，导致 AST 路由提取被跳过、`entry.route` 退化为 Semgrep 规则 ID。 | 扩展 [`src/wallfacer/workspace/discovery.py`](../../src/wallfacer/workspace/discovery.py) 的 `_detect_repo_paths`，支持 Java 工程标记、常见源码子目录（`app/`、`cmd/`、`pkg/`、`api/`、`backend/`、`server/`）与散落源码文件；[`tests/test_blank_client_onboarding.py`](../../tests/test_blank_client_onboarding.py) 验证已可准确提取 `/api/orders/search`。 |
+| **B4** | 文档与对照反馈 | `README.md` 仍停留在 11 个 MCP 工具与手动 `PYTHONPATH` 配置；`local_rule` 闭环返回 `control_passed=null` 缺少说明。 | 同步更新 [`README.md`](../../README.md)、[`docs/zh/README.md`](README.md) 与 [`skills/wallfacer/SKILL.md`](../../skills/wallfacer/SKILL.md) 为 19 工具 + `agy mcp add` + `wallfacer skill install`；`wallfacer_close_chain` 在 `control_passed is None` 时附带 `control_note`。 |
