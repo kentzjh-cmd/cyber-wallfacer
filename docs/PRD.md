@@ -163,6 +163,7 @@ This section is the product-level contract agreed after the design evaluation ag
 ### 6.4 Chain steps: state and capability handoff
 
 - **[Target, P1]** A chain step is modelled as precondition → primitive → applicable controls → postcondition/capability delta (credential, token, execution, identity, file write). Multi-vulnerability chaining composes steps through capability handoff; stateful probe receipts from M15 supply postconditions.
+- **[Implemented — N3-2]** `CapabilityKind` (`credential`/`token`/`execution`/`identity`/`file_write`) and `ChainStep` ([models.py](../src/wallfacer/models.py)) carry `step_id`, `node_id`, `stage`, `primitive`, `precondition`, `controls`, `postcondition`, `capability_delta`; [deduction/chain_steps.py](../src/wallfacer/deduction/chain_steps.py) derives deterministic steps from a chain path plus gates (`derive_chain_steps()`), the engine attaches them to every chain (`AttackChain.steps`), and `step_capability_handoff()` summarizes the capability handoff. Legacy chains without steps still load and render.
 - **[Implemented — `v0.8.1`]** A chain is a typed graph path plus gates and a single-point `ExploitHypothesis`; M15 provides stateful HTTP sessions, shared receipts, and closure replay.
 
 ### 6.5 Stage model

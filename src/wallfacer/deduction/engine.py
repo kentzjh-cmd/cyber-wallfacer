@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from wallfacer.agentcore import enforce_verdict_evidence
+from wallfacer.deduction.chain_steps import derive_chain_steps
 from wallfacer.deduction.cve_verifier import deduce_cve_chains
 from wallfacer.deduction.engine_gates import (
     build_lateral_gate,
@@ -567,6 +568,9 @@ class WallbreakerDeductionEngine:
                     else Reachability.REACHABLE
                 ),
             )
+            chain.steps = derive_chain_steps(
+                chain, {n.node_id: n for n in context_nodes}
+            )
             chain.refresh_status()
             store.save_chain(chain)
             chains.append(chain)
@@ -796,6 +800,9 @@ class WallbreakerDeductionEngine:
                 anchor_mode=AnchorMode.ASSUME_BREACH,
                 anchor_role=resolve_anchor_role(anchor),
             )
+            chain.steps = derive_chain_steps(
+                chain, {n.node_id: n for n in resolve_nodes(store, path, project_id)}
+            )
             chain.refresh_status()
             store.save_chain(chain)
             chains.append(chain)
@@ -893,6 +900,9 @@ class WallbreakerDeductionEngine:
             impact_level=corridor.impact_level,
             anchor_mode=anchor_mode,
             anchor_role=corridor.anchor_role,
+        )
+        chain.steps = derive_chain_steps(
+            chain, {n.node_id: n for n in path_nodes}
         )
         chain.refresh_status()
         store.save_chain(chain)

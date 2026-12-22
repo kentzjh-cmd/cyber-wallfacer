@@ -113,6 +113,7 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
             )
             for ev in chain.closure_evidences
         ],
+        **({"steps": [step.to_dict() for step in chain.steps]} if chain.steps else {}),
     }
 
 

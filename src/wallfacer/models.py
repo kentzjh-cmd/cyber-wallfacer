@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -693,6 +694,69 @@ class ExploitHypothesis:
     expected_indicator: str = ""
 
 
+class CapabilityKind(str, Enum):
+    """Attacker capability handed from one chain step to the next (PRD §6.4)."""
+
+    CREDENTIAL = "credential"
+    TOKEN = "token"
+    EXECUTION = "execution"
+    IDENTITY = "identity"
+    FILE_WRITE = "file_write"
+
+
+@dataclass(slots=True)
+class ChainStep:
+    """One typed step of an attack chain (N3-2, PRD §6.4).
+
+    A step is modelled as precondition -> primitive -> applicable controls ->
+    postcondition/capability delta.  Legacy chains without steps still load:
+    ``AttackChain.steps`` defaults to an empty list and serializers only emit
+    ``steps`` when it is populated.
+    """
+
+    step_id: str
+    node_id: str
+    stage: KillChainStage | None = None
+    primitive: str = ""
+    precondition: tuple[str, ...] = ()
+    controls: tuple[str, ...] = ()
+    postcondition: tuple[str, ...] = ()
+    capability_delta: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "step_id": self.step_id,
+            "node_id": self.node_id,
+            "stage": self.stage.value if self.stage is not None else None,
+            "primitive": self.primitive,
+            "precondition": list(self.precondition),
+            "controls": list(self.controls),
+            "postcondition": list(self.postcondition),
+            "capability_delta": list(self.capability_delta),
+        }
+        return payload
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "ChainStep":
+        raw_stage = data.get("stage")
+        stage: KillChainStage | None = None
+        if raw_stage:
+            try:
+                stage = KillChainStage(str(raw_stage))
+            except ValueError:
+                stage = None
+        return cls(
+            step_id=str(data.get("step_id") or data.get("node_id") or ""),
+            node_id=str(data.get("node_id") or ""),
+            stage=stage,
+            primitive=str(data.get("primitive") or ""),
+            precondition=tuple(str(x) for x in (data.get("precondition") or ())),
+            controls=tuple(str(x) for x in (data.get("controls") or ())),
+            postcondition=tuple(str(x) for x in (data.get("postcondition") or ())),
+            capability_delta=tuple(str(x) for x in (data.get("capability_delta") or ())),
+        )
+
+
 #: Remediation action types whose verification path does not exist under the
 #: current HTTP-only benign-control contract (N2-1, PRD §6.11, ARCH §6.6).
 #: These are emitted as *advisory* recommendations and explicitly labelled
@@ -1045,6 +1109,7 @@ class AttackChain:
     pruning_decision: "PruningDecision | None" = None
     reachability: Reachability = Reachability.UNKNOWN
     exploitability: Exploitability | None = None
+    steps: list[ChainStep] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.anchor_node_id is None:
@@ -1390,7 +1455,9 @@ __all__ = [
     "AnchorMode",
     "AttackChain",
     "AttrLayer",
+    "CapabilityKind",
     "ChainStatus",
+    "ChainStep",
     "ChokePointRecommendation",
     "CollaborationBudget",
     "ConnectorMode",

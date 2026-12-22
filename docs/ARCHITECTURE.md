@@ -204,6 +204,8 @@ Four consequences are asserted by tests rather than left to review (N1-1a zero-t
 
 **[Implemented]** `AttackChain` ([models.py](../src/wallfacer/models.py)) holds `chain_id`, `target_node_id`, `anchor_node_id`, `anchor_mode`, `path_node_ids`, `gates`, `blast_radius_node_ids`, `crown_jewel_ids`, `impact_level`, `exploit_hypothesis` (a single `vuln_type`, `vector`, `entry_point`, `minimal_payload`, `expected_indicator`), `verification_level`, `remediations`, and closure evidence. There is no attacker-state field.
 
+**[Implemented — N3-2]** `CapabilityKind` (`credential`/`token`/`execution`/`identity`/`file_write`) and `ChainStep` ([models.py](../src/wallfacer/models.py)) model an ordered step: `step_id`, `node_id`, `stage`, `primitive`, `precondition`, `controls`, `postcondition`, `capability_delta`. [deduction/chain_steps.py](../src/wallfacer/deduction/chain_steps.py) derives deterministic steps from a chain path plus gates (`derive_chain_steps()`), the deduction engine attaches them to every chain it builds (`AttackChain.steps`, additive), and `step_capability_handoff()` summarizes the capability handoff. `AttackChain.steps` defaults to an empty list and serializers only emit `steps` when populated, so legacy chains without steps still load and render.
+
 **[Target]** Model each chain as ordered steps:
 
 ```text

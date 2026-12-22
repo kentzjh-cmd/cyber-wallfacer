@@ -163,6 +163,7 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 ### 6.4 链步骤：状态与能力传递
 
 - **[目标，P1]** 链步骤建模为：前置条件 → 原语 → 适用控制 → 后置条件/能力增量（凭证、token、执行、身份、文件写入）。多漏洞级联通过能力传递组合步骤；M15 的状态化探针 receipt 提供后置条件。
+- **[已实现——N3-2]** `CapabilityKind`（`credential`/`token`/`execution`/`identity`/`file_write`）与 `ChainStep`（[models.py](../../src/wallfacer/models.py)）携带 `step_id`、`node_id`、`stage`、`primitive`、`precondition`、`controls`、`postcondition`、`capability_delta`；[deduction/chain_steps.py](../../src/wallfacer/deduction/chain_steps.py) 由链路径 + 门控确定性派生步骤（`derive_chain_steps()`），引擎为每条链挂接（`AttackChain.steps`），`step_capability_handoff()` 汇总能力交接。无步骤的旧链仍可加载与渲染。
 - **[已实现——`v0.8.1`]** 链是带类型图路径 + 门控 + 单点 `ExploitHypothesis`；M15 提供状态化 HTTP 会话、共享 receipt 与闭合重放。
 
 ### 6.5 阶段模型

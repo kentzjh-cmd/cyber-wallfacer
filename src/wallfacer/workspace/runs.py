@@ -232,6 +232,7 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
         "pruning_decision": (
             chain.pruning_decision.to_dict() if chain.pruning_decision is not None else None
         ),
+        **({"steps": [step.to_dict() for step in chain.steps]} if chain.steps else {}),
     }
 
 

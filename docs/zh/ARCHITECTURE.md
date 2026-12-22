@@ -204,6 +204,8 @@ RiskSignal {
 
 **[已实现]** `AttackChain`（[models.py](../../src/wallfacer/models.py)）包含 `chain_id`、`target_node_id`、`anchor_node_id`、`anchor_mode`、`path_node_ids`、`gates`、`blast_radius_node_ids`、`crown_jewel_ids`、`impact_level`、`exploit_hypothesis`（单个 `vuln_type`、`vector`、`entry_point`、`minimal_payload`、`expected_indicator`）、`verification_level`、`remediations` 与闭合证据。没有攻击者状态字段。
 
+**[已实现——N3-2]** `CapabilityKind`（`credential`/`token`/`execution`/`identity`/`file_write`）与 `ChainStep`（[models.py](../../src/wallfacer/models.py)）建模有序步骤：`step_id`、`node_id`、`stage`、`primitive`、`precondition`、`controls`、`postcondition`、`capability_delta`。[deduction/chain_steps.py](../../src/wallfacer/deduction/chain_steps.py) 由链路径 + 门控确定性派生步骤（`derive_chain_steps()`），推演引擎为每条链挂接（`AttackChain.steps`，增量式），`step_capability_handoff()` 汇总能力交接。`AttackChain.steps` 默认空列表，序列化器只在有步骤时输出 `steps`，因此无步骤的旧链仍可加载与渲染。
+
 **[目标]** 将每条链建模为有序步骤：
 
 ```text
