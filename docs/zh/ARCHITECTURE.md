@@ -429,6 +429,7 @@ ChainStep {
 - **文档守卫**：英文规范文档集不含 CJK；中文镜像存在且已翻译；所有相对链接可解析。
 - **确定性评测**：`wallfacer-core-eval-v1` 20/20，Recall 1.0，FPR 0.0，零 LLM 调用，固定 baseline 差异门禁；其他套件覆盖 APT 适用性、Crown Jewel 反向推演、Choke Point 收敛、twin 沙箱、M13 编排、M16 证据分级。
 - **CI**：lint/typecheck、Python 3.10–3.12 矩阵、实时 Neo4j 集成、干净客户端 wheel MCP E2E；安全工作流覆盖 CodeQL、Ruff 安全规则与 Gitleaks。
+- **打包与快速开始（N2-6）**：`pyproject.toml` 保持 `dependencies = []`（零第三方运行时依赖），随包分发 `py.typed`、`wallfacer.playbooks` 下的 `SKILL.md` 与剧本载荷，以及 `wallfacer.lab` 下的靶场 compose/模板资产；`scripts/verify_blank_client_wheel.py` 在干净 wheel 安装后验证 `wallfacer skill install`、stdio MCP 五步闭环、`wallfacer onboard` 与 `wallfacer gate` 均无需额外依赖即可运行；`tests/test_n2_packaging_quickstart.py` 将 wheel 内容与 README 快速开始命令绑定到真实 CLI 解析器。
 - **端到端靶场**：SearXNG、memos 云试点、Java RuoYi、Gogs 未修改上游回归 harness。
 - **零回归规则**：每次变更都保持 `wallfacer-core-eval-v1` 20/20 且指标零差异，绝不削弱 `enforce_verdict_evidence`。
 

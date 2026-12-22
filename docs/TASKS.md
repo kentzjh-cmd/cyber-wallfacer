@@ -21,7 +21,7 @@
 | Stage | Priority | Theme | Release (tentative) | Board section | Exit gate |
 | --- | --- | --- | --- | --- | --- |
 | **N1** | P0 | Semantic correction for real attack chains — **✅ complete (`N1-1a`..`N1-6`)** | `v0.9.0` | §2 Current stage board | PRD §7.2 items 1–4 and 8–11; 20/20 eval unchanged; offline fixture (including a non-code workspace) green in CI — all met |
-| **N2** | P1 | MCP-first usability and productization | `v0.10.0` | §3 N2 planned board | MCP layer-signal & corridor tools first (`N2-5`); no-Docker guided path on an unmodified repo or non-code IaC/K8s/Trivy directory |
+| **N2** | P1 | MCP-first usability and productization — **✅ complete (`N2-5`, `N2-1`..`N2-4`, `N2-6`)** | `v0.10.0` | §3 N2 board | MCP layer-signal & corridor tools first (`N2-5`); no-Docker guided path on an unmodified repo or non-code IaC/K8s/Trivy directory — all met |
 | **N3** | P1 | Evidence and state continuity | `v0.10.x` | §4 N3 planned board | PRD §7.2 items 5–6; stateful closure replay; action-instance cut cost and K8s advisory action types |
 | **N4** | P2 | Layer parity and stage depth | `v0.11.0` | §5 N4 planned board | PRD §7.2 item 12 (`L13`); per-layer metrics on real products; online read-only cloud/K8s layer |
 
@@ -41,7 +41,7 @@
 
 ---
 
-## 3. Planned Board — N2 (MCP-First Usability and Productization)
+## 3. Board — N2 (MCP-First Usability and Productization)
 
 | ID | Status | Priority | Task | PRD / ARCH ref | Depends on | Target files | Acceptance |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -50,7 +50,7 @@
 | **N2-2** | ✅ Done | P1 | PR gate and GitHub Action: diff-aware gating, baseline suppression, SARIF upload | PRD §5; ARCH §8 | N2-1 | `.github/workflows/`, `src/wallfacer/cli/sarif.py`, new diff gate module | Only newly introduced reachable risks fail the gate; SARIF uploads cleanly; existing findings can be baselined | Implemented (`service/diff_gate.py` `evaluate_pr_gate()`/`build_baseline()`, `wallfacer gate` CLI, `scripts/run_pr_gate.py`, `.github/workflows/pr-gate.yml` with `upload-sarif`, `.wallfacer/baseline.json`, `tests/test_n2_pr_gate.py`); 20/20 eval unchanged |
 | **N2-3** | ✅ Done | P1 | Decision-first report: noise reduction, confirmed chains, anchoring rate, closure proofs, and Top Choke Points | PRD §5, §6.11, §7; ARCH §8, §6.6, §9.2 L12 | N1-6 | `src/wallfacer/cli/render.py`, `src/wallfacer/web/` | The report first screen shows the five decision views before raw findings, including Top Choke Points with the share of high-risk paths each one cuts; Choke Points are already computed by the default pipeline and rendered above the chains, so this is contract pinning with golden tests for CLI and Web rather than new rendering work | Implemented (`service/decision_report.py` `build_decision_report()` emits the five views; CLI JSON `decision_report` + Markdown/text Decision Summary before the chain list; Web `get_status`/`deduce` payloads and dashboard Decision Summary card rendered first; `tests/test_n2_decision_report.py`); 20/20 eval unchanged |
 | **N2-4** | ✅ Done | P1 | Layer-first Web context matrix | PRD §3, §5; ARCH §8 | N1-6 | `src/wallfacer/web/` | The workbench shows per-layer coverage, signal sources, control posture, and gaps in one view | Implemented (`service/layer_context.py` `build_layer_context_matrix()` emits `wallfacer.layer_context.v1`: per-layer `sources`/`signal_count`/`cap`/`asset_count`/`control_posture`/`gaps` plus `unconsumed_signals`; Web `GET /api/workspaces/<pid>/context-matrix` and a dashboard Context Matrix card rendered first; `tests/test_n2_layer_context.py`); 20/20 eval unchanged |
-| **N2-6** | 📋 Planned | P1 | Packaging, quickstart, and documentation mirror updates | PRD §5; ARCH §8 | N2-1..N2-5 | `pyproject.toml`, `README.md`, `docs/*`, `docs/zh/*` | A clean wheel install follows the quickstart without extra dependencies; mirrors stay in parity |
+| **N2-6** | ✅ Done | P1 | Packaging, quickstart, and documentation mirror updates | PRD §5; ARCH §8 | N2-1..N2-5 | `pyproject.toml`, `README.md`, `docs/*`, `docs/zh/*` | A clean wheel install follows the quickstart without extra dependencies; mirrors stay in parity | Implemented (`tests/test_n2_packaging_quickstart.py` pins zero runtime deps, `py.typed`, packaged `SKILL.md`/playbook/lab-asset package-data, version/pyproject parity and README quickstart commands against the real CLI parser; `scripts/verify_blank_client_wheel.py` now also runs `wallfacer onboard` and `wallfacer gate` from a clean wheel; README + `docs/zh/README.md` quickstart adds the PR gate step and ARCH §10 documents the packaging contract); mirrors in parity, `make docs-guard` passes |
 
 ---
 

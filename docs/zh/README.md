@@ -86,7 +86,10 @@ PYTHONPATH=src python3 -m wallfacer.cli run \
 # 3.（免 Docker 上手）一条命令从仓库或 IaC/K8s/Trivy 目录生成排序风险报告
 PYTHONPATH=src python3 -m wallfacer.cli onboard examples/k8s-iam-ci-lab
 
-# 4. 启动本地只读 Web 工作台（仅绑定 127.0.0.1）
+# 4. diff 感知 PR 门禁：只有新引入的可达风险才失败（基线抑制）
+PYTHONPATH=src python3 -m wallfacer.cli gate --workspace examples/orders-benchmark --format json
+
+# 5. 启动本地只读 Web 工作台（仅绑定 127.0.0.1）
 PYTHONPATH=src python3 -m wallfacer.cli serve --workspace examples/orders-benchmark
 ```
 

@@ -21,7 +21,7 @@
 | 阶段 | 优先级 | 主题 | 版本（暂定） | 看板章节 | 退出标准 |
 | --- | --- | --- | --- | --- | --- |
 | **N1** | P0 | 面向真实攻击链的语义纠偏 — **✅ 已完成（`N1-1a`..`N1-6`）** | `v0.9.0` | §2 当前阶段看板 | PRD §7.2 第 1–4 条与第 8–11 条；20/20 评测不变；离线夹具（含非代码 Workspace）在 CI 绿色 — 全部满足 |
-| **N2** | P1 | MCP 优先的易用性与产品化 | `v0.10.0` | §3 N2 计划看板 | 优先交付 MCP 层信号与走廊工具（`N2-5`）；未修改仓库或纯 IaC/K8s/Trivy 目录上的免 Docker 引导路径 |
+| **N2** | P1 | MCP 优先的易用性与产品化 — **✅ 完成（`N2-5`、`N2-1`..`N2-4`、`N2-6`）** | `v0.10.0` | §3 N2 看板 | 优先交付 MCP 层信号与走廊工具（`N2-5`）；未修改仓库或纯 IaC/K8s/Trivy 目录上的免 Docker 引导路径 — 全部达成 |
 | **N3** | P1 | 证据与状态连续性 | `v0.10.x` | §4 N3 计划看板 | PRD §7.2 第 5–6 条；状态化闭合重放；动作实例截断成本与 K8s 建议性动作类型 |
 | **N4** | P2 | 层间对等与阶段深度 | `v0.11.0` | §5 N4 计划看板 | PRD §7.2 第 12 条（`L13`）；真实产品按层指标；在线只读云/K8s 层 |
 
@@ -41,7 +41,7 @@
 
 ---
 
-## 3. 计划看板 — N2（MCP 优先的易用性与产品化）
+## 3. 看板 — N2（MCP 优先的易用性与产品化）
 
 | ID | 状态 | 优先级 | 任务 | PRD / ARCH 引用 | 依赖 | 目标文件 | 验收标准 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -50,7 +50,7 @@
 | **N2-2** | ✅ Done | P1 | PR 门禁与 GitHub Action：diff 感知门禁、基线抑制、SARIF 上传 | PRD §5；ARCH §8 | N2-1 | `.github/workflows/`、`src/wallfacer/cli/sarif.py`、新增 diff 门禁模块 | 只有新引入的可达风险才让门禁失败；SARIF 正常上传；既有发现可建立基线 | 已实现（`service/diff_gate.py` `evaluate_pr_gate()`/`build_baseline()`、`wallfacer gate` CLI、`scripts/run_pr_gate.py`、含 `upload-sarif` 的 `.github/workflows/pr-gate.yml`、`.wallfacer/baseline.json`、`tests/test_n2_pr_gate.py`）；20/20 评测不变 |
 | **N2-3** | ✅ Done | P1 | 决策优先报告：噪声削减、已确认链、锚定率、闭合证明与 Top Choke Points | PRD §5、§6.11、§7；ARCH §8、§6.6、§9.2 L12 | N1-6 | `src/wallfacer/cli/render.py`、`src/wallfacer/web/` | 报告首屏在原始发现之前展示五个决策视图，其中包含 Top Choke Points 及其各自切断的高危路径占比；Choke Point 已由默认流水线计算并渲染在链之上，因此这是用 golden 测试固化 CLI 与 Web 契约，而不是新的渲染工作 | 已实现（`service/decision_report.py` `build_decision_report()` 输出五个视图；CLI JSON `decision_report` 与 Markdown/文本 Decision Summary 置于链列表之前；Web `get_status`/`deduce` 载荷与仪表盘 Decision Summary 卡片优先渲染；`tests/test_n2_decision_report.py`）；20/20 评测不变 |
 | **N2-4** | ✅ Done | P1 | 层优先 Web 上下文矩阵 | PRD §3、§5；ARCH §8 | N1-6 | `src/wallfacer/web/` | 工作台在一屏内展示按层覆盖度、信号来源、控制姿态与缺口 | 已实现（`service/layer_context.py` 的 `build_layer_context_matrix()` 输出 `wallfacer.layer_context.v1`：按层的 `sources`/`signal_count`/`cap`/`asset_count`/`control_posture`/`gaps` 以及 `unconsumed_signals`；Web 新增 `GET /api/workspaces/<pid>/context-matrix` 与仪表盘 Context Matrix 卡片并置于首位；`tests/test_n2_layer_context.py`）；20/20 eval 不变 |
-| **N2-6** | 📋 Planned | P1 | 打包、快速开始与文档镜像更新 | PRD §5；ARCH §8 | N2-1..N2-5 | `pyproject.toml`、`README.md`、`docs/*`、`docs/zh/*` | 干净 wheel 安装后按快速开始即可使用，无需额外依赖；镜像保持一致 |
+| **N2-6** | ✅ Done | P1 | 打包、快速开始与文档镜像更新 | PRD §5；ARCH §8 | N2-1..N2-5 | `pyproject.toml`、`README.md`、`docs/*`、`docs/zh/*` | 干净 wheel 安装后按快速开始即可使用，无需额外依赖；镜像保持一致 | 已实现（`tests/test_n2_packaging_quickstart.py` 固定零运行时依赖、`py.typed`、`SKILL.md`/剧本/靶场资产 package-data、版本与 pyproject 一致性，以及 README 快速开始命令对真实 CLI 解析器；`scripts/verify_blank_client_wheel.py` 现在也会在干净 wheel 中执行 `wallfacer onboard` 与 `wallfacer gate`；README 与 `docs/zh/README.md` 快速开始新增 PR 门禁步骤，ARCH §10 记录打包契约）；镜像保持一致，`make docs-guard` 通过 |
 
 ---
 

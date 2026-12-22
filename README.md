@@ -86,7 +86,10 @@ PYTHONPATH=src python3 -m wallfacer.cli run \
 # 3. (Zero-Docker onboarding) one command from a repo or IaC/K8s/Trivy directory
 PYTHONPATH=src python3 -m wallfacer.cli onboard examples/k8s-iam-ci-lab
 
-# 4. Launch the local read-only Web workbench (binds 127.0.0.1 only)
+# 4. Diff-aware PR gate: only newly introduced reachable risks fail (baseline-suppressed)
+PYTHONPATH=src python3 -m wallfacer.cli gate --workspace examples/orders-benchmark --format json
+
+# 5. Launch the local read-only Web workbench (binds 127.0.0.1 only)
 PYTHONPATH=src python3 -m wallfacer.cli serve --workspace examples/orders-benchmark
 ```
 

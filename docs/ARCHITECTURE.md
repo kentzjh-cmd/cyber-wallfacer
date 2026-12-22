@@ -429,6 +429,7 @@ The design is a **control-posture-weighted asset-reachability model with evidenc
 - **Documentation guard**: English canonical set has no CJK; Chinese mirrors exist and are populated; all relative links resolve.
 - **Deterministic evaluation**: `wallfacer-core-eval-v1` 20/20 with Recall 1.0, FPR 0.0, zero LLM calls, fixed baseline diff gate; additional suites cover APT applicability, Crown-Jewel reverse deduction, Choke-Point convergence, twin sandbox, M13 orchestration, M16 evidence grading.
 - **CI**: lint/typecheck, Python 3.10–3.12 matrix, live Neo4j integration, blank-client wheel MCP E2E; security workflow covers CodeQL, Ruff security rules, and Gitleaks.
+- **Packaging and quickstart (N2-6)**: `pyproject.toml` keeps `dependencies = []` (zero third-party runtime deps), ships `py.typed`, the packaged `SKILL.md` plus playbook payloads under `wallfacer.playbooks`, and the lab compose/template assets under `wallfacer.lab`; `scripts/verify_blank_client_wheel.py` verifies a clean wheel install (`wallfacer skill install`, the stdio MCP 5-step loop, `wallfacer onboard`, and `wallfacer gate`) with no extra dependencies; `tests/test_n2_packaging_quickstart.py` pins the wheel contents and the README quickstart commands against the real CLI parser.
 - **End-to-end labs**: SearXNG, memos cloud pilot, Java RuoYi, Gogs unmodified upstream regression harness.
 - **No-regression rule**: every change keeps `wallfacer-core-eval-v1` at 20/20 with zero metric delta and never weakens `enforce_verdict_evidence`.
 
