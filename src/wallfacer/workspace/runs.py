@@ -718,6 +718,10 @@ def _build_run_record(
             record["choke_points"] = list((summary_doc or {}).get("choke_points") or [])
         if "aligned_edges_count" in (summary_doc or {}):
             record["aligned_edges_count"] = int((summary_doc or {}).get("aligned_edges_count") or 0)
+        if isinstance((summary_doc or {}).get("observations_by_grade"), dict):
+            record["observations_by_grade"] = dict((summary_doc or {}).get("observations_by_grade") or {})
+        if "white_box_anchoring_rate" in (summary_doc or {}):
+            record["white_box_anchoring_rate"] = (summary_doc or {}).get("white_box_anchoring_rate")
         record["result"] = (
             {
                 "workspace": record["workspace"],
