@@ -42,7 +42,12 @@ from wallfacer.models import (
 )
 from wallfacer.observability import configure_logging_from_env, get_logger, log_context
 from wallfacer.sandbox import VerificationSandbox, build_workspace_sandbox
-from wallfacer.service import WorkspacePipelineService, build_decision_report
+from wallfacer.service import (
+    WorkspacePipelineService,
+    analyze_workspace_gaps,
+    build_decision_report,
+    build_layer_context_matrix,
+)
 from wallfacer.web import WebServerConfig
 from wallfacer.web.dashboard import DASHBOARD_HTML
 from wallfacer.web.insights import (
@@ -1048,6 +1053,23 @@ class WorkbenchState:
         )
         return _REDACTOR.redact_mapping(payload)
 
+    def get_context_matrix(self, project_id: str) -> dict[str, Any]:
+        """Return the N2-4 layer-first context matrix (coverage, sources, posture, gaps)."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+            nodes = self.store.list_nodes(project_id=project_id)
+            chains = self.store.list_chains(project_id=project_id)
+        try:
+            gaps_report = analyze_workspace_gaps(
+                self.manager, self.store, ws, chains=chains
+            )
+            gaps = gaps_report.get("gaps", [])
+        except Exception:  # pragma: no cover - defensive: gaps must not break the view
+            gaps = []
+        return _REDACTOR.redact_mapping(
+            build_layer_context_matrix(ws, self.store, nodes=nodes, chains=chains, gaps=gaps)
+        )
+
     def get_choke_points(
         self,
         project_id: str,
@@ -1306,6 +1328,19 @@ def create_workbench_server(
                             parts[2], run_id=run_vals[0] if run_vals else None
                         ),
                     )
+                except KeyError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+            if (
+                len(parts) == 4
+                and parts[0] == "api"
+                and parts[1] == "workspaces"
+                and parts[3] == "context-matrix"
+            ):
+                try:
+                    self._send_json(200, state.get_context_matrix(parts[2]))
                 except KeyError as exc:
                     self._send_json(404, {"error": str(exc)})
                 except ValueError as exc:

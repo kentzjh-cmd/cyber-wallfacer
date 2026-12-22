@@ -15,6 +15,10 @@ from wallfacer.service.diff_gate import (
     evaluate_pr_gate,
 )
 from wallfacer.service.gaps import GAPS_SCHEMA_VERSION, GapItem, analyze_workspace_gaps
+from wallfacer.service.layer_context import (
+    LAYER_CONTEXT_SCHEMA_VERSION,
+    build_layer_context_matrix,
+)
 from wallfacer.service.onboarding import (
     ONBOARDING_SCHEMA_VERSION,
     READINESS_SCHEMA_VERSION,
@@ -32,6 +36,8 @@ from wallfacer.service.pipeline import (
 __all__ = [
     "BASELINE_SCHEMA_VERSION",
     "DECISION_REPORT_SCHEMA_VERSION",
+    "LAYER_CONTEXT_SCHEMA_VERSION",
+    "build_layer_context_matrix",
     "build_decision_report",
     "GAPS_SCHEMA_VERSION",
     "GATE_SCHEMA_VERSION",
