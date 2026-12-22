@@ -5,13 +5,14 @@
   },
   "ReportID": "01a29c5d-2273-7e64-9695-e950c2f01cc5",
   "CreatedAt": "2026-12-22T14:07:59.091946193+08:00",
-  "ArtifactName": "/tmp/tmp.0qzvKkVpzk",
+  "ArtifactName": "wallfacer-gogs-target:0.14.4",
   "ArtifactType": "filesystem",
   "Metadata": {
     "OS": {
       "Family": "ubuntu",
       "Name": "24.04"
-    }
+    },
+    "RawArtifactName": "/tmp/tmp.0qzvKkVpzk"
   },
   "Results": [
     {

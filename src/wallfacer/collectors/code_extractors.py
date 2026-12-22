@@ -34,9 +34,15 @@ _AUTH_TOKEN_RE = re.compile(
     r"(?:^|[^a-z])"
     r"(?:auth|authn|authz|jwt|oauth|oidc|bearer|token|session|rbac|acl|"
     r"role|roles|perm|permission|permissions|login|logged|admin|"
+    r"signin|sign\s+in|repo\s+(?:writer|owner|admin)|"
     r"requireauth|requirelogin|requirerole|verifytoken|checkauth|"
     r"preauthorize|secured|rolesallowed|authenticated)"
     r"(?:$|[^a-z])",
+    re.IGNORECASE,
+)
+# Non-enforcing middleware names that mention auth/session words without requiring sign-in.
+_NON_AUTH_MIDDLEWARE_RE = re.compile(
+    r"(?:^|[^a-z])(?:ign\s+sign\s+in|ignore\s+sign\s+in|sign\s+out|sessioner)(?:$|[^a-z])",
     re.IGNORECASE,
 )
 _CAMEL_SPLIT_RE = re.compile(r"([a-z0-9])([A-Z])")
@@ -101,6 +107,8 @@ def is_auth_middleware_name(name: str) -> bool:
     spaced = _ACRONYM_SPLIT_RE.sub(r"\1 \2", cleaned)
     spaced = _CAMEL_SPLIT_RE.sub(r"\1 \2", spaced)
     spaced = re.sub(r"[._:/()\-]+", " ", spaced)
+    if _NON_AUTH_MIDDLEWARE_RE.search(spaced):
+        return False
     return bool(_AUTH_TOKEN_RE.search(spaced))
 
 

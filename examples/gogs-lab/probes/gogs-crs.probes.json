@@ -106,6 +106,46 @@
         ]
       },
       "description": "The landing route of the release with an attacker controlled query parameter. The probe measures what the perimeter does with the payload: the WAF entry answers 403 while the direct target answers 200, and the sink predicate holds only when the parameter is reflected unchanged. The benign control proves that the route answers normally."
+    },
+    {
+      "probe_id": "gogs-repo-view-query",
+      "vuln_type": "XSS",
+      "entry_point": "/:username/:reponame",
+      "method": "GET",
+      "path_params": {
+        "username": "labadmin",
+        "reponame": "demo"
+      },
+      "params": {
+        "q": "<script>alert(1)</script>"
+      },
+      "blocked_status": [
+        403
+      ],
+      "block_markers": [
+        "403 Forbidden"
+      ],
+      "event_id_pattern": "event_id:\\s*([a-f0-9]{8,})",
+      "sink": {
+        "type": "body_regex",
+        "value": "<script>alert\\(1\\)</script>"
+      },
+      "control": {
+        "method": "GET",
+        "entry_point": "/:username/:reponame",
+        "path_params": {
+          "username": "labadmin",
+          "reponame": "demo"
+        },
+        "params": {
+          "q": "wallfacer-control"
+        },
+        "expected_status": [
+          200,
+          404
+        ]
+      },
+      "description": "The repository view route (/:username/:reponame) after D1/D2 group-prefix restoration. The WAF entry blocks the script payload with 403 while the benign control reaches the application without triggering CRS."
     }
   ]
 }

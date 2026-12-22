@@ -1,6 +1,6 @@
 # 下一步迭代规划（Sprint 路线图 — 战略重构版）
 
-> 当前基线：`main` @ `d5759d9`（**v0.8.0** + 发布后加固：PR `#95`–`#102` 交付的 M14-1..M14-4 与 Java Lab 工作，叠加 PR `#104` 与 `#107` 的全仓收敛加固）。**M1–M14 里程碑已全部交付并发布**（M1–M3-B 与 M4–M6 在 `v0.3.0`–`v0.4.0`，M7–M8 在 `v0.5.0`，M9–M13 在 `v0.7.0`，M14 在 `v0.8.0`：M14-1 正交 `HOST`/`CLOUD` P2 适用性门控、基于 `CAN_ASSUME_ROLE` 的 Identity Pivot 切换与局部 Gate/Edge 级 `requires_all` AND 前置条件；M14-2 K8s RBAC/NetworkPolicy、AWS IAM 与 CI Runner 离线快照采集器 + `examples/k8s-iam-ci-lab/`；M14-3 MCP 暴露 Assume Breach、Choke Point、增量恢复与覆盖率；M14-4 轻量 SVG/Mermaid 工作台视图）。M3-B 的 L2 `compose-lite` 项仍为**冻结**状态；Phase 0 继续沿用 Semgrep OSS 开源规则集，并保留 CI Py 3.12 ratchet。当前主线转向 [docs/TASKS.md](TASKS.md) 中跟踪的 **M10 之后防御侧演进路线图（M11–M14，以及 M14 之后候选方向 `M15`）**；沙箱方向另见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)，本文 §4.2 已被其收敛替代。
+> 当前基线：`main` @ `779a22f`（**v0.8.1** + Gogs 靶场 D1–D4 缺陷修复：PR `#95`–`#102` 交付的 M14-1..M14-4 与 Java Lab、PR `#104` 与 `#107` 的全仓收敛加固、PR `#109` 与 `#111` 的 M15 有状态沙箱验证、PR `#112` 的 M16-A 运行时观测分级与代码锚定、PR `#113` 的真实上游 Gogs v0.14.4 靶场，以及 PR `#114` 的空白客户端 wheel 打包 / `wallfacer skill` CLI / 本地良性对照验证）。**M1–M15 与 M16-A 里程碑已全部交付并发布**（M1–M3-B 与 M4–M6 在 `v0.3.0`–`v0.4.0`，M7–M8 在 `v0.5.0`，M9–M13 在 `v0.7.0`，M14 在 `v0.8.0`，M15 与 M16-A 在 `v0.8.1`）。M3-B 的 L2 `compose-lite` 项仍为**冻结**状态；Phase 0 继续沿用 Semgrep OSS 开源规则集，并保留 CI Py 3.12 ratchet。实时任务状态见 [docs/TASKS.md](TASKS.md)；沙箱方向另见 [docs/SANDBOX_PLAN.md](SANDBOX_PLAN.md)，本文 §4.2 已被其收敛替代。
 > 上游依据：[docs/RETROSPECTIVE.md](RETROSPECTIVE.md)（阶段复盘）及靶场成本 / Neo4j ROI / 量化评测 / 上下文对齐四项战略评估
 > 真源分工：本文档为路线图与架构取舍真源；日常实时进度与任务状态看板见 [docs/TASKS.md](TASKS.md)（对齐 GitHub Issue `#8`–`#11`）。
 
@@ -283,7 +283,7 @@ sandbox-net (internal)
 
 ---
 
-## 10. 当前可执行队列（v0.8.0 之后）
+## 10. 当前可执行队列（v0.8.1 之后）
 
 1. **`S3-1` + `S3-2`（`✅ Done`）**：已修复 `collaborate()` 配置根断层并落地纯 stdlib 确定性 `VerificationContextCompiler`（PR `#28`）；
 2. **`S3-3` + `S3-4`（`✅ Done`）**：已在 `ThreatStrategistAgent` 注入脱敏后的 `VerificationContext`，并在 `dispatch_verification_task` 落地确定性 Pre-flight 约束校验与 `preflight_rejections` 遥测；
@@ -296,6 +296,7 @@ sandbox-net (internal)
 9. **M9（`✅ Done`，`v0.6.0`）**：真实公网蓝队试点（`usememos/memos v0.18.2` + 公网 HTTPS OWASP CRS + 远端 Wazuh + 声明式登录态闭环）已归档于 [docs/MEMOS_CLOUD_PILOT_REPORT.md](MEMOS_CLOUD_PILOT_REPORT.md)（PR `#63`–`#66`）；
 10. **M10（`✅ Done`，已随 `v0.7.0` 发布）**：MCP 引导式接入、IDOR/BOLA 与鉴权绕过审计、CVE 可达性与 CVE 动态运行时验证已合入（PR `#68`–`#71`）；
 11. **M11（`✅ Done`，已随 `v0.7.0` 发布）**：确定性 APT 逆推核心（`PrimitiveType` 控制面适用性矩阵、正交 `detection_coverage`、`deduce_from_crown_jewels()` / `Assume Breach`）、跨链贪心 Choke Point 收敛，以及 0-Token 回归用例（`benchmarks/eval/apt_m11_cases.json`）；
-12. **M12–M13（`✅ Done`，已随 `v0.7.0` 发布）与 M14（`✅ Done`，已随 `v0.8.0` 发布）**：双图 `ExplorationGraph`（`exploration.jsonl`）+ `TerminationReason` + `HttpReceipt` 逐字校验 + `ModelPool` 分级路由/冷却（`M12`）、带租约的 `AuditIntent` 闭环 + Trivy/Semgrep Worker（nonce 隔离、不引入红队二进制工具）+ 内部剧本与 `test_skill_contract.py` + 有界 `select_many` 探针 + Coverage Delta 刹车（`M13`），以及正交 P2 适用性（`HOST`/`CLOUD`）+ Identity Pivot / 局部 AND 条件（`M14-1`）+ K8s RBAC/NetworkPolicy/AWS IAM/CI Runner 快照采集器与夹具（`M14-2`）+ MCP 暴露 Assume Breach / Choke Point / 增量恢复（`M14-3`）+ 轻量 SVG/Mermaid 工作台面板（`M14-4`），并按 [docs/TECHDEBT.md](TECHDEBT.md) 规则对触碰到的复杂度热点按需拆分。M14 之后候选方向（`M15`）：基于有状态多步沙箱探针的应用层多漏洞级联，以及受证据门控的代码侧业务逻辑漏洞动态发现。
+12. **M12–M13（`✅ Done`，已随 `v0.7.0` 发布）与 M14（`✅ Done`，已随 `v0.8.0` 发布）**：双图 `ExplorationGraph`（`exploration.jsonl`）+ `TerminationReason` + `HttpReceipt` 逐字校验 + `ModelPool` 分级路由/冷却（`M12`）、带租约的 `AuditIntent` 闭环 + Trivy/Semgrep Worker（nonce 隔离、不引入红队二进制工具）+ 内部剧本与 `test_skill_contract.py` + 有界 `select_many` 探针 + Coverage Delta 刹车（`M13`），以及正交 P2 适用性（`HOST`/`CLOUD`）+ Identity Pivot / 局部 AND 条件（`M14-1`）+ K8s RBAC/NetworkPolicy/AWS IAM/CI Runner 快照采集器与夹具（`M14-2`）+ MCP 暴露 Assume Breach / Choke Point / 增量恢复（`M14-3`）+ 轻量 SVG/Mermaid 工作台面板（`M14-4`），并按 [docs/TECHDEBT.md](TECHDEBT.md) 规则对触碰到的复杂度热点按需拆分；
+13. **M15 + M16-A 与 Gogs 靶场（`✅ Done`，已随 `v0.8.1` 发布 + D1–D4 修复）**：Agent 原生交互式有状态沙箱验证与闭环（`M15`，PR `#109`/`#111`）、运行时观测证据分级与机器校验代码锚定（`M16-A`，PR `#112`）、空白客户端 wheel 打包 + `wallfacer skill` CLI + 本地良性对照验证（PR `#114`），以及真实上游 Gogs `v0.14.4` 五层靶场（PR `#113`）与四项暴露平台缺陷（D1–D4）修复。
 
 > 完整实时状态与逐项依赖追踪请随时查看 [docs/TASKS.md](TASKS.md)。

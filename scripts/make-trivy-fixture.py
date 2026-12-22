@@ -112,9 +112,16 @@ def _project_result(raw: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def project(raw: dict[str, Any]) -> dict[str, Any]:
+def project(raw: dict[str, Any], *, artifact_name: str | None = None) -> dict[str, Any]:
     """Project a raw Trivy report onto the committed fixture shape."""
     out: dict[str, Any] = {key: raw[key] for key in TOP_FIELDS if key in raw}
+    if artifact_name:
+        raw_name = str(out.get("ArtifactName") or "")
+        out["ArtifactName"] = artifact_name
+        if raw_name and raw_name != artifact_name:
+            metadata = dict(out.get("Metadata") or {}) if isinstance(out.get("Metadata"), dict) else {}
+            metadata["RawArtifactName"] = raw_name
+            out["Metadata"] = metadata
     out["Results"] = [_project_result(r) for r in (raw.get("Results") or [])]
     return out
 
@@ -123,10 +130,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="raw (merged) Trivy JSON report")
     parser.add_argument("target", type=Path, help="fixture path to write")
+    parser.add_argument(
+        "--artifact-name",
+        default=None,
+        help="stable workload/image identity to stamp onto ArtifactName (replaces ephemeral /tmp export paths)",
+    )
     args = parser.parse_args(argv)
 
     raw = json.loads(args.source.read_text(encoding="utf-8"))
-    fixture = project(raw)
+    fixture = project(raw, artifact_name=args.artifact_name)
     args.target.parent.mkdir(parents=True, exist_ok=True)
     args.target.write_text(
         json.dumps(fixture, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"

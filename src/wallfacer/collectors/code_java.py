@@ -901,7 +901,12 @@ class JavaSpringEndpointExtractor:
         for rec in records:
             route = rec.route
             http_method = route.method.lower()
-            endpoint_id = f"ep:{http_method}:{route.path}"
+            base_endpoint_id = f"ep:{http_method}:{route.path}"
+            endpoint_id = (
+                f"{base_endpoint_id}@{route.file}:{route.line}"
+                if base_endpoint_id in nodes_by_id
+                else base_endpoint_id
+            )
 
             handler_sinks = _sinks_in_range(route.file, rec.start_line, rec.end_line, sinks)
             seen_sink_ids = {s[0].node_id for s in handler_sinks}

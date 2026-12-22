@@ -227,10 +227,10 @@ if [[ "$(field "$OUT/defects.txt" HAS_BARE_MARKDOWN)" == "1" ]]; then
 else
   pass "the extracted endpoint of the markdown API keeps its group prefix"
 fi
-if [[ "$(field "$OUT/defects.txt" COLLIDING_PATHS)" != "0" ]]; then
+if [[ "$(field "$OUT/defects.txt" GRAPH_ENDPOINTS)" -lt "$(field "$OUT/defects.txt" ROUTE_RECORDS)" ]]; then
   known "the endpoint id has no group namespace ($(field "$OUT/defects.txt" ROUTE_RECORDS) route records collapse into $(field "$OUT/defects.txt" GRAPH_ENDPOINTS) endpoint nodes)"
 else
-  pass "every route record has its own endpoint node"
+  pass "every route record has its own endpoint node ($(field "$OUT/defects.txt" ROUTE_RECORDS) route records -> $(field "$OUT/defects.txt" GRAPH_ENDPOINTS) endpoint nodes)"
 fi
 if [[ "$(field "$OUT/defects.txt" BASELINE_ARTIFACT)" == /tmp/* ]]; then
   known "the Trivy baseline keeps the temporary export directory as the artifact identity"

@@ -152,6 +152,18 @@ Gogs 用写在 handler 内的守卫（`reqSignIn`、`reqAdmin`）保护路由，
 **修复位置。** `src/wallfacer/collectors/code_go.py`：Go 提取器的守卫调用识别
 需要覆盖写在 handler 内的守卫写法。
 
+### 修复后复测汇总（D1–D4）
+
+以上四项缺陷均已修复，并在运行中的 Gogs 靶场上完成复测
+（`examples/gogs-lab/scripts/run-zero-probe-regression.sh`）：
+
+| 缺陷 | 状态 | 修复后实测 |
+| --- | --- | --- |
+| **D1** | 已修复 | 提取出完整带 `/api/v1` 前缀的 `ep:post:/api/v1/markdown`（不再出现裸 `ep:post:/markdown`）；跨包委托（`apiv1.RegisterRoutes` 与 `lfs.RegisterRoutes`）按包限定解析 |
+| **D2** | 已修复 | 全部 **210** 条 Go 路由记录产出 **210** 个独立端点节点（图中共 **217** 个端点节点；0 次静默覆盖） |
+| **D3** | 已修复 | `ArtifactName` 固定为 `wallfacer-gogs-target:0.14.4`（不再产生 `ctr:/tmp/...` 节点）；`BaselineCollector` 亦会将临时 `/tmp/...` 路径替换为已声明的工作负载选项 |
+| **D4** | 已修复 | `AUTH_MIDDLEWARE` 节点由 **2** 个增至 **6** 个（`reqSignIn`、`reqAdmin`、`reqToken`、`reqRepoAdmin`、`reqRepoWriter`、`reqRepoOwner`），`GUARDED_BY_AUTH` 边由 **7** 条增至 **187** 条（Go 175 条 + 其余 12 条） |
+
 ---
 
 ## 5. 本靶场 **不能** 证明的事

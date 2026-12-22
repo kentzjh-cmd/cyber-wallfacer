@@ -1,7 +1,7 @@
 # 执行任务看板（Live Task Board）
 
-> 当前基线：`main` @ `d5759d9`（`v0.8.0` + 发布后加固：PR [#95](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/95)、[#96](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/96)、[#98](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/98)、[#99](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/99) 中的 M14-1..M14-4、PR [#97](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/97) 与 PR [#100](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/100) 中的 Java Lab 与后续修复、PR [#101](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/101)–[#102](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/102) 中的 M14 评审加固，以及 PR [#104](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/104) 与 PR [#107](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/107) 中的发布后全仓收敛加固；Issue [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10)、Issue [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) 与 Issue [#84](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/84) 均已关闭）  
-> 当前聚焦：**M14 高级 APT 平面、MCP 暴露与轻量可视化**（`v0.8.0`，§4.11）已**全部完成（`4/4`）**；后 M14 候选方向 `M15` 暂未排期；M3-B 剩余 L2 `compose-lite` 项保持**冻结**；Phase 0 `P0-7`/`P0-9` 坚持 Semgrep OSS 开源规则集（保留 CI Py 3.12 棘轮防退化）。  
+> 当前基线：`main` @ `779a22f`（`v0.8.1` + Gogs 靶场 D1–D4 缺陷修复：PR [#95](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/95)–[#102](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/102) 中的 M14-1..M14-4 与 Java Lab、PR [#104](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/104) 与 [#107](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/107) 中的全仓收敛加固、PR [#109](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/109) 与 [#111](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/111) 中的 M15 有状态沙箱验证、PR [#112](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/112) 中的 M16-A 运行时观测分级与代码锚定、PR [#113](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/113) 中的真实上游 Gogs v0.14.4 靶场，以及 PR [#114](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/114) 中的空白客户端 wheel 打包 / `wallfacer skill` CLI / 本地良性对照验证；Issue [#10](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/10)、Issue [#11](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/11) 与 Issue [#84](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/84) 均已关闭）  
+> 当前聚焦：**M1–M15 与 M16-A** 已**全部完成**（`v0.8.1`），Gogs 靶场暴露的 **D1–D4** 平台缺陷已修复；M3-B 剩余 L2 `compose-lite` 项保持**冻结**；Phase 0 `P0-7`/`P0-9` 坚持 Semgrep OSS 开源规则集（保留 CI Py 3.12 棘轮防退化）。  
 > 真源分工：[docs/ITERATION_PLAN.md](./ITERATION_PLAN.md) 承载战略原则、架构诊断与长期路线；本文档承载**日常可核对的实时任务进度、依赖与验收状态**；沙箱方向的**专项计划与真实实验对接约束**见 [docs/SANDBOX_PLAN.md](./SANDBOX_PLAN.md)（§5 任务拆分 / §11 实弹对接）。
 
 状态图例：`✅ Done`（已合入 `main`） · `🔜 Next`（下一优先） · `🔜 In Progress`（部分交付，仍在推进） · `📋 Planned`（已排期） · `❄️ Frozen / Dropped`（明确冻结/放弃）
@@ -29,6 +29,8 @@
 | **M12 双图探索谱系、可复核证据收据与 ModelPool 路由** | Sprint 12 | `v0.6.5` | — | `7 / 7` (`100%`) | `✅ Done` | 纯 stdlib `ExplorationGraph`（追加写 `exploration.jsonl` + `TRACE_REF` + `audit_anchors`，Neo4j 保持冻结）、指纹失效 `--resume-run`、线索回流与 `agent_engine.py` 预算透传、`TerminationReason`、`HttpReceipt` + 逐字引用校验（保留 `raw_ref`），以及 `ModelPool` 路由（优先级列表、429/500/超时自动冷却切换、Planner/Worker 分级路由）。详见 §4.9 |
 | **M13 意图驱动闭环、只读防御 Worker、技能契约与刹车** | Sprint 13 | `v0.7.0` | [#84](https://github.com/kentzjh-cmd/cyber-wallfacer/issues/84) | `7 / 7` (`100%`) | `✅ Done` | `AuditIntent` / `WorkerReceipt` + 意图租约与 0-intent 完成语义、首批 Trivy/Semgrep 只读 Worker（argv 白名单 + nonce 隔离，排除红队二进制工具）、内部 `playbooks/` + `test_skill_contract.py`、有界 `select_many` 非破坏性探针，以及 Coverage Delta 停滞刹车。详见 §4.10 |
 | **M14 高级 APT 平面、MCP 暴露与轻量可视化** | Sprint 14 | `v0.8.0` | — | `4 / 4` (`100%`) | `✅ Done` | M14-1（PR [#95](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/95)）、M14-2（PR [#96](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/96)）、M14-3（PR [#98](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/98)）与 M14-4（PR [#99](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/99)）已全部交付（正交 `HOST`/`CLOUD` P2 适用性 + Identity Pivot + 局部 `requires_all` AND 前置条件、K8s RBAC/NetworkPolicy/AWS IAM/CI Runner 离线快照采集器与 `examples/k8s-iam-ci-lab/`、MCP 暴露 Assume Breach / Choke Point / 增量恢复，以及 `web/` 轻量 SVG/Mermaid 覆盖率与谱系面板）。详见 §4.11 |
+| **M15 Agent 原生交互式有状态沙箱验证与闭环** | Sprint 15 | `v0.8.1` | — | `2 / 2` (`100%`) | `✅ Done` | 由 PR [#109](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/109) 交付并经 PR [#111](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/111) 加固：交互式多步有状态沙箱会话、Cookie/Token/变量传递、发现持久化与证据门控的有状态闭环 |
+| **M16-A 运行时观测分级、空白客户端 Wheel 与 Gogs 靶场** | Sprint 16 | `v0.8.1` | — | `4 / 4` (`100%`) | `✅ Done` | 由 PR [#112](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/112)（`NodeType.RUNTIME_OBSERVATION`、`EvidenceGrade`、机器校验 `verify_code_anchor()`、MCP 锚定/证伪工具）、PR [#113](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/113)（真实上游 Gogs `v0.14.4` 五层靶场）、PR [#114](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/114)（打包 `SKILL.md`、`wallfacer skill` CLI、本地良性对照验证、空白客户端 wheel CI 任务）与 Gogs 靶场 D1–D4 缺陷修复（§4.14）构成 |
 
 ---
 
@@ -320,7 +322,7 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 
 **M14 入场条件**：M14-1（正交 P2 适用性 + Identity Pivot + 局部 `requires_all`）可立即启动，因为它只依赖已交付的 M11-1/M11-3；M14-2（快照夹具）与 M14-3（MCP 暴露）基于已交付的 M13 意图/收据契约构建，通过 MCP 线路暴露同一批链路与门控对象，不引入第二套分叉的编排形态。
 
-**M14 之后的候选演进方向（`M15`，暂未排期）**：在 M14 正交分支模型的基础上，后续可引入：(a) **应用层多漏洞级联**（建模漏洞间的状态/能力传递，如信息泄露/IDOR → 凭据 → 特权操作），由**有状态多步沙箱探针（`ProbeStep[]`）**支撑验证；(b) 隔离沙箱内**受证据门控的代码侧业务逻辑漏洞动态发现**闭环。
+**M14 之后演进（`M15` 与 `M16-A`，已随 `v0.8.1` 交付）**：PR [#109](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/109) / [#111](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/111) 已交付 Agent 原生交互式有状态沙箱验证与闭环（`M15`），PR [#112](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/112) 已交付运行时观测证据分级与机器校验代码锚定（`M16-A`）。
 
 ---
 
@@ -349,6 +351,17 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/deduction/collaboration.py
 | **JAVA-6** | `✅ Done` | P0 | 应用层漏洞的修复建议排序 | JAVA-3 | `src/wallfacer/closure/planner.py` | 已交付：对 `IDOR` / `AUTH_BYPASS`，`code_patch` 恒优先于网络层动作（`sg_tighten`）并指名控制器/处理器与 `@PreAuthorize` 权限检查（回归测试见 `tests/test_idor_auth_verification.py`） |
 | **JAVA-7** | `✅ Done` | P0 | 为破坏性汇补一条只读探针 | JAVA-3 | `examples/java-lab/probes/java-lab.probes.json` | 已交付：为 `/test/user/{userId}` 补充非破坏性只读 `GET` 探针（`ruoyi-test-user-idor` 与 `ruoyi-test-user-auth-bypass-readonly`）及双角色差异比对，使 `TestController` 越权/未授权链无需改动目标即可验证 |
 | **JAVA-8** | `✅ Done` | P1 | Java 抽取器的多跳与注解感知 | JAVA-2 | `src/wallfacer/collectors/code_java.py` | 已交付：有界多跳 BFS 调用链解析（`Controller -> IService/ServiceImpl -> Helper/StaticUtil`）并在 `CODE_ENDPOINT` 节点保留完整 `permission_annotations`（`@PreAuthorize`/`@Secured`/`@RolesAllowed`，回归测试见 `tests/test_code_java.py`） |
+
+### 4.14 真实上游 Gogs 靶场（`v0.14.4`）与平台缺陷修复（D1–D4）
+
+> 目标：在未改动任何上游代码的前提下端到端验证 `Gogs v0.14.4` 五层闭环（PR [#113](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/113)），并修复 [docs/GOGS_LAB_REPORT.md](./GOGS_LAB_REPORT.md) 暴露的四项通用平台缺陷。
+
+| ID | 状态 | 优先级 | 任务 | 目标文件 | 验收标准 / 交付记录 |
+| --- | --- | --- | --- | --- | --- |
+| **GOGS-D1** | `✅ Done` | P0 | Macaron 块级 `m.Group("/prefix", func() { ... }, mw...)` 与按包限定的跨文件委托绑定 | `src/wallfacer/collectors/code_go.py`, `tests/test_code_go.py` | 提取出完整带 `/api/v1` 前缀的 `ep:post:/api/v1/markdown`（不再产生裸 `ep:post:/markdown`）；`apiv1.RegisterRoutes(m)` 与 `lfs.RegisterRoutes(m.Router)` 不再跨包互相覆盖 |
+| **GOGS-D2** | `✅ Done` | P0 | 多语言提取器冲突安全的端点 ID 消歧 | `src/wallfacer/collectors/{code_go,code_ts,code_java}.py`, `tests/test_code_go.py` | 共享同一 `(method, path)` 的不同路由注册按 `@{file}:{line}` 消歧（与 `code.py` 一致），不再静默覆盖先前节点；Gogs 全部 210 条路由记录产出 210 个独立端点节点 |
+| **GOGS-D3** | `✅ Done` | P0 | Trivy 文件系统基线的稳定工作负载/镜像身份 | `src/wallfacer/collectors/baseline.py`, `scripts/make-trivy-fixture.py`, `examples/gogs-lab/scripts/make-baseline.sh`, `examples/gogs-lab/sources/baseline/trivy_target.json`, `tests/test_collectors.py` | `--artifact-name` 将工作负载身份写入投影夹具（`wallfacer-gogs-target:0.14.4`），`BaselineCollector` 将临时 `/tmp/...` `ArtifactName` 替换为已声明的工作负载选项并保留 `raw_artifact_name` |
+| **GOGS-D4** | `✅ Done` | P0 | 登录/仓库角色中间件与 Go 处理器内早退鉴权守卫识别 | `src/wallfacer/collectors/{code_extractors,code_go}.py`, `tests/test_code_go.py` | 识别 `reqSignIn`、`reqRepoWriter`、`reqRepoOwner`、`reqAdmin`、`reqToken` 以及处理器内取反早退守卫（`if !c.IsLogged`、`if !c.User.IsAdmin` 等），同时排除非强制辅助项（`ignSignIn`、`reqSignOut`、`session.Sessioner`）；Gogs `GUARDED_BY_AUTH` 边由 7 条增至 175 条 |
 
 ---
 ## 5. 已完成归档（Sprint 1 / M1 — Issue `#8`）

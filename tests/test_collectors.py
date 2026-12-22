@@ -149,6 +149,51 @@ class CollectorTests(unittest.TestCase):
             self.assertTrue(any(n.node_type == NodeType.BASELINE_CONTROL for n in nodes))
             self.assertEqual(len(edges), 2)
 
+    def test_baseline_collector_replaces_temp_trivy_artifact_with_workload_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            trivy = Path(tmp) / "trivy.json"
+            trivy.write_text(
+                json.dumps(
+                    {
+                        "ArtifactName": "/tmp/tmp.0qzvKkVpzk",
+                        "ArtifactType": "filesystem",
+                        "Results": [
+                            {
+                                "Target": "ubuntu 24.04",
+                                "Vulnerabilities": [
+                                    {"VulnerabilityID": "CVE-2025-1234", "PkgName": "openssl", "Severity": "HIGH"}
+                                ],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg = DataSourceConfig(
+                "base",
+                ControlLayer.HOST,
+                "trivy",
+                location=str(trivy),
+                options={"service": "gogs", "host": "wallfacer-gogs.lab.local"},
+            )
+            nodes, _ = BaselineCollector().collect(cfg, project_id="p1")
+            ctrs = [n for n in nodes if n.node_type == NodeType.CONTAINER]
+            self.assertEqual(len(ctrs), 1)
+            self.assertEqual(ctrs[0].node_id, "ctr:gogs")
+            self.assertEqual(ctrs[0].attributes["image"], "gogs")
+            self.assertEqual(ctrs[0].attributes["raw_artifact_name"], "/tmp/tmp.0qzvKkVpzk")
+
+            cfg_explicit = DataSourceConfig(
+                "base",
+                ControlLayer.HOST,
+                "trivy",
+                location=str(trivy),
+                options={"artifact_name": "wallfacer-gogs-target:0.14.4"},
+            )
+            nodes2, _ = BaselineCollector().collect(cfg_explicit, project_id="p1")
+            ctrs2 = [n for n in nodes2 if n.node_type == NodeType.CONTAINER]
+            self.assertEqual(ctrs2[0].node_id, "ctr:wallfacer-gogs-target:0.14.4")
+
     def test_edr_collector_agents_and_policies(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             edr_file = Path(tmp) / "edr.json"

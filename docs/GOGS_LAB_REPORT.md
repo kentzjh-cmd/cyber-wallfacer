@@ -172,6 +172,18 @@ unauthenticated attack surface.
 **Where to fix.** `src/wallfacer/collectors/code_go.py`: the guard-call
 recognition of the Go extractor has to cover the in-handler guard idiom.
 
+### Post-fix resolution summary (D1–D4)
+
+All four defects above have been fixed and re-measured on the live Gogs lab
+(`examples/gogs-lab/scripts/run-zero-probe-regression.sh`):
+
+| Defect | Status | Measured after fix |
+| --- | --- | --- |
+| **D1** | Fixed | `ep:post:/api/v1/markdown` extracted with full `/api/v1` prefix (`ep:post:/markdown` absent); cross-package delegates (`apiv1.RegisterRoutes` vs. `lfs.RegisterRoutes`) resolved by package |
+| **D2** | Fixed | All **210** Go route records produce **210** distinct endpoint nodes (**217** total endpoint nodes in graph; 0 silent overwrites) |
+| **D3** | Fixed | `ArtifactName` stamped as `wallfacer-gogs-target:0.14.4` (no `ctr:/tmp/...` node); `BaselineCollector` also replaces ephemeral `/tmp/...` paths with declared workload options |
+| **D4** | Fixed | `AUTH_MIDDLEWARE` nodes rose from **2** to **6** (`reqSignIn`, `reqAdmin`, `reqToken`, `reqRepoAdmin`, `reqRepoWriter`, `reqRepoOwner`) and `GUARDED_BY_AUTH` edges rose from **7** to **187** (175 Go + 12 others) |
+
 ---
 
 ## 5. What this lab does **not** prove
