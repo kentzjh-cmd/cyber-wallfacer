@@ -175,6 +175,7 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 
 - **[目标，P1]** "已验证锚点"是按层分型的：代码引用（文件 + 行范围 + 内容指纹）、配置/策略引用（文件 + 哈希/行范围）、云/K8s 只读 API receipt、运行时观测窗口。代码锚定只是其中一种子类型，而不是验证的定义本身。
 - **[已实现——`v0.8.1`]** `EvidenceGrade`（`observed`/`code_anchored`/`refuted`）、`verify_code_anchor`、`wallfacer_anchor_runtime_observation` / `wallfacer_refute_runtime_observation`、`white_box_anchoring_rate` 与 `unanchored_runtime_observation` 缺口。
+- **[已实现——N3-4]** [service/anchoring_policy.py](../../src/wallfacer/service/anchoring_policy.py) 把锚定率变成可配置策略门控（`wallfacer.anchoring_policy.v1`）：`min_anchoring_rate`（默认 `0.5`）、`layers` 与 `require_layered_anchor` 阈值读取自 `verification.options.anchoring_policy`；`analyze_workspace_gaps()` 报告 `anchoring_policy` 结果并在违规时产出 `gap-anchoring-<rule>` 缺口（`tests/test_n3_anchoring_policy.py`）。
 - **[已实现——N3-1]** [agentcore/layered_anchors.py](../../src/wallfacer/agentcore/layered_anchors.py) 的 `verify_layered_anchor(s)` 机械校验四种按层分型锚点并输出 `wallfacer.layered_anchor.v1`（每锚点带 `fingerprint`）：`code_quote`/`config_quote`（受限文件行号区间 + 逐字引用 + 内容指纹）、`cloud_receipt`（只读调用 + 摘要）、`runtime_window`（有序 ISO-8601 时间戳）；`layered_anchor_summary()` 按层/按类型汇总；MCP 工具 `wallfacer_verify_layered_anchor`；`tests/test_n3_layered_anchors.py`。
 
 ### 6.7 带类型的攻击转移

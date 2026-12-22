@@ -312,6 +312,8 @@ Default flow **[Implemented]**: sync → align → `deduce_all_sinks` → verify
 
 **[Implemented — N3-1]** [agentcore/layered_anchors.py](../src/wallfacer/agentcore/layered_anchors.py) adds `AnchorLayer` (`code`/`config`/`cloud_k8s`/`runtime`), `AnchorKind` (`code_quote`/`config_quote`/`cloud_receipt`/`runtime_window`) and `verify_layered_anchor(s)`, which mechanically verify layer-typed anchors and emit `wallfacer.layered_anchor.v1` (each anchor carries a `fingerprint`): `code_quote`/`config_quote` check a confined file line range + verbatim quote + content fingerprint, `cloud_receipt` requires a read-only call plus digest, and `runtime_window` requires ordered ISO-8601 timestamps; `layered_anchor_summary()` aggregates by layer and kind; MCP exposes `wallfacer_verify_layered_anchor`; `tests/test_n3_layered_anchors.py`.
 
+**[Implemented — N3-4]** [service/anchoring_policy.py](../src/wallfacer/service/anchoring_policy.py) turns the anchoring rate into a configurable policy gate (`wallfacer.anchoring_policy.v1`): `min_anchoring_rate` (default `0.5`), `layers`, and `require_layered_anchor` thresholds are read from `verification.options.anchoring_policy`; `analyze_workspace_gaps()` reports the `anchoring_policy` result and emits a `gap-anchoring-<rule>` gap when a threshold is violated.
+
 **[Target]** Generalize "verified anchor" to be layer-typed: code quote (file + lines + content fingerprint), config/policy quote (file + hash/lines), read-only cloud/K8s API receipt, runtime observation window. Keep code anchoring as one subtype and define threshold/blocking policy for unanchored observations (M16-B).
 
 ### 6.3 Receipts and verbatim verification

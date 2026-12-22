@@ -312,6 +312,8 @@ ChainStep {
 
 **[已实现——N3-1]** [agentcore/layered_anchors.py](../../src/wallfacer/agentcore/layered_anchors.py) 的 `AnchorLayer`（`code`/`config`/`cloud_k8s`/`runtime`）、`AnchorKind`（`code_quote`/`config_quote`/`cloud_receipt`/`runtime_window`）与 `verify_layered_anchor(s)` 机械校验按层分型锚点并输出 `wallfacer.layered_anchor.v1`（含每锚点 `fingerprint`）：`code_quote`/`config_quote` 校验受限文件行号区间 + 逐字引用 + 内容指纹，`cloud_receipt` 要求只读调用加摘要，`runtime_window` 要求有序 ISO-8601 时间戳；`layered_anchor_summary()` 按层/按类型汇总；MCP 工具 `wallfacer_verify_layered_anchor` 暴露该能力；`tests/test_n3_layered_anchors.py`。
 
+**[已实现——N3-4]** [service/anchoring_policy.py](../../src/wallfacer/service/anchoring_policy.py) 把锚定率变成可配置策略门控（`wallfacer.anchoring_policy.v1`）：`min_anchoring_rate`（默认 `0.5`）、`layers` 与 `require_layered_anchor` 阈值读取自 `verification.options.anchoring_policy`；`analyze_workspace_gaps()` 报告 `anchoring_policy` 结果，并在阈值违规时产出 `gap-anchoring-<rule>` 缺口。
+
 **[目标]** 把"已验证锚点"泛化为按层分型：代码引用（文件 + 行范围 + 内容指纹）、配置/策略引用（文件 + 哈希/行范围）、云/K8s 只读 API receipt、运行时观测窗口。保持代码锚定作为其中一种子类型，并为未锚定观测定义阈值/阻断策略（M16-B）。
 
 ### 6.3 Receipt 与逐字校验

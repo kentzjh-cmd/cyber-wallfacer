@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from wallfacer.service.anchoring_policy import (
+    ANCHORING_POLICY_SCHEMA_VERSION,
+    AnchoringPolicy,
+    evaluate_anchoring_policy,
+    resolve_anchoring_policy,
+)
 from wallfacer.service.decision_report import (
     DECISION_REPORT_SCHEMA_VERSION,
     build_decision_report,
@@ -34,6 +40,10 @@ from wallfacer.service.pipeline import (
 )
 
 __all__ = [
+    "ANCHORING_POLICY_SCHEMA_VERSION",
+    "AnchoringPolicy",
+    "evaluate_anchoring_policy",
+    "resolve_anchoring_policy",
     "BASELINE_SCHEMA_VERSION",
     "DECISION_REPORT_SCHEMA_VERSION",
     "LAYER_CONTEXT_SCHEMA_VERSION",

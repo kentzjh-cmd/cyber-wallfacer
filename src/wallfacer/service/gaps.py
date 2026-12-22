@@ -20,6 +20,10 @@ from wallfacer.models import (
     WorkspaceConfig,
 )
 from wallfacer.deduction.signals import unconsumed_signal_summary
+from wallfacer.service.anchoring_policy import (
+    evaluate_anchoring_policy,
+    resolve_anchoring_policy,
+)
 from wallfacer.workspace import LocalWorkspaceManager
 from wallfacer.workspace.schema import validate_workspace_manifest
 
@@ -346,6 +350,33 @@ def analyze_workspace_gaps(
             )
         )
 
+    # 6. M16-B anchoring policy gate (N3-4): configurable thresholds, layered rules
+    all_nodes = store.list_nodes(workspace.project_id)
+    policy_options = (
+        workspace.verification.options.get("anchoring_policy")
+        if isinstance(workspace.verification.options, dict)
+        else None
+    )
+    anchoring_policy = resolve_anchoring_policy(policy_options)
+    policy_report = evaluate_anchoring_policy(all_nodes, policy=anchoring_policy)
+    if not policy_report["policy_ok"]:
+        for violation in policy_report["violations"]:
+            gaps.append(
+                GapItem(
+                    gap_id=f"gap-anchoring-{violation['rule']}",
+                    category="anchoring_policy",
+                    severity="medium",
+                    summary=(
+                        f"Anchoring policy gate '{violation['rule']}' failed: "
+                        f"{violation['message']}"
+                    ),
+                    target_id="anchoring_policy",
+                    recommended_tool="wallfacer_anchor_runtime_observation",
+                    recommended_command=f"wallfacer gaps --workspace {ws_ref} --json",
+                    details=dict(violation),
+                )
+            )
+
     by_severity: dict[str, int] = {}
     by_category: dict[str, int] = {}
     for g in gaps:
@@ -363,6 +394,7 @@ def analyze_workspace_gaps(
             "by_category": by_category,
         },
         "unconsumed_signals": signal_summary,
+        "anchoring_policy": policy_report,
         "gaps": [g.to_dict() for g in gaps],
     }
 
