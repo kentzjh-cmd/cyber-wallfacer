@@ -268,6 +268,9 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
                 "time_to_apply": r.time_to_apply,
                 "target_stage": r.target_stage.value if r.target_stage else None,
                 "patch_preview": r.patch_preview,
+                "advisory": r.advisory,
+                "closable": r.closable,
+                "closure_note": r.closure_note,
             }
             for r in chain.remediations
         ],

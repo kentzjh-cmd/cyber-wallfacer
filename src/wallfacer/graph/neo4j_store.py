@@ -235,6 +235,9 @@ def _serialize_chain(chain: AttackChain) -> str:
                 "patch_preview": r.patch_preview,
                 "target_stage": r.target_stage.value if r.target_stage else None,
                 "time_to_apply": r.time_to_apply,
+                "advisory": r.advisory,
+                "closable": r.closable,
+                "closure_note": r.closure_note,
             }
             for r in chain.remediations
         ],

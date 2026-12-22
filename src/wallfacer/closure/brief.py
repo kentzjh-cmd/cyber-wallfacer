@@ -52,6 +52,9 @@ def _serialize_remediation(option: RemediationOption) -> dict[str, Any]:
         "time_to_apply": option.time_to_apply,
         "target_stage": option.target_stage.value if option.target_stage is not None else None,
         "patch_preview": option.patch_preview,
+        "advisory": option.advisory,
+        "closable": option.closable,
+        "closure_note": option.closure_note,
     }
 
 
@@ -59,12 +62,21 @@ def select_remediation_option(
     options: Sequence[RemediationOption],
     action_type: str | None = None,
 ) -> RemediationOption:
-    """Select a remediation option by ``action_type``, defaulting to the top-ranked option."""
+    """Select a remediation option by ``action_type``, defaulting to the top-ranked closable option.
+
+    N2-1 / PRD §6.11: when no explicit ``action_type`` is requested, a
+    remediation that the HTTP-only benign-control contract can actually replay
+    (i.e. ``closable``) is preferred over an advisory
+    (``sg_tighten`` / ``iam_least_privilege`` / ``baseline_harden`` /
+    ``edr_policy_harden``) option, so a close request never silently picks a
+    remediation that cannot be verified.
+    """
     if not options:
         raise ValueError("No remediation options available for this attack chain.")
     requested = (action_type or "").strip()
     if not requested:
-        return options[0]
+        closable = [opt for opt in options if opt.closable]
+        return closable[0] if closable else options[0]
     for opt in options:
         if opt.action_type == requested:
             return opt

@@ -101,6 +101,88 @@ def _detect_repo_paths(root: Path, files: list[Path] | None = None) -> list[str]
     return repo_paths
 
 
+_K8S_KIND_RE = re.compile(r"^\s*kind:\s*[A-Z][A-Za-z0-9]*\s*$", re.MULTILINE)
+_K8S_APIVERSION_RE = re.compile(r"^\s*apiVersion:\s*\S+", re.MULTILINE)
+_YAML_SUFFIXES = frozenset({".yaml", ".yml"})
+
+
+def _looks_like_k8s_manifest(path: Path) -> bool:
+    """Return True when *path* is a YAML document that declares a Kubernetes object."""
+    if path.suffix.lower() not in _YAML_SUFFIXES:
+        return False
+    try:
+        head = path.read_text(encoding="utf-8", errors="ignore")[:8192]
+    except OSError:
+        return False
+    return bool(_K8S_APIVERSION_RE.search(head) and _K8S_KIND_RE.search(head))
+
+
+def _looks_like_trivy_report(path: Path) -> bool:
+    """Return True when *path* is a Trivy JSON report (``ArtifactName`` + ``Results``)."""
+    if path.suffix.lower() != ".json":
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return isinstance(data, dict) and "ArtifactName" in data and "Results" in data
+
+
+def _looks_like_aws_iam_snapshot(path: Path) -> bool:
+    """Return True when *path* is an AWS IAM snapshot (``Roles`` list)."""
+    if path.suffix.lower() != ".json":
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return isinstance(data, dict) and isinstance(data.get("Roles"), list)
+
+
+def _looks_like_ci_snapshot(path: Path) -> bool:
+    """Return True when *path* is a CI runner/workflow snapshot."""
+    if path.suffix.lower() != ".json":
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return isinstance(data, dict) and any(
+        key in data for key in ("ci_runners", "runners", "ci_workflows")
+    )
+
+
+def _looks_like_normalized_cloud_snapshot(path: Path) -> bool:
+    """Return True when *path* is a normalized cloud snapshot document."""
+    if path.suffix.lower() != ".json":
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    return any(
+        key in data
+        for key in (
+            "network_entries",
+            "ingress_routes",
+            "containers",
+            "cloud_resources",
+            "iam_roles",
+            "service_accounts",
+            "crown_jewels",
+        )
+    )
+
+
+def _first_relative(paths: list[Path], root: Path) -> str:
+    try:
+        return paths[0].relative_to(root).as_posix()
+    except ValueError:
+        return paths[0].name
+
+
 def _propose_crown_jewel_candidates(files: list[Path], root: Path) -> list[str]:
     """Propose Crown Jewel candidates from explicit cloud snapshot metadata."""
     candidates: set[str] = set()
@@ -316,12 +398,17 @@ def discover_workspace(
                 )
             )
 
-    # 5. Cloud / IaC sources
+    # 5. Cloud / IaC sources (metadata-first, content-sniffed for non-code dirs)
     cloud_json_dirs: list[Path] = []
     tf_files: list[Path] = []
+    k8s_files: list[Path] = []
+    iam_files: list[Path] = []
+    ci_files: list[Path] = []
     for p in files:
         if p.suffix == ".tf":
             tf_files.append(p)
+        elif p.suffix.lower() in _YAML_SUFFIXES and _looks_like_k8s_manifest(p):
+            k8s_files.append(p)
         elif p.suffix == ".json" and "cloud" in p.parent.name.lower():
             try:
                 parsed = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
@@ -332,7 +419,14 @@ def discover_workspace(
             ):
                 if p.parent not in cloud_json_dirs:
                     cloud_json_dirs.append(p.parent)
+        elif _looks_like_aws_iam_snapshot(p):
+            iam_files.append(p)
+        elif _looks_like_ci_snapshot(p):
+            ci_files.append(p)
 
+    # A cloud/IaC directory that contains any recognisable snapshot is a single
+    # cloud layer source; the collector walks the directory and parses every
+    # JSON/YAML document inside it (K8s, AWS IAM, CI runners, normalized cloud).
     if cloud_json_dirs:
         sources.append(
             DataSourceConfig(
@@ -355,6 +449,45 @@ def discover_workspace(
                 location=tf_files[0].parent.relative_to(root).as_posix() or ".",
                 status=ConnectorStatus.UNCONFIGURED,
                 options={"network_scope": "default"},
+            )
+        )
+    elif k8s_files or iam_files or ci_files:
+        # Non-code IaC/K8s/IAM/CI snapshot directory (N2-1). Prefer the
+        # directory that holds them so the cloud collector walks all of them.
+        snapshot_dirs: list[Path] = []
+        for p in [*k8s_files, *iam_files, *ci_files]:
+            try:
+                rel_dir = p.parent.relative_to(root)
+            except ValueError:
+                continue
+            if rel_dir not in snapshot_dirs:
+                snapshot_dirs.append(rel_dir)
+        cloud_root = snapshot_dirs[0] if snapshot_dirs else Path(".")
+        sources.append(
+            DataSourceConfig(
+                source_id="src-cloud",
+                layer=ControlLayer.CLOUD,
+                provider="json",
+                mode=ConnectorMode.OFFLINE_SNAPSHOT,
+                location=cloud_root.as_posix() or ".",
+                status=ConnectorStatus.UNCONFIGURED,
+                options={"network_scope": "default"},
+            )
+        )
+
+    # Trivy / baseline snapshot stored anywhere in the workspace (N2-1):
+    # content-sniffed so a plain "trivy-report.json" outside a baseline dir works.
+    trivy_files = [p for p in files if _looks_like_trivy_report(p)]
+    if trivy_files and not baseline_files:
+        sources.append(
+            DataSourceConfig(
+                source_id="src-baseline",
+                layer=ControlLayer.HOST,
+                provider="trivy",
+                mode=ConnectorMode.OFFLINE_SNAPSHOT,
+                location=_first_relative(trivy_files, root),
+                status=ConnectorStatus.UNCONFIGURED,
+                options={"service": effective_project_id},
             )
         )
 

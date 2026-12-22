@@ -10,7 +10,11 @@ from typing import Any
 
 from wallfacer.cli.commands.common import _build_store
 from wallfacer.cli.mcp_server import WallfacerMcpServer
-from wallfacer.service import WorkspacePipelineService, analyze_workspace_gaps
+from wallfacer.service import (
+    WorkspacePipelineService,
+    analyze_workspace_gaps,
+    run_guided_onboarding,
+)
 from wallfacer.workspace import LocalWorkspaceManager, discover_workspace
 
 
@@ -110,6 +114,69 @@ def handle_discover(manager: LocalWorkspaceManager, args: Any) -> int:
             print(f"  - [{src.layer.value}] {src.source_id}: {src.provider} @ {src.location}")
         if not write_manifest:
             print("Pass --write to persist wallfacer.yaml.")
+    return 0
+
+
+def _render_onboarding_text(payload: dict[str, Any]) -> str:
+    """Render the N2-1 guided onboarding payload as a readable ranked report."""
+    lines = [
+        f"Guided onboarding: '{payload['name']}' ({payload['project_id']}) "
+        f"at {payload['workspace_root']}",
+        f"- sources: {len(payload['sources'])} | graph: "
+        f"{payload['graph']['node_count']} nodes / {payload['graph']['edge_count']} edges | "
+        f"sandbox={payload['sandbox']} | llm_calls={payload['llm_calls']}",
+        f"- workspace type: {'non-code (IaC/K8s/Trivy)' if payload['non_code_workspace'] else 'code repository'}",
+        "",
+        f"Ranked findings ({payload['chain_count']}, exploitable={payload['exploitable_count']}):",
+    ]
+    if not payload["ranked_findings"]:
+        lines.append("  (no attack chains deduced)")
+    for idx, item in enumerate(payload["ranked_findings"], start=1):
+        lines.append(
+            f"  {idx}. [{item['status']}/{item['impact_level']}] {item['chain_id']} "
+            f"(reachability={item['reachability']}, exploitability={item['exploitability']})"
+        )
+        for opt in item["remediations"]:
+            tag = " [advisory; not closable]" if opt["advisory"] else ""
+            lines.append(
+                f"       - [{opt['estimated_cost']}/{opt['time_to_apply']}] "
+                f"{opt['action_type']}: {opt['title']}{tag}"
+            )
+    if payload["top_choke_points"]:
+        lines.append("")
+        lines.append("Top Choke Points:")
+        for cp in payload["top_choke_points"]:
+            lines.append(
+                f"  - {cp['node_id']} ({cp['node_type']}/{cp['layer']}) "
+                f"cut_ratio={cp['cut_ratio']} leverage={cp['leverage_score']}"
+            )
+    if payload["coverage_gaps"]:
+        lines.append("")
+        lines.append(f"Coverage gaps ({len(payload['coverage_gaps'])}):")
+        for gap in payload["coverage_gaps"]:
+            lines.append(f"  - [{gap['severity']}] {gap['gap_id']} ({gap['category']}): {gap['summary']}")
+    lines.append("")
+    lines.append(f"Verification note: {payload['verification_note']}")
+    return "\n".join(lines)
+
+
+def handle_onboard(manager: LocalWorkspaceManager, args: Any) -> int:
+    """Execute ``wallfacer onboard`` — the N2-1 no-Docker guided onboarding path."""
+    payload = run_guided_onboarding(
+        manager,
+        args.dir,
+        project_id=getattr(args, "project_id", "") or "",
+        name=getattr(args, "name", "") or "",
+        write_manifest=bool(getattr(args, "write", False)),
+        sandbox=str(getattr(args, "sandbox", "") or "local_rule"),
+        include_crown_jewels=not bool(getattr(args, "no_crown_jewels", False)),
+        choke_point_top_n=int(getattr(args, "top_n", 5) or 5),
+    )
+    fmt = "json" if getattr(args, "json", False) else str(getattr(args, "format", "text"))
+    if fmt == "json":
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(_render_onboarding_text(payload))
     return 0
 
 

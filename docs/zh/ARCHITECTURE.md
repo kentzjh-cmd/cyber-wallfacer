@@ -351,6 +351,8 @@ ChainStep {
 
 **[目标]——建议性截断与非 HTTP 闭合诚实性。** 跨层 Choke Point 截断定位于**建议性决策支持（Advisory）**，而非拍胸脯保证生产效果的自动化执行。由于良性对照验证仅支持 HTTP，非 HTTP 修复（`sg_tighten`、`iam_least_privilege`、`baseline_harden`、`edr_policy_harden` 及 K8s `NetworkPolicy`/RBAC 建议性动作）最多报告为 `effective`，并显式标注**建议性 / 在当前仅 HTTP 验证契约下不可闭合**——绝不能被静默呈现为有效果保证或可闭合选项。刻意不构建重型非 HTTP 离线策略模拟器。
 
+**[已实现——N2-1]** `RemediationOption` 带有由 `ADVISORY_ACTION_TYPES`（`sg_tighten`、`iam_least_privilege`、`baseline_harden`、`edr_policy_harden`）推导出的 `advisory` / `closable` / `closure_note`。所有沙箱层级（rule/twin/live）都拒绝对建议性修复报告闭合，流式自动闭合循环从不为建议性选项排程，`select_remediation_option` 优先选择可闭合选项。`wallfacer onboard` / `run_guided_onboarding()` 在 JSON、Markdown、文本、runs 产物包与修复简报中呈现该标注。
+
 ---
 
 ## 7. Agent 内核、工具与编排
@@ -375,7 +377,7 @@ ChainStep {
 
 ## 8. 交互面与运行
 
-- **CLI**：`workspace`、`graph`、`source`、`binding`、`align`、`audit`、`deduce`、`verify`、`close`、`run`、`lab`、`gaps`、`discover`、`mcp`、`skill`、`serve`。
+- **CLI**：`workspace`、`graph`、`source`、`binding`、`align`、`audit`、`deduce`、`verify`、`close`、`run`、`lab`、`gaps`、`discover`、`onboard`、`mcp`、`skill`、`serve`。`wallfacer onboard <dir>` 是 N2-1 的免 Docker 引导路径：一条命令即可从未修改仓库或纯 IaC/K8s/Trivy 目录生成带显式覆盖缺口的排序报告。
 - **共享服务**：[service/pipeline.py](../../src/wallfacer/service/pipeline.py) 统一 CLI/Web/MCP 工作流；[service/gaps.py](../../src/wallfacer/service/gaps.py) 输出 `wallfacer.gaps.v1`；[service/onboarding.py](../../src/wallfacer/service/onboarding.py) 负责引导式就绪检查。
 - **本地 Web 工作台**：[web/server.py](../../src/wallfacer/web/server.py) 只绑定 `127.0.0.1`，校验 Host/Origin/Sec-Fetch-Site，设置 CSP/frame/content-type 响应头，未传 `--allow-mutations` 时拒绝写操作，并提供只读仪表盘的覆盖/谱系/Choke Point 视图（[web/dashboard.py](../../src/wallfacer/web/dashboard.py)）。
 - **报告与格式**：Markdown、JSON、SARIF 2.1.0（[cli/sarif.py](../../src/wallfacer/cli/sarif.py)）、含 receipt/谱系的脱敏 runs 产物包；经纯 stdlib `observability` 提供结构化日志。
@@ -414,7 +416,7 @@ ChainStep {
 | L9 | 采集/对齐保真度决定链有效性上限 | Gogs D1–D4 证明拓扑错误会传导到 verdict | 假阴性（错误路由）、错绑（端点塌缩）、错误归因（临时产物） | 已在 `9443d76` 修复；Gogs harness 作为回归门禁；保持 extractor 精度测试；**[已实现——N1-5]** 离线真实产品精确率基线（`benchmarks/real/fixtures.json` + `scripts/run_real_product_baseline.py`）每次 PR 免 Docker 运行，覆盖 Gogs/SearXNG 与非代码 K8s/IAM/CI 夹具 |
 | L10 | 经验确认难以自动化 | 只有 `compose`/`lab` 可经验确认；`compose` 冻结；CI 默认 L0/L1 | 大量链停留在静态候选；真实证明依赖人工靶场或 agent 驱动会话 | 保留 M15 状态化路径；在有明确需求时规划可扩展经验层级 |
 | L11 | 锚点角色由节点类型推断并回退为 `code_sink` | `_infer_anchor_mode`（[engine.py](../../src/wallfacer/deduction/engine.py)）只映射 `HOST`/`CONTAINER`/`IAM_ROLE`/`CROWN_JEWEL`；`backward_paths = [[anchor]]` 回退；`_collect_chain_choke_candidates`（[planner.py](../../src/wallfacer/closure/planner.py)）在 `anchor_mode == CODE_SINK` 时排除锚点；`assess_impact` 对 `CROWN_JEWEL` 是二值的；`discover_workspace` 输出空 `crown_jewel_ids` | 暴露/控制类锚点被误分类为代码 sink、伪造单节点链，并被移出 Choke Point 候选集合；高价值目标既不被提出也不被分级 | 显式锚点角色（§4.3）（**[已实现——N1-1a]**）；无路径则不生成单节点链（**[已实现——N1-3]**）；锚点绝不被排除在可控集合之外（**[已实现——N1-1a]**）；分级的高价值目标与发现提出的候选（**[已实现——N1-1a]**） |
-| L12 | Choke Point 排序在候选集合与成本模型上不健全 | 候选包含 `blast_radius_node_ids`（过近似，L5）；`_CHOKE_POINT_SPEC` 是节点类型成本表；缺 K8s `NetworkPolicy`/RBAC 动作类型；良性对照在所有层级都是仅 HTTP | `cut_ratio` / `cumulative_cut_ratio` 偏乐观；"N 条 WAF 规则 vs 一刀 IAM"在类型常量上比较；非 HTTP 修复永远无法达到 `verified` | **[已实现——N1-4]** 候选只来自带类型转移路径（`_collect_chain_choke_candidates` → `typed_path_node_ids`/`typed_blast_radius_nodes`）；**[目标——N3-6]** 动作实例成本；K8s 建议性动作类型；非 HTTP 修复标注为建议性且在仅 HTTP 验证下不可闭合（§6.6） |
+| L12 | Choke Point 排序在候选集合与成本模型上不健全 | 候选包含 `blast_radius_node_ids`（过近似，L5）；`_CHOKE_POINT_SPEC` 是节点类型成本表；缺 K8s `NetworkPolicy`/RBAC 动作类型；良性对照在所有层级都是仅 HTTP | `cut_ratio` / `cumulative_cut_ratio` 偏乐观；"N 条 WAF 规则 vs 一刀 IAM"在类型常量上比较；非 HTTP 修复永远无法达到 `verified` | **[已实现——N1-4]** 候选只来自带类型转移路径（`_collect_chain_choke_candidates` → `typed_path_node_ids`/`typed_blast_radius_nodes`）；**[目标——N3-6]** 动作实例成本；K8s 建议性动作类型；**[已实现——N2-1]** 非 HTTP 修复标注为建议性且在仅 HTTP 验证下不可闭合（§6.6） |
 | L13 | 缺少按层上下文新鲜度 | `SecurityNode` 无采集时间戳；时间元数据位于证据载荷内部；run/resume 指纹是 run 级的 | 在线层与离线层在同一张图内无法区分；`effective` 判定可能建立在过期的控制层上；剪枝失效无法定位到变化的层 | 后移至 N4 随在线云/K8s 连接器（N4-1）落地：按层快照时间戳与采集模式；跨层时间漂移缺口；跨偏斜层降级 `effective` 声称并使剪枝失效（§3.4） |
 
 ---

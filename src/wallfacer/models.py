@@ -693,6 +693,22 @@ class ExploitHypothesis:
     expected_indicator: str = ""
 
 
+#: Remediation action types whose verification path does not exist under the
+#: current HTTP-only benign-control contract (N2-1, PRD §6.11, ARCH §6.6).
+#: These are emitted as *advisory* recommendations and explicitly labelled
+#: **not closable with the current HTTP-only verification contract**.
+ADVISORY_ACTION_TYPES: frozenset[str] = frozenset(
+    {
+        "sg_tighten",
+        "iam_least_privilege",
+        "baseline_harden",
+        "edr_policy_harden",
+    }
+)
+
+ADVISORY_VERIFICATION_CONTRACT = "http_only_benign_control"
+
+
 @dataclass(frozen=True, slots=True)
 class RemediationOption:
     """A candidate action to break an attack chain at minimal operational cost."""
@@ -704,6 +720,30 @@ class RemediationOption:
     patch_preview: str = ""
     target_stage: KillChainStage | None = None
     time_to_apply: str = "minutes"
+
+    @property
+    def advisory(self) -> bool:
+        """True when this remediation is advisory only (not closable under HTTP-only proof)."""
+        return self.action_type in ADVISORY_ACTION_TYPES
+
+    @property
+    def closable(self) -> bool:
+        """True when this remediation can be verified/closed by the HTTP-only contract."""
+        return not self.advisory
+
+    @property
+    def closure_note(self) -> str:
+        """Human-readable closability statement for reports and MCP payloads."""
+        if self.closable:
+            return (
+                f"'{self.action_type}' can be replayed by the HTTP-only benign-control "
+                "verification contract."
+            )
+        return (
+            f"Advisory only: '{self.action_type}' cannot be verified by the HTTP-only "
+            "benign-control contract and is not closable; apply it with your own "
+            "layer-specific evidence or policy simulator."
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1377,6 +1417,7 @@ __all__ = [
     "PrimitiveType",
     "ProofOfClosureResult",
     "RelationType",
+    "ADVISORY_ACTION_TYPES",
     "RemediationOption",
     "SandboxReplayResult",
     "SandboxTier",

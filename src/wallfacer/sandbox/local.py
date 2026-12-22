@@ -465,22 +465,15 @@ class LocalRuleSandbox:
                     ),
                 )
 
-        # 2. Check non-WAF remediation overlays (SG tighten, code patch, EDR block, IAM/baseline harden)
+        # 2. Check non-WAF remediation overlays (code patch / advisory non-HTTP fixes)
         for rem in overlays:
-            if rem.action_type in (
-                "sg_tighten",
-                "code_patch",
-                "edr_policy_harden",
-                "iam_least_privilege",
-                "baseline_harden",
-            ):
-                http_status = 403 if rem.action_type in ("sg_tighten", "code_patch") else 200
+            if rem.action_type == "code_patch":
                 return SandboxReplayResult(
                     chain_id=chain.chain_id,
-                    gate_id=gate_id_override or f"gate-closure-{rem.action_type}",
+                    gate_id=gate_id_override or "gate-closure-code_patch",
                     waf_blocked=False,
                     sink_triggered=False,
-                    http_status=http_status,
+                    http_status=403,
                     matched_rule_ids=(),
                     sandbox_tier=self.SANDBOX_TIER,
                     evidences=(
@@ -488,6 +481,37 @@ class LocalRuleSandbox:
                             source="rule:local-rule-sandbox",
                             location=f"sandbox-overlay:{rem.action_type}",
                             summary=f"Remediation '{rem.title}' prevented sink trigger/lateral impact for {entry_point}",
+                        ),
+                    ),
+                )
+            if rem.action_type in (
+                "sg_tighten",
+                "edr_policy_harden",
+                "iam_least_privilege",
+                "baseline_harden",
+            ):
+                # N2-1 / PRD §6.11 / ARCH §6.6: benign-control verification is
+                # HTTP-probe only in every sandbox tier, so a non-HTTP control
+                # (security group, IAM least privilege, baseline/EDR hardening)
+                # cannot be proven closed here. Report the probe as not executed
+                # so verify_closure() cannot claim closure on this remediation.
+                return SandboxReplayResult(
+                    chain_id=chain.chain_id,
+                    gate_id=gate_id_override or f"gate-closure-{rem.action_type}",
+                    waf_blocked=False,
+                    sink_triggered=False,
+                    http_status=None,
+                    matched_rule_ids=(),
+                    probe_executed=False,
+                    sandbox_tier=self.SANDBOX_TIER,
+                    evidences=(
+                        Evidence(
+                            source="rule:local-rule-sandbox",
+                            location=f"sandbox-overlay:{rem.action_type}",
+                            summary=(
+                                f"Advisory remediation '{rem.title}' ({rem.action_type}) cannot be "
+                                "verified by the HTTP-only benign-control contract; not closable"
+                            ),
                         ),
                     ),
                 )
@@ -686,9 +710,13 @@ class LocalRuleSandbox:
             chain.exploit_hypothesis,
             remediation_override=remediation,
         )
-        attack_broken = replay.waf_blocked or not replay.sink_triggered
+        # N2-1: a remediation the HTTP-only contract cannot replay (advisory
+        # non-HTTP controls) must never report closure.
+        attack_broken = replay.probe_executed and (
+            replay.waf_blocked or not replay.sink_triggered
+        )
         control_passed, control_evidence = self.verify_benign_control(chain, remediation)
-        closed = bool(attack_broken and control_passed)
+        closed = bool(attack_broken and control_passed and not remediation.advisory)
         return ProofOfClosureResult(
             chain_id=chain.chain_id,
             remediation=remediation,

@@ -83,7 +83,10 @@ PYTHONPATH=src python3 -m wallfacer.cli run \
   --verify --close --format sarif \
   --save-run --runs-dir /tmp/wallfacer-runs > /tmp/orders-benchmark.sarif.json
 
-# 3. 启动本地只读 Web 工作台（仅绑定 127.0.0.1）
+# 3.（免 Docker 上手）一条命令从仓库或 IaC/K8s/Trivy 目录生成排序风险报告
+PYTHONPATH=src python3 -m wallfacer.cli onboard examples/k8s-iam-ci-lab
+
+# 4. 启动本地只读 Web 工作台（仅绑定 127.0.0.1）
 PYTHONPATH=src python3 -m wallfacer.cli serve --workspace examples/orders-benchmark
 ```
 
@@ -118,7 +121,7 @@ PYTHONPATH=src python3 -m wallfacer.cli serve --workspace examples/orders-benchm
 
 ### 原生零依赖 MCP Server（Antigravity `agy` / Claude Code / Cursor / Codex）
 
-项目内置零第三方依赖的 stdio MCP Server（`wallfacer mcp`，暴露 **19 个工具**）与随包分发的配套工作流技能（[skills/wallfacer/SKILL.md](../../skills/wallfacer/SKILL.md)）。外部 Coding Agent 可直接编排完整安全闭环：冷启动发现并初始化工作区、探测覆盖盲区、执行逆推、拉取结构化修复简报（`wallfacer_get_remediation_brief`）、修改源码、同时重放攻击载荷与正常业务回归校验，并自动生成可贴入 PR 的 `pr_proof_block`。
+项目内置零第三方依赖的 stdio MCP Server（`wallfacer mcp`，暴露 **23 个工具**）与随包分发的配套工作流技能（[skills/wallfacer/SKILL.md](../../skills/wallfacer/SKILL.md)）。外部 Coding Agent 可直接编排完整安全闭环：冷启动发现并初始化工作区、探测覆盖盲区、执行逆推、拉取结构化修复简报（`wallfacer_get_remediation_brief`）、修改源码、同时重放攻击载荷与正常业务回归校验，并自动生成可贴入 PR 的 `pr_proof_block`。
 
 * **空白客户端安装与 Antigravity（`agy`）一键接入**：
 

@@ -93,6 +93,9 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
                 "time_to_apply": r.time_to_apply,
                 "target_stage": r.target_stage.value if r.target_stage else None,
                 "patch_preview": r.patch_preview,
+                "advisory": r.advisory,
+                "closable": r.closable,
+                "closure_note": r.closure_note,
             }
             for r in chain.remediations
         ],
@@ -559,9 +562,12 @@ def _render_report(
                 lines.append("")
                 lines.append("- Ranked Remediations:")
                 for rem in chain.remediations:
+                    advisory_tag = " **(advisory; not closable)**" if rem.advisory else ""
                     lines.append(
-                        f"  - `[{rem.estimated_cost}/{rem.time_to_apply}]` `{rem.action_type}`: {rem.title}"
+                        f"  - `[{rem.estimated_cost}/{rem.time_to_apply}]` `{rem.action_type}`: {rem.title}{advisory_tag}"
                     )
+                    if rem.advisory:
+                        lines.append(f"    - {rem.closure_note}")
                     if rem.patch_preview:
                         lang = _patch_code_lang(rem.patch_preview)
                         lines.append(f"    ```{lang}")
@@ -571,8 +577,9 @@ def _render_report(
             else:
                 lines.append("  Remediations:")
                 for rem in chain.remediations:
+                    advisory_tag = " [advisory; not closable]" if rem.advisory else ""
                     lines.append(
-                        f"    [{rem.estimated_cost}/{rem.time_to_apply}] {rem.action_type}: {rem.title}"
+                        f"    [{rem.estimated_cost}/{rem.time_to_apply}] {rem.action_type}: {rem.title}{advisory_tag}"
                     )
 
         if chain.closure_evidences:

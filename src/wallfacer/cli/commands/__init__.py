@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from wallfacer.cli.commands.agent import handle_discover, handle_gaps, handle_mcp, handle_skill
+from wallfacer.cli.commands.agent import (
+    handle_discover,
+    handle_gaps,
+    handle_mcp,
+    handle_onboard,
+    handle_skill,
+)
 from wallfacer.cli.commands.common import (
     _build_llm_client,
     _build_sandbox,
@@ -36,6 +42,7 @@ __all__ = [
     "handle_graph",
     "handle_lab",
     "handle_mcp",
+    "handle_onboard",
     "handle_pipeline",
     "handle_serve",
     "handle_skill",
