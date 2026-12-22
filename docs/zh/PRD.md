@@ -48,7 +48,7 @@ Cyber Wallfacer 把攻击链建模为**控制姿态加权的资产可达性 + �
 - 每个结论都受采集保真度与跨层对齐质量约束；错误的提取或对齐（例如路由前缀或端点身份错误）会使建立在其上的结论失效，这正是上下文保真度属于产品门禁的原因（§6.9）。
 - 经验确认只存在于 `compose` 与 `lab` 沙箱层级；静态分析、LLM 推演以及本地规则/twin 层级都明确标注为更弱的结论强度（§6.8）。
 - 带能力传递的状态化多步级联是下一阶段契约（§6.4），不是当前行为。
-- 产品不声称完整覆盖 ATT&CK；八个阶段是控制检查关卡，而不是完整 TTP 目录（§6.5）。
+- 产品不声称完整覆盖 ATT&CK；十三个阶段是带有 ATT&CK tactic 提示的控制检查关卡，而不是完整 TTP 目录（§6.5）。
 
 ---
 
@@ -169,6 +169,7 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 ### 6.5 阶段模型
 
 - **[目标，P2]** 将 `KillChainStage` 与真实攻击进程对齐，补齐执行、凭证访问、发现、命令与控制、收集/外泄与影响，同时保留防御方评估顺序 P1 → P2 → P3（排期在 N4，待 `ChainStep` 模型落地后进行）。
+- **[已实现——N4-2]** `KillChainStage` 现有十三个取值：原有的八个加上 `execution`、`credential_access`、`discovery`、`command_and_control` 与 `collection_exfiltration`（[models.py](../../src/wallfacer/models.py)）。`ATTACK_STAGE_MAPPING` 把每个阶段映射到 ATT&CK `tactic`、提示性的 `technique_hints` 与可选的 `precondition`；`stage_attack_metadata()` 序列化该上下文（门控载荷上以 `stage_attack` 输出），`stage_precondition_satisfied(stage, available=…)` 在不改变 P1→P2→P3 防御方顺序的前提下评估前置条件。旧阶段值仍原样加载（`tests/test_n4_attack_stages.py`）。
 - **[已实现——`v0.8.1`]** 八个控制检查阶段（影响、横向移动、EDR 规避、持久化、提权、初始访问、WAF 绕过、边界暴露）。
 
 ### 6.6 分层证据锚定

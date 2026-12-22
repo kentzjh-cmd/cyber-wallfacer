@@ -10,7 +10,7 @@ from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.service.decision_report import build_decision_report
 from wallfacer.deduction import CodeAuditReport, CollaborationReport
 from wallfacer.graph import ConfigReconReport
-from wallfacer.models import AttackChain, ChokePointRecommendation
+from wallfacer.models import AttackChain, ChokePointRecommendation, stage_attack_metadata
 from wallfacer.workspace import WorkspaceStatus
 
 
@@ -69,6 +69,11 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
                 "scope": gate.scope,
                 "description": gate.description,
                 **({"requires_all": list(gate.requires_all)} if gate.requires_all else {}),
+                **(
+                    {"stage_attack": stage_attack_metadata(gate.stage)}
+                    if stage_attack_metadata(gate.stage)
+                    else {}
+                ),
                 "evidences": [
                     (
                         {

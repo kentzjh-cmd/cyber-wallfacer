@@ -48,7 +48,7 @@ Cyber Wallfacer models attack chains as **control-posture-weighted asset reachab
 - Every conclusion is conditional on collector fidelity and cross-layer alignment; a wrong extraction or alignment (for example a route prefix or endpoint identity error) invalidates conclusions built on it, which is why context fidelity is a product gate (§6.9).
 - Empirical confirmation exists only in the `compose` and `lab` sandbox tiers; static analysis, LLM deduction, and the local rule/twin tiers are explicitly labelled weaker claims (§6.8).
 - Stateful multi-step chaining with capability handoff is a next-stage contract (§6.4), not current behavior.
-- The product does not claim complete ATT&CK coverage; its eight stages are control-check checkpoints, not a full TTP catalog (§6.5).
+- The product does not claim complete ATT&CK coverage; its thirteen stages are control-check checkpoints with ATT&CK tactic hints, not a full TTP catalog (§6.5).
 
 ---
 
@@ -169,6 +169,7 @@ This section is the product-level contract agreed after the design evaluation ag
 ### 6.5 Stage model
 
 - **[Target, P2]** Align `KillChainStage` with attacker progression including execution, credential access, discovery, command-and-control, collection/exfiltration, and impact, while keeping the defender evaluation order P1 → P2 → P3 (scheduled in N4 after the `ChainStep` model exists).
+- **[Implemented — N4-2]** `KillChainStage` now has thirteen values: the original eight plus `execution`, `credential_access`, `discovery`, `command_and_control` and `collection_exfiltration` ([models.py](../src/wallfacer/models.py)). `ATTACK_STAGE_MAPPING` maps every stage to an ATT&CK `tactic`, advisory `technique_hints` and an optional `precondition`; `stage_attack_metadata()` serializes that context (gate payloads carry `stage_attack`) and `stage_precondition_satisfied(stage, available=…)` evaluates preconditions without changing the P1→P2→P3 defender order. Legacy stage values still load unchanged (`tests/test_n4_attack_stages.py`).
 - **[Implemented — `v0.8.1`]** Eight control-check stages (impact, lateral movement, EDR evasion, persistence, privilege escalation, initial access, WAF bypass, perimeter exposure).
 
 ### 6.6 Layered evidence anchoring

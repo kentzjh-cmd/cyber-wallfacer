@@ -269,9 +269,7 @@ ChainStep {
 
 ### 5.5 阶段模型
 
-**[已实现]** `KillChainStage` 有八个值：`objective_impact`、`lateral_movement`、`edr_evasion`、`persistence`、`privilege_escalation`、`initial_access`、`waf_bypass`、`perimeter_exposure`。P1 包含前三个；P2 为接下来两个；P3 为最后三个。
-
-**[目标]** 将阶段词汇与真实攻击进程对齐——补齐执行、凭证访问、发现、命令与控制、收集/外泄与影响——同时保留 P1→P2→P3 作为防御方调度顺序，并增加阶段前置条件检查。
+**[已实现]** `KillChainStage` 共十三个取值：原有的八个（`objective_impact`、`lateral_movement`、`edr_evasion`、`persistence`、`privilege_escalation`、`initial_access`、`waf_bypass`、`perimeter_exposure`）加上 ATT&CK 对齐的攻击者推进阶段 `execution`、`credential_access`、`discovery`、`command_and_control` 与 `collection_exfiltration`（N4-2）。P1 覆盖 `objective_impact`、`lateral_movement`、`edr_evasion`、`collection_exfiltration`、`command_and_control`；P2 覆盖 `persistence`、`privilege_escalation`、`execution`、`credential_access`；P3 覆盖 `initial_access`、`waf_bypass`、`perimeter_exposure`、`discovery`。`ATTACK_STAGE_MAPPING` 为每个阶段给出 `tactic`、`technique_hints` 与可选的 `precondition`；`stage_attack_metadata()` 负责序列化（门控载荷上以 `stage_attack` 输出），`stage_precondition_satisfied(stage, available=…)` 在**不改变** P1→P2→P3 防御者调度顺序的前提下评估前置条件。旧阶段值仍原样加载。
 
 ### 5.6 多路径 OR 与纵深防御语义
 
@@ -427,7 +425,7 @@ ChainStep {
 | L3 | 环境边界与控制有效性混为一谈 | 靶场 loopback 使所有链的边界门控为 `blocked`（[GOGS_LAB_REPORT.md](GOGS_LAB_REPORT.md) §5） | 隔离靶场系统性地把结论推向 mitigated | **[已实现——N1-2]** verdict/证据携带显式 `scope`（`ControlGate.scope`，持久化进 `chains.json`，在 JSON/SARIF 中渲染）；把不可达与已阻断分开 |
 | L4 | 可达性与可利用性混用 | 无反向路径仍生成 `path=[anchor]` 链（[engine.py](../../src/wallfacer/deduction/engine.py)）；仅报告加注（[render.py](../../src/wallfacer/cli/render.py)） | 不可达静态发现可能计为 `exploitable` 并进入 Choke Point 权重 | **[已实现——N1-3]** 正交 `reachability` × `exploitability` 轴（`Reachability`、`Exploitability`、`AttackChain.reachability`/`exploitability`）；无路径锚点产出空路径的 `no_route` 标记链加 `gap-no-route-*` 覆盖缺口；`rank_choke_points` 排除 `no_route`；`deduce_chains(allow_single_node_fallback)` 仅为 `deduce_all_sinks()`（评测）保留旧单节点路径 |
 | L5 | 混合边语义上的通用 DFS | 正向过滤非横向关系，但反向只排除 `OBSERVED_AS`（[graph/__init__.py](../../src/wallfacer/graph/__init__.py)）；爆炸半径遍历所有边 | 类别错误路径与过度近似的爆炸半径；深度/路径上限无排序 | **[已实现——N1-4]** 按关系转移允许表 + 权重在 [graph/transitions.py](../../src/wallfacer/graph/transitions.py)（`find_forward_paths` / `collect_typed_blast_radius` 使用之）；`rank_paths_by_transition_weight` 提供确定性排序 |
-| L6 | 阶段模型是控制检查抽象 | 8 个 `KillChainStage`；缺少执行/凭证/发现/C2/外泄/影响 | "Kill Chain"高估保真度；没有阶段前置条件检查 | ATT&CK 对齐阶段或显式改名；阶段前置条件 |
+| L6 | 阶段模型是控制检查抽象 | 8 个 `KillChainStage`；缺少执行/凭证/发现/C2/外泄/影响 | "Kill Chain"高估保真度；没有阶段前置条件检查 | **[已实现 — N4-2]** ATT&CK 对齐阶段词汇：13 个 `KillChainStage` 取值（新增 `execution`、`credential_access`、`discovery`、`command_and_control`、`collection_exfiltration`）、`ATTACK_STAGE_MAPPING` 的 tactic/technique 提示、`stage_attack_metadata()` 序列化与 `stage_precondition_satisfied()` 可选前置条件检查；P1→P2→P3 顺序与旧阶段值不变 |
 | L7 | 默认路径以代码为先 | `deduce()` 默认 `deduce_all_sinks()`；Crown Jewel/CVE 开关为 opt-in；`_infer_anchor_mode` 回退 `code_sink` | 无代码层的 Workspace 默认产出 0 条链，与多层定位冲突 | **[已实现——N1-1b]** 信号优先默认（`deduce_all_signals`）+ 全层信号锚点 + `unconsumed_signals` |
 | L8 | 证据锚定仅限代码 | `code_anchored`、`verify_code_anchor`、`white_box_anchoring_rate` | 非代码结论缺少同等严谨度；锚定率只是展示指标而非策略门禁 | 分层锚点验证；M16-B 阈值/策略 |
 | L9 | 采集/对齐保真度决定链有效性上限 | Gogs D1–D4 证明拓扑错误会传导到 verdict | 假阴性（错误路由）、错绑（端点塌缩）、错误归因（临时产物） | 已在 `9443d76` 修复；Gogs harness 作为回归门禁；保持 extractor 精度测试；**[已实现——N1-5]** 离线真实产品精确率基线（`benchmarks/real/fixtures.json` + `scripts/run_real_product_baseline.py`）每次 PR 免 Docker 运行，覆盖 Gogs/SearXNG 与非代码 K8s/IAM/CI 夹具 |

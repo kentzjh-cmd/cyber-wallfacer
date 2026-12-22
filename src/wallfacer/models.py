@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -63,7 +63,15 @@ class RelationType(str, Enum):
 
 
 class KillChainStage(str, Enum):
-    """Cyber Kill Chain stages ordered for tail-first local reverse deduction."""
+    """Cyber Kill Chain stages ordered for tail-first local reverse deduction.
+
+    N4-2: the vocabulary is ATT&CK-aligned — the attacker progression also
+    covers ``execution``, ``credential_access``, ``discovery``,
+    ``command_and_control`` and ``collection_exfiltration`` alongside the
+    original eight control-check stages.  The defender evaluation order is
+    unchanged: :attr:`default_priority` (P1 -> P2 -> P3) and every legacy
+    stage value stay stable.
+    """
 
     OBJECTIVE_IMPACT = "objective_impact"
     LATERAL_MOVEMENT = "lateral_movement"
@@ -73,6 +81,12 @@ class KillChainStage(str, Enum):
     INITIAL_ACCESS = "initial_access"
     WAF_BYPASS = "waf_bypass"
     PERIMETER_EXPOSURE = "perimeter_exposure"
+    # N4-2: ATT&CK-aligned attacker-progression stages.
+    EXECUTION = "execution"
+    CREDENTIAL_ACCESS = "credential_access"
+    DISCOVERY = "discovery"
+    COMMAND_AND_CONTROL = "command_and_control"
+    COLLECTION_EXFILTRATION = "collection_exfiltration"
 
     @property
     def default_priority(self) -> int:
@@ -81,25 +95,164 @@ class KillChainStage(str, Enum):
             KillChainStage.OBJECTIVE_IMPACT,
             KillChainStage.LATERAL_MOVEMENT,
             KillChainStage.EDR_EVASION,
+            KillChainStage.COLLECTION_EXFILTRATION,
+            KillChainStage.COMMAND_AND_CONTROL,
         ):
             return 1
         if self in (
             KillChainStage.PERSISTENCE,
             KillChainStage.PRIVILEGE_ESCALATION,
+            KillChainStage.EXECUTION,
+            KillChainStage.CREDENTIAL_ACCESS,
         ):
             return 2
         return 3
 
+    def to_attack(self) -> "AttackStageMapping":
+        """Return the ATT&CK tactic mapping for this stage (N4-2)."""
+        return ATTACK_STAGE_MAPPING.get(
+            self, ATTACK_STAGE_MAPPING[KillChainStage.INITIAL_ACCESS]
+        )
 
-_STAGE_ORDER: dict[KillChainStage, int] = {
+
+@dataclass(frozen=True, slots=True)
+class AttackStageMapping:
+    """ATT&CK tactic / technique context for one :class:`KillChainStage` (N4-2).
+
+    ``tactic`` is the ATT&CK enterprise tactic name; ``technique_hints`` are
+    advisory technique-id hints.  ``precondition`` is the attacker capability
+    required before this stage can be reached — an optional precondition whose
+    presence never breaks the P1 -> P2 -> P3 evaluation order.
+    """
+
+    tactic: str
+    technique_hints: tuple[str, ...] = ()
+    precondition: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "tactic": self.tactic,
+            "technique_hints": list(self.technique_hints),
+            "precondition": list(self.precondition),
+        }
+
+
+#: N4-2: ATT&CK tactic mapping + optional stage preconditions.
+ATTACK_STAGE_MAPPING: dict[KillChainStage, AttackStageMapping] = {
+    KillChainStage.PERIMETER_EXPOSURE: AttackStageMapping(
+        tactic="initial-access",
+        technique_hints=("T1190",),
+    ),
+    KillChainStage.WAF_BYPASS: AttackStageMapping(
+        tactic="defense-evasion",
+        technique_hints=("T1190",),
+        precondition=("exposure_reachable",),
+    ),
+    KillChainStage.INITIAL_ACCESS: AttackStageMapping(
+        tactic="initial-access",
+        technique_hints=("T1190", "T1078"),
+        precondition=("exposure_reachable",),
+    ),
+    KillChainStage.EXECUTION: AttackStageMapping(
+        tactic="execution",
+        technique_hints=("T1059", "T1203"),
+        precondition=("initial_access",),
+    ),
+    KillChainStage.DISCOVERY: AttackStageMapping(
+        tactic="discovery",
+        technique_hints=("T1082", "T1613"),
+        precondition=("execution",),
+    ),
+    KillChainStage.CREDENTIAL_ACCESS: AttackStageMapping(
+        tactic="credential-access",
+        technique_hints=("T1552", "T1528"),
+        precondition=("execution",),
+    ),
+    KillChainStage.PRIVILEGE_ESCALATION: AttackStageMapping(
+        tactic="privilege-escalation",
+        technique_hints=("T1068", "T1098"),
+        precondition=("credential_access",),
+    ),
+    KillChainStage.PERSISTENCE: AttackStageMapping(
+        tactic="persistence",
+        technique_hints=("T1053", "T1543"),
+        precondition=("execution",),
+    ),
+    KillChainStage.EDR_EVASION: AttackStageMapping(
+        tactic="defense-evasion",
+        technique_hints=("T1562",),
+        precondition=("persistence",),
+    ),
+    KillChainStage.LATERAL_MOVEMENT: AttackStageMapping(
+        tactic="lateral-movement",
+        technique_hints=("T1021", "T1550"),
+        precondition=("credential_access",),
+    ),
+    KillChainStage.COMMAND_AND_CONTROL: AttackStageMapping(
+        tactic="command-and-control",
+        technique_hints=("T1071",),
+        precondition=("execution",),
+    ),
+    KillChainStage.COLLECTION_EXFILTRATION: AttackStageMapping(
+        tactic="collection",
+        technique_hints=("T1005", "T1041"),
+        precondition=("credential_access",),
+    ),
+    KillChainStage.OBJECTIVE_IMPACT: AttackStageMapping(
+        tactic="impact",
+        technique_hints=("T1485", "T1486"),
+        precondition=("collection_exfiltration",),
+    ),
+}
+
+
+def stage_attack_metadata(stage: KillChainStage | str | None) -> dict[str, Any]:
+    """Return the ATT&CK metadata dict for ``stage`` (or an empty dict)."""
+    if stage is None:
+        return {}
+    if isinstance(stage, str):
+        try:
+            stage = KillChainStage(stage)
+        except ValueError:
+            return {}
+    mapping = ATTACK_STAGE_MAPPING.get(stage)
+    return mapping.to_dict() if mapping is not None else {}
+
+
+def stage_precondition_satisfied(
+    stage: KillChainStage | str | None,
+    *,
+    available: Sequence[str] | set[str] | None = None,
+) -> bool:
+    """Return True when ``stage``'s optional precondition is met by ``available``."""
+    if stage is None:
+        return True
+    if isinstance(stage, str):
+        try:
+            stage = KillChainStage(stage)
+        except ValueError:
+            return True
+    mapping = ATTACK_STAGE_MAPPING.get(stage)
+    if mapping is None or not mapping.precondition:
+        return True
+    provided = set(available or ())
+    return all(need in provided for need in mapping.precondition)
+
+
+_STAGE_ORDER: dict[KillChainStage, float] = {
     KillChainStage.OBJECTIVE_IMPACT: 0,
+    KillChainStage.COLLECTION_EXFILTRATION: 0.5,
     KillChainStage.LATERAL_MOVEMENT: 1,
+    KillChainStage.COMMAND_AND_CONTROL: 1.5,
     KillChainStage.EDR_EVASION: 2,
     KillChainStage.PERSISTENCE: 3,
     KillChainStage.PRIVILEGE_ESCALATION: 4,
-    KillChainStage.INITIAL_ACCESS: 5,
-    KillChainStage.WAF_BYPASS: 6,
-    KillChainStage.PERIMETER_EXPOSURE: 7,
+    KillChainStage.CREDENTIAL_ACCESS: 4.5,
+    KillChainStage.EXECUTION: 5,
+    KillChainStage.DISCOVERY: 5.5,
+    KillChainStage.INITIAL_ACCESS: 6,
+    KillChainStage.WAF_BYPASS: 7,
+    KillChainStage.PERIMETER_EXPOSURE: 8,
 }
 
 
@@ -1499,7 +1652,11 @@ __all__ = [
     "GateVerdict",
     "ImpactLevel",
     "IngressRewriteStep",
+    "ATTACK_STAGE_MAPPING",
+    "AttackStageMapping",
     "KillChainStage",
+    "stage_attack_metadata",
+    "stage_precondition_satisfied",
     "LabEnvironmentRef",
     "NodeType",
     "ObservationOutcome",
