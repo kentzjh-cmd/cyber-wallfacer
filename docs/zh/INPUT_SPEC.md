@@ -82,7 +82,9 @@
 | --- | --- | --- | --- | --- |
 | `code` | `*` | `semgrep`, `python-ast`, `codeql`, 任意回退 | `offline_snapshot` | `service`, `repo_paths` |
 | `host` | `*` | `trivy`, `defender`, `qualys`, 任意回退 | `offline_snapshot` | `service`, `host`, `image`, `network_scope` |
-| `cloud` | `*` | `json`, `terraform`, `k8s`, `kubernetes`, `aws`, `aliyun`, `gcp`, 任意回退 | `offline_snapshot` | `network_scope`, `cluster`, `crown_jewel_ids` |
+| `cloud` | `*` | `json`, `terraform`, `aliyun`, `gcp`, 任意回退 | `offline_snapshot` | `network_scope`, `cluster`, `crown_jewel_ids` |
+| `cloud` | `k8s` | `kubernetes` | `online_readonly`, `offline_snapshot` | `api_base_url`, `token_env`, `cluster`, `network_scope`, `verify_tls`, `ca_bundle`, `timeout` |
+| `cloud` | `aws-iam` | `aws_iam`, `aws` | `online_readonly`, `offline_snapshot` | `api_base_url`, `network_scope`, `verify_tls`, `ca_bundle`, `timeout` |
 | `cloud` | `nginx` | `nginx-proxy` | `offline_snapshot` | `host_id`, `host`, `service`, `network_scope`, `waf_policy_id`, `network_entry_id`, `public`, `waf_enabled` |
 | `waf` | `*` | `coraza`, `modsecurity`, `aws-waf`, `aliyun-waf`, 任意回退 | `offline_snapshot` | `policy_id`, `service`, `scope_path` |
 | `waf` | `safeline` | `safeline-ce`, `chaitin` | `online_readonly`, `offline_snapshot` | `api_base_url`, `username`, `policy_id`, `service`, `verify_tls`, `ca_bundle`, `timeout` |
@@ -222,7 +224,7 @@ sources:
 
 ### 3.3 云环境配置、自建代理与 IAM 拓扑（`layer: cloud` · [`CloudCollector`](../../src/wallfacer/collectors/cloud.py) / [`NginxProxyCollector`](../../src/wallfacer/collectors/nginx.py)）
 
-#### 分支 1：原生或规范化云/K8s 文件（`provider: json | terraform | k8s | kubernetes | aws | aliyun | gcp | *`）
+#### 分支 1：原生或规范化云/K8s 文件（`provider: json | terraform | aliyun | gcp | *`；在线只读：`k8s | kubernetes | aws-iam | aws_iam | aws`）
 
 `CloudCollector` 消费 `.json` / `.yaml` / `.yml`（YAML 支持多文档 `---`），按文档内容自动判定格式：
 
@@ -279,6 +281,12 @@ sources:
   ]
 }
 ```
+
+#### 在线只读拉取（N4-1 · `provider: k8s | kubernetes | aws-iam | aws_iam | aws`，`mode: online_readonly`）
+
+- **Kubernetes**（`provider: k8s | kubernetes`）：`options.api_base_url`（必填，如 `https://k8s.example.internal:6443`）、`options.token_env`（默认 `K8S_TOKEN`——**环境变量名**；值写入 `.env.local`）、`cluster`、`network_scope`、`verify_tls`、`ca_bundle`、`timeout`。适配器**仅发 GET**（namespaces、deployments、pods、service accounts、RBAC roles/bindings、NetworkPolicies、Ingresses），经 `wallfacer source pull` 把 `k8s-live-snapshot.json` 写入 `location`。
+- **AWS IAM**（`provider: aws-iam | aws_iam | aws`）：`options.api_base_url`（默认 `https://iam.amazonaws.com`）、`network_scope`、`verify_tls`、`ca_bundle`、`timeout`；`secret_env_keys` 保存凭证**环境变量名**（`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`）。只允许 `Get*`/`List*`/`Describe*` 动词；导出为 `aws-iam-live-snapshot.json`。
+- 两种快照都由同一个 `CloudCollector` 归一化，与离线清单产出完全一致的图节点。
 
 #### 分支 2：自建 Nginx 反向代理配置（`provider: nginx | nginx-proxy` · `NginxProxyCollector`）
 

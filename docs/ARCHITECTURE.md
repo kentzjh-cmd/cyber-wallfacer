@@ -105,12 +105,14 @@ Node attributes are written layer-aware with ownership resolution ([attributes.p
 | Layer | Providers / collectors | Mode **[Implemented]** |
 | --- | --- | --- |
 | Code | `CodeCollector` + Python AST, SARIF, TS/Express, Go (`net/http`, Gin, Echo, Chi, Macaron), Java Spring extractors | Local repository scan; offline SARIF import |
-| Cloud / IaC | `CloudCollector` (normalized cloud, Terraform, K8s RBAC/NetworkPolicy/Ingress, AWS IAM roles/policies, CI runner snapshots), `NginxProxyCollector` | Offline snapshots and git-local configs; **no online cloud API connector yet** |
+| Cloud / IaC | `CloudCollector` (normalized cloud, Terraform, K8s RBAC/NetworkPolicy/Ingress, AWS IAM roles/policies, CI runner snapshots), `NginxProxyCollector`; live read-only `collectors/live/k8s.py` (K8s API) and `collectors/live/aws_iam.py` (AWS IAM) | Offline snapshots and git-local configs; read-only K8s API `get`/`list` and AWS IAM `List*`/`Get*` pulls |
 | Host / baseline | `BaselineCollector` (Trivy, Defender, Qualys JSON) | Offline report import; artifact identity normalized to the declared workload |
 | EDR | `EdrCollector`; live read-only `collectors/live/wazuh.py` | Offline snapshots and read-only Wazuh manager queries |
 | WAF | `WafCollector` (Coraza/ModSecurity/CRS, SafeLine); live read-only `collectors/live/safeline.py` | Offline rule export and read-only SafeLine CE sync |
 
 Collector fidelity is a first-class architecture concern: graph topology errors propagate one-to-one into chain paths and gate verdicts. The Gogs regression (`examples/gogs-lab/scripts/run-zero-probe-regression.sh`) acts as an end-to-end fidelity gate. Defects D1–D4 — Macaron route-group prefix loss, colliding endpoint IDs, temporary-directory Trivy artifact identity, and in-handler Go auth guards — were fixed in `9443d76` with measured re-verification recorded in [GOGS_LAB_REPORT.md](GOGS_LAB_REPORT.md).
+
+**[Implemented — N4-1]** [collectors/live/k8s.py](../src/wallfacer/collectors/live/k8s.py) (`K8sApiClient`, `K8sSnapshotExporter`) issues **GET only** against the Kubernetes API server (listing namespaces, deployments, pods, service accounts, RBAC roles/bindings, NetworkPolicies, Ingresses) and writes one JSON list of Kubernetes objects; the bearer token is read from the env var named by `options.token_env` (default `K8S_TOKEN`) and never persisted. [collectors/live/aws_iam.py](../src/wallfacer/collectors/live/aws_iam.py) (`AwsIamApiClient`, `AwsIamSnapshotExporter`) permits only `Get*`/`List*`/`Describe*` verbs, references credentials by env-var name, and accepts an injectable signer. Both snapshots are consumed by the same `CloudCollector`, so online and offline produce identical graph nodes; registry providers `k8s` and `aws-iam` declare `online_readonly`, and `wallfacer source pull` dispatches them. Covered by [tests/test_n4_live_connectors.py](../tests/test_n4_live_connectors.py) (offline mocks).
 
 ### 3.4 Alignment and provenance
 

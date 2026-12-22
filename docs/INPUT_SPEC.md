@@ -82,7 +82,9 @@ Parsed by [`LocalWorkspaceManager`](../src/wallfacer/workspace/manager.py) (supp
 | --- | --- | --- | --- | --- |
 | `code` | `*` | `semgrep`, `python-ast`, `codeql`, any fallback | `offline_snapshot` | `service`, `repo_paths` |
 | `host` | `*` | `trivy`, `defender`, `qualys`, any fallback | `offline_snapshot` | `service`, `host`, `image`, `network_scope` |
-| `cloud` | `*` | `json`, `terraform`, `k8s`, `kubernetes`, `aws`, `aliyun`, `gcp`, any fallback | `offline_snapshot` | `network_scope`, `cluster`, `crown_jewel_ids` |
+| `cloud` | `*` | `json`, `terraform`, `aliyun`, `gcp`, any fallback | `offline_snapshot` | `network_scope`, `cluster`, `crown_jewel_ids` |
+| `cloud` | `k8s` | `kubernetes` | `online_readonly`, `offline_snapshot` | `api_base_url`, `token_env`, `cluster`, `network_scope`, `verify_tls`, `ca_bundle`, `timeout` |
+| `cloud` | `aws-iam` | `aws_iam`, `aws` | `online_readonly`, `offline_snapshot` | `api_base_url`, `network_scope`, `verify_tls`, `ca_bundle`, `timeout` |
 | `cloud` | `nginx` | `nginx-proxy` | `offline_snapshot` | `host_id`, `host`, `service`, `network_scope`, `waf_policy_id`, `network_entry_id`, `public`, `waf_enabled` |
 | `waf` | `*` | `coraza`, `modsecurity`, `aws-waf`, `aliyun-waf`, any fallback | `offline_snapshot` | `policy_id`, `service`, `scope_path` |
 | `waf` | `safeline` | `safeline-ce`, `chaitin` | `online_readonly`, `offline_snapshot` | `api_base_url`, `username`, `policy_id`, `service`, `verify_tls`, `ca_bundle`, `timeout` |
@@ -222,7 +224,7 @@ sources:
 
 ### 3.3 Cloud Environment Configuration, Self-Hosted Proxies and IAM Topology (`layer: cloud` · [`CloudCollector`](../src/wallfacer/collectors/cloud.py) / [`NginxProxyCollector`](../src/wallfacer/collectors/nginx.py))
 
-#### Branch 1: native or normalized cloud/K8s files (`provider: json | terraform | k8s | kubernetes | aws | aliyun | gcp | *`)
+#### Branch 1: native or normalized cloud/K8s files (`provider: json | terraform | aliyun | gcp | *`; online read-only: `k8s | kubernetes | aws-iam | aws_iam | aws`)
 
 `CloudCollector` consumes `.json` / `.yaml` / `.yml` (YAML supports multi-document `---`) and determines the format automatically from the document content:
 
@@ -279,6 +281,12 @@ sources:
   ]
 }
 ```
+
+#### Online read-only pull (N4-1 · `provider: k8s | kubernetes | aws-iam | aws_iam | aws`, `mode: online_readonly`)
+
+- **Kubernetes** (`provider: k8s | kubernetes`): `options.api_base_url` (required, e.g. `https://k8s.example.internal:6443`), `options.token_env` (default `K8S_TOKEN` — an **env-var name**; the value goes in `.env.local`), `cluster`, `network_scope`, `verify_tls`, `ca_bundle`, `timeout`. The adapter issues **GET only** (namespaces, deployments, pods, service accounts, RBAC roles/bindings, NetworkPolicies, Ingresses) and writes `k8s-live-snapshot.json` into `location` via `wallfacer source pull`.
+- **AWS IAM** (`provider: aws-iam | aws_iam | aws`): `options.api_base_url` (default `https://iam.amazonaws.com`), `network_scope`, `verify_tls`, `ca_bundle`, `timeout`; `secret_env_keys` holds the credential **env-var names** (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`). Only `Get*`/`List*`/`Describe*` verbs are permitted; the export is `aws-iam-live-snapshot.json`.
+- Both snapshots are normalized by the same `CloudCollector` as an offline manifest, so online and offline produce identical graph nodes.
 
 #### Branch 2: self-hosted Nginx reverse proxy configuration (`provider: nginx | nginx-proxy` · `NginxProxyCollector`)
 

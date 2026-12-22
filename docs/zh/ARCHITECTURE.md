@@ -105,12 +105,14 @@ Workspace 声明**五类数据源**——`code`、`cloud`、`baseline`、`edr`�
 | 层 | Provider / 采集器 | 模式 **[已实现]** |
 | --- | --- | --- |
 | Code | `CodeCollector` + Python AST、SARIF、TS/Express、Go（`net/http`、Gin、Echo、Chi、Macaron）、Java Spring extractor | 本地仓库扫描；离线 SARIF 导入 |
-| Cloud / IaC | `CloudCollector`（归一化云、Terraform、K8s RBAC/NetworkPolicy/Ingress、AWS IAM 角色/策略、CI runner 快照）、`NginxProxyCollector` | 离线快照与 git 本地配置；**尚无在线云 API 连接器** |
+| Cloud / IaC | `CloudCollector`（归一化云、Terraform、K8s RBAC/NetworkPolicy/Ingress、AWS IAM 角色/策略、CI runner 快照）、`NginxProxyCollector`；在线只读 `collectors/live/k8s.py`（K8s API）与 `collectors/live/aws_iam.py`（AWS IAM） | 离线快照与 git 本地配置；只读的 K8s API `get`/`list` 与 AWS IAM `List*`/`Get*` 拉取 |
 | Host / baseline | `BaselineCollector`（Trivy、Defender、Qualys JSON） | 离线报告导入；产物身份归一化为声明的负载 |
 | EDR | `EdrCollector`；只读在线 `collectors/live/wazuh.py` | 离线快照与只读 Wazuh manager 查询 |
 | WAF | `WafCollector`（Coraza/ModSecurity/CRS、SafeLine）；只读在线 `collectors/live/safeline.py` | 离线规则导出与只读 SafeLine CE 同步 |
 
 采集保真度是一等架构关切：图拓扑错误会一对一传导到链路径与门控判定。Gogs 回归（`examples/gogs-lab/scripts/run-zero-probe-regression.sh`）是端到端保真门禁。缺陷 D1–D4——Macaron 路由组前缀丢失、端点 id 冲突、Trivy 临时目录产物身份、Go handler 内鉴权守卫——已在 `9443d76` 修复，实测复验记录于 [GOGS_LAB_REPORT.md](GOGS_LAB_REPORT.md)。
+
+**[已实现——N4-1]** [collectors/live/k8s.py](../../src/wallfacer/collectors/live/k8s.py)（`K8sApiClient`、`K8sSnapshotExporter`）对 Kubernetes API server **仅发 GET**（列 namespaces、deployments、pods、service accounts、RBAC roles/bindings、NetworkPolicies、Ingresses），写出一个 JSON 的 Kubernetes 对象列表；bearer token 从 `options.token_env`（默认 `K8S_TOKEN`）指定的环境变量读取，永不落盘。[collectors/live/aws_iam.py](../../src/wallfacer/collectors/live/aws_iam.py)（`AwsIamApiClient`、`AwsIamSnapshotExporter`）只允许 `Get*`/`List*`/`Describe*` 动词，凭证以环境变量名引用，签名器可注入。两种快照都由同一个 `CloudCollector` 消费，因此在线与离线产出完全一致的图节点；registry 的 `k8s` 与 `aws-iam` provider 声明 `online_readonly`，`wallfacer source pull` 会分发它们。由 [tests/test_n4_live_connectors.py](../../tests/test_n4_live_connectors.py)（离线 mock）覆盖。
 
 ### 3.4 对齐与来源
 

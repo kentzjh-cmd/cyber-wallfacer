@@ -196,7 +196,9 @@ def default_connector_registry() -> CollectorRegistry:
     for alias in ("wazuh-manager", "oss-edr"):
         registry.register(ControlLayer.EDR, alias, edr_col)
 
-    cloud_aliases = ("json", "terraform", "k8s", "kubernetes", "aws", "aliyun", "gcp")
+    # N4-1: k8s / kubernetes / aws / aws_iam are registered as their own specs
+    # (online_readonly capable) below, so they are no longer wildcard aliases.
+    cloud_aliases = ("json", "terraform", "aliyun", "gcp")
     registry.register(
         ControlLayer.CLOUD,
         "*",
@@ -222,6 +224,60 @@ def default_connector_registry() -> CollectorRegistry:
         ),
     )
     for alias in cloud_aliases:
+        registry.register(ControlLayer.CLOUD, alias, cloud_col)
+
+    # N4-1: online read-only cloud/K8s connectors.  The same CloudCollector
+    # consumes the snapshot the live adapter writes, so the online and offline
+    # paths produce identical graph nodes.
+    registry.register(
+        ControlLayer.CLOUD,
+        "k8s",
+        cloud_col,
+        ConnectorSpec(
+            layer=ControlLayer.CLOUD,
+            provider="k8s",
+            description=(
+                "Read-only Kubernetes API server adapter (GET only): namespaces, "
+                "deployments, pods, service accounts, RBAC roles/bindings, "
+                "NetworkPolicies, and Ingresses exported into a K8s snapshot"
+            ),
+            aliases=("kubernetes",),
+            supported_modes=(ConnectorMode.ONLINE_READONLY, ConnectorMode.OFFLINE_SNAPSHOT),
+            expected_inputs=("Kubernetes API base URL and a bearer token env-var name",),
+            required_permissions=("Kubernetes API get/list (read-only)",),
+            recommended_options=("api_base_url", "token_env", "cluster", "network_scope"),
+            produces_node_types=(
+                "network_entry",
+                "ingress_route",
+                "container",
+                "host",
+                "cloud_resource",
+                "iam_role",
+                "crown_jewel",
+            ),
+        ),
+    )
+    registry.register(ControlLayer.CLOUD, "kubernetes", cloud_col)
+    registry.register(
+        ControlLayer.CLOUD,
+        "aws-iam",
+        cloud_col,
+        ConnectorSpec(
+            layer=ControlLayer.CLOUD,
+            provider="aws-iam",
+            description=(
+                "Read-only AWS IAM adapter (List*/Get* only): list-roles snapshot "
+                "consumed by the same collector as an offline IAM export"
+            ),
+            aliases=("aws_iam", "aws"),
+            supported_modes=(ConnectorMode.ONLINE_READONLY, ConnectorMode.OFFLINE_SNAPSHOT),
+            expected_inputs=("AWS IAM endpoint and credential env-var names",),
+            required_permissions=("IAM ReadOnlyAccess / List*/Get*",),
+            recommended_options=("api_base_url", "network_scope"),
+            produces_node_types=("iam_role", "crown_jewel"),
+        ),
+    )
+    for alias in ("aws_iam", "aws"):
         registry.register(ControlLayer.CLOUD, alias, cloud_col)
 
     nginx_aliases = ("nginx-proxy",)
