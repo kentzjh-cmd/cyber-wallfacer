@@ -74,6 +74,7 @@ When designing, implementing, or running agents in this repository:
 │   ├── LAB_ENV_REPRODUCTION.md     # Live-lab environment reproduction guide
 │   ├── SEARXNG_LAB_REPORT.md       # Real-upstream-project lab closure verification report
 │   ├── JAVA_LAB_REPORT.md          # Java / Spring Boot range lab report, remediation drill & closure proof
+│   ├── GOGS_LAB_REPORT.md          # Real upstream Gogs release lab report (unmodified code) & platform defects
 │   ├── AGY_RANGE_E2E_REPORT.md # Antigravity (`agy`) MCP/skill integration, live range E2E & ablation report
 │   ├── MEMOS_CLOUD_PILOT_REPORT.md # Real cloud blue-team pilot & login-state closure report
 │   ├── E2E_LIVE_LLM_VALIDATION.md  # End-to-end live-LLM validation log
@@ -84,6 +85,7 @@ When designing, implementing, or running agents in this repository:
 │   ├── juice-shop-lab/             # Live target workspace (KVM Juice Shop + SafeLine CE + Wazuh)
 │   ├── searxng-lab/                # Real upstream SearXNG target workspace (five-layer closure)
 │   ├── java-lab/                   # Real upstream RuoYi-Vue (Spring Boot) target workspace on a Tencent Cloud range node
+│   ├── gogs-lab/                   # Real upstream Gogs release (unmodified code) + CRS WAF + Wazuh EDR
 │   └── k8s-iam-ci-lab/             # Zero-secret offline K8s RBAC/NetworkPolicy, AWS IAM & CI runner fixture (M14-2)
 ├── templates/                      # Shared verification environment templates (repository library)
 │   ├── juice-shop-node.yaml        # Full-stack KVM target + SafeLine CE + Wazuh + Neo4j
@@ -285,9 +287,11 @@ Translation discipline for the Chinese set:
 | [docs/AGY_RANGE_E2E_REPORT.md](docs/AGY_RANGE_E2E_REPORT.md) | Antigravity (`agy`) MCP/skill integration, live range verification & workflow gaps | [docs/zh/AGY_RANGE_E2E_REPORT.md](docs/zh/AGY_RANGE_E2E_REPORT.md) |
 | [docs/MEMOS_CLOUD_PILOT_REPORT.md](docs/MEMOS_CLOUD_PILOT_REPORT.md) | Real cloud blue-team pilot & login-state closure report | [docs/zh/MEMOS_CLOUD_PILOT_REPORT.md](docs/zh/MEMOS_CLOUD_PILOT_REPORT.md) |
 | [docs/E2E_LIVE_LLM_VALIDATION.md](docs/E2E_LIVE_LLM_VALIDATION.md) | End-to-end live-LLM validation log | [docs/zh/E2E_LIVE_LLM_VALIDATION.md](docs/zh/E2E_LIVE_LLM_VALIDATION.md) |
+| [docs/GOGS_LAB_REPORT.md](docs/GOGS_LAB_REPORT.md) | Real upstream Gogs release lab report (unmodified code) & platform defects | [docs/zh/GOGS_LAB_REPORT.md](docs/zh/GOGS_LAB_REPORT.md) |
 | [docs/TECHDEBT.md](docs/TECHDEBT.md) | Measured technical-debt register & repayment rules | [docs/zh/TECHDEBT.md](docs/zh/TECHDEBT.md) |
 | [README.md](README.md) | Project overview, quickstart, & feature tour | [docs/zh/README.md](docs/zh/README.md) |
 | [dev/README.md](dev/README.md) | Local dev lab topology & operations | [docs/zh/dev/README.md](docs/zh/dev/README.md) |
+| [examples/gogs-lab/README.md](examples/gogs-lab/README.md) | Gogs lab workspace guide (unmodified upstream release) | [docs/zh/examples/gogs-lab/README.md](docs/zh/examples/gogs-lab/README.md) |
 | [examples/java-lab/README.md](examples/java-lab/README.md) | Java lab workspace guide | [docs/zh/examples/java-lab/README.md](docs/zh/examples/java-lab/README.md) |
 | [examples/juice-shop-lab/README.md](examples/juice-shop-lab/README.md) | Juice Shop lab workspace guide | [docs/zh/examples/juice-shop-lab/README.md](docs/zh/examples/juice-shop-lab/README.md) |
 | [examples/searxng-lab/README.md](examples/searxng-lab/README.md) | SearXNG lab workspace guide | [docs/zh/examples/searxng-lab/README.md](docs/zh/examples/searxng-lab/README.md) |

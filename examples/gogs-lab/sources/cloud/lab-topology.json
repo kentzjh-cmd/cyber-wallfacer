@@ -1,0 +1,109 @@
+{
+  "network_entries": [
+    {
+      "node_id": "net-lab-loopback",
+      "name": "Lab host loopback and docker bridges",
+      "public_exposed": false,
+      "isolated": true,
+      "cidr": "127.0.0.0/8"
+    },
+    {
+      "node_id": "net-lab-shared",
+      "name": "Docker lab-shared bridge (WAF proxy <-> Gogs target)",
+      "public_exposed": false,
+      "isolated": true,
+      "cidr": "172.21.0.0/16"
+    }
+  ],
+  "ingress_routes": [
+    {
+      "node_id": "ingress-waf-gogs",
+      "name": "CRS WAF ingress for gogs.lab.local",
+      "path_prefix": "/",
+      "service": "gogs",
+      "waf_policy_id": "waf-crs-gogs",
+      "upstream_targets": [
+        "http://wallfacer-gogs:3000"
+      ]
+    }
+  ],
+  "containers": [
+    {
+      "node_id": "ctr-wallfacer-waf-gogs",
+      "name": "wallfacer-waf-gogs",
+      "service": "gogs",
+      "image": "owasp/modsecurity-crs:nginx",
+      "egress_open": true,
+      "readonly_rootfs": false,
+      "privileged": false,
+      "network_scope": "lab"
+    },
+    {
+      "node_id": "ctr-wallfacer-gogs",
+      "name": "wallfacer-gogs",
+      "service": "gogs",
+      "image": "wallfacer-gogs-target:0.14.4",
+      "hostname": "wallfacer-gogs.lab.local",
+      "ip": "172.21.0.3",
+      "egress_open": true,
+      "readonly_rootfs": false,
+      "privileged": false,
+      "network_scope": "lab"
+    }
+  ],
+  "hosts": [
+    {
+      "node_id": "host-wallfacer-gogs",
+      "name": "wallfacer-gogs.lab.local",
+      "os": "Ubuntu 24.04 LTS",
+      "ip": "172.21.0.3",
+      "public_exposed": false,
+      "isolated": true,
+      "network_scope": "lab"
+    }
+  ],
+  "crown_jewels": [
+    {
+      "node_id": "gogs-user-db",
+      "name": "Gogs account and session database (SQLite)",
+      "resource_type": "database",
+      "service": "gogs",
+      "criticality": "high",
+      "network_scope": "lab"
+    },
+    {
+      "node_id": "gogs-repo-store",
+      "name": "Gogs repository store (bare git repositories and their hooks)",
+      "resource_type": "file_storage",
+      "service": "gogs",
+      "criticality": "high",
+      "network_scope": "lab"
+    }
+  ],
+  "edges": [
+    {
+      "source_id": "net-lab-loopback",
+      "target_id": "waf-crs-gogs",
+      "relation": "EXPOSES",
+      "summary": "The CRS proxy publishes 127.0.0.1:8082 for the gogs.lab.local host header and fronts the WAF policy of this ingress"
+    },
+    {
+      "source_id": "net-lab-shared",
+      "target_id": "ctr-wallfacer-gogs",
+      "relation": "ALLOWS_TRAFFIC",
+      "summary": "Both the WAF proxy and the Gogs target container share the isolated lab-shared bridge"
+    },
+    {
+      "source_id": "ctr-wallfacer-gogs",
+      "target_id": "gogs-user-db",
+      "relation": "CAN_ACCESS",
+      "summary": "The Gogs service reads and writes its account, token and session database"
+    },
+    {
+      "source_id": "ctr-wallfacer-gogs",
+      "target_id": "gogs-repo-store",
+      "relation": "CAN_ACCESS",
+      "summary": "The Gogs service reads and writes the bare repositories and executes their server-side hooks"
+    }
+  ]
+}

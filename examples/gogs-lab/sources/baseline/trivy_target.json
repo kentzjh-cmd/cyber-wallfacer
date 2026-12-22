@@ -1,0 +1,872 @@
+{
+  "SchemaVersion": 2,
+  "Trivy": {
+    "Version": "0.77.0"
+  },
+  "ReportID": "01a29c5d-2273-7e64-9695-e950c2f01cc5",
+  "CreatedAt": "2026-12-22T14:07:59.091946193+08:00",
+  "ArtifactName": "/tmp/tmp.0qzvKkVpzk",
+  "ArtifactType": "filesystem",
+  "Metadata": {
+    "OS": {
+      "Family": "ubuntu",
+      "Name": "24.04"
+    }
+  },
+  "Results": [
+    {
+      "Target": "/tmp/tmp.0qzvKkVpzk (ubuntu 24.04)",
+      "Class": "os-pkgs",
+      "Type": "ubuntu",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2026-76642",
+          "PkgName": "bsdutils",
+          "InstalledVersion": "1:2.39.3-9ubuntu6.6",
+          "FixedVersion": "2.39.3-9ubuntu6.7",
+          "Severity": "MEDIUM",
+          "Title": "util-linux: util-linux: failed external mount helper still runs privileged X-mount post-hooks",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-76642"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-102473",
+          "PkgName": "dash",
+          "InstalledVersion": "0.5.12-6ubuntu5",
+          "Severity": "MEDIUM",
+          "Title": "dash: dash: Super-polynomial backtracking in pmatch when libc fnmatch is disabled",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-102473"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-102474",
+          "PkgName": "dash",
+          "InstalledVersion": "0.5.12-6ubuntu5",
+          "Severity": "MEDIUM",
+          "Title": "dash: dash: Heap out-of-bounds write in conv_escape via undersized Unicode escape reservation",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-102474"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-91094",
+          "PkgName": "dpkg",
+          "InstalledVersion": "1.22.6ubuntu6.6",
+          "FixedVersion": "1.22.6ubuntu6.7",
+          "Severity": "MEDIUM",
+          "Title": "dpkg: dpkg: Arbitrary file modification or deletion via symlink traversal in quilt packages",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-91094"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-102010",
+          "PkgName": "gcc-14-base",
+          "InstalledVersion": "14.2.0-4ubuntu2~24.04.1",
+          "FixedVersion": "14.2.0-4ubuntu2~24.04.2",
+          "Severity": "MEDIUM",
+          "Title": "gcc-toolset-15-gcc: gcc: gcc-toolset-16: gcc: Denial of Service via use-after-free in binary heap erase_if",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-102010"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-114690",
+          "PkgName": "gcc-14-base",
+          "InstalledVersion": "14.2.0-4ubuntu2~24.04.1",
+          "Severity": "MEDIUM",
+          "Title": "gcc: Confirmed out-of-bounds read/write in libstdc++ parallel `std",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-114690"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-114691",
+          "PkgName": "gcc-14-base",
+          "InstalledVersion": "14.2.0-4ubuntu2~24.04.1",
+          "Severity": "MEDIUM",
+          "Title": "gcc: Integer wrap in `std",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-114691"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-115455",
+          "PkgName": "gcc-14-base",
+          "InstalledVersion": "14.2.0-4ubuntu2~24.04.1",
+          "Severity": "MEDIUM",
+          "Title": "gcc: Stack overflow in std::bitset on libstdc++",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-115455"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-115456",
+          "PkgName": "gcc-14-base",
+          "InstalledVersion": "14.2.0-4ubuntu2~24.04.1",
+          "Severity": "MEDIUM",
+          "Title": "gcc: Out-of-bounds read in std::from_chars",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-115456"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-125709",
+          "PkgName": "gcc-14-base",
+          "InstalledVersion": "14.2.0-4ubuntu2~24.04.1",
+          "Severity": "MEDIUM",
+          "Title": "libstdc++: overflow leaves streambuf in inconsistent state on I/O error.",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-125709"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-113408",
+          "PkgName": "git",
+          "InstalledVersion": "1:2.43.0-1ubuntu7.5",
+          "Severity": "MEDIUM",
+          "Title": "git: git: Unintended file writes via malformed unborn HEAD advertisement",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-113408"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-114466",
+          "PkgName": "git",
+          "InstalledVersion": "1:2.43.0-1ubuntu7.5",
+          "Severity": "MEDIUM",
+          "Title": "git: git: Arbitrary file system access via fast-import features",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-114466"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-114467",
+          "PkgName": "git",
+          "InstalledVersion": "1:2.43.0-1ubuntu7.5",
+          "Severity": "MEDIUM",
+          "Title": "git: git: Denial of service via commit messages with multiple GPG signatures",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-114467"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-114469",
+          "PkgName": "git",
+          "InstalledVersion": "1:2.43.0-1ubuntu7.5",
+          "Severity": "MEDIUM",
+          "Title": "git: git: Denial of Service via binary patch size validation bypass",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-114469"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-113408",
+          "PkgName": "git-man",
+          "InstalledVersion": "1:2.43.0-1ubuntu7.5",
+          "Severity": "MEDIUM",
+          "Title": "git: git: Unintended file writes via malformed unborn HEAD advertisement",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-113408"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-114466",
+          "PkgName": "git-man",
+          "InstalledVersion": "1:2.43.0-1ubuntu7.5",
+          "Severity": "MEDIUM",
+          "Title": "git: git: Arbitrary file system access via fast-import features",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-114466"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-114467",
+          "PkgName": "git-man",
+          "InstalledVersion": "1:2.43.0-1ubuntu7.5",
+          "Severity": "MEDIUM",
+          "Title": "git: git: Denial of service via commit messages with multiple GPG signatures",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-114467"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-114469",
+          "PkgName": "git-man",
+          "InstalledVersion": "1:2.43.0-1ubuntu7.5",
+          "Severity": "MEDIUM",
+          "Title": "git: git: Denial of Service via binary patch size validation bypass",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-114469"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-105712",
+          "PkgName": "gpgv",
+          "InstalledVersion": "2.4.4-2ubuntu17.6",
+          "Severity": "LOW",
+          "Title": "gnupg2: gnupg: Arbitrary file overwrite via symlink traversal in gpgtar",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-105712"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-76642",
+          "PkgName": "libblkid1",
+          "InstalledVersion": "2.39.3-9ubuntu6.6",
+          "FixedVersion": "2.39.3-9ubuntu6.7",
+          "Severity": "MEDIUM",
+          "Title": "util-linux: util-linux: failed external mount helper still runs privileged X-mount post-hooks",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-76642"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-136270",
+          "PkgName": "libc-bin",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "FixedVersion": "2.39-0ubuntu8.13",
+          "Severity": "HIGH",
+          "Title": "glibc: Privilege escalation in AT_SECURE programs using OUTPUT_CHARSET environment variable",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-136270"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-100290",
+          "PkgName": "libc-bin",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "FixedVersion": "2.39-0ubuntu8.13",
+          "Severity": "MEDIUM",
+          "Title": "glibc: glibc: Denial of Service via memory allocation failure during regular expression processing",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-100290"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-115819",
+          "PkgName": "libc-bin",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "FixedVersion": "2.39-0ubuntu8.13",
+          "Severity": "MEDIUM",
+          "Title": "glibc: glibc: Memory corruption via out-of-bounds write in wide scanf functions",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-115819"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-121757",
+          "PkgName": "libc-bin",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "Severity": "MEDIUM",
+          "Title": "glibc: glibc: Denial of Service via out-of-bounds read in CP949 character conversion",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-121757"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-121758",
+          "PkgName": "libc-bin",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "FixedVersion": "2.39-0ubuntu8.13",
+          "Severity": "MEDIUM",
+          "Title": "glibc: glibc: Denial of Service via out-of-bounds read in ISO-2022-CN-EXT decoder",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-121758"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-124024",
+          "PkgName": "libc-bin",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "FixedVersion": "2.39-0ubuntu8.13",
+          "Severity": "MEDIUM",
+          "Title": "glibc: glibc: Denial of Service via buffer over-read during character conversion",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-124024"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-126765",
+          "PkgName": "libc-bin",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "FixedVersion": "2.39-0ubuntu8.13",
+          "Severity": "MEDIUM",
+          "Title": "glibc: glibc: Denial of Service via double free in glob functions",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-126765"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-145112",
+          "PkgName": "libc-bin",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "Severity": "MEDIUM",
+          "Title": "The regcomp and regexec functions in the GNU C Library version 2.3 onw ...",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-145112"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-146837",
+          "PkgName": "libc-bin",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "Severity": "MEDIUM",
+          "Title": "The catopen function in the GNU C Library version 2.0 and later accept ...",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-146837"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-146838",
+          "PkgName": "libc-bin",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "Severity": "MEDIUM",
+          "Title": "MB_CUR_MAX is incorrectly set to 1 for the CP1255 character set, due t ...",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-146838"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-136270",
+          "PkgName": "libc6",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "FixedVersion": "2.39-0ubuntu8.13",
+          "Severity": "HIGH",
+          "Title": "glibc: Privilege escalation in AT_SECURE programs using OUTPUT_CHARSET environment variable",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-136270"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-100290",
+          "PkgName": "libc6",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "FixedVersion": "2.39-0ubuntu8.13",
+          "Severity": "MEDIUM",
+          "Title": "glibc: glibc: Denial of Service via memory allocation failure during regular expression processing",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-100290"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-115819",
+          "PkgName": "libc6",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "FixedVersion": "2.39-0ubuntu8.13",
+          "Severity": "MEDIUM",
+          "Title": "glibc: glibc: Memory corruption via out-of-bounds write in wide scanf functions",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-115819"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-121757",
+          "PkgName": "libc6",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "Severity": "MEDIUM",
+          "Title": "glibc: glibc: Denial of Service via out-of-bounds read in CP949 character conversion",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-121757"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-121758",
+          "PkgName": "libc6",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "FixedVersion": "2.39-0ubuntu8.13",
+          "Severity": "MEDIUM",
+          "Title": "glibc: glibc: Denial of Service via out-of-bounds read in ISO-2022-CN-EXT decoder",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-121758"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-124024",
+          "PkgName": "libc6",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "FixedVersion": "2.39-0ubuntu8.13",
+          "Severity": "MEDIUM",
+          "Title": "glibc: glibc: Denial of Service via buffer over-read during character conversion",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-124024"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-126765",
+          "PkgName": "libc6",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "FixedVersion": "2.39-0ubuntu8.13",
+          "Severity": "MEDIUM",
+          "Title": "glibc: glibc: Denial of Service via double free in glob functions",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-126765"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-145112",
+          "PkgName": "libc6",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "Severity": "MEDIUM",
+          "Title": "The regcomp and regexec functions in the GNU C Library version 2.3 onw ...",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-145112"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-146837",
+          "PkgName": "libc6",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "Severity": "MEDIUM",
+          "Title": "The catopen function in the GNU C Library version 2.0 and later accept ...",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-146837"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-146838",
+          "PkgName": "libc6",
+          "InstalledVersion": "2.39-0ubuntu8.12",
+          "Severity": "MEDIUM",
+          "Title": "MB_CUR_MAX is incorrectly set to 1 for the CP1255 character set, due t ...",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-146838"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-119252",
+          "PkgName": "liberror-perl",
+          "InstalledVersion": "0.17029-2",
+          "Severity": "MEDIUM",
+          "Title": "Error versions before 0.17032 for Perl allow CPU exhaustion via quadra ...",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-119252"
+        },
+        {
+          "VulnerabilityID": "CVE-2025-66382",
+          "PkgName": "libexpat1",
+          "InstalledVersion": "2.6.1-2ubuntu0.9",
+          "Severity": "MEDIUM",
+          "Title": "libexpat: libexpat: Denial of service via crafted file processing",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2025-66382"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-102010",
+          "PkgName": "libgcc-s1",
+          "InstalledVersion": "14.2.0-4ubuntu2~24.04.1",
+          "FixedVersion": "14.2.0-4ubuntu2~24.04.2",
+          "Severity": "MEDIUM",
+          "Title": "gcc-toolset-15-gcc: gcc: gcc-toolset-16: gcc: Denial of Service via use-after-free in binary heap erase_if",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-102010"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-114690",
+          "PkgName": "libgcc-s1",
+          "InstalledVersion": "14.2.0-4ubuntu2~24.04.1",
+          "Severity": "MEDIUM",
+          "Title": "gcc: Confirmed out-of-bounds read/write in libstdc++ parallel `std",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-114690"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-114691",
+          "PkgName": "libgcc-s1",
+          "InstalledVersion": "14.2.0-4ubuntu2~24.04.1",
+          "Severity": "MEDIUM",
+          "Title": "gcc: Integer wrap in `std",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-114691"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-115455",
+          "PkgName": "libgcc-s1",
+          "InstalledVersion": "14.2.0-4ubuntu2~24.04.1",
+          "Severity": "MEDIUM",
+          "Title": "gcc: Stack overflow in std::bitset on libstdc++",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-115455"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-115456",
+          "PkgName": "libgcc-s1",
+          "InstalledVersion": "14.2.0-4ubuntu2~24.04.1",
+          "Severity": "MEDIUM",
+          "Title": "gcc: Out-of-bounds read in std::from_chars",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-115456"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-125709",
+          "PkgName": "libgcc-s1",
+          "InstalledVersion": "14.2.0-4ubuntu2~24.04.1",
+          "Severity": "MEDIUM",
+          "Title": "libstdc++: overflow leaves streambuf in inconsistent state on I/O error.",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-125709"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-127039",
+          "PkgName": "libgnutls30t64",
+          "InstalledVersion": "3.8.3-1.1ubuntu3.6",
+          "Severity": "MEDIUM",
+          "Title": "The certificate authentication info handling in gnutls from 2.5.9 up t ...",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-127039"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-127040",
+          "PkgName": "libgnutls30t64",
+          "InstalledVersion": "3.8.3-1.1ubuntu3.6",
+          "Severity": "MEDIUM",
+          "Title": "The RSA-PSK ClientKeyExchange handler in gnutls before 3.8.14 does not ...",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-127040"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-67693",
+          "PkgName": "libgnutls30t64",
+          "InstalledVersion": "3.8.3-1.1ubuntu3.6",
+          "Severity": "MEDIUM",
+          "Title": "gnutls: gnutls: Information disclosure via contradictory Key Usage and Extended Key Usage extensions",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-67693"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-88647",
+          "PkgName": "libgnutls30t64",
+          "InstalledVersion": "3.8.3-1.1ubuntu3.6",
+          "Severity": "MEDIUM",
+          "Title": "gnutls: gnutls: Information disclosure via hostname verification bypass",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-88647"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-88648",
+          "PkgName": "libgnutls30t64",
+          "InstalledVersion": "3.8.3-1.1ubuntu3.6",
+          "Severity": "MEDIUM",
+          "Title": "gnutls: gnutls: Cross-domain certificate restriction bypass via incomplete X.509 validation",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-88648"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-95184",
+          "PkgName": "libgnutls30t64",
+          "InstalledVersion": "3.8.3-1.1ubuntu3.6",
+          "Severity": "MEDIUM",
+          "Title": "gnutls: gnutls: legitimate user certificates incorrectly rejected causing denial of service",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-95184"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-95210",
+          "PkgName": "libgnutls30t64",
+          "InstalledVersion": "3.8.3-1.1ubuntu3.6",
+          "Severity": "MEDIUM",
+          "Title": "gnutls: gnutls: certificates with invalid extensions incorrectly accepted",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-95210"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-131917",
+          "PkgName": "libgssapi-krb5-2",
+          "InstalledVersion": "1.20.1-6ubuntu2.13",
+          "Severity": "MEDIUM",
+          "Title": "krb5: krb5: Denial of Service via password-change service ping-pong loop",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-131917"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-131917",
+          "PkgName": "libk5crypto3",
+          "InstalledVersion": "1.20.1-6ubuntu2.13",
+          "Severity": "MEDIUM",
+          "Title": "krb5: krb5: Denial of Service via password-change service ping-pong loop",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-131917"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-131917",
+          "PkgName": "libkrb5-3",
+          "InstalledVersion": "1.20.1-6ubuntu2.13",
+          "Severity": "MEDIUM",
+          "Title": "krb5: krb5: Denial of Service via password-change service ping-pong loop",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-131917"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-131917",
+          "PkgName": "libkrb5support0",
+          "InstalledVersion": "1.20.1-6ubuntu2.13",
+          "Severity": "MEDIUM",
+          "Title": "krb5: krb5: Denial of Service via password-change service ping-pong loop",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-131917"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-76642",
+          "PkgName": "libmount1",
+          "InstalledVersion": "2.39.3-9ubuntu6.6",
+          "FixedVersion": "2.39.3-9ubuntu6.7",
+          "Severity": "MEDIUM",
+          "Title": "util-linux: util-linux: failed external mount helper still runs privileged X-mount post-hooks",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-76642"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-112060",
+          "PkgName": "librtmp1",
+          "InstalledVersion": "2.4+20151223.gitfa8646d.1-2build7",
+          "Severity": "MEDIUM",
+          "Title": "librtmp in RTMPDump through 2.6 contains an out-of-bounds read an ...",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-112060"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-112061",
+          "PkgName": "librtmp1",
+          "InstalledVersion": "2.4+20151223.gitfa8646d.1-2build7",
+          "Severity": "MEDIUM",
+          "Title": "librtmp (RTMPDump) through 2.6 contains a heap out-of-bounds read ...",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-112061"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-76642",
+          "PkgName": "libsmartcols1",
+          "InstalledVersion": "2.39.3-9ubuntu6.6",
+          "FixedVersion": "2.39.3-9ubuntu6.7",
+          "Severity": "MEDIUM",
+          "Title": "util-linux: util-linux: failed external mount helper still runs privileged X-mount post-hooks",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-76642"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-145576",
+          "PkgName": "libsqlite3-0",
+          "InstalledVersion": "3.45.1-1ubuntu2.12",
+          "Severity": "MEDIUM",
+          "Title": "SQLite 3.23.0 before 3.53.2 contains a heap buffer over-read vulnerabi ...",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-145576"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-145577",
+          "PkgName": "libsqlite3-0",
+          "InstalledVersion": "3.45.1-1ubuntu2.12",
+          "Severity": "MEDIUM",
+          "Title": "SQLite before 3.54.0 contains an authorizer bypass vulnerability in xf ...",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-145577"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-120666",
+          "PkgName": "libssl3t64",
+          "InstalledVersion": "3.0.13-0ubuntu3.18",
+          "Severity": "MEDIUM",
+          "Title": "openssl: openssl: Message forgery via improper processing of additional authenticated data in AES-SIV",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-120666"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-121481",
+          "PkgName": "libssl3t64",
+          "InstalledVersion": "3.0.13-0ubuntu3.18",
+          "Severity": "MEDIUM",
+          "Title": "openssl: openssl: Out-of-bounds write via integer overflow in EVP_EncodeBlock()",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-121481"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-95690",
+          "PkgName": "libssl3t64",
+          "InstalledVersion": "3.0.13-0ubuntu3.18",
+          "Severity": "MEDIUM",
+          "Title": "openssl: openssl: Denial of service via crafted out-of-sequence DTLS handshake fragments",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-95690"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-102010",
+          "PkgName": "libstdc++6",
+          "InstalledVersion": "14.2.0-4ubuntu2~24.04.1",
+          "FixedVersion": "14.2.0-4ubuntu2~24.04.2",
+          "Severity": "MEDIUM",
+          "Title": "gcc-toolset-15-gcc: gcc: gcc-toolset-16: gcc: Denial of Service via use-after-free in binary heap erase_if",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-102010"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-114690",
+          "PkgName": "libstdc++6",
+          "InstalledVersion": "14.2.0-4ubuntu2~24.04.1",
+          "Severity": "MEDIUM",
+          "Title": "gcc: Confirmed out-of-bounds read/write in libstdc++ parallel `std",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-114690"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-114691",
+          "PkgName": "libstdc++6",
+          "InstalledVersion": "14.2.0-4ubuntu2~24.04.1",
+          "Severity": "MEDIUM",
+          "Title": "gcc: Integer wrap in `std",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-114691"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-115455",
+          "PkgName": "libstdc++6",
+          "InstalledVersion": "14.2.0-4ubuntu2~24.04.1",
+          "Severity": "MEDIUM",
+          "Title": "gcc: Stack overflow in std::bitset on libstdc++",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-115455"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-115456",
+          "PkgName": "libstdc++6",
+          "InstalledVersion": "14.2.0-4ubuntu2~24.04.1",
+          "Severity": "MEDIUM",
+          "Title": "gcc: Out-of-bounds read in std::from_chars",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-115456"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-125709",
+          "PkgName": "libstdc++6",
+          "InstalledVersion": "14.2.0-4ubuntu2~24.04.1",
+          "Severity": "MEDIUM",
+          "Title": "libstdc++: overflow leaves streambuf in inconsistent state on I/O error.",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-125709"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-40228",
+          "PkgName": "libsystemd0",
+          "InstalledVersion": "255.4-1ubuntu8.19",
+          "Severity": "LOW",
+          "Title": "systemd: systemd-journald: Unintended output to user terminals via logger command",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-40228"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-40228",
+          "PkgName": "libudev1",
+          "InstalledVersion": "255.4-1ubuntu8.19",
+          "Severity": "LOW",
+          "Title": "systemd: systemd-journald: Unintended output to user terminals via logger command",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-40228"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-76642",
+          "PkgName": "libuuid1",
+          "InstalledVersion": "2.39.3-9ubuntu6.6",
+          "FixedVersion": "2.39.3-9ubuntu6.7",
+          "Severity": "MEDIUM",
+          "Title": "util-linux: util-linux: failed external mount helper still runs privileged X-mount post-hooks",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-76642"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-124851",
+          "PkgName": "libzstd1",
+          "InstalledVersion": "1.5.5+dfsg2-2build1.1",
+          "FixedVersion": "1.5.5+dfsg2-2ubuntu0.1",
+          "Severity": "MEDIUM",
+          "Title": "zstd: Zstandard Information Disclosure via Uninitialized Buffer",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-124851"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-150246",
+          "PkgName": "login",
+          "InstalledVersion": "1:4.13+dfsg1-4ubuntu3.2",
+          "FixedVersion": "1:4.13+dfsg1-4ubuntu3.4",
+          "Severity": "HIGH",
+          "Title": "shadow-utils: shadow-utils: LPE via AccountsService and shadow-utils - Prefix symlink race to root",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-150246"
+        },
+        {
+          "VulnerabilityID": "CVE-2024-56433",
+          "PkgName": "login",
+          "InstalledVersion": "1:4.13+dfsg1-4ubuntu3.2",
+          "Severity": "LOW",
+          "Title": "shadow-utils: Default subordinate ID configuration in /etc/login.defs could lead to compromise",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-56433"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-76642",
+          "PkgName": "mount",
+          "InstalledVersion": "2.39.3-9ubuntu6.6",
+          "FixedVersion": "2.39.3-9ubuntu6.7",
+          "Severity": "MEDIUM",
+          "Title": "util-linux: util-linux: failed external mount helper still runs privileged X-mount post-hooks",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-76642"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-120666",
+          "PkgName": "openssl",
+          "InstalledVersion": "3.0.13-0ubuntu3.18",
+          "Severity": "MEDIUM",
+          "Title": "openssl: openssl: Message forgery via improper processing of additional authenticated data in AES-SIV",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-120666"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-121481",
+          "PkgName": "openssl",
+          "InstalledVersion": "3.0.13-0ubuntu3.18",
+          "Severity": "MEDIUM",
+          "Title": "openssl: openssl: Out-of-bounds write via integer overflow in EVP_EncodeBlock()",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-121481"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-95690",
+          "PkgName": "openssl",
+          "InstalledVersion": "3.0.13-0ubuntu3.18",
+          "Severity": "MEDIUM",
+          "Title": "openssl: openssl: Denial of service via crafted out-of-sequence DTLS handshake fragments",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-95690"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-150246",
+          "PkgName": "passwd",
+          "InstalledVersion": "1:4.13+dfsg1-4ubuntu3.2",
+          "FixedVersion": "1:4.13+dfsg1-4ubuntu3.4",
+          "Severity": "HIGH",
+          "Title": "shadow-utils: shadow-utils: LPE via AccountsService and shadow-utils - Prefix symlink race to root",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-150246"
+        },
+        {
+          "VulnerabilityID": "CVE-2024-56433",
+          "PkgName": "passwd",
+          "InstalledVersion": "1:4.13+dfsg1-4ubuntu3.2",
+          "Severity": "LOW",
+          "Title": "shadow-utils: Default subordinate ID configuration in /etc/login.defs could lead to compromise",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2024-56433"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-145576",
+          "PkgName": "sqlite3",
+          "InstalledVersion": "3.45.1-1ubuntu2.12",
+          "Severity": "MEDIUM",
+          "Title": "SQLite 3.23.0 before 3.53.2 contains a heap buffer over-read vulnerabi ...",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-145576"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-145577",
+          "PkgName": "sqlite3",
+          "InstalledVersion": "3.45.1-1ubuntu2.12",
+          "Severity": "MEDIUM",
+          "Title": "SQLite before 3.54.0 contains an authorizer bypass vulnerability in xf ...",
+          "Status": "affected",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-145577"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-18477",
+          "PkgName": "tar",
+          "InstalledVersion": "1.35+dfsg-3ubuntu0.4",
+          "FixedVersion": "1.35+dfsg-3ubuntu0.5",
+          "Severity": "MEDIUM",
+          "Title": "tar: tar: TOCTOU in incremental dumpdir 'X' rename handling allows restore path escape",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-18477"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-18508",
+          "PkgName": "tar",
+          "InstalledVersion": "1.35+dfsg-3ubuntu0.4",
+          "FixedVersion": "1.35+dfsg-3ubuntu0.5",
+          "Severity": "MEDIUM",
+          "Title": "tar: tar: --one-top-level hardlink targets not confined to top-level directory enabling arbitrary file overwrite",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-18508"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-76642",
+          "PkgName": "util-linux",
+          "InstalledVersion": "2.39.3-9ubuntu6.6",
+          "FixedVersion": "2.39.3-9ubuntu6.7",
+          "Severity": "MEDIUM",
+          "Title": "util-linux: util-linux: failed external mount helper still runs privileged X-mount post-hooks",
+          "Status": "fixed",
+          "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-76642"
+        }
+      ]
+    }
+  ]
+}

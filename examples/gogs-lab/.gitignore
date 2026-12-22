@@ -1,0 +1,5 @@
+# Build artefacts and runtime state of the lab (never committed)
+.lab/
+repos/
+runs/
+reports/
