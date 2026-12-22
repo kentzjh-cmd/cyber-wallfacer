@@ -15,15 +15,22 @@ run persistence, or loopback HTTP workbench server:
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import io
 import json
+import os
 import re
 import shutil
+import socket
+import struct
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -89,6 +96,130 @@ def _find_headless_browser() -> str | None:
         if found:
             return found
     return None
+
+
+class _MinimalCdpClient:
+    """Tiny stdlib-only RFC6455 client for loopback Chrome DevTools Protocol."""
+
+    def __init__(self, ws_url: str, *, timeout: float = 10.0) -> None:
+        parsed = urllib.parse.urlparse(ws_url)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or 80
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        self._sock = socket.create_connection((host, port), timeout=timeout)
+        self._sock.settimeout(timeout)
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        handshake = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host}:{port}\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n"
+        )
+        self._sock.sendall(handshake.encode("ascii"))
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = self._sock.recv(4096)
+            if not chunk:
+                raise RuntimeError("CDP websocket handshake closed prematurely")
+            buf += chunk
+        header_bytes, self._leftover = buf.split(b"\r\n\r\n", 1)
+        expected_accept = base64.b64encode(
+            hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()  # noqa: S324
+        ).decode("ascii")
+        if expected_accept.encode("ascii") not in header_bytes:
+            raise RuntimeError(f"Unexpected CDP handshake response: {header_bytes!r}")
+        self._msg_id = 0
+        self.events: list[dict[str, Any]] = []
+
+    def close(self) -> None:
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+    def _recv_exact(self, n: int) -> bytes:
+        chunks: list[bytes] = []
+        remaining = n
+        if self._leftover:
+            take = min(remaining, len(self._leftover))
+            chunks.append(self._leftover[:take])
+            self._leftover = self._leftover[take:]
+            remaining -= take
+        while remaining > 0:
+            chunk = self._sock.recv(remaining)
+            if not chunk:
+                raise EOFError("CDP websocket closed")
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+
+    def _send_text(self, text: str) -> None:
+        payload = text.encode("utf-8")
+        mask_key = os.urandom(4)
+        header = bytearray([0x81])
+        length = len(payload)
+        if length < 126:
+            header.append(0x80 | length)
+        elif length < 65536:
+            header.append(0x80 | 126)
+            header.extend(struct.pack("!H", length))
+        else:
+            header.append(0x80 | 127)
+            header.extend(struct.pack("!Q", length))
+        header.extend(mask_key)
+        masked = bytes(b ^ mask_key[i % 4] for i, b in enumerate(payload))
+        self._sock.sendall(bytes(header) + masked)
+
+    def _recv_frame(self) -> tuple[int, bytes]:
+        b1, b2 = self._recv_exact(2)
+        opcode = b1 & 0x0F
+        masked = bool(b2 & 0x80)
+        length = b2 & 0x7F
+        if length == 126:
+            length = struct.unpack("!H", self._recv_exact(2))[0]
+        elif length == 127:
+            length = struct.unpack("!Q", self._recv_exact(8))[0]
+        mask_key = self._recv_exact(4) if masked else b""
+        data = self._recv_exact(length)
+        if masked:
+            data = bytes(b ^ mask_key[i % 4] for i, b in enumerate(data))
+        return opcode, data
+
+    def send(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        self._msg_id += 1
+        req_id = self._msg_id
+        self._send_text(json.dumps({"id": req_id, "method": method, "params": params or {}}))
+        while True:
+            opcode, data = self._recv_frame()
+            if opcode == 0x9:  # ping -> pong
+                continue
+            if opcode == 0x8:  # close
+                raise EOFError("CDP server closed websocket")
+            if opcode != 0x1:
+                continue
+            msg = json.loads(data.decode("utf-8"))
+            if msg.get("id") == req_id:
+                return msg
+            if "method" in msg:
+                self.events.append(msg)
+
+    def eval_js(self, expression: str) -> Any:
+        resp = self.send(
+            "Runtime.evaluate",
+            {
+                "expression": expression,
+                "returnByValue": True,
+                "awaitPromise": True,
+            },
+        )
+        result = resp.get("result", {}).get("result", {})
+        if resp.get("result", {}).get("exceptionDetails"):
+            raise AssertionError(f"JS exception: {resp['result']['exceptionDetails']}")
+        return result.get("value")
 
 
 class WebDashboardE2ETests(unittest.TestCase):
@@ -366,30 +497,62 @@ class WebDashboardE2ETests(unittest.TestCase):
         port = server.server_address[1]
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        try:
-            url = f"http://127.0.0.1:{port}/"
-            proc = subprocess.run(  # noqa: S603
-                [
-                    browser,
-                    "--headless=new",
-                    "--disable-gpu",
-                    "--no-sandbox",
-                    "--no-proxy-server",
-                    "--enable-logging=stderr",
-                    "--timeout=10000",
-                    "--dump-dom",
-                    url,
-                ],
-                capture_output=True,
-                text=True,
-                timeout=25,
-                check=False,
-            )
-            self.assertEqual(proc.returncode, 0, f"Chrome stderr: {proc.stderr[:400]}")
-            self.assertNotIn("Uncaught SyntaxError", proc.stderr)
-            self.assertNotIn("Dashboard init failed", proc.stderr)
-            dom = proc.stdout
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe_sock:
+            probe_sock.bind(("127.0.0.1", 0))
+            cdp_port = probe_sock.getsockname()[1]
 
+        user_data_dir = self.tmp_root / "chrome-dom-profile"
+        chrome_proc = subprocess.Popen(  # noqa: S603
+            [
+                browser,
+                "--headless=new",
+                "--disable-gpu",
+                "--no-sandbox",
+                "--no-proxy-server",
+                f"--remote-debugging-port={cdp_port}",
+                f"--user-data-dir={user_data_dir}",
+                f"http://127.0.0.1:{port}/",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        cdp: _MinimalCdpClient | None = None
+        try:
+            ws_url = ""
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                try:
+                    code, targets = _http_get_json(f"http://127.0.0.1:{cdp_port}/json/list")
+                    if code == 200 and isinstance(targets, list):
+                        for item in targets:
+                            if item.get("type") == "page" and item.get("webSocketDebuggerUrl"):
+                                ws_url = str(item["webSocketDebuggerUrl"])
+                                break
+                    if ws_url:
+                        break
+                except Exception:
+                    time.sleep(0.2)
+            self.assertTrue(ws_url, "Chrome CDP endpoint did not come up in time")
+
+            cdp = _MinimalCdpClient(ws_url, timeout=15.0)
+            cdp.send("Runtime.enable")
+            dom = ""
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                dom = str(cdp.eval_js("document.documentElement.outerHTML") or "")
+                if (
+                    "java-lab" in dom
+                    and "SSE Live" in dom
+                    and "Exploration Lineage (SVG / Mermaid)" in dom
+                ):
+                    break
+                time.sleep(0.25)
+
+            exceptions = [
+                ev for ev in cdp.events if ev.get("method") == "Runtime.exceptionThrown"
+            ]
+            self.assertEqual(exceptions, [], f"Uncaught JS exceptions in Chrome: {exceptions}")
             # JS hydrated the workspace selector, live SSE indicator, and M14 panels
             self.assertIn("java-lab", dom)
             self.assertIn("SSE Live", dom)
@@ -402,6 +565,295 @@ class WebDashboardE2ETests(unittest.TestCase):
                 pct = int(match.group(1))
                 self.assertLessEqual(pct, 100, f"Unexpected >100% metric in rendered DOM: {match.group(0)}")
         finally:
+            if cdp is not None:
+                cdp.close()
+            chrome_proc.terminate()
+            try:
+                chrome_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                chrome_proc.kill()
+            if chrome_proc.stderr:
+                chrome_proc.stderr.close()
+            server.shutdown()
+            server.server_close()
+
+    def test_live_sse_stream_pushes_updates_while_cli_run_executes(self) -> None:
+        """Keep a real /events SSE stream open while a CLI run executes and persists."""
+        bench_dir = self._copy_example("orders-benchmark")
+        server = create_workbench_server(
+            [str(bench_dir)],
+            config=WebServerConfig(host="127.0.0.1", port=0, open_browser=False, read_only=True),
+        )
+        port = server.server_address[1]
+        srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        srv_thread.start()
+
+        received_frames: list[tuple[str, dict[str, Any]]] = []
+        first_frame_ready = threading.Event()
+        completed_frame_ready = threading.Event()
+        stream_errors: list[BaseException] = []
+        response_holder: list[Any] = []
+
+        def _consume_sse() -> None:
+            url = f"http://127.0.0.1:{port}/api/workspaces/orders-benchmark/events"
+            req = urllib.request.Request(url, headers={"Origin": f"http://127.0.0.1:{port}"})  # noqa: S310
+            try:
+                resp = urllib.request.urlopen(req, timeout=15)  # noqa: S310
+                response_holder.append(resp)
+                event_name = ""
+                data_lines: list[str] = []
+                while True:
+                    raw = resp.readline()
+                    if not raw:
+                        break
+                    line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                    if line.startswith("event:"):
+                        event_name = line.split(":", 1)[1].strip()
+                    elif line.startswith("data:"):
+                        data_lines.append(line.split(":", 1)[1].strip())
+                    elif line == "" and data_lines:
+                        payload = json.loads("\n".join(data_lines))
+                        received_frames.append((event_name, payload))
+                        first_frame_ready.set()
+                        runs = payload.get("runs") or []
+                        if any(
+                            r.get("status") == "completed"
+                            and sum(
+                                int(v)
+                                for v in (
+                                    (r.get("workspace") or {}).get("chain_counts_by_status") or {}
+                                ).values()
+                            )
+                            >= 3
+                            for r in runs
+                        ):
+                            completed_frame_ready.set()
+                            break
+                        event_name = ""
+                        data_lines = []
+            except BaseException as exc:  # pragma: no cover - surfaced in assertion
+                stream_errors.append(exc)
+            finally:
+                for resp in response_holder:
+                    try:
+                        resp.close()
+                    except Exception:
+                        pass
+
+        sse_thread = threading.Thread(target=_consume_sse, daemon=True)
+        sse_thread.start()
+        try:
+            self.assertTrue(first_frame_ready.wait(timeout=5.0), f"No initial SSE frame: {stream_errors}")
+            self.assertEqual(received_frames[0][0], "snapshot")
+            self.assertEqual(received_frames[0][1].get("runs"), [])
+
+            # Run the real CLI pipeline while the SSE connection stays open.
+            self._run_cli_json(
+                [
+                    "run",
+                    "--workspace",
+                    str(bench_dir),
+                    "--verify",
+                    "--close",
+                    "--save-run",
+                    "--format",
+                    "json",
+                ]
+            )
+
+            self.assertTrue(
+                completed_frame_ready.wait(timeout=8.0),
+                f"SSE stream did not push completed run snapshot; frames={received_frames}, errors={stream_errors}",
+            )
+            self.assertGreaterEqual(len(received_frames), 2)
+            latest_runs = received_frames[-1][1].get("runs") or []
+            self.assertEqual(len(latest_runs), 1)
+            self.assertEqual(latest_runs[0].get("status"), "completed")
+            counts = (latest_runs[0].get("workspace") or {}).get("chain_counts_by_status") or {}
+            self.assertEqual(counts, {"mitigated": 1, "closed": 2})
+            stages = {s["id"]: s["status"] for s in latest_runs[0].get("stages") or []}
+            for stage_id in ("sync", "align", "deduce", "verify", "close"):
+                self.assertEqual(stages.get(stage_id), "completed")
+        finally:
+            for resp in response_holder:
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+            sse_thread.join(timeout=3.0)
+            server.shutdown()
+            server.server_close()
+
+    def test_headless_chrome_interactive_clicks_and_zero_console_errors(self) -> None:
+        """Drive real Chrome over loopback CDP to exercise UI interactions and assert 0 JS errors."""
+        browser = _find_headless_browser()
+        if browser is None:
+            self.skipTest("No headless Chrome/Chromium binary installed")
+
+        bench_dir = self._copy_example("orders-benchmark")
+        self._run_cli_json(
+            [
+                "run",
+                "--workspace",
+                str(bench_dir),
+                "--verify",
+                "--close",
+                "--save-run",
+                "--format",
+                "json",
+            ]
+        )
+        self._run_cli_json(
+            [
+                "run",
+                "--workspace",
+                str(bench_dir),
+                "--save-run",
+                "--format",
+                "json",
+            ]
+        )
+
+        server = create_workbench_server(
+            [str(bench_dir)],
+            config=WebServerConfig(host="127.0.0.1", port=0, open_browser=False, read_only=True),
+        )
+        port = server.server_address[1]
+        srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        srv_thread.start()
+
+        # Pick an ephemeral loopback port for Chrome DevTools Protocol.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe_sock:
+            probe_sock.bind(("127.0.0.1", 0))
+            cdp_port = probe_sock.getsockname()[1]
+
+        user_data_dir = self.tmp_root / "chrome-profile"
+        chrome_proc = subprocess.Popen(  # noqa: S603
+            [
+                browser,
+                "--headless=new",
+                "--disable-gpu",
+                "--no-sandbox",
+                "--no-proxy-server",
+                f"--remote-debugging-port={cdp_port}",
+                f"--user-data-dir={user_data_dir}",
+                f"http://127.0.0.1:{port}/",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        cdp: _MinimalCdpClient | None = None
+        try:
+            # Wait for DevTools target list to become reachable.
+            ws_url = ""
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                try:
+                    code, targets = _http_get_json(f"http://127.0.0.1:{cdp_port}/json/list")
+                    if code == 200 and isinstance(targets, list):
+                        for item in targets:
+                            if item.get("type") == "page" and item.get("webSocketDebuggerUrl"):
+                                ws_url = str(item["webSocketDebuggerUrl"])
+                                break
+                    if ws_url:
+                        break
+                except Exception:
+                    time.sleep(0.2)
+            self.assertTrue(ws_url, "Chrome CDP endpoint did not come up in time")
+
+            cdp = _MinimalCdpClient(ws_url, timeout=10.0)
+            cdp.send("Runtime.enable")
+            cdp.send("Page.enable")
+
+            # Wait for dashboard JS to hydrate both persisted runs and finish selectRun().
+            hydrated = False
+            last_state: Any = None
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                last_state = cdp.eval_js(
+                    """
+                    (() => {
+                        const items = document.querySelectorAll('#runsList .run-item').length;
+                        const btn = document.getElementById('exportSarifBtn');
+                        const mainText = (document.getElementById('mainContent') || {}).textContent || '';
+                        return {
+                            items,
+                            btnDisabled: btn ? btn.disabled : null,
+                            hasCoverage: mainText.includes('Asset Coverage Summary')
+                        };
+                    })()
+                    """
+                )
+                if (
+                    isinstance(last_state, dict)
+                    and (last_state.get("items") or 0) >= 2
+                    and last_state.get("btnDisabled") is False
+                    and last_state.get("hasCoverage") is True
+                ):
+                    hydrated = True
+                    break
+                time.sleep(0.2)
+            self.assertTrue(hydrated, f"Dashboard did not finish hydrating both runs: {last_state}")
+
+            # Verify Export SARIF button became enabled once a run is active.
+            sarif_disabled = cdp.eval_js("document.getElementById('exportSarifBtn').disabled")
+            self.assertFalse(sarif_disabled)
+
+            # Click the second persisted run item and verify active selection updates.
+            clicked_ok = cdp.eval_js(
+                """
+                (() => {
+                    const items = Array.from(document.querySelectorAll('#runsList .run-item'));
+                    if (items.length < 2) return false;
+                    items[1].click();
+                    return true;
+                })()
+                """
+            )
+            self.assertTrue(clicked_ok)
+            time.sleep(0.6)
+
+            # Click the first run item back and expand a chain row/details element if present.
+            interaction_summary = cdp.eval_js(
+                """
+                (() => {
+                    const items = Array.from(document.querySelectorAll('#runsList .run-item'));
+                    if (items.length >= 1) items[0].click();
+                    const details = Array.from(document.querySelectorAll('details'));
+                    details.slice(0, 2).forEach(d => { d.open = true; });
+                    const mainText = (document.getElementById('mainContent') || {}).textContent || '';
+                    return {
+                        runCount: document.getElementById('runCount')?.textContent || '',
+                        hasCoverage: mainText.includes('Asset Coverage Summary'),
+                        hasChokePoints: mainText.includes('Choke-Point Convergence'),
+                        hasLineage: mainText.includes('Exploration Lineage'),
+                        detailsCount: details.length
+                    };
+                })()
+                """
+            )
+            self.assertIsInstance(interaction_summary, dict)
+            self.assertEqual(interaction_summary["runCount"], "2")
+            self.assertTrue(interaction_summary["hasCoverage"])
+            self.assertTrue(interaction_summary["hasChokePoints"])
+            self.assertTrue(interaction_summary["hasLineage"])
+
+            # Assert zero uncaught JS exceptions captured over CDP.
+            exceptions = [
+                ev for ev in cdp.events if ev.get("method") == "Runtime.exceptionThrown"
+            ]
+            self.assertEqual(exceptions, [], f"Uncaught JS exceptions in Chrome: {exceptions}")
+        finally:
+            if cdp is not None:
+                cdp.close()
+            chrome_proc.terminate()
+            try:
+                chrome_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                chrome_proc.kill()
+            if chrome_proc.stderr:
+                chrome_proc.stderr.close()
             server.shutdown()
             server.server_close()
 
