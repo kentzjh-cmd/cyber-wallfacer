@@ -8,9 +8,22 @@ runtime is medium.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from wallfacer.deduction.engine_graph import edge_rel_name
 from wallfacer.graph import GraphStore
+from wallfacer.graph.transitions import typed_blast_radius_nodes
 from wallfacer.models import ImpactLevel, NodeType, RelationType, SecurityNode
+
+_IMPACT_RANK: dict[ImpactLevel, int] = {
+    ImpactLevel.LOW: 1,
+    ImpactLevel.MEDIUM: 2,
+    ImpactLevel.HIGH: 3,
+    ImpactLevel.CRITICAL: 4,
+}
+
+_HIGH_SENSITIVITY = frozenset({"critical", "crown", "crown_jewel"})
+_MEDIUM_HIGH_SENSITIVITY = frozenset({"high", "secret"})
 
 
 def is_privileged_iam(node: SecurityNode) -> bool:
@@ -25,24 +38,53 @@ def is_privileged_iam(node: SecurityNode) -> bool:
     return False
 
 
-def assess_impact(blast_nodes: list[SecurityNode]) -> tuple[ImpactLevel, list[str]]:
-    """Compute blast-radius ImpactLevel and reachable CROWN_JEWEL IDs."""
+def grade_high_value_target(node: SecurityNode) -> ImpactLevel | None:
+    """Grade one node's high-value impact contribution, returning None if neutral."""
+    if node.node_type == NodeType.CROWN_JEWEL:
+        return ImpactLevel.CRITICAL
+    sensitivity = str(
+        node.attributes.get("sensitivity")
+        or node.attributes.get("criticality")
+        or ""
+    ).strip().lower()
+    if bool(node.attributes.get("high_value")) or sensitivity in _HIGH_SENSITIVITY:
+        return ImpactLevel.CRITICAL
+    if sensitivity in _MEDIUM_HIGH_SENSITIVITY:
+        return ImpactLevel.HIGH
+    if node.node_type == NodeType.CLOUD_RESOURCE:
+        return ImpactLevel.HIGH
+    if node.node_type == NodeType.IAM_ROLE and is_privileged_iam(node):
+        return ImpactLevel.HIGH
+    if node.node_type in (NodeType.CONTAINER, NodeType.HOST) and bool(
+        node.attributes.get("privileged")
+    ):
+        return ImpactLevel.MEDIUM
+    return None
+
+
+def assess_impact(
+    blast_nodes: list[SecurityNode],
+    *,
+    high_value_ids: Sequence[str] = (),
+) -> tuple[ImpactLevel, list[str]]:
+    """Grade blast-radius impact across high-value targets and return Crown Jewel IDs.
+
+    The previous binary check returned ``CRITICAL`` only when a ``CROWN_JEWEL``
+    node was present. Impact is now the highest grade contributed by any node,
+    honoring explicit sensitivity attributes and declared high-value target IDs.
+    """
+    declared = {str(nid) for nid in high_value_ids if str(nid).strip()}
     crown_jewels = sorted(
-        n.node_id for n in blast_nodes if n.node_type == NodeType.CROWN_JEWEL
+        n.node_id
+        for n in blast_nodes
+        if n.node_type == NodeType.CROWN_JEWEL or n.node_id in declared
     )
-    if crown_jewels:
-        return ImpactLevel.CRITICAL, crown_jewels
-
-    cloud_resources = [n for n in blast_nodes if n.node_type == NodeType.CLOUD_RESOURCE]
-    iam_roles = [n for n in blast_nodes if n.node_type == NodeType.IAM_ROLE]
-    if cloud_resources or any(is_privileged_iam(r) for r in iam_roles):
-        return ImpactLevel.HIGH, []
-
-    runtimes = [n for n in blast_nodes if n.node_type in (NodeType.CONTAINER, NodeType.HOST)]
-    if any(bool(rt.attributes.get("privileged")) for rt in runtimes):
-        return ImpactLevel.MEDIUM, []
-
-    return ImpactLevel.LOW, []
+    best = ImpactLevel.LOW
+    for node in blast_nodes:
+        grade = ImpactLevel.CRITICAL if node.node_id in declared else grade_high_value_target(node)
+        if grade is not None and _IMPACT_RANK[grade] > _IMPACT_RANK[best]:
+            best = grade
+    return best, crown_jewels
 
 
 def collect_blast_radius(
@@ -73,8 +115,33 @@ def collect_blast_radius(
     return sorted(merged.values(), key=lambda n: n.node_id)
 
 
+def collect_typed_blast_radius(
+    store: GraphStore,
+    anchor_node_id: str,
+    project_id: str,
+    *,
+    min_confidence: float,
+) -> list[SecurityNode]:
+    """Return the typed attack-transition blast radius (N1-4, PRD §6.7).
+
+    Only nodes reachable by traversable attack transitions count; control-plane
+    context edges (a WAF *guards* a route, a host *has baseline*) do not inflate
+    the reachable impact.
+    """
+    ids = typed_blast_radius_nodes(
+        store, anchor_node_id, project_id, min_confidence=min_confidence
+    )
+    nodes: list[SecurityNode] = []
+    for nid in ids:
+        node = store.get_node(nid, project_id=project_id)
+        if node is not None:
+            nodes.append(node)
+    return sorted(nodes, key=lambda n: n.node_id)
+
+
 __all__ = [
     "assess_impact",
     "collect_blast_radius",
+    "collect_typed_blast_radius",
     "is_privileged_iam",
 ]

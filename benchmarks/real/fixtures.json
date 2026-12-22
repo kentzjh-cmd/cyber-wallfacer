@@ -1,0 +1,75 @@
+{
+  "schema_version": "wallfacer.real-baseline.v1",
+  "description": "Offline real-product precision baseline fixtures (N1-5). Each fixture points at an offline five-layer (or non-code) workspace snapshot and lists the anchors that must appear in the deduced chain output.",
+  "fixtures": [
+    {
+      "fixture_id": "gogs-v0.14.4-offline",
+      "product": "gogs",
+      "workspace": "examples/gogs-lab",
+      "is_non_code": false,
+      "expected_findings": [
+        {
+          "id": "gogs-repo-store-corridor",
+          "layer": "cloud",
+          "match": "gogs-repo-store"
+        },
+        {
+          "id": "gogs-user-db-corridor",
+          "layer": "cloud",
+          "match": "gogs-user-db"
+        },
+        {
+          "id": "gogs-code-layer-sinks",
+          "layer": "code",
+          "match": "sink:"
+        }
+      ]
+    },
+    {
+      "fixture_id": "searxng-offline",
+      "product": "searxng",
+      "workspace": "examples/searxng-lab",
+      "is_non_code": false,
+      "expected_findings": [
+        {
+          "id": "searxng-cache-db-corridor",
+          "layer": "cloud",
+          "match": "searxng-cache-db"
+        },
+        {
+          "id": "searxng-code-layer-sinks",
+          "layer": "code",
+          "match": "sink:"
+        }
+      ]
+    },
+    {
+      "fixture_id": "k8s-iam-ci-non-code",
+      "product": "k8s-iam-ci",
+      "workspace": "examples/k8s-iam-ci-lab",
+      "is_non_code": true,
+      "expected_findings": [
+        {
+          "id": "prod-secrets-corridor",
+          "layer": "cloud",
+          "match": "cj:prod-secrets"
+        },
+        {
+          "id": "cluster-secrets-corridor",
+          "layer": "cloud",
+          "match": "cj:k8s-cluster-secrets"
+        },
+        {
+          "id": "prod-admin-unguarded",
+          "layer": "identity",
+          "match": "iam:prod-admin-unguarded"
+        },
+        {
+          "id": "secret-reader-admin",
+          "layer": "cloud",
+          "match": "k8s-clusterrole:secret-reader-admin"
+        }
+      ]
+    }
+  ]
+}

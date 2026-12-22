@@ -17,6 +17,7 @@ from wallfacer.models import (
     KillChainStage,
     NodeType,
     ProofOfClosureResult,
+    Reachability,
     RemediationOption,
     SecurityNode,
     VerificationContext,
@@ -107,14 +108,45 @@ def _collect_chain_choke_candidates(
         candidates.setdefault(node.node_id, (node.node_type, node.layer, node.name or node.node_id))
 
     if store is not None:
-        for nid in (*chain.path_node_ids, *chain.blast_radius_node_ids):
+        # N1-4 / PRD §6.7: the controllable-node candidate set is derived from
+        # typed attack-transition paths only (deferred import avoids the
+        # closure -> graph module-scope dependency).
+        from wallfacer.graph.transitions import typed_blast_radius_nodes, typed_path_node_ids
+
+        # A node that appears only in the A node that appears only in the
+        # over-approximated blast radius (reached via control-plane context
+        # edges) must not be counted as cutting a chain.
+        typed_nodes = list(
+            dict.fromkeys(
+                [
+                    *typed_path_node_ids(store, chain.path_node_ids, chain.project_id),
+                    *typed_blast_radius_nodes(
+                        store,
+                        chain.anchor_node_id or chain.target_node_id,
+                        chain.project_id,
+                    ),
+                ]
+            )
+        )
+        for nid in typed_nodes:
             node = store.get_node(nid, project_id=chain.project_id)
             if node is not None:
                 _register_node(node)
 
-    non_controllable_ids = set(chain.crown_jewel_ids)
-    if chain.anchor_mode == AnchorMode.CODE_SINK and chain.anchor_node_id:
-        non_controllable_ids.add(chain.anchor_node_id)
+    def _is_non_controllable(node_id: str, gate_layer: ControlLayer) -> bool:
+        if node_id in chain.crown_jewel_ids:
+            return True
+        if store is not None:
+            resolved = store.get_node(node_id, project_id=chain.project_id)
+            if resolved is not None:
+                # Exposure and control anchors in the candidate spec are always
+                # controllable; only crown jewels and code sinks are excluded.
+                return resolved.node_type in (NodeType.CROWN_JEWEL, NodeType.CODE_SINK)
+        if chain.anchor_node_id == node_id and chain.anchor_mode == AnchorMode.CODE_SINK:
+            # Legacy fallback without graph context: exclude only a code-layer
+            # code-sink anchor, never cloud/WAF/host/identity anchors.
+            return gate_layer == ControlLayer.CODE
+        return False
 
     for gate in chain.gates:
         if gate.verdict == GateVerdict.BLOCKED or gate.applicability == GateApplicability.BLIND:
@@ -126,7 +158,7 @@ def _collect_chain_choke_candidates(
             if gnode is not None:
                 _register_node(gnode)
                 continue
-        if gate.node_id in non_controllable_ids:
+        if _is_non_controllable(gate.node_id, gate.layer):
             continue
         fallback_type = _LAYER_FALLBACK_NODE_TYPE.get(gate.layer)
         if fallback_type is not None and gate.layer not in blind_layers:
@@ -156,6 +188,9 @@ def rank_choke_points(
         for c in chains
         if c.status != ChainStatus.CLOSED
         and (include_mitigated or c.status != ChainStatus.MITIGATED)
+        # N1-3 / PRD §6.3: a no_route chain (no known entry route) does not
+        # participate in Choke-Point risk weights.
+        and getattr(c, "reachability", None) != Reachability.NO_ROUTE
     ]
     if not active_chains:
         return []

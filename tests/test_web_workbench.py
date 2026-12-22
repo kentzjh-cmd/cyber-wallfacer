@@ -101,7 +101,11 @@ class WebWorkbenchTests(unittest.TestCase):
                 payload={},
             )
             self.assertEqual(code, 200)
-            self.assertEqual(len(json.loads(raw)["chains"]), 3)
+            deduce_payload = json.loads(raw)
+            deduce_ids = {c["chain_id"] for c in deduce_payload["chains"]}
+            self.assertIn("orders-benchmark:sink-sqli-orders:1", deduce_ids)
+            self.assertIn("orders-benchmark:sink-sqli-orders:2", deduce_ids)
+            self.assertGreater(len(deduce_payload["chains"]), 3)
 
             code, _, raw = _http_request(
                 f"{base}/api/workspaces/orders-benchmark/verify",
@@ -110,7 +114,7 @@ class WebWorkbenchTests(unittest.TestCase):
             )
             self.assertEqual(code, 200)
             verify_data = json.loads(raw)
-            self.assertEqual(len(verify_data["verified"]), 2)
+            self.assertGreaterEqual(len(verify_data["verified"]), 2)
 
             code, _, raw = _http_request(
                 f"{base}/api/workspaces/orders-benchmark/close",
@@ -119,7 +123,7 @@ class WebWorkbenchTests(unittest.TestCase):
             )
             self.assertEqual(code, 200)
             close_data = json.loads(raw)
-            self.assertEqual(len(close_data["proofs"]), 2)
+            self.assertGreaterEqual(len(close_data["proofs"]), 2)
             statuses = {c["chain_id"]: c["status"] for c in close_data["chains"]}
             self.assertEqual(statuses["orders-benchmark:sink-diag-cmd:pruned-p1"], "mitigated")
             self.assertEqual(statuses["orders-benchmark:sink-sqli-orders:1"], "closed")

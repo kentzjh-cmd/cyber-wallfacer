@@ -15,13 +15,33 @@ from wallfacer.models import (
     EvidenceGrade,
     GateVerdict,
     NodeType,
+    Reachability,
     SecurityNode,
     WorkspaceConfig,
 )
+from wallfacer.deduction.signals import unconsumed_signal_summary
 from wallfacer.workspace import LocalWorkspaceManager
 from wallfacer.workspace.schema import validate_workspace_manifest
 
 GAPS_SCHEMA_VERSION = "wallfacer.gaps.v1"
+
+
+def _unconsumed_signal_report(store: GraphStore, project_id: str) -> dict[str, Any]:
+    """Return the per-layer signal cap summary without tripping on a bare store."""
+    try:
+        return unconsumed_signal_summary(store, project_id)
+    except Exception:  # pragma: no cover - defensive: gaps must never fail on signals
+        return {
+            "total_signals": 0,
+            "consumed_signals": 0,
+            "unconsumed_signals": 0,
+            "caps": {},
+            "total_by_layer": {},
+            "consumed_by_layer": {},
+            "unconsumed_by_layer": {},
+            "project_id": project_id,
+            "unconsumed_signal_ids": [],
+        }
 
 _CORE_BLUE_TEAM_LAYERS: tuple[ControlLayer, ...] = (
     ControlLayer.CODE,
@@ -239,6 +259,28 @@ def analyze_workspace_gaps(
         )
 
     for chain in active_chains:
+        if getattr(chain, "reachability", None) == Reachability.NO_ROUTE:
+            # N1-3 / PRD §6.3: an anchor with no backward path is a coverage gap.
+            gaps.append(
+                GapItem(
+                    gap_id=f"gap-no-route-{chain.chain_id}",
+                    category="no_route",
+                    severity="medium",
+                    summary=(
+                        f"Anchor '{chain.anchor_node_id}' has no backward path from any entry; "
+                        "reachability=no_route."
+                    ),
+                    target_id=chain.chain_id,
+                    recommended_tool="wallfacer_workspace_status",
+                    recommended_command=f"wallfacer workspace status --workspace {ws_ref}",
+                    details={
+                        "chain_id": chain.chain_id,
+                        "reachability": Reachability.NO_ROUTE.value,
+                        "anchor_node_id": chain.anchor_node_id,
+                    },
+                )
+            )
+            continue
         if chain.status == ChainStatus.NEEDS_SANDBOX_CHECK:
             open_gates = [g.gate_id for g in chain.gates if g.verdict == GateVerdict.UNKNOWN]
             gaps.append(
@@ -283,6 +325,27 @@ def analyze_workspace_gaps(
                 )
             )
 
+    # 5. Signal volume safeguard: report signals that per-layer caps did not consume
+    signal_summary = _unconsumed_signal_report(store, workspace.project_id)
+    if signal_summary["unconsumed_signals"] > 0:
+        gaps.append(
+            GapItem(
+                gap_id="gap-signal-caps",
+                category="unconsumed_signals",
+                severity="low",
+                summary=(
+                    f"{signal_summary['unconsumed_signals']} of {signal_summary['total_signals']} "
+                    "risk signal(s) were not consumed because per-layer caps were reached."
+                ),
+                target_id="signal_caps",
+                recommended_tool="wallfacer_layer_signals",
+                recommended_command=(
+                    f"wallfacer gaps --workspace {ws_ref} --json"
+                ),
+                details=signal_summary,
+            )
+        )
+
     by_severity: dict[str, int] = {}
     by_category: dict[str, int] = {}
     for g in gaps:
@@ -299,6 +362,7 @@ def analyze_workspace_gaps(
             "by_severity": by_severity,
             "by_category": by_category,
         },
+        "unconsumed_signals": signal_summary,
         "gaps": [g.to_dict() for g in gaps],
     }
 

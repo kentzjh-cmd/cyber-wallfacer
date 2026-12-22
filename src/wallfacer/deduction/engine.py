@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from wallfacer.agentcore import enforce_verdict_evidence
 from wallfacer.deduction.cve_verifier import deduce_cve_chains
 from wallfacer.deduction.engine_gates import (
     build_lateral_gate,
+    build_pruning_decision,
     clone_gate,
     evaluate_edge_preconditions,
     evaluate_edr_gate,
@@ -16,7 +17,12 @@ from wallfacer.deduction.engine_gates import (
     evaluate_non_sink_p2_gates,
     evaluate_p2_gates,
 )
-from wallfacer.deduction.engine_impact import assess_impact, collect_blast_radius
+from wallfacer.deduction.engine_impact import (
+    assess_impact,
+    collect_blast_radius,
+    grade_high_value_target,
+    is_privileged_iam,
+)
 from wallfacer.deduction.engine_p3 import evaluate_p3_gates
 from wallfacer.deduction.engine_paths import (
     collect_path_control_nodes,
@@ -30,27 +36,123 @@ from wallfacer.graph import GraphStore
 from wallfacer.graph.attributes import is_active_sink
 from wallfacer.models import (
     AnchorMode,
+    AnchorRole,
     AttackChain,
     ControlGate,
     Evidence,
+    ExposureCorridor,
     GateApplicability,
     GateVerdict,
     ImpactLevel,
     KillChainStage,
     NodeType,
     PrimitiveType,
+    Reachability,
     SecurityNode,
 )
 
+_TERMINAL_ANCHOR_TYPES: frozenset[NodeType] = frozenset(
+    {
+        NodeType.CROWN_JEWEL,
+        NodeType.IAM_ROLE,
+        NodeType.HOST,
+        NodeType.CONTAINER,
+        NodeType.CLOUD_RESOURCE,
+    }
+)
 
-def _infer_anchor_mode(anchor: SecurityNode) -> AnchorMode:
+_EXPOSURE_DEFECT_ANCHOR_TYPES: frozenset[NodeType] = frozenset(
+    {
+        NodeType.CODE_SINK,
+        NodeType.VULNERABILITY,
+        NodeType.NETWORK_ENTRY,
+        NodeType.INGRESS_ROUTE,
+    }
+)
+
+_CONTROL_MODIFIER_ANCHOR_TYPES: frozenset[NodeType] = frozenset(
+    {
+        NodeType.WAF_POLICY,
+        NodeType.WAF_RULE,
+        NodeType.EDR_POLICY,
+        NodeType.EDR_AGENT,
+        NodeType.BASELINE_CONTROL,
+        NodeType.AUTH_MIDDLEWARE,
+    }
+)
+
+_OPEN_CIDRS: frozenset[str] = frozenset({"0.0.0.0/0", "::/0"})
+
+
+def resolve_anchor_role(anchor: SecurityNode) -> AnchorRole | None:
+    """Return the explicit anchor role of ``anchor``, or None when unrecognized.
+
+    Unrecognized node types must not silently fall back to ``code_sink``.
+    """
+    if anchor.node_type in _TERMINAL_ANCHOR_TYPES:
+        return AnchorRole.TERMINAL_HIGH_VALUE
+    if anchor.node_type in _EXPOSURE_DEFECT_ANCHOR_TYPES:
+        return AnchorRole.EXPOSURE_DEFECT
+    if anchor.node_type in _CONTROL_MODIFIER_ANCHOR_TYPES:
+        return AnchorRole.CONTROL_CONTEXT_MODIFIER
+    return None
+
+
+def _infer_anchor_mode(anchor: SecurityNode) -> AnchorMode | None:
     if anchor.node_type in (NodeType.HOST, NodeType.CONTAINER):
         return AnchorMode.WORKLOAD
     if anchor.node_type == NodeType.IAM_ROLE:
         return AnchorMode.IDENTITY
     if anchor.node_type == NodeType.CROWN_JEWEL:
         return AnchorMode.CROWN_JEWEL
-    return AnchorMode.CODE_SINK
+    if anchor.node_type == NodeType.CODE_SINK:
+        return AnchorMode.CODE_SINK
+    if anchor.node_type in (
+        NodeType.VULNERABILITY,
+        NodeType.NETWORK_ENTRY,
+        NodeType.INGRESS_ROUTE,
+    ):
+        return AnchorMode.EXPOSURE
+    return None
+
+
+def _iam_has_posture_defect(node: SecurityNode) -> bool:
+    attrs = node.attributes
+    if is_privileged_iam(node):
+        return True
+    if attrs.get("mfa_required") is False:
+        return True
+    if attrs.get("trust_policy_restricted") is False:
+        return True
+    if attrs.get("explicit_deny_wildcard_trust") is False:
+        return True
+    for key in ("wildcard_trust", "allow_all_principals", "unconditional_trust"):
+        if bool(attrs.get(key)):
+            return True
+    principal = str(attrs.get("trust_principal") or attrs.get("principal") or "").strip()
+    return principal == "*"
+
+
+def _is_public_exposure(node: SecurityNode) -> bool:
+    if bool(node.attributes.get("public_exposed")):
+        return True
+    cidr = str(node.attributes.get("cidr") or "").strip()
+    return cidr in _OPEN_CIDRS
+
+
+def _has_exposure_defect(node: SecurityNode) -> bool:
+    """Return True when ``node`` carries an exposure or explicit posture defect."""
+    if node.node_type == NodeType.CODE_SINK:
+        return is_active_sink(node)
+    if node.node_type == NodeType.VULNERABILITY:
+        return True
+    if node.node_type in (NodeType.NETWORK_ENTRY, NodeType.INGRESS_ROUTE):
+        return _is_public_exposure(node)
+    if node.node_type == NodeType.IAM_ROLE:
+        return _iam_has_posture_defect(node)
+    if node.node_type in (NodeType.CONTAINER, NodeType.HOST):
+        return bool(node.attributes.get("privileged"))
+    return False
 
 
 def _infer_path_primitive(
@@ -91,8 +193,179 @@ class WallbreakerDeductionEngine:
         )
         all_chains: list[AttackChain] = []
         for sink in sinks:
-            all_chains.extend(self.deduce_chains(store, sink.node_id, project_id=project_id))
+            all_chains.extend(
+                self.deduce_chains(
+                    store,
+                    sink.node_id,
+                    project_id=project_id,
+                    allow_single_node_fallback=True,
+                )
+            )
         return all_chains
+
+    def deduce_all_signals(
+        self,
+        store: GraphStore,
+        project_id: str = "default",
+        *,
+        caps: Mapping[str, int] | None = None,
+        crown_jewel_ids: Sequence[str] = (),
+    ) -> list[AttackChain]:
+        """Layer-first deduction: enumerate ``RiskSignal``s, rank them, cap per layer.
+
+        Signals from exposure, identity, baseline, CVE, EDR, WAF, and code-sink
+        anchors are projected, deduplicated, ranked by reachability to a
+        high-value target plus impact level, and capped per layer as a volume
+        safeguard (PRD §6.1). Signals beyond a layer cap stay visible as
+        ``unconsumed_signals`` and are not instantiated.
+
+        Each consumed exposure/defect signal is traced backwards to entry
+        points; a defect-free potential corridor from a declared high-value
+        target stays a corridor and never becomes a chain. Consumption is
+        deduplicated by primitive: a defect that sits on several paths (for
+        example a CVE node attached to a sink) yields one chain per distinct
+        path. The legacy ``deduce_all_sinks()`` entry point keeps working.
+        """
+        from wallfacer.deduction.signals import enumerate_risk_signals, rank_signals
+
+        ranking = rank_signals(
+            enumerate_risk_signals(
+                store, project_id, min_confidence=self.min_confidence
+            ),
+            caps=caps,
+        )
+        corridor_by_anchor: dict[str, list[ExposureCorridor]] = {}
+        for corridor in self._confluent_corridors(
+            store, project_id, crown_jewel_ids=crown_jewel_ids
+        ):
+            corridor_by_anchor.setdefault(corridor.target_node_id, []).append(corridor)
+
+        chain_ids: set[str] = set()
+        chains: list[AttackChain] = []
+        # A defect that hangs off another defect on the same entry path (for
+        # example a CVE node attached to a code sink) is the same defect: only
+        # the most specific anchor (the one already on the path) instantiates
+        # the chain. ``defect_anchors`` collects every defect anchor a chain
+        # already reached so a parallel leaf anchor is deduplicated.
+        consumed_subjects: set[str] = set()
+        defect_anchors: set[str] = set()
+        defect_kinds = {
+            "code_sink",
+            "vulnerability",
+            "exposure",
+            "identity",
+            "auth",
+        }
+        # Anchors whose intrinsic node type is an exposure/defect primitive.
+        # Control-context modifiers and ranked entry/identity anchors only
+        # provide reachability context for the ranked defect signals, so they
+        # never become standalone single-node chain origins.
+        direct_origin_types = (
+            NodeType.CODE_SINK,
+            NodeType.VULNERABILITY,
+            NodeType.CODE_ENDPOINT,
+        )
+        for signal in ranking.ranked:
+            anchor = store.get_node(signal.subject_node_id, project_id=project_id)
+            if anchor is None:
+                continue
+            if signal.signal_kind not in defect_kinds:
+                # Control-context modifiers (WAF/EDR/baseline) never originate
+                # a chain on their own; they modify paths already reaching a
+                # high-value target (PRD §6.1).
+                continue
+            if anchor.node_type not in direct_origin_types:
+                continue
+            if anchor.node_id in consumed_subjects:
+                continue
+            consumed_subjects.add(anchor.node_id)
+            for chain in self.deduce_chains(store, anchor.node_id, project_id=project_id):
+                if chain.chain_id in chain_ids:
+                    continue
+                other_defects = [
+                    nid
+                    for nid in chain.path_node_ids
+                    if nid != anchor.node_id and nid in defect_anchors
+                ]
+                if other_defects:
+                    # This defect is already represented by a more specific
+                    # defect on the same path; keep the path, drop the leaf.
+                    continue
+                chain_ids.add(chain.chain_id)
+                chains.append(chain)
+                defect_anchors.add(anchor.node_id)
+
+        # Defect confluences with a high-value target: each corridor that
+        # carries an exposure/defect primitive instantiates its chain.
+        corridor_chains: list[AttackChain] = []
+        for corridor in self._confluent_corridors(
+            store, project_id, crown_jewel_ids=crown_jewel_ids
+        ):
+            corridor_chains.extend(
+                self._instantiate_corridor(
+                    store,
+                    corridor,
+                    project_id,
+                    chain_id=f"{corridor.corridor_id}:chain",
+                )
+            )
+        for chain in corridor_chains:
+            if chain.chain_id in chain_ids:
+                continue
+            chain_ids.add(chain.chain_id)
+            chains.append(chain)
+        return chains
+
+    def _confluent_corridors(
+        self,
+        store: GraphStore,
+        project_id: str,
+        *,
+        crown_jewel_ids: Sequence[str] = (),
+    ) -> list[ExposureCorridor]:
+        declared_ids = {str(nid) for nid in crown_jewel_ids}
+        targets_by_id: dict[str, SecurityNode] = {}
+        for node in store.list_nodes(project_id=project_id):
+            role = resolve_anchor_role(node)
+            if (
+                node.node_id in declared_ids
+                or node.node_type == NodeType.CROWN_JEWEL
+                or grade_high_value_target(node) is not None
+            ):
+                targets_by_id[node.node_id] = node
+            elif role is AnchorRole.TERMINAL_HIGH_VALUE and bool(
+                node.attributes.get("high_value")
+            ):
+                targets_by_id[node.node_id] = node
+        corridors: list[ExposureCorridor] = []
+        for nid in sorted(targets_by_id):
+            for corridor in self._collect_target_corridors(
+                store, targets_by_id[nid], project_id
+            ):
+                if corridor.is_confluent:
+                    corridors.append(corridor)
+        return corridors
+
+    def _instantiate_corridor(
+        self,
+        store: GraphStore,
+        corridor: ExposureCorridor,
+        project_id: str,
+        *,
+        chain_id: str | None = None,
+    ) -> list[AttackChain]:
+        target = store.get_node(corridor.target_node_id, project_id=project_id)
+        if target is None:
+            return []
+        chain = self._build_corridor_chain(
+            store,
+            target,
+            corridor,
+            project_id,
+            chain_id=chain_id or f"{corridor.corridor_id}:chain",
+            anchor_mode=AnchorMode.CROWN_JEWEL,
+        )
+        return [chain]
 
     def deduce_component_cves(
         self,
@@ -118,6 +391,7 @@ class WallbreakerDeductionEngine:
         project_id: str = "default",
         *,
         anchor_mode: AnchorMode | None = None,
+        allow_single_node_fallback: bool = False,
     ) -> list[AttackChain]:
         """Trace and prioritize chains from ``anchor_node_id`` evaluating P1->P2->P3 gates."""
         anchor = store.get_node(anchor_node_id, project_id=project_id)
@@ -127,7 +401,15 @@ class WallbreakerDeductionEngine:
             # Dismissed or stale findings must not enter the kill chain.
             return []
 
+        role = resolve_anchor_role(anchor)
+        if role is None or not role.can_originate_chain:
+            # Unrecognized anchors never fall back to code_sink, and
+            # control-context modifiers never originate an attack chain.
+            return []
+
         resolved_mode = anchor_mode or _infer_anchor_mode(anchor)
+        if resolved_mode is None:
+            return []
         if resolved_mode == AnchorMode.CROWN_JEWEL and anchor.node_type == NodeType.CROWN_JEWEL:
             return self._deduce_single_crown_jewel(store, anchor, project_id)
 
@@ -186,6 +468,13 @@ class WallbreakerDeductionEngine:
                 crown_jewel_ids=[],
                 impact_level=impact_level,
                 anchor_mode=resolved_mode,
+                anchor_role=role,
+                pruning_decision=build_pruning_decision(
+                    edr_gate,
+                    store=store,
+                    project_id=project_id,
+                    reason="low-impact P1 early pruning",
+                ),
             )
             pruned.refresh_status()
             store.save_chain(pruned)
@@ -209,11 +498,16 @@ class WallbreakerDeductionEngine:
             project_id=project_id,
             min_confidence=self.min_confidence,
         )
-        if not backward_paths:
-            backward_paths = [[anchor_node_id]]
+        # N1-3 / PRD §6.3: an anchor with no backward path is never instantiated as a
+        # fabricated single-node [anchor] chain. It is reported as
+        # reachability=no_route plus a coverage gap instead. The legacy
+        # `allow_single_node_fallback` keeps `deduce_all_sinks()` (and the
+        # `wallfacer-core-eval-v1` baseline) byte-identical for now.
+        no_route = not backward_paths and not allow_single_node_fallback
+        legacy_paths = backward_paths or ([[anchor_node_id]] if allow_single_node_fallback else [])
 
         chains: list[AttackChain] = []
-        for idx, path in enumerate(backward_paths, start=1):
+        for idx, path in enumerate(legacy_paths, start=1):
             chain_id = f"{project_id}:{anchor_node_id}:{idx}"
             path_nodes = resolve_nodes(store, path, project_id)
             # Scope boundary: in deduce_from_sink, path_edges come from backward_paths
@@ -266,10 +560,38 @@ class WallbreakerDeductionEngine:
                 crown_jewel_ids=list(crown_jewels),
                 impact_level=impact_level,
                 anchor_mode=resolved_mode,
+                anchor_role=role,
+                reachability=(
+                    Reachability.UNKNOWN
+                    if len(path) == 1 and path[0] == anchor_node_id
+                    else Reachability.REACHABLE
+                ),
             )
             chain.refresh_status()
             store.save_chain(chain)
             chains.append(chain)
+
+        if no_route:
+            # N1-3: never fabricate a single-node chain; report the anchor as
+            # reachability=no_route through a dedicated marker chain that
+            # carries no path so it can never be counted as exploitable.
+            no_route_chain = AttackChain(
+                chain_id=f"{project_id}:{anchor_node_id}:no-route",
+                target_node_id=anchor_node_id,
+                anchor_node_id=anchor_node_id,
+                path_node_ids=[],
+                gates=[],
+                project_id=project_id,
+                blast_radius_node_ids=[],
+                crown_jewel_ids=[],
+                impact_level=impact_level,
+                anchor_mode=resolved_mode,
+                anchor_role=role,
+                reachability=Reachability.NO_ROUTE,
+            )
+            no_route_chain.refresh_status()
+            store.save_chain(no_route_chain)
+            chains.append(no_route_chain)
 
         return chains
 
@@ -280,7 +602,7 @@ class WallbreakerDeductionEngine:
         *,
         crown_jewel_ids: Sequence[str] = (),
     ) -> list[AttackChain]:
-        """Reverse-enumerate all reachable paths ending at Crown Jewels (including sinkless config/IAM paths)."""
+        """Reverse-enumerate attack chains ending at Crown Jewels (including sinkless config/IAM paths)."""
         declared_ids = set(crown_jewel_ids)
         targets_by_id: dict[str, SecurityNode] = {}
         for node in store.list_nodes(project_id=project_id):
@@ -290,6 +612,75 @@ class WallbreakerDeductionEngine:
         for nid in sorted(targets_by_id):
             all_chains.extend(self._deduce_single_crown_jewel(store, targets_by_id[nid], project_id))
         return all_chains
+
+    def deduce_exposure_corridors(
+        self,
+        store: GraphStore,
+        project_id: str = "default",
+        *,
+        target_node_ids: Sequence[str] = (),
+        crown_jewel_ids: Sequence[str] = (),
+    ) -> list[ExposureCorridor]:
+        """Reverse-enumerate potential exposure corridors from terminal/high-value targets.
+
+        Corridors are the Assume Breach trunk of reverse deduction. They do not
+        claim exploitability; only a corridor confluent with an exposure/defect
+        primitive can instantiate an ``AttackChain``.
+        """
+        declared_ids = {str(nid) for nid in (*target_node_ids, *crown_jewel_ids)}
+        targets_by_id: dict[str, SecurityNode] = {}
+        for node in store.list_nodes(project_id=project_id):
+            role = resolve_anchor_role(node)
+            if node.node_id in declared_ids or node.node_type == NodeType.CROWN_JEWEL:
+                targets_by_id[node.node_id] = node
+            elif role is AnchorRole.TERMINAL_HIGH_VALUE and bool(
+                node.attributes.get("high_value")
+            ):
+                targets_by_id[node.node_id] = node
+        corridors: list[ExposureCorridor] = []
+        for nid in sorted(targets_by_id):
+            corridors.extend(
+                self._collect_target_corridors(store, targets_by_id[nid], project_id)
+            )
+        return corridors
+
+    def _collect_target_corridors(
+        self,
+        store: GraphStore,
+        target: SecurityNode,
+        project_id: str,
+    ) -> list[ExposureCorridor]:
+        backward_paths = store.find_backward_paths(
+            target.node_id,
+            project_id=project_id,
+            min_confidence=self.min_confidence,
+        )
+        if not backward_paths:
+            return []
+        role = resolve_anchor_role(target) or AnchorRole.TERMINAL_HIGH_VALUE
+        corridors: list[ExposureCorridor] = []
+        for idx, path in enumerate(backward_paths, start=1):
+            path_nodes = resolve_nodes(store, path, project_id)
+            defect_signal_ids = [
+                node.node_id for node in path_nodes if _has_exposure_defect(node)
+            ]
+            impact_level, crown_jewel_ids = assess_impact(
+                path_nodes, high_value_ids=(target.node_id,)
+            )
+            corridors.append(
+                ExposureCorridor(
+                    corridor_id=f"{project_id}:corridor:{target.node_id}:{idx}",
+                    target_node_id=target.node_id,
+                    anchor_node_id=target.node_id,
+                    path_node_ids=list(path),
+                    project_id=project_id,
+                    anchor_role=role,
+                    defect_signal_ids=defect_signal_ids,
+                    impact_level=impact_level,
+                    crown_jewel_ids=crown_jewel_ids,
+                )
+            )
+        return corridors
 
     def assume_breach(
         self,
@@ -403,6 +794,7 @@ class WallbreakerDeductionEngine:
                 crown_jewel_ids=list(crown_jewels),
                 impact_level=impact_level,
                 anchor_mode=AnchorMode.ASSUME_BREACH,
+                anchor_role=resolve_anchor_role(anchor),
             )
             chain.refresh_status()
             store.save_chain(chain)
@@ -410,105 +802,126 @@ class WallbreakerDeductionEngine:
 
         return chains
 
+    def _build_corridor_chain(
+        self,
+        store: GraphStore,
+        target: SecurityNode,
+        corridor: ExposureCorridor,
+        project_id: str,
+        *,
+        chain_id: str,
+        anchor_mode: AnchorMode,
+    ) -> AttackChain:
+        path = corridor.path_node_ids
+        path_nodes = resolve_nodes(store, path, project_id)
+        control_nodes = collect_path_control_nodes(
+            store, path_nodes, project_id, min_confidence=self.min_confidence
+        )
+        primitive = _infer_path_primitive(path_nodes, target)
+        iam_roles = sorted(
+            n.node_id for n in path_nodes if n.node_type == NodeType.IAM_ROLE
+        )
+        cloud_resources = sorted(
+            n.node_id for n in path_nodes if n.node_type == NodeType.CLOUD_RESOURCE
+        )
+
+        lateral_gate = build_lateral_gate(
+            project_id=project_id,
+            anchor_node_id=target.node_id,
+            impact_level=corridor.impact_level,
+            crown_jewels=corridor.crown_jewel_ids,
+            cloud_resources=cloud_resources,
+            iam_roles=iam_roles,
+        )
+        edr_gate = evaluate_edr_gate(
+            store,
+            target.node_id,
+            control_nodes,
+            project_id,
+            primitive=primitive,
+            min_confidence=self.min_confidence,
+        )
+        enforce_verdict_evidence(edr_gate)
+
+        p2_gates = evaluate_non_sink_p2_gates(
+            control_nodes,
+            path_nodes,
+            project_id,
+            target.node_id,
+            primitive=primitive,
+            store=store,
+            min_confidence=self.min_confidence,
+        )
+        path_edges = collect_path_edges(
+            store, path, project_id, min_confidence=self.min_confidence
+        )
+        pivot_gates = evaluate_identity_pivot_gates(
+            path_nodes=path_nodes, path_edges=path_edges
+        )
+        precond_gates = evaluate_edge_preconditions(
+            store=store,
+            path_edges=path_edges,
+            context_nodes=dedupe_nodes([*control_nodes, *path_nodes]),
+            project_id=project_id,
+        )
+        for gate in p2_gates:
+            enforce_verdict_evidence(gate)
+
+        p3_gates, hypothesis = evaluate_p3_gates(
+            store=store,
+            path=path,
+            anchor=target,
+            project_id=project_id,
+            chain_id=chain_id,
+            primitive=primitive,
+            min_confidence=self.min_confidence,
+        )
+        for gate in p3_gates:
+            enforce_verdict_evidence(gate)
+
+        p1_gates = ([lateral_gate] if lateral_gate is not None else []) + [edr_gate]
+        chain = AttackChain(
+            chain_id=chain_id,
+            target_node_id=target.node_id,
+            anchor_node_id=target.node_id,
+            path_node_ids=path,
+            gates=[*p1_gates, *p2_gates, *pivot_gates, *precond_gates, *p3_gates],
+            project_id=project_id,
+            exploit_hypothesis=hypothesis,
+            blast_radius_node_ids=[n.node_id for n in path_nodes],
+            crown_jewel_ids=list(corridor.crown_jewel_ids),
+            impact_level=corridor.impact_level,
+            anchor_mode=anchor_mode,
+            anchor_role=corridor.anchor_role,
+        )
+        chain.refresh_status()
+        store.save_chain(chain)
+        return chain
+
     def _deduce_single_crown_jewel(
         self,
         store: GraphStore,
         crown_jewel: SecurityNode,
         project_id: str,
     ) -> list[AttackChain]:
-        backward_paths = store.find_backward_paths(
-            crown_jewel.node_id,
-            project_id=project_id,
-            min_confidence=self.min_confidence,
-        )
-        if not backward_paths:
+        corridors = self._collect_target_corridors(store, crown_jewel, project_id)
+        if not corridors:
             return []
 
         chains: list[AttackChain] = []
-        for idx, path in enumerate(backward_paths, start=1):
-            chain_id = f"{project_id}:cj:{crown_jewel.node_id}:{idx}"
-            path_nodes = resolve_nodes(store, path, project_id)
-            control_nodes = collect_path_control_nodes(
-                store, path_nodes, project_id, min_confidence=self.min_confidence
-            )
-            primitive = _infer_path_primitive(path_nodes, crown_jewel)
-            iam_roles = sorted(
-                n.node_id for n in path_nodes if n.node_type == NodeType.IAM_ROLE
-            )
-            cloud_resources = sorted(
-                n.node_id for n in path_nodes if n.node_type == NodeType.CLOUD_RESOURCE
-            )
-
-            lateral_gate = build_lateral_gate(
-                project_id=project_id,
-                anchor_node_id=crown_jewel.node_id,
-                impact_level=ImpactLevel.CRITICAL,
-                crown_jewels=[crown_jewel.node_id],
-                cloud_resources=cloud_resources,
-                iam_roles=iam_roles,
-            )
-            edr_gate = evaluate_edr_gate(
+        for idx, corridor in enumerate(corridors, start=1):
+            if not corridor.is_confluent:
+                # Defect-free topological corridors stay corridors; they are not
+                # instantiated as EXPLOITABLE attack chains.
+                continue
+            chain = self._build_corridor_chain(
                 store,
-                crown_jewel.node_id,
-                control_nodes,
+                crown_jewel,
+                corridor,
                 project_id,
-                primitive=primitive,
-                min_confidence=self.min_confidence,
-            )
-            enforce_verdict_evidence(edr_gate)
-
-            p2_gates = evaluate_non_sink_p2_gates(
-                control_nodes,
-                path_nodes,
-                project_id,
-                crown_jewel.node_id,
-                primitive=primitive,
-                store=store,
-                min_confidence=self.min_confidence,
-            )
-            path_edges = collect_path_edges(
-                store, path, project_id, min_confidence=self.min_confidence
-            )
-            pivot_gates = evaluate_identity_pivot_gates(
-                path_nodes=path_nodes, path_edges=path_edges
-            )
-            precond_gates = evaluate_edge_preconditions(
-                store=store,
-                path_edges=path_edges,
-                context_nodes=dedupe_nodes([*control_nodes, *path_nodes]),
-                project_id=project_id,
-            )
-            for gate in p2_gates:
-                enforce_verdict_evidence(gate)
-
-            p3_gates, hypothesis = evaluate_p3_gates(
-                store=store,
-                path=path,
-                anchor=crown_jewel,
-                project_id=project_id,
-                chain_id=chain_id,
-                primitive=primitive,
-                min_confidence=self.min_confidence,
-            )
-            for gate in p3_gates:
-                enforce_verdict_evidence(gate)
-
-            p1_gates = ([lateral_gate] if lateral_gate is not None else []) + [edr_gate]
-            chain = AttackChain(
-                chain_id=chain_id,
-                target_node_id=crown_jewel.node_id,
-                anchor_node_id=crown_jewel.node_id,
-                path_node_ids=path,
-                gates=[*p1_gates, *p2_gates, *pivot_gates, *precond_gates, *p3_gates],
-                project_id=project_id,
-                exploit_hypothesis=hypothesis,
-                blast_radius_node_ids=[n.node_id for n in path_nodes],
-                crown_jewel_ids=[crown_jewel.node_id],
-                impact_level=ImpactLevel.CRITICAL,
+                chain_id=f"{project_id}:cj:{crown_jewel.node_id}:{idx}",
                 anchor_mode=AnchorMode.CROWN_JEWEL,
             )
-            chain.refresh_status()
-            store.save_chain(chain)
             chains.append(chain)
 
         return chains

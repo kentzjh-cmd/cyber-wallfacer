@@ -231,14 +231,75 @@ class DetectionCoverage(str, Enum):
     UNKNOWN = "unknown"
 
 
+class EpistemicState(str, Enum):
+    """Evidence-graded epistemic strength of a control gate verdict (PRD §6.2).
+
+    * `configured` — posture merely declares the control; no applicability,
+      bypass, or scope verification. It MUST NEVER alone prune a chain,
+      report `MITIGATED`, or report `CLOSED`.
+    * `effective` — deterministic applicability and static/rule bypass
+      analysis with a recorded `scope` shows the control still governs the
+      primitive on this path. It may prune or map to legacy `MITIGATED`
+      but never closes or emits `SANDBOX_CONFIRMED`.
+    * `verified` — empirical sandbox/runtime evidence on `compose`/`lab`.
+      Only `verified` may close or empirically confirm mitigation.
+    """
+
+    CONFIGURED = "configured"
+    EFFECTIVE = "effective"
+    VERIFIED = "verified"
+
+    @property
+    def rank(self) -> int:
+        """Return a monotonic ordering rank for epistemic comparisons."""
+        return _EPISTEMIC_RANK[self]
+
+    @property
+    def allows_prune(self) -> bool:
+        """Return True when this state may prune a chain or map to `MITIGATED`."""
+        return self in (EpistemicState.EFFECTIVE, EpistemicState.VERIFIED)
+
+    @property
+    def allows_closure(self) -> bool:
+        """Return True only for empirically verified gate verdicts."""
+        return self is EpistemicState.VERIFIED
+
+
+_EPISTEMIC_RANK: dict[EpistemicState, int] = {
+    EpistemicState.CONFIGURED: 1,
+    EpistemicState.EFFECTIVE: 2,
+    EpistemicState.VERIFIED: 3,
+}
+
+
 class AnchorMode(str, Enum):
     """Entry mode describing how a deduced attack chain was anchored."""
 
     CODE_SINK = "code_sink"
+    EXPOSURE = "exposure"
     WORKLOAD = "workload"
     IDENTITY = "identity"
     CROWN_JEWEL = "crown_jewel"
     ASSUME_BREACH = "assume_breach"
+
+
+class AnchorRole(str, Enum):
+    """Role an anchor plays in reverse deduction (PRD §6.1).
+
+    ``TERMINAL_HIGH_VALUE`` targets are the trunk of reverse deduction and form
+    potential exposure corridors. ``EXPOSURE_DEFECT`` primitives confluence with
+    a corridor to instantiate an ``AttackChain``. ``CONTROL_CONTEXT_MODIFIER``
+    anchors modify the risk of an existing path but never originate a chain.
+    """
+
+    TERMINAL_HIGH_VALUE = "terminal_high_value"
+    EXPOSURE_DEFECT = "exposure_defect"
+    CONTROL_CONTEXT_MODIFIER = "control_context_modifier"
+
+    @property
+    def can_originate_chain(self) -> bool:
+        """Return False for control-context modifiers, which never originate chains."""
+        return self is not AnchorRole.CONTROL_CONTEXT_MODIFIER
 
 
 class ChainStatus(str, Enum):
@@ -248,6 +309,49 @@ class ChainStatus(str, Enum):
     MITIGATED = "mitigated"
     NEEDS_SANDBOX_CHECK = "needs_sandbox_check"
     CLOSED = "closed"
+
+
+class Reachability(str, Enum):
+    """Whether an attack chain has a known entry route (PRD §6.3, orthogonal to exploitability).
+
+    * `unknown` — route not established.
+    * `no_route` — the anchor has no backward path from any entry; the chain
+      is a coverage gap/candidate, never `exploitable`, and does not
+      participate in Choke-Point risk weights.
+    * `reachable` — a backward path from an entry exists.
+    """
+
+    UNKNOWN = "unknown"
+    NO_ROUTE = "no_route"
+    REACHABLE = "reachable"
+
+
+class Exploitability(str, Enum):
+    """How strongly an attack chain's exploitability is established (orthogonal to reachability).
+
+    * `candidate` — a signal with no route or no exploit evidence yet.
+    * `partial` — some gates resolved, others need sandbox verification.
+    * `confirmed` — exploit path empirically confirmed.
+    * `closed` — remediated with closure proof.
+    """
+
+    CANDIDATE = "candidate"
+    PARTIAL = "partial"
+    CONFIRMED = "confirmed"
+    CLOSED = "closed"
+
+    @classmethod
+    def from_chain_status(cls, status: "ChainStatus") -> "Exploitability":
+        """Map a legacy `ChainStatus` onto the orthogonal exploitability axis."""
+        return _STATUS_TO_EXPLOITABILITY[status]
+
+
+_STATUS_TO_EXPLOITABILITY: dict[ChainStatus, Exploitability] = {
+    ChainStatus.EXPLOITABLE: Exploitability.CONFIRMED,
+    ChainStatus.MITIGATED: Exploitability.PARTIAL,
+    ChainStatus.NEEDS_SANDBOX_CHECK: Exploitability.PARTIAL,
+    ChainStatus.CLOSED: Exploitability.CLOSED,
+}
 
 
 class ImpactLevel(str, Enum):
@@ -471,6 +575,7 @@ class WorkspaceConfig:
     repo_paths: list[str] = field(default_factory=list)
     sources: list[DataSourceConfig] = field(default_factory=list)
     crown_jewel_ids: list[str] = field(default_factory=list)
+    crown_jewel_candidates: list[str] = field(default_factory=list)
     deployment_bindings: list[DeploymentBinding] = field(default_factory=list)
     verification: VerificationConfig = field(default_factory=VerificationConfig)
     disabled_layers: list[ControlLayer] = field(default_factory=list)
@@ -527,6 +632,8 @@ class ControlGate:
     applicability: GateApplicability = GateApplicability.APPLICABLE
     detection_coverage: DetectionCoverage = DetectionCoverage.UNKNOWN
     requires_all: tuple[str, ...] = ()
+    epistemic_state: EpistemicState = EpistemicState.CONFIGURED
+    scope: str = ""
 
     def __post_init__(self) -> None:
         if self.priority is None:
@@ -534,6 +641,45 @@ class ControlGate:
         if self.priority < 1:
             raise ValueError(f"ControlGate priority must be >= 1, got {self.priority!r}.")
         _validate_confidence(self.confidence, "ControlGate")
+        # Backward compatibility: legacy callers that set no epistemic state get
+        # one derived from the existing verdict evidence (PRD §6.2). A gate
+        # backed by an empirical sandbox tier is `verified`; a deterministic
+        # verdict that carries applicability/bypass-analysis evidence and is not
+        # `blind` is `effective`; anything else stays a bare `configured`
+        # posture that cannot prune, mitigate or close.
+        if self.epistemic_state is EpistemicState.CONFIGURED:
+            self.epistemic_state = self._derived_epistemic_state()
+
+    def _derived_epistemic_state(self) -> EpistemicState:
+        """Derive the epistemic state from the current verdict evidence (PRD §6.2).
+
+        * `verified` — empirical sandbox evidence (`SANDBOX_CONFIRMED`).
+        * `effective` — deterministic verdict with applicability/bypass
+          evidence and the control actually applicable on this path.
+        * `configured` — a bare posture claim with no analysis behind it.
+        """
+        if self.verification_level == VerificationLevel.SANDBOX_CONFIRMED:
+            return EpistemicState.VERIFIED
+        if (
+            self.verdict in (GateVerdict.BLOCKED, GateVerdict.BYPASSED)
+            and self.evidences
+            and self.applicability is GateApplicability.APPLICABLE
+        ):
+            return EpistemicState.EFFECTIVE
+        return EpistemicState.CONFIGURED
+
+    @property
+    def resolved_epistemic_state(self) -> EpistemicState:
+        """Return the stronger of the stored and freshly derived epistemic state.
+
+        Gate fields (`verdict`, `verification_level`, `evidences`) are mutated
+        after construction by sandbox verifiers, so the epistemic state must be
+        re-derivable rather than frozen at construction time.
+        """
+        derived = self._derived_epistemic_state()
+        if derived.rank > self.epistemic_state.rank:
+            return derived
+        return self.epistemic_state
 
 
 @dataclass(frozen=True, slots=True)
@@ -768,6 +914,75 @@ class CollaborationBudget:
 
 
 @dataclass(slots=True)
+class ExposureCorridor:
+    """Potential exposure corridor from an entry to a terminal/high-value target.
+
+    A corridor is the Assume Breach / blast-radius view of reverse deduction and
+    does not claim exploitability. It becomes an ``AttackChain`` only when at
+    least one exposure/defect primitive confluences with the path.
+    """
+
+    corridor_id: str
+    target_node_id: str
+    anchor_node_id: str
+    path_node_ids: list[str]
+    project_id: str = "default"
+    anchor_role: AnchorRole = AnchorRole.TERMINAL_HIGH_VALUE
+    defect_signal_ids: list[str] = field(default_factory=list)
+    impact_level: ImpactLevel = ImpactLevel.LOW
+    crown_jewel_ids: list[str] = field(default_factory=list)
+
+    @property
+    def is_confluent(self) -> bool:
+        """Return True when an exposure/defect primitive is present on the corridor."""
+        return bool(self.defect_signal_ids)
+
+
+@dataclass(frozen=True, slots=True)
+class PruningDecision:
+    """Record of a gate-driven pruning decision and its invalidation key (PRD §6.2).
+
+    A pruning decision is only trustworthy while the gate, the evidence that
+    justified it, the recorded environment `scope`, and the alignment /
+    snapshot fingerprint it was taken against still hold. When the alignment
+    or snapshot fingerprint changes the decision is invalidated and the chain
+    must be re-evaluated rather than silently staying pruned.
+    """
+
+    gate_id: str
+    epistemic_state: EpistemicState
+    scope: str
+    evidence_summary: tuple[str, ...] = ()
+    alignment_fingerprint: str = ""
+    snapshot_fingerprint: str = ""
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "gate_id": self.gate_id,
+            "epistemic_state": self.epistemic_state.value,
+            "scope": self.scope,
+            "evidence_summary": list(self.evidence_summary),
+            "alignment_fingerprint": self.alignment_fingerprint,
+            "snapshot_fingerprint": self.snapshot_fingerprint,
+            "reason": self.reason,
+        }
+
+    def is_valid_for(
+        self,
+        *,
+        alignment_fingerprint: str | None = None,
+        snapshot_fingerprint: str | None = None,
+    ) -> bool:
+        """Return False when alignment or snapshot fingerprint changed since pruning."""
+        if alignment_fingerprint is not None and alignment_fingerprint != self.alignment_fingerprint:
+            return False
+        if snapshot_fingerprint is not None and snapshot_fingerprint != self.snapshot_fingerprint:
+            return False
+        return True
+
+
+@dataclass(slots=True)
 class AttackChain:
     """A reverse-deduced path from code anchor through Kill Chain gates to impact."""
 
@@ -786,10 +1001,16 @@ class AttackChain:
     crown_jewel_ids: list[str] = field(default_factory=list)
     impact_level: ImpactLevel = ImpactLevel.LOW
     anchor_mode: AnchorMode = AnchorMode.CODE_SINK
+    anchor_role: AnchorRole | None = None
+    pruning_decision: "PruningDecision | None" = None
+    reachability: Reachability = Reachability.UNKNOWN
+    exploitability: Exploitability | None = None
 
     def __post_init__(self) -> None:
         if self.anchor_node_id is None:
             self.anchor_node_id = self.target_node_id
+        if self.exploitability is None:
+            self.exploitability = Exploitability.from_chain_status(self.status)
         if self.status == ChainStatus.CLOSED and not self.closure_evidences:
             raise ValueError(
                 "AttackChain with status CLOSED requires at least one closure Evidence artifact."
@@ -797,8 +1018,28 @@ class AttackChain:
 
     @property
     def is_blocked(self) -> bool:
-        """Return True if at least one control gate deterministically blocks the chain."""
-        return any(gate.verdict == GateVerdict.BLOCKED for gate in self.gates)
+        """Return True if at least one gate *soundly* blocks the chain.
+
+        Per PRD §6.2 a pure `configured` posture never prunes, mitigates or
+        closes: only a gate whose epistemic state is at least `effective`
+        (deterministic applicability/bypass analysis with a recorded scope) may
+        count as a blocking control. Legacy gates default to `configured` and
+        therefore stop pruning chains on their own; a gate that carries a
+        deterministic verdict and a scope is upgraded to `effective`.
+        """
+        return any(
+            gate.verdict == GateVerdict.BLOCKED
+            and gate.resolved_epistemic_state.allows_prune
+            for gate in self.gates
+        )
+
+    @property
+    def blocking_gate(self) -> "ControlGate | None":
+        """Return the highest-priority sound blocking gate, if any."""
+        for gate in self.ordered_gates():
+            if gate.verdict == GateVerdict.BLOCKED and gate.resolved_epistemic_state.allows_prune:
+                return gate
+        return None
 
     def ordered_gates(self) -> list[ControlGate]:
         """Return control gates ordered by Kill Chain reverse-deduction priority."""
@@ -820,16 +1061,35 @@ class AttackChain:
         return None
 
     def refresh_status(self) -> ChainStatus:
-        """Recompute chain status from the current control gate verdicts."""
+        """Recompute chain status from the current control gate verdicts.
+
+        Reachability is orthogonal to exploitability (PRD §6.3): a chain with
+        `reachability = no_route` is never reported `exploitable`, because the
+        graph contains no entry route that would make the exploit reachable.
+        """
         if self.status == ChainStatus.CLOSED and self.closure_evidences:
+            self._sync_exploitability()
             return ChainStatus.CLOSED
         if self.is_blocked:
             self.status = ChainStatus.MITIGATED
+        elif self.reachability is Reachability.NO_ROUTE:
+            # A finding with no known entry route is a coverage gap/candidate,
+            # never an `exploitable` chain.
+            self.status = ChainStatus.NEEDS_SANDBOX_CHECK
         elif self.gates and all(gate.verdict == GateVerdict.BYPASSED for gate in self.gates):
             self.status = ChainStatus.EXPLOITABLE
         else:
             self.status = ChainStatus.NEEDS_SANDBOX_CHECK
+        self._sync_exploitability()
         return self.status
+
+    def _sync_exploitability(self) -> None:
+        """Keep the orthogonal exploitability axis aligned with the chain status."""
+        self.exploitability = Exploitability.from_chain_status(self.status)
+        if self.reachability is Reachability.NO_ROUTE:
+            # No route => at best a candidate, never confirmed.
+            if self.exploitability is Exploitability.CONFIRMED:
+                self.exploitability = Exploitability.CANDIDATE
 
     def mark_closed(
         self,

@@ -31,10 +31,47 @@ from wallfacer.models import (
     KillChainStage,
     NodeType,
     PrimitiveType,
+    PruningDecision,
     RelationType,
     SecurityEdge,
     SecurityNode,
 )
+
+
+def _store_fingerprint(store: GraphStore, project_id: str) -> tuple[str, str]:
+    """Return deterministic `(alignment_fingerprint, snapshot_fingerprint)` proxies.
+
+    The fingerprints are derived from the current project graph shape so a
+    pruning decision invalidates when nodes, edges, or chains change after
+    alignment or re-snapshotting.
+    """
+    stats = store.get_project_stats(project_id)
+    snapshot = f"{stats.get('node_count', 0)}:{stats.get('edge_count', 0)}"
+    alignment = f"{snapshot}:{stats.get('chain_count', 0)}"
+    return alignment, snapshot
+
+
+def build_pruning_decision(
+    gate: ControlGate,
+    *,
+    store: GraphStore,
+    project_id: str,
+    reason: str = "",
+) -> PruningDecision:
+    """Build a :class:`PruningDecision` recording gate, evidence, scope, and fingerprints."""
+    alignment_fp, snapshot_fp = _store_fingerprint(store, project_id)
+    evidence_summary = tuple(
+        f"{ev.source}: {ev.summary}" for ev in gate.evidences[:4] if ev.summary
+    )
+    return PruningDecision(
+        gate_id=gate.gate_id,
+        epistemic_state=gate.resolved_epistemic_state,
+        scope=gate.scope,
+        evidence_summary=evidence_summary,
+        alignment_fingerprint=alignment_fp,
+        snapshot_fingerprint=snapshot_fp,
+        reason=reason,
+    )
 
 
 def build_lateral_gate(

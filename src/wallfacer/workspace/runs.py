@@ -150,6 +150,10 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
         "anchor_mode": chain.anchor_mode.value,
         "status": chain.status.value,
         "broken_stage": chain.broken_stage.value if chain.broken_stage else None,
+        "reachability": chain.reachability.value,
+        "exploitability": (
+            chain.exploitability.value if chain.exploitability is not None else None
+        ),
         "verification_level": chain.verification_level.value,
         "path_node_ids": list(chain.path_node_ids),
         "blast_radius_node_ids": list(chain.blast_radius_node_ids),
@@ -176,6 +180,8 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
                 "applicability": g.applicability.value,
                 "detection_coverage": g.detection_coverage.value,
                 "verification_level": g.verification_level.value,
+                "epistemic_state": g.resolved_epistemic_state.value,
+                "scope": g.scope,
                 "description": g.description,
                 **({"node_id": g.node_id} if g.node_id else {}),
                 **({"requires_all": list(g.requires_all)} if g.requires_all else {}),
@@ -220,6 +226,9 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
             )
             for e in chain.closure_evidences
         ],
+        "pruning_decision": (
+            chain.pruning_decision.to_dict() if chain.pruning_decision is not None else None
+        ),
     }
 
 
@@ -790,6 +799,38 @@ def load_persisted_run_sarif(
     return sarif
 
 
+def invalidate_stale_pruning_decisions(
+    chains_payload: Sequence[dict[str, Any]] | list[dict[str, Any]],
+    *,
+    alignment_fingerprint: str | None = None,
+    snapshot_fingerprint: str | None = None,
+) -> list[str]:
+    """Return the chain IDs whose recorded pruning decision is now stale (PRD §6.2).
+
+    A pruning decision records the gate, evidence, `scope`, and the alignment /
+    snapshot fingerprint it was taken against. When alignment or the snapshot
+    fingerprint changes the decision is invalidated and the chain must be
+    re-evaluated instead of silently staying pruned. The input `chains_payload`
+    is the persisted `chains.json` list; the returned IDs are those whose
+    `pruning_decision` no longer matches the supplied fingerprints.
+    """
+    stale: list[str] = []
+    for entry in chains_payload or []:
+        if not isinstance(entry, dict):
+            continue
+        decision = entry.get("pruning_decision")
+        if not isinstance(decision, dict):
+            continue
+        chain_id = str(entry.get("chain_id") or "")
+        recorded_alignment = str(decision.get("alignment_fingerprint") or "")
+        recorded_snapshot = str(decision.get("snapshot_fingerprint") or "")
+        if alignment_fingerprint is not None and alignment_fingerprint != recorded_alignment:
+            stale.append(chain_id)
+        elif snapshot_fingerprint is not None and snapshot_fingerprint != recorded_snapshot:
+            stale.append(chain_id)
+    return stale
+
+
 def runs_directory_signature(
     workspace_root: str | Path,
     *,
@@ -827,6 +868,7 @@ __all__ = [
     "load_exploration_records",
     "list_persisted_runs",
     "load_persisted_run",
+    "invalidate_stale_pruning_decisions",
     "load_persisted_run_sarif",
     "runs_directory_signature",
     "save_run_audit",

@@ -415,13 +415,19 @@ class ImpactDecouplingTests(unittest.TestCase):
         self.assertGreaterEqual(len(aligned), 6)
 
         chains = service.deduce(ws, store)
-        self.assertEqual(len(chains), 3)
+        # Signal-first default keeps the three legacy sink chains and adds
+        # confluent corridor chains from high-value targets (N1-1b).
+        chain_ids = {c.chain_id for c in chains}
+        self.assertIn("orders-benchmark:sink-sqli-orders:1", chain_ids)
+        self.assertIn("orders-benchmark:sink-sqli-orders:2", chain_ids)
+        self.assertIn("orders-benchmark:sink-diag-cmd:pruned-p1", chain_ids)
+        self.assertGreater(len(chains), 3)
 
         _, replay_results = service.verify_chains(ws, store, chains)
         self.assertGreaterEqual(len(replay_results), 1)
 
         _, proofs = service.close_chains(ws, store, chains, apply_sandbox=True)
-        self.assertEqual(len(proofs), 2)
+        self.assertGreaterEqual(len(proofs), 2)
         self.assertTrue(all(p.closed for p in proofs))
 
 

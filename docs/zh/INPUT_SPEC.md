@@ -57,6 +57,7 @@
 | `name` | `string` | ✅ | 工作空间显示名称 |
 | `repo_paths` | `list[string]` | 可选 | 应用源码根目录列表（相对工作空间路径或绝对路径）。同步时若 `source.options` 未显式覆盖，会自动注入各数据源 `options.repo_paths` |
 | `crown_jewel_ids` | `list[string]` | 可选 | 关键资产（Crown Jewel）`node_id` 列表。会自动注入各数据源 `options.crown_jewel_ids`，使云采集器将对应资产提升为 `NodeType.CROWN_JEWEL` |
+| `crown_jewel_candidates` | `list[string]` | 可选（由发现写入） | `discover_workspace` 从显式云快照元数据（`crown_jewels`，或标记 `crown_jewel`/关键敏感度的 `resources`）提出的 Crown Jewel 候选，供人工确认；在提升为 `crown_jewel_ids` 之前，候选不是已声明的 Crown Jewel |
 | `sources` | `list[DataSourceConfig]` | ✅（可为空列表） | 接入的数据源清单 |
 | `deployment_bindings` | `list[DeploymentBinding]` | 可选 | 显式声明“源码服务 ↔ Ingress/自建代理/容器/主机/IAM Role”的绑定关系（当各层命名不一致时用于确定性强制缝合） |
 | `verification` | `VerificationConfig` | 可选 | Phase 2/3 验证器配置：`sandbox`（默认 `"local_rule"`）、`probe_profile`、`options`、`environment`（`template`/`file`/`overrides`/`state_dir`） |

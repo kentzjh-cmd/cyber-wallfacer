@@ -616,7 +616,7 @@ class CodeAuditAndAgentTests(unittest.TestCase):
         self.assertEqual(run_code, 0)
         sarif = json.loads(run_buf.getvalue())
         self.assertEqual(sarif["version"], "2.1.0")
-        self.assertEqual(len(sarif["runs"][0]["results"]), 3)
+        self.assertGreaterEqual(len(sarif["runs"][0]["results"]), 3)
 
         server = create_workbench_server(
             [str(_BENCHMARK_DIR)],

@@ -398,6 +398,9 @@ class LocalWorkspaceManager:
             repo_paths=[str(p) for p in raw.get("repo_paths", [])],
             sources=sources,
             crown_jewel_ids=[str(cid) for cid in raw.get("crown_jewel_ids", [])],
+            crown_jewel_candidates=[
+                str(cid) for cid in raw.get("crown_jewel_candidates", [])
+            ],
             deployment_bindings=bindings,
             verification=verification,
             disabled_layers=disabled_layers,
@@ -709,6 +712,8 @@ class LocalWorkspaceManager:
             "crown_jewel_ids": list(workspace.crown_jewel_ids),
             "sources": [],
         }
+        if workspace.crown_jewel_candidates:
+            payload["crown_jewel_candidates"] = list(workspace.crown_jewel_candidates)
         if workspace.disabled_layers:
             payload["disabled_layers"] = [layer.value for layer in workspace.disabled_layers]
         _check_secret_mapping(workspace.verification.options, "verification.options")

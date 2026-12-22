@@ -101,6 +101,59 @@ def _detect_repo_paths(root: Path, files: list[Path] | None = None) -> list[str]
     return repo_paths
 
 
+def _propose_crown_jewel_candidates(files: list[Path], root: Path) -> list[str]:
+    """Propose Crown Jewel candidates from explicit cloud snapshot metadata."""
+    candidates: set[str] = set()
+    root_resolved = root.resolve()
+    for path in files:
+        if path.suffix != ".json":
+            continue
+        lower_name = path.name.lower()
+        lower_parent = path.parent.name.lower()
+        if "cloud" not in lower_parent and "cloud" not in lower_name and not any(
+            token in lower_name for token in ("infra", "topology", "resource")
+        ):
+            continue
+        try:
+            parsed = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(parsed, dict):
+            continue
+        try:
+            path.relative_to(root_resolved)
+        except ValueError:
+            continue
+        raw_jewels = parsed.get("crown_jewels", [])
+        if isinstance(raw_jewels, list):
+            for item in raw_jewels:
+                if isinstance(item, dict):
+                    nid = str(item.get("node_id") or item.get("id") or "").strip()
+                else:
+                    nid = str(item).strip()
+                if nid:
+                    candidates.add(nid)
+        for key in ("resources", "cloud_resources"):
+            raw_resources = parsed.get(key, [])
+            if not isinstance(raw_resources, list):
+                continue
+            for item in raw_resources:
+                if not isinstance(item, dict):
+                    continue
+                sensitivity = str(
+                    item.get("sensitivity") or item.get("criticality") or ""
+                ).strip().lower()
+                if bool(item.get("crown_jewel")) or sensitivity in {
+                    "critical",
+                    "crown",
+                    "crown_jewel",
+                }:
+                    nid = str(item.get("node_id") or item.get("id") or "").strip()
+                    if nid:
+                        candidates.add(nid)
+    return sorted(candidates)
+
+
 def discover_workspace(
     root_dir: str | Path,
     *,
@@ -330,6 +383,7 @@ def discover_workspace(
             options={"allow_synthesis": True},
         )
 
+    crown_jewel_candidates = _propose_crown_jewel_candidates(files, root)
     return WorkspaceConfig(
         project_id=effective_project_id,
         name=effective_name,
@@ -337,6 +391,7 @@ def discover_workspace(
         repo_paths=repo_paths,
         sources=sources,
         crown_jewel_ids=[],
+        crown_jewel_candidates=crown_jewel_candidates,
         verification=verification,
     )
 

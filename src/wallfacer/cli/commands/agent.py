@@ -85,6 +85,7 @@ def handle_discover(manager: LocalWorkspaceManager, args: Any) -> int:
         "project_id": ws.project_id,
         "name": ws.name,
         "sandbox": ws.verification.sandbox,
+        "crown_jewel_candidates": list(ws.crown_jewel_candidates),
         "sources": [
             {
                 "source_id": s.source_id,

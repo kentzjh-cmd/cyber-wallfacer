@@ -188,7 +188,10 @@ class McpStdioSubprocessE2ETests(unittest.TestCase):
             run_id = str(pipe.get("run_id") or "")
             self.assertTrue(run_id)
             chains = pipe.get("chains") or []
-            self.assertEqual(len(chains), 3)
+            chain_ids = {c["chain_id"] for c in chains}
+            self.assertIn("orders-benchmark:sink-sqli-orders:1", chain_ids)
+            self.assertIn("orders-benchmark:sink-sqli-orders:2", chain_ids)
+            self.assertGreater(len(chains), 3)
             self.assertGreater(pipe["coverage"]["total_assets"], 0)
 
             # Parity with standalone choke-point and coverage tools
@@ -276,7 +279,7 @@ class McpStdioSubprocessE2ETests(unittest.TestCase):
             )
             assert resumed is not None
             self.assertEqual(resumed.get("project_id"), "orders-benchmark")
-            self.assertEqual(len(resumed.get("chains") or []), 3)
+            self.assertGreaterEqual(len(resumed.get("chains") or []), 3)
             self.assertIsNotNone(resumed.get("resume"))
 
             # 9. Path confinement: workspace outside --allow-root must be rejected

@@ -229,6 +229,10 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
         "anchor_mode": chain.anchor_mode.value,
         "status": chain.status.value,
         "broken_stage": chain.broken_stage.value if chain.broken_stage else None,
+        "reachability": chain.reachability.value,
+        "exploitability": (
+            chain.exploitability.value if chain.exploitability is not None else None
+        ),
         "verification_level": chain.verification_level.value,
         "path_node_ids": list(chain.path_node_ids),
         "blast_radius_node_ids": list(chain.blast_radius_node_ids),
@@ -243,6 +247,8 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
                 "verdict": g.verdict.value,
                 "applicability": g.applicability.value,
                 "verification_level": g.verification_level.value,
+                "epistemic_state": g.resolved_epistemic_state.value,
+                "scope": g.scope,
                 "description": g.description,
                 **({"node_id": g.node_id} if g.node_id else {}),
                 **({"requires_all": list(g.requires_all)} if g.requires_all else {}),

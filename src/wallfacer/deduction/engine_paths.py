@@ -12,8 +12,11 @@ from collections.abc import Sequence
 
 from wallfacer.deduction.engine_graph import edge_rel_name
 from wallfacer.graph import GraphStore
+from wallfacer.graph.transitions import is_forward_traversable
 from wallfacer.models import NodeType, RelationType, SecurityEdge, SecurityNode
 
+#: Backwards-compatible view of the typed attack-transition allowlist: any
+#: relation that is not forward-traversable is "non-lateral" (N1-4, PRD §6.7).
 _NON_LATERAL_RELATIONS: frozenset[str] = frozenset(
     {
         RelationType.MONITORED_BY.value,
@@ -24,6 +27,11 @@ _NON_LATERAL_RELATIONS: frozenset[str] = frozenset(
         RelationType.GUARDED_BY_AUTH.value,
     }
 )
+
+
+def _forward_traversable(relation: str | RelationType) -> bool:
+    """Return True when `relation` is an allowlisted typed attack transition (forward)."""
+    return is_forward_traversable(relation)
 
 
 def dedupe_nodes(nodes: Sequence[SecurityNode]) -> list[SecurityNode]:
@@ -104,6 +112,7 @@ def find_forward_paths(
             for edge in store.outgoing(current_id, project_id=project_id)
             if edge.confidence >= min_confidence
             and edge.target_id not in path
+            and _forward_traversable(edge.relation)
             and edge_rel_name(edge.relation) not in _NON_LATERAL_RELATIONS
         ]
         next_ids = sorted({edge.target_id for edge in out_edges})
