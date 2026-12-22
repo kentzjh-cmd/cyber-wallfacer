@@ -18,6 +18,11 @@ from typing import Any, TextIO
 
 from wallfacer import __version__
 from wallfacer.agentcore import AgentGuardrailError, RegexRedactor, enforce_verdict_evidence
+from wallfacer.agentcore.layered_anchors import (
+    LAYERED_ANCHOR_SCHEMA_VERSION,
+    layered_anchor_summary,
+    verify_layered_anchors,
+)
 from wallfacer.agentcore.session_tools import (
     AnchorRuntimeObservationTool,
     RecordStatefulFindingTool,
@@ -831,6 +836,34 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
             "required": ["workspace"],
         },
     },
+    {
+        "name": "wallfacer_verify_layered_anchor",
+        "description": (
+            "Mechanically verify layer-typed evidence anchors (PRD §6.6): code_quote and "
+            "config_quote (file + line range + verbatim quote + content fingerprint), "
+            "cloud_receipt (read-only call + digest), and runtime_window (ordered ISO-8601 "
+            "timestamps). Returns wallfacer.layered_anchor.v1 with per-anchor fingerprints. Read-only."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace": {
+                    "type": "string",
+                    "description": "Path to workspace directory (confined roots for file anchors)",
+                },
+                "anchors": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": (
+                        "Layer-typed anchor payloads: {layer|kind, ref, quote} for code/config, "
+                        "{layer: cloud_k8s, call, digest} for cloud receipts, "
+                        "{layer: runtime, window_start, window_end} for runtime windows"
+                    ),
+                },
+            },
+            "required": ["anchors"],
+        },
+    },
 )
 
 
@@ -1430,6 +1463,9 @@ class WallfacerMcpServer:
 
         if name == "wallfacer_context_query":
             return self._handle_context_query(arguments)
+
+        if name == "wallfacer_verify_layered_anchor":
+            return self._handle_verify_layered_anchor(arguments)
 
         if name == "wallfacer_verify_gate":
             ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
@@ -2319,6 +2355,21 @@ class WallfacerMcpServer:
                 k: v for k, v in payload["layers"].items() if k == layer_filter
             }
         return payload
+
+    def _handle_verify_layered_anchor(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        raw_anchors = arguments.get("anchors")
+        roots: tuple[Path, ...] = ()
+        ws_dir_raw = str(arguments.get("workspace") or "").strip()
+        if ws_dir_raw:
+            ws_dir = self._resolve_workspace_path(ws_dir_raw)
+            ws = self._manager.load_workspace(str(ws_dir))
+            roots = resolve_workspace_code_roots(ws)
+            if not roots:
+                roots = (ws_dir,)
+        anchors = verify_layered_anchors(list(raw_anchors or []), roots=roots)
+        summary = layered_anchor_summary(anchors)
+        summary["schema_version"] = LAYERED_ANCHOR_SCHEMA_VERSION
+        return summary
 
     def handle_message(self, request: dict[str, Any]) -> dict[str, Any] | None:
         """Process one JSON-RPC 2.0 request and return a response dict (or None for notifications)."""

@@ -174,6 +174,7 @@ This section is the product-level contract agreed after the design evaluation ag
 
 - **[Target, P1]** "Verified anchor" is layer-typed: code quote (file + line range + content fingerprint), config/policy quote (file + hash/line range), cloud/K8s read-only API receipt, runtime observation window. Code anchoring is one subtype, not the definition of verification.
 - **[Implemented — `v0.8.1`]** `EvidenceGrade` (`observed`/`code_anchored`/`refuted`), `verify_code_anchor`, `wallfacer_anchor_runtime_observation` / `wallfacer_refute_runtime_observation`, `white_box_anchoring_rate`, and the `unanchored_runtime_observation` gap.
+- **[Implemented — N3-1]** [agentcore/layered_anchors.py](../src/wallfacer/agentcore/layered_anchors.py) `verify_layered_anchor(s)` mechanically verifies the four layer-typed anchors and emits `wallfacer.layered_anchor.v1` (each anchor carries a `fingerprint`): `code_quote`/`config_quote` (confined file line range + verbatim quote + content fingerprint), `cloud_receipt` (read-only call + digest), `runtime_window` (ordered ISO-8601 timestamps); `layered_anchor_summary()` aggregates by layer/kind; MCP tool `wallfacer_verify_layered_anchor`; `tests/test_n3_layered_anchors.py`.
 
 ### 6.7 Typed attack transitions
 

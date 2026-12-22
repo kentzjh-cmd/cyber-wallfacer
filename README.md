@@ -124,7 +124,7 @@ PYTHONPATH=src python3 -m wallfacer.cli serve --workspace examples/orders-benchm
 
 ### Native MCP Server (Antigravity `agy` / Claude Code / Cursor / Codex)
 
-Cyber Wallfacer ships a **zero-dependency stdio MCP server** (`wallfacer mcp`, **23 tools**) and a packaged agent workflow skill ([skills/wallfacer/SKILL.md](skills/wallfacer/SKILL.md)). External coding agents can orchestrate the complete fix-and-verify loop: discover and initialize a workspace, inspect gaps, run deduction, pull a structured remediation brief (`wallfacer_get_remediation_brief`), patch code, replay both the attack PoC and a benign control regression check, and emit a `pr_proof_block` for pull requests.
+Cyber Wallfacer ships a **zero-dependency stdio MCP server** (`wallfacer mcp`, **24 tools**) and a packaged agent workflow skill ([skills/wallfacer/SKILL.md](skills/wallfacer/SKILL.md)). External coding agents can orchestrate the complete fix-and-verify loop: discover and initialize a workspace, inspect gaps, run deduction, pull a structured remediation brief (`wallfacer_get_remediation_brief`), patch code, replay both the attack PoC and a benign control regression check, and emit a `pr_proof_block` for pull requests.
 
 * **Blank-client install & Antigravity (`agy`) quickstart**:
 

@@ -58,7 +58,7 @@
 
 | ID | 状态 | 优先级 | 任务 | PRD / ARCH 引用 | 依赖 | 目标文件 | 验收标准 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **N3-1** | 📋 Planned | P1 | 分层锚定验证：配置引用、云/K8s 只读 receipt、运行时观测窗口 | PRD §6.6；ARCH §6.2、§9.2 L8 | N1-6 | `src/wallfacer/agentcore/confinement.py`、`src/wallfacer/models.py`、新增锚定验证器 | 每层产出带哈希/行范围或 receipt 窗口的可验证锚点；非代码锚点与代码锚点同等分级与报告 |
+| **N3-1** | ✅ Done | P1 | 分层锚定验证：配置引用、云/K8s 只读 receipt、运行时观测窗口 | PRD §6.6；ARCH §6.2、§9.2 L8 | N1-6 | `src/wallfacer/agentcore/confinement.py`、`src/wallfacer/models.py`、新增锚定验证器 | 每层产出带哈希/行范围或 receipt 窗口的可验证锚点；非代码锚点与代码锚点同等分级与报告 | 已实现（`agentcore/layered_anchors.py` 的 `AnchorLayer`/`AnchorKind`/`LayeredAnchor`/`verify_layered_anchor`/`verify_layered_anchors`/`layered_anchor_summary` 输出 `wallfacer.layered_anchor.v1`：`code_quote`/`config_quote` 校验受限文件行号区间+逐字引用+内容指纹，`cloud_receipt` 要求只读调用加摘要，`runtime_window` 要求有序 ISO-8601 时间戳；MCP 工具 `wallfacer_verify_layered_anchor` 暴露该能力；`tests/test_n3_layered_anchors.py`）；20/20 eval 不变 |
 | **N3-2** | 📋 Planned | P1 | `ChainStep` 能力模型：前置条件、原语、适用控制、后置条件/能力增量 | PRD §6.4；ARCH §5.1、§9.2 L1 | N1-4 | `src/wallfacer/models.py`、`src/wallfacer/deduction/engine.py`、`src/wallfacer/cli/render.py`、`src/wallfacer/cli/sarif.py` | 链步骤携带带类型能力；无步骤的旧链仍可加载与渲染 |
 | **N3-3** | 📋 Planned | P1 | 将 M15 状态化 receipt 作为后置条件证据挂接到链步骤 | PRD §6.4、§6.8；ARCH §6.3、§6.5、§9.2 L1 | N3-2 | `src/wallfacer/agentcore/session_tools.py`、`src/wallfacer/sandbox/http_session.py`、`src/wallfacer/workspace/runs.py` | receipt 绑定到步骤 ID；run 产物保持向后兼容；报告中出现步骤级证据 |
 | **N3-4** | 📋 Planned | P1 | M16-B 锚定策略：分层锚定与运行时观测的阈值与门控规则 | PRD §6.6；ARCH §6.2、§9.2 L8 | N3-1 | `src/wallfacer/agentcore/`、`src/wallfacer/service/gaps.py` | 锚定率与未锚定观测缺口使用分层规则；阈值可配置并有测试 |

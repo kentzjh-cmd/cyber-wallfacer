@@ -104,6 +104,7 @@ When `CodeAuditAgent` discovers a new `IDOR`, `AUTH_BYPASS`, `SSRF`, or `PATH_TR
 - `wallfacer_exposure_corridors` — return potential exposure corridors (reverse paths from entries to terminal/high-value targets) without claiming exploitability; `confluent_only` keeps corridors carrying an exposure/defect primitive.
 - `wallfacer_unconsumed_signals` — report the `unconsumed_signals` summary (total/consumed/unconsumed counts, per-layer totals and caps, capped-out signal IDs).
 - `wallfacer_context_query` — answer a per-layer context query in one view: configured layer sources, per-layer signal totals/caps, `unconsumed_signals`, and coverage.
+- `wallfacer_verify_layered_anchor` — mechanically verify layer-typed evidence anchors: `code_quote`/`config_quote` (file + line range + verbatim quote + content fingerprint), `cloud_receipt` (read-only call + digest), `runtime_window` (ordered ISO-8601 timestamps); returns `wallfacer.layered_anchor.v1`.
 - `wallfacer_verify_gate` — verify a specific chain/gate in sandbox (`enforce_verdict_evidence` enforced).
 - `wallfacer_verify_cve_runtime` — run non-destructive P1 (EDR shell canary), P2 (UID/CapEff/read-only rootfs), and P3 (live package version) dynamic verification against a declared sandbox container.
 - `wallfacer_get_remediation_brief` — emit a redacted `wallfacer.remediation_brief.v1` package.
@@ -180,7 +181,8 @@ wallfacer serve --workspace <workspace-dir> --port 8765
     "wallfacer_layer_signals",
     "wallfacer_exposure_corridors",
     "wallfacer_unconsumed_signals",
-    "wallfacer_context_query"
+    "wallfacer_context_query",
+    "wallfacer_verify_layered_anchor"
   ],
   "non_destructive_only": true
 } -->
