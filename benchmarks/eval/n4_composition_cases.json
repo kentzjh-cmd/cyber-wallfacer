@@ -1,0 +1,49 @@
+{
+  "suite_id": "wallfacer-n4-composition-v1",
+  "description": "Zero-token deterministic regression catalog for N4-3 composed multi-vulnerability chaining: a prefix chain hands a capability to a suffix chain, the composition keeps both paths/steps/receipts, and closure is step-granular.",
+  "cases": [
+    {
+      "id": "n4-01-compose-prefix-suffix",
+      "kind": "composition_count",
+      "expected_count": 1
+    },
+    {
+      "id": "n4-02-handoff-capability",
+      "kind": "composition_capability",
+      "expected_capability": "credential"
+    },
+    {
+      "id": "n4-03-composition-joins-two-chains",
+      "kind": "composition_chains",
+      "expected_chain_ids": [
+        "p:prefix",
+        "p:suffix"
+      ]
+    },
+    {
+      "id": "n4-04-composed-step-count",
+      "kind": "composed_step_count",
+      "expected_steps": 4
+    },
+    {
+      "id": "n4-05-partial-block-not-closed",
+      "kind": "composition_closed",
+      "blocked_receipt_ids": [
+        "r-role",
+        "r-exec"
+      ],
+      "expected_closed": false
+    },
+    {
+      "id": "n4-06-all-steps-blocked-closed",
+      "kind": "composition_closed",
+      "blocked_receipt_ids": [
+        "r-api",
+        "r-role",
+        "r-cred",
+        "r-exec"
+      ],
+      "expected_closed": true
+    }
+  ]
+}

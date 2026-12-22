@@ -222,6 +222,8 @@ ChainStep {
 }
 ```
 
+**[已实现——N4-3]** [deduction/composition.py](../../src/wallfacer/deduction/composition.py) 通过能力传递组合链（`compose_chains()`，schema `wallfacer.chain_composition.v1`）：`step_capability_handoff()` 报出未满足前置条件的链是*后缀*，任何产出该能力且可达的链都是*前缀*。每条边产出一个 `ChainComposition`，携带合并后的路径、门控与重新编号的步骤（`ChainStep.composed_from` 记录来源链与步骤）、收集到的 receipt 与交接能力。被阻断或 `no_route` 的链永不交接能力；组合不修改输入，无交接时返回空。[closure/composed.py](../../src/wallfacer/closure/composed.py) 的 `evaluate_composed_closure()` 只有在每个组合步骤都被阻断且良性对照仍通过时才判定闭合（部分阻断报 `composition_partially_blocked`）；`build_decision_report()` 以 `composed_chains` 呈现组合；引擎与 pipeline 以增量方式暴露 `compose_multi_vulnerability_chains()` / `compose_chains()`（`tests/test_n4_composition.py`）。
+
 这是支持组合式多漏洞级联（例如信息泄露 → 凭证 → 特权操作）的基础，也让 M15 状态化会话 receipt 提供后置条件。
 
 ### 5.2 正交控制点与评估顺序
@@ -420,7 +422,7 @@ ChainStep {
 
 | # | 局限 | 代码证据 | 对真实攻击链的后果 | 目标解决方案 |
 | --- | --- | --- | --- | --- |
-| L1 | 链缺少攻击者状态/能力传递 | `AttackChain` = 路径 + 门控 + 单个 `ExploitHypothesis`（[models.py](../../src/wallfacer/models.py)）；M15 会话在验证侧 | 不手工建模传递边就无法组合多漏洞级联 | `ChainStep` 前置/后置条件 + 能力模型；接入 M15 receipt |
+| L1 | 链缺少攻击者状态/能力传递 | `AttackChain` = 路径 + 门控 + 单个 `ExploitHypothesis`（[models.py](../../src/wallfacer/models.py)）；M15 会话在验证侧 | 不手工建模传递边就无法组合多漏洞级联 | **[已实现——N3-2/N3-3/N3-5/N4-3]** `ChainStep` 前置/后置条件 + `CapabilityKind`；M15 receipt 绑定到步骤；状态化步骤级闭合；`compose_chains()` 通过能力传递组合链（被阻断或 `no_route` 的前缀永不交接），`evaluate_composed_closure()` 仅在每个组合步骤都被阻断时判定闭合 |
 | L2 | 静态姿态可产生乐观的 `blocked` | 鉴权中间件对非 IDOR 为 `blocked`（[engine_p3.py](../../src/wallfacer/deduction/engine_p3.py)）；EDR 快照 block 为 `blocked` 且可剪枝（[engine_gates.py](../../src/wallfacer/deduction/engine_gates.py)、[engine.py](../../src/wallfacer/deduction/engine.py)） | 单个乐观静态门控即可把链标成 `mitigated`；WAF 比鉴权/EDR 更严格（`partial`） | 三态 `configured`/`effective`/`verified`；纯 `configured` 不能缓解/剪枝；带记录 `scope` 的 `effective` 可剪枝或映射为旧 `MITIGATED`；只有 `verified` 可闭合或经验确认（**[已实现——N1-2]** `EpistemicState`、`ControlGate.epistemic_state`/`scope`/`resolved_epistemic_state`、`AttackChain.is_blocked`/`blocking_gate`、`enforce_epistemic_grading()`；纯 `configured` 门控不再剪枝） |
 | L3 | 环境边界与控制有效性混为一谈 | 靶场 loopback 使所有链的边界门控为 `blocked`（[GOGS_LAB_REPORT.md](GOGS_LAB_REPORT.md) §5） | 隔离靶场系统性地把结论推向 mitigated | **[已实现——N1-2]** verdict/证据携带显式 `scope`（`ControlGate.scope`，持久化进 `chains.json`，在 JSON/SARIF 中渲染）；把不可达与已阻断分开 |
 | L4 | 可达性与可利用性混用 | 无反向路径仍生成 `path=[anchor]` 链（[engine.py](../../src/wallfacer/deduction/engine.py)）；仅报告加注（[render.py](../../src/wallfacer/cli/render.py)） | 不可达静态发现可能计为 `exploitable` 并进入 Choke Point 权重 | **[已实现——N1-3]** 正交 `reachability` × `exploitability` 轴（`Reachability`、`Exploitability`、`AttackChain.reachability`/`exploitability`）；无路径锚点产出空路径的 `no_route` 标记链加 `gap-no-route-*` 覆盖缺口；`rank_choke_points` 排除 `no_route`；`deduce_chains(allow_single_node_fallback)` 仅为 `deduce_all_sinks()`（评测）保留旧单节点路径 |

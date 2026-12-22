@@ -41,6 +41,12 @@ from wallfacer.deduction.collaboration import (  # noqa: E402
     ThreatStrategistAgent,
     VerificationExecutorAgent,
 )
+from wallfacer.deduction.composition import (  # noqa: E402
+    COMPOSED_CHAIN_SCHEMA_VERSION,
+    ChainComposition,
+    compose_chains,
+    composition_summary,
+)
 from wallfacer.deduction.context_compiler import VerificationContextCompiler  # noqa: E402
 from wallfacer.deduction.cve_verifier import (  # noqa: E402
     CveAssessment,
@@ -52,8 +58,10 @@ from wallfacer.deduction.engine import WallbreakerDeductionEngine  # noqa: E402
 
 __all__ = [
     "COLLABORATION_TRANSITIONS",
+    "COMPOSED_CHAIN_SCHEMA_VERSION",
     "AgentDeductionReport",
     "AsyncCollaborationCoordinator",
+    "ChainComposition",
     "CodeAuditAgent",
     "CodeAuditReport",
     "CollaborationBlackboard",
@@ -70,6 +78,8 @@ __all__ = [
     "WallbreakerDeductionEngine",
     "assess_cve_node",
     "check_package_code_reachability",
+    "compose_chains",
+    "composition_summary",
     "deduce_cve_chains",
     "resolve_workspace_code_roots",
 ]

@@ -876,6 +876,9 @@ class ChainStep:
     postcondition: tuple[str, ...] = ()
     capability_delta: tuple[str, ...] = ()
     receipt_ids: tuple[str, ...] = ()
+    #: N4-3: ``(source chain id, source step id)`` when this step was re-keyed
+    #: by ``compose_chains()``; empty for a step derived from one chain.
+    composed_from: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -890,6 +893,8 @@ class ChainStep:
         }
         if self.receipt_ids:
             payload["receipt_ids"] = list(self.receipt_ids)
+        if self.composed_from:
+            payload["composed_from"] = list(self.composed_from)
         return payload
 
     @classmethod
@@ -911,6 +916,7 @@ class ChainStep:
             postcondition=tuple(str(x) for x in (data.get("postcondition") or ())),
             capability_delta=tuple(str(x) for x in (data.get("capability_delta") or ())),
             receipt_ids=tuple(str(x) for x in (data.get("receipt_ids") or ())),
+            composed_from=tuple(str(x) for x in (data.get("composed_from") or ())),
         )
 
 

@@ -21,6 +21,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from wallfacer.deduction.composition import compose_chains
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -104,8 +105,28 @@ def build_decision_report(
 
     top_choke_points = [_cp_view(cp) for cp in choke_points]
 
+    compositions = compose_chains(chains)
+    composed_chains = {
+        "count": len(compositions),
+        "composition_ids": [c.composition_id for c in compositions],
+        "capabilities": sorted({c.capability for c in compositions}),
+        "receipt_ids": sorted({r for c in compositions for r in c.receipt_ids}),
+        "compositions": [
+            {
+                "composition_id": c.composition_id,
+                "prefix_chain_id": c.prefix_chain_id,
+                "suffix_chain_id": c.suffix_chain_id,
+                "capability": c.capability,
+                "path_node_ids": list(c.path_node_ids),
+                "receipt_ids": list(c.receipt_ids),
+            }
+            for c in compositions
+        ],
+    }
+
     return {
         "schema_version": DECISION_REPORT_SCHEMA_VERSION,
+        "composed_chains": composed_chains,
         "noise_reduction": {
             "total_chains": total,
             "signal_chains": signal,

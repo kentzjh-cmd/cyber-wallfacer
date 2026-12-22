@@ -164,6 +164,7 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 
 - **[目标，P1]** 链步骤建模为：前置条件 → 原语 → 适用控制 → 后置条件/能力增量（凭证、token、执行、身份、文件写入）。多漏洞级联通过能力传递组合步骤；M15 的状态化探针 receipt 提供后置条件。
 - **[已实现——N3-2]** `CapabilityKind`（`credential`/`token`/`execution`/`identity`/`file_write`）与 `ChainStep`（[models.py](../../src/wallfacer/models.py)）携带 `step_id`、`node_id`、`stage`、`primitive`、`precondition`、`controls`、`postcondition`、`capability_delta`；[deduction/chain_steps.py](../../src/wallfacer/deduction/chain_steps.py) 由链路径 + 门控确定性派生步骤（`derive_chain_steps()`），引擎为每条链挂接（`AttackChain.steps`），`step_capability_handoff()` 汇总能力交接。无步骤的旧链仍可加载与渲染。
+- **[已实现——N4-3]** [deduction/composition.py](../../src/wallfacer/deduction/composition.py) 通过能力传递跨层组合链（`compose_chains()`，schema `wallfacer.chain_composition.v1`）：含未满足前置条件的链是后缀，任何产出该能力的可达链是前缀，每条边产出一个 `ChainComposition`，含合并路径、门控、重新编号的步骤（`ChainStep.composed_from`）与收集到的 receipt。[closure/composed.py](../../src/wallfacer/closure/composed.py) 的 `evaluate_composed_closure()` 仅在每个组合步骤都被阻断时判定闭合（部分阻断报 `composition_partially_blocked`）；`build_decision_report()` 以 `composed_chains` 呈现组合；由 [`tests/test_n4_composition.py`](../../tests/test_n4_composition.py) 覆盖。
 - **[已实现——`v0.8.1`]** 链是带类型图路径 + 门控 + 单点 `ExploitHypothesis`；M15 提供状态化 HTTP 会话、共享 receipt 与闭合重放。
 
 ### 6.5 阶段模型

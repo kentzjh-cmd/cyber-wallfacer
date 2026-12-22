@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from wallfacer.agentcore import enforce_verdict_evidence
 from wallfacer.deduction.chain_steps import derive_chain_steps
@@ -83,6 +84,9 @@ _CONTROL_MODIFIER_ANCHOR_TYPES: frozenset[NodeType] = frozenset(
 )
 
 _OPEN_CIDRS: frozenset[str] = frozenset({"0.0.0.0/0", "::/0"})
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from wallfacer.deduction.composition import ChainComposition
 
 
 def resolve_anchor_role(anchor: SecurityNode) -> AnchorRole | None:
@@ -316,6 +320,22 @@ class WallbreakerDeductionEngine:
             chain_ids.add(chain.chain_id)
             chains.append(chain)
         return chains
+
+    def compose_multi_vulnerability_chains(
+        self,
+        chains: Sequence[AttackChain],
+        *,
+        max_compositions: int = 64,
+    ) -> list["ChainComposition"]:
+        """Compose reachable chains through capability handoff (N4-3, PRD §6.4).
+
+        Additive: the input chains are never mutated; compositions are returned as
+        ``ChainComposition`` objects, each joining a prefix chain that produces a
+        capability with a suffix chain whose unresolved precondition needs it.
+        """
+        from wallfacer.deduction.composition import compose_chains
+
+        return compose_chains(chains, max_compositions=max_compositions)
 
     def _confluent_corridors(
         self,

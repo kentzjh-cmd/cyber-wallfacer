@@ -23,6 +23,7 @@ from wallfacer.deduction import (
     CodeAuditReport,
     CollaborationReport,
     WallbreakerDeductionEngine,
+    compose_chains as compose_multi_vulnerability_chains,
     resolve_workspace_code_roots,
 )
 from wallfacer.graph import (
@@ -731,6 +732,16 @@ class WorkspacePipelineService:
                 },
             )
             return chains
+
+    def compose_chains(self, chains: Sequence[AttackChain]) -> list[Any]:
+        """Compose chains through capability handoff (N4-3, PRD §6.4).
+
+        Additive: returns one ``ChainComposition`` per (prefix -> suffix)
+        capability handoff across the supplied chains.  A workspace whose chains
+        do not hand capabilities over returns an empty list, so callers that do
+        not want compositions are unaffected.
+        """
+        return compose_multi_vulnerability_chains(chains)
 
     def collaborate(
         self,

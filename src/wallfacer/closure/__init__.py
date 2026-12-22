@@ -25,6 +25,11 @@ class ClosurePlanner(Protocol):
         ...
 
 
+from wallfacer.closure.composed import (  # noqa: E402
+    COMPOSED_CLOSURE_SCHEMA_VERSION,
+    composed_closure_target,
+    evaluate_composed_closure,
+)
 from wallfacer.closure.brief import (  # noqa: E402
     REMEDIATION_BRIEF_SCHEMA_VERSION,
     build_remediation_brief,
@@ -41,11 +46,14 @@ from wallfacer.closure.stateful import (  # noqa: E402
 )
 
 __all__ = [
+    "COMPOSED_CLOSURE_SCHEMA_VERSION",
     "ClosurePlanner",
     "MinimalCostClosurePlanner",
     "REMEDIATION_BRIEF_SCHEMA_VERSION",
     "STATEFUL_CLOSURE_SCHEMA_VERSION",
     "StepClosureResult",
+    "composed_closure_target",
+    "evaluate_composed_closure",
     "evaluate_stateful_closure",
     "step_receipt_map",
     "build_remediation_brief",
