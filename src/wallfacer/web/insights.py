@@ -461,12 +461,24 @@ def build_choke_points_payload(
     selected_run_id = run_id.strip() if isinstance(run_id, str) and run_id.strip() else None
     chains: list[AttackChain] = []
     source_run_id: str | None = selected_run_id
+    persisted_choke_points: list[dict[str, Any]] | None = None
+
+    def _extract_persisted_choke_points(detail: dict[str, Any]) -> list[dict[str, Any]] | None:
+        raw_cps = detail.get("choke_points")
+        if not isinstance(raw_cps, list):
+            summary = detail.get("summary")
+            if isinstance(summary, dict):
+                raw_cps = summary.get("choke_points")
+        if isinstance(raw_cps, list) and raw_cps and all(isinstance(x, dict) for x in raw_cps):
+            return [dict(x) for x in raw_cps]
+        return None
 
     if selected_run_id is not None:
         if get_run_fn is not None:
             run_detail = get_run_fn(project_id, selected_run_id)
         else:
             run_detail = load_persisted_run(ws.root_dir, selected_run_id)
+        persisted_choke_points = _extract_persisted_choke_points(run_detail)
         raw_chains = run_detail.get("chains") or (
             (run_detail.get("result") or {}).get("chains")
             if isinstance(run_detail.get("result"), dict)
@@ -486,6 +498,7 @@ def build_choke_points_payload(
             source_run_id = str(persisted[0].get("run_id") or "")
             if source_run_id:
                 run_detail = load_persisted_run(ws.root_dir, source_run_id)
+                persisted_choke_points = _extract_persisted_choke_points(run_detail)
                 raw_chains = run_detail.get("chains") or ()
                 if isinstance(raw_chains, list):
                     chains = [
@@ -500,12 +513,19 @@ def build_choke_points_payload(
         if c.status != ChainStatus.CLOSED
         and (include_mitigated or c.status != ChainStatus.MITIGATED)
     ]
-    recommendations = rank_choke_points(
-        chains,
-        store=store if store_nodes else None,
-        top_n=clamped_top_n,
-        include_mitigated=include_mitigated,
-    )
+    if not store_nodes and not include_mitigated and persisted_choke_points is not None:
+        serialized_cps = persisted_choke_points[:clamped_top_n]
+    else:
+        recommendations = rank_choke_points(
+            chains,
+            store=store if store_nodes else None,
+            top_n=clamped_top_n,
+            include_mitigated=include_mitigated,
+        )
+        serialized_cps = [
+            serialize_choke_point(idx, rec)
+            for idx, rec in enumerate(recommendations, start=1)
+        ]
 
     return {
         "project_id": project_id,
@@ -513,10 +533,7 @@ def build_choke_points_payload(
         "total_chains": len(chains),
         "active_chains": len(active_chains),
         "include_mitigated": include_mitigated,
-        "choke_points": [
-            serialize_choke_point(idx, rec)
-            for idx, rec in enumerate(recommendations, start=1)
-        ],
+        "choke_points": serialized_cps,
     }
 
 

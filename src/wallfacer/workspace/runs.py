@@ -15,7 +15,7 @@ from typing import Any
 
 from wallfacer.agentcore import AgentRunResult, Redactor, RegexRedactor
 from wallfacer.cli.sarif import chains_to_sarif
-from wallfacer.models import AttackChain
+from wallfacer.models import AttackChain, ChokePointRecommendation
 from wallfacer.workspace import WorkspaceStatus
 
 _SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -437,6 +437,8 @@ def save_run_audit(
     sandbox_backend: str | None = None,
     completion_reason: str | None = None,
     anchoring_metrics: dict[str, Any] | None = None,
+    aligned_edges_count: int = 0,
+    choke_points: Sequence[ChokePointRecommendation] | None = None,
 ) -> Path:
     """Persist redacted ``summary.json``, ``chains.json``, ``audit_log.json``, ``report.sarif.json``, and ``report.md``."""
     from wallfacer.cli.render import _render_report
@@ -472,9 +474,31 @@ def save_run_audit(
         "generated_at": _utc_now_iso(),
         "termination_reason": overall_termination,
         "completion_reason": completion_reason or "",
+        "aligned_edges_count": int(aligned_edges_count),
         "workspace": _serialize_status(status),
         "telemetry": summary_telemetry,
     }
+    if choke_points is not None:
+        summary_raw["choke_points"] = [
+            {
+                "rank": idx,
+                "node_id": rec.node_id,
+                "node_type": rec.node_type.value,
+                "layer": rec.layer.value,
+                "name": rec.name,
+                "covered_chain_ids": list(rec.covered_chain_ids),
+                "newly_cut_chain_ids": list(rec.newly_cut_chain_ids),
+                "total_active_chains": rec.total_active_chains,
+                "cut_ratio": rec.cut_ratio,
+                "cumulative_cut_ratio": rec.cumulative_cut_ratio,
+                "weighted_cut_risk": rec.weighted_cut_risk,
+                "remediation_cost": rec.remediation_cost,
+                "leverage_score": rec.leverage_score,
+                "recommended_action": rec.recommended_action,
+                "rationale": rec.rationale,
+            }
+            for idx, rec in enumerate(choke_points, start=1)
+        ]
     if anchoring_metrics is not None:
         summary_raw["observations_by_grade"] = dict(
             anchoring_metrics.get("observations_by_grade") or {}
@@ -531,7 +555,9 @@ def save_run_audit(
             status,
             list(chains),
             fmt="markdown",
+            aligned_edges_count=int(aligned_edges_count),
             termination_reason=overall_termination,
+            choke_points=choke_points,
         )
     )
     _atomic_write_text(run_dir / "report.md", markdown_report + "\n")
@@ -688,6 +714,10 @@ def _build_run_record(
         record["events"] = list((progress_doc or {}).get("events") or [])
         record["chains"] = list((chains_doc or {}).get("chains") or [])
         record["agent_runs"] = dict((audit_doc or {}).get("agent_runs") or {})
+        if isinstance((summary_doc or {}).get("choke_points"), list):
+            record["choke_points"] = list((summary_doc or {}).get("choke_points") or [])
+        if "aligned_edges_count" in (summary_doc or {}):
+            record["aligned_edges_count"] = int((summary_doc or {}).get("aligned_edges_count") or 0)
         record["result"] = (
             {
                 "workspace": record["workspace"],

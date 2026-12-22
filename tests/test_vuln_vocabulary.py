@@ -73,8 +73,65 @@ class CweExtractionTests(unittest.TestCase):
 
     def test_cwe_to_class_mapping(self) -> None:
         self.assertEqual(vuln_type_from_cwes(["CWE-95"]), VulnType.CODE_EXEC)
+        self.assertEqual(vuln_type_from_cwes(["CWE-94"]), VulnType.CODE_EXEC)
+        self.assertEqual(vuln_type_from_cwes(["CWE-470"]), VulnType.CODE_EXEC)
         self.assertEqual(vuln_type_from_cwes(["CWE-1336"]), VulnType.SSTI)
+        self.assertEqual(vuln_type_from_cwes(["CWE-352"]), VulnType.CSRF)
+        self.assertEqual(vuln_type_from_cwes(["CWE-295"]), VulnType.WEAK_CRYPTO)
+        self.assertEqual(vuln_type_from_cwes(["CWE-326"]), VulnType.WEAK_CRYPTO)
+        self.assertEqual(vuln_type_from_cwes(["CWE-328"]), VulnType.WEAK_CRYPTO)
+        self.assertEqual(vuln_type_from_cwes(["CWE-183"]), VulnType.MISCONFIG)
+        self.assertEqual(vuln_type_from_cwes(["CWE-942"]), VulnType.MISCONFIG)
+        self.assertEqual(vuln_type_from_cwes(["CWE-798"]), VulnType.HARDCODED_SECRET)
         self.assertEqual(vuln_type_from_cwes(["CWE-548"]), None)
+
+    def test_java_semgrep_rule_and_cwe_classification(self) -> None:
+        cases = [
+            (
+                "java.lang.security.audit.unsafe-reflection.unsafe-reflection",
+                ["CWE-470"],
+                VulnType.CODE_EXEC,
+            ),
+            (
+                "java.spring.security.unrestricted-request-mapping.unrestricted-request-mapping",
+                ["CWE-352"],
+                VulnType.CSRF,
+            ),
+            (
+                "java.lang.security.audit.weak-ssl-context.weak-ssl-context",
+                ["CWE-326"],
+                VulnType.WEAK_CRYPTO,
+            ),
+            (
+                "java.lang.security.audit.crypto.ssl.insecure-trust-manager.insecure-trust-manager",
+                ["CWE-295"],
+                VulnType.WEAK_CRYPTO,
+            ),
+            (
+                "java.lang.security.audit.crypto.use-of-md5.use-of-md5",
+                ["CWE-328"],
+                VulnType.WEAK_CRYPTO,
+            ),
+            (
+                "java.lang.security.audit.permissive-cors.permissive-cors",
+                ["CWE-183"],
+                VulnType.MISCONFIG,
+            ),
+            (
+                "generic.secrets.security.detected-bcrypt-hash.detected-bcrypt-hash",
+                ["CWE-798"],
+                VulnType.HARDCODED_SECRET,
+            ),
+        ]
+        for rule_id, cwes, expected in cases:
+            with self.subTest(rule_id=rule_id):
+                canonical, raw = classify_vuln_type(rule_id, "", cwes)
+                self.assertEqual(canonical, expected.value)
+                self.assertEqual(raw, rule_id)
+                if expected != VulnType.HARDCODED_SECRET:
+                    fallback, _ = classify_vuln_type(rule_id, "", [])
+                    if rule_id != "java.spring.security.unrestricted-request-mapping.unrestricted-request-mapping":
+                        self.assertEqual(fallback, expected.value)
 
 
 class ClassificationTests(unittest.TestCase):

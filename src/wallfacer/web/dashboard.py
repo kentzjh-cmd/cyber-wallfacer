@@ -831,7 +831,7 @@ DASHBOARD_HTML = """<!doctype html>
       const nodes = (lineage && lineage.nodes) || [];
       const edges = (lineage && lineage.edges) || [];
       const anchors = (lineage && lineage.anchors) || [];
-      const mermaidText = (lineage && lineage.mermaid) || 'flowchart LR\n  empty["No exploration lineage recorded"]';
+      const mermaidText = (lineage && lineage.mermaid) || 'flowchart LR\\n  empty["No exploration lineage recorded"]';
 
       const copyBtn = el(
         'button',

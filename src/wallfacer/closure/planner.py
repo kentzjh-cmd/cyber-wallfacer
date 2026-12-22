@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from wallfacer.models import (
+    AnchorMode,
     AttackChain,
     ChainStatus,
     ChokePointRecommendation,
@@ -107,6 +108,10 @@ def _collect_chain_choke_candidates(
             if node is not None:
                 _register_node(node)
 
+    non_controllable_ids = set(chain.crown_jewel_ids)
+    if chain.anchor_mode == AnchorMode.CODE_SINK and chain.anchor_node_id:
+        non_controllable_ids.add(chain.anchor_node_id)
+
     for gate in chain.gates:
         if gate.verdict == GateVerdict.BLOCKED or gate.applicability == GateApplicability.BLIND:
             continue
@@ -117,6 +122,8 @@ def _collect_chain_choke_candidates(
             if gnode is not None:
                 _register_node(gnode)
                 continue
+        if gate.node_id in non_controllable_ids:
+            continue
         fallback_type = _LAYER_FALLBACK_NODE_TYPE.get(gate.layer)
         if fallback_type is not None and gate.layer not in blind_layers:
             candidates.setdefault(gate.node_id, (fallback_type, gate.layer, gate.node_id))

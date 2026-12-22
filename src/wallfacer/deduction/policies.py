@@ -223,6 +223,10 @@ _VULN_TO_PRIMITIVE: dict[str, PrimitiveType] = {
     VulnType.OPEN_REDIRECT.value: PrimitiveType.DATA_QUERY,
     VulnType.IDOR.value: PrimitiveType.IDENTITY_ABUSE,
     VulnType.AUTH_BYPASS.value: PrimitiveType.IDENTITY_ABUSE,
+    VulnType.CSRF.value: PrimitiveType.IDENTITY_ABUSE,
+    VulnType.MISCONFIG.value: PrimitiveType.IDENTITY_ABUSE,
+    VulnType.HARDCODED_SECRET.value: PrimitiveType.IDENTITY_ABUSE,
+    VulnType.WEAK_CRYPTO.value: PrimitiveType.DATA_QUERY,
     VulnType.SSRF.value: PrimitiveType.NETWORK_PIVOT,
 }
 

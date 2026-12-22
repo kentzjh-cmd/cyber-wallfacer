@@ -61,7 +61,7 @@
       "event_id_pattern": "event_id:\\s*([a-f0-9]{8,})",
       "sink": {
         "type": "body_regex",
-        "value": "\"menus\""
+        "value": "\"menus\"\\s*:\\s*\\[\\s*\\{"
       },
       "control": {
         "method": "GET",

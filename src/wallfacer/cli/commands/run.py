@@ -101,6 +101,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         telemetry: dict[str, Any] | None = None,
         sandbox_backend: str | None = None,
         completion_reason: str | None = None,
+        aligned_edges_count: int = 0,
+        choke_points: list[Any] | None = None,
     ) -> None:
         should_save_bundle = bool(getattr(args, "save_run", False)) or tracker is not None
         if should_save_bundle:
@@ -116,6 +118,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     telemetry=telemetry,
                     sandbox_backend=sandbox_backend,
                     completion_reason=completion_reason,
+                    aligned_edges_count=aligned_edges_count,
+                    choke_points=choke_points,
                 )
                 if exploration is not None:
                     service.persist_exploration(
@@ -305,10 +309,15 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 pre_align=False,
                 exploration=exploration,
             )
+            before_edges = len(aligned_edges)
             aligned_edges = merge_unique_edges(aligned_edges, audit_edges)
+            added_edges = len(aligned_edges) - before_edges
             agent_runs.update(audit_report.agent_runs)
             if tracker is not None:
-                tracker.complete_stage("audit", f"Code audit added {len(audit_edges)} edge(s)")
+                tracker.complete_stage(
+                    "audit",
+                    f"Code audit found {len(audit_report.discovered_sink_ids)} sink(s), added {added_edges} edge(s)",
+                )
 
         target_arg = getattr(args, "target", None)
         assume_breach_arg = getattr(args, "assume_breach", None)
@@ -490,6 +499,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             if collab_report is not None
             else None
         )
+        choke_points = service.planner.plan_choke_points(chains, store=store)
         _finalize_run(
             status,
             chains,
@@ -497,8 +507,9 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             telemetry=telemetry_payload,
             sandbox_backend=active_sandbox_backend or None,
             completion_reason=(collab_report.completion_reason if collab_report is not None else None),
+            aligned_edges_count=len(aligned_edges),
+            choke_points=choke_points,
         )
-        choke_points = service.planner.plan_choke_points(chains, store=store)
         print(
             _render_report(
                 status,
