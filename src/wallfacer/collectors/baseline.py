@@ -84,6 +84,49 @@ class BaselineCollector:
         """Normalize an in-memory Trivy JSON report (fs/config/sbom) into graph nodes and edges."""
         return self._parse_trivy(data, filename, project_id, config=config)
 
+    @staticmethod
+    def _is_temp_artifact_path(name: str) -> bool:
+        cleaned = name.strip()
+        if not cleaned:
+            return False
+        parts = tuple(p for p in cleaned.replace("\\", "/").split("/") if p)
+        if not cleaned.startswith(("/", "\\")) or not parts:
+            return False
+        if parts[0] == "tmp":
+            return True
+        return len(parts) >= 2 and parts[:2] in (
+            ("var", "tmp"),
+            ("var", "folders"),
+            ("private", "tmp"),
+        )
+
+    @classmethod
+    def _resolve_trivy_artifact_name(
+        cls,
+        data: dict[str, Any],
+        config: DataSourceConfig | None,
+    ) -> tuple[str, str]:
+        """Resolve a stable workload/image identity for a Trivy report.
+
+        Returns ``(resolved_name, raw_name)``. Explicit ``artifact_name`` options
+        always win; when ``ArtifactName`` is an ephemeral temp export directory
+        (e.g. ``/tmp/tmp.XXXXXX`` from ``docker export`` + ``trivy fs``), fall
+        back to declared ``image`` / ``container`` / ``service`` / ``host``
+        options so baseline findings attach to the real workload instead of a
+        non-existent ``ctr:/tmp/...`` node.
+        """
+        raw = str(data.get("ArtifactName") or "").strip()
+        opts = config.options if config is not None else {}
+        explicit = str(opts.get("artifact_name") or "").strip()
+        if explicit:
+            return explicit, raw
+        if not raw or cls._is_temp_artifact_path(raw):
+            for key in ("image", "container", "service", "host"):
+                candidate = str(opts.get(key) or "").strip()
+                if candidate:
+                    return candidate, raw
+        return raw or "unknown-image", raw
+
     def _parse_trivy(
         self,
         data: dict[str, Any],
@@ -92,9 +135,11 @@ class BaselineCollector:
         *,
         config: DataSourceConfig | None = None,
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
-        image = str(data.get("ArtifactName") or "unknown-image")
+        image, raw_artifact = self._resolve_trivy_artifact_name(data, config)
         ctr_id = f"ctr:{image}"
         ctr_attrs: dict[str, Any] = {"image": image, "scanner": "trivy"}
+        if raw_artifact and raw_artifact != image:
+            ctr_attrs["raw_artifact_name"] = raw_artifact
         self._apply_common_options(ctr_attrs, config)
         nodes: list[SecurityNode] = [
             SecurityNode(

@@ -621,7 +621,12 @@ def collect_express_endpoints(
             continue
 
         http_method = "get" if route.method == "use" else route.method
-        endpoint_id = f"ep:{http_method}:{route.path}"
+        base_endpoint_id = f"ep:{http_method}:{route.path}"
+        endpoint_id = (
+            f"{base_endpoint_id}@{route.file}:{route.line}"
+            if base_endpoint_id in nodes_by_id
+            else base_endpoint_id
+        )
 
         src_text = _lookup_source_text(handler.file, texts_map) if handler else ""
         helpers: list[HandlerFunction] = []

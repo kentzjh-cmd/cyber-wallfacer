@@ -28,4 +28,5 @@ echo "[baseline] scanning the exported filesystem"
 trivy fs --format json --scanners vuln --quiet "$ROOTFS" > "$RAW_FILE"
 
 echo "[baseline] projecting the report onto the collector field set"
-python3 "$REPO_ROOT/scripts/make-trivy-fixture.py" "$RAW_FILE" "$OUT_FILE"
+ARTIFACT_NAME="${ARTIFACT_NAME:-$(docker inspect --format '{{.Config.Image}}' "$CONTAINER" 2>/dev/null || echo "$CONTAINER")}"
+python3 "$REPO_ROOT/scripts/make-trivy-fixture.py" --artifact-name "$ARTIFACT_NAME" "$RAW_FILE" "$OUT_FILE"

@@ -61,10 +61,10 @@ _USE_RE = re.compile(
 _USE_OPEN_RE = re.compile(
     r"^\s*(?P<var>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\.\s*Use\s*\((?P<rest>.*)$",
 )
-# Delegate route registration call: s.registerMemoRoutes(apiV1Group) / registerRoutes(g)
+# Delegate route registration call: s.registerMemoRoutes(apiV1Group) / apiv1.RegisterRoutes(m)
 _DELEGATE_CALL_RE = re.compile(
-    r"^\s*(?:[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*\.\s*)?"
-    r"(?P<callee>[A-Za-z_]\w*)\s*\(\s*(?P<arg>[A-Za-z_]\w*)\s*(?:,.*)?\)\s*$",
+    r"^\s*(?:(?P<qual>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\.\s*)?"
+    r"(?P<callee>[A-Za-z_]\w*)\s*\(\s*(?P<arg>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*(?:,.*)?\)\s*$",
 )
 # Function signature accepting a router/group parameter: func (...) registerX(g *echo.Group)
 _FUNC_GROUP_PARAM_RE = re.compile(
@@ -73,7 +73,14 @@ _FUNC_GROUP_PARAM_RE = re.compile(
     r"(?P<name>[A-Za-z_]\w*)\s*\((?P<params>[^)]*)\)",
 )
 _GROUP_PARAM_TYPE_RE = re.compile(
-    r"(?P<param>[A-Za-z_]\w*)\s+\*?(?:echo\.Group|echo\.Echo|gin\.RouterGroup|gin\.Engine|gin\.IRoutes|chi\.Router)\b"
+    r"(?P<param>[A-Za-z_]\w*)\s+\*?(?:echo\.Group|echo\.Echo|gin\.RouterGroup|gin\.Engine|gin\.IRoutes|chi\.Router|macaron\.Macaron|macaron\.Router)\b"
+)
+
+# Macaron block-scoped route group: m.Group("/api/v1", func() { ... }, reqSignIn)
+_MACARON_GROUP_RE = re.compile(
+    r"^\s*(?P<parent>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\.\s*Group\s*\(\s*"
+    r"(?P<quote>[\"`])(?P<prefix>[^\"`]*)(?P=quote)\s*,\s*"
+    r"func\s*\(\s*\)\s*\{",
 )
 
 # Chi scoped route group: r.Route("/api", func(sub chi.Router) {
@@ -149,6 +156,13 @@ _GO_BODY_PARAM_CALL_RE = re.compile(
     r"(?:\.PostForm|\.DefaultPostForm)\s*\(\s*\"([A-Za-z_][\w.-]*)\""
 )
 _CALL_IDENT_RE = re.compile(r"(?:(?P<obj>[A-Za-z_]\w*)\s*\.\s*)?(?P<name>[A-Za-z_]\w*)\s*\(")
+_IN_HANDLER_AUTH_GUARD_RE = re.compile(
+    r"^\s*if\s+[^\{\n]*!\s*(?P<guard>(?:[A-Za-z_]\w*\.)+"
+    r"(?:IsLogged|IsAuthenticated|IsTokenAuth|IsBasicAuth|IsAdmin|IsWriter|IsOwner)\s*(?:\(\s*\))?)",
+)
+_EARLY_AUTH_EXIT_RE = re.compile(
+    r"\b(?:return\b|StatusUnauthorized|StatusForbidden|Redirect|NotFound|Error\s*\(\s*http\.Status(?:Unauthorized|Forbidden))",
+)
 
 _GO_KEYWORDS = frozenset(
     {
@@ -318,6 +332,8 @@ def _detect_go_framework(text: str) -> str:
         return "echo"
     if "github.com/go-chi/chi" in text:
         return "chi"
+    if "gopkg.in/macaron" in text or "github.com/go-macaron/macaron" in text:
+        return "macaron"
     return "net_http"
 
 
@@ -476,6 +492,45 @@ def _extract_auth_middlewares(exprs: list[str]) -> list[str]:
     return result
 
 
+def _extract_trailing_group_middlewares(lines: list[str], close_line: int) -> list[str]:
+    """Extract auth middlewares passed after ``}`` in ``m.Group("/p", func() { ... }, mw...)``."""
+    close_idx = close_line - 1
+    if close_idx < 0 or close_idx >= len(lines):
+        return []
+    close_pos = lines[close_idx].find("}")
+    if close_pos < 0:
+        return []
+    tail_first = lines[close_idx][close_pos + 1 :]
+    window = "\n".join([tail_first, *lines[close_idx + 1 : close_idx + 40]]).lstrip()
+    if not window.startswith(","):
+        return []
+    args = _split_top_level_args(window[1:])
+    return _extract_auth_middlewares(args)
+
+
+def _extract_in_handler_auth_guards(snippet: str) -> list[str]:
+    """Detect explicit early-return authentication/authorization guards inside a Go handler body."""
+    if not snippet:
+        return []
+    lines = snippet.splitlines()
+    found: list[str] = []
+    for idx, line in enumerate(lines):
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("//") or stripped.startswith("/*"):
+            continue
+        match = _IN_HANDLER_AUTH_GUARD_RE.match(line)
+        if not match:
+            continue
+        block_end = find_brace_block_end(lines, idx, wait_for_params=False)
+        block_text = "\n".join(lines[idx : max(idx + 1, block_end)])
+        if not _EARLY_AUTH_EXIT_RE.search(block_text):
+            continue
+        guard_expr = re.sub(r"\s*\(\s*\)$", "", match.group("guard").strip())
+        if guard_expr and guard_expr not in found:
+            found.append(guard_expr)
+    return found
+
+
 def _extract_auth_middlewares_from_snippet(snippet: str) -> list[str]:
     """Extract auth middleware identifiers referenced inside a multi-line ``.Use(...)`` block."""
     found: list[str] = []
@@ -558,11 +613,15 @@ def _merge_middlewares(base: tuple[str, ...], extra: list[str]) -> tuple[str, ..
     return tuple(merged)
 
 
-def _collect_group_delegate_bindings(source_texts: dict[str, str]) -> dict[str, _GroupScope]:
+def _collect_group_delegate_bindings(
+    source_texts: dict[str, str],
+    parsed_imports: Mapping[str, tuple[dict[str, str], frozenset[str]]] | None = None,
+) -> dict[tuple[str, str], _GroupScope]:
     """Scan all Go files for route-group definitions passed into helper registration functions."""
-    bindings: dict[str, _GroupScope] = {}
-    for text in source_texts.values():
+    bindings: dict[tuple[str, str], _GroupScope] = {}
+    for rel_label, text in source_texts.items():
         lines = text.splitlines()
+        local_aliases = (parsed_imports or {}).get(rel_label, ({}, frozenset()))[0]
         scopes: dict[str, list[_GroupScope]] = {}
         for idx, line in enumerate(lines):
             line_no = idx + 1
@@ -585,6 +644,44 @@ def _collect_group_delegate_bindings(source_texts: dict[str, str]) -> dict[str, 
                     _GroupScope(
                         prefix=join_route_paths(parent_scope.prefix, prefix),
                         middlewares=_merge_middlewares(parent_scope.middlewares, auth_mws),
+                    ),
+                )
+                continue
+
+            macaron_group = _MACARON_GROUP_RE.match(line)
+            if macaron_group:
+                parent = macaron_group.group("parent")
+                prefix = macaron_group.group("prefix")
+                parent_scope = _active_scope(scopes, parent, line_no)
+                block_end = find_brace_block_end(lines, idx, wait_for_params=False)
+                trailing_auth = _extract_trailing_group_middlewares(lines, block_end)
+                _push_scope(
+                    scopes,
+                    parent,
+                    _GroupScope(
+                        prefix=join_route_paths(parent_scope.prefix, prefix),
+                        middlewares=_merge_middlewares(parent_scope.middlewares, trailing_auth),
+                        start_line=line_no,
+                        end_line=block_end,
+                    ),
+                )
+                continue
+
+            chi_route = _CHI_ROUTE_RE.match(line)
+            if chi_route:
+                parent = chi_route.group("parent")
+                prefix = chi_route.group("prefix")
+                subvar = chi_route.group("subvar")
+                parent_scope = _active_scope(scopes, parent, line_no)
+                block_end = find_brace_block_end(lines, idx, wait_for_params=False)
+                _push_scope(
+                    scopes,
+                    subvar,
+                    _GroupScope(
+                        prefix=join_route_paths(parent_scope.prefix, prefix),
+                        middlewares=parent_scope.middlewares,
+                        start_line=line_no,
+                        end_line=block_end,
                     ),
                 )
                 continue
@@ -630,13 +727,17 @@ def _collect_group_delegate_bindings(source_texts: dict[str, str]) -> dict[str, 
 
             delegate_match = _DELEGATE_CALL_RE.match(line)
             if delegate_match:
+                qual = (delegate_match.group("qual") or "").strip()
                 callee = delegate_match.group("callee")
                 arg = delegate_match.group("arg")
                 if callee in _GO_KEYWORDS:
                     continue
                 scope = _active_scope(scopes, arg, line_no)
+                if not scope.prefix and not scope.middlewares and "." in arg:
+                    scope = _active_scope(scopes, arg.split(".", 1)[0], line_no)
                 if scope.prefix or scope.middlewares:
-                    bindings[callee] = _GroupScope(
+                    target_pkg = local_aliases.get(qual, "") if qual else ""
+                    bindings[(target_pkg, callee)] = _GroupScope(
                         prefix=scope.prefix,
                         middlewares=scope.middlewares,
                     )
@@ -645,11 +746,14 @@ def _collect_group_delegate_bindings(source_texts: dict[str, str]) -> dict[str, 
 
 def _seed_delegate_scopes(
     text: str,
-    delegate_bindings: dict[str, _GroupScope],
+    delegate_bindings: dict[tuple[str, str], _GroupScope],
+    *,
+    file_pkg: str = "",
 ) -> dict[str, list[_GroupScope]]:
     """Pre-seed router parameter scopes for functions invoked with a cross-file group."""
     if not delegate_bindings:
         return {}
+    pkg = file_pkg or _extract_package_name(text)
     lines = text.splitlines()
     seeded: dict[str, list[_GroupScope]] = {}
     for idx, line in enumerate(lines):
@@ -660,7 +764,7 @@ def _seed_delegate_scopes(
         if not fn_match:
             continue
         fn_name = fn_match.group("name")
-        inherited = delegate_bindings.get(fn_name)
+        inherited = delegate_bindings.get((pkg, fn_name)) or delegate_bindings.get(("", fn_name))
         if inherited is None:
             continue
         param_match = _GROUP_PARAM_TYPE_RE.search(fn_match.group("params"))
@@ -716,6 +820,23 @@ def _extract_go_route_records(
                 middlewares=_merge_middlewares(parent_scope.middlewares, auth_mws),
             )
             _push_scope(scopes, var, new_scope)
+            continue
+
+        # 1b. Macaron block-scoped route group: m.Group("/api", func() { ... }, reqSignIn)
+        macaron_group = _MACARON_GROUP_RE.match(line)
+        if macaron_group:
+            parent = macaron_group.group("parent")
+            prefix = macaron_group.group("prefix")
+            parent_scope = _active_scope(scopes, parent, line_no)
+            block_end = find_brace_block_end(lines, idx, wait_for_params=False)
+            trailing_auth = _extract_trailing_group_middlewares(lines, block_end)
+            new_scope = _GroupScope(
+                prefix=join_route_paths(parent_scope.prefix, prefix),
+                middlewares=_merge_middlewares(parent_scope.middlewares, trailing_auth),
+                start_line=line_no,
+                end_line=block_end,
+            )
+            _push_scope(scopes, parent, new_scope)
             continue
 
         # 2. Chi block-scoped route group: r.Route("/api", func(sub chi.Router) { ... })
@@ -818,7 +939,12 @@ def _extract_go_route_records(
             with_args_raw = router_call.group("with_args") or ""
 
             framework = default_framework
-            if with_args_raw or raw_method[0].isupper() and raw_method[1:].islower() and raw_method != "Any":
+            if with_args_raw or (
+                framework != "macaron"
+                and raw_method[0].isupper()
+                and raw_method[1:].islower()
+                and raw_method != "Any"
+            ):
                 framework = "chi"
             elif framework == "net_http":
                 framework = "gin"
@@ -1066,16 +1192,17 @@ class GoEndpointExtractor:
         functions: list[GoFunction] = []
         pkg_by_file: dict[str, str] = {}
 
-        delegate_bindings = _collect_group_delegate_bindings(source_texts)
         package_dirs = _package_dirs(source_texts)
         parsed_imports = {
             rel_label: _parse_file_imports(text, package_dirs)
             for rel_label, text in source_texts.items()
         }
+        delegate_bindings = _collect_group_delegate_bindings(source_texts, parsed_imports)
 
         for rel_label, text in source_texts.items():
-            pkg_by_file[rel_label] = _extract_package_name(text)
-            seeded = _seed_delegate_scopes(text, delegate_bindings)
+            file_pkg = _extract_package_name(text)
+            pkg_by_file[rel_label] = file_pkg
+            seeded = _seed_delegate_scopes(text, delegate_bindings, file_pkg=file_pkg)
             records.extend(_extract_go_route_records(text, rel_label, initial_scopes=seeded))
             functions.extend(extract_go_functions(text, rel_label))
 
@@ -1090,7 +1217,12 @@ class GoEndpointExtractor:
         for rec in records:
             route = rec.route
             http_method = route.method.lower()
-            endpoint_id = f"ep:{http_method}:{route.path}"
+            base_endpoint_id = f"ep:{http_method}:{route.path}"
+            endpoint_id = (
+                f"{base_endpoint_id}@{route.file}:{route.line}"
+                if base_endpoint_id in nodes_by_id
+                else base_endpoint_id
+            )
 
             handler_file = ""
             handler_start = 0
@@ -1147,6 +1279,11 @@ class GoEndpointExtractor:
                         handler_sinks.append(sink_tuple)
 
             combined_snippet = "\n".join(body_snippets)
+            in_handler_guards = _extract_in_handler_auth_guards(
+                body_snippets[0] if body_snippets else ""
+            )
+            all_auth_middlewares = _merge_middlewares(route.auth_middlewares, in_handler_guards)
+            auth_required = route.auth_required or bool(all_auth_middlewares)
             extracted_params = _extract_go_body_params(combined_snippet, route.path)
             param_attrs: dict[str, list[str]] = {
                 k: list(v) for k, v in extracted_params.items() if v
@@ -1164,8 +1301,8 @@ class GoEndpointExtractor:
                 "handler_file": handler_file,
                 "handler_start_line": handler_start,
                 "handler_end_line": handler_end,
-                "auth_required": route.auth_required,
-                **({"auth_middlewares": list(route.auth_middlewares)} if route.auth_middlewares else {}),
+                "auth_required": auth_required,
+                **({"auth_middlewares": list(all_auth_middlewares)} if all_auth_middlewares else {}),
                 **param_attrs,
             }
 
@@ -1185,11 +1322,11 @@ class GoEndpointExtractor:
                 ),
             )
 
-            if route.auth_middlewares:
+            if all_auth_middlewares:
                 emit_auth_guard_nodes_and_edges(
                     endpoint_id=endpoint_id,
                     route_path=route.path,
-                    auth_middlewares=route.auth_middlewares,
+                    auth_middlewares=all_auth_middlewares,
                     source_name="go-route-extractor",
                     file_path=route.file,
                     line=route.line,

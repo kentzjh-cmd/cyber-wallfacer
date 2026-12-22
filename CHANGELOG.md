@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Gogs lab platform defects D1–D4 (`code_go.py`, `code_extractors.py`, `code_ts.py`, `code_java.py`, `baseline.py`, `scripts/make-trivy-fixture.py`)**:
+  - **D1**: Added Macaron block-scoped `m.Group("/prefix", func() { ... }, mw...)` support and package-qualified cross-file delegate bindings in [`src/wallfacer/collectors/code_go.py`](src/wallfacer/collectors/code_go.py) so nested routes keep their group prefix (e.g., `ep:post:/api/v1/markdown`) and delegates in separate packages (`apiv1.RegisterRoutes` vs. `lfs.RegisterRoutes`) no longer overwrite each other.
+  - **D2**: Disambiguated colliding `(method, path)` registrations using `@{file}:{line}` across [`src/wallfacer/collectors/code_go.py`](src/wallfacer/collectors/code_go.py), [`src/wallfacer/collectors/code_ts.py`](src/wallfacer/collectors/code_ts.py), and [`src/wallfacer/collectors/code_java.py`](src/wallfacer/collectors/code_java.py) (matching [`src/wallfacer/collectors/code.py`](src/wallfacer/collectors/code.py)) so distinct routes never silently overwrite earlier endpoint nodes.
+  - **D3**: Added `--artifact-name` to [`scripts/make-trivy-fixture.py`](scripts/make-trivy-fixture.py), updated [`examples/gogs-lab/scripts/make-baseline.sh`](examples/gogs-lab/scripts/make-baseline.sh) and [`examples/gogs-lab/sources/baseline/trivy_target.json`](examples/gogs-lab/sources/baseline/trivy_target.json) to record `wallfacer-gogs-target:0.14.4`, and taught [`src/wallfacer/collectors/baseline.py`](src/wallfacer/collectors/baseline.py) to replace ephemeral `/tmp/...` `ArtifactName` paths with declared workload options while preserving `raw_artifact_name`.
+  - **D4**: Extended [`src/wallfacer/collectors/code_extractors.py`](src/wallfacer/collectors/code_extractors.py) to recognize sign-in and repo-role guards (`reqSignIn`, `reqRepoWriter`, `reqRepoOwner`) while excluding non-enforcing helpers (`ignSignIn`, `reqSignOut`, `session.Sessioner`), and added early-return in-handler auth guard detection in [`src/wallfacer/collectors/code_go.py`](src/wallfacer/collectors/code_go.py).
+- **Documentation refresh**: Synced [`docs/TASKS.md`](docs/TASKS.md), [`docs/ITERATION_PLAN.md`](docs/ITERATION_PLAN.md), [`docs/TECHDEBT.md`](docs/TECHDEBT.md), and [`docs/GOGS_LAB_REPORT.md`](docs/GOGS_LAB_REPORT.md) (plus their `docs/zh/` mirrors) to the `v0.8.1` + D1–D4 baseline and refreshed `radon` complexity measurements.
+
 ## [0.8.1] - 2026-12-22
 
 ### Added

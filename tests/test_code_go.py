@@ -571,6 +571,144 @@ func (h *OrderHandler) runQuery(id string) {
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0].target_id, "sink:sqli:method")
 
+    def test_macaron_nested_groups_cross_file_delegates_and_trailing_auth(self) -> None:
+        web_go = """package cmd
+
+import (
+\t"gopkg.in/macaron.v1"
+\tapiv1 "example.com/app/internal/route/api/v1"
+\tlfs "example.com/app/internal/route/lfs"
+)
+
+func runWeb() {
+\tm := macaron.Classic()
+\treqSignIn := toggleSignIn(true)
+\tignSignIn := toggleSignIn(false)
+\treqSignOut := toggleSignOut(true)
+
+\tm.Group("", func() {
+\t\tm.Get("/", ignSignIn, Home)
+\t\tm.Group("/user/settings", func() {
+\t\t\tm.Get("", Settings)
+\t\t\tm.Post("/password", ChangePassword)
+\t\t}, reqSignIn, func(c *Context) {
+\t\t\tc.Data["PageIsUserSettings"] = true
+\t\t})
+\t\tm.Group("/user/login", func() {
+\t\t\tm.Post("", LoginPost)
+\t\t}, reqSignOut)
+\t\tm.Group("/api", func() {
+\t\t\tapiv1.RegisterRoutes(m)
+\t\t}, ignSignIn)
+\t}, session.Sessioner(session.Options{}))
+
+\tm.Group("/:username/:reponame", func() {
+\t\tm.Group("/info/lfs", func() {
+\t\t\tlfs.RegisterRoutes(m.Router)
+\t\t})
+\t})
+}
+"""
+        api_go = """package v1
+
+import "gopkg.in/macaron.v1"
+
+func RegisterRoutes(m *macaron.Macaron) {
+\tm.Group("/v1", func() {
+\t\tm.Post("/markdown", Markdown)
+\t\tm.Group("/admin", func() {
+\t\t\tm.Delete("/users/:id", DeleteUser)
+\t\t}, reqAdmin())
+\t})
+}
+"""
+        lfs_go = """package lfs
+
+import "gopkg.in/macaron.v1"
+
+func RegisterRoutes(r *macaron.Router) {
+\tr.Post("/objects/batch", Batch)
+}
+"""
+        nodes, edges = GoEndpointExtractor().extract(
+            {
+                "internal/cmd/web.go": web_go,
+                "internal/route/api/v1/api.go": api_go,
+                "internal/route/lfs/lfs.go": lfs_go,
+            },
+            sinks=[],
+            service="gogs",
+            project_id="proj-macaron",
+        )
+        ep_by_id = {n.node_id: n for n in nodes if n.node_type == NodeType.CODE_ENDPOINT}
+        self.assertIn("ep:post:/api/v1/markdown", ep_by_id)
+        self.assertNotIn("ep:post:/markdown", ep_by_id)
+        self.assertIn("ep:delete:/api/v1/admin/users/:id", ep_by_id)
+        self.assertIn("ep:post:/:username/:reponame/info/lfs/objects/batch", ep_by_id)
+        self.assertIn("ep:get:/user/settings", ep_by_id)
+        self.assertIn("ep:post:/user/settings/password", ep_by_id)
+        self.assertIn("ep:post:/user/login", ep_by_id)
+
+        # Trailing group auth guards propagate, while ignSignIn / reqSignOut / Sessioner do not
+        self.assertFalse(ep_by_id["ep:get:/"].attributes["auth_required"])
+        self.assertFalse(ep_by_id["ep:post:/user/login"].attributes["auth_required"])
+        self.assertFalse(ep_by_id["ep:post:/api/v1/markdown"].attributes["auth_required"])
+        self.assertTrue(ep_by_id["ep:get:/user/settings"].attributes["auth_required"])
+        self.assertIn("reqSignIn", ep_by_id["ep:get:/user/settings"].attributes["auth_middlewares"])
+        self.assertTrue(ep_by_id["ep:delete:/api/v1/admin/users/:id"].attributes["auth_required"])
+        self.assertIn("reqAdmin", ep_by_id["ep:delete:/api/v1/admin/users/:id"].attributes["auth_middlewares"])
+
+        guarded_sources = {e.source_id for e in edges if e.relation == RelationType.GUARDED_BY_AUTH}
+        self.assertIn("ep:get:/user/settings", guarded_sources)
+        self.assertIn("ep:delete:/api/v1/admin/users/:id", guarded_sources)
+        self.assertNotIn("ep:get:/", guarded_sources)
+
+    def test_colliding_routes_are_disambiguated_and_in_handler_guards_detected(self) -> None:
+        code = """package main
+
+import "github.com/gin-gonic/gin"
+
+func Register(r *gin.Engine) {
+\tr.GET("/items", PublicList)
+\tr.GET("/items", AdminList)
+}
+
+func PublicList(c *gin.Context) {
+\tif c.IsLogged {
+\t\tc.Set("extra", true)
+\t}
+\tc.String(200, "ok")
+}
+
+func AdminList(c *gin.Context) {
+\tif !c.IsLogged || !c.User.IsAdmin {
+\t\tc.Status(403)
+\t\treturn
+\t}
+\tc.String(200, "admin")
+}
+"""
+        nodes, edges = GoEndpointExtractor().extract(
+            {"main.go": code},
+            sinks=[],
+            service="svc",
+            project_id="proj-go",
+        )
+        eps = [n for n in nodes if n.node_type == NodeType.CODE_ENDPOINT]
+        self.assertEqual(len(eps), 2)
+        by_handler = {n.attributes["handler"]: n for n in eps}
+        self.assertEqual(by_handler["PublicList"].node_id, "ep:get:/items")
+        self.assertEqual(by_handler["AdminList"].node_id, "ep:get:/items@main.go:7")
+        self.assertFalse(by_handler["PublicList"].attributes["auth_required"])
+        self.assertTrue(by_handler["AdminList"].attributes["auth_required"])
+        self.assertTrue(
+            any(
+                e.relation == RelationType.GUARDED_BY_AUTH
+                and e.source_id == "ep:get:/items@main.go:7"
+                for e in edges
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
