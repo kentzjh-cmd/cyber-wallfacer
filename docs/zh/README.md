@@ -118,9 +118,39 @@ PYTHONPATH=src python3 -m wallfacer.cli serve --workspace examples/orders-benchm
 
 ### 原生零依赖 MCP Server（Antigravity `agy` / Claude Code / Cursor / Codex）
 
-项目内置零第三方依赖的 stdio MCP Server（`wallfacer mcp`，暴露 11 个工具）与配套工作流技能（[skills/wallfacer/SKILL.md](../../skills/wallfacer/SKILL.md)）。外部 Coding Agent 可直接编排完整安全闭环：探测覆盖盲区、执行逆推、拉取结构化修复简报（`wallfacer_get_remediation_brief`）、修改源码、同时重放攻击载荷与正常业务回归校验，并自动生成可贴入 PR 的 `pr_proof_block`。
+项目内置零第三方依赖的 stdio MCP Server（`wallfacer mcp`，暴露 **19 个工具**）与随包分发的配套工作流技能（[skills/wallfacer/SKILL.md](../../skills/wallfacer/SKILL.md)）。外部 Coding Agent 可直接编排完整安全闭环：冷启动发现并初始化工作区、探测覆盖盲区、执行逆推、拉取结构化修复简报（`wallfacer_get_remediation_brief`）、修改源码、同时重放攻击载荷与正常业务回归校验，并自动生成可贴入 PR 的 `pr_proof_block`。
 
-* **Antigravity（`agy`）**：将服务配置写入 `~/.gemini/config/mcp_config.json`，并将工作流技能软链至 `~/.gemini/config/skills/`：
+* **空白客户端安装与 Antigravity（`agy`）一键接入**：
+
+```bash
+# 1. 在干净的 Python 3.10+ 环境中安装 Cyber Wallfacer（零第三方依赖）
+pip install cyber-wallfacer
+# 如需安装最新主分支：pip install "git+https://github.com/kentzjh-cmd/cyber-wallfacer.git"
+
+# 2. 注册 stdio MCP Server 到 Antigravity（agy）
+agy mcp add wallfacer -- "$(which wallfacer)" mcp --allow-root /path/to/your/workspace
+
+# 3. 安装随包分发的 Agent Skill
+wallfacer skill install --target agy      # 全局目录：~/.gemini/config/skills/wallfacer/SKILL.md
+# 如需仅对当前仓库生效：wallfacer skill install --target agents
+```
+
+* **真实使用场景与端到端闭环流程**：
+
+| 场景 | 启用防御层 | 沙箱层级 | 核心目标 |
+| --- | --- | --- | --- |
+| **日常研发 / PR 前自查** | 仅 `code`（可选 SARIF），禁用缺失层 | `local_rule`（零 Docker） | 冷启动自动发现路由与漏洞、精准修补并产出闭环说明 |
+| **五层蓝队联防降噪** | `code` + `waf` + `edr` + `host` + `cloud`（只读） | `twin` 或授权预发 `live` | 通过 P1→P3 尾端逆推剪掉不可达/已拦截误报，收敛 Top Choke Points |
+| **漏洞 / CVE 应急与 PR 举证** | 目标工作区 + 多角色 `auth_profiles` | `live` 隔离预发环境 / 容器沙箱 | 复现绕过/越权/CVE，修复后验证攻击拦截且正常业务无损（`CLOSED`） |
+
+接入完成后，在项目目录中直接用自然语言向 Coding Agent 发起审计与修复请求，全流程经由 MCP 编排（不碰生产、不在聊天中传递明文密钥）：
+1. `wallfacer_discover_workspace` → `wallfacer_init_workspace`（自动生成 `wallfacer.yaml` 与 `.env.local.example`，禁用未部署的可选层）。
+2. 如需凭据，由用户在本地填入 `.env.local`（`chmod 600`）→ `wallfacer_check_readiness` 确认 `ready=true`。
+3. `wallfacer_list_gaps` → `wallfacer_run_pipeline(verify=true, save_run=true)` → `wallfacer_plan_choke_points`。
+4. `wallfacer_get_remediation_brief` → 在本地分支完成最小化代码/配置修复并跑项目单测。
+5. `wallfacer_close_chain(apply_sandbox=true)` → 将返回的 `closure_proof_markdown` 贴入 PR 作为闭环证明。
+
+* **直接从源码目录运行（无需 `pip install`）**：将下方配置写入 `~/.gemini/config/mcp_config.json`（Claude Code / Cursor / Codex 写入项目 `.mcp.json`）：
 
 ```json
 {
@@ -134,11 +164,7 @@ PYTHONPATH=src python3 -m wallfacer.cli serve --workspace examples/orders-benchm
 }
 ```
 
-```bash
-ln -sfn /path/to/cyber-wallfacer/skills/wallfacer ~/.gemini/config/skills/wallfacer
-```
-
-* **Claude Code / Cursor / Codex**：将相同的 `mcpServers` 配置写入项目 `.mcp.json`。完整实测结果与当前已发现的 MCP 流程缺口见 [Antigravity（`agy`）整合与靶场实测报告](AGY_RANGE_E2E_REPORT.md)。
+完整实测结果见 [Antigravity（`agy`）整合与靶场实测报告](AGY_RANGE_E2E_REPORT.md)。
 
 ### 自带大模型（BYOK LLM）
 

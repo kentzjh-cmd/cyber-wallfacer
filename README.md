@@ -118,9 +118,39 @@ PYTHONPATH=src python3 -m wallfacer.cli serve --workspace examples/orders-benchm
 
 ### Native MCP Server (Antigravity `agy` / Claude Code / Cursor / Codex)
 
-Cyber Wallfacer ships a **zero-dependency stdio MCP server** (`wallfacer mcp`, 11 tools) and a ready-to-use agent workflow skill ([skills/wallfacer/SKILL.md](skills/wallfacer/SKILL.md)). External coding agents can orchestrate the complete fix-and-verify loop: inspect gaps, run deduction, pull a structured remediation brief (`wallfacer_get_remediation_brief`), patch code, replay both the attack PoC and a benign control regression check, and emit a `pr_proof_block` for pull requests.
+Cyber Wallfacer ships a **zero-dependency stdio MCP server** (`wallfacer mcp`, **19 tools**) and a packaged agent workflow skill ([skills/wallfacer/SKILL.md](skills/wallfacer/SKILL.md)). External coding agents can orchestrate the complete fix-and-verify loop: discover and initialize a workspace, inspect gaps, run deduction, pull a structured remediation brief (`wallfacer_get_remediation_brief`), patch code, replay both the attack PoC and a benign control regression check, and emit a `pr_proof_block` for pull requests.
 
-* **Antigravity (`agy`)**: add the server to `~/.gemini/config/mcp_config.json` and link the playbook skill into `~/.gemini/config/skills/`:
+* **Blank-client install & Antigravity (`agy`) quickstart**:
+
+```bash
+# 1. Install Cyber Wallfacer into a clean Python 3.10+ environment (zero third-party dependencies)
+pip install cyber-wallfacer
+# Or install the latest main branch: pip install "git+https://github.com/kentzjh-cmd/cyber-wallfacer.git"
+
+# 2. Register the stdio MCP server in Antigravity (agy)
+agy mcp add wallfacer -- "$(which wallfacer)" mcp --allow-root /path/to/your/workspace
+
+# 3. Install the packaged agent skill
+wallfacer skill install --target agy      # global: ~/.gemini/config/skills/wallfacer/SKILL.md
+# Or repo-local discovery: wallfacer skill install --target agents
+```
+
+* **Real-world usage scenarios & end-to-end flow**:
+
+| Scenario | Enabled Layers | Sandbox Tier | Typical Goal |
+| --- | --- | --- | --- |
+| **Lightweight dev / PR check** | `code` (optional SARIF); disable absent layers | `local_rule` (zero Docker) | Cold-start route/sink discovery, minimal patch, structured closure summary |
+| **5-layer blue-team triage** | `code` + `waf` + `edr` + `host` + `cloud` (read-only) | `twin` or authorized staging `live` | Prune SAST/CVE noise via P1->P3 reverse deduction; converge top Choke Points |
+| **Incident / CVE closure & PR proof** | Target workspace + multi-role `auth_profiles` | `live` staging / container sandbox | Reproduce bypass/IDOR/CVE, apply fix, verify attack blocked + benign control intact (`CLOSED`) |
+
+Once connected, prompt your Coding Agent in plain language inside your project directory; it drives the full loop via MCP without touching production or pasting secrets into chat:
+1. `wallfacer_discover_workspace` -> `wallfacer_init_workspace` (creates `wallfacer.yaml` + `.env.local.example` with absent optional layers disabled).
+2. Populate any required `.env.local` keys locally (`chmod 600`) -> `wallfacer_check_readiness` (`ready=true`).
+3. `wallfacer_list_gaps` -> `wallfacer_run_pipeline(verify=true, save_run=true)` -> `wallfacer_plan_choke_points`.
+4. `wallfacer_get_remediation_brief` -> apply minimal code/config fix locally -> run unit tests.
+5. `wallfacer_close_chain(apply_sandbox=true)` -> paste the returned `closure_proof_markdown` into your PR.
+
+* **Running directly from a source checkout (without `pip install`)**: add the server to `~/.gemini/config/mcp_config.json` (or `.mcp.json` for Claude Code / Cursor / Codex):
 
 ```json
 {
@@ -134,11 +164,7 @@ Cyber Wallfacer ships a **zero-dependency stdio MCP server** (`wallfacer mcp`, 1
 }
 ```
 
-```bash
-ln -sfn /path/to/cyber-wallfacer/skills/wallfacer ~/.gemini/config/skills/wallfacer
-```
-
-* **Claude Code / Cursor / Codex**: put the same `mcpServers` block into your project's `.mcp.json`. See the [Antigravity (`agy`) & Range E2E Report](docs/AGY_RANGE_E2E_REPORT.md) for live verification results and known MCP workflow gaps.
+See the [Antigravity (`agy`) & Range E2E Report](docs/AGY_RANGE_E2E_REPORT.md) for live verification results and workflow details.
 
 ### Bring Your Own LLM (BYOK)
 

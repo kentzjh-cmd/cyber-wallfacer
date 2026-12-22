@@ -41,6 +41,7 @@ CLI_COMMANDS: tuple[CommandSpec, ...] = (
         "Auto-discover workspace sources (dry-run preview by default; pass --write to persist)",
     ),
     CommandSpec("mcp", "Run zero-dependency stdio JSON-RPC 2.0 MCP server for external Coding Agents"),
+    CommandSpec("skill", "Show or install the packaged Coding-Agent SKILL.md playbook", ("show", "install")),
     CommandSpec("serve", "Launch the local localhost Web workbench for project workspaces"),
 )
 

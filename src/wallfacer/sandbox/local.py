@@ -37,6 +37,8 @@ from wallfacer.sandbox.payload import apply_payload_encoding, canonical_payload_
 _UNICODE_ESCAPE_RE = re.compile(r"\\u[0-9a-fA-F]{4}|%u[0-9a-fA-F]{4}")
 _URL_ESCAPE_RE = re.compile(r"%[0-9a-fA-F]{2}")
 _DOUBLE_URL_ESCAPE_RE = re.compile(r"%25[0-9a-fA-F]{2}")
+_BENIGN_CONTROL_PAYLOAD = "benign_control_probe"
+_MODSEC_RX_RE = re.compile(r'"@rx\s+([^"]+)"|@rx\s+([^\s"]+)')
 
 
 def _decode_payload_variants(payload: str) -> str:
@@ -614,24 +616,86 @@ class LocalRuleSandbox:
             ),
         )
 
+    def verify_benign_control(
+        self,
+        chain: AttackChain,
+        remediation: RemediationOption,
+    ) -> tuple[bool, Evidence]:
+        """Synthesize and evaluate a benign control probe against ``remediation``."""
+        entry_point = chain.exploit_hypothesis.entry_point if chain.exploit_hypothesis else "/"
+        preview = (remediation.patch_preview or "").strip()
+        control_passed = True
+        detail = (
+            f"benign control payload {_BENIGN_CONTROL_PAYLOAD!r} passed under "
+            f"remediation '{remediation.action_type}'"
+        )
+
+        if remediation.action_type == "waf_virtual_patch" and preview:
+            for m in _MODSEC_RX_RE.finditer(preview):
+                pattern = (m.group(1) or m.group(2) or "").strip()
+                if not pattern:
+                    continue
+                try:
+                    if re.search(pattern, _BENIGN_CONTROL_PAYLOAD, re.IGNORECASE):
+                        control_passed = False
+                        detail = (
+                            f"overly broad WAF virtual patch regex {pattern!r} "
+                            f"blocked benign control payload {_BENIGN_CONTROL_PAYLOAD!r}"
+                        )
+                        break
+                except re.error:
+                    continue
+            if control_passed:
+                lower_preview = preview.lower()
+                has_unconditional_deny = (
+                    ("return 403" in lower_preview or "deny all" in lower_preview)
+                    and "if (" not in lower_preview
+                    and "if(" not in lower_preview
+                    and "allow " not in lower_preview
+                )
+                if has_unconditional_deny:
+                    control_passed = False
+                    detail = (
+                        f"unconditional deny/403 virtual patch on {entry_point} "
+                        f"blocked benign control payload {_BENIGN_CONTROL_PAYLOAD!r}"
+                    )
+        elif remediation.action_type == "sg_tighten" and preview:
+            lower_preview = preview.lower()
+            if "deny all" in lower_preview and "allow " not in lower_preview:
+                control_passed = False
+                detail = (
+                    f"unconditional 'deny all' without allowlist on {entry_point} "
+                    f"blocked benign control payload {_BENIGN_CONTROL_PAYLOAD!r}"
+                )
+
+        evidence = Evidence(
+            source="rule:local-rule-sandbox:control",
+            location=f"control-probe:{entry_point}",
+            summary=f"Synthetic benign control check on {entry_point}: {detail} (control_passed={control_passed})",
+        )
+        return control_passed, evidence
+
     def verify_closure(
         self,
         chain: AttackChain,
         remediation: RemediationOption,
     ) -> ProofOfClosureResult:
-        """Apply ``remediation`` in a stateless task-scoped overlay and replay the probe."""
+        """Apply ``remediation`` in a stateless task-scoped overlay and replay attack + benign control."""
         replay = self._replay_with_hypothesis(
             chain,
             chain.exploit_hypothesis,
             remediation_override=remediation,
         )
-        closed = replay.waf_blocked or not replay.sink_triggered
+        attack_broken = replay.waf_blocked or not replay.sink_triggered
+        control_passed, control_evidence = self.verify_benign_control(chain, remediation)
+        closed = bool(attack_broken and control_passed)
         return ProofOfClosureResult(
             chain_id=chain.chain_id,
             remediation=remediation,
             closed=closed,
             replay_result=replay,
-            evidences=replay.evidences,
+            evidences=(*replay.evidences, control_evidence),
+            control_passed=control_passed,
         )
 
 

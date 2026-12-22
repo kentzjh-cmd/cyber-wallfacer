@@ -31,6 +31,10 @@ if TYPE_CHECKING:
 _VULN_MODSEC_OPERATOR: dict[str, str] = {
     VulnType.SQLI.value: "@detectSQLi",
     VulnType.XSS.value: "@detectXSS",
+    VulnType.SSRF.value: (
+        "@rx (?:169\\.254\\.169\\.254|127\\.0\\.0\\.1|localhost"
+        "|metadata\\.google\\.internal|file://|gopher://)"
+    ),
     VulnType.PATH_TRAVERSAL.value: "@rx (?:\\.\\./|\\.\\.\\\\|%2e%2e)",
     VulnType.OPEN_REDIRECT.value: "@rx ^https?://",
     VulnType.CMD_INJECTION.value: "@rx [;|&`$()]",

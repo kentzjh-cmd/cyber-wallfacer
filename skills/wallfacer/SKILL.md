@@ -104,11 +104,18 @@ When `CodeAuditAgent` discovers a new `IDOR`, `AUTH_BYPASS`, `SSRF`, or `PATH_TR
 - `wallfacer_verify_cve_runtime` — run non-destructive P1 (EDR shell canary), P2 (UID/CapEff/read-only rootfs), and P3 (live package version) dynamic verification against a declared sandbox container.
 - `wallfacer_get_remediation_brief` — emit a redacted `wallfacer.remediation_brief.v1` package.
 - `wallfacer_close_chain` — verify proof-of-closure in an isolated sandbox and emit PR-ready `closure_proof_markdown`.
+- `wallfacer_sandbox_request` — execute a guarded stateful HTTP request inside an isolated sandbox session with content-addressed receipts.
+- `wallfacer_sandbox_session_reset` — clear cached cookies/headers for an isolated stateful sandbox session.
+- `wallfacer_record_stateful_finding` — persist a receipt-backed multi-step stateful vulnerability finding into the workspace graph.
+- `wallfacer_anchor_runtime_observation` — anchor a runtime observation to exact source coordinates (`file:start-end`) in the workspace.
+- `wallfacer_refute_runtime_observation` — record deterministic refutation evidence for a runtime observation.
+- `wallfacer_replay_stateful_closure` — replay a recorded stateful exploit + benign control sequence to prove closure.
 
 ## Equivalent CLI Quick Reference
 
 ```bash
 wallfacer discover <target-dir> --dry-run --json
+wallfacer skill install --target agy
 wallfacer gaps --workspace <workspace-dir> --json
 wallfacer source check --workspace <workspace-dir>
 wallfacer source catalog

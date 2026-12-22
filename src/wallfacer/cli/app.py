@@ -18,6 +18,7 @@ from wallfacer.cli.commands import (
     handle_mcp,
     handle_pipeline,
     handle_serve,
+    handle_skill,
     handle_source,
     handle_workspace,
 )
@@ -420,6 +421,34 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Restrict MCP workspace/directory access to one or more allowed root directories",
     )
 
+    # skill
+    skill_p = sub.add_parser(
+        "skill",
+        help="Show or install the packaged Cyber Wallfacer agent skill (SKILL.md)",
+    )
+    skill_sub = skill_p.add_subparsers(dest="skill_action", required=True)
+    skill_sub.add_parser("show", help="Print the packaged SKILL.md to stdout")
+    skill_inst = skill_sub.add_parser(
+        "install",
+        help="Install the packaged SKILL.md for Antigravity (agy), workspace .agents, or a custom directory",
+    )
+    skill_inst.add_argument(
+        "--target",
+        choices=("agy", "agents"),
+        default="agy",
+        help="Preset install target: 'agy' (~/.gemini/config/skills/wallfacer) or 'agents' (./.agents/skills/wallfacer)",
+    )
+    skill_inst.add_argument(
+        "--dir",
+        default="",
+        help="Custom destination directory for SKILL.md (overrides --target)",
+    )
+    skill_inst.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite an existing SKILL.md if present",
+    )
+
     # serve
     srv_p = sub.add_parser("serve", help="Launch local localhost read-only progress dashboard")
     srv_p.add_argument("--workspace", action="append", default=[], help="Workspace directory to preload")
@@ -449,6 +478,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return handle_discover(manager, args)
         if args.command == "mcp":
             return handle_mcp(manager, args)
+        if args.command == "skill":
+            return handle_skill(args)
         if args.command == "lab":
             return handle_lab(manager, args)
         if args.command == "serve":

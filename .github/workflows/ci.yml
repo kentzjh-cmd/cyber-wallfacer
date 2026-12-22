@@ -188,3 +188,26 @@ jobs:
           assert len(data['chains']) == 3, data
           print('Neo4j CLI verified:', data['workspace']['chain_counts_by_status'])
           "
+
+  blank-client-wheel-e2e:
+    name: Blank-Client Wheel & Pure-MCP E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Build wheel
+        run: |
+          pip install "build>=1.2"
+          python -m build --wheel --outdir dist
+
+      - name: Install wheel into isolated venv and run zero-LLM MCP loop
+        run: |
+          python -m venv /tmp/blank-client-venv
+          /tmp/blank-client-venv/bin/pip install dist/*.whl
+          env -u PYTHONPATH /tmp/blank-client-venv/bin/python scripts/verify_blank_client_wheel.py \
+            --wallfacer-bin /tmp/blank-client-venv/bin/wallfacer

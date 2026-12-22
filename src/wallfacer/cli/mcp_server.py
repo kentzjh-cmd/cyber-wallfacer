@@ -1536,6 +1536,13 @@ class WallfacerMcpServer:
                 "control_passed": proof.control_passed,
                 "evidence_count": len(proof.evidences),
             }
+            if proof.control_passed is None:
+                result["control_note"] = (
+                    "Benign control regression check was not executed (no probe profile with a "
+                    "control request or local_rule sandbox). Declare probes/*.probes.json with a "
+                    "benign control request and run against twin or live sandbox to verify "
+                    "legitimate traffic preservation."
+                )
             if include_pr_evidence:
                 result["closure_proof_markdown"] = render_pr_closure_markdown(
                     target_chain, proof, redactor=self._redactor
