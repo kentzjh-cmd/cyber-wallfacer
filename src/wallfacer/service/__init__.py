@@ -33,6 +33,13 @@ from wallfacer.service.onboarding import (
     init_guided_workspace,
     run_guided_onboarding,
 )
+from wallfacer.service.per_layer_metrics import (
+    EMPIRICAL_TIER_ORDER,
+    PER_LAYER_METRICS_SCHEMA_VERSION,
+    build_per_layer_metrics,
+    render_per_layer_markdown,
+    write_per_layer_metrics,
+)
 from wallfacer.service.pipeline import (
     WorkspacePipelineService,
     merge_unique_edges,
@@ -58,8 +65,13 @@ __all__ = [
     "GapItem",
     "ONBOARDING_SCHEMA_VERSION",
     "READINESS_SCHEMA_VERSION",
+    "EMPIRICAL_TIER_ORDER",
+    "PER_LAYER_METRICS_SCHEMA_VERSION",
     "WorkspacePipelineService",
     "analyze_workspace_gaps",
+    "build_per_layer_metrics",
+    "render_per_layer_markdown",
+    "write_per_layer_metrics",
     "check_workspace_readiness",
     "configure_workspace_source",
     "init_guided_workspace",

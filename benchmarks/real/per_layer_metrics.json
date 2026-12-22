@@ -1,0 +1,64 @@
+{
+  "schema_version": "wallfacer.per_layer_metrics.v1",
+  "fixture_count": 2,
+  "products": [
+    "gogs",
+    "searxng"
+  ],
+  "all_expected_matched": true,
+  "empirical": false,
+  "empirical_tier": null,
+  "empirical_tier_rank": null,
+  "entries": [
+    {
+      "fixture_id": "gogs-v0.14.4-offline",
+      "product": "gogs",
+      "is_non_code": false,
+      "chain_count": 664,
+      "noise_reduction": 0.6988,
+      "by_layer": {
+        "cloud": {
+          "layer": "cloud",
+          "expected": 2,
+          "found": 464,
+          "tp": 2,
+          "recall": 1.0,
+          "precision": 0.0043
+        },
+        "code": {
+          "layer": "code",
+          "expected": 1,
+          "found": 200,
+          "tp": 1,
+          "recall": 1.0,
+          "precision": 0.005
+        }
+      }
+    },
+    {
+      "fixture_id": "searxng-offline",
+      "product": "searxng",
+      "is_non_code": false,
+      "chain_count": 278,
+      "noise_reduction": 0.5,
+      "by_layer": {
+        "cloud": {
+          "layer": "cloud",
+          "expected": 1,
+          "found": 139,
+          "tp": 1,
+          "recall": 1.0,
+          "precision": 0.0072
+        },
+        "code": {
+          "layer": "code",
+          "expected": 1,
+          "found": 139,
+          "tp": 1,
+          "recall": 1.0,
+          "precision": 0.0072
+        }
+      }
+    }
+  ]
+}

@@ -22,8 +22,8 @@
 | --- | --- | --- | --- | --- | --- |
 | **N1** | P0 | 面向真实攻击链的语义纠偏 — **✅ 已完成（`N1-1a`..`N1-6`）** | `v0.9.0` | §2 当前阶段看板 | PRD §7.2 第 1–4 条与第 8–11 条；20/20 评测不变；离线夹具（含非代码 Workspace）在 CI 绿色 — 全部满足 |
 | **N2** | P1 | MCP 优先的易用性与产品化 — **✅ 完成（`N2-5`、`N2-1`..`N2-4`、`N2-6`）** | `v0.10.0` | §3 N2 看板 | 优先交付 MCP 层信号与走廊工具（`N2-5`）；未修改仓库或纯 IaC/K8s/Trivy 目录上的免 Docker 引导路径 — 全部达成 |
-| **N3** | P1 | 证据与状态连续性 | `v0.10.x` | §4 N3 计划看板 | PRD §7.2 第 5–6 条；状态化闭合重放；动作实例截断成本与 K8s 建议性动作类型 |
-| **N4** | P2 | 层间对等与阶段深度 | `v0.11.0` | §5 N4 计划看板 | PRD §7.2 第 12 条（`L13`）；真实产品按层指标；在线只读云/K8s 层 |
+| **N3** | P1 | 证据与状态连续性 — **✅ 完成（`N3-1`..`N3-6`）** | `v0.10.x` | §4 N3 看板 | PRD §7.2 第 5–6 条；状态化闭合重放；动作实例截断成本与 K8s 建议性动作类型 — 全部达成 |
+| **N4** | P2 | 层间对等与阶段深度 — **✅ 完成（`N4-0`..`N4-4`）** | `v0.11.0` | §5 N4 看板 | PRD §7.2 第 12 条（`L13`）；真实产品按层指标；在线只读云/K8s 层 — 全部达成 |
 
 ---
 
@@ -67,7 +67,7 @@
 
 ---
 
-## 5. 计划看板 — N4（层间对等与阶段深度）
+## 5. 看板 — N4（层间对等与阶段深度）
 
 | ID | 状态 | 优先级 | 任务 | PRD / ARCH 引用 | 依赖 | 目标文件 | 验收标准 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -75,7 +75,7 @@
 | **N4-1** | ✅ Done | P2 | 在线只读云/K8s 连接器（仅 `Describe*`/`Get*`/`List*`） | PRD §4；ARCH §3.3 | N4-0 | `src/wallfacer/collectors/live/` | 连接器仅执行只读调用，凭证只以环境变量名引用，并有离线 mock 测试 | 已实现（`collectors/live/k8s.py` 的 `K8sApiClient`/`K8sSnapshotExporter` — 仅 GET，`token_env` bearer token 永不落盘；`collectors/live/aws_iam.py` 的 `AwsIamApiClient`/`AwsIamSnapshotExporter` — 仅 `Get*`/`List*`/`Describe*`，凭证以环境变量名引用，签名器可注入；两者写出的快照由 `CloudCollector` 归一化，与离线清单完全一致；registry 的 `k8s`/`aws-iam` provider 支持 `online_readonly`；`wallfacer source pull` 已分发；`tests/test_n4_live_connectors.py`）；20/20 评测不变 |
 | **N4-2** | ✅ Done | P2 | ATT&CK 对齐阶段词汇与前置条件元数据（吸收原 N1-5） | PRD §6.5；ARCH §5.5、§9.2 L6 | N3-2 | `src/wallfacer/models.py`、[ARCHITECTURE.md](ARCHITECTURE.md) §5.5 | 阶段名称覆盖执行、凭证访问、发现、命令与控制、收集/外泄与影响；可选前置条件在不破坏 P1→P2→P3 顺序的前提下参与评估；旧阶段值仍可加载 | 已实现（`KillChainStage` 现有 13 个取值 — 新增 `execution`、`credential_access`、`discovery`、`command_and_control`、`collection_exfiltration`；`default_priority` 把 P1→P2→P3 扩展到新阶段；`ATTACK_STAGE_MAPPING`/`AttackStageMapping` 为每个阶段给出 ATT&CK `tactic`、`technique_hints` 与可选 `precondition`；`stage_attack_metadata()` 以 `stage_attack` 序列化进 CLI 门控载荷；`stage_precondition_satisfied(stage, available=…)` 在不改变顺序的前提下评估前置条件；`tests/test_n4_attack_stages.py`）；20/20 评测不变 |
 | **N4-3** | ✅ Done | P2 | 跨层组合式多漏洞级联 | PRD §6.4；ARCH §5.1、§9.2 L1 | N3-5 | `src/wallfacer/deduction/`、`src/wallfacer/closure/` | 两个及以上漏洞通过能力传递组合成一条带 receipt 的链 | 已实现（`deduction/composition.py` 的 `compose_chains()` / `ChainComposition` / `composition_summary()` — 含未满足前置条件的后缀链与每个产出该能力的可达前缀链组合，产出含合并路径、门控、带 `composed_from` 的重新编号步骤与双方 receipt 的组合；被阻断或 `no_route` 的前缀永不交接；不修改输入）；`closure/composed.py` 的 `evaluate_composed_closure()` 仅在每个组合步骤都被阻断且良性对照通过时判定闭合；`build_decision_report()` 暴露 `composed_chains`；`deduction.engine`/`service.pipeline` 暴露 `compose_multi_vulnerability_chains()`/`compose_chains()`；`benchmarks/eval/n4_composition_cases.json` + `tests/test_n4_composition.py`）；20/20 评测不变 |
-| **N4-4** | 📋 Planned | P2 | 真实产品按层精确率/召回率评估与可选经验层级 | PRD §7.2；ARCH §10、§9.2 L10 | N1-5、N3-5 | `benchmarks/`、`docs/BENCHMARK.md` | 至少两个真实产品公布按层指标；可选经验层级仍标注在 `compose`/`lab` 之下 |
+| **N4-4** | ✅ Done | P2 | 真实产品按层精确率/召回率评估与可选经验层级 | PRD §7.2；ARCH §10、§9.2 L10 | N1-5、N3-5 | `benchmarks/`、`docs/BENCHMARK.md` | 至少两个真实产品公布按层指标；可选经验层级仍标注在 `compose`/`lab` 之下 | 已实现（`service/per_layer_metrics.py` 的 `build_per_layer_metrics()`/`write_per_layer_metrics()`/`render_per_layer_markdown()` 输出 `wallfacer.per_layer_metrics.v1`；`scripts/run_per_layer_metrics.py` 发布 `benchmarks/real/per_layer_metrics.json`，含 gogs 与 searxng 的按层召回率/精确率 — 在 664 / 278 条链上 `noise_reduction` 分别为 0.6988 / 0.5000；`EMPIRICAL_TIER_ORDER` 使可选经验层级排在 `rule < twin < compose < lab`，并记录 `empirical_tier_rank` 让更弱声称可见；`docs/BENCHMARK.md` R1–R4 发布该表；`tests/test_n4_per_layer_metrics.py`）；20/20 评测不变 |
 
 ---
 

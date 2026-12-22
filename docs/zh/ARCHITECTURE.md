@@ -431,7 +431,7 @@ ChainStep {
 | L7 | 默认路径以代码为先 | `deduce()` 默认 `deduce_all_sinks()`；Crown Jewel/CVE 开关为 opt-in；`_infer_anchor_mode` 回退 `code_sink` | 无代码层的 Workspace 默认产出 0 条链，与多层定位冲突 | **[已实现——N1-1b]** 信号优先默认（`deduce_all_signals`）+ 全层信号锚点 + `unconsumed_signals` |
 | L8 | 证据锚定仅限代码 | `code_anchored`、`verify_code_anchor`、`white_box_anchoring_rate` | 非代码结论缺少同等严谨度；锚定率只是展示指标而非策略门禁 | 分层锚点验证；M16-B 阈值/策略 |
 | L9 | 采集/对齐保真度决定链有效性上限 | Gogs D1–D4 证明拓扑错误会传导到 verdict | 假阴性（错误路由）、错绑（端点塌缩）、错误归因（临时产物） | 已在 `9443d76` 修复；Gogs harness 作为回归门禁；保持 extractor 精度测试；**[已实现——N1-5]** 离线真实产品精确率基线（`benchmarks/real/fixtures.json` + `scripts/run_real_product_baseline.py`）每次 PR 免 Docker 运行，覆盖 Gogs/SearXNG 与非代码 K8s/IAM/CI 夹具 |
-| L10 | 经验确认难以自动化 | 只有 `compose`/`lab` 可经验确认；`compose` 冻结；CI 默认 L0/L1 | 大量链停留在静态候选；真实证明依赖人工靶场或 agent 驱动会话 | 保留 M15 状态化路径；在有明确需求时规划可扩展经验层级 |
+| L10 | 经验确认难以自动化 | 只有 `compose`/`lab` 可经验确认；`compose` 冻结；CI 默认 L0/L1 | 大量链停留在静态候选；真实证明依赖人工靶场或 agent 驱动会话 | 保留 M15 状态化路径；在有明确需求时规划可扩展经验层级。**[已实现——N4-4]** 真实产品的按层精确率/召回率已发布（`benchmarks/real/per_layer_metrics.json`），并以 `EMPIRICAL_TIER_ORDER`（`rule < twin < compose < lab`）让可选经验层级始终标注在 `compose`/`lab` 之下 |
 | L11 | 锚点角色由节点类型推断并回退为 `code_sink` | `_infer_anchor_mode`（[engine.py](../../src/wallfacer/deduction/engine.py)）只映射 `HOST`/`CONTAINER`/`IAM_ROLE`/`CROWN_JEWEL`；`backward_paths = [[anchor]]` 回退；`_collect_chain_choke_candidates`（[planner.py](../../src/wallfacer/closure/planner.py)）在 `anchor_mode == CODE_SINK` 时排除锚点；`assess_impact` 对 `CROWN_JEWEL` 是二值的；`discover_workspace` 输出空 `crown_jewel_ids` | 暴露/控制类锚点被误分类为代码 sink、伪造单节点链，并被移出 Choke Point 候选集合；高价值目标既不被提出也不被分级 | 显式锚点角色（§4.3）（**[已实现——N1-1a]**）；无路径则不生成单节点链（**[已实现——N1-3]**）；锚点绝不被排除在可控集合之外（**[已实现——N1-1a]**）；分级的高价值目标与发现提出的候选（**[已实现——N1-1a]**） |
 | L12 | Choke Point 排序在候选集合与成本模型上不健全 | 候选包含 `blast_radius_node_ids`（过近似，L5）；`_CHOKE_POINT_SPEC` 是节点类型成本表；缺 K8s `NetworkPolicy`/RBAC 动作类型；良性对照在所有层级都是仅 HTTP | `cut_ratio` / `cumulative_cut_ratio` 偏乐观；"N 条 WAF 规则 vs 一刀 IAM"在类型常量上比较；非 HTTP 修复永远无法达到 `verified` | **[已实现——N1-4]** 候选只来自带类型转移路径（`_collect_chain_choke_candidates` → `typed_path_node_ids`/`typed_blast_radius_nodes`）；**[已实现——N3-6]** 动作实例成本（`_action_instance_cost`）、K8s 建议性动作类型（`k8s_network_policy_deny`/`k8s_rbac_least_privilege`）以及基于 `ChainStep` 前置条件的 AND/OR 截断杠杆门控（`_chain_step_cut_eligible`）；**[已实现——N2-1]** 非 HTTP 修复标注为建议性且在仅 HTTP 验证下不可闭合（§6.6） |
 | L13 | 缺少按层上下文新鲜度 | `SecurityNode` 无采集时间戳；时间元数据位于证据载荷内部；run/resume 指纹是 run 级的 | 在线层与离线层在同一张图内无法区分；`effective` 判定可能建立在过期的控制层上；剪枝失效无法定位到变化的层 | **[已实现——N4-0]** `sync_sources()` 打上的按层 `collected_at` + `collection_mode`；`wallfacer.layer_freshness.v1` 报告；`gap-cross-layer-time-drift` 缺口；`degrade_gates_on_skewed_layers()` 降级偏斜层的 `effective` 声称；`invalidate_stale_pruning_decisions(layer_timestamps=…)` 只失效时间移动的层（§3.4、`agentcore/layer_freshness.py`、`tests/test_n4_layer_freshness.py`） |
@@ -446,6 +446,7 @@ ChainStep {
 - **确定性评测**：`wallfacer-core-eval-v1` 20/20，Recall 1.0，FPR 0.0，零 LLM 调用，固定 baseline 差异门禁；其他套件覆盖 APT 适用性、Crown Jewel 反向推演、Choke Point 收敛、twin 沙箱、M13 编排、M16 证据分级。
 - **CI**：lint/typecheck、Python 3.10–3.12 矩阵、实时 Neo4j 集成、干净客户端 wheel MCP E2E；安全工作流覆盖 CodeQL、Ruff 安全规则与 Gitleaks。
 - **打包与快速开始（N2-6）**：`pyproject.toml` 保持 `dependencies = []`（零第三方运行时依赖），随包分发 `py.typed`、`wallfacer.playbooks` 下的 `SKILL.md` 与剧本载荷，以及 `wallfacer.lab` 下的靶场 compose/模板资产；`scripts/verify_blank_client_wheel.py` 在干净 wheel 安装后验证 `wallfacer skill install`、stdio MCP 五步闭环、`wallfacer onboard` 与 `wallfacer gate` 均无需额外依赖即可运行；`tests/test_n2_packaging_quickstart.py` 将 wheel 内容与 README 快速开始命令绑定到真实 CLI 解析器。
+- **真实产品按层指标（N4-4）**：`benchmarks/real/per_layer_metrics.json` 发布 gogs 与 searxng 的按层召回率/精确率（`wallfacer.per_layer_metrics.v1`），由 `scripts/run_per_layer_metrics.py` 产出并在 [BENCHMARK.md](BENCHMARK.md) R1–R4 呈现；`EMPIRICAL_TIER_ORDER` 使可选经验层级始终排在 `compose`/`lab` 之下。
 - **端到端靶场**：SearXNG、memos 云试点、Java RuoYi、Gogs 未修改上游回归 harness。
 - **零回归规则**：每次变更都保持 `wallfacer-core-eval-v1` 20/20 且指标零差异，绝不削弱 `enforce_verdict_evidence`。
 
@@ -453,12 +454,12 @@ ChainStep {
 
 ## 11. 演进路线与冻结边界
 
-**[已实现至 `v0.8.1` + `e107cf4`]**：M1–M15、M16-A；干净客户端 wheel、`wallfacer skill`、本地良性对照验证；Gogs 靶场与 D1–D4 修复（`9443d76`）。**N1、N2、N3 均已实现**（[TASKS.md](TASKS.md) 看板 2–4）：语义修正、MCP 优先产品化、证据与状态连续性。
+**[已实现至 `v0.8.1` + `e107cf4`]**：M1–M15、M16-A；干净客户端 wheel、`wallfacer skill`、本地良性对照验证；Gogs 靶场与 D1–D4 修复（`9443d76`）。**N1、N2、N3、N4 均已实现**（[TASKS.md](TASKS.md) 看板 2–5）：语义修正、MCP 优先产品化、证据与状态连续性，以及层间对等与阶段深度。
 
 **[下一阶段目标契约——详见 [ITERATION_PLAN.md](ITERATION_PLAN.md) 与 [TASKS.md](TASKS.md)]**
 1. **N1 语义纠偏**：带限量与 `unconsumed_signals` 的信号优先机制；带剪枝失效的三态门控；正交可达性/可利用性；环境作用域；带类型转移允许表；离线真实产品精度基线。
 2. **N2 MCP 优先的易用性与产品化**：优先交付 MCP 层信号/走廊工具；面向未修改仓库及纯 IaC/K8s/Trivy 目录的免 Docker 上手；PR 门禁 / diff-aware SARIF + GitHub Action；决策优先报告；层优先 Web 上下文矩阵。
 3. **N3 证据与状态**：分层锚定验证；`ChainStep` 模型；M15 receipt 写入链步骤；M16-B 锚定阈值；动作实例截断成本、K8s 建议性动作类型与 AND/OR 截断杠杆建模。
-4. **N4 层间对等与深度**：按层上下文新鲜度（`L13`）+ 在线只读云/K8s 连接器；ATT&CK 对齐阶段与前置条件；组合式多漏洞级联。
+4. **N4 层间对等与深度**：按层上下文新鲜度（`L13`）+ 在线只读云/K8s 连接器；ATT&CK 对齐阶段与前置条件；组合式多漏洞级联；真实产品按层精确率/召回率发布。
 
 **冻结项**：Neo4j 增量开发、L2 `compose` 执行器、新增靶场模板、Phase 0 Semgrep OSS 规则集（CI Py 3.12 棘轮）、worker 中的攻击性二进制、生产主动测试。
