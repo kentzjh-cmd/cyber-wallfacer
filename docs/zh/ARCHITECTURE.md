@@ -361,7 +361,7 @@ ChainStep {
 
 ### 7.2 工具与 MCP 界面
 
-工具组：图查询、WAF 检查、沙箱重放/判定、代码导航/写入、配置 recon/对齐、exploration 轨迹查询与状态化会话工具。`wallfacer mcp`（[cli/mcp_server.py](../../src/wallfacer/cli/mcp_server.py)）提供 19 个工具：`wallfacer_discover_workspace`、`wallfacer_init_workspace`、`wallfacer_configure_source`、`wallfacer_check_readiness`、`wallfacer_workspace_status`、`wallfacer_list_gaps`、`wallfacer_run_pipeline`、`wallfacer_get_coverage`、`wallfacer_plan_choke_points`、`wallfacer_verify_gate`、`wallfacer_get_remediation_brief`、`wallfacer_close_chain`、`wallfacer_verify_cve_runtime`、`wallfacer_sandbox_request`、`wallfacer_sandbox_session_reset`、`wallfacer_record_stateful_finding`、`wallfacer_replay_stateful_closure`、`wallfacer_anchor_runtime_observation`、`wallfacer_refute_runtime_observation`。技能随包打包，通过 `wallfacer skill install --target agy|agents` 安装。
+工具组：图查询、WAF 检查、沙箱重放/判定、代码导航/写入、配置 recon/对齐、exploration 轨迹查询与状态化会话工具。`wallfacer mcp`（[cli/mcp_server.py](../../src/wallfacer/cli/mcp_server.py)）提供 23 个工具：`wallfacer_discover_workspace`、`wallfacer_init_workspace`、`wallfacer_configure_source`、`wallfacer_check_readiness`、`wallfacer_workspace_status`、`wallfacer_list_gaps`、`wallfacer_run_pipeline`、`wallfacer_get_coverage`、`wallfacer_plan_choke_points`、`wallfacer_verify_gate`、`wallfacer_get_remediation_brief`、`wallfacer_close_chain`、`wallfacer_verify_cve_runtime`、`wallfacer_sandbox_request`、`wallfacer_sandbox_session_reset`、`wallfacer_record_stateful_finding`、`wallfacer_replay_stateful_closure`、`wallfacer_anchor_runtime_observation`、`wallfacer_refute_runtime_observation`，以及 N2-5 的层上下文工具 `wallfacer_layer_signals`、`wallfacer_exposure_corridors`、`wallfacer_unconsumed_signals`、`wallfacer_context_query`。技能随包打包，通过 `wallfacer skill install --target agy|agents` 安装。
 
 ### 7.3 Exploration 谱系、恢复与终止
 
