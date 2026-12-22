@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -856,6 +857,174 @@ class WebDashboardE2ETests(unittest.TestCase):
                 chrome_proc.stderr.close()
             server.shutdown()
             server.server_close()
+
+    def test_web_workbench_security_boundaries_secret_redaction_and_m16a_api_e2e(self) -> None:
+        """Verify Host/Origin/Sec-Fetch-Site/path-traversal/method/413/415 guardrails & secret redaction."""
+        bench_dir = self._copy_example("orders-benchmark")
+        secret_token = "wf_web_workbench_secret_do_not_leak_999"
+        (bench_dir / ".env.local").write_text(
+            f"WALLFACER_LLM_API_KEY={secret_token}\n"
+            f"AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n",
+            encoding="utf-8",
+        )
+        self._run_cli_json(
+            [
+                "run",
+                "--workspace",
+                str(bench_dir),
+                "--verify",
+                "--save-run",
+                "--format",
+                "json",
+            ]
+        )
+        persisted = list_persisted_runs(str(bench_dir))
+        self.assertGreaterEqual(len(persisted), 1)
+        run_id = persisted[0]["run_id"]
+
+        # Part A: Read-only workbench guardrails
+        ro_server = create_workbench_server(
+            [str(bench_dir)],
+            config=WebServerConfig(host="127.0.0.1", port=0, open_browser=False, read_only=True),
+        )
+        ro_port = ro_server.server_address[1]
+        ro_thread = threading.Thread(target=ro_server.serve_forever, daemon=True)
+        ro_thread.start()
+        try:
+            base = f"http://127.0.0.1:{ro_port}"
+            same_origin = {"Origin": base}
+
+            # 1. DNS-rebinding Host header rejected with 403 (use http.client so Host is not overwritten).
+            conn = http.client.HTTPConnection("127.0.0.1", ro_port, timeout=5)
+            try:
+                conn.putrequest("GET", "/api/workspaces", skip_host=True)
+                conn.putheader("Host", "evil.attacker.invalid")
+                conn.endheaders()
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 403)
+            finally:
+                conn.close()
+
+            # 2. Cross-Origin GET rejected with 403.
+            code, _, _ = _http_request(
+                f"{base}/api/workspaces",
+                headers={"Origin": "https://evil.attacker.invalid"},
+            )
+            self.assertEqual(code, 403)
+
+            # 3. Path-traversal run_id and project_id rejected with 400/404.
+            code, _, _ = _http_request(
+                f"{base}/api/workspaces/orders-benchmark/runs/..%2F..%2F.env.local",
+                headers=same_origin,
+            )
+            self.assertIn(code, (400, 404))
+            code, _, _ = _http_request(
+                f"{base}/api/workspaces/..%2Fetc/runs",
+                headers=same_origin,
+            )
+            self.assertIn(code, (400, 404))
+
+            # 4. Mutating HTTP methods rejected in read-only mode.
+            code, _, _ = _http_request(
+                f"{base}/api/workspaces/orders-benchmark/deduce",
+                method="POST",
+                headers={**same_origin, "Content-Type": "application/json"},
+                data=b"{}",
+            )
+            self.assertEqual(code, 405)
+            for verb in ("PUT", "DELETE"):
+                code, _, _ = _http_request(
+                    f"{base}/api/workspaces/orders-benchmark/runs/{run_id}",
+                    method=verb,
+                    headers=same_origin,
+                )
+                self.assertIn(code, (405, 501))
+
+            # 5. Secret redaction + M16-A run detail fields across API & SSE.
+            endpoints = [
+                f"{base}/api/workspaces",
+                f"{base}/api/workspaces/orders-benchmark/runs",
+                f"{base}/api/workspaces/orders-benchmark/runs/{run_id}",
+                f"{base}/api/workspaces/orders-benchmark/runs/{run_id}/sarif",
+                f"{base}/api/workspaces/orders-benchmark/runs/{run_id}/lineage",
+            ]
+            run_detail_payload: dict[str, Any] = {}
+            for url in endpoints:
+                code, _, body = _http_request(url, headers=same_origin)
+                self.assertEqual(code, 200, f"Unexpected status {code} for {url}: {body[:200]}")
+                self.assertNotIn(secret_token, body)
+                self.assertNotIn("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", body)
+                if url.endswith(f"/runs/{run_id}"):
+                    run_detail_payload = json.loads(body)
+
+            self.assertIn("chains", run_detail_payload)
+            self.assertTrue(run_detail_payload.get("has_sarif"))
+
+            ev_name, sse_data = _read_first_sse_event(
+                f"{base}/api/workspaces/orders-benchmark/events",
+                headers=same_origin,
+            )
+            self.assertTrue(ev_name)
+            sse_text = json.dumps(sse_data)
+            self.assertNotIn(secret_token, sse_text)
+            self.assertNotIn("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", sse_text)
+        finally:
+            ro_server.shutdown()
+            ro_server.server_close()
+
+        # Part B: Writable workbench 413 Payload Too Large & 415 Unsupported Media Type.
+        rw_server = create_workbench_server(
+            [str(bench_dir)],
+            config=WebServerConfig(
+                host="127.0.0.1",
+                port=0,
+                open_browser=False,
+                read_only=False,
+                max_body_bytes=1024,
+            ),
+        )
+        rw_port = rw_server.server_address[1]
+        rw_thread = threading.Thread(target=rw_server.serve_forever, daemon=True)
+        rw_thread.start()
+        try:
+            rw_base = f"http://127.0.0.1:{rw_port}"
+            rw_origin = {"Origin": rw_base}
+
+            # Cross-site Sec-Fetch-Site and cross-origin Referer on mutating POST rejected with 403.
+            code, _, _ = _http_request(
+                f"{rw_base}/api/workspaces/orders-benchmark/deduce",
+                method="POST",
+                headers={"Sec-Fetch-Site": "cross-site", "Content-Type": "application/json"},
+                data=b"{}",
+            )
+            self.assertEqual(code, 403)
+            code, _, _ = _http_request(
+                f"{rw_base}/api/workspaces/orders-benchmark/deduce",
+                method="POST",
+                headers={"Referer": "https://evil.attacker.invalid/pwn", "Content-Type": "application/json"},
+                data=b"{}",
+            )
+            self.assertEqual(code, 403)
+
+            code, _, _ = _http_request(
+                f"{rw_base}/api/workspaces/orders-benchmark/deduce",
+                method="POST",
+                headers={**rw_origin, "Content-Type": "text/plain"},
+                data=b"not-json",
+            )
+            self.assertEqual(code, 415)
+
+            code, _, _ = _http_request(
+                f"{rw_base}/api/workspaces/orders-benchmark/deduce",
+                method="POST",
+                headers={**rw_origin, "Content-Type": "application/json"},
+                data=b'{"pad": "' + (b"x" * 2048) + b'"}',
+            )
+            self.assertEqual(code, 413)
+        finally:
+            rw_server.shutdown()
+            rw_server.server_close()
 
 
 if __name__ == "__main__":
