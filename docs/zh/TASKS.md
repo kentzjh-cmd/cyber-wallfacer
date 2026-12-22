@@ -20,9 +20,9 @@
 
 | 阶段 | 优先级 | 主题 | 版本（暂定） | 看板章节 | 退出标准 |
 | --- | --- | --- | --- | --- | --- |
-| **N1** | P0 | 面向真实攻击链的语义纠偏 | `v0.9.0` | §2 当前阶段看板 | PRD §7.2 第 1–4 条；20/20 评测不变；离线夹具在 CI 绿色 |
+| **N1** | P0 | 面向真实攻击链的语义纠偏 | `v0.9.0` | §2 当前阶段看板 | PRD §7.2 第 1–4 条与第 8–12 条；20/20 评测不变；离线夹具（含非代码 Workspace）在 CI 绿色 |
 | **N2** | P1 | 分发与产品化 | `v0.10.0` | §3 N2 计划看板 | 未修改仓库或纯 IaC/K8s/Trivy 目录上的免 Docker 引导路径 |
-| **N3** | P1 | 证据与状态连续性 | `v0.10.x` | §4 N3 计划看板 | PRD §7.2 第 5–6 条；状态化闭合重放 |
+| **N3** | P1 | 证据与状态连续性 | `v0.10.x` | §4 N3 计划看板 | PRD §7.2 第 5–6 条；状态化闭合重放；动作实例截断成本与已声明的非 HTTP 闭合契约 |
 | **N4** | P2 | 层间对等与阶段深度 | `v0.11.0` | §5 N4 计划看板 | 真实产品按层指标；在线只读云/K8s 层 |
 
 ---
@@ -31,12 +31,12 @@
 
 | ID | 状态 | 优先级 | 任务 | PRD / ARCH 引用 | 依赖 | 目标文件 | 验收标准 | 交付记录 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **N1-1** | 🔜 Next | P0 | `RiskSignal` 契约、带按层限量/去重/排序的全层信号枚举、`unconsumed_signals` 暴露，以及分阶段切到 `deduce_all_signals()` 默认 | PRD §6.1、§3.1；ARCH §4.2–§4.3、§9.2 L7 | — | `src/wallfacer/models.py`、`src/wallfacer/deduction/signals.py`（新增）、`src/wallfacer/deduction/engine.py`、`src/wallfacer/service/pipeline.py`、`src/wallfacer/service/gaps.py`、`src/wallfacer/cli/app.py`、`src/wallfacer/cli/commands/run.py`、`src/wallfacer/cli/mcp_server.py` | 暴露/身份/基线/CVE/EDR/WAF/代码 sink 信号被枚举、去重、排序并按层限量；`gaps`/`coverage` 输出 `unconsumed_signals`；无代码层的 Workspace 能产出排序链；切换默认前先在 Gogs/评测验证限量；`deduce_all_sinks()` 仍可用；20/20 评测不变 | — |
-| **N1-2** | 📋 Planned | P0 | 三态门控认识论模型（`configured`/`effective`/`verified`）+ 环境 `scope` + 对齐/快照变化时的剪枝失效 | PRD §6.2、§6.8；ARCH §5.3、§5.7、§9.2 L2–L3 | N1-1 | `src/wallfacer/models.py`、`src/wallfacer/deduction/engine_gates.py`、`src/wallfacer/deduction/engine_p3.py`、`src/wallfacer/deduction/engine.py`、`src/wallfacer/deduction/policies.py`、`src/wallfacer/workspace/runs.py`、`src/wallfacer/cli/render.py`、`src/wallfacer/cli/sarif.py` | `ControlGate` 报告认识论状态与 `scope`；纯 `configured` 绝不剪枝、缓解或闭合；经适用性/绕过分析并记录 `scope` 的 `effective` 可剪枝或映射为旧 `MITIGATED`，但不闭合也不产出 `SANDBOX_CONFIRMED`（保持 20/20 评测绿色）；只有 `verified` 可闭合或经验确认；剪枝决策记录门控/证据/作用域并在对齐或输入快照变化时失效；测试覆盖全部转移 | — |
-| **N1-3** | 📋 Planned | P0 | 正交 `reachability` × `exploitability` 链状态；`no_route` 链不计入风险权重 | PRD §6.3；ARCH §5.4、§9.2 L4 | N1-2 | `src/wallfacer/models.py`、`src/wallfacer/deduction/engine.py`、`src/wallfacer/closure/planner.py`、`src/wallfacer/cli/render.py`、`src/wallfacer/cli/sarif.py`、`src/wallfacer/service/gaps.py` | `no_route` 链绝不报告为 `exploitable`，且不参与 Choke Point 排序；两个轴都出现在 JSON/SARIF/报告中；旧 `ChainStatus` 可清晰映射 | — |
-| **N1-4** | 📋 Planned | P1 | 正向、反向与爆炸半径遍历的带类型攻击转移允许表，附确定性路径权重 | PRD §6.7；ARCH §4.4、§9.2 L5 | N1-3 | `src/wallfacer/graph/__init__.py`、`src/wallfacer/deduction/engine_paths.py`、`src/wallfacer/deduction/engine_impact.py` | 遍历按关系类型使用显式允许表；不可穿越的上下文边不再膨胀爆炸半径；路径按确定性规则排序 | — |
-| **N1-5** | 📋 Planned | P0 | 真实产品精确率基线：纯 stdlib `SecurityGraph` 上免 Docker 可跑的离线五层快照与 Gogs/SearXNG 标注夹具（每次 PR CI 必跑） | PRD §6.9、§7.2 第 4 条；ARCH §10、§9.2 L9 | N1-3 | `benchmarks/real/`（新增）、Gogs 回归 harness、`.github/workflows/` | 离线快照夹具无需 Docker 在每次 PR 运行，并报告按层召回/精确率与噪声削减（反映 N1-2 门控与 N1-3 `no_route` 剔除）及可复现命令；实时 Docker/Neo4j 靶场 harness 保留为可选 | — |
-| **N1-6** | 📋 Planned | P0 | N1 契约的评测刷新、文档与镜像同步、CHANGELOG 记录 | PRD §7.2；ARCH §10 | N1-1..N1-5 | `benchmarks/eval/*`（新套件文件）、`docs/*`、`docs/zh/*`、`CHANGELOG.md` | 新的零 token 用例覆盖信号、限量、`unconsumed_signals`、三态门控、剪枝失效、正交状态与转移；既有 20/20 套件保持不变；`make docs-guard` 通过 | — |
+| **N1-1** | 🔜 Next | P0 | 带显式锚点角色（终局/高价值、暴露/缺陷、控制上下文修饰器）的 `RiskSignal` 契约、按到高价值目标可达性排序并带按层限量的全层信号枚举、`unconsumed_signals` 暴露、Crown Jewel 作为一等输入，以及分阶段切到 `deduce_all_signals()` 默认 | PRD §6.1、§6.11、§3.1；ARCH §4.2–§4.3、§9.2 L7、L11 | — | `src/wallfacer/models.py`、`src/wallfacer/deduction/signals.py`（新增）、`src/wallfacer/deduction/engine.py`、`src/wallfacer/deduction/engine_impact.py`、`src/wallfacer/workspace/discovery.py`、`src/wallfacer/closure/planner.py`、`src/wallfacer/service/pipeline.py`、`src/wallfacer/service/gaps.py`、`src/wallfacer/cli/app.py`、`src/wallfacer/cli/commands/run.py`、`src/wallfacer/cli/mcp_server.py` | 每个锚点都声明角色：终局/高价值锚点是逆向推演的默认主干，暴露/缺陷信号只有在连通到终局锚点或已建模影响时才起链，控制上下文修饰器绝不发起链；排序由到高价值目标的可达性与影响等级驱动，按层限量是其上的体积保护手段；暴露/身份/基线/CVE/EDR/WAF/代码 sink 信号被枚举、去重并按层限量；`gaps`/`coverage` 输出 `unconsumed_signals`；发现提出 crown jewel 候选供确认，影响评估对高价值目标分级而不是二值 `CROWN_JEWEL` 判断，从已声明目标出发的逆向推演加入默认路径；零 token 测试断言未识别的锚点类型不回退为 `code_sink`、暴露/控制类锚点保留在 Choke Point 可控节点集合中、控制缺口信号不单独成链；无代码层的 Workspace 能产出排序链；切换默认前先在 Gogs/评测验证限量；`deduce_all_sinks()` 仍可用；20/20 评测不变 | — |
+| **N1-2** | 📋 Planned | P0 | 三态门控认识论模型（`configured`/`effective`/`verified`）+ 环境 `scope` + 证据分级的认识论状态 + 带跨层时间漂移缺口的按层新鲜度 + 以按层时间戳为键的剪枝失效 | PRD §6.2、§6.8、§6.10；ARCH §3.4、§5.3、§5.7、§9.2 L2–L3、L13 | N1-1 | `src/wallfacer/models.py`、`src/wallfacer/deduction/engine_gates.py`、`src/wallfacer/deduction/engine_p3.py`、`src/wallfacer/deduction/engine.py`、`src/wallfacer/deduction/policies.py`、`src/wallfacer/workspace/runs.py`、`src/wallfacer/service/gaps.py`、`src/wallfacer/cli/render.py`、`src/wallfacer/cli/sarif.py` | `ControlGate` 报告认识论状态与 `scope`；纯 `configured` 绝不剪枝、缓解或闭合；经适用性/绕过分析并记录 `scope` 的 `effective` 可剪枝或映射为旧 `MITIGATED`，但不闭合也不产出 `SANDBOX_CONFIRMED`（保持 20/20 评测绿色）；只有 `verified` 可闭合或经验确认；认识论状态是证据分级的，因此 `effective` 判定必须携带支撑它的适用性/绕过分析证据（裸的 `epistemic_state` 字段是缺陷，因为 `enforce_verdict_evidence` 只检查判定是否带有证据）；每层记录采集时间戳与采集模式，跨度超过阈值时报告跨层时间漂移缺口，时间偏斜路径上的 `effective` 声称与剪枝决策随之降级或失效；剪枝失效以按层时间戳为键，而不只依赖 run 级指纹；测试覆盖全部转移 | — |
+| **N1-3** | 📋 Planned | P0 | 正交 `reachability` × `exploitability` 链状态；没有反向路径则不生成单节点链；`no_route` 链不计入风险权重 | PRD §6.3；ARCH §5.4、§9.2 L4、L11 | N1-2 | `src/wallfacer/models.py`、`src/wallfacer/deduction/engine.py`、`src/wallfacer/closure/planner.py`、`src/wallfacer/cli/render.py`、`src/wallfacer/cli/sarif.py`、`src/wallfacer/service/gaps.py` | `no_route` 链绝不报告为 `exploitable`，且不参与 Choke Point 排序；没有反向路径的锚点产出 `reachability = no_route` 加覆盖缺口，而不是伪造的单节点 `[anchor]` 链；两个轴都出现在 JSON/SARIF/报告中；旧 `ChainStatus` 可清晰映射 | — |
+| **N1-4** | 📋 Planned | P1 | 正向、反向与爆炸半径遍历的带类型攻击转移允许表（附确定性路径权重），以及只来自带类型转移路径的 Choke Point 候选集合 | PRD §6.7、§6.11；ARCH §4.4、§9.2 L5、L12 | N1-3 | `src/wallfacer/graph/__init__.py`、`src/wallfacer/deduction/engine_paths.py`、`src/wallfacer/deduction/engine_impact.py`、`src/wallfacer/closure/planner.py` | 遍历按关系类型使用显式允许表；不可穿越的上下文边不再膨胀爆炸半径；路径按确定性规则排序；Choke Point 可控节点候选集合只来自带类型的攻击转移路径，因此爆炸半径过近似不再抬高 `cut_ratio` / `cumulative_cut_ratio` | — |
+| **N1-5** | 📋 Planned | P0 | 真实产品精确率基线：纯 stdlib `SecurityGraph` 上免 Docker 可跑的离线五层快照、Gogs/SearXNG 标注夹具与非代码 Workspace 夹具（每次 PR CI 必跑） | PRD §6.9、§7.2 第 4 条与第 10 条；ARCH §10、§9.2 L9 | N1-3 | `benchmarks/real/`（新增）、Gogs 回归 harness、`.github/workflows/` | 离线快照夹具无需 Docker 在每次 PR 运行，并报告按层召回/精确率与噪声削减（反映 N1-2 门控与 N1-3 `no_route` 剔除）及可复现命令；夹具集包含一个非代码 Workspace（Terraform/K8s/IAM 快照），使 PRD §7.2 第 1 条能在代码仓库之外被验证；实时 Docker/Neo4j 靶场 harness 保留为可选 | — |
+| **N1-6** | 📋 Planned | P0 | N1 契约的评测刷新、文档与镜像同步、CHANGELOG 记录 | PRD §7.2；ARCH §10 | N1-1..N1-5 | `benchmarks/eval/*`（新套件文件）、`docs/*`、`docs/zh/*`、`CHANGELOG.md` | 新的零 token 用例覆盖信号、限量、`unconsumed_signals`、锚点角色正确性、三态门控、证据分级、按层新鲜度、剪枝失效、正交状态、转移与 Choke Point 候选集合健全性；既有 20/20 套件保持不变；`make docs-guard` 通过 | — |
 
 ---
 
@@ -44,9 +44,9 @@
 
 | ID | 状态 | 优先级 | 任务 | PRD / ARCH 引用 | 依赖 | 目标文件 | 验收标准 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **N2-1** | 📋 Planned | P1 | 从未修改仓库**或纯 IaC/K8s/Trivy 快照目录**到排序风险报告的免 Docker 上手路径 | PRD §4、§6.1；ARCH §8 | N1-6 | `src/wallfacer/cli/`、`src/wallfacer/service/onboarding.py`、文档 | 一条引导命令路径在无 Docker 的全新机器上同时支持代码仓库与纯 IaC/K8s/Trivy 目录，产出带显式覆盖缺口的排序报告 |
+| **N2-1** | 📋 Planned | P1 | 从未修改仓库**或纯 IaC/K8s/Trivy 快照目录**到排序风险报告的免 Docker 上手路径，并把非 HTTP 修复标注为不可闭合 | PRD §4、§6.1、§6.11；ARCH §8、§6.6、§9.2 L12 | N1-6 | `src/wallfacer/cli/`、`src/wallfacer/service/onboarding.py`、`src/wallfacer/closure/planner.py`、文档 | 一条引导命令路径在无 Docker 的全新机器上同时支持代码仓库与纯 IaC/K8s/Trivy 目录，产出带显式覆盖缺口的排序报告；非 HTTP 修复（`sg_tighten` / `iam_least_privilege` / `baseline_harden` / `edr_policy_harden`）被标注为在当前仅 HTTP 的验证契约下不可闭合，而不是作为可闭合选项呈现 |
 | **N2-2** | 📋 Planned | P1 | PR 门禁与 GitHub Action：diff 感知门禁、基线抑制、SARIF 上传 | PRD §5；ARCH §8 | N2-1 | `.github/workflows/`、`src/wallfacer/cli/sarif.py`、新增 diff 门禁模块 | 只有新引入的可达风险才让门禁失败；SARIF 正常上传；既有发现可建立基线 |
-| **N2-3** | 📋 Planned | P1 | 决策优先报告：噪声削减、已确认链、锚定率、闭合证明 | PRD §5、§7；ARCH §8 | N1-6 | `src/wallfacer/cli/render.py`、`src/wallfacer/web/` | 报告首屏在原始发现之前展示四个决策指标 |
+| **N2-3** | 📋 Planned | P1 | 决策优先报告：噪声削减、已确认链、锚定率、闭合证明与 Top Choke Points | PRD §5、§6.11、§7；ARCH §8、§6.6、§9.2 L12 | N1-6 | `src/wallfacer/cli/render.py`、`src/wallfacer/web/` | 报告首屏在原始发现之前展示五个决策视图，其中包含 Top Choke Points 及其各自切断的高危路径占比；Choke Point 已由默认流水线计算并渲染在链之上，因此这是用 golden 测试固化 CLI 与 Web 契约，而不是新的渲染工作 |
 | **N2-4** | 📋 Planned | P1 | 层优先 Web 上下文矩阵 | PRD §3、§5；ARCH §8 | N1-6 | `src/wallfacer/web/` | 工作台在一屏内展示按层覆盖度、信号来源、控制姿态与缺口 |
 | **N2-5** | 📋 Planned | P1 | 层信号、`unconsumed_signals` 与上下文查询的 MCP 工具 | PRD §5；ARCH §7.2 | N1-1 | `src/wallfacer/cli/mcp_server.py` | 外部 coding agent 可通过 stdio JSON-RPC 查询层信号、`unconsumed_signals`、覆盖度与缺口 |
 | **N2-6** | 📋 Planned | P1 | 打包、快速开始与文档镜像更新 | PRD §5；ARCH §8 | N2-1..N2-5 | `pyproject.toml`、`README.md`、`docs/*`、`docs/zh/*` | 干净 wheel 安装后按快速开始即可使用，无需额外依赖；镜像保持一致 |
@@ -62,6 +62,7 @@
 | **N3-3** | 📋 Planned | P1 | 将 M15 状态化 receipt 作为后置条件证据挂接到链步骤 | PRD §6.4、§6.8；ARCH §6.3、§6.5、§9.2 L1 | N3-2 | `src/wallfacer/agentcore/session_tools.py`、`src/wallfacer/sandbox/http_session.py`、`src/wallfacer/workspace/runs.py` | receipt 绑定到步骤 ID；run 产物保持向后兼容；报告中出现步骤级证据 |
 | **N3-4** | 📋 Planned | P1 | M16-B 锚定策略：分层锚定与运行时观测的阈值与门控规则 | PRD §6.6；ARCH §6.2、§9.2 L8 | N3-1 | `src/wallfacer/agentcore/`、`src/wallfacer/service/gaps.py` | 锚定率与未锚定观测缺口使用分层规则；阈值可配置并有测试 |
 | **N3-5** | 📋 Planned | P1 | 状态化多步闭合评测（例如泄露 → 凭证 → 特权操作） | PRD §7.2 第 5 条；ARCH §6.5–§6.6、§9.2 L1/L10 | N3-2、N3-3 | `benchmarks/eval/`（新增状态化套件）、`src/wallfacer/closure/planner.py` | 多步链表示为一条链，经 receipt 验证，并在保持良性对照下闭合 |
+| **N3-6** | 📋 Planned | P1 | 动作实例截断成本、Kubernetes 动作类型、非 HTTP 闭合契约，以及 `ChainStep` 之后的跨层 AND/OR 截断建模 | PRD §6.11；ARCH §6.6、§9.2 L12 | N3-2、N1-4（非 HTTP 闭合契约可在 N1-6 后开始） | `src/wallfacer/closure/planner.py`、`src/wallfacer/closure/brief.py`、`src/wallfacer/models.py`、新增非 HTTP 闭合验证器 | `_CHOKE_POINT_SPEC` 节点类型常量被动作实例成本（规则条数、受影响工作负载、爆炸面）替换，使"边缘加 N 条规则"与"在共享控制处一刀截断"可比；Kubernetes `NetworkPolicy` 与 RBAC 绑定拥有自己的修复动作类型；非 HTTP 修复拥有已声明的闭合契约（声明式策略 diff 或离线策略模拟，附业务连通性良性对照）；跨层最小割 / 集合覆盖建模遵守 `ChainStep` 前置条件，使 `requires_all` 条件不再过近似单点杠杆 |
 
 ---
 
@@ -112,6 +113,10 @@
 | v0.9 评审修正 | 纯 `configured` 姿态绝不能剪枝、缓解或闭合；经适用性/绕过分析并记录 `scope` 的 `effective` 可剪枝或映射为旧 `MITIGATED`，但不闭合也不产出 `SANDBOX_CONFIRMED`；只有 `verified` 可闭合或经验确认 | 消除对乐观静态姿态的顾虑与保持 `wallfacer-core-eval-v1` 20/20 不变之间的冲突 |
 | v0.9 评审修正 | 将“分发与产品化”提前为 N2（位于 N3 证据与状态连续性之前），并将原 `N1-5`（阶段词汇）并入 `N4-2` | 让免 Docker 路径（含代码仓库与 IaC/K8s/Trivy 目录）在 N1 后立即到达用户手中，并避免在 `ChainStep` 落地前改动 `KillChainStage` |
 | v0.9 评审修正 | `no_route` 链不计入 Choke Point 风险权重；N1-5（离线真实产品夹具）在 N1-3 后以无 Docker 方式在 CI 中必跑 | 保持可达性与可利用性正交，并让真实产品精度回归成为每次 PR 的必跑门禁 |
+| v0.9 评审修正 | 锚点声明角色（终局/高价值、暴露/缺陷、控制上下文修饰器）；排序由到高价值目标的可达性与影响等级驱动，按层限量作为体积保护手段；Crown Jewel 成为一等输入 | 产品的差异化是"基于重要攻击链逆向推导"，因此跨层信号平铺不得取代高价值逆向主干 |
+| v0.9 评审修正 | 锚点角色正确性由零 token 测试断言（不回退 `code_sink`、无路径不生成单节点链、锚点绝不被排除在可控集合之外、控制缺口不成链）；N1-5 增加非代码夹具 | 这些是当前代码缺陷，而不是评审措辞；否则第 1 条验收标准无法在代码仓库之外验证 |
+| v0.9 评审修正 | Choke Point 健全性被拆分：候选集合与动作实例成本在 N1-4/N3-6，跨层 AND/OR 最小割排在 `ChainStep`（N3-2）之后；非 HTTP 修复自 N2-1 起标注为不可闭合 | 截断杠杆依赖步骤前置条件，且纯 IaC/K8s Workspace 不应被提供仅 HTTP 验证永远无法达成的闭合 |
+| v0.9 评审修正 | 按层采集时间戳、跨层时间漂移缺口与以按层时间戳为键的失效成为 N1-2 前置条件；认识论状态是证据分级的 | 剪枝失效必须定位到变化的层，而 `enforce_verdict_evidence` 并不检查证据是否达到所声称的认识论层级 |
 
 ---
 

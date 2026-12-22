@@ -11,7 +11,7 @@
 | Document | Owns | Does not own |
 | --- | --- | --- |
 | [PRD](PRD.md) | Product positioning, normative semantics (§6), acceptance criteria | Sprint sequencing, file-level plans |
-| [Architecture](ARCHITECTURE.md) | System design, data model, known limitations L1–L10 | Release scheduling |
+| [Architecture](ARCHITECTURE.md) | System design, data model, known limitations L1–L13 | Release scheduling |
 | [ITERATION_PLAN.md](ITERATION_PLAN.md) | Stage sequencing, trade-offs, risks, freeze list | Live task status |
 | [TASKS.md](TASKS.md) | Live task board, dependencies, target files, acceptance | Strategic rationale |
 | [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md) | Historical M1–M16-A boards and pre-v0.9 planning | Current work |
@@ -34,7 +34,7 @@ Cyber Wallfacer has a strong **reasoning kernel** and an incomplete **product sh
 
 ### 1.1 Known Limitations Carried into This Plan
 
-The authoritative limitation register is [ARCHITECTURE.md](ARCHITECTURE.md) §9.2. Identifiers `L1–L10` match that table 1-to-1:
+The authoritative limitation register is [ARCHITECTURE.md](ARCHITECTURE.md) §9.2. Identifiers `L1–L13` match that table 1-to-1:
 
 | ID | Limitation (`ARCHITECTURE.md` §9.2) | Addressed by |
 | --- | --- | --- |
@@ -48,6 +48,9 @@ The authoritative limitation register is [ARCHITECTURE.md](ARCHITECTURE.md) §9.
 | L8 | Evidence anchoring is code-only | N3-1, N3-4 |
 | L9 | Collector/alignment fidelity bounds chain validity | N1-5 |
 | L10 | Empirical confirmation is hard to automate | N3-5, N4-4 |
+| L11 | Anchor role is inferred from node type with a `code_sink` fallback | N1-1, N1-3 |
+| L12 | Choke-Point ranking is unsound in candidate set and cost model | N1-4, N2-1, N2-3, N3-6 |
+| L13 | No per-layer context freshness | N1-2 |
 
 *(Note: productization items — no-Docker onboarding, PR gate, decision-first report, layer-first Web matrix, and MCP layer queries — are driven by the product-shell gap tracked directly in N2-1..N2-6 rather than a separate `L#` row.)*
 
@@ -68,9 +71,9 @@ The authoritative limitation register is [ARCHITECTURE.md](ARCHITECTURE.md) §9.
 
 | Stage | Priority | Theme | Release (tentative) | Primary outcome | Exit gate |
 | --- | --- | --- | --- | --- | --- |
-| **N1** | P0 | Semantic correction for real attack chains | `v0.9.0` | Layer-first signals with caps and `unconsumed_signals`, three-state gates with scope and pruning invalidation, orthogonal reachability/exploitability, typed transitions, offline real-product fidelity baseline | PRD §7.2 items 1–4 plus zero regression on 20/20 eval |
+| **N1** | P0 | Semantic correction for real attack chains | `v0.9.0` | Anchor roles with high-value reverse trunk, layer-first signals with caps and `unconsumed_signals`, evidence-graded three-state gates with scope, per-layer freshness and pruning invalidation, orthogonal reachability/exploitability, typed transitions with a sound Choke-Point candidate set, offline real-product fidelity baseline including a non-code fixture | PRD §7.2 items 1–4 and 8–12 plus zero regression on 20/20 eval |
 | **N2** | P1 | Distribution and productization | `v0.10.0` | No-Docker onboarding for unmodified repos and non-code IaC/K8s/Trivy directories, PR gate and Action, decision-first report, layer-first Web matrix, MCP layer tools | A new user reaches a ranked risk decision on an unmodified repo or IaC/K8s directory without Docker, in one guided path |
-| **N3** | P1 | Evidence and state continuity | `v0.10.x` | Layered anchors, chain-step capability model, M15 receipts attached to steps, anchoring policy thresholds | PRD §7.2 items 5–6 plus stateful closed-loop replay |
+| **N3** | P1 | Evidence and state continuity | `v0.10.x` | Layered anchors, chain-step capability model, M15 receipts attached to steps, anchoring policy thresholds, action-instance cut cost and non-HTTP closure contract | PRD §7.2 items 5–6 plus stateful closed-loop replay |
 | **N4** | P2 | Layer parity and stage depth | `v0.11.0` | Online read-only cloud/K8s connectors, ATT&CK-aligned stages, composed multi-vulnerability chaining, per-layer precision metrics | Per-layer recall/precision measured on real products; cloud/K8s layers reachable without offline dumps |
 
 ---
@@ -81,18 +84,21 @@ The authoritative limitation register is [ARCHITECTURE.md](ARCHITECTURE.md) §9.
 
 N1 fixes the semantic model so the platform reasons the way the PRD promises. It is the highest-leverage stage because N2–N4 build on its contracts. Stage vocabulary renaming is intentionally deferred out of N1 and consolidated into N4-2 (after `ChainStep` lands in N3-2).
 
-- **Layer-first anchors (N1-1).** Introduce the `RiskSignal` contract (ARCH §4.2), enumerate signals across all five layers with explicit deduplication, ranking, and per-layer caps, expose `unconsumed_signals` in `gaps`/`coverage`, and switch to `deduce_all_signals()` as default only after validating caps on real-product fixtures (keeping `deduce_all_sinks()` compatible).
+- **Layer-first anchors (N1-1).** Introduce the `RiskSignal` contract (ARCH §4.2) and explicit **anchor roles** (PRD §6.1): terminal/high-value anchors are the default reverse-deduction trunk, exposure/defect signals start a chain only when they connect to a terminal anchor, and control-context modifiers never originate a chain. Ranking is driven by reachability to a high-value target and impact level; per-layer caps stay a volume safeguard on top of it. Enumerate signals across all five layers with deduplication and caps, expose `unconsumed_signals` in `gaps`/`coverage`, and switch to `deduce_all_signals()` as default only after validating caps on real-product fixtures (keeping `deduce_all_sinks()` compatible). Crown Jewels become a first-class input: discovery proposes candidates, impact assessment grades high-value targets, and reverse deduction from declared targets joins the default path.
+- **Anchor-role correctness (N1-1, asserted not assumed).** Four defects must be closed with zero-token tests: (a) an unrecognized anchor type must not fall back to `code_sink`; (b) an anchor with no backward path must not be instantiated as a single-node chain; (c) exposure and control anchors must never be excluded from the Choke-Point controllable-node set; (d) a control-gap signal must not form a chain alone (ARCH §4.3, L11).
 - **Epistemic gate states, scope, and invalidation (N1-2).** Add `configured` / `effective` / `verified` and environment `scope` to control gates:
   - `configured` (posture only, without applicability/bypass/scope verification) MUST NEVER alone prune, report `MITIGATED`, or close.
   - `effective` (applicability + static/rule bypass analysis with recorded `scope`) may prune a low-impact branch or map to legacy `ChainStatus.MITIGATED` for backward compatibility (preserving `wallfacer-core-eval-v1` 20/20 unchanged), while never claiming `verified`, `CLOSED`, or `SANDBOX_CONFIRMED`.
   - `verified` (`compose`/`lab` empirical evidence) is the only state that may drive `CLOSED` (with benign-control preservation) or empirically confirmed mitigation.
   - Every pruning decision records gate, evidence, and `scope`, and is invalidated when alignment or input snapshots change (tied to run/resume fingerprints).
-- **Orthogonal chain state (N1-3).** Split `reachability` (`unknown`/`no_route`/`reachable`) from `exploitability` (`candidate`/`partial`/`confirmed`/`closed`); exclude `no_route` chains from Choke-Point risk weighting.
-- **Typed transitions (N1-4).** Replace denylist path filtering with an explicit attack-transition allowlist for forward paths, backward paths, and blast radius, with deterministic weights (`ARCH §4.4, §9.2 L5`).
-- **Offline real-product precision baseline (N1-5).** Freeze offline five-layer snapshots and annotated fixtures for Gogs (and/or SearXNG) runnable on pure stdlib `SecurityGraph` with zero Docker so CI executes it on every PR (keeping the live Docker/Neo4j lab harness optional). Depends on `N1-3` so noise-reduction metrics reflect both three-state gates and `no_route` exclusion.
+  - The epistemic state is evidence-graded, not field-asserted: an `effective` verdict must carry the applicability/bypass-analysis evidence that justifies it, because `enforce_verdict_evidence` only checks that a verdict has evidence.
+  - Per-layer collection timestamps are recorded so that invalidation can target the layer that changed, and a cross-layer time-drift gap is reported when layer timestamps spread beyond a threshold; `effective` claims on time-skewed paths degrade or invalidate (ARCH §3.4, L13).
+- **Orthogonal chain state (N1-3).** Split `reachability` (`unknown`/`no_route`/`reachable`) from `exploitability` (`candidate`/`partial`/`confirmed`/`closed`); exclude `no_route` chains from Choke-Point risk weighting, and stop instantiating a single-node `[anchor]` chain when no backward path exists — the absence of a route is a coverage gap, not a chain.
+- **Typed transitions (N1-4).** Replace denylist path filtering with an explicit attack-transition allowlist for forward paths, backward paths, and blast radius, with deterministic weights (`ARCH §4.4, §9.2 L5`). The Choke-Point controllable-node candidate set is derived from typed transition paths only, so blast-radius over-approximation no longer inflates `cut_ratio` / `cumulative_cut_ratio` (L12).
+- **Offline real-product precision baseline (N1-5).** Freeze offline five-layer snapshots and annotated fixtures for Gogs (and/or SearXNG) runnable on pure stdlib `SecurityGraph` with zero Docker so CI executes it on every PR (keeping the live Docker/Neo4j lab harness optional). Depends on `N1-3` so noise-reduction metrics reflect both three-state gates and `no_route` exclusion. The fixture set must also include a **non-code** workspace (Terraform/K8s/IAM snapshots), because PRD §7.2 criterion 1 — "a workspace with no code layer yields ranked chains" — is otherwise unverifiable: Gogs and SearXNG are both code repositories.
 - **Eval and documentation refresh (N1-6).** Add zero-token cases for the new contracts, keep the existing 20/20 suite untouched, and keep English/Chinese mirrors in sync.
 
-**Exit criteria:** PRD §7.2 criteria 1–4 are demonstrated by tests; `wallfacer-core-eval-v1` remains 20/20; offline real-product fixture runs in CI without Docker; `make check` and `make docs-guard` pass; no frozen boundary is reopened.
+**Exit criteria:** PRD §7.2 criteria 1–4 and 8–12 are demonstrated by tests; `wallfacer-core-eval-v1` remains 20/20; offline real-product fixtures (including a non-code workspace) run in CI without Docker; `make check` and `make docs-guard` pass; no frozen boundary is reopened.
 
 **Out of scope:** online cloud APIs, stage vocabulary renaming / ATT&CK STIX ingestion (deferred to N4-2), new lab templates, Neo4j query expansion, and empirical tiers beyond `compose`/`lab`.
 
@@ -100,9 +106,9 @@ N1 fixes the semantic model so the platform reasons the way the PRD promises. It
 
 Promoted ahead of Evidence & State Continuity so a blue-team engineer or coding agent gets a working, no-Docker risk decision immediately after N1, feeding real-world usage back into the N3 state model.
 
-- **No-Docker onboarding (N2-1):** one guided command path from an unmodified repository **or a non-code IaC/K8s/Trivy snapshot directory** to a ranked risk report using static and offline snapshot layers, with explicit coverage gaps.
+- **No-Docker onboarding (N2-1):** one guided command path from an unmodified repository **or a non-code IaC/K8s/Trivy snapshot directory** to a ranked risk report using static and offline snapshot layers, with explicit coverage gaps. On a non-code workspace the planner already emits `sg_tighten` / `iam_least_privilege` / `baseline_harden` / `edr_policy_harden`, while benign-control verification is HTTP-only in every sandbox tier — so those remediations must be labelled **not closable under the current verification contract** rather than presented as closable options (ARCH §6.6, L12).
 - **PR gate and GitHub Action (N2-2):** diff-aware gating with SARIF upload, baseline suppression, and deterministic verdicts.
-- **Decision-first report (N2-3):** first screen shows noise reduction, confirmed chains, anchoring rate, and closure proofs.
+- **Decision-first report (N2-3):** first screen shows noise reduction, confirmed chains, anchoring rate, closure proofs, and **Top Choke Points** ahead of the raw chain list. Choke Points are already computed by the default pipeline and rendered above the chains, so this task is contract hardening — pinning the five decision views into the report and Web contracts with golden tests — rather than new rendering work.
 - **Layer-first Web context matrix (N2-4):** per-layer coverage, signal sources, control posture, and gaps in the local workbench.
 - **MCP layer tools (N2-5):** expose layer signals, `unconsumed_signals`, and context queries to external coding agents.
 - **Packaging and docs (N2-6):** distribution artifacts, quickstart, and mirror updates.
@@ -118,8 +124,9 @@ Informed by real-repository feedback from N2, N3 turns evidence from a code-only
 - **Receipt attachment (N3-3):** M15 stateful receipts attach to specific steps as postcondition evidence.
 - **Anchoring policy (N3-4):** M16-B thresholds and gating policy for layered anchoring rates and runtime observations.
 - **Stateful multi-step eval (N3-5):** evaluate a multi-step chain (for example leak → credential → privileged action) end to end, including closure replay.
+- **Action-instance cut cost and non-HTTP closure contract (N3-6):** replace the node-type cost table with action-instance cost (rule count, affected workloads, blast surface) so "N rules at the edge" and "one cut at a shared control" are comparable; add Kubernetes `NetworkPolicy` / RBAC action types; and define a non-HTTP closure contract (declarative policy diff or offline policy simulation with a business-connectivity benign control). Cross-layer minimum-cut / set-cover modelling over AND/OR path semantics is scheduled here because `ChainStep` preconditions/postconditions (N3-2) are what state which conditions a cut must satisfy together — the current set cover treats a node appearing on a path as cutting that path, which over-approximates single-point leverage wherever `requires_all` preconditions make a cut conditional (ARCH §6.6, L12).
 
-**Exit criteria:** PRD §7.2 criteria 5–6 demonstrated; a multi-step chain is represented as one chain, verified with receipts, and closed with benign-control preservation.
+**Exit criteria:** PRD §7.2 criteria 5–6 demonstrated; a multi-step chain is represented as one chain, verified with receipts, and closed with benign-control preservation; cut leverage is computed on action-instance cost and a non-HTTP remediation has a declared closure contract.
 
 ### 4.4 N4 — Layer Parity and Stage Depth (P2)
 
@@ -140,11 +147,12 @@ The critical path runs N1 → N2 → N3 → N4 (with N2 and N3 able to overlap o
 
 | Dependency | Consumes | Unblocks | Note |
 | --- | --- | --- | --- |
-| N1-1 → N1-2 → N1-3 → N1-4 | Sequential within N1 | N1-5, N3-2, N3-5, N4-3 | Signal contract first, then gates, status, transitions |
+| N1-1 → N1-2 → N1-3 → N1-4 | Sequential within N1 | N1-5, N3-2, N3-5, N3-6, N4-3 | Signal contract and anchor roles first, then gates, status, transitions |
 | N1-5 | After N1-3 | N1-6, N4-4 | Noise-reduction metrics need N1-2 gates and N1-3 `no_route` exclusion; offline snapshot runs in CI without Docker |
 | N1-6 | After N1-1..N1-5 | Stage gate | Eval and documentation freeze point |
 | N2-1..N2-6 | N1 user-visible semantics (N2-5 after N1-1) | Real-repo feedback into N3 | Productization promoted ahead of N3 |
-| N3-2 + N3-3 | N1-4 (and N1-2/N1-3) | N3-5, N4-2, N4-3 | Capability model and receipt attachment |
+| N3-2 + N3-3 | N1-4 (and N1-2/N1-3) | N3-5, N3-6, N4-2, N4-3 | Capability model and receipt attachment |
+| N3-6 | N3-2, N1-4 | Non-HTTP closure, accurate cut leverage | Action-instance cost and AND/OR cut modelling need step preconditions; the non-HTTP closure contract is independent and can start after N1-6 |
 
 ---
 

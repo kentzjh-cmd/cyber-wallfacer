@@ -126,12 +126,24 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 ### 6.1 锚点：层无关的风险信号
 
 - **[目标，P0]** 任意层都可以提出风险锚点（信号）：公网 `NETWORK_ENTRY` / `INGRESS_ROUTE`、过度授权或信任通配的 `IAM_ROLE`、`BASELINE_CONTROL` 缺口或特权运行时、组件 CVE、`EDR_POLICY` `detect_only`/离线/规则缺口、`WAF_POLICY` `detection_only`/规则缺口、缺失鉴权中间件，以及 `CODE_SINK`。
-- **[目标，P0]** 默认推演路径枚举所有层的信号，并执行显式去重、排序与按层限量（在真实产品夹具验证限量后切换默认），同时在 coverage/gaps 输出中暴露 `unconsumed_signals`。没有代码层的项目也必须能从其云、基线、EDR 与 WAF 上下文产出有意义的链。
-- **[已实现——`v0.8.1`]** 推演支持显式 `--target`（代码 sink、工作负载、身份、Crown Jewel）、`--assume-breach`、`--include-crown-jewels`、`--include-cves`；默认仍然只有 `deduce_all_sinks`。
+- **[目标，P0]** 每个锚点都必须声明**锚点角色**，并由角色决定它如何起链：
+  - **终局 / 高价值锚点**——Crown Jewel、特权 `IAM_ROLE`/RBAC 主体、核心工作负载与数据存储。它们是逆向推演默认的一等主干：引擎从已声明目标出发，反向推理到能够到达它的入口。
+  - **暴露 / 缺陷信号**——代码 sink、可达 CVE、暴露入口、缺失鉴权。只有当它们连通到终局锚点或已建模的影响时，才允许起链。
+  - **控制上下文修饰器**——`WAF_POLICY` `detection_only`、`EDR_POLICY` `detect_only`/离线、基线缺口。它们**不是**链的起点，只修饰一条已经到达终局锚点的路径的风险。背后没有可达受保护工作负载的控制缺口是覆盖缺口，不是链。
+- **[目标，P0]** 排序由**到高价值目标的可达性与影响等级**驱动，而不是仅由按层配额决定。按层限量仍作为该排序之上的体积保护手段存在，绝不是主排序依据，`unconsumed_signals` 继续在 coverage/gaps 输出中可见。
+- **[目标，P0]** 默认推演路径枚举所有层的信号，并执行显式去重、排序与按层限量（在真实产品夹具验证限量后切换默认）。没有代码层的项目也必须能从其云、基线、EDR 与 WAF 上下文产出有意义的链。
+- **[目标，P0]** 锚点角色正确性是被断言的，而不是被假设的：
+  1. 节点类型不属于已识别锚点角色的锚点，绝不能静默回退为 `code_sink`；
+  2. 没有反向路径的锚点绝不能被实例化为单节点链——它应报告为 `reachability = no_route`（§6.3）；
+  3. 暴露类或控制类锚点绝不能被排除在喂给 Choke Point 排序的可控节点集合之外（§6.11）；
+  4. 控制缺口信号绝不能单独成链。
+- **[目标，P0]** Crown Jewel 是一等输入，而不是一个 opt-in 开关：workspace 发现负责提出 crown jewel 候选供人工确认，影响评估对高价值目标做分级而不是二值判断"是否包含 `CROWN_JEWEL`"，并且从已声明高价值目标出发的逆向推演参与默认路径。
+- **[已实现——`v0.8.1`]** 推演支持显式 `--target`（代码 sink、工作负载、身份、Crown Jewel）、`--assume-breach`、`--include-crown-jewels`、`--include-cves`；默认仍然只有 `deduce_all_sinks`，`discover` 输出空的 `crown_jewel_ids`，且影响评估对 `CROWN_JEWEL` 是二值的。
 
 ### 6.2 门控判定：configured / effective / verified
 
 - **[目标，P0]** 控制门控报告认识论状态：`configured`（姿态仅声明了控制，未经适用性/绕过/作用域验证）、`effective`（确定性适用性与静态/规则绕过分析并记录 `scope` 后表明其仍约束该路径原语），或 `verified`（`compose`/`lab` 沙箱/运行时经验证据）。纯 `configured` 绝不能单独剪枝链、报告 `MITIGATED` 或 `CLOSED`。`effective` 门控可剪枝低影响分支或为向后兼容映射为旧 `ChainStatus.MITIGATED`，但保持 `epistemic_state = "effective"`（绝不宣称 `"verified"`、`CLOSED` 或 `SANDBOX_CONFIRMED`）。只有 `verified` 可以驱动 `CLOSED`（同时保持良性对照通过）或经验确认的缓解。
+- **[目标，P0]** 认识论状态是**证据分级的，而不是字段断言的**：一个 `effective` 判定必须携带支撑它的适用性/绕过分析证据条目。只设置 `epistemic_state = "effective"` 而没有绕过分析证据的门控是缺陷，因为 `enforce_verdict_evidence` 只检查判定是否带有证据，而不检查该证据是否达到所声称的认识论层级。
 - **[目标，P0]** 每个 verdict 都携带其环境作用域（作用域内可达性边界）；"从观测点不可达"绝不能报成"控制拦住了攻击者"。
 - **[已实现——`v0.8.1`]** `ControlGate` 携带 `verdict`（`blocked`/`bypassed`/`partial`/`unknown`）、`applicability`（`applicable`/`blind`）、`detection_coverage`、`requires_all` 前置条件、`verification_level` 与证据。沙箱分层禁止非 `compose`/`live` 层级产出 `SANDBOX_CONFIRMED`。
 
@@ -141,7 +153,8 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 ### 6.3 链状态：可达性与可利用性正交
 
 - **[目标，P0]** 链分别报告 `reachability`（`unknown` / `no_route` / `reachable`）与 `exploitability`（`candidate` / `partial` / `confirmed` / `closed`）。没有已知入口路径的发现是覆盖缺口或候选，不是 `exploitable` 链，也不参与 Choke Point 风险权重。
-- **[已实现——`v0.8.1`]** 单一 `ChainStatus`（`exploitable` / `mitigated` / `needs_sandbox_check` / `closed`）；无入口发现只在报告中加注。
+- **[目标，P0]** 没有反向路径的锚点绝不被实例化为单节点链。路径缺失应报告为 `reachability = no_route` 加覆盖缺口；伪造 `path = [anchor]` 的链是缺陷，因为它制造了图中并不存在的攻击路径。
+- **[已实现——`v0.8.1`]** 单一 `ChainStatus`（`exploitable` / `mitigated` / `needs_sandbox_check` / `closed`）；无入口发现只在报告中加注，并且在没有反向路径时引擎仍会实例化单节点 `[anchor]` 链。
 
 ### 6.4 链步骤：状态与能力传递
 
@@ -163,13 +176,14 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 - **[目标，P1]** 路径搜索按关系类型使用显式的攻击转移允许表（不再对混合上下文/控制边做通用 DFS），并对路径加权排序。
 - **[已实现——`v0.8.1`]** 正向遍历过滤非横向关系；反向遍历与爆炸半径范围更宽（已知限制记录于 [ARCHITECTURE.md](ARCHITECTURE.md) §9）。
 - **[目标，P1]** 爆炸半径按攻击转移语义计算：只有攻击者实际可穿越的边才计入可达影响，并按转移权重对路径排序。
+- **[目标，P1]** 喂给 Choke Point 排序（§6.11）的可控节点候选集合只来自带类型的攻击转移路径。只出现在过近似爆炸半径中的节点，绝不能被计为切断了一条链。
 - **[已实现——`v0.8.1`]** `find_blast_radius` 遍历所有边类型，因此属于过近似（记录于 [ARCHITECTURE.md](ARCHITECTURE.md) §9）。
 
 ### 6.8 剪枝健全性与经验结论强度
 
 - **[目标，P0]** 纯 `configured` 姿态绝不能剪枝链、报告 `MITIGATED` 或闭合。剪枝或旧 `MITIGATED` 映射至少需要经适用性/绕过分析且记录环境 `scope` 的 `effective` 门控判定（绝不报告为 `verified` 或 `SANDBOX_CONFIRMED`）；`CLOSED` 与经验确认的缓解需要 `verified` 证据（`compose`/`lab` 层级）且良性对照保持通过。
 - **[已实现——`v0.8.1`]** `enforce_verdict_evidence` 与 `AttackChain.mark_closed` 是硬门控；本地规则与 twin 层级不得产出 `SANDBOX_CONFIRMED`；闭合会记录闭合 receipt。
-- **[目标，P1]** 每个剪枝决策都记录支撑它的门控、证据与环境作用域，并在对齐或输入快照变化时失效（与 run/resume 指纹联动）。
+- **[目标，P1]** 每个剪枝决策都记录支撑它的门控、证据与环境作用域，并在对齐或输入快照变化时失效（与 run/resume 指纹联动）。失效由按层采集时间戳驱动（§6.10），而不只是 run 级指纹。
 - **[目标，P1]** M15 状态化 receipt 挂接到链步骤作为后置条件证据，而不是停留在 run 级产物。
 
 ### 6.9 上下文保真度作为产品门禁
@@ -177,6 +191,24 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 - **[目标，P0]** 采集、提取与对齐错误是产品缺陷，不是可接受的噪声。路由组前缀传播、冲突端点身份、产物身份与 handler 内鉴权守卫都是正确性要求。
 - **[已实现——`v0.8.1`]** Gogs D1–D4 修复及其回归 harness 已存在；修复前后计数记录于 [GOGS_LAB_REPORT.md](GOGS_LAB_REPORT.md)。
 - **[目标，P0]** 每层的 extractor/collector 变更都由未修改上游回归 harness 把关，并公布修复前后计数与可复现命令；真实产品回归不得仅被合成评测套件掩盖。
+
+### 6.10 跨层上下文新鲜度
+
+- **[目标，P1]** 每一层都携带采集时间元数据（按来源的快照时间戳与采集模式，离线快照还是在线只读拉取）。由不同时间采集的层拼装出的图是一张显式时间偏斜的图，而不是单一时点的图景。
+- **[目标，P1]** 当各层采集时间戳的跨度超过可配置阈值时，运行报告**跨层时间漂移缺口**并降低受影响结论的强度：控制层与可达性层的采集时间落在阈值之外的路径上，门控不得报告为 `effective`，建立在该路径上的剪枝决策随之失效。
+- **[目标，P1]** 剪枝失效（§6.8）以按层采集时间戳为键，因此重新采集某一层只会使依赖该层的结论失效。一旦在线层与离线层混入同一张图，仅靠 run 级指纹是不够的。
+- **[已实现——`v0.8.1`]** `SecurityNode` 不携带采集时间戳；唯一的时间元数据位于各个证据载荷内部，run/resume 指纹是 run 级的。
+
+### 6.11 截断关键攻击途径：Choke Point 与闭合
+
+- **[目标，P0]** 可控节点候选集合只来自**带类型的攻击转移路径**（§6.7）。只出现在过近似爆炸半径中的节点绝不能被计为切断了一条链；`cut_ratio` 与 `cumulative_cut_ratio` 不得乐观。
+- **[目标，P0]** 暴露类与控制类锚点（`NETWORK_ENTRY`、`INGRESS_ROUTE`、`WAF_POLICY`、`EDR_POLICY`、`BASELINE_CONTROL`、`IAM_ROLE`）**绝不**被排除在可控节点集合之外。因锚点角色误分类而把首选截断点移出候选集合，是缺陷。
+- **[目标，P1]** 修复成本是**动作实例**成本，而不是节点类型查表：向一个 `WAF_POLICY` 增加 N 条规则的边际成本，不同于收紧一个共享 `IAM_ROLE` 或安全组。排序必须在可比成本口径上比较"边缘加 N 条规则"与"在共享控制处一刀截断"。
+- **[目标，P1]** 跨层最小割 / 集合覆盖建模（AND/OR 路径语义）排在 `ChainStep` 前置/后置条件模型（§6.4）落地之后。在此之前，出现在路径上的节点被视为切断该路径，这会在 `requires_all` 前置条件或带类型转移使截断成为有条件动作的地方，过近似单点杠杆。
+- **[目标，P0]** 验证路径不存在的修复必须如实报告：非 HTTP 层的修复（安全组、IAM 最小权限、K8s RBAC/NetworkPolicy、基线加固）最多报告为 `effective`，并显式标注**在当前验证契约下不可闭合**，绝不能被静默呈现为可闭合选项。
+- **[目标，P1]** 非 HTTP 闭合契约（针对 IAM / NetworkPolicy / 基线的声明式策略 diff 或离线策略模拟，附业务连通性良性对照）定义在没有 HTTP 探针时"攻击已中和且良性流量保持"意味着什么。
+- **[目标，P1]** Kubernetes 控制维度（`NetworkPolicy`、RBAC 绑定）拥有自己的修复动作类型，而不是退化为通用网络收紧动作。
+- **[已实现——`v0.8.1`]** `rank_choke_points` 执行跨链贪心加权集合覆盖（加权切断风险 / 节点类型成本），默认流水线会计算 Choke Point 并渲染在原始链列表之上，`plan_remediations` 已产出 `sg_tighten` / `iam_least_privilege` / `baseline_harden` / `edr_policy_harden`。良性对照验证在所有沙箱层级都是基于 HTTP 探针的，因此非 HTTP 修复无法达到 `verified`。
 
 ---
 
@@ -206,6 +238,11 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 6. **分层证据锚定**：非代码发现具有与机器验证代码引用同等严谨度的可验证锚点。
 
 7. **上下文保真度门禁**：extractor 与对齐缺陷（路由分组、端点身份、产物身份、handler 内鉴权守卫）必须在公布修复前后计数并运行未修改上游回归后关闭。
+8. **锚点角色正确性**：未识别的锚点类型不回退为 `code_sink`；没有反向路径的锚点产出 `reachability = no_route` 而不是伪造的单节点链；控制缺口信号绝不单独成链；暴露类与控制类锚点保留在 Choke Point 可控节点集合中。每条断言都有零 token 测试。
+9. **Crown Jewel 作为一等输入**：发现提出 crown jewel 候选，影响评估对高价值目标分级而不是二值 `CROWN_JEWEL` 判断，从已声明高价值目标出发的逆向推演参与默认路径。
+10. **无代码 Workspace 夹具**：第 1 条在**非代码**离线夹具（Terraform/K8s/IAM 快照）上得到证明，而不仅在 Gogs/SearXNG 这类代码仓库上。
+11. **Choke Point 健全性**：候选节点只来自带类型的攻击转移路径，`cut_ratio` / `cumulative_cut_ratio` 不被爆炸半径过近似抬高，修复成本基于动作实例，非 HTTP 修复在当前验证契约下被标注为不可闭合。
+12. **跨层新鲜度**：存在按层采集时间戳，跨度超过阈值时报告跨层时间漂移缺口，`effective` 声称与剪枝决策随之降级或失效。
 
 ---
 
@@ -236,7 +273,7 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 | 阶段 | 主题 | 退出标准 |
 | --- | --- | --- |
 | **N1（P0）** | 面向真实攻击链的语义纠偏 | 带限量与 `unconsumed_signals` 的层优先信号；带剪枝失效的三态门控；正交可达性/可利用性；证据携带环境作用域；带类型转移规则；离线真实产品精度基线；20/20 评测零回归 |
-| **N2（P1）** | 分发与产品化 | 面向未修改仓库及纯 IaC/K8s/Trivy 目录的免 Docker 上手路径；PR 门禁 / diff-aware SARIF + GitHub Action；报告首屏展示噪声削减、确认链数、锚定率、闭合证明数；层优先 Web 上下文矩阵；MCP 层信号工具 |
+| **N2（P1）** | 分发与产品化 | 面向未修改仓库及纯 IaC/K8s/Trivy 目录的免 Docker 上手路径；PR 门禁 / diff-aware SARIF + GitHub Action；报告首屏在原始链列表之前展示噪声削减、确认链数、锚定率、闭合证明数与 **Top Choke Points**（§6.11）；非 HTTP 修复被标注为在当前验证契约下不可闭合；层优先 Web 上下文矩阵；MCP 层信号工具 |
 | **N3（P1）** | 证据与状态连续性 | 分层锚定验证；链步骤前置/后置条件/能力模型；M15 receipt 挂接链步骤；M16-B 锚定策略阈值 |
 | **N4（P2）** | 层间对等与阶段深度 | 云/K8s 在线只读连接器；ATT&CK 对齐阶段模型；组合式多漏洞级联；真实产品按层精确率/召回率指标 |
 

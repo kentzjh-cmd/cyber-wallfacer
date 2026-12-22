@@ -116,6 +116,10 @@ Collector fidelity is a first-class architecture concern: graph topology errors 
 
 [aligner.py](../src/wallfacer/graph/aligner.py) is a table of nine deterministic rules over canonical join keys (`service`, `host`, `image`, `network_scope`, `private_ips`, `upstream_targets`, `cluster`, `namespace`). Every edge carries `origin` (`deterministic`, `llm_inferred`, `manual_override`), `confidence` in `[0.0, 1.0]`, and serialized `evidence_json`. Alignment threshold is `0.75` by default. Users can declare `deployment_bindings` (persisted as `manual_override`), enable `ConfigReconAgent` for `llm_inferred` edges, or override edges from the workbench. Cross-account/VPC joins require consistent `network_scope` so private IPs in different networks are not merged.
 
+**[Implemented]** `SecurityNode` carries no collection timestamp, so the graph has no per-layer notion of *when* each layer was observed. Time metadata exists only inside individual evidence payloads (for example the Wazuh `@timestamp` used in query windows), and run/resume fingerprints ([exploration.py](../src/wallfacer/graph/exploration.py)) are run-level.
+
+**[Target] — per-layer freshness.** Each source records a snapshot timestamp and its collection mode (offline snapshot vs. live read-only pull). A graph assembled from layers collected at different times is an explicitly time-skewed graph. When the spread between layer timestamps exceeds a configurable threshold, the run emits a **cross-layer time-drift gap**, and conclusions that span the skewed layers degrade: a gate may not be reported `effective` on a path whose control layer and reachability layer were collected outside the threshold, and pruning decisions built on that path are invalidated. Pruning invalidation (§5.7) is keyed on per-layer timestamps so that re-collecting one layer invalidates only the conclusions depending on it. This is a prerequisite for the online cloud/K8s connectors (N4-1), because live and offline layers will otherwise be indistinguishable inside one graph.
+
 ---
 
 ## 4. Multi-Layer Context and Risk Signals
@@ -168,11 +172,32 @@ Signal families to project from existing layer data:
 - Introduce `deduce_all_signals()` and make it the default pipeline path while keeping `deduce_all_sinks()` compatible.
 - Keep the zero-regression contract on `wallfacer-core-eval-v1`.
 
+**[Target] — anchor roles.** The node type alone does not decide how an anchor may start a chain; the **anchor role** does (PRD §6.1):
+
+| Anchor role | Members | How it may start a chain |
+| --- | --- | --- |
+| Terminal / high-value | `CROWN_JEWEL`, privileged `IAM_ROLE`/RBAC subject, core workload or data store | Default first-class trunk of reverse deduction: start at the target, reason backwards to the entries that reach it |
+| Exposure / defect | `CODE_SINK`, reachable `VULNERABILITY`, exposed `NETWORK_ENTRY`/`INGRESS_ROUTE`, missing auth | Starts a chain only when it connects to a terminal anchor or a modelled impact |
+| Control-context modifier | `WAF_POLICY` `detection_only`, `EDR_POLICY` `detect_only`/offline, `BASELINE_CONTROL` gap | Never a chain origin; modifies the risk of a path that already reaches a terminal anchor |
+
+Ranking is driven by reachability to a high-value target and impact level; per-layer caps stay a volume safeguard on top of that ranking rather than the primary ordering.
+
+Four consequences are asserted by tests rather than left to review:
+
+1. an unrecognized anchor node type must not silently fall back to `code_sink`;
+2. an anchor with no backward path must not be instantiated as a single-node chain — the current `backward_paths = [[anchor_node_id]]` fallback ([engine.py](../src/wallfacer/deduction/engine.py)) manufactures a path the graph does not contain, and must become `reachability = no_route` plus a coverage gap;
+3. an exposure or control anchor must never be excluded from the controllable-node set that feeds Choke-Point ranking ([closure/planner.py](../src/wallfacer/closure/planner.py) currently excludes the anchor node when `anchor_mode == CODE_SINK`, which removes exactly the `NETWORK_ENTRY`/`INGRESS_ROUTE`/`WAF_POLICY` nodes that are preferred cut points);
+4. a control-gap signal must not form a chain on its own.
+
+**[Target] — Crown Jewels as a first-class input.** `assess_impact` ([engine_impact.py](../src/wallfacer/deduction/engine_impact.py)) currently returns a binary `CRITICAL` when the blast radius contains a `CROWN_JEWEL` and `discover_workspace` ([discovery.py](../src/wallfacer/workspace/discovery.py)) emits an empty `crown_jewel_ids`. The target contract is graded high-value-target assessment plus discovery-proposed crown-jewel candidates for human confirmation, with reverse deduction from declared high-value targets participating in the default path instead of behind `--include-crown-jewels`.
+
 ### 4.4 Typed attack transitions
 
 **[Implemented]** Forward traversal from a breached node excludes non-lateral relations (`MONITORED_BY`, `DETECTED_BY`, `HAS_BASELINE`, `PROTECTED_BY`, `HAS_RULE`, `GUARDED_BY_AUTH`) in [engine_paths.py](../src/wallfacer/deduction/engine_paths.py), while backward path search and blast-radius BFS use broader graph traversal (see §9 limitations).
 
 **[Target]** Define an explicit per-relation attacker-transition allowlist (with direction and preconditions) used symmetrically by backward, forward, and blast-radius traversal; rank paths by feasibility/cost rather than unweighted DFS.
+
+**[Target]** The controllable-node candidate set that feeds Choke-Point ranking (§6.6) is derived from typed attack-transition paths only. Nodes reachable only through an over-approximated blast radius must not be counted as cutting a chain.
 
 ---
 
@@ -215,6 +240,7 @@ Concrete gates currently evaluated:
 **[Target] — three-state gate contract**
 - `configured`: posture only declares the control (without applicability/bypass/scope verification); MUST NEVER alone prune a chain, report `MITIGATED`, or close it.
 - `effective`: deterministic applicability and static/rule bypass analysis with recorded `scope` shows the control still governs the primitive on this path; may prune a low-impact branch or map to legacy `ChainStatus.MITIGATED` for backward compatibility, without reporting `verified`, `CLOSED`, or `SANDBOX_CONFIRMED`.
+- The epistemic state is **evidence-graded, not field-asserted**: an `effective` verdict must carry the applicability/bypass-analysis evidence entries that justify it. `enforce_verdict_evidence` checks that a verdict has *some* evidence, not that the evidence reaches the claimed epistemic level, so a bare `epistemic_state = "effective"` field would become a new escape hatch into `MITIGATED`.
 - `verified`: empirical sandbox/runtime evidence (`compose`/`lab` tier, §6).
 - Every verdict carries `scope` (in-scope reachability boundary); "unreachable from the observation point" is a coverage/environment property, not control effectiveness.
 - Only `verified` may drive `CLOSED` (with benign-control preservation) or empirically confirmed mitigation (`SANDBOX_CONFIRMED`).
@@ -230,13 +256,13 @@ This hardening is required because the current static `BLOCKED` semantics can be
 3. all gates `bypassed` → `exploitable`;
 4. otherwise `needs_sandbox_check`.
 
-When no backward path exists, the engine still instantiates a single-node chain `[anchor]`; reports annotate `candidate: no route reaches the sink`, but the status is computed independently.
+When no backward path exists, the engine still instantiates a single-node chain `[anchor]`; reports annotate `candidate: no route reaches the sink`, but the status is computed independently. This fallback fabricates an attack path the graph does not contain, so it is a defect under the target contract, not merely a reporting gap.
 
 **[Target]** Split into two axes reported separately:
 - `reachability`: `unknown` | `no_route` | `reachable`;
 - `exploitability`: `candidate` | `partial` | `confirmed` | `closed`.
 
-`no_route` chains must be excluded from Choke-Point risk weighting and remediation priority, and surfaced as a coverage gap instead.
+`no_route` chains must be excluded from Choke-Point risk weighting and remediation priority, and surfaced as a coverage gap instead. An anchor with no backward path must not be instantiated as a single-node chain at all.
 
 ### 5.5 Stage model
 
@@ -316,6 +342,18 @@ The live range (`sandbox/live*.py`) replays predefined/synthesized non-destructi
 
 [closure/planner.py](../src/wallfacer/closure/planner.py) ranks cross-layer remediation options by cost/time (WAF virtual patch, SG tighten, code patch, IAM least privilege, baseline/EDR hardening), computes cross-chain Choke Points by weighted cut risk / remediation cost, and skips ineffective WAF virtual patches for logic/IDOR classes. [closure/brief.py](../src/wallfacer/closure/brief.py) builds the structured remediation brief with redacted snippets, attack probes, benign control probes, and the PR-ready proof block. Closure is applied only in the sandbox/declared lab; the operator performs production changes.
 
+**[Implemented]** `rank_choke_points` is a cross-chain greedy weighted set cover (`weighted_cut_risk / cost`, picking the largest newly covered set each round) — not a per-chain ranking. The default pipeline computes Choke Points and [render.py](../src/wallfacer/cli/render.py) prints them above the raw chain list; the Web workbench exposes a Choke-Point panel. `plan_remediations` already emits `sg_tighten`, `iam_least_privilege`, `baseline_harden`, and `edr_policy_harden`. Benign-control verification is HTTP-probe based in every sandbox tier ([live.py](../src/wallfacer/sandbox/live.py), [local.py](../src/wallfacer/sandbox/local.py), [twin/sandbox.py](../src/wallfacer/sandbox/twin/sandbox.py)), and the remediation brief's `regression_contract` is written around HTTP replay.
+
+**[Target] — Choke-Point soundness.** Three correctness problems stand between the current ranking and a trustworthy "minimal-cost cut" claim:
+
+1. **Candidate-set pollution.** `_collect_chain_choke_candidates` collects nodes from `path_node_ids` *and* `blast_radius_node_ids`, while `find_blast_radius` traverses every edge type (§4.4, L5). A node may therefore be counted as cutting a chain it cannot actually interrupt, making `cut_ratio` and `cumulative_cut_ratio` optimistic. The candidate set must come from typed attack-transition paths only.
+2. **Anchor-role exclusion.** The same helper adds the anchor node to a non-controllable set whenever `anchor_mode == CODE_SINK`. Combined with the `_infer_anchor_mode` fallback (§4.3), an exposure anchor such as `NETWORK_ENTRY` or `INGRESS_ROUTE` is classified as a code sink and dropped from the candidate set — removing precisely the nodes that are preferred cut points.
+3. **Type-level cost.** `_CHOKE_POINT_SPEC` assigns a static cost per node type, so "add N rules to one WAF policy" and "tighten one shared IAM role" are compared on node-type constants rather than on action-instance cost. Ranking must compare action instances (rule count, blast surface, affected workloads). Kubernetes `NetworkPolicy` and RBAC bindings also need their own action types instead of degrading to generic network tightening.
+
+**[Target] — AND/OR cut modelling.** Set cover assumes that a node appearing on a path cuts that path. Edge-level `requires_all` preconditions already make some cuts conditional, and typed transitions (§4.4) will add more, so single-point leverage is over-approximated wherever a cut depends on co-occurring conditions. Cross-layer minimum-cut / set-cover modelling over AND/OR semantics is scheduled after `ChainStep` preconditions/postconditions exist (N3-2), because the step model is what states which conditions a cut must satisfy together.
+
+**[Target] — non-HTTP closure honesty.** Because benign-control verification is HTTP-only, the non-HTTP remediations the planner already emits can never reach `verified`. Until a declarative closure contract exists (policy diff or offline policy simulation for IAM / NetworkPolicy / baseline, with a business-connectivity benign control), such remediations must be reported as `effective` at best and explicitly labelled **not closable under the current verification contract** — never silently presented as closable options. This matters as soon as a workspace is a pure IaC/K8s directory.
+
 ---
 
 ## 7. Agent Kernel, Tools and Orchestration
@@ -378,6 +416,9 @@ The design is a **control-posture-weighted asset-reachability model with evidenc
 | L8 | Evidence anchoring is code-only | `code_anchored`, `verify_code_anchor`, `white_box_anchoring_rate` | Non-code conclusions lack equal rigor; anchoring rate is a display metric, not a policy gate | Layer-typed anchor verification; M16-B threshold/policy |
 | L9 | Collector/alignment fidelity bounds chain validity | Gogs D1–D4 showed topology errors propagate to verdicts | False negatives (wrong route), mis-binding (collapsed endpoints), wrong attribution (temp artifact) | Fixed in `9443d76`; Gogs harness as regression gate; keep extractor precision tests |
 | L10 | Empirical confirmation is hard to automate | Only `compose`/`lab` confirm empirically; `compose` frozen; L0/L1 are default in CI | Many chains remain static candidates; real proof needs manual labs or agent-driven sessions | Keep M15 stateful path; plan scalable empirical tier when justified |
+| L11 | Anchor role is inferred from node type with a `code_sink` fallback | `_infer_anchor_mode` ([engine.py](../src/wallfacer/deduction/engine.py)) maps only `HOST`/`CONTAINER`/`IAM_ROLE`/`CROWN_JEWEL`; `backward_paths = [[anchor]]` fallback; `_collect_chain_choke_candidates` ([planner.py](../src/wallfacer/closure/planner.py)) excludes the anchor when `anchor_mode == CODE_SINK`; `assess_impact` is binary on `CROWN_JEWEL`; `discover_workspace` emits empty `crown_jewel_ids` | Exposure/control anchors are misclassified as code sinks, fabricate single-node chains, and are dropped from the Choke-Point candidate set; high-value targets are neither proposed nor graded | Explicit anchor roles (§4.3); no single-node chain without a route; anchors never excluded from the controllable set; graded high-value targets with discovery-proposed candidates |
+| L12 | Choke-Point ranking is unsound in candidate set and cost model | candidates include `blast_radius_node_ids` (over-approximated, L5); `_CHOKE_POINT_SPEC` is a node-type cost table; no K8s `NetworkPolicy`/RBAC action types; benign control is HTTP-only in every tier | `cut_ratio` / `cumulative_cut_ratio` are optimistic; "N WAF rules vs one IAM cut" is compared on type constants; non-HTTP remediations can never reach `verified` | Candidates from typed transition paths only; action-instance cost; K8s action types; non-HTTP fixes labelled not closable until a declarative closure contract exists (§6.6) |
+| L13 | No per-layer context freshness | `SecurityNode` has no collection timestamp; time metadata lives inside evidence payloads; run/resume fingerprints are run-level | Live and offline layers are indistinguishable in one graph; an `effective` verdict can rest on a stale control layer; pruning invalidation cannot target the layer that changed | Per-layer snapshot timestamps and collection mode; cross-layer time-drift gap; degrade `effective` claims and invalidate pruning across skewed layers (§3.4) |
 
 ---
 
