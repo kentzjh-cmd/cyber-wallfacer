@@ -44,6 +44,10 @@ CLI_COMMANDS: tuple[CommandSpec, ...] = (
         "onboard",
         "No-Docker guided onboarding from a repo or IaC/K8s/Trivy dir to a ranked report",
     ),
+    CommandSpec(
+        "gate",
+        "Diff-aware PR gate: only newly introduced reachable risks fail (baseline suppression)",
+    ),
     CommandSpec("mcp", "Run zero-dependency stdio JSON-RPC 2.0 MCP server for external Coding Agents"),
     CommandSpec("skill", "Show or install the packaged Coding-Agent SKILL.md playbook", ("show", "install")),
     CommandSpec("serve", "Launch the local localhost Web workbench for project workspaces"),

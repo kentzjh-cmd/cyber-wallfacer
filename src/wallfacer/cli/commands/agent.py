@@ -10,9 +10,12 @@ from typing import Any
 
 from wallfacer.cli.commands.common import _build_store
 from wallfacer.cli.mcp_server import WallfacerMcpServer
+from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.service import (
     WorkspacePipelineService,
     analyze_workspace_gaps,
+    build_baseline,
+    evaluate_pr_gate,
     run_guided_onboarding,
 )
 from wallfacer.workspace import LocalWorkspaceManager, discover_workspace
@@ -178,6 +181,116 @@ def handle_onboard(manager: LocalWorkspaceManager, args: Any) -> int:
     else:
         print(_render_onboarding_text(payload))
     return 0
+
+
+def _load_gate_changed_paths(path: str) -> list[str]:
+    """Read the changed-path list for diff-aware gating (one JSON/text list or one path per line)."""
+    if not path:
+        return []
+    candidate = Path(path)
+    if not candidate.is_file():
+        raise FileNotFoundError(f"--diff-paths file not found: {candidate}")
+    raw = candidate.read_text(encoding="utf-8").strip()
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        data = None
+    if isinstance(data, list):
+        return [str(item).strip() for item in data if str(item).strip()]
+    if isinstance(data, dict):
+        items = data.get("changed_paths") or data.get("paths") or []
+        if isinstance(items, list):
+            return [str(item).strip() for item in items if str(item).strip()]
+    return [line.strip() for line in raw.splitlines() if line.strip()]
+
+
+def _load_gate_baseline_keys(path: str) -> list[str]:
+    """Read a gate baseline JSON document and return its suppressed finding keys."""
+    candidate = Path(path)
+    if not candidate.is_file():
+        return []
+    data = json.loads(candidate.read_text(encoding="utf-8"))
+    if isinstance(data, dict):
+        keys = data.get("keys") or data.get("baseline") or []
+    elif isinstance(data, list):
+        keys = data
+    else:
+        keys = []
+    return [str(k).strip() for k in keys if str(k).strip()]
+
+
+def handle_gate(manager: LocalWorkspaceManager, args: Any) -> int:
+    """Execute ``wallfacer gate`` — the N2-2 diff-aware PR gate with baseline suppression.
+
+    Exit code 0 when the gate passes, 1 when newly introduced reachable risks
+    fail it. ``--text``/``--json``/``--format sarif`` choose the output shape.
+    """
+    ws = manager.load_workspace(args.workspace)
+    try:
+        store, should_close = _build_store(args.store, ws.root_dir)
+    except RuntimeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        service = WorkspacePipelineService(manager)
+        service.sync_and_align(ws, store)
+        chains = service.deduce(ws, store)
+
+        baseline_file = str(getattr(args, "baseline", "") or "")
+        baseline_keys = _load_gate_baseline_keys(baseline_file) if baseline_file else []
+        changed_paths = _load_gate_changed_paths(str(getattr(args, "diff_paths", "") or ""))
+        report = evaluate_pr_gate(
+            chains,
+            baseline_keys=baseline_keys,
+            changed_paths=changed_paths or None,
+            project_id=ws.project_id,
+        )
+
+        write_baseline_path = str(getattr(args, "write_baseline", "") or "")
+        if write_baseline_path:
+            baseline_doc = build_baseline(chains)
+            out_path = Path(write_baseline_path)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(
+                json.dumps(baseline_doc, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+        fmt = "json" if getattr(args, "json", False) else str(getattr(args, "format", "text"))
+        if fmt == "sarif":
+            status = manager.get_status(ws, store=store)
+            failing_ids = {f.chain_id for f in report.new_findings}
+            gated_chains = [c for c in chains if c.chain_id in failing_ids]
+            sarif = chains_to_sarif(status, gated_chains)
+            sarif["runs"][0].setdefault("properties", {})["gate_passed"] = report.passed
+            print(json.dumps(sarif, indent=2, ensure_ascii=False))
+        elif fmt == "json":
+            print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+        else:
+            print(_render_gate_text(report))
+    finally:
+        close_fn = getattr(store, "close", None)
+        if should_close and callable(close_fn):
+            close_fn()
+    return 0 if report.passed else 1
+
+
+def _render_gate_text(report: Any) -> str:
+    lines = [
+        f"PR gate: {'PASS' if report.passed else 'FAIL'} "
+        f"(project={report.project_id}, new_failures={len(report.new_findings)}, "
+        f"baselined={len(report.baselined_findings)}, excluded={len(report.excluded_findings)})"
+    ]
+    for finding in report.new_findings:
+        lines.append(
+            f"  - NEW [{finding.impact_level}] {finding.chain_id} "
+            f"(reachability={finding.reachability}, exploitability={finding.exploitability})"
+        )
+    for finding in report.baselined_findings:
+        lines.append(f"  - baselined: {finding.chain_id}")
+    return "\n".join(lines)
 
 
 def handle_mcp(manager: LocalWorkspaceManager, args: Any) -> int:

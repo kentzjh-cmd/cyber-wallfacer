@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+from wallfacer.service.diff_gate import (
+    BASELINE_SCHEMA_VERSION,
+    GATE_SCHEMA_VERSION,
+    GateFinding,
+    GateReport,
+    build_baseline,
+    evaluate_pr_gate,
+)
 from wallfacer.service.gaps import GAPS_SCHEMA_VERSION, GapItem, analyze_workspace_gaps
 from wallfacer.service.onboarding import (
     ONBOARDING_SCHEMA_VERSION,
@@ -18,7 +26,13 @@ from wallfacer.service.pipeline import (
 )
 
 __all__ = [
+    "BASELINE_SCHEMA_VERSION",
     "GAPS_SCHEMA_VERSION",
+    "GATE_SCHEMA_VERSION",
+    "GateFinding",
+    "GateReport",
+    "build_baseline",
+    "evaluate_pr_gate",
     "GapItem",
     "ONBOARDING_SCHEMA_VERSION",
     "READINESS_SCHEMA_VERSION",

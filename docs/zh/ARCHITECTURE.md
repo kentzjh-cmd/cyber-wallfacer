@@ -377,10 +377,11 @@ ChainStep {
 
 ## 8. 交互面与运行
 
-- **CLI**：`workspace`、`graph`、`source`、`binding`、`align`、`audit`、`deduce`、`verify`、`close`、`run`、`lab`、`gaps`、`discover`、`onboard`、`mcp`、`skill`、`serve`。`wallfacer onboard <dir>` 是 N2-1 的免 Docker 引导路径：一条命令即可从未修改仓库或纯 IaC/K8s/Trivy 目录生成带显式覆盖缺口的排序报告。
+- **CLI**：`workspace`、`graph`、`source`、`binding`、`align`、`audit`、`deduce`、`verify`、`close`、`run`、`lab`、`gaps`、`discover`、`onboard`、`mcp`、`skill`、`serve`。`wallfacer onboard <dir>` 是 N2-1 的免 Docker 引导路径：一条命令即可从未修改仓库或纯 IaC/K8s/Trivy 目录生成带显式覆盖缺口的排序报告。`wallfacer gate` 是 N2-2 的 diff 感知 PR 门禁：只有新引入的可达风险才让门禁失败（通过 `.wallfacer/baseline.json` 做基线抑制、`--diff-paths` 做 diff 感知收窄、`--format sarif` 用于 GitHub 代码扫描）。
 - **共享服务**：[service/pipeline.py](../../src/wallfacer/service/pipeline.py) 统一 CLI/Web/MCP 工作流；[service/gaps.py](../../src/wallfacer/service/gaps.py) 输出 `wallfacer.gaps.v1`；[service/onboarding.py](../../src/wallfacer/service/onboarding.py) 负责引导式就绪检查。
 - **本地 Web 工作台**：[web/server.py](../../src/wallfacer/web/server.py) 只绑定 `127.0.0.1`，校验 Host/Origin/Sec-Fetch-Site，设置 CSP/frame/content-type 响应头，未传 `--allow-mutations` 时拒绝写操作，并提供只读仪表盘的覆盖/谱系/Choke Point 视图（[web/dashboard.py](../../src/wallfacer/web/dashboard.py)）。
 - **报告与格式**：Markdown、JSON、SARIF 2.1.0（[cli/sarif.py](../../src/wallfacer/cli/sarif.py)）、含 receipt/谱系的脱敏 runs 产物包；经纯 stdlib `observability` 提供结构化日志。
+- **PR 门禁**：[service/diff_gate.py](../../src/wallfacer/service/diff_gate.py)（`evaluate_pr_gate`/`build_baseline`）只有新引入的可达风险才让门禁失败（`no_route`/`mitigated`/`closed` 被排除，基线键被抑制，可选 diff 路径收窄）；[.github/workflows/pr-gate.yml](../../.github/workflows/pr-gate.yml) 在 `pull_request` 上运行 `scripts/run_pr_gate.py`，把失败发现作为 SARIF 上传到 GitHub 代码扫描，并在门禁失败时让 job 失败。
 - **评测**：`scripts/run_eval.py` 汇总 Recall/FPR/Gate/WAF/Token/延迟；确定性套件位于 `benchmarks/eval/`（`cases.json`、`apt_m11_cases.json`、`twin_cases.json`、`m13_orchestration_cases.json`、`m16_evidence_grade_cases.json`）。
 
 ---

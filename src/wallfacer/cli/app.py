@@ -13,6 +13,7 @@ from wallfacer.cli.commands import (
     handle_binding,
     handle_discover,
     handle_gaps,
+    handle_gate,
     handle_graph,
     handle_lab,
     handle_mcp,
@@ -438,6 +439,35 @@ def _build_parser() -> argparse.ArgumentParser:
     onb_p.add_argument("--json", action="store_true", help="Emit JSON output")
     onb_p.add_argument("--format", choices=("text", "json"), default="text")
 
+    # gate (N2-2 diff-aware PR gate)
+    gate_p = sub.add_parser(
+        "gate",
+        help="Diff-aware PR gate: only newly introduced reachable risks fail (baseline suppression)",
+    )
+    gate_p.add_argument("--workspace", required=True, help="Path to workspace directory")
+    gate_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
+    gate_p.add_argument(
+        "--baseline",
+        default="",
+        help="Baseline JSON document listing suppressed finding keys",
+    )
+    gate_p.add_argument(
+        "--diff-paths",
+        default="",
+        help="Changed-path list (JSON array or one path per line) for diff-aware gating",
+    )
+    gate_p.add_argument(
+        "--write-baseline",
+        default="",
+        dest="write_baseline",
+        help="Write the current findings as a baseline document to this path",
+    )
+    gate_p.add_argument("--json", action="store_true", help="Emit JSON output")
+    gate_p.add_argument(
+        "--format", choices=("text", "json", "sarif"), default="text",
+        help="Output format (sarif emits SARIF 2.1.0 for the failing findings)",
+    )
+
     # mcp
     mcp_p = sub.add_parser(
         "mcp",
@@ -503,6 +533,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "onboard":
             return handle_onboard(manager, args)
+        if args.command == "gate":
+            return handle_gate(manager, args)
         if args.command == "gaps":
             return handle_gaps(manager, args)
         if args.command == "discover":
