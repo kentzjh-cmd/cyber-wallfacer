@@ -63,8 +63,10 @@ ASSERT_REFUTE_TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "name": "wallfacer_assert_finding",
         "description": (
             "Assert an Agent-discovered node/finding into the persistent SecurityGraph. "
-            "Requires a valid LayeredAnchor verified mechanically before persistence; "
-            "tampered, out-of-workspace, or quote-mismatched anchors are rejected."
+            "Requires a valid LayeredAnchor verified mechanically before persistence "
+            "(supports extensionless proxy configs like Caddyfile and httpd.conf as well "
+            "as code files across any language); tampered, out-of-workspace, or "
+            "quote-mismatched anchors are rejected."
         ),
         "inputSchema": {
             "type": "object",

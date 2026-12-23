@@ -100,6 +100,15 @@ The LLM/Agent defines the discovery capability ceiling for external intrusion be
 
 ---
 
+## Real-World Onboarding & Multi-Role Auth Notes
+
+- **Manifest hygiene (do not ask users to hand-edit YAML)**: Always run `wallfacer_discover_workspace` → `wallfacer_init_workspace`. Every source entry requires `source_id` (not `id`). Keep `secret_env_keys` on the source entry itself (never inside `verification.options`), and use `${ENV_VAR}` placeholders inside `auth_profiles`.
+- **Pluggable / multiple proxy configs**: Keep **only the currently active** proxy config under `sources/waf/proxy/` (store inactive templates outside `sources/`, e.g. `proxy-profiles/`). Moving or editing a previously anchored config automatically reverts its `confirmed`/`refuted` items to `unreviewed` in `wallfacer_get_review_queue`.
+- **HTTP 200 authz traps & CSRF tokens**: Enterprise 2B apps (e.g., Dolibarr, ERP/CRM systems) frequently return **HTTP 200** with a refusal banner on unauthorized pages and require a CSRF `token` field on login. Verify login state and IDOR/RBAC outcomes using **body markers** (positive canary + denied phrases), never HTTP status codes alone.
+- **Multi-root workspaces**: When source repos live outside the workspace root, register them in `wallfacer.yaml` so `wallfacer_get_review_queue` and `invalidate_stale_reviews` validate anchors against the full root set without false reversion.
+
+---
+
 ## Exposed MCP Tools Reference
 
 - `wallfacer_discover_workspace` — read-only dry-run source discovery.

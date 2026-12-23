@@ -27,7 +27,9 @@ ORIENT_TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "description": (
             "Return the prioritized anti-laziness review queue of unreviewed web proxy "
             "configs (path-only enumeration), public entrypoints, unconsumed signals, "
-            "and stale layers. Re-checks file fingerprints so edited items revert to "
+            "and stale layers. Keep only the active proxy config under sources/ (store "
+            "inactive templates outside sources/). Re-checks file fingerprints across "
+            "all configured workspace/source roots so edited or moved items revert to "
             "unreviewed automatically."
         ),
         "inputSchema": {
