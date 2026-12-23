@@ -15,10 +15,19 @@ from wallfacer.cli.render import (
     _serialize_collaboration_report,
 )
 from wallfacer.deduction import CollaborationReport
+from wallfacer.graph import (
+    SecurityGraph,
+    default_graph_snapshot_path,
+    load_graph_snapshot,
+)
 from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import AttackChain, CollaborationBudget, SecurityEdge
 from wallfacer.sandbox import VerificationSandbox, resolve_sandbox_backend
 from wallfacer.service import WorkspacePipelineService, merge_unique_edges
+from wallfacer.service.review_queue import (
+    invalidate_stale_reviews,
+    resolve_workspace_review_roots,
+)
 from wallfacer.workspace import (
     LocalWorkspaceManager,
     RunProgressTracker,
@@ -183,6 +192,11 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             if tracker is not None:
                 tracker.start_stage("sync", f"Syncing {len(ws.sources)} source(s)")
             manager.sync_sources(ws, store=store, persist=False)
+            snap_path = default_graph_snapshot_path(ws.root_dir)
+            if isinstance(store, SecurityGraph) and snap_path.is_file():
+                load_graph_snapshot(snap_path, store=store, project_id=ws.project_id)
+                review_roots = resolve_workspace_review_roots(ws.root_dir, ws)
+                invalidate_stale_reviews(store, review_roots, project_id=ws.project_id)
             if tracker is not None:
                 sync_status = manager.get_status(ws, store=store)
                 tracker.complete_stage(
@@ -212,6 +226,17 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 file=sys.stderr,
             )
 
+        def _on_audit_progress(payload: dict[str, Any]) -> None:
+            if tracker is None:
+                return
+            step = payload.get("step", 0)
+            max_steps = payload.get("max_steps", 0)
+            calls = payload.get("tool_calls_used", 0)
+            tokens = payload.get("tokens_used", 0)
+            tools = ",".join(str(t) for t in (payload.get("tools") or [])[:4]) or "none"
+            summary = f"Step {step}/{max_steps} | calls={calls} | tokens={tokens} | tools={tools}"
+            tracker.record_event("audit", summary, progress=payload)
+
         if args.command == "audit":
             if tracker is not None:
                 tracker.start_stage("audit", "Running white-box code audit")
@@ -222,15 +247,27 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 target_files=args.target_files,
                 pre_align=True,
                 exploration=exploration,
+                on_progress=_on_audit_progress if tracker is not None else None,
             )
             agent_runs.update(audit_report.agent_runs)
             if tracker is not None:
-                tracker.complete_stage("audit", "Completed code audit")
+                for batch_key, err in sorted(audit_report.batch_errors.items()):
+                    tracker.record_event("audit", f"Batch error [{batch_key}]: {err}")
+                detail = (
+                    f"Completed code audit ({len(audit_report.agent_runs)} run(s), "
+                    f"{len(audit_report.batch_errors)} batch error(s))"
+                )
+                tracker.complete_stage("audit", detail)
             status = manager.get_status(ws, store=store)
             _finalize_run(
                 status,
                 list(store.list_chains(project_id=ws.project_id)),
                 agent_runs,
+                completion_reason=(
+                    f"batch_errors={len(audit_report.batch_errors)}"
+                    if audit_report.batch_errors
+                    else ""
+                ),
             )
             print(_render_audit_report(status, audit_report, args.format))
             return 0
@@ -250,6 +287,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 tracker.complete_stage("align", f"Aligned {len(aligned_edges)} cross-layer edge(s)")
 
         if args.command == "align":
+            if tracker is not None:
+                tracker.start_stage("recon", "Running ConfigReconAgent reconnaissance")
             recon_report, recon_edges = service.recon_config(
                 ws,
                 store,
@@ -262,6 +301,10 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             aligned_edges = merge_unique_edges(aligned_edges, recon_edges)
             agent_runs.update(recon_report.agent_runs)
             if tracker is not None:
+                tracker.complete_stage(
+                    "recon",
+                    f"Config recon added {len(recon_edges)} edge(s)",
+                )
                 tracker.complete_stage("align", f"Aligned {len(aligned_edges)} cross-layer edge(s)")
 
             status = manager.get_status(ws, store=store)
@@ -288,6 +331,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 and llm_client is not None
                 and not getattr(args, "recon_config", False)
             )
+            if tracker is not None:
+                tracker.start_stage("recon", "Running ConfigReconAgent reconnaissance")
             recon_report, recon_edges = service.recon_config(
                 ws,
                 store,
@@ -299,6 +344,10 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             aligned_edges = merge_unique_edges(aligned_edges, recon_edges)
             agent_runs.update(recon_report.agent_runs)
             if tracker is not None:
+                tracker.complete_stage(
+                    "recon",
+                    f"Config recon added {len(recon_edges)} edge(s)",
+                )
                 tracker.complete_stage("align", f"Aligned {len(aligned_edges)} cross-layer edge(s)")
 
         if args.command == "run" and getattr(args, "audit_code", False):
@@ -310,6 +359,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 llm_client=llm_client,
                 pre_align=False,
                 exploration=exploration,
+                on_progress=_on_audit_progress if tracker is not None else None,
             )
             before_edges = len(aligned_edges)
             aligned_edges = merge_unique_edges(aligned_edges, audit_edges)
@@ -324,6 +374,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         target_arg = getattr(args, "target", None)
         assume_breach_arg = getattr(args, "assume_breach", None)
         include_crown_jewels_arg = bool(getattr(args, "include_crown_jewels", False))
+        include_cves_arg = bool(getattr(args, "include_cves", False))
+        min_cve_severity_arg = str(getattr(args, "min_cve_severity", "HIGH") or "HIGH")
         use_collaborate = bool(getattr(args, "collaborate", False))
         use_unified_stage3 = use_collaborate or (
             llm_client is not None and args.command in ("deduce", "run")
@@ -345,8 +397,10 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                         target_node_id=target_arg,
                         assume_breach_node_id=assume_breach_arg,
                         include_crown_jewels=include_crown_jewels_arg,
+                        include_cves=include_cves_arg,
+                        min_cve_severity=min_cve_severity_arg,
                     )
-                    if (assume_breach_arg or include_crown_jewels_arg)
+                    if (assume_breach_arg or include_crown_jewels_arg or include_cves_arg)
                     else None
                 )
                 collab_report = service.collaborate(
@@ -371,6 +425,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     target_node_id=target_arg,
                     assume_breach_node_id=assume_breach_arg,
                     include_crown_jewels=include_crown_jewels_arg,
+                    include_cves=include_cves_arg,
+                    min_cve_severity=min_cve_severity_arg,
                 )
             if tracker is not None:
                 tracker.complete_stage("deduce", f"Deduced {len(chains)} attack chain(s)")

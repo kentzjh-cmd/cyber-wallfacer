@@ -286,6 +286,19 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also run Crown-Jewel reverse deduction to enumerate sinkless config/IAM access paths",
     )
+    run_p.add_argument(
+        "--include-cves",
+        action="store_true",
+        dest="include_cves",
+        help="Also deduce reachable host/component CVE attack chains from baseline snapshots",
+    )
+    run_p.add_argument(
+        "--min-cve-severity",
+        choices=("LOW", "MEDIUM", "HIGH", "CRITICAL"),
+        default="HIGH",
+        dest="min_cve_severity",
+        help="Minimum CVE severity when --include-cves is set (default: HIGH)",
+    )
     run_p.add_argument("--verify", action="store_true", help="Run sandbox verification after deduction")
     run_p.add_argument("--close", action="store_true", help="Plan and verify minimal-cost closure")
     run_p.add_argument(

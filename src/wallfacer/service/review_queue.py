@@ -362,6 +362,47 @@ def build_review_queue(
             }
         )
 
+    # 2b. Unreviewed CODE_SINK hotspots (high-risk non-template findings first).
+    high_risk_types = frozenset(
+        {"SQLI", "CMD_INJECTION", "CODE_EXEC", "PATH_TRAVERSAL", "SSRF", "AUTH_BYPASS", "IDOR"}
+    )
+    sink_items: list[dict[str, Any]] = []
+    for node in sorted(graph.list_nodes(project_id=project_id), key=lambda n: n.node_id):
+        if node.node_type != NodeType.CODE_SINK:
+            continue
+        if node.review_status in (ReviewStatus.CONFIRMED, ReviewStatus.REFUTED):
+            continue
+        attrs = node.attributes or {}
+        is_noise = bool(attrs.get("is_template_noise"))
+        vtype = str(attrs.get("vuln_type") or "").strip().upper()
+        prio = "low" if is_noise else ("high" if vtype in high_risk_types else "medium")
+        item: dict[str, Any] = {
+            "item_id": f"code_sink:{node.node_id}",
+            "kind": "code_sink_hotspot",
+            "priority": prio,
+            "review_status": node.review_status.value,
+            "node_id": node.node_id,
+            "name": node.name,
+            "layer": node.layer.value,
+            "node_type": node.node_type.value,
+            "location": str(attrs.get("file") or ""),
+            "vuln_type": str(attrs.get("vuln_type") or ""),
+            "occurrence_count": int(attrs.get("occurrence_count") or 1),
+            "reason": (
+                "Template/boilerplate path; review only if deployed."
+                if is_noise
+                else "Unreviewed SAST/code sink hotspot; confirm reachability or refute with LayeredAnchor."
+            ),
+        }
+        if attrs.get("route_hint"):
+            item["route_hint"] = str(attrs["route_hint"])
+        sink_items.append(item)
+    prio_rank = {"high": 0, "medium": 1, "low": 2}
+    sink_items.sort(
+        key=lambda x: (prio_rank.get(x["priority"], 9), -x["occurrence_count"], x["node_id"])
+    )
+    items.extend(sink_items)
+
     # 3. Unconsumed risk signals from N1-1b.
     for idx, sig in enumerate(unconsumed_signals):
         sig_id = str(sig.get("signal_id") or sig.get("node_id") or f"idx-{idx}")

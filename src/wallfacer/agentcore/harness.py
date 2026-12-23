@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -95,6 +96,64 @@ def _tool_schema(tool: AgentTool) -> dict[str, Any]:
     }
 
 
+def _estimate_messages_tokens(messages: list[dict[str, Any]]) -> int:
+    """Zero-dependency conservative estimate of single-turn prompt token count (~4 chars/token)."""
+    total_chars = 0
+    for msg in messages:
+        content = msg.get("content")
+        if isinstance(content, str):
+            total_chars += len(content)
+        elif content is not None:
+            total_chars += len(json.dumps(content, ensure_ascii=False))
+        tool_calls = msg.get("tool_calls")
+        if tool_calls:
+            total_chars += len(json.dumps(tool_calls, ensure_ascii=False))
+    return total_chars // 4
+
+
+def _compact_tool_messages(
+    messages: list[dict[str, Any]],
+    *,
+    keep_recent: int,
+    preview_chars: int = 160,
+    max_context_tokens: int = 400_000,
+    compact_trigger_ratio: float = 0.7,
+    last_prompt_tokens: int = 0,
+) -> list[dict[str, Any]]:
+    """Fold older ``tool`` messages only when single-turn context reaches the trigger ratio.
+
+    Returns a shallow copy suitable for sending to the LLM without mutating the
+    caller's message history or audit log.
+    """
+    if keep_recent < 0:
+        return messages
+    trigger_tokens = int(max(1, max_context_tokens) * min(max(compact_trigger_ratio, 0.1), 1.0))
+    estimated = max(last_prompt_tokens, _estimate_messages_tokens(messages))
+    if estimated < trigger_tokens:
+        return messages
+    tool_indices = [idx for idx, msg in enumerate(messages) if msg.get("role") == "tool"]
+    if len(tool_indices) <= keep_recent:
+        return messages
+    cutoff = len(tool_indices) - keep_recent
+    to_compact = set(tool_indices[:cutoff])
+    compacted: list[dict[str, Any]] = []
+    for idx, msg in enumerate(messages):
+        if idx not in to_compact:
+            compacted.append(msg)
+            continue
+        raw_content = str(msg.get("content") or "")
+        if len(raw_content) <= preview_chars + 80:
+            compacted.append(msg)
+            continue
+        preview = raw_content[:preview_chars].replace("\n", " ")
+        name = str(msg.get("name") or "tool")
+        stub = (
+            f"[compacted earlier tool result: {name} ({len(raw_content)} chars) -> {preview}...]"
+        )
+        compacted.append({**msg, "content": stub})
+    return compacted
+
+
 class AgentHarness:
     """Bounded tool-calling loop enforcing secret redaction and budget guardrails."""
 
@@ -107,6 +166,7 @@ class AgentHarness:
         max_consecutive_tool_errors: int = 3,
         max_tool_result_chars: int = 8000,
         raise_on_budget: bool = True,
+        compact_keep_recent_tools: int = 6,
     ) -> None:
         self.llm_client = llm_client
         self._tools: dict[str, AgentTool] = {tool.name: tool for tool in tools}
@@ -115,6 +175,7 @@ class AgentHarness:
         self.max_consecutive_tool_errors = max(1, max_consecutive_tool_errors)
         self.max_tool_result_chars = max(512, max_tool_result_chars)
         self.raise_on_budget = raise_on_budget
+        self.compact_keep_recent_tools = compact_keep_recent_tools
 
     def run_bounded(self, system_prompt: str, user_prompt: str) -> AgentRunResult:
         """Execute multi-turn tool calling and return structured truncated results on budget exhaustion."""
@@ -126,6 +187,7 @@ class AgentHarness:
         user_prompt: str,
         *,
         raise_on_budget: bool | None = None,
+        on_step: Callable[[dict[str, Any]], None] | None = None,
     ) -> AgentRunResult:
         """Execute multi-turn tool calling within ``self.budget`` and return audit records."""
         effective_raise = self.raise_on_budget if raise_on_budget is None else raise_on_budget
@@ -140,6 +202,7 @@ class AgentHarness:
         prompt_tokens = 0
         completion_tokens = 0
         tokens_used = 0
+        last_prompt_tokens = 0
         consecutive_tool_errors = 0
         steps_used = 0
 
@@ -171,7 +234,22 @@ class AgentHarness:
                 return _truncated_result(TerminationReason.TRUNCATED_WALL_CLOCK, detail)
 
             steps_used = step
-            response = self.llm_client.complete(messages, tools=schemas)
+            request_messages = _compact_tool_messages(
+                messages,
+                keep_recent=self.compact_keep_recent_tools,
+                max_context_tokens=self.budget.max_context_tokens,
+                compact_trigger_ratio=self.budget.compact_trigger_ratio,
+                last_prompt_tokens=last_prompt_tokens,
+            )
+            try:
+                response = self.llm_client.complete(request_messages, tools=schemas)
+            except Exception as exc:
+                if effective_raise:
+                    raise
+                return _truncated_result(
+                    TerminationReason.ERROR,
+                    f"LLM error at step {step}: {exc}",
+                )
             usage = response.get("usage") or {}
             step_prompt = max(0, int(usage.get("prompt_tokens") or 0))
             step_completion = max(0, int(usage.get("completion_tokens") or 0))
@@ -182,10 +260,11 @@ class AgentHarness:
                 if raw_total is not None
                 else computed_tokens
             )
+            last_prompt_tokens = step_prompt
             prompt_tokens += step_prompt
             completion_tokens += step_completion
             tokens_used += step_total
-            if tokens_used > self.budget.max_tokens:
+            if self.budget.max_tokens is not None and tokens_used > self.budget.max_tokens:
                 detail = (
                     f"Agent token budget exceeded: {tokens_used} > {self.budget.max_tokens}."
                 )
@@ -296,6 +375,25 @@ class AgentHarness:
                         "content": tool_content,
                     }
                 )
+
+            if on_step is not None:
+                try:
+                    step_tools = [
+                        rec.tool_name for rec in audit_log if rec.step == step
+                    ]
+                    on_step(
+                        {
+                            "step": step,
+                            "max_steps": self.budget.max_steps,
+                            "tool_calls_used": tool_calls_used,
+                            "tokens_used": tokens_used,
+                            "last_prompt_tokens": last_prompt_tokens,
+                            "tools": step_tools,
+                            "elapsed_ms": round((time.perf_counter() - started_at) * 1000.0, 2),
+                        }
+                    )
+                except Exception as exc:
+                    logging.getLogger(__name__).debug("on_step callback failed: %s", exc)
 
         detail = (
             f"Agent step budget exceeded after {self.budget.max_steps} steps without completion."

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -17,6 +17,7 @@ from wallfacer.agentcore import (
     CodeAuditSessionState,
     LLMClient,
     RegexRedactor,
+    TerminationReason,
     build_code_audit_tools,
     resolve_role_client,
 )
@@ -228,10 +229,15 @@ def _resource_group_key(target: dict[str, Any]) -> str:
 def _partition_audit_batches(
     targets: list[dict[str, Any]],
     *,
-    batch_size: int,
+    batch_size: int | None,
     max_batches: int,
     group_by_resource: bool,
 ) -> list[list[dict[str, Any]]]:
+    if not targets:
+        return []
+    if batch_size is None:
+        # Adaptive single-session mode: let the model plan ordering and cross-file hops.
+        return [targets]
     if not group_by_resource:
         return [
             targets[idx : idx + batch_size]
@@ -258,8 +264,8 @@ class CodeAuditAgent:
         workspace_root: str | Path = ".",
         budget: AgentBudget | None = None,
         allowed_roots: Sequence[str | Path] | None = None,
-        batch_size: int = 3,
-        max_batches: int = 8,
+        batch_size: int | None = None,
+        max_batches: int = 16,
         exploration: ExplorationGraph | None = None,
         use_playbooks: bool = True,
         llm_role: str = LLM_ROLE_WORKER,
@@ -271,9 +277,15 @@ class CodeAuditAgent:
         self.llm_role = str(llm_role or LLM_ROLE_WORKER).strip() or LLM_ROLE_WORKER
         self.llm_client = resolve_role_client(llm_client, self.llm_role)
         self.workspace_root = Path(workspace_root)
-        self.budget = budget
+        self.budget = budget or AgentBudget(
+            max_steps=200,
+            max_tool_calls=400,
+            max_tokens=None,
+            max_context_tokens=400_000,
+            compact_trigger_ratio=0.7,
+        )
         self.allowed_roots = tuple(allowed_roots) if allowed_roots is not None else ()
-        self.batch_size = max(1, batch_size)
+        self.batch_size: int | None = None if batch_size is None else max(1, batch_size)
         self.max_batches = max(1, max_batches)
         self.exploration = exploration
         self.use_playbooks = use_playbooks
@@ -285,6 +297,7 @@ class CodeAuditAgent:
         store: GraphStore,
         project_id: str = "default",
         target_files: Sequence[str] | None = None,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> CodeAuditReport:
         """Prioritize endpoints using security graph context and optionally run batched AgentHarness audits."""
         nodes = store.list_nodes(project_id=project_id)
@@ -425,11 +438,19 @@ class CodeAuditAgent:
                 scoped_sinks, omitted_sinks = _filter_batch_existing_sinks(
                     batch_targets, existing_sinks_summary
                 )
+                batch_target_files = [
+                    str(item.get("file"))
+                    for item in batch_targets
+                    if item.get("file")
+                ]
                 context_payload = {
                     "project_id": project_id,
                     "batch_index": batch_idx,
                     "total_batches": len(batches),
-                    "target_files": list(normalized_targets),
+                    "target_files": batch_target_files,
+                    "omitted_other_targets_count": max(
+                        0, len(normalized_targets) - len(batch_target_files)
+                    ),
                     "audit_targets": batch_targets,
                     "prioritized_endpoints": [
                         item for item in batch_targets if item["kind"] == "endpoint"
@@ -438,9 +459,20 @@ class CodeAuditAgent:
                     "omitted_existing_sinks_count": omitted_sinks,
                     "inherited_hints": inherited_hints,
                 }
+                scope_note = (
+                    "Stay strictly scoped to audit_targets in this batch; do not re-audit files "
+                    "assigned to other batches, and only inspect helper definitions directly called "
+                    "from these targets. "
+                    if len(batches) > 1
+                    else "Plan your own audit order across audit_targets and follow cross-file "
+                    "helper calls as needed. Score each candidate's confidence (0.0-1.0) and use "
+                    "your own judgment on whether to checkpoint it via record_code_finding as "
+                    "evidence solidifies. "
+                )
                 user_prompt = (
                     "Audit this prioritized batch of targets in the project workspace. "
-                    "Read the exact lines you cite with read_code_context before any write-back, "
+                    + scope_note
+                    + "Read the exact lines you cite with read_code_context before any write-back, "
                     "and pass evidence_refs covering them. Record confirmed sinks with optional "
                     "call_chain/exploit_hypothesis via record_code_finding, adjudicate existing "
                     "static candidates via review_ast_finding, and report anything you cannot "
@@ -451,10 +483,23 @@ class CodeAuditAgent:
                     batch_targets, use_playbooks=self.use_playbooks
                 )
                 system_prompt = _CODE_AUDIT_SYSTEM_PROMPT + render_playbook_guidance(playbooks)
+                def _emit_step(payload: dict[str, Any], bk: str = batch_key) -> None:
+                    if on_progress is not None:
+                        on_progress({**payload, "batch": bk})
+
                 try:
-                    run_res = harness.run(system_prompt, user_prompt)
+                    run_res = harness.run(
+                        system_prompt,
+                        user_prompt,
+                        raise_on_budget=False,
+                        on_step=_emit_step if on_progress is not None else None,
+                    )
                     agent_runs[batch_key] = run_res
                     self._record_batch_exploration(exploration, batch_key, run_res)
+                    if run_res.termination_reason != TerminationReason.COMPLETED:
+                        batch_errors[batch_key] = redactor.redact_text(
+                            run_res.termination_detail or run_res.termination_reason.value
+                        )
                 except Exception as exc:
                     batch_errors[batch_key] = redactor.redact_text(str(exc))
 

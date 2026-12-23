@@ -733,7 +733,7 @@ class LLMProviderConfig:
     priority: int = 100
     roles: tuple[str, ...] = ()
     cooldown_seconds: float = 60.0
-    timeout_seconds: float = 30.0
+    timeout_seconds: float = 180.0
     #: In-client retries before the pool fails over. The default of ``2``
     #: matches the single-provider client, so a manifest behaves like the
     #: ``WALLFACER_LLM_*`` fallback unless it declares another value.

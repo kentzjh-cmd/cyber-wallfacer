@@ -15,6 +15,8 @@ from wallfacer.graph.attributes import (
 )
 from wallfacer.models import (
     AttackChain,
+    EdgeOrigin,
+    Evidence,
     GraphProvenance,
     RelationType,
     ReviewStatus,
@@ -219,6 +221,9 @@ class SecurityGraph:
         *,
         project_id: str = "default",
         extra_attributes: dict[str, Any] | None = None,
+        layered_anchors: tuple[dict[str, Any], ...] | None = None,
+        evidence: tuple[Evidence, ...] | None = None,
+        provenance: GraphProvenance | None = None,
     ) -> SecurityNode | None:
         """Explicitly update a node's ``review_status`` (used by refutation & stale invalidation)."""
         with self._lock:
@@ -237,10 +242,12 @@ class SecurityGraph:
                 attributes=attributes,
                 project_id=existing.project_id,
                 attr_owners=dict(existing.attr_owners),
-                evidence=existing.evidence,
-                provenance=existing.provenance,
+                evidence=evidence if evidence is not None else existing.evidence,
+                provenance=provenance if provenance is not None else existing.provenance,
                 review_status=review_status,
-                layered_anchors=existing.layered_anchors,
+                layered_anchors=(
+                    layered_anchors if layered_anchors is not None else existing.layered_anchors
+                ),
             )
             project_nodes[node_id] = updated
             if project_id == "default" or node_id in self.nodes:
@@ -303,6 +310,10 @@ class SecurityGraph:
         review_status: ReviewStatus,
         *,
         project_id: str = "default",
+        layered_anchors: tuple[dict[str, Any], ...] | None = None,
+        evidence: tuple[Evidence, ...] | None = None,
+        provenance: GraphProvenance | None = None,
+        origin: EdgeOrigin | None = None,
     ) -> SecurityEdge | None:
         """Explicitly update an edge's ``review_status`` (used by refutation & stale invalidation)."""
         with self._lock:
@@ -316,14 +327,16 @@ class SecurityGraph:
                 source_id=existing.source_id,
                 target_id=existing.target_id,
                 relation=existing.relation,
-                evidence=existing.evidence,
-                origin=existing.origin,
+                evidence=evidence if evidence is not None else existing.evidence,
+                origin=origin if origin is not None else existing.origin,
                 confidence=existing.confidence,
                 project_id=existing.project_id,
                 requires_all=existing.requires_all,
-                provenance=existing.provenance,
+                provenance=provenance if provenance is not None else existing.provenance,
                 review_status=review_status,
-                layered_anchors=existing.layered_anchors,
+                layered_anchors=(
+                    layered_anchors if layered_anchors is not None else existing.layered_anchors
+                ),
             )
             project_edges[key] = updated
             self._outgoing_by_project.setdefault(project_id, {}).setdefault(source_id, {})[key] = updated

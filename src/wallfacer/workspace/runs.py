@@ -30,6 +30,7 @@ EXPLORATION_FILENAME = "exploration.jsonl"
 
 PIPELINE_STAGES: tuple[tuple[str, str], ...] = (
     ("sync", "Sources Sync"),
+    ("recon", "Config Recon"),
     ("align", "Graph Align"),
     ("audit", "Code Audit"),
     ("deduce", "Deduce (P1->P3)"),

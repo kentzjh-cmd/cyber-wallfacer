@@ -14,6 +14,7 @@ from typing import Any
 from wallfacer.agentcore import ToolInputError
 from wallfacer.agentcore.layered_anchors import verify_layered_anchor
 from wallfacer.graph import (
+    SecurityGraph,
     default_graph_snapshot_path,
     load_graph_snapshot,
     save_graph_snapshot,
@@ -217,21 +218,36 @@ def handle_assert_finding(server: Any, arguments: dict[str, Any]) -> dict[str, A
 
     snap_path = default_graph_snapshot_path(ws_dir)
     store = load_graph_snapshot(snap_path, project_id=project_id)
-    node = SecurityNode(
-        node_id=node_id,
-        node_type=node_type,
-        layer=layer,
-        name=name,
-        attributes=attrs,
-        project_id=project_id,
-        evidence=_anchors_to_evidence(
-            anchors, source="agent_anchored:assert_finding", summary=summary
-        ),
-        provenance=GraphProvenance.AGENT_ANCHORED,
-        review_status=ReviewStatus.CONFIRMED,
-        layered_anchors=anchors,
+    new_evidence = _anchors_to_evidence(
+        anchors, source="agent_anchored:assert_finding", summary=summary
     )
-    store.upsert_node(node)
+    if isinstance(store, SecurityGraph) and store.get_node(node_id, project_id=project_id) is not None:
+        updated_node = store.set_node_review_status(
+            node_id,
+            ReviewStatus.CONFIRMED,
+            project_id=project_id,
+            extra_attributes=attrs,
+            layered_anchors=anchors,
+            evidence=new_evidence,
+            provenance=GraphProvenance.AGENT_ANCHORED,
+        )
+        if updated_node is None:
+            raise ToolInputError(f"Node {node_id!r} disappeared during update.")
+        node = updated_node
+    else:
+        node = SecurityNode(
+            node_id=node_id,
+            node_type=node_type,
+            layer=layer,
+            name=name,
+            attributes=attrs,
+            project_id=project_id,
+            evidence=new_evidence,
+            provenance=GraphProvenance.AGENT_ANCHORED,
+            review_status=ReviewStatus.CONFIRMED,
+            layered_anchors=anchors,
+        )
+        store.upsert_node(node)
     save_graph_snapshot(store, snap_path, project_id=project_id)
     return {
         "status": "admitted",
@@ -322,22 +338,34 @@ def handle_refute_item(server: Any, arguments: dict[str, Any]) -> dict[str, Any]
         existing = store.get_node(node_id, project_id=project_id)
         if existing is None:
             raise ToolInputError(f"Node {node_id!r} not found in project {project_id!r}.")
-        updated = SecurityNode(
-            node_id=existing.node_id,
-            node_type=existing.node_type,
-            layer=existing.layer,
-            name=existing.name,
-            attributes={**existing.attributes, "refutation_reason": reason},
-            project_id=existing.project_id,
-            attr_owners=dict(existing.attr_owners),
-            evidence=_anchors_to_evidence(
-                anchors, source="agent_anchored:refute_item", summary=reason
-            ),
-            provenance=GraphProvenance.AGENT_ANCHORED,
-            review_status=ReviewStatus.REFUTED,
-            layered_anchors=anchors,
+        new_evidence = _anchors_to_evidence(
+            anchors, source="agent_anchored:refute_item", summary=reason
         )
-        store.upsert_node(updated)
+        if isinstance(store, SecurityGraph):
+            store.set_node_review_status(
+                node_id,
+                ReviewStatus.REFUTED,
+                project_id=project_id,
+                extra_attributes={"refutation_reason": reason},
+                layered_anchors=anchors,
+                evidence=new_evidence,
+                provenance=GraphProvenance.AGENT_ANCHORED,
+            )
+        else:
+            updated = SecurityNode(
+                node_id=existing.node_id,
+                node_type=existing.node_type,
+                layer=existing.layer,
+                name=existing.name,
+                attributes={**existing.attributes, "refutation_reason": reason},
+                project_id=existing.project_id,
+                attr_owners=dict(existing.attr_owners),
+                evidence=new_evidence,
+                provenance=GraphProvenance.AGENT_ANCHORED,
+                review_status=ReviewStatus.REFUTED,
+                layered_anchors=anchors,
+            )
+            store.upsert_node(updated)
         save_graph_snapshot(store, snap_path, project_id=project_id)
         return {
             "status": "refuted",
@@ -369,23 +397,36 @@ def handle_refute_item(server: Any, arguments: dict[str, Any]) -> dict[str, Any]
             raise ToolInputError(
                 f"Edge {source_id!r} -[{raw_rel}]-> {target_id!r} not found in project {project_id!r}."
             )
-        updated_edge = SecurityEdge(
-            source_id=match.source_id,
-            target_id=match.target_id,
-            relation=match.relation,
-            evidence=match.evidence
-            + _anchors_to_evidence(
-                anchors, source="agent_anchored:refute_item", summary=reason
-            ),
-            origin=EdgeOrigin.AGENT_ANCHORED,
-            confidence=match.confidence,
-            project_id=match.project_id,
-            requires_all=match.requires_all,
-            provenance=GraphProvenance.AGENT_ANCHORED,
-            review_status=ReviewStatus.REFUTED,
-            layered_anchors=anchors,
+        new_evidence = _anchors_to_evidence(
+            anchors, source="agent_anchored:refute_item", summary=reason
         )
-        store.upsert_edge(updated_edge)
+        if isinstance(store, SecurityGraph):
+            store.set_edge_review_status(
+                match.source_id,
+                match.target_id,
+                match.relation,
+                ReviewStatus.REFUTED,
+                project_id=project_id,
+                layered_anchors=anchors,
+                evidence=new_evidence,
+                provenance=GraphProvenance.AGENT_ANCHORED,
+                origin=EdgeOrigin.AGENT_ANCHORED,
+            )
+        else:
+            updated_edge = SecurityEdge(
+                source_id=match.source_id,
+                target_id=match.target_id,
+                relation=match.relation,
+                evidence=new_evidence,
+                origin=EdgeOrigin.AGENT_ANCHORED,
+                confidence=match.confidence,
+                project_id=match.project_id,
+                requires_all=match.requires_all,
+                provenance=GraphProvenance.AGENT_ANCHORED,
+                review_status=ReviewStatus.REFUTED,
+                layered_anchors=anchors,
+            )
+            store.upsert_edge(updated_edge)
         save_graph_snapshot(store, snap_path, project_id=project_id)
         return {
             "status": "refuted",

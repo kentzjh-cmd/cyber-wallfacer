@@ -206,8 +206,16 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def _normalize_entry_point(path: str) -> str:
-    """Normalize an HTTP path for deterministic comparison."""
+    """Normalize an HTTP path for deterministic comparison.
+
+    Also extracts the URL path component when a corridor/config hypothesis
+    embeds a descriptive prefix (e.g. ``"Dolibarr /admin/index.php"``).
+    """
     cleaned = path.strip()
+    if cleaned and not cleaned.startswith("/"):
+        match = re.search(r"(?:^|\s)(/[^\s]+)", cleaned)
+        if match:
+            cleaned = match.group(1)
     if len(cleaned) > 1:
         cleaned = cleaned.rstrip("/")
     return cleaned
@@ -220,6 +228,19 @@ def _entry_point_prefix_match(probe_path: str, hypothesis_path: str) -> bool:
     if not p or not h or p == "/" or h == "/":
         return False
     return h.startswith(p + "/") or p.startswith(h + "/")
+
+
+def _entry_point_dir_prefix_match(probe_path: str, hypothesis_path: str) -> bool:
+    """Return True when a probe lives under the same directory as a directory-index hypothesis."""
+    p = _normalize_entry_point(probe_path)
+    h = _normalize_entry_point(hypothesis_path)
+    if not p or not h or p == "/" or h == "/":
+        return False
+    if h.endswith("/index.php") or h.endswith("/index.html") or h.endswith("/index.htm"):
+        parent = h.rsplit("/", 1)[0]
+        if parent and parent != "/" and (p == parent or p.startswith(parent + "/")):
+            return True
+    return False
 
 
 DEFAULT_SELECT_MANY_LIMIT = 3
@@ -414,11 +435,16 @@ class LiveProbeProfile:
         limit = max(1, min(int(max_probes), MAX_SELECT_MANY_PROBES))
         entry_point = hypothesis.entry_point.strip()
         vuln_type = normalize_vuln_type(hypothesis.vuln_type)
+        raw_vuln_upper = str(hypothesis.vuln_type or "").strip().upper()
+        is_cve_hypothesis = raw_vuln_upper.startswith("CVE:")
+        is_config_or_unknown = (
+            vuln_type == VulnType.UNKNOWN.value or raw_vuln_upper == "CONFIG_MISCONFIG"
+        )
         prefer_role_diff = vuln_type in _ROLE_DIFF_VULN_TYPES
 
         def _vuln_compatible(probe: LiveProbe) -> bool:
             probe_vuln = normalize_vuln_type(probe.vuln_type)
-            if vuln_type == VulnType.UNKNOWN.value or probe_vuln == VulnType.UNKNOWN.value:
+            if is_config_or_unknown or is_cve_hypothesis or probe_vuln == VulnType.UNKNOWN.value:
                 return True
             return probe_vuln == vuln_type
 
@@ -460,6 +486,16 @@ class LiveProbeProfile:
                         for p in self.probes
                         if not p.is_wildcard
                         and _entry_point_prefix_match(p.entry_point, entry_point)
+                        and _vuln_compatible(p)
+                    ]
+                )
+            if len(selected) < limit and is_config_or_unknown:
+                _extend_from(
+                    [
+                        p
+                        for p in self.probes
+                        if not p.is_wildcard
+                        and _entry_point_dir_prefix_match(p.entry_point, entry_point)
                         and _vuln_compatible(p)
                     ]
                 )
