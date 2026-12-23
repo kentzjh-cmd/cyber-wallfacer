@@ -109,22 +109,35 @@ class WallbreakerAgentEngine:
         store: GraphStore,
         project_id: str = "default",
         anchor_node_id: str | None = None,
+        *,
+        initial_chains: Sequence[AttackChain] | None = None,
     ) -> AgentDeductionReport:
-        """Run deterministic P1->P3 deduction and bounded single-agent async verification."""
-        initial_chains = (
-            self._deterministic.deduce_chains(store, anchor_node_id, project_id=project_id)
-            if anchor_node_id is not None
-            else self._deterministic.deduce_all_sinks(store, project_id=project_id)
+        """Run deterministic P1->P3 deduction and bounded single-agent async verification.
+
+        When initial_chains is supplied (for example, chains already seeded by
+        WorkspacePipelineService with freshness, crown-jewel, or CVE options),
+        the deterministic stage is skipped and those chains are verified in place.
+        """
+        chains_to_verify: list[AttackChain] = (
+            list(initial_chains)
+            if initial_chains is not None
+            else (
+                self._deterministic.deduce_chains(
+                    store, anchor_node_id, project_id=project_id
+                )
+                if anchor_node_id is not None
+                else self._deterministic.deduce_all_sinks(store, project_id=project_id)
+            )
         )
-        for chain in initial_chains:
+        for chain in chains_to_verify:
             store.save_chain(chain)
 
         if self.llm_client is None:
-            return AgentDeductionReport(chains=tuple(initial_chains), agent_runs={})
+            return AgentDeductionReport(chains=tuple(chains_to_verify), agent_runs={})
 
-        uncertain = [c for c in initial_chains if c.status == ChainStatus.NEEDS_SANDBOX_CHECK]
+        uncertain = [c for c in chains_to_verify if c.status == ChainStatus.NEEDS_SANDBOX_CHECK]
         if not uncertain:
-            return AgentDeductionReport(chains=tuple(initial_chains), agent_runs={})
+            return AgentDeductionReport(chains=tuple(chains_to_verify), agent_runs={})
 
         effective_budget = self.collaboration_budget or CollaborationBudget()
         max_workers = max(1, int(effective_budget.max_concurrent_verifications))
@@ -163,7 +176,7 @@ class WallbreakerAgentEngine:
                     apply_observation_to_store(store, project_id, job.observation)
 
         final_chains: list[AttackChain] = []
-        for chain in initial_chains:
+        for chain in chains_to_verify:
             reloaded = store.get_chain(chain.chain_id, project_id=project_id)
             final_chains.append(reloaded if reloaded is not None else chain)
 

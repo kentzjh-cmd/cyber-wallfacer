@@ -139,6 +139,12 @@ class AsyncProbeDispatcher:
         self._futures: dict[str, Future[ExecutionObservation]] = {}
         self._cancel_events: dict[str, threading.Event] = {}
 
+    def replace_sandbox(self, sandbox: VerificationSandbox | None) -> None:
+        """Swap the sandbox used by future probes without dropping queued jobs."""
+        with self._lock:
+            self.sandbox = sandbox
+            self._replay_task_accepts_cancel = self._detect_replay_cancel_support(sandbox)
+
     @staticmethod
     def _detect_replay_cancel_support(sandbox: VerificationSandbox | None) -> bool:
         replay_task = getattr(sandbox, "replay_task", None)

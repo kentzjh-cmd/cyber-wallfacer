@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 import threading
@@ -30,11 +31,13 @@ from wallfacer.models import (
     ExploitHypothesis,
     GateVerdict,
     KillChainStage,
+    NodeType,
     ObservationOutcome,
     ProofOfClosureResult,
     RemediationOption,
     SandboxReplayResult,
     SandboxTier,
+    SecurityNode,
     VerificationTask,
 )
 from wallfacer.sandbox import AsyncProbeDispatcher, LocalRuleSandbox
@@ -340,6 +343,84 @@ class McpAsyncProbeToolsTests(unittest.TestCase):
                 },
             )
             self.assertEqual(cancelled["cancelled_count"], 0)
+
+    def test_cached_dispatcher_refreshes_sandbox_after_snapshot_change_and_closes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws_dir = Path(tmp) / "orders-benchmark"
+            shutil.copytree(
+                _BENCHMARK_DIR,
+                ws_dir,
+                ignore=shutil.ignore_patterns("runs", ".env*", "graph_snapshot.json"),
+            )
+            server = WallfacerMcpServer()
+            try:
+                manager = LocalWorkspaceManager()
+                ws = manager.load_workspace(str(ws_dir))
+                graph = SecurityGraph()
+                manager.sync_sources(ws, store=graph, persist=False)
+                DeterministicEntityAligner().align(graph, project_id=ws.project_id)
+                for chain in WallbreakerDeductionEngine().deduce_all_sinks(
+                    graph, project_id=ws.project_id
+                ):
+                    graph.save_chain(chain)
+                from wallfacer.graph import (
+                    default_graph_snapshot_path,
+                    load_graph_snapshot,
+                    save_graph_snapshot,
+                )
+
+                snap_path = default_graph_snapshot_path(ws_dir)
+                save_graph_snapshot(graph, snap_path, project_id=ws.project_id)
+                submit_args = {
+                    "workspace": str(ws_dir),
+                    "chain_id": "orders-benchmark:sink-sqli-orders:2",
+                    "gate_id": "gate-p3-waf",
+                    "hypothesis": {
+                        "vuln_type": "SQLi",
+                        "entry_point": "/api/v1/orders/export",
+                        "minimal_payload": '{"id":"1\\u0027 OR 1=1--"}',
+                    },
+                }
+                submitted = server.call_tool("wallfacer_submit_sandbox_probe", submit_args)
+                server.call_tool(
+                    "wallfacer_poll_sandbox_probes",
+                    {
+                        "workspace": str(ws_dir),
+                        "job_ids": [submitted["job_id"]],
+                        "timeout": 3.0,
+                        "only_completed": True,
+                    },
+                )
+                key = str(ws_dir)
+                old_dispatcher = server._probe_dispatchers[key]
+                old_sandbox = old_dispatcher.sandbox
+
+                updated = load_graph_snapshot(snap_path, project_id=ws.project_id)
+                updated.upsert_node(
+                    SecurityNode(
+                        node_id="node:probe-refresh",
+                        node_type=NodeType.RUNTIME_OBSERVATION,
+                        layer=ControlLayer.CODE,
+                        name="probe refresh marker",
+                        project_id=ws.project_id,
+                    )
+                )
+                save_graph_snapshot(updated, snap_path, project_id=ws.project_id)
+                new_mtime = snap_path.stat().st_mtime_ns + 1_000_000_000
+                os.utime(snap_path, ns=(new_mtime, new_mtime))
+
+                server.call_tool("wallfacer_submit_sandbox_probe", submit_args)
+                new_dispatcher = server._probe_dispatchers[key]
+                self.assertIs(new_dispatcher, old_dispatcher)
+                self.assertIsNot(new_dispatcher.sandbox, old_sandbox)
+                self.assertIsNotNone(
+                    new_dispatcher.sandbox._store.get_node(
+                        "node:probe-refresh", project_id=ws.project_id
+                    )
+                )
+            finally:
+                server.close()
+            self.assertEqual(server._probe_dispatchers, {})
 
 
 if __name__ == "__main__":

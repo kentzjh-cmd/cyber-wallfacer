@@ -10,6 +10,7 @@ import threading
 import unittest
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 from wallfacer.agentcore import AgentRunResult, ScriptedLLMClient, ToolCallRecord
 from wallfacer.cli import main as cli_main
@@ -104,6 +105,40 @@ class AgentLoopSarifAndAuditTests(unittest.TestCase):
         self.assertEqual(statuses["orders-benchmark:sink-diag-cmd:pruned-p1"], ChainStatus.MITIGATED)
         self.assertEqual(statuses["orders-benchmark:sink-sqli-orders:1"], ChainStatus.EXPLOITABLE)
         self.assertEqual(statuses["orders-benchmark:sink-sqli-orders:2"], ChainStatus.EXPLOITABLE)
+
+    def test_cli_run_use_llm_wires_single_agent_engine_and_merges_agent_runs(self) -> None:
+        llm = ScriptedLLMClient([{"content": "No probe proposed.", "tool_calls": []}])
+        buf = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "runs-out"
+            with (
+                patch(
+                    "wallfacer.cli.commands.run._build_llm_client",
+                    return_value=llm,
+                ),
+                contextlib.redirect_stdout(buf),
+            ):
+                code = cli_main(
+                    [
+                        "deduce",
+                        "--workspace",
+                        str(_BENCHMARK_DIR),
+                        "--use-llm",
+                        "--no-record-run",
+                        "--save-run",
+                        "--runs-dir",
+                        str(runs_dir),
+                        "--format",
+                        "json",
+                    ]
+                )
+            self.assertEqual(code, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertNotIn("collaboration", payload)
+            run_dirs = [p for p in runs_dir.iterdir() if p.is_dir()]
+            self.assertEqual(len(run_dirs), 1)
+            audit = json.loads((run_dirs[0] / "audit_log.json").read_text(encoding="utf-8"))
+            self.assertIn("wallbreaker:stage3", audit["agent_runs"])
 
     def test_sarif_export_schema_and_levels(self) -> None:
         manager = LocalWorkspaceManager()
