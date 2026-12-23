@@ -1,0 +1,149 @@
+{
+  "schema": "wallfacer.benchmark_regression.v1",
+  "project_id": "dolibarr-benchmark",
+  "target": {
+    "name": "Dolibarr ERP & CRM",
+    "version": "24.0.4",
+    "unmodified_upstream": true,
+    "runtime": "PHP 8.5.4-FPM + Nginx + MariaDB 11.8.6",
+    "edge_proxy": "Caddy (pluggable profile: caddy/apache/nginx)"
+  },
+  "sanitized": true,
+  "pipeline_runs": [
+    {
+      "run_id": "baseline-cve-live",
+      "stage": "deduce+verify (no SARIF)",
+      "nodes": 25,
+      "edges": 13,
+      "chains": {
+        "needs_sandbox_check": 3,
+        "mitigated": 5
+      },
+      "sandbox_backend": "live",
+      "termination_reason": "completed"
+    },
+    {
+      "run_id": "sarif-unclustered",
+      "stage": "deduce+verify (raw Semgrep PHP SARIF)",
+      "nodes": 229,
+      "edges": 115,
+      "chains": {
+        "needs_sandbox_check": 202,
+        "mitigated": 5
+      },
+      "sandbox_backend": "live",
+      "termination_reason": "completed"
+    },
+    {
+      "run_id": "sarif-clustered",
+      "stage": "deduce+verify (clustered SARIF)",
+      "nodes": 117,
+      "edges": 59,
+      "chains": {
+        "needs_sandbox_check": 95,
+        "mitigated": 5
+      },
+      "noise_reduction_pct": 53.0,
+      "sandbox_backend": "live",
+      "termination_reason": "completed"
+    },
+    {
+      "run_id": "code-audit-pre-sse",
+      "stage": "audit (non-streaming 30s timeout)",
+      "nodes": 117,
+      "edges": 59,
+      "steps_failed_at": 31,
+      "termination_reason": "error"
+    },
+    {
+      "run_id": "code-audit-sse-completed",
+      "stage": "audit (SSE streaming + 180s timeout + 400K/70% compaction)",
+      "nodes": 121,
+      "edges": 63,
+      "steps_used": 79,
+      "tool_calls_used": 133,
+      "prompt_tokens": 7791457,
+      "completion_tokens": 254926,
+      "total_tokens": 8046383,
+      "elapsed_ms": 2004326.88,
+      "batch_errors": 0,
+      "write_tool_calls": {
+        "review_ast_finding": 1,
+        "record_code_finding": 5
+      },
+      "termination_reason": "completed"
+    }
+  ],
+  "live_verified_cves": [
+    {
+      "cve_id": "CVE-2026-142691",
+      "severity": "CRITICAL",
+      "status": "mitigated",
+      "verification_level": "sandbox_confirmed",
+      "reason": "WebDAV module disabled (HTTP 200 body marker: disabled)"
+    },
+    {
+      "cve_id": "CVE-2026-156009",
+      "severity": "HIGH",
+      "status": "mitigated",
+      "verification_level": "sandbox_confirmed",
+      "reason": "WebDAV module disabled (HTTP 200 body marker: disabled)"
+    },
+    {
+      "cve_id": "CVE-2026-156008",
+      "severity": "HIGH",
+      "status": "mitigated",
+      "verification_level": "sandbox_confirmed",
+      "reason": "Website module disabled / login gate enforced"
+    },
+    {
+      "cve_id": "CVE-2026-156326",
+      "severity": "HIGH",
+      "status": "mitigated",
+      "verification_level": "sandbox_confirmed",
+      "reason": "REST API path shadowed by missing fastcgi_split_path_info in backend Nginx (upgrade to 24.0.5 before fixing Nginx)"
+    }
+  ],
+  "autonomous_code_audit_highlights": [
+    {
+      "id": "sink:964ab83bb92ccc13:idor",
+      "vuln_type": "IDOR",
+      "confidence": 0.82,
+      "location": "dolibarr/htdocs/takepos/invoice.php:1068-1080",
+      "summary": "Cross-entity invoice note tampering via Facture::fetch($rowid) lacking entity filter in CommonObject::update_note()"
+    },
+    {
+      "id": "sink:c29c84995c3f8ec1:idor",
+      "vuln_type": "IDOR",
+      "confidence": 0.85,
+      "location": "dolibarr/htdocs/takepos/invoice.php:1176-1201",
+      "summary": "Cross-entity draft invoice line tampering via Facture::updateline() checking only isLineOfObject($rowid) on attacker-chosen invoice"
+    },
+    {
+      "id": "sink:1c4b780955922973:sqli",
+      "vuln_type": "SQLi",
+      "verdict": "false_positive",
+      "confidence": 0.93,
+      "location": "dolibarr/htdocs/takepos/invoice.php:1101",
+      "summary": "Request-derived $placeid is explicitly cast with (int) before SQL concatenation"
+    }
+  ],
+  "host_posture_summary": {
+    "epistemic_grade": "configured",
+    "verification_level": "static_analysis",
+    "edr_mode": "none",
+    "sudo_granted": false,
+    "suid_custom_count": 0,
+    "systemd_sandbox_gaps": [
+      "no_new_privileges=false",
+      "private_tmp=false",
+      "protect_system=no",
+      "protect_home=false"
+    ],
+    "php_hardening_gaps": [
+      "disable_functions empty",
+      "open_basedir empty"
+    ],
+    "config_file_writable_by_service_user": true
+  }
+}

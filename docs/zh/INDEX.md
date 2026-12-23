@@ -39,10 +39,9 @@
 | [TABLETOP_SIMULATION.md](./TABLETOP_SIMULATION.md) | [TABLETOP_SIMULATION.md](../TABLETOP_SIMULATION.md) |
 | [TENCENT_RANGE_REGRESSION_REPORT.md](./TENCENT_RANGE_REGRESSION_REPORT.md) | [TENCENT_RANGE_REGRESSION_REPORT.md](../TENCENT_RANGE_REGRESSION_REPORT.md) |
 | [dev/README.md](./dev/README.md) | [README.md](../../dev/README.md) |
-| [examples/gogs-lab/README.md](./examples/gogs-lab/README.md) | [README.md](../../examples/gogs-lab/README.md) |
+| [DOLIBARR_LAB_REPORT.md](./DOLIBARR_LAB_REPORT.md) | [DOLIBARR_LAB_REPORT.md](../DOLIBARR_LAB_REPORT.md) |
 | [examples/java-lab/README.md](./examples/java-lab/README.md) | [README.md](../../examples/java-lab/README.md) |
 | [examples/juice-shop-lab/README.md](./examples/juice-shop-lab/README.md) | [README.md](../../examples/juice-shop-lab/README.md) |
-| [examples/searxng-lab/README.md](./examples/searxng-lab/README.md) | [README.md](../../examples/searxng-lab/README.md) |
 
 镜像文件内部的相对链接已改写，确保从新位置依然可以解析；
 指向其他镜像文档的链接会指向 **中文对应文件**，指向代码与资源的链接则指向真实路径。

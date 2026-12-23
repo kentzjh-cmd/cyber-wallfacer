@@ -1,0 +1,62 @@
+schema_version: 1
+project_id: dolibarr-benchmark
+name: Dolibarr 24.0.4 Sanitized 3-Node 2B Benchmark
+disabled_layers:
+  - edr
+sources:
+  - source_id: src-cloud
+    layer: cloud
+    provider: iac_snapshot
+    location: sources/cloud/topology.json
+  - source_id: src-waf
+    layer: waf
+    provider: nginx
+    location: sources/waf/proxy/backend-nginx.conf
+  - source_id: src-host
+    layer: host
+    provider: trivy
+    location: sources/host/dolibarr-cves-trivy.json
+    options:
+      host: node-workload
+      service: dolibarr
+  - source_id: src-host-posture
+    layer: host
+    provider: defender
+    location: sources/host/host-posture.json
+    options:
+      host: node-workload
+      service: php8.5-fpm
+verification:
+  sandbox: live
+  probe_profile: probes/dolibarr.probes.json
+  options:
+    waf_base_url: http://127.0.0.1:18080
+    direct_base_url: http://127.0.0.1:18081
+    auth_profiles:
+      admin:
+        login_url: /index.php?mainmenu=home
+        method: POST
+        content_type: form
+        body:
+          actionlogin: login
+          loginfunction: loginfunction
+          username: "${DOLIBARR_ADMIN_USER}"
+          password: "${DOLIBARR_ADMIN_PASSWORD}"
+      sales:
+        login_url: /index.php?mainmenu=home
+        method: POST
+        content_type: form
+        body:
+          actionlogin: login
+          loginfunction: loginfunction
+          username: "${DOLIBARR_SALES_USER}"
+          password: "${DOLIBARR_SALES_PASSWORD}"
+      viewer:
+        login_url: /index.php?mainmenu=home
+        method: POST
+        content_type: form
+        body:
+          actionlogin: login
+          loginfunction: loginfunction
+          username: "${DOLIBARR_VIEWER_USER}"
+          password: "${DOLIBARR_VIEWER_PASSWORD}"

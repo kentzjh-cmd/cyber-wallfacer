@@ -1,0 +1,63 @@
+{
+  "SchemaVersion": 2,
+  "Trivy": {
+    "Version": "0.77.0"
+  },
+  "ArtifactName": "dolibarr-24.0.4",
+  "ArtifactType": "filesystem",
+  "Results": [
+    {
+      "Target": "htdocs/dav/fileserver.php",
+      "Class": "lang-pkgs",
+      "Type": "composer",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2026-142691",
+          "PkgName": "dolibarr/dolibarr",
+          "InstalledVersion": "24.0.4",
+          "FixedVersion": "24.0.5",
+          "Severity": "CRITICAL",
+          "Title": "Dolibarr WebDAV unauthenticated file write and path traversal (requires DAV_ALLOW_PUBLIC_DIR)"
+        },
+        {
+          "VulnerabilityID": "CVE-2026-156009",
+          "PkgName": "dolibarr/dolibarr",
+          "InstalledVersion": "24.0.4",
+          "FixedVersion": "24.0.5",
+          "Severity": "HIGH",
+          "Title": "Dolibarr WebDAV missing authorization check on ECM directory (requires MAIN_MODULE_DAV + DAV_ALLOW_ECM_DIR)"
+        }
+      ]
+    },
+    {
+      "Target": "htdocs/website/index.php",
+      "Class": "lang-pkgs",
+      "Type": "composer",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2026-156008",
+          "PkgName": "dolibarr/dolibarr",
+          "InstalledVersion": "24.0.4",
+          "FixedVersion": "24.0.5",
+          "Severity": "HIGH",
+          "Title": "Dolibarr Website module code injection via updatesource/updatecontent (requires MAIN_MODULE_WEBSITE)"
+        }
+      ]
+    },
+    {
+      "Target": "htdocs/api/index.php",
+      "Class": "lang-pkgs",
+      "Type": "composer",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2026-156326",
+          "PkgName": "dolibarr/dolibarr",
+          "InstalledVersion": "24.0.4",
+          "FixedVersion": "24.0.5",
+          "Severity": "HIGH",
+          "Title": "Dolibarr REST API PUT authorization bypass allowing cross-boundary record reassignment (MAIN_MODULE_API=1)"
+        }
+      ]
+    }
+  ]
+}

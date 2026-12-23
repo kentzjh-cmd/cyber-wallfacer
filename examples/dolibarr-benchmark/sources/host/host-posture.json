@@ -1,0 +1,44 @@
+{
+  "host_id": "node-workload",
+  "os": "Ubuntu 26.04.1 LTS",
+  "kernel": "7.0.0-30-generic",
+  "service": "php8.5-fpm",
+  "service_user": "www-data",
+  "edr_mode": "none",
+  "sudo_granted": false,
+  "suid_custom": [],
+  "systemd_sandbox": {
+    "no_new_privileges": false,
+    "private_tmp": false,
+    "protect_system": "no",
+    "protect_home": false,
+    "capability_bounding_set": [
+      "cap_chown",
+      "cap_dac_override",
+      "cap_dac_read_search",
+      "cap_setgid",
+      "cap_setuid",
+      "cap_sys_module",
+      "cap_sys_ptrace",
+      "cap_sys_admin",
+      "cap_bpf",
+      "cap_perfmon"
+    ]
+  },
+  "runtime_config": {
+    "disable_functions": "",
+    "allow_url_include": "",
+    "open_basedir": ""
+  },
+  "filesystem_permissions": {
+    "webroot_writable": false,
+    "readable_config_files": ["/opt/dolibarr/htdocs/conf/conf.php"],
+    "writable_config_files": ["/opt/dolibarr/htdocs/conf/conf.php"],
+    "writable_data_dirs": ["/var/lib/dolibarr/documents"]
+  },
+  "network": {
+    "local_db_reachable": true,
+    "local_db_listen": "127.0.0.1:3306",
+    "app_listen": "127.0.0.1:18081"
+  }
+}

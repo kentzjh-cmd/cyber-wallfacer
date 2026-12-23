@@ -3,7 +3,7 @@
 > 报告版本：`v1.0`（2026-12-08）  
 > 对应代码基线：`main` @ `9c2fb6d`（PR [#43](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/43) 已合入）  
 > 靶标：**SearXNG**（真实上游开源项目，commit `41017942909eb759cf3f0ed820d7b8001582ef0a`）  
-> 工作区：[examples/searxng-lab/](../../examples/searxng-lab) · 探针契约：[probes/searxng-crs.probes.json](../../examples/searxng-lab/probes/searxng-crs.probes.json)
+> 工作区：`examples/searxng-lab/`（已归档移除） · 探针契约：`probes/searxng-crs.probes.json`
 
 ---
 
@@ -181,7 +181,7 @@ net-lab-loopback → waf-crs-942-sql → ingress-waf-searxng → ep:get:/image �
 
 ### 4.1 探针契约
 
-唯一探针 `searxng-image-proxy-ssrf`（[probes/searxng-crs.probes.json](../../examples/searxng-lab/probes/searxng-crs.probes.json)）：
+唯一探针 `searxng-image-proxy-ssrf`（`probes/searxng-crs.probes.json`，已归档）：
 
 | 字段 | 值 |
 | --- | --- |
