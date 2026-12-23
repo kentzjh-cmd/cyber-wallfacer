@@ -1,6 +1,23 @@
-"""Converge workflow family for MCP (N5-4)."""
+"""Converge workflow family for MCP (N5-4 / PR 2 async sandbox verification)."""
 
 from __future__ import annotations
+
+from typing import Any
+
+from wallfacer.agentcore import ToolInputError
+from wallfacer.agentcore.probe_tools import (
+    CancelChainProbesTool,
+    PollSandboxProbesTool,
+    SubmitSandboxProbeTool,
+)
+from wallfacer.deduction.engine import WallbreakerDeductionEngine
+from wallfacer.graph import (
+    SecurityGraph,
+    default_graph_snapshot_path,
+    load_graph_snapshot,
+    save_graph_snapshot,
+)
+from wallfacer.sandbox import AsyncProbeDispatcher, build_workspace_sandbox
 
 CONVERGE_EXISTING_TOOLS: tuple[str, ...] = (
     "wallfacer_run_pipeline",
@@ -11,4 +28,141 @@ CONVERGE_EXISTING_TOOLS: tuple[str, ...] = (
     "wallfacer_verify_cve_runtime",
 )
 
-__all__ = ["CONVERGE_EXISTING_TOOLS"]
+CONVERGE_TOOL_DEFINITIONS: list[dict[str, Any]] = [
+    {
+        "name": "wallfacer_submit_sandbox_probe",
+        "description": (
+            "Submit an asynchronous sandbox verification probe for an AttackChain gate "
+            "via AsyncProbeDispatcher without blocking external Agent reasoning. "
+            "Returns a job_id for wallfacer_poll_sandbox_probes / wallfacer_cancel_chain_probes."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace": {"type": "string"},
+                "chain_id": {"type": "string"},
+                "gate_id": {"type": "string"},
+                "stage": {"type": "string"},
+                "hypothesis": {"type": "object"},
+                "probe_overrides": {"type": "object"},
+                "rationale": {"type": "string"},
+            },
+            "required": ["workspace", "chain_id", "gate_id"],
+        },
+    },
+    {
+        "name": "wallfacer_poll_sandbox_probes",
+        "description": (
+            "Poll submitted asynchronous sandbox probe jobs for a workspace. "
+            "When persist_to_graph is true (default), completed observations are "
+            "persisted directly onto the workspace SecurityGraph snapshot."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace": {"type": "string"},
+                "job_ids": {"type": "array", "items": {"type": "string"}},
+                "chain_id": {"type": "string"},
+                "timeout": {"type": "number", "default": 0.5},
+                "only_completed": {"type": "boolean", "default": False},
+                "persist_to_graph": {"type": "boolean", "default": True},
+            },
+            "required": ["workspace"],
+        },
+    },
+    {
+        "name": "wallfacer_cancel_chain_probes",
+        "description": (
+            "Cooperatively cancel all pending or in-flight sandbox probes for a "
+            "chain once a gate has already mitigated or refuted it."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace": {"type": "string"},
+                "chain_id": {"type": "string"},
+                "reason": {"type": "string", "default": "gate_mitigated"},
+            },
+            "required": ["workspace", "chain_id"],
+        },
+    },
+]
+
+
+def _get_or_create_dispatcher(
+    server: Any,
+    ws: Any,
+    store: SecurityGraph,
+) -> AsyncProbeDispatcher:
+    cache: dict[str, AsyncProbeDispatcher] | None = getattr(server, "_probe_dispatchers", None)
+    if cache is None:
+        cache = {}
+        server._probe_dispatchers = cache
+    key = str(ws.root_dir)
+    dispatcher = cache.get(key)
+    if dispatcher is None:
+        sandbox = build_workspace_sandbox(store, ws)
+        dispatcher = AsyncProbeDispatcher(sandbox, max_workers=4)
+        cache[key] = dispatcher
+    return dispatcher
+
+
+def _load_workspace_graph_with_chains(
+    server: Any,
+    arguments: dict[str, Any],
+) -> tuple[Any, SecurityGraph, Any]:
+    raw_ws = str(arguments.get("workspace") or "").strip()
+    if not raw_ws:
+        raise ToolInputError("workspace is required")
+    ws_dir = server._resolve_workspace_path(raw_ws)
+    ws = server._manager.load_workspace(str(ws_dir))
+    snap_path = default_graph_snapshot_path(ws_dir)
+    if snap_path.is_file():
+        store = load_graph_snapshot(snap_path)
+    else:
+        store = SecurityGraph()
+        server._manager.sync_sources(ws, store=store, persist=False)
+    if not store.list_chains(project_id=ws.project_id):
+        deduced = WallbreakerDeductionEngine().deduce_all_sinks(store, project_id=ws.project_id)
+        for chain in deduced:
+            store.save_chain(chain)
+    return ws, store, snap_path
+
+
+def handle_submit_sandbox_probe(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Handle ``wallfacer_submit_sandbox_probe`` over persistent SecurityGraph."""
+    ws, store, _ = _load_workspace_graph_with_chains(server, arguments)
+    dispatcher = _get_or_create_dispatcher(server, ws, store)
+    tool = SubmitSandboxProbeTool(store, ws.project_id, dispatcher)
+    return tool.execute(arguments)
+
+
+def handle_poll_sandbox_probes(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Handle ``wallfacer_poll_sandbox_probes`` and optionally persist observations."""
+    ws, store, snap_path = _load_workspace_graph_with_chains(server, arguments)
+    dispatcher = _get_or_create_dispatcher(server, ws, store)
+    poll_args = dict(arguments)
+    poll_args.setdefault("persist_to_graph", True)
+    tool = PollSandboxProbesTool(store, ws.project_id, dispatcher)
+    result = tool.execute(poll_args)
+    if result.get("persisted_chains"):
+        save_graph_snapshot(store, snap_path, project_id=ws.project_id)
+        result["snapshot_path"] = str(snap_path)
+    return result
+
+
+def handle_cancel_chain_probes(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Handle ``wallfacer_cancel_chain_probes`` via ``AsyncProbeDispatcher``."""
+    ws, store, _ = _load_workspace_graph_with_chains(server, arguments)
+    dispatcher = _get_or_create_dispatcher(server, ws, store)
+    tool = CancelChainProbesTool(dispatcher)
+    return tool.execute(arguments)
+
+
+__all__ = [
+    "CONVERGE_EXISTING_TOOLS",
+    "CONVERGE_TOOL_DEFINITIONS",
+    "handle_cancel_chain_probes",
+    "handle_poll_sandbox_probes",
+    "handle_submit_sandbox_probe",
+]

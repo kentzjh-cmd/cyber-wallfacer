@@ -1,18 +1,51 @@
-"""Wallbreaker Agent deduction engine backed by unified AsyncCollaborationCoordinator."""
+"""Wallbreaker single-agent deduction engine backed by AgentHarness + AsyncProbeDispatcher.
+
+Replaces the legacy dual-agent blackboard FSM in Stage 3/4: deterministic P1->P3
+deduction seeds candidate chains directly in persistent ``GraphStore``, and a
+single bounded ``AgentHarness`` session drives concurrent sandbox verification
+through ``submit_sandbox_probe`` / ``poll_sandbox_probes`` / ``cancel_chain_probes``
+and evidence-gated ``record_gate_verdict``.
+"""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from wallfacer.agentcore import AgentBudget, AgentRunResult, LLMClient, TerminationReason
-from wallfacer.deduction.collaboration import AsyncCollaborationCoordinator
+from wallfacer.agentcore import (
+    AgentBudget,
+    AgentHarness,
+    AgentRunResult,
+    LLMClient,
+    TerminationReason,
+    resolve_role_client,
+)
+from wallfacer.agentcore.probe_tools import apply_observation_to_store
+from wallfacer.agentcore.tools import build_wallbreaker_tools
 from wallfacer.deduction.engine import WallbreakerDeductionEngine
 from wallfacer.graph import GraphStore
 from wallfacer.graph.exploration import ExplorationGraph
-from wallfacer.models import AttackChain, CollaborationBudget
-from wallfacer.sandbox import VerificationSandbox
+from wallfacer.models import (
+    LLM_ROLE_PLANNER,
+    AttackChain,
+    ChainStatus,
+    CollaborationBudget,
+    VerificationTaskStatus,
+)
+from wallfacer.sandbox import AsyncProbeDispatcher, VerificationSandbox
+
+_WALLBREAKER_STAGE3_SYSTEM_PROMPT = (
+    "You are Cyber Wallfacer's Stage 3/4 Wallbreaker Verification Agent. "
+    "You read the persistent SecurityGraph, source code, and WAF rules, and drive "
+    "asynchronous sandbox verification through submit_sandbox_probe, "
+    "poll_sandbox_probes, and cancel_chain_probes (or synchronous replay_in_sandbox). "
+    "Submit probes concurrently for uncertain gates, cancel remaining probes on any "
+    "chain whose gate is confirmed blocked/mitigated, and persist evidence-backed "
+    "verdicts via record_gate_verdict. Never claim sandbox_confirmed without a "
+    "matching sandbox observation."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +60,7 @@ class AgentDeductionReport:
 
 
 class WallbreakerAgentEngine:
-    """Hybrid deduction engine delegating Stage 3 checks to ``AsyncCollaborationCoordinator``."""
+    """Single-agent Stage 3/4 deduction & async verification engine over persistent GraphStore."""
 
     def __init__(
         self,
@@ -56,7 +89,7 @@ class WallbreakerAgentEngine:
         anchor_node_id: str,
         project_id: str = "default",
     ) -> list[AttackChain]:
-        """Deduce chains from ``anchor_node_id`` and refine uncertain chains."""
+        """Deduce chains from ``anchor_node_id`` and verify uncertain chains."""
         report = self.deduce_with_report(
             store, project_id=project_id, anchor_node_id=anchor_node_id
         )
@@ -67,7 +100,7 @@ class WallbreakerAgentEngine:
         store: GraphStore,
         project_id: str = "default",
     ) -> list[AttackChain]:
-        """Deduce chains for all ``CODE_SINK`` anchors and refine uncertain chains."""
+        """Deduce chains for all ``CODE_SINK`` anchors and verify uncertain chains."""
         report = self.deduce_with_report(store, project_id=project_id, anchor_node_id=None)
         return list(report.chains)
 
@@ -77,40 +110,121 @@ class WallbreakerAgentEngine:
         project_id: str = "default",
         anchor_node_id: str | None = None,
     ) -> AgentDeductionReport:
-        """Run deterministic P1->P3 deduction and single-round bounded Stage 3 verification."""
+        """Run deterministic P1->P3 deduction and bounded single-agent async verification."""
+        initial_chains = (
+            self._deterministic.deduce_chains(store, anchor_node_id, project_id=project_id)
+            if anchor_node_id is not None
+            else self._deterministic.deduce_all_sinks(store, project_id=project_id)
+        )
+        for chain in initial_chains:
+            store.save_chain(chain)
+
         if self.llm_client is None:
-            initial_chains = (
-                self._deterministic.deduce_chains(store, anchor_node_id, project_id=project_id)
-                if anchor_node_id is not None
-                else self._deterministic.deduce_all_sinks(store, project_id=project_id)
-            )
             return AgentDeductionReport(chains=tuple(initial_chains), agent_runs={})
 
-        # The collaboration budget is either injected by the caller or falls back to
-        # the CollaborationBudget defaults. A hard-coded 1-round / 1-concurrency clamp
-        # would silently defeat any caller-provided budget.
-        effective_collab_budget = self.collaboration_budget or CollaborationBudget()
-        coordinator = AsyncCollaborationCoordinator(
-            store=store,
-            project_id=project_id,
-            sandbox=self.sandbox,
-            llm_client=self.llm_client,
-            workspace_root=self.workspace_root,
-            allowed_roots=self.allowed_roots,
-            budget=effective_collab_budget,
-            agent_budget=self.budget,
-            min_confidence=self.min_confidence,
-            deduction_engine=self._deterministic,
-            auto_close=False,
-            exploration=self.exploration,
-        )
-        report = coordinator.run_sync(anchor_node_id=anchor_node_id)
+        uncertain = [c for c in initial_chains if c.status == ChainStatus.NEEDS_SANDBOX_CHECK]
+        if not uncertain:
+            return AgentDeductionReport(chains=tuple(initial_chains), agent_runs={})
+
+        effective_budget = self.collaboration_budget or CollaborationBudget()
+        max_workers = max(1, int(effective_budget.max_concurrent_verifications))
+        role_client = resolve_role_client(self.llm_client, LLM_ROLE_PLANNER)
+        agent_runs: dict[str, AgentRunResult] = {}
+        errors: list[str] = []
+
+        with AsyncProbeDispatcher(self.sandbox, max_workers=max_workers) as dispatcher:
+            tools = build_wallbreaker_tools(
+                store=store,
+                project_id=project_id,
+                workspace_root=self.workspace_root,
+                sandbox=self.sandbox,
+                allowed_roots=self.allowed_roots or None,
+                probe_dispatcher=dispatcher,
+            )
+            harness = AgentHarness(
+                llm_client=role_client,
+                tools=tools,
+                budget=self.budget or AgentBudget(),
+            )
+            user_prompt = self._build_stage3_prompt(project_id, uncertain)
+            try:
+                run_result = harness.run(
+                    system_prompt=_WALLBREAKER_STAGE3_SYSTEM_PROMPT,
+                    user_prompt=user_prompt,
+                )
+                agent_runs["wallbreaker:stage3"] = run_result
+            except Exception as exc:  # noqa: BLE001
+                errors.append(str(exc))
+
+            # Harvest any submitted async probes and persist completed observations to GraphStore.
+            drained = dispatcher.poll(timeout=5.0, only_completed=True)
+            for job in drained:
+                if job.status == VerificationTaskStatus.COMPLETED and job.observation is not None:
+                    apply_observation_to_store(store, project_id, job.observation)
+
+        final_chains: list[AttackChain] = []
+        for chain in initial_chains:
+            reloaded = store.get_chain(chain.chain_id, project_id=project_id)
+            final_chains.append(reloaded if reloaded is not None else chain)
+
+        termination = TerminationReason.COMPLETED
+        budget_reason: str | None = None
+        if errors:
+            termination = TerminationReason.ERROR
+        elif "wallbreaker:stage3" in agent_runs:
+            run_res = agent_runs["wallbreaker:stage3"]
+            termination = run_res.termination_reason
+            if termination in {
+                TerminationReason.TRUNCATED_BUDGET,
+                TerminationReason.TRUNCATED_WALL_CLOCK,
+            }:
+                budget_reason = run_res.final_answer or termination.value
+
         return AgentDeductionReport(
-            chains=report.chains,
-            agent_runs=dict(report.agent_runs),
-            errors=tuple(report.errors),
-            budget_exhausted_reason=report.budget_exhausted_reason,
-            termination_reason=report.termination_reason,
+            chains=tuple(final_chains),
+            agent_runs=agent_runs,
+            errors=tuple(errors),
+            budget_exhausted_reason=budget_reason,
+            termination_reason=termination,
+        )
+
+    @staticmethod
+    def _build_stage3_prompt(project_id: str, uncertain_chains: Sequence[AttackChain]) -> str:
+        summary = [
+            {
+                "chain_id": c.chain_id,
+                "target_node_id": c.target_node_id,
+                "status": c.status.value,
+                "gates": [
+                    {
+                        "gate_id": g.gate_id,
+                        "layer": g.layer.value,
+                        "stage": g.stage.value,
+                        "verdict": g.verdict.value,
+                    }
+                    for g in c.ordered_gates()
+                ],
+                "exploit_hypothesis": (
+                    {
+                        "vuln_type": c.exploit_hypothesis.vuln_type,
+                        "vector": c.exploit_hypothesis.vector,
+                        "entry_point": c.exploit_hypothesis.entry_point,
+                        "minimal_payload": c.exploit_hypothesis.minimal_payload,
+                    }
+                    if c.exploit_hypothesis is not None
+                    else None
+                ),
+            }
+            for c in uncertain_chains
+        ]
+        return (
+            f"Project: {project_id}\n"
+            f"Uncertain AttackChains requiring Stage 3/4 verification ({len(summary)}):\n"
+            f"{json.dumps(summary, ensure_ascii=False, indent=2)}\n"
+            "Inspect relevant WAF rules or code context as needed, submit async sandbox "
+            "probes via submit_sandbox_probe, harvest results via poll_sandbox_probes, "
+            "cancel lower-priority probes on mitigated chains via cancel_chain_probes, "
+            "and record verified gate verdicts."
         )
 
 

@@ -151,6 +151,7 @@ When designing, implementing, or running agents in this repository:
 │   │   ├── confinement.py          # Workspace path confinement, secret-file filtering, evidence-ref verification
 │   │   ├── exploration_tools.py    # ExplorationGraph worker-trace lookup tools (`search_worker_traces`, `get_worker_trace`)
 │   │   ├── graph_tools.py          # Graph query, WAF inspection, and sandbox replay/verdict tools
+│   │   ├── probe_tools.py          # Stateless async sandbox probe tools (submit/poll/cancel) for AgentHarness & MCP
 │   │   └── strategist_tools.py     # [Legacy/Frozen] Controlled blackboard tools exposed to ThreatStrategistAgent
 │   ├── deduction/                  # Wallbreaker P1->P2->P3 Cyber Kill Chain reverse-deduction engine
 │   │   ├── engine.py               # WallbreakerDeductionEngine facade: deterministic P1→P2→P3 reverse deduction
@@ -159,7 +160,7 @@ When designing, implementing, or running agents in this repository:
 │   │   ├── engine_impact.py        # Blast radius, privileged IAM detection & impact level
 │   │   ├── engine_gates.py         # Lateral, EDR, P2 & non-sink P2 control gates
 │   │   ├── engine_p3.py            # P3 initial-access gates & exploit hypothesis
-│   │   ├── agent_engine.py         # Agent deduction engine backed by the async collaboration coordinator
+│   │   ├── agent_engine.py         # Single-agent Stage 3/4 deduction & async verification engine (AgentHarness + AsyncProbeDispatcher)
 │   │   ├── policies.py             # Shared deterministic WAF, EDR, and baseline policy evaluation
 │   │   ├── collaboration.py        # [Legacy/Frozen] Blackboard + async dual-agent collaboration engine
 │   │   ├── blackboard.py           # [Legacy/Frozen] Thread-safe shared blackboard for dual-agent collaboration

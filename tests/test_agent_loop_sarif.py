@@ -58,7 +58,7 @@ class AgentLoopSarifAndAuditTests(unittest.TestCase):
                     "tool_calls": [
                         {
                             "id": "call-2",
-                            "name": "dispatch_verification_task",
+                            "name": "submit_sandbox_probe",
                             "arguments": {
                                 "chain_id": "orders-benchmark:sink-sqli-orders:2",
                                 "gate_id": "gate-p3-waf",
@@ -90,13 +90,13 @@ class AgentLoopSarifAndAuditTests(unittest.TestCase):
         )
         report = engine.deduce_with_report(graph, project_id=ws.project_id)
 
-        # Unified Stage 3 engine runs bounded strategist planning only on NEEDS_SANDBOX_CHECK chains
-        self.assertIn("strategist:initial", report.agent_runs)
-        agent_run = report.agent_runs["strategist:initial"]
+        # Single-agent Stage 3/4 engine runs directly on AgentHarness + AsyncProbeDispatcher
+        self.assertIn("wallbreaker:stage3", report.agent_runs)
+        agent_run = report.agent_runs["wallbreaker:stage3"]
         self.assertEqual(len(agent_run.audit_log), 2)
         self.assertEqual(
             [rec.tool_name for rec in agent_run.audit_log],
-            ["inspect_waf_rules", "dispatch_verification_task"],
+            ["inspect_waf_rules", "submit_sandbox_probe"],
         )
         self.assertNotIn("orders-benchmark:sink-diag-cmd:pruned-p1", report.agent_runs)
 

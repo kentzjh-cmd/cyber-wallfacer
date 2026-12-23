@@ -1,0 +1,346 @@
+"""PR 2 tests: single-agent AgentHarness + AsyncProbeDispatcher + MCP async probe tools."""
+
+from __future__ import annotations
+
+import shutil
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from wallfacer.agentcore import AgentGuardrailError, ScriptedLLMClient
+from wallfacer.agentcore.graph_tools import RecordGateVerdictTool
+from wallfacer.agentcore.probe_tools import (
+    CancelChainProbesTool,
+    PollSandboxProbesTool,
+    SubmitSandboxProbeTool,
+)
+from wallfacer.cli.mcp import get_tool_family
+from wallfacer.cli.mcp_server import TOOL_DEFINITIONS, WallfacerMcpServer
+from wallfacer.deduction import WallbreakerAgentEngine, WallbreakerDeductionEngine
+from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
+from wallfacer.models import (
+    AttackChain,
+    ChainStatus,
+    ControlGate,
+    ControlLayer,
+    Evidence,
+    ExecutionObservation,
+    ExploitHypothesis,
+    GateVerdict,
+    KillChainStage,
+    ObservationOutcome,
+    ProofOfClosureResult,
+    RemediationOption,
+    SandboxReplayResult,
+    SandboxTier,
+    VerificationTask,
+)
+from wallfacer.sandbox import AsyncProbeDispatcher, LocalRuleSandbox
+from wallfacer.workspace import LocalWorkspaceManager
+
+_BENCHMARK_DIR = Path(__file__).resolve().parent.parent / "examples" / "orders-benchmark"
+
+
+class _LiveTierStubSandbox:
+    """Stub sandbox emitting L2_LIVE_HTTP observations to test sandbox_confirmed guardrails."""
+
+    def __init__(self, *, blocked: bool = False) -> None:
+        self.blocked = blocked
+
+    def verify_gate(self, chain: AttackChain, gate: ControlGate) -> ControlGate:
+        return gate
+
+    def replay_chain(self, chain: AttackChain) -> SandboxReplayResult:
+        return SandboxReplayResult(
+            chain_id=chain.chain_id,
+            gate_id="gate-p3-waf",
+            probe_executed=True,
+            waf_blocked=self.blocked,
+            sink_triggered=not self.blocked,
+            http_status=403 if self.blocked else 200,
+            sandbox_tier=SandboxTier.LAB,
+            evidences=(
+                Evidence(
+                    source="live-stub",
+                    location="/api/orders",
+                    summary="sandbox replay evidence",
+                ),
+            ),
+        )
+
+    def verify_closure(
+        self,
+        chain: AttackChain,
+        remediation: RemediationOption,
+    ) -> ProofOfClosureResult:
+        return ProofOfClosureResult(
+            chain_id=chain.chain_id,
+            remediation=remediation,
+            closed=True,
+            control_passed=True,
+        )
+
+
+class _SlowCancellableSandbox(_LiveTierStubSandbox):
+    def __init__(self, started: threading.Event) -> None:
+        super().__init__()
+        self._started = started
+
+    def replay_task(
+        self,
+        chain: AttackChain,
+        task: VerificationTask,
+        cancel_event: threading.Event | None = None,
+    ) -> ExecutionObservation:
+        self._started.set()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if cancel_event is not None and cancel_event.is_set():
+                return AsyncProbeDispatcher.cancelled_observation(task)
+            time.sleep(0.01)
+        return ExecutionObservation(
+            task_id=task.task_id,
+            chain_id=chain.chain_id,
+            gate_id=task.gate_id,
+            outcome=ObservationOutcome.TRIGGERED,
+            round_index=task.round_index,
+            project_id=task.project_id,
+        )
+
+
+class AsyncProbeToolsAndGuardrailTests(unittest.TestCase):
+    """Verify submit/poll/cancel tools enforce anti-hallucination guardrails on GraphStore."""
+
+    def _seed_store(self) -> tuple[SecurityGraph, AttackChain]:
+        store = SecurityGraph()
+        chain = AttackChain(
+            chain_id="demo:chain:1",
+            target_node_id="sink-1",
+            path_node_ids=["ep-1", "sink-1"],
+            gates=[
+                ControlGate(
+                    gate_id="gate-p3-waf",
+                    layer=ControlLayer.WAF,
+                    stage=KillChainStage.WAF_BYPASS,
+                    description="WAF SQLi check",
+                    verdict=GateVerdict.UNKNOWN,
+                )
+            ],
+            exploit_hypothesis=ExploitHypothesis(
+                vuln_type="SQLi",
+                vector="GET /api/orders",
+                entry_point="/api/orders",
+                minimal_payload="1' OR 1=1--",
+            ),
+            project_id="demo",
+        )
+        store.save_chain(chain)
+        return store, chain
+
+    def test_poll_unlocks_record_gate_verdict_guardrail(self) -> None:
+        store, _ = self._seed_store()
+        verified: dict[tuple[str, str], set[GateVerdict]] = {}
+        verdict_tool = RecordGateVerdictTool(
+            store, "demo", verified_sandbox_gates=verified
+        )
+        # Before polling any sandbox observation, sandbox_confirmed MUST be rejected.
+        with self.assertRaises(AgentGuardrailError):
+            verdict_tool.execute(
+                {
+                    "chain_id": "demo:chain:1",
+                    "gate_id": "gate-p3-waf",
+                    "layer": "waf",
+                    "description": "WAF SQLi check",
+                    "stage": "waf_bypass",
+                    "verdict": "bypassed",
+                    "verification_level": "sandbox_confirmed",
+                    "evidences": [{"source": "sandbox", "location": "/api/orders", "summary": "ok"}],
+                }
+            )
+
+        with AsyncProbeDispatcher(_LiveTierStubSandbox(blocked=False), max_workers=2) as disp:
+            submit_tool = SubmitSandboxProbeTool(store, "demo", disp)
+            poll_tool = PollSandboxProbesTool(
+                store, "demo", disp, verified_sandbox_gates=verified
+            )
+            submitted = submit_tool.execute(
+                {"chain_id": "demo:chain:1", "gate_id": "gate-p3-waf"}
+            )
+            polled = poll_tool.execute(
+                {"job_ids": [submitted["job_id"]], "timeout": 3.0, "only_completed": True}
+            )
+            self.assertEqual(len(polled["jobs"]), 1)
+            self.assertEqual(polled["jobs"][0]["observation"]["outcome"], "triggered")
+
+        # After polling the matching observation, RecordGateVerdictTool accepts & persists it.
+        recorded = verdict_tool.execute(
+            {
+                "chain_id": "demo:chain:1",
+                "gate_id": "gate-p3-waf",
+                "layer": "waf",
+                "description": "WAF SQLi check",
+                "stage": "waf_bypass",
+                "verdict": "bypassed",
+                "verification_level": "sandbox_confirmed",
+                "evidences": [{"source": "live-stub", "location": "/api/orders", "summary": "ok"}],
+            }
+        )
+        self.assertEqual(recorded["verdict"], "bypassed")
+        self.assertEqual(recorded["chain_status"], ChainStatus.EXPLOITABLE.value)
+
+    def test_cancel_chain_probes_stops_in_flight_job(self) -> None:
+        store, _ = self._seed_store()
+        started = threading.Event()
+        with AsyncProbeDispatcher(_SlowCancellableSandbox(started), max_workers=2) as disp:
+            submit_tool = SubmitSandboxProbeTool(store, "demo", disp)
+            cancel_tool = CancelChainProbesTool(disp)
+            submitted = submit_tool.execute(
+                {"chain_id": "demo:chain:1", "gate_id": "gate-p3-waf"}
+            )
+            self.assertTrue(started.wait(timeout=2.0))
+            res = cancel_tool.execute(
+                {"chain_id": "demo:chain:1", "reason": "p1_mitigated"}
+            )
+            self.assertEqual(res["cancelled_count"], 1)
+            self.assertEqual(res["cancelled_job_ids"], [submitted["job_id"]])
+
+    def test_wallbreaker_agent_engine_has_zero_blackboard_dependency(self) -> None:
+        agent_engine_src = (
+            Path(__file__).resolve().parent.parent
+            / "src"
+            / "wallfacer"
+            / "deduction"
+            / "agent_engine.py"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("AsyncCollaborationCoordinator", agent_engine_src)
+        self.assertNotIn("CollaborationBlackboard", agent_engine_src)
+
+        manager = LocalWorkspaceManager()
+        ws = manager.load_workspace(str(_BENCHMARK_DIR))
+        graph = SecurityGraph()
+        manager.sync_sources(ws, store=graph, persist=False)
+        DeterministicEntityAligner().align(graph, project_id=ws.project_id)
+
+        llm = ScriptedLLMClient(
+            [
+                {
+                    "tool_calls": [
+                        {
+                            "id": "call-submit",
+                            "name": "submit_sandbox_probe",
+                            "arguments": {
+                                "chain_id": "orders-benchmark:sink-sqli-orders:2",
+                                "gate_id": "gate-p3-waf",
+                                "hypothesis": {
+                                    "vuln_type": "SQLi",
+                                    "entry_point": "/api/v1/orders/export",
+                                    "minimal_payload": '{"id":"1\\u0027 OR 1=1--"}',
+                                },
+                            },
+                        }
+                    ],
+                },
+                {
+                    "tool_calls": [
+                        {
+                            "id": "call-poll",
+                            "name": "poll_sandbox_probes",
+                            "arguments": {
+                                "chain_id": "orders-benchmark:sink-sqli-orders:2",
+                                "timeout": 3.0,
+                                "only_completed": True,
+                                "persist_to_graph": True,
+                            },
+                        }
+                    ],
+                },
+                {"content": "Verified async probe.", "tool_calls": []},
+            ]
+        )
+        engine = WallbreakerAgentEngine(
+            llm_client=llm,
+            sandbox=LocalRuleSandbox(graph, project_id=ws.project_id),
+            workspace_root=_BENCHMARK_DIR,
+        )
+        report = engine.deduce_with_report(graph, project_id=ws.project_id)
+        statuses = {c.chain_id: c.status for c in report.chains}
+        self.assertEqual(statuses["orders-benchmark:sink-sqli-orders:2"], ChainStatus.EXPLOITABLE)
+
+
+class McpAsyncProbeToolsTests(unittest.TestCase):
+    """Verify MCP exposes and executes async sandbox probe tools over persistent snapshots."""
+
+    def test_mcp_submit_poll_and_cancel_workflow(self) -> None:
+        self.assertEqual(get_tool_family("wallfacer_submit_sandbox_probe"), "converge")
+        self.assertEqual(get_tool_family("wallfacer_poll_sandbox_probes"), "converge")
+        self.assertEqual(get_tool_family("wallfacer_cancel_chain_probes"), "converge")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws_dir = Path(tmp) / "orders-benchmark"
+            shutil.copytree(
+                _BENCHMARK_DIR,
+                ws_dir,
+                ignore=shutil.ignore_patterns("runs", ".env*", "graph_snapshot.json"),
+            )
+            server = WallfacerMcpServer()
+            tool_names = {t["name"] for t in TOOL_DEFINITIONS}
+            self.assertIn("wallfacer_submit_sandbox_probe", tool_names)
+            self.assertIn("wallfacer_poll_sandbox_probes", tool_names)
+            self.assertIn("wallfacer_cancel_chain_probes", tool_names)
+
+            # Warmup & align graph first so chains exist
+            manager = LocalWorkspaceManager()
+            ws = manager.load_workspace(str(ws_dir))
+            graph = SecurityGraph()
+            manager.sync_sources(ws, store=graph, persist=False)
+            DeterministicEntityAligner().align(graph, project_id=ws.project_id)
+            for c in WallbreakerDeductionEngine().deduce_all_sinks(
+                graph, project_id=ws.project_id
+            ):
+                graph.save_chain(c)
+            from wallfacer.graph import default_graph_snapshot_path, save_graph_snapshot
+
+            save_graph_snapshot(graph, default_graph_snapshot_path(ws_dir), project_id=ws.project_id)
+
+            submitted = server.call_tool(
+                "wallfacer_submit_sandbox_probe",
+                {
+                    "workspace": str(ws_dir),
+                    "chain_id": "orders-benchmark:sink-sqli-orders:2",
+                    "gate_id": "gate-p3-waf",
+                    "hypothesis": {
+                        "vuln_type": "SQLi",
+                        "entry_point": "/api/v1/orders/export",
+                        "minimal_payload": '{"id":"1\\u0027 OR 1=1--"}',
+                    },
+                },
+            )
+            self.assertTrue(submitted["job_id"].startswith("probe-"))
+
+            polled = server.call_tool(
+                "wallfacer_poll_sandbox_probes",
+                {
+                    "workspace": str(ws_dir),
+                    "job_ids": [submitted["job_id"]],
+                    "timeout": 3.0,
+                    "only_completed": True,
+                },
+            )
+            self.assertEqual(len(polled["jobs"]), 1)
+            self.assertEqual(polled["jobs"][0]["status"], "completed")
+            self.assertIn("orders-benchmark:sink-sqli-orders:2", polled["persisted_chains"])
+
+            cancelled = server.call_tool(
+                "wallfacer_cancel_chain_probes",
+                {
+                    "workspace": str(ws_dir),
+                    "chain_id": "orders-benchmark:sink-sqli-orders:2",
+                },
+            )
+            self.assertEqual(cancelled["cancelled_count"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
