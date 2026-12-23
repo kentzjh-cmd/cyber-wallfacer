@@ -213,6 +213,7 @@ _ALLOWED_DEFERRED_EDGES = frozenset(
         ("collectors", "sandbox"),
         ("deduction", "closure"),
         ("lab", "collectors"),
+        ("sandbox", "observability"),  # AsyncProbeDispatcher binds chain_id log context around sandbox probes.
         ("sandbox", "deduction"),
         ("service", "sandbox"),
         ("workspace", "cli"),

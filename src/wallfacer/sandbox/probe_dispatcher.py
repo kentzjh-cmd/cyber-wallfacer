@@ -184,7 +184,11 @@ class AsyncProbeDispatcher:
         cancel_event: threading.Event | None = None,
     ) -> ExecutionObservation:
         """Execute ``task`` inside the isolated sandbox with retries and cancellation."""
-        return self._execute_task_in_context(chain, task, cancel_event=cancel_event)
+        # Deferred import: sandbox must not gain an eager edge on observability (architecture ratchet).
+        from wallfacer.observability import log_context
+
+        with log_context(chain_id=task.chain_id):
+            return self._execute_task_in_context(chain, task, cancel_event=cancel_event)
 
     def _execute_task_in_context(
         self,
@@ -258,7 +262,8 @@ class AsyncProbeDispatcher:
         task: VerificationTask,
         cancel_event: threading.Event | None = None,
     ) -> ExecutionObservation:
-        assert self.sandbox is not None
+        if self.sandbox is None:
+            raise RuntimeError("AsyncProbeDispatcher requires a VerificationSandbox")
         replay_task = getattr(self.sandbox, "replay_task", None)
         if callable(replay_task):
             if self._replay_task_accepts_cancel:
@@ -306,7 +311,8 @@ class AsyncProbeDispatcher:
         temp_chain: AttackChain,
         task: VerificationTask,
     ) -> ExecutionObservation:
-        assert self.sandbox is not None
+        if self.sandbox is None:
+            raise RuntimeError("AsyncProbeDispatcher requires a VerificationSandbox")
         remediation = _parse_remediation((task.probe_overrides or {}).get("remediation"))
         if remediation is None:
             return ExecutionObservation(
