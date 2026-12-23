@@ -1056,6 +1056,7 @@ class ConfigReconAndAgentTests(unittest.TestCase):
             store: SecurityGraph,
             project_id: str = "default",
             target_files: list[str] | None = None,
+            **_kwargs: object,
         ) -> object:
             call_order.append("code_audit")
             return orig_audit(agent_self, store, project_id=project_id, target_files=target_files)

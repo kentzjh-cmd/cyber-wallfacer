@@ -3,41 +3,36 @@
   "description": "Offline real-product precision baseline fixtures (N1-5). Each fixture points at an offline five-layer (or non-code) workspace snapshot and lists the anchors that must appear in the deduced chain output.",
   "fixtures": [
     {
-      "fixture_id": "gogs-v0.14.4-offline",
-      "product": "gogs",
-      "workspace": "examples/gogs-lab",
+      "fixture_id": "java-lab-offline",
+      "product": "ruoyi-vue",
+      "workspace": "examples/java-lab",
       "is_non_code": false,
       "expected_findings": [
         {
-          "id": "gogs-repo-store-corridor",
+          "id": "ruoyi-waf-ingress-corridor",
           "layer": "cloud",
-          "match": "gogs-repo-store"
+          "match": "ingress-waf-ruoyi"
         },
         {
-          "id": "gogs-user-db-corridor",
-          "layer": "cloud",
-          "match": "gogs-user-db"
-        },
-        {
-          "id": "gogs-code-layer-sinks",
+          "id": "ruoyi-code-layer-sinks",
           "layer": "code",
           "match": "sink:"
         }
       ]
     },
     {
-      "fixture_id": "searxng-offline",
-      "product": "searxng",
-      "workspace": "examples/searxng-lab",
+      "fixture_id": "juice-shop-offline",
+      "product": "juice-shop",
+      "workspace": "examples/juice-shop-lab",
       "is_non_code": false,
       "expected_findings": [
         {
-          "id": "searxng-cache-db-corridor",
+          "id": "juice-shop-waf-ingress-corridor",
           "layer": "cloud",
-          "match": "searxng-cache-db"
+          "match": "ingress-waf-juice"
         },
         {
-          "id": "searxng-code-layer-sinks",
+          "id": "juice-shop-code-layer-sinks",
           "layer": "code",
           "match": "sink:"
         }

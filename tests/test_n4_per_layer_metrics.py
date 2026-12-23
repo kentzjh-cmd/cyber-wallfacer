@@ -37,8 +37,8 @@ class PublishedPerLayerMetricsTests(unittest.TestCase):
     def test_at_least_two_real_products_are_published(self) -> None:
         document = self._document()
         self.assertGreaterEqual(len(document["products"]), 2)
-        self.assertIn("gogs", document["products"])
-        self.assertIn("searxng", document["products"])
+        self.assertIn("ruoyi-vue", document["products"])
+        self.assertIn("juice-shop", document["products"])
 
     def test_every_published_entry_has_recall_and_precision_per_layer(self) -> None:
         document = self._document()

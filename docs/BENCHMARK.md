@@ -254,7 +254,7 @@ PYTHONPATH=src python3 scripts/eval_phase0.py \
 
 > Full report with evidence tables and reproduction commands: [`docs/SEARXNG_LAB_REPORT.md`](SEARXNG_LAB_REPORT.md)  
 > Target: SearXNG (real upstream project), commit `41017942909eb759cf3f0ed820d7b8001582ef0a`  
-> Workspace: [`examples/searxng-lab/`](../examples/searxng-lab/)
+> Workspace: `examples/searxng-lab/` (archived/removed)
 
 ## L1. Purpose
 
