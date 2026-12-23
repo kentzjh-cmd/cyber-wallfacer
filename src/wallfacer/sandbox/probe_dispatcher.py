@@ -17,6 +17,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, cast
 
+from wallfacer.agentcore import Redactor, RegexRedactor
 from wallfacer.models import (
     AttackChain,
     ControlGate,
@@ -30,7 +31,6 @@ from wallfacer.models import (
     VerificationTaskKind,
     VerificationTaskStatus,
 )
-from wallfacer.agentcore import Redactor, RegexRedactor
 
 if TYPE_CHECKING:
     from wallfacer.sandbox import VerificationSandbox

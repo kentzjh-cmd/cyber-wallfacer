@@ -20,7 +20,6 @@ from wallfacer.agentcore import (
 )
 from wallfacer.deduction.blackboard import (
     CollaborationBlackboard,
-    _clone_chain,
 )
 from wallfacer.deduction.context_compiler import VerificationContextCompiler
 from wallfacer.deduction.engine import WallbreakerDeductionEngine
@@ -39,7 +38,7 @@ from wallfacer.models import (
     VerificationTaskStatus,
     WorkerReceipt,
 )
-from wallfacer.observability import get_logger, log_context
+from wallfacer.observability import get_logger
 from wallfacer.playbooks import render_playbook_guidance, select_strategist_playbooks
 from wallfacer.sandbox import AsyncProbeDispatcher, VerificationSandbox
 
