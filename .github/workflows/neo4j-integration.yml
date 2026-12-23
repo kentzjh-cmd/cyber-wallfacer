@@ -1,0 +1,100 @@
+name: Neo4j Integration
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/wallfacer/graph/**"
+      - "src/wallfacer/models.py"
+      - "tests/test_neo4j*"
+      - "tests/test_store_parity*"
+      - "pyproject.toml"
+      - ".github/workflows/neo4j-integration.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/wallfacer/graph/**"
+      - "src/wallfacer/models.py"
+      - "tests/test_neo4j*"
+      - "tests/test_store_parity*"
+      - "pyproject.toml"
+      - ".github/workflows/neo4j-integration.yml"
+  schedule:
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: neo4j-integration-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  neo4j-integration:
+    name: Neo4j 5 Community Integration
+    runs-on: ubuntu-latest
+    services:
+      neo4j:
+        image: neo4j:5-community
+        env:
+          NEO4J_AUTH: neo4j/wallfacer_ci_test
+        ports:
+          - 7474:7474
+          - 7687:7687
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Neo4j and YAML extras
+        run: pip install -e ".[neo4j,yaml,dev]"
+
+      - name: Wait for Neo4j Bolt readiness
+        run: |
+          python -c "
+          import time
+          from neo4j import GraphDatabase
+          for _ in range(60):
+              try:
+                  with GraphDatabase.driver('bolt://127.0.0.1:7687', auth=('neo4j', 'wallfacer_ci_test')) as drv:
+                      drv.verify_connectivity()
+                      print('Neo4j Bolt ready')
+                      raise SystemExit(0)
+              except Exception:
+                  time.sleep(2)
+          raise SystemExit('Timed out waiting for Neo4j Bolt')
+          "
+
+      - name: Run live Neo4j integration test
+        env:
+          NEO4J_URI: bolt://127.0.0.1:7687
+          NEO4J_USER: neo4j
+          NEO4J_PASSWORD: wallfacer_ci_test
+        run: |
+          PYTHONPATH=src python -m unittest tests/test_neo4j_integration.py -v
+          PYTHONPATH=src python -m unittest tests/test_store_parity_and_live_smoke_e2e.py -v
+
+      - name: Run CLI against live Neo4j
+        env:
+          NEO4J_URI: bolt://127.0.0.1:7687
+          NEO4J_USER: neo4j
+          NEO4J_PASSWORD: wallfacer_ci_test
+        run: |
+          python -m wallfacer.cli run --workspace examples/orders-benchmark --store neo4j --verify --close --format json > /tmp/neo4j-report.json
+          python -c "
+          import json
+          data = json.load(open('/tmp/neo4j-report.json'))
+          chain_ids = {c['chain_id'] for c in data['chains']}
+          for expected in (
+              'orders-benchmark:sink-sqli-orders:1',
+              'orders-benchmark:sink-sqli-orders:2',
+              'orders-benchmark:sink-diag-cmd:pruned-p1',
+          ):
+              assert expected in chain_ids, (expected, sorted(chain_ids))
+          assert len(chain_ids) > 3, sorted(chain_ids)
+          print('Neo4j CLI verified:', data['workspace']['chain_counts_by_status'])
+          "

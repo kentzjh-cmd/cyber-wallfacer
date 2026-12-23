@@ -1,0 +1,41 @@
+name: Docs Guard
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "*.md"
+      - "tests/test_documentation_*.py"
+      - ".github/workflows/docs-guard.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "*.md"
+      - "tests/test_documentation_*.py"
+      - ".github/workflows/docs-guard.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: docs-guard-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  docs-guard:
+    name: Documentation Language & Mirror Parity Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Documentation-language & mirror-parity guards
+        run: |
+          PYTHONPATH=src python -m unittest tests/test_documentation_language.py -v
+          PYTHONPATH=src python -m unittest tests/test_documentation_mirror_parity.py -v

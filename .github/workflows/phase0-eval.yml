@@ -1,0 +1,73 @@
+name: Phase 0 Eval
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/wallfacer/collectors/code*.py"
+      - "src/wallfacer/collectors/sarif*.py"
+      - "scripts/eval_phase0.py"
+      - "scripts/fetch_owasp_benchmark.py"
+      - "benchmarks/phase0/**"
+      - ".github/workflows/phase0-eval.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/wallfacer/collectors/code*.py"
+      - "src/wallfacer/collectors/sarif*.py"
+      - "scripts/eval_phase0.py"
+      - "scripts/fetch_owasp_benchmark.py"
+      - "benchmarks/phase0/**"
+      - ".github/workflows/phase0-eval.yml"
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: phase0-eval-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  phase0-eval:
+    name: Phase 0 OWASP Benchmark & Semgrep Regression
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Cache OWASP Benchmark corpus
+        uses: actions/cache@v4
+        with:
+          path: .cache/owasp-benchmark
+          key: owasp-benchmark-${{ hashFiles('scripts/fetch_owasp_benchmark.py') }}
+
+      - name: Cache Semgrep pipx environment
+        id: semgrep-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/share/pipx
+            ~/.local/bin/semgrep
+            ~/.local/bin/pysemgrep
+          key: pipx-semgrep-1.188.0-py3.12-${{ runner.os }}
+
+      - name: Fetch OWASP Benchmark corpus
+        run: python3 scripts/fetch_owasp_benchmark.py --cache-dir .cache/owasp-benchmark
+
+      - name: Install Semgrep (Phase 0 detection engine)
+        if: steps.semgrep-cache.outputs.cache-hit != 'true'
+        run: pipx install semgrep==1.188.0
+
+      - name: Run Phase 0 static audit regression check
+        run: |
+          PYTHONPATH=src python3 scripts/eval_phase0.py \
+            --cache-dir .cache/owasp-benchmark \
+            --baseline benchmarks/phase0/baseline.json \
+            --fail-on-regression

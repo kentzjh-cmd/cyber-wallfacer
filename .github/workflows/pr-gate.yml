@@ -3,6 +3,13 @@ name: PR Gate
 on:
   pull_request:
     branches: [main]
+    paths:
+      - "src/wallfacer/service/**"
+      - "src/wallfacer/cli/**"
+      - "scripts/run_pr_gate.py"
+      - "examples/orders-benchmark/**"
+      - ".wallfacer/**"
+      - ".github/workflows/pr-gate.yml"
   workflow_dispatch:
 
 concurrency:

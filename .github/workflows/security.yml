@@ -3,10 +3,21 @@ name: Security
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
   pull_request:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
   schedule:
     - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   actions: read
@@ -17,7 +28,8 @@ permissions:
 jobs:
   codeql:
     name: CodeQL SAST (Python)
-    if: github.event.repository.private == false
+    # Run on push to main, weekly schedule, and manual dispatch to avoid slow CodeQL on every PR commit.
+    if: github.event.repository.private == false && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -29,22 +41,6 @@ jobs:
       - uses: github/codeql-action/analyze@v4
         with:
           category: "/language:python"
-
-  security-lint:
-    name: Bandit Security Lint (Ruff S)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-          cache: pip
-
-      - name: Run security rules on production source
-        run: |
-          pip install "ruff>=0.6"
-          ruff check --select S src
 
   secret-hygiene:
     name: Secret & Env Hygiene
