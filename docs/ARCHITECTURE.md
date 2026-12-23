@@ -19,7 +19,7 @@ Cyber Wallfacer stands on the fully informed defender / blue-team perspective. I
 3. **No conclusion without evidence.** `enforce_verdict_evidence` and `AttackChain.mark_closed` are hard gates on the code path. A gate verdict, `EXPLOITABLE` state, or `CLOSED` state requires verifiable evidence.
 4. **Deterministic core, zero third-party runtime dependencies.** The deterministic path (sync, align, P1→P3 deduction, local verification, closure planning, 20/20 evaluation) runs with zero LLM calls and stdlib only. LLM and Neo4j drivers are optional adapters.
 5. **Project isolation.** All graph reads/writes, runs, exploration lineage, and receipts are scoped by `project_id`.
-6. **Frozen boundaries.** Incremental Neo4j development is frozen; the stdlib `SecurityGraph` is the first-class path. The L2 `compose-lite` executor stays frozen; no new lab templates; Phase 0 keeps Semgrep OSS rules; defensive workers exclude offensive binaries.
+6. **Frozen boundaries.** Incremental Neo4j development is frozen; the stdlib `SecurityGraph` is the first-class path. Per-server/per-language hardcoded regex parser expansion in `collectors/` is frozen (existing parsers remain as zero-token warmup layers; new stack coverage flows through Agent inspection + anchored MCP graph ingestion). The L2 `compose-lite` executor stays frozen; no new lab templates; Phase 0 keeps Semgrep OSS rules; defensive workers exclude offensive binaries.
 
 ### 1.2 Layer-first positioning constraint
 
@@ -379,7 +379,13 @@ The live range (`sandbox/live*.py`) replays predefined/synthesized non-destructi
 
 ### 7.2 Tools and MCP surface
 
-Tool groups: graph queries, WAF inspection, sandbox replay/verdicts, code navigation/write, config recon/alignment, exploration trace lookup, and stateful session tools. `wallfacer mcp` ([cli/mcp_server.py](../src/wallfacer/cli/mcp_server.py)) serves 24 tools: `wallfacer_discover_workspace`, `wallfacer_init_workspace`, `wallfacer_configure_source`, `wallfacer_check_readiness`, `wallfacer_workspace_status`, `wallfacer_list_gaps`, `wallfacer_run_pipeline`, `wallfacer_get_coverage`, `wallfacer_plan_choke_points`, `wallfacer_verify_gate`, `wallfacer_get_remediation_brief`, `wallfacer_close_chain`, `wallfacer_verify_cve_runtime`, `wallfacer_sandbox_request`, `wallfacer_sandbox_session_reset`, `wallfacer_record_stateful_finding`, `wallfacer_replay_stateful_closure`, `wallfacer_anchor_runtime_observation`, `wallfacer_refute_runtime_observation`, plus the N2-5 layer-context tools `wallfacer_layer_signals`, `wallfacer_exposure_corridors`, `wallfacer_unconsumed_signals`, `wallfacer_context_query`, plus the N3-1 layer-typed anchor verifier `wallfacer_verify_layered_anchor`. The skill is packaged and installed with `wallfacer skill install --target agy|agents`.
+Tool groups: graph queries, WAF inspection, sandbox replay/verdicts, code navigation/write, config recon/alignment, exploration trace lookup, and stateful session tools. `wallfacer mcp` ([cli/mcp_server.py](../src/wallfacer/cli/mcp_server.py)) currently serves 24 tools across workspace setup, pipeline execution, stateful verification, N2-5 layer-context queries (`wallfacer_layer_signals`, `wallfacer_exposure_corridors`, `wallfacer_unconsumed_signals`, `wallfacer_context_query`), and N3-1 anchor verification (`wallfacer_verify_layered_anchor`). The skill is packaged and installed with `wallfacer skill install --target agy|agents`.
+
+**[Target — N5 Agent-First Persistent Fusion Surface]** Split `cli/mcp_server.py` into `cli/mcp/` organized around four Agent workflow families rather than flat low-level endpoints:
+1. **Orient**: workspace discovery, zero-token warmup sync, and `wallfacer_get_review_queue` (persistent anti-laziness queue of `unreviewed` web configs, public code routes, `unconsumed_signals`, and stale layers).
+2. **Inspect**: confined file/config reading, read-only cloud/K8s snapshot inspection, and optional stateful HTTP receipt collection.
+3. **Assert / Refute (Anti-Hallucination Gate)**: stack-agnostic `wallfacer_assert_finding`, `wallfacer_assert_link`, and `wallfacer_refute_item` that mechanically enforce `verify_layered_anchor()` before persisting `provenance=agent_anchored` nodes/edges or `review_status=confirmed|refuted` records into `SecurityGraph`.
+4. **Converge**: trigger deterministic reverse deduction over the fused graph (collector warmup + Agent-anchored nodes/edges), compute exposure corridors, confluent attack chains, and advisory Choke Points.
 
 ### 7.3 Exploration lineage, resume and termination
 

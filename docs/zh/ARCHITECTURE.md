@@ -19,7 +19,7 @@ Cyber Wallfacer 站在完全知情的防御方 / 蓝队视角。它的目标是*
 3. **无证据不下结论。** `enforce_verdict_evidence` 与 `AttackChain.mark_closed` 是代码路径上的硬门控。gate verdict、`EXPLOITABLE` 与 `CLOSED` 状态都需要可验证证据。
 4. **确定性核心、零三方运行时依赖。** 确定性路径（同步、对齐、P1→P3 推演、本地验证、闭合规划、20/20 评测）在零 LLM 调用、纯 stdlib 下运行。LLM 与 Neo4j 驱动是可选适配器。
 5. **项目隔离。** 所有图读写、runs、exploration 谱系与 receipt 都按 `project_id` 隔离。
-6. **冻结边界。** Neo4j 增量开发冻结；stdlib `SecurityGraph` 为一等路径。L2 `compose-lite` 执行器保持冻结；不新增靶场模板；Phase 0 沿用 Semgrep OSS 规则集；防御性 worker 不包含攻击性二进制。
+6. **冻结边界。** Neo4j 增量开发冻结；stdlib `SecurityGraph` 为一等路径。`collectors/` 下的单品类/单语言硬编码正则解析器扩张冻结（现有解析器保留为零 token 预热层；新栈覆盖统一走 Agent 检视 + 锚定 MCP 注图）。L2 `compose-lite` 执行器保持冻结；不新增靶场模板；Phase 0 沿用 Semgrep OSS 规则集；防御性 worker 不包含攻击性二进制。
 
 ### 1.2 层优先的定位约束
 
@@ -379,7 +379,13 @@ ChainStep {
 
 ### 7.2 工具与 MCP 界面
 
-工具组：图查询、WAF 检查、沙箱重放/判定、代码导航/写入、配置 recon/对齐、exploration 轨迹查询与状态化会话工具。`wallfacer mcp`（[cli/mcp_server.py](../../src/wallfacer/cli/mcp_server.py)）提供 24 个工具：`wallfacer_discover_workspace`、`wallfacer_init_workspace`、`wallfacer_configure_source`、`wallfacer_check_readiness`、`wallfacer_workspace_status`、`wallfacer_list_gaps`、`wallfacer_run_pipeline`、`wallfacer_get_coverage`、`wallfacer_plan_choke_points`、`wallfacer_verify_gate`、`wallfacer_get_remediation_brief`、`wallfacer_close_chain`、`wallfacer_verify_cve_runtime`、`wallfacer_sandbox_request`、`wallfacer_sandbox_session_reset`、`wallfacer_record_stateful_finding`、`wallfacer_replay_stateful_closure`、`wallfacer_anchor_runtime_observation`、`wallfacer_refute_runtime_observation`，以及 N2-5 的层上下文工具 `wallfacer_layer_signals`、`wallfacer_exposure_corridors`、`wallfacer_unconsumed_signals`、`wallfacer_context_query`，以及 N3-1 的层化锚点验证工具 `wallfacer_verify_layered_anchor`。技能随包打包，通过 `wallfacer skill install --target agy|agents` 安装。
+工具组：图查询、WAF 检查、沙箱重放/判定、代码导航/写入、配置 recon/对齐、exploration 轨迹查询与状态化会话工具。`wallfacer mcp`（[cli/mcp_server.py](../../src/wallfacer/cli/mcp_server.py)）当前提供 24 个工具，覆盖工作区管理、流水线执行、状态化验证、N2-5 层上下文查询（`wallfacer_layer_signals`、`wallfacer_exposure_corridors`、`wallfacer_unconsumed_signals`、`wallfacer_context_query`）以及 N3-1 分层锚点验证（`wallfacer_verify_layered_anchor`）。技能随包打包，通过 `wallfacer skill install --target agy|agents` 安装。
+
+**[目标——N5 Agent 优先持久化融合界面]** 将 `cli/mcp_server.py` 拆分为 `cli/mcp/` 子包，围绕四个 Agent 认知工作流族收敛工具面，而非平铺底层接口：
+1. **Orient（定位与防偷懒队列）**：工作区发现、零 token 预热同步，以及 `wallfacer_get_review_queue`（按高价值暴露面排序的持久化待审查队列：未审查 Web 配置、公网路由、`unconsumed_signals` 与过期层）。
+2. **Inspect（受限检视与取证）**：受限源码/配置读取、只读云/K8s 快照检视与可选的状态化 HTTP receipt 采集。
+3. **Assert / Refute（防幻觉准入闸门）**：技术栈无关的 `wallfacer_assert_finding`、`wallfacer_assert_link` 与 `wallfacer_refute_item`，在将 `provenance=agent_anchored` 节点/边或 `review_status=confirmed|refuted` 写入 `SecurityGraph` 前机械执行 `verify_layered_anchor()` 校验。
+4. **Converge（跨层推演与风险收敛）**：在融合后的持久化图（预热层 + Agent 锚定层）上触发确定性逆向推演，输出暴露走廊、合流攻击链与建议性 Choke Point。
 
 ### 7.3 Exploration 谱系、恢复与终止
 

@@ -31,12 +31,12 @@ The product separates itself from two dislocated approaches:
 1. **Unified multi-layer context workspace** — code/routes, cloud/network/IAM, host/container baselines, EDR, and WAF snapshots live in one project directory and one `project_id`-isolated graph.
 2. **Context-combining risk reasoning** — every layer is a first-class context source. Any layer can raise a risk signal; the other layers provide reachability, preconditions, control effectiveness, impact, or observation evidence. The evaluation order P1 → P2 → P3 is a compute-scheduling order, not a chronological attack path.
 3. **Evidence-graded verification and proof of closure** — no verdict, `EXPLOITABLE`, or `CLOSED` state without verifiable evidence; sandbox tiers state exactly what they can prove; closure requires both attack neutralization and benign-control preservation.
-4. **Deterministic core, optional LLM, agent-native surface** — the zero-LLM deterministic path must always work; LLM is optional BYOK; external coding agents drive the same engine through MCP, CLI, and SARIF.
+4. **Model-driven discovery ceiling, framework-enforced guardrails** — the zero-LLM deterministic core always works for baseline warmup, graph deduction, and risk convergence; when an LLM/Agent is attached via MCP, the model provides the discovery ceiling (especially for code-side flaws and arbitrary web server/proxy configs) while the framework enforces **persistent organic fusion**, **anti-hallucination** (mandatory evidence anchoring), and **anti-laziness** (persistent review queues and coverage accountability).
 
 ### 1.2 What the product is not
 
 - Not an automated production attack tool or an offensive scanning toolkit.
-- Not a SAST rule library or a single-language code auditor.
+- Not a SAST rule library, single-language code auditor, or an ever-growing catalog of hardcoded per-server/per-language regex parsers (`nginx.py` → `httpd.py` → `caddy.py` ...).
 - Not a passive dashboard that merely aggregates scanner alerts.
 - Not a multi-tenant SaaS or a graph-database product.
 
@@ -225,6 +225,13 @@ This section is the product-level contract agreed after the design evaluation ag
 - **[Target, P1]** Kubernetes control dimensions (`NetworkPolicy`, RBAC bindings) have their own advisory remediation action types instead of degrading to generic network-tightening actions.
 - **[Implemented — N3-6]** Kubernetes `NetworkPolicy` / `RoleBinding` / `ClusterRoleBinding` (and the bound `Role` / `ClusterRole`) map to the advisory action types `k8s_network_policy_deny` and `k8s_rbac_least_privilege`; both are in `ADVISORY_ACTION_TYPES` and are never closable under the HTTP-only benign-control contract. `ChokePointRecommendation.advisory` surfaces in JSON, MCP, Web, decision-report and Markdown output.
 - **[Implemented — `v0.8.1`]** `rank_choke_points` performs cross-chain greedy weighted set cover (weighted cut risk / node-type cost), the default pipeline computes Choke Points and renders them above the raw chain list, and `plan_remediations` already emits `sg_tighten` / `iam_least_privilege` / `baseline_harden` / `edr_policy_harden`. Benign-control verification is HTTP-probe based in every sandbox tier, so non-HTTP remediations cannot reach `verified`.
+
+### 6.12 Agent-first organic fusion, anti-hallucination, and anti-laziness guardrails (N5 target)
+
+- **[Target, P0 — N5]** External intrusion beachheads (application code flaws and web server/proxy configurations such as Nginx, Apache httpd, Caddy, Envoy) are discovered primarily by the Agent guided by stack-agnostic framework playbooks rather than by expanding hardcoded per-server or per-language regex parsers.
+- **[Target, P0 — N5]** The persistent `SecurityGraph` supports dual-source fusion (`provenance = collector | agent_anchored`) and explicit review accountability (`review_status = unreviewed | confirmed | refuted`) with full serialization round-trip across storage backends.
+- **[Target, P0 — N5 — Anti-Hallucination]** Any Agent-submitted finding, cross-layer route/control link, or refutation admitted via MCP MUST carry verifiable `LayeredAnchor` evidence (confined file path + line range + verbatim excerpt/hash, or read-only cloud/HTTP receipt). Unverified or mismatched anchors are rejected mechanically before persistence.
+- **[Target, P0 — N5 — Anti-Laziness]** The framework exposes a persistent, priority-ordered `review_queue` over high-value exposed surfaces (unreviewed web proxy configs, public entrypoints, unanchored runtime observations, `unconsumed_signals`, skewed layers). An audit is not reported complete while high-priority external breach surfaces remain `unreviewed`.
 
 ---
 

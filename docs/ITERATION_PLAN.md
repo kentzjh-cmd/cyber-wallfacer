@@ -75,6 +75,7 @@ The authoritative limitation register is [ARCHITECTURE.md](ARCHITECTURE.md) §9.
 | **N2** | P1 | MCP-first usability and productization | `v0.10.0` | MCP layer-signal & corridor tools first (`N2-5`), no-Docker onboarding for unmodified repos and non-code IaC/K8s/Trivy directories, PR gate and Action, decision-first report, layer-first Web matrix | MCP exposes cross-layer signals/corridors right after N1, and a new user reaches a ranked risk decision on an unmodified repo or IaC/K8s directory without Docker |
 | **N3** | P1 | Evidence and state continuity | `v0.10.x` | Layered anchors, chain-step capability model, M15 receipts attached to steps, anchoring policy thresholds, action-instance cut cost, K8s advisory action types, and AND/OR cut-leverage modelling | PRD §7.2 items 5–6 plus stateful closed-loop replay |
 | **N4** | P2 | Layer parity and stage depth | `v0.11.0` | Per-layer context freshness (`N4-0`), online read-only cloud/K8s connectors (`N4-1`), ATT&CK-aligned stages, composed multi-vulnerability chaining, per-layer precision metrics | PRD §7.2 item 12; per-layer recall/precision measured on real products; cloud/K8s layers reachable without offline dumps |
+| **N5** | P0 | Agent-first organic fusion, anti-hallucination & anti-laziness | `v0.12.0` | Dual-source persistent graph (`collector` warmup + `agent_anchored` findings/links), stack-agnostic MCP assertion/refutation with mandatory `LayeredAnchor` gate, persistent `review_queue`, modular `cli/mcp/` + framework playbooks | Real Apache/Caddy + app repo audited end-to-end with zero new hardcoded collectors; fabricated anchors 100% rejected; unreviewed external breach points tracked to closure |
 
 ---
 
@@ -139,6 +140,18 @@ N4 closes the layer and causal-model gaps intentionally left out of N1–N3.
 
 **Exit criteria:** at least one online cloud/K8s layer is live read-only, multi-step composition is evaluated, and per-layer metrics are reported in [BENCHMARK.md](BENCHMARK.md).
 
+### 4.5 N5 — Agent-First Organic Fusion, Anti-Hallucination & Anti-Laziness (P0)
+
+N5 realigns the architecture around the principle that **the LLM/Agent defines the discovery capability ceiling while the codebase enforces persistent organic fusion, anti-hallucination, and anti-laziness**, eliminating the need to write endless per-server (`httpd.py`, `caddy.py`) or per-language (`code_php.py`, `code_rust.py`) regex parsers.
+
+- **Dual-source persistent graph contract (N5-1):** add `provenance` (`collector` vs. `agent_anchored`), `review_status` (`unreviewed` / `confirmed` / `refuted`), and `layered_anchors` to persistent graph nodes/edges with full round-trip across SQLite/JSON/Neo4j and native consumption by `deduction/`.
+- **Anti-hallucination MCP assertion & refutation gate (N5-2):** add stack-agnostic `wallfacer_assert_finding`, `wallfacer_assert_link`, and `wallfacer_refute_item`; mechanically run `verify_layered_anchor()` before persistence and reject unverified or mismatched references.
+- **Anti-laziness persistent review queue (N5-3):** add `wallfacer_get_review_queue` surfacing prioritized `unreviewed` web proxy configs, public entrypoints, `unconsumed_signals`, and stale layers, wired into coverage/report completeness gates.
+- **MCP surface modularization & framework playbooks (N5-4):** split `cli/mcp_server.py` into `cli/mcp/` across four Agent workflow families (Orient / Inspect / Assert-Refute / Converge) and rewrite `skills/wallfacer/SKILL.md` + `playbooks/` into stack-agnostic external breach-point guidance (code + arbitrary web proxy configs).
+- **Zero-new-collector E2E validation (N5-5):** validate end-to-end on a real project using an unsupported web proxy (e.g., Apache `httpd.conf` or Caddy) + application code without writing a dedicated collector, verifying anchor rejection, review-queue completion, and cross-layer precision.
+
+**Exit criteria:** zero new per-server/per-language regex collectors written; fabricated anchors 100% rejected before persistence; Agent-anchored findings fuse seamlessly with cloud/IAM/baseline layers to produce ranked attack chains and advisory Choke Points.
+
 ---
 
 ## 5. Ordering, Dependencies, and Sequencing
@@ -154,6 +167,7 @@ The critical path runs N1 → N2 → N3 → N4 (with N2 and N3 able to overlap o
 | N3-2 + N3-3 | N1-4 (and N1-2/N1-3) | N3-5, N3-6, N4-2, N4-3 | Capability model and receipt attachment |
 | N3-6 | N3-2, N1-4 | Accurate advisory cut leverage & K8s action types | Action-instance cost and AND/OR cut modelling need step preconditions; non-HTTP cuts stay advisory |
 | N4-0 → N4-1 | After N1-6 | Safe mixing of live and offline layers | Per-layer freshness (`L13`) lands right before online cloud/K8s connectors |
+| N5-1 → N5-2 → N5-3 → N5-4 → N5-5 | After N1–N4 baseline (`v0.9.0`+) | Stack-agnostic Agent discovery + persistent fusion | Persistent dual-source schema first (`N5-1`), then anti-hallucination gate (`N5-2`), anti-laziness queue (`N5-3`), MCP/playbook split (`N5-4`), and zero-new-collector E2E (`N5-5`) |
 
 ---
 
@@ -187,6 +201,7 @@ The critical path runs N1 → N2 → N3 → N4 (with N2 and N3 able to overlap o
 
 | Item | Scope | Status | Rationale |
 | --- | --- | --- | --- |
+| Per-server / per-language regex parsers | New hardcoded parsers in `collectors/` (`httpd.py`, `caddy.py`, `code_php.py`, `code_rust.py`) | Frozen | The model provides the discovery ceiling; existing collectors stay as zero-token warmups while new stacks use Agent inspection + anchored MCP ingestion |
 | Heavyweight lab expansion | New KVM/container templates, `lab/builder.py`/`target.py` expansion | Frozen | Infrastructure orchestration must not displace core reasoning |
 | Graph database expansion | Extending heavyweight Neo4j Cypher queries for single-project analysis | Frozen | stdlib `SecurityGraph` covers single-project traversal; interface and CI baseline stay unchanged |
 | Non-core platform infrastructure | Cross-run memory store, Web SSE/OpenAPI/UI beautification, worker concurrency rewrite, standalone ADR, new runtime dependencies | Dropped | Keeps the zero-dependency deterministic core and the shortest product path |

@@ -75,6 +75,7 @@ Cyber Wallfacer 拥有强健的**推理内核**与尚未完成的**产品外壳*
 | **N2** | P1 | MCP 优先的易用性与产品化 | `v0.10.0` | 优先交付 MCP 层信号与走廊工具（`N2-5`）、面向未修改仓库及纯 IaC/K8s/Trivy 目录的免 Docker 上手、PR 门禁与 Action、决策优先报告、层优先 Web 矩阵 | N1 后第一时间通过 MCP 暴露跨层信号与走廊，且新用户无需 Docker 即可在未修改仓库或 IaC/K8s 目录上得出排序风险决策 |
 | **N3** | P1 | 证据与状态连续性 | `v0.10.x` | 分层锚定、链步骤能力模型、M15 receipt 挂接步骤、锚定策略阈值、动作实例截断成本、K8s 建议性动作类型与 AND/OR 截断杠杆建模 | PRD §7.2 第 5–6 条 + 状态化闭合重放 |
 | **N4** | P2 | 层间对等与阶段深度 | `v0.11.0` | 按层上下文新鲜度（`N4-0`）、在线只读云/K8s 连接器（`N4-1`）、ATT&CK 对齐阶段、组合式多漏洞级联、按层精确率指标 | PRD §7.2 第 12 条；在真实产品上度量按层召回/精确率；无需离线转储即可接入云/K8s 层 |
+| **N5** | P0 | Agent 优先的有机融合、防幻觉与防模型偷懒 | `v0.12.0` | 双源持久化图（`collector` 预热 + `agent_anchored` 发现/边）、带强制 `LayeredAnchor` 闸门的技术栈无关 MCP 写入/排除、持久化 `review_queue`、`cli/mcp/` 模块化与框架型 Playbook | 在真实 Apache/Caddy + 应用仓库上零新增硬编码解析器跑通闭环；伪造锚点 100% 拦截；未审查外部侵入面全程可追踪 |
 
 ---
 
@@ -139,6 +140,18 @@ N4 关闭那些在 N1–N3 中有意搁置的层与因果模型缺口。
 
 **退出标准：** 至少一个在线云/K8s 层以只读方式接入，多步组合得到评测，按层指标记录于 [BENCHMARK.md](BENCHMARK.md)。
 
+### 4.5 N5 — Agent 优先的有机融合、防幻觉与防模型偷懒（P0）
+
+N5 将架构全面对齐到核心哲学：**由大模型/Agent 决定发现能力上限，代码框架负责持久化有机融合、防幻觉与防模型偷懒**，彻底终结“今天 `nginx.py`、明天 `httpd.py`/`caddy.py`/`code_php.py`”的硬编码规则扩张泥潭。
+
+- **双源持久化图契约（N5-1）：** 为图节点与边补充 `provenance`（`collector` / `agent_anchored`）、`review_status`（`unreviewed` / `confirmed` / `refuted`）与 `layered_anchors`，确保 SQLite/JSON/Neo4j 全字段往返，并由 `deduction/` 原生消费。
+- **防幻觉 MCP 注图与附证据排除闸门（N5-2）：** 新增技术栈无关的 `wallfacer_assert_finding`、`wallfacer_assert_link` 与 `wallfacer_refute_item`；落库前机械校验 `verify_layered_anchor()`，拒绝无证据或原文不匹配的写入。
+- **防模型偷懒的持久化待审查队列（N5-3）：** 新增 `wallfacer_get_review_queue`，按高价值暴露面输出未审查 Web 代理配置文件、公网入口路由、`unconsumed_signals` 与过期层，并接入覆盖率与报告完成度门禁。
+- **MCP 界面模块化与框架型指引（N5-4）：** 将 `cli/mcp_server.py` 拆分为 `cli/mcp/`（Orient / Inspect / Assert-Refute / Converge 四个工作流族），并重写 `skills/wallfacer/SKILL.md` 与 `playbooks/` 为技术栈无关的外部侵入面排查框架。
+- **零新解析器端到端验收（N5-5）：** 在使用未内置解析器的 Web 代理（如 Apache `httpd.conf` 或 Caddy）+ 应用代码的真实仓库上跑通端到端闭环，验证伪造锚点 100% 拦截、待审查队列闭环与跨层精确率提升。
+
+**退出标准：** 不新增任何单品类/单语言硬编码正则解析器；伪造锚点在落库前 100% 拦截；Agent 锚定发现与云/IAM/基线层无缝融合，产出排序攻击链与建议性 Choke Point。
+
 ---
 
 ## 5. 排序、依赖与并行
@@ -154,6 +167,7 @@ N4 关闭那些在 N1–N3 中有意搁置的层与因果模型缺口。
 | N3-2 + N3-3 | N1-4（及 N1-2/N1-3） | N3-5、N3-6、N4-2、N4-3 | 能力模型与 receipt 挂接 |
 | N3-6 | N3-2、N1-4 | 准确的建议性截断杠杆与 K8s 动作类型 | 动作实例成本与 AND/OR 截断建模需要步骤前置条件；非 HTTP 截断保持建议性 |
 | N4-0 → N4-1 | N1-6 之后 | 安全混跑在线与离线层 | 按层新鲜度（`L13`）紧邻在线云/K8s 连接器前置落地 |
+| N5-1 → N5-2 → N5-3 → N5-4 → N5-5 | N1–N4 基线之后 | 技术栈无关的 Agent 发现 + 持久化融合 | 先双源持久化契约（`N5-1`），再防幻觉闸门（`N5-2`）、防偷懒队列（`N5-3`）、MCP/Playbook 拆分（`N5-4`）与零新解析器验收（`N5-5`） |
 
 ---
 
@@ -187,6 +201,7 @@ N4 关闭那些在 N1–N3 中有意搁置的层与因果模型缺口。
 
 | 项目 | 范围 | 状态 | 理由 |
 | --- | --- | --- | --- |
+| 单品类/单语言硬编码正则解析器 | 在 `collectors/` 中新增 `httpd.py`、`caddy.py`、`code_php.py`、`code_rust.py` 等硬编码解析器 | Frozen | 由模型决定发现能力上限；现有解析器仅作零 token 预热层，新栈统一走 Agent 检视 + 锚定 MCP 注图 |
 | 重型靶场扩展 | 新增 KVM/容器模板、扩展 `lab/builder.py`/`target.py` | Frozen | 基础设施编排不得挤占核心推演 |
 | 图数据库扩展 | 为单项目分析扩展重量级 Neo4j Cypher 查询 | Frozen | stdlib `SecurityGraph` 已覆盖单项目遍历；接口与 CI 基线保持不变 |
 | 非核心平台基础设施 | 跨 run 记忆存储、Web SSE/OpenAPI/UI 美化、worker 并发重写、独立 ADR、新增运行时依赖 | Dropped | 保持零依赖确定性内核与最短产品路径 |

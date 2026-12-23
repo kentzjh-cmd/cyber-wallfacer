@@ -6,16 +6,22 @@ This file defines the project conventions, architecture boundaries, safety rules
 
 ## 1. Project Mission & Perspective
 
-**Cyber Wallfacer（面壁者）** is a **blue-team-first, white-box AI security agent platform**.
+**Cyber Wallfacer（面壁者）** is a **blue-team-first, multi-layer security context fusion and Agent-driven risk discovery platform**.
 
-Unlike pure red-team black-box pentesting agents that probe externally without context, Cyber Wallfacer operates with **full defender transparency** inside a unified **Project Workspace** across:
-- **Code & API Routes** (local cloned repos, SAST SARIF findings, source-to-sink dataflow, auth middleware)
+Unlike black-box red-team tools or rigid single-language rule scanners, Cyber Wallfacer organically fuses defender context into one persistent, `project_id`-scoped **SecurityGraph** inside a unified **Project Workspace** across:
+- **Code & API Routes** (local repos, SAST SARIF findings, route/auth topology, and Agent-anchored code flaws)
+- **Web Proxy & Perimeter Configs** (Nginx, Apache httpd, Caddy, Envoy, Ingress, WAF `SecRule` / control-plane policies)
+- **Cloud & IaC** (read-only AWS/K8s/Terraform/IAM snapshots, security groups, RBAC, NetworkPolicies)
 - **Hosts & Baselines** (Microsoft Defender / Qualys / Trivy host & container baselines, OS/package CVEs)
 - **EDR & Runtime Telemetry** (agent coverage, enforcement mode `block` vs. `detect_only`, behavioral detection gaps)
-- **Cloud & IaC** (read-only AWS/Aliyun/GCP configs, Terraform/K8s manifests, security groups, ALB/Ingress, IAM roles)
-- **Perimeter & WAF Rules** (WAF control-plane policies, ModSecurity/Coraza `SecRule`, Nginx/Gateway rules)
 
-Its core engine (**Wallbreaker / 破壁人**) performs **Cyber Kill Chain tail-first local reverse deduction**: anchored at code sinks or exposed workloads, it prioritizes verifying **P1 (Lateral Movement / Impact & EDR Evasion)**, then **P2 (Persistence & Privilege Escalation)**, and finally **P3 (Code Initial Access, WAF Bypass & Perimeter Exposure)** inside an **isolated dual-container sandbox**, producing **minimal-cost remediation + proof-of-closure**.
+### Core Design Philosophy (Model Ceiling + Framework Guardrails)
+- **The LLM / Agent defines the discovery capability ceiling**: Do **not** build an endless catalog of hardcoded per-server or per-language regex rule parsers (e.g., `nginx.py` → `httpd.py` → `caddy.py` → `code_php.py`). External intrusion beachheads—especially application code flaws and web server/proxy configurations—are discovered and interpreted by the Agent using framework-level guidance (`SKILL.md`, `playbooks/`).
+- **The codebase provides persistent organic fusion, anti-hallucination, and anti-laziness**:
+  1. **Organic Persistent Fusion**: Fuse collector warmups and Agent-anchored findings/links into one persistent `SecurityGraph` with `provenance`, `review_status`, and `layered_anchors`.
+  2. **Anti-Hallucination Guardrails**: Every finding, edge, verdict, or refutation admitted into the graph MUST carry verifiable `LayeredAnchor` evidence (confined file path + line range + verbatim quote/hash, or read-only cloud/HTTP receipt). Three-state epistemic grading (`configured` / `effective` / `verified`) prevents bare claims from pruning or closing chains.
+  3. **Anti-Laziness Guardrails**: Expose structured persistent review queues (`unreviewed` web configs, public entrypoints, `unconsumed_signals`, coverage gaps) and require explicit anchored confirmation or refutation so the model cannot skim and stop early.
+- **Corridor vs. Attack Chain & Advisory Convergence**: Reverse deduction (**Wallbreaker / 破壁人**) from high-value targets produces **Potential Exposure Corridors** (Assume Breach context without guessing IAM business intent); an `AttackChain` is instantiated only when a corridor confluences with an exposure/defect primitive. Cross-layer Choke-Point cutting is **advisory** decision support, with **MCP** as the primary usability surface.
 
 ---
 
@@ -35,6 +41,9 @@ When designing, implementing, or running agents in this repository:
    - All telemetry, source snippets, and configs MUST pass through `agentcore.Redactor` before entering LLM prompts.
 4. **Minimal-Privilege Collectors**
    - Cloud, baseline, EDR, and WAF connectors must document exact read-only permissions required (e.g., `SecurityAudit` / `Describe*` / `Get*`).
+5. **Anti-Hallucination & Anti-Laziness Framework Discipline**
+   - **Freeze per-product/per-language regex parser expansion**: Do NOT add new hardcoded server/language parsers (`httpd.py`, `caddy.py`, `code_php.py`, etc.) to `collectors/`. Existing parsers remain as zero-token warmup/baseline layers; new stack coverage flows through Agent inspection + `LayeredAnchor`-verified persistent graph ingestion.
+   - **No unanchored Agent writes or silent skips**: Any Agent-submitted finding, cross-layer link, or refutation MUST pass mechanical anchor verification (`verify_layered_anchor` or sandbox receipt) before entering persistent storage, and unreviewed external attack-surface items MUST remain visible in coverage/review queues until explicitly confirmed or refuted with evidence.
 
 ---
 
@@ -306,8 +315,8 @@ Translation discipline for the Chinese set:
   - External drivers/SDKs (`neo4j`, HTTP LLM clients, Docker control) MUST stay isolated behind their respective adapter modules (`graph/`, `agentcore/`, `sandbox/`), with in-memory/mock substitutes available for fast offline unit testing.
 - **Separation of Concerns**:
   - `workspace/` owns project workspace lifecycle, `.env.local` isolation, source registration, and unified sync state.
-  - `collectors/` only normalize online/offline artifacts into snapshots and `SecurityNode`/`SecurityEdge` observations—never perform cross-layer deduction inside a collector.
-  - `collectors/live/` holds **read-only** control-plane adapters (SafeLine CE, Wazuh). They may issue `GET` requests plus the single login call required to obtain a token; they MUST NOT mutate the remote control plane.
+  - `collectors/` acts as the **frozen zero-token warmup/baseline layer** that normalizes existing online/offline artifacts into snapshots and `SecurityNode`/`SecurityEdge` observations—never perform cross-layer deduction inside a collector, and do not expand it with new per-server/per-language regex parsers.
+  - `collectors/live/` holds **read-only** control-plane adapters (Kubernetes API, AWS IAM, SafeLine CE, Wazuh). They may issue read-only `GET`/`List*`/`Describe*` requests plus the single login call required to obtain a token; they MUST NOT mutate the remote control plane.
   - `graph/` owns `project_id`-scoped persistence (`Neo4jGraphStore` / `SecurityGraph`), entity alignment (`origin` & `confidence`), and backward/blast-radius traversal.
   - `agentcore/` enforces redaction (`Redactor`), execution budgets (`AgentBudget`), workspace file confinement, tool auditing, and `enforce_verdict_evidence`.
   - `deduction/` evaluates P1 → P2 → P3 Kill Chain control gates and decides pruning vs. sandbox verification.

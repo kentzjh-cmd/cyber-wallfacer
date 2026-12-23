@@ -31,12 +31,12 @@
 1. **统一的多层上下文工作区**——代码/路由、云/网络/IAM、主机/容器基线、EDR 与 WAF 快照位于同一个项目目录与同一个按 `project_id` 隔离的图中。
 2. **组合上下文的风险推演**——每一层都是一等上下文来源。任意一层都可以提出风险信号；其余层提供可达性、前置条件、控制有效性、影响或观测证据。P1 → P2 → P3 是计算调度顺序，而不是攻击发生的时间顺序。
 3. **证据分级的验证与闭合证明**——没有可验证证据就没有 verdict、`EXPLOITABLE` 或 `CLOSED` 状态；沙箱分层明确说明各自能证明什么；闭合同时要求攻击被中和且良性对照保持通过。
-4. **确定性核心、可选 LLM、Agent 原生界面**——零 LLM 的确定性路径必须始终可用；LLM 为可选 BYOK；外部 Coding Agent 通过 MCP、CLI 与 SARIF 驱动同一引擎。
+4. **模型决定发现上限，框架守住护栏底线**——零 LLM 确定性内核始终保障基础预热、图推演与风险收敛；当外部 Agent 通过 MCP 接入时，由模型提供发现能力上限（尤其是代码侧漏洞与任意 Web 代理/服务器配置缺陷），框架只做**持久化有机融合**、**防幻觉**（强制证据锚定）与**防模型偷懒**（持久化待审查队列与覆盖率问责）。
 
 ### 1.2 本产品不是什么
 
 - 不是自动化生产攻击工具，也不是攻击性扫描工具集。
-- 不是 SAST 规则库，也不是单语言代码审计器。
+- 不是 SAST 规则库、单语言代码审计器，也不是不断堆砌单品类硬编码正则解析器（`nginx.py` → `httpd.py` → `caddy.py` ...）的工具箱。
 - 不是仅聚合扫描器告警的被动仪表盘。
 - 不是多租户 SaaS，也不是图数据库产品。
 
@@ -225,6 +225,13 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 - **[目标，P1]** Kubernetes 控制维度（`NetworkPolicy`、RBAC 绑定）拥有自己的建议性修复动作类型，而不是退化为通用网络收紧动作。
 - **[已实现——N3-6]** Kubernetes `NetworkPolicy` / `RoleBinding` / `ClusterRoleBinding`（以及被绑定的 `Role` / `ClusterRole`）映射到建议性动作类型 `k8s_network_policy_deny` 与 `k8s_rbac_least_privilege`；两者都在 `ADVISORY_ACTION_TYPES` 中，在仅 HTTP 良性对照契约下永不可闭合。`ChokePointRecommendation.advisory` 在 JSON、MCP、Web、决策报告与 Markdown 输出中呈现。
 - **[已实现——`v0.8.1`]** `rank_choke_points` 执行跨链贪心加权集合覆盖（加权切断风险 / 节点类型成本），默认流水线会计算 Choke Point 并渲染在原始链列表之上，`plan_remediations` 已产出 `sg_tighten` / `iam_least_privilege` / `baseline_harden` / `edr_policy_harden`。良性对照验证在所有沙箱层级都是基于 HTTP 探针的，因此非 HTTP 修复无法达到 `verified`。
+
+### 6.12 Agent 优先的有机融合、防幻觉与防模型偷懒护栏（N5 目标）
+
+- **[目标，P0——N5]** 外部侵入主攻坚点（应用代码侧漏洞与 Nginx、Apache httpd、Caddy、Envoy 等任意 Web 服务/代理配置）主要由外部 Agent 在技术栈无关的框架指引下发现，而不再通过无限扩展单品类硬编码正则解析器来实现。
+- **[目标，P0——N5]** 持久化 `SecurityGraph` 支持双源融合（`provenance = collector | agent_anchored`）与显式审查问责（`review_status = unreviewed | confirmed | refuted`），并在全部存储后端间完整往返持久化。
+- **[目标，P0——N5——防幻觉]** Agent 通过 MCP 提交的任何发现、跨层路由/控制边或排除结论（refute）必须附带可验证的 `LayeredAnchor` 证据（受限文件路径 + 行号区间 + 逐字摘录/哈希，或只读云/HTTP receipt）；校验失败或原文不匹配的写入在落库前被机械拒绝。
+- **[目标，P0——N5——防模型偷懒]** 框架基于持久化图暴露按高价值暴露面排序的 `review_queue`（未审查的 Web 代理配置文件、公网入口路由、未锚定运行时观测、`unconsumed_signals`、过期层快照）。只要高优外部侵入面仍处于 `unreviewed` 状态，报告与覆盖率门禁就如实标明审查未闭环。
 
 ---
 
