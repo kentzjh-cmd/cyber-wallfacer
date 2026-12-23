@@ -906,6 +906,20 @@ class WallfacerMcpServer:
         self._http_session_factory = http_session_factory
         self._http_sessions: dict[str, SandboxHttpSession] = {}
         self._stateful_findings_lock = threading.Lock()
+        self._probe_dispatchers: dict[str, Any] = {}
+        self._probe_dispatcher_snapshots: dict[str, tuple[int, int] | None] = {}
+
+    def close(self) -> None:
+        """Shut down cached async probe dispatchers and clear snapshot tracking."""
+        dispatchers = getattr(self, "_probe_dispatchers", {})
+        for dispatcher in list(dispatchers.values()):
+            shutdown = getattr(dispatcher, "shutdown", None)
+            if callable(shutdown):
+                shutdown(wait=False)
+        dispatchers.clear()
+        snapshots = getattr(self, "_probe_dispatcher_snapshots", None)
+        if isinstance(snapshots, dict):
+            snapshots.clear()
 
     @staticmethod
     def _is_cve_chain_id(chain_id: str) -> bool:

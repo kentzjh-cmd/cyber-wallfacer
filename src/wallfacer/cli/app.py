@@ -198,7 +198,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ded_p.add_argument(
         "--use-llm",
         action="store_true",
-        help="Verify uncertain chains with unified AsyncCollaborationCoordinator",
+        help="Verify uncertain chains with single-agent WallbreakerAgentEngine + AsyncProbeDispatcher",
     )
     ded_p.add_argument(
         "--collaborate",
@@ -320,7 +320,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument(
         "--use-llm",
         action="store_true",
-        help="Use ConfigReconAgent and unified AsyncCollaborationCoordinator",
+        help="Use ConfigReconAgent and single-agent WallbreakerAgentEngine",
     )
     run_p.add_argument(
         "--collaborate",

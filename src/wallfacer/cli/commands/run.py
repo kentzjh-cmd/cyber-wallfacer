@@ -16,7 +16,7 @@ from wallfacer.cli.render import (
     _render_report,
     _serialize_collaboration_report,
 )
-from wallfacer.deduction import CollaborationReport
+from wallfacer.deduction import CollaborationReport, WallbreakerAgentEngine
 from wallfacer.graph import (
     SecurityGraph,
     default_graph_snapshot_path,
@@ -29,7 +29,11 @@ from wallfacer.sandbox import (
     resolve_sandbox_backend,
     run_workspace_auth_matrix,
 )
-from wallfacer.service import WorkspacePipelineService, merge_unique_edges
+from wallfacer.service import (
+    WorkspacePipelineService,
+    merge_unique_edges,
+    resolve_workspace_collaboration_roots,
+)
 from wallfacer.service.review_queue import (
     invalidate_stale_reviews,
     resolve_workspace_review_roots,
@@ -425,6 +429,36 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 )
                 chains = list(collab_report.chains)
                 agent_runs.update(collab_report.agent_runs)
+            elif llm_client is not None and args.command in ("deduce", "run"):
+                # Default --use-llm path: deterministic seeds plus the single-agent
+                # WallbreakerAgentEngine (AgentHarness + AsyncProbeDispatcher).
+                seed_chains = service.deduce(
+                    ws,
+                    store,
+                    target_node_id=target_arg,
+                    assume_breach_node_id=assume_breach_arg,
+                    include_crown_jewels=include_crown_jewels_arg,
+                    include_cves=include_cves_arg,
+                    min_cve_severity=min_cve_severity_arg,
+                )
+                agent_engine = WallbreakerAgentEngine(
+                    llm_client=llm_client,
+                    sandbox=_select_sandbox(),
+                    workspace_root=ws.root_dir,
+                    allowed_roots=resolve_workspace_collaboration_roots(ws),
+                    collaboration_budget=collab_budget,
+                    exploration=exploration,
+                )
+                agent_report = agent_engine.deduce_with_report(
+                    store,
+                    project_id=ws.project_id,
+                    initial_chains=seed_chains,
+                )
+                chains = list(agent_report.chains)
+                agent_runs.update(agent_report.agent_runs)
+                if tracker is not None:
+                    for err in agent_report.errors:
+                        tracker.record_event("deduce", f"Wallbreaker agent error: {err}")
             else:
                 chains = service.deduce(
                     ws,

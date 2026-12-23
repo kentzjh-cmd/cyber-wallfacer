@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import ToolInputError
@@ -89,21 +90,47 @@ CONVERGE_TOOL_DEFINITIONS: list[dict[str, Any]] = [
 ]
 
 
+def _snapshot_signature(snap_path: Path | None) -> tuple[int, int] | None:
+    if snap_path is None:
+        return None
+    try:
+        stat = snap_path.stat()
+    except OSError:
+        return None
+    return (stat.st_mtime_ns, stat.st_size)
+
+
 def _get_or_create_dispatcher(
     server: Any,
     ws: Any,
     store: SecurityGraph,
+    snap_path: Path | None = None,
 ) -> AsyncProbeDispatcher:
     cache: dict[str, AsyncProbeDispatcher] | None = getattr(server, "_probe_dispatchers", None)
     if cache is None:
         cache = {}
         server._probe_dispatchers = cache
+    signatures: dict[str, tuple[int, int] | None] | None = getattr(
+        server, "_probe_dispatcher_snapshots", None
+    )
+    if signatures is None:
+        signatures = {}
+        server._probe_dispatcher_snapshots = signatures
     key = str(ws.root_dir)
+    effective_snap = (
+        snap_path if snap_path is not None else default_graph_snapshot_path(ws.root_dir)
+    )
+    signature = _snapshot_signature(effective_snap)
     dispatcher = cache.get(key)
     if dispatcher is None:
         sandbox = build_workspace_sandbox(store, ws)
         dispatcher = AsyncProbeDispatcher(sandbox, max_workers=4)
         cache[key] = dispatcher
+        signatures[key] = signature
+    elif signatures.get(key) != signature and dispatcher.pending_count() == 0:
+        # Refresh the cached sandbox after external Agent writes changed the snapshot.
+        dispatcher.replace_sandbox(build_workspace_sandbox(store, ws))
+        signatures[key] = signature
     return dispatcher
 
 
@@ -131,8 +158,8 @@ def _load_workspace_graph_with_chains(
 
 def handle_submit_sandbox_probe(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """Handle ``wallfacer_submit_sandbox_probe`` over persistent SecurityGraph."""
-    ws, store, _ = _load_workspace_graph_with_chains(server, arguments)
-    dispatcher = _get_or_create_dispatcher(server, ws, store)
+    ws, store, snap_path = _load_workspace_graph_with_chains(server, arguments)
+    dispatcher = _get_or_create_dispatcher(server, ws, store, snap_path)
     tool = SubmitSandboxProbeTool(store, ws.project_id, dispatcher)
     return tool.execute(arguments)
 
@@ -140,7 +167,7 @@ def handle_submit_sandbox_probe(server: Any, arguments: dict[str, Any]) -> dict[
 def handle_poll_sandbox_probes(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """Handle ``wallfacer_poll_sandbox_probes`` and optionally persist observations."""
     ws, store, snap_path = _load_workspace_graph_with_chains(server, arguments)
-    dispatcher = _get_or_create_dispatcher(server, ws, store)
+    dispatcher = _get_or_create_dispatcher(server, ws, store, snap_path)
     poll_args = dict(arguments)
     poll_args.setdefault("persist_to_graph", True)
     tool = PollSandboxProbesTool(store, ws.project_id, dispatcher)
@@ -153,8 +180,8 @@ def handle_poll_sandbox_probes(server: Any, arguments: dict[str, Any]) -> dict[s
 
 def handle_cancel_chain_probes(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """Handle ``wallfacer_cancel_chain_probes`` via ``AsyncProbeDispatcher``."""
-    ws, store, _ = _load_workspace_graph_with_chains(server, arguments)
-    dispatcher = _get_or_create_dispatcher(server, ws, store)
+    ws, store, snap_path = _load_workspace_graph_with_chains(server, arguments)
+    dispatcher = _get_or_create_dispatcher(server, ws, store, snap_path)
     tool = CancelChainProbesTool(dispatcher)
     return tool.execute(arguments)
 
