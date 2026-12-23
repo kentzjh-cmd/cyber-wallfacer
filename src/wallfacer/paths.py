@@ -240,6 +240,22 @@ def asset_fingerprint(canonical_asset_id: str) -> str:
     return hashlib.sha256(str(canonical_asset_id).strip().encode("utf-8")).hexdigest()[:16]
 
 
+#: Collection-run metadata stamped by ``sync_sources()`` that says *when* and
+#: *how* a node was observed, not what the asset semantically is (N4-0).
+#: Hashing it would make two identical synchronisations one second apart
+#: produce different fingerprints, so a resume would silently stop reusing
+#: a proven refutation.
+_VOLATILE_ASSET_ATTRIBUTES: frozenset[str] = frozenset(
+    {
+        "collected_at",
+        "collection_mode",
+        "snapshot_id",
+        "stale_snapshot",
+        "stale_since_snapshot",
+    }
+)
+
+
 def semantic_asset_fingerprint(
     node_type: str,
     layer: str,
@@ -249,9 +265,12 @@ def semantic_asset_fingerprint(
 
     Configuration, IAM, WAF and EDR assets carry no file content to hash,
     so their fingerprint is derived from a canonical snapshot of their type,
-    layer and attributes. A WAF policy drifting from block to detect_only
-    therefore changes the fingerprint, which is what lets an incremental
-    resume invalidate a stale refutation instead of silently reusing it.
+    layer and attributes.  Collection-run metadata (collected_at, snapshot
+    id, staleness flags) is excluded: it describes the observation, not the
+    asset, and would otherwise turn every re-sync into a semantic change.
+    A WAF policy drifting from block to detect_only therefore still changes
+    the fingerprint, which is what lets an incremental resume invalidate a
+    stale refutation instead of silently reusing it.
     """
     payload = json.dumps(
         {
@@ -260,6 +279,7 @@ def semantic_asset_fingerprint(
             "attributes": {
                 str(key): value
                 for key, value in sorted(dict(attributes or {}).items())
+                if str(key) not in _VOLATILE_ASSET_ATTRIBUTES
             },
         },
         sort_keys=True,

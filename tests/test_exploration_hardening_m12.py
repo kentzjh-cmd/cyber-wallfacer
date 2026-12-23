@@ -20,6 +20,7 @@ from __future__ import annotations
 import shutil
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from wallfacer.agentcore import AgentGuardrailError, ToolInputError, enforce_verdict_evidence
@@ -173,6 +174,48 @@ class ResumeClosureTests(unittest.TestCase):
         service = WorkspacePipelineService()
         service.persist_exploration(ws, exploration, run_id="run-a", runs_dir=runs_dir)
         return intent_id
+
+    def test_collection_timestamp_stamp_does_not_invalidate_the_refutation(self) -> None:
+        """A re-sync's collected_at / snapshot_id is observation metadata, not
+        an asset change: it must not break reuse of a proven refutation (N4-0)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_dir = Path(tmp) / "runs"
+            workspace_root, store = self._workspace(tmp)
+            manager = LocalWorkspaceManager()
+            ws = manager.load_workspace(str(workspace_root))
+            stamped = _waf_node("block", ws.project_id)
+            stamped = replace(
+                stamped,
+                attributes={
+                    **stamped.attributes,
+                    "collected_at": "2026-01-01T00:00:00+00:00",
+                    "snapshot_id": "snap-a",
+                    "collection_mode": "offline_snapshot",
+                    "stale_snapshot": False,
+                    "stale_since_snapshot": None,
+                },
+            )
+            store.add_node(stamped)
+            intent_id = self._seed_refuted_intent(ws, store, runs_dir)
+            service = WorkspacePipelineService()
+
+            stamp = stamped.attributes["collected_at"]
+            resynced = replace(
+                stamped,
+                attributes={
+                    **stamped.attributes,
+                    "collected_at": stamp.replace("00:00:00", "00:00:07"),
+                    "snapshot_id": "snap-b",
+                },
+            )
+            store.add_node(resynced)
+
+            resumed = service.resume_exploration(
+                ws, store, run_id="run-a", runs_dir=runs_dir
+            )
+            self.assertEqual(resumed.reused_intent_ids, (intent_id,))
+            self.assertEqual(resumed.invalidated_intent_ids, ())
+            self.assertEqual(resumed.reusable_gate_keys, (("c1", "gate-p3-waf"),))
 
     def test_non_file_policy_drift_invalidates_the_refutation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
