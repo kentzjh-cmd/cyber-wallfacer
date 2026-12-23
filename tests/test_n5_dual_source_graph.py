@@ -271,6 +271,109 @@ class TestN5DualSourceGraph(unittest.TestCase):
             collect_path_edges(store, ["entry:pub", "cj:db"], "demo", min_confidence=0.0), []
         )
 
+    def test_refute_and_assert_replace_stale_anchors_without_loop(self) -> None:
+        from wallfacer.cli.mcp.assert_refute import (
+            handle_assert_finding,
+            handle_refute_item,
+        )
+        from wallfacer.cli.mcp_server import WallfacerMcpServer
+        from wallfacer.service.review_queue import build_review_queue
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / "wallfacer.yaml").write_text(
+                "schema_version: 1\nproject_id: demo\nname: Demo\nsources: []\n",
+                encoding="utf-8",
+            )
+            cfg_dir = ws / "sources" / "waf" / "proxy"
+            cfg_dir.mkdir(parents=True)
+            old_cfg = cfg_dir / "nginx.conf"
+            new_cfg = cfg_dir / "Caddyfile"
+            old_cfg.write_text("location /admin/ {}\n", encoding="utf-8")
+            new_cfg.write_text("http://127.0.0.1:18080 {\n", encoding="utf-8")
+
+            server = WallfacerMcpServer(allowed_roots=(ws,))
+            handle_assert_finding(
+                server,
+                {
+                    "workspace": str(ws),
+                    "node_id": "proxy:old:/admin",
+                    "node_type": "ingress_route",
+                    "layer": "waf",
+                    "name": "Old Nginx /admin",
+                    "anchor": {
+                        "kind": "config_quote",
+                        "ref": "sources/waf/proxy/nginx.conf:1-1",
+                        "quote": "location /admin/ {}",
+                    },
+                },
+            )
+            # Remove old config -> invalidation reverts node to UNREVIEWED.
+            old_cfg.unlink()
+            queue = build_review_queue(ws, project_id="demo")
+            self.assertEqual(queue["stale_reversions"]["reverted_node_count"], 1)
+            snap_path = default_graph_snapshot_path(ws)
+            reverted = load_graph_snapshot(snap_path, project_id="demo")
+            reverted.set_node_review_status("proxy:old:/admin", ReviewStatus.UNREVIEWED, project_id="demo")
+            save_graph_snapshot(reverted, snap_path, project_id="demo")
+
+            # Refute using the new active config anchor: must replace stale anchor.
+            handle_refute_item(
+                server,
+                {
+                    "workspace": str(ws),
+                    "target_kind": "node",
+                    "node_id": "proxy:old:/admin",
+                    "reason": "Old Nginx config removed; Caddyfile is active.",
+                    "anchor": {
+                        "kind": "config_quote",
+                        "ref": "sources/waf/proxy/Caddyfile:1-1",
+                        "quote": "http://127.0.0.1:18080 {",
+                    },
+                },
+            )
+            after_refute = build_review_queue(ws, project_id="demo")
+            self.assertEqual(after_refute["stale_reversions"]["reverted_node_count"], 0)
+            self.assertEqual(after_refute["total_unreviewed"], 0)
+
+            # Edit active config -> re-confirming via assert_finding must replace old anchor.
+            caddy_node_cfg = cfg_dir / "envoy.yaml"
+            caddy_node_cfg.write_text("listeners:\n  - name: http\n", encoding="utf-8")
+            handle_assert_finding(
+                server,
+                {
+                    "workspace": str(ws),
+                    "node_id": "proxy:envoy:/admin",
+                    "node_type": "ingress_route",
+                    "layer": "waf",
+                    "name": "Envoy /admin",
+                    "anchor": {
+                        "kind": "config_quote",
+                        "ref": "sources/waf/proxy/envoy.yaml:1-1",
+                        "quote": "listeners:",
+                    },
+                },
+            )
+            caddy_node_cfg.write_text("listeners:\n  - name: http_v2\n", encoding="utf-8")
+            handle_assert_finding(
+                server,
+                {
+                    "workspace": str(ws),
+                    "node_id": "proxy:envoy:/admin",
+                    "node_type": "ingress_route",
+                    "layer": "waf",
+                    "name": "Envoy /admin",
+                    "anchor": {
+                        "kind": "config_quote",
+                        "ref": "sources/waf/proxy/envoy.yaml:1-1",
+                        "quote": "listeners:",
+                    },
+                },
+            )
+            after_reassert = build_review_queue(ws, project_id="demo")
+            self.assertEqual(after_reassert["stale_reversions"]["reverted_node_count"], 0)
+            self.assertEqual(after_reassert["total_unreviewed"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

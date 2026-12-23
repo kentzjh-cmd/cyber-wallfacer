@@ -15,10 +15,19 @@ from wallfacer.cli.render import (
     _serialize_collaboration_report,
 )
 from wallfacer.deduction import CollaborationReport
+from wallfacer.graph import (
+    SecurityGraph,
+    default_graph_snapshot_path,
+    load_graph_snapshot,
+)
 from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import AttackChain, CollaborationBudget, SecurityEdge
 from wallfacer.sandbox import VerificationSandbox, resolve_sandbox_backend
 from wallfacer.service import WorkspacePipelineService, merge_unique_edges
+from wallfacer.service.review_queue import (
+    invalidate_stale_reviews,
+    resolve_workspace_review_roots,
+)
 from wallfacer.workspace import (
     LocalWorkspaceManager,
     RunProgressTracker,
@@ -183,6 +192,11 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             if tracker is not None:
                 tracker.start_stage("sync", f"Syncing {len(ws.sources)} source(s)")
             manager.sync_sources(ws, store=store, persist=False)
+            snap_path = default_graph_snapshot_path(ws.root_dir)
+            if isinstance(store, SecurityGraph) and snap_path.is_file():
+                load_graph_snapshot(snap_path, store=store, project_id=ws.project_id)
+                review_roots = resolve_workspace_review_roots(ws.root_dir, ws)
+                invalidate_stale_reviews(store, review_roots, project_id=ws.project_id)
             if tracker is not None:
                 sync_status = manager.get_status(ws, store=store)
                 tracker.complete_stage(
