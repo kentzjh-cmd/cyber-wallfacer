@@ -163,6 +163,12 @@ def _check_secret_mapping(mapping: Any, context: str) -> None:
     if isinstance(mapping, dict):
         for k, v in mapping.items():
             key_str = str(k)
+            if key_str.lower() == "secret_env_keys":
+                raise ValueError(
+                    f"'{context}.{key_str}' is misplaced in wallfacer.yaml; "
+                    "declare env var names on each source's top-level 'secret_env_keys' "
+                    "or use '${ENV_VAR}' placeholders inside auth_profiles."
+                )
             if (
                 key_str.lower() not in _AUTH_META_FIELD_NAMES
                 and _FORBIDDEN_SECRET_OPTION_RE.search(key_str)
@@ -328,7 +334,18 @@ class LocalWorkspaceManager:
         raw = _load_manifest(manifest_path.read_text(encoding="utf-8"))
 
         sources: list[DataSourceConfig] = []
-        for item in raw.get("sources", []):
+        for idx, item in enumerate(raw.get("sources", [])):
+            if not isinstance(item, dict):
+                raise ValueError(f"sources[{idx}] in wallfacer.yaml must be a mapping.")
+            if "source_id" not in item or not str(item.get("source_id") or "").strip():
+                hint = (
+                    " (found 'id' — rename 'id' to 'source_id')"
+                    if "id" in item
+                    else ""
+                )
+                raise ValueError(
+                    f"sources[{idx}] in wallfacer.yaml is missing required 'source_id'{hint}."
+                )
             src = DataSourceConfig(
                 source_id=str(item["source_id"]),
                 layer=ControlLayer(item["layer"]),
