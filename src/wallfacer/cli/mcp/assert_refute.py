@@ -7,8 +7,11 @@ verification against the confined workspace roots before any write happens.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
+
+LOGGER = logging.getLogger(__name__)
 
 from wallfacer.agentcore import ToolInputError
 from wallfacer.agentcore.layered_anchors import verify_layered_anchor
@@ -141,8 +144,8 @@ def _resolve_workspace_and_roots(server: Any, arguments: dict[str, Any]) -> tupl
             candidate = (ws_dir / loc).resolve()
             if candidate.is_dir() and candidate not in roots:
                 roots.append(candidate)
-    except Exception:
-        pass
+    except Exception as exc:
+        LOGGER.debug("Falling back to default workspace context for %s: %s", ws_dir, exc)
     return ws_dir, project_id, roots
 
 

@@ -32,6 +32,7 @@ from wallfacer.agentcore.confinement import (
 )
 from wallfacer.agentcore.layered_anchors import verify_layered_anchor
 from wallfacer.graph import (
+    GraphStore,
     SecurityGraph,
     default_graph_snapshot_path,
     load_graph_snapshot,
@@ -85,12 +86,20 @@ def _verify_anchor_still_valid(anchor_dict: dict[str, Any], workspace_root: Path
 
 
 def invalidate_stale_reviews(
-    store: SecurityGraph,
+    store: GraphStore,
     workspace_root: Path | str,
     *,
     project_id: str = "default",
 ) -> dict[str, Any]:
     """Revert ``confirmed`` / ``refuted`` items whose file-backed anchors went stale."""
+    if not isinstance(store, SecurityGraph):
+        return {
+            "project_id": project_id,
+            "reverted_node_count": 0,
+            "reverted_edge_count": 0,
+            "reverted_nodes": [],
+            "reverted_edges": [],
+        }
     root = Path(workspace_root).resolve()
     reverted_nodes: list[dict[str, str]] = []
     reverted_edges: list[dict[str, str]] = []
@@ -202,7 +211,7 @@ def discover_proxy_config_files(roots: Sequence[Path]) -> list[tuple[Path, str]]
     return found
 
 
-def _anchored_locations(store: SecurityGraph, project_id: str) -> tuple[set[str], set[str]]:
+def _anchored_locations(store: GraphStore, project_id: str) -> tuple[set[str], set[str]]:
     """Return ``(confirmed_or_refuted_locs, any_reviewed_locs)`` from graph anchors."""
     reviewed_locs: set[str] = set()
     all_locs: set[str] = set()
@@ -214,14 +223,16 @@ def _anchored_locations(store: SecurityGraph, project_id: str) -> tuple[set[str]
             all_locs.add(loc)
             if node.review_status in (ReviewStatus.CONFIRMED, ReviewStatus.REFUTED):
                 reviewed_locs.add(loc)
-    for edge in store.list_edges(project_id=project_id):
-        for anchor in edge.layered_anchors:
-            loc = str(anchor.get("location") or anchor.get("ref", "").split(":")[0]).strip()
-            if not loc:
-                continue
-            all_locs.add(loc)
-            if edge.review_status in (ReviewStatus.CONFIRMED, ReviewStatus.REFUTED):
-                reviewed_locs.add(loc)
+    list_edges = getattr(store, "list_edges", None)
+    if callable(list_edges):
+        for edge in list_edges(project_id=project_id):
+            for anchor in edge.layered_anchors:
+                loc = str(anchor.get("location") or anchor.get("ref", "").split(":")[0]).strip()
+                if not loc:
+                    continue
+                all_locs.add(loc)
+                if edge.review_status in (ReviewStatus.CONFIRMED, ReviewStatus.REFUTED):
+                    reviewed_locs.add(loc)
     return reviewed_locs, all_locs
 
 
@@ -241,7 +252,7 @@ def _is_public_entrypoint(node: Any) -> bool:
 def build_review_queue(
     workspace_dir: Path | str,
     *,
-    store: SecurityGraph | None = None,
+    store: GraphStore | None = None,
     roots: Sequence[Path] = (),
     project_id: str = "default",
     unconsumed_signals: Sequence[dict[str, Any]] = (),
@@ -252,10 +263,14 @@ def build_review_queue(
     ws_path = Path(workspace_dir).resolve()
     search_roots = tuple(Path(r).resolve() for r in roots) if roots else (ws_path,)
 
-    graph = store if store is not None else SecurityGraph()
-    if store is None:
+    graph: GraphStore
+    if store is not None:
+        graph = store
+    else:
+        mem = SecurityGraph()
         snap = default_graph_snapshot_path(ws_path)
-        load_graph_snapshot(snap, store=graph, project_id=project_id)
+        load_graph_snapshot(snap, store=mem, project_id=project_id)
+        graph = mem
 
     stale_reversions: dict[str, Any] = {
         "reverted_node_count": 0,

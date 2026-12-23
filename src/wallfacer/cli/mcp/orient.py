@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
+
+LOGGER = logging.getLogger(__name__)
 
 from wallfacer.graph import default_graph_snapshot_path, load_graph_snapshot, save_graph_snapshot
 from wallfacer.service.review_queue import build_review_queue
@@ -70,8 +73,8 @@ def handle_get_review_queue(server: Any, arguments: dict[str, Any]) -> dict[str,
     try:
         ws = server._manager.load_workspace(str(ws_dir))
         project_id = ws.project_id
-    except Exception:
-        pass
+    except Exception as exc:
+        LOGGER.debug("Falling back to default workspace context for %s: %s", ws_dir, exc)
 
     roots = _collect_roots(ws_dir, ws, include_source_roots)
     snap_path = default_graph_snapshot_path(ws_dir)
