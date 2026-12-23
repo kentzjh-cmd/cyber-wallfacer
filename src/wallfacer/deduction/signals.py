@@ -28,6 +28,7 @@ from wallfacer.models import (
     Evidence,
     ImpactLevel,
     NodeType,
+    ReviewStatus,
     SecurityNode,
 )
 
@@ -235,6 +236,8 @@ def _baseline_condition(node: SecurityNode) -> str | None:
 
 def _node_signal(node: SecurityNode) -> tuple[str, str, AnchorRole] | None:
     """Return ``(signal_kind, condition, anchor_role)`` for one graph node."""
+    if node.review_status is ReviewStatus.REFUTED:
+        return None
     if node.node_type == NodeType.CODE_SINK:
         if is_active_sink(node):
             return "code_sink", "active_code_sink", AnchorRole.EXPOSURE_DEFECT

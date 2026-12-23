@@ -11,8 +11,6 @@ import logging
 from pathlib import Path
 from typing import Any
 
-LOGGER = logging.getLogger(__name__)
-
 from wallfacer.agentcore import ToolInputError
 from wallfacer.agentcore.layered_anchors import verify_layered_anchor
 from wallfacer.graph import (
@@ -31,6 +29,8 @@ from wallfacer.models import (
     SecurityEdge,
     SecurityNode,
 )
+
+LOGGER = logging.getLogger(__name__)
 
 ASSERT_REFUTE_EXISTING_TOOLS: tuple[str, ...] = (
     "wallfacer_record_stateful_finding",

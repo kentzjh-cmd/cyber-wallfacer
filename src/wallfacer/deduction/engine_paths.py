@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from wallfacer.deduction.engine_graph import edge_rel_name
 from wallfacer.graph import GraphStore
 from wallfacer.graph.transitions import is_forward_traversable
-from wallfacer.models import NodeType, RelationType, SecurityEdge, SecurityNode
+from wallfacer.models import NodeType, RelationType, ReviewStatus, SecurityEdge, SecurityNode
 
 #: Backwards-compatible view of the typed attack-transition allowlist: any
 #: relation that is not forward-traversable is "non-lateral" (N1-4, PRD §6.7).
@@ -111,6 +111,7 @@ def find_forward_paths(
             edge
             for edge in store.outgoing(current_id, project_id=project_id)
             if edge.confidence >= min_confidence
+            and edge.review_status is not ReviewStatus.REFUTED
             and edge.target_id not in path
             and _forward_traversable(edge.relation)
             and edge_rel_name(edge.relation) not in _NON_LATERAL_RELATIONS
@@ -144,7 +145,11 @@ def collect_path_edges(
         step_edges = [
             edge
             for edge in store.outgoing(src_id, project_id=project_id)
-            if edge.target_id == dst_id and edge.confidence >= min_confidence
+            if (
+                edge.target_id == dst_id
+                and edge.confidence >= min_confidence
+                and edge.review_status is not ReviewStatus.REFUTED
+            )
         ]
         step_edges.sort(key=lambda e: (edge_rel_name(e.relation), e.target_id))
         matched.extend(step_edges)

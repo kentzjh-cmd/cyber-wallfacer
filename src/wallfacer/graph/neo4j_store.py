@@ -687,8 +687,16 @@ class Neo4jGraphStore:
             f"MERGE (a)-[r:{rel_type} {{project_id: $project_id}}]->(b) "
             "SET r.origin = $origin, r.confidence = $confidence, "
             "r.evidence_json = $evidence_json, r.requires_all_json = $requires_all_json, "
-            "r.provenance = $provenance, r.review_status = $review_status, "
-            "r.layered_anchors_json = $layered_anchors_json"
+            "r.provenance = CASE WHEN r.provenance = 'agent_anchored' OR $provenance = 'agent_anchored' "
+            "THEN 'agent_anchored' ELSE $provenance END, "
+            "r.review_status = CASE WHEN $provenance = 'agent_anchored' AND $review_status <> 'unreviewed' "
+            "THEN $review_status "
+            "WHEN r.review_status IS NOT NULL AND r.review_status <> 'unreviewed' "
+            "THEN r.review_status ELSE $review_status END, "
+            "r.layered_anchors_json = CASE WHEN $layered_anchors_json <> '[]' "
+            "THEN $layered_anchors_json "
+            "WHEN r.layered_anchors_json IS NOT NULL "
+            "THEN r.layered_anchors_json ELSE $layered_anchors_json END"
         )
         self._run(
             query,
@@ -741,9 +749,16 @@ class Neo4jGraphStore:
                     "r.confidence = row.confidence, "
                     "r.evidence_json = row.evidence_json, "
                     "r.requires_all_json = row.requires_all_json, "
-                    "r.provenance = row.provenance, "
-                    "r.review_status = row.review_status, "
-                    "r.layered_anchors_json = row.layered_anchors_json"
+                    "r.provenance = CASE WHEN r.provenance = 'agent_anchored' OR row.provenance = 'agent_anchored' "
+                    "THEN 'agent_anchored' ELSE row.provenance END, "
+                    "r.review_status = CASE WHEN row.provenance = 'agent_anchored' AND row.review_status <> 'unreviewed' "
+                    "THEN row.review_status "
+                    "WHEN r.review_status IS NOT NULL AND r.review_status <> 'unreviewed' "
+                    "THEN r.review_status ELSE row.review_status END, "
+                    "r.layered_anchors_json = CASE WHEN row.layered_anchors_json <> '[]' "
+                    "THEN row.layered_anchors_json "
+                    "WHEN r.layered_anchors_json IS NOT NULL "
+                    "THEN r.layered_anchors_json ELSE row.layered_anchors_json END"
                 )
                 self._run_on(tx, query, rows=rows)
 

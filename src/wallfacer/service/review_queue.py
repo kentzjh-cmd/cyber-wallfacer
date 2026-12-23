@@ -43,8 +43,43 @@ from wallfacer.paths import content_fingerprint
 REVIEW_QUEUE_SCHEMA_VERSION = "wallfacer.review_queue.v1"
 
 
-def _verify_anchor_still_valid(anchor_dict: dict[str, Any], workspace_root: Path) -> tuple[bool, str]:
-    """Return ``(valid, reason)`` for a stored file-backed ``LayeredAnchor`` dict."""
+def resolve_workspace_review_roots(ws_dir: Path | str, ws: Any | None = None) -> list[Path]:
+    """Return the workspace root plus all existing local source directories."""
+    root = Path(ws_dir).resolve()
+    roots: list[Path] = [root]
+    if ws is None:
+        return roots
+    for src in getattr(ws, "sources", ()):
+        loc = getattr(src, "location", "") or ""
+        if not loc or "://" in loc:
+            continue
+        candidate = (root / loc).resolve()
+        if candidate.is_dir() and candidate not in roots:
+            roots.append(candidate)
+    return roots
+
+
+def _normalize_roots(roots: Path | str | Sequence[Path]) -> tuple[Path, ...]:
+    if isinstance(roots, (str, Path)):
+        return (Path(roots).resolve(),)
+    out: list[Path] = []
+    for r in roots:
+        resolved = Path(r).resolve()
+        if resolved not in out:
+            out.append(resolved)
+    return tuple(out)
+
+
+def _verify_anchor_still_valid(
+    anchor_dict: dict[str, Any],
+    roots: Sequence[Path],
+) -> tuple[bool, str]:
+    """Return ``(valid, reason)`` for a stored file-backed ``LayeredAnchor`` dict.
+
+    Validates against **all** confined ``roots`` simultaneously so an anchor
+    living in a secondary source root is never falsely invalidated when checked
+    against the primary workspace root.
+    """
     kind = str(anchor_dict.get("kind", "")).strip().lower()
     if kind not in ("code_quote", "config_quote"):
         return True, ""
@@ -64,7 +99,7 @@ def _verify_anchor_still_valid(anchor_dict: dict[str, Any], workspace_root: Path
                     "ref": ref,
                     "quote": quote,
                 },
-                roots=(workspace_root,),
+                roots=roots,
             )
         except Exception as exc:
             return False, f"anchor_reverify_failed:{exc}"
@@ -74,7 +109,7 @@ def _verify_anchor_still_valid(anchor_dict: dict[str, Any], workspace_root: Path
 
     try:
         ref_path, _start, _end = parse_evidence_ref(ref)
-        candidate, matched_root = _resolve_confined_path((workspace_root,), ref_path)
+        candidate, matched_root = _resolve_confined_path(roots, ref_path)
         content = _read_confined_text(candidate, ref_path, DEFAULT_MAX_FILE_BYTES)
     except Exception as exc:
         return False, f"file_reverify_failed:{exc}"
@@ -87,11 +122,15 @@ def _verify_anchor_still_valid(anchor_dict: dict[str, Any], workspace_root: Path
 
 def invalidate_stale_reviews(
     store: GraphStore,
-    workspace_root: Path | str,
+    workspace_roots: Path | str | Sequence[Path],
     *,
     project_id: str = "default",
 ) -> dict[str, Any]:
-    """Revert ``confirmed`` / ``refuted`` items whose file-backed anchors went stale."""
+    """Revert ``confirmed`` / ``refuted`` items whose file-backed anchors went stale.
+
+    Accepts a single root or a sequence of confined roots and validates every
+    anchor against the full root set at once.
+    """
     if not isinstance(store, SecurityGraph):
         return {
             "project_id": project_id,
@@ -100,7 +139,7 @@ def invalidate_stale_reviews(
             "reverted_nodes": [],
             "reverted_edges": [],
         }
-    root = Path(workspace_root).resolve()
+    roots = _normalize_roots(workspace_roots)
     reverted_nodes: list[dict[str, str]] = []
     reverted_edges: list[dict[str, str]] = []
 
@@ -108,7 +147,7 @@ def invalidate_stale_reviews(
         if node.review_status is ReviewStatus.UNREVIEWED or not node.layered_anchors:
             continue
         for anchor in node.layered_anchors:
-            ok, reason = _verify_anchor_still_valid(anchor, root)
+            ok, reason = _verify_anchor_still_valid(anchor, roots)
             if not ok:
                 store.set_node_review_status(
                     node.node_id,
@@ -123,7 +162,7 @@ def invalidate_stale_reviews(
         if edge.review_status is ReviewStatus.UNREVIEWED or not edge.layered_anchors:
             continue
         for anchor in edge.layered_anchors:
-            ok, reason = _verify_anchor_still_valid(anchor, root)
+            ok, reason = _verify_anchor_still_valid(anchor, roots)
             if not ok:
                 rel_value = (
                     edge.relation.value if hasattr(edge.relation, "value") else str(edge.relation)
@@ -279,22 +318,9 @@ def build_review_queue(
         "reverted_edges": [],
     }
     if revalidate_anchors and search_roots:
-        # Check against the primary workspace root; additional source roots are checked as well.
-        reverted_nodes: list[dict[str, str]] = []
-        reverted_edges: list[dict[str, str]] = []
-        if len(search_roots) == 1:
-            stale_reversions = invalidate_stale_reviews(graph, search_roots[0], project_id=project_id)
-        else:
-            for r in search_roots:
-                res = invalidate_stale_reviews(graph, r, project_id=project_id)
-                reverted_nodes.extend(res["reverted_nodes"])
-                reverted_edges.extend(res["reverted_edges"])
-            stale_reversions = {
-                "reverted_node_count": len(reverted_nodes),
-                "reverted_edge_count": len(reverted_edges),
-                "reverted_nodes": reverted_nodes,
-                "reverted_edges": reverted_edges,
-            }
+        stale_reversions = invalidate_stale_reviews(
+            graph, search_roots, project_id=project_id
+        )
 
     reviewed_locs, _ = _anchored_locations(graph, project_id)
     items: list[dict[str, Any]] = []
@@ -386,4 +412,5 @@ __all__ = [
     "build_review_queue",
     "discover_proxy_config_files",
     "invalidate_stale_reviews",
+    "resolve_workspace_review_roots",
 ]

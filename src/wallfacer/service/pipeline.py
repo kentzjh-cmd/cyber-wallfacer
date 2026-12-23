@@ -37,6 +37,9 @@ from wallfacer.graph import (
     DeterministicEntityAligner,
     GraphStore,
     LLMEntityAligner,
+    SecurityGraph,
+    default_graph_snapshot_path,
+    load_graph_snapshot,
     resolve_workspace_config_roots,
 )
 from wallfacer.graph.exploration import ExplorationGraph
@@ -57,6 +60,10 @@ from wallfacer.models import (
 from wallfacer.observability import current_log_context, get_logger, log_context
 from wallfacer.paths import asset_fingerprint, semantic_asset_fingerprint
 from wallfacer.sandbox import TwinSandbox, VerificationSandbox, build_workspace_sandbox
+from wallfacer.service.review_queue import (
+    invalidate_stale_reviews,
+    resolve_workspace_review_roots,
+)
 from wallfacer.workspace import (
     LocalWorkspaceManager,
     WorkspaceStatus,
@@ -547,6 +554,11 @@ class WorkspacePipelineService:
         effective_run_id = current_log_context().get("run_id") or f"run-{uuid.uuid4().hex[:12]}"
         with log_context(project_id=ws.project_id, run_id=effective_run_id):
             self.manager.sync_sources(ws, store=store, persist=persist)
+            snap_path = default_graph_snapshot_path(ws.root_dir)
+            if isinstance(store, SecurityGraph) and snap_path.is_file():
+                load_graph_snapshot(snap_path, store=store, project_id=ws.project_id)
+                review_roots = resolve_workspace_review_roots(ws.root_dir, ws)
+                invalidate_stale_reviews(store, review_roots, project_id=ws.project_id)
             aligned = self.aligner.align(
                 store, project_id=ws.project_id, bindings=ws.deployment_bindings
             )

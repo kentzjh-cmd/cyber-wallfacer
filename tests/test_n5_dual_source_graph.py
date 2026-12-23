@@ -170,5 +170,107 @@ class TestN5DualSourceGraph(unittest.TestCase):
             )
 
 
+    def test_multi_root_invalidation_does_not_falsely_revert_external_source(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            ws_root = base / "workspace"
+            ext_root = base / "external_repo"
+            ws_root.mkdir()
+            ext_root.mkdir()
+            ext_cfg = ext_root / "Caddyfile"
+            ext_cfg.write_text(":80 {\n    reverse_proxy /api 127.0.0.1:9000\n}\n", encoding="utf-8")
+
+            anchor = verify_layered_anchor(
+                {
+                    "layer": "config",
+                    "ref": "Caddyfile:1-3",
+                    "quote": "reverse_proxy /api 127.0.0.1:9000",
+                },
+                roots=(ws_root, ext_root),
+            )
+            store = SecurityGraph()
+            store.upsert_node(
+                SecurityNode(
+                    node_id="proxy:ext:/api",
+                    node_type=NodeType.INGRESS_ROUTE,
+                    layer=ControlLayer.WAF,
+                    name="/api",
+                    project_id="demo",
+                    provenance=GraphProvenance.AGENT_ANCHORED,
+                    review_status=ReviewStatus.CONFIRMED,
+                    layered_anchors=(anchor.to_dict(),),
+                )
+            )
+
+            # Passing both roots at once must keep the valid anchor CONFIRMED.
+            res = invalidate_stale_reviews(store, (ws_root, ext_root), project_id="demo")
+            self.assertEqual(res["reverted_node_count"], 0)
+            node = store.get_node("proxy:ext:/api", project_id="demo")
+            assert node is not None
+            self.assertIs(node.review_status, ReviewStatus.CONFIRMED)
+
+    def test_refuted_non_sink_nodes_and_edges_excluded_from_deduction(self) -> None:
+        from wallfacer.deduction.engine import _has_exposure_defect
+        from wallfacer.deduction.engine_paths import collect_path_edges, find_forward_paths
+        from wallfacer.deduction.signals import enumerate_risk_signals
+
+        store = SecurityGraph()
+        entry = SecurityNode(
+            node_id="entry:pub",
+            node_type=NodeType.INGRESS_ROUTE,
+            layer=ControlLayer.WAF,
+            name="/public",
+            attributes={"public": True, "public_exposed": True},
+            project_id="demo",
+            review_status=ReviewStatus.REFUTED,
+        )
+        vuln = SecurityNode(
+            node_id="vuln:fp",
+            node_type=NodeType.VULNERABILITY,
+            layer=ControlLayer.HOST,
+            name="CVE-FAKE-1",
+            attributes={"severity": "HIGH"},
+            project_id="demo",
+            review_status=ReviewStatus.REFUTED,
+        )
+        target = SecurityNode(
+            node_id="cj:db",
+            node_type=NodeType.CROWN_JEWEL,
+            layer=ControlLayer.CLOUD,
+            name="prod-db",
+            project_id="demo",
+        )
+        store.upsert_node(entry)
+        store.upsert_node(vuln)
+        store.upsert_node(target)
+        store.upsert_edge(
+            SecurityEdge(
+                source_id="entry:pub",
+                target_id="cj:db",
+                relation=RelationType.CAN_ACCESS,
+                project_id="demo",
+                review_status=ReviewStatus.REFUTED,
+            )
+        )
+
+        # Non-sink REFUTED nodes must not produce signals or exposure defects.
+        self.assertFalse(_has_exposure_defect(entry))
+        self.assertFalse(_has_exposure_defect(vuln))
+        signals = enumerate_risk_signals(store, project_id="demo")
+        signal_nodes = {s.node_id for s in signals}
+        self.assertNotIn("entry:pub", signal_nodes)
+        self.assertNotIn("vuln:fp", signal_nodes)
+
+        # REFUTED edges must not be traversed backward, forward, or in blast radius.
+        self.assertEqual(store.find_backward_paths("cj:db", project_id="demo"), [])
+        self.assertEqual(store.find_blast_radius("entry:pub", project_id="demo"), [])
+        self.assertEqual(
+            find_forward_paths(store, "entry:pub", "demo", min_confidence=0.0), []
+        )
+        self.assertEqual(
+            collect_path_edges(store, ["entry:pub", "cj:db"], "demo", min_confidence=0.0), []
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

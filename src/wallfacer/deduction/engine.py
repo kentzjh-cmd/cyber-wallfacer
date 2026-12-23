@@ -54,6 +54,7 @@ from wallfacer.models import (
     NodeType,
     PrimitiveType,
     Reachability,
+    ReviewStatus,
     SecurityNode,
 )
 
@@ -155,6 +156,8 @@ def _is_public_exposure(node: SecurityNode) -> bool:
 
 def _has_exposure_defect(node: SecurityNode) -> bool:
     """Return True when ``node`` carries an exposure or explicit posture defect."""
+    if node.review_status is ReviewStatus.REFUTED:
+        return False
     if node.node_type == NodeType.CODE_SINK:
         return is_active_sink(node)
     if node.node_type == NodeType.VULNERABILITY:

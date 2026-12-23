@@ -393,6 +393,7 @@ class SecurityGraph:
                     edge
                     for edge in self.incoming(current_id, project_id=project_id)
                     if edge.confidence >= min_confidence
+                    and edge.review_status is not ReviewStatus.REFUTED
                     and edge.source_id not in reverse_path
                     and edge.relation != RelationType.OBSERVED_AS
                 ]
@@ -432,7 +433,11 @@ class SecurityGraph:
                 if depth >= max_depth:
                     continue
                 for edge in self.outgoing(current_id, project_id=project_id):
-                    if edge.confidence < min_confidence or edge.target_id in visited:
+                    if (
+                        edge.confidence < min_confidence
+                        or edge.review_status is ReviewStatus.REFUTED
+                        or edge.target_id in visited
+                    ):
                         continue
                     visited.add(edge.target_id)
                     node = self.get_node(edge.target_id, project_id=project_id)

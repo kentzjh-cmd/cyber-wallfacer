@@ -6,10 +6,10 @@ import logging
 from pathlib import Path
 from typing import Any
 
-LOGGER = logging.getLogger(__name__)
-
 from wallfacer.graph import default_graph_snapshot_path, load_graph_snapshot, save_graph_snapshot
 from wallfacer.service.review_queue import build_review_queue
+
+LOGGER = logging.getLogger(__name__)
 
 ORIENT_EXISTING_TOOLS: tuple[str, ...] = (
     "wallfacer_workspace_status",

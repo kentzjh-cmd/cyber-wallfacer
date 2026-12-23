@@ -29,6 +29,7 @@ from wallfacer.agentcore.session_tools import (
     RefuteRuntimeObservationTool,
     ReplayStatefulClosureTool,
 )
+from wallfacer.cli.mcp import build_n5_tool_definitions, dispatch_n5_tool
 from wallfacer.closure import (
     MinimalCostClosurePlanner,
     build_remediation_brief,
@@ -74,7 +75,10 @@ from wallfacer.service import (
     init_guided_workspace,
 )
 from wallfacer.service.gaps import compute_observation_anchoring_metrics
-from wallfacer.service.review_queue import invalidate_stale_reviews
+from wallfacer.service.review_queue import (
+    invalidate_stale_reviews,
+    resolve_workspace_review_roots,
+)
 from wallfacer.workspace import (
     EXPLORATION_FILENAME,
     LocalWorkspaceManager,
@@ -873,7 +877,7 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
             "required": ["anchors"],
         },
     },
-    *__import__("wallfacer.cli.mcp", fromlist=["build_n5_tool_definitions"]).build_n5_tool_definitions(),
+    *build_n5_tool_definitions(),
 )
 
 
@@ -1184,7 +1188,8 @@ class WallfacerMcpServer:
         snap_path = default_graph_snapshot_path(ws.root_dir)
         if snap_path.is_file():
             load_graph_snapshot(snap_path, store=store, project_id=ws.project_id)
-            invalidate_stale_reviews(store, Path(ws.root_dir), project_id=ws.project_id)
+            review_roots = resolve_workspace_review_roots(ws.root_dir, ws)
+            invalidate_stale_reviews(store, review_roots, project_id=ws.project_id)
         nodes, edges = self._load_stateful_state(ws)
         for node in nodes:
             store.upsert_node(node)
@@ -1364,8 +1369,6 @@ class WallfacerMcpServer:
         }
         handler = dispatch_table.get(name)
         if handler is None:
-            from wallfacer.cli.mcp import dispatch_n5_tool
-
             n5_result = dispatch_n5_tool(self, name, arguments)
             if n5_result is not None:
                 return n5_result
