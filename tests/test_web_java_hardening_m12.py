@@ -193,6 +193,10 @@ class SseStreamCapTests(unittest.TestCase):
             ignore=shutil.ignore_patterns("runs"),
         )
         self.project_id = LocalWorkspaceManager().load_workspace(str(self.ws_dir)).project_id
+        # Wait briefly for any SSE handler thread from a preceding test to release its slot.
+        deadline = time.monotonic() + 5.0
+        while SSE_STREAM_LIMITER.active > 0 and time.monotonic() < deadline:
+            time.sleep(0.05)
         self._baseline = SSE_STREAM_LIMITER.active
 
     def tearDown(self) -> None:
