@@ -189,7 +189,14 @@ jobs:
           python -c "
           import json
           data = json.load(open('/tmp/neo4j-report.json'))
-          assert len(data['chains']) == 3, data
+          chain_ids = {c['chain_id'] for c in data['chains']}
+          for expected in (
+              'orders-benchmark:sink-sqli-orders:1',
+              'orders-benchmark:sink-sqli-orders:2',
+              'orders-benchmark:sink-diag-cmd:pruned-p1',
+          ):
+              assert expected in chain_ids, (expected, sorted(chain_ids))
+          assert len(chain_ids) > 3, sorted(chain_ids)
           print('Neo4j CLI verified:', data['workspace']['chain_counts_by_status'])
           "
 
