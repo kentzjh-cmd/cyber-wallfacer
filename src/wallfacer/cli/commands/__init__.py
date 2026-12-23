@@ -19,7 +19,7 @@ from wallfacer.cli.commands.common import (
     _verify_chains,
 )
 from wallfacer.cli.commands.lab import handle_lab
-from wallfacer.cli.commands.run import handle_pipeline
+from wallfacer.cli.commands.run import handle_auth_matrix, handle_pipeline
 from wallfacer.cli.commands.source import _pull_live_source, _resolve_tls_options, handle_source
 from wallfacer.cli.commands.workspace import (
     handle_binding,
@@ -37,6 +37,7 @@ __all__ = [
     "_pull_live_source",
     "_resolve_tls_options",
     "_verify_chains",
+    "handle_auth_matrix",
     "handle_binding",
     "handle_discover",
     "handle_gaps",

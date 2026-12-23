@@ -1,40 +1,79 @@
 {
-  "resources": [
+  "network_entries": [
     {
-      "id": "node-edge-proxy",
-      "type": "host",
+      "node_id": "net-dolibarr-edge",
+      "name": "Dolibarr pluggable edge proxy entry (127.0.0.1:18080)",
+      "public_exposed": true,
+      "isolated": false,
+      "cidr": "127.0.0.1/32"
+    }
+  ],
+  "ingress_routes": [
+    {
+      "node_id": "ingress-dolibarr-edge",
+      "name": "Edge proxy ingress (caddy/apache/nginx) -> Dolibarr backend",
+      "path_prefix": "/",
+      "service": "dolibarr",
+      "waf_policy_id": "waf-backend-nginx",
+      "upstream_targets": [
+        "http://127.0.0.1:18081"
+      ]
+    }
+  ],
+  "hosts": [
+    {
+      "node_id": "node-edge-proxy",
       "name": "edge-proxy-node",
+      "os": "Ubuntu 24.04.4 LTS",
       "role": "edge_proxy_pluggable",
-      "attributes": {
-        "os": "Ubuntu 24.04.4 LTS",
-        "proxy_profiles": ["caddy", "apache", "nginx"],
-        "active_proxy": "caddy",
-        "bind": "127.0.0.1:18080",
-        "upstream": "127.0.0.1:18081"
-      }
+      "service": "dolibarr",
+      "public_exposed": true,
+      "network_scope": "dolibarr-bench"
     },
     {
-      "id": "node-workload",
-      "type": "host",
+      "node_id": "node-workload",
       "name": "dolibarr-workload-node",
+      "os": "Ubuntu 26.04.1 LTS",
       "role": "dolibarr_workload",
-      "attributes": {
-        "os": "Ubuntu 26.04.1 LTS",
-        "app": "Dolibarr 24.0.4",
-        "runtime": "PHP 8.5.4-FPM + Nginx",
-        "bind": "127.0.0.1:18081"
-      }
+      "service": "dolibarr",
+      "public_exposed": false,
+      "network_scope": "dolibarr-bench"
+    }
+  ],
+  "crown_jewels": [
+    {
+      "node_id": "cj-dolibarr-mariadb",
+      "name": "dolibarr-mariadb (MariaDB 11.8.6: customers, invoices, contracts, accounting, users)",
+      "resource_type": "database",
+      "service": "dolibarr",
+      "criticality": "critical",
+      "network_scope": "dolibarr-bench"
+    }
+  ],
+  "edges": [
+    {
+      "source_id": "net-dolibarr-edge",
+      "target_id": "ingress-dolibarr-edge",
+      "relation": "EXPOSES",
+      "summary": "Edge proxy exposes Dolibarr HTTP ingress on 127.0.0.1:18080"
     },
     {
-      "id": "cj-dolibarr-mariadb",
-      "type": "crown_jewel",
-      "name": "dolibarr-mariadb",
-      "attributes": {
-        "engine": "MariaDB 11.8.6",
-        "database": "dolibarr",
-        "sensitivity": "critical",
-        "data_classes": ["customers", "invoices", "contracts", "accounting", "users"]
-      }
+      "source_id": "ingress-dolibarr-edge",
+      "target_id": "node-edge-proxy",
+      "relation": "ROUTES_TO",
+      "summary": "Ingress terminates at the pluggable edge proxy host (caddy/apache/nginx)"
+    },
+    {
+      "source_id": "node-edge-proxy",
+      "target_id": "node-workload",
+      "relation": "ROUTES_TO",
+      "summary": "Edge proxy forwards HTTP traffic to Dolibarr PHP-FPM + Nginx workload on 127.0.0.1:18081"
+    },
+    {
+      "source_id": "node-workload",
+      "target_id": "cj-dolibarr-mariadb",
+      "relation": "ACCESSES",
+      "summary": "Dolibarr workload connects to local MariaDB 11.8.6 database holding business records"
     }
   ]
 }

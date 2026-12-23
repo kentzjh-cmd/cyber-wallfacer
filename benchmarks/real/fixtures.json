@@ -27,14 +27,27 @@
       "is_non_code": false,
       "expected_findings": [
         {
-          "id": "juice-shop-waf-ingress-corridor",
+          "id": "juice-shop-db-corridor",
           "layer": "cloud",
-          "match": "ingress-waf-juice"
+          "match": "juice-shop-db"
         },
         {
           "id": "juice-shop-code-layer-sinks",
           "layer": "code",
           "match": "sink:"
+        }
+      ]
+    },
+    {
+      "fixture_id": "dolibarr-benchmark-offline",
+      "product": "dolibarr",
+      "workspace": "examples/dolibarr-benchmark",
+      "is_non_code": false,
+      "expected_findings": [
+        {
+          "id": "dolibarr-mariadb-corridor",
+          "layer": "cloud",
+          "match": "cj-dolibarr-mariadb"
         }
       ]
     },

@@ -22,6 +22,7 @@ A reproducible command lives in [benchmarks/real/README.md](../../benchmarks/rea
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -132,6 +133,29 @@ def _chain_matches(chain: AttackChain, needle: str) -> bool:
     return needle.lower() in _chain_text(chain)
 
 
+def _is_git_ignored(path: Path, repo_root: Path) -> bool:
+    """Return True when *path* is ignored by git (or falls under a git-ignored repos/ checkout)."""
+    try:
+        rel = path.resolve().relative_to(repo_root.resolve())
+    except ValueError:
+        return False
+    if "repos" in rel.parts:
+        return True
+    if not (repo_root / ".git").exists():
+        return False
+    try:
+        proc = subprocess.run(  # noqa: S603
+            ["git", "check-ignore", "-q", str(rel)],  # noqa: S607
+            cwd=str(repo_root),
+            check=False,
+            capture_output=True,
+            timeout=5,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def evaluate_fixture(
     fixture: Mapping[str, Any],
     *,
@@ -147,6 +171,14 @@ def evaluate_fixture(
 
     manager = LocalWorkspaceManager()
     ws = manager.load_workspace(str(workspace_dir))
+    # Offline baseline fixtures MUST NOT depend on git-ignored local checkouts
+    # (such as ``repos/<upstream>``) so clean CI runs and developer machines
+    # produce identical chain counts and per-layer metrics.
+    ws.repo_paths = [
+        rp
+        for rp in ws.repo_paths
+        if not _is_git_ignored((workspace_dir / rp), repo_root)
+    ]
     store = SecurityGraph()
     svc = service or WorkspacePipelineService(manager)
     svc.sync_and_align(ws, store, persist=False)

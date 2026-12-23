@@ -14,6 +14,7 @@ real-product regression can never hide behind the synthetic 20/20 eval suite.
 | --- | --- | --- | --- |
 | `java-lab-offline` | RuoYi-Vue (Spring Boot) | no | [`examples/java-lab`](../../examples/java-lab) |
 | `juice-shop-offline` | OWASP Juice Shop | no | [`examples/juice-shop-lab`](../../examples/juice-shop-lab) |
+| `dolibarr-benchmark-offline` | Dolibarr 24.0.4 (sanitized 3-node benchmark) | no | [`examples/dolibarr-benchmark`](../../examples/dolibarr-benchmark) |
 | `k8s-iam-ci-non-code` | K8s RBAC/NetworkPolicy + AWS IAM + CI runner | **yes** | [`examples/k8s-iam-ci-lab`](../../examples/k8s-iam-ci-lab) |
 
 Each fixture lists `expected_findings` — anchors that must appear in the

@@ -10,6 +10,7 @@ from wallfacer.cli.commands import (
     _close_chains,
     _pull_live_source,
     _verify_chains,
+    handle_auth_matrix,
     handle_binding,
     handle_discover,
     handle_gaps,
@@ -521,6 +522,28 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Overwrite an existing SKILL.md if present",
     )
 
+    # auth-matrix
+    am_p = sub.add_parser(
+        "auth-matrix",
+        help="Run a read-only multi-role HTTP RBAC/IDOR access matrix against an isolated target",
+    )
+    am_p.add_argument("--workspace", required=True)
+    am_p.add_argument(
+        "--path",
+        action="append",
+        required=True,
+        dest="paths",
+        help="Relative HTTP path to probe for each role (repeatable)",
+    )
+    am_p.add_argument("--base-url", default="", help="Override target base URL")
+    am_p.add_argument("--timeout", type=float, default=10.0, help="Per-request timeout in seconds")
+    am_p.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="Allow non-loopback target URLs (disabled by default)",
+    )
+    am_p.add_argument("--format", choices=("json", "text"), default="json")
+
     # serve
     srv_p = sub.add_parser("serve", help="Launch local localhost read-only progress dashboard")
     srv_p.add_argument("--workspace", action="append", default=[], help="Workspace directory to preload")
@@ -568,6 +591,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return handle_source(manager, args)
         if args.command == "binding":
             return handle_binding(manager, args)
+        if args.command == "auth-matrix":
+            return handle_auth_matrix(manager, args)
         if args.command in ("align", "audit", "deduce", "verify", "close", "run"):
             return handle_pipeline(manager, args)
     except (FileNotFoundError, ValueError, KeyError, OSError) as exc:

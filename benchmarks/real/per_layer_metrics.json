@@ -1,7 +1,8 @@
 {
   "schema_version": "wallfacer.per_layer_metrics.v1",
-  "fixture_count": 2,
+  "fixture_count": 3,
   "products": [
+    "dolibarr",
     "juice-shop",
     "ruoyi-vue"
   ],
@@ -14,24 +15,24 @@
       "fixture_id": "java-lab-offline",
       "product": "ruoyi-vue",
       "is_non_code": false,
-      "chain_count": 647,
-      "noise_reduction": 0.9861,
+      "chain_count": 34,
+      "noise_reduction": 0.7059,
       "by_layer": {
         "cloud": {
           "layer": "cloud",
           "expected": 1,
-          "found": 636,
+          "found": 24,
           "tp": 1,
           "recall": 1.0,
-          "precision": 0.0016
+          "precision": 0.0417
         },
         "code": {
           "layer": "code",
           "expected": 1,
-          "found": 11,
+          "found": 10,
           "tp": 1,
           "recall": 1.0,
-          "precision": 0.0909
+          "precision": 0.1
         }
       }
     },
@@ -39,24 +40,41 @@
       "fixture_id": "juice-shop-offline",
       "product": "juice-shop",
       "is_non_code": false,
-      "chain_count": 110,
-      "noise_reduction": 0.8636,
+      "chain_count": 56,
+      "noise_reduction": 0.5,
       "by_layer": {
         "cloud": {
           "layer": "cloud",
           "expected": 1,
-          "found": 55,
+          "found": 28,
           "tp": 1,
           "recall": 1.0,
-          "precision": 0.0182
+          "precision": 0.0357
         },
         "code": {
           "layer": "code",
           "expected": 1,
-          "found": 55,
+          "found": 28,
           "tp": 1,
           "recall": 1.0,
-          "precision": 0.0182
+          "precision": 0.0357
+        }
+      }
+    },
+    {
+      "fixture_id": "dolibarr-benchmark-offline",
+      "product": "dolibarr",
+      "is_non_code": false,
+      "chain_count": 1,
+      "noise_reduction": 1.0,
+      "by_layer": {
+        "cloud": {
+          "layer": "cloud",
+          "expected": 1,
+          "found": 1,
+          "tp": 1,
+          "recall": 1.0,
+          "precision": 1.0
         }
       }
     }

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -22,7 +24,11 @@ from wallfacer.graph import (
 )
 from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import AttackChain, CollaborationBudget, SecurityEdge
-from wallfacer.sandbox import VerificationSandbox, resolve_sandbox_backend
+from wallfacer.sandbox import (
+    VerificationSandbox,
+    resolve_sandbox_backend,
+    run_workspace_auth_matrix,
+)
 from wallfacer.service import WorkspacePipelineService, merge_unique_edges
 from wallfacer.service.review_queue import (
     invalidate_stale_reviews,
@@ -36,6 +42,7 @@ from wallfacer.workspace import (
     generate_run_id,
     save_run_audit,
 )
+from wallfacer.workspace.manager import load_env_local
 
 
 def _planned_stages(args: Any, *, has_llm: bool) -> list[str]:
@@ -600,4 +607,34 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             close_fn()
 
 
-__all__ = ["handle_pipeline"]
+def handle_auth_matrix(manager: LocalWorkspaceManager, args: Any) -> int:
+    """Execute a read-only multi-role HTTP access matrix against an isolated workspace target."""
+    ws = manager.load_workspace(args.workspace)
+    secrets = {**os.environ, **load_env_local(ws.root_dir)}
+    verification_options = dict(ws.verification.options or {})
+    report = run_workspace_auth_matrix(
+        verification_options,
+        list(args.paths or []),
+        secrets,
+        base_url=args.base_url or None,
+        timeout=float(args.timeout),
+        allow_remote=bool(args.allow_remote),
+    )
+    if args.format == "text":
+        lines = [
+            f"Auth Matrix Target: {report.base_url}",
+            f"Role logins: {report.role_login_status}",
+            f"Anonymous exposures: {list(report.anon_exposures)}",
+        ]
+        for row in report.results:
+            marker_suffix = f" ({row.matched_marker})" if row.matched_marker else ""
+            lines.append(
+                f"  [{row.role}] {row.path} -> HTTP {row.status} {row.verdict}{marker_suffix}"
+            )
+        print("\n".join(lines))
+    else:
+        print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+    return 0
+
+
+__all__ = ["handle_auth_matrix", "handle_pipeline"]

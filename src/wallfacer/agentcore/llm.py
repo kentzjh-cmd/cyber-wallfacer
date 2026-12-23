@@ -152,6 +152,7 @@ class OpenAICompatibleClient:
         timeout_seconds: float = 180.0,
         *,
         stream: bool = True,
+        include_stream_usage: bool = True,
         max_response_bytes: int = 4 * 1024 * 1024,
         max_retries: int = 4,
         retry_backoff_seconds: float = 1.0,
@@ -162,6 +163,7 @@ class OpenAICompatibleClient:
         self.api_key = api_key
         self.timeout_seconds = timeout_seconds
         self.stream = stream
+        self.include_stream_usage = include_stream_usage
         self.max_response_bytes = max(1, max_response_bytes)
         self.max_retries = max(0, max_retries)
         self.retry_backoff_seconds = max(0.0, retry_backoff_seconds)
@@ -222,6 +224,8 @@ class OpenAICompatibleClient:
         error_payload: Any = None
         total_bytes = 0
         saw_chunk = False
+        saw_done = False
+        finish_reason: str | None = None
 
         for raw_line in resp:
             if not isinstance(raw_line, (bytes, bytearray)):
@@ -236,8 +240,11 @@ class OpenAICompatibleClient:
             if not line or line.startswith(":") or not line.startswith("data:"):
                 continue
             data_str = line[5:].strip()
-            if not data_str or data_str == "[DONE]":
+            if not data_str:
                 continue
+            if data_str == "[DONE]":
+                saw_done = True
+                break
             try:
                 chunk = json.loads(data_str)
             except json.JSONDecodeError:
@@ -253,7 +260,13 @@ class OpenAICompatibleClient:
             choices = chunk.get("choices")
             if not isinstance(choices, list) or not choices:
                 continue
-            delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
+            first_choice = choices[0] if isinstance(choices[0], dict) else None
+            if first_choice is None:
+                continue
+            raw_finish = first_choice.get("finish_reason")
+            if isinstance(raw_finish, str) and raw_finish.strip():
+                finish_reason = raw_finish.strip()
+            delta = first_choice.get("delta")
             if not isinstance(delta, dict):
                 continue
             piece = delta.get("content")
@@ -282,13 +295,19 @@ class OpenAICompatibleClient:
             return {"error": error_payload}
         if not saw_chunk:
             raise LLMProviderError("LLM SSE stream ended with no valid data chunks.", retryable=True)
+        if not saw_done and not finish_reason:
+            raise LLMProviderError(
+                "LLM SSE stream terminated prematurely without [DONE] or finish_reason.",
+                retryable=True,
+            )
         return {
             "choices": [
                 {
+                    "finish_reason": finish_reason,
                     "message": {
                         "content": "".join(content_parts),
                         "tool_calls": [tool_calls_by_idx[i] for i in sorted(tool_calls_by_idx)],
-                    }
+                    },
                 }
             ],
             "usage": usage,
@@ -306,9 +325,12 @@ class OpenAICompatibleClient:
         }
         if tools:
             payload["tools"] = tools
+        sent_stream_options = False
         if self.stream:
             payload["stream"] = True
-            payload["stream_options"] = {"include_usage": True}
+            if self.include_stream_usage:
+                payload["stream_options"] = {"include_usage": True}
+                sent_stream_options = True
 
         headers = {"Content-Type": "application/json"}
         if self.api_key:
@@ -324,8 +346,10 @@ class OpenAICompatibleClient:
         raw: dict[str, Any] | None = None
         last_error_msg = ""
         last_status_code: int | None = None
+        stream_options_retried = False
+        attempt = 0
 
-        for attempt in range(self.max_retries + 1):
+        while attempt <= self.max_retries:
             req = urllib.request.Request(  # noqa: S310
                 endpoint,
                 data=body_bytes,
@@ -345,6 +369,14 @@ class OpenAICompatibleClient:
                         parsed_sse = self._read_sse_bounded(resp)
                     else:
                         raw_bytes = self._read_bounded(resp)
+            except LLMProviderError as exc:
+                if exc.retryable and exc.failure_kind == "transient" and attempt < self.max_retries:
+                    last_error_msg = str(exc)
+                    last_status_code = exc.status_code
+                    self._sleep_before_retry(attempt)
+                    attempt += 1
+                    continue
+                raise
             except LLMClientError:
                 raise
             except urllib.error.HTTPError as exc:
@@ -355,6 +387,24 @@ class OpenAICompatibleClient:
                     err_snippet = ""
                 finally:
                     exc.close()
+                if (
+                    exc.code in (400, 422)
+                    and sent_stream_options
+                    and not stream_options_retried
+                    and (
+                        "stream_options" in err_snippet.lower()
+                        or "include_usage" in err_snippet.lower()
+                        or "extra_forbidden" in err_snippet.lower()
+                        or "unknown field" in err_snippet.lower()
+                        or "unrecognized" in err_snippet.lower()
+                    )
+                ):
+                    payload.pop("stream_options", None)
+                    body_bytes = json.dumps(payload).encode("utf-8")
+                    sent_stream_options = False
+                    stream_options_retried = True
+                    self.include_stream_usage = False
+                    continue
                 detail = self._redactor.redact_text(
                     f"HTTP {exc.code} from {endpoint}: {err_snippet or exc.reason}"
                 )
@@ -363,6 +413,7 @@ class OpenAICompatibleClient:
                 if kind == "transient" and attempt < self.max_retries:
                     last_error_msg = detail
                     self._sleep_before_retry(attempt, retry_after)
+                    attempt += 1
                     continue
                 raise LLMProviderError(
                     f"LLM request failed ({detail})",
@@ -374,6 +425,7 @@ class OpenAICompatibleClient:
                 if attempt < self.max_retries:
                     last_error_msg = detail
                     self._sleep_before_retry(attempt)
+                    attempt += 1
                     continue
                 raise LLMProviderError(
                     f"LLM transport failed for {self._redactor.redact_text(endpoint)}: {detail}",
@@ -406,6 +458,7 @@ class OpenAICompatibleClient:
                     last_error_msg = detail
                     raw_bytes = None
                     self._sleep_before_retry(attempt)
+                    attempt += 1
                     continue
                 raise LLMProviderError(
                     f"LLM request failed ({detail})",

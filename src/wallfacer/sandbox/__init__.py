@@ -33,6 +33,12 @@ class VerificationSandbox(Protocol):
         ...
 
 
+from wallfacer.sandbox.auth_matrix import (  # noqa: E402
+    AuthMatrixReport,
+    MatrixProbeResult,
+    run_auth_matrix,
+    run_workspace_auth_matrix,
+)
 from wallfacer.sandbox.auth_session import (  # noqa: E402
     AuthLoginSpec,
     AuthProfileConfig,
@@ -107,6 +113,7 @@ from wallfacer.sandbox.twin import (  # noqa: E402
 
 __all__ = [
     "AuthLoginSpec",
+    "AuthMatrixReport",
     "AuthProfileConfig",
     "AuthSessionProvider",
     "CommandResult",
@@ -125,6 +132,7 @@ __all__ = [
     "LiveProbe",
     "LiveProbeProfile",
     "LocalRuleSandbox",
+    "MatrixProbeResult",
     "MockEdrControlPlane",
     "ProbeSynthesisResult",
     "RuntimeCommandRunner",
@@ -160,6 +168,8 @@ __all__ = [
     "normalize_matched_rule_ids",
     "resolve_sandbox_backend",
     "resolve_waf_criteria",
+    "run_auth_matrix",
+    "run_workspace_auth_matrix",
     "synthesize_live_probe",
     "validate_twin_contract",
     "verify_verbatim_quote",
