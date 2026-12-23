@@ -24,7 +24,13 @@ from wallfacer.cli.mcp.assert_refute import (
     handle_assert_link,
     handle_refute_item,
 )
-from wallfacer.cli.mcp.converge import CONVERGE_EXISTING_TOOLS
+from wallfacer.cli.mcp.converge import (
+    CONVERGE_EXISTING_TOOLS,
+    CONVERGE_TOOL_DEFINITIONS,
+    handle_cancel_chain_probes,
+    handle_poll_sandbox_probes,
+    handle_submit_sandbox_probe,
+)
 from wallfacer.cli.mcp.inspect import INSPECT_EXISTING_TOOLS
 from wallfacer.cli.mcp.orient import (
     ORIENT_EXISTING_TOOLS,
@@ -44,7 +50,12 @@ TOOL_FAMILIES: dict[str, tuple[str, ...]] = {
         "wallfacer_assert_link",
         "wallfacer_refute_item",
     ),
-    "converge": CONVERGE_EXISTING_TOOLS,
+    "converge": (
+        *CONVERGE_EXISTING_TOOLS,
+        "wallfacer_submit_sandbox_probe",
+        "wallfacer_poll_sandbox_probes",
+        "wallfacer_cancel_chain_probes",
+    ),
 }
 
 _TOOL_TO_FAMILY: dict[str, str] = {
@@ -59,7 +70,7 @@ def get_tool_family(tool_name: str) -> str | None:
 
 def build_n5_tool_definitions() -> list[dict[str, Any]]:
     """Return the JSON-RPC tool schemas introduced by N5."""
-    return [*ORIENT_TOOL_DEFINITIONS, *ASSERT_REFUTE_TOOL_DEFINITIONS]
+    return [*ORIENT_TOOL_DEFINITIONS, *ASSERT_REFUTE_TOOL_DEFINITIONS, *CONVERGE_TOOL_DEFINITIONS]
 
 
 def dispatch_n5_tool(
@@ -76,6 +87,12 @@ def dispatch_n5_tool(
         return handle_assert_link(server, arguments)
     if name == "wallfacer_refute_item":
         return handle_refute_item(server, arguments)
+    if name == "wallfacer_submit_sandbox_probe":
+        return handle_submit_sandbox_probe(server, arguments)
+    if name == "wallfacer_poll_sandbox_probes":
+        return handle_poll_sandbox_probes(server, arguments)
+    if name == "wallfacer_cancel_chain_probes":
+        return handle_cancel_chain_probes(server, arguments)
     return None
 
 

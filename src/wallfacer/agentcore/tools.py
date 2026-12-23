@@ -42,6 +42,13 @@ from wallfacer.agentcore.graph_tools import (
     _edge_relation_name,
     _merge_preserving_authoritative_edge,
 )
+from wallfacer.agentcore.probe_tools import (
+    CancelChainProbesTool,
+    PollSandboxProbesTool,
+    SubmitSandboxProbeTool,
+    apply_observation_to_store,
+    build_probe_tools,
+)
 from wallfacer.agentcore.session_tools import (
     AnchorRuntimeObservationTool,
     HttpSessionRunner,
@@ -56,7 +63,7 @@ from wallfacer.agentcore.session_tools import (
 if TYPE_CHECKING:
     from wallfacer.graph import GraphStore
     from wallfacer.models import GateVerdict
-    from wallfacer.sandbox import CveRuntimeVerifier, VerificationSandbox
+    from wallfacer.sandbox import AsyncProbeDispatcher, CveRuntimeVerifier, VerificationSandbox
 
 
 def build_wallbreaker_tools(
@@ -70,6 +77,7 @@ def build_wallbreaker_tools(
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     cve_verifier: CveRuntimeVerifier | None = None,
     http_session: HttpSessionRunner | None = None,
+    probe_dispatcher: AsyncProbeDispatcher | None = None,
 ) -> list[AgentTool]:
     """Build the controlled Wallbreaker tools for a workspace."""
     active_redactor = redactor if redactor is not None else RegexRedactor()
@@ -124,6 +132,15 @@ def build_wallbreaker_tools(
     ]
     if cve_verifier is not None:
         tools.append(VerifyCveRuntimeTool(store, project_id, cve_verifier))
+    if probe_dispatcher is not None:
+        tools.extend(
+            build_probe_tools(
+                store,
+                project_id,
+                probe_dispatcher,
+                verified_sandbox_gates=verified_sandbox_gates,
+            )
+        )
     if http_session is not None:
         session_roots = _normalize_roots(workspace_root, allowed_roots)
         tools.extend(
@@ -285,5 +302,10 @@ __all__ = [
     "_read_confined_text",
     "_resolve_confined_path",
     "build_code_audit_tools",
+    "CancelChainProbesTool",
+    "PollSandboxProbesTool",
+    "SubmitSandboxProbeTool",
+    "apply_observation_to_store",
+    "build_probe_tools",
     "build_wallbreaker_tools",
 ]

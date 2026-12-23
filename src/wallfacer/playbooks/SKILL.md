@@ -139,6 +139,9 @@ The LLM/Agent defines the discovery capability ceiling for external intrusion be
 - `wallfacer_anchor_runtime_observation` — anchor a runtime observation to exact source coordinates (`file:start-end`) in the workspace.
 - `wallfacer_refute_runtime_observation` — record deterministic refutation evidence for a runtime observation.
 - `wallfacer_replay_stateful_closure` — replay a recorded stateful exploit + benign control sequence to prove closure.
+- `wallfacer_submit_sandbox_probe` — submit an async sandbox probe for a chain/gate via `AsyncProbeDispatcher`; returns a `job_id` (sandbox_confirmed verdicts stay gated until the probe completes).
+- `wallfacer_poll_sandbox_probes` — poll completed sandbox probe observations (optionally persisting them to the workspace graph).
+- `wallfacer_cancel_chain_probes` — cancel outstanding probes for a mitigated chain.
 
 ## Equivalent CLI Quick Reference
 
@@ -210,7 +213,10 @@ wallfacer serve --workspace <workspace-dir> --port 8765
     "wallfacer_get_review_queue",
     "wallfacer_assert_finding",
     "wallfacer_assert_link",
-    "wallfacer_refute_item"
+    "wallfacer_refute_item",
+    "wallfacer_submit_sandbox_probe",
+    "wallfacer_poll_sandbox_probes",
+    "wallfacer_cancel_chain_probes"
   ],
   "non_destructive_only": true
 } -->
