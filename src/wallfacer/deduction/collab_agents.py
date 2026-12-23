@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import inspect
 import json
 import threading
 from collections.abc import Sequence
-from dataclasses import replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from wallfacer.agentcore import (
     AgentBudget,
@@ -22,8 +20,6 @@ from wallfacer.agentcore import (
 )
 from wallfacer.deduction.blackboard import (
     CollaborationBlackboard,
-    _clone_chain,
-    _parse_remediation,
 )
 from wallfacer.deduction.context_compiler import VerificationContextCompiler
 from wallfacer.deduction.engine import WallbreakerDeductionEngine
@@ -31,7 +27,6 @@ from wallfacer.models import (
     LLM_ROLE_PLANNER,
     AttackChain,
     ChainStatus,
-    Evidence,
     ExecutionObservation,
     GateVerdict,
     KillChainStage,
@@ -43,9 +38,9 @@ from wallfacer.models import (
     VerificationTaskStatus,
     WorkerReceipt,
 )
-from wallfacer.observability import get_logger, log_context
+from wallfacer.observability import get_logger
 from wallfacer.playbooks import render_playbook_guidance, select_strategist_playbooks
-from wallfacer.sandbox import VerificationSandbox
+from wallfacer.sandbox import AsyncProbeDispatcher, VerificationSandbox
 
 _logger = get_logger(__name__)
 
@@ -78,39 +73,18 @@ class VerificationExecutorAgent:
         redactor: Redactor | None = None,
         max_local_retries: int = 1,
     ) -> None:
-        self.sandbox = sandbox
-        self.redactor: Redactor = redactor if redactor is not None else RegexRedactor()
-        self.max_local_retries = max(0, max_local_retries)
-        self._replay_task_accepts_cancel = False
-        replay_task = getattr(sandbox, "replay_task", None)
-        if callable(replay_task):
-            try:
-                sig = inspect.signature(replay_task)
-                self._replay_task_accepts_cancel = "cancel_event" in sig.parameters or any(
-                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-                )
-            except (TypeError, ValueError):
-                self._replay_task_accepts_cancel = False
+        self._dispatcher = AsyncProbeDispatcher(
+            sandbox,
+            redactor=redactor,
+            max_local_retries=max_local_retries,
+        )
+        self.sandbox = self._dispatcher.sandbox
+        self.redactor: Redactor = self._dispatcher.redactor
+        self.max_local_retries = self._dispatcher.max_local_retries
 
     @staticmethod
     def _cancelled_observation(task: VerificationTask) -> ExecutionObservation:
-        return ExecutionObservation(
-            task_id=task.task_id,
-            chain_id=task.chain_id,
-            gate_id=task.gate_id,
-            outcome=ObservationOutcome.INCONCLUSIVE,
-            round_index=task.round_index,
-            error_message="Verification task cancelled via cooperative cancel_event.",
-            runtime_artifacts={"cancelled": True},
-            evidences=(
-                Evidence(
-                    source="verification-executor",
-                    location=f"task:{task.task_id}",
-                    summary="Aborted due to cooperative cancellation signal",
-                ),
-            ),
-            project_id=task.project_id,
-        )
+        return AsyncProbeDispatcher.cancelled_observation(task)
 
     def execute_intent(
         self,
@@ -152,180 +126,8 @@ class VerificationExecutorAgent:
         task: VerificationTask,
         cancel_event: threading.Event | None = None,
     ) -> ExecutionObservation:
-        """Execute ``task`` inside the isolated sandbox with bounded local retries and cancellation."""
-        with log_context(chain_id=task.chain_id):
-            return self._execute_task_in_context(chain, task, cancel_event=cancel_event)
-
-    def _execute_task_in_context(
-        self,
-        chain: AttackChain,
-        task: VerificationTask,
-        cancel_event: threading.Event | None = None,
-    ) -> ExecutionObservation:
-        if cancel_event is not None and cancel_event.is_set():
-            return self._cancelled_observation(task)
-
-        if self.sandbox is None:
-            return ExecutionObservation(
-                task_id=task.task_id,
-                chain_id=task.chain_id,
-                gate_id=task.gate_id,
-                outcome=ObservationOutcome.ENV_ERROR,
-                round_index=task.round_index,
-                error_message="No VerificationSandbox configured.",
-                evidences=(
-                    Evidence(
-                        source="verification-executor",
-                        location=f"task:{task.task_id}",
-                        summary="VerificationSandbox unavailable in executor",
-                    ),
-                ),
-                project_id=task.project_id,
-            )
-
-        last_exc: Exception | None = None
-        for attempt in range(1, self.max_local_retries + 2):
-            if cancel_event is not None and cancel_event.is_set():
-                return self._cancelled_observation(task)
-            try:
-                replay_task = getattr(self.sandbox, "replay_task", None)
-                if callable(replay_task):
-                    if self._replay_task_accepts_cancel:
-                        obs = cast(
-                            ExecutionObservation,
-                            replay_task(chain, task, cancel_event=cancel_event),
-                        )
-                    else:
-                        obs = cast(ExecutionObservation, replay_task(chain, task))
-                else:
-                    temp_chain = _clone_chain(chain)
-                    temp_chain.exploit_hypothesis = task.hypothesis or chain.exploit_hypothesis
-                    if task.kind == VerificationTaskKind.CLOSURE_REGRESSION:
-                        remediation = _parse_remediation(
-                            (task.probe_overrides or {}).get("remediation")
-                        )
-                        if remediation is None:
-                            obs = ExecutionObservation(
-                                task_id=task.task_id,
-                                chain_id=chain.chain_id,
-                                gate_id=task.gate_id,
-                                outcome=ObservationOutcome.INCONCLUSIVE,
-                                runtime_artifacts={"reason": "missing_remediation_override"},
-                                error_message="CLOSURE_REGRESSION task missing valid remediation override.",
-                                evidences=(
-                                    Evidence(
-                                        source="verification-executor:closure",
-                                        location=f"task:{task.task_id}",
-                                        summary="Missing or invalid remediation payload in CLOSURE_REGRESSION task",
-                                    ),
-                                ),
-                                round_index=task.round_index,
-                                project_id=task.project_id,
-                            )
-                        else:
-                            proof = self.sandbox.verify_closure(temp_chain, remediation)
-                            if (
-                                proof.replay_result is not None
-                                and not proof.replay_result.probe_executed
-                            ):
-                                outcome = ObservationOutcome.INCONCLUSIVE
-                            elif proof.closed:
-                                outcome = ObservationOutcome.BLOCKED
-                            else:
-                                outcome = ObservationOutcome.TRIGGERED
-                            evidences = proof.evidences or (
-                                Evidence(
-                                    source="verification-executor:closure",
-                                    location=f"remediation:{remediation.action_type}",
-                                    summary=f"verify_closure returned closed={proof.closed}",
-                                ),
-                            )
-                            obs = ExecutionObservation(
-                                task_id=task.task_id,
-                                chain_id=chain.chain_id,
-                                gate_id=task.gate_id or f"closure:{remediation.action_type}",
-                                outcome=outcome,
-                                replay_result=proof.replay_result,
-                                runtime_artifacts={
-                                    "remediation_action_type": remediation.action_type,
-                                    "remediation_title": remediation.title,
-                                    "closure_verified": bool(proof.closed),
-                                    "control_passed": proof.control_passed,
-                                    "waf_blocked": (
-                                        bool(proof.replay_result.waf_blocked)
-                                        if proof.replay_result is not None
-                                        else bool(proof.closed)
-                                    ),
-                                    "sink_triggered": (
-                                        bool(proof.replay_result.sink_triggered)
-                                        if proof.replay_result is not None
-                                        else not bool(proof.closed)
-                                    ),
-                                },
-                                evidences=evidences,
-                                round_index=task.round_index,
-                                project_id=task.project_id,
-                            )
-                    else:
-                        replay = self.sandbox.replay_chain(temp_chain)
-                        if not replay.probe_executed:
-                            outcome = ObservationOutcome.INCONCLUSIVE
-                        elif replay.waf_blocked or not replay.sink_triggered:
-                            outcome = ObservationOutcome.BLOCKED
-                        else:
-                            outcome = ObservationOutcome.TRIGGERED
-                        active_hyp = task.hypothesis or chain.exploit_hypothesis
-                        obs = ExecutionObservation(
-                            task_id=task.task_id,
-                            chain_id=chain.chain_id,
-                            gate_id=task.gate_id or replay.gate_id,
-                            outcome=outcome,
-                            replay_result=replay,
-                            runtime_artifacts={
-                                "http_status": replay.http_status,
-                                "matched_rule_ids": list(replay.matched_rule_ids),
-                                "waf_blocked": replay.waf_blocked,
-                                "sink_triggered": replay.sink_triggered,
-                                "entry_point": active_hyp.entry_point if active_hyp else "/",
-                                "vuln_type": active_hyp.vuln_type if active_hyp else "SQLi",
-                                "payload_tested": active_hyp.minimal_payload if active_hyp else "",
-                            },
-                            evidences=replay.evidences,
-                            round_index=task.round_index,
-                            project_id=task.project_id,
-                        )
-                return replace(
-                    obs,
-                    runtime_artifacts=self.redactor.redact_mapping(dict(obs.runtime_artifacts)),
-                    error_message=self.redactor.redact_text(obs.error_message),
-                )
-            except (TimeoutError, ConnectionError, OSError) as exc:
-                last_exc = exc
-                if cancel_event is not None and cancel_event.is_set():
-                    return self._cancelled_observation(task)
-                if attempt <= self.max_local_retries:
-                    continue
-            except (ValueError, RuntimeError) as exc:
-                last_exc = exc
-                break
-
-        err_msg = self.redactor.redact_text(str(last_exc or "Unknown sandbox execution failure"))
-        return ExecutionObservation(
-            task_id=task.task_id,
-            chain_id=task.chain_id,
-            gate_id=task.gate_id,
-            outcome=ObservationOutcome.ENV_ERROR,
-            round_index=task.round_index,
-            error_message=err_msg,
-            evidences=(
-                Evidence(
-                    source="verification-executor",
-                    location=f"task:{task.task_id}",
-                    summary=f"Sandbox execution failed: {err_msg}",
-                ),
-            ),
-            project_id=task.project_id,
-        )
+        """Execute ``task`` inside the isolated sandbox via ``AsyncProbeDispatcher``."""
+        return self._dispatcher.execute_task(chain, task, cancel_event=cancel_event)
 
 
 class ThreatStrategistAgent:

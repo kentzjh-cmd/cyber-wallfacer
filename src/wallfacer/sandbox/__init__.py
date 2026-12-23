@@ -81,6 +81,10 @@ from wallfacer.sandbox.live import (  # noqa: E402
     synthesize_live_probe,
 )
 from wallfacer.sandbox.local import LocalRuleSandbox, generate_sandbox_compose  # noqa: E402
+from wallfacer.sandbox.probe_dispatcher import (  # noqa: E402
+    AsyncProbeDispatcher,
+    ProbeJob,
+)
 from wallfacer.sandbox.receipt import (  # noqa: E402
     HttpReceipt,
     HttpReceiptStore,
@@ -112,6 +116,7 @@ from wallfacer.sandbox.twin import (  # noqa: E402
 )
 
 __all__ = [
+    "AsyncProbeDispatcher",
     "AuthLoginSpec",
     "AuthMatrixReport",
     "AuthProfileConfig",
@@ -134,6 +139,7 @@ __all__ = [
     "LocalRuleSandbox",
     "MatrixProbeResult",
     "MockEdrControlPlane",
+    "ProbeJob",
     "ProbeSynthesisResult",
     "RuntimeCommandRunner",
     "SAFE_SYNTHESIS_METHODS",

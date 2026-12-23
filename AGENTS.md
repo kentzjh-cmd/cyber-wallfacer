@@ -43,6 +43,7 @@ When designing, implementing, or running agents in this repository:
    - Cloud, baseline, EDR, and WAF connectors must document exact read-only permissions required (e.g., `SecurityAudit` / `Describe*` / `Get*`).
 5. **Anti-Hallucination & Anti-Laziness Framework Discipline**
    - **Freeze per-product/per-language regex parser expansion**: Do NOT add new hardcoded server/language parsers (`httpd.py`, `caddy.py`, `code_php.py`, etc.) to `collectors/`. Existing parsers remain as zero-token warmup/baseline layers; new stack coverage flows through Agent inspection + `LayeredAnchor`-verified persistent graph ingestion.
+   - **Freeze legacy dual-agent blackboard orchestration**: `deduction/blackboard.py`, `deduction/collaboration.py`, `deduction/collab_agents.py`, and `agentcore/strategist_tools.py` are **Legacy / Frozen** (opt-in only via `--collaborate`). Do NOT wire new N5+ capabilities (`review_queue`, `auth_matrix`, MCP primitives, defensive workers) into the in-memory blackboard; new Stage 3/4 async verification builds on persistent `SecurityGraph` + `sandbox/probe_dispatcher.py` (`AsyncProbeDispatcher`).
    - **No unanchored Agent writes or silent skips**: Any Agent-submitted finding, cross-layer link, or refutation MUST pass mechanical anchor verification (`verify_layered_anchor` or sandbox receipt) before entering persistent storage, and unreviewed external attack-surface items MUST remain visible in coverage/review queues until explicitly confirmed or refuted with evidence.
 
 ---
@@ -150,7 +151,7 @@ When designing, implementing, or running agents in this repository:
 │   │   ├── confinement.py          # Workspace path confinement, secret-file filtering, evidence-ref verification
 │   │   ├── exploration_tools.py    # ExplorationGraph worker-trace lookup tools (`search_worker_traces`, `get_worker_trace`)
 │   │   ├── graph_tools.py          # Graph query, WAF inspection, and sandbox replay/verdict tools
-│   │   └── strategist_tools.py     # Controlled blackboard tools exposed to ThreatStrategistAgent
+│   │   └── strategist_tools.py     # [Legacy/Frozen] Controlled blackboard tools exposed to ThreatStrategistAgent
 │   ├── deduction/                  # Wallbreaker P1->P2->P3 Cyber Kill Chain reverse-deduction engine
 │   │   ├── engine.py               # WallbreakerDeductionEngine facade: deterministic P1→P2→P3 reverse deduction
 │   │   ├── engine_graph.py         # Shared graph relation-name primitive
@@ -160,9 +161,9 @@ When designing, implementing, or running agents in this repository:
 │   │   ├── engine_p3.py            # P3 initial-access gates & exploit hypothesis
 │   │   ├── agent_engine.py         # Agent deduction engine backed by the async collaboration coordinator
 │   │   ├── policies.py             # Shared deterministic WAF, EDR, and baseline policy evaluation
-│   │   ├── collaboration.py        # Blackboard + async dual-agent collaboration engine
-│   │   ├── blackboard.py           # Thread-safe shared blackboard for dual-agent collaboration
-│   │   ├── collab_agents.py        # VerificationExecutorAgent, ThreatStrategistAgent, DeterministicStrategist
+│   │   ├── collaboration.py        # [Legacy/Frozen] Blackboard + async dual-agent collaboration engine
+│   │   ├── blackboard.py           # [Legacy/Frozen] Thread-safe shared blackboard for dual-agent collaboration
+│   │   ├── collab_agents.py        # [Legacy/Frozen] VerificationExecutorAgent, ThreatStrategistAgent, DeterministicStrategist
 │   │   ├── collab_telemetry.py     # Collaboration telemetry, report models, observation→gate projections
 │   │   ├── context_compiler.py     # Deterministic SecurityGraph + AttackChain → VerificationContext compiler
 │   │   ├── code_audit.py           # Bounded local source-code audit agent prioritized by graph risk (incl. IDOR/BOLA hints)
@@ -177,6 +178,7 @@ When designing, implementing, or running agents in this repository:
 │   │   ├── live_execution.py       # Probe executor: WAF entry + direct target replay
 │   │   ├── live_observation.py     # Execution observation builders & their sandbox context
 │   │   ├── local.py                # Deterministic local rule sandbox & dual-container Compose generator
+│   │   ├── probe_dispatcher.py     # Stateless async sandbox probe executor & cooperative cancellation
 │   │   ├── payload.py              # Probe payload provenance helpers shared by the sandbox adapters
 │   │   ├── probe_profile.py        # Live probe profile contracts, URL/secret validation, sink predicates
 │   │   ├── probe_synthesis.py      # Controlled, non-destructive live probe synthesis & payload guardrails
