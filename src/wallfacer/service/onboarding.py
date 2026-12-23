@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import RegexRedactor
-from wallfacer.graph import Neo4jGraphStore
+from wallfacer.closure import MinimalCostClosurePlanner
+from wallfacer.graph import Neo4jGraphStore, SecurityGraph
 from wallfacer.models import (
     ConnectorMode,
     ConnectorStatus,
@@ -723,11 +724,195 @@ def check_workspace_readiness(
     }
 
 
+ONBOARDING_SCHEMA_VERSION = "wallfacer.onboarding.v1"
+
+
+def _remediation_payload(option: Any) -> dict[str, Any]:
+    """Serialize one remediation option with its N2-1 closability label."""
+    return {
+        "action_type": option.action_type,
+        "layer": option.layer.value,
+        "title": option.title,
+        "estimated_cost": option.estimated_cost,
+        "time_to_apply": option.time_to_apply,
+        "advisory": option.advisory,
+        "closable": option.closable,
+        "closure_note": option.closure_note,
+    }
+
+
+def run_guided_onboarding(
+    manager: LocalWorkspaceManager,
+    directory: str | Path,
+    *,
+    project_id: str = "",
+    name: str = "",
+    write_manifest: bool = False,
+    sandbox: str = "local_rule",
+    include_crown_jewels: bool = True,
+    choke_point_top_n: int = 5,
+) -> dict[str, Any]:
+    """One guided no-Docker path from an unmodified repo / non-code dir to a ranked report.
+
+    N2-1: works on a fresh machine with zero Docker and zero LLM calls. The
+    deterministic stdlib ``SecurityGraph`` is used throughout. Supported
+    inputs are an unmodified code repository and a non-code IaC / K8s / IAM /
+    Trivy snapshot directory.
+
+    The returned payload is ranked and carries explicit coverage gaps. Every
+    remediation option is labelled ``advisory`` / ``closable`` so a
+    non-HTTP fix (``sg_tighten`` / ``iam_least_privilege`` /
+    ``baseline_harden`` / ``edr_policy_harden``) is never presented as a
+    guaranteed or closable option under the HTTP-only verification contract.
+    """
+    from wallfacer.service.gaps import analyze_workspace_gaps
+    from wallfacer.service.pipeline import WorkspacePipelineService
+
+    root = Path(directory).resolve()
+    if not root.exists():
+        raise FileNotFoundError(f"Onboarding target directory does not exist: {root}")
+
+    manifest_path = root / "wallfacer.yaml"
+    if write_manifest:
+        ws = manager.init_auto_workspace(root, project_id=project_id, name=name)
+    elif manifest_path.is_file():
+        ws = manager.load_workspace(str(root))
+    else:
+        # Dry-run discovery: never persist a manifest without explicit opt-in.
+        ws = discover_workspace(root, project_id=project_id, name=name)
+
+    store = SecurityGraph()
+    service = WorkspacePipelineService(manager)
+    status, aligned_edges = service.sync_and_align(ws, store, persist=False)
+    chains = service.deduce(
+        ws,
+        store,
+        include_crown_jewels=include_crown_jewels,
+        detect_mode="signals",
+    )
+
+    gaps_report = analyze_workspace_gaps(manager, store, ws, chains=chains)
+    planner = MinimalCostClosurePlanner()
+    choke_points = planner.plan_choke_points(
+        chains, store=store, top_n=choke_point_top_n
+    )
+
+    ranked: list[dict[str, Any]] = []
+    for chain in chains:
+        options = planner.plan_remediations(chain, store=store)
+        ranked.append(
+            {
+                "chain_id": chain.chain_id,
+                "status": chain.status.value,
+                "impact_level": chain.impact_level.value,
+                "reachability": chain.reachability.value,
+                "exploitability": (
+                    chain.exploitability.value if chain.exploitability is not None else None
+                ),
+                "anchor_node_id": chain.anchor_node_id,
+                "path_node_ids": list(chain.path_node_ids),
+                "remediations": [_remediation_payload(opt) for opt in options],
+                "advisory_only": bool(options) and all(opt.advisory for opt in options),
+            }
+        )
+    ranked.sort(
+        key=lambda item: (
+            0 if item["status"] == "exploitable" else 1,
+            item["chain_id"],
+        )
+    )
+
+    has_code_layer = any(src.layer == ControlLayer.CODE for src in ws.sources)
+    coverage_gaps = [
+        {
+            "gap_id": gap["gap_id"],
+            "category": gap["category"],
+            "severity": gap["severity"],
+            "summary": gap["summary"],
+        }
+        for gap in gaps_report.get("gaps", [])
+    ]
+    advisory_actions = sorted(
+        {
+            opt["action_type"]
+            for item in ranked
+            for opt in item["remediations"]
+            if opt["advisory"]
+        }
+    )
+    return {
+        "schema_version": ONBOARDING_SCHEMA_VERSION,
+        "generated_by": "guided_onboarding",
+        "workspace_root": ws.root_dir,
+        "project_id": ws.project_id,
+        "name": ws.name,
+        "manifest_written": bool(write_manifest),
+        "sandbox": sandbox,
+        "llm_calls": 0,
+        "code_layer_present": has_code_layer,
+        "non_code_workspace": not has_code_layer,
+        "sources": [
+            {
+                "source_id": src.source_id,
+                "layer": src.layer.value,
+                "provider": src.provider,
+                "location": src.location,
+                "mode": src.mode.value,
+            }
+            for src in ws.sources
+        ],
+        "graph": {
+            "node_count": status.node_count,
+            "edge_count": status.edge_count,
+            "aligned_edges": len(aligned_edges),
+        },
+        "ranked_findings": ranked,
+        "chain_count": len(ranked),
+        "exploitable_count": sum(1 for c in chains if c.status.value == "exploitable"),
+        "top_choke_points": [
+            {
+                "node_id": cp.node_id,
+                "node_type": cp.node_type.value,
+                "layer": cp.layer.value,
+                "cut_ratio": cp.cut_ratio,
+                "cumulative_cut_ratio": cp.cumulative_cut_ratio,
+                "leverage_score": cp.leverage_score,
+                "recommended_action": cp.recommended_action,
+            }
+            for cp in choke_points
+        ],
+        "advisory_action_types": advisory_actions,
+        "verification_contract": "http_only_benign_control",
+        "verification_note": (
+            "Non-HTTP remediations (sg_tighten / iam_least_privilege / baseline_harden / "
+            "edr_policy_harden) are advisory and not closable under the current HTTP-only "
+            "benign-control verification contract."
+        ),
+        "coverage_gaps": coverage_gaps,
+        "coverage_gap_summary": gaps_report.get("summary", {}),
+        "unconsumed_signals": gaps_report.get("unconsumed_signals", {}),
+        "next_steps": (
+            [
+                "Review the ranked findings and Top Choke Points above.",
+                "Attach missing layers (see coverage_gaps) to sharpen the conclusions.",
+                "Pass --write to persist wallfacer.yaml, then re-run or use 'wallfacer run'.",
+            ]
+            if coverage_gaps
+            else [
+                "Review the ranked findings and Top Choke Points above.",
+                "Pass --write to persist wallfacer.yaml, then re-run or use 'wallfacer run'.",
+            ]
+        ),
+    }
+
+
 __all__ = [
+    "ONBOARDING_SCHEMA_VERSION",
     "READINESS_SCHEMA_VERSION",
     "check_workspace_readiness",
     "configure_workspace_source",
     "init_guided_workspace",
+    "run_guided_onboarding",
     "validate_repo_path_entry",
     "validate_snapshot_location",
 ]

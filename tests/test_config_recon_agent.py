@@ -712,7 +712,10 @@ class ConfigReconAndAgentTests(unittest.TestCase):
             )
         self.assertEqual(run_code, 0)
         run_payload = json.loads(run_buf.getvalue())
-        self.assertEqual(len(run_payload["chains"]), 3)
+        run_chain_ids = {c["chain_id"] for c in run_payload["chains"]}
+        self.assertIn("orders-benchmark:sink-sqli-orders:1", run_chain_ids)
+        self.assertIn("orders-benchmark:sink-sqli-orders:2", run_chain_ids)
+        self.assertGreater(len(run_payload["chains"]), 3)
 
         server = create_workbench_server(
             [str(_BENCHMARK_DIR)],

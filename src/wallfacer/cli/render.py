@@ -9,7 +9,8 @@ from typing import Any
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.deduction import CodeAuditReport, CollaborationReport
 from wallfacer.graph import ConfigReconReport
-from wallfacer.models import AttackChain, ChokePointRecommendation
+from wallfacer.models import AttackChain, ChokePointRecommendation, stage_attack_metadata
+from wallfacer.service.decision_report import build_decision_report
 from wallfacer.workspace import WorkspaceStatus
 
 
@@ -34,6 +35,10 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
         "anchor_mode": chain.anchor_mode.value,
         "status": chain.status.value,
         "broken_stage": chain.broken_stage.value if chain.broken_stage else None,
+        "reachability": chain.reachability.value,
+        "exploitability": (
+            chain.exploitability.value if chain.exploitability is not None else None
+        ),
         "verification_level": chain.verification_level.value,
         "path_node_ids": list(chain.path_node_ids),
         "blast_radius_node_ids": list(chain.blast_radius_node_ids),
@@ -60,8 +65,15 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
                 "applicability": gate.applicability.value,
                 "detection_coverage": gate.detection_coverage.value,
                 "verification_level": gate.verification_level.value,
+                "epistemic_state": gate.resolved_epistemic_state.value,
+                "scope": gate.scope,
                 "description": gate.description,
                 **({"requires_all": list(gate.requires_all)} if gate.requires_all else {}),
+                **(
+                    {"stage_attack": stage_attack_metadata(gate.stage)}
+                    if stage_attack_metadata(gate.stage)
+                    else {}
+                ),
                 "evidences": [
                     (
                         {
@@ -87,6 +99,9 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
                 "time_to_apply": r.time_to_apply,
                 "target_stage": r.target_stage.value if r.target_stage else None,
                 "patch_preview": r.patch_preview,
+                "advisory": r.advisory,
+                "closable": r.closable,
+                "closure_note": r.closure_note,
             }
             for r in chain.remediations
         ],
@@ -103,6 +118,7 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
             )
             for ev in chain.closure_evidences
         ],
+        **({"steps": [step.to_dict() for step in chain.steps]} if chain.steps else {}),
     }
 
 
@@ -323,6 +339,7 @@ def _serialize_choke_point(cp: ChokePointRecommendation) -> dict[str, Any]:
         "leverage_score": cp.leverage_score,
         "recommended_action": cp.recommended_action,
         "rationale": cp.rationale,
+        "advisory": cp.advisory,
     }
 
 
@@ -349,6 +366,7 @@ def _render_report(
     choke_points: Sequence[ChokePointRecommendation] | None = None,
     termination_reason: str | None = None,
     runtime_observations: Sequence[Any] | None = None,
+    nodes: Sequence[Any] | None = None,
 ) -> str:
     effective_termination = termination_reason or (
         collaboration_report.termination_reason.value
@@ -371,10 +389,16 @@ def _render_report(
             indent=2,
             ensure_ascii=False,
         )
+    decision_report = build_decision_report(
+        chains,
+        choke_points=list(choke_points or ()),
+        nodes=list(nodes or runtime_observations or ()),
+    )
     if fmt == "json":
         payload: dict[str, Any] = {
             "workspace": _serialize_status(status),
             "aligned_edges_count": aligned_edges_count,
+            "decision_report": decision_report,
             "chains": [_serialize_chain(c) for c in chains],
         }
         if effective_termination is not None:
@@ -422,6 +446,42 @@ def _render_report(
             for cj in ch.crown_jewel_ids:
                 if cj not in crown_jewels:
                     crown_jewels.append(cj)
+
+        lines.append("## Decision Summary")
+        lines.append("_Five decision views before the raw chain list (N2-3)._")
+        lines.append("| Decision View | Value |")
+        lines.append("| --- | --- |")
+        nr = decision_report["noise_reduction"]
+        lines.append(
+            f"| Noise Reduction | {nr['signal_chains']}/{nr['total_chains']} signal chains "
+            f"({nr['noise_reduction'] * 100:.1f}%; {nr['noise_chains']} noise) |"
+        )
+        cf = decision_report["confirmed_chains"]
+        lines.append(f"| Confirmed Chains | {cf['count']} |")
+        ar = decision_report["anchoring_rate"]
+        rate = ar["white_box_anchoring_rate"]
+        lines.append(
+            f"| Anchoring Rate | {'n/a' if rate is None else f'{rate * 100:.1f}%'} "
+            f"(grades: {ar['observations_by_grade']}) |"
+        )
+        cp_views = decision_report["closure_proofs"]
+        lines.append(
+            f"| Closure Proofs | {cp_views['closed_chains']} closed "
+            f"({cp_views['chains_with_closure_evidence']} with closure evidence) |"
+        )
+        tcp = decision_report["top_choke_points"]
+        lines.append(
+            "| Top Choke Points | "
+            + (
+                ", ".join(
+                    f"`{cp['node_id']}` (cuts {cp['cut_ratio'] * 100:.1f}%)" for cp in tcp[:5]
+                )
+                if tcp
+                else "none"
+            )
+            + " |"
+        )
+        lines.append("")
 
         lines.append("## Executive Summary")
         lines.append("| Metric | Value |")
@@ -471,13 +531,14 @@ def _render_report(
         lines.append("")
         if choke_points:
             lines.append("## Global Choke Points (Cross-Chain Convergence)")
-            lines.append("| Rank | Node | Type | Layer | Action | Cut % | Cumulative Cut % | Leverage |")
-            lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+            lines.append("| Rank | Node | Type | Layer | Action | Cut % | Cumulative Cut % | Leverage | Advisory |")
+            lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
             for rank, cp in enumerate(choke_points, start=1):
                 lines.append(
                     f"| {rank} | `{cp.node_id}` | `{cp.node_type.value}` | `{cp.layer.value}` "
                     f"| `{cp.recommended_action}` | {cp.cut_ratio * 100:.1f}% "
-                    f"| {cp.cumulative_cut_ratio * 100:.1f}% | {cp.leverage_score:.2f} |"
+                    f"| {cp.cumulative_cut_ratio * 100:.1f}% | {cp.leverage_score:.2f} "
+                    f"| {'advisory' if cp.advisory else 'closable'} |"
                 )
             lines.append("")
         lines.append("## Deduced Attack Chains (Kill Chain P1 -> P2 -> P3)")
@@ -489,13 +550,27 @@ def _render_report(
         lines.append(
             "Sources: " + ", ".join(f"{sid}={st.value}" for sid, st in status.source_statuses.items())
         )
+        nr_t = decision_report["noise_reduction"]
+        cf_t = decision_report["confirmed_chains"]
+        ar_t = decision_report["anchoring_rate"]
+        cl_t = decision_report["closure_proofs"]
+        lines.append(
+            "Decision Summary: "
+            f"noise_reduction={nr_t['noise_reduction'] * 100:.1f}% "
+            f"(noise={nr_t['noise_chains']}/{nr_t['total_chains']}), "
+            f"confirmed={cf_t['count']}, "
+            f"anchoring_rate={ar_t['white_box_anchoring_rate']}, "
+            f"closure_proofs={cl_t['closed_chains']}, "
+            f"top_choke_points={len(decision_report['top_choke_points'])}"
+        )
         if choke_points:
             lines.append("Top Choke Points:")
             for rank, cp in enumerate(choke_points, start=1):
                 lines.append(
                     f"  #{rank} {cp.node_id} ({cp.node_type.value}/{cp.recommended_action}): "
                     f"cut={cp.cut_ratio * 100:.1f}%, cumulative={cp.cumulative_cut_ratio * 100:.1f}%, "
-                    f"leverage={cp.leverage_score:.2f}"
+                    f"leverage={cp.leverage_score:.2f}, "
+                    f"{'advisory' if cp.advisory else 'closable'}"
                 )
         lines.append("")
 
@@ -548,14 +623,41 @@ def _render_report(
                     f"{gate.verdict.value} - {gate.description}"
                 )
 
+        if chain.steps:
+            if is_md:
+                lines.append("")
+                lines.append("- Steps (ChainStep capability handoff):")
+                lines.append("| # | Node | Stage | Primitive | Precondition | Controls | Postcondition | Receipts |")
+                lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+                for idx, step in enumerate(chain.steps):
+                    lines.append(
+                        f"| {idx} | `{step.node_id}` | `{step.stage.value if step.stage else '-'}` "
+                        f"| `{step.primitive or '-'}` | {', '.join(step.precondition) or '-'} "
+                        f"| {', '.join(step.controls) or '-'} "
+                        f"| {', '.join(step.postcondition) or '-'} "
+                        f"| {', '.join(step.receipt_ids) or '-'} |"
+                    )
+            else:
+                lines.append("  Steps:")
+                for idx, step in enumerate(chain.steps):
+                    receipts = f" receipts={','.join(step.receipt_ids)}" if step.receipt_ids else ""
+                    lines.append(
+                        f"    step{idx} {step.node_id} "
+                        f"(stage={step.stage.value if step.stage else '-'}, "
+                        f"primitive={step.primitive or '-'}{receipts})"
+                    )
+
         if chain.remediations:
             if is_md:
                 lines.append("")
                 lines.append("- Ranked Remediations:")
                 for rem in chain.remediations:
+                    advisory_tag = " **(advisory; not closable)**" if rem.advisory else ""
                     lines.append(
-                        f"  - `[{rem.estimated_cost}/{rem.time_to_apply}]` `{rem.action_type}`: {rem.title}"
+                        f"  - `[{rem.estimated_cost}/{rem.time_to_apply}]` `{rem.action_type}`: {rem.title}{advisory_tag}"
                     )
+                    if rem.advisory:
+                        lines.append(f"    - {rem.closure_note}")
                     if rem.patch_preview:
                         lang = _patch_code_lang(rem.patch_preview)
                         lines.append(f"    ```{lang}")
@@ -565,8 +667,9 @@ def _render_report(
             else:
                 lines.append("  Remediations:")
                 for rem in chain.remediations:
+                    advisory_tag = " [advisory; not closable]" if rem.advisory else ""
                     lines.append(
-                        f"    [{rem.estimated_cost}/{rem.time_to_apply}] {rem.action_type}: {rem.title}"
+                        f"    [{rem.estimated_cost}/{rem.time_to_apply}] {rem.action_type}: {rem.title}{advisory_tag}"
                     )
 
         if chain.closure_evidences:

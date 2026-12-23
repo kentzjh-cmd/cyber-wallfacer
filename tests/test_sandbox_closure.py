@@ -70,8 +70,18 @@ class SandboxAndClosureTests(unittest.TestCase):
         self.assertEqual(public_waf_chain.status, ChainStatus.CLOSED)
         self.assertGreaterEqual(len(public_waf_chain.closure_evidences), 1)
 
+        # N2-1 / PRD §6.11: sg_tighten is advisory and NOT closable under the
+        # HTTP-only benign-control contract; the sandbox must not claim closure.
+        self.assertTrue(vpc_options[0].advisory)
+        self.assertFalse(vpc_options[0].closable)
         proof_vpc = planner.close_chain(vpc_bypass_chain, vpc_options[0], sandbox)
-        self.assertTrue(proof_vpc.closed)
+        self.assertFalse(proof_vpc.closed)
+        self.assertNotEqual(vpc_bypass_chain.status, ChainStatus.CLOSED)
+
+        # A closable (code_patch) remediation still closes the same chain.
+        code_opt = next(opt for opt in vpc_options if opt.closable)
+        proof_vpc_code = planner.close_chain(vpc_bypass_chain, code_opt, sandbox)
+        self.assertTrue(proof_vpc_code.closed)
         self.assertEqual(vpc_bypass_chain.status, ChainStatus.CLOSED)
 
         # Render isolated compose template and check internal network

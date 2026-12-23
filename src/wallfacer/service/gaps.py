@@ -6,6 +6,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from wallfacer.agentcore.layer_freshness import (
+    collect_layer_snapshots,
+    evaluate_layer_freshness,
+    resolve_freshness_policy,
+)
+from wallfacer.deduction.signals import unconsumed_signal_summary
 from wallfacer.graph import GraphStore
 from wallfacer.models import (
     AttackChain,
@@ -15,13 +21,36 @@ from wallfacer.models import (
     EvidenceGrade,
     GateVerdict,
     NodeType,
+    Reachability,
     SecurityNode,
     WorkspaceConfig,
+)
+from wallfacer.service.anchoring_policy import (
+    evaluate_anchoring_policy,
+    resolve_anchoring_policy,
 )
 from wallfacer.workspace import LocalWorkspaceManager
 from wallfacer.workspace.schema import validate_workspace_manifest
 
 GAPS_SCHEMA_VERSION = "wallfacer.gaps.v1"
+
+
+def _unconsumed_signal_report(store: GraphStore, project_id: str) -> dict[str, Any]:
+    """Return the per-layer signal cap summary without tripping on a bare store."""
+    try:
+        return unconsumed_signal_summary(store, project_id)
+    except Exception:  # pragma: no cover - defensive: gaps must never fail on signals
+        return {
+            "total_signals": 0,
+            "consumed_signals": 0,
+            "unconsumed_signals": 0,
+            "caps": {},
+            "total_by_layer": {},
+            "consumed_by_layer": {},
+            "unconsumed_by_layer": {},
+            "project_id": project_id,
+            "unconsumed_signal_ids": [],
+        }
 
 _CORE_BLUE_TEAM_LAYERS: tuple[ControlLayer, ...] = (
     ControlLayer.CODE,
@@ -239,6 +268,28 @@ def analyze_workspace_gaps(
         )
 
     for chain in active_chains:
+        if getattr(chain, "reachability", None) == Reachability.NO_ROUTE:
+            # N1-3 / PRD §6.3: an anchor with no backward path is a coverage gap.
+            gaps.append(
+                GapItem(
+                    gap_id=f"gap-no-route-{chain.chain_id}",
+                    category="no_route",
+                    severity="medium",
+                    summary=(
+                        f"Anchor '{chain.anchor_node_id}' has no backward path from any entry; "
+                        "reachability=no_route."
+                    ),
+                    target_id=chain.chain_id,
+                    recommended_tool="wallfacer_workspace_status",
+                    recommended_command=f"wallfacer workspace status --workspace {ws_ref}",
+                    details={
+                        "chain_id": chain.chain_id,
+                        "reachability": Reachability.NO_ROUTE.value,
+                        "anchor_node_id": chain.anchor_node_id,
+                    },
+                )
+            )
+            continue
         if chain.status == ChainStatus.NEEDS_SANDBOX_CHECK:
             open_gates = [g.gate_id for g in chain.gates if g.verdict == GateVerdict.UNKNOWN]
             gaps.append(
@@ -283,6 +334,91 @@ def analyze_workspace_gaps(
                 )
             )
 
+    # 5. Signal volume safeguard: report signals that per-layer caps did not consume
+    signal_summary = _unconsumed_signal_report(store, workspace.project_id)
+    if signal_summary["unconsumed_signals"] > 0:
+        gaps.append(
+            GapItem(
+                gap_id="gap-signal-caps",
+                category="unconsumed_signals",
+                severity="low",
+                summary=(
+                    f"{signal_summary['unconsumed_signals']} of {signal_summary['total_signals']} "
+                    "risk signal(s) were not consumed because per-layer caps were reached."
+                ),
+                target_id="signal_caps",
+                recommended_tool="wallfacer_layer_signals",
+                recommended_command=(
+                    f"wallfacer gaps --workspace {ws_ref} --json"
+                ),
+                details=signal_summary,
+            )
+        )
+
+    # 6. M16-B anchoring policy gate (N3-4): configurable thresholds, layered rules
+    all_nodes = store.list_nodes(workspace.project_id)
+    policy_options = (
+        workspace.verification.options.get("anchoring_policy")
+        if isinstance(workspace.verification.options, dict)
+        else None
+    )
+    anchoring_policy = resolve_anchoring_policy(policy_options)
+    policy_report = evaluate_anchoring_policy(all_nodes, policy=anchoring_policy)
+    if not policy_report["policy_ok"]:
+        for violation in policy_report["violations"]:
+            gaps.append(
+                GapItem(
+                    gap_id=f"gap-anchoring-{violation['rule']}",
+                    category="anchoring_policy",
+                    severity="medium",
+                    summary=(
+                        f"Anchoring policy gate '{violation['rule']}' failed: "
+                        f"{violation['message']}"
+                    ),
+                    target_id="anchoring_policy",
+                    recommended_tool="wallfacer_anchor_runtime_observation",
+                    recommended_command=f"wallfacer gaps --workspace {ws_ref} --json",
+                    details=dict(violation),
+                )
+            )
+
+    # 7. N4-0 / PRD §6.10: per-layer context freshness and the cross-layer
+    #    time-drift gap.
+    freshness_options = (
+        workspace.verification.options.get("freshness")
+        if isinstance(workspace.verification.options, dict)
+        else None
+    )
+    freshness_policy = resolve_freshness_policy(freshness_options)
+    freshness_report = evaluate_layer_freshness(
+        collect_layer_snapshots(all_nodes),
+        policy=freshness_policy,
+    )
+    if not freshness_report["policy_ok"]:
+        gaps.append(
+            GapItem(
+                gap_id="gap-cross-layer-time-drift",
+                category="cross_layer_time_drift",
+                severity="medium",
+                summary=(
+                    f"Layer snapshots span {freshness_report['measured_time_drift_seconds']:.0f}s, "
+                    f"beyond the {freshness_report['max_time_drift_seconds']:.0f}s threshold "
+                    f"({freshness_report['oldest_layer']} -> {freshness_report['newest_layer']}); "
+                    "effective claims and pruning decisions across the skewed layers are invalidated."
+                ),
+                target_id="layer_freshness",
+                recommended_tool="wallfacer_workspace_status",
+                recommended_command=f"wallfacer gaps --workspace {ws_ref} --json",
+                details={
+                    "measured_time_drift_seconds": freshness_report["measured_time_drift_seconds"],
+                    "max_time_drift_seconds": freshness_report["max_time_drift_seconds"],
+                    "oldest_layer": freshness_report["oldest_layer"],
+                    "newest_layer": freshness_report["newest_layer"],
+                    "skewed_layers": list(freshness_report["skewed_layers"]),
+                },
+            )
+        )
+
     by_severity: dict[str, int] = {}
     by_category: dict[str, int] = {}
     for g in gaps:
@@ -299,6 +435,9 @@ def analyze_workspace_gaps(
             "by_severity": by_severity,
             "by_category": by_category,
         },
+        "unconsumed_signals": signal_summary,
+        "anchoring_policy": policy_report,
+        "layer_freshness": freshness_report,
         "gaps": [g.to_dict() for g in gaps],
     }
 

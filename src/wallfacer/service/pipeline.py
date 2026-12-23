@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,6 +25,7 @@ from wallfacer.deduction import (
     WallbreakerDeductionEngine,
     resolve_workspace_code_roots,
 )
+from wallfacer.deduction import compose_chains as compose_multi_vulnerability_chains
 from wallfacer.graph import (
     ConfigReconAgent,
     ConfigReconReport,
@@ -654,9 +655,23 @@ class WorkspacePipelineService:
         include_crown_jewels: bool = False,
         include_cves: bool = False,
         min_cve_severity: str = "HIGH",
+        detect_mode: str | None = None,
+        signal_caps: Mapping[str, int] | None = None,
     ) -> list[AttackChain]:
-        """Run deterministic P1->P2->P3 reverse deduction on ``ws.project_id``."""
+        """Run deterministic P1->P2->P3 reverse deduction on ``ws.project_id``.
+
+        The default path is signal-first (``deduce_all_signals``): signals from
+        every layer are ranked by reachability to a high-value target plus
+        impact level and capped per layer as a volume safeguard. Legacy callers
+        can pass ``detect_mode="sinks"`` to keep the code-sink-only path; the
+        engine's ``deduce_all_sinks()`` entry point also stays available.
+        """
         effective_run_id = current_log_context().get("run_id") or f"run-{uuid.uuid4().hex[:12]}"
+        mode = (detect_mode or "signals").strip().lower()
+        if mode not in ("signals", "sinks"):
+            raise ValueError(
+                f"Unknown detect_mode {detect_mode!r}: expected 'signals' or 'sinks'."
+            )
         with log_context(project_id=ws.project_id, run_id=effective_run_id):
             if assume_breach_node_id:
                 if store.get_node(assume_breach_node_id, project_id=ws.project_id) is None:
@@ -670,8 +685,15 @@ class WorkspacePipelineService:
                 chains = self.engine.deduce_chains(
                     store, target_node_id, project_id=ws.project_id
                 )
-            else:
+            elif mode == "sinks":
                 chains = self.engine.deduce_all_sinks(store, project_id=ws.project_id)
+            else:
+                chains = self.engine.deduce_all_signals(
+                    store,
+                    project_id=ws.project_id,
+                    caps=signal_caps,
+                    crown_jewel_ids=ws.crown_jewel_ids,
+                )
 
             if include_crown_jewels and not assume_breach_node_id and not target_node_id:
                 cj_chains = self.engine.deduce_from_crown_jewels(
@@ -682,6 +704,7 @@ class WorkspacePipelineService:
                 chains = [*chains, *cj_chains]
 
             if include_cves:
+                known_ids = {c.chain_id for c in chains}
                 cve_chains = self.engine.deduce_component_cves(
                     store,
                     project_id=ws.project_id,
@@ -690,7 +713,10 @@ class WorkspacePipelineService:
                 )
                 for chain in cve_chains:
                     store.save_chain(chain)
-                chains = [*chains, *cve_chains]
+                chains = [
+                    *chains,
+                    *(c for c in cve_chains if c.chain_id not in known_ids),
+                ]
             _logger.info(
                 "Reverse deduction finished",
                 extra={
@@ -698,6 +724,7 @@ class WorkspacePipelineService:
                     "fields": {
                         "target_node_id": target_node_id or "",
                         "assume_breach_node_id": assume_breach_node_id or "",
+                        "detect_mode": mode,
                         "include_crown_jewels": include_crown_jewels,
                         "include_cves": include_cves,
                         "chains": len(chains),
@@ -705,6 +732,16 @@ class WorkspacePipelineService:
                 },
             )
             return chains
+
+    def compose_chains(self, chains: Sequence[AttackChain]) -> list[Any]:
+        """Compose chains through capability handoff (N4-3, PRD §6.4).
+
+        Additive: returns one ``ChainComposition`` per (prefix -> suffix)
+        capability handoff across the supplied chains.  A workspace whose chains
+        do not hand capabilities over returns an empty list, so callers that do
+        not want compositions are unaffected.
+        """
+        return compose_multi_vulnerability_chains(chains)
 
     def collaborate(
         self,

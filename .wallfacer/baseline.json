@@ -1,0 +1,21 @@
+{
+  "schema_version": "wallfacer.pr_gate_baseline.v1",
+  "reason": "pre-existing",
+  "keys": [
+    "orders-benchmark:corridor:OrdersAdminRole:1:chain",
+    "orders-benchmark:corridor:OrdersAdminRole:2:chain",
+    "orders-benchmark:corridor:OrdersAdminRole:3:chain",
+    "orders-benchmark:corridor:OrdersAdminRole:4:chain",
+    "orders-benchmark:corridor:ctr-orders:1:chain",
+    "orders-benchmark:corridor:ctr-orders:2:chain",
+    "orders-benchmark:corridor:ctr-orders:3:chain",
+    "orders-benchmark:corridor:ctr-orders:4:chain",
+    "orders-benchmark:corridor:rds-orders-prod:1:chain",
+    "orders-benchmark:corridor:rds-orders-prod:2:chain",
+    "orders-benchmark:corridor:rds-orders-prod:3:chain",
+    "orders-benchmark:corridor:rds-orders-prod:4:chain",
+    "orders-benchmark:sink-diag-cmd:pruned-p1",
+    "orders-benchmark:sink-sqli-orders:1",
+    "orders-benchmark:sink-sqli-orders:2"
+  ]
+}

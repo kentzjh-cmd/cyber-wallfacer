@@ -1017,7 +1017,9 @@ class LiveHttpSandbox:
             bool(replay.waf_blocked or not replay.sink_triggered) if replay.probe_executed else False
         )
         control_passed, control_evidences = self.verify_benign_control(chain)
-        closed = bool(attack_broken and control_passed is not False)
+        # N2-1: advisory (non-HTTP) remediations are never closable under the
+        # HTTP-only benign-control verification contract.
+        closed = bool(attack_broken and control_passed is not False and not remediation.advisory)
         control_state = (
             "passed"
             if control_passed is True

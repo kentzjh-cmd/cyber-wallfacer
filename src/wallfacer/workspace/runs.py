@@ -14,6 +14,10 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import AgentRunResult, Redactor, RegexRedactor
+from wallfacer.agentcore.layer_freshness import (
+    DEFAULT_MAX_TIME_DRIFT_SECONDS,
+    invalidate_pruning_for_layers,
+)
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.models import AttackChain, ChokePointRecommendation
 from wallfacer.workspace import WorkspaceStatus
@@ -150,6 +154,10 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
         "anchor_mode": chain.anchor_mode.value,
         "status": chain.status.value,
         "broken_stage": chain.broken_stage.value if chain.broken_stage else None,
+        "reachability": chain.reachability.value,
+        "exploitability": (
+            chain.exploitability.value if chain.exploitability is not None else None
+        ),
         "verification_level": chain.verification_level.value,
         "path_node_ids": list(chain.path_node_ids),
         "blast_radius_node_ids": list(chain.blast_radius_node_ids),
@@ -176,6 +184,8 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
                 "applicability": g.applicability.value,
                 "detection_coverage": g.detection_coverage.value,
                 "verification_level": g.verification_level.value,
+                "epistemic_state": g.resolved_epistemic_state.value,
+                "scope": g.scope,
                 "description": g.description,
                 **({"node_id": g.node_id} if g.node_id else {}),
                 **({"requires_all": list(g.requires_all)} if g.requires_all else {}),
@@ -204,6 +214,9 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
                 "time_to_apply": r.time_to_apply,
                 "target_stage": r.target_stage.value if r.target_stage else None,
                 "patch_preview": r.patch_preview,
+                "advisory": r.advisory,
+                "closable": r.closable,
+                "closure_note": r.closure_note,
             }
             for r in chain.remediations
         ],
@@ -220,6 +233,10 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
             )
             for e in chain.closure_evidences
         ],
+        "pruning_decision": (
+            chain.pruning_decision.to_dict() if chain.pruning_decision is not None else None
+        ),
+        **({"steps": [step.to_dict() for step in chain.steps]} if chain.steps else {}),
     }
 
 
@@ -504,6 +521,14 @@ def save_run_audit(
             anchoring_metrics.get("observations_by_grade") or {}
         )
         summary_raw["white_box_anchoring_rate"] = anchoring_metrics.get("white_box_anchoring_rate")
+    step_receipts = {
+        step.step_id: list(step.receipt_ids)
+        for chain in chains
+        for step in chain.steps
+        if step.receipt_ids
+    }
+    if step_receipts:
+        summary_raw["step_receipt_ids"] = step_receipts
     summary_payload = redactor.redact_mapping(summary_raw)
     chains_payload = redactor.redact_mapping(
         {
@@ -790,6 +815,61 @@ def load_persisted_run_sarif(
     return sarif
 
 
+def invalidate_stale_pruning_decisions(
+    chains_payload: Sequence[dict[str, Any]] | list[dict[str, Any]],
+    *,
+    alignment_fingerprint: str | None = None,
+    snapshot_fingerprint: str | None = None,
+    layer_timestamps: dict[str, str] | None = None,
+    max_time_drift_seconds: float | None = None,
+) -> list[str]:
+    """Return the chain IDs whose recorded pruning decision is now stale (PRD §6.2).
+
+    A pruning decision records the gate, evidence, `scope`, and the alignment /
+    snapshot fingerprint it was taken against. When alignment or the snapshot
+    fingerprint changes the decision is invalidated and the chain must be
+    re-evaluated instead of silently staying pruned. The input `chains_payload`
+    is the persisted `chains.json` list; the returned IDs are those whose
+    `pruning_decision` no longer matches the supplied fingerprints.
+
+    N4-0 / PRD §6.10: invalidation is also keyed on **per-layer collection
+    timestamps**. When `layer_timestamps` (layer -> ISO-8601 collected_at) shows
+    a cross-layer time drift beyond `max_time_drift_seconds`, a decision that
+    depends on a skewed layer is invalidated and re-evaluated — a re-collect of
+    one layer therefore invalidates only the decisions that depend on it.
+    """
+    stale: list[str] = []
+    for entry in chains_payload or []:
+        if not isinstance(entry, dict):
+            continue
+        decision = entry.get("pruning_decision")
+        if not isinstance(decision, dict):
+            continue
+        chain_id = str(entry.get("chain_id") or "")
+        recorded_alignment = str(decision.get("alignment_fingerprint") or "")
+        recorded_snapshot = str(decision.get("snapshot_fingerprint") or "")
+        if alignment_fingerprint is not None and alignment_fingerprint != recorded_alignment:
+            stale.append(chain_id)
+        elif snapshot_fingerprint is not None and snapshot_fingerprint != recorded_snapshot:
+            stale.append(chain_id)
+
+    if layer_timestamps:
+        threshold = (
+            float(max_time_drift_seconds)
+            if max_time_drift_seconds is not None
+            else DEFAULT_MAX_TIME_DRIFT_SECONDS
+        )
+        skewed = invalidate_pruning_for_layers(
+            chains_payload or [],
+            layer_timestamps=layer_timestamps,
+            threshold_seconds=threshold,
+        )
+        for chain_id in skewed:
+            if chain_id not in stale:
+                stale.append(chain_id)
+    return stale
+
+
 def runs_directory_signature(
     workspace_root: str | Path,
     *,
@@ -827,6 +907,7 @@ __all__ = [
     "load_exploration_records",
     "list_persisted_runs",
     "load_persisted_run",
+    "invalidate_stale_pruning_decisions",
     "load_persisted_run_sarif",
     "runs_directory_signature",
     "save_run_audit",

@@ -301,3 +301,40 @@ SSRF 判定建立在回放加对照之上，而不是单凭一次 200 响应：
 | Phase 0 静态审计（Python 3.10，较旧解释器） | `[phase0] SKIPPED`（exit 0）—— 固定版本的语料需要 PEP 701 f-string（>= 3.12）；解释器差距**不**算回归，但采集器缺陷仍然是回归 |
 | 单元测试 / 覆盖率 | **471 OK** / **88.94%**（>= 85% 棘轮） |
 | `make check` | **exit 0** |
+
+---
+
+# 真实产品按层精确率/召回率（N4-4）
+
+> 发布文档：[`benchmarks/real/per_layer_metrics.json`](../../benchmarks/real/per_layer_metrics.json)  
+> 夹具清单：[`benchmarks/real/fixtures.json`](../../benchmarks/real/fixtures.json)  
+> 发布脚本：[`scripts/run_per_layer_metrics.py`](../../scripts/run_per_layer_metrics.py)
+
+## R1. 目的
+
+N1-5 基线（[`benchmarks/real/README.md`](../../benchmarks/real/README.md)）证明离线真实产品运行器可用。本节**发布**它产出的按层数字，让读者看到真实、未修改上游产品上每一层的召回率与精确率，而不是单个聚合值。
+
+## R2. 已发布的按层指标（`wallfacer.per_layer_metrics.v1`）
+
+| 产品 | 夹具 | 层 | 期望 | 发现 | TP | 召回率 | 精确率 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| gogs | gogs-v0.14.4-offline | cloud | 2 | 464 | 2 | 1.00 | 0.0043 |
+| gogs | gogs-v0.14.4-offline | code | 1 | 200 | 1 | 1.00 | 0.0050 |
+| searxng | searxng-offline | cloud | 1 | 139 | 1 | 1.00 | 0.0072 |
+| searxng | searxng-offline | code | 1 | 139 | 1 | 1.00 | 0.0072 |
+
+按夹具汇总：gogs 在 664 条链上 `noise_reduction=0.6988`，searxng 在 278 条链上 `noise_reduction=0.5000`。两者 `all_expected_matched=true`，即每个标注期望都被找到（召回率 = 1.00）；按层精确率仍然很低，因为同一层还承载着数百条未标注的候选链——夹具标注刻意很小，所以这里的精确率是下限而非上限。
+
+## R3. 可选经验层级
+
+经验验证仍排在 `compose`/`lab` 之下：`EMPIRICAL_TIER_ORDER` 为 `rule < twin < compose < lab`，声称经验层级的发布会记录其等级（`empirical_tier_rank`），让读者看出它不是等价的结论强度。上面的发布文档是确定性离线快照运行（`empirical=false`）。
+
+## R4. 复现
+
+```bash
+PYTHONPATH=src python3 scripts/run_per_layer_metrics.py \
+    --fixtures benchmarks/real/fixtures.json
+```
+
+脚本会重写 [`benchmarks/real/per_layer_metrics.json`](../../benchmarks/real/per_layer_metrics.json)、打印上表，并在任一标注期望未命中时以非零退出。
+

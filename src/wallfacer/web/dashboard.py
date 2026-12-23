@@ -757,6 +757,81 @@ DASHBOARD_HTML = """<!doctype html>
       );
     }
 
+    function buildDecisionCard(decision) {
+      if (!decision) return null;
+      const nr = decision.noise_reduction || {};
+      const cf = decision.confirmed_chains || {};
+      const ar = decision.anchoring_rate || {};
+      const cl = decision.closure_proofs || {};
+      const tcp = decision.top_choke_points || [];
+      const rate = ar.white_box_anchoring_rate;
+      const rows = [
+        ['Noise Reduction', `${nr.signal_chains ?? '-'}/${nr.total_chains ?? '-'} signal (${Math.round((nr.noise_reduction || 0) * 100)}%)`],
+        ['Confirmed Chains', String(cf.count ?? 0)],
+        ['Anchoring Rate', rate === null || rate === undefined ? 'n/a' : `${Math.round(rate * 100)}%`],
+        ['Closure Proofs', `${cl.closed_chains ?? 0} closed (${cl.chains_with_closure_evidence ?? 0} with evidence)`],
+        ['Top Choke Points', tcp.length ? tcp.slice(0, 3).map(cp => `${cp.node_id} (${Math.round((cp.cut_ratio || 0) * 100)}%)`).join(', ') : 'none'],
+      ];
+      return el(
+        'section',
+        { className: 'card', id: 'decisionSummaryCard' },
+        el('h3', { className: 'card-title' }, el('span', null, 'Decision Summary'), el('span', null, decision.schema_version || '')),
+        el(
+          'table',
+          { className: 'cp-table' },
+          el('tbody', null, ...rows.map(([k, v]) => el('tr', null, el('td', null, el('strong', null, k)), el('td', null, v))))
+        )
+      );
+    }
+
+    function buildContextMatrixCard(matrix) {
+      if (!matrix) return null;
+      const layers = matrix.layers || {};
+      const names = Object.keys(layers);
+      if (!names.length) {
+        return el(
+          'section',
+          { className: 'card', id: 'contextMatrixCard' },
+          el('h3', { className: 'card-title' }, el('span', null, 'Layer Context Matrix')),
+          el('div', { className: 'muted' }, 'No layer context recorded yet.')
+        );
+      }
+      const rows = names.map(layer => {
+        const info = layers[layer] || {};
+        const posture = info.control_posture || {};
+        const postureText = Object.entries(posture).map(([k, v]) => `${k}=${v}`).join(', ') || '-';
+        return el(
+          'tr',
+          null,
+          el('td', null, el('code', null, layer)),
+          el('td', null, String(info.asset_count ?? 0)),
+          el('td', null, `${info.signal_count ?? 0}${info.cap !== undefined && info.cap !== null ? ' / cap ' + info.cap : ''}`),
+          el('td', null, el('div', null, (info.sources || []).join(', ') || '-'), el('div', { className: 'muted' }, postureText)),
+          el('td', null, (info.gaps || []).length ? (info.gaps || []).join(', ') : '-')
+        );
+      });
+      return el(
+        'section',
+        { className: 'card', id: 'contextMatrixCard' },
+        el('h3', { className: 'card-title' },
+          el('span', null, 'Layer Context Matrix'),
+          el('span', null, `${names.length} layer(s) · ${matrix.unconsumed_signals ?? 0} unconsumed`)
+        ),
+        el(
+          'table',
+          { className: 'cp-table' },
+          el('thead', null, el('tr', null,
+            el('th', null, 'Layer'),
+            el('th', null, 'Assets'),
+            el('th', null, 'Signals'),
+            el('th', null, 'Sources & Posture'),
+            el('th', null, 'Gaps')
+          )),
+          el('tbody', null, ...rows)
+        )
+      );
+    }
+
     function buildChokePointsCard(chokeData) {
       const items = (chokeData && chokeData.choke_points) || [];
       const activeChains = Number((chokeData && chokeData.active_chains) || 0);
@@ -925,14 +1000,18 @@ DASHBOARD_HTML = """<!doctype html>
       list.replaceChildren(...items);
     }
 
-    function renderEmptyWorkspace(statusData, coverageData, chokeData) {
+    function renderEmptyWorkspace(statusData, coverageData, chokeData, matrixData) {
       const main = document.getElementById('mainContent');
       const ws = (statusData && statusData.workspace) || {};
       const srcRow = el('div', { className: 'row', style: 'justify-content:center;margin-top:12px;' });
       Object.entries(ws.source_statuses || {}).forEach(([k, v]) => {
         srcRow.appendChild(el('span', { className: `badge ${safeToken(v)}` }, `${k}: ${v}`));
       });
+      const decisionCard = buildDecisionCard(statusData && statusData.decision_report);
+      const matrixCard = buildContextMatrixCard(matrixData);
       const cards = [
+        ...(decisionCard ? [decisionCard] : []),
+        ...(matrixCard ? [matrixCard] : []),
         el(
           'section',
           { className: 'card empty-state' },
@@ -949,7 +1028,7 @@ DASHBOARD_HTML = """<!doctype html>
       document.getElementById('exportSarifBtn').disabled = true;
     }
 
-    function renderRunDetail(run, coverageData, lineageData, chokeData) {
+    function renderRunDetail(run, coverageData, lineageData, chokeData, matrixData) {
       const main = document.getElementById('mainContent');
       const statusCls = safeToken(run.status);
       const ws = run.workspace || (run.result && run.result.workspace) || {};
@@ -1172,8 +1251,19 @@ DASHBOARD_HTML = """<!doctype html>
         buildChokePointsCard(chokeData)
       );
       const lineageCard = buildLineageCard(lineageData);
+      const decisionCard = buildDecisionCard((run.result && run.result.decision_report) || null);
+      const matrixCard = buildContextMatrixCard(matrixData);
 
-      main.replaceChildren(progressCard, kpiCard, insightsGrid, lineageCard, timelineCard, chainsCard);
+      main.replaceChildren(
+        progressCard,
+        ...(decisionCard ? [decisionCard] : []),
+        ...(matrixCard ? [matrixCard] : []),
+        kpiCard,
+        insightsGrid,
+        lineageCard,
+        timelineCard,
+        chainsCard
+      );
     }
 
     async function selectRun(runId) {
@@ -1183,14 +1273,15 @@ DASHBOARD_HTML = """<!doctype html>
       const pid = encodeURIComponent(currentProject);
       const rid = encodeURIComponent(runId);
       try {
-        const [detail, coverageData, lineageData, chokeData] = await Promise.all([
+        const [detail, coverageData, lineageData, chokeData, matrixData] = await Promise.all([
           apiGet(`/api/workspaces/${pid}/runs/${rid}`),
           apiGetOptional(`/api/workspaces/${pid}/coverage?run_id=${rid}`),
           apiGetOptional(`/api/workspaces/${pid}/runs/${rid}/lineage`),
-          apiGetOptional(`/api/workspaces/${pid}/choke-points?run_id=${rid}&top_n=5`)
+          apiGetOptional(`/api/workspaces/${pid}/choke-points?run_id=${rid}&top_n=5`),
+          apiGetOptional(`/api/workspaces/${pid}/context-matrix`)
         ]);
         if (currentRunId !== runId) return;
-        renderRunDetail(detail, coverageData, lineageData, chokeData);
+        renderRunDetail(detail, coverageData, lineageData, chokeData, matrixData);
       } catch (err) {
         console.error('Failed to load run detail', err);
       }
@@ -1204,12 +1295,13 @@ DASHBOARD_HTML = """<!doctype html>
       if (!runsCache.length) {
         currentRunId = null;
         renderRunsSidebar([]);
-        const [statusData, coverageData, chokeData] = await Promise.all([
+        const [statusData, coverageData, chokeData, matrixData] = await Promise.all([
           apiGet(`/api/workspaces/${pid}/status`),
           apiGetOptional(`/api/workspaces/${pid}/coverage`),
-          apiGetOptional(`/api/workspaces/${pid}/choke-points?top_n=5`)
+          apiGetOptional(`/api/workspaces/${pid}/choke-points?top_n=5`),
+          apiGetOptional(`/api/workspaces/${pid}/context-matrix`)
         ]);
-        renderEmptyWorkspace(statusData, coverageData, chokeData);
+        renderEmptyWorkspace(statusData, coverageData, chokeData, matrixData);
         return;
       }
       if (!preserveSelection || !currentRunId || !runsCache.some(r => r.run_id === currentRunId)) {
@@ -1236,12 +1328,13 @@ DASHBOARD_HTML = """<!doctype html>
               currentRunId = null;
               renderRunsSidebar([]);
               const pid = encodeURIComponent(currentProject);
-              const [statusData, coverageData, chokeData] = await Promise.all([
+              const [statusData, coverageData, chokeData, matrixData] = await Promise.all([
                 apiGet(`/api/workspaces/${pid}/status`),
                 apiGetOptional(`/api/workspaces/${pid}/coverage`),
-                apiGetOptional(`/api/workspaces/${pid}/choke-points?top_n=5`)
+                apiGetOptional(`/api/workspaces/${pid}/choke-points?top_n=5`),
+                apiGetOptional(`/api/workspaces/${pid}/context-matrix`)
               ]);
-              renderEmptyWorkspace(statusData, coverageData, chokeData);
+              renderEmptyWorkspace(statusData, coverageData, chokeData, matrixData);
               return;
             }
             const activeStillExists = currentRunId && runsCache.some(r => r.run_id === currentRunId);

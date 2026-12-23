@@ -16,12 +16,16 @@ from wallfacer.models import (
     ChokePointRecommendation,
     ControlGate,
     ControlLayer,
+    EpistemicState,
     Evidence,
+    Exploitability,
     ExplorationNodeType,
     GateApplicability,
     GateVerdict,
     ImpactLevel,
     KillChainStage,
+    PruningDecision,
+    Reachability,
     SecurityNode,
     VerificationLevel,
     WorkspaceConfig,
@@ -54,6 +58,7 @@ def serialize_choke_point(rank: int, rec: ChokePointRecommendation) -> dict[str,
         "leverage_score": rec.leverage_score,
         "recommended_action": rec.recommended_action,
         "rationale": rec.rationale,
+        "advisory": rec.advisory,
     }
 
 
@@ -155,6 +160,12 @@ def chain_from_persisted_dict(raw: dict[str, Any], project_id: str) -> AttackCha
                     GateApplicability.APPLICABLE,
                 ),
                 requires_all=tuple(str(item) for item in (raw_gate.get("requires_all") or ())),
+                epistemic_state=_safe_enum(
+                    EpistemicState,
+                    raw_gate.get("epistemic_state"),
+                    EpistemicState.CONFIGURED,
+                ),
+                scope=str(raw_gate.get("scope") or ""),
             )
         )
     closure_evidences: list[Evidence] = []
@@ -193,6 +204,33 @@ def chain_from_persisted_dict(raw: dict[str, Any], project_id: str) -> AttackCha
         crown_jewel_ids=[str(n) for n in (raw.get("crown_jewel_ids") or ())],
         gates=gates,
         status=_safe_enum(ChainStatus, raw.get("status"), ChainStatus.NEEDS_SANDBOX_CHECK),
+        pruning_decision=_pruning_decision_from_dict(raw.get("pruning_decision")),
+        reachability=_safe_enum(Reachability, raw.get("reachability"), Reachability.UNKNOWN),
+        exploitability=(
+            _safe_enum(Exploitability, raw.get("exploitability"), None)
+            if raw.get("exploitability") is not None
+            else None
+        ),
+    )
+
+
+def _pruning_decision_from_dict(raw: Any) -> PruningDecision | None:
+    """Reconstruct a :class:`PruningDecision` from a persisted chains.json entry."""
+    if not isinstance(raw, dict):
+        return None
+    gate_id = str(raw.get("gate_id") or "").strip()
+    if not gate_id:
+        return None
+    return PruningDecision(
+        gate_id=gate_id,
+        epistemic_state=_safe_enum(
+            EpistemicState, raw.get("epistemic_state"), EpistemicState.CONFIGURED
+        ),
+        scope=str(raw.get("scope") or ""),
+        evidence_summary=tuple(str(s) for s in (raw.get("evidence_summary") or ())),
+        alignment_fingerprint=str(raw.get("alignment_fingerprint") or ""),
+        snapshot_fingerprint=str(raw.get("snapshot_fingerprint") or ""),
+        reason=str(raw.get("reason") or ""),
     )
 
 

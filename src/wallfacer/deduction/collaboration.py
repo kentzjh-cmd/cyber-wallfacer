@@ -317,6 +317,10 @@ class _CoordinatorSession:
             if self.blackboard.is_task_cancelled(task.task_id) and not fut.done():
                 fut.cancel()
 
+    def _http_only_sandbox(self) -> bool:
+        """True when the coordinator's sandbox is one of the HTTP-only tiers."""
+        return resolve_sandbox_backend(self.coordinator.sandbox) in ("rule", "twin", "live")
+
     def schedule_next_closure_option(self, chain_id: str) -> bool:
         if not self.coordinator.auto_close:
             return False
@@ -345,6 +349,15 @@ class _CoordinatorSession:
         idx = self.closure_next_index[chain_id]
         if idx >= len(options):
             return False
+        # N2-1 / PRD §6.11: an advisory remediation (sg_tighten,
+        # iam_least_privilege, baseline_harden, edr_policy_harden) can never
+        # close under the HTTP-only benign-control contract used by the
+        # built-in sandbox tiers, so never schedule a closure regression for it
+        # there. A custom sandbox that implements its own verify_closure may
+        # still attempt it.
+        if options[idx].advisory and self._http_only_sandbox():
+            self.closure_next_index[chain_id] = idx + 1
+            return self.schedule_next_closure_option(chain_id)
         opt = options[idx]
         self.closure_next_index[chain_id] = idx + 1
         closure_gate_id = f"closure:{idx}:{opt.action_type}"

@@ -14,6 +14,7 @@ from wallfacer.models import (
     AnchorMode,
     AttackChain,
     ChainStatus,
+    ChainStep,
     ControlGate,
     ControlLayer,
     DetectionCoverage,
@@ -235,10 +236,18 @@ def _serialize_chain(chain: AttackChain) -> str:
                 "patch_preview": r.patch_preview,
                 "target_stage": r.target_stage.value if r.target_stage else None,
                 "time_to_apply": r.time_to_apply,
+                "advisory": r.advisory,
+                "closable": r.closable,
+                "closure_note": r.closure_note,
             }
             for r in chain.remediations
         ],
         "closure_evidences": json.loads(_serialize_evidences(chain.closure_evidences)),
+        **(
+            {"steps": [step.to_dict() for step in chain.steps]}
+            if chain.steps
+            else {}
+        ),
     }
     return json.dumps(payload, ensure_ascii=False)
 
@@ -326,6 +335,7 @@ def _deserialize_chain(raw_json: str) -> AttackChain:
         crown_jewel_ids=list(data.get("crown_jewel_ids", [])),
         impact_level=ImpactLevel(data.get("impact_level", ImpactLevel.LOW.value)),
         anchor_mode=AnchorMode(data.get("anchor_mode", AnchorMode.CODE_SINK.value)),
+        steps=[ChainStep.from_dict(step) for step in (data.get("steps") or [])],
     )
 
 

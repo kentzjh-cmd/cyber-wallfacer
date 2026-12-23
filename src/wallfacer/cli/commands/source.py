@@ -94,6 +94,38 @@ def _pull_live_source(
         written = SafeLineSnapshotExporter(client=client, out_dir=target).export()
         return [str(path) for path in written], f"safeline snapshot refreshed ({len(written)} files)"
 
+    if provider in ("k8s", "kubernetes"):
+        from wallfacer.collectors.live import K8sApiClient, K8sSnapshotExporter
+
+        base_url = str(options.get("api_base_url") or os.environ.get("K8S_API_URL") or "")
+        if not base_url:
+            return [], "options.api_base_url is required for the k8s provider"
+        token_env = str(options.get("token_env") or "K8S_TOKEN")
+        k8s_client = K8sApiClient(
+            base_url=base_url,
+            token_env=token_env,
+            timeout=int(options.get("timeout") or 30),
+            verify_tls=verify_tls,
+            ca_bundle=ca_bundle,
+        )
+        written = K8sSnapshotExporter(client=k8s_client, out_dir=target).export()
+        return [str(path) for path in written], f"k8s snapshot refreshed ({len(written)} files)"
+
+    if provider in ("aws-iam", "aws_iam", "aws"):
+        from wallfacer.collectors.live import AwsIamApiClient, AwsIamSnapshotExporter
+
+        base_url = str(options.get("api_base_url") or os.environ.get("AWS_IAM_ENDPOINT") or "https://iam.amazonaws.com")
+        credential_keys = tuple(source.secret_env_keys) or ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")
+        iam_client = AwsIamApiClient(
+            base_url=base_url,
+            credential_env_keys=credential_keys,
+            timeout=int(options.get("timeout") or 30),
+            verify_tls=verify_tls,
+            ca_bundle=ca_bundle,
+        )
+        written = AwsIamSnapshotExporter(client=iam_client, out_dir=target).export()
+        return [str(path) for path in written], f"aws-iam snapshot refreshed ({len(written)} files)"
+
     if provider in ("wazuh", "wazuh-manager", "oss-edr"):
         from wallfacer.collectors.live import WazuhClient, WazuhSnapshotExporter
 

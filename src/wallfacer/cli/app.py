@@ -13,9 +13,11 @@ from wallfacer.cli.commands import (
     handle_binding,
     handle_discover,
     handle_gaps,
+    handle_gate,
     handle_graph,
     handle_lab,
     handle_mcp,
+    handle_onboard,
     handle_pipeline,
     handle_serve,
     handle_skill,
@@ -409,6 +411,63 @@ def _build_parser() -> argparse.ArgumentParser:
     disc_p.add_argument("--json", action="store_true", help="Emit JSON output")
     disc_p.add_argument("--format", choices=("text", "json"), default="text")
 
+    # onboard (N2-1 no-Docker guided onboarding)
+    onb_p = sub.add_parser(
+        "onboard",
+        help="No-Docker guided onboarding: unmodified repo or non-code IaC/K8s/Trivy dir -> ranked report",
+    )
+    onb_p.add_argument("dir", help="Target directory (code repo or IaC/K8s/Trivy snapshot dir)")
+    onb_p.add_argument("--project-id", default="", help="Optional project_id override")
+    onb_p.add_argument("--name", default="", help="Optional workspace name override")
+    onb_p.add_argument(
+        "--write",
+        action="store_true",
+        help="Persist discovered wallfacer.yaml (default: dry-run, nothing written)",
+    )
+    onb_p.add_argument(
+        "--sandbox",
+        default="local_rule",
+        help="Verification sandbox tier to record (default: local_rule, no Docker)",
+    )
+    onb_p.add_argument(
+        "--no-crown-jewels",
+        action="store_true",
+        dest="no_crown_jewels",
+        help="Skip Crown-Jewel reverse deduction",
+    )
+    onb_p.add_argument("--top-n", type=int, default=5, dest="top_n", help="Top-N Choke Points to report")
+    onb_p.add_argument("--json", action="store_true", help="Emit JSON output")
+    onb_p.add_argument("--format", choices=("text", "json"), default="text")
+
+    # gate (N2-2 diff-aware PR gate)
+    gate_p = sub.add_parser(
+        "gate",
+        help="Diff-aware PR gate: only newly introduced reachable risks fail (baseline suppression)",
+    )
+    gate_p.add_argument("--workspace", required=True, help="Path to workspace directory")
+    gate_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
+    gate_p.add_argument(
+        "--baseline",
+        default="",
+        help="Baseline JSON document listing suppressed finding keys",
+    )
+    gate_p.add_argument(
+        "--diff-paths",
+        default="",
+        help="Changed-path list (JSON array or one path per line) for diff-aware gating",
+    )
+    gate_p.add_argument(
+        "--write-baseline",
+        default="",
+        dest="write_baseline",
+        help="Write the current findings as a baseline document to this path",
+    )
+    gate_p.add_argument("--json", action="store_true", help="Emit JSON output")
+    gate_p.add_argument(
+        "--format", choices=("text", "json", "sarif"), default="text",
+        help="Output format (sarif emits SARIF 2.1.0 for the failing findings)",
+    )
+
     # mcp
     mcp_p = sub.add_parser(
         "mcp",
@@ -472,6 +531,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     manager = LocalWorkspaceManager()
 
     try:
+        if args.command == "onboard":
+            return handle_onboard(manager, args)
+        if args.command == "gate":
+            return handle_gate(manager, args)
         if args.command == "gaps":
             return handle_gaps(manager, args)
         if args.command == "discover":

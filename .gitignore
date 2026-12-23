@@ -83,3 +83,4 @@ Thumbs.db
 
 # Local research notes (untracked)
 research/
+.scratch-*

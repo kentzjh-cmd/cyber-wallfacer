@@ -8,7 +8,13 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Protocol
 
-from wallfacer.models import ControlGate, ControlLayer, GateVerdict, VerificationLevel
+from wallfacer.models import (
+    ControlGate,
+    ControlLayer,
+    EpistemicState,
+    GateVerdict,
+    VerificationLevel,
+)
 
 
 class TerminationReason(str, Enum):
@@ -278,6 +284,28 @@ def enforce_verdict_evidence(
                     )
 
 
+def enforce_epistemic_grading(gate: ControlGate) -> None:
+    """Reject field-asserted epistemic states that the evidence does not support (PRD §6.2).
+
+    The epistemic state is evidence-graded, not field-asserted: an `effective`
+    claim must carry applicability/bypass-analysis evidence, a `verified` claim
+    must carry empirical sandbox confirmation, and a bare `configured` gate may
+    never assert a `blocked`/pruning verdict on its own.
+    """
+    state = gate.epistemic_state
+    if state.allows_prune and gate.verdict in (GateVerdict.BLOCKED, GateVerdict.BYPASSED):
+        if not gate.evidences:
+            raise AgentGuardrailError(
+                f"ControlGate '{gate.gate_id}' claims epistemic_state='{state.value}' "
+                "without applicability/bypass-analysis Evidence."
+            )
+    if state is EpistemicState.VERIFIED and gate.verification_level != VerificationLevel.SANDBOX_CONFIRMED:
+        raise AgentGuardrailError(
+            f"ControlGate '{gate.gate_id}' claims epistemic_state='verified' but "
+            "verification_level is not sandbox_confirmed."
+        )
+
+
 from wallfacer.agentcore.config_tools import (  # noqa: E402
     FindConfigReferencesTool,
     InspectConfigSectionTool,
@@ -384,6 +412,7 @@ __all__ = [
     "build_exploration_tools",
     "build_strategist_tools",
     "build_wallbreaker_tools",
+    "enforce_epistemic_grading",
     "enforce_verdict_evidence",
     "resolve_role_client",
     "validate_dispatch_preflight",

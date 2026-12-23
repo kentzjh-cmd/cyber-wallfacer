@@ -1,0 +1,156 @@
+"""Decision-first report views (N2-3, PRD §5, §6.11, §7; ARCH §8, §6.6).
+
+The report first screen must show five decision views *before* the raw finding
+list:
+
+1. **noise reduction** — how many deduced chains are actionable signal versus
+   noise (``no_route`` and single-node artifacts);
+2. **confirmed chains** — chains whose exploitability is empirically confirmed
+   or that are ``SANDBOX_CONFIRMED``;
+3. **anchoring rate** — the white-box anchoring rate over runtime observations;
+4. **closure proofs** — how many chains are closed with proof-of-closure;
+5. **Top Choke Points** — the highest-leverage cut points, each with the share
+   of high-risk paths it cuts (``cut_ratio`` / ``cumulative_cut_ratio``).
+
+``build_decision_report()`` returns a stable, JSON-serializable document that
+both the CLI report and the Web workbench render from.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+from wallfacer.deduction.composition import compose_chains
+from wallfacer.models import (
+    AttackChain,
+    ChainStatus,
+    ChokePointRecommendation,
+    Exploitability,
+    NodeType,
+    Reachability,
+    SecurityNode,
+    VerificationLevel,
+)
+from wallfacer.service.gaps import compute_observation_anchoring_metrics
+
+DECISION_REPORT_SCHEMA_VERSION = "wallfacer.decision_report.v1"
+
+
+def _is_noise_chain(chain: AttackChain) -> bool:
+    """A chain is noise when it has no route or is a single-node artifact."""
+    if chain.reachability == Reachability.NO_ROUTE:
+        return True
+    return len(chain.path_node_ids) <= 1
+
+
+def build_decision_report(
+    chains: Sequence[AttackChain],
+    *,
+    choke_points: Sequence[ChokePointRecommendation] = (),
+    nodes: Sequence[SecurityNode] = (),
+) -> dict[str, Any]:
+    """Build the five decision views for the report first screen."""
+    total = len(chains)
+    noise = sum(1 for c in chains if _is_noise_chain(c))
+    signal = total - noise
+    noise_reduction = round(signal / total, 4) if total else 0.0
+
+    confirmed = [
+        c
+        for c in chains
+        if (c.exploitability == Exploitability.CONFIRMED)
+        or c.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+    ]
+    closed = [c for c in chains if c.status == ChainStatus.CLOSED]
+    closure_proofs = [
+        c
+        for c in chains
+        if c.closure_evidences
+    ]
+
+    observation_nodes = [n for n in nodes if n.node_type == NodeType.RUNTIME_OBSERVATION]
+    anchoring = compute_observation_anchoring_metrics(observation_nodes)
+
+    def _cp_view(cp: Any) -> dict[str, Any]:
+        if isinstance(cp, dict):
+            return {
+                "node_id": cp.get("node_id"),
+                "node_type": cp.get("node_type"),
+                "layer": cp.get("layer"),
+                "name": cp.get("name"),
+                "recommended_action": cp.get("recommended_action"),
+                "cut_ratio": cp.get("cut_ratio"),
+                "cumulative_cut_ratio": cp.get("cumulative_cut_ratio"),
+                "leverage_score": cp.get("leverage_score"),
+                "newly_cut_chain_ids": list(cp.get("newly_cut_chain_ids") or []),
+                "total_active_chains": cp.get("total_active_chains"),
+                "weighted_cut_risk": cp.get("weighted_cut_risk"),
+                "advisory": bool(cp.get("advisory")),
+            }
+        return {
+            "node_id": cp.node_id,
+            "node_type": cp.node_type.value,
+            "layer": cp.layer.value,
+            "name": cp.name,
+            "recommended_action": cp.recommended_action,
+            "cut_ratio": cp.cut_ratio,
+            "cumulative_cut_ratio": cp.cumulative_cut_ratio,
+            "leverage_score": cp.leverage_score,
+            "newly_cut_chain_ids": list(cp.newly_cut_chain_ids),
+            "total_active_chains": cp.total_active_chains,
+            "weighted_cut_risk": cp.weighted_cut_risk,
+            "advisory": cp.advisory,
+        }
+
+    top_choke_points = [_cp_view(cp) for cp in choke_points]
+
+    compositions = compose_chains(chains)
+    composed_chains = {
+        "count": len(compositions),
+        "composition_ids": [c.composition_id for c in compositions],
+        "capabilities": sorted({c.capability for c in compositions}),
+        "receipt_ids": sorted({r for c in compositions for r in c.receipt_ids}),
+        "compositions": [
+            {
+                "composition_id": c.composition_id,
+                "prefix_chain_id": c.prefix_chain_id,
+                "suffix_chain_id": c.suffix_chain_id,
+                "capability": c.capability,
+                "path_node_ids": list(c.path_node_ids),
+                "receipt_ids": list(c.receipt_ids),
+            }
+            for c in compositions
+        ],
+    }
+
+    return {
+        "schema_version": DECISION_REPORT_SCHEMA_VERSION,
+        "composed_chains": composed_chains,
+        "noise_reduction": {
+            "total_chains": total,
+            "signal_chains": signal,
+            "noise_chains": noise,
+            "noise_reduction": noise_reduction,
+        },
+        "confirmed_chains": {
+            "count": len(confirmed),
+            "chain_ids": [c.chain_id for c in confirmed],
+        },
+        "anchoring_rate": {
+            "white_box_anchoring_rate": anchoring["white_box_anchoring_rate"],
+            "observations_by_grade": anchoring["observations_by_grade"],
+        },
+        "closure_proofs": {
+            "closed_chains": len(closed),
+            "chains_with_closure_evidence": len(closure_proofs),
+            "chain_ids": [c.chain_id for c in closed],
+        },
+        "top_choke_points": top_choke_points,
+    }
+
+
+__all__ = [
+    "DECISION_REPORT_SCHEMA_VERSION",
+    "build_decision_report",
+]

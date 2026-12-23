@@ -83,7 +83,13 @@ class BenchmarkPipelineE2ETests(unittest.TestCase):
         self.assertEqual(code, 0)
         report = json.loads(buf.getvalue())
         self.assertEqual(report["workspace"]["project_id"], "orders-benchmark")
-        self.assertEqual(len(report["chains"]), 3)
+        # Signal-first default: code-sink chains stay intact and confluent
+        # high-value corridors are instantiated alongside them (N1-1b).
+        chain_ids = {c["chain_id"] for c in report["chains"]}
+        self.assertIn("orders-benchmark:sink-sqli-orders:1", chain_ids)
+        self.assertIn("orders-benchmark:sink-sqli-orders:2", chain_ids)
+        self.assertIn("orders-benchmark:sink-diag-cmd:pruned-p1", chain_ids)
+        self.assertGreater(len(report["chains"]), 3)
 
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -121,10 +127,9 @@ class BenchmarkPipelineE2ETests(unittest.TestCase):
             )
         self.assertEqual(code, 0)
         full = json.loads(buf.getvalue())
-        self.assertEqual(
-            full["workspace"]["chain_counts_by_status"],
-            {"mitigated": 1, "closed": 2},
-        )
+        # Signal-first default closes the confluent corridor chains as well.
+        self.assertGreaterEqual(full["workspace"]["chain_counts_by_status"].get("closed", 0), 2)
+        self.assertEqual(full["workspace"]["chain_counts_by_status"].get("mitigated", 0), 1)
 
 
 if __name__ == "__main__":

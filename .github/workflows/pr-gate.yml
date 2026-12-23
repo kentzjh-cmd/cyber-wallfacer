@@ -1,0 +1,67 @@
+name: PR Gate
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: pr-gate-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+  security-events: write
+
+jobs:
+  wallfacer-pr-gate:
+    name: Wallfacer Diff-Aware PR Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package (zero-dependency core)
+        run: pip install -e .
+
+      - name: Compute changed paths against the base ref
+        run: |
+          git fetch origin ${{ github.base_ref }} --depth=1 || true
+          git diff --name-only "origin/${{ github.base_ref }}...HEAD" > /tmp/changed-paths.txt || true
+          echo "Changed paths:"
+          cat /tmp/changed-paths.txt
+
+      - name: Run the diff-aware PR gate
+        id: gate
+        run: |
+          set +e
+          PYTHONPATH=src python3 scripts/run_pr_gate.py \
+            --workspace examples/orders-benchmark \
+            --diff-paths /tmp/changed-paths.txt \
+            --baseline .wallfacer/baseline.json \
+            --sarif-out /tmp/wallfacer-gate.sarif.json \
+            --json > /tmp/wallfacer-gate-report.json
+          status=$?
+          cat /tmp/wallfacer-gate-report.json
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Upload SARIF to GitHub code scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: /tmp/wallfacer-gate.sarif.json
+          category: wallfacer-pr-gate
+
+      - name: Enforce the gate result
+        if: steps.gate.outputs.exit_code != '0'
+        run: |
+          echo "Wallfacer PR gate failed: newly introduced reachable risk(s) detected."
+          exit 1

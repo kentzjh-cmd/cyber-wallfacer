@@ -103,6 +103,8 @@ def chains_to_sarif(
                 "verdict": gate.verdict.value,
                 "applicability": gate.applicability.value,
                 "detection_coverage": gate.detection_coverage.value,
+                "epistemic_state": gate.resolved_epistemic_state.value,
+                "scope": gate.scope,
                 **({"requires_all": list(gate.requires_all)} if gate.requires_all else {}),
                 "source": ev.source,
                 "location": ev.location,
@@ -161,6 +163,10 @@ def chains_to_sarif(
                     "anchor_mode": chain.anchor_mode.value,
                     "status": chain.status.value,
                     "broken_stage": chain.broken_stage.value if chain.broken_stage else None,
+                    "reachability": chain.reachability.value,
+                    "exploitability": (
+                        chain.exploitability.value if chain.exploitability is not None else None
+                    ),
                     "verification_level": chain.verification_level.value,
                     "path_node_ids": list(chain.path_node_ids),
                     "blast_radius_node_ids": list(chain.blast_radius_node_ids),

@@ -499,8 +499,9 @@ class TestCliMcpWebContracts(unittest.TestCase):
     def test_dashboard_sse_snapshot_preserves_empty_workspace_insights(self) -> None:
         # Ensure SSE empty-workspace branch passes coverageData and chokeData to renderEmptyWorkspace
         idx = DASHBOARD_HTML.index("eventSource.addEventListener('snapshot'")
-        snippet = DASHBOARD_HTML[idx : idx + 800]
-        self.assertIn("renderEmptyWorkspace(statusData, coverageData, chokeData)", snippet)
+        snippet = DASHBOARD_HTML[idx : idx + 1200]
+        self.assertIn("renderEmptyWorkspace(statusData, coverageData, chokeData, matrixData)", snippet)
+        self.assertIn("context-matrix", snippet)
 
     def test_resume_invalidates_removed_identity_asset(self) -> None:
         with tempfile.TemporaryDirectory() as td:

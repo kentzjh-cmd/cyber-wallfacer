@@ -303,3 +303,40 @@ The SSRF verdict rests on a replay plus controls, not on a single 200 response:
 | Phase 0 static audit (Python 3.10, older interpreter) | `[phase0] SKIPPED` (exit 0) — the pinned corpus needs PEP 701 f-strings (>= 3.12); an interpreter gap is **not** a regression, a collector defect still is |
 | Unit tests / coverage | **471 OK** / **88.94%** (>= 85% ratchet) |
 | `make check` | **exit 0** |
+
+---
+
+# Per-Layer Precision/Recall on Real Products (N4-4)
+
+> Publication document: [`benchmarks/real/per_layer_metrics.json`](../benchmarks/real/per_layer_metrics.json)  
+> Fixture manifest: [`benchmarks/real/fixtures.json`](../benchmarks/real/fixtures.json)  
+> Publisher: [`scripts/run_per_layer_metrics.py`](../scripts/run_per_layer_metrics.py)
+
+## R1. Purpose
+
+The N1-5 baseline ([`benchmarks/real/README.md`](../benchmarks/real/README.md)) proves the offline real-product runner works. This section **publishes** the per-layer numbers it produces, so a reader can see recall and precision per layer on real, unmodified upstream products instead of a single aggregate.
+
+## R2. Published Per-Layer Metrics (`wallfacer.per_layer_metrics.v1`)
+
+| Product | Fixture | Layer | Expected | Found | TP | Recall | Precision |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| gogs | gogs-v0.14.4-offline | cloud | 2 | 464 | 2 | 1.00 | 0.0043 |
+| gogs | gogs-v0.14.4-offline | code | 1 | 200 | 1 | 1.00 | 0.0050 |
+| searxng | searxng-offline | cloud | 1 | 139 | 1 | 1.00 | 0.0072 |
+| searxng | searxng-offline | code | 1 | 139 | 1 | 1.00 | 0.0072 |
+
+Aggregate per fixture: gogs `noise_reduction=0.6988` over 664 chains, searxng `noise_reduction=0.5000` over 278 chains. `all_expected_matched=true` for both, so every annotated expectation is found (recall = 1.00) while per-layer precision stays low because the same layer also carries hundreds of unannotated candidate chains — the fixture annotation is deliberately small, so precision here is a floor, not a ceiling.
+
+## R3. Optional Empirical Tiers
+
+Empirical validation stays below `compose`/`lab`: `EMPIRICAL_TIER_ORDER` is `rule < twin < compose < lab`, and a publication that claims an empirical tier records its rank (`empirical_tier_rank`) so a reader can see it is not an equivalent claim. The published document above is a deterministic offline snapshot run (`empirical=false`).
+
+## R4. Reproduction
+
+```bash
+PYTHONPATH=src python3 scripts/run_per_layer_metrics.py \
+    --fixtures benchmarks/real/fixtures.json
+```
+
+The script rewrites [`benchmarks/real/per_layer_metrics.json`](../benchmarks/real/per_layer_metrics.json), prints the table above, and exits non-zero when any annotated expectation is missed.
+

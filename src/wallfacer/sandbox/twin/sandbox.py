@@ -404,7 +404,9 @@ class TwinSandbox:
                     self._server.clear_patched_routes()
 
         attack_broken = bool(after.probe_executed and (after.waf_blocked or not after.sink_triggered))
-        closed = bool(attack_broken and control_passed is not False)
+        # N2-1: advisory (non-HTTP) remediations are never closable under the
+        # HTTP-only benign-control verification contract.
+        closed = bool(attack_broken and control_passed is not False and not remediation.advisory)
         control_state = (
             "passed"
             if control_passed is True

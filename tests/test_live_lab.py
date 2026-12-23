@@ -1138,11 +1138,18 @@ class LiveSandboxClosureRegressionTests(unittest.TestCase):
         from wallfacer.deduction import AsyncCollaborationCoordinator
 
         graph = SecurityGraph()
+        # N2-1: the only closable remediation for a WAF bypass gate is a
+        # waf_virtual_patch, which needs a WAF_POLICY node on the path; a
+        # gate without a node falls back to an advisory sg_tighten that the
+        # HTTP-only contract may not close.
+        graph.upsert_node(
+            SecurityNode("waf:lab", NodeType.WAF_POLICY, ControlLayer.WAF, "lab-waf", project_id="test")
+        )
         chain = AttackChain(
             chain_id="test:chain:1",
             target_node_id="sink:sqli",
             anchor_node_id="sink:sqli",
-            path_node_ids=["net", "waf", "ep", "sink:sqli"],
+            path_node_ids=["net", "waf:lab", "ep", "sink:sqli"],
             gates=[
                 ControlGate(
                     gate_id="gate-p3-waf",
@@ -1150,6 +1157,7 @@ class LiveSandboxClosureRegressionTests(unittest.TestCase):
                     stage=KillChainStage.WAF_BYPASS,
                     description="WAF rules need live replay",
                     verdict=GateVerdict.UNKNOWN,
+                    node_id="waf:lab",
                 )
             ],
             project_id="test",

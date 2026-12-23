@@ -220,6 +220,51 @@ def run_verification(wallfacer_bin: str) -> None:
             proc.terminate()
             proc.wait(timeout=10)
 
+        # 3. Quickstart N2 surfaces work from the wheel with no extra dependencies
+        onboard_proc = subprocess.run(
+            [wallfacer_bin, "onboard", str(project_dir), "--json"],
+            cwd=str(tmp_path),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if onboard_proc.returncode != 0:
+            raise RuntimeError(
+                f"wallfacer onboard failed ({onboard_proc.returncode}): "
+                f"{onboard_proc.stdout}\n{onboard_proc.stderr}"
+            )
+        onboard_payload = json.loads(onboard_proc.stdout)
+        if onboard_payload.get("schema_version") != "wallfacer.onboarding.v1":
+            raise RuntimeError(
+                f"wallfacer onboard returned an unexpected payload: {onboard_payload}"
+            )
+        if onboard_payload.get("llm_calls") != 0:
+            raise RuntimeError(f"wallfacer onboard must stay zero-token: {onboard_payload}")
+
+        gate_proc = subprocess.run(
+            [wallfacer_bin, "gate", "--workspace", str(project_dir), "--format", "json"],
+            cwd=str(tmp_path),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if gate_proc.returncode not in (0, 1):
+            raise RuntimeError(
+                f"wallfacer gate crashed ({gate_proc.returncode}): "
+                f"{gate_proc.stdout}\n{gate_proc.stderr}"
+            )
+        gate_payload = json.loads(gate_proc.stdout)
+        if "schema_version" not in gate_payload:
+            raise RuntimeError(f"wallfacer gate payload is missing schema_version: {gate_payload}")
+
+        print(
+            f"Blank-client quickstart N2 surfaces passed: "
+            f"onboard_schema={onboard_payload['schema_version']}, "
+            f"gate_schema={gate_payload['schema_version']}, gate_exit={gate_proc.returncode}"
+        )
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)

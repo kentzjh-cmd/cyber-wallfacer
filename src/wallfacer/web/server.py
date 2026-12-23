@@ -42,7 +42,12 @@ from wallfacer.models import (
 )
 from wallfacer.observability import configure_logging_from_env, get_logger, log_context
 from wallfacer.sandbox import VerificationSandbox, build_workspace_sandbox
-from wallfacer.service import WorkspacePipelineService
+from wallfacer.service import (
+    WorkspacePipelineService,
+    analyze_workspace_gaps,
+    build_decision_report,
+    build_layer_context_matrix,
+)
 from wallfacer.web import WebServerConfig
 from wallfacer.web.dashboard import DASHBOARD_HTML
 from wallfacer.web.insights import (
@@ -229,6 +234,10 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
         "anchor_mode": chain.anchor_mode.value,
         "status": chain.status.value,
         "broken_stage": chain.broken_stage.value if chain.broken_stage else None,
+        "reachability": chain.reachability.value,
+        "exploitability": (
+            chain.exploitability.value if chain.exploitability is not None else None
+        ),
         "verification_level": chain.verification_level.value,
         "path_node_ids": list(chain.path_node_ids),
         "blast_radius_node_ids": list(chain.blast_radius_node_ids),
@@ -243,6 +252,8 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
                 "verdict": g.verdict.value,
                 "applicability": g.applicability.value,
                 "verification_level": g.verification_level.value,
+                "epistemic_state": g.resolved_epistemic_state.value,
+                "scope": g.scope,
                 "description": g.description,
                 **({"node_id": g.node_id} if g.node_id else {}),
                 **({"requires_all": list(g.requires_all)} if g.requires_all else {}),
@@ -262,6 +273,9 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
                 "time_to_apply": r.time_to_apply,
                 "target_stage": r.target_stage.value if r.target_stage else None,
                 "patch_preview": r.patch_preview,
+                "advisory": r.advisory,
+                "closable": r.closable,
+                "closure_note": r.closure_note,
             }
             for r in chain.remediations
         ],
@@ -488,17 +502,25 @@ class WorkbenchState:
             ]
 
     def get_status(self, project_id: str) -> dict[str, Any]:
-        """Return workspace status and persisted attack chains."""
+        """Return workspace status, persisted attack chains, and the decision-first report."""
         with self._lock:
             ws = self._require_ws(project_id)
             status = self.manager.get_status(ws, store=self.store)
             chains = self.store.list_chains(project_id=project_id)
-            return _REDACTOR.redact_mapping(
-                {
-                    "workspace": _serialize_status(status),
-                    "chains": [_serialize_chain(c) for c in chains],
-                }
-            )
+            nodes = self.store.list_nodes(project_id=project_id)
+        choke_points = self.get_choke_points(project_id).get("choke_points", [])
+        decision_report = build_decision_report(
+            chains,
+            choke_points=choke_points,
+            nodes=nodes,
+        )
+        return _REDACTOR.redact_mapping(
+            {
+                "workspace": _serialize_status(status),
+                "decision_report": decision_report,
+                "chains": [_serialize_chain(c) for c in chains],
+            }
+        )
 
     def add_source(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Register or update a data source inside the workspace manifest."""
@@ -711,10 +733,17 @@ class WorkbenchState:
             ws = self._require_ws(project_id)
             chains = self.service.deduce(ws, self.store, target_node_id=target_node_id)
             status = self.manager.get_status(ws, store=self.store)
-            return {
+            nodes = self.store.list_nodes(project_id=project_id)
+        choke_points = self.get_choke_points(project_id).get("choke_points", [])
+        return _REDACTOR.redact_mapping(
+            {
                 "workspace": _serialize_status(status),
+                "decision_report": build_decision_report(
+                    chains, choke_points=choke_points, nodes=nodes
+                ),
                 "chains": [_serialize_chain(c) for c in chains],
             }
+        )
 
     def collaborate(
         self,
@@ -1024,6 +1053,23 @@ class WorkbenchState:
         )
         return _REDACTOR.redact_mapping(payload)
 
+    def get_context_matrix(self, project_id: str) -> dict[str, Any]:
+        """Return the N2-4 layer-first context matrix (coverage, sources, posture, gaps)."""
+        with self._lock:
+            ws = self._require_ws(project_id)
+            nodes = self.store.list_nodes(project_id=project_id)
+            chains = self.store.list_chains(project_id=project_id)
+        try:
+            gaps_report = analyze_workspace_gaps(
+                self.manager, self.store, ws, chains=chains
+            )
+            gaps = gaps_report.get("gaps", [])
+        except Exception:  # pragma: no cover - defensive: gaps must not break the view
+            gaps = []
+        return _REDACTOR.redact_mapping(
+            build_layer_context_matrix(ws, self.store, nodes=nodes, chains=chains, gaps=gaps)
+        )
+
     def get_choke_points(
         self,
         project_id: str,
@@ -1282,6 +1328,19 @@ def create_workbench_server(
                             parts[2], run_id=run_vals[0] if run_vals else None
                         ),
                     )
+                except KeyError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+            if (
+                len(parts) == 4
+                and parts[0] == "api"
+                and parts[1] == "workspaces"
+                and parts[3] == "context-matrix"
+            ):
+                try:
+                    self._send_json(200, state.get_context_matrix(parts[2]))
                 except KeyError as exc:
                     self._send_json(404, {"error": str(exc)})
                 except ValueError as exc:

@@ -1,0 +1,106 @@
+{
+  "suite_id": "wallfacer-n1-contract-eval-v1",
+  "description": "Zero-token deterministic regression catalog for the N1 contracts: signals/caps/unconsumed_signals, anchor roles & corridor confluence, three-state gates & evidence grading & pruning invalidation, orthogonal reachability/exploitability, typed transitions, Choke-Point candidate-set soundness.",
+  "cases": [
+    {
+      "id": "n1-01-signal-enumeration-multilayer",
+      "category": "signals",
+      "expected_kinds_contain": [
+        "exposure",
+        "code_sink",
+        "identity",
+        "waf",
+        "edr",
+        "baseline",
+        "vulnerability",
+        "auth"
+      ]
+    },
+    {
+      "id": "n1-02-signal-dedupe",
+      "category": "signals_dedupe"
+    },
+    {
+      "id": "n1-03-record-caps-consume",
+      "category": "signals_caps",
+      "caps": {
+        "code": 2
+      },
+      "sinks": 5,
+      "expected_consumed": 2,
+      "expected_unconsumed": 3
+    },
+    {
+      "id": "n1-04-unconsumed-summary",
+      "category": "signal_summary",
+      "caps": {
+        "code": 2
+      },
+      "sinks": 5
+    },
+    {
+      "id": "n1-05-signal-reachability-ranking",
+      "category": "signal_ranking"
+    },
+    {
+      "id": "n1-06-anchor-role-explicit",
+      "category": "anchor_roles"
+    },
+    {
+      "id": "n1-07-no-code-sink-fallback",
+      "category": "anchor_no_fallback",
+      "node_type": "runtime_observation"
+    },
+    {
+      "id": "n1-08-corridor-confluence",
+      "category": "corridor_confluence"
+    },
+    {
+      "id": "n1-09-control-gap-no-chain",
+      "category": "control_gap_no_chain"
+    },
+    {
+      "id": "n1-10-gate-configured-cannot-prune",
+      "category": "gate_epistemic",
+      "state": "configured"
+    },
+    {
+      "id": "n1-11-gate-effective-prunes",
+      "category": "gate_epistemic",
+      "state": "effective"
+    },
+    {
+      "id": "n1-12-gate-verified-closes",
+      "category": "gate_epistemic",
+      "state": "verified"
+    },
+    {
+      "id": "n1-13-epistemic-evidence-graded",
+      "category": "gate_evidence_graded"
+    },
+    {
+      "id": "n1-14-pruning-invalidation",
+      "category": "pruning_invalidation"
+    },
+    {
+      "id": "n1-15-reachability-no-route",
+      "category": "reachability_no_route"
+    },
+    {
+      "id": "n1-16-no-single-node-chain",
+      "category": "no_single_node_chain"
+    },
+    {
+      "id": "n1-17-no-route-excluded-from-choke-points",
+      "category": "no_route_excluded"
+    },
+    {
+      "id": "n1-18-typed-transitions-allowlist",
+      "category": "typed_transitions"
+    },
+    {
+      "id": "n1-19-choke-point-typed-candidate-set",
+      "category": "choke_point_soundness"
+    }
+  ]
+}

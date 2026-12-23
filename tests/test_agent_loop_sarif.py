@@ -199,7 +199,7 @@ class AgentLoopSarifAndAuditTests(unittest.TestCase):
             code, sarif_resp = _http_json(f"{base}/api/workspaces/orders-benchmark/sarif")
             self.assertEqual(code, 200)
             self.assertEqual(sarif_resp["version"], "2.1.0")
-            self.assertEqual(len(sarif_resp["runs"][0]["results"]), 3)
+            self.assertGreaterEqual(len(sarif_resp["runs"][0]["results"]), 3)
         finally:
             server.shutdown()
             server.server_close()
@@ -225,7 +225,7 @@ class AgentLoopSarifAndAuditTests(unittest.TestCase):
             self.assertEqual(code, 0)
             sarif = json.loads(buf.getvalue())
             self.assertEqual(sarif["version"], "2.1.0")
-            self.assertEqual(len(sarif["runs"][0]["results"]), 3)
+            self.assertGreaterEqual(len(sarif["runs"][0]["results"]), 3)
             run_dirs = list(Path(tmp).iterdir())
             self.assertEqual(len(run_dirs), 1)
             self.assertTrue((run_dirs[0] / "report.sarif.json").is_file())

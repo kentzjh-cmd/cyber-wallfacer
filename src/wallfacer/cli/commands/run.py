@@ -518,6 +518,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 aligned_edges_count=len(aligned_edges),
                 collaboration_report=collab_report,
                 choke_points=choke_points,
+                nodes=store.list_nodes(project_id=ws.project_id),
             )
         )
         return 0

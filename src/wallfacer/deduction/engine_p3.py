@@ -299,6 +299,7 @@ def evaluate_p3_gates(
                 node_id=net_entry.node_id,
                 description=f"Network entry {net_entry.node_id} is isolated",
                 verdict=GateVerdict.BLOCKED,
+                scope=cidr or "isolated",
                 evidences=[
                     Evidence(
                         source="cloud-network",
@@ -319,6 +320,7 @@ def evaluate_p3_gates(
                     else f"Internal VPC/network exposure via {net_entry.node_id} ({cidr})"
                 ),
                 verdict=GateVerdict.BYPASSED,
+                scope=cidr or ("0.0.0.0/0" if public else "internal"),
                 evidences=[
                     Evidence(
                         source="cloud-network",

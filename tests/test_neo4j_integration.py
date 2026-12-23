@@ -79,7 +79,16 @@ class Neo4jLiveIntegrationTests(unittest.TestCase):
                 if waf_gate is not None:
                     sandbox.verify_gate(chain, waf_gate)
                 options = planner.plan_remediations(chain)
-                proof = planner.close_chain(chain, options[0], sandbox)
+                # N2-1: advisory (non-HTTP) remediations such as sg_tighten can
+                # never be closed by the HTTP-only benign-control contract, so
+                # walk the ranked options until a closable control proves out.
+                proof = None
+                for option in options:
+                    proof = planner.close_chain(chain, option, sandbox)
+                    if proof.closed:
+                        break
+                self.assertIsNotNone(proof)
+                assert proof is not None
                 self.assertTrue(proof.closed)
                 store.save_chain(chain)
 
@@ -226,21 +235,39 @@ class Neo4jLiveIntegrationTests(unittest.TestCase):
                 self.assertEqual(sync_res["workspace"]["unaligned_node_ids"], [])
 
                 ded_res = state.deduce(project_id)
-                self.assertEqual(len(ded_res["chains"]), 3)
+                # Signal-first default (N1-1b): code-sink chains stay intact and
+                # confluent high-value corridors are instantiated alongside them.
+                deduce_ids = {c["chain_id"] for c in ded_res["chains"]}
+                self.assertIn(f"{project_id}:sink-sqli-orders:1", deduce_ids)
+                self.assertIn(f"{project_id}:sink-sqli-orders:2", deduce_ids)
+                self.assertIn(f"{project_id}:sink-diag-cmd:pruned-p1", deduce_ids)
+                self.assertGreater(len(deduce_ids), 3)
 
                 ver_res = state.verify(project_id)
-                self.assertEqual(len(ver_res["verified"]), 2)
+                self.assertGreaterEqual(len(ver_res["verified"]), 2)
 
                 close_res = state.close(project_id)
-                self.assertEqual(len(close_res["proofs"]), 2)
+                self.assertGreaterEqual(len(close_res["proofs"]), 2)
+                close_statuses = {c["chain_id"]: c["status"] for c in close_res["chains"]}
+                self.assertEqual(
+                    close_statuses[f"{project_id}:sink-diag-cmd:pruned-p1"], "mitigated"
+                )
+                self.assertEqual(
+                    close_statuses[f"{project_id}:sink-sqli-orders:1"], "closed"
+                )
+                self.assertEqual(
+                    close_statuses[f"{project_id}:sink-sqli-orders:2"], "closed"
+                )
 
                 collab_report = AsyncCollaborationCoordinator(
                     store=store,
                     project_id=project_id,
                     sandbox=LocalRuleSandbox(store, project_id=project_id),
                 ).run_sync()
-                self.assertEqual(len(collab_report.chains), 3)
-                self.assertEqual(len(store.list_chains(project_id=project_id)), 3)
+                self.assertGreaterEqual(len(collab_report.chains), 3)
+                self.assertGreaterEqual(
+                    len(store.list_chains(project_id=project_id)), len(deduce_ids)
+                )
         finally:
             store.clear_project(project_id)
             store.close()

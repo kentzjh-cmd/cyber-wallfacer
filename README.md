@@ -83,7 +83,13 @@ PYTHONPATH=src python3 -m wallfacer.cli run \
   --verify --close --format sarif \
   --save-run --runs-dir /tmp/wallfacer-runs > /tmp/orders-benchmark.sarif.json
 
-# 3. Launch the local read-only Web workbench (binds 127.0.0.1 only)
+# 3. (Zero-Docker onboarding) one command from a repo or IaC/K8s/Trivy directory
+PYTHONPATH=src python3 -m wallfacer.cli onboard examples/k8s-iam-ci-lab
+
+# 4. Diff-aware PR gate: only newly introduced reachable risks fail (baseline-suppressed)
+PYTHONPATH=src python3 -m wallfacer.cli gate --workspace examples/orders-benchmark --format json
+
+# 5. Launch the local read-only Web workbench (binds 127.0.0.1 only)
 PYTHONPATH=src python3 -m wallfacer.cli serve --workspace examples/orders-benchmark
 ```
 
@@ -118,7 +124,7 @@ PYTHONPATH=src python3 -m wallfacer.cli serve --workspace examples/orders-benchm
 
 ### Native MCP Server (Antigravity `agy` / Claude Code / Cursor / Codex)
 
-Cyber Wallfacer ships a **zero-dependency stdio MCP server** (`wallfacer mcp`, **19 tools**) and a packaged agent workflow skill ([skills/wallfacer/SKILL.md](skills/wallfacer/SKILL.md)). External coding agents can orchestrate the complete fix-and-verify loop: discover and initialize a workspace, inspect gaps, run deduction, pull a structured remediation brief (`wallfacer_get_remediation_brief`), patch code, replay both the attack PoC and a benign control regression check, and emit a `pr_proof_block` for pull requests.
+Cyber Wallfacer ships a **zero-dependency stdio MCP server** (`wallfacer mcp`, **24 tools**) and a packaged agent workflow skill ([skills/wallfacer/SKILL.md](skills/wallfacer/SKILL.md)). External coding agents can orchestrate the complete fix-and-verify loop: discover and initialize a workspace, inspect gaps, run deduction, pull a structured remediation brief (`wallfacer_get_remediation_brief`), patch code, replay both the attack PoC and a benign control regression check, and emit a `pr_proof_block` for pull requests.
 
 * **Blank-client install & Antigravity (`agy`) quickstart**:
 
