@@ -25,8 +25,8 @@ from wallfacer.playbooks import (
 class AgentPlaybookAndContextHygieneTests(unittest.TestCase):
     """Verify playbook selection/ablation controls and CodeAuditAgent budget/context fixes."""
 
-    def test_default_agent_budget_is_128k_tokens(self) -> None:
-        self.assertEqual(AgentBudget().max_tokens, 128_000)
+    def test_default_agent_budget_has_no_cumulative_token_cap(self) -> None:
+        self.assertIsNone(AgentBudget().max_tokens)
 
     def test_strategist_waf_differential_playbook_loads_and_selects(self) -> None:
         load_agent_playbooks.cache_clear()

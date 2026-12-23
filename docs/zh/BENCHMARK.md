@@ -250,7 +250,7 @@ PYTHONPATH=src python3 scripts/eval_phase0.py \
 
 > 含证据表与复现命令的完整报告：[`docs/SEARXNG_LAB_REPORT.md`](SEARXNG_LAB_REPORT.md)  
 > 靶标：SearXNG（真实上游项目），提交 `41017942909eb759cf3f0ed820d7b8001582ef0a`  
-> 工作空间：[`examples/searxng-lab/`](../../examples/searxng-lab)
+> 工作空间：`examples/searxng-lab/`（已归档移除）
 
 ## L1. 目的
 

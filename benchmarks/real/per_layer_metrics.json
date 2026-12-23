@@ -2,8 +2,8 @@
   "schema_version": "wallfacer.per_layer_metrics.v1",
   "fixture_count": 2,
   "products": [
-    "gogs",
-    "searxng"
+    "juice-shop",
+    "ruoyi-vue"
   ],
   "all_expected_matched": true,
   "empirical": false,
@@ -11,52 +11,52 @@
   "empirical_tier_rank": null,
   "entries": [
     {
-      "fixture_id": "gogs-v0.14.4-offline",
-      "product": "gogs",
+      "fixture_id": "java-lab-offline",
+      "product": "ruoyi-vue",
       "is_non_code": false,
-      "chain_count": 664,
-      "noise_reduction": 0.6988,
+      "chain_count": 647,
+      "noise_reduction": 0.9861,
       "by_layer": {
         "cloud": {
           "layer": "cloud",
-          "expected": 2,
-          "found": 464,
-          "tp": 2,
+          "expected": 1,
+          "found": 636,
+          "tp": 1,
           "recall": 1.0,
-          "precision": 0.0043
+          "precision": 0.0016
         },
         "code": {
           "layer": "code",
           "expected": 1,
-          "found": 200,
+          "found": 11,
           "tp": 1,
           "recall": 1.0,
-          "precision": 0.005
+          "precision": 0.0909
         }
       }
     },
     {
-      "fixture_id": "searxng-offline",
-      "product": "searxng",
+      "fixture_id": "juice-shop-offline",
+      "product": "juice-shop",
       "is_non_code": false,
-      "chain_count": 278,
-      "noise_reduction": 0.5,
+      "chain_count": 110,
+      "noise_reduction": 0.8636,
       "by_layer": {
         "cloud": {
           "layer": "cloud",
           "expected": 1,
-          "found": 139,
+          "found": 55,
           "tp": 1,
           "recall": 1.0,
-          "precision": 0.0072
+          "precision": 0.0182
         },
         "code": {
           "layer": "code",
           "expected": 1,
-          "found": 139,
+          "found": 55,
           "tp": 1,
           "recall": 1.0,
-          "precision": 0.0072
+          "precision": 0.0182
         }
       }
     }
