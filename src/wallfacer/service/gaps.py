@@ -424,6 +424,49 @@ def analyze_workspace_gaps(
             )
         )
 
+    from wallfacer.service.review_queue import build_review_queue
+
+    ws_root_path = Path(workspace.root_dir)
+    review_roots = [ws_root_path]
+    for src in getattr(workspace, "sources", ()):
+        loc = getattr(src, "location", "") or ""
+        if not loc or "://" in loc:
+            continue
+        candidate = (ws_root_path / loc).resolve()
+        if candidate.is_dir() and candidate not in review_roots:
+            review_roots.append(candidate)
+    unconsumed_list = list(signal_summary.get("items", ())) if isinstance(signal_summary, dict) else []
+    stale_layers = list(freshness_report.get("skewed_layers", ())) if isinstance(freshness_report, dict) else []
+    review_queue = build_review_queue(
+        ws_root_path,
+        store=store,
+        roots=review_roots,
+        project_id=workspace.project_id,
+        unconsumed_signals=unconsumed_list,
+        stale_layers=stale_layers,
+        revalidate_anchors=False,
+    )
+    if not review_queue["review_complete"]:
+        gaps.append(
+            GapItem(
+                gap_id="gap-review-queue-incomplete",
+                severity="medium",
+                category="review_queue",
+                summary=(
+                    f"{review_queue['high_priority_unreviewed']} high-priority external "
+                    "surface item(s) remain unreviewed (web proxy configs / public entrypoints)."
+                ),
+                target_id="review_queue",
+                recommended_tool="wallfacer_get_review_queue",
+                recommended_command=f"wallfacer gaps --workspace {ws_ref} --json",
+                details={
+                    "high_priority_unreviewed": review_queue["high_priority_unreviewed"],
+                    "total_unreviewed": review_queue["total_unreviewed"],
+                    "counts_by_kind": dict(review_queue["counts_by_kind"]),
+                },
+            )
+        )
+
     by_severity: dict[str, int] = {}
     by_category: dict[str, int] = {}
     for g in gaps:
@@ -443,6 +486,7 @@ def analyze_workspace_gaps(
         "unconsumed_signals": signal_summary,
         "anchoring_policy": policy_report,
         "layer_freshness": freshness_report,
+        "review_queue": review_queue,
         "gaps": [g.to_dict() for g in gaps],
     }
 

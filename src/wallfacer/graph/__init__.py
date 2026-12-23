@@ -5,10 +5,22 @@ from __future__ import annotations
 import threading
 from collections import deque
 from collections.abc import Sequence
-from typing import Protocol
+from typing import Any, Protocol
 
-from wallfacer.graph.attributes import merge_attributes, merge_evidence, resolve_owners
-from wallfacer.models import AttackChain, RelationType, SecurityEdge, SecurityNode
+from wallfacer.graph.attributes import (
+    merge_attributes,
+    merge_evidence,
+    merge_layered_anchors,
+    resolve_owners,
+)
+from wallfacer.models import (
+    AttackChain,
+    GraphProvenance,
+    RelationType,
+    ReviewStatus,
+    SecurityEdge,
+    SecurityNode,
+)
 
 
 class GraphStore(Protocol):
@@ -132,7 +144,11 @@ class SecurityGraph:
             project_nodes = self._nodes_by_project.setdefault(node.project_id, {})
             existing = project_nodes.get(node.node_id)
             if existing is None:
-                resolved_owners = resolve_owners(node.attributes, node.attr_owners)
+                resolved_owners = resolve_owners(
+                    node.attributes,
+                    node.attr_owners,
+                    default_layer=node.provenance.to_attr_layer().value,
+                )
                 stored = SecurityNode(
                     node_id=node.node_id,
                     node_type=node.node_type,
@@ -142,6 +158,9 @@ class SecurityGraph:
                     project_id=node.project_id,
                     attr_owners=resolved_owners,
                     evidence=tuple(node.evidence),
+                    provenance=node.provenance,
+                    review_status=node.review_status,
+                    layered_anchors=merge_layered_anchors((), node.layered_anchors),
                 )
             else:
                 attributes, owners = merge_attributes(
@@ -150,6 +169,25 @@ class SecurityGraph:
                     node.attributes,
                     node.attr_owners,
                 )
+                merged_provenance = (
+                    GraphProvenance.AGENT_ANCHORED
+                    if (
+                        existing.provenance is GraphProvenance.AGENT_ANCHORED
+                        or node.provenance is GraphProvenance.AGENT_ANCHORED
+                    )
+                    else GraphProvenance.COLLECTOR
+                )
+                if node.provenance is GraphProvenance.AGENT_ANCHORED:
+                    merged_review = (
+                        node.review_status
+                        if node.review_status is not ReviewStatus.UNREVIEWED
+                        else existing.review_status
+                    )
+                elif existing.review_status is not ReviewStatus.UNREVIEWED:
+                    # A deterministic collector re-sync must not wipe a prior review.
+                    merged_review = existing.review_status
+                else:
+                    merged_review = node.review_status
                 stored = SecurityNode(
                     node_id=node.node_id,
                     node_type=node.node_type,
@@ -159,6 +197,11 @@ class SecurityGraph:
                     project_id=node.project_id,
                     attr_owners=owners,
                     evidence=merge_evidence(existing.evidence, node.evidence),
+                    provenance=merged_provenance,
+                    review_status=merged_review,
+                    layered_anchors=merge_layered_anchors(
+                        existing.layered_anchors, node.layered_anchors
+                    ),
                 )
             project_nodes[node.node_id] = stored
             existing_flat = self.nodes.get(node.node_id)
@@ -169,17 +212,124 @@ class SecurityGraph:
             ):
                 self.nodes[node.node_id] = stored
 
+    def set_node_review_status(
+        self,
+        node_id: str,
+        review_status: ReviewStatus,
+        *,
+        project_id: str = "default",
+        extra_attributes: dict[str, Any] | None = None,
+    ) -> SecurityNode | None:
+        """Explicitly update a node's ``review_status`` (used by refutation & stale invalidation)."""
+        with self._lock:
+            project_nodes = self._nodes_by_project.get(project_id)
+            if not project_nodes or node_id not in project_nodes:
+                return None
+            existing = project_nodes[node_id]
+            attributes = dict(existing.attributes)
+            if extra_attributes:
+                attributes.update(extra_attributes)
+            updated = SecurityNode(
+                node_id=existing.node_id,
+                node_type=existing.node_type,
+                layer=existing.layer,
+                name=existing.name,
+                attributes=attributes,
+                project_id=existing.project_id,
+                attr_owners=dict(existing.attr_owners),
+                evidence=existing.evidence,
+                provenance=existing.provenance,
+                review_status=review_status,
+                layered_anchors=existing.layered_anchors,
+            )
+            project_nodes[node_id] = updated
+            if project_id == "default" or node_id in self.nodes:
+                if node_id in self.nodes and self.nodes[node_id].project_id == project_id:
+                    self.nodes[node_id] = updated
+            return updated
+
     def upsert_edge(self, edge: SecurityEdge) -> None:
         """Insert or update a directed security edge scoped by ``edge.project_id`` in O(1)."""
         with self._lock:
             key = self._edge_key(edge)
             project_edges = self._edge_map_by_project.setdefault(edge.project_id, {})
+            existing = project_edges.get(key)
+            if existing is not None:
+                merged_provenance = (
+                    GraphProvenance.AGENT_ANCHORED
+                    if (
+                        existing.provenance is GraphProvenance.AGENT_ANCHORED
+                        or edge.provenance is GraphProvenance.AGENT_ANCHORED
+                    )
+                    else GraphProvenance.COLLECTOR
+                )
+                if edge.provenance is GraphProvenance.AGENT_ANCHORED:
+                    merged_review = (
+                        edge.review_status
+                        if edge.review_status is not ReviewStatus.UNREVIEWED
+                        else existing.review_status
+                    )
+                elif existing.review_status is not ReviewStatus.UNREVIEWED:
+                    merged_review = existing.review_status
+                else:
+                    merged_review = edge.review_status
+                edge = SecurityEdge(
+                    source_id=edge.source_id,
+                    target_id=edge.target_id,
+                    relation=edge.relation,
+                    evidence=merge_evidence(existing.evidence, edge.evidence),
+                    origin=edge.origin,
+                    confidence=edge.confidence,
+                    project_id=edge.project_id,
+                    requires_all=edge.requires_all or existing.requires_all,
+                    provenance=merged_provenance,
+                    review_status=merged_review,
+                    layered_anchors=merge_layered_anchors(
+                        existing.layered_anchors, edge.layered_anchors
+                    ),
+                )
             project_edges[key] = edge
             out_adj = self._outgoing_by_project.setdefault(edge.project_id, {})
             out_adj.setdefault(edge.source_id, {})[key] = edge
             in_adj = self._incoming_by_project.setdefault(edge.project_id, {})
             in_adj.setdefault(edge.target_id, {})[key] = edge
             self._flat_edges_cache = None
+
+    def set_edge_review_status(
+        self,
+        source_id: str,
+        target_id: str,
+        relation: RelationType | str,
+        review_status: ReviewStatus,
+        *,
+        project_id: str = "default",
+    ) -> SecurityEdge | None:
+        """Explicitly update an edge's ``review_status`` (used by refutation & stale invalidation)."""
+        with self._lock:
+            rel_value = relation.value if hasattr(relation, "value") else str(relation)
+            key = (source_id, target_id, rel_value)
+            project_edges = self._edge_map_by_project.get(project_id)
+            if not project_edges or key not in project_edges:
+                return None
+            existing = project_edges[key]
+            updated = SecurityEdge(
+                source_id=existing.source_id,
+                target_id=existing.target_id,
+                relation=existing.relation,
+                evidence=existing.evidence,
+                origin=existing.origin,
+                confidence=existing.confidence,
+                project_id=existing.project_id,
+                requires_all=existing.requires_all,
+                provenance=existing.provenance,
+                review_status=review_status,
+                layered_anchors=existing.layered_anchors,
+            )
+            project_edges[key] = updated
+            self._outgoing_by_project.setdefault(project_id, {}).setdefault(source_id, {})[key] = updated
+            self._incoming_by_project.setdefault(project_id, {}).setdefault(target_id, {})[key] = updated
+            self._flat_edges_cache = None
+            return updated
 
     def get_node(self, node_id: str, project_id: str = "default") -> SecurityNode | None:
         """Retrieve a node by ID within ``project_id``, or None if absent."""
@@ -368,24 +518,36 @@ from wallfacer.graph.neo4j_store import (  # noqa: E402
     Neo4jGraphStore,
     resolve_neo4j_config,
 )
+from wallfacer.graph.snapshot import (  # noqa: E402
+    DEFAULT_SNAPSHOT_RELPATH,
+    GRAPH_SNAPSHOT_SCHEMA_VERSION,
+    default_graph_snapshot_path,
+    load_graph_snapshot,
+    save_graph_snapshot,
+)
 
 __all__ = [
     "AlignmentRule",
     "ConfigReconAgent",
     "ConfigReconReport",
     "DEFAULT_ALIGNMENT_RULES",
+    "DEFAULT_SNAPSHOT_RELPATH",
     "DeterministicEntityAligner",
     "EntityAligner",
     "ExplorationEdge",
     "ExplorationGraph",
     "ExplorationNode",
+    "GRAPH_SNAPSHOT_SCHEMA_VERSION",
     "GraphStore",
     "LLMEntityAligner",
     "Neo4jConfig",
     "Neo4jGraphStore",
     "SecurityGraph",
     "apply_manual_override",
+    "default_graph_snapshot_path",
     "find_unaligned_nodes",
+    "load_graph_snapshot",
     "resolve_neo4j_config",
     "resolve_workspace_config_roots",
+    "save_graph_snapshot",
 ]

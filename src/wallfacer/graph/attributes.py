@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from wallfacer.models import AttrLayer, Evidence, SecurityNode
+from wallfacer.models import AttrLayer, Evidence, ReviewStatus, SecurityNode
 
 DEFAULT_LAYER = AttrLayer.DETERMINISTIC.value
 """Layer assumed for attributes whose owner is not declared by the writer."""
@@ -88,12 +88,39 @@ def merge_evidence(
     return tuple(merged)
 
 
+def merge_layered_anchors(
+    existing: Iterable[Mapping[str, Any]],
+    incoming: Iterable[Mapping[str, Any]],
+) -> tuple[dict[str, Any], ...]:
+    """Union two serialized ``LayeredAnchor`` sequences, de-duplicated by key."""
+    merged: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    for item in (*tuple(existing), *tuple(incoming)):
+        if not isinstance(item, Mapping):
+            continue
+        copy = dict(item)
+        key = (
+            str(copy.get("layer", "")),
+            str(copy.get("kind", "")),
+            str(copy.get("ref", "")),
+            str(copy.get("fingerprint", "")),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(copy)
+    return tuple(merged)
+
+
 def is_suppressed(node: SecurityNode) -> bool:
     """Return True when a node was explicitly dismissed by a review layer.
 
     ``suppressed`` is the explicit signal written by the review tooling;
-    ``false_positive`` is kept as a compatibility alias for older graphs.
+    ``false_positive`` is kept as a compatibility alias for older graphs;
+    ``review_status == REFUTED`` is the N5-1 anchored refutation state.
     """
+    if node.review_status is ReviewStatus.REFUTED:
+        return True
     attributes = node.attributes
     return bool(attributes.get("suppressed") or attributes.get("false_positive"))
 
@@ -115,5 +142,6 @@ __all__ = [
     "is_suppressed",
     "merge_attributes",
     "merge_evidence",
+    "merge_layered_anchors",
     "resolve_owners",
 ]
