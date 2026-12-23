@@ -1,0 +1,96 @@
+# Dolibarr 24.0.4 Benchmark & Regression Report
+
+> Milestone baseline: **N5 Agent-First Live 3-Node 2B Exercise** · Target: unmodified **Dolibarr 24.0.4** (PHP 8.5.4-FPM + Nginx + MariaDB 11.8.6)
+> Sanitized workspace fixture: [`examples/dolibarr-benchmark/`](../examples/dolibarr-benchmark/) · Regression dataset: [`results/regression-summary.json`](../examples/dolibarr-benchmark/results/regression-summary.json)
+
+This report archives the sanitized, zero-secret results of running Cyber Wallfacer end-to-end against an unmodified real-world B2B ERP/CRM application (**Dolibarr 24.0.4**). It serves as the new milestone benchmark for regression testing across five capabilities:
+
+1. **Multi-layer graph fusion & SARIF noise reduction**
+2. **Non-destructive live CVE precondition verification**
+3. **Autonomous multi-step `CodeAuditAgent` execution (SSE streaming, 400K/70% compaction)**
+4. **Offline host-posture static analysis (P1/P2 context)**
+5. **Multi-role authenticated RBAC/IDOR matrix checking**
+
+> All hostnames, public/private IP addresses, credentials, session tokens, and API keys have been stripped or replaced with generic placeholders (`node-edge-proxy`, `node-workload`, `${DOLIBARR_*_USER}`).
+
+---
+
+## 1. Environment Topology (Sanitized)
+
+| Node ID | Role | Stack | Listener |
+| --- | --- | --- | --- |
+| `node-edge-proxy` | Pluggable edge proxy (`caddy` active; `apache`/`nginx` profiles) | Ubuntu 24.04.4 LTS | `127.0.0.1:18080` |
+| `node-workload` | Application & backend proxy | Ubuntu 26.04.1 LTS · Dolibarr 24.0.4 · PHP 8.5.4-FPM · Nginx | `127.0.0.1:18081` |
+| `cj-dolibarr-mariadb` | Crown-jewel database | MariaDB 11.8.6 (`customers`, `invoices`, `contracts`, `accounting`, `users`) | `127.0.0.1:3306` |
+
+Static scan inputs collected during the run (not committed as raw blobs):
+- **Semgrep 1.188.0** (`p/php` + `p/owasp-top-ten`): 3,554 files (2,469 PHP), 95 rules, 102 blocking findings (`3m06s`).
+- **Trivy 0.77.0** (`trivy fs`): 2 Composer lockfiles (0 lockfile CVEs), plus the Trivy v2 CVE snapshot of 4 real Dolibarr 24.0.4 CVEs included in [`dolibarr-cves-trivy.json`](../examples/dolibarr-benchmark/sources/host/dolibarr-cves-trivy.json).
+
+---
+
+## 2. Pipeline Progression & Regression Baseline
+
+| Stage / Run | Nodes | Edges | Chains by Status | Key Outcome |
+| --- | ---: | ---: | --- | --- |
+| `baseline-cve-live` (no SARIF) | 25 | 13 | `needs_sandbox_check: 3`, `mitigated: 5` | All 4 CVEs + install lock live-verified (`sandbox=live`) |
+| `sarif-unclustered` (raw PHP SARIF) | 229 | 115 | `needs_sandbox_check: 202`, `mitigated: 5` | High noise before `(uri, rule_id)` clustering |
+| `sarif-clustered` (clustered SARIF) | 117 | 59 | `needs_sandbox_check: 95`, `mitigated: 5` | **53.0% noise reduction** (`202 -> 95` unverified chains) |
+| `code-audit-pre-sse` (30s non-stream) | 117 | 59 | — | Failed at step 31 (`term=error`, read timeout) |
+| `code-audit-sse-completed` (SSE + 180s) | 121 | 63 | — | **`completed` in 79 steps / 133 tool calls / `Batch Errors: 0`** |
+
+Final `code-audit-sse-completed` telemetry:
+- Prompt tokens: `7,791,457` · Completion tokens: `254,926` · Total tokens: `8,046,383`
+- Wall-clock duration: `2,004,327 ms` (`33m24s`)
+- Graph write calls: `1` × `review_ast_finding`, `5` × `record_code_finding`
+- Termination reason: `completed`
+
+---
+
+## 3. Live-Verified CVEs & Exposure Findings
+
+### 3.1 Real Dolibarr 24.0.4 CVEs (Non-Destructive Probes)
+
+Probe contract: [`probes/dolibarr.probes.json`](../examples/dolibarr-benchmark/probes/dolibarr.probes.json) (each probe pairs with a benign `/index.php` control).
+
+| CVE | Severity | Verdict | Verification Level | Observed Guard / Note |
+| --- | --- | --- | --- | --- |
+| `CVE-2026-142691` | CRITICAL | `mitigated` | `sandbox_confirmed` | WebDAV module disabled (`HTTP 200` body marker: `disabled`) |
+| `CVE-2026-156009` | HIGH | `mitigated` | `sandbox_confirmed` | WebDAV module disabled (`HTTP 200` body marker: `disabled`) |
+| `CVE-2026-156008` | HIGH | `mitigated` | `sandbox_confirmed` | Website module disabled / login gate enforced |
+| `CVE-2026-156326` | HIGH | `mitigated` | `sandbox_confirmed` | Shadowed by missing `fastcgi_split_path_info` in backend Nginx (**upgrade to 24.0.5 before fixing Nginx**) |
+
+### 3.2 Confirmed Exposure & Verified Guards
+
+- **Confirmed unauthenticated exposure**: `/admin/tools/ui/components/test_buttons.php` (`NOLOGIN=1`, `NOCSRFCHECK=1`, misses `empty($dolibarr_main_test)` guard) returns `HTTP 200` (`8,724B`) unauthenticated via the edge proxy.
+- **Verified guard**: `/install/index.php` is blocked by `/var/lib/dolibarr/documents/install.lock` despite returning `HTTP 200`.
+
+### 3.3 Autonomous `CodeAuditAgent` Findings (Missed by Semgrep)
+
+| ID | Type | Confidence | Location | Summary |
+| --- | --- | ---: | --- | --- |
+| `sink:964ab83bb92ccc13:idor` | `IDOR` | `0.82` | `dolibarr/htdocs/takepos/invoice.php:1068-1080` | `CommonObject::update_note()` writes `note_public` on request-supplied `invoiceid` loaded by `Facture::fetch($rowid)` without an entity filter (`facture.class.php:2339-2342`). |
+| `sink:c29c84995c3f8ec1:idor` | `IDOR` | `0.85` | `dolibarr/htdocs/takepos/invoice.php:1176-1201` | `Facture::updateline()` only checks `isLineOfObject($rowid)` on the attacker-chosen invoice, allowing cross-entity draft invoice line tampering (requires `takepos->editlines`). |
+| `sink:1c4b780955922973:sqli` | `SQLi` | `0.93` | `dolibarr/htdocs/takepos/invoice.php:1101` | **Suppressed as `false_positive`**: `$placeid` is explicitly cast to `(int)` before SQL concatenation. |
+
+---
+
+## 4. Offline Host Posture (Static Analysis, `configured`)
+
+Captured in [`sources/host/host-posture.json`](../examples/dolibarr-benchmark/sources/host/host-posture.json) and graded strictly as `epistemic_grade=configured` / `verification_level=static_analysis`:
+
+- `php8.5-fpm` systemd hardening disabled: `no_new_privileges=false`, `private_tmp=false`, `protect_system=no`, `protect_home=false`.
+- PHP hardening gaps: `disable_functions` empty, `open_basedir` empty.
+- Config file `/opt/dolibarr/htdocs/conf/conf.php` is both readable and writable by `www-data`.
+- `sudo_granted=false`, `suid_custom=[]`, `edr_mode=none` (defense-in-depth detection gap noted).
+
+---
+
+## 5. Platform Gaps Discovered & Fixed
+
+Every platform defect exposed by this benchmark was fixed and merged in PR #119:
+- **SSE streaming + 180s timeout** in `agentcore/llm.py` (resolved step-31 read timeout; enabled 79-step completion with `Batch Errors: 0`).
+- **400K single-turn context / 70% compaction** in `agentcore/harness.py` and adaptive single-session `CodeAuditAgent` (`batch_size=None`).
+- **SARIF `(uri, rule_id)` clustering** & `route_hint` extraction in `collectors/code.py` (`53.0%` chain noise reduction).
+- **First-party CVE reachability & entry-point derivation** in `deduction/cve_verifier.py` and `sandbox/probe_profile.py`.
+- **Offline host-posture analyzer** (`collectors/host_posture.py`), **multi-role CSRF-aware auth matrix runner** (`sandbox/auth_matrix.py`), and **`recon` (`Config Recon`) pipeline stage** in `workspace/runs.py`.

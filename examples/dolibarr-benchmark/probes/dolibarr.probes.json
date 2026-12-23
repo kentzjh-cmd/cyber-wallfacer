@@ -1,0 +1,104 @@
+{
+  "profile_id": "dolibarr-24-live",
+  "waf": {
+    "base_url": "http://127.0.0.1:18080"
+  },
+  "direct": {
+    "base_url": "http://127.0.0.1:18081"
+  },
+  "timeout": 10.0,
+  "allow_synthesis": false,
+  "default_blocked_status": [401, 403, 406, 429],
+  "default_block_markers": [
+    "Access refused",
+    "Not allowed",
+    "install.lock",
+    "is disabled"
+  ],
+  "probes": [
+    {
+      "probe_id": "probe-test-buttons-nologin",
+      "vuln_type": "AUTH_BYPASS",
+      "entry_point": "/admin/tools/ui/components/test_buttons.php",
+      "method": "GET",
+      "description": "Unauthenticated GET against NOLOGIN=1 test_buttons.php page (gated only by $dolibarr_main_prod)",
+      "sink": {
+        "type": "body_regex",
+        "pattern": "Documentation and examples for theme|test_buttons"
+      },
+      "control": {
+        "method": "GET",
+        "entry_point": "/index.php",
+        "expected_status": [200]
+      }
+    },
+    {
+      "probe_id": "probe-install-lock-guard",
+      "vuln_type": "AUTH_BYPASS",
+      "entry_point": "/install/index.php",
+      "method": "GET",
+      "description": "Check whether /install/index.php is blocked by /var/lib/dolibarr/documents/install.lock despite HTTP 200",
+      "block_markers": ["install.lock", "disabled"],
+      "sink": {
+        "type": "body_regex",
+        "pattern": "Dolibarr install|step1|upgrade"
+      },
+      "control": {
+        "method": "GET",
+        "entry_point": "/index.php",
+        "expected_status": [200]
+      }
+    },
+    {
+      "probe_id": "probe-dav-cve-2026-142691",
+      "vuln_type": "PATH_TRAVERSAL",
+      "entry_point": "/dav/fileserver.php",
+      "method": "GET",
+      "description": "Non-destructive precondition check for CVE-2026-142691 / CVE-2026-156009 (WebDAV module enabled?)",
+      "block_markers": ["disabled", "not allowed"],
+      "sink": {
+        "type": "body_regex",
+        "pattern": "Sabre\\\\DAV|WebDAV"
+      },
+      "control": {
+        "method": "GET",
+        "entry_point": "/index.php",
+        "expected_status": [200]
+      }
+    },
+    {
+      "probe_id": "probe-website-cve-2026-156008",
+      "vuln_type": "CODE_EXEC",
+      "entry_point": "/website/index.php",
+      "method": "GET",
+      "description": "Non-destructive precondition check for CVE-2026-156008 (Website module reachable without login?)",
+      "block_markers": ["Login @ 24.0.4", "disabled"],
+      "sink": {
+        "type": "body_regex",
+        "pattern": "updatesource|updatecontent"
+      },
+      "control": {
+        "method": "GET",
+        "entry_point": "/index.php",
+        "expected_status": [200]
+      }
+    },
+    {
+      "probe_id": "probe-api-cve-2026-156326",
+      "vuln_type": "AUTH_BYPASS",
+      "entry_point": "/api/index.php/status",
+      "method": "GET",
+      "description": "Non-destructive reachability check for Dolibarr REST API /api/index.php/status (shadowed by missing fastcgi_split_path_info)",
+      "block_markers": ["Login @ 24.0.4"],
+      "sink": {
+        "type": "body_regex",
+        "pattern": "\"success\"|\"dolibarr_version\""
+      },
+      "control": {
+        "method": "GET",
+        "entry_point": "/index.php",
+        "expected_status": [200]
+      }
+    }
+  ]
+}

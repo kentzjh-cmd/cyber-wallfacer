@@ -41,6 +41,7 @@ ENGLISH_DOCUMENTS = (
     "CHANGELOG.md",
     "docs/ARCHITECTURE.md",
     "docs/BENCHMARK.md",
+    "docs/DOLIBARR_LAB_REPORT.md",
     "docs/E2E_LIVE_LLM_VALIDATION.md",
     "docs/GOGS_LAB_REPORT.md",
     "docs/INPUT_SPEC.md",
@@ -54,10 +55,8 @@ ENGLISH_DOCUMENTS = (
     "docs/TABLETOP_SIMULATION.md",
     "docs/TECHDEBT.md",
     "dev/README.md",
-    "examples/gogs-lab/README.md",
     "examples/java-lab/README.md",
     "examples/juice-shop-lab/README.md",
-    "examples/searxng-lab/README.md",
     "skills/wallfacer/SKILL.md",
 )
 

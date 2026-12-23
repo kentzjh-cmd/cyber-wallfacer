@@ -37,6 +37,7 @@ _ENGLISH_DOCUMENTS = (
     "docs/DELIVERED_MILESTONES.md",
     "docs/E2E_LIVE_LLM_VALIDATION.md",
     "docs/GOGS_LAB_REPORT.md",
+    "docs/DOLIBARR_LAB_REPORT.md",
     "docs/INPUT_SPEC.md",
     "docs/ITERATION_PLAN.md",
     "docs/JAVA_LAB_REPORT.md",
@@ -51,10 +52,8 @@ _ENGLISH_DOCUMENTS = (
     "docs/TENCENT_RANGE_REGRESSION_REPORT.md",
     "docs/TECHDEBT.md",
     "dev/README.md",
-    "examples/gogs-lab/README.md",
     "examples/java-lab/README.md",
     "examples/juice-shop-lab/README.md",
-    "examples/searxng-lab/README.md",
     "skills/wallfacer/SKILL.md",
 )
 

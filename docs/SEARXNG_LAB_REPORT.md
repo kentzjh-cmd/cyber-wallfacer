@@ -3,7 +3,7 @@
 > Report version: `v1.0` (2026-12-08)  
 > Corresponding code baseline: `main` @ `9c2fb6d` (PR [#43](https://github.com/kentzjh-cmd/cyber-wallfacer/pull/43) has been merged)  
 > Target: **SearXNG** (a real upstream open-source project, commit `41017942909eb759cf3f0ed820d7b8001582ef0a`)  
-> Workspace: [examples/searxng-lab/](../examples/searxng-lab/) · Probe contract: [probes/searxng-crs.probes.json](../examples/searxng-lab/probes/searxng-crs.probes.json)
+> Workspace: `examples/searxng-lab/` (archived/removed) · Probe contract: `probes/searxng-crs.probes.json`
 
 ---
 
@@ -210,7 +210,7 @@ upgraded from `static_analysis` to `sandbox_confirmed` (after the live-fire repl
 ### 4.1 Probe contract
 
 The single probe `searxng-image-proxy-ssrf`
-([probes/searxng-crs.probes.json](../examples/searxng-lab/probes/searxng-crs.probes.json)):
+(`probes/searxng-crs.probes.json`, archived):
 
 | Field | Value |
 | --- | --- |

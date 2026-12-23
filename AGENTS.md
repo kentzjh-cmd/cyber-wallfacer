@@ -92,9 +92,8 @@ When designing, implementing, or running agents in this repository:
 ├── examples/
 │   ├── orders-benchmark/           # Built-in 5-layer zero-secret benchmark workspace
 │   ├── juice-shop-lab/             # Live target workspace (KVM Juice Shop + SafeLine CE + Wazuh)
-│   ├── searxng-lab/                # Real upstream SearXNG target workspace (five-layer closure)
+│   ├── dolibarr-benchmark/         # Sanitized Dolibarr 24.0.4 3-node 2B benchmark & regression results
 │   ├── java-lab/                   # Real upstream RuoYi-Vue (Spring Boot) target workspace on a Tencent Cloud range node
-│   ├── gogs-lab/                   # Real upstream Gogs release (unmodified code) + CRS WAF + Wazuh EDR
 │   └── k8s-iam-ci-lab/             # Zero-secret offline K8s RBAC/NetworkPolicy, AWS IAM & CI runner fixture (M14-2)
 ├── templates/                      # Shared verification environment templates (repository library)
 │   ├── juice-shop-node.yaml        # Full-stack KVM target + SafeLine CE + Wazuh + Neo4j
@@ -301,10 +300,9 @@ Translation discipline for the Chinese set:
 | [docs/TECHDEBT.md](docs/TECHDEBT.md) | Measured technical-debt register & repayment rules | [docs/zh/TECHDEBT.md](docs/zh/TECHDEBT.md) |
 | [README.md](README.md) | Project overview, quickstart, & feature tour | [docs/zh/README.md](docs/zh/README.md) |
 | [dev/README.md](dev/README.md) | Local dev lab topology & operations | [docs/zh/dev/README.md](docs/zh/dev/README.md) |
-| [examples/gogs-lab/README.md](examples/gogs-lab/README.md) | Gogs lab workspace guide (unmodified upstream release) | [docs/zh/examples/gogs-lab/README.md](docs/zh/examples/gogs-lab/README.md) |
+| [docs/DOLIBARR_LAB_REPORT.md](docs/DOLIBARR_LAB_REPORT.md) | Dolibarr 24.0.4 sanitized benchmark & regression report | [docs/zh/DOLIBARR_LAB_REPORT.md](docs/zh/DOLIBARR_LAB_REPORT.md) |
 | [examples/java-lab/README.md](examples/java-lab/README.md) | Java lab workspace guide | [docs/zh/examples/java-lab/README.md](docs/zh/examples/java-lab/README.md) |
 | [examples/juice-shop-lab/README.md](examples/juice-shop-lab/README.md) | Juice Shop lab workspace guide | [docs/zh/examples/juice-shop-lab/README.md](docs/zh/examples/juice-shop-lab/README.md) |
-| [examples/searxng-lab/README.md](examples/searxng-lab/README.md) | SearXNG lab workspace guide | [docs/zh/examples/searxng-lab/README.md](docs/zh/examples/searxng-lab/README.md) |
 | [docs/zh/](docs/zh/) | Chinese mirror of the whole documentation set | — |
 
 ## 4. Engineering & Code Quality Standards
