@@ -26,6 +26,17 @@ from dataclasses import dataclass
 
 from wallfacer.models import RelationType
 
+
+def edge_rel_name(rel: RelationType | str) -> str:
+    """Return the comparable name of a relation type.
+
+    The same helper lives in ``deduction.engine_graph``; it is re-stated
+    here so the graph layer can normalise a relation without importing the
+    deduction package (dependency layering, AGENTS.md section 4).
+    """
+    return rel.value if isinstance(rel, RelationType) else str(rel)
+
+
 #: Relation types that represent control/context posture, never an attacker
 #: transition. They must not be traversed in either direction and carry no
 #: Choke-Point weight.
@@ -140,7 +151,7 @@ def non_traversable_relations(relations: Iterable[str | RelationType]) -> set[st
 
 
 def typed_blast_radius_nodes(
-    store: "GraphStore",
+    store: GraphStore,
     anchor_id: str,
     project_id: str,
     *,
@@ -175,7 +186,7 @@ def typed_blast_radius_nodes(
 
 
 def typed_path_node_ids(
-    store: "GraphStore",
+    store: GraphStore,
     path_node_ids: Sequence[str],
     project_id: str,
     *,

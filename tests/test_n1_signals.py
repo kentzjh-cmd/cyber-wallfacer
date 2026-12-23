@@ -19,7 +19,6 @@ import unittest
 from wallfacer.deduction import WallbreakerDeductionEngine
 from wallfacer.deduction.signals import (
     DEFAULT_SIGNAL_CAPS,
-    RiskSignal,
     enumerate_risk_signals,
     rank_signals,
     unconsumed_signal_summary,

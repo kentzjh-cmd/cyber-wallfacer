@@ -82,9 +82,9 @@ def build_pruning_decision(
             if prev is None or collected_at > prev:
                 layer_timestamps[layer_name] = collected_at
     if gate.node_id:
-        node = store.get_node(gate.node_id, project_id=project_id)
-        if node is not None:
-            layers.add(node.layer.value)
+        gate_node = store.get_node(gate.node_id, project_id=project_id)
+        if gate_node is not None:
+            layers.add(gate_node.layer.value)
     return PruningDecision(
         gate_id=gate.gate_id,
         epistemic_state=gate.resolved_epistemic_state,

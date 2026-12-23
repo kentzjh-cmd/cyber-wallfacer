@@ -25,17 +25,17 @@ class ClosurePlanner(Protocol):
         ...
 
 
-from wallfacer.closure.composed import (  # noqa: E402
-    COMPOSED_CLOSURE_SCHEMA_VERSION,
-    composed_closure_target,
-    evaluate_composed_closure,
-)
 from wallfacer.closure.brief import (  # noqa: E402
     REMEDIATION_BRIEF_SCHEMA_VERSION,
     build_remediation_brief,
     render_choke_points_markdown,
     render_pr_closure_markdown,
     select_remediation_option,
+)
+from wallfacer.closure.composed import (  # noqa: E402
+    COMPOSED_CLOSURE_SCHEMA_VERSION,
+    composed_closure_target,
+    evaluate_composed_closure,
 )
 from wallfacer.closure.planner import MinimalCostClosurePlanner, rank_choke_points  # noqa: E402
 from wallfacer.closure.stateful import (  # noqa: E402

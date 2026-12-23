@@ -326,7 +326,7 @@ class WallbreakerDeductionEngine:
         chains: Sequence[AttackChain],
         *,
         max_compositions: int = 64,
-    ) -> list["ChainComposition"]:
+    ) -> list[ChainComposition]:
         """Compose reachable chains through capability handoff (N4-3, PRD §6.4).
 
         Additive: the input chains are never mutated; compositions are returned as

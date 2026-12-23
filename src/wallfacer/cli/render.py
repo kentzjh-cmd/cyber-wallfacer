@@ -7,10 +7,10 @@ from collections.abc import Sequence
 from typing import Any
 
 from wallfacer.cli.sarif import chains_to_sarif
-from wallfacer.service.decision_report import build_decision_report
 from wallfacer.deduction import CodeAuditReport, CollaborationReport
 from wallfacer.graph import ConfigReconReport
 from wallfacer.models import AttackChain, ChokePointRecommendation, stage_attack_metadata
+from wallfacer.service.decision_report import build_decision_report
 from wallfacer.workspace import WorkspaceStatus
 
 

@@ -12,9 +12,9 @@ zero-third-party-party runtime guarantee.
 from __future__ import annotations
 
 from wallfacer.collectors.live.aws_iam import (
+    DEFAULT_IAM_CREDENTIAL_ENV_KEYS,
     AwsIamApiClient,
     AwsIamSnapshotExporter,
-    DEFAULT_IAM_CREDENTIAL_ENV_KEYS,
 )
 from wallfacer.collectors.live.k8s import (
     DEFAULT_K8S_RESOURCES,

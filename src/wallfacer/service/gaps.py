@@ -6,6 +6,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from wallfacer.agentcore.layer_freshness import (
+    collect_layer_snapshots,
+    evaluate_layer_freshness,
+    resolve_freshness_policy,
+)
+from wallfacer.deduction.signals import unconsumed_signal_summary
 from wallfacer.graph import GraphStore
 from wallfacer.models import (
     AttackChain,
@@ -19,15 +25,9 @@ from wallfacer.models import (
     SecurityNode,
     WorkspaceConfig,
 )
-from wallfacer.deduction.signals import unconsumed_signal_summary
 from wallfacer.service.anchoring_policy import (
     evaluate_anchoring_policy,
     resolve_anchoring_policy,
-)
-from wallfacer.agentcore.layer_freshness import (
-    collect_layer_snapshots,
-    evaluate_layer_freshness,
-    resolve_freshness_policy,
 )
 from wallfacer.workspace import LocalWorkspaceManager
 from wallfacer.workspace.schema import validate_workspace_manifest

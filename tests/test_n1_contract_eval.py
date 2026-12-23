@@ -15,8 +15,11 @@ from wallfacer.agentcore import AgentGuardrailError, enforce_epistemic_grading
 from wallfacer.closure import rank_choke_points
 from wallfacer.deduction import WallbreakerDeductionEngine
 from wallfacer.deduction.engine import resolve_anchor_role
-from wallfacer.deduction.engine_gates import build_pruning_decision
-from wallfacer.deduction.signals import enumerate_risk_signals, rank_signals, unconsumed_signal_summary
+from wallfacer.deduction.signals import (
+    enumerate_risk_signals,
+    rank_signals,
+    unconsumed_signal_summary,
+)
 from wallfacer.graph import SecurityGraph
 from wallfacer.graph.transitions import is_forward_traversable, transition_for
 from wallfacer.models import (
@@ -28,9 +31,7 @@ from wallfacer.models import (
     EpistemicState,
     Evidence,
     Exploitability,
-    GateApplicability,
     GateVerdict,
-    ImpactLevel,
     KillChainStage,
     NodeType,
     PruningDecision,

@@ -29,8 +29,8 @@ compositions at all (the legacy behaviour is unchanged).
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from wallfacer.deduction.chain_steps import step_capability_handoff

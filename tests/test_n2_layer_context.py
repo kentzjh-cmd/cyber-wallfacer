@@ -30,7 +30,7 @@ class LayerContextMatrixTests(unittest.TestCase):
             self.assertIn("layers", matrix)
             self.assertIn("unconsumed_signals", matrix)
             self.assertGreaterEqual(len(matrix["layers"]), 1)
-            for layer, info in matrix["layers"].items():
+            for info in matrix["layers"].values():
                 self.assertIn("sources", info)
                 self.assertIn("signal_count", info)
                 self.assertIn("asset_count", info)

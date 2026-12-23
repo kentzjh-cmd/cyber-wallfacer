@@ -22,7 +22,6 @@ from wallfacer.models import (
     ChainStatus,
     ControlLayer,
     Exploitability,
-    GateVerdict,
     NodeType,
     Reachability,
     RelationType,

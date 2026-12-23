@@ -108,7 +108,7 @@ class KillChainStage(str, Enum):
             return 2
         return 3
 
-    def to_attack(self) -> "AttackStageMapping":
+    def to_attack(self) -> AttackStageMapping:
         """Return the ATT&CK tactic mapping for this stage (N4-2)."""
         return ATTACK_STAGE_MAPPING.get(
             self, ATTACK_STAGE_MAPPING[KillChainStage.INITIAL_ACCESS]
@@ -495,7 +495,7 @@ class Exploitability(str, Enum):
     CLOSED = "closed"
 
     @classmethod
-    def from_chain_status(cls, status: "ChainStatus") -> "Exploitability":
+    def from_chain_status(cls, status: ChainStatus) -> Exploitability:
         """Map a legacy `ChainStatus` onto the orthogonal exploitability axis."""
         return _STATUS_TO_EXPLOITABILITY[status]
 
@@ -851,7 +851,7 @@ class CapabilityKind(str, Enum):
     """Attacker capability handed from one chain step to the next (PRD §6.4)."""
 
     CREDENTIAL = "credential"
-    TOKEN = "token"
+    TOKEN = "token"  # noqa: S105 - capability kind name, not a secret
     EXECUTION = "execution"
     IDENTITY = "identity"
     FILE_WRITE = "file_write"
@@ -898,7 +898,7 @@ class ChainStep:
         return payload
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> "ChainStep":
+    def from_dict(cls, data: Mapping[str, Any]) -> ChainStep:
         raw_stage = data.get("stage")
         stage: KillChainStage | None = None
         if raw_stage:
@@ -1238,7 +1238,7 @@ class PruningDecision:
     layer_timestamps: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        payload = {
+        payload: dict[str, Any] = {
             "gate_id": self.gate_id,
             "epistemic_state": self.epistemic_state.value,
             "scope": self.scope,
@@ -1287,7 +1287,7 @@ class AttackChain:
     impact_level: ImpactLevel = ImpactLevel.LOW
     anchor_mode: AnchorMode = AnchorMode.CODE_SINK
     anchor_role: AnchorRole | None = None
-    pruning_decision: "PruningDecision | None" = None
+    pruning_decision: PruningDecision | None = None
     reachability: Reachability = Reachability.UNKNOWN
     exploitability: Exploitability | None = None
     steps: list[ChainStep] = field(default_factory=list)
@@ -1320,7 +1320,7 @@ class AttackChain:
         )
 
     @property
-    def blocking_gate(self) -> "ControlGate | None":
+    def blocking_gate(self) -> ControlGate | None:
         """Return the highest-priority sound blocking gate, if any."""
         for gate in self.ordered_gates():
             if gate.verdict == GateVerdict.BLOCKED and gate.resolved_epistemic_state.allows_prune:

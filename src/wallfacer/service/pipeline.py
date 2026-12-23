@@ -23,9 +23,9 @@ from wallfacer.deduction import (
     CodeAuditReport,
     CollaborationReport,
     WallbreakerDeductionEngine,
-    compose_chains as compose_multi_vulnerability_chains,
     resolve_workspace_code_roots,
 )
+from wallfacer.deduction import compose_chains as compose_multi_vulnerability_chains
 from wallfacer.graph import (
     ConfigReconAgent,
     ConfigReconReport,

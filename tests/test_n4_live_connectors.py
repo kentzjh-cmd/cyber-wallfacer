@@ -25,13 +25,13 @@ from typing import Any
 from unittest import mock
 
 from wallfacer.collectors import default_connector_registry
+from wallfacer.collectors.cloud import CloudCollector
 from wallfacer.collectors.live import (
     AwsIamApiClient,
     AwsIamSnapshotExporter,
     K8sApiClient,
     K8sSnapshotExporter,
 )
-from wallfacer.collectors.cloud import CloudCollector
 from wallfacer.models import ConnectorMode, ControlLayer, DataSourceConfig, NodeType
 
 

@@ -18,7 +18,6 @@ from pathlib import Path
 from wallfacer.cli.app import main as cli_main
 from wallfacer.models import (
     AttackChain,
-    ChainStatus,
     ChokePointRecommendation,
     ControlLayer,
     NodeType,

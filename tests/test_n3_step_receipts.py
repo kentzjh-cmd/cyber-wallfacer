@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,7 +23,7 @@ from wallfacer.models import (
 )
 from wallfacer.sandbox.http_session import SandboxHttpSession
 from wallfacer.sandbox.probe_profile import ProbeResponse
-from wallfacer.workspace import LocalWorkspaceManager, WorkspaceStatus
+from wallfacer.workspace import WorkspaceStatus
 
 
 def _stub_requester(

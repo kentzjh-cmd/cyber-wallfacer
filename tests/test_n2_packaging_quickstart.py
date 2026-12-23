@@ -8,9 +8,10 @@ everything the quickstart and the MCP/agent skill need is actually declared in
 from __future__ import annotations
 
 import re
-import tomllib
 import unittest
 from pathlib import Path
+
+import tomllib
 
 import wallfacer
 import wallfacer.cli

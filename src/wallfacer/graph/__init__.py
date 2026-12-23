@@ -70,6 +70,10 @@ class GraphStore(Protocol):
         """List all attack chains recorded under ``project_id``."""
         ...
 
+    def get_project_stats(self, project_id: str = "default") -> dict[str, int]:
+        """Return the project-scoped graph shape counts (nodes, edges, chains)."""
+        ...
+
 
 class EntityAligner(Protocol):
     """Contract for deterministic and LLM-assisted cross-layer entity resolution."""

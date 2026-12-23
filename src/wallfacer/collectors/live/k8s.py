@@ -72,7 +72,7 @@ class K8sApiClient:
     """
 
     base_url: str
-    token_env: str = "K8S_TOKEN"
+    token_env: str = "K8S_TOKEN"  # noqa: S105 - env var *name*, not a secret
     timeout: int = 30
     verify_tls: bool = True
     ca_bundle: str = ""

@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import RegexRedactor
-from wallfacer.graph import Neo4jGraphStore
+from wallfacer.closure import MinimalCostClosurePlanner
+from wallfacer.graph import Neo4jGraphStore, SecurityGraph
 from wallfacer.models import (
     ConnectorMode,
     ConnectorStatus,
@@ -28,8 +29,6 @@ from wallfacer.models import (
     DataSourceConfig,
     WorkspaceConfig,
 )
-from wallfacer.closure import MinimalCostClosurePlanner
-from wallfacer.graph import SecurityGraph
 from wallfacer.sandbox.auth_session import build_auth_session_provider
 from wallfacer.workspace import (
     LocalWorkspaceManager,

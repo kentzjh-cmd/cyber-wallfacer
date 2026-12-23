@@ -181,10 +181,10 @@ class PruningInvalidationEndToEndTests(unittest.TestCase):
     """Persist a real run and assert its pruning decision invalidates on a new snapshot."""
 
     def test_saved_run_records_pruning_decision_and_invalidates(self) -> None:
+        import contextlib
         import io
         import json
         import tempfile
-        import contextlib
         from pathlib import Path
 
         from wallfacer.cli import main as cli_main

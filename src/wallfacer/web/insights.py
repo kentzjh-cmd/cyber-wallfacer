@@ -19,13 +19,13 @@ from wallfacer.models import (
     EpistemicState,
     Evidence,
     Exploitability,
-    Reachability,
     ExplorationNodeType,
     GateApplicability,
     GateVerdict,
     ImpactLevel,
     KillChainStage,
     PruningDecision,
+    Reachability,
     SecurityNode,
     VerificationLevel,
     WorkspaceConfig,
@@ -214,7 +214,7 @@ def chain_from_persisted_dict(raw: dict[str, Any], project_id: str) -> AttackCha
     )
 
 
-def _pruning_decision_from_dict(raw: Any) -> "PruningDecision | None":
+def _pruning_decision_from_dict(raw: Any) -> PruningDecision | None:
     """Reconstruct a :class:`PruningDecision` from a persisted chains.json entry."""
     if not isinstance(raw, dict):
         return None

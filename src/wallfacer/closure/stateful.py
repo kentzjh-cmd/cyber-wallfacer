@@ -10,8 +10,8 @@ replay result so the closure proof is step-level rather than run-level.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from wallfacer.models import AttackChain, ChainStep

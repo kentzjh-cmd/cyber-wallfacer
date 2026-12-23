@@ -32,7 +32,6 @@ from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
 from wallfacer.models import (
     ADVISORY_ACTION_TYPES,
     AttackChain,
-    ChainStatus,
     ChainStep,
     ControlLayer,
     NodeType,

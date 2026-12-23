@@ -20,7 +20,7 @@ from typing import Any
 
 from wallfacer.deduction.signals import enumerate_risk_signals, rank_signals
 from wallfacer.graph import GraphStore
-from wallfacer.models import AttackChain, ControlLayer, SecurityNode, WorkspaceConfig
+from wallfacer.models import AttackChain, SecurityNode, WorkspaceConfig
 
 LAYER_CONTEXT_SCHEMA_VERSION = "wallfacer.layer_context.v1"
 

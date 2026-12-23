@@ -22,16 +22,16 @@ from pathlib import Path
 
 from wallfacer.cli.app import main as cli_main
 from wallfacer.closure import MinimalCostClosurePlanner
-from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
+from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
     ADVISORY_ACTION_TYPES,
     AttackChain,
     ChainStatus,
+    ControlGate,
     ControlLayer,
     ExploitHypothesis,
     GateVerdict,
     KillChainStage,
-    ControlGate,
     RemediationOption,
 )
 from wallfacer.sandbox import LocalRuleSandbox

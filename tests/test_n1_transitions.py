@@ -28,10 +28,7 @@ from wallfacer.graph.transitions import (
     typed_blast_radius_nodes,
 )
 from wallfacer.models import (
-    AttackChain,
-    ChainStatus,
     ControlLayer,
-    GateVerdict,
     NodeType,
     RelationType,
     SecurityEdge,
