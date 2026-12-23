@@ -11,7 +11,10 @@ import re
 import unittest
 from pathlib import Path
 
-import tomllib
+try:  # Python 3.11+
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback below
+    tomllib = None  # type: ignore[assignment]
 
 import wallfacer
 import wallfacer.cli
@@ -25,8 +28,66 @@ _README = _REPO_ROOT / "README.md"
 _README_ZH = _REPO_ROOT / "docs" / "zh" / "README.md"
 
 
+def _load_toml(text: str) -> dict:
+    """Parse the small TOML subset used by pyproject.toml.
+
+    Python 3.10 has no ``tomllib``, so a pure-stdlib fallback keeps the
+    packaging contract test runnable across the 3.10-3.12 CI matrix.
+    """
+    if tomllib is not None:
+        return tomllib.loads(text)
+    return _parse_toml_subset(text)
+
+
+def _parse_toml_subset(text: str) -> dict:
+    """Minimal TOML reader: [table] headers, scalars and (multi-line) [..] arrays."""
+    root: dict = {}
+    current = root
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index].strip()
+        index += 1
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            header = line.strip("[]").strip()
+            current = root
+            for part in header.split("."):
+                current = current.setdefault(part.strip().strip('"'), {})
+            continue
+        if "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip().strip('"')
+        value = value.strip()
+        if value.startswith("["):
+            block = value
+            while not block.rstrip().endswith("]") and index < len(lines):
+                block += " " + lines[index].strip()
+                index += 1
+            inner = block.strip()[1:-1].strip()
+            current[key] = [
+                item.strip().strip('"').strip("'")
+                for item in inner.split(",")
+                if item.strip()
+            ]
+        elif value.startswith('"') and value.endswith('"'):
+            current[key] = value.strip('"')
+        elif value.startswith("'") and value.endswith("'"):
+            current[key] = value.strip("'")
+        elif value in ("true", "false"):
+            current[key] = value == "true"
+        else:
+            try:
+                current[key] = int(value)
+            except ValueError:
+                current[key] = value
+    return root
+
+
 def _pyproject() -> dict:
-    return tomllib.loads(_PYPROJECT.read_text(encoding="utf-8"))
+    return _load_toml(_PYPROJECT.read_text(encoding="utf-8"))
 
 
 def _package_data() -> dict[str, list[str]]:
