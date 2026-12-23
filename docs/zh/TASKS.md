@@ -1,7 +1,7 @@
 # 执行任务看板（Live Task Board）
 
-> **基线**：@ `e107cf4` / `v0.8.1`（含 Gogs 靶场缺陷修复 D1–D4）。
-> **文档状态**：v0.9——N1–N4 阶段的实时看板。已交付里程碑 M1–M16-A 归档于 [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md)。
+> **基线**：@ `4e011e2` / `v0.11.0`（N1–N4 已交付；v0.12 Agent 优先定位已在 `1d36fda` 对齐）。
+> **文档状态**：v0.12——N5 阶段的实时看板（N1–N4 已交付）。已交付里程碑 M1–M16-A 归档于 [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md)。
 > **配套文档**：[PRD](PRD.md) · [系统架构](ARCHITECTURE.md) · [迭代计划](ITERATION_PLAN.md) · [已交付里程碑](DELIVERED_MILESTONES.md) · [技术债登记](TECHDEBT.md) · [仓库约定](../../AGENTS.md)
 
 ---
@@ -24,6 +24,7 @@
 | **N2** | P1 | MCP 优先的易用性与产品化 — **✅ 完成（`N2-5`、`N2-1`..`N2-4`、`N2-6`）** | `v0.10.0` | §3 N2 看板 | 优先交付 MCP 层信号与走廊工具（`N2-5`）；未修改仓库或纯 IaC/K8s/Trivy 目录上的免 Docker 引导路径 — 全部达成 |
 | **N3** | P1 | 证据与状态连续性 — **✅ 完成（`N3-1`..`N3-6`）** | `v0.10.x` | §4 N3 看板 | PRD §7.2 第 5–6 条；状态化闭合重放；动作实例截断成本与 K8s 建议性动作类型 — 全部达成 |
 | **N4** | P2 | 层间对等与阶段深度 — **✅ 完成（`N4-0`..`N4-4`）** | `v0.11.0` | §5 N4 看板 | PRD §7.2 第 12 条（`L13`）；真实产品按层指标；在线只读云/K8s 层 — 全部达成 |
+| **N5** | P0 | Agent 优先的有机融合、防幻觉与防模型偷懒 — **🔜 就绪（`N5-1`..`N5-5`）** | `v0.12.0` | §6 N5 看板 | 零新增硬编码单品类/单语言解析器；伪造锚点 100% 拦截；未审查外部侵入面全程追踪闭环 |
 
 ---
 
@@ -79,7 +80,19 @@
 
 ---
 
-## 6. 跨任务护栏
+## 6. 当前阶段看板 — N5（Agent 优先融合、防幻觉与防模型偷懒）
+
+| ID | 状态 | 优先级 | 任务 | PRD / ARCH 引用 | 依赖 | 目标文件 | 验收标准 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **N5-1** | 🔜 Next | P0 | 双源持久化图契约（`provenance`、`review_status`、`layered_anchors`）、基于内容哈希的过期失效与存储往返 | PRD §6.12；ARCH §1.1、§7.2 | N1–N4 | `src/wallfacer/models.py`、`src/wallfacer/graph/__init__.py`、`src/wallfacer/graph/neo4j_store.py`、`src/wallfacer/deduction/` | 节点与边携带 `provenance`（`collector` \| `agent_anchored`，与现有 `EdgeOrigin` 及 `AttrLayer`/`attr_owners` 对齐）、`review_status`（`unreviewed` \| `confirmed` \| `refuted`）与 `layered_anchors`；在 stdlib JSON 图快照持久化（或显式引入的零依赖 `sqlite3` 工作区存储）与 Neo4j 间完整往返；引用文件内容哈希变化时 `confirmed`/`refuted` 自动回退为 `unreviewed`；`deduction/` 原生消费融合后的节点/边；旧图仍可加载 |
+| **N5-2** | 📋 Planned | P0 | 防幻觉 MCP 注图与附证据排除闸门（`wallfacer_assert_finding`、`wallfacer_assert_link`、`wallfacer_refute_item`） | PRD §6.12；ARCH §7.2 | N5-1 | `src/wallfacer/cli/mcp/`（或 `src/wallfacer/cli/mcp_server.py`）、`src/wallfacer/agentcore/layered_anchors.py` | 技术栈无关的 MCP 工具在任何节点、跨层边或排除结论落库前机械调用 `verify_layered_anchor()`；缺失证据、越界路径或行号/逐字引用不匹配的写入 100% 拒绝并返回结构化错误 |
+| **N5-3** | 📋 Planned | P0 | 防模型偷懒的持久化 `review_queue`（`wallfacer_get_review_queue`）与轻量配置文件枚举 | PRD §6.12；ARCH §7.2 | N5-1 | `src/wallfacer/service/gaps.py`、`src/wallfacer/workspace/discovery.py`、`src/wallfacer/cli/mcp/` | 按高价值暴露面输出未审查 Web 代理配置文件（仅通过文件名/路径模式枚举，如 `httpd.conf`、`apache2.conf`、`Caddyfile`、`envoy.yaml`，不做指令语义正则解析）、公网入口路由、`unconsumed_signals` 与过期层；只要高优外部侵入面仍处于 `unreviewed`，报告与覆盖率门禁即显式标明审查未闭环 |
+| **N5-4** | 📋 Planned | P1 | 将 `cli/mcp_server.py`（2,490 行）拆分为 `cli/mcp/` 工作流子包并重写框架型 Playbook | PRD §6.12；ARCH §7.2 | N5-1（可与 N5-2/N5-3 并行） | `src/wallfacer/cli/mcp/`、`skills/wallfacer/SKILL.md`、`src/wallfacer/playbooks/` | 工具按 Orient / Inspect / Assert-Refute / Converge 四个工作流族收敛并保持兼容分发；`SKILL.md` 与 Playbook 提供技术栈无关的外部侵入面（任意代码与 Web 代理配置）排查框架 |
+| **N5-5** | 📋 Planned | P0 | 在未内置解析器的 Web 代理 + 应用仓库上执行零新解析器端到端验收（含篡改与失效用例） | PRD §6.12、§7.2；ARCH §10 | N5-2、N5-3、N5-4 | `tests/`、`benchmarks/` | 在使用 Apache `httpd.conf` 或 Caddy + 应用代码的真实项目上零新增硬编码解析器跑通闭环；篡改行号/逐字引用锚点 100% 被拒；修改被引用文件后 `refuted` 自动回退为 `unreviewed`；待审查队列闭环并与云/IAM/基线层融合 |
+
+---
+
+## 7. 跨任务护栏
 
 | 护栏 | 执行方式 |
 | --- | --- |
@@ -94,10 +107,11 @@
 
 ---
 
-## 7. 冻结与放弃清单
+## 8. 冻结与放弃清单
 
 | 项目 | 范围 | 状态 | 理由 |
 | --- | --- | --- | --- |
+| 单品类/单语言硬编码正则解析器 | 在 `collectors/` 中新增 `httpd.py`、`caddy.py`、`code_php.py`、`code_rust.py` 等硬编码解析器 | ❄️ Frozen | 由模型决定发现能力上限；现有解析器仅作零 token 预热层，新栈统一走 Agent 检视 + 锚定 MCP 注图 |
 | 重型靶场扩展 | 新增 KVM/容器模板、扩展 `lab/builder.py` / `target.py` | ❄️ Frozen | 基础设施编排不得挤占核心推演 |
 | 图数据库扩展 | 为单项目分析扩展重量级 Neo4j Cypher 查询（接口与 CI 基线不变） | ❄️ Frozen | stdlib `SecurityGraph` 已覆盖单项目遍历 |
 | 非核心平台基础设施 | 跨 run 记忆存储、Web SSE/OpenAPI/UI 美化、worker 并发重写、独立 ADR、新增运行时依赖 | ❌ Dropped | 保持零依赖确定性内核与最短产品路径 |
@@ -105,7 +119,7 @@
 
 ---
 
-## 8. 决策记录
+## 9. 决策记录
 
 | 日期 | 决策 | 理由 |
 | --- | --- | --- |
@@ -121,9 +135,10 @@
 | v0.9 评审修正 | 认识论状态在 N1-2 实现证据分级；按层采集时间戳、跨层时间漂移缺口与按层失效（`L13`）后移至 `N4-0` 作为在线连接器（`N4-1`）前置 | 让 N1 聚焦核心语义纠偏，同时确保在线层与离线层混跑前补齐按层新鲜度 |
 | v0.9 需求对齐 | `N1-1` 拆分为 `N1-1a`（锚点角色 + 走廊-攻击链合流）与 `N1-1b`（全层限量 + 默认切换）；不含缺陷原语的纯拓扑路径保持为**潜在暴露走廊**而非 `EXPLOITABLE` 链；跨层截断明确定位为建议性（`N3-6` 不做重型非 HTTP 模拟器）；`N2-5` MCP 工具提至 N2 第一顺位 | 系统不能判断 IAM 配置是否符合业务诉求，截断建议不拍胸脯保证生产效果，且以跨层整合发现为核心、MCP 易用性优先、不锁死单一用户定位 |
 | N4 交付 | N4-2 保持增量式：原有八个 `KillChainStage` 取值不变、P1→P2→P3 顺序不变，只新增 ATT&CK 对齐阶段与 `precondition` 元数据；N4-3 组合对已阻断或 `no_route` 的前缀降级（永不交接能力）且不修改输入；N4-4 只为真实上游产品发布按层指标，并让可选经验层级始终排在 `compose`/`lab` 之下（`EMPIRICAL_TIER_ORDER`） | 新契约不得破坏旧阶段加载，也不得夸大组合或经验结论强度；隐藏层级或夸大组合会让守卫变成负担 |
+| v0.12 Agent 优先对齐 | 冻结新增单品类/单语言硬编码正则解析器；采用与 `EdgeOrigin`/`AttrLayer` 对齐的双源持久化融合（`N5-1`）、防幻觉 `verify_layered_anchor()` 闸门（`N5-2`）、带纯路径代理发现的防偷懒 `review_queue`（`N5-3`）及哈希过期回退；将 `cli/mcp_server.py` 拆为 `cli/mcp/` 并与 N5-2/N5-3 协同推进 | 由模型决定发现能力上限，框架负责持久化融合、防幻觉与防偷懒；并移除 N5-1 中不存在的 SQLite GraphStore 表述 |
 
 ---
 
-## 9. 已交付基线
+## 10. 已交付基线
 
 M1–M16-A、Sprint 1–4 规划期、Gogs D1–D4 修复记录与已完成任务归档保留在 [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md)。当前产品契约见 [PRD.md](PRD.md) §6 与 [ARCHITECTURE.md](ARCHITECTURE.md) §4–§6。

@@ -1,7 +1,7 @@
 # Execution Task Board (Live Task Board)
 
-> **Baseline**: @ `e107cf4` / `v0.8.1` (after Gogs lab defect fixes D1–D4).
-> **Document status**: v0.9 — live board for stages N1–N4. Delivered milestones M1–M16-A are archived in [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md).
+> **Baseline**: @ `4e011e2` / `v0.11.0` (N1–N4 delivered; v0.12 Agent-first positioning aligned in `1d36fda`).
+> **Document status**: v0.12 — live board for stage N5 (N1–N4 delivered). Delivered milestones M1–M16-A are archived in [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md).
 > **Companion documents**: [PRD](PRD.md) · [Architecture](ARCHITECTURE.md) · [Iteration plan](ITERATION_PLAN.md) · [Delivered milestones](DELIVERED_MILESTONES.md) · [Technical-debt register](TECHDEBT.md) · [Repository conventions](../AGENTS.md)
 
 ---
@@ -24,6 +24,7 @@
 | **N2** | P1 | MCP-first usability and productization — **✅ complete (`N2-5`, `N2-1`..`N2-4`, `N2-6`)** | `v0.10.0` | §3 N2 board | MCP layer-signal & corridor tools first (`N2-5`); no-Docker guided path on an unmodified repo or non-code IaC/K8s/Trivy directory — all met |
 | **N3** | P1 | Evidence and state continuity — **✅ complete (`N3-1`..`N3-6`)** | `v0.10.x` | §4 N3 board | PRD §7.2 items 5–6; stateful closure replay; action-instance cut cost and K8s advisory action types — all met |
 | **N4** | P2 | Layer parity and stage depth — **✅ complete (`N4-0`..`N4-4`)** | `v0.11.0` | §5 N4 board | PRD §7.2 item 12 (`L13`); per-layer metrics on real products; online read-only cloud/K8s layer — all met |
+| **N5** | P0 | Agent-first organic fusion, anti-hallucination & anti-laziness — **🔜 ready (`N5-1`..`N5-5`)** | `v0.12.0` | §6 N5 board | Zero new hardcoded per-server/per-language collectors; fabricated anchors 100% rejected; unreviewed external breach points tracked to closure |
 
 ---
 
@@ -79,7 +80,19 @@
 
 ---
 
-## 6. Cross-Task Guardrails
+## 6. Current Stage Board — N5 (Agent-First Fusion, Anti-Hallucination & Anti-Laziness)
+
+| ID | Status | Priority | Task | PRD / ARCH ref | Depends on | Target files | Acceptance |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **N5-1** | 🔜 Next | P0 | Dual-source persistent graph contract (`provenance`, `review_status`, `layered_anchors`) with stale-hash invalidation and storage round-trip | PRD §6.12; ARCH §1.1, §7.2 | N1–N4 | `src/wallfacer/models.py`, `src/wallfacer/graph/__init__.py`, `src/wallfacer/graph/neo4j_store.py`, `src/wallfacer/deduction/` | Nodes/edges carry `provenance` (`collector` \| `agent_anchored`, reconciled with existing `EdgeOrigin` and `AttrLayer`/`attr_owners`), `review_status` (`unreviewed` \| `confirmed` \| `refuted`), and `layered_anchors`; full round-trip across stdlib JSON snapshot persistence (or an explicitly introduced zero-dep `sqlite3` workspace store) and Neo4j; content-hash changes revert `confirmed`/`refuted` back to `unreviewed`; `deduction/` consumes fused nodes/edges natively; legacy graphs remain loadable |
+| **N5-2** | 📋 Planned | P0 | Anti-hallucination MCP assertion & refutation gate (`wallfacer_assert_finding`, `wallfacer_assert_link`, `wallfacer_refute_item`) | PRD §6.12; ARCH §7.2 | N5-1 | `src/wallfacer/cli/mcp/` (or `src/wallfacer/cli/mcp_server.py`), `src/wallfacer/agentcore/layered_anchors.py` | Stack-agnostic MCP tools mechanically call `verify_layered_anchor()` before admitting any node, cross-layer edge, or refutation into the persistent graph; missing, out-of-workspace, or mismatched quote/line references are 100% rejected with structured error details |
+| **N5-3** | 📋 Planned | P0 | Anti-laziness persistent `review_queue` (`wallfacer_get_review_queue`) with lightweight config-file enumeration | PRD §6.12; ARCH §7.2 | N5-1 | `src/wallfacer/service/gaps.py`, `src/wallfacer/workspace/discovery.py`, `src/wallfacer/cli/mcp/` | Exposes prioritized `unreviewed` web proxy configs (matched strictly by filename/path patterns such as `httpd.conf`, `apache2.conf`, `Caddyfile`, `envoy.yaml`—no semantic directive regex parsing), public entrypoints, `unconsumed_signals`, and stale layers; reports and coverage gates explicitly mark incomplete review whenever high-priority external surfaces remain `unreviewed` |
+| **N5-4** | 📋 Planned | P1 | Modularize `cli/mcp_server.py` (2,490 lines) into `cli/mcp/` workflow subpackages and rewrite framework playbooks | PRD §6.12; ARCH §7.2 | N5-1 (parallel with N5-2/N5-3) | `src/wallfacer/cli/mcp/`, `skills/wallfacer/SKILL.md`, `src/wallfacer/playbooks/` | Tools grouped cleanly under Orient / Inspect / Assert-Refute / Converge workflow families with backward-compatible dispatch; `SKILL.md` and playbooks describe stack-agnostic external breach-point inspection for arbitrary code and web proxy configs |
+| **N5-5** | 📋 Planned | P0 | Zero-new-collector E2E validation on an unsupported web proxy + app repo with tamper & staleness tests | PRD §6.12, §7.2; ARCH §10 | N5-2, N5-3, N5-4 | `tests/`, `benchmarks/` | End-to-end audit on a real project using Apache `httpd.conf` or Caddy + app code without adding a dedicated collector parser; tampered line/quote anchors are 100% rejected; modifying a referenced file reverts `refuted` back to `unreviewed`; review queue closes cleanly and fuses with cloud/IAM/baseline layers |
+
+---
+
+## 7. Cross-Task Guardrails
 
 | Guardrail | Enforcement |
 | --- | --- |
@@ -94,10 +107,11 @@
 
 ---
 
-## 7. Frozen and Dropped List
+## 8. Frozen and Dropped List
 
 | Item | Scope | Status | Rationale |
 | --- | --- | --- | --- |
+| Per-server / per-language regex parsers | New hardcoded parsers in `collectors/` (`httpd.py`, `caddy.py`, `code_php.py`, `code_rust.py`) | ❄️ Frozen | The model provides the discovery ceiling; existing collectors stay as zero-token warmups while new stacks use Agent inspection + anchored MCP ingestion |
 | Heavyweight lab expansion | New KVM/container templates, `lab/builder.py` / `target.py` expansion | ❄️ Frozen | Infrastructure orchestration must not displace core reasoning |
 | Graph database expansion | Extending heavyweight Neo4j Cypher queries for single-project analysis (interface and CI baseline unchanged) | ❄️ Frozen | stdlib `SecurityGraph` covers single-project traversal |
 | Non-core platform infrastructure | Cross-run memory store, Web SSE/OpenAPI/UI beautification, worker concurrency rewrite, standalone ADR, new runtime dependencies | ❌ Dropped | Keeps the zero-dependency deterministic core and the shortest product path |
@@ -105,7 +119,7 @@
 
 ---
 
-## 8. Decision Log
+## 9. Decision Log
 
 | Date | Decision | Rationale |
 | --- | --- | --- |
@@ -121,9 +135,10 @@
 | v0.9 review fix | Epistemic state is evidence-graded in N1-2; per-layer collection timestamps, cross-layer time-drift gap, and per-layer invalidation (`L13`) are deferred to `N4-0` ahead of live connectors (`N4-1`) | Keeps N1 focused on core semantic correction while ensuring per-layer freshness lands before live and offline layers are mixed |
 | v0.9 alignment | Split `N1-1` into `N1-1a` (anchor roles + corridor-vs-chain confluence) and `N1-1b` (all-layer caps + default cutover); pure topological paths to high-value targets without a defect primitive stay **potential exposure corridors** rather than `EXPLOITABLE` chains; cross-layer cutting is explicitly advisory (no heavy non-HTTP simulator in `N3-6`); promote `N2-5` MCP tools to first in N2 | The tool cannot judge whether an IAM configuration matches legitimate business intent, cutting recommendations do not promise production guarantees, and MCP usability is prioritized alongside cross-layer risk discovery without rigid persona lock-in |
 | N4 delivery | N4-2 stays additive: the original eight `KillChainStage` values are unchanged and P1→P2→P3 order is preserved while new ATT&CK-aligned stages and `precondition` metadata are added; N4-3 composition degrades a blocked or `no_route` prefix (never hands a capability over) and leaves inputs unmutated; N4-4 publishes per-layer metrics only for real upstream products and keeps optional empirical tiers ranked below `compose`/`lab` (`EMPIRICAL_TIER_ORDER`) | New contracts must not break legacy stage loading or over-claim composition/empirical strength; hiding the tier or inflating a composition would turn a guard into a liability |
+| v0.12 Agent-first alignment | Freeze new per-server/per-language regex parsers; adopt dual-source persistent fusion (`N5-1`) reconciled with `EdgeOrigin`/`AttrLayer`, anti-hallucination `verify_layered_anchor()` gates (`N5-2`), anti-laziness `review_queue` with path-only proxy discovery (`N5-3`), and stale-hash reversion; modularize `cli/mcp_server.py` into `cli/mcp/` in parallel with N5-2/N5-3 | The model defines the discovery ceiling while the framework enforces persistent fusion, anti-hallucination, and anti-laziness; removes the nonexistent SQLite GraphStore reference from N5-1 |
 
 ---
 
-## 9. Delivered Baseline
+## 10. Delivered Baseline
 
 M1–M16-A, the Sprint 1–4 planning era, the Gogs D1–D4 fix records, and the completed task archive are preserved in [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md). Current product contracts live in [PRD.md](PRD.md) §6 and [ARCHITECTURE.md](ARCHITECTURE.md) §4–§6.

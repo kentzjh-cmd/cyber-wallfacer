@@ -1,7 +1,7 @@
-# 下一步迭代规划（N1–N4 路线图 — 多层上下文版）
+# 下一步迭代规划（N1–N5 路线图 — 多层上下文与 Agent 优先版）
 
-> **基线**：@ `e107cf4` / `v0.8.1`（含 Gogs 靶场缺陷修复 D1–D4）。
-> **文档状态**：v0.9——在多层防御上下文 PRD 之后重写。已交付里程碑 M1–M16-A 归档于 [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md)。
+> **基线**：@ `4e011e2` / `v0.11.0`（N1–N4 已交付；v0.12 Agent 优先定位已在 `1d36fda` 对齐）。
+> **文档状态**：v0.12——在已交付 N1–N4 基线上的 N5 实施规划。已交付里程碑 M1–M16-A 归档于 [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md)。
 > **配套文档**：[PRD](PRD.md) · [系统架构](ARCHITECTURE.md) · [实时任务看板](TASKS.md) · [已交付里程碑](DELIVERED_MILESTONES.md) · [技术债登记](TECHDEBT.md) · [沙箱计划](SANDBOX_PLAN.md) · [仓库约定](../../AGENTS.md)
 
 ---
@@ -144,11 +144,11 @@ N4 关闭那些在 N1–N3 中有意搁置的层与因果模型缺口。
 
 N5 将架构全面对齐到核心哲学：**由大模型/Agent 决定发现能力上限，代码框架负责持久化有机融合、防幻觉与防模型偷懒**，彻底终结“今天 `nginx.py`、明天 `httpd.py`/`caddy.py`/`code_php.py`”的硬编码规则扩张泥潭。
 
-- **双源持久化图契约（N5-1）：** 为图节点与边补充 `provenance`（`collector` / `agent_anchored`）、`review_status`（`unreviewed` / `confirmed` / `refuted`）与 `layered_anchors`，确保 SQLite/JSON/Neo4j 全字段往返，并由 `deduction/` 原生消费。
+- **双源持久化图契约（N5-1）：** 为图节点与边补充 `provenance`（`collector` / `agent_anchored`，与现有 `EdgeOrigin` 及 `AttrLayer`/`attr_owners` 对齐而非另起平行来源模型）、`review_status`（`unreviewed` / `confirmed` / `refuted`）与 `layered_anchors`，确保 stdlib JSON 图快照持久化（或 N5-1 显式引入的零依赖 `sqlite3` 工作区存储）与 Neo4j 全字段往返，并结合内容哈希实现过期失效（引用文件变更时 `confirmed`/`refuted` 自动回退为 `unreviewed`），由 `deduction/` 原生消费。
 - **防幻觉 MCP 注图与附证据排除闸门（N5-2）：** 新增技术栈无关的 `wallfacer_assert_finding`、`wallfacer_assert_link` 与 `wallfacer_refute_item`；落库前机械校验 `verify_layered_anchor()`，拒绝无证据或原文不匹配的写入。
-- **防模型偷懒的持久化待审查队列（N5-3）：** 新增 `wallfacer_get_review_queue`，按高价值暴露面输出未审查 Web 代理配置文件、公网入口路由、`unconsumed_signals` 与过期层，并接入覆盖率与报告完成度门禁。
-- **MCP 界面模块化与框架型指引（N5-4）：** 将 `cli/mcp_server.py` 拆分为 `cli/mcp/`（Orient / Inspect / Assert-Refute / Converge 四个工作流族），并重写 `skills/wallfacer/SKILL.md` 与 `playbooks/` 为技术栈无关的外部侵入面排查框架。
-- **零新解析器端到端验收（N5-5）：** 在使用未内置解析器的 Web 代理（如 Apache `httpd.conf` 或 Caddy）+ 应用代码的真实仓库上跑通端到端闭环，验证伪造锚点 100% 拦截、待审查队列闭环与跨层精确率提升。
+- **防模型偷懒的持久化待审查队列（N5-3）：** 新增 `wallfacer_get_review_queue`，按高价值暴露面输出未审查 Web 代理配置文件（仅通过轻量文件名/路径模式枚举，如 `httpd.conf`、`apache2.conf`、`Caddyfile`、`envoy.yaml`，不做指令语义正则解析）、公网入口路由、`unconsumed_signals` 与过期层，并接入覆盖率与报告完成度门禁。
+- **MCP 界面模块化与框架型指引（N5-4）：** 将 `cli/mcp_server.py`（2,490 行）拆分为 `cli/mcp/`（Orient / Inspect / Assert-Refute / Converge 四个工作流族），并与 N5-2/N5-3 协同推进使新工具直接落入对应子包；重写 `skills/wallfacer/SKILL.md` 与 `playbooks/` 为技术栈无关的外部侵入面排查框架。
+- **零新解析器端到端验收（N5-5）：** 在使用未内置解析器的 Web 代理（如 Apache `httpd.conf` 或 Caddy）+ 应用代码的真实仓库上跑通端到端闭环，验证篡改行号/引用锚点 100% 拦截、文件变更后 `refuted` 自动回退为 `unreviewed`、待审查队列闭环与跨层精确率提升。
 
 **退出标准：** 不新增任何单品类/单语言硬编码正则解析器；伪造锚点在落库前 100% 拦截；Agent 锚定发现与云/IAM/基线层无缝融合，产出排序攻击链与建议性 Choke Point。
 
@@ -167,7 +167,7 @@ N5 将架构全面对齐到核心哲学：**由大模型/Agent 决定发现能�
 | N3-2 + N3-3 | N1-4（及 N1-2/N1-3） | N3-5、N3-6、N4-2、N4-3 | 能力模型与 receipt 挂接 |
 | N3-6 | N3-2、N1-4 | 准确的建议性截断杠杆与 K8s 动作类型 | 动作实例成本与 AND/OR 截断建模需要步骤前置条件；非 HTTP 截断保持建议性 |
 | N4-0 → N4-1 | N1-6 之后 | 安全混跑在线与离线层 | 按层新鲜度（`L13`）紧邻在线云/K8s 连接器前置落地 |
-| N5-1 → N5-2 → N5-3 → N5-4 → N5-5 | N1–N4 基线之后 | 技术栈无关的 Agent 发现 + 持久化融合 | 先双源持久化契约（`N5-1`），再防幻觉闸门（`N5-2`）、防偷懒队列（`N5-3`）、MCP/Playbook 拆分（`N5-4`）与零新解析器验收（`N5-5`） |
+| N5-1 → (N5-2, N5-3) ∥ N5-4 → N5-5 | N1–N4 基线（`4e011e2`+）之后 | 技术栈无关的 Agent 发现 + 持久化融合 | 先双源持久化契约（`N5-1`）；`cli/mcp/` 路由（`N5-4`）与防幻觉闸门（`N5-2`）、防偷懒队列（`N5-3`）协同推进，再执行零新解析器验收（`N5-5`） |
 
 ---
 

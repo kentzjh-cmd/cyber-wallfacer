@@ -1,7 +1,7 @@
-# Next Iteration Plan (N1–N4 Roadmap — Multi-Layer Context Edition)
+# Next Iteration Plan (N1–N5 Roadmap — Multi-Layer Context & Agent-First Edition)
 
-> **Baseline**: @ `e107cf4` / `v0.8.1` (after Gogs lab defect fixes D1–D4).
-> **Document status**: v0.9 — rewritten after the multi-layer defense-context PRD. Delivered milestones M1–M16-A are archived in [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md).
+> **Baseline**: @ `4e011e2` / `v0.11.0` (N1–N4 delivered; v0.12 Agent-first positioning aligned in `1d36fda`).
+> **Document status**: v0.12 — live plan for N5 on top of delivered N1–N4. Delivered milestones M1–M16-A are archived in [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md).
 > **Companion documents**: [PRD](PRD.md) · [Architecture](ARCHITECTURE.md) · [Live task board](TASKS.md) · [Delivered milestones](DELIVERED_MILESTONES.md) · [Technical-debt register](TECHDEBT.md) · [Sandbox plan](SANDBOX_PLAN.md) · [Repository conventions](../AGENTS.md)
 
 ---
@@ -144,11 +144,11 @@ N4 closes the layer and causal-model gaps intentionally left out of N1–N3.
 
 N5 realigns the architecture around the principle that **the LLM/Agent defines the discovery capability ceiling while the codebase enforces persistent organic fusion, anti-hallucination, and anti-laziness**, eliminating the need to write endless per-server (`httpd.py`, `caddy.py`) or per-language (`code_php.py`, `code_rust.py`) regex parsers.
 
-- **Dual-source persistent graph contract (N5-1):** add `provenance` (`collector` vs. `agent_anchored`), `review_status` (`unreviewed` / `confirmed` / `refuted`), and `layered_anchors` to persistent graph nodes/edges with full round-trip across SQLite/JSON/Neo4j and native consumption by `deduction/`.
+- **Dual-source persistent graph contract (N5-1):** add `provenance` (`collector` vs. `agent_anchored`, reconciled with existing `EdgeOrigin` and `AttrLayer`/`attr_owners` rather than creating parallel provenance models), `review_status` (`unreviewed` / `confirmed` / `refuted`), and `layered_anchors` to persistent graph nodes/edges with full round-trip across stdlib JSON snapshot persistence (or a zero-dependency `sqlite3` workspace store if introduced in N5-1) and Neo4j, plus content-hash staleness invalidation (`confirmed`/`refuted` → `unreviewed` when referenced files change) and native consumption by `deduction/`.
 - **Anti-hallucination MCP assertion & refutation gate (N5-2):** add stack-agnostic `wallfacer_assert_finding`, `wallfacer_assert_link`, and `wallfacer_refute_item`; mechanically run `verify_layered_anchor()` before persistence and reject unverified or mismatched references.
-- **Anti-laziness persistent review queue (N5-3):** add `wallfacer_get_review_queue` surfacing prioritized `unreviewed` web proxy configs, public entrypoints, `unconsumed_signals`, and stale layers, wired into coverage/report completeness gates.
-- **MCP surface modularization & framework playbooks (N5-4):** split `cli/mcp_server.py` into `cli/mcp/` across four Agent workflow families (Orient / Inspect / Assert-Refute / Converge) and rewrite `skills/wallfacer/SKILL.md` + `playbooks/` into stack-agnostic external breach-point guidance (code + arbitrary web proxy configs).
-- **Zero-new-collector E2E validation (N5-5):** validate end-to-end on a real project using an unsupported web proxy (e.g., Apache `httpd.conf` or Caddy) + application code without writing a dedicated collector, verifying anchor rejection, review-queue completion, and cross-layer precision.
+- **Anti-laziness persistent review queue (N5-3):** add `wallfacer_get_review_queue` surfacing prioritized `unreviewed` web proxy configs (discovered via lightweight filename/path patterns only—e.g. `httpd.conf`, `apache2.conf`, `Caddyfile`, `envoy.yaml`—without semantic directive regex parsers), public entrypoints, `unconsumed_signals`, and stale layers, wired into coverage/report completeness gates.
+- **MCP surface modularization & framework playbooks (N5-4):** split `cli/mcp_server.py` (2,490 lines) into `cli/mcp/` across four Agent workflow families (Orient / Inspect / Assert-Refute / Converge) in tandem with N5-2/N5-3 so new tools land directly in their subpackages, and rewrite `skills/wallfacer/SKILL.md` + `playbooks/` into stack-agnostic external breach-point guidance (code + arbitrary web proxy configs).
+- **Zero-new-collector E2E validation (N5-5):** validate end-to-end on a real project using an unsupported web proxy (e.g., Apache `httpd.conf` or Caddy) + application code without writing a dedicated collector, verifying 100% rejection of tampered line/quote anchors, automatic stale reversion (`refuted` → `unreviewed`) on file edits, review-queue completion, and cross-layer precision.
 
 **Exit criteria:** zero new per-server/per-language regex collectors written; fabricated anchors 100% rejected before persistence; Agent-anchored findings fuse seamlessly with cloud/IAM/baseline layers to produce ranked attack chains and advisory Choke Points.
 
@@ -167,7 +167,7 @@ The critical path runs N1 → N2 → N3 → N4 (with N2 and N3 able to overlap o
 | N3-2 + N3-3 | N1-4 (and N1-2/N1-3) | N3-5, N3-6, N4-2, N4-3 | Capability model and receipt attachment |
 | N3-6 | N3-2, N1-4 | Accurate advisory cut leverage & K8s action types | Action-instance cost and AND/OR cut modelling need step preconditions; non-HTTP cuts stay advisory |
 | N4-0 → N4-1 | After N1-6 | Safe mixing of live and offline layers | Per-layer freshness (`L13`) lands right before online cloud/K8s connectors |
-| N5-1 → N5-2 → N5-3 → N5-4 → N5-5 | After N1–N4 baseline (`v0.9.0`+) | Stack-agnostic Agent discovery + persistent fusion | Persistent dual-source schema first (`N5-1`), then anti-hallucination gate (`N5-2`), anti-laziness queue (`N5-3`), MCP/playbook split (`N5-4`), and zero-new-collector E2E (`N5-5`) |
+| N5-1 → (N5-2, N5-3) ∥ N5-4 → N5-5 | After N1–N4 baseline (`4e011e2`+) | Stack-agnostic Agent discovery + persistent fusion | Persistent dual-source schema first (`N5-1`); stand up `cli/mcp/` routing (`N5-4`) in tandem with anti-hallucination gate (`N5-2`) and anti-laziness queue (`N5-3`), then zero-new-collector E2E (`N5-5`) |
 
 ---
 
