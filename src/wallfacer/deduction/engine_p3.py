@@ -53,7 +53,11 @@ def evaluate_p3_gates(
     )
     endpoint = endpoint_node if endpoint_node is not None else anchor
     ingress_nodes = [n for n in valid_nodes if n.node_type == NodeType.INGRESS_ROUTE]
-    entry_path = str(endpoint.attributes.get("path") or endpoint.name)
+    entry_path = str(
+        endpoint.attributes.get("path")
+        or endpoint.attributes.get("route_hint")
+        or endpoint.name
+    )
     raw_vuln = str(anchor.attributes.get("vuln_type") or "").strip()
     if raw_vuln:
         vuln_type = raw_vuln

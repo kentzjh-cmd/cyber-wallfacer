@@ -84,6 +84,33 @@ class _FileImports:
     symbol_aliases: dict[str, tuple[str, str]]
 
 
+_SARIF_WEBROOT_PREFIXES = ("htdocs/", "www/", "public/", "webroot/")
+_SARIF_NOISE_SEGMENTS = ("/template/", "/templates/", "/modulebuilder/template/", "/fixtures/", "/examples/")
+
+
+def _is_sarif_template_noise(uri: str) -> bool:
+    norm = "/" + uri.strip().replace("\\", "/").lstrip("/").lower()
+    return any(seg in norm for seg in _SARIF_NOISE_SEGMENTS)
+
+
+def _derive_sarif_route_hint(uri: str) -> str:
+    """Derive a best-effort web route hint from a relative SARIF URI without language parsing."""
+    norm = uri.strip().replace("\\", "/")
+    if not norm or _is_sarif_template_noise(norm):
+        return ""
+    lower = norm.lower()
+    # Skip obvious library/class-only files that are not direct HTTP routes.
+    if ".class." in lower or ".lib." in lower or ".inc." in lower:
+        return ""
+    for prefix in _SARIF_WEBROOT_PREFIXES:
+        idx = lower.find(prefix)
+        if idx >= 0:
+            rel = norm[idx + len(prefix) :].lstrip("/")
+            if rel:
+                return "/" + rel
+    return ""
+
+
 def _infer_vuln_type(
     rule_id: str,
     message: str,
@@ -363,6 +390,7 @@ class CodeCollector:
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
         sinks: list[tuple[SecurityNode, str, int]] = []
+        clustered_sinks: dict[tuple[str, str], tuple[SecurityNode, SecurityNode, list[int]]] = {}
         for run in data.get("runs") or []:
             if not isinstance(run, dict):
                 continue
@@ -394,6 +422,16 @@ class CodeCollector:
                 region = phys.get("region") or {}
                 line = int((region.get("startLine") if isinstance(region, dict) else None) or 1)
                 end_line = int((region.get("endLine") if isinstance(region, dict) else None) or line)
+                cluster_key = (uri, rule_id)
+                if cluster_key in clustered_sinks and not props.get("node_id"):
+                    existing_sink, existing_vuln, lines = clustered_sinks[cluster_key]
+                    if line not in lines:
+                        lines.append(line)
+                    existing_sink.attributes["occurrence_count"] = len(lines)
+                    existing_sink.attributes["lines"] = sorted(lines)
+                    existing_vuln.attributes["occurrence_count"] = len(lines)
+                    existing_vuln.attributes["lines"] = sorted(lines)
+                    continue
                 finding_key = finding_fingerprint(uri, line, end_line)
                 ev = Evidence(
                     source=f"sarif:{source_name}",
@@ -408,46 +446,63 @@ class CodeCollector:
                 )
                 sink_id = str(props.get("node_id") or sink_node_id(finding_key, vuln_type))
                 service = str(props.get("service") or default_service)
+                route_hint = _derive_sarif_route_hint(uri)
+                is_noise = _is_sarif_template_noise(uri)
+                sink_attrs: dict[str, Any] = {
+                    "rule_id": rule_id,
+                    "finding_key": finding_key,
+                    "file": uri,
+                    "line": line,
+                    "end_line": end_line,
+                    "lines": [line],
+                    "occurrence_count": 1,
+                    "vuln_type": vuln_type,
+                    "vuln_type_raw": vuln_type_raw,
+                    "service": service,
+                    "message": msg,
+                    "cwe": cwes or props.get("cwe") or rule_props.get("cwe", []),
+                    "ruleset": ruleset,
+                    "ruleset_version": ruleset_version,
+                }
+                if route_hint:
+                    sink_attrs["route_hint"] = route_hint
+                if is_noise:
+                    sink_attrs["is_template_noise"] = True
                 sink_node = SecurityNode(
                     node_id=sink_id,
                     node_type=NodeType.CODE_SINK,
                     layer=ControlLayer.CODE,
                     name=str(props.get("sink_name") or rule_id),
-                    attributes={
-                        "rule_id": rule_id,
-                        "finding_key": finding_key,
-                        "file": uri,
-                        "line": line,
-                        "end_line": end_line,
-                        "vuln_type": vuln_type,
-                        "vuln_type_raw": vuln_type_raw,
-                        "service": service,
-                        "message": msg,
-                        "cwe": cwes or props.get("cwe") or rule_props.get("cwe", []),
-                        "ruleset": ruleset,
-                        "ruleset_version": ruleset_version,
-                    },
+                    attributes=sink_attrs,
                     project_id=project_id,
                     evidence=(ev,),
                 )
                 vuln_id = f"vuln:{sink_id}"
+                vuln_attrs: dict[str, Any] = {
+                    "rule_id": rule_id,
+                    "vuln_type": vuln_type,
+                    "vuln_type_raw": vuln_type_raw,
+                    "file": uri,
+                    "line": line,
+                    "lines": [line],
+                    "occurrence_count": 1,
+                    "ruleset": ruleset,
+                    "ruleset_version": ruleset_version,
+                }
+                if route_hint:
+                    vuln_attrs["route_hint"] = route_hint
+                if is_noise:
+                    vuln_attrs["is_template_noise"] = True
                 vuln_node = SecurityNode(
                     node_id=vuln_id,
                     node_type=NodeType.VULNERABILITY,
                     layer=ControlLayer.CODE,
                     name=f"{vuln_type} ({rule_id})",
-                    attributes={
-                        "rule_id": rule_id,
-                        "vuln_type": vuln_type,
-                        "vuln_type_raw": vuln_type_raw,
-                        "file": uri,
-                        "line": line,
-                        "ruleset": ruleset,
-                        "ruleset_version": ruleset_version,
-                    },
+                    attributes=vuln_attrs,
                     project_id=project_id,
                     evidence=(ev,),
                 )
+                clustered_sinks[cluster_key] = (sink_node, vuln_node, [line])
                 nodes.extend([sink_node, vuln_node])
                 edges.append(
                     SecurityEdge(

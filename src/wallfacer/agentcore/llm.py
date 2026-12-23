@@ -149,17 +149,19 @@ class OpenAICompatibleClient:
         base_url: str,
         model: str,
         api_key: str | None = None,
-        timeout_seconds: float = 30.0,
+        timeout_seconds: float = 180.0,
         *,
+        stream: bool = True,
         max_response_bytes: int = 4 * 1024 * 1024,
-        max_retries: int = 2,
-        retry_backoff_seconds: float = 0.5,
+        max_retries: int = 4,
+        retry_backoff_seconds: float = 1.0,
         redactor: Redactor | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key = api_key
         self.timeout_seconds = timeout_seconds
+        self.stream = stream
         self.max_response_bytes = max(1, max_response_bytes)
         self.max_retries = max(0, max_retries)
         self.retry_backoff_seconds = max(0.0, retry_backoff_seconds)
@@ -212,6 +214,86 @@ class OpenAICompatibleClient:
             )
         return data
 
+    def _read_sse_bounded(self, resp: Any) -> dict[str, Any]:
+        """Parse an OpenAI-compatible SSE stream into a single chat-completion object."""
+        content_parts: list[str] = []
+        tool_calls_by_idx: dict[int, dict[str, Any]] = {}
+        usage: dict[str, Any] = {}
+        error_payload: Any = None
+        total_bytes = 0
+        saw_chunk = False
+
+        for raw_line in resp:
+            if not isinstance(raw_line, (bytes, bytearray)):
+                continue
+            total_bytes += len(raw_line)
+            if total_bytes > self.max_response_bytes:
+                raise LLMProviderError(
+                    f"LLM response exceeded max_response_bytes={self.max_response_bytes}.",
+                    retryable=False,
+                )
+            line = bytes(raw_line).decode("utf-8", "replace").strip()
+            if not line or line.startswith(":") or not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if not data_str or data_str == "[DONE]":
+                continue
+            try:
+                chunk = json.loads(data_str)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(chunk, dict):
+                continue
+            if chunk.get("error"):
+                error_payload = chunk["error"]
+                break
+            saw_chunk = True
+            if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
+                usage = chunk["usage"]
+            choices = chunk.get("choices")
+            if not isinstance(choices, list) or not choices:
+                continue
+            delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
+            if not isinstance(delta, dict):
+                continue
+            piece = delta.get("content")
+            if isinstance(piece, str) and piece:
+                content_parts.append(piece)
+            for tc in delta.get("tool_calls") or []:
+                if not isinstance(tc, dict):
+                    continue
+                idx = int(tc.get("index", 0) or 0)
+                slot = tool_calls_by_idx.setdefault(
+                    idx,
+                    {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                )
+                if tc.get("id"):
+                    slot["id"] = str(tc["id"])
+                if tc.get("type"):
+                    slot["type"] = str(tc["type"])
+                fn = tc.get("function")
+                if isinstance(fn, dict):
+                    if fn.get("name"):
+                        slot["function"]["name"] += str(fn["name"])
+                    if fn.get("arguments"):
+                        slot["function"]["arguments"] += str(fn["arguments"])
+
+        if error_payload is not None:
+            return {"error": error_payload}
+        if not saw_chunk:
+            raise LLMProviderError("LLM SSE stream ended with no valid data chunks.", retryable=True)
+        return {
+            "choices": [
+                {
+                    "message": {
+                        "content": "".join(content_parts),
+                        "tool_calls": [tool_calls_by_idx[i] for i in sorted(tool_calls_by_idx)],
+                    }
+                }
+            ],
+            "usage": usage,
+        }
+
     def complete(
         self,
         messages: list[dict[str, Any]],
@@ -224,6 +306,9 @@ class OpenAICompatibleClient:
         }
         if tools:
             payload["tools"] = tools
+        if self.stream:
+            payload["stream"] = True
+            payload["stream_options"] = {"include_usage": True}
 
         headers = {"Content-Type": "application/json"}
         if self.api_key:
@@ -247,9 +332,19 @@ class OpenAICompatibleClient:
                 headers=headers,
                 method="POST",
             )
+            parsed_sse: dict[str, Any] | None = None
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:  # noqa: S310
-                    raw_bytes = self._read_bounded(resp)
+                    resp_headers = getattr(resp, "headers", None)
+                    ctype = (
+                        str(resp_headers.get("Content-Type") or "").lower()
+                        if resp_headers is not None and hasattr(resp_headers, "get")
+                        else ""
+                    )
+                    if "text/event-stream" in ctype:
+                        parsed_sse = self._read_sse_bounded(resp)
+                    else:
+                        raw_bytes = self._read_bounded(resp)
             except LLMClientError:
                 raise
             except urllib.error.HTTPError as exc:
@@ -285,13 +380,16 @@ class OpenAICompatibleClient:
                     retryable=True,
                 ) from exc
 
-            try:
-                parsed_raw = json.loads(raw_bytes.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise LLMProviderError(
-                    f"Invalid JSON in LLM response: {self._redactor.redact_text(str(exc))}",
-                    retryable=True,
-                ) from exc
+            if parsed_sse is not None:
+                parsed_raw: Any = parsed_sse
+            else:
+                try:
+                    parsed_raw = json.loads((raw_bytes or b"").decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise LLMProviderError(
+                        f"Invalid JSON in LLM response: {self._redactor.redact_text(str(exc))}",
+                        retryable=True,
+                    ) from exc
             if not isinstance(parsed_raw, dict):
                 raise LLMProviderError("LLM response JSON root must be an object.", retryable=False)
             if parsed_raw.get("error"):

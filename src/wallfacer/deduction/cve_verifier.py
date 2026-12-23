@@ -231,6 +231,70 @@ def _is_workload_exposed(
     return False, [workload_id]
 
 
+_LOCKFILE_BASENAMES = frozenset(
+    {
+        "composer.lock",
+        "composer.json",
+        "package.json",
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "requirements.txt",
+        "poetry.lock",
+        "pipfile.lock",
+        "go.sum",
+        "go.mod",
+        "cargo.lock",
+        "cargo.toml",
+        "gemfile.lock",
+        "pom.xml",
+        "build.gradle",
+    }
+)
+
+
+def _find_first_party_target(
+    target: str,
+    code_roots: Sequence[str | Path],
+) -> Path | None:
+    """Return a confined workspace path when a CVE targets a first-party source file directly."""
+    cleaned = target.strip().replace("\\", "/")
+    if not cleaned or cleaned.startswith("/") or ".." in Path(cleaned).parts:
+        return None
+    if Path(cleaned).name.lower() in _LOCKFILE_BASENAMES:
+        return None
+    for raw_root in code_roots:
+        try:
+            root = Path(raw_root).resolve()
+            candidate = (root / cleaned).resolve()
+            if root in candidate.parents and candidate.is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+_WEBROOT_PREFIXES = ("htdocs/", "www/", "public/", "webroot/")
+
+
+def _derive_cve_entry_point(cve_node: SecurityNode, fallback: str) -> str:
+    """Derive a concrete HTTP entry path from a CVE node's ``target`` when available."""
+    raw = str(cve_node.attributes.get("target") or "").strip().replace("\\", "/")
+    if not raw or raw.startswith("/") or ".." in Path(raw).parts:
+        return fallback
+    if Path(raw).name.lower() in _LOCKFILE_BASENAMES:
+        return fallback
+    cleaned = raw.lstrip("./")
+    lower = cleaned.lower()
+    for prefix in _WEBROOT_PREFIXES:
+        if lower.startswith(prefix):
+            cleaned = cleaned[len(prefix) :]
+            break
+    if not cleaned:
+        return fallback
+    return "/" + cleaned.lstrip("/")
+
+
 def assess_cve_node(
     store: GraphStore,
     cve_node: SecurityNode,
@@ -331,7 +395,24 @@ def assess_cve_node(
 
     # Determine reachability status
     reachability_status = "unverified"
-    if category == "dependency" and pkg and code_roots:
+    raw_target = str(cve_node.attributes.get("target") or "").strip()
+    first_party_target = (
+        _find_first_party_target(raw_target, code_roots) if raw_target and code_roots else None
+    )
+    if first_party_target is not None:
+        reachability_status = "reachable_in_code"
+        preconditions.append("target_file_present_in_source")
+        evidences.append(
+            Evidence(
+                source="cve-code-reachability",
+                location=raw_target,
+                summary=(
+                    f"CVE {cve_id} targets first-party source file '{raw_target}' "
+                    f"present in workspace (package '{pkg or 'app'}'); requires precondition verification."
+                ),
+            )
+        )
+    elif category == "dependency" and pkg and code_roots:
         imported, code_evs = check_package_code_reachability(pkg, code_roots)
         if imported is True:
             reachability_status = "reachable_in_code"
@@ -640,7 +721,7 @@ def deduce_cve_chains(
                     f"Reachable {assessment.category} package '{assessment.package_name}' "
                     f"({assessment.installed_version or 'unknown'}) on '{assessment.workload_node_id}'"
                 ),
-                entry_point=path_ids[0],
+                entry_point=_derive_cve_entry_point(cve_node, path_ids[0]),
                 expected_indicator=assessment.cve_id,
             ),
             gates=gates,

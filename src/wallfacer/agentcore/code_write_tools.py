@@ -89,7 +89,14 @@ class RecordCodeFindingTool:
             "service": {"type": "string"},
             "endpoint_node_id": {"type": "string"},
             "sink_id": {"type": "string"},
-            "confidence": {"type": "number", "default": 0.85},
+            "confidence": {
+                "type": "number",
+                "default": 0.85,
+                "description": (
+                    "Self-assessed confidence score (0.0-1.0) based on the source evidence read so "
+                    "far. Use your own judgment on whether a finding is ready for staged persistence."
+                ),
+            },
             "call_chain": {"type": "array", "items": {"type": "string"}},
             "exploit_hypothesis": {"type": "object"},
             "auth_bypass_summary": {"type": "string"},

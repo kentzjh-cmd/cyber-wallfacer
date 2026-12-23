@@ -44,8 +44,10 @@ class AgentBudget:
 
     max_steps: int = 12
     max_tool_calls: int = 24
-    max_tokens: int = 128_000
+    max_tokens: int | None = None
     max_wall_clock_seconds: float | None = None
+    max_context_tokens: int = 400_000
+    compact_trigger_ratio: float = 0.7
 
 
 @dataclass(frozen=True, slots=True)

@@ -44,7 +44,12 @@ _CONFIG_RECON_SYSTEM_PROMPT = (
     "IAM trust/resource policies, baseline controls, EDR exclusions, and WAF policies bind together. "
     "You MUST inspect a workspace config/source file first before calling record_alignment_edge "
     "(with verified file_path and line range connecting existing nodes) or record_config_finding "
-    "(to record or enrich infrastructure/WAF/EDR/IAM entities with disk evidence)."
+    "(to record or enrich infrastructure/WAF/EDR/IAM entities with disk evidence). "
+    "When host-posture snapshots or baseline controls are present (systemd sandbox, capabilities, "
+    "disable_functions, config file write permissions, local DB reachability, EDR mode), jointly "
+    "reason about offline privilege-escalation, persistence, lateral-movement, and EDR-silencing "
+    "(e.g. in-process LotL) hypotheses alongside the deterministic baseline — always keeping offline "
+    "conclusions explicitly labeled as configured/static_analysis hypotheses rather than verified runtime proof."
 )
 
 
@@ -225,8 +230,12 @@ class ConfigReconAgent:
                     )
                     rem_steps = effective_budget.max_steps - used_steps
                     rem_calls = effective_budget.max_tool_calls - used_tool_calls
-                    rem_tokens = effective_budget.max_tokens - used_tokens
-                    if rem_steps <= 0 or rem_calls <= 0 or rem_tokens <= 0:
+                    rem_tokens = (
+                        None
+                        if effective_budget.max_tokens is None
+                        else effective_budget.max_tokens - used_tokens
+                    )
+                    if rem_steps <= 0 or rem_calls <= 0 or (rem_tokens is not None and rem_tokens <= 0):
                         batch_errors[batch_key] = (
                             f"Cumulative AgentBudget exhausted before batch {batch_idx}."
                         )

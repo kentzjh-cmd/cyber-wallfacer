@@ -218,21 +218,31 @@ def _render_audit_report(
                 f"/ **{report.stale_sink_count}** stale (total {report.total_sink_count}) "
                 f"| Endpoint->Sink CALLS Edges: **{report.linked_call_edges}**"
             ),
-            f"- Agent Runs Executed: **{len(report.agent_runs)}**",
+            f"- Agent Runs Executed: **{len(report.agent_runs)}** | Batch Errors: **{len(report.batch_errors)}**",
+            f"- Audited Targets ({len(report.audited_targets)}): `{list(report.audited_targets)}`",
         ]
+        if report.batch_errors:
+            lines.append("")
+            lines.append("### Batch Errors")
+            for batch_key, err in sorted(report.batch_errors.items()):
+                lines.append(f"- `{batch_key}`: {err}")
         return "\n".join(lines)
-    return "\n".join(
-        [
-            f"Workspace: {status.workspace_name} ({status.project_id})",
-            f"Audited Endpoints ({len(report.audited_endpoints)}): {list(report.audited_endpoints)}",
-            f"Discovered Sinks ({len(report.discovered_sink_ids)}): {list(report.discovered_sink_ids)}",
-            (
-                f"Code Sinks: {report.active_sink_count} active / {report.suppressed_sink_count} suppressed "
-                f"/ {report.stale_sink_count} stale (total {report.total_sink_count}) "
-                f"| CALLS Edges: {report.linked_call_edges}"
-            ),
-        ]
-    )
+    text_lines = [
+        f"Workspace: {status.workspace_name} ({status.project_id})",
+        f"Audited Endpoints ({len(report.audited_endpoints)}): {list(report.audited_endpoints)}",
+        f"Audited Targets ({len(report.audited_targets)}): {list(report.audited_targets)}",
+        f"Discovered Sinks ({len(report.discovered_sink_ids)}): {list(report.discovered_sink_ids)}",
+        (
+            f"Code Sinks: {report.active_sink_count} active / {report.suppressed_sink_count} suppressed "
+            f"/ {report.stale_sink_count} stale (total {report.total_sink_count}) "
+            f"| CALLS Edges: {report.linked_call_edges}"
+        ),
+        f"Agent Runs Executed: {len(report.agent_runs)} | Batch Errors: {len(report.batch_errors)}",
+    ]
+    if report.batch_errors:
+        for batch_key, err in sorted(report.batch_errors.items()):
+            text_lines.append(f"Batch Error [{batch_key}]: {err}")
+    return "\n".join(text_lines)
 
 
 def _serialize_collaboration_report(report: CollaborationReport) -> dict[str, Any]:

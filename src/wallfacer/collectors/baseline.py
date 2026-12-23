@@ -56,12 +56,92 @@ class BaselineCollector:
             data = json.loads(file_path.read_text(encoding="utf-8"))
             if "Results" in data and "ArtifactName" in data:
                 n, e = self._parse_trivy(data, file_path.name, project_id, config=config)
+            elif (
+                isinstance(data, dict)
+                and (data.get("host_id") or data.get("host"))
+                and any(
+                    k in data
+                    for k in (
+                        "systemd_sandbox",
+                        "runtime_config",
+                        "filesystem_permissions",
+                        "edr_mode",
+                    )
+                )
+            ):
+                n, e = self._parse_host_posture(data, file_path.name, project_id, config=config)
             else:
                 n, e = self._parse_normalized_baseline(
                     data, file_path.name, project_id, config=config
                 )
             nodes.extend(n)
             edges.extend(e)
+        return nodes, edges
+
+    def _parse_host_posture(
+        self,
+        data: dict[str, Any],
+        filename: str,
+        project_id: str,
+        *,
+        config: DataSourceConfig | None = None,
+    ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
+        from wallfacer.collectors.host_posture import assess_host_posture
+
+        assessment = assess_host_posture(data, source_ref=filename)
+        host_attrs: dict[str, Any] = {
+            "os": assessment.os_info,
+            "kernel": assessment.kernel,
+            "service": assessment.service_name,
+            "edr_mode": assessment.edr_mode,
+            "epistemic_grade": assessment.epistemic_grade,
+            "verification_level": assessment.verification_level.value,
+            "host_posture_summary": assessment.to_dict()["summary"],
+        }
+        self._apply_common_options(host_attrs, config)
+        nodes: list[SecurityNode] = [
+            SecurityNode(
+                node_id=assessment.host_id,
+                node_type=NodeType.HOST,
+                layer=ControlLayer.HOST,
+                name=assessment.host_id,
+                attributes=host_attrs,
+                project_id=project_id,
+            )
+        ]
+        edges: list[SecurityEdge] = []
+        for hyp in assessment.hypotheses:
+            nodes.append(
+                SecurityNode(
+                    node_id=hyp.hypothesis_id,
+                    node_type=NodeType.BASELINE_CONTROL,
+                    layer=ControlLayer.HOST,
+                    name=hyp.summary,
+                    attributes={
+                        "control_id": hyp.hypothesis_id,
+                        "category": hyp.category,
+                        "status": "failed",
+                        "severity": hyp.severity.upper(),
+                        "remediation": hyp.remediation,
+                        "epistemic_grade": hyp.epistemic_grade,
+                        "verification_level": hyp.verification_level.value,
+                        "scanner": "host-posture-offline",
+                    },
+                    project_id=project_id,
+                    evidence=hyp.evidence,
+                )
+            )
+            edges.append(
+                SecurityEdge(
+                    source_id=assessment.host_id,
+                    target_id=hyp.hypothesis_id,
+                    relation=RelationType.HAS_BASELINE,
+                    evidence=hyp.evidence,
+                    origin=EdgeOrigin.DETERMINISTIC,
+                    confidence=1.0,
+                    project_id=project_id,
+                )
+            )
         return nodes, edges
 
     @staticmethod

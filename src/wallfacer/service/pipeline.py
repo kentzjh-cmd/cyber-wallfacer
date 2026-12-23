@@ -637,6 +637,7 @@ class WorkspacePipelineService:
         target_files: Sequence[str] | None = None,
         pre_align: bool = True,
         exploration: ExplorationGraph | None = None,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> tuple[CodeAuditReport, list[SecurityEdge]]:
         """Execute deterministic and optional CodeAuditAgent inspection on workspace code."""
         aligned_edges: list[SecurityEdge] = []
@@ -652,7 +653,12 @@ class WorkspacePipelineService:
             workspace_root=ws.root_dir,
             allowed_roots=resolve_workspace_code_roots(ws),
             exploration=exploration,
-        ).audit(store, project_id=ws.project_id, target_files=target_files)
+        ).audit(
+            store,
+            project_id=ws.project_id,
+            target_files=target_files,
+            on_progress=on_progress,
+        )
         if report.discovered_sink_ids:
             aligned_edges = merge_unique_edges(
                 aligned_edges,
@@ -737,7 +743,11 @@ class WorkspacePipelineService:
                     crown_jewel_ids=ws.crown_jewel_ids,
                     max_time_drift_seconds=freshness_threshold,
                 )
-                chains = [*chains, *cj_chains]
+                seen_paths = {tuple(c.path_node_ids) for c in chains}
+                chains = [
+                    *chains,
+                    *(c for c in cj_chains if tuple(c.path_node_ids) not in seen_paths),
+                ]
 
             if include_cves:
                 known_ids = {c.chain_id for c in chains}
