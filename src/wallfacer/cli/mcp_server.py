@@ -320,7 +320,7 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 },
                 "collaborate": {
                     "type": "boolean",
-                    "description": "Run AsyncCollaborationCoordinator (ThreatStrategistAgent <-> VerificationExecutorAgent; default: false)",
+                    "description": "[Legacy/Deprecated] Opt-in to AsyncCollaborationCoordinator dual-agent blackboard (default: false; prefer direct MCP + persistent SecurityGraph tools)",
                 },
                 "resume_run_id": {
                     "type": "string",

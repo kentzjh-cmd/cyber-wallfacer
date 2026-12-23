@@ -377,9 +377,9 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         include_cves_arg = bool(getattr(args, "include_cves", False))
         min_cve_severity_arg = str(getattr(args, "min_cve_severity", "HIGH") or "HIGH")
         use_collaborate = bool(getattr(args, "collaborate", False))
-        use_unified_stage3 = use_collaborate or (
-            llm_client is not None and args.command in ("deduce", "run")
-        )
+        # Legacy dual-agent blackboard collaboration is strictly opt-in via --collaborate;
+        # standard `--use-llm` runs stay on the persistent SecurityGraph main path.
+        use_unified_stage3 = use_collaborate
         collab_report: CollaborationReport | None = None
         collab_budget = CollaborationBudget(
             max_rounds_per_gate=max(1, int(getattr(args, "max_rounds", 3))),
