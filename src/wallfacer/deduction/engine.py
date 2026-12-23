@@ -233,8 +233,11 @@ class WallbreakerDeductionEngine:
         self,
         store: GraphStore,
         project_id: str = "default",
+        *,
+        max_time_drift_seconds: float | None = None,
     ) -> list[AttackChain]:
         """Run reverse deduction anchored at every ``CODE_SINK`` in ``project_id``."""
+        layer_timestamps = self._collect_layer_timestamps(store, project_id)
         sinks = sorted(
             (
                 n
@@ -251,6 +254,8 @@ class WallbreakerDeductionEngine:
                     sink.node_id,
                     project_id=project_id,
                     allow_single_node_fallback=True,
+                    max_time_drift_seconds=max_time_drift_seconds,
+                    _layer_timestamps=layer_timestamps,
                 )
             )
         return all_chains
@@ -262,6 +267,7 @@ class WallbreakerDeductionEngine:
         *,
         caps: Mapping[str, int] | None = None,
         crown_jewel_ids: Sequence[str] = (),
+        max_time_drift_seconds: float | None = None,
     ) -> list[AttackChain]:
         """Layer-first deduction: enumerate ``RiskSignal``s, rank them, cap per layer.
 
@@ -280,6 +286,7 @@ class WallbreakerDeductionEngine:
         """
         from wallfacer.deduction.signals import enumerate_risk_signals, rank_signals
 
+        layer_timestamps = self._collect_layer_timestamps(store, project_id)
         ranking = rank_signals(
             enumerate_risk_signals(
                 store, project_id, min_confidence=self.min_confidence
@@ -326,7 +333,13 @@ class WallbreakerDeductionEngine:
             if anchor.node_id in consumed_subjects:
                 continue
             consumed_subjects.add(anchor.node_id)
-            for chain in self.deduce_chains(store, anchor.node_id, project_id=project_id):
+            for chain in self.deduce_chains(
+                store,
+                anchor.node_id,
+                project_id=project_id,
+                max_time_drift_seconds=max_time_drift_seconds,
+                _layer_timestamps=layer_timestamps,
+            ):
                 if chain.chain_id in chain_ids:
                     continue
                 other_defects = [
@@ -354,6 +367,8 @@ class WallbreakerDeductionEngine:
                     corridor,
                     project_id,
                     chain_id=f"{corridor.corridor_id}:chain",
+                    max_time_drift_seconds=max_time_drift_seconds,
+                    _layer_timestamps=layer_timestamps,
                 )
             )
         for chain in corridor_chains:
@@ -416,6 +431,8 @@ class WallbreakerDeductionEngine:
         project_id: str,
         *,
         chain_id: str | None = None,
+        max_time_drift_seconds: float | None = None,
+        _layer_timestamps: Mapping[str, str] | None = None,
     ) -> list[AttackChain]:
         target = store.get_node(corridor.target_node_id, project_id=project_id)
         if target is None:
@@ -427,6 +444,8 @@ class WallbreakerDeductionEngine:
             project_id,
             chain_id=chain_id or f"{corridor.corridor_id}:chain",
             anchor_mode=AnchorMode.CROWN_JEWEL,
+            max_time_drift_seconds=max_time_drift_seconds,
+            _layer_timestamps=_layer_timestamps,
         )
         return [chain]
 
@@ -455,6 +474,8 @@ class WallbreakerDeductionEngine:
         *,
         anchor_mode: AnchorMode | None = None,
         allow_single_node_fallback: bool = False,
+        max_time_drift_seconds: float | None = None,
+        _layer_timestamps: Mapping[str, str] | None = None,
     ) -> list[AttackChain]:
         """Trace and prioritize chains from ``anchor_node_id`` evaluating P1->P2->P3 gates."""
         anchor = store.get_node(anchor_node_id, project_id=project_id)
@@ -474,7 +495,13 @@ class WallbreakerDeductionEngine:
         if resolved_mode is None:
             return []
         if resolved_mode == AnchorMode.CROWN_JEWEL and anchor.node_type == NodeType.CROWN_JEWEL:
-            return self._deduce_single_crown_jewel(store, anchor, project_id)
+            return self._deduce_single_crown_jewel(
+                store,
+                anchor,
+                project_id,
+                max_time_drift_seconds=max_time_drift_seconds,
+                _layer_timestamps=_layer_timestamps,
+            )
 
         blast_nodes = collect_blast_radius(
             store, anchor_node_id, project_id, min_confidence=self.min_confidence
@@ -513,8 +540,16 @@ class WallbreakerDeductionEngine:
             min_confidence=self.min_confidence,
         )
         enforce_verdict_evidence(edr_gate)
-        layer_timestamps = self._collect_layer_timestamps(store, project_id)
-        self._apply_layer_freshness([edr_gate], layer_timestamps)
+        layer_timestamps = (
+            _layer_timestamps
+            if _layer_timestamps is not None
+            else self._collect_layer_timestamps(store, project_id)
+        )
+        self._apply_layer_freshness(
+            [edr_gate],
+            layer_timestamps,
+            threshold_seconds=max_time_drift_seconds,
+        )
 
         # P1 Early Pruning: ONLY when low impact AND EDR is Applicable and online
         # in block mode AND its epistemic state allows pruning (not skewed/stale).
@@ -637,7 +672,11 @@ class WallbreakerDeductionEngine:
             chain.steps = derive_chain_steps(
                 chain, {n.node_id: n for n in context_nodes}
             )
-            self._apply_layer_freshness(chain.gates, layer_timestamps)
+            self._apply_layer_freshness(
+                chain.gates,
+                layer_timestamps,
+                threshold_seconds=max_time_drift_seconds,
+            )
             chain.refresh_status()
             store.save_chain(chain)
             chains.append(chain)
@@ -672,8 +711,10 @@ class WallbreakerDeductionEngine:
         project_id: str = "default",
         *,
         crown_jewel_ids: Sequence[str] = (),
+        max_time_drift_seconds: float | None = None,
     ) -> list[AttackChain]:
         """Reverse-enumerate attack chains ending at Crown Jewels (including sinkless config/IAM paths)."""
+        layer_timestamps = self._collect_layer_timestamps(store, project_id)
         declared_ids = set(crown_jewel_ids)
         targets_by_id: dict[str, SecurityNode] = {}
         for node in store.list_nodes(project_id=project_id):
@@ -681,7 +722,15 @@ class WallbreakerDeductionEngine:
                 targets_by_id[node.node_id] = node
         all_chains: list[AttackChain] = []
         for nid in sorted(targets_by_id):
-            all_chains.extend(self._deduce_single_crown_jewel(store, targets_by_id[nid], project_id))
+            all_chains.extend(
+                self._deduce_single_crown_jewel(
+                    store,
+                    targets_by_id[nid],
+                    project_id,
+                    max_time_drift_seconds=max_time_drift_seconds,
+                    _layer_timestamps=layer_timestamps,
+                )
+            )
         return all_chains
 
     def deduce_exposure_corridors(
@@ -758,11 +807,20 @@ class WallbreakerDeductionEngine:
         store: GraphStore,
         breached_node_id: str,
         project_id: str = "default",
+        *,
+        max_time_drift_seconds: float | None = None,
+        _layer_timestamps: Mapping[str, str] | None = None,
     ) -> list[AttackChain]:
         """Deduce post-compromise forward impact and P1/P2 controls assuming ``breached_node_id`` is compromised."""
         anchor = store.get_node(breached_node_id, project_id=project_id)
         if anchor is None:
             return []
+
+        layer_timestamps = (
+            _layer_timestamps
+            if _layer_timestamps is not None
+            else self._collect_layer_timestamps(store, project_id)
+        )
 
         blast_nodes = collect_blast_radius(
             store, breached_node_id, project_id, min_confidence=self.min_confidence
@@ -871,7 +929,9 @@ class WallbreakerDeductionEngine:
                 chain, {n.node_id: n for n in resolve_nodes(store, path, project_id)}
             )
             self._apply_layer_freshness(
-                chain.gates, self._collect_layer_timestamps(store, project_id)
+                chain.gates,
+                layer_timestamps,
+                threshold_seconds=max_time_drift_seconds,
             )
             chain.refresh_status()
             store.save_chain(chain)
@@ -888,6 +948,8 @@ class WallbreakerDeductionEngine:
         *,
         chain_id: str,
         anchor_mode: AnchorMode,
+        max_time_drift_seconds: float | None = None,
+        _layer_timestamps: Mapping[str, str] | None = None,
     ) -> AttackChain:
         path = corridor.path_node_ids
         path_nodes = resolve_nodes(store, path, project_id)
@@ -981,8 +1043,15 @@ class WallbreakerDeductionEngine:
         chain.steps = derive_chain_steps(
             chain, {n.node_id: n for n in path_nodes}
         )
+        layer_timestamps = (
+            _layer_timestamps
+            if _layer_timestamps is not None
+            else self._collect_layer_timestamps(store, project_id)
+        )
         self._apply_layer_freshness(
-            chain.gates, self._collect_layer_timestamps(store, project_id)
+            chain.gates,
+            layer_timestamps,
+            threshold_seconds=max_time_drift_seconds,
         )
         chain.refresh_status()
         store.save_chain(chain)
@@ -993,11 +1062,19 @@ class WallbreakerDeductionEngine:
         store: GraphStore,
         crown_jewel: SecurityNode,
         project_id: str,
+        *,
+        max_time_drift_seconds: float | None = None,
+        _layer_timestamps: Mapping[str, str] | None = None,
     ) -> list[AttackChain]:
         corridors = self._collect_target_corridors(store, crown_jewel, project_id)
         if not corridors:
             return []
 
+        layer_timestamps = (
+            _layer_timestamps
+            if _layer_timestamps is not None
+            else self._collect_layer_timestamps(store, project_id)
+        )
         chains: list[AttackChain] = []
         for idx, corridor in enumerate(corridors, start=1):
             if not corridor.is_confluent:
@@ -1011,6 +1088,8 @@ class WallbreakerDeductionEngine:
                 project_id,
                 chain_id=f"{project_id}:cj:{crown_jewel.node_id}:{idx}",
                 anchor_mode=AnchorMode.CROWN_JEWEL,
+                max_time_drift_seconds=max_time_drift_seconds,
+                _layer_timestamps=layer_timestamps,
             )
             chains.append(chain)
 

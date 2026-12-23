@@ -511,6 +511,131 @@ class LayerFreshnessSyncStampingTests(unittest.TestCase):
         self.assertEqual(edr_gates[0].resolved_epistemic_state, EpistemicState.CONFIGURED)
         self.assertFalse(edr_gates[0].resolved_epistemic_state.allows_prune)
 
+    def test_runs_snapshot_and_blackboard_clone_preserve_freshness_degraded_and_scope(self) -> None:
+        from wallfacer.deduction.blackboard import _clone_gate
+        from wallfacer.models import AttackChain, Evidence, GateApplicability, KillChainStage
+        from wallfacer.workspace.runs import _serialize_chain
+
+        gate = ControlGate(
+            gate_id="gate-edr-1",
+            layer=ControlLayer.EDR,
+            stage=KillChainStage.LATERAL_MOVEMENT,
+            description="EDR block on skewed snapshot",
+            verdict=GateVerdict.BLOCKED,
+            applicability=GateApplicability.APPLICABLE,
+            scope="prod-cluster",
+            freshness_degraded=True,
+            evidences=[Evidence("edr", "edr-policy", "mode=block")],
+        )
+        cloned = _clone_gate(gate)
+        self.assertTrue(cloned.freshness_degraded)
+        self.assertEqual(cloned.scope, "prod-cluster")
+        self.assertEqual(cloned.resolved_epistemic_state, EpistemicState.CONFIGURED)
+
+        chain = AttackChain(
+            chain_id="p:chain-1",
+            target_node_id="sink-1",
+            anchor_node_id="sink-1",
+            path_node_ids=["ep-1", "sink-1"],
+            gates=[gate],
+            project_id="p",
+        )
+        serialized = _serialize_chain(chain)
+        gate_payload = serialized["gates"][0]
+        self.assertTrue(gate_payload["freshness_degraded"])
+        self.assertEqual(gate_payload["scope"], "prod-cluster")
+        self.assertEqual(gate_payload["epistemic_state"], "configured")
+
+    def test_pipeline_deduce_passes_drift_threshold_without_mutating_shared_engine(self) -> None:
+        from unittest.mock import patch
+
+        from wallfacer.deduction.engine import WallbreakerDeductionEngine
+        from wallfacer.models import VerificationConfig
+        from wallfacer.service.pipeline import WorkspacePipelineService
+
+        engine = WallbreakerDeductionEngine(max_time_drift_seconds=3600.0)
+        service = WorkspacePipelineService(engine=engine)
+        ws = WorkspaceConfig(
+            project_id="p-drift",
+            name="p-drift",
+            root_dir=".",
+            verification=VerificationConfig(
+                options={"freshness": {"max_time_drift_seconds": 120.0}}
+            ),
+        )
+        store = SecurityGraph()
+        seen_thresholds: list[float | None] = []
+
+        def _capture_signals(
+            _store: object,
+            project_id: str = "default",
+            *,
+            caps: object = None,
+            crown_jewel_ids: object = (),
+            max_time_drift_seconds: float | None = None,
+        ) -> list[object]:
+            # Shared engine attribute must remain untouched during execution.
+            self.assertEqual(engine.max_time_drift_seconds, 3600.0)
+            seen_thresholds.append(max_time_drift_seconds)
+            return []
+
+        with patch.object(engine, "deduce_all_signals", side_effect=_capture_signals):
+            service.deduce(ws, store)
+
+        self.assertEqual(seen_thresholds, [120.0])
+        self.assertEqual(engine.max_time_drift_seconds, 3600.0)
+
+    def test_batch_deduction_caches_layer_timestamps_once(self) -> None:
+        from unittest.mock import patch
+
+        from wallfacer.deduction.engine import WallbreakerDeductionEngine
+        from wallfacer.models import RelationType, SecurityEdge
+
+        store = SecurityGraph()
+        store.upsert_node(
+            SecurityNode(
+                "net-pub",
+                NodeType.NETWORK_ENTRY,
+                ControlLayer.CLOUD,
+                "public",
+                attributes={"public_exposed": True, "collected_at": _T0},
+                project_id="p",
+            )
+        )
+        for idx in (1, 2):
+            store.upsert_node(
+                SecurityNode(
+                    f"ep-{idx}",
+                    NodeType.CODE_ENDPOINT,
+                    ControlLayer.CODE,
+                    f"/api/{idx}",
+                    attributes={"route": f"/api/{idx}", "collected_at": _T0},
+                    project_id="p",
+                )
+            )
+            store.upsert_node(
+                SecurityNode(
+                    f"sink-{idx}",
+                    NodeType.CODE_SINK,
+                    ControlLayer.CODE,
+                    f"sink-{idx}",
+                    attributes={"vuln_type": "cmd_injection", "collected_at": _T0},
+                    project_id="p",
+                )
+            )
+            store.upsert_edge(SecurityEdge("net-pub", f"ep-{idx}", RelationType.EXPOSES, project_id="p"))
+            store.upsert_edge(SecurityEdge(f"ep-{idx}", f"sink-{idx}", RelationType.CALLS, project_id="p"))
+
+        engine = WallbreakerDeductionEngine()
+        original_collect = engine._collect_layer_timestamps
+        with patch.object(
+            engine, "_collect_layer_timestamps", side_effect=original_collect
+        ) as mock_collect:
+            chains = engine.deduce_all_sinks(store, project_id="p")
+
+        self.assertEqual(len(chains), 2)
+        self.assertEqual(mock_collect.call_count, 1)
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

@@ -803,7 +803,7 @@ class ControlGate:
         # `blind` is `effective`; anything else stays a bare `configured`
         # posture that cannot prune, mitigate or close.
         if self.epistemic_state is EpistemicState.CONFIGURED:
-            self.epistemic_state = self._derived_epistemic_state()
+            self.epistemic_state = self.resolved_epistemic_state
 
     def _derived_epistemic_state(self) -> EpistemicState:
         """Derive the epistemic state from the current verdict evidence (PRD §6.2).

@@ -83,6 +83,9 @@ def _clone_gate(gate: ControlGate) -> ControlGate:
         applicability=gate.applicability,
         detection_coverage=gate.detection_coverage,
         requires_all=tuple(gate.requires_all),
+        epistemic_state=gate.epistemic_state,
+        scope=gate.scope,
+        freshness_degraded=gate.freshness_degraded,
     )
 
 
