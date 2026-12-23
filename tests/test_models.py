@@ -103,6 +103,7 @@ class CoreModelTests(unittest.TestCase):
                     stage=KillChainStage.WAF_BYPASS,
                     description="WAF blocks payload",
                     verdict=GateVerdict.BLOCKED,
+                    evidences=[Evidence(source="waf", location="waf-1", summary="rule blocks payload")],
                 ),
                 ControlGate(
                     gate_id="g-edr",
@@ -110,6 +111,7 @@ class CoreModelTests(unittest.TestCase):
                     stage=KillChainStage.EDR_EVASION,
                     description="EDR blocks process spawn",
                     verdict=GateVerdict.BLOCKED,
+                    evidences=[Evidence(source="edr", location="edr-1", summary="policy blocks spawn")],
                 ),
                 ControlGate(
                     gate_id="g-lat",

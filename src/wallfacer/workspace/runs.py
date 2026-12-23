@@ -186,6 +186,7 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
                 "verification_level": g.verification_level.value,
                 "epistemic_state": g.resolved_epistemic_state.value,
                 "scope": g.scope,
+                "freshness_degraded": g.freshness_degraded,
                 "description": g.description,
                 **({"node_id": g.node_id} if g.node_id else {}),
                 **({"requires_all": list(g.requires_all)} if g.requires_all else {}),
@@ -456,6 +457,7 @@ def save_run_audit(
     anchoring_metrics: dict[str, Any] | None = None,
     aligned_edges_count: int = 0,
     choke_points: Sequence[ChokePointRecommendation] | None = None,
+    composed_chains: Sequence[Any] | None = None,
 ) -> Path:
     """Persist redacted ``summary.json``, ``chains.json``, ``audit_log.json``, ``report.sarif.json``, and ``report.md``."""
     from wallfacer.cli.render import _render_report
@@ -529,13 +531,20 @@ def save_run_audit(
     }
     if step_receipts:
         summary_raw["step_receipt_ids"] = step_receipts
+    serialized_compositions = [
+        c.to_dict() if hasattr(c, "to_dict") else dict(c)
+        for c in (composed_chains or ())
+    ]
+    if serialized_compositions:
+        summary_raw["composed_chains_count"] = len(serialized_compositions)
     summary_payload = redactor.redact_mapping(summary_raw)
-    chains_payload = redactor.redact_mapping(
-        {
-            "run_id": effective_run_id,
-            "chains": [_serialize_chain(c) for c in chains],
-        }
-    )
+    chains_raw: dict[str, Any] = {
+        "run_id": effective_run_id,
+        "chains": [_serialize_chain(c) for c in chains],
+    }
+    if serialized_compositions:
+        chains_raw["composed_chains"] = serialized_compositions
+    chains_payload = redactor.redact_mapping(chains_raw)
     audit_payload = redactor.redact_mapping(
         {
             "run_id": effective_run_id,

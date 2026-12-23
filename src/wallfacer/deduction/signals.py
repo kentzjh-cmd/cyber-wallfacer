@@ -161,8 +161,28 @@ def _is_public(node: SecurityNode) -> bool:
     return cidr in _OPEN_CIDRS
 
 
-def _iam_posture_condition(node: SecurityNode) -> str | None:
+def _iam_posture_condition(node: SecurityNode) -> tuple[str, AnchorRole] | None:
+    """Classify an IAM_ROLE node's posture signal and anchor role.
+
+    Explicit posture misconfigurations (missing MFA, wildcard trust policy) are
+    ``AnchorRole.EXPOSURE_DEFECT``. Pure high-privilege / admin roles without an
+    explicit posture misconfiguration are downgraded to
+    ``AnchorRole.TERMINAL_HIGH_VALUE`` exposure/impact context because the
+    engine cannot infer whether an admin role is a legitimate business role.
+    """
     attrs = node.attributes
+    if attrs.get("mfa_required") is False:
+        return "iam_missing_mfa", AnchorRole.EXPOSURE_DEFECT
+    if attrs.get("trust_policy_restricted") is False:
+        return "iam_wildcard_trust", AnchorRole.EXPOSURE_DEFECT
+    if attrs.get("explicit_deny_wildcard_trust") is False:
+        return "iam_wildcard_trust", AnchorRole.EXPOSURE_DEFECT
+    for key in ("wildcard_trust", "allow_all_principals", "unconditional_trust"):
+        if bool(attrs.get(key)):
+            return "iam_wildcard_trust", AnchorRole.EXPOSURE_DEFECT
+    principal = str(attrs.get("trust_principal") or attrs.get("principal") or "").strip()
+    if principal == "*":
+        return "iam_wildcard_trust", AnchorRole.EXPOSURE_DEFECT
     is_admin = bool(attrs.get("is_admin"))
     permissions = attrs.get("permissions") or []
     if isinstance(permissions, (list, tuple, set)):
@@ -173,19 +193,7 @@ def _iam_posture_condition(node: SecurityNode) -> str | None:
     else:
         wildcard = False
     if is_admin or wildcard:
-        return "iam_privileged_role"
-    if attrs.get("mfa_required") is False:
-        return "iam_missing_mfa"
-    if attrs.get("trust_policy_restricted") is False:
-        return "iam_wildcard_trust"
-    if attrs.get("explicit_deny_wildcard_trust") is False:
-        return "iam_wildcard_trust"
-    for key in ("wildcard_trust", "allow_all_principals", "unconditional_trust"):
-        if bool(attrs.get(key)):
-            return "iam_wildcard_trust"
-    principal = str(attrs.get("trust_principal") or attrs.get("principal") or "").strip()
-    if principal == "*":
-        return "iam_wildcard_trust"
+        return "iam_privileged_context", AnchorRole.TERMINAL_HIGH_VALUE
     return None
 
 
@@ -241,19 +249,24 @@ def _node_signal(node: SecurityNode) -> tuple[str, str, AnchorRole] | None:
             return "exposure", "public_exposure", AnchorRole.EXPOSURE_DEFECT
         return None
     if node.node_type == NodeType.IAM_ROLE:
-        condition = _iam_posture_condition(node)
-        if condition:
-            return "identity", condition, AnchorRole.EXPOSURE_DEFECT
+        posture = _iam_posture_condition(node)
+        if posture is not None:
+            condition, role = posture
+            return "identity", condition, role
         return None
     if node.node_type == NodeType.WAF_POLICY:
-        condition = _waf_condition(node)
-        return ("waf", condition, AnchorRole.CONTROL_CONTEXT_MODIFIER) if condition else None
+        waf_cond = _waf_condition(node)
+        return ("waf", waf_cond, AnchorRole.CONTROL_CONTEXT_MODIFIER) if waf_cond else None
     if node.node_type in (NodeType.EDR_POLICY, NodeType.EDR_AGENT):
-        condition = _edr_condition(node)
-        return ("edr", condition, AnchorRole.CONTROL_CONTEXT_MODIFIER) if condition else None
+        edr_cond = _edr_condition(node)
+        return ("edr", edr_cond, AnchorRole.CONTROL_CONTEXT_MODIFIER) if edr_cond else None
     if node.node_type == NodeType.BASELINE_CONTROL:
-        condition = _baseline_condition(node)
-        return ("baseline", condition, AnchorRole.CONTROL_CONTEXT_MODIFIER) if condition else None
+        baseline_cond = _baseline_condition(node)
+        return (
+            ("baseline", baseline_cond, AnchorRole.CONTROL_CONTEXT_MODIFIER)
+            if baseline_cond
+            else None
+        )
     if node.node_type in (NodeType.CONTAINER, NodeType.HOST):
         if bool(node.attributes.get("privileged")):
             return "baseline", "privileged_runtime", AnchorRole.EXPOSURE_DEFECT

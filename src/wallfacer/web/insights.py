@@ -166,6 +166,7 @@ def chain_from_persisted_dict(raw: dict[str, Any], project_id: str) -> AttackCha
                     EpistemicState.CONFIGURED,
                 ),
                 scope=str(raw_gate.get("scope") or ""),
+                freshness_degraded=bool(raw_gate.get("freshness_degraded", False)),
             )
         )
     closure_evidences: list[Evidence] = []

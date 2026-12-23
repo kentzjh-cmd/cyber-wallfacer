@@ -15,7 +15,9 @@ from wallfacer.models import (
     ControlGate,
     ControlLayer,
     EdgeOrigin,
+    EpistemicState,
     Evidence,
+    GateApplicability,
     GateVerdict,
     KillChainStage,
     NodeType,
@@ -624,6 +626,49 @@ class Neo4jGraphStoreTests(unittest.TestCase):
         loaded = store.get_chain("p1:chain-req", project_id="p1")
         assert loaded is not None
         self.assertEqual(loaded.gates[0].requires_all, ("credential_exposed",))
+
+    def test_freshness_degraded_and_scope_round_trip_on_chains(self) -> None:
+        driver = _FakeNeo4jDriver()
+        store = Neo4jGraphStore(driver)
+        gate = ControlGate(
+            gate_id="gate-edr-skewed",
+            layer=ControlLayer.EDR,
+            stage=KillChainStage.LATERAL_MOVEMENT,
+            description="EDR block mode on skewed snapshot",
+            verdict=GateVerdict.BLOCKED,
+            applicability=GateApplicability.APPLICABLE,
+            scope="10.0.0.0/24",
+            freshness_degraded=True,
+            evidences=[Evidence("edr", "edr-policy", "mode=block")],
+        )
+        self.assertEqual(gate.resolved_epistemic_state, EpistemicState.CONFIGURED)
+        self.assertEqual(gate.epistemic_state, EpistemicState.CONFIGURED)
+        self.assertFalse(gate.resolved_epistemic_state.allows_prune)
+
+        chain = AttackChain(
+            chain_id="p1:chain-skewed",
+            target_node_id="sink-1",
+            anchor_node_id="sink-1",
+            path_node_ids=["ep-1", "sink-1"],
+            gates=[gate],
+            project_id="p1",
+        )
+        chain.refresh_status()
+        self.assertNotEqual(chain.status, ChainStatus.MITIGATED)
+        self.assertFalse(chain.is_blocked)
+
+        store.save_chain(chain)
+        loaded = store.get_chain("p1:chain-skewed", project_id="p1")
+        assert loaded is not None
+        loaded_gate = loaded.gates[0]
+        self.assertTrue(loaded_gate.freshness_degraded)
+        self.assertEqual(loaded_gate.scope, "10.0.0.0/24")
+        self.assertEqual(loaded_gate.resolved_epistemic_state, EpistemicState.CONFIGURED)
+        self.assertEqual(loaded_gate.epistemic_state, EpistemicState.CONFIGURED)
+        self.assertFalse(loaded_gate.resolved_epistemic_state.allows_prune)
+        loaded.refresh_status()
+        self.assertNotEqual(loaded.status, ChainStatus.MITIGATED)
+        self.assertFalse(loaded.is_blocked)
 
 
 if __name__ == "__main__":

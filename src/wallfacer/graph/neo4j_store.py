@@ -19,6 +19,7 @@ from wallfacer.models import (
     ControlLayer,
     DetectionCoverage,
     EdgeOrigin,
+    EpistemicState,
     Evidence,
     ExploitHypothesis,
     GateApplicability,
@@ -222,6 +223,9 @@ def _serialize_chain(chain: AttackChain) -> str:
                 "confidence": g.confidence,
                 "applicability": g.applicability.value,
                 "detection_coverage": g.detection_coverage.value,
+                "epistemic_state": g.resolved_epistemic_state.value,
+                "scope": g.scope,
+                "freshness_degraded": g.freshness_degraded,
                 **({"requires_all": list(g.requires_all)} if g.requires_all else {}),
                 "evidences": json.loads(_serialize_evidences(g.evidences)),
             }
@@ -283,6 +287,11 @@ def _deserialize_chain(raw_json: str) -> AttackChain:
             detection_coverage=DetectionCoverage(
                 g.get("detection_coverage", DetectionCoverage.UNKNOWN.value)
             ),
+            epistemic_state=EpistemicState(
+                g.get("epistemic_state", EpistemicState.CONFIGURED.value)
+            ),
+            scope=str(g.get("scope") or ""),
+            freshness_degraded=bool(g.get("freshness_degraded", False)),
             requires_all=_load_json_string_tuple(g.get("requires_all")),
             evidences=[
                 Evidence(

@@ -1330,177 +1330,344 @@ class WallfacerMcpServer:
 
     def _dispatch_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Internal MCP tool dispatcher prior to central response redaction."""
-        if name == "wallfacer_workspace_status":
-            ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
-            validation = validate_workspace_manifest(ws_dir)
-            ws = self._manager.load_workspace(str(ws_dir))
-            statuses = self._manager.check_sources(ws, persist=False)
-            return {
-                "project_id": ws.project_id,
-                "name": ws.name,
-                "root_dir": ws.root_dir,
-                "disabled_layers": [layer.value for layer in ws.disabled_layers],
-                "required_env_keys": self._manager.collect_required_env_keys(ws),
-                "manifest_validation": validation.to_dict(),
-                "sources": [
-                    {
-                        "source_id": s.source_id,
-                        "layer": s.layer.value,
-                        "provider": s.provider,
-                        "mode": s.mode.value,
-                        "status": statuses.get(s.source_id, s.status).value,
-                        "location": s.location,
-                    }
-                    for s in ws.sources
-                ],
-            }
+        dispatch_table: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+            "wallfacer_workspace_status": self._handle_workspace_status,
+            "wallfacer_init_workspace": self._handle_init_workspace,
+            "wallfacer_configure_source": self._handle_configure_source,
+            "wallfacer_check_readiness": self._handle_check_readiness,
+            "wallfacer_discover_workspace": self._handle_discover_workspace,
+            "wallfacer_list_gaps": self._handle_list_gaps,
+            "wallfacer_run_pipeline": self._handle_run_pipeline,
+            "wallfacer_plan_choke_points": self._handle_plan_choke_points,
+            "wallfacer_get_coverage": self._handle_get_coverage,
+            "wallfacer_layer_signals": self._handle_layer_signals,
+            "wallfacer_exposure_corridors": self._handle_exposure_corridors,
+            "wallfacer_unconsumed_signals": self._handle_unconsumed_signals,
+            "wallfacer_context_query": self._handle_context_query,
+            "wallfacer_verify_layered_anchor": self._handle_verify_layered_anchor,
+            "wallfacer_verify_gate": self._handle_verify_gate,
+            "wallfacer_get_remediation_brief": self._handle_get_remediation_brief,
+            "wallfacer_close_chain": self._handle_close_chain,
+            "wallfacer_verify_cve_runtime": self._handle_verify_cve_runtime,
+            "wallfacer_sandbox_request": self._handle_sandbox_request,
+            "wallfacer_sandbox_session_reset": self._handle_sandbox_session_reset,
+            "wallfacer_record_stateful_finding": self._handle_record_stateful_finding,
+            "wallfacer_anchor_runtime_observation": self._handle_anchor_runtime_observation,
+            "wallfacer_refute_runtime_observation": self._handle_refute_runtime_observation,
+            "wallfacer_replay_stateful_closure": self._handle_replay_stateful_closure,
+        }
+        handler = dispatch_table.get(name)
+        if handler is None:
+            raise KeyError(f"Unknown MCP tool: {name!r}")
+        return handler(arguments)
 
-        if name == "wallfacer_init_workspace":
-            target_dir = self._resolve_workspace_path(str(arguments.get("directory") or ""))
-            raw_repos = arguments.get("repo_paths")
-            raw_disabled = arguments.get("disabled_layers")
-            raw_auth_hdrs = arguments.get("auth_headers_env")
-            raw_auth_profiles = arguments.get("auth_profiles")
-            return init_guided_workspace(
-                self._manager,
-                target_dir,
-                project_id=str(arguments.get("project_id") or ""),
-                name=str(arguments.get("name") or ""),
-                repo_paths=list(raw_repos) if isinstance(raw_repos, list) else None,
-                disabled_layers=list(raw_disabled) if isinstance(raw_disabled, list) else None,
-                sandbox=str(arguments.get("sandbox") or ""),
-                waf_url=str(arguments.get("waf_url") or ""),
-                target_url=str(arguments.get("target_url") or ""),
-                waf_host_header=str(arguments.get("waf_host_header") or ""),
-                edr_url=str(arguments.get("edr_url") or ""),
-                edr_indexer_url=str(arguments.get("edr_indexer_url") or ""),
-                auth_headers_env=dict(raw_auth_hdrs) if isinstance(raw_auth_hdrs, dict) else None,
-                auth_profiles=dict(raw_auth_profiles) if isinstance(raw_auth_profiles, dict) else None,
-                overwrite=bool(arguments.get("overwrite", False)),
-            )
+    def _handle_workspace_status(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
+        validation = validate_workspace_manifest(ws_dir)
+        ws = self._manager.load_workspace(str(ws_dir))
+        statuses = self._manager.check_sources(ws, persist=False)
+        return {
+            "project_id": ws.project_id,
+            "name": ws.name,
+            "root_dir": ws.root_dir,
+            "disabled_layers": [layer.value for layer in ws.disabled_layers],
+            "required_env_keys": self._manager.collect_required_env_keys(ws),
+            "manifest_validation": validation.to_dict(),
+            "sources": [
+                {
+                    "source_id": s.source_id,
+                    "layer": s.layer.value,
+                    "provider": s.provider,
+                    "mode": s.mode.value,
+                    "status": statuses.get(s.source_id, s.status).value,
+                    "location": s.location,
+                }
+                for s in ws.sources
+            ],
+        }
 
-        if name == "wallfacer_configure_source":
-            ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
-            raw_keys = arguments.get("secret_env_keys")
-            raw_opts = arguments.get("options")
-            pull_requested = bool(arguments.get("pull", False))
-            pull_fn = None
-            if pull_requested:
-                from wallfacer.cli.commands.source import _pull_live_source
+    def _handle_init_workspace(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        target_dir = self._resolve_workspace_path(str(arguments.get("directory") or ""))
+        raw_repos = arguments.get("repo_paths")
+        raw_disabled = arguments.get("disabled_layers")
+        raw_auth_hdrs = arguments.get("auth_headers_env")
+        raw_auth_profiles = arguments.get("auth_profiles")
+        return init_guided_workspace(
+            self._manager,
+            target_dir,
+            project_id=str(arguments.get("project_id") or ""),
+            name=str(arguments.get("name") or ""),
+            repo_paths=list(raw_repos) if isinstance(raw_repos, list) else None,
+            disabled_layers=list(raw_disabled) if isinstance(raw_disabled, list) else None,
+            sandbox=str(arguments.get("sandbox") or ""),
+            waf_url=str(arguments.get("waf_url") or ""),
+            target_url=str(arguments.get("target_url") or ""),
+            waf_host_header=str(arguments.get("waf_host_header") or ""),
+            edr_url=str(arguments.get("edr_url") or ""),
+            edr_indexer_url=str(arguments.get("edr_indexer_url") or ""),
+            auth_headers_env=dict(raw_auth_hdrs) if isinstance(raw_auth_hdrs, dict) else None,
+            auth_profiles=dict(raw_auth_profiles) if isinstance(raw_auth_profiles, dict) else None,
+            overwrite=bool(arguments.get("overwrite", False)),
+        )
 
-                pull_fn = _pull_live_source
-            return configure_workspace_source(
-                self._manager,
-                ws_dir,
-                action=str(arguments.get("action") or "upsert"),
-                source_id=str(arguments.get("source_id") or ""),
-                layer=str(arguments.get("layer") or ""),
-                provider=str(arguments.get("provider") or ""),
-                location=str(arguments.get("location") or ""),
-                mode=str(arguments.get("mode") or "offline_snapshot"),
-                secret_env_keys=list(raw_keys) if isinstance(raw_keys, list) else None,
-                options=dict(raw_opts) if isinstance(raw_opts, dict) else None,
-                pull=pull_requested,
-                pull_fn=pull_fn,
-            )
+    def _handle_configure_source(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
+        raw_keys = arguments.get("secret_env_keys")
+        raw_opts = arguments.get("options")
+        pull_requested = bool(arguments.get("pull", False))
+        pull_fn = None
+        if pull_requested:
+            from wallfacer.cli.commands.source import _pull_live_source
 
-        if name == "wallfacer_check_readiness":
-            ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
-            return check_workspace_readiness(
-                self._manager,
-                ws_dir,
-                store_mode=str(arguments.get("store") or "memory"),
-                check_sources=bool(arguments.get("check_sources", True)),
-                test_auth_profiles=bool(arguments.get("test_auth_profiles", False)),
-                redactor=self._redactor,
-            )
+            pull_fn = _pull_live_source
+        return configure_workspace_source(
+            self._manager,
+            ws_dir,
+            action=str(arguments.get("action") or "upsert"),
+            source_id=str(arguments.get("source_id") or ""),
+            layer=str(arguments.get("layer") or ""),
+            provider=str(arguments.get("provider") or ""),
+            location=str(arguments.get("location") or ""),
+            mode=str(arguments.get("mode") or "offline_snapshot"),
+            secret_env_keys=list(raw_keys) if isinstance(raw_keys, list) else None,
+            options=dict(raw_opts) if isinstance(raw_opts, dict) else None,
+            pull=pull_requested,
+            pull_fn=pull_fn,
+        )
 
-        if name == "wallfacer_discover_workspace":
-            target_dir = self._resolve_workspace_path(str(arguments.get("directory") or ""))
-            ws = discover_workspace(
-                target_dir,
-                project_id=str(arguments.get("project_id") or ""),
-                name=str(arguments.get("name") or ""),
-            )
-            return {
-                "dry_run": True,
-                "project_id": ws.project_id,
-                "name": ws.name,
-                "sandbox": ws.verification.sandbox,
-                "crown_jewel_candidates": list(ws.crown_jewel_candidates),
-                "sources": [
-                    {
-                        "source_id": s.source_id,
-                        "layer": s.layer.value,
-                        "provider": s.provider,
-                        "location": s.location,
-                        "mode": s.mode.value,
-                    }
-                    for s in ws.sources
-                ],
-            }
+    def _handle_check_readiness(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
+        return check_workspace_readiness(
+            self._manager,
+            ws_dir,
+            store_mode=str(arguments.get("store") or "memory"),
+            check_sources=bool(arguments.get("check_sources", True)),
+            test_auth_profiles=bool(arguments.get("test_auth_profiles", False)),
+            redactor=self._redactor,
+        )
 
-        if name == "wallfacer_list_gaps":
-            ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
-            ws = self._manager.load_workspace(str(ws_dir))
-            store = SecurityGraph()
-            self._overlay_stateful_findings(ws, store)
-            chains = None
-            if bool(arguments.get("sync", True)):
-                service = WorkspacePipelineService(self._manager)
-                service.sync_and_align(ws, store)
-                chains = service.deduce(ws, store)
-            return analyze_workspace_gaps(self._manager, store, ws, chains=chains)
+    def _handle_discover_workspace(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        target_dir = self._resolve_workspace_path(str(arguments.get("directory") or ""))
+        ws = discover_workspace(
+            target_dir,
+            project_id=str(arguments.get("project_id") or ""),
+            name=str(arguments.get("name") or ""),
+        )
+        return {
+            "dry_run": True,
+            "project_id": ws.project_id,
+            "name": ws.name,
+            "sandbox": ws.verification.sandbox,
+            "crown_jewel_candidates": list(ws.crown_jewel_candidates),
+            "sources": [
+                {
+                    "source_id": s.source_id,
+                    "layer": s.layer.value,
+                    "provider": s.provider,
+                    "location": s.location,
+                    "mode": s.mode.value,
+                }
+                for s in ws.sources
+            ],
+        }
 
-        if name == "wallfacer_run_pipeline":
-            return self._handle_run_pipeline(arguments)
-
-        if name == "wallfacer_plan_choke_points":
-            return self._handle_plan_choke_points(arguments)
-
-        if name == "wallfacer_get_coverage":
-            return self._handle_get_coverage(arguments)
-
-        if name == "wallfacer_layer_signals":
-            return self._handle_layer_signals(arguments)
-
-        if name == "wallfacer_exposure_corridors":
-            return self._handle_exposure_corridors(arguments)
-
-        if name == "wallfacer_unconsumed_signals":
-            return self._handle_unconsumed_signals(arguments)
-
-        if name == "wallfacer_context_query":
-            return self._handle_context_query(arguments)
-
-        if name == "wallfacer_verify_layered_anchor":
-            return self._handle_verify_layered_anchor(arguments)
-
-        if name == "wallfacer_verify_gate":
-            ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
-            chain_id = str(arguments.get("chain_id") or "").strip()
-            gate_id = str(arguments.get("gate_id") or "").strip()
-            ws = self._manager.load_workspace(str(ws_dir))
-            store = SecurityGraph()
+    def _handle_list_gaps(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
+        ws = self._manager.load_workspace(str(ws_dir))
+        store = SecurityGraph()
+        self._overlay_stateful_findings(ws, store)
+        chains = None
+        if bool(arguments.get("sync", True)):
             service = WorkspacePipelineService(self._manager)
-            self._overlay_stateful_findings(ws, store)
             service.sync_and_align(ws, store)
-            include_cves = (
-                bool(arguments["include_cves"])
-                if "include_cves" in arguments
-                else _is_cve_chain_id(chain_id)
-            )
-            chains = service.deduce(
-                ws,
+            chains = service.deduce(ws, store)
+        return analyze_workspace_gaps(self._manager, store, ws, chains=chains)
+
+    def _handle_verify_gate(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
+        chain_id = str(arguments.get("chain_id") or "").strip()
+        gate_id = str(arguments.get("gate_id") or "").strip()
+        ws = self._manager.load_workspace(str(ws_dir))
+        store = SecurityGraph()
+        service = WorkspacePipelineService(self._manager)
+        self._overlay_stateful_findings(ws, store)
+        service.sync_and_align(ws, store)
+        include_cves = (
+            bool(arguments["include_cves"])
+            if "include_cves" in arguments
+            else _is_cve_chain_id(chain_id)
+        )
+        chains = service.deduce(
+            ws,
+            store,
+            assume_breach_node_id=str(arguments.get("assume_breach_node_id") or "").strip() or None,
+            include_crown_jewels=bool(arguments.get("include_crown_jewels", False)),
+            include_cves=include_cves,
+            min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
+        )
+        target_chain = next((c for c in chains if c.chain_id == chain_id), None)
+        if target_chain is None:
+            raise KeyError(f"Chain '{chain_id}' not found in workspace '{ws.project_id}'.")
+        sandbox_kind = arguments.get("sandbox")
+        sandbox = build_workspace_sandbox(
+            store,
+            ws,
+            sandbox_kind=str(sandbox_kind) if sandbox_kind else None,
+        )
+        try:
+            verified_gates: list[dict[str, Any]] = []
+            for gate in target_chain.gates:
+                if gate_id and gate.gate_id != gate_id:
+                    continue
+                sandbox.verify_gate(target_chain, gate)
+                if gate.verdict != GateVerdict.UNKNOWN:
+                    enforce_verdict_evidence(gate)
+                verified_gates.append(
+                    {
+                        "gate_id": gate.gate_id,
+                        "verdict": gate.verdict.value,
+                        "verification_level": gate.verification_level.value,
+                        "evidence_count": len(gate.evidences),
+                    }
+                )
+        finally:
+            if isinstance(sandbox, TwinSandbox):
+                sandbox.close()
+        return {
+            "chain": self._serialize_chain_summary(target_chain),
+            "verified_gates": verified_gates,
+        }
+
+    def _handle_get_remediation_brief(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
+        chain_id = str(arguments.get("chain_id") or "").strip()
+        preferred_action = str(arguments.get("preferred_action") or "code_patch").strip()
+        ws = self._manager.load_workspace(str(ws_dir))
+        store = SecurityGraph()
+        service = WorkspacePipelineService(self._manager)
+        self._overlay_stateful_findings(ws, store)
+        service.sync_and_align(ws, store)
+        include_cves = (
+            bool(arguments["include_cves"])
+            if "include_cves" in arguments
+            else _is_cve_chain_id(chain_id)
+        )
+        chains = service.deduce(
+            ws,
+            store,
+            assume_breach_node_id=str(arguments.get("assume_breach_node_id") or "").strip() or None,
+            include_crown_jewels=bool(arguments.get("include_crown_jewels", False)),
+            include_cves=include_cves,
+            min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
+        )
+        target_chain = next((c for c in chains if c.chain_id == chain_id), None)
+        if target_chain is None:
+            raise KeyError(f"Chain '{chain_id}' not found in workspace '{ws.project_id}'.")
+        sandbox_kind = str(arguments.get("sandbox") or ws.verification.sandbox or "local_rule")
+        if bool(arguments.get("verify", False)):
+            sandbox = build_workspace_sandbox(
                 store,
-                assume_breach_node_id=str(arguments.get("assume_breach_node_id") or "").strip() or None,
-                include_crown_jewels=bool(arguments.get("include_crown_jewels", False)),
-                include_cves=include_cves,
-                min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
+                ws,
+                sandbox_kind=str(arguments.get("sandbox")) if arguments.get("sandbox") else None,
             )
-            target_chain = next((c for c in chains if c.chain_id == chain_id), None)
-            if target_chain is None:
-                raise KeyError(f"Chain '{chain_id}' not found in workspace '{ws.project_id}'.")
+            try:
+                for gate in target_chain.gates:
+                    if gate.verdict in (
+                        GateVerdict.UNKNOWN,
+                        GateVerdict.PARTIAL,
+                    ) and gate.stage in getattr(sandbox, "supported_stages", ()):
+                        sandbox.verify_gate(target_chain, gate)
+                        if gate.verdict != GateVerdict.UNKNOWN:
+                            enforce_verdict_evidence(gate)
+            finally:
+                if isinstance(sandbox, TwinSandbox):
+                    sandbox.close()
+        planner = MinimalCostClosurePlanner()
+        options = planner.plan_remediations(target_chain, store=store)
+        return build_remediation_brief(
+            target_chain,
+            store,
+            options=options,
+            preferred_action=preferred_action,
+            sandbox_kind=sandbox_kind,
+            redactor=self._redactor,
+        )
+
+    def _handle_close_chain(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        # Guardrail: explicitly reject any attempt to force CLOSED without sandbox proof.
+        if bool(arguments.get("force_closed", False)):
+            raise ValueError(
+                "Evidence guardrail violation: cannot force a chain to CLOSED without "
+                "deterministic sandbox proof-of-closure and verifiable evidence."
+            )
+        ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
+        chain_id = str(arguments.get("chain_id") or "").strip()
+        apply_sandbox = bool(arguments.get("apply_sandbox", False))
+        action_type = str(arguments.get("action_type") or "").strip() or None
+        require_control_check = bool(arguments.get("require_control_check", True))
+        include_pr_evidence = bool(arguments.get("include_pr_evidence", True))
+        ws = self._manager.load_workspace(str(ws_dir))
+        # Guardrail: the container name must be declared by the workspace itself.
+        container_arg = self._resolve_declared_container(ws, arguments.get("container"))
+        store = SecurityGraph()
+        service = WorkspacePipelineService(self._manager)
+        self._overlay_stateful_findings(ws, store)
+        service.sync_and_align(ws, store)
+        include_cves = (
+            bool(arguments["include_cves"])
+            if "include_cves" in arguments
+            else _is_cve_chain_id(chain_id)
+        )
+        chains = service.deduce(
+            ws,
+            store,
+            assume_breach_node_id=str(arguments.get("assume_breach_node_id") or "").strip() or None,
+            include_crown_jewels=bool(arguments.get("include_crown_jewels", False)),
+            include_cves=include_cves,
+            min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
+        )
+        target_chain = next((c for c in chains if c.chain_id == chain_id), None)
+        if target_chain is None:
+            raise KeyError(f"Chain '{chain_id}' not found in workspace '{ws.project_id}'.")
+        planner = MinimalCostClosurePlanner()
+        options = planner.plan_remediations(target_chain, store=store)
+        if not apply_sandbox:
+            return {
+                "chain": self._serialize_chain_summary(target_chain),
+                "closed": False,
+                "remediation_options": [
+                    {
+                        "layer": opt.layer.value,
+                        "title": opt.title,
+                        "action_type": opt.action_type,
+                        "estimated_cost": opt.estimated_cost,
+                    }
+                    for opt in options
+                ],
+            }
+        selected = select_remediation_option(options, action_type=action_type)
+        verification_opts = getattr(getattr(ws, "verification", None), "options", None) or {}
+        has_cve_runtime = bool(
+            container_arg
+            or verification_opts.get("sandbox_container")
+            or verification_opts.get("target_container")
+            or self._cve_runner_factory is not None
+        )
+        if _is_cve_chain_id(target_chain.chain_id) and has_cve_runtime:
+            runner = self._cve_runner_factory(container_arg) if self._cve_runner_factory else None
+            verifier = build_cve_runtime_verifier(
+                ws,
+                container_name=container_arg,
+                runner=runner,
+            )
+            proof: ProofOfClosureResult = verifier.verify_closure(store, target_chain, selected)
+            if not proof.closed or not proof.evidences:
+                raise ValueError(
+                    f"Dynamic CVE runtime proof-of-closure failed for chain '{chain_id}'; "
+                    "refusing to mark chain CLOSED without verified runtime closure evidence."
+                )
+            target_chain.mark_closed(list(proof.evidences))
+        else:
             sandbox_kind = arguments.get("sandbox")
             sandbox = build_workspace_sandbox(
                 store,
@@ -1508,262 +1675,82 @@ class WallfacerMcpServer:
                 sandbox_kind=str(sandbox_kind) if sandbox_kind else None,
             )
             try:
-                verified_gates: list[dict[str, Any]] = []
-                for gate in target_chain.gates:
-                    if gate_id and gate.gate_id != gate_id:
-                        continue
-                    sandbox.verify_gate(target_chain, gate)
-                    if gate.verdict != GateVerdict.UNKNOWN:
-                        enforce_verdict_evidence(gate)
-                    verified_gates.append(
-                        {
-                            "gate_id": gate.gate_id,
-                            "verdict": gate.verdict.value,
-                            "verification_level": gate.verification_level.value,
-                            "evidence_count": len(gate.evidences),
-                        }
+                proof = sandbox.verify_closure(target_chain, selected)
+                if require_control_check and proof.control_passed is False:
+                    raise ValueError(
+                        f"Benign control regression check failed for chain '{chain_id}'; "
+                        "refusing to mark chain CLOSED because the remediation broke legitimate traffic."
                     )
+                if not proof.closed or not proof.evidences:
+                    raise ValueError(
+                        f"Sandbox proof-of-closure failed for chain '{chain_id}'; "
+                        "refusing to mark chain CLOSED without verified closure evidence."
+                    )
+                target_chain.mark_closed(list(proof.evidences))
             finally:
                 if isinstance(sandbox, TwinSandbox):
                     sandbox.close()
-            return {
-                "chain": self._serialize_chain_summary(target_chain),
-                "verified_gates": verified_gates,
-            }
+        result: dict[str, Any] = {
+            "chain": self._serialize_chain_summary(target_chain),
+            "closed": target_chain.status == ChainStatus.CLOSED,
+            "remediation": selected.title,
+            "action_type": selected.action_type,
+            "control_passed": proof.control_passed,
+            "evidence_count": len(proof.evidences),
+        }
+        if proof.control_passed is None:
+            result["control_note"] = (
+                "Benign control regression check was not executed (no probe profile with a "
+                "control request or local_rule sandbox). Declare probes/*.probes.json with a "
+                "benign control request and run against twin or live sandbox to verify "
+                "legitimate traffic preservation."
+            )
+        if include_pr_evidence:
+            result["closure_proof_markdown"] = render_pr_closure_markdown(
+                target_chain, proof, redactor=self._redactor
+            )
+        return result
 
-        if name == "wallfacer_get_remediation_brief":
-            ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
-            chain_id = str(arguments.get("chain_id") or "").strip()
-            preferred_action = str(arguments.get("preferred_action") or "code_patch").strip()
-            ws = self._manager.load_workspace(str(ws_dir))
-            store = SecurityGraph()
-            service = WorkspacePipelineService(self._manager)
-            self._overlay_stateful_findings(ws, store)
-            service.sync_and_align(ws, store)
-            include_cves = (
-                bool(arguments["include_cves"])
-                if "include_cves" in arguments
-                else _is_cve_chain_id(chain_id)
-            )
-            chains = service.deduce(
-                ws,
-                store,
-                assume_breach_node_id=str(arguments.get("assume_breach_node_id") or "").strip() or None,
-                include_crown_jewels=bool(arguments.get("include_crown_jewels", False)),
-                include_cves=include_cves,
-                min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
-            )
-            target_chain = next((c for c in chains if c.chain_id == chain_id), None)
-            if target_chain is None:
-                raise KeyError(f"Chain '{chain_id}' not found in workspace '{ws.project_id}'.")
-            sandbox_kind = str(arguments.get("sandbox") or ws.verification.sandbox or "local_rule")
-            if bool(arguments.get("verify", False)):
-                sandbox = build_workspace_sandbox(
-                    store,
-                    ws,
-                    sandbox_kind=str(arguments.get("sandbox")) if arguments.get("sandbox") else None,
+    def _handle_verify_cve_runtime(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
+        target_chain_id = str(arguments.get("chain_id") or "").strip() or None
+        min_cve_severity = str(arguments.get("min_cve_severity") or "HIGH").strip().upper()
+        allow_remote_edr = bool(arguments.get("allow_remote_edr", False))
+
+        ws = self._manager.load_workspace(str(ws_dir))
+        # Guardrail: the container name must be declared by the workspace itself.
+        container_arg = self._resolve_declared_container(ws, arguments.get("container"))
+        store = SecurityGraph()
+        service = WorkspacePipelineService(self._manager)
+        self._overlay_stateful_findings(ws, store)
+        service.sync_and_align(ws, store)
+        chains = service.deduce(
+            ws,
+            store,
+            include_cves=True,
+            min_cve_severity=min_cve_severity,
+        )
+        cve_chains = [c for c in chains if _is_cve_chain_id(c.chain_id)]
+        if target_chain_id is not None:
+            cve_chains = [c for c in cve_chains if c.chain_id == target_chain_id]
+            if not cve_chains:
+                raise KeyError(
+                    f"CVE chain '{target_chain_id}' not found in workspace '{ws.project_id}'."
                 )
-                try:
-                    for gate in target_chain.gates:
-                        if gate.verdict in (
-                            GateVerdict.UNKNOWN,
-                            GateVerdict.PARTIAL,
-                        ) and gate.stage in getattr(sandbox, "supported_stages", ()):
-                            sandbox.verify_gate(target_chain, gate)
-                            if gate.verdict != GateVerdict.UNKNOWN:
-                                enforce_verdict_evidence(gate)
-                finally:
-                    if isinstance(sandbox, TwinSandbox):
-                        sandbox.close()
-            planner = MinimalCostClosurePlanner()
-            options = planner.plan_remediations(target_chain, store=store)
-            return build_remediation_brief(
-                target_chain,
-                store,
-                options=options,
-                preferred_action=preferred_action,
-                sandbox_kind=sandbox_kind,
-                redactor=self._redactor,
-            )
 
-        if name == "wallfacer_close_chain":
-            # Guardrail: explicitly reject any attempt to force CLOSED without sandbox proof.
-            if bool(arguments.get("force_closed", False)):
-                raise ValueError(
-                    "Evidence guardrail violation: cannot force a chain to CLOSED without "
-                    "deterministic sandbox proof-of-closure and verifiable evidence."
-                )
-            ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
-            chain_id = str(arguments.get("chain_id") or "").strip()
-            apply_sandbox = bool(arguments.get("apply_sandbox", False))
-            action_type = str(arguments.get("action_type") or "").strip() or None
-            require_control_check = bool(arguments.get("require_control_check", True))
-            include_pr_evidence = bool(arguments.get("include_pr_evidence", True))
-            ws = self._manager.load_workspace(str(ws_dir))
-            # Guardrail: the container name must be declared by the workspace itself.
-            container_arg = self._resolve_declared_container(ws, arguments.get("container"))
-            store = SecurityGraph()
-            service = WorkspacePipelineService(self._manager)
-            self._overlay_stateful_findings(ws, store)
-            service.sync_and_align(ws, store)
-            include_cves = (
-                bool(arguments["include_cves"])
-                if "include_cves" in arguments
-                else _is_cve_chain_id(chain_id)
-            )
-            chains = service.deduce(
-                ws,
-                store,
-                assume_breach_node_id=str(arguments.get("assume_breach_node_id") or "").strip() or None,
-                include_crown_jewels=bool(arguments.get("include_crown_jewels", False)),
-                include_cves=include_cves,
-                min_cve_severity=str(arguments.get("min_cve_severity") or "HIGH"),
-            )
-            target_chain = next((c for c in chains if c.chain_id == chain_id), None)
-            if target_chain is None:
-                raise KeyError(f"Chain '{chain_id}' not found in workspace '{ws.project_id}'.")
-            planner = MinimalCostClosurePlanner()
-            options = planner.plan_remediations(target_chain, store=store)
-            if not apply_sandbox:
-                return {
-                    "chain": self._serialize_chain_summary(target_chain),
-                    "closed": False,
-                    "remediation_options": [
-                        {
-                            "layer": opt.layer.value,
-                            "title": opt.title,
-                            "action_type": opt.action_type,
-                            "estimated_cost": opt.estimated_cost,
-                        }
-                        for opt in options
-                    ],
-                }
-            selected = select_remediation_option(options, action_type=action_type)
-            verification_opts = getattr(getattr(ws, "verification", None), "options", None) or {}
-            has_cve_runtime = bool(
-                container_arg
-                or verification_opts.get("sandbox_container")
-                or verification_opts.get("target_container")
-                or self._cve_runner_factory is not None
-            )
-            if _is_cve_chain_id(target_chain.chain_id) and has_cve_runtime:
-                runner = self._cve_runner_factory(container_arg) if self._cve_runner_factory else None
-                verifier = build_cve_runtime_verifier(
-                    ws,
-                    container_name=container_arg,
-                    runner=runner,
-                )
-                proof: ProofOfClosureResult = verifier.verify_closure(store, target_chain, selected)
-                if not proof.closed or not proof.evidences:
-                    raise ValueError(
-                        f"Dynamic CVE runtime proof-of-closure failed for chain '{chain_id}'; "
-                        "refusing to mark chain CLOSED without verified runtime closure evidence."
-                    )
-                target_chain.mark_closed(list(proof.evidences))
-            else:
-                sandbox_kind = arguments.get("sandbox")
-                sandbox = build_workspace_sandbox(
-                    store,
-                    ws,
-                    sandbox_kind=str(sandbox_kind) if sandbox_kind else None,
-                )
-                try:
-                    proof = sandbox.verify_closure(target_chain, selected)
-                    if require_control_check and proof.control_passed is False:
-                        raise ValueError(
-                            f"Benign control regression check failed for chain '{chain_id}'; "
-                            "refusing to mark chain CLOSED because the remediation broke legitimate traffic."
-                        )
-                    if not proof.closed or not proof.evidences:
-                        raise ValueError(
-                            f"Sandbox proof-of-closure failed for chain '{chain_id}'; "
-                            "refusing to mark chain CLOSED without verified closure evidence."
-                        )
-                    target_chain.mark_closed(list(proof.evidences))
-                finally:
-                    if isinstance(sandbox, TwinSandbox):
-                        sandbox.close()
-            result: dict[str, Any] = {
-                "chain": self._serialize_chain_summary(target_chain),
-                "closed": target_chain.status == ChainStatus.CLOSED,
-                "remediation": selected.title,
-                "action_type": selected.action_type,
-                "control_passed": proof.control_passed,
-                "evidence_count": len(proof.evidences),
-            }
-            if proof.control_passed is None:
-                result["control_note"] = (
-                    "Benign control regression check was not executed (no probe profile with a "
-                    "control request or local_rule sandbox). Declare probes/*.probes.json with a "
-                    "benign control request and run against twin or live sandbox to verify "
-                    "legitimate traffic preservation."
-                )
-            if include_pr_evidence:
-                result["closure_proof_markdown"] = render_pr_closure_markdown(
-                    target_chain, proof, redactor=self._redactor
-                )
-            return result
-
-        if name == "wallfacer_verify_cve_runtime":
-            ws_dir = self._resolve_workspace_path(str(arguments.get("workspace") or ""))
-            target_chain_id = str(arguments.get("chain_id") or "").strip() or None
-            min_cve_severity = str(arguments.get("min_cve_severity") or "HIGH").strip().upper()
-            allow_remote_edr = bool(arguments.get("allow_remote_edr", False))
-
-            ws = self._manager.load_workspace(str(ws_dir))
-            # Guardrail: the container name must be declared by the workspace itself.
-            container_arg = self._resolve_declared_container(ws, arguments.get("container"))
-            store = SecurityGraph()
-            service = WorkspacePipelineService(self._manager)
-            self._overlay_stateful_findings(ws, store)
-            service.sync_and_align(ws, store)
-            chains = service.deduce(
-                ws,
-                store,
-                include_cves=True,
-                min_cve_severity=min_cve_severity,
-            )
-            cve_chains = [c for c in chains if _is_cve_chain_id(c.chain_id)]
-            if target_chain_id is not None:
-                cve_chains = [c for c in cve_chains if c.chain_id == target_chain_id]
-                if not cve_chains:
-                    raise KeyError(
-                        f"CVE chain '{target_chain_id}' not found in workspace '{ws.project_id}'."
-                    )
-
-            runner = self._cve_runner_factory(container_arg) if self._cve_runner_factory else None
-            verifier = build_cve_runtime_verifier(
-                ws,
-                container_name=container_arg,
-                runner=runner,
-                allow_remote_edr=allow_remote_edr,
-            )
-            results = [verifier.verify_chain(store, chain).to_dict() for chain in cve_chains]
-            return {
-                "project_id": ws.project_id,
-                "verified_count": len(results),
-                "results": results,
-            }
-
-        if name == "wallfacer_sandbox_request":
-            return self._handle_sandbox_request(arguments)
-
-        if name == "wallfacer_sandbox_session_reset":
-            return self._handle_sandbox_session_reset(arguments)
-
-        if name == "wallfacer_record_stateful_finding":
-            return self._handle_record_stateful_finding(arguments)
-
-        if name == "wallfacer_anchor_runtime_observation":
-            return self._handle_anchor_runtime_observation(arguments)
-
-        if name == "wallfacer_refute_runtime_observation":
-            return self._handle_refute_runtime_observation(arguments)
-
-        if name == "wallfacer_replay_stateful_closure":
-            return self._handle_replay_stateful_closure(arguments)
-
-        raise KeyError(f"Unknown MCP tool: {name!r}")
+        runner = self._cve_runner_factory(container_arg) if self._cve_runner_factory else None
+        verifier = build_cve_runtime_verifier(
+            ws,
+            container_name=container_arg,
+            runner=runner,
+            allow_remote_edr=allow_remote_edr,
+        )
+        results = [verifier.verify_chain(store, chain).to_dict() for chain in cve_chains]
+        return {
+            "project_id": ws.project_id,
+            "verified_count": len(results),
+            "results": results,
+        }
 
     def _get_or_create_http_session(self, ws_dir: Path, ws: Any) -> SandboxHttpSession:
         cache_key = str(ws_dir.resolve())

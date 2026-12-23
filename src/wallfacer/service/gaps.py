@@ -363,7 +363,12 @@ def analyze_workspace_gaps(
         else None
     )
     anchoring_policy = resolve_anchoring_policy(policy_options)
-    policy_report = evaluate_anchoring_policy(all_nodes, policy=anchoring_policy)
+    ws_roots = (Path(workspace.root_dir),) if workspace.root_dir else None
+    policy_report = evaluate_anchoring_policy(
+        all_nodes,
+        policy=anchoring_policy,
+        roots=ws_roots,
+    )
     if not policy_report["policy_ok"]:
         for violation in policy_report["violations"]:
             gaps.append(

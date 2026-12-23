@@ -16,6 +16,11 @@ from wallfacer.agentcore import (
     enforce_verdict_evidence,
 )
 from wallfacer.agentcore.confinement import confined_file_fingerprint, normalize_roots
+from wallfacer.agentcore.layer_freshness import (
+    collect_layer_snapshots,
+    degrade_gates_on_skewed_layers,
+    resolve_freshness_policy,
+)
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.deduction import (
     AsyncCollaborationCoordinator,
@@ -672,6 +677,13 @@ class WorkspacePipelineService:
             raise ValueError(
                 f"Unknown detect_mode {detect_mode!r}: expected 'signals' or 'sinks'."
             )
+        freshness_options = (
+            ws.verification.options.get("freshness")
+            if isinstance(ws.verification.options, Mapping)
+            else None
+        )
+        freshness_policy = resolve_freshness_policy(freshness_options)
+        freshness_threshold = float(freshness_policy["max_time_drift_seconds"])
         with log_context(project_id=ws.project_id, run_id=effective_run_id):
             if assume_breach_node_id:
                 if store.get_node(assume_breach_node_id, project_id=ws.project_id) is None:
@@ -679,20 +691,31 @@ class WorkspacePipelineService:
                         f"Assume-breach node {assume_breach_node_id!r} not found in project {ws.project_id!r}."
                     )
                 chains = self.engine.assume_breach(
-                    store, assume_breach_node_id, project_id=ws.project_id
+                    store,
+                    assume_breach_node_id,
+                    project_id=ws.project_id,
+                    max_time_drift_seconds=freshness_threshold,
                 )
             elif target_node_id:
                 chains = self.engine.deduce_chains(
-                    store, target_node_id, project_id=ws.project_id
+                    store,
+                    target_node_id,
+                    project_id=ws.project_id,
+                    max_time_drift_seconds=freshness_threshold,
                 )
             elif mode == "sinks":
-                chains = self.engine.deduce_all_sinks(store, project_id=ws.project_id)
+                chains = self.engine.deduce_all_sinks(
+                    store,
+                    project_id=ws.project_id,
+                    max_time_drift_seconds=freshness_threshold,
+                )
             else:
                 chains = self.engine.deduce_all_signals(
                     store,
                     project_id=ws.project_id,
                     caps=signal_caps,
                     crown_jewel_ids=ws.crown_jewel_ids,
+                    max_time_drift_seconds=freshness_threshold,
                 )
 
             if include_crown_jewels and not assume_breach_node_id and not target_node_id:
@@ -700,6 +723,7 @@ class WorkspacePipelineService:
                     store,
                     project_id=ws.project_id,
                     crown_jewel_ids=ws.crown_jewel_ids,
+                    max_time_drift_seconds=freshness_threshold,
                 )
                 chains = [*chains, *cj_chains]
 
@@ -717,6 +741,29 @@ class WorkspacePipelineService:
                     *chains,
                     *(c for c in cve_chains if c.chain_id not in known_ids),
                 ]
+            # L13 / PRD §6.10: ensure every deduced chain (including CVE chains)
+            # has skewed-layer effective gates downgraded to configured.
+            layer_ts: dict[str, str] = {}
+            for snap in collect_layer_snapshots(store.list_nodes(project_id=ws.project_id)):
+                if snap.layer and snap.collected_at:
+                    prev = layer_ts.get(snap.layer)
+                    if prev is None or snap.collected_at > prev:
+                        layer_ts[snap.layer] = snap.collected_at
+            if layer_ts:
+                for chain in chains:
+                    degraded = degrade_gates_on_skewed_layers(
+                        chain.gates,
+                        layer_timestamps=layer_ts,
+                        threshold_seconds=freshness_threshold,
+                    )
+                    if degraded:
+                        if (
+                            chain.pruning_decision is not None
+                            and chain.pruning_decision.gate_id in degraded
+                        ):
+                            chain.pruning_decision = None
+                        chain.refresh_status()
+                        store.save_chain(chain)
             _logger.info(
                 "Reverse deduction finished",
                 extra={
@@ -742,6 +789,24 @@ class WorkspacePipelineService:
         not want compositions are unaffected.
         """
         return compose_multi_vulnerability_chains(chains)
+
+    def evaluate_pr_gate(
+        self,
+        ws: WorkspaceConfig,
+        chains: Sequence[AttackChain],
+        *,
+        baseline_keys: Collection[str] | Mapping[str, Any] | None = None,
+        changed_paths: Sequence[str] | None = None,
+    ) -> Any:
+        """Evaluate the diff-aware PR gate over ``chains`` (N2-2)."""
+        from wallfacer.service.diff_gate import evaluate_pr_gate
+
+        return evaluate_pr_gate(
+            chains,
+            baseline_keys=baseline_keys,
+            changed_paths=changed_paths,
+            project_id=ws.project_id,
+        )
 
     def collaborate(
         self,

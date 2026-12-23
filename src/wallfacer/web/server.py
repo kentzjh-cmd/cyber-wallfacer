@@ -254,6 +254,7 @@ def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
                 "verification_level": g.verification_level.value,
                 "epistemic_state": g.resolved_epistemic_state.value,
                 "scope": g.scope,
+                "freshness_degraded": g.freshness_degraded,
                 "description": g.description,
                 **({"node_id": g.node_id} if g.node_id else {}),
                 **({"requires_all": list(g.requires_all)} if g.requires_all else {}),

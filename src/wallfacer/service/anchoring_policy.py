@@ -18,8 +18,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+from wallfacer.agentcore import AgentGuardrailError, ToolInputError
+from wallfacer.agentcore.layered_anchors import verify_layered_anchors
 from wallfacer.models import EvidenceGrade, NodeType, SecurityNode
 
 __all__ = [
@@ -86,11 +89,13 @@ def evaluate_anchoring_policy(
     nodes: Sequence[SecurityNode],
     *,
     policy: AnchoringPolicy | None = None,
+    roots: Sequence[Path] | None = None,
 ) -> dict[str, Any]:
     """Evaluate the anchoring policy over runtime observation nodes.
 
     Returns a versioned dict with the white-box anchoring rate, per-layer
-    counts, and the list of policy violations (empty when the policy passes).
+    counts, verified layered-anchor counts, and the list of policy violations
+    (empty when the policy passes).
     """
     active = policy if policy is not None else resolve_anchoring_policy()
     observed = 0
@@ -99,6 +104,8 @@ def evaluate_anchoring_policy(
     by_layer: dict[str, int] = {}
     unanchored_ids: list[str] = []
     receipt_only_ids: list[str] = []
+    verified_layered_count = 0
+    layered_violations: list[dict[str, Any]] = []
     for node in nodes:
         if node.node_type != NodeType.RUNTIME_OBSERVATION:
             continue
@@ -107,6 +114,29 @@ def evaluate_anchoring_policy(
         layer = _node_layer(node)
         if layer:
             by_layer[layer] = by_layer.get(layer, 0) + 1
+        raw_layered = node.attributes.get("layered_anchors")
+        if isinstance(raw_layered, Sequence) and not isinstance(raw_layered, (str, bytes)) and raw_layered:
+            try:
+                verified = verify_layered_anchors(
+                    raw_layered,
+                    roots=roots or (),
+                    tool_name="anchoring_policy",
+                )
+            except (AgentGuardrailError, ToolInputError) as exc:
+                layered_violations.append(
+                    {
+                        "rule": "layered_anchor_invalid",
+                        "node_id": node.node_id,
+                        "message": str(exc),
+                    }
+                )
+            else:
+                verified_layered_count += len(verified)
+                for anchor in verified:
+                    if not layer:
+                        by_layer[anchor.layer.value] = by_layer.get(anchor.layer.value, 0) + 1
+                if not layer and verified:
+                    layer = verified[0].layer.value
         if grade == EvidenceGrade.CODE_ANCHORED.value:
             anchored += 1
         elif grade == EvidenceGrade.REFUTED.value:
@@ -119,7 +149,7 @@ def evaluate_anchoring_policy(
                     receipt_only_ids.append(node.node_id)
     denom = observed + anchored
     rate = round(anchored / denom, 4) if denom > 0 else None
-    violations: list[dict[str, Any]] = []
+    violations: list[dict[str, Any]] = list(layered_violations)
     if rate is not None and denom > 0 and rate < active.min_anchoring_rate:
         violations.append(
             {
@@ -152,6 +182,7 @@ def evaluate_anchoring_policy(
         "anchored": anchored,
         "observations_by_grade": by_grade,
         "anchors_by_layer": by_layer,
+        "verified_layered_anchors": verified_layered_count,
         "unanchored_observation_ids": unanchored_ids,
         "receipt_only_observation_ids": receipt_only_ids,
         "violations": violations,
