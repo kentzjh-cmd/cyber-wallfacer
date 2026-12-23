@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, TypeVar, cast
 
-from wallfacer.graph.attributes import merge_attributes, resolve_owners
+from wallfacer.graph.attributes import merge_attributes, merge_layered_anchors, resolve_owners
 from wallfacer.models import (
     AnchorMode,
     AttackChain,
@@ -24,11 +24,13 @@ from wallfacer.models import (
     ExploitHypothesis,
     GateApplicability,
     GateVerdict,
+    GraphProvenance,
     ImpactLevel,
     KillChainStage,
     NodeType,
     RelationType,
     RemediationOption,
+    ReviewStatus,
     SecurityEdge,
     SecurityNode,
     VerificationLevel,
@@ -474,7 +476,9 @@ class Neo4jGraphStore:
             "UNWIND $scoped_ids AS sid "
             "MATCH (n:SecurityNode {scoped_id: sid}) "
             "RETURN n.scoped_id AS scoped_id, n.attributes_json AS attributes_json, "
-            "n.attr_owners_json AS attr_owners_json, n.evidence_json AS evidence_json"
+            "n.attr_owners_json AS attr_owners_json, n.evidence_json AS evidence_json, "
+            "n.provenance AS provenance, n.review_status AS review_status, "
+            "n.layered_anchors_json AS layered_anchors_json"
         )
         rows = (
             self._run_on(tx, query, scoped_ids=list(scoped_ids))
@@ -487,6 +491,9 @@ class Neo4jGraphStore:
                 "attributes": _load_json_object(row.get("attributes_json")),
                 "attr_owners": _load_json_object(row.get("attr_owners_json")),
                 "evidence": _load_json_list(row.get("evidence_json")),
+                "provenance": str(row.get("provenance") or GraphProvenance.COLLECTOR.value),
+                "review_status": str(row.get("review_status") or ReviewStatus.UNREVIEWED.value),
+                "layered_anchors": _load_json_list(row.get("layered_anchors_json")),
             }
         return existing
 
@@ -494,13 +501,25 @@ class Neo4jGraphStore:
         self,
         node: SecurityNode,
         existing: dict[str, Any] | None,
-    ) -> tuple[dict[str, Any], dict[str, str], list[dict[str, Any]]]:
+    ) -> tuple[dict[str, Any], dict[str, str], list[dict[str, Any]], str, str, list[dict[str, Any]]]:
         """Merge an incoming node with its persisted counterpart, respecting ownership."""
         if existing is None:
             attributes = dict(node.attributes)
-            owners = resolve_owners(attributes, node.attr_owners)
+            owners = resolve_owners(
+                attributes,
+                node.attr_owners,
+                default_layer=node.provenance.to_attr_layer().value,
+            )
             evidence = [_evidence_to_dict(item) for item in node.evidence]
-            return attributes, owners, evidence
+            anchors = [dict(a) for a in merge_layered_anchors((), node.layered_anchors)]
+            return (
+                attributes,
+                owners,
+                evidence,
+                node.provenance.value,
+                node.review_status.value,
+                anchors,
+            )
         attributes, owners = merge_attributes(
             existing.get("attributes", {}),
             existing.get("attr_owners", {}),
@@ -528,7 +547,33 @@ class Neo4jGraphStore:
                 continue
             seen_index[evidence_key] = len(deduped)
             deduped.append(item)
-        return attributes, owners, deduped
+        existing_prov = str(existing.get("provenance") or GraphProvenance.COLLECTOR.value)
+        merged_prov = (
+            GraphProvenance.AGENT_ANCHORED.value
+            if (
+                existing_prov == GraphProvenance.AGENT_ANCHORED.value
+                or node.provenance is GraphProvenance.AGENT_ANCHORED
+            )
+            else GraphProvenance.COLLECTOR.value
+        )
+        existing_review = str(existing.get("review_status") or ReviewStatus.UNREVIEWED.value)
+        if node.provenance is GraphProvenance.AGENT_ANCHORED:
+            merged_review = (
+                node.review_status.value
+                if node.review_status is not ReviewStatus.UNREVIEWED
+                else existing_review
+            )
+        elif existing_review != ReviewStatus.UNREVIEWED.value:
+            merged_review = existing_review
+        else:
+            merged_review = node.review_status.value
+        anchors = [
+            dict(a)
+            for a in merge_layered_anchors(
+                existing.get("layered_anchors", []), node.layered_anchors
+            )
+        ]
+        return attributes, owners, deduped, merged_prov, merged_review, anchors
 
     def upsert_node(self, node: SecurityNode) -> None:
         """Insert or update a security node scoped by ``node.project_id``.
@@ -544,12 +589,15 @@ class Neo4jGraphStore:
             f"SET n:{label}, n.project_id = $project_id, n.node_id = $node_id, "
             "n.name = $name, n.node_type = $node_type, n.layer = $layer, "
             "n.attributes_json = $attributes_json, n.attr_owners_json = $attr_owners_json, "
-            "n.evidence_json = $evidence_json"
+            "n.evidence_json = $evidence_json, n.provenance = $provenance, "
+            "n.review_status = $review_status, n.layered_anchors_json = $layered_anchors_json"
         )
 
         def _tx(tx: Any) -> None:
             existing = self._load_existing_nodes([scoped_id], tx=tx).get(scoped_id)
-            attributes, owners, evidence = self._merge_node_payloads(node, existing)
+            attributes, owners, evidence, provenance, review_status, anchors = (
+                self._merge_node_payloads(node, existing)
+            )
             self._run_on(
                 tx,
                 query,
@@ -562,6 +610,9 @@ class Neo4jGraphStore:
                 attributes_json=json.dumps(attributes, ensure_ascii=False),
                 attr_owners_json=json.dumps(owners, ensure_ascii=False),
                 evidence_json=json.dumps(evidence, ensure_ascii=False),
+                provenance=provenance,
+                review_status=review_status,
+                layered_anchors_json=json.dumps(anchors, ensure_ascii=False),
             )
 
         self._execute_write(_tx)
@@ -578,13 +629,16 @@ class Neo4jGraphStore:
             for node in nodes:
                 label = _validate_node_label(node.node_type)
                 scoped_id = _scoped_id(node.project_id, node.node_id)
-                attributes, owners, evidence = self._merge_node_payloads(
-                    node, existing_nodes.get(scoped_id)
+                attributes, owners, evidence, provenance, review_status, anchors = (
+                    self._merge_node_payloads(node, existing_nodes.get(scoped_id))
                 )
                 existing_nodes[scoped_id] = {
                     "attributes": attributes,
                     "attr_owners": owners,
                     "evidence": evidence,
+                    "provenance": provenance,
+                    "review_status": review_status,
+                    "layered_anchors": anchors,
                 }
                 grouped[label].append(
                     {
@@ -597,6 +651,9 @@ class Neo4jGraphStore:
                         "attributes_json": json.dumps(attributes, ensure_ascii=False),
                         "attr_owners_json": json.dumps(owners, ensure_ascii=False),
                         "evidence_json": json.dumps(evidence, ensure_ascii=False),
+                        "provenance": provenance,
+                        "review_status": review_status,
+                        "layered_anchors_json": json.dumps(anchors, ensure_ascii=False),
                     }
                 )
             for label, rows in grouped.items():
@@ -611,7 +668,10 @@ class Neo4jGraphStore:
                     "n.layer = row.layer, "
                     "n.attributes_json = row.attributes_json, "
                     "n.attr_owners_json = row.attr_owners_json, "
-                    "n.evidence_json = row.evidence_json"
+                    "n.evidence_json = row.evidence_json, "
+                    "n.provenance = row.provenance, "
+                    "n.review_status = row.review_status, "
+                    "n.layered_anchors_json = row.layered_anchors_json"
                 )
                 self._run_on(tx, query, rows=rows)
 
@@ -626,7 +686,9 @@ class Neo4jGraphStore:
             "(b:SecurityNode {project_id: $project_id, node_id: $target_id}) "
             f"MERGE (a)-[r:{rel_type} {{project_id: $project_id}}]->(b) "
             "SET r.origin = $origin, r.confidence = $confidence, "
-            "r.evidence_json = $evidence_json, r.requires_all_json = $requires_all_json"
+            "r.evidence_json = $evidence_json, r.requires_all_json = $requires_all_json, "
+            "r.provenance = $provenance, r.review_status = $review_status, "
+            "r.layered_anchors_json = $layered_anchors_json"
         )
         self._run(
             query,
@@ -637,6 +699,11 @@ class Neo4jGraphStore:
             confidence=edge.confidence,
             evidence_json=_serialize_evidences(edge.evidence),
             requires_all_json=json.dumps(list(edge.requires_all), ensure_ascii=False),
+            provenance=edge.provenance.value,
+            review_status=edge.review_status.value,
+            layered_anchors_json=json.dumps(
+                [dict(a) for a in edge.layered_anchors], ensure_ascii=False
+            ),
         )
 
     def upsert_edges_batch(self, edges: Sequence[SecurityEdge]) -> int:
@@ -655,6 +722,11 @@ class Neo4jGraphStore:
                     "confidence": edge.confidence,
                     "evidence_json": _serialize_evidences(edge.evidence),
                     "requires_all_json": json.dumps(list(edge.requires_all), ensure_ascii=False),
+                    "provenance": edge.provenance.value,
+                    "review_status": edge.review_status.value,
+                    "layered_anchors_json": json.dumps(
+                        [dict(a) for a in edge.layered_anchors], ensure_ascii=False
+                    ),
                 }
             )
 
@@ -668,7 +740,10 @@ class Neo4jGraphStore:
                     "SET r.origin = row.origin, "
                     "r.confidence = row.confidence, "
                     "r.evidence_json = row.evidence_json, "
-                    "r.requires_all_json = row.requires_all_json"
+                    "r.requires_all_json = row.requires_all_json, "
+                    "r.provenance = row.provenance, "
+                    "r.review_status = row.review_status, "
+                    "r.layered_anchors_json = row.layered_anchors_json"
                 )
                 self._run_on(tx, query, rows=rows)
 
@@ -682,6 +757,8 @@ class Neo4jGraphStore:
             "RETURN n.node_id AS node_id, n.node_type AS node_type, n.layer AS layer, "
             "n.name AS name, n.attributes_json AS attributes_json, "
             "n.attr_owners_json AS attr_owners_json, n.evidence_json AS evidence_json, "
+            "n.provenance AS provenance, n.review_status AS review_status, "
+            "n.layered_anchors_json AS layered_anchors_json, "
             "n.project_id AS project_id",
             project_id=project_id,
             node_id=node_id,
@@ -697,6 +774,8 @@ class Neo4jGraphStore:
             "RETURN n.node_id AS node_id, n.node_type AS node_type, n.layer AS layer, "
             "n.name AS name, n.attributes_json AS attributes_json, "
             "n.attr_owners_json AS attr_owners_json, n.evidence_json AS evidence_json, "
+            "n.provenance AS provenance, n.review_status AS review_status, "
+            "n.layered_anchors_json AS layered_anchors_json, "
             "n.project_id AS project_id",
             project_id=project_id,
         )
@@ -709,7 +788,9 @@ class Neo4jGraphStore:
             "(t:SecurityNode {project_id: $project_id}) "
             "RETURN s.node_id AS source_id, t.node_id AS target_id, type(r) AS relation, "
             "r.origin AS origin, r.confidence AS confidence, r.evidence_json AS evidence_json, "
-            "properties(r)['requires_all_json'] AS requires_all_json, r.project_id AS project_id",
+            "properties(r)['requires_all_json'] AS requires_all_json, "
+            "r.provenance AS provenance, r.review_status AS review_status, "
+            "r.layered_anchors_json AS layered_anchors_json, r.project_id AS project_id",
             project_id=project_id,
         )
         return [self._row_to_edge(row) for row in rows]
@@ -721,7 +802,9 @@ class Neo4jGraphStore:
             "(t:SecurityNode {project_id: $project_id, node_id: $target_id}) "
             "RETURN s.node_id AS source_id, t.node_id AS target_id, type(r) AS relation, "
             "r.origin AS origin, r.confidence AS confidence, r.evidence_json AS evidence_json, "
-            "properties(r)['requires_all_json'] AS requires_all_json, r.project_id AS project_id",
+            "properties(r)['requires_all_json'] AS requires_all_json, "
+            "r.provenance AS provenance, r.review_status AS review_status, "
+            "r.layered_anchors_json AS layered_anchors_json, r.project_id AS project_id",
             project_id=project_id,
             target_id=target_id,
         )
@@ -734,7 +817,9 @@ class Neo4jGraphStore:
             "[r {project_id: $project_id}]->(t:SecurityNode {project_id: $project_id}) "
             "RETURN s.node_id AS source_id, t.node_id AS target_id, type(r) AS relation, "
             "r.origin AS origin, r.confidence AS confidence, r.evidence_json AS evidence_json, "
-            "properties(r)['requires_all_json'] AS requires_all_json, r.project_id AS project_id",
+            "properties(r)['requires_all_json'] AS requires_all_json, "
+            "r.provenance AS provenance, r.review_status AS review_status, "
+            "r.layered_anchors_json AS layered_anchors_json, r.project_id AS project_id",
             project_id=project_id,
             source_id=source_id,
         )
@@ -896,6 +981,23 @@ class Neo4jGraphStore:
             str(k): str(v) for k, v in _load_json_object(row.get("attr_owners_json")).items()
         }
         evidence = tuple(_deserialize_evidences(row.get("evidence_json")))
+        try:
+            provenance = GraphProvenance(
+                str(row.get("provenance") or GraphProvenance.COLLECTOR.value)
+            )
+        except ValueError:
+            provenance = GraphProvenance.COLLECTOR
+        try:
+            review_status = ReviewStatus(
+                str(row.get("review_status") or ReviewStatus.UNREVIEWED.value)
+            )
+        except ValueError:
+            review_status = ReviewStatus.UNREVIEWED
+        anchors = tuple(
+            dict(a)
+            for a in _load_json_list(row.get("layered_anchors_json"))
+            if isinstance(a, dict)
+        )
         return SecurityNode(
             node_id=row["node_id"],
             node_type=NodeType(row["node_type"]),
@@ -905,6 +1007,9 @@ class Neo4jGraphStore:
             project_id=row.get("project_id", "default"),
             attr_owners=attr_owners,
             evidence=evidence,
+            provenance=provenance,
+            review_status=review_status,
+            layered_anchors=anchors,
         )
 
     @staticmethod
@@ -914,15 +1019,36 @@ class Neo4jGraphStore:
             relation: RelationType | str = RelationType(rel_str)
         except ValueError:
             relation = rel_str
+        origin = EdgeOrigin(row.get("origin", EdgeOrigin.DETERMINISTIC.value))
+        try:
+            provenance = GraphProvenance(
+                str(row.get("provenance") or GraphProvenance.from_edge_origin(origin).value)
+            )
+        except ValueError:
+            provenance = GraphProvenance.from_edge_origin(origin)
+        try:
+            review_status = ReviewStatus(
+                str(row.get("review_status") or ReviewStatus.UNREVIEWED.value)
+            )
+        except ValueError:
+            review_status = ReviewStatus.UNREVIEWED
+        anchors = tuple(
+            dict(a)
+            for a in _load_json_list(row.get("layered_anchors_json"))
+            if isinstance(a, dict)
+        )
         return SecurityEdge(
             source_id=row["source_id"],
             target_id=row["target_id"],
             relation=relation,
             evidence=tuple(_deserialize_evidences(row.get("evidence_json"))),
-            origin=EdgeOrigin(row.get("origin", EdgeOrigin.DETERMINISTIC.value)),
+            origin=origin,
             confidence=float(row.get("confidence", 1.0)),
             project_id=row.get("project_id", "default"),
             requires_all=_load_json_string_tuple(row.get("requires_all_json")),
+            provenance=provenance,
+            review_status=review_status,
+            layered_anchors=anchors,
         )
 
 

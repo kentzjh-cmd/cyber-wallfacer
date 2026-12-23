@@ -89,6 +89,17 @@ When `CodeAuditAgent` discovers a new `IDOR`, `AUTH_BYPASS`, `SSRF`, or `PATH_TR
 
 ---
 
+## Agent-First Organic Fusion Workflow (N5: Orient → Inspect → Assert/Refute → Converge)
+
+The LLM/Agent defines the discovery capability ceiling for external intrusion beachheads—especially application code flaws and **arbitrary web proxy/server configs** (Apache `httpd.conf`/`apache2.conf`, Caddy `Caddyfile`, Envoy `envoy.yaml`, Traefik, HAProxy, Nginx). Do not rely solely on built-in warmup parsers:
+
+1. **Orient (anti-laziness)**: Call `wallfacer_get_review_queue(workspace=...)` alongside `wallfacer_list_gaps` and `wallfacer_discover_workspace` to list every unreviewed web proxy config file (discovered via path-only patterns), public entrypoint, `unconsumed_signal`, and stale layer.
+2. **Inspect**: Read the flagged config and application files under the confined workspace root; query `wallfacer_layer_signals`, `wallfacer_exposure_corridors`, `wallfacer_context_query`, and `wallfacer_verify_layered_anchor` as needed.
+3. **Assert / Refute (anti-hallucination)**: Persist every finding via `wallfacer_assert_finding`, every cross-layer route/control edge via `wallfacer_assert_link`, and every justified dismissal via `wallfacer_refute_item`. Every write **must** include a mechanically verifiable `LayeredAnchor` (`code_quote` / `config_quote` / `cloud_receipt` / `runtime_window`); fabricated or quote-mismatched writes are rejected before persistence.
+4. **Converge**: Run `wallfacer_run_pipeline` and `wallfacer_plan_choke_points` on the fused persistent graph (`collector` warmup + `agent_anchored` findings/links) to emit ranked attack chains and advisory Choke Points. Editing a referenced file automatically reverts `confirmed`/`refuted` items back to `unreviewed` on the next queue/graph load.
+
+---
+
 ## Exposed MCP Tools Reference
 
 - `wallfacer_discover_workspace` — read-only dry-run source discovery.
@@ -104,6 +115,10 @@ When `CodeAuditAgent` discovers a new `IDOR`, `AUTH_BYPASS`, `SSRF`, or `PATH_TR
 - `wallfacer_exposure_corridors` — return potential exposure corridors (reverse paths from entries to terminal/high-value targets) without claiming exploitability; `confluent_only` keeps corridors carrying an exposure/defect primitive.
 - `wallfacer_unconsumed_signals` — report the `unconsumed_signals` summary (total/consumed/unconsumed counts, per-layer totals and caps, capped-out signal IDs).
 - `wallfacer_context_query` — answer a per-layer context query in one view: configured layer sources, per-layer signal totals/caps, `unconsumed_signals`, and coverage.
+- `wallfacer_get_review_queue` — return the prioritized anti-laziness review queue (`wallfacer.review_queue.v1`) of unreviewed web proxy configs (path-only enumeration), public entrypoints, `unconsumed_signals`, and stale layers, re-checking file fingerprints on load.
+- `wallfacer_assert_finding` — persist an `agent_anchored` node (`review_status='confirmed'`) into the workspace graph snapshot; mechanically runs `verify_layered_anchor()` before admission.
+- `wallfacer_assert_link` — persist an `agent_anchored` directed edge (`origin='agent_anchored'`, `review_status='confirmed'`) into the workspace graph snapshot; mechanically runs `verify_layered_anchor()` before admission.
+- `wallfacer_refute_item` — refute an existing node or edge (`review_status='refuted'`) with a verified `LayeredAnchor` and rationale; automatically reverts to `unreviewed` if the referenced file changes.
 - `wallfacer_verify_layered_anchor` — mechanically verify layer-typed evidence anchors: `code_quote`/`config_quote` (file + line range + verbatim quote + content fingerprint), `cloud_receipt` (read-only call + digest), `runtime_window` (ordered ISO-8601 timestamps); returns `wallfacer.layered_anchor.v1`.
 - `wallfacer_verify_gate` — verify a specific chain/gate in sandbox (`enforce_verdict_evidence` enforced).
 - `wallfacer_verify_cve_runtime` — run non-destructive P1 (EDR shell canary), P2 (UID/CapEff/read-only rootfs), and P3 (live package version) dynamic verification against a declared sandbox container.
@@ -182,7 +197,11 @@ wallfacer serve --workspace <workspace-dir> --port 8765
     "wallfacer_exposure_corridors",
     "wallfacer_unconsumed_signals",
     "wallfacer_context_query",
-    "wallfacer_verify_layered_anchor"
+    "wallfacer_verify_layered_anchor",
+    "wallfacer_get_review_queue",
+    "wallfacer_assert_finding",
+    "wallfacer_assert_link",
+    "wallfacer_refute_item"
   ],
   "non_destructive_only": true
 } -->

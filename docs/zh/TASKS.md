@@ -24,7 +24,7 @@
 | **N2** | P1 | MCP 优先的易用性与产品化 — **✅ 完成（`N2-5`、`N2-1`..`N2-4`、`N2-6`）** | `v0.10.0` | §3 N2 看板 | 优先交付 MCP 层信号与走廊工具（`N2-5`）；未修改仓库或纯 IaC/K8s/Trivy 目录上的免 Docker 引导路径 — 全部达成 |
 | **N3** | P1 | 证据与状态连续性 — **✅ 完成（`N3-1`..`N3-6`）** | `v0.10.x` | §4 N3 看板 | PRD §7.2 第 5–6 条；状态化闭合重放；动作实例截断成本与 K8s 建议性动作类型 — 全部达成 |
 | **N4** | P2 | 层间对等与阶段深度 — **✅ 完成（`N4-0`..`N4-4`）** | `v0.11.0` | §5 N4 看板 | PRD §7.2 第 12 条（`L13`）；真实产品按层指标；在线只读云/K8s 层 — 全部达成 |
-| **N5** | P0 | Agent 优先的有机融合、防幻觉与防模型偷懒 — **🔜 就绪（`N5-1`..`N5-5`）** | `v0.12.0` | §6 N5 看板 | 零新增硬编码单品类/单语言解析器；伪造锚点 100% 拦截；未审查外部侵入面全程追踪闭环 |
+| **N5** | P0 | Agent 优先的有机融合、防幻觉与防模型偷懒 — **✅ 完成（`N5-1`..`N5-5`）** | `v0.12.0` | §6 N5 看板 | 零新增硬编码单品类/单语言解析器；伪造锚点 100% 拦截；未审查外部侵入面全程追踪闭环 — 全部达成 |
 
 ---
 
@@ -84,11 +84,11 @@
 
 | ID | 状态 | 优先级 | 任务 | PRD / ARCH 引用 | 依赖 | 目标文件 | 验收标准 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **N5-1** | 🔜 Next | P0 | 双源持久化图契约（`provenance`、`review_status`、`layered_anchors`）、基于内容哈希的过期失效与存储往返 | PRD §6.12；ARCH §1.1、§7.2 | N1–N4 | `src/wallfacer/models.py`、`src/wallfacer/graph/__init__.py`、`src/wallfacer/graph/neo4j_store.py`、`src/wallfacer/deduction/` | 节点与边携带 `provenance`（`collector` \| `agent_anchored`，与现有 `EdgeOrigin` 及 `AttrLayer`/`attr_owners` 对齐）、`review_status`（`unreviewed` \| `confirmed` \| `refuted`）与 `layered_anchors`；在 stdlib JSON 图快照持久化（或显式引入的零依赖 `sqlite3` 工作区存储）与 Neo4j 间完整往返；引用文件内容哈希变化时 `confirmed`/`refuted` 自动回退为 `unreviewed`；`deduction/` 原生消费融合后的节点/边；旧图仍可加载 |
-| **N5-2** | 📋 Planned | P0 | 防幻觉 MCP 注图与附证据排除闸门（`wallfacer_assert_finding`、`wallfacer_assert_link`、`wallfacer_refute_item`） | PRD §6.12；ARCH §7.2 | N5-1 | `src/wallfacer/cli/mcp/`（或 `src/wallfacer/cli/mcp_server.py`）、`src/wallfacer/agentcore/layered_anchors.py` | 技术栈无关的 MCP 工具在任何节点、跨层边或排除结论落库前机械调用 `verify_layered_anchor()`；缺失证据、越界路径或行号/逐字引用不匹配的写入 100% 拒绝并返回结构化错误 |
-| **N5-3** | 📋 Planned | P0 | 防模型偷懒的持久化 `review_queue`（`wallfacer_get_review_queue`）与轻量配置文件枚举 | PRD §6.12；ARCH §7.2 | N5-1 | `src/wallfacer/service/gaps.py`、`src/wallfacer/workspace/discovery.py`、`src/wallfacer/cli/mcp/` | 按高价值暴露面输出未审查 Web 代理配置文件（仅通过文件名/路径模式枚举，如 `httpd.conf`、`apache2.conf`、`Caddyfile`、`envoy.yaml`，不做指令语义正则解析）、公网入口路由、`unconsumed_signals` 与过期层；只要高优外部侵入面仍处于 `unreviewed`，报告与覆盖率门禁即显式标明审查未闭环 |
-| **N5-4** | 📋 Planned | P1 | 将 `cli/mcp_server.py`（2,490 行）拆分为 `cli/mcp/` 工作流子包并重写框架型 Playbook | PRD §6.12；ARCH §7.2 | N5-1（可与 N5-2/N5-3 并行） | `src/wallfacer/cli/mcp/`、`skills/wallfacer/SKILL.md`、`src/wallfacer/playbooks/` | 工具按 Orient / Inspect / Assert-Refute / Converge 四个工作流族收敛并保持兼容分发；`SKILL.md` 与 Playbook 提供技术栈无关的外部侵入面（任意代码与 Web 代理配置）排查框架 |
-| **N5-5** | 📋 Planned | P0 | 在未内置解析器的 Web 代理 + 应用仓库上执行零新解析器端到端验收（含篡改与失效用例） | PRD §6.12、§7.2；ARCH §10 | N5-2、N5-3、N5-4 | `tests/`、`benchmarks/` | 在使用 Apache `httpd.conf` 或 Caddy + 应用代码的真实项目上零新增硬编码解析器跑通闭环；篡改行号/逐字引用锚点 100% 被拒；修改被引用文件后 `refuted` 自动回退为 `unreviewed`；待审查队列闭环并与云/IAM/基线层融合 |
+| **N5-1** | ✅ Done | P0 | 双源持久化图契约（`provenance`、`review_status`、`layered_anchors`）、基于内容哈希的过期失效与存储往返 | PRD §6.12；ARCH §1.1、§7.2 | N1–N4 | `src/wallfacer/models.py`、`src/wallfacer/graph/__init__.py`、`src/wallfacer/graph/neo4j_store.py`、`src/wallfacer/graph/snapshot.py` | 已实现（`GraphProvenance`/`ReviewStatus`/`EdgeOrigin.AGENT_ANCHORED`、`SecurityNode`/`SecurityEdge` 字段、`is_suppressed` 识别 `REFUTED`、collector 重同步保留审查状态、纯 stdlib `graph/snapshot.py`、Neo4j 往返与 `service/review_queue.py:invalidate_stale_reviews`）；由 `tests/test_n5_dual_source_graph.py` 覆盖 |
+| **N5-2** | ✅ Done | P0 | 防幻觉 MCP 注图与附证据排除闸门（`wallfacer_assert_finding`、`wallfacer_assert_link`、`wallfacer_refute_item`） | PRD §6.12；ARCH §7.2 | N5-1 | `src/wallfacer/cli/mcp/assert_refute.py`、`src/wallfacer/agentcore/layered_anchors.py` | 已实现落库前机械调用 `verify_layered_anchor()`；`_CONFIG_BASENAMES` 支持无扩展名代理配置（`Caddyfile`、`httpd.conf`、`apache2.conf`、`envoy.yaml`、`haproxy.cfg` 等）；缺失/篡改/越界/写操作云锚点 100% 拦截 |
+| **N5-3** | ✅ Done | P0 | 防模型偷懒的持久化 `review_queue`（`wallfacer_get_review_queue`）与轻量配置文件枚举 | PRD §6.12；ARCH §7.2 | N5-1 | `src/wallfacer/service/review_queue.py`、`src/wallfacer/service/gaps.py`、`src/wallfacer/cli/mcp/orient.py` | 已实现 `build_review_queue()` + 纯路径 `discover_proxy_config_files()`（零指令正则解析）、加载时自动哈希失效回退、`wallfacer_get_review_queue` MCP 工具，并在 `gaps.py` 输出 `review_queue` 与 `gap-review-queue-incomplete` 缺口 |
+| **N5-4** | ✅ Done | P1 | 将 `cli/mcp_server.py`（2,490 行）拆分为 `cli/mcp/` 工作流子包并重写框架型 Playbook | PRD §6.12；ARCH §7.2 | N5-1（可与 N5-2/N5-3 并行） | `src/wallfacer/cli/mcp/`、`skills/wallfacer/SKILL.md`、`src/wallfacer/playbooks/SKILL.md` | 已实现 `cli/mcp/` 四族工作流分类（`orient` / `inspect` / `assert_refute` / `converge`）覆盖全部 28 个 MCP 工具并保持兼容分发；更新 `SKILL.md` 与打包副本（`tests/test_skill_contract.py` 通过） |
+| **N5-5** | ✅ Done | P0 | 在未内置解析器的 Web 代理 + 应用仓库上执行零新解析器端到端验收（含篡改与失效用例） | PRD §6.12、§7.2；ARCH §10 | N5-2、N5-3、N5-4 | `tests/test_n5_agent_first_e2e.py` | 在 Apache `httpd.conf` + Caddy `Caddyfile` + Python 应用上零新增解析器跑通闭环：发现未审查配置、篡改锚点 100% 被拒、跨 MCP 实例持久化 `agent_anchored` 发现与边、支持附证据排除，并在修改文件后自动将 `refuted` 回退为 `unreviewed` |
 
 ---
 

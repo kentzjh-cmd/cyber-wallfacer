@@ -103,6 +103,20 @@ _CONFIG_SUFFIXES = (
     ".properties",
 )
 _ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}")
+_CONFIG_BASENAMES = frozenset(
+    {
+        "wallfacer.yaml",
+        "caddyfile",
+        "httpd.conf",
+        "apache2.conf",
+        "nginx.conf",
+        "traefik.yml",
+        "traefik.yaml",
+        "haproxy.cfg",
+        "envoy.yaml",
+        "envoy.yml",
+    }
+)
 
 
 class AnchorLayer(str, Enum):
@@ -216,7 +230,12 @@ def _verify_file_quote(
         raise ToolInputError(
             f"anchor {ref_path!r} is not a source code file for a code_quote anchor."
         )
-    if layer is AnchorLayer.CONFIG and suffix not in _CONFIG_SUFFIXES and candidate.name.lower() != "wallfacer.yaml":
+    if (
+        layer is AnchorLayer.CONFIG
+        and suffix not in _CONFIG_SUFFIXES
+        and candidate.name.lower() not in _CONFIG_BASENAMES
+        and not candidate.name.lower().startswith("caddyfile.")
+    ):
         raise ToolInputError(
             f"anchor {ref_path!r} is not a config/policy file for a config_quote anchor."
         )

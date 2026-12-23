@@ -260,8 +260,44 @@ class EdgeOrigin(str, Enum):
     """Provenance indicating how a security graph edge was established."""
 
     DETERMINISTIC = "deterministic"
+    AGENT_ANCHORED = "agent_anchored"
     LLM_INFERRED = "llm_inferred"
     MANUAL_OVERRIDE = "manual_override"
+
+
+class GraphProvenance(str, Enum):
+    """Dual-source provenance for nodes and edges in the persistent SecurityGraph (N5-1).
+
+    Reconciles with :class:`EdgeOrigin` and :class:`AttrLayer`:
+    * ``collector`` — zero-token deterministic warmup layers (existing collectors).
+    * ``agent_anchored`` — Agent-submitted findings, links, or reviews that passed
+      mechanical ``verify_layered_anchor()`` verification before persistence.
+    """
+
+    COLLECTOR = "collector"
+    AGENT_ANCHORED = "agent_anchored"
+
+    def to_attr_layer(self) -> AttrLayer:
+        """Map dual-source graph provenance to the per-attribute ownership layer."""
+        if self is GraphProvenance.AGENT_ANCHORED:
+            return AttrLayer.AGENT
+        return AttrLayer.DETERMINISTIC
+
+    @classmethod
+    def from_edge_origin(cls, origin: EdgeOrigin | str) -> GraphProvenance:
+        """Derive dual-source provenance from an :class:`EdgeOrigin` value."""
+        value = origin.value if isinstance(origin, EdgeOrigin) else str(origin)
+        if value == EdgeOrigin.AGENT_ANCHORED.value:
+            return cls.AGENT_ANCHORED
+        return cls.COLLECTOR
+
+
+class ReviewStatus(str, Enum):
+    """Explicit review accountability state for SecurityGraph items (N5-1)."""
+
+    UNREVIEWED = "unreviewed"
+    CONFIRMED = "confirmed"
+    REFUTED = "refuted"
 
 
 class VulnType(str, Enum):
@@ -750,6 +786,12 @@ class SecurityNode:
     """Per-attribute provenance layer (see :class:`AttrLayer`)."""
     evidence: tuple[Evidence, ...] = ()
     """Node-level evidence; multiple sources may contribute to the same node."""
+    provenance: GraphProvenance = GraphProvenance.COLLECTOR
+    """Dual-source provenance: ``collector`` warmup or ``agent_anchored`` (N5-1)."""
+    review_status: ReviewStatus = ReviewStatus.UNREVIEWED
+    """Explicit review status for anti-laziness accountability (N5-1)."""
+    layered_anchors: tuple[dict[str, Any], ...] = ()
+    """Serialized :class:`LayeredAnchor` dicts backing this node (N5-1)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -764,9 +806,22 @@ class SecurityEdge:
     confidence: float = 1.0
     project_id: str = "default"
     requires_all: tuple[str, ...] = ()
+    provenance: GraphProvenance = GraphProvenance.COLLECTOR
+    review_status: ReviewStatus = ReviewStatus.UNREVIEWED
+    layered_anchors: tuple[dict[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         _validate_confidence(self.confidence, "SecurityEdge")
+        if (
+            self.provenance is GraphProvenance.COLLECTOR
+            and self.origin is EdgeOrigin.AGENT_ANCHORED
+        ):
+            object.__setattr__(self, "provenance", GraphProvenance.AGENT_ANCHORED)
+        elif (
+            self.provenance is GraphProvenance.AGENT_ANCHORED
+            and self.origin is EdgeOrigin.DETERMINISTIC
+        ):
+            object.__setattr__(self, "origin", EdgeOrigin.AGENT_ANCHORED)
 
 
 @dataclass(slots=True)
