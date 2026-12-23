@@ -119,7 +119,7 @@ def evaluate_anchoring_policy(
             try:
                 verified = verify_layered_anchors(
                     raw_layered,
-                    roots=roots,
+                    roots=roots or (),
                     tool_name="anchoring_policy",
                 )
             except (AgentGuardrailError, ToolInputError) as exc:

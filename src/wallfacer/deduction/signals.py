@@ -255,14 +255,18 @@ def _node_signal(node: SecurityNode) -> tuple[str, str, AnchorRole] | None:
             return "identity", condition, role
         return None
     if node.node_type == NodeType.WAF_POLICY:
-        condition = _waf_condition(node)
-        return ("waf", condition, AnchorRole.CONTROL_CONTEXT_MODIFIER) if condition else None
+        waf_cond = _waf_condition(node)
+        return ("waf", waf_cond, AnchorRole.CONTROL_CONTEXT_MODIFIER) if waf_cond else None
     if node.node_type in (NodeType.EDR_POLICY, NodeType.EDR_AGENT):
-        condition = _edr_condition(node)
-        return ("edr", condition, AnchorRole.CONTROL_CONTEXT_MODIFIER) if condition else None
+        edr_cond = _edr_condition(node)
+        return ("edr", edr_cond, AnchorRole.CONTROL_CONTEXT_MODIFIER) if edr_cond else None
     if node.node_type == NodeType.BASELINE_CONTROL:
-        condition = _baseline_condition(node)
-        return ("baseline", condition, AnchorRole.CONTROL_CONTEXT_MODIFIER) if condition else None
+        baseline_cond = _baseline_condition(node)
+        return (
+            ("baseline", baseline_cond, AnchorRole.CONTROL_CONTEXT_MODIFIER)
+            if baseline_cond
+            else None
+        )
     if node.node_type in (NodeType.CONTAINER, NodeType.HOST):
         if bool(node.attributes.get("privileged")):
             return "baseline", "privileged_runtime", AnchorRole.EXPOSURE_DEFECT
