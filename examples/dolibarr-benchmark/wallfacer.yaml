@@ -32,11 +32,18 @@ verification:
   options:
     waf_base_url: http://127.0.0.1:18080
     direct_base_url: http://127.0.0.1:18081
+    auth_matrix:
+      login_markers:
+        - loginfunction
+        - actionlogin
+        - 'name="password"'
     auth_profiles:
       admin:
         login_url: /index.php?mainmenu=home
         method: POST
         content_type: form
+        logged_in_markers:
+          - logout.php
         body:
           actionlogin: login
           loginfunction: loginfunction

@@ -19,9 +19,9 @@ from typing import Any
 from wallfacer.sandbox.probe_profile import validate_target_url
 
 _DEFAULT_LOGIN_MARKERS = (
-    "loginfunction",
-    "actionlogin",
-    "name=\"password\"",
+    'type="password"',
+    "type='password'",
+    'name="password"',
     "name='password'",
 )
 _DEFAULT_DENIED_MARKERS = (
@@ -166,9 +166,18 @@ def run_auth_matrix(
     for role, profile in auth_profiles.items():
         cj = http.cookiejar.CookieJar()
         opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
-        login_url = str(profile.get("login_url") or "/index.php")
+        login_url = str(profile.get("login_url") or "/login")
         if not login_url.startswith("/"):
             login_url = "/" + login_url
+        role_login_markers = tuple(
+            str(m) for m in (profile.get("login_markers") or login_markers) if str(m)
+        )
+        role_denied_markers = tuple(
+            str(m) for m in (profile.get("denied_markers") or denied_markers) if str(m)
+        )
+        logged_in_markers = tuple(
+            str(m) for m in (profile.get("logged_in_markers") or ()) if str(m)
+        )
         try:
             _, login_html = _fetch(opener, login_url)
             token = _extract_csrf_token(login_html)
@@ -185,8 +194,9 @@ def run_auth_matrix(
             )
             with opener.open(req, timeout=timeout) as resp:  # noqa: S310
                 after_html = resp.read(256 * 1024).decode("utf-8", "replace")
-            ok = ("logout.php" in after_html.lower()) or (
-                not any(m.lower() in after_html.lower() for m in login_markers)
+            after_lower = after_html.lower()
+            ok = any(m.lower() in after_lower for m in logged_in_markers) or (
+                not any(m.lower() in after_lower for m in role_login_markers)
             )
             login_status[role] = ok
         except Exception:
@@ -197,7 +207,7 @@ def run_auth_matrix(
             try:
                 st, body = _fetch(opener, p)
                 verdict, marker = _classify_body(
-                    st, body, login_markers=login_markers, denied_markers=denied_markers
+                    st, body, login_markers=role_login_markers, denied_markers=role_denied_markers
                 )
                 results.append(MatrixProbeResult(role, p, st, verdict, len(body), marker))
             except Exception as exc:
@@ -211,4 +221,55 @@ def run_auth_matrix(
     )
 
 
-__all__ = ["AuthMatrixReport", "MatrixProbeResult", "run_auth_matrix"]
+def run_workspace_auth_matrix(
+    verification_options: Mapping[str, Any],
+    paths: Sequence[str],
+    secrets: Mapping[str, str],
+    *,
+    base_url: str | None = None,
+    timeout: float = 10.0,
+    allow_remote: bool = False,
+) -> AuthMatrixReport:
+    """Run ``run_auth_matrix`` using target settings from ``wallfacer.yaml`` verification options."""
+    resolved_base = (
+        base_url
+        or str(verification_options.get("direct_base_url") or "")
+        or str(verification_options.get("waf_base_url") or "")
+    ).strip()
+    if not resolved_base:
+        raise ValueError(
+            "No target base URL provided; pass --base-url or set verification.options.direct_base_url."
+        )
+    raw_profiles = verification_options.get("auth_profiles") or {}
+    if not isinstance(raw_profiles, Mapping):
+        raise ValueError("verification.options.auth_profiles must be a mapping.")
+    matrix_cfg = verification_options.get("auth_matrix")
+    matrix_opts = matrix_cfg if isinstance(matrix_cfg, Mapping) else {}
+    login_markers = tuple(
+        str(m)
+        for m in (matrix_opts.get("login_markers") or _DEFAULT_LOGIN_MARKERS)
+        if str(m)
+    )
+    denied_markers = tuple(
+        str(m)
+        for m in (matrix_opts.get("denied_markers") or _DEFAULT_DENIED_MARKERS)
+        if str(m)
+    )
+    return run_auth_matrix(
+        resolved_base,
+        paths,
+        raw_profiles,
+        secrets,
+        timeout=timeout,
+        allow_remote=allow_remote or bool(verification_options.get("allow_remote", False)),
+        login_markers=login_markers,
+        denied_markers=denied_markers,
+    )
+
+
+__all__ = [
+    "AuthMatrixReport",
+    "MatrixProbeResult",
+    "run_auth_matrix",
+    "run_workspace_auth_matrix",
+]

@@ -1,0 +1,403 @@
+"""Unit tests for PR #119 LLM SSE streaming, stream_options fallback, and harness 400K compaction."""
+
+from __future__ import annotations
+
+import io
+import json
+import unittest
+import urllib.error
+from typing import Any
+from unittest import mock
+
+from wallfacer.agentcore import AgentBudget
+from wallfacer.agentcore.harness import (
+    AgentHarness,
+    _compact_tool_messages,
+    _estimate_messages_tokens,
+)
+from wallfacer.agentcore.llm import LLMProviderError, OpenAICompatibleClient, ScriptedLLMClient
+
+
+class _FakeHttpResponse:
+    """Minimal context-manager HTTP response stub supporting SSE line iteration and read()."""
+
+    def __init__(
+        self,
+        body: bytes | list[bytes],
+        *,
+        content_type: str = "text/event-stream",
+    ) -> None:
+        self._lines = body if isinstance(body, list) else body.splitlines(keepends=True)
+        self._raw = b"".join(self._lines)
+        self.headers = {"Content-Type": content_type}
+
+    def __enter__(self) -> _FakeHttpResponse:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        return False
+
+    def __iter__(self):
+        return iter(self._lines)
+
+    def read(self, n: int = -1) -> bytes:
+        if n is None or n < 0:
+            return self._raw
+        return self._raw[:n]
+
+
+def _sse_chunk(obj: dict[str, Any]) -> bytes:
+    return f"data: {json.dumps(obj)}\n\n".encode()
+
+
+class OpenAICompatibleSSETests(unittest.TestCase):
+    def test_sse_streams_content_tool_calls_and_usage_with_done(self) -> None:
+        lines = [
+            b": keepalive\n",
+            _sse_chunk({"choices": [{"delta": {"content": "Hello "}}]}),
+            _sse_chunk({"choices": [{"delta": {"content": "world"}}]}),
+            _sse_chunk(
+                {
+                    "choices": [
+                        {
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "call_1",
+                                        "type": "function",
+                                        "function": {"name": "search_", "arguments": '{"q":'},
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ),
+            _sse_chunk(
+                {
+                    "choices": [
+                        {
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "function": {"name": "code", "arguments": '"sql"}'},
+                                    }
+                                ]
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ]
+                }
+            ),
+            _sse_chunk(
+                {
+                    "choices": [],
+                    "usage": {"prompt_tokens": 120, "completion_tokens": 30, "total_tokens": 150},
+                }
+            ),
+            b"data: [DONE]\n\n",
+        ]
+        client = OpenAICompatibleClient(
+            "http://127.0.0.1:9999/v1",
+            "test-model",
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+        )
+        with mock.patch("urllib.request.urlopen", return_value=_FakeHttpResponse(lines)):
+            res = client.complete([{"role": "user", "content": "hi"}])
+
+        self.assertEqual(res["content"], "Hello world")
+        self.assertEqual(len(res["tool_calls"]), 1)
+        self.assertEqual(res["tool_calls"][0]["id"], "call_1")
+        self.assertEqual(res["tool_calls"][0]["function"]["name"], "search_code")
+        self.assertEqual(res["tool_calls"][0]["function"]["arguments"], '{"q":"sql"}')
+        self.assertEqual(res["usage"]["total_tokens"], 150)
+
+    def test_sse_accepts_finish_reason_without_done_marker(self) -> None:
+        lines = [
+            _sse_chunk({"choices": [{"delta": {"content": "complete"}, "finish_reason": "stop"}]}),
+        ]
+        client = OpenAICompatibleClient(
+            "http://127.0.0.1:9999/v1",
+            "test-model",
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+        )
+        with mock.patch("urllib.request.urlopen", return_value=_FakeHttpResponse(lines)):
+            res = client.complete([{"role": "user", "content": "hi"}])
+        self.assertEqual(res["content"], "complete")
+
+    def test_sse_truncated_mid_tool_call_raises_retryable_and_retries(self) -> None:
+        truncated_lines = [
+            _sse_chunk(
+                {
+                    "choices": [
+                        {
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "call_1",
+                                        "function": {"name": "read_file", "arguments": '{"path": "/a'},
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ),
+            # Stream drops here: no finish_reason, no [DONE]
+        ]
+        good_lines = [
+            _sse_chunk({"choices": [{"delta": {"content": "recovered"}, "finish_reason": "stop"}]}),
+            b"data: [DONE]\n\n",
+        ]
+        client = OpenAICompatibleClient(
+            "http://127.0.0.1:9999/v1",
+            "test-model",
+            max_retries=1,
+            retry_backoff_seconds=0.0,
+        )
+        with mock.patch(
+            "urllib.request.urlopen",
+            side_effect=[_FakeHttpResponse(truncated_lines), _FakeHttpResponse(good_lines)],
+        ) as mocked:
+            res = client.complete([{"role": "user", "content": "hi"}])
+
+        self.assertEqual(mocked.call_count, 2)
+        self.assertEqual(res["content"], "recovered")
+
+    def test_sse_truncated_stream_fails_after_retries_exhausted(self) -> None:
+        truncated_lines = [
+            _sse_chunk({"choices": [{"delta": {"content": "partial"}}]}),
+        ]
+        client = OpenAICompatibleClient(
+            "http://127.0.0.1:9999/v1",
+            "test-model",
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+        )
+        with mock.patch("urllib.request.urlopen", return_value=_FakeHttpResponse(truncated_lines)):
+            with self.assertRaises(LLMProviderError) as ctx:
+                client.complete([{"role": "user", "content": "hi"}])
+        self.assertTrue(ctx.exception.retryable)
+        self.assertIn("prematurely", str(ctx.exception))
+
+    def test_sse_empty_stream_raises_retryable_error(self) -> None:
+        client = OpenAICompatibleClient(
+            "http://127.0.0.1:9999/v1",
+            "test-model",
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+        )
+        with mock.patch("urllib.request.urlopen", return_value=_FakeHttpResponse([b": comment\n"])):
+            with self.assertRaises(LLMProviderError) as ctx:
+                client.complete([{"role": "user", "content": "hi"}])
+        self.assertTrue(ctx.exception.retryable)
+
+    def test_sse_exceeding_max_response_bytes_is_non_retryable(self) -> None:
+        lines = [
+            _sse_chunk({"choices": [{"delta": {"content": "x" * 200}, "finish_reason": "stop"}]}),
+            b"data: [DONE]\n\n",
+        ]
+        client = OpenAICompatibleClient(
+            "http://127.0.0.1:9999/v1",
+            "test-model",
+            max_response_bytes=64,
+            max_retries=2,
+            retry_backoff_seconds=0.0,
+        )
+        with mock.patch("urllib.request.urlopen", return_value=_FakeHttpResponse(lines)) as mocked:
+            with self.assertRaises(LLMProviderError) as ctx:
+                client.complete([{"role": "user", "content": "hi"}])
+        self.assertFalse(ctx.exception.retryable)
+        self.assertEqual(mocked.call_count, 1)
+
+    def test_include_stream_usage_false_omits_stream_options(self) -> None:
+        captured_payloads: list[dict[str, Any]] = []
+
+        def fake_urlopen(req: Any, timeout: float = 0.0) -> _FakeHttpResponse:
+            captured_payloads.append(json.loads(req.data.decode("utf-8")))
+            return _FakeHttpResponse(
+                [
+                    _sse_chunk({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}),
+                    b"data: [DONE]\n\n",
+                ]
+            )
+
+        client = OpenAICompatibleClient(
+            "http://127.0.0.1:9999/v1",
+            "test-model",
+            stream=True,
+            include_stream_usage=False,
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            res = client.complete([{"role": "user", "content": "hi"}])
+        self.assertEqual(res["content"], "ok")
+        self.assertEqual(len(captured_payloads), 1)
+        self.assertTrue(captured_payloads[0].get("stream"))
+        self.assertNotIn("stream_options", captured_payloads[0])
+
+    def test_stream_options_400_falls_back_once_and_remembers(self) -> None:
+        captured_payloads: list[dict[str, Any]] = []
+
+        def fake_urlopen(req: Any, timeout: float = 0.0) -> _FakeHttpResponse:
+            body = json.loads(req.data.decode("utf-8"))
+            captured_payloads.append(body)
+            if "stream_options" in body:
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    400,
+                    "Bad Request",
+                    {},  # type: ignore[arg-type]
+                    io.BytesIO(b'{"error": "Unknown field: stream_options"}'),
+                )
+            return _FakeHttpResponse(
+                [
+                    _sse_chunk({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}),
+                    b"data: [DONE]\n\n",
+                ]
+            )
+
+        client = OpenAICompatibleClient(
+            "http://127.0.0.1:9999/v1",
+            "test-model",
+            stream=True,
+            include_stream_usage=True,
+            max_retries=0,
+            retry_backoff_seconds=0.0,
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            res1 = client.complete([{"role": "user", "content": "first"}])
+            res2 = client.complete([{"role": "user", "content": "second"}])
+
+        self.assertEqual(res1["content"], "ok")
+        self.assertEqual(res2["content"], "ok")
+        self.assertFalse(client.include_stream_usage)
+        # First call tried with stream_options, got 400, retried without; second call omitted it directly.
+        self.assertEqual(len(captured_payloads), 3)
+        self.assertIn("stream_options", captured_payloads[0])
+        self.assertNotIn("stream_options", captured_payloads[1])
+        self.assertNotIn("stream_options", captured_payloads[2])
+
+    def test_unrelated_400_does_not_retry(self) -> None:
+        def fake_urlopen(req: Any, timeout: float = 0.0) -> _FakeHttpResponse:
+            raise urllib.error.HTTPError(
+                req.full_url,
+                400,
+                "Bad Request",
+                {},  # type: ignore[arg-type]
+                io.BytesIO(b'{"error": "Invalid model name"}'),
+            )
+
+        client = OpenAICompatibleClient(
+            "http://127.0.0.1:9999/v1",
+            "bad-model",
+            stream=True,
+            include_stream_usage=True,
+            max_retries=2,
+            retry_backoff_seconds=0.0,
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen) as mocked:
+            with self.assertRaises(LLMProviderError) as ctx:
+                client.complete([{"role": "user", "content": "hi"}])
+        self.assertEqual(mocked.call_count, 1)
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertFalse(ctx.exception.retryable)
+
+
+class HarnessCompactionTests(unittest.TestCase):
+    def test_estimate_messages_tokens_counts_content_and_tool_calls(self) -> None:
+        msgs = [
+            {"role": "user", "content": "a" * 400},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "1", "function": {"name": "t", "arguments": "b" * 400}}],
+            },
+        ]
+        est = _estimate_messages_tokens(msgs)
+        self.assertGreaterEqual(est, 200)
+
+    def test_compact_tool_messages_skips_below_trigger_and_compacts_above(self) -> None:
+        long_payload = "x" * 1000
+        msgs = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "go"},
+            {"role": "tool", "name": "t1", "content": long_payload},
+            {"role": "tool", "name": "t2", "content": "short"},
+            {"role": "tool", "name": "t3", "content": long_payload},
+            {"role": "tool", "name": "t4", "content": long_payload},
+        ]
+        # Below 400K trigger: unchanged
+        unchanged = _compact_tool_messages(msgs, keep_recent=2, max_context_tokens=400_000)
+        self.assertIs(unchanged, msgs)
+
+        # Above trigger via last_prompt_tokens: compacts t1 (long, older), keeps t2 (short), keeps t3/t4 (recent)
+        compacted = _compact_tool_messages(
+            msgs,
+            keep_recent=2,
+            preview_chars=40,
+            max_context_tokens=1000,
+            compact_trigger_ratio=0.7,
+            last_prompt_tokens=800,
+        )
+        self.assertIsNot(compacted, msgs)
+        # Original list is not mutated
+        self.assertEqual(msgs[2]["content"], long_payload)
+        self.assertIn("[compacted earlier tool result: t1 (1000 chars)", compacted[2]["content"])
+        self.assertEqual(compacted[3]["content"], "short")
+        self.assertEqual(compacted[4]["content"], long_payload)
+        self.assertEqual(compacted[5]["content"], long_payload)
+
+    def test_agent_harness_runs_compaction_and_on_step_callback(self) -> None:
+        tool_result = "Z" * 1200
+        client = ScriptedLLMClient(
+            [
+                {
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "c1", "function": {"name": "echo", "arguments": "{}"}},
+                        {"id": "c2", "function": {"name": "echo", "arguments": "{}"}},
+                    ],
+                    "usage": {"prompt_tokens": 300_000, "completion_tokens": 10, "total_tokens": 300_010},
+                },
+                {
+                    "content": "done",
+                    "tool_calls": [],
+                    "usage": {"prompt_tokens": 1000, "completion_tokens": 5, "total_tokens": 1005},
+                },
+            ]
+        )
+        class _EchoTool:
+            name = "echo"
+            description = "Return a large string"
+            input_schema = {"type": "object", "properties": {}}
+
+            def execute(self, _args: dict[str, Any]) -> dict[str, Any]:
+                return {"data": tool_result}
+
+        tool = _EchoTool()
+        steps_seen: list[dict[str, Any]] = []
+        harness = AgentHarness(
+            client,
+            [tool],
+            budget=AgentBudget(max_steps=5, max_tool_calls=5, max_tokens=500_000),
+            compact_keep_recent_tools=1,
+        )
+        res = harness.run("sys", "usr", on_step=steps_seen.append)
+        self.assertEqual(res.final_answer, "done")
+        self.assertGreaterEqual(len(steps_seen), 1)
+        # On turn 2, last_prompt_tokens was 300_000 >= 0.7 * 400_000 (280_000), so c1 tool msg was compacted.
+        turn2_tool_msgs = [m for m in client.recorded_messages[1] if m.get("role") == "tool"]
+        self.assertEqual(len(turn2_tool_msgs), 2)
+        self.assertIn("[compacted earlier tool result: echo", turn2_tool_msgs[0]["content"])
+        self.assertNotIn("[compacted earlier tool result:", turn2_tool_msgs[1]["content"])
+
+
+if __name__ == "__main__":
+    unittest.main()

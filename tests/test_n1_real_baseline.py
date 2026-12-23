@@ -58,6 +58,31 @@ class RealProductBaselineTests(unittest.TestCase):
         self.assertTrue(_RUNNER.is_file(), "scripts/run_real_product_baseline.py missing")
         self.assertTrue((_REPO_ROOT / "benchmarks" / "real" / "README.md").is_file())
 
+    def test_fixtures_do_not_depend_on_gitignored_paths(self) -> None:
+        from wallfacer.service.real_baseline import _is_git_ignored
+        from wallfacer.workspace import LocalWorkspaceManager
+
+        doc = self._load()
+        fixture_ids = {f["fixture_id"] for f in doc["fixtures"]}
+        self.assertIn("dolibarr-benchmark-offline", fixture_ids)
+        mgr = LocalWorkspaceManager()
+        for fixture in doc["fixtures"]:
+            ws_dir = (_REPO_ROOT / fixture["workspace"]).resolve()
+            ws = mgr.load_workspace(str(ws_dir))
+            for src in ws.sources:
+                loc = (ws_dir / src.location).resolve()
+                self.assertFalse(
+                    _is_git_ignored(loc, _REPO_ROOT),
+                    f"Fixture {fixture['fixture_id']} source {src.source_id} points to git-ignored path {src.location}",
+                )
+        # Verify git-ignored repos/ checkouts are explicitly recognized and excluded.
+        self.assertTrue(
+            _is_git_ignored(_REPO_ROOT / "examples/java-lab/repos/ruoyi-vue", _REPO_ROOT)
+        )
+        self.assertTrue(
+            _is_git_ignored(_REPO_ROOT / "examples/juice-shop-lab/repos/juice-shop", _REPO_ROOT)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
