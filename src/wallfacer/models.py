@@ -788,6 +788,7 @@ class ControlGate:
     requires_all: tuple[str, ...] = ()
     epistemic_state: EpistemicState = EpistemicState.CONFIGURED
     scope: str = ""
+    freshness_degraded: bool = False
 
     def __post_init__(self) -> None:
         if self.priority is None:
@@ -824,16 +825,21 @@ class ControlGate:
 
     @property
     def resolved_epistemic_state(self) -> EpistemicState:
-        """Return the stronger of the stored and freshly derived epistemic state.
+        """Return the evidence-backed epistemic state for this gate.
 
-        Gate fields (`verdict`, `verification_level`, `evidences`) are mutated
-        after construction by sandbox verifiers, so the epistemic state must be
-        re-derivable rather than frozen at construction time.
+        Gate fields (`verdict`, `verification_level`, `evidences`) may be
+        mutated after construction by sandbox verifiers, so the epistemic state
+        is re-derived from the current evidence rather than trusting a bare
+        field-asserted ``epistemic_state`` without evidence (PRD §6.2). When a
+        gate has been downgraded due to cross-layer snapshot skew
+        (``freshness_degraded``), an ``effective`` claim is capped at
+        ``configured`` until empirical sandbox verification promotes it to
+        ``verified``.
         """
         derived = self._derived_epistemic_state()
-        if derived.rank > self.epistemic_state.rank:
-            return derived
-        return self.epistemic_state
+        if self.freshness_degraded and derived is EpistemicState.EFFECTIVE:
+            return EpistemicState.CONFIGURED
+        return derived
 
 
 @dataclass(frozen=True, slots=True)
@@ -1340,11 +1346,9 @@ class AttackChain:
 
     @property
     def broken_stage(self) -> KillChainStage | None:
-        """Return the highest-priority Kill Chain stage that blocks this chain, if any."""
-        for gate in self.ordered_gates():
-            if gate.verdict == GateVerdict.BLOCKED:
-                return gate.stage
-        return None
+        """Return the highest-priority Kill Chain stage that soundly blocks this chain, if any."""
+        gate = self.blocking_gate
+        return gate.stage if gate is not None else None
 
     def refresh_status(self) -> ChainStatus:
         """Recompute chain status from the current control gate verdicts.
@@ -1404,6 +1408,7 @@ class AttackChain:
         else:
             self.verification_level = VerificationLevel.SANDBOX_CONFIRMED
         self.status = ChainStatus.CLOSED
+        self._sync_exploitability()
         return self.status
 
 

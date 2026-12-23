@@ -508,21 +508,27 @@ class WebDashboardE2ETests(unittest.TestCase):
                 browser,
                 "--headless=new",
                 "--disable-gpu",
+                "--disable-dev-shm-usage",
                 "--no-sandbox",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-networking",
                 "--no-proxy-server",
                 f"--remote-debugging-port={cdp_port}",
                 f"--user-data-dir={user_data_dir}",
                 f"http://127.0.0.1:{port}/",
             ],
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
         )
         cdp: _MinimalCdpClient | None = None
         try:
             ws_url = ""
-            deadline = time.monotonic() + 10.0
+            deadline = time.monotonic() + 25.0
             while time.monotonic() < deadline:
+                if chrome_proc.poll() is not None:
+                    break
                 try:
                     code, targets = _http_get_json(f"http://127.0.0.1:{cdp_port}/json/list")
                     if code == 200 and isinstance(targets, list):
@@ -533,7 +539,8 @@ class WebDashboardE2ETests(unittest.TestCase):
                     if ws_url:
                         break
                 except Exception:
-                    time.sleep(0.2)
+                    pass
+                time.sleep(0.2)
             self.assertTrue(ws_url, "Chrome CDP endpoint did not come up in time")
 
             cdp = _MinimalCdpClient(ws_url, timeout=15.0)
@@ -741,22 +748,28 @@ class WebDashboardE2ETests(unittest.TestCase):
                 browser,
                 "--headless=new",
                 "--disable-gpu",
+                "--disable-dev-shm-usage",
                 "--no-sandbox",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-networking",
                 "--no-proxy-server",
                 f"--remote-debugging-port={cdp_port}",
                 f"--user-data-dir={user_data_dir}",
                 f"http://127.0.0.1:{port}/",
             ],
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
         )
         cdp: _MinimalCdpClient | None = None
         try:
             # Wait for DevTools target list to become reachable.
             ws_url = ""
-            deadline = time.monotonic() + 10.0
+            deadline = time.monotonic() + 25.0
             while time.monotonic() < deadline:
+                if chrome_proc.poll() is not None:
+                    break
                 try:
                     code, targets = _http_get_json(f"http://127.0.0.1:{cdp_port}/json/list")
                     if code == 200 and isinstance(targets, list):
@@ -767,7 +780,8 @@ class WebDashboardE2ETests(unittest.TestCase):
                     if ws_url:
                         break
                 except Exception:
-                    time.sleep(0.2)
+                    pass
+                time.sleep(0.2)
             self.assertTrue(ws_url, "Chrome CDP endpoint did not come up in time")
 
             cdp = _MinimalCdpClient(ws_url, timeout=10.0)

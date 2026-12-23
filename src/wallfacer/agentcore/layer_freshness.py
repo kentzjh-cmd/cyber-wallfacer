@@ -273,6 +273,8 @@ def degrade_gates_on_skewed_layers(
         if str(layer or "") not in drifted:
             continue
         gate.epistemic_state = EpistemicState.CONFIGURED
+        if hasattr(gate, "freshness_degraded"):
+            gate.freshness_degraded = True
         degraded.append(str(getattr(gate, "gate_id", "")))
     return degraded
 

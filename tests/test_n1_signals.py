@@ -238,6 +238,68 @@ class SignalFirstDefaultTests(unittest.TestCase):
         )
         self.assertTrue(chains)
 
+    def test_pure_admin_iam_is_context_not_exposure_defect(self) -> None:
+        from wallfacer.models import AnchorRole
+
+        store = SecurityGraph()
+        store.upsert_node(
+            _node(
+                "net-int",
+                NodeType.NETWORK_ENTRY,
+                ControlLayer.CLOUD,
+                public_exposed=False,
+                cidr="10.0.0.0/8",
+            )
+        )
+        store.upsert_node(
+            _node(
+                "iam-admin",
+                NodeType.IAM_ROLE,
+                ControlLayer.IDENTITY,
+                is_admin=True,
+                permissions=["*"],
+                mfa_required=True,
+                trust_policy_restricted=True,
+            )
+        )
+        store.upsert_node(
+            _node("crown", NodeType.CROWN_JEWEL, ControlLayer.CLOUD, sensitivity="critical")
+        )
+        store.upsert_edge(_edge("net-int", "iam-admin", RelationType.ALLOWS_TRAFFIC))
+        store.upsert_edge(_edge("iam-admin", "crown", RelationType.CAN_ACCESS))
+
+        signals = enumerate_risk_signals(store, "p")
+        iam_sigs = [s for s in signals if s.subject_node_id == "iam-admin"]
+        self.assertEqual(len(iam_sigs), 1)
+        self.assertEqual(iam_sigs[0].anchor_role, AnchorRole.TERMINAL_HIGH_VALUE)
+        self.assertEqual(iam_sigs[0].condition, "iam_privileged_context")
+
+        # Pure admin role on internal network with MFA+restricted trust does not trigger confluence.
+        engine = WallbreakerDeductionEngine()
+        corridors = engine.deduce_exposure_corridors(store, project_id="p", crown_jewel_ids=("crown",))
+        self.assertEqual(len(corridors), 1)
+        self.assertFalse(corridors[0].is_confluent)
+        self.assertEqual(engine.deduce_from_crown_jewels(store, project_id="p", crown_jewel_ids=("crown",)), [])
+
+        # Adding an explicit posture defect (missing MFA) marks it EXPOSURE_DEFECT and triggers confluence.
+        store.upsert_node(
+            _node(
+                "iam-admin",
+                NodeType.IAM_ROLE,
+                ControlLayer.IDENTITY,
+                is_admin=True,
+                permissions=["*"],
+                mfa_required=False,
+                trust_policy_restricted=True,
+            )
+        )
+        signals2 = enumerate_risk_signals(store, "p")
+        iam_sigs2 = [s for s in signals2 if s.subject_node_id == "iam-admin"]
+        self.assertEqual(iam_sigs2[0].anchor_role, AnchorRole.EXPOSURE_DEFECT)
+        self.assertEqual(iam_sigs2[0].condition, "iam_missing_mfa")
+        corridors2 = engine.deduce_exposure_corridors(store, project_id="p", crown_jewel_ids=("crown",))
+        self.assertTrue(corridors2[0].is_confluent)
+
 
 if __name__ == "__main__":
     unittest.main()

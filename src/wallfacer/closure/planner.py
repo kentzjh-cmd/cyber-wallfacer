@@ -205,9 +205,9 @@ def _collect_chain_choke_candidates(
         # closure -> graph module-scope dependency).
         from wallfacer.graph.transitions import typed_blast_radius_nodes, typed_path_node_ids
 
-        # A node that appears only in the A node that appears only in the
-        # over-approximated blast radius (reached via control-plane context
-        # edges) must not be counted as cutting a chain.
+        # A node that appears only in the over-approximated blast radius
+        # (reached via control-plane context edges) must not be counted as
+        # cutting a chain.
         typed_nodes = list(
             dict.fromkeys(
                 [
@@ -663,6 +663,110 @@ def _k8s_advisory_options(
     return options
 
 
+def _build_cve_upgrade_option(
+    chain: AttackChain,
+    store: GraphStore | None,
+) -> RemediationOption | None:
+    """Build a dependency/OS package upgrade remediation when anchored at a CVE node."""
+    cve_node = (
+        store.get_node(chain.target_node_id, project_id=chain.project_id)
+        if store is not None
+        else None
+    )
+    if (
+        cve_node is None
+        or cve_node.node_type != NodeType.VULNERABILITY
+        or not cve_node.attributes.get("cve_id")
+    ):
+        return None
+    cve_id = str(cve_node.attributes.get("cve_id") or cve_node.name)
+    pkg = str(cve_node.attributes.get("pkg") or "affected-package")
+    installed = str(cve_node.attributes.get("installed_version") or "current")
+    fixed = str(cve_node.attributes.get("fixed_version") or "").strip()
+    pkg_class = str(cve_node.attributes.get("pkg_class") or "").strip().lower()
+    pkg_type = str(cve_node.attributes.get("pkg_type") or "").strip().lower()
+    is_dep = pkg_class in ("lang-pkgs", "language", "dependency", "library") or pkg_type in (
+        "pip",
+        "python-pkg",
+        "poetry",
+        "pipenv",
+        "gomod",
+        "npm",
+        "yarn",
+        "pnpm",
+        "jar",
+        "pom",
+        "gradle",
+    )
+    target_ver = f">= {fixed}" if fixed else "latest patched release"
+    action_type = "dependency_upgrade" if is_dep else "package_upgrade"
+    layer = ControlLayer.CODE if is_dep else ControlLayer.HOST
+    if pkg_type in ("pip", "python-pkg", "poetry", "pipenv"):
+        cmd = f"pip install --upgrade '{pkg}{'>=' + fixed if fixed else ''}'"
+    elif pkg_type == "gomod":
+        cmd = f"go get {pkg}@v{fixed.lstrip('v')}" if fixed else f"go get -u {pkg}"
+    elif pkg_type in ("npm", "yarn", "pnpm"):
+        cmd = f"npm install {pkg}@{fixed}" if fixed else f"npm update {pkg}"
+    else:
+        cmd = (
+            f"# Rebuild base image / upgrade OS package '{pkg}' ({installed} -> {target_ver})\n"
+            f"apt-get update && apt-get install --only-upgrade -y {pkg}"
+        )
+    return RemediationOption(
+        layer=layer,
+        title=f"Upgrade {pkg} ({installed} -> {target_ver}) to remediate {cve_id}",
+        action_type=action_type,
+        estimated_cost="low",
+        patch_preview=cmd,
+        target_stage=(
+            KillChainStage.INITIAL_ACCESS if is_dep else KillChainStage.PRIVILEGE_ESCALATION
+        ),
+        time_to_apply="minutes",
+    )
+
+
+def _build_access_control_remediation(
+    *,
+    chain: AttackChain,
+    entry_point: str,
+    vuln_type: str,
+    ctx_info: dict[str, Any],
+) -> RemediationOption:
+    """Build a code-level authorization/ownership remediation for IDOR/auth-bypass chains."""
+    code_patch = _build_code_patch(
+        chain=chain,
+        entry_point=entry_point,
+        vuln_type=vuln_type,
+        ctx_info=ctx_info,
+    )
+    target_label = (
+        f"{ctx_info['file']}:{ctx_info['line']}"
+        if ctx_info["file"] and ctx_info["line"]
+        else entry_point
+    )
+    handler_name = str(ctx_info["handler"] or "").strip()
+    framework_name = str(ctx_info["framework"] or "").strip().lower()
+    if framework_name in ("spring_mvc", "java"):
+        subject = f"{handler_name} ({target_label})" if handler_name else target_label
+        title = f"Add @PreAuthorize permission / ownership check on {subject} for {vuln_type}"
+    elif handler_name:
+        title = (
+            f"Enforce object ownership / authorization check on {handler_name} "
+            f"({target_label}) for {vuln_type}"
+        )
+    else:
+        title = f"Enforce object ownership / authorization check for {vuln_type} at {target_label}"
+    return RemediationOption(
+        layer=ControlLayer.CODE,
+        title=title,
+        action_type="code_patch",
+        estimated_cost="low",
+        patch_preview=code_patch,
+        target_stage=KillChainStage.INITIAL_ACCESS,
+        time_to_apply="hours",
+    )
+
+
 class MinimalCostClosurePlanner:
     """Rank cross-layer fixes by cost/speed and verify breakage inside a sandbox."""
 
@@ -699,89 +803,16 @@ class MinimalCostClosurePlanner:
             or (vuln_type == VulnType.UNKNOWN.value and waf_blind)
         )
 
-        # Component / system CVE upgrade remediation when anchored at a VULNERABILITY node
-        cve_node = (
-            store.get_node(chain.target_node_id, project_id=chain.project_id)
-            if store is not None
-            else None
-        )
-        if cve_node is not None and cve_node.node_type == NodeType.VULNERABILITY and cve_node.attributes.get("cve_id"):
-            cve_id = str(cve_node.attributes.get("cve_id") or cve_node.name)
-            pkg = str(cve_node.attributes.get("pkg") or "affected-package")
-            installed = str(cve_node.attributes.get("installed_version") or "current")
-            fixed = str(cve_node.attributes.get("fixed_version") or "").strip()
-            pkg_class = str(cve_node.attributes.get("pkg_class") or "").strip().lower()
-            pkg_type = str(cve_node.attributes.get("pkg_type") or "").strip().lower()
-            is_dep = pkg_class in ("lang-pkgs", "language", "dependency", "library") or pkg_type in (
-                "pip",
-                "python-pkg",
-                "poetry",
-                "pipenv",
-                "gomod",
-                "npm",
-                "yarn",
-                "pnpm",
-                "jar",
-                "pom",
-                "gradle",
-            )
-            target_ver = f">= {fixed}" if fixed else "latest patched release"
-            action_type = "dependency_upgrade" if is_dep else "package_upgrade"
-            layer = ControlLayer.CODE if is_dep else ControlLayer.HOST
-            if pkg_type in ("pip", "python-pkg", "poetry", "pipenv"):
-                cmd = f"pip install --upgrade '{pkg}{'>=' + fixed if fixed else ''}'"
-            elif pkg_type == "gomod":
-                cmd = f"go get {pkg}@v{fixed.lstrip('v')}" if fixed else f"go get -u {pkg}"
-            elif pkg_type in ("npm", "yarn", "pnpm"):
-                cmd = f"npm install {pkg}@{fixed}" if fixed else f"npm update {pkg}"
-            else:
-                cmd = (
-                    f"# Rebuild base image / upgrade OS package '{pkg}' ({installed} -> {target_ver})\n"
-                    f"apt-get update && apt-get install --only-upgrade -y {pkg}"
-                )
-            opt = RemediationOption(
-                layer=layer,
-                title=f"Upgrade {pkg} ({installed} -> {target_ver}) to remediate {cve_id}",
-                action_type=action_type,
-                estimated_cost="low",
-                patch_preview=cmd,
-                target_stage=KillChainStage.INITIAL_ACCESS if is_dep else KillChainStage.PRIVILEGE_ESCALATION,
-                time_to_apply="minutes",
-            )
-            by_key.setdefault((opt.action_type, opt.target_stage), opt)
+        cve_opt = _build_cve_upgrade_option(chain, store)
+        if cve_opt is not None:
+            by_key.setdefault((cve_opt.action_type, cve_opt.target_stage), cve_opt)
 
         def _build_access_control_option() -> RemediationOption:
-            code_patch = _build_code_patch(
+            return _build_access_control_remediation(
                 chain=chain,
                 entry_point=entry_point,
                 vuln_type=vuln_type,
                 ctx_info=ctx_info,
-            )
-            target_label = (
-                f"{ctx_info['file']}:{ctx_info['line']}"
-                if ctx_info["file"] and ctx_info["line"]
-                else entry_point
-            )
-            handler_name = str(ctx_info["handler"] or "").strip()
-            framework_name = str(ctx_info["framework"] or "").strip().lower()
-            if framework_name in ("spring_mvc", "java"):
-                subject = f"{handler_name} ({target_label})" if handler_name else target_label
-                title = f"Add @PreAuthorize permission / ownership check on {subject} for {vuln_type}"
-            elif handler_name:
-                title = (
-                    f"Enforce object ownership / authorization check on {handler_name} "
-                    f"({target_label}) for {vuln_type}"
-                )
-            else:
-                title = f"Enforce object ownership / authorization check for {vuln_type} at {target_label}"
-            return RemediationOption(
-                layer=ControlLayer.CODE,
-                title=title,
-                action_type="code_patch",
-                estimated_cost="low",
-                patch_preview=code_patch,
-                target_stage=KillChainStage.INITIAL_ACCESS,
-                time_to_apply="hours",
             )
 
         for gate in chain.ordered_gates():

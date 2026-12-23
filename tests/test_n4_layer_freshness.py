@@ -411,6 +411,106 @@ class LayerFreshnessSyncStampingTests(unittest.TestCase):
             categories = {g["category"] for g in report["gaps"]}
             self.assertIn("cross_layer_time_drift", categories)
 
+    def test_deduction_degrades_effective_gate_on_skewed_layer_and_stops_pruning(self) -> None:
+        from wallfacer.deduction import WallbreakerDeductionEngine
+        from wallfacer.models import ChainStatus, GateVerdict, RelationType, SecurityEdge
+
+        # Build a low-impact command-injection sink protected by an online EDR in block mode.
+        def _make_store(edr_ts: str, code_ts: str) -> SecurityGraph:
+            store = SecurityGraph()
+            store.upsert_node(
+                SecurityNode(
+                    node_id="net-pub",
+                    node_type=NodeType.NETWORK_ENTRY,
+                    layer=ControlLayer.CLOUD,
+                    name="net-pub",
+                    attributes={"public_exposed": True, "collected_at": code_ts},
+                    project_id="p",
+                )
+            )
+            store.upsert_node(
+                SecurityNode(
+                    node_id="ep-diag",
+                    node_type=NodeType.CODE_ENDPOINT,
+                    layer=ControlLayer.CODE,
+                    name="GET /diag",
+                    attributes={"collected_at": code_ts},
+                    project_id="p",
+                )
+            )
+            store.upsert_node(
+                SecurityNode(
+                    node_id="sink-cmd",
+                    node_type=NodeType.CODE_SINK,
+                    layer=ControlLayer.CODE,
+                    name="os.system",
+                    attributes={"vuln_type": "cmdi", "active": True, "collected_at": code_ts},
+                    project_id="p",
+                )
+            )
+            store.upsert_node(
+                SecurityNode(
+                    node_id="ctr-app",
+                    node_type=NodeType.CONTAINER,
+                    layer=ControlLayer.HOST,
+                    name="ctr-app",
+                    attributes={"collected_at": code_ts},
+                    project_id="p",
+                )
+            )
+            store.upsert_node(
+                SecurityNode(
+                    node_id="edr-agent",
+                    node_type=NodeType.EDR_AGENT,
+                    layer=ControlLayer.EDR,
+                    name="edr-agent",
+                    attributes={"agent_status": "online", "collected_at": edr_ts},
+                    project_id="p",
+                )
+            )
+            store.upsert_node(
+                SecurityNode(
+                    node_id="edr-policy",
+                    node_type=NodeType.EDR_POLICY,
+                    layer=ControlLayer.EDR,
+                    name="edr-policy",
+                    attributes={
+                        "policy_mode": "block",
+                        "covered_tactics": ["execution", "lateral_movement", "privilege_escalation"],
+                        "collected_at": edr_ts,
+                    },
+                    project_id="p",
+                )
+            )
+            store.upsert_edge(SecurityEdge("net-pub", "ep-diag", RelationType.EXPOSES, project_id="p"))
+            store.upsert_edge(SecurityEdge("ep-diag", "sink-cmd", RelationType.CALLS, project_id="p"))
+            store.upsert_edge(SecurityEdge("sink-cmd", "ctr-app", RelationType.DEPLOYED_ON, project_id="p"))
+            store.upsert_edge(SecurityEdge("ctr-app", "edr-agent", RelationType.MONITORED_BY, project_id="p"))
+            store.upsert_edge(SecurityEdge("edr-agent", "edr-policy", RelationType.DETECTED_BY, project_id="p"))
+            return store
+
+        engine = WallbreakerDeductionEngine()
+
+        # 1. Fresh layers (same timestamp): EDR gate stays effective and P1 early-prunes.
+        fresh_chains = engine.deduce_chains(_make_store(_T0, _T0), "sink-cmd", project_id="p")
+        self.assertEqual(len(fresh_chains), 1)
+        self.assertTrue(fresh_chains[0].chain_id.endswith(":pruned-p1"))
+        self.assertEqual(fresh_chains[0].status, ChainStatus.MITIGATED)
+        self.assertTrue(fresh_chains[0].is_blocked)
+
+        # 2. Skewed EDR layer (_T0 vs _T2 = 2h > 1h threshold): EDR gate degrades to
+        # configured, does NOT early-prune, and chain is NOT marked MITIGATED.
+        skewed_chains = engine.deduce_chains(_make_store(_T0, _T2), "sink-cmd", project_id="p")
+        self.assertEqual(len(skewed_chains), 1)
+        self.assertFalse(skewed_chains[0].chain_id.endswith(":pruned-p1"))
+        self.assertNotEqual(skewed_chains[0].status, ChainStatus.MITIGATED)
+        self.assertFalse(skewed_chains[0].is_blocked)
+        edr_gates = [g for g in skewed_chains[0].gates if g.layer == ControlLayer.EDR]
+        self.assertTrue(edr_gates)
+        self.assertEqual(edr_gates[0].verdict, GateVerdict.BLOCKED)
+        self.assertEqual(edr_gates[0].resolved_epistemic_state, EpistemicState.CONFIGURED)
+        self.assertFalse(edr_gates[0].resolved_epistemic_state.allows_prune)
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

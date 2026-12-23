@@ -52,7 +52,33 @@ class EpistemicStateModelTests(unittest.TestCase):
         self.assertFalse(gate.epistemic_state.allows_closure)
         chain = AttackChain(chain_id="c1", target_node_id="n1", path_node_ids=["n1"], gates=[gate])
         self.assertFalse(chain.is_blocked)
+        self.assertIsNone(chain.blocking_gate)
+        self.assertIsNone(chain.broken_stage)
         self.assertNotEqual(chain.refresh_status(), ChainStatus.MITIGATED)
+
+    def test_field_asserted_effective_without_evidence_cannot_prune(self) -> None:
+        gate = _gate(verdict=GateVerdict.BLOCKED, epistemic_state=EpistemicState.EFFECTIVE)
+        self.assertIs(gate.resolved_epistemic_state, EpistemicState.CONFIGURED)
+        self.assertFalse(gate.resolved_epistemic_state.allows_prune)
+        chain = AttackChain(chain_id="c1", target_node_id="n1", path_node_ids=["n1"], gates=[gate])
+        self.assertFalse(chain.is_blocked)
+        self.assertIsNone(chain.blocking_gate)
+        self.assertIsNone(chain.broken_stage)
+
+    def test_mark_closed_syncs_exploitability_to_closed(self) -> None:
+        from wallfacer.models import Exploitability
+
+        gate = _gate(
+            verdict=GateVerdict.BYPASSED,
+            evidences=[Evidence(source="cloud", location="n1", summary="exposed")],
+        )
+        chain = AttackChain(chain_id="c-close", target_node_id="n1", path_node_ids=["n1"], gates=[gate])
+        chain.refresh_status()
+        self.assertEqual(chain.status, ChainStatus.EXPLOITABLE)
+        self.assertEqual(chain.exploitability, Exploitability.CONFIRMED)
+        chain.mark_closed([Evidence(source="sandbox", location="n1", summary="blocked after fix")])
+        self.assertEqual(chain.status, ChainStatus.CLOSED)
+        self.assertEqual(chain.exploitability, Exploitability.CLOSED)
 
     def test_effective_requires_evidence_and_applicability(self) -> None:
         gate = _gate(

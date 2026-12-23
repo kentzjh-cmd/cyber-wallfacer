@@ -103,6 +103,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         completion_reason: str | None = None,
         aligned_edges_count: int = 0,
         choke_points: list[Any] | None = None,
+        composed_chains: list[Any] | None = None,
     ) -> None:
         should_save_bundle = bool(getattr(args, "save_run", False)) or tracker is not None
         if should_save_bundle:
@@ -120,6 +121,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     completion_reason=completion_reason,
                     aligned_edges_count=aligned_edges_count,
                     choke_points=choke_points,
+                    composed_chains=composed_chains,
                 )
                 if exploration is not None:
                     service.persist_exploration(
@@ -500,6 +502,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             else None
         )
         choke_points = service.planner.plan_choke_points(chains, store=store)
+        composed_chains = service.compose_chains(chains)
         _finalize_run(
             status,
             chains,
@@ -509,6 +512,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             completion_reason=(collab_report.completion_reason if collab_report is not None else None),
             aligned_edges_count=len(aligned_edges),
             choke_points=choke_points,
+            composed_chains=composed_chains,
         )
         print(
             _render_report(

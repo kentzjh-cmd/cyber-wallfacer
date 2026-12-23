@@ -132,7 +132,14 @@ class CrownJewelReverseDeductionTests(unittest.TestCase):
     def test_isolated_crown_jewel_skipped_and_declared_cloud_resource_supported(self) -> None:
         graph = SecurityGraph()
         _add_node(graph, "cj-isolated", NodeType.CROWN_JEWEL, ControlLayer.CLOUD)
-        _add_node(graph, "iam-kms", NodeType.IAM_ROLE, ControlLayer.IDENTITY, is_admin=True)
+        _add_node(
+            graph,
+            "iam-kms",
+            NodeType.IAM_ROLE,
+            ControlLayer.IDENTITY,
+            is_admin=True,
+            mfa_required=False,
+        )
         _add_node(graph, "res-kms", NodeType.CLOUD_RESOURCE, ControlLayer.CLOUD)
         _add_edge(graph, "iam-kms", "res-kms", RelationType.CAN_ACCESS)
 

@@ -120,6 +120,34 @@ class AnchoringPolicyTests(unittest.TestCase):
             self.assertTrue(report["anchoring_policy"]["policy_ok"])
             self.assertEqual(report["anchoring_policy"]["policy"]["min_anchoring_rate"], 0.2)
 
+    def test_layered_anchors_are_mechanically_verified_by_policy(self) -> None:
+        valid_node = _obs("o-valid", EvidenceGrade.CODE_ANCHORED.value)
+        valid_node.attributes["layered_anchors"] = [
+            {
+                "layer": "runtime",
+                "window_start": "2026-01-01T00:00:00Z",
+                "window_end": "2026-01-01T00:05:00Z",
+                "ref": "edr-window:1",
+            }
+        ]
+        res_ok = evaluate_anchoring_policy([valid_node])
+        self.assertTrue(res_ok["policy_ok"])
+        self.assertEqual(res_ok["verified_layered_anchors"], 1)
+        self.assertEqual(res_ok["anchors_by_layer"].get("runtime"), 1)
+
+        bad_node = _obs("o-bad", EvidenceGrade.CODE_ANCHORED.value)
+        bad_node.attributes["layered_anchors"] = [
+            {
+                "layer": "runtime",
+                "window_start": "2026-01-01T00:10:00Z",
+                "window_end": "2026-01-01T00:05:00Z",
+                "ref": "edr-window:bad",
+            }
+        ]
+        res_bad = evaluate_anchoring_policy([bad_node])
+        self.assertFalse(res_bad["policy_ok"])
+        self.assertTrue(any(v["rule"] == "layered_anchor_invalid" for v in res_bad["violations"]))
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
