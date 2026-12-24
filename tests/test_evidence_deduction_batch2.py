@@ -289,15 +289,15 @@ class AgentWriteBackGuardrailsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             app = root / "app.py"
-            app.write_text("\n".join(f"line_{i} = {i}" for i in range(1, 301)), encoding="utf-8")
+            app.write_text("\n".join(f"line_{i} = {i}" for i in range(1, 701)), encoding="utf-8")
             session = CodeAuditSessionState()
             redactor = RegexRedactor()
             reader = ReadCodeContextTool(root, redactor, session=session)
-            res = reader.execute({"path": "app.py", "start_line": 1, "end_line": 300})
+            res = reader.execute({"path": "app.py", "start_line": 1, "end_line": 700})
             self.assertTrue(res["truncated"])
-            self.assertLessEqual(res["end_line"], 200)
+            self.assertLessEqual(res["end_line"], 600)
             self.assertTrue(session.has_read_range(app, 1, res["end_line"]))
-            self.assertFalse(session.has_read_range(app, 250, 250))
+            self.assertFalse(session.has_read_range(app, 650, 650))
 
             graph = SecurityGraph()
             graph.upsert_node(
