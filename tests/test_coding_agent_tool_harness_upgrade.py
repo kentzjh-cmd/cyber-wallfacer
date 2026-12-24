@@ -18,12 +18,16 @@ from wallfacer.agentcore import (
     AgentTool,
     CodeAuditSessionState,
     ListWorkspaceFilesTool,
+    ModelPool,
+    ModelProvider,
+    OpenAICompatibleClient,
     ReadCodeContextTool,
     RegexRedactor,
     ScriptedLLMClient,
     SearchCodeTool,
     TerminationReason,
     ToolInputError,
+    is_live_network_llm_client,
 )
 from wallfacer.agentcore import code_tools as code_tools_mod
 from wallfacer.agentcore import harness as harness_mod
@@ -525,6 +529,52 @@ class ParallelBatchExecutionTests(unittest.TestCase):
                     TerminationReason.TRUNCATED_BUDGET,
                 )
                 self.assertEqual(report.agent_runs[bkey].tokens_used, 25)
+
+    def test_auto_batch_concurrency_only_parallelizes_live_network_providers(self) -> None:
+        scripted_pool = ModelPool(
+            [
+                ModelProvider(
+                    provider_id="mock",
+                    client=ScriptedLLMClient([]),
+                    priority=1,
+                )
+            ]
+        )
+        live_pool = ModelPool(
+            [
+                ModelProvider(
+                    provider_id="live",
+                    client=OpenAICompatibleClient(
+                        base_url="http://127.0.0.1:9999/v1",
+                        model="test-model",
+                    ),
+                    priority=1,
+                )
+            ]
+        )
+        self.assertFalse(is_live_network_llm_client(scripted_pool))
+        self.assertFalse(is_live_network_llm_client(scripted_pool.for_role("planner")))
+        self.assertTrue(is_live_network_llm_client(live_pool))
+        self.assertTrue(is_live_network_llm_client(live_pool.for_role("worker")))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(
+                CodeAuditAgent(llm_client=scripted_pool, workspace_root=root)._effective_batch_concurrency(),
+                1,
+            )
+            self.assertEqual(
+                CodeAuditAgent(llm_client=live_pool, workspace_root=root)._effective_batch_concurrency(),
+                3,
+            )
+            self.assertEqual(
+                ConfigReconAgent(llm_client=scripted_pool, workspace_root=root)._effective_batch_concurrency(),
+                1,
+            )
+            self.assertEqual(
+                ConfigReconAgent(llm_client=live_pool, workspace_root=root)._effective_batch_concurrency(),
+                3,
+            )
 
 
 if __name__ == "__main__":

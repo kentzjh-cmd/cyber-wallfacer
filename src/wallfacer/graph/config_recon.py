@@ -17,12 +17,10 @@ from wallfacer.agentcore import (
     AgentRunResult,
     CodeAuditSessionState,
     LLMClient,
-    ModelPool,
-    OpenAICompatibleClient,
     RegexRedactor,
-    RoleScopedClient,
     TerminationReason,
     build_config_recon_tools,
+    is_live_network_llm_client,
     resolve_role_client,
 )
 from wallfacer.agentcore.confinement import confined_file_fingerprint, normalize_roots
@@ -166,7 +164,7 @@ class ConfigReconAgent:
     def _effective_batch_concurrency(self) -> int:
         if self.max_batch_concurrency is not None:
             return self.max_batch_concurrency
-        if isinstance(self.llm_client, (OpenAICompatibleClient, ModelPool, RoleScopedClient)):
+        if is_live_network_llm_client(self.llm_client):
             return 3
         return 1
 

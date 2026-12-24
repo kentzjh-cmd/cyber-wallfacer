@@ -852,6 +852,17 @@ def build_model_pool(
     )
 
 
+def is_live_network_llm_client(client: Any) -> bool:
+    """Return True when *client* (or any wrapped provider in a pool) is a live HTTP LLM client."""
+    if isinstance(client, OpenAICompatibleClient):
+        return True
+    if isinstance(client, RoleScopedClient):
+        return is_live_network_llm_client(client._pool)
+    if isinstance(client, ModelPool):
+        return any(is_live_network_llm_client(p.client) for p in client._providers)
+    return False
+
+
 __all__ = [
     "LLMClientError",
     "LLMProviderError",
@@ -863,5 +874,6 @@ __all__ = [
     "RoleScopedClient",
     "ScriptedLLMClient",
     "build_model_pool",
+    "is_live_network_llm_client",
     "resolve_role_client",
 ]
