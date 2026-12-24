@@ -795,7 +795,7 @@ class AsyncCollaborationTests(unittest.TestCase):
                             "id": "disp-1",
                             "name": "dispatch_verification_task",
                             "arguments": {
-                                "chain_id": "default:vuln-ssrf:1",
+                                "chain_id": "default:vuln-ssrf:2",
                                 "gate_id": "gate-p3-waf",
                                 "stage": "waf_bypass",
                                 "hypothesis": {
@@ -819,7 +819,7 @@ class AsyncCollaborationTests(unittest.TestCase):
         ).run_sync()
 
         self.assertEqual(report.errors, ())
-        expanded = next(c for c in report.chains if c.chain_id == "default:vuln-ssrf:1")
+        expanded = next(c for c in report.chains if c.chain_id == "default:vuln-ssrf:2")
         self.assertEqual(expanded.status, ChainStatus.EXPLOITABLE)
 
     def test_deterministic_collab_cli_and_web_endpoint(self) -> None:

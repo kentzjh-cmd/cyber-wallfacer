@@ -427,10 +427,13 @@ class RecordGateVerdictTool:
         "properties": {
             "chain_id": {"type": "string"},
             "gate_id": {"type": "string"},
-            "layer": {"type": "string"},
-            "stage": {"type": "string"},
-            "verdict": {"type": "string"},
-            "verification_level": {"type": "string"},
+            "layer": {"type": "string", "enum": [e.value for e in ControlLayer]},
+            "stage": {"type": "string", "enum": [e.value for e in KillChainStage]},
+            "verdict": {"type": "string", "enum": [e.value for e in GateVerdict]},
+            "verification_level": {
+                "type": "string",
+                "enum": [e.value for e in VerificationLevel],
+            },
             "description": {"type": "string"},
             "evidences": {"type": "array"},
         },

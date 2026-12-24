@@ -248,7 +248,16 @@ class WallbreakerAgentEngine:
         *,
         cross_layer_brief: CrossLayerAuditBrief | None = None,
         has_http_session: bool = False,
+        max_prompt_chains: int = 40,
     ) -> str:
+        def _chain_priority(chain: AttackChain) -> tuple[int, int, int, str]:
+            has_hyp = 0 if chain.exploit_hypothesis is not None else 1
+            is_unknown = 1 if ":unknown" in chain.target_node_id.lower() else 0
+            return (has_hyp, is_unknown, len(chain.path_node_ids), chain.chain_id)
+
+        ranked_chains = sorted(uncertain_chains, key=_chain_priority)
+        shown_chains = ranked_chains[: max(1, int(max_prompt_chains))]
+        omitted_count = len(ranked_chains) - len(shown_chains)
         summary = [
             {
                 "chain_id": c.chain_id,
@@ -274,12 +283,19 @@ class WallbreakerAgentEngine:
                     else None
                 ),
             }
-            for c in uncertain_chains
+            for c in shown_chains
         ]
         parts = [f"Project: {project_id}"]
         if summary:
+            trunc_note = (
+                f" (showing top {len(shown_chains)} prioritized chains; {omitted_count} "
+                "additional chain(s) omitted from prompt — use query_graph to inspect more)"
+                if omitted_count > 0
+                else ""
+            )
             parts.append(
-                f"Uncertain AttackChains requiring Stage 3/4 verification ({len(summary)}):\n"
+                f"Uncertain AttackChains requiring Stage 3/4 verification "
+                f"({len(ranked_chains)}{trunc_note}):\n"
                 f"{json.dumps(summary, ensure_ascii=False, indent=2)}\n"
                 "Inspect relevant WAF rules or code context as needed, submit async sandbox "
                 "probes via submit_sandbox_probe, harvest results via poll_sandbox_probes, "
