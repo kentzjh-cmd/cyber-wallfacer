@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -203,7 +204,7 @@ def save_graph_snapshot(
         "nodes": [_node_to_dict(n) for n in store.list_nodes(project_id=project_id)],
         "edges": [_edge_to_dict(e) for e in store.list_edges(project_id=project_id)],
     }
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp_path, path)
     return path
