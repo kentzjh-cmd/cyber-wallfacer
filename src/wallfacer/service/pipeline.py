@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import (
+    AgentBudget,
     LiteralSecretRedactor,
     LLMClient,
     Redactor,
@@ -585,6 +586,7 @@ class WorkspacePipelineService:
         target_files: Sequence[str] | None = None,
         run_deterministic: bool = True,
         fast_align: bool = False,
+        budget: AgentBudget | None = None,
         exploration: ExplorationGraph | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> tuple[ConfigReconReport, list[SecurityEdge]]:
@@ -610,6 +612,7 @@ class WorkspacePipelineService:
         report = ConfigReconAgent(
             llm_client=effective_llm,
             workspace_root=ws.root_dir,
+            budget=budget,
             allowed_roots=config_roots,
             run_deterministic=False,
             bindings=ws.deployment_bindings,

@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import AgentRunResult, LLMClient
+from wallfacer.agentcore import AgentBudget, AgentRunResult, LLMClient
 from wallfacer.cli.commands.common import _build_llm_client, _build_sandbox, _build_store
 from wallfacer.cli.render import (
     _render_audit_report,
@@ -16,16 +16,26 @@ from wallfacer.cli.render import (
     _render_report,
     _serialize_collaboration_report,
 )
-from wallfacer.deduction import CollaborationReport, WallbreakerAgentEngine
+from wallfacer.deduction import (
+    CollaborationReport,
+    CrossLayerAuditBrief,
+    WallbreakerAgentEngine,
+    build_cross_layer_brief,
+)
 from wallfacer.graph import (
+    GraphStore,
     SecurityGraph,
     default_graph_snapshot_path,
     load_graph_snapshot,
+    save_graph_snapshot,
 )
 from wallfacer.graph.exploration import ExplorationGraph
-from wallfacer.models import AttackChain, CollaborationBudget, SecurityEdge
+from wallfacer.models import AttackChain, CollaborationBudget, NodeType, SecurityEdge
 from wallfacer.sandbox import (
+    AuthMatrixReport,
+    SandboxHttpSession,
     VerificationSandbox,
+    build_workspace_http_session,
     resolve_sandbox_backend,
     run_workspace_auth_matrix,
 )
@@ -35,6 +45,7 @@ from wallfacer.service import (
     resolve_workspace_collaboration_roots,
 )
 from wallfacer.service.review_queue import (
+    build_review_queue,
     invalidate_stale_reviews,
     resolve_workspace_review_roots,
 )
@@ -47,6 +58,156 @@ from wallfacer.workspace import (
     save_run_audit,
 )
 from wallfacer.workspace.manager import load_env_local
+
+_CONFIG_RECON_BUDGET = AgentBudget(max_steps=20, max_tool_calls=40)
+_MAX_AUTO_AUTH_MATRIX_PATHS = 12
+
+
+def _normalize_candidate_http_path(raw: Any) -> str:
+    text = str(raw or "").strip()
+    if not text or "://" in text:
+        return ""
+    if not text.startswith("/"):
+        return ""
+    cleaned = text.split("#", 1)[0].strip()
+    if cleaned.endswith("/*"):
+        cleaned = cleaned[:-1]
+    return cleaned
+
+
+def _collect_auth_matrix_paths(
+    store: GraphStore,
+    project_id: str,
+    verification_options: dict[str, Any],
+    review_queue: dict[str, Any],
+    *,
+    limit: int = _MAX_AUTO_AUTH_MATRIX_PATHS,
+) -> list[str]:
+    """Collect bounded candidate HTTP entry paths for automatic read-only auth-matrix probing."""
+    paths: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw: Any) -> None:
+        norm = _normalize_candidate_http_path(raw)
+        if not norm or norm in seen:
+            return
+        seen.add(norm)
+        paths.append(norm)
+
+    matrix_cfg = verification_options.get("auth_matrix")
+    if isinstance(matrix_cfg, dict):
+        raw_cfg_paths = matrix_cfg.get("paths") or ()
+        if isinstance(raw_cfg_paths, (list, tuple)):
+            for p in raw_cfg_paths:
+                _add(p)
+
+    def _extract_from_node(node: Any) -> None:
+        attrs = getattr(node, "attributes", None) or {}
+        for key in ("path", "route", "entry_point", "prefix"):
+            _add(attrs.get(key))
+        name = str(getattr(node, "name", "") or "").strip()
+        if name.startswith("/"):
+            _add(name)
+        nid = str(getattr(node, "node_id", "") or "").strip()
+        if ":/" in nid:
+            _add("/" + nid.split(":/", 1)[1])
+
+    for item in review_queue.get("items") or ():
+        if not isinstance(item, dict) or item.get("kind") != "public_entrypoint":
+            continue
+        nid = str(item.get("node_id") or "").strip()
+        if nid:
+            node = store.get_node(nid, project_id=project_id)
+            if node is not None:
+                _extract_from_node(node)
+
+    for node in sorted(store.list_nodes(project_id=project_id), key=lambda n: n.node_id):
+        if node.node_type in (NodeType.INGRESS_ROUTE, NodeType.NETWORK_ENTRY):
+            _extract_from_node(node)
+        elif node.node_type == NodeType.CODE_ENDPOINT:
+            attrs = node.attributes or {}
+            if (
+                attrs.get("public")
+                or attrs.get("internet_exposed")
+                or attrs.get("exposed")
+                or attrs.get("auth_required") is False
+            ):
+                _extract_from_node(node)
+
+    # Prioritize concrete non-root routes before bare '/'.
+    paths.sort(key=lambda p: (1 if p == "/" else 0, p))
+    return paths[: max(1, int(limit))]
+
+
+def _build_wallbreaker_stateful_context(
+    ws: Any,
+    store: GraphStore,
+    *,
+    receipt_dir: Path,
+    tracker: RunProgressTracker | None = None,
+) -> tuple[SandboxHttpSession | None, CrossLayerAuditBrief]:
+    """Build optional live SandboxHttpSession and bounded CrossLayerAuditBrief for Stage 3/4."""
+    verification = getattr(ws, "verification", None)
+    v_opts = dict(getattr(verification, "options", None) or {})
+    has_live_target = bool(
+        str(v_opts.get("waf_base_url") or "").strip()
+        or str(v_opts.get("direct_base_url") or "").strip()
+        or str(v_opts.get("target_base_url") or "").strip()
+        or str(getattr(verification, "probe_profile", "") or "").strip()
+    )
+    http_session: SandboxHttpSession | None = None
+    if has_live_target:
+        try:
+            http_session = build_workspace_http_session(ws, receipt_dir=receipt_dir)
+        except (ValueError, OSError) as exc:
+            if tracker is not None:
+                tracker.record_event("deduce", f"SandboxHttpSession unavailable: {exc}")
+
+    review_roots = resolve_workspace_review_roots(ws.root_dir, ws)
+    review_queue = build_review_queue(
+        ws.root_dir,
+        store=store,
+        roots=review_roots,
+        project_id=ws.project_id,
+        revalidate_anchors=False,
+    )
+
+    raw_profiles = v_opts.get("auth_profiles")
+    auth_profiles: tuple[str, ...] = (
+        tuple(str(k).strip() for k in raw_profiles if str(k).strip())
+        if isinstance(raw_profiles, dict)
+        else ()
+    )
+
+    auth_matrix: AuthMatrixReport | None = None
+    if http_session is not None and auth_profiles:
+        candidate_paths = _collect_auth_matrix_paths(
+            store, ws.project_id, v_opts, review_queue
+        )
+        if candidate_paths:
+            try:
+                secrets = {**os.environ, **load_env_local(ws.root_dir)}
+                auth_matrix = run_workspace_auth_matrix(
+                    v_opts,
+                    candidate_paths,
+                    secrets,
+                    timeout=10.0,
+                )
+            except Exception as exc:  # noqa: BLE001
+                if tracker is not None:
+                    tracker.record_event(
+                        "deduce",
+                        f"Auth matrix precheck degraded gracefully: {exc}",
+                    )
+
+    brief = build_cross_layer_brief(
+        store,
+        ws.project_id,
+        review_queue=review_queue,
+        auth_matrix=auth_matrix,
+        auth_profiles=auth_profiles,
+    )
+    return http_session, brief
 
 
 def _planned_stages(args: Any, *, has_llm: bool) -> list[str]:
@@ -314,6 +475,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 target_files=getattr(args, "target_files", ()),
                 run_deterministic=False,
                 fast_align=bool(llm_client is not None and getattr(args, "fast_align", False)),
+                budget=_CONFIG_RECON_BUDGET,
                 exploration=exploration,
                 on_progress=_on_recon_progress if tracker is not None else None,
             )
@@ -358,6 +520,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 llm_client=llm_client,
                 run_deterministic=False,
                 fast_align=bool(use_fast_align),
+                budget=_CONFIG_RECON_BUDGET,
                 exploration=exploration,
                 on_progress=_on_recon_progress if tracker is not None else None,
             )
@@ -441,7 +604,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 agent_runs.update(collab_report.agent_runs)
             elif llm_client is not None and args.command in ("deduce", "run"):
                 # Default --use-llm path: deterministic seeds plus the single-agent
-                # WallbreakerAgentEngine (AgentHarness + AsyncProbeDispatcher).
+                # WallbreakerAgentEngine (AgentHarness + AsyncProbeDispatcher +
+                # optional stateful multi-role SandboxHttpSession & CrossLayerAuditBrief).
                 seed_chains = service.deduce(
                     ws,
                     store,
@@ -451,6 +615,22 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     include_cves=include_cves_arg,
                     min_cve_severity=min_cve_severity_arg,
                 )
+                http_session, cross_layer_brief = _build_wallbreaker_stateful_context(
+                    ws,
+                    store,
+                    receipt_dir=_receipt_dir(),
+                    tracker=tracker,
+                )
+                before_node_ids = (
+                    {n.node_id for n in store.list_nodes(project_id=ws.project_id)}
+                    if isinstance(store, SecurityGraph)
+                    else set()
+                )
+                before_edge_count = (
+                    len(store.list_edges(project_id=ws.project_id))
+                    if isinstance(store, SecurityGraph)
+                    else 0
+                )
                 agent_engine = WallbreakerAgentEngine(
                     llm_client=llm_client,
                     sandbox=_select_sandbox(),
@@ -458,6 +638,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     allowed_roots=resolve_workspace_collaboration_roots(ws),
                     collaboration_budget=collab_budget,
                     exploration=exploration,
+                    http_session=http_session,
+                    cross_layer_brief=cross_layer_brief,
                 )
                 agent_report = agent_engine.deduce_with_report(
                     store,
@@ -465,6 +647,21 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     initial_chains=seed_chains,
                     on_progress=_on_deduce_progress if tracker is not None else None,
                 )
+                if record_run and isinstance(store, SecurityGraph):
+                    after_node_ids = {
+                        n.node_id for n in store.list_nodes(project_id=ws.project_id)
+                    }
+                    after_edge_count = len(store.list_edges(project_id=ws.project_id))
+                    if after_node_ids != before_node_ids or after_edge_count != before_edge_count:
+                        snap_target = (
+                            Path(runs_dir) / "graph_snapshot.json"
+                            if runs_dir is not None
+                            else default_graph_snapshot_path(ws.root_dir)
+                        )
+                        try:
+                            save_graph_snapshot(store, snap_target, project_id=ws.project_id)
+                        except OSError:
+                            pass
                 chains = list(agent_report.chains)
                 agent_runs.update(agent_report.agent_runs)
                 if agent_report.budget_exhausted_reason:

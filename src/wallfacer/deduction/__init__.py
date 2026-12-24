@@ -47,6 +47,11 @@ from wallfacer.deduction.composition import (  # noqa: E402
     compose_chains,
     composition_summary,
 )
+from wallfacer.deduction.context_brief import (  # noqa: E402
+    DEFAULT_BRIEF_MAX_ITEMS,
+    CrossLayerAuditBrief,
+    build_cross_layer_brief,
+)
 from wallfacer.deduction.context_compiler import VerificationContextCompiler  # noqa: E402
 from wallfacer.deduction.cve_verifier import (  # noqa: E402
     CveAssessment,
@@ -59,6 +64,7 @@ from wallfacer.deduction.engine import WallbreakerDeductionEngine  # noqa: E402
 __all__ = [
     "COLLABORATION_TRANSITIONS",
     "COMPOSED_CHAIN_SCHEMA_VERSION",
+    "DEFAULT_BRIEF_MAX_ITEMS",
     "AgentDeductionReport",
     "AsyncCollaborationCoordinator",
     "ChainComposition",
@@ -68,6 +74,7 @@ __all__ = [
     "CollaborationPhase",
     "CollaborationReport",
     "CollaborationTelemetry",
+    "CrossLayerAuditBrief",
     "CveAssessment",
     "DeductionEngine",
     "DeterministicStrategist",
@@ -77,6 +84,7 @@ __all__ = [
     "WallbreakerAgentEngine",
     "WallbreakerDeductionEngine",
     "assess_cve_node",
+    "build_cross_layer_brief",
     "check_package_code_reachability",
     "compose_chains",
     "composition_summary",
