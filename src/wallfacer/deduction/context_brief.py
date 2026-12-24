@@ -96,6 +96,7 @@ class CrossLayerAuditBrief:
     auth_matrix_anomalies: tuple[dict[str, Any], ...] = ()
     available_auth_profiles: tuple[str, ...] = ()
     code_audit_highlights: tuple[dict[str, Any], ...] = ()
+    config_recon_handoffs: tuple[dict[str, Any], ...] = ()
 
     def has_actionable_context(self) -> bool:
         """Return whether any cross-layer signal warrants active verification."""
@@ -104,6 +105,7 @@ class CrossLayerAuditBrief:
             or self.perimeter_review_items
             or self.auth_matrix_anomalies
             or self.code_audit_highlights
+            or self.config_recon_handoffs
         )
 
     def to_prompt_dict(self) -> dict[str, Any]:
@@ -120,6 +122,8 @@ class CrossLayerAuditBrief:
             payload["auth_matrix_anomalies"] = list(self.auth_matrix_anomalies)
         if self.code_audit_highlights:
             payload["code_audit_highlights"] = list(self.code_audit_highlights)
+        if self.config_recon_handoffs:
+            payload["config_recon_handoffs"] = list(self.config_recon_handoffs)
         return payload
 
 
@@ -424,6 +428,41 @@ def _extract_code_audit_highlights(
     return tuple(row[3] for row in highlights[:limit])
 
 
+def _extract_config_recon_handoffs(
+    exploration_hints: Sequence[Mapping[str, Any]] | None,
+    limit: int,
+) -> tuple[dict[str, Any], ...]:
+    if not exploration_hints:
+        return ()
+    prio_rank = {"high": 0, "medium": 1, "low": 2}
+    items: list[tuple[int, str, dict[str, Any]]] = []
+    for hint in exploration_hints:
+        if not isinstance(hint, Mapping):
+            continue
+        raw_attrs = hint.get("attributes")
+        attrs: Mapping[str, Any] = raw_attrs if isinstance(raw_attrs, Mapping) else {}
+        if str(attrs.get("handoff_target") or "").strip().lower() != "code_audit":
+            continue
+        prio = str(attrs.get("priority") or "high").strip().lower()
+        entry: dict[str, Any] = {
+            "hint_id": str(hint.get("node_id") or ""),
+            "priority": prio,
+            "target_area": _truncate(attrs.get("target_area") or hint.get("title") or "", 140),
+            "reason": _truncate(hint.get("summary") or "", 200),
+        }
+        for key in ("route_or_path", "config_evidence_ref", "asset_node_id"):
+            val = str(attrs.get(key) or "").strip()
+            if val:
+                entry[key] = _truncate(val, 140)
+        if isinstance(attrs.get("suspected_vuln_types"), (list, tuple)):
+            entry["suspected_vuln_types"] = [
+                str(v) for v in attrs["suspected_vuln_types"] if str(v).strip()
+            ][:6]
+        items.append((prio_rank.get(prio, 9), entry["hint_id"] or entry["target_area"], entry))
+    items.sort(key=lambda row: (row[0], row[1]))
+    return tuple(row[2] for row in items[:limit])
+
+
 def build_cross_layer_brief(
     store: GraphStore,
     project_id: str = "default",
@@ -431,6 +470,7 @@ def build_cross_layer_brief(
     review_queue: Mapping[str, Any] | None = None,
     auth_matrix: AuthMatrixReport | Mapping[str, Any] | None = None,
     auth_profiles: Sequence[str] | Mapping[str, Any] | None = None,
+    exploration_hints: Sequence[Mapping[str, Any]] | None = None,
     max_items: int = DEFAULT_BRIEF_MAX_ITEMS,
 ) -> CrossLayerAuditBrief:
     """Aggregate bounded cross-layer signals from graph, review queue, and auth matrix."""
@@ -440,6 +480,7 @@ def build_cross_layer_brief(
     perimeter_items = _extract_perimeter_review_items(store, project_id, review_queue, limit)
     auth_anomalies, profiles = _extract_auth_matrix_context(auth_matrix, auth_profiles, limit)
     code_highlights = _extract_code_audit_highlights(nodes, limit)
+    config_handoffs = _extract_config_recon_handoffs(exploration_hints, limit)
     return CrossLayerAuditBrief(
         project_id=project_id,
         host_posture_weaknesses=host_weaknesses,
@@ -447,6 +488,7 @@ def build_cross_layer_brief(
         auth_matrix_anomalies=auth_anomalies,
         available_auth_profiles=profiles,
         code_audit_highlights=code_highlights,
+        config_recon_handoffs=config_handoffs,
     )
 
 

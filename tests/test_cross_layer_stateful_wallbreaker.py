@@ -14,8 +14,10 @@ from typing import Any
 from wallfacer.agentcore import (
     AgentHarness,
     AgentTool,
+    RequestCodeAuditTool,
     TerminationReason,
     ToolInputError,
+    build_config_recon_tools,
 )
 from wallfacer.agentcore.confinement import resolve_confined_path
 from wallfacer.cli.commands.run import (
@@ -23,11 +25,18 @@ from wallfacer.cli.commands.run import (
     _collect_auth_matrix_paths,
 )
 from wallfacer.deduction import (
+    CodeAuditAgent,
     CrossLayerAuditBrief,
     WallbreakerAgentEngine,
     build_cross_layer_brief,
 )
-from wallfacer.graph import SecurityGraph, load_graph_snapshot, save_graph_snapshot
+from wallfacer.graph import (
+    ConfigReconAgent,
+    SecurityGraph,
+    load_graph_snapshot,
+    save_graph_snapshot,
+)
+from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import (
     ControlLayer,
     Evidence,
@@ -698,6 +707,160 @@ class HtmlCsrfFieldExtractionTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 server.server_close()
+
+
+class ConfigReconToCodeAuditHandoffTests(unittest.TestCase):
+    """Verify ConfigReconAgent delegates source review to CodeAuditAgent via request_code_audit."""
+
+    def test_request_code_audit_tool_attached_only_with_exploration_and_idempotent(self) -> None:
+        store = SecurityGraph()
+        with tempfile.TemporaryDirectory() as tmp:
+            without_exp = [t.name for t in build_config_recon_tools(store, "p", workspace_root=tmp)]
+            self.assertEqual(len(without_exp), 10)
+            self.assertNotIn("request_code_audit", without_exp)
+
+            exp = ExplorationGraph(project_id="p")
+            with_exp = [
+                t.name
+                for t in build_config_recon_tools(store, "p", workspace_root=tmp, exploration=exp)
+            ]
+            self.assertIn("request_code_audit", with_exp)
+
+            tool = RequestCodeAuditTool(exp, project_id="p")
+            r1 = tool.execute(
+                {
+                    "target_area": "Dolibarr /dav/fileserver.php handler",
+                    "reason": "Caddy proxies /dav without auth and PHP disable_functions is empty",
+                    "route_or_path": "/dav/fileserver.php",
+                    "suspected_vuln_types": ["AUTH_BYPASS", "PATH_TRAVERSAL"],
+                    "config_evidence_ref": "Caddyfile:12-20",
+                    "asset_node_id": "proxy:caddy:/dav",
+                    "priority": "high",
+                }
+            )
+            r2 = tool.execute(
+                {
+                    "target_area": "Dolibarr /dav/fileserver.php handler",
+                    "reason": "Caddy proxies /dav without auth and PHP disable_functions is empty",
+                    "route_or_path": "/dav/fileserver.php",
+                }
+            )
+            self.assertTrue(r1["recorded"])
+            self.assertEqual(r1["hint_id"], r2["hint_id"])
+            self.assertEqual(len(exp.open_hints()), 1)
+            self.assertIn("proxy:caddy:/dav", exp.anchored_assets(r1["hint_id"]))
+
+    def test_config_recon_handoff_opens_code_audit_batch_without_static_endpoints_and_feeds_brief(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Caddyfile").write_text(
+                ":18080 {\n  reverse_proxy /admin/* 127.0.0.1:18081\n}\n",
+                encoding="utf-8",
+            )
+            php_dir = root / "htdocs" / "admin"
+            php_dir.mkdir(parents=True)
+            (php_dir / "export.php").write_text(
+                "<?php\n// missing role check\necho file_get_contents($_GET['f']);\n",
+                encoding="utf-8",
+            )
+
+            store = SecurityGraph()
+            store.upsert_node(
+                SecurityNode(
+                    node_id="proxy:caddy:/admin",
+                    node_type=NodeType.INGRESS_ROUTE,
+                    layer=ControlLayer.WAF,
+                    name="/admin",
+                    attributes={"path": "/admin"},
+                    project_id="php-app",
+                )
+            )
+            exp = ExplorationGraph(project_id="php-app")
+
+            class _ReconHandoffLLM:
+                def __init__(self) -> None:
+                    self._step = 0
+
+                def complete(
+                    self,
+                    messages: list[dict[str, Any]],
+                    tools: list[dict[str, Any]] | None = None,
+                ) -> dict[str, Any]:
+                    del messages, tools
+                    self._step += 1
+                    if self._step == 1:
+                        return {
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "rc-1",
+                                    "name": "request_code_audit",
+                                    "arguments": {
+                                        "target_area": "PHP /admin export handler",
+                                        "reason": "Caddyfile exposes /admin/* without proxy auth.",
+                                        "route_or_path": "htdocs/admin/export.php",
+                                        "suspected_vuln_types": ["AUTH_BYPASS", "PATH_TRAVERSAL"],
+                                        "config_evidence_ref": "Caddyfile:1-3",
+                                        "asset_node_id": "proxy:caddy:/admin",
+                                        "priority": "high",
+                                    },
+                                }
+                            ],
+                        }
+                    return {"content": "Delegated /admin PHP handler audit to CodeAuditAgent."}
+
+            recon_agent = ConfigReconAgent(
+                llm_client=_ReconHandoffLLM(),
+                workspace_root=root,
+                run_deterministic=False,
+                exploration=exp,
+            )
+            recon_agent.recon(store, project_id="php-app")
+
+            # Verify CrossLayerAuditBrief picks up the config_recon handoff too.
+            brief = build_cross_layer_brief(
+                store,
+                "php-app",
+                exploration_hints=[
+                    {
+                        "node_id": h.node_id,
+                        "title": h.title,
+                        "summary": h.summary,
+                        "attributes": dict(h.attributes),
+                    }
+                    for h in exp.open_hints()
+                ],
+            )
+            self.assertEqual(len(brief.config_recon_handoffs), 1)
+            self.assertEqual(
+                brief.config_recon_handoffs[0]["route_or_path"], "htdocs/admin/export.php"
+            )
+
+            # Verify CodeAuditAgent opens a batch even with ZERO static CODE_ENDPOINT/CODE_SINK nodes!
+            seen_prompts: list[str] = []
+
+            class _AuditConsumerLLM:
+                def complete(
+                    self,
+                    messages: list[dict[str, Any]],
+                    tools: list[dict[str, Any]] | None = None,
+                ) -> dict[str, Any]:
+                    del tools
+                    seen_prompts.extend(str(m.get("content") or "") for m in messages)
+                    return {"content": "Audited delegated config_handoff target."}
+
+            audit_report = CodeAuditAgent(
+                llm_client=_AuditConsumerLLM(),
+                workspace_root=root,
+                exploration=exp,
+            ).audit(store, project_id="php-app")
+            self.assertFalse(audit_report.llm_skipped)
+            self.assertEqual(audit_report.target_counts.get("config_handoff"), 1)
+            self.assertTrue(
+                any("PHP /admin export handler" in p and "config_handoff" in p for p in seen_prompts)
+            )
 
 
 if __name__ == "__main__":

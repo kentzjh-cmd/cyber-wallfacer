@@ -144,6 +144,7 @@ def _build_wallbreaker_stateful_context(
     *,
     receipt_dir: Path,
     tracker: RunProgressTracker | None = None,
+    exploration: ExplorationGraph | None = None,
 ) -> tuple[SandboxHttpSession | None, CrossLayerAuditBrief]:
     """Build optional live SandboxHttpSession and bounded CrossLayerAuditBrief for Stage 3/4."""
     verification = getattr(ws, "verification", None)
@@ -199,12 +200,26 @@ def _build_wallbreaker_stateful_context(
                         f"Auth matrix precheck degraded gracefully: {exc}",
                     )
 
+    exploration_hints = (
+        [
+            {
+                "node_id": h.node_id,
+                "title": h.title,
+                "summary": h.summary,
+                "attributes": dict(h.attributes),
+            }
+            for h in exploration.open_hints()
+        ]
+        if exploration is not None
+        else ()
+    )
     brief = build_cross_layer_brief(
         store,
         ws.project_id,
         review_queue=review_queue,
         auth_matrix=auth_matrix,
         auth_profiles=auth_profiles,
+        exploration_hints=exploration_hints,
     )
     return http_session, brief
 
@@ -617,6 +632,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     store,
                     receipt_dir=_receipt_dir(),
                     tracker=tracker,
+                    exploration=exploration,
                 )
                 before_node_ids = (
                     {n.node_id for n in store.list_nodes(project_id=ws.project_id)}

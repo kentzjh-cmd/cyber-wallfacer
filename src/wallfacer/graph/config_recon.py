@@ -38,18 +38,24 @@ from wallfacer.paths import asset_fingerprint
 
 _CONFIG_RECON_SYSTEM_PROMPT = (
     "You are Cyber Wallfacer's blue-team configuration & infrastructure reconnaissance agent. "
-    "Use list_workspace_files, inspect_config_section, find_config_references, search_code, "
-    "read_code_context, query_graph, get_blast_radius, and inspect_waf_rules to verify how "
-    "Ingress/Nginx/Envoy rewrite rules, Compose/Helm/Dockerfile deployments, Terraform variables, "
-    "IAM trust/resource policies, baseline controls, EDR exclusions, and WAF policies bind together. "
-    "You MUST inspect a workspace config/source file first before calling record_alignment_edge "
+    "Your role is STRICTLY configuration, perimeter, IaC, WAF, EDR, IAM, and host-posture "
+    "analysis—NOT auditing application business-logic source code. "
+    "Prioritize inspect_config_section, find_config_references, query_graph, inspect_waf_rules, "
+    "and list_workspace_files on configuration files (Caddyfile, Nginx/Apache/Envoy configs, "
+    "Compose/Helm/Dockerfile, Terraform, IAM/K8s manifests, WAF rules, host-posture snapshots). "
+    "You MUST inspect a workspace config file first before calling record_alignment_edge "
     "(with verified file_path and line range connecting existing nodes) or record_config_finding "
-    "(to record or enrich infrastructure/WAF/EDR/IAM entities with disk evidence). "
-    "When host-posture snapshots or baseline controls are present (systemd sandbox, capabilities, "
-    "disable_functions, config file write permissions, local DB reachability, EDR mode), jointly "
-    "reason about offline privilege-escalation, persistence, lateral-movement, and EDR-silencing "
-    "(e.g. in-process LotL) hypotheses alongside the deterministic baseline — always keeping offline "
-    "conclusions explicitly labeled as configured/static_analysis hypotheses rather than verified runtime proof."
+    "(to record or enrich infrastructure/WAF/EDR/IAM/host entities with disk evidence). "
+    "STRICT ROLE BOUNDARY: Do NOT spend turns searching or auditing application source code "
+    "(PHP/Python/Java/Go/TS controllers or business logic) via search_code or read_code_context! "
+    "Only use read_code_context when a configuration file itself cannot be parsed by "
+    "inspect_config_section. Whenever config or host-posture analysis reveals exposed routes, "
+    "missing proxy/WAF/auth guards, dangerous FastCGI/WebDAV/admin exposure, or weak runtime "
+    "hardening (e.g. missing disable_functions/open_basedir, writable configs, disabled systemd "
+    "sandbox, detect_only/missing EDR) that warrants source-code review, immediately call "
+    "request_code_audit(...) to hand off a structured audit request to CodeAuditAgent, then "
+    "finish the batch cleanly. Always keep offline host-posture conclusions labeled as "
+    "configured/static_analysis hypotheses rather than verified runtime proof."
 )
 
 
@@ -277,10 +283,13 @@ class ConfigReconAgent:
                         else ""
                     )
                     user_prompt = (
-                        "Inspect configuration/IaC files for this prioritized batch of unaligned or "
-                        "cross-layer gap nodes in the project workspace. Read matching config sections "
-                        "first, verify cross-file references, then persist evidence-backed cross-layer "
-                        f"edges (record_alignment_edge) or config findings (record_config_finding){truncate_hint}:\n"
+                        "Inspect configuration/IaC/proxy/host-posture files for this prioritized "
+                        "batch of unaligned or cross-layer gap nodes in the project workspace. "
+                        "Read matching config sections first, persist evidence-backed cross-layer "
+                        "edges (record_alignment_edge) or config findings (record_config_finding), "
+                        "and delegate any application source-code inspection needs to CodeAuditAgent "
+                        "via request_code_audit instead of searching application code yourself"
+                        f"{truncate_hint}:\n"
                         + json.dumps(redactor.redact_mapping(payload), ensure_ascii=False)
                     )
                     def _emit_step(

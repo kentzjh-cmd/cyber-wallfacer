@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Sequence
@@ -1192,6 +1193,133 @@ class RecordConfigFindingTool:
         }
 
 
+class RequestCodeAuditTool(AgentTool):
+    """Delegate an application source-code audit request from ConfigReconAgent to CodeAuditAgent."""
+
+    name = "request_code_audit"
+    description = (
+        "Delegate an application source-code audit request to CodeAuditAgent whenever "
+        "configuration, proxy, WAF, IaC, or host-posture analysis uncovers an exposed route, "
+        "missing auth/proxy guard, or risky runtime setting (e.g. open_basedir/disable_functions "
+        "disabled) that requires white-box source code inspection. Records a structured handoff "
+        "hint in the shared ExplorationGraph so ConfigReconAgent does not waste turns auditing "
+        "application business code itself."
+    )
+    input_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "target_area": {
+                "type": "string",
+                "description": "Concise title of the application code area or handler to audit.",
+            },
+            "reason": {
+                "type": "string",
+                "description": (
+                    "Why configuration or host-posture findings make this code area high-risk."
+                ),
+            },
+            "route_or_path": {
+                "type": "string",
+                "description": (
+                    "Optional exposed HTTP route prefix or relative source path/directory hint "
+                    "(e.g. '/admin', '/dav/fileserver.php', 'htdocs/admin')."
+                ),
+            },
+            "suspected_vuln_types": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Optional suspected vulnerability classes (e.g. ['AUTH_BYPASS', 'IDOR']).",
+            },
+            "config_evidence_ref": {
+                "type": "string",
+                "description": "Optional config file and line range reference (e.g. 'Caddyfile:12-28').",
+            },
+            "asset_node_id": {
+                "type": "string",
+                "description": "Optional SecurityGraph node_id to anchor this handoff hint.",
+            },
+            "priority": {
+                "type": "string",
+                "enum": ["high", "medium", "low"],
+                "default": "high",
+            },
+        },
+        "required": ["target_area", "reason"],
+    }
+
+    def __init__(
+        self,
+        exploration: Any,
+        *,
+        project_id: str = "default",
+        redactor: Redactor | None = None,
+    ) -> None:
+        self._exploration = exploration
+        self._project_id = project_id
+        self._redactor: Redactor = redactor if redactor is not None else RegexRedactor()
+
+    def execute(self, args: dict[str, Any]) -> dict[str, Any]:
+        target_area = self._redactor.redact_text(str(args.get("target_area") or "").strip())
+        reason = self._redactor.redact_text(str(args.get("reason") or "").strip())
+        if not target_area or not reason:
+            raise ToolInputError("'target_area' and 'reason' must both be non-empty strings.")
+
+        route_or_path = self._redactor.redact_text(str(args.get("route_or_path") or "").strip())
+        config_ref = self._redactor.redact_text(str(args.get("config_evidence_ref") or "").strip())
+        asset_node_id = str(args.get("asset_node_id") or "").strip()
+        raw_prio = str(args.get("priority") or "high").strip().lower()
+        priority = raw_prio if raw_prio in ("high", "medium", "low") else "high"
+        raw_vulns = args.get("suspected_vuln_types")
+        suspected: list[str] = []
+        if isinstance(raw_vulns, (list, tuple)):
+            for item in raw_vulns:
+                cleaned = self._redactor.redact_text(str(item or "").strip())
+                if cleaned and cleaned not in suspected:
+                    suspected.append(cleaned)
+
+        digest_src = f"{self._project_id}|{target_area}|{route_or_path}|{reason}".encode()
+        digest = hashlib.sha256(digest_src).hexdigest()[:12]
+        hint_id = f"hint:{self._project_id}:code-audit-req:{digest}"
+
+        attrs: dict[str, Any] = {
+            "origin": "config-recon",
+            "handoff_target": "code_audit",
+            "target_area": target_area,
+            "priority": priority,
+        }
+        if route_or_path:
+            attrs["route_or_path"] = route_or_path
+        if suspected:
+            attrs["suspected_vuln_types"] = suspected
+        if config_ref:
+            attrs["config_evidence_ref"] = config_ref
+        if asset_node_id:
+            attrs["asset_node_id"] = asset_node_id
+
+        record_hint = getattr(self._exploration, "record_hint", None)
+        if not callable(record_hint):
+            raise ToolInputError("Exploration lineage does not support recording code-audit hints.")
+        record_hint(
+            f"Code audit requested for {target_area}",
+            node_id=hint_id,
+            summary=reason,
+            attributes=attrs,
+        )
+        record_anchor = getattr(self._exploration, "record_anchor", None)
+        if asset_node_id and callable(record_anchor):
+            record_anchor(hint_id, asset_node_id)
+
+        return {
+            "recorded": True,
+            "hint_id": hint_id,
+            "handoff_target": "code_audit",
+            "priority": priority,
+            "target_area": target_area,
+            "route_or_path": route_or_path,
+            "suspected_vuln_types": suspected,
+        }
+
+
 def build_config_recon_tools(
     store: GraphStore,
     project_id: str,
@@ -1265,6 +1393,14 @@ def build_config_recon_tools(
     ]
     if exploration is not None:
         tools.extend(build_exploration_tools(exploration, active_redactor))
+        if callable(getattr(exploration, "record_hint", None)):
+            tools.append(
+                RequestCodeAuditTool(
+                    exploration,
+                    project_id=project_id,
+                    redactor=active_redactor,
+                )
+            )
     return tools
 
 
@@ -1273,5 +1409,6 @@ __all__ = [
     "InspectConfigSectionTool",
     "RecordAlignmentEdgeTool",
     "RecordConfigFindingTool",
+    "RequestCodeAuditTool",
     "build_config_recon_tools",
 ]
