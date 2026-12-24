@@ -43,18 +43,51 @@ _FAULT_COOLDOWN_FACTOR = 10.0
 _LITERAL_SECRET_MIN_LENGTH = 8
 
 
-def _classify_status(status_code: int | None) -> str:
-    """Return the failure kind implied by an HTTP *status_code*.
+# Hard quota / billing exhaustion phrases that providers sometimes return with
+# HTTP 429 (or HTTP 200 error payloads). Unlike transient RPM/TPM throttling,
+# retrying after short backoff cannot succeed, so treat them as a provider fault
+# to fail fast and trigger immediate ModelPool failover + long cooldown.
+_QUOTA_EXHAUSTED_MARKERS: tuple[str, ...] = (
+    "insufficient_quota",
+    "insufficient_balance",
+    "insufficient balance",
+    "exceeded your current quota",
+    "quota exceeded",
+    "quota_exceeded",
+    "billing hard limit",
+    "credit balance is too low",
+    "out of credits",
+    "token plan",
+    "用量上限",
+    "余额不足",
+    "额度已用完",
+    "配额已用完",
+    "配额不足",
+)
+
+
+def _is_quota_exhausted_error(error_text: str) -> bool:
+    """Return True when *error_text* indicates hard account/plan quota exhaustion."""
+    if not error_text:
+        return False
+    lower = error_text.lower()
+    return any(marker in lower for marker in _QUOTA_EXHAUSTED_MARKERS)
+
+
+def _classify_status(status_code: int | None, error_text: str = "") -> str:
+    """Return the failure kind implied by an HTTP *status_code* (and optional body).
 
     The kind decides the pool reaction: ``request`` fails fast, ``transient``
     fails over with the ordinary cooldown, and ``provider_fault`` fails over
-    with a long circuit-breaker cooldown.
+    with a long circuit-breaker cooldown without burning per-request retries.
     """
     if status_code is None:
         return "transient"
     if status_code in _REQUEST_ERROR_STATUS_CODES:
         return "request"
     if status_code in _PROVIDER_FAULT_STATUS_CODES:
+        return "provider_fault"
+    if status_code == 429 and _is_quota_exhausted_error(error_text):
         return "provider_fault"
     if status_code in _TRANSIENT_STATUS_CODES:
         return "transient"
@@ -420,7 +453,7 @@ class OpenAICompatibleClient:
                     f"HTTP {exc.code} from {endpoint}: {err_snippet or exc.reason}"
                 )
                 last_status_code = exc.code
-                kind = _classify_status(exc.code)
+                kind = _classify_status(exc.code, err_snippet)
                 if kind == "transient" and attempt < self.max_retries:
                     last_error_msg = detail
                     self._sleep_before_retry(attempt, retry_after)
@@ -465,6 +498,13 @@ class OpenAICompatibleClient:
                 detail = self._redactor.redact_text(
                     f"HTTP 200 error payload from {endpoint}: {err_msg}"
                 )
+                if _is_quota_exhausted_error(err_msg):
+                    raise LLMProviderError(
+                        f"LLM request failed ({detail})",
+                        status_code=200,
+                        failure_kind="provider_fault",
+                        retryable=True,
+                    )
                 if attempt < self.max_retries:
                     last_error_msg = detail
                     raw_bytes = None
