@@ -11,8 +11,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from wallfacer.agentcore import (
+    AgentHarness,
+    AgentTool,
+    TerminationReason,
+    ToolInputError,
+)
+from wallfacer.agentcore.confinement import resolve_confined_path
 from wallfacer.cli.commands.run import (
-    _CONFIG_RECON_BUDGET,
     _build_wallbreaker_stateful_context,
     _collect_auth_matrix_paths,
 )
@@ -512,10 +518,7 @@ class StatefulMultiRoleWallbreakerTests(unittest.TestCase):
         self.assertEqual(report.agent_runs, {})
         self.assertEqual(report.chains, ())
 
-    def test_cli_stateful_context_helper_offline_and_recon_budget(self) -> None:
-        self.assertEqual(_CONFIG_RECON_BUDGET.max_steps, 20)
-        self.assertEqual(_CONFIG_RECON_BUDGET.max_tool_calls, 40)
-
+    def test_cli_stateful_context_helper_offline_and_uncapped_recon(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ws = WorkspaceConfig(
                 project_id="offline-cli",
@@ -545,6 +548,62 @@ class StatefulMultiRoleWallbreakerTests(unittest.TestCase):
                 "/admin",
                 _collect_auth_matrix_paths(store, "offline-cli", {}, {"items": []}),
             )
+
+    def test_resolve_confined_path_recovers_leading_slash_stripped_inside_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            sub = root / "sources" / "app.php"
+            sub.parent.mkdir(parents=True)
+            sub.write_text("<?php echo 1;", encoding="utf-8")
+
+            stripped_root = str(root).lstrip("/")
+            stripped_sub = str(sub).lstrip("/")
+            resolved_dir, matched = resolve_confined_path((root,), stripped_root)
+            self.assertEqual(resolved_dir, root)
+            self.assertEqual(matched, root)
+
+            resolved_file, matched_f = resolve_confined_path((root,), stripped_sub)
+            self.assertEqual(resolved_file, sub)
+            self.assertEqual(matched_f, root)
+
+            # Outside path stripped of leading '/' must NOT resolve to /etc/hosts.
+            outside, _ = resolve_confined_path((root,), "etc/hosts")
+            self.assertFalse(outside.exists())
+
+    def test_harness_raise_on_budget_false_preserves_result_on_consecutive_tool_errors(
+        self,
+    ) -> None:
+        class _AlwaysBadTool(AgentTool):
+            name = "bad_tool"
+            description = "always raises ToolInputError"
+            input_schema: dict[str, Any] = {"type": "object", "properties": {}}
+
+            def execute(self, args: dict[str, Any]) -> dict[str, Any]:
+                del args
+                raise ToolInputError("missing subdir")
+
+        class _RepeatCallLLM:
+            def complete(
+                self,
+                messages: list[dict[str, Any]],
+                tools: list[dict[str, Any]] | None = None,
+            ) -> dict[str, Any]:
+                del messages, tools
+                return {
+                    "content": "",
+                    "tool_calls": [{"id": "c1", "name": "bad_tool", "arguments": {}}],
+                }
+
+        harness = AgentHarness(
+            llm_client=_RepeatCallLLM(),
+            tools=[_AlwaysBadTool()],
+            max_consecutive_tool_errors=2,
+        )
+        res = harness.run("sys", "user", raise_on_budget=False)
+        self.assertEqual(res.termination_reason, TerminationReason.ERROR)
+        self.assertIn("Consecutive recoverable tool errors reached limit (2)", res.termination_detail)
+        self.assertGreaterEqual(res.tool_calls_used, 2)
+        self.assertEqual(len(res.audit_log), 1)
 
 
 class HtmlCsrfFieldExtractionTests(unittest.TestCase):

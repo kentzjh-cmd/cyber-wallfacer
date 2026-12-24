@@ -332,10 +332,13 @@ class AgentHarness:
                     consecutive_tool_errors += 1
                     err_detail = f"Missing required argument: {exc}" if isinstance(exc, KeyError) else str(exc)
                     if consecutive_tool_errors >= self.max_consecutive_tool_errors:
-                        raise AgentGuardrailError(
+                        detail = (
                             f"Consecutive recoverable tool errors reached limit "
                             f"({consecutive_tool_errors}): {err_detail}"
-                        ) from exc
+                        )
+                        if effective_raise:
+                            raise AgentGuardrailError(detail) from exc
+                        return _truncated_result(TerminationReason.ERROR, detail)
                     redacted_output = self.redactor.redact_mapping(
                         {"error": err_detail, "recoverable": True}
                     )
