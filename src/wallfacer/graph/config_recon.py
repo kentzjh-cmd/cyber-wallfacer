@@ -18,8 +18,10 @@ from wallfacer.agentcore import (
     CodeAuditSessionState,
     LLMClient,
     RegexRedactor,
+    SharedWorkLedger,
     TerminationReason,
     build_config_recon_tools,
+    build_workspace_map,
     is_live_network_llm_client,
     resolve_role_client,
 )
@@ -41,25 +43,118 @@ from wallfacer.paths import asset_fingerprint
 
 _CONFIG_RECON_SYSTEM_PROMPT = (
     "You are Cyber Wallfacer's blue-team configuration & infrastructure reconnaissance agent. "
-    "Your role is STRICTLY configuration, perimeter, IaC, WAF, EDR, IAM, and host-posture "
-    "analysis—NOT auditing application business-logic source code. "
+    "Your primary role is configuration, perimeter, IaC, WAF, EDR, IAM, and host-posture "
+    "analysis and cross-layer entity alignment. "
     "Prioritize inspect_config_section, find_config_references, query_graph, inspect_waf_rules, "
     "and list_workspace_files on configuration files (Caddyfile, Nginx/Apache/Envoy configs, "
     "Compose/Helm/Dockerfile, Terraform, IAM/K8s manifests, WAF rules, host-posture snapshots). "
-    "You MUST inspect a workspace config file first before calling record_alignment_edge "
+    "You MUST inspect a workspace file first before calling record_alignment_edge "
     "(with verified file_path and line range connecting existing nodes) or record_config_finding "
     "(to record or enrich infrastructure/WAF/EDR/IAM/host entities with disk evidence). "
-    "STRICT ROLE BOUNDARY: Do NOT spend turns searching or auditing application source code "
-    "(PHP/Python/Java/Go/TS controllers or business logic) via search_code or read_code_context! "
-    "Only use read_code_context when a configuration file itself cannot be parsed by "
-    "inspect_config_section. Whenever config or host-posture analysis reveals exposed routes, "
-    "missing proxy/WAF/auth guards, dangerous FastCGI/WebDAV/admin exposure, or weak runtime "
-    "hardening (e.g. missing disable_functions/open_basedir, writable configs, disabled systemd "
-    "sandbox, detect_only/missing EDR) that warrants source-code review, immediately call "
-    "request_code_audit(...) to hand off a structured audit request to CodeAuditAgent, then "
-    "finish the batch cleanly. Always keep offline host-posture conclusions labeled as "
-    "configured/static_analysis hypotheses rather than verified runtime proof."
+    "INCREMENTAL CHECKPOINTING: Persist each confirmed alignment edge, config finding, or "
+    "code-audit handoff immediately as you confirm it—do not defer all write-backs to the end "
+    "of a long session. "
+    "SMART CROSS-LAYER BOUNDARY: You may briefly inspect application entrypoints or routing "
+    "bootstrap code to verify how a proxy/config route actually binds to a handler, but do NOT "
+    "spend dozens of turns auditing deep application business logic yourself. Whenever config, "
+    "host-posture, or quick entrypoint checks reveal exposed routes, missing proxy/WAF/auth "
+    "guards, dangerous FastCGI/WebDAV/admin exposure, or weak runtime hardening (e.g. missing "
+    "disable_functions/open_basedir, writable configs, disabled systemd sandbox, detect_only/missing "
+    "EDR) that warrants deep source-code review, immediately call request_code_audit(...) to hand "
+    "off a structured audit request to CodeAuditAgent, then move on. When running in parallel "
+    "batches, stay focused on your assigned owned_domain and do not duplicate peer_domains. "
+    "Always keep offline host-posture conclusions labeled as configured/static_analysis hypotheses "
+    "rather than verified runtime proof."
 )
+
+_PERIMETER_CONFIG_HINTS = (
+    "caddy",
+    "nginx",
+    "apache",
+    "httpd",
+    "envoy",
+    "ingress",
+    "waf",
+    "proxy",
+    "haproxy",
+    "traefik",
+    "modsecurity",
+    "coraza",
+    "safeline",
+)
+
+
+def _recon_domain(item: dict[str, Any]) -> str:
+    """Classify a recon target into a disjoint operational domain for parallel workers."""
+    node_type = str(item.get("node_type") or "").strip().lower()
+    layer = str(item.get("layer") or "").strip().lower()
+    file_l = str(item.get("file") or "").strip().lower()
+    if (
+        node_type in ("ingress_route", "waf_policy")
+        or layer == "waf"
+        or any(tok in file_l for tok in _PERIMETER_CONFIG_HINTS)
+    ):
+        return "perimeter_waf"
+    if (
+        node_type in ("host", "container", "edr_agent", "edr_policy", "host_baseline")
+        or layer in ("edr", "host", "baseline")
+    ):
+        return "host_runtime_edr"
+    return "app_iam_infra"
+
+
+def _partition_recon_batches(
+    scored_targets: list[dict[str, Any]],
+    *,
+    batch_size: int,
+    max_batches: int,
+    concurrency: int,
+) -> list[tuple[str, list[dict[str, Any]]]]:
+    """Partition recon targets into disjoint domain batches when running concurrently.
+
+    Serial execution (``concurrency <= 1``) preserves deterministic fixed-size slicing.
+    Concurrent execution groups targets by disjoint operational domain so sibling workers
+    do not repeatedly inspect the same configs and so batch counts align with worker count.
+    """
+    if not scored_targets:
+        return []
+    if concurrency <= 1:
+        raw = [
+            scored_targets[idx : idx + batch_size]
+            for idx in range(0, len(scored_targets), batch_size)
+        ][:max_batches]
+        return [("all", chunk) for chunk in raw]
+
+    domain_order = ("perimeter_waf", "host_runtime_edr", "app_iam_infra")
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for item in scored_targets:
+        dom = _recon_domain(item)
+        grouped.setdefault(dom, []).append(item)
+
+    # Allow each domain batch to hold slightly more than default batch_size when doing so
+    # prevents a small 4th straggler batch on 3 concurrent workers.
+    per_domain_cap = max(batch_size, (len(scored_targets) + concurrency - 1) // concurrency)
+    result: list[tuple[str, list[dict[str, Any]]]] = []
+    for dom in domain_order:
+        items = grouped.get(dom)
+        if not items:
+            continue
+        if len(items) <= per_domain_cap:
+            result.append((dom, items))
+        else:
+            for idx in range(0, len(items), per_domain_cap):
+                result.append((dom, items[idx : idx + per_domain_cap]))
+        if len(result) >= max_batches:
+            return result[:max_batches]
+
+    if len(result) == 1 and len(scored_targets) > batch_size:
+        dom_name, items = result[0]
+        raw = [
+            items[idx : idx + batch_size]
+            for idx in range(0, len(items), batch_size)
+        ][:max_batches]
+        return [(dom_name, chunk) for chunk in raw]
+    return result[:max_batches]
 
 
 def _normalize_target(path_str: str) -> str:
@@ -212,18 +307,24 @@ class ConfigReconAgent:
         batch_errors: dict[str, str] = {}
 
         if self.llm_client is not None:
-            batches: list[list[dict[str, Any]]] = []
+            concurrency = self._effective_batch_concurrency()
+            batch_specs: list[tuple[str, list[dict[str, Any]]]] = []
             if scored_targets:
-                batches = [
-                    scored_targets[idx : idx + self.batch_size]
-                    for idx in range(0, len(scored_targets), self.batch_size)
-                ][: self.max_batches]
+                batch_specs = _partition_recon_batches(
+                    scored_targets,
+                    batch_size=self.batch_size,
+                    max_batches=self.max_batches,
+                    concurrency=concurrency,
+                )
             elif normalized_targets:
-                batches = [[]]
+                batch_specs = [("all", [])]
 
-            if batches:
+            if batch_specs:
                 redactor = RegexRedactor()
                 session = CodeAuditSessionState(max_file_bytes=self.max_file_bytes)
+                work_ledger = SharedWorkLedger()
+                recon_roots = normalize_roots(self.workspace_root, self.allowed_roots)
+                workspace_map = build_workspace_map(recon_roots, max_depth=2, max_entries=40)
                 tools = build_config_recon_tools(
                     store=store,
                     project_id=project_id,
@@ -233,6 +334,8 @@ class ConfigReconAgent:
                     session=session,
                     max_file_bytes=self.max_file_bytes,
                     exploration=exploration,
+                    work_ledger=work_ledger,
+                    worker_id=f"{project_id}:config-recon",
                 )
                 mid_node_ids = {n.node_id for n in store.list_nodes(project_id=project_id)}
                 mid_attrs = {
@@ -241,10 +344,10 @@ class ConfigReconAgent:
                 }
 
                 effective_budget = self.budget if self.budget is not None else AgentBudget()
-                concurrency = self._effective_batch_concurrency()
 
                 def _run_recon_batch(
                     batch_idx: int,
+                    batch_domain: str,
                     batch_targets: list[dict[str, Any]],
                     *,
                     batch_budget: AgentBudget,
@@ -252,7 +355,7 @@ class ConfigReconAgent:
                 ) -> tuple[str, AgentRunResult | None, str | None]:
                     batch_key = (
                         f"{project_id}:config-recon"
-                        if len(batches) == 1
+                        if len(batch_specs) == 1
                         else f"{project_id}:config-recon:batch-{batch_idx}"
                     )
                     harness = AgentHarness(
@@ -270,30 +373,51 @@ class ConfigReconAgent:
                         max_candidates=self.max_candidate_nodes,
                     )
                     truncated = len(candidate_catalog) < candidate_total
-                    payload = {
+                    peer_domains = [
+                        {
+                            "batch_index": peer_idx,
+                            "domain": peer_dom,
+                            "target_node_ids": [
+                                str(t["node_id"]) for t in peer_targets[:10]
+                            ],
+                        }
+                        for peer_idx, (peer_dom, peer_targets) in enumerate(batch_specs, start=1)
+                        if peer_idx != batch_idx
+                    ]
+                    payload: dict[str, Any] = {
                         "project_id": project_id,
                         "batch_index": batch_idx,
-                        "total_batches": len(batches),
+                        "total_batches": len(batch_specs),
+                        "owned_domain": batch_domain,
                         "target_files": list(normalized_targets),
+                        "workspace_map": workspace_map,
                         "prioritized_targets": batch_targets,
                         "candidate_nodes": candidate_catalog,
                         "candidate_nodes_total": candidate_total,
                         "candidate_nodes_truncated": truncated,
                         "inherited_hints": inherited_hints,
                     }
+                    if peer_domains:
+                        payload["peer_domains"] = peer_domains
                     truncate_hint = (
                         " (candidate_nodes truncated to top relevant neighbors; call query_graph to inspect remaining nodes)"
                         if truncated
                         else ""
                     )
+                    peer_hint = (
+                        f" Stay focused on your owned_domain ({batch_domain!r}) and prioritized_targets; "
+                        "do not duplicate peer_domains assigned to sibling parallel batches."
+                        if peer_domains
+                        else ""
+                    )
                     user_prompt = (
                         "Inspect configuration/IaC/proxy/host-posture files for this prioritized "
                         "batch of unaligned or cross-layer gap nodes in the project workspace. "
-                        "Read matching config sections first, persist evidence-backed cross-layer "
-                        "edges (record_alignment_edge) or config findings (record_config_finding), "
-                        "and delegate any application source-code inspection needs to CodeAuditAgent "
-                        "via request_code_audit instead of searching application code yourself"
-                        f"{truncate_hint}:\n"
+                        "Persist each confirmed cross-layer edge (record_alignment_edge) or config "
+                        "finding (record_config_finding) immediately as you confirm it, and delegate "
+                        "deep application source-code inspection needs to CodeAuditAgent via "
+                        "request_code_audit"
+                        f"{peer_hint}{truncate_hint}:\n"
                         + json.dumps(redactor.redact_mapping(payload), ensure_ascii=False)
                     )
 
@@ -323,14 +447,15 @@ class ConfigReconAgent:
                     except AgentGuardrailError as exc:
                         return batch_key, None, redactor.redact_text(str(exc))
 
-                if concurrency > 1 and len(batches) > 1:
+                if concurrency > 1 and len(batch_specs) > 1:
                     # Parallel mode intentionally grants each batch an independent full
                     # ``effective_budget`` (matching CodeAuditAgent) so concurrent deep-recon
                     # batches neither starve nor race against one another.
                     def _run_parallel(
-                        item: tuple[int, list[dict[str, Any]]],
+                        item: tuple[int, tuple[str, list[dict[str, Any]]]],
                     ) -> tuple[str, AgentRunResult | None, str | None]:
-                        b_idx, b_targets = item
+                        b_idx, (b_domain, b_targets) = item
+                        b_key = f"{project_id}:config-recon:batch-{b_idx}"
                         b_session = CodeAuditSessionState(max_file_bytes=self.max_file_bytes)
                         b_tools = build_config_recon_tools(
                             store=store,
@@ -341,17 +466,20 @@ class ConfigReconAgent:
                             session=b_session,
                             max_file_bytes=self.max_file_bytes,
                             exploration=exploration,
+                            work_ledger=work_ledger,
+                            worker_id=b_key,
                         )
                         return _run_recon_batch(
                             b_idx,
+                            b_domain,
                             b_targets,
                             batch_budget=effective_budget,
                             batch_tools=b_tools,
                         )
 
-                    workers = min(len(batches), concurrency)
+                    workers = min(len(batch_specs), concurrency)
                     with ThreadPoolExecutor(max_workers=workers) as pool:
-                        results = list(pool.map(_run_parallel, enumerate(batches, start=1)))
+                        results = list(pool.map(_run_parallel, enumerate(batch_specs, start=1)))
                     for b_key, run_res, err in results:
                         if run_res is not None:
                             agent_runs[b_key] = run_res
@@ -364,10 +492,10 @@ class ConfigReconAgent:
                     used_steps = 0
                     used_tool_calls = 0
                     used_tokens = 0
-                    for batch_idx, batch_targets in enumerate(batches, start=1):
+                    for batch_idx, (batch_domain, batch_targets) in enumerate(batch_specs, start=1):
                         batch_key = (
                             f"{project_id}:config-recon"
-                            if len(batches) == 1
+                            if len(batch_specs) == 1
                             else f"{project_id}:config-recon:batch-{batch_idx}"
                         )
                         rem_steps = effective_budget.max_steps - used_steps
@@ -384,11 +512,14 @@ class ConfigReconAgent:
                             break
                         b_key, run_res, err = _run_recon_batch(
                             batch_idx,
+                            batch_domain,
                             batch_targets,
                             batch_budget=AgentBudget(
                                 max_steps=rem_steps,
                                 max_tool_calls=rem_calls,
                                 max_tokens=rem_tokens,
+                                max_context_tokens=effective_budget.max_context_tokens,
+                                compact_trigger_ratio=effective_budget.compact_trigger_ratio,
                             ),
                             batch_tools=tools,
                         )

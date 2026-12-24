@@ -156,6 +156,7 @@ class OpenAICompatibleClient:
         max_response_bytes: int = 4 * 1024 * 1024,
         max_retries: int = 6,
         retry_backoff_seconds: float = 1.0,
+        context_window: int | None = None,
         redactor: Redactor | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
@@ -167,6 +168,16 @@ class OpenAICompatibleClient:
         self.max_response_bytes = max(1, max_response_bytes)
         self.max_retries = max(0, max_retries)
         self.retry_backoff_seconds = max(0.0, retry_backoff_seconds)
+        env_window = _parse_env_context_window()
+        if context_window is not None:
+            self.context_window = max(4_096, int(context_window))
+            self._explicit_context_window = True
+        elif env_window is not None:
+            self.context_window = env_window
+            self._explicit_context_window = True
+        else:
+            self.context_window = infer_model_context_window(model)
+            self._explicit_context_window = False
         self._redactor: Redactor
         if redactor is not None:
             if isinstance(redactor, LiteralSecretRedactor) and api_key:
@@ -852,6 +863,80 @@ def build_model_pool(
     )
 
 
+_MODEL_CONTEXT_WINDOW_HINTS: tuple[tuple[str, int], ...] = (
+    ("claude", 200_000),
+    ("gemini", 200_000),
+    ("gpt-5", 200_000),
+    ("gpt-4.1", 200_000),
+    ("gpt-4o", 128_000),
+    ("o1", 128_000),
+    ("o3", 128_000),
+    ("o4", 128_000),
+    ("deepseek", 128_000),
+    ("qwen", 128_000),
+    ("glm", 128_000),
+    ("kimi", 128_000),
+    ("moonshot", 128_000),
+    ("minimax", 128_000),
+    ("doubao", 128_000),
+    ("llama-3.1", 128_000),
+    ("llama-3.3", 128_000),
+    ("mistral", 128_000),
+    ("gpt-4-0613", 32_000),
+    ("gpt-3.5", 16_000),
+)
+
+
+def _parse_env_context_window(env: Mapping[str, str] | None = None) -> int | None:
+    src = os.environ if env is None else env
+    raw = str(src.get("WALLFACER_LLM_CONTEXT_WINDOW") or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return None
+    return max(4_096, parsed) if parsed > 0 else None
+
+
+def infer_model_context_window(model: str, *, default: int = 128_000) -> int:
+    """Infer a practical context window (in tokens) from a model identifier."""
+    lower = str(model or "").strip().lower()
+    if lower:
+        for prefix, window in _MODEL_CONTEXT_WINDOW_HINTS:
+            if prefix in lower:
+                return window
+    return max(4_096, int(default))
+
+
+def resolve_client_context_window(client: Any) -> tuple[int | None, bool]:
+    """Return ``(context_window, is_explicit)`` for an LLM client or pool.
+
+    For pools, picks the smallest provider context window so failover to a
+    smaller-window model cannot overflow. Returns ``(None, False)`` for
+    non-network test doubles without a declared ``context_window``.
+    """
+    if isinstance(client, OpenAICompatibleClient):
+        return client.context_window, bool(getattr(client, "_explicit_context_window", False))
+    if isinstance(client, RoleScopedClient):
+        return resolve_client_context_window(client._pool)
+    if isinstance(client, ModelPool):
+        windows: list[tuple[int, bool]] = []
+        for provider in client._providers:
+            w, explicit = resolve_client_context_window(provider.client)
+            if w is not None:
+                windows.append((w, explicit))
+        if not windows:
+            return None, False
+        min_w = min(w for w, _ in windows)
+        any_explicit = any(exp for _, exp in windows)
+        return min_w, any_explicit
+    raw_w = getattr(client, "context_window", None)
+    if isinstance(raw_w, int) and raw_w > 0:
+        return raw_w, bool(getattr(client, "_explicit_context_window", False))
+    return None, False
+
+
 def is_live_network_llm_client(client: Any) -> bool:
     """Return True when *client* (or any wrapped provider in a pool) is a live HTTP LLM client."""
     if isinstance(client, OpenAICompatibleClient):
@@ -874,6 +959,8 @@ __all__ = [
     "RoleScopedClient",
     "ScriptedLLMClient",
     "build_model_pool",
+    "infer_model_context_window",
     "is_live_network_llm_client",
+    "resolve_client_context_window",
     "resolve_role_client",
 ]

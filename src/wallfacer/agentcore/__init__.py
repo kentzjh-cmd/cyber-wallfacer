@@ -38,6 +38,9 @@ class LLMClientError(AgentGuardrailError):
     """Raised when an LLM transport, timeout, HTTP, or response-decoding failure occurs."""
 
 
+DEFAULT_MAX_CONTEXT_TOKENS = 128_000
+
+
 @dataclass(frozen=True, slots=True)
 class AgentBudget:
     """Execution bounds preventing runaway token, tool-call, or wall-clock loops."""
@@ -46,7 +49,7 @@ class AgentBudget:
     max_tool_calls: int = 400
     max_tokens: int | None = None
     max_wall_clock_seconds: float | None = None
-    max_context_tokens: int = 400_000
+    max_context_tokens: int = DEFAULT_MAX_CONTEXT_TOKENS
     compact_trigger_ratio: float = 0.7
 
 
@@ -316,6 +319,7 @@ from wallfacer.agentcore.config_tools import (  # noqa: E402
     RequestCodeAuditTool,
     build_config_recon_tools,
 )
+from wallfacer.agentcore.confinement import SharedWorkLedger, build_workspace_map  # noqa: E402
 from wallfacer.agentcore.exploration_tools import (  # noqa: E402
     ExplorationTraceProvider,
     GetWorkerTraceTool,
@@ -331,7 +335,9 @@ from wallfacer.agentcore.llm import (  # noqa: E402
     RoleScopedClient,
     ScriptedLLMClient,
     build_model_pool,
+    infer_model_context_window,
     is_live_network_llm_client,
+    resolve_client_context_window,
     resolve_role_client,
 )
 from wallfacer.agentcore.strategist_tools import (  # noqa: E402
@@ -407,6 +413,7 @@ __all__ = [
     "ScriptedLLMClient",
     "SearchCodeTool",
     "SearchWorkerTracesTool",
+    "SharedWorkLedger",
     "TerminationReason",
     "ToolCallRecord",
     "ToolInputError",
@@ -417,9 +424,13 @@ __all__ = [
     "build_exploration_tools",
     "build_strategist_tools",
     "build_wallbreaker_tools",
+    "build_workspace_map",
+    "DEFAULT_MAX_CONTEXT_TOKENS",
     "enforce_epistemic_grading",
     "enforce_verdict_evidence",
+    "infer_model_context_window",
     "is_live_network_llm_client",
+    "resolve_client_context_window",
     "resolve_role_client",
     "validate_dispatch_preflight",
 ]

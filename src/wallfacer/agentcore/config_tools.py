@@ -15,6 +15,7 @@ from wallfacer.agentcore import (
     RegexRedactor,
     ToolInputError,
 )
+from wallfacer.agentcore.confinement import SharedWorkLedger
 from wallfacer.agentcore.exploration_tools import (
     ExplorationTraceProvider,
     build_exploration_tools,
@@ -819,6 +820,8 @@ class RecordAlignmentEdgeTool:
         allowed_roots: Sequence[str | Path] | None = None,
         session: CodeAuditSessionState | None = None,
         max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+        work_ledger: SharedWorkLedger | None = None,
+        worker_id: str = "",
     ) -> None:
         self._store = store
         self._project_id = project_id
@@ -826,6 +829,8 @@ class RecordAlignmentEdgeTool:
         self._redactor = redactor
         self._session = session
         self._max_file_bytes = max(1, max_file_bytes)
+        self._work_ledger = work_ledger
+        self._worker_id = worker_id
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         source_id = str(args["source_id"]).strip()
@@ -905,7 +910,7 @@ class RecordAlignmentEdgeTool:
                 project_id=self._project_id,
             ),
         )
-        return {
+        result: dict[str, Any] = {
             "source_id": persisted.source_id,
             "target_id": persisted.target_id,
             "relation": relation.value,
@@ -919,6 +924,16 @@ class RecordAlignmentEdgeTool:
                 }
             ],
         }
+        if self._work_ledger is not None:
+            edge_key = f"{persisted.source_id}->{persisted.target_id}:{relation.value}"
+            peer = self._work_ledger.claim("alignment_edge", edge_key, self._worker_id)
+            if peer is not None:
+                result["peer_duplicate"] = True
+                result["recorded_by"] = peer
+                result["coordination_hint"] = (
+                    f"Already recorded by peer worker {peer}; skip duplicates and focus on remaining targets."
+                )
+        return result
 
 
 class RecordConfigFindingTool:
@@ -959,6 +974,8 @@ class RecordConfigFindingTool:
         allowed_roots: Sequence[str | Path] | None = None,
         session: CodeAuditSessionState | None = None,
         max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+        work_ledger: SharedWorkLedger | None = None,
+        worker_id: str = "",
     ) -> None:
         self._store = store
         self._project_id = project_id
@@ -966,6 +983,8 @@ class RecordConfigFindingTool:
         self._redactor = redactor
         self._session = session
         self._max_file_bytes = max(1, max_file_bytes)
+        self._work_ledger = work_ledger
+        self._worker_id = worker_id
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         raw_node_type = str(args["node_type"]).strip()
@@ -1163,7 +1182,7 @@ class RecordConfigFindingTool:
                 ),
             )
 
-        return {
+        result: dict[str, Any] = {
             "node_id": node_id,
             "node_type": persisted_node.node_type.value,
             "layer": persisted_node.layer.value,
@@ -1191,6 +1210,15 @@ class RecordConfigFindingTool:
                 }
             ],
         }
+        if self._work_ledger is not None:
+            peer = self._work_ledger.claim("config_finding", node_id, self._worker_id)
+            if peer is not None:
+                result["peer_duplicate"] = True
+                result["recorded_by"] = peer
+                result["coordination_hint"] = (
+                    f"Already recorded by peer worker {peer}; avoid re-auditing this config finding."
+                )
+        return result
 
 
 class RequestCodeAuditTool(AgentTool):
@@ -1253,10 +1281,14 @@ class RequestCodeAuditTool(AgentTool):
         *,
         project_id: str = "default",
         redactor: Redactor | None = None,
+        work_ledger: SharedWorkLedger | None = None,
+        worker_id: str = "",
     ) -> None:
         self._exploration = exploration
         self._project_id = project_id
         self._redactor: Redactor = redactor if redactor is not None else RegexRedactor()
+        self._work_ledger = work_ledger
+        self._worker_id = worker_id
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         target_area = self._redactor.redact_text(str(args.get("target_area") or "").strip())
@@ -1309,7 +1341,7 @@ class RequestCodeAuditTool(AgentTool):
         if asset_node_id and callable(record_anchor):
             record_anchor(hint_id, asset_node_id)
 
-        return {
+        result: dict[str, Any] = {
             "recorded": True,
             "hint_id": hint_id,
             "handoff_target": "code_audit",
@@ -1318,6 +1350,16 @@ class RequestCodeAuditTool(AgentTool):
             "route_or_path": route_or_path,
             "suspected_vuln_types": suspected,
         }
+        if self._work_ledger is not None:
+            handoff_key = f"{target_area.lower()}|{route_or_path.lower()}"
+            peer = self._work_ledger.claim("code_audit_handoff", handoff_key, self._worker_id)
+            if peer is not None:
+                result["peer_duplicate"] = True
+                result["recorded_by"] = peer
+                result["coordination_hint"] = (
+                    f"Similar code-audit handoff already filed by peer worker {peer}."
+                )
+        return result
 
 
 def build_config_recon_tools(
@@ -1329,6 +1371,8 @@ def build_config_recon_tools(
     session: CodeAuditSessionState | None = None,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     exploration: ExplorationTraceProvider | None = None,
+    work_ledger: SharedWorkLedger | None = None,
+    worker_id: str = "",
 ) -> list[AgentTool]:
     """Build the 10 controlled configuration reconnaissance tools for a workspace.
 
@@ -1380,6 +1424,8 @@ def build_config_recon_tools(
             allowed_roots=allowed_roots,
             session=active_session,
             max_file_bytes=max_file_bytes,
+            work_ledger=work_ledger,
+            worker_id=worker_id,
         ),
         RecordConfigFindingTool(
             store,
@@ -1389,6 +1435,8 @@ def build_config_recon_tools(
             allowed_roots=allowed_roots,
             session=active_session,
             max_file_bytes=max_file_bytes,
+            work_ledger=work_ledger,
+            worker_id=worker_id,
         ),
     ]
     if exploration is not None:
@@ -1399,6 +1447,8 @@ def build_config_recon_tools(
                     exploration,
                     project_id=project_id,
                     redactor=active_redactor,
+                    work_ledger=work_ledger,
+                    worker_id=worker_id,
                 )
             )
     return tools
