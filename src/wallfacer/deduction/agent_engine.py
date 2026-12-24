@@ -24,7 +24,9 @@ from wallfacer.agentcore import (
     resolve_role_client,
 )
 from wallfacer.agentcore.probe_tools import apply_observation_to_store
+from wallfacer.agentcore.session_tools import HttpSessionRunner
 from wallfacer.agentcore.tools import build_wallbreaker_tools
+from wallfacer.deduction.context_brief import CrossLayerAuditBrief
 from wallfacer.deduction.engine import WallbreakerDeductionEngine
 from wallfacer.graph import GraphStore
 from wallfacer.graph.exploration import ExplorationGraph
@@ -39,13 +41,23 @@ from wallfacer.sandbox import AsyncProbeDispatcher, VerificationSandbox
 
 _WALLBREAKER_STAGE3_SYSTEM_PROMPT = (
     "You are Cyber Wallfacer's Stage 3/4 Wallbreaker Verification Agent. "
-    "You read the persistent SecurityGraph, source code, and WAF rules, and drive "
-    "asynchronous sandbox verification through submit_sandbox_probe, "
-    "poll_sandbox_probes, and cancel_chain_probes (or synchronous replay_in_sandbox). "
-    "Submit probes concurrently for uncertain gates, cancel remaining probes on any "
-    "chain whose gate is confirmed blocked/mitigated, and persist evidence-backed "
-    "verdicts via record_gate_verdict. Never claim sandbox_confirmed without a "
-    "matching sandbox observation."
+    "You read the persistent SecurityGraph, source code, WAF rules, and any injected "
+    "Cross-Layer Audit Brief, and drive isolated non-destructive sandbox verification:\n"
+    "1. Stateless single-gate verification: use submit_sandbox_probe, poll_sandbox_probes, "
+    "and cancel_chain_probes (or synchronous replay_in_sandbox) to verify uncertain gates "
+    "concurrently, cancel remaining probes on mitigated chains, and persist evidence-backed "
+    "verdicts via record_gate_verdict.\n"
+    "2. Multi-role & cross-layer stateful verification (when sandbox_http_request is available): "
+    "use sandbox_http_request(auth_profile=...) and sandbox_session_reset to compare responses "
+    "across roles (e.g. admin vs low-privilege profiles vs 'anonymous') for IDOR/BOLA, vertical "
+    "privilege escalation, unreviewed perimeter bypasses, and cross-layer host/code composite risks. "
+    "Use anchor_runtime_observation / refute_runtime_observation or replay_stateful_closure when "
+    "linking observations to code or confirming remediation.\n"
+    "3. Strict evidence & safety guardrails: NEVER claim sandbox_confirmed without a matching "
+    "sandbox observation. Every newly discovered authorization bypass, IDOR/BOLA, or cross-layer "
+    "finding MUST be persisted back to the SecurityGraph via record_stateful_finding with real "
+    "HttpReceipt IDs and exact verbatim_quotes from the recorded responses—never assert unverified "
+    "findings, and strictly stay within non-destructive isolated sandbox boundaries."
 )
 
 
@@ -73,6 +85,8 @@ class WallbreakerAgentEngine:
         allowed_roots: Sequence[str | Path] | None = None,
         collaboration_budget: CollaborationBudget | None = None,
         exploration: ExplorationGraph | None = None,
+        http_session: HttpSessionRunner | None = None,
+        cross_layer_brief: CrossLayerAuditBrief | None = None,
     ) -> None:
         self.llm_client = llm_client
         self.sandbox = sandbox
@@ -82,6 +96,8 @@ class WallbreakerAgentEngine:
         self.allowed_roots = tuple(allowed_roots) if allowed_roots is not None else ()
         self.collaboration_budget = collaboration_budget
         self.exploration = exploration
+        self.http_session = http_session
+        self.cross_layer_brief = cross_layer_brief
         self._deterministic = WallbreakerDeductionEngine(min_confidence=min_confidence)
 
     def deduce_chains(
@@ -142,7 +158,12 @@ class WallbreakerAgentEngine:
             for c in chains_to_verify
             if c.status == ChainStatus.NEEDS_SANDBOX_CHECK and c.gates
         ]
-        if not uncertain:
+        has_stateful_brief = (
+            self.http_session is not None
+            and self.cross_layer_brief is not None
+            and self.cross_layer_brief.has_actionable_context()
+        )
+        if not uncertain and not has_stateful_brief:
             return AgentDeductionReport(chains=tuple(chains_to_verify), agent_runs={})
 
         effective_budget = self.collaboration_budget or CollaborationBudget()
@@ -158,6 +179,7 @@ class WallbreakerAgentEngine:
                 workspace_root=self.workspace_root,
                 sandbox=self.sandbox,
                 allowed_roots=self.allowed_roots or None,
+                http_session=self.http_session,
                 probe_dispatcher=dispatcher,
             )
             harness = AgentHarness(
@@ -165,7 +187,12 @@ class WallbreakerAgentEngine:
                 tools=tools,
                 budget=self.budget or AgentBudget(),
             )
-            user_prompt = self._build_stage3_prompt(project_id, uncertain)
+            user_prompt = self._build_stage3_prompt(
+                project_id,
+                uncertain,
+                cross_layer_brief=self.cross_layer_brief,
+                has_http_session=self.http_session is not None,
+            )
             try:
                 run_result = harness.run(
                     system_prompt=_WALLBREAKER_STAGE3_SYSTEM_PROMPT,
@@ -214,7 +241,13 @@ class WallbreakerAgentEngine:
         )
 
     @staticmethod
-    def _build_stage3_prompt(project_id: str, uncertain_chains: Sequence[AttackChain]) -> str:
+    def _build_stage3_prompt(
+        project_id: str,
+        uncertain_chains: Sequence[AttackChain],
+        *,
+        cross_layer_brief: CrossLayerAuditBrief | None = None,
+        has_http_session: bool = False,
+    ) -> str:
         summary = [
             {
                 "chain_id": c.chain_id,
@@ -242,15 +275,38 @@ class WallbreakerAgentEngine:
             }
             for c in uncertain_chains
         ]
-        return (
-            f"Project: {project_id}\n"
-            f"Uncertain AttackChains requiring Stage 3/4 verification ({len(summary)}):\n"
-            f"{json.dumps(summary, ensure_ascii=False, indent=2)}\n"
-            "Inspect relevant WAF rules or code context as needed, submit async sandbox "
-            "probes via submit_sandbox_probe, harvest results via poll_sandbox_probes, "
-            "cancel lower-priority probes on mitigated chains via cancel_chain_probes, "
-            "and record verified gate verdicts."
-        )
+        parts = [f"Project: {project_id}"]
+        if summary:
+            parts.append(
+                f"Uncertain AttackChains requiring Stage 3/4 verification ({len(summary)}):\n"
+                f"{json.dumps(summary, ensure_ascii=False, indent=2)}\n"
+                "Inspect relevant WAF rules or code context as needed, submit async sandbox "
+                "probes via submit_sandbox_probe, harvest results via poll_sandbox_probes, "
+                "cancel lower-priority probes on mitigated chains via cancel_chain_probes, "
+                "and record verified gate verdicts."
+            )
+        else:
+            parts.append(
+                "Uncertain AttackChains requiring stateless gate verification (0). "
+                "Focus on stateful multi-role & cross-layer verification from the Cross-Layer "
+                "Audit Brief below."
+            )
+        if cross_layer_brief is not None and cross_layer_brief.has_actionable_context():
+            parts.append(
+                "Cross-Layer Audit Brief (bounded host posture, perimeter review queue, "
+                "auth matrix anomalies, and agent-anchored code audit highlights):\n"
+                f"{json.dumps(cross_layer_brief.to_prompt_dict(), ensure_ascii=False, indent=2)}"
+            )
+            if has_http_session:
+                parts.append(
+                    "Interactive multi-role sandbox HTTP session is active. Use "
+                    "sandbox_http_request(auth_profile=...) across available_auth_profiles "
+                    "(and 'anonymous') to verify IDOR/BOLA, vertical privilege escalation, "
+                    "or perimeter/cross-layer exposure hypotheses, then persist every "
+                    "confirmed finding via record_stateful_finding with real receipt_ids "
+                    "and verbatim_quotes."
+                )
+        return "\n\n".join(parts)
 
 
 __all__ = ["AgentDeductionReport", "WallbreakerAgentEngine"]

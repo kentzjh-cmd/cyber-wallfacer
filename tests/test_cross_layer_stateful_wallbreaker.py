@@ -1,0 +1,645 @@
+"""Tests for CrossLayerAuditBrief, stateful multi-role WallbreakerAgentEngine, and CSRF field fix."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import threading
+import unittest
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from wallfacer.cli.commands.run import (
+    _CONFIG_RECON_BUDGET,
+    _build_wallbreaker_stateful_context,
+    _collect_auth_matrix_paths,
+)
+from wallfacer.deduction import (
+    CrossLayerAuditBrief,
+    WallbreakerAgentEngine,
+    build_cross_layer_brief,
+)
+from wallfacer.graph import SecurityGraph, load_graph_snapshot, save_graph_snapshot
+from wallfacer.models import (
+    ControlLayer,
+    Evidence,
+    GraphProvenance,
+    NodeType,
+    ReviewStatus,
+    SecurityNode,
+    VerificationConfig,
+    WorkspaceConfig,
+)
+from wallfacer.sandbox import (
+    AuthMatrixReport,
+    HttpReceiptStore,
+    MatrixProbeResult,
+    SandboxHttpSession,
+    build_auth_session_provider,
+)
+from wallfacer.sandbox.auth_session import _extract_html_csrf_token
+
+
+class _DynamicScriptedLLM:
+    """Scripted LLM that inspects tool results to forward real receipt IDs."""
+
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+        self.tool_names_seen: list[str] = []
+        self._step = 0
+        self._receipt_ids: list[str] = []
+
+    def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        if self._step == 0:
+            self.prompts = [str(m.get("content") or "") for m in messages]
+            self.tool_names_seen = [
+                str(t.get("function", {}).get("name") or t.get("name") or "")
+                for t in (tools or [])
+            ]
+        # Capture any receipt_id returned by sandbox_http_request tool messages.
+        for msg in messages:
+            if msg.get("role") == "tool" and msg.get("name") == "sandbox_http_request":
+                try:
+                    data = json.loads(str(msg.get("content") or "{}"))
+                    rid = str(data.get("receipt_id") or "")
+                    if rid and rid not in self._receipt_ids:
+                        self._receipt_ids.append(rid)
+                except json.JSONDecodeError:
+                    pass
+
+        self._step += 1
+        if self._step == 1:
+            return {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call-admin",
+                        "name": "sandbox_http_request",
+                        "arguments": {
+                            "method": "GET",
+                            "path": "/admin/export",
+                            "auth_profile": "admin",
+                            "channel": "direct",
+                        },
+                    }
+                ],
+            }
+        if self._step == 2:
+            return {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call-viewer",
+                        "name": "sandbox_http_request",
+                        "arguments": {
+                            "method": "GET",
+                            "path": "/admin/export",
+                            "auth_profile": "viewer",
+                            "channel": "direct",
+                        },
+                    }
+                ],
+            }
+        if self._step == 3:
+            quotes = {rid: "SECRET_INVOICE_ROW_42" for rid in self._receipt_ids}
+            return {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call-record",
+                        "name": "record_stateful_finding",
+                        "arguments": {
+                            "title": "Vertical privilege escalation on /admin/export",
+                            "vuln_type": "IDOR",
+                            "summary": (
+                                "Low-privilege role 'viewer' receives identical HTTP 200 "
+                                "sensitive export payload as 'admin'."
+                            ),
+                            "entry_point": "/admin/export",
+                            "receipt_ids": list(self._receipt_ids),
+                            "verbatim_quotes": quotes,
+                        },
+                    }
+                ],
+            }
+        return {"content": "Verified multi-role vertical privilege escalation with receipts."}
+
+
+class _FailIfCalledLLM:
+    """LLM stub that raises if unexpectedly invoked."""
+
+    def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        del messages, tools
+        raise AssertionError("LLM should not be called when offline with zero uncertain chains")
+
+
+def _start_stub_server(handler_cls: type[BaseHTTPRequestHandler]) -> tuple[ThreadingHTTPServer, str]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{port}"
+
+
+class CrossLayerAuditBriefTests(unittest.TestCase):
+    """Acceptance criterion 1: CrossLayerAuditBrief aggregation & bounded truncation."""
+
+    def test_aggregates_all_layers_and_enforces_max_items(self) -> None:
+        store = SecurityGraph()
+        project_id = "cross-layer-demo"
+
+        # 1. Host posture nodes (HOST + multiple BASELINE_CONTROL weaknesses + EDR detect_only)
+        store.upsert_node(
+            SecurityNode(
+                node_id="host:app-1",
+                node_type=NodeType.HOST,
+                layer=ControlLayer.HOST,
+                name="app-1",
+                attributes={
+                    "edr_mode": "detect_only",
+                    "writable_configs": ["/etc/app/conf.php"],
+                    "systemd_sandbox": {"ProtectSystem": False, "NoNewPrivileges": False},
+                    "disable_functions": "",
+                    "open_basedir": "",
+                },
+                project_id=project_id,
+            )
+        )
+        for idx in range(5):
+            store.upsert_node(
+                SecurityNode(
+                    node_id=f"posture:weak-{idx}",
+                    node_type=NodeType.BASELINE_CONTROL,
+                    layer=ControlLayer.HOST,
+                    name=f"Weak host posture control #{idx}",
+                    attributes={
+                        "status": "failed",
+                        "severity": "CRITICAL" if idx == 0 else "HIGH",
+                        "category": "privesc",
+                        "scanner": "host-posture-offline",
+                    },
+                    evidence=(
+                        Evidence(
+                            source="host-posture",
+                            location=f"/etc/service-{idx}.conf",
+                            summary="world-writable config",
+                        ),
+                    ),
+                    project_id=project_id,
+                )
+            )
+
+        # 2. Unaligned perimeter node + agent-anchored code audit findings
+        store.upsert_node(
+            SecurityNode(
+                node_id="proxy:caddy:/admin",
+                node_type=NodeType.INGRESS_ROUTE,
+                layer=ControlLayer.WAF,
+                name="/admin",
+                attributes={"path": "/admin"},
+                project_id=project_id,
+            )
+        )
+        for idx in range(4):
+            store.upsert_node(
+                SecurityNode(
+                    node_id=f"sink:audit-{idx}",
+                    node_type=NodeType.CODE_SINK,
+                    layer=ControlLayer.CODE,
+                    name=f"Audit finding #{idx}",
+                    attributes={
+                        "vuln_type": "IDOR",
+                        "severity": "HIGH",
+                        "file": f"app/ctrl_{idx}.php",
+                        "line": 42 + idx,
+                    },
+                    provenance=GraphProvenance.AGENT_ANCHORED,
+                    review_status=ReviewStatus.CONFIRMED,
+                    project_id=project_id,
+                )
+            )
+        # Refuted node should be excluded from highlights.
+        store.upsert_node(
+            SecurityNode(
+                node_id="sink:refuted",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="False positive",
+                provenance=GraphProvenance.AGENT_ANCHORED,
+                review_status=ReviewStatus.REFUTED,
+                project_id=project_id,
+            )
+        )
+
+        # 3. Review queue payload (unreviewed proxy config + public entrypoint + reviewed item)
+        review_queue = {
+            "items": [
+                {
+                    "item_id": "proxy_config:Caddyfile",
+                    "kind": "web_proxy_config",
+                    "priority": "high",
+                    "review_status": "unreviewed",
+                    "location": "Caddyfile",
+                },
+                {
+                    "item_id": "entrypoint:proxy:caddy:/admin",
+                    "kind": "public_entrypoint",
+                    "priority": "high",
+                    "review_status": "unreviewed",
+                    "node_id": "proxy:caddy:/admin",
+                    "name": "/admin",
+                    "layer": "waf",
+                },
+                {
+                    "item_id": "proxy_config:reviewed.conf",
+                    "kind": "web_proxy_config",
+                    "priority": "high",
+                    "review_status": "confirmed",
+                    "location": "reviewed.conf",
+                },
+            ]
+        }
+
+        # 4. AuthMatrixReport with anonymous exposure + admin/viewer 200 parity
+        auth_matrix = AuthMatrixReport(
+            base_url="http://127.0.0.1:18081",
+            anon_exposures=("/public/debug.php",),
+            role_login_status={"admin": True, "viewer": True},
+            results=(
+                MatrixProbeResult("anon", "/public/debug.php", 200, "ALLOWED"),
+                MatrixProbeResult("anon", "/admin/export", 403, "DENIED"),
+                MatrixProbeResult("admin", "/admin/export", 200, "ALLOWED"),
+                MatrixProbeResult("viewer", "/admin/export", 200, "ALLOWED"),
+                MatrixProbeResult("admin", "/admin/only", 200, "ALLOWED"),
+                MatrixProbeResult("viewer", "/admin/only", 403, "DENIED"),
+            ),
+        )
+
+        brief = build_cross_layer_brief(
+            store,
+            project_id,
+            review_queue=review_queue,
+            auth_matrix=auth_matrix,
+            auth_profiles=("admin", "sales", "viewer"),
+            max_items=3,
+        )
+
+        self.assertTrue(brief.has_actionable_context())
+        self.assertEqual(brief.available_auth_profiles, ("admin", "sales", "viewer"))
+
+        # Strict max_items=3 truncation across every list.
+        self.assertEqual(len(brief.host_posture_weaknesses), 3)
+        self.assertEqual(brief.host_posture_weaknesses[0]["severity"], "CRITICAL")
+        self.assertLessEqual(len(brief.perimeter_review_items), 3)
+        self.assertTrue(
+            any(item.get("location") == "Caddyfile" for item in brief.perimeter_review_items)
+        )
+        self.assertFalse(
+            any(item.get("location") == "reviewed.conf" for item in brief.perimeter_review_items)
+        )
+
+        # Auth matrix anomalies capture both anon exposure and viewer/admin 200 parity (not /admin/only).
+        anomaly_paths = {a["path"]: a["kind"] for a in brief.auth_matrix_anomalies}
+        self.assertEqual(anomaly_paths.get("/public/debug.php"), "anonymous_exposure")
+        self.assertEqual(anomaly_paths.get("/admin/export"), "cross_role_parity")
+        self.assertNotIn("/admin/only", anomaly_paths)
+
+        # Code audit highlights capped at 3 and exclude refuted nodes.
+        self.assertEqual(len(brief.code_audit_highlights), 3)
+        self.assertFalse(
+            any(h["node_id"] == "sink:refuted" for h in brief.code_audit_highlights)
+        )
+
+        prompt_dict = brief.to_prompt_dict()
+        self.assertEqual(prompt_dict["available_auth_profiles"], ["admin", "sales", "viewer"])
+        self.assertIn("host_posture_weaknesses", prompt_dict)
+        self.assertIn("auth_matrix_anomalies", prompt_dict)
+        self.assertIn("code_audit_highlights", prompt_dict)
+
+
+class StatefulMultiRoleWallbreakerTests(unittest.TestCase):
+    """Acceptance criterion 2 & 3: Active multi-role verification without static uncertain chains."""
+
+    def test_multi_role_idor_persisted_with_receipts_when_no_uncertain_chains(self) -> None:
+        seen_cookies: list[str] = []
+
+        class _IdorStubHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                del format, args
+
+            def do_GET(self) -> None:
+                if self.path == "/login":
+                    body = b'<form><input type="hidden" name="_csrf" value="csrf_stub_val_99"></form>'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+
+                if self.path == "/admin/export":
+                    cookie = self.headers.get("Cookie", "")
+                    seen_cookies.append(cookie)
+                    if "sid=admin_tok_1111" in cookie:
+                        body = b'{"export":"SECRET_INVOICE_ROW_42","caller":"admin","ok":true}'
+                    elif "sid=viewer_tok_2222" in cookie:
+                        body = b'{"export":"SECRET_INVOICE_ROW_42","caller":"viewer","ok":true}'
+                    else:
+                        body = b"Forbidden"
+                        self.send_response(403)
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length).decode("utf-8", "replace")
+                form = urllib.parse.parse_qs(raw)
+                if form.get("_csrf", [""])[0] != "csrf_stub_val_99":
+                    self.send_response(403)
+                    self.end_headers()
+                    self.wfile.write(b"Missing _csrf")
+                    return
+                user = form.get("username", [""])[0]
+                if user == "wf_admin":
+                    cookie_val = "sid=admin_tok_1111; Path=/"
+                elif user == "wf_viewer":
+                    cookie_val = "sid=viewer_tok_2222; Path=/"
+                else:
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                body = b"Logged in"
+                self.send_response(200)
+                self.send_header("Set-Cookie", cookie_val)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server, base_url = _start_stub_server(_IdorStubHandler)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                options = {
+                    "direct_base_url": base_url,
+                    "auth_profiles": {
+                        "admin": {
+                            "login_url": "/login",
+                            "body": {"username": "wf_admin", "password": "${ADMIN_PASS}"},
+                        },
+                        "viewer": {
+                            "login_url": "/login",
+                            "body": {"username": "wf_viewer", "password": "${VIEWER_PASS}"},
+                        },
+                    },
+                }
+                auth_provider = build_auth_session_provider(
+                    options,
+                    {"ADMIN_PASS": "admin_secret_123", "VIEWER_PASS": "viewer_secret_456"},
+                    base_url=base_url,
+                )
+                self.assertIsNotNone(auth_provider)
+                http_session = SandboxHttpSession(
+                    direct_base_url=base_url,
+                    auth_provider=auth_provider,
+                    receipt_store=HttpReceiptStore(tmp_path / "receipts"),
+                )
+
+                store = SecurityGraph()
+                brief = CrossLayerAuditBrief(
+                    project_id="idor-lab",
+                    auth_matrix_anomalies=(
+                        {
+                            "kind": "cross_role_parity",
+                            "path": "/admin/export",
+                            "admin_roles": ["admin"],
+                            "non_admin_roles": ["viewer"],
+                            "statuses": {"anon": 403, "admin": 200, "viewer": 200},
+                        },
+                    ),
+                    available_auth_profiles=("admin", "viewer"),
+                )
+
+                llm = _DynamicScriptedLLM()
+                engine = WallbreakerAgentEngine(
+                    llm_client=llm,
+                    sandbox=None,
+                    workspace_root=tmp_path,
+                    http_session=http_session,
+                    cross_layer_brief=brief,
+                )
+                # Zero static uncertain chains!
+                report = engine.deduce_with_report(
+                    store,
+                    project_id="idor-lab",
+                    initial_chains=[],
+                )
+
+                self.assertIn("wallbreaker:stage3", report.agent_runs)
+                self.assertEqual(report.errors, ())
+                self.assertIn("sandbox_http_request", llm.tool_names_seen)
+                self.assertIn("record_stateful_finding", llm.tool_names_seen)
+                self.assertTrue(
+                    any("Cross-Layer Audit Brief" in p and "/admin/export" in p for p in llm.prompts)
+                )
+                self.assertEqual(len(llm._receipt_ids), 2)
+                # Distinct per-role cookies were used on /admin/export.
+                self.assertTrue(any("sid=admin_tok_1111" in c for c in seen_cookies))
+                self.assertTrue(any("sid=viewer_tok_2222" in c for c in seen_cookies))
+
+                # Finding persisted to SecurityGraph with real HttpReceipt evidence.
+                stateful_nodes = [
+                    n
+                    for n in store.list_nodes(project_id="idor-lab")
+                    if n.node_id.startswith("obs:stateful:")
+                ]
+                self.assertEqual(len(stateful_nodes), 1)
+                finding = stateful_nodes[0]
+                self.assertTrue(finding.attributes.get("verified_by_stateful_session"))
+                self.assertEqual(finding.attributes.get("vuln_type"), "IDOR")
+                self.assertEqual(len(finding.attributes.get("receipt_ids", [])), 2)
+                self.assertTrue(
+                    all(e.raw_ref.startswith("receipt:") for e in finding.evidence)
+                )
+
+                # Snapshot persistence round-trip preserves the stateful finding.
+                snap_path = tmp_path / "runs" / "graph_snapshot.json"
+                save_graph_snapshot(store, snap_path, project_id="idor-lab")
+                reloaded = load_graph_snapshot(snap_path, project_id="idor-lab")
+                reloaded_node = reloaded.get_node(finding.node_id, project_id="idor-lab")
+                self.assertIsNotNone(reloaded_node)
+                assert reloaded_node is not None
+                self.assertEqual(reloaded_node.attributes.get("vuln_type"), "IDOR")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_offline_compat_no_http_session_skips_llm_when_no_uncertain_chains(self) -> None:
+        store = SecurityGraph()
+        brief = CrossLayerAuditBrief(
+            project_id="offline-ws",
+            host_posture_weaknesses=(
+                {"node_id": "host:1", "category": "edr_posture", "severity": "HIGH", "summary": "none"},
+            ),
+        )
+        engine = WallbreakerAgentEngine(
+            llm_client=_FailIfCalledLLM(),
+            sandbox=None,
+            http_session=None,
+            cross_layer_brief=brief,
+        )
+        report = engine.deduce_with_report(store, project_id="offline-ws", initial_chains=[])
+        self.assertEqual(report.agent_runs, {})
+        self.assertEqual(report.chains, ())
+
+    def test_cli_stateful_context_helper_offline_and_recon_budget(self) -> None:
+        self.assertEqual(_CONFIG_RECON_BUDGET.max_steps, 20)
+        self.assertEqual(_CONFIG_RECON_BUDGET.max_tool_calls, 40)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = WorkspaceConfig(
+                project_id="offline-cli",
+                name="Offline CLI workspace",
+                root_dir=tmp,
+                verification=VerificationConfig(options={}),
+            )
+            store = SecurityGraph()
+            store.upsert_node(
+                SecurityNode(
+                    node_id="proxy:caddy:/admin",
+                    node_type=NodeType.INGRESS_ROUTE,
+                    layer=ControlLayer.WAF,
+                    name="/admin",
+                    attributes={"path": "/admin"},
+                    project_id="offline-cli",
+                )
+            )
+            http_session, brief = _build_wallbreaker_stateful_context(
+                ws,
+                store,
+                receipt_dir=Path(tmp) / "receipts",
+            )
+            self.assertIsNone(http_session)
+            self.assertTrue(brief.has_actionable_context())
+            self.assertIn(
+                "/admin",
+                _collect_auth_matrix_paths(store, "offline-cli", {}, {"items": []}),
+            )
+
+
+class HtmlCsrfFieldExtractionTests(unittest.TestCase):
+    """Acceptance criterion 4: Non-'token' HTML CSRF field extraction & form injection."""
+
+    def test_extract_html_csrf_token_returns_matched_field_name(self) -> None:
+        self.assertEqual(
+            _extract_html_csrf_token('<input type="hidden" name="_csrf" value="abc123">'),
+            ("_csrf", "abc123"),
+        )
+        self.assertEqual(
+            _extract_html_csrf_token(
+                '<input value="rails_tok_9" name="authenticity_token" type="hidden">'
+            ),
+            ("authenticity_token", "rails_tok_9"),
+        )
+        self.assertEqual(
+            _extract_html_csrf_token('<input name="csrf_token" value="dj_777">'),
+            ("csrf_token", "dj_777"),
+        )
+        self.assertEqual(
+            _extract_html_csrf_token('<input name="custom_xsrf" value="x9">', "custom_xsrf"),
+            ("custom_xsrf", "x9"),
+        )
+        self.assertEqual(_extract_html_csrf_token("<html>no input</html>"), ("", ""))
+
+    def test_auth_session_provider_injects_matched_non_token_csrf_field(self) -> None:
+        for expected_field in ("_csrf", "authenticity_token"):
+            received_forms: list[dict[str, list[str]]] = []
+
+            def _make_handler(
+                field_name: str,
+                sink: list[dict[str, list[str]]],
+            ) -> type[BaseHTTPRequestHandler]:
+                class _CsrfLoginHandler(BaseHTTPRequestHandler):
+                    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                        del format, args
+
+                    def do_GET(self) -> None:
+                        html = (
+                            f'<form><input type="hidden" name="{field_name}" '
+                            f'value="tok_for_{field_name}"></form>'
+                        ).encode()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/html")
+                        self.send_header("Content-Length", str(len(html)))
+                        self.end_headers()
+                        self.wfile.write(html)
+
+                    def do_POST(self) -> None:
+                        length = int(self.headers.get("Content-Length", "0"))
+                        raw = self.rfile.read(length).decode("utf-8", "replace")
+                        parsed = urllib.parse.parse_qs(raw)
+                        sink.append(parsed)
+                        if (
+                            "token" in parsed
+                            or parsed.get(field_name, [""])[0] != f"tok_for_{field_name}"
+                        ):
+                            self.send_response(403)
+                            self.end_headers()
+                            self.wfile.write(b"Invalid CSRF field")
+                            return
+                        self.send_response(200)
+                        self.send_header("Set-Cookie", f"sess=ok_{field_name}; Path=/")
+                        self.end_headers()
+                        self.wfile.write(b"OK")
+
+                return _CsrfLoginHandler
+
+            server, base_url = _start_stub_server(_make_handler(expected_field, received_forms))
+            try:
+                provider = build_auth_session_provider(
+                    {
+                        "auth_profiles": {
+                            "viewer": {
+                                "login_url": "/login",
+                                "body": {"username": "alice", "password": "${PASS}"},
+                            }
+                        }
+                    },
+                    {"PASS": "s3cr3t_pass"},
+                    base_url=base_url,
+                )
+                self.assertIsNotNone(provider)
+                assert provider is not None
+                headers = provider.get_headers("viewer")
+                self.assertEqual(provider.last_error("viewer"), "")
+                self.assertIn(f"sess=ok_{expected_field}", headers.get("Cookie", ""))
+                self.assertEqual(len(received_forms), 1)
+                self.assertIn(expected_field, received_forms[0])
+                self.assertNotIn("token", received_forms[0])
+            finally:
+                server.shutdown()
+                server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -38,9 +38,13 @@ _SAFE_LOGIN_METHODS = frozenset({"GET", "POST", "PUT"})
 _ANONYMOUS_PROFILES = frozenset({"anonymous", "none", "unauthenticated"})
 
 
-def _extract_html_csrf_token(html: str, field_name: str = "") -> str:
-    """Extract a hidden HTML CSRF token value matching ``field_name`` (or common names)."""
-    names = (field_name.strip(),) if field_name.strip() else ("token", "csrf_token", "_csrf", "authenticity_token")
+def _extract_html_csrf_token(html: str, field_name: str = "") -> tuple[str, str]:
+    """Extract ``(matched_field_name, token_value)`` matching ``field_name`` (or common names)."""
+    names = (
+        (field_name.strip(),)
+        if field_name.strip()
+        else ("token", "csrf_token", "_csrf", "authenticity_token")
+    )
     for name in names:
         esc = re.escape(name)
         for pattern in (
@@ -49,8 +53,8 @@ def _extract_html_csrf_token(html: str, field_name: str = "") -> str:
         ):
             match = re.search(pattern, html, re.IGNORECASE)
             if match:
-                return match.group(1)
-    return ""
+                return name, match.group(1)
+    return "", ""
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -375,9 +379,9 @@ class AuthSessionProvider:
                     self._secrets.append(csrf_val)
             if form_payload is not None and pre_body:
                 target_field = spec.csrf_form_field.strip()
-                html_token = _extract_html_csrf_token(pre_body, target_field)
-                inject_key = target_field or "token"
-                if html_token and inject_key not in form_payload:
+                matched_field, html_token = _extract_html_csrf_token(pre_body, target_field)
+                inject_key = target_field or matched_field
+                if html_token and inject_key and inject_key not in form_payload:
                     form_payload[inject_key] = html_token
                     if len(html_token) >= 4:
                         self._secrets.append(html_token)
