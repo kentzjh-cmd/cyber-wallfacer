@@ -398,9 +398,10 @@ class ReplayInSandboxTool:
             self._verified_sandbox_gates.setdefault((chain.chain_id, result.gate_id), set()).add(
                 derived
             )
-        return {
+        payload: dict[str, Any] = {
             "chain_id": result.chain_id,
             "gate_id": result.gate_id,
+            "probe_executed": bool(result.probe_executed),
             "waf_blocked": result.waf_blocked,
             "sink_triggered": result.sink_triggered,
             "http_status": result.http_status,
@@ -414,6 +415,14 @@ class ReplayInSandboxTool:
                 for ev in result.evidences
             ],
         }
+        if not result.probe_executed:
+            payload["note"] = (
+                "No sandbox probe was executed for this chain (missing probe profile or "
+                "non-live route). Do NOT call record_gate_verdict with blocked/bypassed on "
+                "the WAF gate; leave verdict='unknown' (static_analysis) or verify directly "
+                "via sandbox_http_request + record_stateful_finding."
+            )
+        return payload
 
 
 class RecordGateVerdictTool:
@@ -508,7 +517,10 @@ class RecordGateVerdictTool:
             raise ToolInputError(
                 f"WAF ControlGate '{gate.gate_id}' verdict '{gate.verdict.value}' via "
                 "record_gate_verdict requires verification_level='sandbox_confirmed' "
-                "after running replay_in_sandbox or poll_sandbox_probes."
+                "after a probe-executing replay_in_sandbox or poll_sandbox_probes call. "
+                "If replay_in_sandbox returned probe_executed=false / http_status=null, "
+                "leave verdict='unknown' (static_analysis) or use sandbox_http_request + "
+                "record_stateful_finding instead."
             )
 
         if (
@@ -520,8 +532,10 @@ class RecordGateVerdictTool:
                 raise ToolInputError(
                     f"Cannot mark gate '{gate.gate_id}' on chain '{chain_id}' as "
                     f"sandbox_confirmed ({gate.verdict.value}) without a matching "
-                    "replay_in_sandbox or poll_sandbox_probes result for this "
-                    "(chain_id, gate_id, verdict) in this session."
+                    "probe-executing replay_in_sandbox or poll_sandbox_probes result "
+                    "for this (chain_id, gate_id, verdict) in this session. If no probe "
+                    "executed (probe_executed=false / http_status=null), leave "
+                    "verdict='unknown' with verification_level='static_analysis'."
                 )
 
         enforce_verdict_evidence(gate, receipt_resolver=self._receipt_resolver)

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from wallfacer.agentcore import AgentGuardrailError, RegexRedactor, ToolInputError
 from wallfacer.agentcore.code_write_tools import RecordCodeFindingTool, ReviewAstFindingTool
-from wallfacer.agentcore.graph_tools import RecordGateVerdictTool
+from wallfacer.agentcore.graph_tools import RecordGateVerdictTool, ReplayInSandboxTool
 from wallfacer.agentcore.harness import AgentBudget, AgentHarness
 from wallfacer.agentcore.llm import ScriptedLLMClient
 from wallfacer.agentcore.probe_tools import SubmitSandboxProbeTool
@@ -279,6 +279,38 @@ class Round12LiveFixesTests(unittest.TestCase):
             )
         self.assertIsInstance(ctx.exception, AgentGuardrailError)
         self.assertIn("separate gate_id", str(ctx.exception))
+
+    def test_replay_in_sandbox_exposes_probe_executed_false_hint(self) -> None:
+        from types import SimpleNamespace
+
+        store = SecurityGraph()
+        store.save_chain(
+            AttackChain(
+                chain_id="p:noprobe",
+                target_node_id="sink:np",
+                path_node_ids=["entry", "sink:np"],
+                project_id="p",
+            )
+        )
+
+        class _NoProbeSandbox:
+            def replay_chain(self, chain: AttackChain) -> object:
+                return SimpleNamespace(
+                    chain_id=chain.chain_id,
+                    gate_id="gate-p3-waf",
+                    probe_executed=False,
+                    waf_blocked=False,
+                    sink_triggered=False,
+                    http_status=None,
+                    matched_rule_ids=(),
+                    evidences=(),
+                )
+
+        res = ReplayInSandboxTool(store, "p", _NoProbeSandbox()).execute(  # type: ignore[arg-type]
+            {"chain_id": "p:noprobe"}
+        )
+        self.assertFalse(res["probe_executed"])
+        self.assertIn("verdict='unknown'", res["note"])
 
     def test_harness_preserves_telemetry_when_non_recoverable_guardrail_fires(self) -> None:
         class _GuardrailTool:
