@@ -76,6 +76,10 @@ class GraphStore(Protocol):
         """Persist or update an attack chain within ``chain.project_id``."""
         ...
 
+    def delete_chain(self, chain_id: str, project_id: str = "default") -> bool:
+        """Delete an attack chain by ID within ``project_id``; return whether it existed."""
+        ...
+
     def get_chain(self, chain_id: str, project_id: str = "default") -> AttackChain | None:
         """Retrieve an attack chain by ID within ``project_id``."""
         ...

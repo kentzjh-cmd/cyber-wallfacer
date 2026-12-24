@@ -352,7 +352,9 @@ class WallbreakerDeductionEngine:
                 ]
                 if other_defects:
                     # This defect is already represented by a more specific
-                    # defect on the same path; keep the path, drop the leaf.
+                    # defect on the same path; keep the path, drop the leaf
+                    # from both the returned list and persistent store.
+                    store.delete_chain(chain.chain_id, project_id=project_id)
                     continue
                 chain_ids.add(chain.chain_id)
                 chains.append(chain)
