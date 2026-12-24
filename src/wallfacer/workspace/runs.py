@@ -28,6 +28,14 @@ _MAX_TIMELINE_EVENTS = 200
 EXPLORATION_FILENAME = "exploration.jsonl"
 """Append-only exploration lineage log written next to the run audit bundle."""
 
+CHECKPOINT_FILENAME = "checkpoint.json"
+"""Atomic stage/batch checkpoint state written under ``runs/<run_id>/checkpoint.json``."""
+
+CHECKPOINT_SCHEMA_VERSION = "wallfacer.checkpoint.v1"
+
+RUN_GRAPH_SNAPSHOT_FILENAME = "graph_snapshot.json"
+"""Run-scoped SecurityGraph snapshot persisted incrementally for checkpoint resume."""
+
 PIPELINE_STAGES: tuple[tuple[str, str], ...] = (
     ("sync", "Sources Sync"),
     ("recon", "Config Recon"),
@@ -608,6 +616,188 @@ def exploration_run_path(
     return _resolve_run_dir(workspace_root, run_id, runs_dir=runs_dir) / EXPLORATION_FILENAME
 
 
+def run_checkpoint_path(
+    workspace_root: str | Path,
+    run_id: str,
+    runs_dir: str | Path | None = None,
+) -> Path:
+    """Return the stage/batch checkpoint file path of one run."""
+    return _resolve_run_dir(workspace_root, run_id, runs_dir=runs_dir) / CHECKPOINT_FILENAME
+
+
+def run_graph_snapshot_path(
+    workspace_root: str | Path,
+    run_id: str,
+    runs_dir: str | Path | None = None,
+) -> Path:
+    """Return the run-scoped SecurityGraph snapshot path of one run."""
+    return _resolve_run_dir(workspace_root, run_id, runs_dir=runs_dir) / RUN_GRAPH_SNAPSHOT_FILENAME
+
+
+def load_run_checkpoint(
+    workspace_root: str | Path,
+    run_id: str,
+    *,
+    runs_dir: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """Load persisted ``runs/<run_id>/checkpoint.json`` if present and valid."""
+    run_dir = _find_persisted_run_dir(workspace_root, run_id, runs_dir=runs_dir)
+    if run_dir is None:
+        return None
+    doc = _read_json_if_exists(run_dir / CHECKPOINT_FILENAME)
+    if not isinstance(doc, dict):
+        return None
+    return doc
+
+
+def find_run_graph_snapshot(
+    workspace_root: str | Path,
+    run_id: str,
+    *,
+    runs_dir: str | Path | None = None,
+) -> Path | None:
+    """Return existing ``runs/<run_id>/graph_snapshot.json`` path, or ``None``."""
+    run_dir = _find_persisted_run_dir(workspace_root, run_id, runs_dir=runs_dir)
+    if run_dir is None:
+        return None
+    snap = run_dir / RUN_GRAPH_SNAPSHOT_FILENAME
+    return snap if snap.is_file() else None
+
+
+class RunCheckpointStore:
+    """Thread-safe atomic persistence for stage- and batch-level pipeline checkpoints."""
+
+    def __init__(
+        self,
+        workspace_root: str | Path,
+        *,
+        run_id: str,
+        project_id: str,
+        runs_dir: str | Path | None = None,
+        resumed_from_run_id: str | None = None,
+        inherited: dict[str, Any] | None = None,
+        collector_fingerprint: str = "",
+    ) -> None:
+        self._lock = threading.Lock()
+        self._redactor = RegexRedactor()
+        self.run_id = _validate_run_id(run_id)
+        self.project_id = project_id
+        self.run_dir = _resolve_run_dir(workspace_root, self.run_id, runs_dir=runs_dir)
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.path = self.run_dir / CHECKPOINT_FILENAME
+        self.graph_snapshot_path = self.run_dir / RUN_GRAPH_SNAPSHOT_FILENAME
+
+        completed_stages: dict[str, dict[str, Any]] = {}
+        completed_batches: dict[str, dict[str, str]] = {}
+        prior_collector_fp = (
+            str(inherited.get("collector_fingerprint") or "")
+            if isinstance(inherited, dict)
+            else ""
+        )
+        collector_changed = bool(
+            prior_collector_fp
+            and collector_fingerprint
+            and prior_collector_fp != collector_fingerprint
+        )
+        if isinstance(inherited, dict):
+            raw_stages = inherited.get("completed_stages")
+            if isinstance(raw_stages, dict) and not collector_changed:
+                for stage_key, stage_meta in raw_stages.items():
+                    if isinstance(stage_meta, dict):
+                        completed_stages[str(stage_key)] = dict(stage_meta)
+            raw_batches = inherited.get("completed_batches")
+            if isinstance(raw_batches, dict):
+                for stage_key, batch_map in raw_batches.items():
+                    # If underlying collector/config sources changed, drop prior recon batch
+                    # checkpoints because proxy/config files may not map 1:1 to node attrs.
+                    if collector_changed and str(stage_key) == "recon":
+                        continue
+                    if isinstance(batch_map, dict):
+                        completed_batches[str(stage_key)] = {
+                            str(k): str(v) for k, v in batch_map.items() if str(k) and str(v)
+                        }
+
+        self._state: dict[str, Any] = {
+            "schema_version": CHECKPOINT_SCHEMA_VERSION,
+            "run_id": self.run_id,
+            "project_id": project_id,
+            "resumed_from_run_id": resumed_from_run_id or None,
+            "collector_fingerprint": str(collector_fingerprint or prior_collector_fp),
+            "updated_at": _utc_now_iso(),
+            "completed_stages": completed_stages,
+            "completed_batches": completed_batches,
+            "failed_batches": {},
+        }
+
+    def _flush_locked(self) -> None:
+        self._state["updated_at"] = _utc_now_iso()
+        _atomic_write_json(self.path, self._state)
+
+    def completed_batch_fingerprints(self, stage: str) -> dict[str, str]:
+        """Return a snapshot copy of ``{batch_key: fingerprint}`` completed for *stage*."""
+        with self._lock:
+            return dict(self._state["completed_batches"].get(stage) or {})
+
+    def stage_checkpoint(self, stage: str) -> dict[str, Any] | None:
+        """Return the completed stage metadata dict for *stage*, or ``None``."""
+        with self._lock:
+            entry = self._state["completed_stages"].get(stage)
+            return dict(entry) if isinstance(entry, dict) else None
+
+    def invalidate_stage(self, stage: str) -> None:
+        """Remove *stage* from completed_stages (e.g. after fingerprint change) and flush."""
+        with self._lock:
+            if stage in self._state["completed_stages"]:
+                self._state["completed_stages"].pop(stage, None)
+                self._flush_locked()
+
+    def mark_batch_completed(self, stage: str, batch_key: str, fingerprint: str) -> None:
+        """Atomically record a cleanly completed batch and clear any prior failure."""
+        if not batch_key or not fingerprint:
+            return
+        with self._lock:
+            stage_batches = self._state["completed_batches"].setdefault(stage, {})
+            stage_batches[str(batch_key)] = str(fingerprint)
+            stage_failures = self._state["failed_batches"].get(stage)
+            if isinstance(stage_failures, dict):
+                stage_failures.pop(str(batch_key), None)
+            self._flush_locked()
+
+    def mark_batch_failed(self, stage: str, batch_key: str, error: str) -> None:
+        """Record a failed/truncated batch without marking it completed."""
+        if not batch_key:
+            return
+        with self._lock:
+            stage_failures = self._state["failed_batches"].setdefault(stage, {})
+            stage_failures[str(batch_key)] = self._redactor.redact_text(str(error))[:400]
+            self._flush_locked()
+
+    def mark_stage_completed(
+        self,
+        stage: str,
+        *,
+        fingerprint: str = "",
+        detail: str = "",
+        meta: dict[str, Any] | None = None,
+    ) -> None:
+        """Atomically mark a pipeline stage completed with its input fingerprint."""
+        with self._lock:
+            entry: dict[str, Any] = {
+                "completed_at": _utc_now_iso(),
+                "fingerprint": str(fingerprint),
+                "detail": self._redactor.redact_text(detail),
+            }
+            if meta:
+                entry["meta"] = self._redactor.redact_mapping(dict(meta))
+            self._state["completed_stages"][stage] = entry
+            self._flush_locked()
+
+    def to_dict(self) -> dict[str, Any]:
+        with self._lock:
+            raw: dict[str, Any] = json.loads(json.dumps(self._state))
+            return raw
+
+
 def append_exploration_records(
     workspace_root: str | Path,
     run_id: str,
@@ -681,6 +871,7 @@ def _build_run_record(
 
     chains_doc = _read_json_if_exists(run_dir / "chains.json") if include_details else None
     audit_doc = _read_json_if_exists(run_dir / "audit_log.json") if include_details else None
+    checkpoint_doc = _read_json_if_exists(run_dir / CHECKPOINT_FILENAME)
     has_sarif = (run_dir / "report.sarif.json").is_file()
 
     workspace_obj = (
@@ -744,7 +935,21 @@ def _build_run_record(
         "telemetry": telemetry_obj if isinstance(telemetry_obj, dict) else {},
         "error": (progress_doc or {}).get("error"),
         "has_sarif": has_sarif,
+        "has_checkpoint": checkpoint_doc is not None,
     }
+    if checkpoint_doc is not None:
+        record["checkpoint"] = {
+            "completed_stages": sorted(
+                str(k) for k in (checkpoint_doc.get("completed_stages") or {}).keys()
+            ),
+            "completed_batches": {
+                str(stage): sorted(str(k) for k in batches.keys())
+                for stage, batches in (checkpoint_doc.get("completed_batches") or {}).items()
+                if isinstance(batches, dict)
+            },
+            "resumed_from_run_id": checkpoint_doc.get("resumed_from_run_id"),
+            "updated_at": checkpoint_doc.get("updated_at"),
+        }
     if include_details:
         record["events"] = list((progress_doc or {}).get("events") or [])
         record["chains"] = list((chains_doc or {}).get("chains") or [])
@@ -908,16 +1113,24 @@ def runs_directory_signature(
 
 
 __all__ = [
+    "CHECKPOINT_FILENAME",
+    "CHECKPOINT_SCHEMA_VERSION",
     "EXPLORATION_FILENAME",
     "PIPELINE_STAGES",
+    "RUN_GRAPH_SNAPSHOT_FILENAME",
+    "RunCheckpointStore",
     "RunProgressTracker",
     "append_exploration_records",
     "exploration_run_path",
+    "find_run_graph_snapshot",
     "generate_run_id",
     "load_exploration_records",
+    "load_run_checkpoint",
     "list_persisted_runs",
     "load_persisted_run",
     "invalidate_stale_pruning_decisions",
+    "run_checkpoint_path",
+    "run_graph_snapshot_path",
     "load_persisted_run_sarif",
     "runs_directory_signature",
     "save_run_audit",

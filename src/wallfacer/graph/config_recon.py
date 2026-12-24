@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -212,6 +213,35 @@ class ConfigReconReport:
     enriched_node_ids: tuple[str, ...]
     agent_runs: dict[str, AgentRunResult] = field(default_factory=dict)
     batch_errors: dict[str, str] = field(default_factory=dict)
+    skipped_batches: tuple[str, ...] = ()
+
+
+def _compute_recon_batch_fingerprint(
+    roots: tuple[Path, ...],
+    batch_domain: str,
+    batch_targets: Sequence[dict[str, Any]],
+    target_files: Sequence[str],
+) -> str:
+    """Compute a deterministic content-aware fingerprint for one config-recon batch."""
+    rows: list[tuple[str, str, str]] = []
+    for item in batch_targets:
+        node_id = str(item.get("node_id") or "")
+        file_attr = str(item.get("file") or item.get("config_file") or "")
+        canonical, content_fp = ("", "")
+        if file_attr.strip():
+            canonical, content_fp = confined_file_fingerprint(roots, file_attr)
+        rows.append((node_id, canonical or file_attr, content_fp))
+    rows.sort()
+    file_rows: list[tuple[str, str]] = []
+    for tf in sorted(set(target_files)):
+        canonical, content_fp = confined_file_fingerprint(roots, tf)
+        file_rows.append((canonical or tf, content_fp))
+    payload = json.dumps(
+        {"domain": batch_domain, "targets": rows, "target_files": file_rows},
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
 class ConfigReconAgent:
@@ -263,6 +293,8 @@ class ConfigReconAgent:
         target_files: Sequence[str] | None = None,
         *,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
+        completed_batch_fingerprints: Mapping[str, str] | None = None,
+        on_batch_complete: Callable[[str, str, AgentRunResult | None, str | None], None] | None = None,
     ) -> ConfigReconReport:
         """Analyze unaligned/gap entities and optionally run batched ConfigReconAgent sessions."""
         unaligned_before = tuple(find_unaligned_nodes(store, project_id=project_id))
@@ -298,6 +330,11 @@ class ConfigReconAgent:
 
         agent_runs: dict[str, AgentRunResult] = {}
         batch_errors: dict[str, str] = {}
+        skipped_batches: list[str] = []
+        prior_batch_fps = {
+            str(k): str(v) for k, v in (completed_batch_fingerprints or {}).items() if str(v)
+        }
+        prior_batch_fp_values = set(prior_batch_fps.values())
 
         if self.llm_client is not None:
             concurrency = self._effective_batch_concurrency()
@@ -345,6 +382,7 @@ class ConfigReconAgent:
                     *,
                     batch_budget: AgentBudget,
                     batch_tools: list[Any],
+                    batch_fp: str,
                 ) -> tuple[str, AgentRunResult | None, str | None]:
                     batch_key = (
                         f"{project_id}:config-recon"
@@ -436,19 +474,46 @@ class ConfigReconAgent:
                             if run_res.termination_reason != TerminationReason.COMPLETED
                             else None
                         )
+                        if on_batch_complete is not None:
+                            on_batch_complete(batch_key, batch_fp, run_res, err_msg)
                         return batch_key, run_res, err_msg
                     except AgentGuardrailError as exc:
-                        return batch_key, None, redactor.redact_text(str(exc))
+                        err_text = redactor.redact_text(str(exc))
+                        if on_batch_complete is not None:
+                            on_batch_complete(batch_key, batch_fp, None, err_text)
+                        return batch_key, None, err_text
 
-                if concurrency > 1 and len(batch_specs) > 1:
+                indexed_batches: list[tuple[int, str, list[dict[str, Any]], str, str]] = []
+                for batch_idx, (batch_domain, batch_targets) in enumerate(batch_specs, start=1):
+                    batch_key = (
+                        f"{project_id}:config-recon"
+                        if len(batch_specs) == 1
+                        else f"{project_id}:config-recon:batch-{batch_idx}"
+                    )
+                    batch_fp = _compute_recon_batch_fingerprint(
+                        recon_roots, batch_domain, batch_targets, normalized_targets
+                    )
+                    if prior_batch_fps.get(batch_key) == batch_fp or batch_fp in prior_batch_fp_values:
+                        skipped_batches.append(batch_key)
+                        if on_progress is not None:
+                            on_progress(
+                                {
+                                    "batch": batch_key,
+                                    "skipped": True,
+                                    "reason": "checkpoint_hit",
+                                }
+                            )
+                        continue
+                    indexed_batches.append((batch_idx, batch_domain, batch_targets, batch_key, batch_fp))
+
+                if concurrency > 1 and len(indexed_batches) > 1:
                     # Parallel mode intentionally grants each batch an independent full
                     # ``effective_budget`` (matching CodeAuditAgent) so concurrent deep-recon
                     # batches neither starve nor race against one another.
                     def _run_parallel(
-                        item: tuple[int, tuple[str, list[dict[str, Any]]]],
+                        item: tuple[int, str, list[dict[str, Any]], str, str],
                     ) -> tuple[str, AgentRunResult | None, str | None]:
-                        b_idx, (b_domain, b_targets) = item
-                        b_key = f"{project_id}:config-recon:batch-{b_idx}"
+                        b_idx, b_domain, b_targets, b_key, b_fp = item
                         b_session = CodeAuditSessionState(max_file_bytes=self.max_file_bytes)
                         b_tools = build_config_recon_tools(
                             store=store,
@@ -468,11 +533,12 @@ class ConfigReconAgent:
                             b_targets,
                             batch_budget=effective_budget,
                             batch_tools=b_tools,
+                            batch_fp=b_fp,
                         )
 
-                    workers = min(len(batch_specs), concurrency)
+                    workers = min(len(indexed_batches), concurrency)
                     with ThreadPoolExecutor(max_workers=workers) as pool:
-                        results = list(pool.map(_run_parallel, enumerate(batch_specs, start=1)))
+                        results = list(pool.map(_run_parallel, indexed_batches))
                     for b_key, run_res, err in results:
                         if run_res is not None:
                             agent_runs[b_key] = run_res
@@ -485,12 +551,7 @@ class ConfigReconAgent:
                     used_steps = 0
                     used_tool_calls = 0
                     used_tokens = 0
-                    for batch_idx, (batch_domain, batch_targets) in enumerate(batch_specs, start=1):
-                        batch_key = (
-                            f"{project_id}:config-recon"
-                            if len(batch_specs) == 1
-                            else f"{project_id}:config-recon:batch-{batch_idx}"
-                        )
+                    for batch_idx, batch_domain, batch_targets, batch_key, batch_fp in indexed_batches:
                         rem_steps = effective_budget.max_steps - used_steps
                         rem_calls = effective_budget.max_tool_calls - used_tool_calls
                         rem_tokens = (
@@ -515,6 +576,7 @@ class ConfigReconAgent:
                                 compact_trigger_ratio=effective_budget.compact_trigger_ratio,
                             ),
                             batch_tools=tools,
+                            batch_fp=batch_fp,
                         )
                         if run_res is not None:
                             agent_runs[b_key] = run_res
@@ -564,6 +626,7 @@ class ConfigReconAgent:
             enriched_node_ids=enriched_node_ids,
             agent_runs=agent_runs,
             batch_errors=batch_errors,
+            skipped_batches=tuple(skipped_batches),
         )
 
     def _record_batch_exploration(

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -216,6 +217,39 @@ class CodeAuditReport:
     target_counts: dict[str, int] = field(default_factory=dict)
     llm_skipped: bool = False
     skip_reason: str = ""
+    skipped_batches: tuple[str, ...] = ()
+
+
+def _compute_audit_batch_fingerprint(
+    roots: tuple[Path, ...],
+    batch_targets: Sequence[dict[str, Any]],
+    config_requests: Sequence[dict[str, Any]],
+) -> str:
+    """Compute a deterministic content-aware fingerprint for one code-audit batch."""
+    target_rows: list[tuple[str, str, str, str]] = []
+    for item in batch_targets:
+        tid = str(item.get("target_id") or item.get("node_id") or "")
+        kind = str(item.get("kind") or "")
+        file_attr = str(item.get("file") or item.get("path_hint") or "")
+        canonical, content_fp = ("", "")
+        if file_attr.strip():
+            canonical, content_fp = confined_file_fingerprint(roots, file_attr)
+        target_rows.append((tid, kind, canonical or file_attr, content_fp))
+    target_rows.sort()
+    req_rows = sorted(
+        (
+            str(req.get("node_id") or ""),
+            str(req.get("title") or ""),
+            str(req.get("summary") or "")[:200],
+        )
+        for req in config_requests
+    )
+    payload = json.dumps(
+        {"targets": target_rows, "config_requests": req_rows},
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
 def _resource_group_key(target: dict[str, Any]) -> str:
@@ -404,6 +438,9 @@ class CodeAuditAgent:
         project_id: str = "default",
         target_files: Sequence[str] | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
+        *,
+        completed_batch_fingerprints: Mapping[str, str] | None = None,
+        on_batch_complete: Callable[[str, str, AgentRunResult | None, str | None], None] | None = None,
     ) -> CodeAuditReport:
         """Prioritize endpoints using security graph context and optionally run batched AgentHarness audits."""
         nodes = store.list_nodes(project_id=project_id)
@@ -487,6 +524,11 @@ class CodeAuditAgent:
 
         agent_runs: dict[str, AgentRunResult] = {}
         batch_errors: dict[str, str] = {}
+        skipped_batches: list[str] = []
+        prior_batch_fps = {
+            str(k): str(v) for k, v in (completed_batch_fingerprints or {}).items() if str(v)
+        }
+        prior_batch_fp_values = set(prior_batch_fps.values())
         llm_skipped = False
         skip_reason = ""
 
@@ -553,6 +595,7 @@ class CodeAuditAgent:
                 batch_targets: list[dict[str, Any]],
                 *,
                 batch_tools: list[Any],
+                batch_fp: str,
             ) -> tuple[str, AgentRunResult | None, str | None]:
                 batch_key = (
                     f"{project_id}:code-audit"
@@ -679,16 +722,51 @@ class CodeAuditAgent:
                         if run_res.termination_reason != TerminationReason.COMPLETED
                         else None
                     )
+                    if on_batch_complete is not None:
+                        on_batch_complete(batch_key, batch_fp, run_res, err_msg)
                     return batch_key, run_res, err_msg
                 except Exception as exc:
-                    return batch_key, None, redactor.redact_text(str(exc))
+                    err_text = redactor.redact_text(str(exc))
+                    if on_batch_complete is not None:
+                        on_batch_complete(batch_key, batch_fp, None, err_text)
+                    return batch_key, None, err_text
 
-            if concurrency > 1 and len(batches) > 1:
+            indexed_audit_batches: list[tuple[int, list[dict[str, Any]], str, str]] = []
+            for batch_idx, batch_targets in enumerate(batches, start=1):
+                batch_key = (
+                    f"{project_id}:code-audit"
+                    if len(batches) == 1
+                    else f"{project_id}:code-audit:batch-{batch_idx}"
+                )
+                batch_handoff_ids = {
+                    str(t.get("hint_node_id") or "")
+                    for t in batch_targets
+                    if t.get("kind") == "config_handoff" and t.get("hint_node_id")
+                }
+                batch_reqs = (
+                    [req for req in config_audit_requests if str(req.get("node_id") or "") in batch_handoff_ids]
+                    if len(batches) > 1 and batch_handoff_ids
+                    else config_audit_requests
+                )
+                batch_fp = _compute_audit_batch_fingerprint(audit_roots, batch_targets, batch_reqs)
+                if prior_batch_fps.get(batch_key) == batch_fp or batch_fp in prior_batch_fp_values:
+                    skipped_batches.append(batch_key)
+                    if on_progress is not None:
+                        on_progress(
+                            {
+                                "batch": batch_key,
+                                "skipped": True,
+                                "reason": "checkpoint_hit",
+                            }
+                        )
+                    continue
+                indexed_audit_batches.append((batch_idx, batch_targets, batch_key, batch_fp))
+
+            if concurrency > 1 and len(indexed_audit_batches) > 1:
                 def _run_parallel_audit(
-                    item: tuple[int, list[dict[str, Any]]],
+                    item: tuple[int, list[dict[str, Any]], str, str],
                 ) -> tuple[str, AgentRunResult | None, str | None]:
-                    b_idx, b_targets = item
-                    b_key = f"{project_id}:code-audit:batch-{b_idx}"
+                    b_idx, b_targets, b_key, b_fp = item
                     b_session = CodeAuditSessionState()
                     b_tools = build_code_audit_tools(
                         store=store,
@@ -702,20 +780,20 @@ class CodeAuditAgent:
                         work_ledger=work_ledger,
                         worker_id=b_key,
                     )
-                    return _run_audit_batch(b_idx, b_targets, batch_tools=b_tools)
+                    return _run_audit_batch(b_idx, b_targets, batch_tools=b_tools, batch_fp=b_fp)
 
-                workers = min(len(batches), concurrency)
+                workers = min(len(indexed_audit_batches), concurrency)
                 with ThreadPoolExecutor(max_workers=workers) as pool:
-                    results = list(pool.map(_run_parallel_audit, enumerate(batches, start=1)))
+                    results = list(pool.map(_run_parallel_audit, indexed_audit_batches))
                 for b_key, run_res, err in results:
                     if run_res is not None:
                         agent_runs[b_key] = run_res
                     if err is not None:
                         batch_errors[b_key] = err
             else:
-                for batch_idx, batch_targets in enumerate(batches, start=1):
+                for batch_idx, batch_targets, _b_key, batch_fp in indexed_audit_batches:
                     b_key, run_res, err = _run_audit_batch(
-                        batch_idx, batch_targets, batch_tools=tools
+                        batch_idx, batch_targets, batch_tools=tools, batch_fp=batch_fp
                     )
                     if run_res is not None:
                         agent_runs[b_key] = run_res
@@ -758,6 +836,7 @@ class CodeAuditAgent:
             target_counts=target_counts,
             llm_skipped=llm_skipped,
             skip_reason=skip_reason,
+            skipped_batches=tuple(skipped_batches),
         )
 
     def _record_batch_exploration(

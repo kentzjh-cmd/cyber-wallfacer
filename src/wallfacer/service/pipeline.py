@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -48,10 +49,13 @@ from wallfacer.models import (
     AttackChain,
     ChainStatus,
     CollaborationBudget,
+    ControlLayer,
     ExplorationEdgeType,
     ExplorationStatus,
     GateVerdict,
+    GraphProvenance,
     KillChainStage,
+    NodeType,
     ProofOfClosureResult,
     RelationType,
     SecurityEdge,
@@ -577,6 +581,139 @@ class WorkspacePipelineService:
             )
             return status, aligned
 
+    def collector_state_fingerprint(
+        self,
+        ws: WorkspaceConfig,
+        store: GraphStore,
+    ) -> str:
+        """Compute a deterministic fingerprint of the freshly synced collector graph.
+
+        Call this immediately after ``sync_sources`` (before loading any prior
+        run checkpoint graph) so the resulting digest captures all source files
+        and collector attributes without being affected by later agent writes.
+        """
+        content_fps = self._current_content_fingerprints(ws, store)
+        semantic_fps = self._current_semantic_fingerprints(store, ws.project_id)
+        rows = sorted(
+            (
+                node.node_id,
+                content_fps.get(node.node_id, ""),
+                semantic_fps.get(node.node_id, ""),
+            )
+            for node in store.list_nodes(project_id=ws.project_id)
+            if node.provenance == GraphProvenance.COLLECTOR
+        )
+        source_file_rows: list[tuple[str, str]] = []
+        ws_root = Path(ws.root_dir).resolve()
+        roots = self._workspace_roots(ws)
+        seen_paths: set[Path] = set()
+        for src in ws.sources:
+            if src.layer == ControlLayer.CODE or not (src.location or "").strip():
+                continue
+            loc = Path(str(src.location).strip())
+            resolved = loc.resolve() if loc.is_absolute() else (ws_root / loc).resolve()
+            candidates: list[Path] = []
+            if resolved.is_file():
+                candidates.append(resolved)
+            elif resolved.is_dir():
+                for child in sorted(resolved.rglob("*")):
+                    if child.is_file() and len(candidates) < 200:
+                        candidates.append(child)
+            for cand in candidates:
+                if cand in seen_paths:
+                    continue
+                seen_paths.add(cand)
+                canonical, content_fp = confined_file_fingerprint(roots, str(cand))
+                if content_fp:
+                    source_file_rows.append((canonical or cand.name, content_fp))
+        source_file_rows.sort()
+
+        payload = json.dumps(
+            {
+                "project_id": ws.project_id,
+                "collector_nodes": rows,
+                "source_files": source_file_rows,
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+
+    def stage_input_fingerprint(
+        self,
+        ws: WorkspaceConfig,
+        store: GraphStore,
+        stage: str,
+        *,
+        collector_fingerprint: str,
+        exploration: ExplorationGraph | None = None,
+    ) -> str:
+        """Compute an invariant pre-stage input fingerprint for stage-level checkpoint resume.
+
+        The digest depends strictly on inputs produced *before* ``stage`` runs so
+        it matches on resume after ``stage`` writes its own nodes/edges into
+        ``store``, while invalidating immediately if any upstream file, config,
+        or prior stage output changed.
+        """
+        stage_key = stage.strip().lower()
+        if stage_key == "recon":
+            return collector_fingerprint
+
+        nodes = store.list_nodes(project_id=ws.project_id)
+        recon_nodes = sorted(
+            (n.node_id, n.node_type.value, n.layer.value, str(n.attributes.get("file") or ""))
+            for n in nodes
+            if n.layer != ControlLayer.CODE and n.provenance == GraphProvenance.AGENT_ANCHORED
+        )
+        handoff_hints: list[tuple[str, str, str]] = []
+        if exploration is not None:
+            for hint in exploration.open_hints():
+                if (
+                    str((hint.attributes or {}).get("handoff_target") or "").strip().lower()
+                    == "code_audit"
+                ):
+                    handoff_hints.append((hint.node_id, hint.title, hint.summary[:200]))
+            handoff_hints.sort()
+
+        if stage_key == "audit":
+            payload = json.dumps(
+                {
+                    "collector": collector_fingerprint,
+                    "recon_nodes": recon_nodes,
+                    "handoff_hints": handoff_hints,
+                },
+                sort_keys=True,
+                ensure_ascii=False,
+            )
+            return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+
+        # deduce stage depends on collector + recon + code-audit outputs (excluding
+        # stateful runtime observations/sinks written by deduce itself).
+        code_sinks = sorted(
+            (
+                n.node_id,
+                str(n.attributes.get("file") or ""),
+                int(n.attributes.get("line") or 0),
+                str(n.attributes.get("vuln_type") or ""),
+                n.review_status.value,
+            )
+            for n in nodes
+            if n.node_type == NodeType.CODE_SINK
+            and not n.node_id.startswith(("sink:stateful:", "obs:stateful:"))
+            and str(n.attributes.get("detector") or "") != "wallbreaker-agent"
+        )
+        payload = json.dumps(
+            {
+                "collector": collector_fingerprint,
+                "recon_nodes": recon_nodes,
+                "handoff_hints": handoff_hints,
+                "code_sinks": code_sinks,
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+
     def recon_config(
         self,
         ws: WorkspaceConfig,
@@ -589,6 +726,8 @@ class WorkspacePipelineService:
         budget: AgentBudget | None = None,
         exploration: ExplorationGraph | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
+        completed_batch_fingerprints: Mapping[str, str] | None = None,
+        on_batch_complete: Callable[[str, str, Any, str | None], None] | None = None,
     ) -> tuple[ConfigReconReport, list[SecurityEdge]]:
         """Run deterministic and optional ConfigReconAgent / LLMEntityAligner cross-layer alignment."""
         aligned_edges: list[SecurityEdge] = []
@@ -622,6 +761,8 @@ class WorkspacePipelineService:
             project_id=ws.project_id,
             target_files=target_files,
             on_progress=on_progress,
+            completed_batch_fingerprints=completed_batch_fingerprints,
+            on_batch_complete=on_batch_complete,
         )
         aligned_edges = merge_unique_edges(aligned_edges, report.created_edges)
         if report.discovered_node_ids or report.enriched_node_ids:
@@ -643,6 +784,8 @@ class WorkspacePipelineService:
         pre_align: bool = True,
         exploration: ExplorationGraph | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
+        completed_batch_fingerprints: Mapping[str, str] | None = None,
+        on_batch_complete: Callable[[str, str, Any, str | None], None] | None = None,
     ) -> tuple[CodeAuditReport, list[SecurityEdge]]:
         """Execute deterministic and optional CodeAuditAgent inspection on workspace code."""
         aligned_edges: list[SecurityEdge] = []
@@ -663,6 +806,8 @@ class WorkspacePipelineService:
             project_id=ws.project_id,
             target_files=target_files,
             on_progress=on_progress,
+            completed_batch_fingerprints=completed_batch_fingerprints,
+            on_batch_complete=on_batch_complete,
         )
         if report.discovered_sink_ids:
             aligned_edges = merge_unique_edges(
