@@ -94,3 +94,41 @@ Every platform defect exposed by this benchmark was fixed and merged in PR #119:
 - **SARIF `(uri, rule_id)` clustering** & `route_hint` extraction in `collectors/code.py` (`53.0%` chain noise reduction).
 - **First-party CVE reachability & entry-point derivation** in `deduction/cve_verifier.py` and `sandbox/probe_profile.py`.
 - **Offline host-posture analyzer** (`collectors/host_posture.py`), **multi-role CSRF-aware auth matrix runner** (`sandbox/auth_matrix.py`), and **`recon` (`Config Recon`) pipeline stage** in `workspace/runs.py`.
+
+---
+
+## 6. Single-Agent Live Exercise & Hardening (2026-12-24, PR #123–#127)
+
+Sanitized dataset: [`results/single-agent-20261224.json`](../examples/dolibarr-benchmark/results/single-agent-20261224.json)
+
+After migrating Stage 3/4 deduction to the single-agent `WallbreakerAgentEngine` and stdio MCP async probe tools (PR #123–#125), we ran four live exercises against the same unmodified Dolibarr 24.0.4 3-node environment (`127` nodes, `68` base synced edges, `52` exported chains in `chains.json`: `6` signal / `46` `:no-route`, `5` `sandbox_confirmed` mitigated chains, top choke point `proxy:caddy:/admin` with `leverage_score=2.6667`):
+
+| Label | Mode | Aligned Edges (Unaligned) | Wallbreaker Agent Telemetry | Progress Events | Outcome |
+| --- | --- | --- | --- | ---: | --- |
+| `deterministic-baseline` | No LLM | `1` (`10`) | — | 10 | `completed` (`9.7s`, 12 receipts) |
+| `agent-recon-pre-fix` | `--use-llm --recon-config` (pre-PR #127) | `1` (`10`) | Silent drop (`tool-call budget exceeded: 25 > 24`) | 13 | Exposed tight `12/24` cap & missing heartbeat |
+| `agent-fast-align-partial-fix` | `--use-llm --fast-align` (`12/24` cap) | `14` (`0`) | 12 steps / 24 calls / `119,857` tokens (`106.8s`) | 13 | `truncated_budget` (telemetry preserved) |
+| `agent-recon-uncapped-budget` | `--use-llm --recon-config` (`200/400` cap) | `8` (`5`) | 26 steps / 48 calls / `742,405` tokens (`304.8s`) | 200 | `error` (step 26 transient DNS `Errno -3`) |
+
+Key behaviors observed during `agent-recon-uncapped-budget`:
+- `ConfigReconAgent` ran `2,188.3s` (`36m28s`), emitted live step heartbeats (`200` events in `progress.json`), and added `8` cross-layer edges (`unaligned: 10 -> 5`).
+- `WallbreakerAgentEngine` concurrently submitted `3` async probes (`submit_sandbox_probe`), polled completion (`poll_sandbox_probes`), and replayed `corridor:cj-dolibarr-mariadb:1:chain` (`gate-p3-waf`, `HTTP 200`, `waf_blocked=false`, `5` evidences) before hitting a transient DNS lookup failure at step 26; `termination_reason="error"` and full telemetry were preserved, and deterministic `verify` still completed with `5` `mitigated` chains and `14` HTTP receipts.
+
+### 6.1 Post-Fix MCP Checks (PR #127, `205709b`)
+
+- **Pipeline → async probe chain cache**: `wallfacer_run_pipeline` → `wallfacer_submit_sandbox_probe` → `wallfacer_poll_sandbox_probes` → `wallfacer_cancel_chain_probes` passed (`CVE-2026-142691`: `blocked`; `cj-dolibarr-mariadb:1:chain`: `inconclusive`).
+- **Flat `auth_profiles` + CSRF preflight**: `wallfacer_check_readiness(test_auth_profiles=true)` returned `ready: true` with `admin`, `sales`, and `viewer` all `ok: true` and `has_cookies: true` on the unmodified workspace manifest.
+
+### 6.2 Fixes Shipped in PR #127 & Remaining P2 Observations
+
+Fixed in PR #127 (`205709b`):
+- Default `AgentBudget` raised to `max_steps=200`, `max_tool_calls=400` (`max_tokens=None`, `max_wall_clock_seconds=None`), keeping `raise_on_budget=False` in `WallbreakerAgentEngine` so partial telemetry is preserved.
+- Step-level `on_progress` heartbeats wired for `audit`, `recon`, and `deduce`.
+- MCP `wallfacer_run_pipeline` caches deduced `SecurityGraph` with disk-snapshot invalidation so async probe tools see all deduced chains.
+- `OpenAICompatibleClient` transient retry raised to `max_retries=6` with `30s` backoff cap (including `Retry-After`).
+- Zero-breaking flat `auth_profiles` normalization and generic HTML hidden CSRF preflight extraction in `sandbox/auth_session.py`.
+
+Open P2 observations (tracked for follow-up):
+- `summary.json` reports `100` chains (`needs_sandbox_check: 95`, `mitigated: 5`) while `chains.json` exports `52` chains (`6` signal / `46` `:no-route`); reproduced across both deterministic and LLM runs.
+- `ConfigReconAgent` keeps `raise_on_budget=True` for batch isolation, so a failing batch's partial `AgentRunResult` is not persisted to `audit_log.json`.
+- Three `Caddyfile` edge anchor hashes drifted and auto-reverted from `confirmed` to `unreviewed` during MCP review-queue reload.

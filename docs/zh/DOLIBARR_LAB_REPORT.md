@@ -94,3 +94,41 @@
 - `collectors/code.py` 增加 **SARIF `(uri, rule_id)` 聚簇** 与 `route_hint` 提取（链噪声下降 `53.0%`）。
 - `deduction/cve_verifier.py` 与 `sandbox/probe_profile.py` 补齐 **第一方 CVE 可达性与 HTTP 入口推导**。
 - 新增 **离线主机姿态分析器**（`collectors/host_posture.py`）、**多角色 CSRF 感知认证矩阵**（`sandbox/auth_matrix.py`）与 `workspace/runs.py` 的 **`recon`（Config Recon）阶段**。
+
+---
+
+## 6. 单 Agent 实弹演练与加固（2026-12-24，PR #123–#127）
+
+脱敏数据集：[`results/single-agent-20261224.json`](../../examples/dolibarr-benchmark/results/single-agent-20261224.json)
+
+在将 Stage 3/4 推演迁移到单 Agent `WallbreakerAgentEngine` 与 stdio MCP 异步探针工具（PR #123–#125）后，我们针对同一未修改 Dolibarr 24.0.4 三节点环境执行了 4 轮实弹对照（`127` 节点、`68` 基础边、`chains.json` 导出 `52` 条链：`6` 条信号 / `46` 条 `:no-route`、`5` 条 `sandbox_confirmed` 缓解链，Top 咽喉点 `proxy:caddy:/admin`，`leverage_score=2.6667`）：
+
+| 标签 | 模式 | 对齐边（未对齐节点） | Wallbreaker Agent 遥测 | 进度事件 | 结论 |
+| --- | --- | --- | --- | ---: | --- |
+| `deterministic-baseline` | 无 LLM | `1`（`10`） | — | 10 | `completed`（`9.7s`，12 条回执） |
+| `agent-recon-pre-fix` | `--use-llm --recon-config`（修复前） | `1`（`10`） | 静默丢失（`tool-call budget exceeded: 25 > 24`） | 13 | 暴露 `12/24` 预算过紧与心跳缺失 |
+| `agent-fast-align-partial-fix` | `--use-llm --fast-align`（`12/24` 上限） | `14`（`0`） | 12 步 / 24 次调用 / `119,857` tokens（`106.8s`） | 13 | `truncated_budget`（遥测完整落盘） |
+| `agent-recon-uncapped-budget` | `--use-llm --recon-config`（`200/400` 上限） | `8`（`5`） | 26 步 / 48 次调用 / `742,405` tokens（`304.8s`） | 200 | `error`（第 26 步瞬时 DNS `Errno -3`） |
+
+`agent-recon-uncapped-budget` 实测亮点：
+- `ConfigReconAgent` 运行 `2,188.3s`（`36m28s`），持续写出步级心跳（`progress.json` 共 `200` 条事件），新增 `8` 条跨层边（未对齐节点 `10 -> 5`）。
+- `WallbreakerAgentEngine` 并发提交 `3` 个异步探针（`submit_sandbox_probe`）、轮询完成（`poll_sandbox_probes`），并回放 `corridor:cj-dolibarr-mariadb:1:chain`（`gate-p3-waf`，`HTTP 200`，`waf_blocked=false`，`5` 条证据）；第 26 步遭遇瞬时 DNS 解析失败后，完整保留 `termination_reason="error"` 与全部遥测，随后确定性 `verify` 正常完成（`5` 条缓解链、`14` 条 HTTP 回执）。
+
+### 6.1 PR #127 修复后 MCP 实弹校验（`205709b`）
+
+- **流水线 → 异步探针链缓存**：`wallfacer_run_pipeline` → `wallfacer_submit_sandbox_probe` → `wallfacer_poll_sandbox_probes` → `wallfacer_cancel_chain_probes` 全链路通过（`CVE-2026-142691`：`blocked`；`cj-dolibarr-mariadb:1:chain`：`inconclusive`）。
+- **扁平 `auth_profiles` + CSRF 预检**：`wallfacer_check_readiness(test_auth_profiles=true)` 在未修改靶场 `wallfacer.yaml` 上返回 `ready: true`，`admin`、`sales`、`viewer` 三角色均 `ok: true` 且 `has_cookies: true`。
+
+### 6.2 PR #127 已修复项与遗留 P2 观察
+
+PR #127（`205709b`）已合并修复：
+- 默认 `AgentBudget` 放宽至 `max_steps=200`、`max_tool_calls=400`（`max_tokens=None`、`max_wall_clock_seconds=None`），`WallbreakerAgentEngine` 使用 `raise_on_budget=False` 保留部分遥测。
+- `audit`、`recon`、`deduce` 全部接入步级 `on_progress` 心跳。
+- MCP `wallfacer_run_pipeline` 缓存推演图并在磁盘快照变化时失效，确保异步探针工具可查询全部推演链。
+- `OpenAICompatibleClient` 瞬时重试提升至 `max_retries=6`、退避上限 `30s`（兼容 `Retry-After`）。
+- `sandbox/auth_session.py` 兼容扁平 `auth_profiles` 并支持通用 HTML 隐藏 CSRF 字段预检提取。
+
+遗留 P2 观察（待后续跟进）：
+- `summary.json` 报告 `100` 条链（`needs_sandbox_check: 95`、`mitigated: 5`），而 `chains.json` 导出 `52` 条链（`6` 条信号 / `46` 条 `:no-route`），在确定性与 LLM 运行中均稳定复现。
+- `ConfigReconAgent` 为保持批次隔离仍使用 `raise_on_budget=True`，失败批次的部分 `AgentRunResult` 尚未落盘至 `audit_log.json`。
+- 本地 `graph_snapshot.json` 中 3 条 `Caddyfile` 边锚点哈希发生漂移，在 MCP 审查队列加载时自动回退为 `unreviewed`。

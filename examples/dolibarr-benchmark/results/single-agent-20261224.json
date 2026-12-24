@@ -1,0 +1,276 @@
+{
+  "schema": "wallfacer.single_agent_live_regression.v1",
+  "project_id": "dolibarr-benchmark",
+  "date": "2026-12-24",
+  "baseline_pr": "PR #123-#127",
+  "fixed_commit": "205709b",
+  "target": {
+    "name": "Dolibarr ERP & CRM",
+    "version": "24.0.4",
+    "unmodified_upstream": true,
+    "runtime": "PHP 8.5-FPM + Nginx + MariaDB",
+    "edge_proxy": "Caddy (pluggable profile: caddy/apache/nginx)"
+  },
+  "sanitized": true,
+  "sanitization_notes": [
+    "Real project_id replaced with dolibarr-benchmark.",
+    "Hostnames, IPs, credentials, cookies, local filesystem paths, and LLM API endpoints stripped or replaced with placeholders.",
+    "Run timestamps/IDs normalized to logical labels."
+  ],
+  "pipeline_runs": [
+    {
+      "label": "deterministic-baseline",
+      "mode": "deterministic (no LLM)",
+      "nodes": 127,
+      "edges": 69,
+      "aligned_edges_count": 1,
+      "unaligned_nodes": 10,
+      "chains_file_total": 52,
+      "chains_file_signal": 6,
+      "chains_file_no_route": 46,
+      "chains_file_statuses": {
+        "needs_sandbox_check": 47,
+        "mitigated": 5
+      },
+      "summary_chain_counts_by_status": {
+        "needs_sandbox_check": 95,
+        "mitigated": 5
+      },
+      "receipts_count": 12,
+      "elapsed_ms": 9739.71,
+      "stage_elapsed_ms": {
+        "sync": 8821.25,
+        "recon": 0.0,
+        "align": 7.85,
+        "audit": 0.0,
+        "deduce": 19.12,
+        "verify": 648.26
+      },
+      "top_choke_point": {
+        "node_id": "proxy:caddy:/admin",
+        "recommended_action": "ingress_restrict",
+        "cut_ratio": 1.0,
+        "leverage_score": 2.6667
+      },
+      "telemetry": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "elapsed_ms": 0,
+        "sandbox_backend": "live"
+      },
+      "termination_reason": "completed"
+    },
+    {
+      "label": "agent-recon-pre-fix",
+      "mode": "--use-llm --recon-config (pre-PR #127)",
+      "nodes": 127,
+      "edges": 69,
+      "aligned_edges_count": 1,
+      "unaligned_nodes": 10,
+      "chains_file_total": 52,
+      "chains_file_signal": 6,
+      "chains_file_no_route": 46,
+      "chains_file_statuses": {
+        "needs_sandbox_check": 47,
+        "mitigated": 5
+      },
+      "summary_chain_counts_by_status": {
+        "needs_sandbox_check": 95,
+        "mitigated": 5
+      },
+      "receipts_count": 14,
+      "elapsed_ms": 302223.81,
+      "stage_elapsed_ms": {
+        "sync": 8753.63,
+        "recon": 222995.8,
+        "align": 223008.93,
+        "audit": 0.0,
+        "deduce": 69605.11,
+        "verify": 565.11
+      },
+      "progress_events_count": 13,
+      "agent_runs_persisted": [],
+      "deduce_event": "Wallbreaker agent error: Agent tool-call budget exceeded: 25 > 24.",
+      "termination_reason": "completed",
+      "defect_exposed": [
+        "Default AgentBudget (12 steps / 24 tool calls) exhausted during exploratory stage 3.",
+        "Silent drop of agent_runs telemetry when harness raised budget error.",
+        "Missing step-level progress heartbeats during recon."
+      ]
+    },
+    {
+      "label": "agent-fast-align-partial-fix",
+      "mode": "--use-llm --fast-align (gateless filter + telemetry persistence, pre-200/400 budget)",
+      "nodes": 127,
+      "edges": 82,
+      "aligned_edges_count": 14,
+      "unaligned_nodes": 0,
+      "chains_file_total": 52,
+      "chains_file_signal": 6,
+      "chains_file_no_route": 46,
+      "chains_file_statuses": {
+        "needs_sandbox_check": 47,
+        "mitigated": 5
+      },
+      "summary_chain_counts_by_status": {
+        "needs_sandbox_check": 95,
+        "mitigated": 5
+      },
+      "receipts_count": 12,
+      "elapsed_ms": 423671.39,
+      "stage_elapsed_ms": {
+        "sync": 9320.6,
+        "recon": 306731.58,
+        "align": 306741.88,
+        "audit": 0.0,
+        "deduce": 106807.96,
+        "verify": 544.66
+      },
+      "progress_events_count": 13,
+      "agent_runs_persisted": [
+        "wallbreaker:stage3"
+      ],
+      "wallbreaker_agent": {
+        "steps_used": 12,
+        "tool_calls_used": 24,
+        "prompt_tokens": 118587,
+        "completion_tokens": 1270,
+        "total_tokens": 119857,
+        "elapsed_ms": 106766.23,
+        "termination_reason": "truncated_budget",
+        "termination_detail": "Agent step budget exceeded after 12 steps without completion.",
+        "tool_call_counts": {
+          "query_graph": 6,
+          "inspect_waf_rules": 1,
+          "get_blast_radius": 1,
+          "list_workspace_files": 5,
+          "get_backward_paths": 1,
+          "search_code": 2,
+          "read_code_context": 8
+        }
+      },
+      "termination_reason": "truncated_budget"
+    },
+    {
+      "label": "agent-recon-uncapped-budget",
+      "mode": "--use-llm --recon-config (200/400 budget + step progress heartbeats)",
+      "nodes": 127,
+      "edges": 75,
+      "aligned_edges_count": 8,
+      "unaligned_nodes": 5,
+      "chains_file_total": 52,
+      "chains_file_signal": 6,
+      "chains_file_no_route": 46,
+      "chains_file_statuses": {
+        "needs_sandbox_check": 47,
+        "mitigated": 5
+      },
+      "summary_chain_counts_by_status": {
+        "needs_sandbox_check": 95,
+        "mitigated": 5
+      },
+      "receipts_count": 14,
+      "elapsed_ms": 2503268.42,
+      "stage_elapsed_ms": {
+        "sync": 9115.99,
+        "recon": 2188332.72,
+        "align": 2188368.8,
+        "audit": 0.0,
+        "deduce": 304867.95,
+        "verify": 585.64
+      },
+      "progress_events_count": 200,
+      "agent_runs_persisted": [
+        "wallbreaker:stage3"
+      ],
+      "wallbreaker_agent": {
+        "steps_used": 26,
+        "tool_calls_used": 48,
+        "prompt_tokens": 726855,
+        "completion_tokens": 15550,
+        "total_tokens": 742405,
+        "elapsed_ms": 304778.1,
+        "termination_reason": "error",
+        "termination_detail": "LLM error at step 26: LLM transport failed for <llm-endpoint>: <urlopen error [Errno -3] Temporary failure in name resolution>",
+        "tool_call_counts": {
+          "query_graph": 10,
+          "inspect_waf_rules": 1,
+          "get_blast_radius": 1,
+          "get_backward_paths": 1,
+          "list_workspace_files": 4,
+          "search_code": 10,
+          "read_code_context": 15,
+          "poll_sandbox_probes": 2,
+          "submit_sandbox_probe": 3,
+          "replay_in_sandbox": 1
+        },
+        "async_probe_behavior": {
+          "submitted_jobs": 3,
+          "polled_before_replay": true,
+          "replayed_chain_gate": "corridor:cj-dolibarr-mariadb:1:chain / gate-p3-waf",
+          "replay_http_status": 200,
+          "replay_waf_blocked": false,
+          "replay_evidence_count": 5
+        }
+      },
+      "termination_reason": "error",
+      "defect_exposed": [
+        "Transient DNS failure ([Errno -3]) exceeded prior LLM retry window (max_retries=4, cap=10s); hardened in PR #127 to max_retries=6, cap=30s."
+      ]
+    }
+  ],
+  "mitigated_chains_live_verified": [
+    {
+      "chain_id": "dolibarr-benchmark:corridor:cj-dolibarr-mariadb:3:chain",
+      "verification_level": "sandbox_confirmed"
+    },
+    {
+      "chain_id": "dolibarr-benchmark:cve:dolibarr-24.0.4:CVE-2026-142691:cve",
+      "verification_level": "sandbox_confirmed"
+    },
+    {
+      "chain_id": "dolibarr-benchmark:cve:dolibarr-24.0.4:CVE-2026-156008:cve",
+      "verification_level": "sandbox_confirmed"
+    },
+    {
+      "chain_id": "dolibarr-benchmark:cve:dolibarr-24.0.4:CVE-2026-156009:cve",
+      "verification_level": "sandbox_confirmed"
+    },
+    {
+      "chain_id": "dolibarr-benchmark:cve:dolibarr-24.0.4:CVE-2026-156326:cve",
+      "verification_level": "sandbox_confirmed"
+    }
+  ],
+  "mcp_live_checks_post_pr127": {
+    "pipeline_to_async_probe_handoff": {
+      "flow": [
+        "wallfacer_run_pipeline",
+        "wallfacer_submit_sandbox_probe",
+        "wallfacer_poll_sandbox_probes",
+        "wallfacer_cancel_chain_probes"
+      ],
+      "outcome": "passed",
+      "observations": {
+        "CVE-2026-142691": "blocked",
+        "cj-dolibarr-mariadb:1:chain": "inconclusive"
+      }
+    },
+    "auth_profile_readiness": {
+      "tool": "wallfacer_check_readiness(test_auth_profiles=true)",
+      "ready": true,
+      "roles_verified": [
+        "admin",
+        "sales",
+        "viewer"
+      ],
+      "all_roles_has_cookies": true,
+      "note": "Unmodified flat auth_profiles YAML normalized with automatic HTML hidden CSRF token preflight extraction."
+    }
+  },
+  "open_p2_observations": [
+    "summary.json reports 100 chains (needs_sandbox_check=95, mitigated=5) while chains.json exports 52 chains (6 signal, 46 :no-route); reproduced in both deterministic and LLM runs.",
+    "ConfigReconAgent retains raise_on_budget=True for batch isolation, so partial AgentRunResult on a failing batch is not persisted.",
+    "Three Caddyfile edge anchor hashes in local graph_snapshot.json drifted and auto-reverted from confirmed to unreviewed during MCP review-queue reload."
+  ]
+}
