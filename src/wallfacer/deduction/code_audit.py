@@ -61,6 +61,7 @@ _OBJECT_ID_PATH_RE = re.compile(
     r"(?:/(?::[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}|<[^>]+>))"
 )
 
+_CONFIG_HANDOFF_RISK: dict[str, int] = {"high": 85, "medium": 70, "low": 55}
 _CHANGED_FILE_RISK = 70
 _SINK_BASE_RISK = 55
 _SINK_HIGH_SEVERITY_BONUS = 15
@@ -384,15 +385,26 @@ class CodeAuditAgent:
         llm_skipped = False
         skip_reason = ""
 
+        config_audit_requests = [
+            hint
+            for hint in inherited_hints
+            if str((hint.get("attributes") or {}).get("handoff_target") or "").strip().lower()
+            == "code_audit"
+        ]
+
         targets = self._build_audit_targets(
             nodes=nodes,
             scored_endpoints=scored_eps,
             normalized_targets=normalized_targets,
+            config_audit_requests=config_audit_requests,
         )
         target_counts = {
             kind: sum(1 for item in targets if item["kind"] == kind)
             for kind in AUDIT_TARGET_KINDS
         }
+        handoff_count = sum(1 for item in targets if item["kind"] == "config_handoff")
+        if handoff_count > 0:
+            target_counts["config_handoff"] = handoff_count
         audited_targets = tuple(str(item["target_id"]) for item in targets)
 
         if self.llm_client is None:
@@ -434,6 +446,7 @@ class CodeAuditAgent:
                     tools=tools,
                     redactor=redactor,
                     budget=self.budget,
+                    max_consecutive_tool_errors=8,
                 )
                 scoped_sinks, omitted_sinks = _filter_batch_existing_sinks(
                     batch_targets, existing_sinks_summary
@@ -457,8 +470,17 @@ class CodeAuditAgent:
                     ],
                     "existing_sinks": scoped_sinks,
                     "omitted_existing_sinks_count": omitted_sinks,
+                    "config_recon_audit_requests": config_audit_requests,
                     "inherited_hints": inherited_hints,
                 }
+                handoff_note = (
+                    "Prioritize config_handoff targets and config_recon_audit_requests delegated "
+                    "by ConfigReconAgent: locate the backing application source handlers for those "
+                    "exposed routes or weak runtime settings, inspect them with read_code_context, "
+                    "and record every verified vulnerability via record_code_finding. "
+                    if config_audit_requests
+                    else ""
+                )
                 scope_note = (
                     "Stay strictly scoped to audit_targets in this batch; do not re-audit files "
                     "assigned to other batches, and only inspect helper definitions directly called "
@@ -471,6 +493,7 @@ class CodeAuditAgent:
                 )
                 user_prompt = (
                     "Audit this prioritized batch of targets in the project workspace. "
+                    + handoff_note
                     + scope_note
                     + "Read the exact lines you cite with read_code_context before any write-back, "
                     "and pass evidence_refs covering them. Record confirmed sinks with optional "
@@ -617,19 +640,54 @@ class CodeAuditAgent:
         nodes: Sequence[SecurityNode],
         scored_endpoints: Sequence[dict[str, Any]],
         normalized_targets: Sequence[str],
+        config_audit_requests: Sequence[dict[str, Any]] = (),
     ) -> list[dict[str, Any]]:
         """Build the prioritized audit entries from every supported entry kind.
 
         Endpoints are no longer the only way into an audit: explicit changed files,
-        unadjudicated static sinks, and high-risk directories that still contain
-        uninstrumented code all produce targets. An empty result means there is
-        genuinely nothing to audit and no LLM request may be issued.
+        ConfigReconAgent code-audit handoff requests, unadjudicated static sinks, and
+        high-risk directories that still contain uninstrumented code all produce targets.
+        An empty result means there is genuinely nothing to audit and no LLM request may
+        be issued.
         """
         targets: list[dict[str, Any]] = []
         endpoint_files = {str(item.get("file") or "") for item in scored_endpoints}
         covered_rel: set[str] = set()
 
         roots = code_tool_helpers.normalize_roots(self.workspace_root, self.allowed_roots)
+
+        for req in config_audit_requests:
+            raw_attrs = req.get("attributes")
+            attrs: dict[str, Any] = raw_attrs if isinstance(raw_attrs, dict) else {}
+            prio = str(attrs.get("priority") or "high").strip().lower()
+            route_or_path = str(attrs.get("route_or_path") or "").strip()
+            target_entry: dict[str, Any] = {
+                "kind": "config_handoff",
+                "target_id": str(req.get("node_id") or f"config-handoff:{len(targets)}"),
+                "target_area": str(attrs.get("target_area") or req.get("title") or ""),
+                "reason": str(req.get("summary") or ""),
+                "route_or_path": route_or_path,
+                "priority": prio,
+                "risk_score": _CONFIG_HANDOFF_RISK.get(prio, 75),
+            }
+            if attrs.get("suspected_vuln_types"):
+                target_entry["suspected_vuln_types"] = list(attrs["suspected_vuln_types"])
+            if attrs.get("config_evidence_ref"):
+                target_entry["config_evidence_ref"] = str(attrs["config_evidence_ref"])
+            if attrs.get("asset_node_id"):
+                target_entry["asset_node_id"] = str(attrs["asset_node_id"])
+            if route_or_path and not route_or_path.startswith("/"):
+                try:
+                    candidate, matched_root = code_tool_helpers.resolve_confined_path(
+                        roots, route_or_path
+                    )
+                    if candidate.is_file():
+                        rel = code_tool_helpers.display_path(candidate, matched_root)
+                        target_entry["file"] = rel
+                        covered_rel.add(rel)
+                except AgentGuardrailError:
+                    pass
+            targets.append(target_entry)
 
         for raw in normalized_targets:
             try:

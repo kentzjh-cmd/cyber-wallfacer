@@ -338,3 +338,26 @@ PYTHONPATH=src python3 scripts/run_per_layer_metrics.py \
 
 脚本会重写 [`benchmarks/real/per_layer_metrics.json`](../../benchmarks/real/per_layer_metrics.json)、打印上表，并在任一标注期望未命中时以非零退出。
 
+---
+
+# LLM 增量发现与统一实弹基线
+
+## D1. 核心成功准则
+
+除了融合蓝队全知视角之外，Cyber Wallfacer 的另一项核心设计目标是**借助 LLM/Agent 实现超越传统确定性扫描器与固定探针画像的深层次风险与漏洞发现**。如果仅以总链数或总回执数衡量进展，就会掩盖某次架构改动究竟是否真正提升了 Agent 的发现上限。
+
+## D2. 强制双层归因口径
+
+仓库中记录的每一轮实弹验证都必须明确拆分以下两层指标：
+
+| 层级 | 覆盖范围 | 度量目标 |
+| --- | --- | --- |
+| 确定性基线层（0 Token） | 静态收集器（`Semgrep`、`Trivy`、IaC/代理预热）、确定性实体对齐、预设 `probes.json` 回放 | 零 LLM 基线下限；确保框架重构不会引起确定性覆盖回归 |
+| LLM 增量发现层（`llm_incremental_discovery`） | `ConfigReconAgent` 产出的 `AGENT_ANCHORED` 跨层对齐边、`CodeAuditAgent` 挖出的代码/业务逻辑缺陷、`WallbreakerAgentEngine` 跳出预设 `probes.json` 自主执行的多角色有状态 HTTP 探测，以及附带已验证 `HttpReceipt` 落盘的 `obs:stateful:*` / `sink:stateful:*` 实证发现 | 衡量 LLM 实际贡献的增量发现深度，同时追踪“探索线索 → 持久化实证发现”转化率以及任何阻碍写回的框架缺陷 |
+
+## D3. 统一纵向追踪规范
+
+1. **按靶场维护单一连续基线序列**：每轮实弹回归结果统一追加至脱敏 JSON 基线台账（例如 [`examples/dolibarr-benchmark/results/single-agent-20261224.json`](../../examples/dolibarr-benchmark/results/single-agent-20261224.json)）及对应双语实验报告（[`docs/DOLIBARR_LAB_REPORT.md`](../DOLIBARR_LAB_REPORT.md) / [`docs/zh/DOLIBARR_LAB_REPORT.md`](DOLIBARR_LAB_REPORT.md)），同时保持历史里程碑基线（如 `regression-summary.json`）不可变。
+2. **深度优先预算纪律**：不得对内部发现 Agent（`ConfigReconAgent`、`CodeAuditAgent`、`WallbreakerAgentEngine`）施加过小预算导致其在 `record_*` 写回前被截断；每轮同时追踪探索广度与最终落盘的 `AGENT_ANCHORED` / 有状态实证发现数。
+3. **严格脱敏**：提交任何实弹基线产物前，必须剥离所有主机名、非回环 IP、本地文件路径、凭据、Cookie、用户名及 LLM API 端点。
+

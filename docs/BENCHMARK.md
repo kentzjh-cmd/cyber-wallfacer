@@ -340,3 +340,26 @@ PYTHONPATH=src python3 scripts/run_per_layer_metrics.py \
 
 The script rewrites [`benchmarks/real/per_layer_metrics.json`](../benchmarks/real/per_layer_metrics.json), prints the table above, and exits non-zero when any annotated expectation is missed.
 
+---
+
+# LLM Incremental Discovery & Unified Live-Range Baseline
+
+## D1. North-Star Criterion
+
+In addition to unifying the defender's omniscient multi-layer view, a core design goal of Cyber Wallfacer is to **unlock deeper risk and vulnerability discovery through the LLM/Agent than deterministic scanners and static probe profiles can achieve alone**. Evaluating platform progress solely by aggregate chain or receipt totals obscures whether an engineering change actually raised the Agent's discovery ceiling.
+
+## D2. Mandatory Two-Layer Attribution
+
+Every live-range verification round recorded in the repository MUST separate:
+
+| Layer | Scope | What It Measures |
+| --- | --- | --- |
+| Deterministic Baseline (0 tokens) | Static collectors (`Semgrep`, `Trivy`, IaC/proxy warmups), deterministic entity alignment, and preset `probes.json` replays | Zero-LLM baseline floor; ensures framework refactors never regress deterministic coverage |
+| LLM Incremental Discovery (`llm_incremental_discovery`) | `AGENT_ANCHORED` cross-layer alignment edges (`ConfigReconAgent`), Agent-discovered code/business-logic flaws (`CodeAuditAgent`), autonomous multi-role/stateful HTTP probes outside preset `probes.json` (`WallbreakerAgentEngine`), and persisted `obs:stateful:*` / `sink:stateful:*` findings backed by verified `HttpReceipt`s | Real incremental depth contributed by the LLM, plus exploration-to-persisted-finding conversion rate and any framework guardrail defect that truncated write-back |
+
+## D3. Unified Longitudinal Tracking Discipline
+
+1. **Single continuous series per range**: Append each live regression round into the unified sanitized JSON ledger (for example, [`examples/dolibarr-benchmark/results/single-agent-20261224.json`](../examples/dolibarr-benchmark/results/single-agent-20261224.json)) and the corresponding bilingual lab report ([`docs/DOLIBARR_LAB_REPORT.md`](DOLIBARR_LAB_REPORT.md) / [`docs/zh/DOLIBARR_LAB_REPORT.md`](zh/DOLIBARR_LAB_REPORT.md)), while keeping historical milestone baselines (such as `regression-summary.json`) immutable.
+2. **Depth-first budget discipline**: Do not cap inner discovery Agents (`ConfigReconAgent`, `CodeAuditAgent`, `WallbreakerAgentEngine`) with micro-budgets that terminate exploration before `record_*` write-back steps; track both exploration breadth and persisted `AGENT_ANCHORED` / stateful findings across every round.
+3. **Strict sanitization**: Strip all hostnames, non-loopback IPs, local filesystem paths, credentials, cookies, usernames, and LLM API endpoints before committing any live baseline artifact.
+

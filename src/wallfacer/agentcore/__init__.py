@@ -313,6 +313,7 @@ from wallfacer.agentcore.config_tools import (  # noqa: E402
     InspectConfigSectionTool,
     RecordAlignmentEdgeTool,
     RecordConfigFindingTool,
+    RequestCodeAuditTool,
     build_config_recon_tools,
 )
 from wallfacer.agentcore.exploration_tools import (  # noqa: E402
@@ -399,6 +400,7 @@ __all__ = [
     "Redactor",
     "RegexRedactor",
     "ReplayInSandboxTool",
+    "RequestCodeAuditTool",
     "RoleScopedClient",
     "ReviewAstFindingTool",
     "ScriptedLLMClient",
