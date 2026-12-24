@@ -15,6 +15,14 @@ from wallfacer.agentcore import (
     RegexRedactor,
     ToolInputError,
 )
+from wallfacer.agentcore.code_tools import (
+    _MAX_SEARCH_LINE_CHARS,
+    _clip_line,
+    _matches_any_glob,
+    _matches_glob_pattern,
+    _split_glob_list,
+    fast_candidate_files,
+)
 from wallfacer.agentcore.confinement import SharedWorkLedger
 from wallfacer.agentcore.exploration_tools import (
     ExplorationTraceProvider,
@@ -701,15 +709,30 @@ class FindConfigReferencesTool:
     name = "find_config_references"
     description = (
         "Trace references to a service, route, image, hostname, IAM role, or policy ID "
-        "across configuration and IaC files in allowed workspace roots."
+        "across configuration and IaC files in allowed workspace roots (pre-filtered with "
+        "rg/grep with config files prioritized first)."
     )
     input_schema: dict[str, Any] = {
         "type": "object",
         "properties": {
             "identifier": {"type": "string"},
             "subdir": {"type": "string"},
+            "glob": {
+                "type": "string",
+                "description": "Optional glob pattern restricting searched files.",
+            },
+            "exclude_glob": {
+                "type": "string",
+                "description": "Optional glob (or comma-separated globs) to exclude noisy paths.",
+            },
             "extensions": {"type": "array", "items": {"type": "string"}},
             "case_sensitive": {"type": "boolean", "default": False},
+            "context_lines": {
+                "type": "integer",
+                "default": 0,
+                "minimum": 0,
+                "maximum": 5,
+            },
             "max_results": {"type": "integer", "default": 50},
         },
         "required": ["identifier"],
@@ -734,17 +757,43 @@ class FindConfigReferencesTool:
             raise ToolInputError("identifier for find_config_references must be non-empty.")
 
         subdir = str(args["subdir"]) if args.get("subdir") is not None else None
+        glob_pat = str(args.get("glob") or "").strip()
+        exclude_globs = _split_glob_list(str(args.get("exclude_glob") or ""))
         extensions = _normalize_extensions(args.get("extensions"))
         case_sensitive = bool(args.get("case_sensitive", False))
+        raw_ctx = args.get("context_lines", 0)
+        try:
+            context_lines = min(5, max(0, int(0 if raw_ctx is None else raw_ctx)))
+        except (TypeError, ValueError) as exc:
+            raise ToolInputError(f"context_lines must be an integer: {exc}") from exc
         max_results = min(200, max(1, int(args.get("max_results", 50))))
         needle = identifier if case_sensitive else identifier.lower()
 
-        files = _iter_confined_files(self._roots, subdir=subdir, extensions=extensions)
+        fast_hits = fast_candidate_files(
+            self._roots,
+            pattern=identifier,
+            fixed_strings=True,
+            case_sensitive=case_sensitive,
+            subdir=subdir,
+            extensions=extensions,
+            glob_pat=glob_pat,
+            exclude_globs=exclude_globs,
+            max_file_bytes=self._max_file_bytes,
+        )
+        skipped_large_files = 0
+        if fast_hits is not None:
+            files, skipped_large_files = fast_hits
+        else:
+            files = [
+                (fp, rel)
+                for fp, rel in _iter_confined_files(self._roots, subdir=subdir, extensions=extensions)
+                if (not glob_pat or _matches_glob_pattern(rel, glob_pat))
+                and (not exclude_globs or not _matches_any_glob(rel, exclude_globs))
+            ]
         files.sort(key=lambda item: (0 if _is_config_priority_file(item[0]) else 1, item[1]))
 
         matches: list[dict[str, Any]] = []
         evidences: list[dict[str, str]] = []
-        skipped_large_files = 0
 
         for fpath, rel in files:
             try:
@@ -757,14 +806,29 @@ class FindConfigReferencesTool:
             if "\x00" in raw:
                 continue
 
+            lines = raw.splitlines()
             file_matched = False
-            for idx, line in enumerate(raw.splitlines(), start=1):
+            for idx, line in enumerate(lines, start=1):
                 haystack = line if case_sensitive else line.lower()
                 if needle not in haystack:
                     continue
                 file_matched = True
-                snippet = self._redactor.redact_text(line.strip())
-                matches.append({"path": rel, "line": idx, "snippet": snippet})
+                snippet = _clip_line(
+                    self._redactor.redact_text(line.strip()),
+                    _MAX_SEARCH_LINE_CHARS,
+                )
+                entry: dict[str, Any] = {"path": rel, "line": idx, "snippet": snippet}
+                if context_lines > 0:
+                    lo = max(1, idx - context_lines)
+                    hi = min(len(lines), idx + context_lines)
+                    entry["context"] = [
+                        _clip_line(
+                            self._redactor.redact_text(f"{ln}: {lines[ln - 1]}"),
+                            _MAX_SEARCH_LINE_CHARS,
+                        )
+                        for ln in range(lo, hi + 1)
+                    ]
+                matches.append(entry)
                 if len(evidences) < 25:
                     evidences.append(
                         {
