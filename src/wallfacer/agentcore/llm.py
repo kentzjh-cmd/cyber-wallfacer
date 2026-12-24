@@ -154,7 +154,7 @@ class OpenAICompatibleClient:
         stream: bool = True,
         include_stream_usage: bool = True,
         max_response_bytes: int = 4 * 1024 * 1024,
-        max_retries: int = 4,
+        max_retries: int = 6,
         retry_backoff_seconds: float = 1.0,
         redactor: Redactor | None = None,
     ) -> None:
@@ -191,12 +191,12 @@ class OpenAICompatibleClient:
     ) -> None:
         if self.retry_backoff_seconds <= 0.0:
             return
-        delay = min(self.retry_backoff_seconds * (2**attempt), 10.0)
+        delay = min(self.retry_backoff_seconds * (2**attempt), 30.0)
         if retry_after_header is not None:
             try:
                 parsed = float(retry_after_header.strip())
                 if parsed > 0:
-                    delay = min(parsed, 10.0)
+                    delay = min(parsed, 30.0)
             except ValueError:
                 pass
         time.sleep(delay)

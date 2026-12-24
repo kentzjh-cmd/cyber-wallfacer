@@ -10,9 +10,10 @@ and evidence-gated ``record_gate_verdict``.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from wallfacer.agentcore import (
     AgentBudget,
@@ -111,6 +112,7 @@ class WallbreakerAgentEngine:
         anchor_node_id: str | None = None,
         *,
         initial_chains: Sequence[AttackChain] | None = None,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> AgentDeductionReport:
         """Run deterministic P1->P3 deduction and bounded single-agent async verification.
 
@@ -135,7 +137,11 @@ class WallbreakerAgentEngine:
         if self.llm_client is None:
             return AgentDeductionReport(chains=tuple(chains_to_verify), agent_runs={})
 
-        uncertain = [c for c in chains_to_verify if c.status == ChainStatus.NEEDS_SANDBOX_CHECK]
+        uncertain = [
+            c
+            for c in chains_to_verify
+            if c.status == ChainStatus.NEEDS_SANDBOX_CHECK and c.gates
+        ]
         if not uncertain:
             return AgentDeductionReport(chains=tuple(chains_to_verify), agent_runs={})
 
@@ -164,6 +170,8 @@ class WallbreakerAgentEngine:
                 run_result = harness.run(
                     system_prompt=_WALLBREAKER_STAGE3_SYSTEM_PROMPT,
                     user_prompt=user_prompt,
+                    raise_on_budget=False,
+                    on_step=on_progress,
                 )
                 agent_runs["wallbreaker:stage3"] = run_result
             except Exception as exc:  # noqa: BLE001
@@ -191,7 +199,11 @@ class WallbreakerAgentEngine:
                 TerminationReason.TRUNCATED_BUDGET,
                 TerminationReason.TRUNCATED_WALL_CLOCK,
             }:
-                budget_reason = run_res.final_answer or termination.value
+                budget_reason = (
+                    run_res.termination_detail or run_res.final_answer or termination.value
+                )
+            elif termination == TerminationReason.ERROR and run_res.termination_detail:
+                errors.append(run_res.termination_detail)
 
         return AgentDeductionReport(
             chains=tuple(final_chains),

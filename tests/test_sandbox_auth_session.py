@@ -473,6 +473,81 @@ class AuthSessionFlowTests(unittest.TestCase):
         self.assertNotIn("aws_security_group_rule", perim.patch_preview)
         self.assertIn("deny all;", perim.patch_preview)
 
+    def test_flat_auth_matrix_profile_normalization_and_html_csrf(self) -> None:
+        from urllib.parse import parse_qs
+
+        captured: dict[str, object] = {}
+
+        class _FakeResp:
+            def __init__(self, body: bytes, cookies: list[str] | None = None) -> None:
+                self._body = body
+                self.status = 200
+                self.headers = _FakeHeaders(cookies or [])
+
+            def read(self, _n: int = -1) -> bytes:
+                return self._body
+
+            def __enter__(self) -> _FakeResp:
+                return self
+
+            def __exit__(self, *_args: object) -> bool:
+                return False
+
+        class _FakeHeaders:
+            def __init__(self, cookies: list[str]) -> None:
+                self._cookies = cookies
+
+            def get_all(self, name: str) -> list[str]:
+                return list(self._cookies) if name.lower() == "set-cookie" else []
+
+            def items(self) -> list[tuple[str, str]]:
+                return [("Set-Cookie", c) for c in self._cookies]
+
+        class _FakeOpener:
+            def open(self, req: Any, timeout: float = 0) -> _FakeResp:
+                del timeout
+                method = req.get_method()
+                if method == "GET":
+                    return _FakeResp(
+                        b'<form><input type="hidden" name="token" value="csrf-html-12345" /></form>',
+                        cookies=["DOLSESSID=pre123; Path=/"],
+                    )
+                captured["body"] = parse_qs((req.data or b"").decode("utf-8"))
+                return _FakeResp(b"ok", cookies=["DOLSESSID=auth999; Path=/"])
+
+        provider = build_auth_session_provider(
+            options={
+                "auth_profiles": {
+                    "admin": {
+                        "login_url": "/index.php?mainmenu=home",
+                        "method": "POST",
+                        "content_type": "form",
+                        "body": {
+                            "username": "${APP_USER}",
+                            "password": "${APP_PASS}",
+                        },
+                    },
+                    "api_user": {
+                        "login_url": "/api/login",
+                        "content_type": "json",
+                        "body": {"user": "${APP_USER}", "pass": "${APP_PASS}"},
+                        "extract_json_token_path": "token",
+                    },
+                }
+            },
+            secrets={"APP_USER": "alice", "APP_PASS": "s3cret!"},
+            base_url="http://127.0.0.1:18080",
+        )
+        assert provider is not None
+        self.assertEqual(provider._profiles["api_user"].login.json_body, {"user": "alice", "pass": "s3cret!"})  # type: ignore[union-attr]
+        from unittest.mock import patch
+
+        with patch.object(provider, "_build_opener", return_value=_FakeOpener()):
+            hdrs = provider.get_headers("admin")
+        self.assertIn("DOLSESSID=auth999", hdrs.get("Cookie", ""))
+        self.assertEqual(captured["body"], {"username": ["alice"], "password": ["s3cret!"], "token": ["csrf-html-12345"]})
+        self.assertIn("csrf-html-12345", provider.secret_values())
+
 
 if __name__ == "__main__":
     unittest.main()

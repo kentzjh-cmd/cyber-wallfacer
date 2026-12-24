@@ -42,8 +42,8 @@ class LLMClientError(AgentGuardrailError):
 class AgentBudget:
     """Execution bounds preventing runaway token, tool-call, or wall-clock loops."""
 
-    max_steps: int = 12
-    max_tool_calls: int = 24
+    max_steps: int = 200
+    max_tool_calls: int = 400
     max_tokens: int | None = None
     max_wall_clock_seconds: float | None = None
     max_context_tokens: int = 400_000

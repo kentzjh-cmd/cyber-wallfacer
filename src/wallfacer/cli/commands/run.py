@@ -237,16 +237,23 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 file=sys.stderr,
             )
 
-        def _on_audit_progress(payload: dict[str, Any]) -> None:
-            if tracker is None:
-                return
-            step = payload.get("step", 0)
-            max_steps = payload.get("max_steps", 0)
-            calls = payload.get("tool_calls_used", 0)
-            tokens = payload.get("tokens_used", 0)
-            tools = ",".join(str(t) for t in (payload.get("tools") or [])[:4]) or "none"
-            summary = f"Step {step}/{max_steps} | calls={calls} | tokens={tokens} | tools={tools}"
-            tracker.record_event("audit", summary, progress=payload)
+        def _make_step_progress(stage_key: str) -> Any:
+            def _on_step(payload: dict[str, Any]) -> None:
+                if tracker is None:
+                    return
+                step = payload.get("step", 0)
+                max_steps = payload.get("max_steps", 0)
+                calls = payload.get("tool_calls_used", 0)
+                tokens = payload.get("tokens_used", 0)
+                tools = ",".join(str(t) for t in (payload.get("tools") or [])[:4]) or "none"
+                summary = f"Step {step}/{max_steps} | calls={calls} | tokens={tokens} | tools={tools}"
+                tracker.record_event(stage_key, summary, progress=payload)
+
+            return _on_step
+
+        _on_audit_progress = _make_step_progress("audit")
+        _on_recon_progress = _make_step_progress("recon")
+        _on_deduce_progress = _make_step_progress("deduce")
 
         if args.command == "audit":
             if tracker is not None:
@@ -308,6 +315,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 run_deterministic=False,
                 fast_align=bool(llm_client is not None and getattr(args, "fast_align", False)),
                 exploration=exploration,
+                on_progress=_on_recon_progress if tracker is not None else None,
             )
             aligned_edges = merge_unique_edges(aligned_edges, recon_edges)
             agent_runs.update(recon_report.agent_runs)
@@ -351,6 +359,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 run_deterministic=False,
                 fast_align=bool(use_fast_align),
                 exploration=exploration,
+                on_progress=_on_recon_progress if tracker is not None else None,
             )
             aligned_edges = merge_unique_edges(aligned_edges, recon_edges)
             agent_runs.update(recon_report.agent_runs)
@@ -392,6 +401,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         # standard `--use-llm` runs stay on the persistent SecurityGraph main path.
         use_unified_stage3 = use_collaborate
         collab_report: CollaborationReport | None = None
+        agent_completion_reason: str | None = None
         collab_budget = CollaborationBudget(
             max_rounds_per_gate=max(1, int(getattr(args, "max_rounds", 3))),
             max_concurrent_verifications=max(1, int(getattr(args, "max_concurrency", 4))),
@@ -453,10 +463,20 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     store,
                     project_id=ws.project_id,
                     initial_chains=seed_chains,
+                    on_progress=_on_deduce_progress if tracker is not None else None,
                 )
                 chains = list(agent_report.chains)
                 agent_runs.update(agent_report.agent_runs)
+                if agent_report.budget_exhausted_reason:
+                    agent_completion_reason = agent_report.budget_exhausted_reason
+                elif agent_report.errors:
+                    agent_completion_reason = "; ".join(agent_report.errors)
                 if tracker is not None:
+                    if agent_report.budget_exhausted_reason:
+                        tracker.record_event(
+                            "deduce",
+                            f"Wallbreaker agent truncated: {agent_report.budget_exhausted_reason}",
+                        )
                     for err in agent_report.errors:
                         tracker.record_event("deduce", f"Wallbreaker agent error: {err}")
             else:
@@ -606,7 +626,11 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             agent_runs,
             telemetry=telemetry_payload,
             sandbox_backend=active_sandbox_backend or None,
-            completion_reason=(collab_report.completion_reason if collab_report is not None else None),
+            completion_reason=(
+                collab_report.completion_reason
+                if collab_report is not None
+                else agent_completion_reason
+            ),
             aligned_edges_count=len(aligned_edges),
             choke_points=choke_points,
             composed_chains=composed_chains,

@@ -26,7 +26,11 @@ class AgentPlaybookAndContextHygieneTests(unittest.TestCase):
     """Verify playbook selection/ablation controls and CodeAuditAgent budget/context fixes."""
 
     def test_default_agent_budget_has_no_cumulative_token_cap(self) -> None:
-        self.assertIsNone(AgentBudget().max_tokens)
+        budget = AgentBudget()
+        self.assertIsNone(budget.max_tokens)
+        self.assertIsNone(budget.max_wall_clock_seconds)
+        self.assertGreaterEqual(budget.max_steps, 200)
+        self.assertGreaterEqual(budget.max_tool_calls, 400)
 
     def test_strategist_waf_differential_playbook_loads_and_selects(self) -> None:
         load_agent_playbooks.cache_clear()
