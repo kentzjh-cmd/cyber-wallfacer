@@ -238,6 +238,21 @@ class SignalFirstDefaultTests(unittest.TestCase):
         )
         self.assertTrue(chains)
 
+    def test_deduce_all_signals_prunes_superseded_leaf_chains_from_store(self) -> None:
+        store = SecurityGraph()
+        store.upsert_node(_node("entry", NodeType.NETWORK_ENTRY, ControlLayer.CLOUD, public_exposed=True))
+        store.upsert_node(_node("sink-1", NodeType.CODE_SINK, ControlLayer.CODE))
+        store.upsert_node(_node("vuln-1", NodeType.VULNERABILITY, ControlLayer.CODE))
+        store.upsert_edge(_edge("entry", "sink-1", RelationType.EXPOSES))
+        store.upsert_edge(_edge("sink-1", "vuln-1", RelationType.EXPOSES))
+
+        chains = WallbreakerDeductionEngine().deduce_all_signals(store, project_id="p")
+        stored = store.list_chains(project_id="p")
+        self.assertEqual(
+            sorted(c.chain_id for c in chains),
+            sorted(c.chain_id for c in stored),
+        )
+
     def test_pure_admin_iam_is_context_not_exposure_defect(self) -> None:
         from wallfacer.models import AnchorRole
 

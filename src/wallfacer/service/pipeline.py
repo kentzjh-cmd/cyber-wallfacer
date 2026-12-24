@@ -894,10 +894,17 @@ class WorkspacePipelineService:
                     max_time_drift_seconds=freshness_threshold,
                 )
                 seen_paths = {tuple(c.path_node_ids) for c in chains}
-                chains = [
-                    *chains,
-                    *(c for c in cj_chains if tuple(c.path_node_ids) not in seen_paths),
-                ]
+                known_ids = {c.chain_id for c in chains}
+                kept_cj: list[AttackChain] = []
+                for c in cj_chains:
+                    path_key = tuple(c.path_node_ids)
+                    if path_key not in seen_paths:
+                        kept_cj.append(c)
+                        seen_paths.add(path_key)
+                        known_ids.add(c.chain_id)
+                    elif c.chain_id not in known_ids:
+                        store.delete_chain(c.chain_id, project_id=ws.project_id)
+                chains = [*chains, *kept_cj]
 
             if include_cves:
                 known_ids = {c.chain_id for c in chains}
