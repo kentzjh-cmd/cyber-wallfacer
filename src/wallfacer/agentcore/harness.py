@@ -774,6 +774,11 @@ class AgentHarness:
                 if prefetched is not None:
                     sanitized_args, p_out, exec_exc = prefetched[idx]
                     if exec_exc is not None and not isinstance(exec_exc, _RECOVERABLE_TOOL_ERRORS):
+                        if isinstance(exec_exc, AgentGuardrailError) and not effective_raise:
+                            return _truncated_result(
+                                TerminationReason.ERROR,
+                                f"Guardrail blocked tool {tool_name!r}: {exec_exc}",
+                            )
                         raise exec_exc
                     if p_out is not None:
                         raw_output = p_out
@@ -784,6 +789,13 @@ class AgentHarness:
                         raw_output = tool.execute(sanitized_args)
                     except _RECOVERABLE_TOOL_ERRORS as exc:
                         exec_exc = exc
+                    except AgentGuardrailError as exc:
+                        if effective_raise:
+                            raise
+                        return _truncated_result(
+                            TerminationReason.ERROR,
+                            f"Guardrail blocked tool {tool_name!r}: {exc}",
+                        )
 
                 if exec_exc is not None:
                     consecutive_tool_errors += 1

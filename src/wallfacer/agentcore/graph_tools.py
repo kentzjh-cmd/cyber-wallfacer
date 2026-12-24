@@ -505,9 +505,10 @@ class RecordGateVerdictTool:
             and gate.verdict in (GateVerdict.BLOCKED, GateVerdict.BYPASSED)
             and gate.verification_level != VerificationLevel.SANDBOX_CONFIRMED
         ):
-            raise AgentGuardrailError(
+            raise ToolInputError(
                 f"WAF ControlGate '{gate.gate_id}' verdict '{gate.verdict.value}' via "
-                "record_gate_verdict requires verification_level='sandbox_confirmed'."
+                "record_gate_verdict requires verification_level='sandbox_confirmed' "
+                "after running replay_in_sandbox or poll_sandbox_probes."
             )
 
         if (
@@ -516,10 +517,11 @@ class RecordGateVerdictTool:
         ):
             recorded = self._verified_sandbox_gates.get((chain.chain_id, gate.gate_id), set())
             if gate.verdict not in recorded:
-                raise AgentGuardrailError(
+                raise ToolInputError(
                     f"Cannot mark gate '{gate.gate_id}' on chain '{chain_id}' as "
                     f"sandbox_confirmed ({gate.verdict.value}) without a matching "
-                    "replay_in_sandbox result in this session."
+                    "replay_in_sandbox or poll_sandbox_probes result for this "
+                    "(chain_id, gate_id, verdict) in this session."
                 )
 
         enforce_verdict_evidence(gate, receipt_resolver=self._receipt_resolver)
@@ -531,7 +533,7 @@ class RecordGateVerdictTool:
                     existing.verification_level == VerificationLevel.SANDBOX_CONFIRMED
                     and gate.verification_level != VerificationLevel.SANDBOX_CONFIRMED
                 ):
-                    raise AgentGuardrailError(
+                    raise ToolInputError(
                         f"Cannot downgrade SANDBOX_CONFIRMED gate '{gate.gate_id}' to "
                         f"'{gate.verification_level.value}'."
                     )
@@ -540,7 +542,7 @@ class RecordGateVerdictTool:
                     and existing.verdict == GateVerdict.BYPASSED
                     and gate.verdict != GateVerdict.BYPASSED
                 ):
-                    raise AgentGuardrailError(
+                    raise ToolInputError(
                         f"Cannot overwrite SANDBOX_CONFIRMED BYPASSED gate '{gate.gate_id}' "
                         f"with '{gate.verdict.value}'."
                     )
