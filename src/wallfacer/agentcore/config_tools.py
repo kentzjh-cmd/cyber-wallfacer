@@ -73,6 +73,7 @@ _ALLOWED_ALIGNMENT_RELATIONS: frozenset[str] = frozenset(
     for rel in RelationType
     if rel not in (RelationType.CALLS, RelationType.HAS_VULNERABILITY)
 )
+_SORTED_ALIGNMENT_RELATIONS: tuple[str, ...] = tuple(sorted(_ALLOWED_ALIGNMENT_RELATIONS))
 
 _NODE_TYPE_ALLOWED_LAYERS: dict[NodeType, frozenset[ControlLayer]] = {
     NodeType.INGRESS_ROUTE: frozenset({ControlLayer.CLOUD, ControlLayer.WAF}),
@@ -91,6 +92,12 @@ _NODE_TYPE_ALLOWED_LAYERS: dict[NodeType, frozenset[ControlLayer]] = {
 }
 
 _ALLOWED_CONFIG_NODE_TYPES: frozenset[NodeType] = frozenset(_NODE_TYPE_ALLOWED_LAYERS)
+_SORTED_CONFIG_NODE_TYPES: tuple[str, ...] = tuple(
+    sorted(nt.value for nt in _ALLOWED_CONFIG_NODE_TYPES)
+)
+_SORTED_CONFIG_LAYERS: tuple[str, ...] = tuple(
+    sorted(lv.value for lv in ControlLayer if lv != ControlLayer.CODE)
+)
 
 _PROTECTED_CONTROL_ATTRIBUTES: frozenset[str] = frozenset(
     {
@@ -801,7 +808,11 @@ class RecordAlignmentEdgeTool:
         "properties": {
             "source_id": {"type": "string"},
             "target_id": {"type": "string"},
-            "relation": {"type": "string"},
+            "relation": {
+                "type": "string",
+                "enum": list(_SORTED_ALIGNMENT_RELATIONS),
+                "description": "Allowed cross-layer alignment RelationType.",
+            },
             "file_path": {"type": "string"},
             "start_line": {"type": "integer"},
             "end_line": {"type": "integer"},
@@ -853,11 +864,14 @@ class RecordAlignmentEdgeTool:
         try:
             relation = RelationType(raw_rel)
         except ValueError as exc:
-            raise ToolInputError(f"Invalid RelationType {raw_rel!r}.") from exc
+            raise ToolInputError(
+                f"Invalid RelationType {raw_rel!r}; allowed alignment relations: "
+                f"{list(_SORTED_ALIGNMENT_RELATIONS)}."
+            ) from exc
         if relation.value not in _ALLOWED_ALIGNMENT_RELATIONS:
             raise ToolInputError(
                 f"Relation '{relation.value}' is reserved for code-audit/vulnerability linking; "
-                f"allowed alignment relations: {sorted(_ALLOWED_ALIGNMENT_RELATIONS)}."
+                f"allowed alignment relations: {list(_SORTED_ALIGNMENT_RELATIONS)}."
             )
 
         raw_path = str(args["file_path"])
@@ -948,8 +962,16 @@ class RecordConfigFindingTool:
     input_schema: dict[str, Any] = {
         "type": "object",
         "properties": {
-            "node_type": {"type": "string"},
-            "layer": {"type": "string"},
+            "node_type": {
+                "type": "string",
+                "enum": list(_SORTED_CONFIG_NODE_TYPES),
+                "description": "Allowed infrastructure/config NodeType.",
+            },
+            "layer": {
+                "type": "string",
+                "enum": list(_SORTED_CONFIG_LAYERS),
+                "description": "Allowed ControlLayer (never 'code').",
+            },
             "name": {"type": "string"},
             "file_path": {"type": "string"},
             "start_line": {"type": "integer"},
@@ -958,7 +980,11 @@ class RecordConfigFindingTool:
             "node_id": {"type": "string"},
             "attributes": {"type": "object"},
             "link_to_node_id": {"type": "string"},
-            "link_relation": {"type": "string"},
+            "link_relation": {
+                "type": "string",
+                "enum": list(_SORTED_ALIGNMENT_RELATIONS),
+                "description": "Allowed alignment RelationType when link_to_node_id is provided.",
+            },
             "link_direction": {"type": "string", "enum": ["outgoing", "incoming"], "default": "outgoing"},
             "confidence": {"type": "number", "default": 0.85},
         },
@@ -991,18 +1017,22 @@ class RecordConfigFindingTool:
         try:
             node_type = NodeType(raw_node_type)
         except ValueError as exc:
-            raise ToolInputError(f"Invalid NodeType {raw_node_type!r}.") from exc
+            raise ToolInputError(
+                f"Invalid NodeType {raw_node_type!r}; allowed: {list(_SORTED_CONFIG_NODE_TYPES)}."
+            ) from exc
         if node_type not in _ALLOWED_CONFIG_NODE_TYPES:
             raise ToolInputError(
                 f"NodeType '{node_type.value}' is outside ConfigRecon scope; allowed: "
-                f"{sorted(nt.value for nt in _ALLOWED_CONFIG_NODE_TYPES)}."
+                f"{list(_SORTED_CONFIG_NODE_TYPES)}."
             )
 
         raw_layer = str(args["layer"]).strip()
         try:
             layer = ControlLayer(raw_layer)
         except ValueError as exc:
-            raise ToolInputError(f"Invalid ControlLayer {raw_layer!r}.") from exc
+            raise ToolInputError(
+                f"Invalid ControlLayer {raw_layer!r}; allowed: {list(_SORTED_CONFIG_LAYERS)}."
+            ) from exc
         if layer == ControlLayer.CODE:
             raise ToolInputError(
                 "ConfigReconTool cannot write ControlLayer.CODE nodes; use record_code_finding instead."
@@ -1066,10 +1096,14 @@ class RecordConfigFindingTool:
             try:
                 link_relation = RelationType(raw_link_rel)
             except ValueError as exc:
-                raise ToolInputError(f"Invalid link_relation {raw_link_rel!r}.") from exc
+                raise ToolInputError(
+                    f"Invalid link_relation {raw_link_rel!r}; allowed alignment relations: "
+                    f"{list(_SORTED_ALIGNMENT_RELATIONS)}."
+                ) from exc
             if link_relation.value not in _ALLOWED_ALIGNMENT_RELATIONS:
                 raise ToolInputError(
-                    f"link_relation '{link_relation.value}' is not permitted for config alignment."
+                    f"link_relation '{link_relation.value}' is not permitted for config alignment; "
+                    f"allowed alignment relations: {list(_SORTED_ALIGNMENT_RELATIONS)}."
                 )
             if link_direction not in ("outgoing", "incoming"):
                 raise ToolInputError(

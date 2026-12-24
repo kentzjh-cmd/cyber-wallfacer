@@ -1081,6 +1081,93 @@ class ConfigReconAndAgentTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(call_order, ["config_recon", "code_audit"])
 
+    def test_record_tools_expose_enums_and_list_allowed_values_on_invalid_input(self) -> None:
+        from wallfacer.agentcore import RegexRedactor, ToolInputError
+        from wallfacer.agentcore.config_tools import (
+            RecordAlignmentEdgeTool,
+            RecordConfigFindingTool,
+        )
+
+        store = SecurityGraph()
+        store.upsert_node(
+            SecurityNode(
+                node_id="proxy:caddy:/admin",
+                node_type=NodeType.INGRESS_ROUTE,
+                layer=ControlLayer.WAF,
+                name="/admin",
+                project_id="proj",
+            )
+        )
+        store.upsert_node(
+            SecurityNode(
+                node_id="host:app-1",
+                node_type=NodeType.HOST,
+                layer=ControlLayer.HOST,
+                name="app-1",
+                project_id="proj",
+            )
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "Caddyfile"
+            cfg.write_text("handle /admin { reverse_proxy 127.0.0.1:8080 }\n", encoding="utf-8")
+
+            edge_tool = RecordAlignmentEdgeTool(store, "proj", root, RegexRedactor())
+            rel_enum = edge_tool.input_schema["properties"]["relation"]["enum"]
+            self.assertIn(RelationType.EXPOSES.value, rel_enum)
+            self.assertIn(RelationType.DEPLOYED_ON.value, rel_enum)
+            self.assertNotIn(RelationType.CALLS.value, rel_enum)
+            self.assertNotIn(RelationType.HAS_VULNERABILITY.value, rel_enum)
+
+            with self.assertRaises(ToolInputError) as ctx:
+                edge_tool.execute(
+                    {
+                        "source_id": "proxy:caddy:/admin",
+                        "target_id": "host:app-1",
+                        "relation": "APPLIES_TO",
+                        "file_path": "Caddyfile",
+                        "start_line": 1,
+                        "summary": "invalid relation test",
+                    }
+                )
+            self.assertIn("allowed alignment relations", str(ctx.exception))
+            self.assertIn(RelationType.DEPLOYED_ON.value, str(ctx.exception))
+
+            finding_tool = RecordConfigFindingTool(store, "proj", root, RegexRedactor())
+            props = finding_tool.input_schema["properties"]
+            self.assertIn(NodeType.INGRESS_ROUTE.value, props["node_type"]["enum"])
+            self.assertNotIn(ControlLayer.CODE.value, props["layer"]["enum"])
+            self.assertEqual(props["link_relation"]["enum"], rel_enum)
+
+            with self.assertRaises(ToolInputError) as ctx_nt:
+                finding_tool.execute(
+                    {
+                        "node_type": "NOT_A_NODE",
+                        "layer": "waf",
+                        "name": "bad",
+                        "file_path": "Caddyfile",
+                        "start_line": 1,
+                        "summary": "bad node type",
+                    }
+                )
+            self.assertIn("allowed:", str(ctx_nt.exception))
+
+            with self.assertRaises(ToolInputError) as ctx_lr:
+                finding_tool.execute(
+                    {
+                        "node_type": NodeType.INGRESS_ROUTE.value,
+                        "layer": ControlLayer.WAF.value,
+                        "name": "route",
+                        "file_path": "Caddyfile",
+                        "start_line": 1,
+                        "summary": "bad link relation",
+                        "link_to_node_id": "host:app-1",
+                        "link_relation": "ROUTES_TO",
+                    }
+                )
+            self.assertIn("allowed alignment relations", str(ctx_lr.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

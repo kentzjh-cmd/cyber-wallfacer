@@ -444,6 +444,162 @@ class HarnessCompactionTests(unittest.TestCase):
         self.assertEqual(calls["count"], 7)
         self.assertEqual(sleeps, [1.0, 2.0, 4.0, 8.0, 16.0, 30.0])
 
+    def test_429_hard_quota_exhausted_fails_fast_and_triggers_pool_failover(self) -> None:
+        from unittest.mock import patch
+
+        from wallfacer.agentcore.llm import ModelPool, ModelProvider
+
+        quota_bodies = [
+            b'{"type":"error","error":{"type":"rate_limit_error","message":"\xe5\xb7\xb2\xe8\xbe\xbe\xe5\x88\xb0 Token Plan \xe7\x94\xa8\xe9\x87\x8f\xe4\xb8\x8a\xe9\x99\x90 (2056)"}}',
+            b'{"error":{"type":"insufficient_quota","message":"You exceeded your current quota"}}',
+        ]
+        for body in quota_bodies:
+            client = OpenAICompatibleClient(
+                base_url="http://127.0.0.1:9999/v1",
+                model="test-model",
+                api_key="test-key",
+                stream=False,
+                max_retries=6,
+                retry_backoff_seconds=1.0,
+            )
+            sleeps: list[float] = []
+            calls = {"count": 0}
+
+            def _raise_quota(
+                _req: object,
+                timeout: float = 0,
+                _body: bytes = body,
+                _calls: dict[str, int] = calls,
+            ) -> object:
+                del timeout
+                _calls["count"] += 1
+                raise urllib.error.HTTPError(
+                    url="http://127.0.0.1:9999/v1/chat/completions",
+                    code=429,
+                    msg="Too Many Requests",
+                    hdrs=None,  # type: ignore[arg-type]
+                    fp=io.BytesIO(_body),
+                )
+
+            with (
+                patch("wallfacer.agentcore.llm.urllib.request.urlopen", side_effect=_raise_quota),
+                patch("wallfacer.agentcore.llm.time.sleep", side_effect=sleeps.append),
+            ):
+                with self.assertRaises(LLMProviderError) as ctx:
+                    client.complete([{"role": "user", "content": "ping"}])
+            self.assertEqual(calls["count"], 1)
+            self.assertEqual(sleeps, [])
+            self.assertEqual(ctx.exception.status_code, 429)
+            self.assertEqual(ctx.exception.failure_kind, "provider_fault")
+            self.assertTrue(ctx.exception.retryable)
+
+        # ModelPool immediately fails over and applies 10x fault cooldown.
+        primary = OpenAICompatibleClient(
+            base_url="http://127.0.0.1:9999/v1",
+            model="primary-model",
+            stream=False,
+            max_retries=6,
+            retry_backoff_seconds=1.0,
+        )
+        fallback = ScriptedLLMClient(
+            [
+                {
+                    "content": "served-by-fallback",
+                    "tool_calls": [],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10},
+                }
+            ]
+        )
+        now = [100.0]
+        pool = ModelPool(
+            [
+                ModelProvider("primary", primary, priority=1, cooldown_seconds=60.0),
+                ModelProvider("fallback", fallback, priority=2, cooldown_seconds=60.0),
+            ],
+            clock=lambda: now[0],
+        )
+
+        def _raise_minimax_429(_req: object, timeout: float = 0) -> object:
+            del timeout
+            raise urllib.error.HTTPError(
+                url="http://127.0.0.1:9999/v1/chat/completions",
+                code=429,
+                msg="Too Many Requests",
+                hdrs=None,  # type: ignore[arg-type]
+                fp=io.BytesIO(quota_bodies[0]),
+            )
+
+        with patch("wallfacer.agentcore.llm.urllib.request.urlopen", side_effect=_raise_minimax_429):
+            res = pool.complete([{"role": "user", "content": "hi"}])
+        self.assertEqual(res["content"], "served-by-fallback")
+        cooldowns = pool.cooldown_state()
+        self.assertIn("primary", cooldowns)
+        self.assertGreaterEqual(cooldowns["primary"], 599.0)
+
+    def test_429_transient_rpm_still_retries_and_200_quota_error_fails_fast(self) -> None:
+        from unittest.mock import patch
+
+        client = OpenAICompatibleClient(
+            base_url="http://127.0.0.1:9999/v1",
+            model="test-model",
+            stream=False,
+            max_retries=2,
+            retry_backoff_seconds=1.0,
+        )
+        sleeps: list[float] = []
+        calls = {"count": 0}
+        ok_body = json.dumps(
+            {
+                "choices": [{"message": {"content": "recovered", "tool_calls": []}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            }
+        ).encode("utf-8")
+
+        def _transient_then_ok(_req: object, timeout: float = 0) -> _FakeHttpResponse:
+            del timeout
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise urllib.error.HTTPError(
+                    url="http://127.0.0.1:9999/v1/chat/completions",
+                    code=429,
+                    msg="Too Many Requests",
+                    hdrs=None,  # type: ignore[arg-type]
+                    fp=io.BytesIO(b'{"error":{"message":"Rate limit reached for requests per min"}}'),
+                )
+            return _FakeHttpResponse(ok_body, content_type="application/json")
+
+        with (
+            patch("wallfacer.agentcore.llm.urllib.request.urlopen", side_effect=_transient_then_ok),
+            patch("wallfacer.agentcore.llm.time.sleep", side_effect=sleeps.append),
+        ):
+            res = client.complete([{"role": "user", "content": "ping"}])
+        self.assertEqual(res["content"], "recovered")
+        self.assertEqual(calls["count"], 2)
+        self.assertEqual(sleeps, [1.0])
+
+        # HTTP 200 error payload carrying quota exhaustion must fail fast without retrying.
+        calls_200 = {"count": 0}
+        sleeps_200: list[float] = []
+        quota_200 = json.dumps(
+            {"error": {"message": "insufficient_balance: please recharge"}}
+        ).encode("utf-8")
+
+        def _return_200_quota(_req: object, timeout: float = 0) -> _FakeHttpResponse:
+            del timeout
+            calls_200["count"] += 1
+            return _FakeHttpResponse(quota_200, content_type="application/json")
+
+        with (
+            patch("wallfacer.agentcore.llm.urllib.request.urlopen", side_effect=_return_200_quota),
+            patch("wallfacer.agentcore.llm.time.sleep", side_effect=sleeps_200.append),
+        ):
+            with self.assertRaises(LLMProviderError) as ctx:
+                client.complete([{"role": "user", "content": "ping"}])
+        self.assertEqual(calls_200["count"], 1)
+        self.assertEqual(sleeps_200, [])
+        self.assertEqual(ctx.exception.failure_kind, "provider_fault")
+        self.assertTrue(ctx.exception.retryable)
+
 
 if __name__ == "__main__":
     unittest.main()
