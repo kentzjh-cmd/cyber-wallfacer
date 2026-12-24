@@ -98,17 +98,26 @@ class ContextWindowAndSmartCompactionTests(unittest.TestCase):
     """Verify model-aware context window inference and structured head/tail compaction."""
 
     def test_default_budget_and_model_window_resolution(self) -> None:
-        self.assertEqual(DEFAULT_MAX_CONTEXT_TOKENS, 128_000)
-        self.assertEqual(AgentBudget().max_context_tokens, 128_000)
-        self.assertEqual(infer_model_context_window("claude-sonnet-4"), 200_000)
-        self.assertEqual(infer_model_context_window("deepseek-chat"), 128_000)
-        self.assertEqual(infer_model_context_window("unknown-custom-model"), 128_000)
+        self.assertEqual(DEFAULT_MAX_CONTEXT_TOKENS, 400_000)
+        self.assertEqual(AgentBudget().max_context_tokens, 400_000)
+        self.assertEqual(AgentBudget().compact_trigger_ratio, 0.8)
+        self.assertEqual(infer_model_context_window("claude-sonnet-4"), 400_000)
+        self.assertEqual(infer_model_context_window("MiniMax-M3.1-Flash"), 400_000)
+        self.assertEqual(infer_model_context_window("gemini-2.5-pro"), 1_000_000)
+        self.assertEqual(infer_model_context_window("gpt-4-0613"), 32_000)
+        self.assertEqual(infer_model_context_window("unknown-custom-model"), 400_000)
 
         with mock.patch.dict(os.environ, {"WALLFACER_LLM_CONTEXT_WINDOW": ""}, clear=False):
             c_small = OpenAICompatibleClient("https://example.invalid/v1", "gpt-4-0613")
-            c_big = OpenAICompatibleClient("https://example.invalid/v1", "claude-sonnet-4")
+            c_big = OpenAICompatibleClient("https://example.invalid/v1", "gemini-2.5-pro")
+            c_explicit = OpenAICompatibleClient(
+                "https://example.invalid/v1",
+                "custom-model",
+                context_window=256_000,
+            )
             self.assertEqual(resolve_client_context_window(c_small), (32_000, False))
-            self.assertEqual(resolve_client_context_window(c_big), (200_000, False))
+            self.assertEqual(resolve_client_context_window(c_big), (1_000_000, False))
+            self.assertEqual(resolve_client_context_window(c_explicit), (256_000, True))
             pool = ModelPool(
                 [
                     ModelProvider("p1", c_big, priority=1),
@@ -117,9 +126,9 @@ class ContextWindowAndSmartCompactionTests(unittest.TestCase):
             )
             self.assertEqual(resolve_client_context_window(pool), (32_000, False))
 
-        with mock.patch.dict(os.environ, {"WALLFACER_LLM_CONTEXT_WINDOW": "160000"}, clear=False):
-            c_env = OpenAICompatibleClient("https://example.invalid/v1", "deepseek-chat")
-            self.assertEqual(resolve_client_context_window(c_env), (160_000, True))
+        with mock.patch.dict(os.environ, {"WALLFACER_LLM_CONTEXT_WINDOW": "512000"}, clear=False):
+            c_env = OpenAICompatibleClient("https://example.invalid/v1", "MiniMax-M3.1-Flash")
+            self.assertEqual(resolve_client_context_window(c_env), (512_000, True))
 
     def test_structured_head_tail_compaction_and_idempotence(self) -> None:
         read_payload = json.dumps(
@@ -498,6 +507,197 @@ class DisjointBatchPartitionAndHandoffTests(unittest.TestCase):
                 self.assertIn("workspace_map", p)
                 self.assertIn("peer_domains", p)
                 self.assertEqual(len(p["peer_domains"]), 1)  # type: ignore[arg-type]
+
+    def test_l1_preserves_write_tools_folds_assistant_prose_and_l2_l3_recover_overflow(self) -> None:
+        from wallfacer.agentcore.harness import _compact_to_checkpoint
+        from wallfacer.agentcore.llm import LLMProviderError
+
+        write_payload = json.dumps(
+            {
+                "source_id": "proxy:caddy:/admin",
+                "target_id": "host:app-1",
+                "relation": "DEPLOYED_ON",
+                "note": "W" * 400,
+            }
+        )
+        read_payload = json.dumps(
+            {"path": "htdocs/a.php", "start_line": 1, "end_line": 50, "snippet": "R" * 600}
+        )
+        verbose_asst = "LONG_REASONING_HEAD " + ("T" * 500) + " LONG_REASONING_TAIL"
+        msgs = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "start"},
+            {"role": "assistant", "content": verbose_asst, "tool_calls": []},
+            {"role": "tool", "name": "read_code_context", "content": read_payload},
+            {"role": "tool", "name": "record_alignment_edge", "content": write_payload},
+            {"role": "assistant", "content": "recent1", "tool_calls": []},
+            {"role": "tool", "name": "read_code_context", "content": "latest"},
+        ]
+        compacted = _compact_tool_messages(
+            msgs,
+            keep_recent=1,
+            max_context_tokens=500,
+            compact_trigger_ratio=0.5,
+            keep_recent_assistants=1,
+        )
+        # Older assistant prose folded; read_code_context folded; write tool preserved verbatim!
+        self.assertIn("[compacted earlier reasoning", compacted[2]["content"])
+        self.assertIn("[compacted earlier tool result: read_code_context", compacted[3]["content"])
+        self.assertEqual(compacted[4]["content"], write_payload)
+
+        # L2 checkpoint replaces older turns while rehydrating inspected files and persisted writes.
+        long_msgs: list[dict[str, object]] = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "goal"},
+        ]
+        for i in range(6):
+            long_msgs.append({"role": "assistant", "content": f"step {i} analysis", "tool_calls": []})
+            long_msgs.append(
+                {
+                    "role": "tool",
+                    "name": "record_alignment_edge" if i == 1 else "read_code_context",
+                    "content": write_payload if i == 1 else read_payload,
+                }
+            )
+        checkpointed = _compact_to_checkpoint(
+            long_msgs,  # type: ignore[arg-type]
+            llm_client=ScriptedLLMClient([]),
+            redactor=RegexRedactor(),
+            keep_recent_turns=2,
+            allow_llm_summary=False,
+        )
+        self.assertLess(len(checkpointed), len(long_msgs))
+        self.assertIn("[Working-Memory Checkpoint", str(checkpointed[2]["content"]))
+        self.assertIn("record_alignment_edge", str(checkpointed[2]["content"]))
+        self.assertIn("htdocs/a.php:1-50", str(checkpointed[2]["content"]))
+
+        # L3 reactive overflow recovery: API raises context_length_exceeded once, harness compacts & retries.
+        class _OverflowOnceClient:
+            def __init__(self) -> None:
+                self.calls = 0
+                self.recorded: list[list[dict[str, object]]] = []
+
+            def complete(
+                self,
+                messages: list[dict[str, object]],
+                tools: object = None,
+            ) -> dict[str, object]:
+                self.calls += 1
+                self.recorded.append([dict(m) for m in messages])
+                if self.calls <= 5:
+                    return {
+                        "content": f"turn {self.calls} " + ("Z" * 400),
+                        "tool_calls": [
+                            {
+                                "id": f"c{self.calls}",
+                                "function": {"name": "read_code_context", "arguments": json.dumps({"n": self.calls})},
+                            }
+                        ],
+                        "usage": {"prompt_tokens": 500, "completion_tokens": 20},
+                    }
+                if self.calls == 6:
+                    raise LLMProviderError(
+                        "HTTP 400: maximum context length exceeded",
+                        status_code=400,
+                        failure_kind="request",
+                        is_context_overflow=True,
+                    )
+                return {
+                    "content": "recovered after overflow",
+                    "tool_calls": [],
+                    "usage": {"prompt_tokens": 200, "completion_tokens": 10},
+                }
+
+        class _DummyReadTool:
+            name = "read_code_context"
+            description = "read"
+            input_schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
+
+            def execute(self, args: dict[str, object]) -> dict[str, object]:
+                return {"path": f"file_{args.get('n')}.php", "snippet": "X" * 800}
+
+        overflow_client = _OverflowOnceClient()
+        harness = AgentHarness(
+            llm_client=overflow_client,  # type: ignore[arg-type]
+            tools=[_DummyReadTool()],
+            budget=AgentBudget(max_steps=10, max_tool_calls=10),
+        )
+        res = harness.run("sys", "usr")
+        self.assertEqual(res.final_answer, "recovered after overflow")
+        self.assertEqual(overflow_client.calls, 7)
+        # Retry turn (#7) must contain the rehydrated Working-Memory Checkpoint.
+        self.assertTrue(
+            any("[Working-Memory Checkpoint" in str(m.get("content") or "") for m in overflow_client.recorded[6])
+        )
+
+    def test_loop_detection_gentle_nudge_and_recon_three_domain_cap(self) -> None:
+        from wallfacer.graph.config_recon import _partition_recon_batches
+
+        # 1) Recon concurrent partitioning never spawns a 4th straggler batch when 3 domains exist.
+        targets = (
+            [{"node_id": f"waf-{i}", "node_type": "waf_policy", "layer": "waf"} for i in range(3)]
+            + [{"node_id": f"host-{i}", "node_type": "host", "layer": "host"} for i in range(10)]
+            + [{"node_id": f"app-{i}", "node_type": "code_endpoint", "layer": "code"} for i in range(5)]
+        )
+        batches = _partition_recon_batches(targets, batch_size=4, max_batches=8, concurrency=3)
+        self.assertEqual(len(batches), 3)
+        self.assertEqual([dom for dom, _ in batches], ["perimeter_waf", "host_runtime_edr", "app_iam_infra"])
+        self.assertEqual(sum(len(items) for _, items in batches), 18)
+
+        # 2) Loop detection hint on 3rd identical read-only call + gentle checkpoint nudge.
+        class _ReadTool:
+            name = "search_code"
+            description = "search"
+            input_schema = {"type": "object", "properties": {"pattern": {"type": "string"}}}
+
+            def execute(self, args: dict[str, object]) -> dict[str, object]:
+                return {"pattern": args.get("pattern"), "matches": []}
+
+        class _WriteTool:
+            name = "record_config_finding"
+            description = "record"
+            input_schema = {"type": "object", "properties": {}}
+
+            def execute(self, _args: dict[str, object]) -> dict[str, object]:
+                return {"node_id": "cfg:1"}
+
+        client = ScriptedLLMClient(
+            [
+                {
+                    "content": "",
+                    "tool_calls": [{"id": "c1", "function": {"name": "search_code", "arguments": '{"pattern":"foo"}'}}],
+                    "usage": {"prompt_tokens": 50, "completion_tokens": 5},
+                },
+                {
+                    "content": "",
+                    "tool_calls": [{"id": "c2", "function": {"name": "search_code", "arguments": '{"pattern":"foo"}'}}],
+                    "usage": {"prompt_tokens": 60, "completion_tokens": 5},
+                },
+                {
+                    "content": "",
+                    "tool_calls": [{"id": "c3", "function": {"name": "search_code", "arguments": '{"pattern":"foo"}'}}],
+                    "usage": {"prompt_tokens": 70, "completion_tokens": 5},
+                },
+                {"content": "finished", "tool_calls": [], "usage": {"prompt_tokens": 80, "completion_tokens": 5}},
+            ]
+        )
+        harness = AgentHarness(
+            llm_client=client,
+            tools=[_ReadTool(), _WriteTool()],
+            budget=AgentBudget(max_steps=10, max_tool_calls=10),
+            readonly_nudge_steps=3,
+            loop_detection_threshold=3,
+        )
+        res = harness.run("sys", "usr")
+        self.assertEqual(res.final_answer, "finished")
+        last_msgs = client.recorded_messages[-1]
+        tool_msgs = [m for m in last_msgs if m.get("role") == "tool"]
+        self.assertNotIn("loop_hint", str(tool_msgs[0]["content"]))
+        self.assertNotIn("loop_hint", str(tool_msgs[1]["content"]))
+        self.assertIn("loop_hint", str(tool_msgs[2]["content"]))
+        self.assertTrue(
+            any("[Checkpoint reminder]" in str(m.get("content") or "") for m in last_msgs if m.get("role") == "user")
+        )
 
 
 if __name__ == "__main__":

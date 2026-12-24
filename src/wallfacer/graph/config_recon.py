@@ -131,30 +131,23 @@ def _partition_recon_batches(
         dom = _recon_domain(item)
         grouped.setdefault(dom, []).append(item)
 
-    # Allow each domain batch to hold slightly more than default batch_size when doing so
-    # prevents a small 4th straggler batch on 3 concurrent workers.
-    per_domain_cap = max(batch_size, (len(scored_targets) + concurrency - 1) // concurrency)
-    result: list[tuple[str, list[dict[str, Any]]]] = []
-    for dom in domain_order:
-        items = grouped.get(dom)
-        if not items:
-            continue
-        if len(items) <= per_domain_cap:
-            result.append((dom, items))
-        else:
-            for idx in range(0, len(items), per_domain_cap):
-                result.append((dom, items[idx : idx + per_domain_cap]))
-        if len(result) >= max_batches:
-            return result[:max_batches]
+    non_empty = [(dom, grouped[dom]) for dom in domain_order if grouped.get(dom)]
+    # When multiple disjoint domains are present, keep strictly one batch per domain so
+    # 3 concurrent workers never spawn a serial 4th straggler batch.
+    if len(non_empty) > 1:
+        return non_empty[:max_batches]
 
-    if len(result) == 1 and len(scored_targets) > batch_size:
-        dom_name, items = result[0]
-        raw = [
-            items[idx : idx + batch_size]
-            for idx in range(0, len(items), batch_size)
-        ][:max_batches]
-        return [(dom_name, chunk) for chunk in raw]
-    return result[:max_batches]
+    # Single-domain fallback: split evenly up to min(concurrency, max_batches).
+    dom_name, items = non_empty[0]
+    if len(items) <= batch_size:
+        return [(dom_name, items)]
+    target_chunks = max(1, min(concurrency, max_batches))
+    chunk_size = max(batch_size, (len(items) + target_chunks - 1) // target_chunks)
+    raw = [
+        items[idx : idx + chunk_size]
+        for idx in range(0, len(items), chunk_size)
+    ][:max_batches]
+    return [(dom_name, chunk) for chunk in raw]
 
 
 def _normalize_target(path_str: str) -> str:

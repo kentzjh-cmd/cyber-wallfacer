@@ -364,7 +364,7 @@ class HarnessCompactionTests(unittest.TestCase):
                         {"id": "c1", "function": {"name": "echo", "arguments": "{}"}},
                         {"id": "c2", "function": {"name": "echo", "arguments": "{}"}},
                     ],
-                    "usage": {"prompt_tokens": 300_000, "completion_tokens": 10, "total_tokens": 300_010},
+                    "usage": {"prompt_tokens": 350_000, "completion_tokens": 10, "total_tokens": 350_010},
                 },
                 {
                     "content": "done",
@@ -392,7 +392,7 @@ class HarnessCompactionTests(unittest.TestCase):
         res = harness.run("sys", "usr", on_step=steps_seen.append)
         self.assertEqual(res.final_answer, "done")
         self.assertGreaterEqual(len(steps_seen), 1)
-        # On turn 2, last_prompt_tokens was 300_000 >= 0.7 * 400_000 (280_000), so c1 tool msg was compacted.
+        # On turn 2, last_prompt_tokens was 350_000 >= 0.8 * 400_000 (320_000), so c1 tool msg was compacted.
         turn2_tool_msgs = [m for m in client.recorded_messages[1] if m.get("role") == "tool"]
         self.assertEqual(len(turn2_tool_msgs), 2)
         self.assertIn("[compacted earlier tool result: echo", turn2_tool_msgs[0]["content"])

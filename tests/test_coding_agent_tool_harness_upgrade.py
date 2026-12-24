@@ -218,8 +218,8 @@ class HarnessPrefixCacheAndParallelTests(unittest.TestCase):
                         {"id": "c1", "function": {"name": "echo", "arguments": '{"id":"1"}'}},
                         {"id": "c2", "function": {"name": "echo", "arguments": '{"id":"2"}'}},
                     ],
-                    # Crosses 0.7 * 400_000 (280_000) -> triggers stepped compaction before turn 2
-                    "usage": {"prompt_tokens": 300_000, "completion_tokens": 10, "total_tokens": 300_010},
+                    # Crosses 0.8 * 400_000 (320_000) -> triggers stepped compaction before turn 2
+                    "usage": {"prompt_tokens": 350_000, "completion_tokens": 10, "total_tokens": 350_010},
                 },
                 {
                     "content": "",

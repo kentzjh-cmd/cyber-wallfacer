@@ -22,7 +22,11 @@ from wallfacer.agentcore import (
     ToolCallRecord,
     ToolInputError,
 )
-from wallfacer.agentcore.llm import resolve_client_context_window
+from wallfacer.agentcore.llm import (
+    is_context_overflow_error,
+    is_live_network_llm_client,
+    resolve_client_context_window,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,52 +185,272 @@ def _summarize_compacted_tool_content(
     )
 
 
+# Write/persistence/handoff tools whose compact results serve as durable working
+# memory and should not be stripped by L1 tool-result clearing (aligned with
+# Anthropic's ``clear_tool_uses.exclude_tools`` pattern).
+_PERSISTENT_WRITE_TOOL_PREFIXES: tuple[str, ...] = (
+    "record_",
+    "request_code_audit",
+    "assert_",
+    "anchor_",
+    "refute_",
+    "review_ast_",
+)
+
+
+def _is_persistent_write_tool(tool_name: str) -> bool:
+    return tool_name.startswith(_PERSISTENT_WRITE_TOOL_PREFIXES)
+
+
+def _summarize_assistant_text(raw_content: str, *, max_chars: int = 320) -> str:
+    """Fold verbose older assistant reasoning into a compact head/tail excerpt."""
+    if len(raw_content) <= max_chars + 60 or raw_content.startswith("[compacted earlier reasoning:"):
+        return raw_content
+    head = raw_content[:200].replace("\n", " ").strip()
+    tail = raw_content[-100:].replace("\n", " ").strip()
+    return f"[compacted earlier reasoning ({len(raw_content)} chars): {head} ... {tail}]"
+
+
 def _compact_tool_messages(
     messages: list[dict[str, Any]],
     *,
     keep_recent: int,
     preview_chars: int = 160,
     max_context_tokens: int = DEFAULT_MAX_CONTEXT_TOKENS,
-    compact_trigger_ratio: float = 0.7,
+    compact_trigger_ratio: float = 0.8,
     last_prompt_tokens: int = 0,
+    keep_recent_assistants: int = 4,
+    force: bool = False,
 ) -> list[dict[str, Any]]:
-    """Fold older ``tool`` messages only when single-turn context reaches the trigger ratio.
+    """L1 surgical clearing: fold older read-only tool outputs and verbose assistant prose.
 
-    Returns a shallow copy suitable for sending to the LLM without mutating the
-    caller's message history or audit log.
+    Preserves write/handoff tool receipts (``exclude_tools`` discipline) and the
+    most recent verbatim turns. Returns a shallow copy without mutating the
+    caller's list or audit log.
     """
     if keep_recent < 0:
         return messages
     trigger_tokens = int(max(1, max_context_tokens) * min(max(compact_trigger_ratio, 0.1), 1.0))
     estimated = max(last_prompt_tokens, _estimate_messages_tokens(messages))
-    if estimated < trigger_tokens:
+    if not force and estimated < trigger_tokens:
         return messages
     tool_indices = [idx for idx, msg in enumerate(messages) if msg.get("role") == "tool"]
-    if len(tool_indices) <= keep_recent:
+    asst_indices = [idx for idx, msg in enumerate(messages) if msg.get("role") == "assistant"]
+    tool_cutoff = max(0, len(tool_indices) - keep_recent)
+    asst_cutoff = max(0, len(asst_indices) - max(0, keep_recent_assistants))
+    to_compact_tools = set(tool_indices[:tool_cutoff])
+    to_compact_assts = set(asst_indices[:asst_cutoff])
+    if not to_compact_tools and not to_compact_assts:
         return messages
-    cutoff = len(tool_indices) - keep_recent
-    to_compact = set(tool_indices[:cutoff])
     compacted: list[dict[str, Any]] = []
     changed = False
     for idx, msg in enumerate(messages):
-        if idx not in to_compact:
-            compacted.append(msg)
+        if idx in to_compact_tools:
+            name = str(msg.get("name") or "tool")
+            raw_content = str(msg.get("content") or "")
+            if (
+                _is_persistent_write_tool(name)
+                or len(raw_content) <= preview_chars + 80
+                or raw_content.startswith("[compacted earlier tool result:")
+            ):
+                compacted.append(msg)
+                continue
+            stub = _summarize_compacted_tool_content(
+                name,
+                raw_content,
+                preview_chars=preview_chars,
+            )
+            compacted.append({**msg, "content": stub})
+            changed = True
             continue
-        raw_content = str(msg.get("content") or "")
-        if len(raw_content) <= preview_chars + 80 or raw_content.startswith(
-            "[compacted earlier tool result:"
-        ):
-            compacted.append(msg)
-            continue
-        name = str(msg.get("name") or "tool")
-        stub = _summarize_compacted_tool_content(
-            name,
-            raw_content,
-            preview_chars=preview_chars,
-        )
-        compacted.append({**msg, "content": stub})
-        changed = True
+        if idx in to_compact_assts:
+            raw_asst = str(msg.get("content") or "")
+            folded = _summarize_assistant_text(raw_asst)
+            if folded != raw_asst:
+                compacted.append({**msg, "content": folded})
+                changed = True
+                continue
+        compacted.append(msg)
     return compacted if changed else messages
+
+
+def _find_tail_split_index(
+    messages: list[dict[str, Any]],
+    *,
+    keep_recent_turns: int = 4,
+) -> int | None:
+    """Return the index where the verbatim recent tail begins (always at an assistant turn)."""
+    if len(messages) <= 4:
+        return None
+    assistant_indices = [
+        idx for idx in range(2, len(messages)) if messages[idx].get("role") == "assistant"
+    ]
+    if len(assistant_indices) <= keep_recent_turns:
+        return None
+    split_idx = assistant_indices[-keep_recent_turns]
+    return split_idx if split_idx > 3 else None
+
+
+def _build_deterministic_checkpoint(
+    older_messages: Sequence[dict[str, Any]],
+    *,
+    max_items: int = 12,
+) -> str:
+    """Synthesize a deterministic working-memory handoff note with rehydrated file/write state."""
+    inspected_files: list[str] = []
+    seen_files: set[str] = set()
+    recorded_writes: list[str] = []
+    tool_counts: dict[str, int] = {}
+    recent_notes: list[str] = []
+
+    for msg in older_messages:
+        role = msg.get("role")
+        if role == "tool":
+            tname = str(msg.get("name") or "tool")
+            tool_counts[tname] = tool_counts.get(tname, 0) + 1
+            raw = str(msg.get("content") or "")
+            parsed: dict[str, Any] | None = None
+            if raw.lstrip().startswith("{"):
+                try:
+                    obj = json.loads(raw)
+                    if isinstance(obj, dict):
+                        parsed = obj
+                except ValueError:
+                    parsed = None
+            if parsed is not None:
+                fpath = parsed.get("path") or parsed.get("file_path") or parsed.get("file")
+                if isinstance(fpath, str) and fpath.strip() and fpath not in seen_files:
+                    seen_files.add(fpath)
+                    start_l = parsed.get("start_line")
+                    end_l = parsed.get("end_line")
+                    loc = (
+                        f"{fpath}:{start_l}-{end_l}"
+                        if start_l is not None and end_l is not None
+                        else fpath
+                    )
+                    inspected_files.append(loc)
+                if _is_persistent_write_tool(tname) and not parsed.get("error"):
+                    summary_bits = []
+                    for key in (
+                        "node_id",
+                        "sink_id",
+                        "finding_id",
+                        "hint_id",
+                        "source_id",
+                        "target_id",
+                        "relation",
+                    ):
+                        val = parsed.get(key)
+                        if val:
+                            summary_bits.append(f"{key}={val}")
+                    if summary_bits:
+                        recorded_writes.append(f"{tname}({', '.join(summary_bits[:4])})")
+        elif role == "assistant":
+            text = str(msg.get("content") or "").strip()
+            if text and not text.startswith("[compacted earlier"):
+                recent_notes.append(text[:220].replace("\n", " "))
+        elif role == "user" and str(msg.get("content") or "").startswith(
+            "[Working-Memory Checkpoint"
+        ):
+            # Carry forward prior checkpoint highlights concisely.
+            prior = str(msg.get("content") or "")[:600].replace("\n", " ")
+            recent_notes.append(f"Prior checkpoint: {prior}")
+
+    lines = [
+        "[Working-Memory Checkpoint — compacted earlier history; continue without re-reading already inspected sections]",
+        "Tool activity summary: "
+        + (", ".join(f"{k}={v}" for k, v in sorted(tool_counts.items())) or "none"),
+    ]
+    if recorded_writes:
+        lines.append(
+            "Already persisted / handed off (do NOT duplicate): "
+            + "; ".join(recorded_writes[-max_items:])
+        )
+    if inspected_files:
+        lines.append(
+            "Recently inspected files (rehydrated coordinates): "
+            + ", ".join(inspected_files[-max_items:])
+        )
+    if recent_notes:
+        lines.append("Key earlier conclusions: " + " | ".join(recent_notes[-3:]))
+    return "\n".join(lines)
+
+
+def _compact_to_checkpoint(
+    messages: list[dict[str, Any]],
+    *,
+    llm_client: LLMClient,
+    redactor: Redactor,
+    keep_recent_turns: int = 4,
+    allow_llm_summary: bool = False,
+) -> list[dict[str, Any]]:
+    """L2 persistent auto-compaction: replace older turns with a rehydrated handoff checkpoint."""
+    split_idx = _find_tail_split_index(messages, keep_recent_turns=keep_recent_turns)
+    if split_idx is None:
+        return messages
+
+    prefix = messages[:2]
+    older = messages[2:split_idx]
+    tail = messages[split_idx:]
+    deterministic_summary = _build_deterministic_checkpoint(older)
+
+    checkpoint_body = deterministic_summary
+    if allow_llm_summary:
+        # Build a bounded digest of older turns for an LLM handoff note (Codex/Claude pattern).
+        digest_lines: list[str] = []
+        char_budget = 16_000
+        used_chars = 0
+        for msg in older:
+            role = str(msg.get("role") or "")
+            name = str(msg.get("name") or "")
+            content = str(msg.get("content") or "").strip()
+            if not content:
+                continue
+            clipped = content[:800].replace("\n", " ")
+            entry = f"{role}{f'({name})' if name else ''}: {clipped}"
+            if used_chars + len(entry) > char_budget:
+                break
+            digest_lines.append(entry)
+            used_chars += len(entry)
+        try:
+            summary_resp = llm_client.complete(
+                [
+                    {
+                        "role": "system",
+                        "content": (
+                            "Produce a concise, structured handoff checkpoint for the continuation "
+                            "of this security analysis session. Preserve exact file paths, line "
+                            "ranges, node IDs, persisted findings/edges, ruled-out paths, and "
+                            "remaining uncompleted targets. Do not invent facts."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            "Deterministic anchor summary:\n"
+                            + deterministic_summary
+                            + "\n\nOlder session excerpt:\n"
+                            + "\n".join(digest_lines)
+                        ),
+                    },
+                ],
+                tools=None,
+            )
+            llm_text = redactor.redact_text(str(summary_resp.get("content") or "").strip())
+            if llm_text:
+                checkpoint_body = (
+                    "[Working-Memory Checkpoint — compacted earlier history]\n"
+                    + llm_text[:4_000]
+                    + "\n\n"
+                    + deterministic_summary
+                )
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger(__name__).debug(
+                "LLM checkpoint compaction failed; falling back to deterministic checkpoint: %s",
+                exc,
+            )
+
+    return [*prefix, {"role": "user", "content": checkpoint_body}, *tail]
 
 
 _PARALLEL_SAFE_TOOLS: frozenset[str] = frozenset(
@@ -269,6 +493,8 @@ class AgentHarness:
         raise_on_budget: bool = True,
         compact_keep_recent_tools: int = 8,
         max_parallel_tool_calls: int = 6,
+        readonly_nudge_steps: int = 25,
+        loop_detection_threshold: int = 3,
     ) -> None:
         self.llm_client = llm_client
         self._tools: dict[str, AgentTool] = {tool.name: tool for tool in tools}
@@ -279,6 +505,8 @@ class AgentHarness:
         self.raise_on_budget = raise_on_budget
         self.compact_keep_recent_tools = compact_keep_recent_tools
         self.max_parallel_tool_calls = max(1, int(max_parallel_tool_calls))
+        self.readonly_nudge_steps = max(0, int(readonly_nudge_steps))
+        self.loop_detection_threshold = max(0, int(loop_detection_threshold))
 
     def run_bounded(self, system_prompt: str, user_prompt: str) -> AgentRunResult:
         """Execute multi-turn tool calling and return structured truncated results on budget exhaustion."""
@@ -308,6 +536,14 @@ class AgentHarness:
         last_prompt_tokens = 0
         consecutive_tool_errors = 0
         steps_used = 0
+        runtime_context_cap: int | None = None
+        write_tools_available = sorted(
+            tname for tname in self._tools if _is_persistent_write_tool(tname)
+        )
+        readonly_steps_without_write = 0
+        nudge_sent = False
+        recent_readonly_sigs: dict[str, int] = {}
+        live_llm = is_live_network_llm_client(self.llm_client)
 
         def _truncated_result(reason: TerminationReason, detail: str) -> AgentRunResult:
             safe_detail = self.redactor.redact_text(detail)
@@ -337,13 +573,17 @@ class AgentHarness:
                 return _truncated_result(TerminationReason.TRUNCATED_WALL_CLOCK, detail)
 
             steps_used = step
-            client_window, client_explicit = resolve_client_context_window(self.llm_client)
+            client_window, _client_explicit = resolve_client_context_window(self.llm_client)
             if client_window is None:
                 effective_context_tokens = self.budget.max_context_tokens
-            elif client_explicit and self.budget.max_context_tokens == DEFAULT_MAX_CONTEXT_TOKENS:
+            elif self.budget.max_context_tokens == DEFAULT_MAX_CONTEXT_TOKENS:
+                # Default budget must never cap a model below its real/inferred window.
                 effective_context_tokens = client_window
             else:
                 effective_context_tokens = min(self.budget.max_context_tokens, client_window)
+            if runtime_context_cap is not None:
+                effective_context_tokens = min(effective_context_tokens, runtime_context_cap)
+
             request_messages = _compact_tool_messages(
                 messages,
                 keep_recent=self.compact_keep_recent_tools,
@@ -353,18 +593,69 @@ class AgentHarness:
             )
             if request_messages is not messages:
                 # Commit stepped compaction so the new prefix stays byte-stable across
-                # subsequent turns, preserving LLM KV prefix caching instead of mutating
-                # older tool messages on every turn.
+                # subsequent turns, preserving LLM KV prefix caching.
                 messages = request_messages
                 last_prompt_tokens = 0
-            try:
-                response = self.llm_client.complete(request_messages, tools=schemas)
-            except Exception as exc:
-                if effective_raise:
-                    raise
+                # If L1 tool/prose clearing still leaves context above 65%, escalate
+                # to L2 persistent checkpoint compaction to prevent sawtooth thrashing.
+                if _estimate_messages_tokens(messages) >= int(effective_context_tokens * 0.65):
+                    checkpointed = _compact_to_checkpoint(
+                        messages,
+                        llm_client=self.llm_client,
+                        redactor=self.redactor,
+                        keep_recent_turns=4,
+                        allow_llm_summary=live_llm,
+                    )
+                    if checkpointed is not messages:
+                        messages = checkpointed
+                        request_messages = checkpointed
+                        last_prompt_tokens = 0
+
+            response: dict[str, Any] | None = None
+            overflow_attempts = 0
+            while True:
+                try:
+                    response = self.llm_client.complete(request_messages, tools=schemas)
+                    break
+                except Exception as exc:
+                    is_overflow = bool(getattr(exc, "is_context_overflow", False)) or (
+                        is_context_overflow_error(str(exc))
+                    )
+                    if is_overflow and overflow_attempts < 2:
+                        overflow_attempts += 1
+                        observed_est = max(last_prompt_tokens, _estimate_messages_tokens(messages))
+                        runtime_context_cap = max(8_192, int(observed_est * 0.7))
+                        forced_l1 = _compact_tool_messages(
+                            messages,
+                            keep_recent=max(2, self.compact_keep_recent_tools // 2),
+                            max_context_tokens=runtime_context_cap,
+                            compact_trigger_ratio=0.5,
+                            last_prompt_tokens=observed_est,
+                            keep_recent_assistants=2,
+                            force=True,
+                        )
+                        forced_l2 = _compact_to_checkpoint(
+                            forced_l1,
+                            llm_client=self.llm_client,
+                            redactor=self.redactor,
+                            keep_recent_turns=max(2, 5 - overflow_attempts * 2),
+                            allow_llm_summary=False,
+                        )
+                        if forced_l2 is not messages:
+                            messages = forced_l2
+                            request_messages = forced_l2
+                            last_prompt_tokens = 0
+                            continue
+                    if effective_raise:
+                        raise
+                    return _truncated_result(
+                        TerminationReason.ERROR,
+                        f"LLM error at step {step}: {exc}",
+                    )
+            if response is None:
                 return _truncated_result(
                     TerminationReason.ERROR,
-                    f"LLM error at step {step}: {exc}",
+                    f"LLM returned no response at step {step}.",
                 )
             usage = response.get("usage") or {}
             step_prompt = max(0, int(usage.get("prompt_tokens") or 0))
@@ -516,6 +807,25 @@ class AgentHarness:
                 else:
                     consecutive_tool_errors = 0
                     redacted_output = self.redactor.redact_mapping(raw_output)
+                    if (
+                        self.loop_detection_threshold > 0
+                        and tool_name in _PARALLEL_SAFE_TOOLS
+                    ):
+                        sig = (
+                            f"{tool_name}:"
+                            f"{json.dumps(sanitized_args, sort_keys=True, ensure_ascii=False)}"
+                        )
+                        seen_count = recent_readonly_sigs.get(sig, 0) + 1
+                        recent_readonly_sigs[sig] = seen_count
+                        if seen_count >= self.loop_detection_threshold:
+                            redacted_output = {
+                                **redacted_output,
+                                "loop_hint": (
+                                    f"Identical read-only call to '{tool_name}' repeated "
+                                    f"{seen_count} times; avoid re-fetching unchanged data and "
+                                    "persist confirmed findings or move to remaining targets."
+                                ),
+                            }
                     evidences = redacted_output.get("evidences")
                     ev_count = (
                         len(evidences)
@@ -549,11 +859,29 @@ class AgentHarness:
                     }
                 )
 
+            step_tool_names = [rec.tool_name for rec in audit_log if rec.step == step]
+            if write_tools_available and self.readonly_nudge_steps > 0:
+                if any(_is_persistent_write_tool(tn) for tn in step_tool_names):
+                    readonly_steps_without_write = 0
+                else:
+                    readonly_steps_without_write += 1
+                    if not nudge_sent and readonly_steps_without_write >= self.readonly_nudge_steps:
+                        nudge_sent = True
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    f"[Checkpoint reminder] You have completed "
+                                    f"{readonly_steps_without_write} consecutive read-only steps "
+                                    "without persisting any findings or handoffs. Please record "
+                                    f"confirmed items now using {', '.join(write_tools_available)} "
+                                    "(or finish if no further findings remain) before continuing."
+                                ),
+                            }
+                        )
+
             if on_step is not None:
                 try:
-                    step_tools = [
-                        rec.tool_name for rec in audit_log if rec.step == step
-                    ]
                     on_step(
                         {
                             "step": step,
@@ -561,7 +889,7 @@ class AgentHarness:
                             "tool_calls_used": tool_calls_used,
                             "tokens_used": tokens_used,
                             "last_prompt_tokens": last_prompt_tokens,
-                            "tools": step_tools,
+                            "tools": step_tool_names,
                             "elapsed_ms": round((time.perf_counter() - started_at) * 1000.0, 2),
                         }
                     )

@@ -325,6 +325,19 @@ def _validate_llm_pool(raw_llm: Any, issues: list[ManifestValidationIssue]) -> N
                     message="max_retries must be a non-negative integer.",
                 )
             )
+        context_window = provider.get("context_window")
+        if context_window is not None and (
+            not isinstance(context_window, int)
+            or isinstance(context_window, bool)
+            or context_window < 4_096
+        ):
+            issues.append(
+                ManifestValidationIssue(
+                    field_path=f"{prefix}.context_window",
+                    severity="error",
+                    message="context_window must be an integer >= 4096.",
+                )
+            )
 
 
 def validate_llm_pool_section(raw_llm: Any) -> list[ManifestValidationIssue]:
