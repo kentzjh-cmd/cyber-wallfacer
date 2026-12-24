@@ -215,6 +215,7 @@ class SubmitSandboxProbeTool:
             "gate_id": {"type": "string", "description": "Target ControlGate ID to verify"},
             "stage": {
                 "type": "string",
+                "enum": [e.value for e in KillChainStage],
                 "description": "Kill-chain stage (default: waf_bypass)",
             },
             "hypothesis": {

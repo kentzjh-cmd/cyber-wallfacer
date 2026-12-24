@@ -6,9 +6,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from wallfacer.agentcore import RegexRedactor
+from wallfacer.agentcore import AgentGuardrailError, RegexRedactor, ToolInputError
 from wallfacer.agentcore.code_write_tools import RecordCodeFindingTool, ReviewAstFindingTool
 from wallfacer.agentcore.graph_tools import RecordGateVerdictTool
+from wallfacer.agentcore.harness import AgentBudget, AgentHarness
+from wallfacer.agentcore.llm import ScriptedLLMClient
+from wallfacer.agentcore.probe_tools import SubmitSandboxProbeTool
 from wallfacer.agentcore.session_tools import RecordStatefulFindingTool
 from wallfacer.deduction.agent_engine import WallbreakerAgentEngine
 from wallfacer.deduction.context_brief import build_cross_layer_brief
@@ -209,6 +212,63 @@ class Round12LiveFixesTests(unittest.TestCase):
         )
         self.assertIn("showing top 10 prioritized chains; 50 additional chain(s) omitted", prompt)
         self.assertIn("query_graph", prompt)
+
+    def test_submit_sandbox_probe_stage_enum(self) -> None:
+        props = SubmitSandboxProbeTool.input_schema["properties"]
+        self.assertEqual(props["stage"]["enum"], [e.value for e in KillChainStage])
+
+    def test_record_gate_verdict_unverified_raises_recoverable_tool_input_error(self) -> None:
+        store = SecurityGraph()
+        store.save_chain(
+            AttackChain(
+                chain_id="p:c1",
+                target_node_id="sink:1",
+                path_node_ids=["entry", "sink:1"],
+                project_id="p",
+            )
+        )
+        tool = RecordGateVerdictTool(store, "p", verified_sandbox_gates={})
+        with self.assertRaises(ToolInputError) as ctx:
+            tool.execute(
+                {
+                    "chain_id": "p:c1",
+                    "gate_id": "gate-p3-waf",
+                    "layer": "waf",
+                    "stage": "waf_bypass",
+                    "verdict": "blocked",
+                    "verification_level": "sandbox_confirmed",
+                    "description": "claimed without session replay",
+                    "evidences": [{"source": "s", "location": "l", "summary": "x"}],
+                }
+            )
+        self.assertIsInstance(ctx.exception, AgentGuardrailError)
+        self.assertIn("poll_sandbox_probes", str(ctx.exception))
+
+    def test_harness_preserves_telemetry_when_non_recoverable_guardrail_fires(self) -> None:
+        class _GuardrailTool:
+            name = "trip_guardrail"
+            description = "always raises AgentGuardrailError"
+            input_schema: dict[str, object] = {"type": "object", "properties": {}}
+
+            def execute(self, args: dict[str, object]) -> dict[str, object]:
+                raise AgentGuardrailError("hard block")
+
+        llm = ScriptedLLMClient(
+            [
+                {
+                    "content": "",
+                    "tool_calls": [{"id": "1", "name": "trip_guardrail", "arguments": {}}],
+                    "usage": {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15},
+                }
+            ]
+        )
+        res = AgentHarness(llm, [_GuardrailTool()], budget=AgentBudget(max_steps=5)).run(
+            "sys", "usr", raise_on_budget=False
+        )
+        self.assertEqual(res.termination_reason.value, "error")
+        self.assertEqual(res.steps_used, 1)
+        self.assertEqual(res.tokens_used, 15)
+        self.assertIn("hard block", res.termination_detail)
 
 
 if __name__ == "__main__":
