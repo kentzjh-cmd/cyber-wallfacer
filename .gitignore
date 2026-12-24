@@ -84,3 +84,6 @@ Thumbs.db
 # Local research notes (untracked)
 research/
 .scratch-*
+
+# Local live-lab config, topology & session resume artifacts (never commit)
+/.local-lab/
