@@ -6,6 +6,7 @@ import json
 import logging
 import time
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
@@ -154,6 +155,27 @@ def _compact_tool_messages(
     return compacted
 
 
+_PARALLEL_SAFE_TOOLS: frozenset[str] = frozenset(
+    {
+        "read_code_context",
+        "get_file_outline",
+        "list_workspace_files",
+        "search_code",
+        "find_callers",
+        "query_graph",
+        "get_backward_paths",
+        "get_blast_radius",
+        "inspect_waf_rules",
+        "inspect_config_section",
+        "find_config_references",
+        "search_worker_traces",
+        "get_worker_trace",
+        "sandbox_http_request",
+        "poll_sandbox_probes",
+    }
+)
+
+
 class AgentHarness:
     """Bounded tool-calling loop enforcing secret redaction and budget guardrails."""
 
@@ -164,9 +186,10 @@ class AgentHarness:
         redactor: Redactor | None = None,
         budget: AgentBudget | None = None,
         max_consecutive_tool_errors: int = 3,
-        max_tool_result_chars: int = 8000,
+        max_tool_result_chars: int = 24_000,
         raise_on_budget: bool = True,
         compact_keep_recent_tools: int = 6,
+        max_parallel_tool_calls: int = 6,
     ) -> None:
         self.llm_client = llm_client
         self._tools: dict[str, AgentTool] = {tool.name: tool for tool in tools}
@@ -176,6 +199,7 @@ class AgentHarness:
         self.max_tool_result_chars = max(512, max_tool_result_chars)
         self.raise_on_budget = raise_on_budget
         self.compact_keep_recent_tools = compact_keep_recent_tools
+        self.max_parallel_tool_calls = max(1, int(max_parallel_tool_calls))
 
     def run_bounded(self, system_prompt: str, user_prompt: str) -> AgentRunResult:
         """Execute multi-turn tool calling and return structured truncated results on budget exhaustion."""
@@ -241,6 +265,12 @@ class AgentHarness:
                 compact_trigger_ratio=self.budget.compact_trigger_ratio,
                 last_prompt_tokens=last_prompt_tokens,
             )
+            if request_messages is not messages:
+                # Commit stepped compaction so the new prefix stays byte-stable across
+                # subsequent turns, preserving LLM KV prefix caching instead of mutating
+                # older tool messages on every turn.
+                messages = request_messages
+                last_prompt_tokens = 0
             try:
                 response = self.llm_client.complete(request_messages, tools=schemas)
             except Exception as exc:
@@ -295,7 +325,45 @@ class AgentHarness:
                 }
             )
 
-            for raw_call in raw_calls:
+            prefetched: list[tuple[dict[str, Any], dict[str, Any] | None, Exception | None]] | None = None
+            if (
+                self.max_parallel_tool_calls > 1
+                and len(raw_calls) > 1
+                and tool_calls_used + len(raw_calls) <= self.budget.max_tool_calls
+                and (
+                    self.budget.max_wall_clock_seconds is None
+                    or (time.perf_counter() - started_at) < self.budget.max_wall_clock_seconds
+                )
+            ):
+                parsed_headers = [_extract_tool_call_header(rc) for rc in raw_calls]
+                if all(
+                    tname in self._tools
+                    and (
+                        tname in _PARALLEL_SAFE_TOOLS
+                        or bool(getattr(self._tools[tname], "parallel_safe", False))
+                    )
+                    for _, tname, _ in parsed_headers
+                ):
+                    def _run_one(
+                        hdr: tuple[str, str, Any],
+                    ) -> tuple[dict[str, Any], dict[str, Any] | None, Exception | None]:
+                        _, tname, rargs = hdr
+                        s_args: dict[str, Any] = {
+                            "raw_arguments": self.redactor.redact_text(str(rargs)[:200])
+                        }
+                        try:
+                            p_args = _parse_tool_args(tname, rargs)
+                            s_args = self.redactor.redact_mapping(p_args)
+                            out = self._tools[tname].execute(s_args)
+                            return s_args, out, None
+                        except (ToolInputError, KeyError, TypeError, ValueError) as exc:
+                            return s_args, None, exc
+
+                    workers = min(len(parsed_headers), self.max_parallel_tool_calls)
+                    with ThreadPoolExecutor(max_workers=workers) as pool:
+                        prefetched = list(pool.map(_run_one, parsed_headers))
+
+            for idx, raw_call in enumerate(raw_calls):
                 if (
                     self.budget.max_wall_clock_seconds is not None
                     and (time.perf_counter() - started_at) >= self.budget.max_wall_clock_seconds
@@ -324,20 +392,34 @@ class AgentHarness:
                 sanitized_args: dict[str, Any] = {
                     "raw_arguments": self.redactor.redact_text(str(raw_args)[:200])
                 }
-                try:
-                    parsed_args = _parse_tool_args(tool_name, raw_args)
-                    sanitized_args = self.redactor.redact_mapping(parsed_args)
-                    raw_output = tool.execute(sanitized_args)
-                except (ToolInputError, KeyError, TypeError, ValueError) as exc:
+                exec_exc: Exception | None = None
+                raw_output: dict[str, Any] = {}
+                if prefetched is not None:
+                    sanitized_args, p_out, exec_exc = prefetched[idx]
+                    if p_out is not None:
+                        raw_output = p_out
+                else:
+                    try:
+                        parsed_args = _parse_tool_args(tool_name, raw_args)
+                        sanitized_args = self.redactor.redact_mapping(parsed_args)
+                        raw_output = tool.execute(sanitized_args)
+                    except (ToolInputError, KeyError, TypeError, ValueError) as exc:
+                        exec_exc = exc
+
+                if exec_exc is not None:
                     consecutive_tool_errors += 1
-                    err_detail = f"Missing required argument: {exc}" if isinstance(exc, KeyError) else str(exc)
+                    err_detail = (
+                        f"Missing required argument: {exec_exc}"
+                        if isinstance(exec_exc, KeyError)
+                        else str(exec_exc)
+                    )
                     if consecutive_tool_errors >= self.max_consecutive_tool_errors:
                         detail = (
                             f"Consecutive recoverable tool errors reached limit "
                             f"({consecutive_tool_errors}): {err_detail}"
                         )
                         if effective_raise:
-                            raise AgentGuardrailError(detail) from exc
+                            raise AgentGuardrailError(detail) from exec_exc
                         return _truncated_result(TerminationReason.ERROR, detail)
                     redacted_output = self.redactor.redact_mapping(
                         {"error": err_detail, "recoverable": True}
