@@ -425,7 +425,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             )
             exploration = resume.graph
             reusable_gate_keys = resume.reusable_gate_keys
-            if resume.changed_asset_ids:
+            if getattr(resume, "changed_asset_ids", ()):
                 resume_has_changed_assets = True
             resume_summary = resume.summary()
             prior_stages = sorted(
