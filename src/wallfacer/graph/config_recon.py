@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,10 @@ from wallfacer.agentcore import (
     AgentRunResult,
     CodeAuditSessionState,
     LLMClient,
+    ModelPool,
+    OpenAICompatibleClient,
     RegexRedactor,
+    RoleScopedClient,
     build_config_recon_tools,
     resolve_role_client,
 )
@@ -139,6 +143,7 @@ class ConfigReconAgent:
         max_candidate_nodes: int = 64,
         bindings: Sequence[DeploymentBinding] = (),
         exploration: ExplorationGraph | None = None,
+        max_batch_concurrency: int | None = None,
     ) -> None:
         # The config-recon agent is a retrieval/extraction worker: it must
         # reach the cheap or local tier of the pool, never the Planner tier.
@@ -153,6 +158,16 @@ class ConfigReconAgent:
         self.max_candidate_nodes = max(1, max_candidate_nodes)
         self.bindings = tuple(bindings)
         self.exploration = exploration
+        self.max_batch_concurrency = (
+            max(1, int(max_batch_concurrency)) if max_batch_concurrency is not None else None
+        )
+
+    def _effective_batch_concurrency(self) -> int:
+        if self.max_batch_concurrency is not None:
+            return self.max_batch_concurrency
+        if isinstance(self.llm_client, (OpenAICompatibleClient, ModelPool, RoleScopedClient)):
+            return 3
+        return 1
 
     def recon(
         self,
@@ -227,36 +242,26 @@ class ConfigReconAgent:
                 }
 
                 effective_budget = self.budget if self.budget is not None else AgentBudget()
-                used_steps = 0
-                used_tool_calls = 0
-                used_tokens = 0
-                for batch_idx, batch_targets in enumerate(batches, start=1):
+                concurrency = self._effective_batch_concurrency()
+
+                def _run_recon_batch(
+                    batch_idx: int,
+                    batch_targets: list[dict[str, Any]],
+                    *,
+                    batch_budget: AgentBudget,
+                    batch_tools: list[Any],
+                ) -> tuple[str, AgentRunResult | None, str | None]:
                     batch_key = (
                         f"{project_id}:config-recon"
                         if len(batches) == 1
                         else f"{project_id}:config-recon:batch-{batch_idx}"
                     )
-                    rem_steps = effective_budget.max_steps - used_steps
-                    rem_calls = effective_budget.max_tool_calls - used_tool_calls
-                    rem_tokens = (
-                        None
-                        if effective_budget.max_tokens is None
-                        else effective_budget.max_tokens - used_tokens
-                    )
-                    if rem_steps <= 0 or rem_calls <= 0 or (rem_tokens is not None and rem_tokens <= 0):
-                        batch_errors[batch_key] = (
-                            f"Cumulative AgentBudget exhausted before batch {batch_idx}."
-                        )
-                        break
                     harness = AgentHarness(
-                        llm_client=self.llm_client,
-                        tools=tools,
+                        llm_client=self.llm_client,  # type: ignore[arg-type]
+                        tools=batch_tools,
                         redactor=redactor,
-                        budget=AgentBudget(
-                            max_steps=rem_steps,
-                            max_tool_calls=rem_calls,
-                            max_tokens=rem_tokens,
-                        ),
+                        budget=batch_budget,
+                        max_consecutive_tool_errors=8,
                     )
                     candidate_catalog, candidate_total = self._build_batch_candidate_catalog(
                         store=store,
@@ -292,6 +297,7 @@ class ConfigReconAgent:
                         f"{truncate_hint}:\n"
                         + json.dumps(redactor.redact_mapping(payload), ensure_ascii=False)
                     )
+
                     def _emit_step(
                         step_payload: dict[str, Any],
                         bk: str = batch_key,
@@ -305,13 +311,81 @@ class ConfigReconAgent:
                             user_prompt,
                             on_step=_emit_step if on_progress is not None else None,
                         )
-                        agent_runs[batch_key] = run_res
                         self._record_batch_exploration(exploration, batch_key, run_res)
-                        used_steps += run_res.steps_used
-                        used_tool_calls += run_res.tool_calls_used
-                        used_tokens += run_res.tokens_used
+                        return batch_key, run_res, None
                     except AgentGuardrailError as exc:
-                        batch_errors[batch_key] = redactor.redact_text(str(exc))
+                        return batch_key, None, redactor.redact_text(str(exc))
+
+                if concurrency > 1 and len(batches) > 1:
+                    def _run_parallel(
+                        item: tuple[int, list[dict[str, Any]]],
+                    ) -> tuple[str, AgentRunResult | None, str | None]:
+                        b_idx, b_targets = item
+                        b_session = CodeAuditSessionState(max_file_bytes=self.max_file_bytes)
+                        b_tools = build_config_recon_tools(
+                            store=store,
+                            project_id=project_id,
+                            workspace_root=self.workspace_root,
+                            redactor=redactor,
+                            allowed_roots=self.allowed_roots,
+                            session=b_session,
+                            max_file_bytes=self.max_file_bytes,
+                            exploration=exploration,
+                        )
+                        return _run_recon_batch(
+                            b_idx,
+                            b_targets,
+                            batch_budget=effective_budget,
+                            batch_tools=b_tools,
+                        )
+
+                    workers = min(len(batches), concurrency)
+                    with ThreadPoolExecutor(max_workers=workers) as pool:
+                        results = list(pool.map(_run_parallel, enumerate(batches, start=1)))
+                    for b_key, run_res, err in results:
+                        if run_res is not None:
+                            agent_runs[b_key] = run_res
+                        if err is not None:
+                            batch_errors[b_key] = err
+                else:
+                    used_steps = 0
+                    used_tool_calls = 0
+                    used_tokens = 0
+                    for batch_idx, batch_targets in enumerate(batches, start=1):
+                        batch_key = (
+                            f"{project_id}:config-recon"
+                            if len(batches) == 1
+                            else f"{project_id}:config-recon:batch-{batch_idx}"
+                        )
+                        rem_steps = effective_budget.max_steps - used_steps
+                        rem_calls = effective_budget.max_tool_calls - used_tool_calls
+                        rem_tokens = (
+                            None
+                            if effective_budget.max_tokens is None
+                            else effective_budget.max_tokens - used_tokens
+                        )
+                        if rem_steps <= 0 or rem_calls <= 0 or (rem_tokens is not None and rem_tokens <= 0):
+                            batch_errors[batch_key] = (
+                                f"Cumulative AgentBudget exhausted before batch {batch_idx}."
+                            )
+                            break
+                        b_key, run_res, err = _run_recon_batch(
+                            batch_idx,
+                            batch_targets,
+                            batch_budget=AgentBudget(
+                                max_steps=rem_steps,
+                                max_tool_calls=rem_calls,
+                                max_tokens=rem_tokens,
+                            ),
+                            batch_tools=tools,
+                        )
+                        if run_res is not None:
+                            agent_runs[b_key] = run_res
+                            used_steps += run_res.steps_used
+                            used_tool_calls += run_res.tool_calls_used
+                            used_tokens += run_res.tokens_used
+                        if err is not None:
+                            batch_errors[b_key] = err
 
                 post_nodes = store.list_nodes(project_id=project_id)
                 has_graph_node_updates = any(

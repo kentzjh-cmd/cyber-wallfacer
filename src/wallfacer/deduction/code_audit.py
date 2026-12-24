@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -16,7 +17,10 @@ from wallfacer.agentcore import (
     AgentRunResult,
     CodeAuditSessionState,
     LLMClient,
+    ModelPool,
+    OpenAICompatibleClient,
     RegexRedactor,
+    RoleScopedClient,
     TerminationReason,
     build_code_audit_tools,
     resolve_role_client,
@@ -272,6 +276,7 @@ class CodeAuditAgent:
         llm_role: str = LLM_ROLE_WORKER,
         group_by_resource: bool = False,
         http_session: Any = None,
+        max_batch_concurrency: int | None = None,
     ) -> None:
         # Default to the worker tier for routine triage, while allowing callers
         # to opt into LLM_ROLE_PLANNER for deep cross-endpoint business-logic audits.
@@ -292,6 +297,16 @@ class CodeAuditAgent:
         self.use_playbooks = use_playbooks
         self.group_by_resource = bool(group_by_resource)
         self.http_session = http_session
+        self.max_batch_concurrency = (
+            max(1, int(max_batch_concurrency)) if max_batch_concurrency is not None else None
+        )
+
+    def _effective_batch_concurrency(self) -> int:
+        if self.max_batch_concurrency is not None:
+            return self.max_batch_concurrency
+        if isinstance(self.llm_client, (OpenAICompatibleClient, ModelPool, RoleScopedClient)):
+            return 3
+        return 1
 
     def audit(
         self,
@@ -434,16 +449,22 @@ class CodeAuditAgent:
                 max_batches=self.max_batches,
                 group_by_resource=self.group_by_resource,
             )
+            concurrency = self._effective_batch_concurrency()
 
-            for batch_idx, batch_targets in enumerate(batches, start=1):
+            def _run_audit_batch(
+                batch_idx: int,
+                batch_targets: list[dict[str, Any]],
+                *,
+                batch_tools: list[Any],
+            ) -> tuple[str, AgentRunResult | None, str | None]:
                 batch_key = (
                     f"{project_id}:code-audit"
                     if len(batches) == 1
                     else f"{project_id}:code-audit:batch-{batch_idx}"
                 )
                 harness = AgentHarness(
-                    llm_client=self.llm_client,
-                    tools=tools,
+                    llm_client=self.llm_client,  # type: ignore[arg-type]
+                    tools=batch_tools,
                     redactor=redactor,
                     budget=self.budget,
                     max_consecutive_tool_errors=8,
@@ -506,6 +527,7 @@ class CodeAuditAgent:
                     batch_targets, use_playbooks=self.use_playbooks
                 )
                 system_prompt = _CODE_AUDIT_SYSTEM_PROMPT + render_playbook_guidance(playbooks)
+
                 def _emit_step(payload: dict[str, Any], bk: str = batch_key) -> None:
                     if on_progress is not None:
                         on_progress({**payload, "batch": bk})
@@ -517,14 +539,53 @@ class CodeAuditAgent:
                         raise_on_budget=False,
                         on_step=_emit_step if on_progress is not None else None,
                     )
-                    agent_runs[batch_key] = run_res
                     self._record_batch_exploration(exploration, batch_key, run_res)
-                    if run_res.termination_reason != TerminationReason.COMPLETED:
-                        batch_errors[batch_key] = redactor.redact_text(
+                    err_msg = (
+                        redactor.redact_text(
                             run_res.termination_detail or run_res.termination_reason.value
                         )
+                        if run_res.termination_reason != TerminationReason.COMPLETED
+                        else None
+                    )
+                    return batch_key, run_res, err_msg
                 except Exception as exc:
-                    batch_errors[batch_key] = redactor.redact_text(str(exc))
+                    return batch_key, None, redactor.redact_text(str(exc))
+
+            if concurrency > 1 and len(batches) > 1:
+                def _run_parallel_audit(
+                    item: tuple[int, list[dict[str, Any]]],
+                ) -> tuple[str, AgentRunResult | None, str | None]:
+                    b_idx, b_targets = item
+                    b_session = CodeAuditSessionState()
+                    b_tools = build_code_audit_tools(
+                        store=store,
+                        project_id=project_id,
+                        workspace_root=self.workspace_root,
+                        redactor=redactor,
+                        allowed_roots=self.allowed_roots,
+                        session=b_session,
+                        exploration=exploration,
+                        http_session=self.http_session,
+                    )
+                    return _run_audit_batch(b_idx, b_targets, batch_tools=b_tools)
+
+                workers = min(len(batches), concurrency)
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    results = list(pool.map(_run_parallel_audit, enumerate(batches, start=1)))
+                for b_key, run_res, err in results:
+                    if run_res is not None:
+                        agent_runs[b_key] = run_res
+                    if err is not None:
+                        batch_errors[b_key] = err
+            else:
+                for batch_idx, batch_targets in enumerate(batches, start=1):
+                    b_key, run_res, err = _run_audit_batch(
+                        batch_idx, batch_targets, batch_tools=tools
+                    )
+                    if run_res is not None:
+                        agent_runs[b_key] = run_res
+                    if err is not None:
+                        batch_errors[b_key] = err
 
         final_nodes = store.list_nodes(project_id=project_id)
         final_sinks = [n for n in final_nodes if n.node_type == NodeType.CODE_SINK]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import os
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -66,48 +67,65 @@ class CodeAuditSessionState:
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES
     read_ranges: dict[Path, list[tuple[int, int]]] = field(default_factory=dict)
     searched_files: set[Path] = field(default_factory=set)
+    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def mark_inspected(self, path: Path) -> None:
         """Record that ``path`` has been read/inspected by an agent tool."""
-        self.inspected_files.add(path.resolve())
+        resolved = path.resolve()
+        with self._lock:
+            self.inspected_files.add(resolved)
 
     def has_inspected(self, path: Path) -> bool:
         """Return whether ``path`` has been inspected during this audit session."""
-        return path.resolve() in self.inspected_files
+        resolved = path.resolve()
+        with self._lock:
+            return resolved in self.inspected_files
 
     def mark_read(self, path: Path, start_line: int, end_line: int) -> None:
         """Record that inclusive lines ``start_line..end_line`` of ``path`` were actually read."""
         resolved = path.resolve()
-        self.inspected_files.add(resolved)
-        if start_line < 1:
-            return
-        end = max(start_line, end_line)
-        self.read_ranges[resolved] = _merge_line_ranges(
-            [*(self.read_ranges.get(resolved) or []), (start_line, end)]
-        )
+        with self._lock:
+            self.inspected_files.add(resolved)
+            if start_line < 1:
+                return
+            end = max(start_line, end_line)
+            self.read_ranges[resolved] = _merge_line_ranges(
+                [*(self.read_ranges.get(resolved) or []), (start_line, end)]
+            )
 
     def mark_searched(self, path: Path) -> None:
         """Record that ``path`` produced a search hit without its lines being read."""
-        self.searched_files.add(path.resolve())
+        resolved = path.resolve()
+        with self._lock:
+            self.searched_files.add(resolved)
 
     def has_searched(self, path: Path) -> bool:
         """Return whether ``path`` produced a search hit in this session."""
-        return path.resolve() in self.searched_files
+        resolved = path.resolve()
+        with self._lock:
+            return resolved in self.searched_files
 
     def has_read(self, path: Path) -> bool:
         """Return whether any line of ``path`` was actually read in this session."""
-        return path.resolve() in self.read_ranges
+        resolved = path.resolve()
+        with self._lock:
+            return resolved in self.read_ranges
 
     def read_ranges_for(self, path: Path) -> tuple[tuple[int, int], ...]:
         """Return the merged inclusive line ranges actually read from ``path``."""
-        return tuple(self.read_ranges.get(path.resolve()) or ())
+        resolved = path.resolve()
+        with self._lock:
+            return tuple(self.read_ranges.get(resolved) or ())
 
     def has_read_range(self, path: Path, start_line: int, end_line: int) -> bool:
         """Return whether ``start_line..end_line`` is fully covered by actual reads."""
         if start_line < 1 or end_line < start_line:
             return False
+        resolved = path.resolve()
+        with self._lock:
+            ranges = list(self.read_ranges.get(resolved) or ())
         cursor = start_line
-        for low, high in self.read_ranges.get(path.resolve()) or ():
+        for low, high in ranges:
             if high < cursor:
                 continue
             if low > cursor:
@@ -124,8 +142,10 @@ class CodeAuditSessionState:
     ) -> tuple[list[str], ast.Module | None] | None:
         """Load cached text lines and optional parsed AST for ``path`` respecting size limits."""
         resolved = path.resolve()
-        if resolved in self.ast_cache:
-            return self.ast_cache[resolved]
+        with self._lock:
+            cached = self.ast_cache.get(resolved)
+        if cached is not None:
+            return cached
         limit = self.max_file_bytes if max_file_bytes is None else max_file_bytes
         try:
             if resolved.stat().st_size > limit:
@@ -143,7 +163,8 @@ class CodeAuditSessionState:
             except SyntaxError:
                 tree = None
         entry = (lines, tree)
-        self.ast_cache[resolved] = entry
+        with self._lock:
+            self.ast_cache[resolved] = entry
         return entry
 
 

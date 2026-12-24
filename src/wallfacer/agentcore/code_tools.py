@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import ast
+import fnmatch
 import re
+import shutil
+import subprocess
 from collections.abc import Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from wallfacer.agentcore import Redactor, ToolInputError
@@ -15,6 +18,7 @@ from wallfacer.agentcore.code_write_tools import (
     ReviewAstFindingTool,
 )
 from wallfacer.agentcore.confinement import (
+    _SKIP_DIRS,
     DEFAULT_MAX_FILE_BYTES,
     EVIDENCE_REFS_HINT,
     CodeAuditSessionState,
@@ -38,6 +42,25 @@ from wallfacer.agentcore.confinement import (
 _OUTLINE_FALLBACK_RE = re.compile(
     r"^\s*(?:export\s+)?(?:async\s+)?(?:function|def|func|class|struct|type)\s+([A-Za-z_][A-Za-z0-9_]*)"
 )
+_RG_EXECUTABLE: str | None = shutil.which("rg")
+
+
+def _matches_glob_pattern(rel_posix: str, pattern: str) -> bool:
+    """Match ``rel_posix`` (or its basename) against a glob ``pattern``."""
+    pat = pattern.strip().replace("\\", "/")
+    if not pat:
+        return True
+    p = PurePosixPath(rel_posix)
+    if fnmatch.fnmatch(rel_posix, pat) or fnmatch.fnmatch(p.name, pat):
+        return True
+    try:
+        if p.match(pat):
+            return True
+    except ValueError:
+        pass
+    if pat.startswith("**/") and fnmatch.fnmatch(rel_posix, pat[3:]):
+        return True
+    return False
 
 
 def _call_dotted_name(node: ast.AST) -> str:
@@ -56,13 +79,16 @@ class ReadCodeContextTool:
     """Read redacted source code lines strictly confined within allowed workspace roots."""
 
     name = "read_code_context"
-    description = "Read redacted source snippet within the project workspace or configured repo paths."
+    description = (
+        "Read redacted source snippet within the project workspace or configured repo paths "
+        "(defaults to 200 lines, up to 600 lines per call)."
+    )
     input_schema: dict[str, Any] = {
         "type": "object",
         "properties": {
             "path": {"type": "string"},
             "start_line": {"type": "integer", "default": 1},
-            "end_line": {"type": "integer", "default": 50},
+            "end_line": {"type": "integer", "default": 200},
         },
         "required": ["path"],
     }
@@ -95,11 +121,11 @@ class ReadCodeContextTool:
             raw_end = args.get("end_line")
             try:
                 start = max(1, min(len(lines), int(1 if raw_start is None else raw_start)))
-                requested_end = start + 49 if raw_end is None else int(raw_end)
+                requested_end = start + 199 if raw_end is None else int(raw_end)
             except (TypeError, ValueError) as exc:
                 raise ToolInputError(f"start_line/end_line must be integers: {exc}") from exc
-            max_read_lines = 200
-            max_read_chars = 16_000
+            max_read_lines = 600
+            max_read_chars = 32_000
             capped_end = max(start, min(len(lines), requested_end, start + max_read_lines - 1))
             truncated = requested_end > capped_end
             collected: list[str] = []
@@ -128,13 +154,7 @@ class ReadCodeContextTool:
             "total_lines": len(lines),
             "truncated": truncated,
             "content": redacted_snippet,
-            "evidences": [
-                {
-                    "source": "workspace-code",
-                    "location": f"{rel_display}:{start}-{end}",
-                    "summary": f"Inspected source lines {start}-{end}",
-                }
-            ],
+            "evidence_count": 1 if end >= start and start > 0 else 0,
         }
 
 
@@ -251,13 +271,29 @@ class ListWorkspaceFilesTool:
     """List source and configuration files confined inside allowed workspace roots."""
 
     name = "list_workspace_files"
-    description = "List files inside the workspace and configured repo paths excluding caches and secret .env files."
+    description = (
+        "List files inside the workspace and configured repo paths excluding caches and secret "
+        ".env files. Supports glob 'pattern' filtering and 'max_depth' directory-tree summaries "
+        "for fast navigation of large repositories."
+    )
     input_schema: dict[str, Any] = {
         "type": "object",
         "properties": {
             "subdir": {"type": "string"},
+            "pattern": {
+                "type": "string",
+                "description": "Optional glob pattern (e.g. '*.php', '**/admin/**', '*caddy*').",
+            },
             "extensions": {"type": "array", "items": {"type": "string"}},
-            "max_results": {"type": "integer", "default": 100},
+            "max_depth": {
+                "type": "integer",
+                "minimum": 1,
+                "description": (
+                    "Optional max path depth (1=top-level). Deeper files are rolled up into "
+                    "compact subdirectory counts so large repos fit in a single call."
+                ),
+            },
+            "max_results": {"type": "integer", "default": 150},
         },
     }
 
@@ -270,12 +306,49 @@ class ListWorkspaceFilesTool:
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         subdir = str(args["subdir"]) if args.get("subdir") is not None else None
+        pattern = str(args.get("pattern") or "").strip()
         extensions = _normalize_extensions(args.get("extensions"))
-        max_results = min(200, max(1, int(args.get("max_results", 100))))
+        raw_depth = args.get("max_depth")
+        max_depth: int | None = None
+        if raw_depth is not None:
+            try:
+                max_depth = max(1, int(raw_depth))
+            except (TypeError, ValueError) as exc:
+                raise ToolInputError(f"max_depth must be an integer: {exc}") from exc
+        max_results = min(300, max(1, int(args.get("max_results", 150))))
         all_files = _iter_confined_files(self._roots, subdir=subdir, extensions=extensions)
+        if pattern:
+            all_files = [(fp, rel) for fp, rel in all_files if _matches_glob_pattern(rel, pattern)]
+
+        if max_depth is not None:
+            shallow_files: list[str] = []
+            dir_counts: dict[str, int] = {}
+            for _, rel in all_files:
+                parts = PurePosixPath(rel).parts
+                # parts[0] is the root repo_id prefix; count segments beneath root
+                rel_parts = parts[1:] if len(parts) > 1 else parts
+                if len(rel_parts) <= max_depth:
+                    shallow_files.append(rel)
+                else:
+                    dir_key = "/".join(parts[: max_depth + 1]) + "/"
+                    dir_counts[dir_key] = dir_counts.get(dir_key, 0) + 1
+            selected_files = shallow_files[:max_results]
+            dir_summary = [
+                {"dir": d, "file_count": dir_counts[d]}
+                for d in sorted(dir_counts)[:max_results]
+            ]
+            return {
+                "count": len(selected_files),
+                "total_matching_files": len(all_files),
+                "truncated": len(shallow_files) > max_results or len(dir_counts) > max_results,
+                "files": selected_files,
+                "directories": dir_summary,
+            }
+
         selected = [rel for _, rel in all_files[:max_results]]
         return {
             "count": len(selected),
+            "total_matching_files": len(all_files),
             "truncated": len(all_files) > max_results,
             "files": selected,
         }
@@ -285,14 +358,33 @@ class SearchCodeTool:
     """Search confined workspace files with literal or regex matching and automatic secret redaction."""
 
     name = "search_code"
-    description = "Search source files inside allowed workspace roots for a literal or regex pattern."
+    description = (
+        "Search source files inside allowed workspace roots for a literal or regex pattern. "
+        "Supports 'glob' file filtering, 'output_mode' ('content' | 'files_with_matches' | 'count'), "
+        "and 'context_lines' (0-5) to reduce follow-up read round-trips."
+    )
     input_schema: dict[str, Any] = {
         "type": "object",
         "properties": {
             "pattern": {"type": "string"},
             "subdir": {"type": "string"},
+            "glob": {
+                "type": "string",
+                "description": "Optional glob pattern restricting searched files (e.g. '*.php').",
+            },
             "extensions": {"type": "array", "items": {"type": "string"}},
             "is_regex": {"type": "boolean", "default": False},
+            "output_mode": {
+                "type": "string",
+                "enum": ["content", "files_with_matches", "count"],
+                "default": "content",
+            },
+            "context_lines": {
+                "type": "integer",
+                "default": 0,
+                "minimum": 0,
+                "maximum": 5,
+            },
             "max_matches": {"type": "integer", "default": 50},
         },
         "required": ["pattern"],
@@ -311,6 +403,185 @@ class SearchCodeTool:
         self._session = session
         self._max_file_bytes = max(1, max_file_bytes)
 
+    def _search_with_rg(
+        self,
+        *,
+        pattern: str,
+        is_regex: bool,
+        subdir: str | None,
+        glob_pat: str,
+        extensions: set[str] | None,
+        output_mode: str,
+        context_lines: int,
+        max_matches: int,
+    ) -> dict[str, Any] | None:
+        """Fast read-only ripgrep backend strictly confined to authorized roots."""
+        if not _RG_EXECUTABLE:
+            return None
+        if subdir is not None and str(subdir).strip():
+            base, matched_root = _resolve_confined_path(self._roots, subdir)
+            if not base.exists():
+                raise ToolInputError(f"Workspace path not found: {subdir!r}.")
+            targets: list[tuple[Path, Path]] = [(base, matched_root)]
+        else:
+            targets = [
+                (root, root)
+                for root in sorted(self._roots, key=lambda r: len(str(r)), reverse=True)
+                if root.exists()
+            ]
+        if not targets:
+            return None
+
+        argv: list[str] = [
+            _RG_EXECUTABLE,
+            "--no-config",
+            "--no-messages",
+            "--color=never",
+            "--with-filename",
+            "--line-number",
+            "--max-filesize",
+            str(self._max_file_bytes),
+        ]
+        for skip_dir in sorted(_SKIP_DIRS):
+            argv.extend(["--glob", f"!{skip_dir}/**"])
+        if not is_regex:
+            argv.append("--fixed-strings")
+        if glob_pat:
+            argv.extend(["--glob", glob_pat])
+        if extensions:
+            for ext in sorted(extensions):
+                argv.extend(["--glob", f"*{ext}"])
+        if output_mode in ("files_with_matches", "count"):
+            argv.append("--count")
+        argv.extend(["--", pattern])
+
+        seen_files: set[Path] = set()
+        matches: list[dict[str, Any]] = []
+        file_counts: dict[str, int] = {}
+        total_matches = 0
+        file_lines_cache: dict[Path, list[str]] = {}
+
+        for base, matched_root in targets:
+            cmd = [*argv, str(base)]
+            try:
+                proc = subprocess.run(  # noqa: S603
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                return None
+            if proc.returncode not in (0, 1):
+                return None
+            if proc.returncode == 1 or not proc.stdout:
+                continue
+
+            for raw_line in proc.stdout.splitlines():
+                if output_mode in ("files_with_matches", "count"):
+                    sep_idx = raw_line.rfind(":")
+                    if sep_idx <= 0:
+                        continue
+                    raw_fpath, raw_cnt = raw_line[:sep_idx], raw_line[sep_idx + 1 :]
+                    try:
+                        cnt = int(raw_cnt.strip())
+                    except ValueError:
+                        continue
+                    fpath = Path(raw_fpath).resolve()
+                    if (
+                        fpath in seen_files
+                        or not fpath.is_relative_to(matched_root)
+                        or _is_secret_env_file(fpath)
+                    ):
+                        continue
+                    seen_files.add(fpath)
+                    rel = _display_path(fpath, matched_root)
+                    if glob_pat and not _matches_glob_pattern(rel, glob_pat):
+                        continue
+                    file_counts[rel] = cnt
+                    total_matches += cnt
+                    if self._session is not None:
+                        self._session.mark_searched(fpath)
+                    continue
+
+                # Standard line-number format: path:line:text
+                parts = raw_line.split(":", 2)
+                if len(parts) < 3:
+                    continue
+                raw_fpath, raw_lineno, text_line = parts
+                try:
+                    lineno = int(raw_lineno)
+                except ValueError:
+                    continue
+                fpath = Path(raw_fpath).resolve()
+                if not fpath.is_relative_to(matched_root) or _is_secret_env_file(fpath):
+                    continue
+                rel = _display_path(fpath, matched_root)
+                if glob_pat and not _matches_glob_pattern(rel, glob_pat):
+                    continue
+                if fpath not in seen_files:
+                    seen_files.add(fpath)
+                    if self._session is not None:
+                        self._session.mark_searched(fpath)
+                redacted = self._redactor.redact_text(text_line.strip())
+                entry: dict[str, Any] = {"path": rel, "line": lineno, "snippet": redacted}
+                if context_lines > 0:
+                    lines = file_lines_cache.get(fpath)
+                    if lines is None:
+                        try:
+                            lines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
+                        except OSError:
+                            lines = []
+                        file_lines_cache[fpath] = lines
+                    if lines:
+                        lo = max(1, lineno - context_lines)
+                        hi = min(len(lines), lineno + context_lines)
+                        entry["context"] = [
+                            self._redactor.redact_text(f"{ln}: {lines[ln - 1]}")
+                            for ln in range(lo, hi + 1)
+                        ]
+                matches.append(entry)
+                if len(matches) >= max_matches:
+                    return {
+                        "pattern": pattern,
+                        "output_mode": "content",
+                        "count": len(matches),
+                        "truncated": True,
+                        "matches": matches,
+                        "evidence_count": min(25, len(matches)),
+                    }
+
+        if output_mode == "files_with_matches":
+            ranked = sorted(file_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:max_matches]
+            return {
+                "pattern": pattern,
+                "output_mode": "files_with_matches",
+                "file_count": len(file_counts),
+                "total_matches": total_matches,
+                "truncated": len(file_counts) > max_matches,
+                "files": [{"path": p, "matches": c} for p, c in ranked],
+                "evidence_count": min(25, len(ranked)),
+            }
+        if output_mode == "count":
+            ranked = sorted(file_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:max_matches]
+            return {
+                "pattern": pattern,
+                "output_mode": "count",
+                "file_count": len(file_counts),
+                "total_matches": total_matches,
+                "files": [{"path": p, "matches": c} for p, c in ranked],
+                "evidence_count": min(25, len(ranked)),
+            }
+        return {
+            "pattern": pattern,
+            "output_mode": "content",
+            "count": len(matches),
+            "truncated": False,
+            "matches": matches,
+            "evidence_count": min(25, len(matches)),
+        }
+
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         pattern = str(args["pattern"])
         if not pattern.strip():
@@ -324,13 +595,39 @@ class SearchCodeTool:
                 raise ToolInputError(f"Invalid search regex {pattern!r}: {exc}") from exc
 
         subdir = str(args["subdir"]) if args.get("subdir") is not None else None
+        glob_pat = str(args.get("glob") or "").strip()
         extensions = _normalize_extensions(args.get("extensions"))
+        raw_mode = str(args.get("output_mode") or "content").strip().lower()
+        output_mode = (
+            raw_mode if raw_mode in ("content", "files_with_matches", "count") else "content"
+        )
+        raw_ctx = args.get("context_lines", 0)
+        try:
+            context_lines = min(5, max(0, int(0 if raw_ctx is None else raw_ctx)))
+        except (TypeError, ValueError) as exc:
+            raise ToolInputError(f"context_lines must be an integer: {exc}") from exc
         max_matches = min(200, max(1, int(args.get("max_matches", 50))))
 
+        rg_res = self._search_with_rg(
+            pattern=pattern,
+            is_regex=is_regex,
+            subdir=subdir,
+            glob_pat=glob_pat,
+            extensions=extensions,
+            output_mode=output_mode,
+            context_lines=context_lines,
+            max_matches=max_matches,
+        )
+        if rg_res is not None:
+            return rg_res
+
         matches: list[dict[str, Any]] = []
-        evidences: list[dict[str, str]] = []
+        file_counts: dict[str, int] = {}
+        total_matches = 0
         skipped_large_files = 0
         for fpath, rel in _iter_confined_files(self._roots, subdir=subdir, extensions=extensions):
+            if glob_pat and not _matches_glob_pattern(rel, glob_pat):
+                continue
             try:
                 if fpath.stat().st_size > self._max_file_bytes:
                     skipped_large_files += 1
@@ -340,41 +637,74 @@ class SearchCodeTool:
                 continue
             if "\x00" in raw:
                 continue
-            file_matched = False
-            for idx, line in enumerate(raw.splitlines(), start=1):
+            lines = raw.splitlines()
+            file_hit_count = 0
+            for idx, line in enumerate(lines, start=1):
                 matched = bool(compiled.search(line)) if compiled is not None else (pattern in line)
                 if not matched:
                     continue
-                file_matched = True
-                redacted = self._redactor.redact_text(line.strip())
-                matches.append({"path": rel, "line": idx, "snippet": redacted})
-                if len(evidences) < 25:
-                    evidences.append(
-                        {
-                            "source": "workspace-code-search",
-                            "location": f"{rel}:{idx}",
-                            "summary": redacted[:160],
+                file_hit_count += 1
+                total_matches += 1
+                if output_mode == "content":
+                    redacted = self._redactor.redact_text(line.strip())
+                    entry: dict[str, Any] = {"path": rel, "line": idx, "snippet": redacted}
+                    if context_lines > 0:
+                        lo = max(1, idx - context_lines)
+                        hi = min(len(lines), idx + context_lines)
+                        entry["context"] = [
+                            self._redactor.redact_text(f"{ln}: {lines[ln - 1]}")
+                            for ln in range(lo, hi + 1)
+                        ]
+                    matches.append(entry)
+                    if len(matches) >= max_matches:
+                        if self._session is not None:
+                            self._session.mark_searched(fpath)
+                        return {
+                            "pattern": pattern,
+                            "output_mode": "content",
+                            "count": len(matches),
+                            "truncated": True,
+                            "skipped_large_files": skipped_large_files,
+                            "matches": matches,
+                            "evidence_count": min(25, len(matches)),
                         }
-                    )
-                if len(matches) >= max_matches:
-                    if self._session is not None:
-                        self._session.mark_searched(fpath)
-                    return {
-                        "pattern": pattern,
-                        "count": len(matches),
-                        "skipped_large_files": skipped_large_files,
-                        "matches": matches,
-                        "evidences": evidences,
-                    }
-            if file_matched and self._session is not None:
-                self._session.mark_searched(fpath)
+            if file_hit_count > 0:
+                file_counts[rel] = file_hit_count
+                if self._session is not None:
+                    self._session.mark_searched(fpath)
+
+        if output_mode == "files_with_matches":
+            ranked = sorted(file_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:max_matches]
+            return {
+                "pattern": pattern,
+                "output_mode": "files_with_matches",
+                "file_count": len(file_counts),
+                "total_matches": total_matches,
+                "truncated": len(file_counts) > max_matches,
+                "skipped_large_files": skipped_large_files,
+                "files": [{"path": p, "matches": c} for p, c in ranked],
+                "evidence_count": min(25, len(ranked)),
+            }
+        if output_mode == "count":
+            ranked = sorted(file_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:max_matches]
+            return {
+                "pattern": pattern,
+                "output_mode": "count",
+                "file_count": len(file_counts),
+                "total_matches": total_matches,
+                "skipped_large_files": skipped_large_files,
+                "files": [{"path": p, "matches": c} for p, c in ranked],
+                "evidence_count": min(25, len(ranked)),
+            }
 
         return {
             "pattern": pattern,
+            "output_mode": "content",
             "count": len(matches),
+            "truncated": False,
             "skipped_large_files": skipped_large_files,
             "matches": matches,
-            "evidences": evidences,
+            "evidence_count": min(25, len(matches)),
         }
 
 
@@ -467,7 +797,7 @@ class FindCallersTool:
             "symbol": raw_symbol,
             "count": len(callers),
             "callers": callers,
-            "evidences": evidences,
+            "evidence_count": min(25, len(callers)),
         }
 
     def _collect_python_callers(
