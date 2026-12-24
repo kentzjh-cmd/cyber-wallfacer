@@ -43,6 +43,8 @@ _OUTLINE_FALLBACK_RE = re.compile(
     r"^\s*(?:export\s+)?(?:async\s+)?(?:function|def|func|class|struct|type)\s+([A-Za-z_][A-Za-z0-9_]*)"
 )
 _RG_EXECUTABLE: str | None = shutil.which("rg")
+_GREP_EXECUTABLE: str | None = shutil.which("grep")
+_PCRE_ONLY_RE = re.compile(r"\\(?:[dDwWsSbBAZ]|x[0-9a-fA-F]{2})|\(\?")
 
 
 def _matches_glob_pattern(rel_posix: str, pattern: str) -> bool:
@@ -437,62 +439,34 @@ class SearchCodeTool:
         self._session = session
         self._max_file_bytes = max(1, max_file_bytes)
 
-    def _search_with_rg(
+    def _resolve_search_targets(self, subdir: str | None) -> list[tuple[Path, Path]]:
+        if subdir is not None and str(subdir).strip():
+            base, matched_root = _resolve_confined_path(self._roots, subdir)
+            if not base.exists():
+                raise ToolInputError(f"Workspace path not found: {subdir!r}.")
+            return [(base, matched_root)]
+        return [
+            (root, root)
+            for root in sorted(self._roots, key=lambda r: len(str(r)), reverse=True)
+            if root.exists()
+        ]
+
+    def _run_null_delimited_backend(
         self,
         *,
+        argv_prefix: list[str],
+        targets: list[tuple[Path, Path]],
         pattern: str,
-        is_regex: bool,
-        subdir: str | None,
         glob_pat: str,
         extensions: set[str] | None,
         output_mode: str,
         context_lines: int,
         max_matches: int,
+        check_file_size: bool = False,
     ) -> dict[str, Any] | None:
-        """Fast read-only ripgrep backend strictly confined to authorized roots."""
-        if not _RG_EXECUTABLE:
-            return None
-        if subdir is not None and str(subdir).strip():
-            base, matched_root = _resolve_confined_path(self._roots, subdir)
-            if not base.exists():
-                raise ToolInputError(f"Workspace path not found: {subdir!r}.")
-            targets: list[tuple[Path, Path]] = [(base, matched_root)]
-        else:
-            targets = [
-                (root, root)
-                for root in sorted(self._roots, key=lambda r: len(str(r)), reverse=True)
-                if root.exists()
-            ]
-        if not targets:
-            return None
-
-        argv: list[str] = [
-            _RG_EXECUTABLE,
-            "--no-config",
-            "--no-messages",
-            "--no-ignore",
-            "--hidden",
-            "--null",
-            "--color=never",
-            "--with-filename",
-            "--line-number",
-            "--max-filesize",
-            str(self._max_file_bytes),
-        ]
-        for skip_dir in sorted(_SKIP_DIRS):
-            argv.extend(["--glob", f"!{skip_dir}/**", "--glob", f"!**/{skip_dir}/**"])
-        if not is_regex:
-            argv.append("--fixed-strings")
-        if glob_pat:
-            argv.extend(["--glob", glob_pat])
-        if extensions:
-            for ext in sorted(extensions):
-                argv.extend(["--glob", f"*{ext}"])
-        if output_mode in ("files_with_matches", "count"):
-            argv.append("--count")
-        argv.extend(["--", pattern])
-
+        """Run a NUL-delimited CLI searcher (``rg`` or GNU ``grep -Z``) with full confinement."""
         seen_files: set[Path] = set()
+        skipped_large_files: set[Path] = set()
         matches: list[dict[str, Any]] = []
         file_counts: dict[str, int] = {}
         total_matches = 0
@@ -502,12 +476,14 @@ class SearchCodeTool:
         for base, matched_root in targets:
             if truncated:
                 break
-            cmd = [*argv, str(base)]
+            cmd = [*argv_prefix, str(base)]
             try:
                 proc = subprocess.run(  # noqa: S603
                     cmd,
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=20,
                     check=False,
                 )
@@ -524,6 +500,8 @@ class SearchCodeTool:
                     if parsed_cnt is None:
                         continue
                     raw_fpath, cnt, _ = parsed_cnt
+                    if cnt <= 0:
+                        continue
                     fpath = Path(raw_fpath).resolve()
                     if (
                         fpath in seen_files
@@ -532,6 +510,15 @@ class SearchCodeTool:
                         or _is_secret_env_file(fpath)
                     ):
                         continue
+                    if extensions and fpath.suffix.lower() not in extensions:
+                        continue
+                    if check_file_size:
+                        try:
+                            if fpath.stat().st_size > self._max_file_bytes:
+                                skipped_large_files.add(fpath)
+                                continue
+                        except OSError:
+                            continue
                     seen_files.add(fpath)
                     rel = _display_path(fpath, matched_root)
                     if glob_pat and not _matches_glob_pattern(rel, glob_pat):
@@ -553,6 +540,15 @@ class SearchCodeTool:
                     or _is_secret_env_file(fpath)
                 ):
                     continue
+                if extensions and fpath.suffix.lower() not in extensions:
+                    continue
+                if check_file_size:
+                    try:
+                        if fpath.stat().st_size > self._max_file_bytes:
+                            skipped_large_files.add(fpath)
+                            continue
+                    except OSError:
+                        continue
                 rel = _display_path(fpath, matched_root)
                 if glob_pat and not _matches_glob_pattern(rel, glob_pat):
                     continue
@@ -589,6 +585,7 @@ class SearchCodeTool:
                 "output_mode": "files_with_matches",
                 "file_count": len(file_counts),
                 "total_matches": total_matches,
+                "skipped_large_files": len(skipped_large_files),
                 "truncated": len(file_counts) > max_matches,
                 "files": [{"path": p, "matches": c} for p, c in ranked],
                 "evidence_count": min(25, len(ranked)),
@@ -600,6 +597,7 @@ class SearchCodeTool:
                 "output_mode": "count",
                 "file_count": len(file_counts),
                 "total_matches": total_matches,
+                "skipped_large_files": len(skipped_large_files),
                 "files": [{"path": p, "matches": c} for p, c in ranked],
                 "evidence_count": min(25, len(ranked)),
             }
@@ -607,10 +605,125 @@ class SearchCodeTool:
             "pattern": pattern,
             "output_mode": "content",
             "count": len(matches),
+            "skipped_large_files": len(skipped_large_files),
             "truncated": truncated,
             "matches": matches,
             "evidence_count": min(25, len(matches)),
         }
+
+    def _search_with_rg(
+        self,
+        *,
+        pattern: str,
+        is_regex: bool,
+        subdir: str | None,
+        glob_pat: str,
+        extensions: set[str] | None,
+        output_mode: str,
+        context_lines: int,
+        max_matches: int,
+    ) -> dict[str, Any] | None:
+        """Fast read-only ripgrep backend strictly confined to authorized roots."""
+        if not _RG_EXECUTABLE:
+            return None
+        targets = self._resolve_search_targets(subdir)
+        if not targets:
+            return None
+
+        argv: list[str] = [
+            _RG_EXECUTABLE,
+            "--no-config",
+            "--no-messages",
+            "--no-ignore",
+            "--hidden",
+            "--null",
+            "--color=never",
+            "--with-filename",
+            "--line-number",
+            "--max-filesize",
+            str(max(self._max_file_bytes, DEFAULT_MAX_FILE_BYTES)),
+        ]
+        for skip_dir in sorted(_SKIP_DIRS):
+            argv.extend(["--glob", f"!{skip_dir}/**", "--glob", f"!**/{skip_dir}/**"])
+        if not is_regex:
+            argv.append("--fixed-strings")
+        if glob_pat:
+            argv.extend(["--glob", glob_pat])
+        if extensions:
+            for ext in sorted(extensions):
+                argv.extend(["--glob", f"*{ext}"])
+        if output_mode in ("files_with_matches", "count"):
+            argv.append("--count")
+        argv.extend(["--", pattern])
+
+        return self._run_null_delimited_backend(
+            argv_prefix=argv,
+            targets=targets,
+            pattern=pattern,
+            glob_pat=glob_pat,
+            extensions=extensions,
+            output_mode=output_mode,
+            context_lines=context_lines,
+            max_matches=max_matches,
+            check_file_size=True,
+        )
+
+    def _search_with_grep(
+        self,
+        *,
+        pattern: str,
+        is_regex: bool,
+        subdir: str | None,
+        glob_pat: str,
+        extensions: set[str] | None,
+        output_mode: str,
+        context_lines: int,
+        max_matches: int,
+    ) -> dict[str, Any] | None:
+        """Fast read-only GNU grep fallback when ripgrep is unavailable."""
+        if not _GREP_EXECUTABLE:
+            return None
+        targets = self._resolve_search_targets(subdir)
+        if not targets:
+            return None
+
+        argv: list[str] = [
+            _GREP_EXECUTABLE,
+            "-r",
+            "-H",
+            "-n",
+            "-I",
+            "-s",
+            "-Z",
+            "--color=never",
+            "--binary-files=without-match",
+        ]
+        for skip_dir in sorted(_SKIP_DIRS):
+            argv.extend(["--exclude-dir", skip_dir])
+        if not is_regex:
+            argv.append("-F")
+        elif _PCRE_ONLY_RE.search(pattern):
+            argv.append("-P")
+        else:
+            argv.append("-E")
+        if extensions:
+            for ext in sorted(extensions):
+                argv.extend(["--include", f"*{ext}"])
+        if output_mode in ("files_with_matches", "count"):
+            argv.append("-c")
+        argv.extend(["-e", pattern, "--"])
+
+        return self._run_null_delimited_backend(
+            argv_prefix=argv,
+            targets=targets,
+            pattern=pattern,
+            glob_pat=glob_pat,
+            extensions=extensions,
+            output_mode=output_mode,
+            context_lines=context_lines,
+            max_matches=max_matches,
+            check_file_size=True,
+        )
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         pattern = str(args["pattern"])
@@ -650,6 +763,19 @@ class SearchCodeTool:
         )
         if rg_res is not None:
             return rg_res
+
+        grep_res = self._search_with_grep(
+            pattern=pattern,
+            is_regex=is_regex,
+            subdir=subdir,
+            glob_pat=glob_pat,
+            extensions=extensions,
+            output_mode=output_mode,
+            context_lines=context_lines,
+            max_matches=max_matches,
+        )
+        if grep_res is not None:
+            return grep_res
 
         matches: list[dict[str, Any]] = []
         file_counts: dict[str, int] = {}

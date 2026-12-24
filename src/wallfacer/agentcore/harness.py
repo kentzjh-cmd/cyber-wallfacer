@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from wallfacer.agentcore import (
+    DEFAULT_MAX_CONTEXT_TOKENS,
     AgentBudget,
     AgentGuardrailError,
     AgentTool,
@@ -21,6 +22,7 @@ from wallfacer.agentcore import (
     ToolCallRecord,
     ToolInputError,
 )
+from wallfacer.agentcore.llm import resolve_client_context_window
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,12 +114,79 @@ def _estimate_messages_tokens(messages: list[dict[str, Any]]) -> int:
     return total_chars // 4
 
 
+def _summarize_compacted_tool_content(
+    name: str,
+    raw_content: str,
+    *,
+    preview_chars: int = 160,
+    tail_chars: int = 100,
+) -> str:
+    """Produce a compact structured head/tail summary preserving key file/search coordinates."""
+    meta_parts: list[str] = []
+    snippet_source = raw_content
+    if raw_content.lstrip().startswith("{"):
+        try:
+            parsed = json.loads(raw_content)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            path = parsed.get("path") or parsed.get("file_path") or parsed.get("file")
+            start_l = parsed.get("start_line")
+            end_l = parsed.get("end_line")
+            if isinstance(path, str) and path.strip():
+                loc = (
+                    f"{path}:{start_l}-{end_l}"
+                    if start_l is not None and end_l is not None
+                    else path
+                )
+                meta_parts.append(f"loc={loc}")
+            pattern = parsed.get("pattern")
+            if isinstance(pattern, str) and pattern.strip():
+                meta_parts.append(f"pattern={pattern[:60]!r}")
+                files = parsed.get("files")
+                matches = parsed.get("matches")
+                hit_paths: list[str] = []
+                if isinstance(files, list):
+                    for item in files[:8]:
+                        if isinstance(item, dict) and item.get("path"):
+                            hit_paths.append(str(item["path"]))
+                elif isinstance(matches, list):
+                    seen_p: set[str] = set()
+                    for item in matches:
+                        if isinstance(item, dict) and item.get("path"):
+                            p_str = str(item["path"])
+                            if p_str not in seen_p:
+                                seen_p.add(p_str)
+                                hit_paths.append(p_str)
+                                if len(hit_paths) >= 8:
+                                    break
+                if hit_paths:
+                    meta_parts.append(f"hits={','.join(hit_paths)}")
+            for key in ("snippet", "content"):
+                val = parsed.get(key)
+                if isinstance(val, str) and val.strip():
+                    snippet_source = val
+                    break
+
+    compact_head = snippet_source[:preview_chars].replace("\n", " ")
+    if len(snippet_source) > preview_chars + tail_chars + 40:
+        compact_tail = snippet_source[-tail_chars:].replace("\n", " ")
+        body = f"{compact_head} ... {compact_tail}"
+    else:
+        body = f"{compact_head}..."
+    meta_prefix = (" ".join(meta_parts) + " | ") if meta_parts else ""
+    return (
+        f"[compacted earlier tool result: {name} ({len(raw_content)} chars) -> "
+        f"{meta_prefix}{body}]"
+    )
+
+
 def _compact_tool_messages(
     messages: list[dict[str, Any]],
     *,
     keep_recent: int,
     preview_chars: int = 160,
-    max_context_tokens: int = 400_000,
+    max_context_tokens: int = DEFAULT_MAX_CONTEXT_TOKENS,
     compact_trigger_ratio: float = 0.7,
     last_prompt_tokens: int = 0,
 ) -> list[dict[str, Any]]:
@@ -138,21 +207,26 @@ def _compact_tool_messages(
     cutoff = len(tool_indices) - keep_recent
     to_compact = set(tool_indices[:cutoff])
     compacted: list[dict[str, Any]] = []
+    changed = False
     for idx, msg in enumerate(messages):
         if idx not in to_compact:
             compacted.append(msg)
             continue
         raw_content = str(msg.get("content") or "")
-        if len(raw_content) <= preview_chars + 80:
+        if len(raw_content) <= preview_chars + 80 or raw_content.startswith(
+            "[compacted earlier tool result:"
+        ):
             compacted.append(msg)
             continue
-        preview = raw_content[:preview_chars].replace("\n", " ")
         name = str(msg.get("name") or "tool")
-        stub = (
-            f"[compacted earlier tool result: {name} ({len(raw_content)} chars) -> {preview}...]"
+        stub = _summarize_compacted_tool_content(
+            name,
+            raw_content,
+            preview_chars=preview_chars,
         )
         compacted.append({**msg, "content": stub})
-    return compacted
+        changed = True
+    return compacted if changed else messages
 
 
 _PARALLEL_SAFE_TOOLS: frozenset[str] = frozenset(
@@ -193,7 +267,7 @@ class AgentHarness:
         max_consecutive_tool_errors: int = 3,
         max_tool_result_chars: int = 24_000,
         raise_on_budget: bool = True,
-        compact_keep_recent_tools: int = 6,
+        compact_keep_recent_tools: int = 8,
         max_parallel_tool_calls: int = 6,
     ) -> None:
         self.llm_client = llm_client
@@ -263,10 +337,17 @@ class AgentHarness:
                 return _truncated_result(TerminationReason.TRUNCATED_WALL_CLOCK, detail)
 
             steps_used = step
+            client_window, client_explicit = resolve_client_context_window(self.llm_client)
+            if client_window is None:
+                effective_context_tokens = self.budget.max_context_tokens
+            elif client_explicit and self.budget.max_context_tokens == DEFAULT_MAX_CONTEXT_TOKENS:
+                effective_context_tokens = client_window
+            else:
+                effective_context_tokens = min(self.budget.max_context_tokens, client_window)
             request_messages = _compact_tool_messages(
                 messages,
                 keep_recent=self.compact_keep_recent_tools,
-                max_context_tokens=self.budget.max_context_tokens,
+                max_context_tokens=effective_context_tokens,
                 compact_trigger_ratio=self.budget.compact_trigger_ratio,
                 last_prompt_tokens=last_prompt_tokens,
             )

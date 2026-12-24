@@ -27,6 +27,7 @@ from wallfacer.agentcore.code_tools import (
     _read_confined_text,
     _resolve_confined_path,
 )
+from wallfacer.agentcore.confinement import SharedWorkLedger
 from wallfacer.agentcore.exploration_tools import (
     ExplorationTraceProvider,
     build_exploration_tools,
@@ -167,6 +168,8 @@ def build_code_audit_tools(
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     exploration: ExplorationTraceProvider | None = None,
     http_session: HttpSessionRunner | None = None,
+    work_ledger: SharedWorkLedger | None = None,
+    worker_id: str = "",
 ) -> list[AgentTool]:
     """Build the 9 controlled source-code audit tools for a local workspace.
 
@@ -215,6 +218,8 @@ def build_code_audit_tools(
             allowed_roots=allowed_roots,
             session=active_session,
             max_file_bytes=max_file_bytes,
+            work_ledger=work_ledger,
+            worker_id=worker_id,
         ),
         ReviewAstFindingTool(
             store,

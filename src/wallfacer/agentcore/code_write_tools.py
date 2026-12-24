@@ -10,6 +10,7 @@ from wallfacer.agentcore import Redactor, ToolInputError
 from wallfacer.agentcore.confinement import (
     DEFAULT_MAX_FILE_BYTES,
     CodeAuditSessionState,
+    SharedWorkLedger,
     _display_path,
     _line_ranges_overlap,
     _normalize_roots,
@@ -128,6 +129,8 @@ class RecordCodeFindingTool:
         allowed_roots: Sequence[str | Path] | None = None,
         session: CodeAuditSessionState | None = None,
         max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+        work_ledger: SharedWorkLedger | None = None,
+        worker_id: str = "",
     ) -> None:
         self._store = store
         self._project_id = project_id
@@ -135,6 +138,8 @@ class RecordCodeFindingTool:
         self._redactor = redactor
         self._session = session
         self._max_file_bytes = max(1, max_file_bytes)
+        self._work_ledger = work_ledger
+        self._worker_id = worker_id
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         candidate, matched_root = _resolve_confined_path(self._roots, str(args["file_path"]))
@@ -365,7 +370,7 @@ class RecordCodeFindingTool:
             final_origin = calls_edge.origin
             final_confidence = calls_edge.confidence
 
-        return {
+        result: dict[str, Any] = {
             "sink_id": sink_id,
             "vuln_id": vuln_id,
             "endpoint_node_id": endpoint_node_id,
@@ -382,6 +387,15 @@ class RecordCodeFindingTool:
                 for item in (ev, *ref_evidences)
             ],
         }
+        if self._work_ledger is not None:
+            peer = self._work_ledger.claim("code_finding", sink_id, self._worker_id)
+            if peer is not None:
+                result["peer_duplicate"] = True
+                result["recorded_by"] = peer
+                result["coordination_hint"] = (
+                    f"Already recorded by peer worker {peer}; move on to your remaining owned targets."
+                )
+        return result
 
 
 class ReviewAstFindingTool:
@@ -432,6 +446,8 @@ class ReviewAstFindingTool:
         allowed_roots: Sequence[str | Path] | None = None,
         session: CodeAuditSessionState | None = None,
         max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+        work_ledger: SharedWorkLedger | None = None,
+        worker_id: str = "",
     ) -> None:
         self._store = store
         self._project_id = project_id
@@ -439,6 +455,8 @@ class ReviewAstFindingTool:
         self._redactor = redactor
         self._session = session
         self._max_file_bytes = max(1, max_file_bytes)
+        self._work_ledger = work_ledger
+        self._worker_id = worker_id
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         sink_id = str(args["sink_id"]).strip()

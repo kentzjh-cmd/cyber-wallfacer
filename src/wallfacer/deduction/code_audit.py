@@ -18,13 +18,15 @@ from wallfacer.agentcore import (
     CodeAuditSessionState,
     LLMClient,
     RegexRedactor,
+    SharedWorkLedger,
     TerminationReason,
     build_code_audit_tools,
+    build_workspace_map,
     is_live_network_llm_client,
     resolve_role_client,
 )
 from wallfacer.agentcore import code_tools as code_tool_helpers
-from wallfacer.agentcore.confinement import confined_file_fingerprint
+from wallfacer.agentcore.confinement import confined_file_fingerprint, normalize_roots
 from wallfacer.deduction.policies import evaluate_edr_posture, is_blocking_edr_policy
 from wallfacer.graph import GraphStore
 from wallfacer.graph.attributes import is_active_sink, is_stale_snapshot, is_suppressed
@@ -143,7 +145,11 @@ _CODE_AUDIT_SYSTEM_PROMPT = (
     "does NOT count as having read those lines. Before record_code_finding or "
     "review_ast_finding you MUST read the exact lines you are about to cite, and pass "
     "evidence_refs as 'path:start-end' entries covering that range; refs that were not read, do "
-    "not exist, or fall outside the file are rejected. Use record_code_finding for new sinks "
+    "not exist, or fall outside the file are rejected. "
+    "INCREMENTAL CHECKPOINTING: Call record_code_finding as soon as you confirm a concrete "
+    "vulnerability with read source evidence—do not accumulate 30+ read steps before recording "
+    "your first finding. Persisted findings act as durable memory even if earlier tool outputs "
+    "are compacted. Use record_code_finding for new sinks "
     "(verified file_path, line range, optional call_chain and exploit_hypothesis) and "
     "review_ast_finding to confirm or suppress noisy static AST/SARIF candidates. If a target "
     "cannot be verified from source you actually read, report it in your final answer instead of "
@@ -229,16 +235,68 @@ def _resource_group_key(target: dict[str, Any]) -> str:
     return f"other:{target.get('kind', 'unknown')}"
 
 
+def _audit_domain_key(target: dict[str, Any]) -> str:
+    """Group audit targets by business/module domain so parallel batches stay disjoint."""
+    kind = str(target.get("kind") or "")
+    if kind == "config_handoff":
+        route = str(target.get("route_or_path") or "").strip().strip("/")
+        if route:
+            parts = [p for p in route.split("/") if p and not p.startswith((":", "{", "<"))]
+            if parts:
+                return f"handoff:{'/'.join(parts[:2]).lower()}"
+        area = str(target.get("target_area") or "").strip().lower()
+        tokens = [tok for tok in re.split(r"[^a-z0-9]+", area) if len(tok) >= 3]
+        if tokens:
+            return f"handoff:{tokens[0]}"
+        return f"handoff:{target.get('target_id', '')}"
+    for key in ("directory", "file"):
+        raw = str(target.get(key) or "").strip()
+        if raw:
+            norm = _normalize_target(raw)
+            parts = [p for p in norm.split("/") if p]
+            if len(parts) >= 2:
+                return f"mod:{'/'.join(parts[:2]).lower()}"
+            if parts:
+                return f"mod:{parts[0].lower()}"
+    return _resource_group_key(target)
+
+
 def _partition_audit_batches(
     targets: list[dict[str, Any]],
     *,
     batch_size: int | None,
     max_batches: int,
     group_by_resource: bool,
+    concurrency: int = 1,
 ) -> list[list[dict[str, Any]]]:
     if not targets:
         return []
     if batch_size is None:
+        # When live concurrency is enabled and there are enough targets (e.g. PHP/non-AST
+        # projects driven by config_handoff + high_risk_dir), shard across disjoint business
+        # domains so workers run concurrently with focused context windows.
+        if concurrency > 1 and len(targets) >= 4:
+            desired_batches = min(concurrency, max_batches, max(2, (len(targets) + 1) // 2))
+            grouped_domains: dict[str, list[dict[str, Any]]] = {}
+            for target in targets:
+                grouped_domains.setdefault(_audit_domain_key(target), []).append(target)
+            # Greedy load-balancing of domain clusters across worker buckets.
+            clusters = sorted(
+                grouped_domains.values(),
+                key=lambda grp: (-len(grp), -max(int(x.get("risk_score") or 0) for x in grp)),
+            )
+            buckets: list[list[dict[str, Any]]] = [[] for _ in range(desired_batches)]
+            for cluster in clusters:
+                target_bucket = min(buckets, key=len)
+                target_bucket.extend(cluster)
+            non_empty = [b for b in buckets if b]
+            # If all targets shared one coarse domain key, fall back to round-robin striping.
+            if len(non_empty) == 1 and len(targets) >= 4:
+                striped: list[list[dict[str, Any]]] = [[] for _ in range(desired_batches)]
+                for idx, item in enumerate(targets):
+                    striped[idx % desired_batches].append(item)
+                return [b for b in striped if b]
+            return non_empty
         # Adaptive single-session mode: let the model plan ordering and cross-file hops.
         return [targets]
     if not group_by_resource:
@@ -256,6 +314,42 @@ def _partition_audit_batches(
             if len(batches) >= max_batches:
                 return batches
     return batches
+
+
+def _build_recon_context_summary(
+    store: GraphStore,
+    project_id: str,
+    *,
+    limit: int = 15,
+) -> list[dict[str, Any]]:
+    """Summarize ConfigReconAgent findings from GraphStore so CodeAuditAgent skips redundant recon."""
+    summary: list[dict[str, Any]] = []
+    for node in sorted(store.list_nodes(project_id=project_id), key=lambda n: n.node_id):
+        if node.layer == ControlLayer.CODE or is_stale_snapshot(node) or is_suppressed(node):
+            continue
+        detector = str(node.attributes.get("detector") or "")
+        if detector != "config-recon-agent" and not node.attributes.get("agent_reviewed"):
+            continue
+        item: dict[str, Any] = {
+            "node_id": node.node_id,
+            "node_type": node.node_type.value,
+            "layer": node.layer.value,
+            "name": node.name,
+        }
+        if node.attributes.get("file"):
+            item["file"] = str(node.attributes["file"])
+            if node.attributes.get("line"):
+                item["line"] = int(node.attributes["line"])
+        if node.attributes.get("path") or node.attributes.get("path_prefix"):
+            item["path"] = str(
+                node.attributes.get("path") or node.attributes.get("path_prefix") or ""
+            )
+        if node.attributes.get("summary"):
+            item["summary"] = str(node.attributes["summary"])[:240]
+        summary.append(item)
+        if len(summary) >= limit:
+            break
+    return summary
 
 
 class CodeAuditAgent:
@@ -285,8 +379,6 @@ class CodeAuditAgent:
             max_steps=200,
             max_tool_calls=400,
             max_tokens=None,
-            max_context_tokens=400_000,
-            compact_trigger_ratio=0.7,
         )
         self.allowed_roots = tuple(allowed_roots) if allowed_roots is not None else ()
         self.batch_size: int | None = None if batch_size is None else max(1, batch_size)
@@ -430,6 +522,10 @@ class CodeAuditAgent:
         else:
             redactor = RegexRedactor()
             session = CodeAuditSessionState()
+            work_ledger = SharedWorkLedger()
+            audit_roots = normalize_roots(self.workspace_root, self.allowed_roots)
+            workspace_map = build_workspace_map(audit_roots, max_depth=2, max_entries=40)
+            recon_context_summary = _build_recon_context_summary(store, project_id)
             tools = build_code_audit_tools(
                 store=store,
                 project_id=project_id,
@@ -439,15 +535,18 @@ class CodeAuditAgent:
                 session=session,
                 exploration=exploration,
                 http_session=self.http_session,
+                work_ledger=work_ledger,
+                worker_id=f"{project_id}:code-audit",
             )
 
+            concurrency = self._effective_batch_concurrency()
             batches = _partition_audit_batches(
                 targets,
                 batch_size=self.batch_size,
                 max_batches=self.max_batches,
                 group_by_resource=self.group_by_resource,
+                concurrency=concurrency,
             )
-            concurrency = self._effective_batch_concurrency()
 
             def _run_audit_batch(
                 batch_idx: int,
@@ -475,11 +574,43 @@ class CodeAuditAgent:
                     for item in batch_targets
                     if item.get("file")
                 ]
-                context_payload = {
+                batch_handoff_ids = {
+                    str(item.get("target_id"))
+                    for item in batch_targets
+                    if item.get("kind") == "config_handoff"
+                }
+                batch_config_requests = (
+                    [
+                        req
+                        for req in config_audit_requests
+                        if str(req.get("node_id") or "") in batch_handoff_ids
+                    ]
+                    if len(batches) > 1
+                    else config_audit_requests
+                )
+                peer_scopes = [
+                    {
+                        "batch_index": p_idx,
+                        "targets": [
+                            str(
+                                t.get("route_or_path")
+                                or t.get("file")
+                                or t.get("directory")
+                                or t.get("target_area")
+                                or t.get("target_id")
+                            )
+                            for t in p_targets[:8]
+                        ],
+                    }
+                    for p_idx, p_targets in enumerate(batches, start=1)
+                    if p_idx != batch_idx
+                ]
+                context_payload: dict[str, Any] = {
                     "project_id": project_id,
                     "batch_index": batch_idx,
                     "total_batches": len(batches),
                     "target_files": batch_target_files,
+                    "workspace_map": workspace_map,
                     "omitted_other_targets_count": max(
                         0, len(normalized_targets) - len(batch_target_files)
                     ),
@@ -489,26 +620,29 @@ class CodeAuditAgent:
                     ],
                     "existing_sinks": scoped_sinks,
                     "omitted_existing_sinks_count": omitted_sinks,
-                    "config_recon_audit_requests": config_audit_requests,
+                    "config_recon_audit_requests": batch_config_requests,
                     "inherited_hints": inherited_hints,
                 }
+                if recon_context_summary:
+                    context_payload["recon_context_summary"] = recon_context_summary
+                if peer_scopes:
+                    context_payload["peer_batch_scopes"] = peer_scopes
                 handoff_note = (
                     "Prioritize config_handoff targets and config_recon_audit_requests delegated "
                     "by ConfigReconAgent: locate the backing application source handlers for those "
                     "exposed routes or weak runtime settings, inspect them with read_code_context, "
-                    "and record every verified vulnerability via record_code_finding. "
-                    if config_audit_requests
+                    "and record every verified vulnerability immediately via record_code_finding. "
+                    if batch_config_requests
                     else ""
                 )
                 scope_note = (
-                    "Stay strictly scoped to audit_targets in this batch; do not re-audit files "
-                    "assigned to other batches, and only inspect helper definitions directly called "
-                    "from these targets. "
+                    "Stay strictly scoped to audit_targets in this batch; do not re-audit targets "
+                    "listed under peer_batch_scopes (assigned to sibling parallel workers), and "
+                    "only inspect helper definitions directly called from your targets. "
                     if len(batches) > 1
                     else "Plan your own audit order across audit_targets and follow cross-file "
-                    "helper calls as needed. Score each candidate's confidence (0.0-1.0) and use "
-                    "your own judgment on whether to checkpoint it via record_code_finding as "
-                    "evidence solidifies. "
+                    "helper calls as needed. Record each confirmed finding immediately via "
+                    "record_code_finding as evidence solidifies. "
                 )
                 user_prompt = (
                     "Audit this prioritized batch of targets in the project workspace. "
@@ -554,6 +688,7 @@ class CodeAuditAgent:
                     item: tuple[int, list[dict[str, Any]]],
                 ) -> tuple[str, AgentRunResult | None, str | None]:
                     b_idx, b_targets = item
+                    b_key = f"{project_id}:code-audit:batch-{b_idx}"
                     b_session = CodeAuditSessionState()
                     b_tools = build_code_audit_tools(
                         store=store,
@@ -564,6 +699,8 @@ class CodeAuditAgent:
                         session=b_session,
                         exploration=exploration,
                         http_session=self.http_session,
+                        work_ledger=work_ledger,
+                        worker_id=b_key,
                     )
                     return _run_audit_batch(b_idx, b_targets, batch_tools=b_tools)
 
