@@ -576,6 +576,161 @@ class ParallelBatchExecutionTests(unittest.TestCase):
                 3,
             )
 
+    def test_modernized_code_and_config_tools(self) -> None:
+        from unittest.mock import patch
+
+        from wallfacer.agentcore import RegexRedactor
+        from wallfacer.agentcore.code_tools import (
+            FindCallersTool,
+            GetFileOutlineTool,
+            ListWorkspaceFilesTool,
+            ReadCodeContextTool,
+            SearchCodeTool,
+        )
+        from wallfacer.agentcore.config_tools import FindConfigReferencesTool
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "htdocs" / "admin").mkdir(parents=True)
+            (root / "htdocs" / "includes").mkdir(parents=True)
+            (root / "htdocs" / "admin" / "user.php").write_text(
+                "<?php\n"
+                "abstract class UserService {\n"
+                "    public static function fetchAdmin($id) {\n"
+                "        return queryDb($id);\n"
+                "    }\n"
+                "    protected function checkPerm() {}\n"
+                "}\n"
+                "SELECT * FROM users;\n"
+                "select * from orders;\n",
+                encoding="utf-8",
+            )
+            (root / "htdocs" / "admin" / "noisy.php").write_text(
+                "\n".join(f"select row_{i};" for i in range(10)) + "\n" + ("M" * 3000) + " select_min\n",
+                encoding="utf-8",
+            )
+            (root / "htdocs" / "includes" / "vendor.php").write_text(
+                "select * from vendor;\nqueryDb(1);\n",
+                encoding="utf-8",
+            )
+            (root / "service.go").write_text(
+                "package main\nfunc (s *Server) HandleAdmin(w int) {}\n",
+                encoding="utf-8",
+            )
+            (root / "handler.ts").write_text(
+                "export interface AuthCtx { role: string }\n"
+                "export const checkAuth = async (req: AuthCtx) => true;\n",
+                encoding="utf-8",
+            )
+            (root / "Caddyfile").write_text(
+                "handle /admin/* {\n  reverse_proxy dolibarr-backend:18081\n}\n",
+                encoding="utf-8",
+            )
+
+            redactor = RegexRedactor()
+
+            # 1) ReadCodeContextTool: offset/limit + minified line clipping + next_start_line
+            reader = ReadCodeContextTool(root, redactor)
+            r_res = reader.execute({"path": "htdocs/admin/noisy.php", "offset": 10, "limit": 2})
+            self.assertEqual(r_res["start_line"], 10)
+            self.assertEqual(r_res["end_line"], 11)
+            self.assertIn("[+", r_res["content"])  # 3000-char line clipped at 2000 chars
+            r_trunc = reader.execute({"path": "htdocs/admin/noisy.php", "offset": 1, "limit": 1000})
+            self.assertTrue(r_trunc["truncated"] or r_trunc["end_line"] == 11)
+
+            # 2) ListWorkspaceFilesTool: exclude_pattern removes vendor/includes noise
+            lister = ListWorkspaceFilesTool(root)
+            listed = lister.execute({"exclude_pattern": "**/includes/**"})
+            self.assertFalse(any("includes/" in p for p in listed["files"]))
+            self.assertTrue(any(p.endswith("user.php") for p in listed["files"]))
+
+            # 3) GetFileOutlineTool: PHP modifiers, Go receivers, TS interfaces/arrow funcs
+            outliner = GetFileOutlineTool(root, redactor)
+            php_syms = [s["name"] for s in outliner.execute({"path": "htdocs/admin/user.php"})["symbols"]]
+            self.assertEqual(php_syms, ["UserService", "fetchAdmin", "checkPerm"])
+            go_syms = [s["name"] for s in outliner.execute({"path": "service.go"})["symbols"]]
+            self.assertEqual(go_syms, ["HandleAdmin"])
+            ts_syms = [s["name"] for s in outliner.execute({"path": "handler.ts"})["symbols"]]
+            self.assertEqual(ts_syms, ["AuthCtx", "checkAuth"])
+
+            # 4) SearchCodeTool: case_sensitive=False, exclude_glob, max_matches_per_file, offset, line clip
+            searcher = SearchCodeTool(root, redactor)
+            for force_py in (False, True):
+                ctx_patch = (
+                    patch("wallfacer.agentcore.code_tools._RG_EXECUTABLE", None)
+                    if force_py
+                    else patch("wallfacer.agentcore.code_tools._RG_EXECUTABLE", None)
+                )
+                with ctx_patch:
+                    if force_py:
+                        with patch("wallfacer.agentcore.code_tools._GREP_EXECUTABLE", None):
+                            s1 = searcher.execute(
+                                {
+                                    "pattern": "SELECT",
+                                    "case_sensitive": False,
+                                    "exclude_glob": "**/includes/**",
+                                    "max_matches_per_file": 2,
+                                    "max_matches": 3,
+                                    "offset": 0,
+                                }
+                            )
+                            s2 = searcher.execute(
+                                {
+                                    "pattern": "SELECT",
+                                    "case_sensitive": False,
+                                    "exclude_glob": "**/includes/**",
+                                    "max_matches_per_file": 2,
+                                    "max_matches": 3,
+                                    "offset": 3,
+                                }
+                            )
+                    else:
+                        s1 = searcher.execute(
+                            {
+                                "pattern": "SELECT",
+                                "case_sensitive": False,
+                                "exclude_glob": "**/includes/**",
+                                "max_matches_per_file": 2,
+                                "max_matches": 3,
+                                "offset": 0,
+                            }
+                        )
+                        s2 = searcher.execute(
+                            {
+                                "pattern": "SELECT",
+                                "case_sensitive": False,
+                                "exclude_glob": "**/includes/**",
+                                "max_matches_per_file": 2,
+                                "max_matches": 3,
+                                "offset": 3,
+                            }
+                        )
+                self.assertEqual(s1["count"], 3)
+                self.assertTrue(s1["truncated"])
+                self.assertEqual(s1["next_offset"], 3)
+                self.assertFalse(any("includes/" in m["path"] for m in s1["matches"]))
+                # 2 matches from noisy.php + 2 from user.php = 4 total -> page 2 has 1 hit
+                self.assertEqual(s2["count"], 1)
+                self.assertFalse(s2["truncated"])
+
+            # Verify minified match line clipping in search_code
+            clipped_search = searcher.execute({"pattern": "select_min"})
+            self.assertEqual(clipped_search["count"], 1)
+            self.assertIn("[+", clipped_search["matches"][0]["snippet"])
+
+            # 5) FindCallersTool with fast pre-filter + exclude_glob
+            callers_tool = FindCallersTool(root, redactor)
+            c_res = callers_tool.execute({"symbol": "queryDb", "exclude_glob": "**/includes/**"})
+            self.assertEqual(c_res["count"], 1)
+            self.assertTrue(c_res["callers"][0]["path"].endswith("user.php"))
+
+            # 6) FindConfigReferencesTool with fast pre-filter + context_lines
+            cfg_refs = FindConfigReferencesTool(root, redactor)
+            ref_res = cfg_refs.execute({"identifier": "dolibarr-backend", "context_lines": 1})
+            self.assertEqual(ref_res["count"], 1)
+            self.assertTrue(ref_res["matches"][0]["path"].endswith("Caddyfile"))
+            self.assertEqual(len(ref_res["matches"][0]["context"]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
