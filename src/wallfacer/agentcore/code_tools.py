@@ -354,6 +354,40 @@ class ListWorkspaceFilesTool:
         }
 
 
+def _parse_rg_null_line(raw_line: str, *, count_mode: bool) -> tuple[str, int, str] | None:
+    """Parse one line emitted by ``rg --null`` safely across Windows drive paths and colons.
+
+    With ``--null``, ripgrep emits ``<path>\\0<count>`` in ``--count`` mode and
+    ``<path>\\0<lineno>:<text>`` in ``--line-number`` mode.
+    """
+    if "\x00" not in raw_line:
+        return None
+    raw_fpath, rest = raw_line.split("\x00", 1)
+    if not raw_fpath:
+        return None
+    if count_mode:
+        try:
+            return raw_fpath, int(rest.strip()), ""
+        except ValueError:
+            return None
+    if ":" not in rest:
+        return None
+    raw_lineno, text_line = rest.split(":", 1)
+    try:
+        return raw_fpath, int(raw_lineno), text_line
+    except ValueError:
+        return None
+
+
+def _has_skipped_dir(fpath: Path, matched_root: Path) -> bool:
+    """Return True if any parent directory of ``fpath`` under ``matched_root`` is in ``_SKIP_DIRS``."""
+    try:
+        rel_parts = fpath.relative_to(matched_root).parts[:-1]
+    except ValueError:
+        return True
+    return any(part in _SKIP_DIRS for part in rel_parts)
+
+
 class SearchCodeTool:
     """Search confined workspace files with literal or regex matching and automatic secret redaction."""
 
@@ -436,6 +470,9 @@ class SearchCodeTool:
             _RG_EXECUTABLE,
             "--no-config",
             "--no-messages",
+            "--no-ignore",
+            "--hidden",
+            "--null",
             "--color=never",
             "--with-filename",
             "--line-number",
@@ -443,7 +480,7 @@ class SearchCodeTool:
             str(self._max_file_bytes),
         ]
         for skip_dir in sorted(_SKIP_DIRS):
-            argv.extend(["--glob", f"!{skip_dir}/**"])
+            argv.extend(["--glob", f"!{skip_dir}/**", "--glob", f"!**/{skip_dir}/**"])
         if not is_regex:
             argv.append("--fixed-strings")
         if glob_pat:
@@ -460,8 +497,11 @@ class SearchCodeTool:
         file_counts: dict[str, int] = {}
         total_matches = 0
         file_lines_cache: dict[Path, list[str]] = {}
+        truncated = False
 
         for base, matched_root in targets:
+            if truncated:
+                break
             cmd = [*argv, str(base)]
             try:
                 proc = subprocess.run(  # noqa: S603
@@ -480,18 +520,15 @@ class SearchCodeTool:
 
             for raw_line in proc.stdout.splitlines():
                 if output_mode in ("files_with_matches", "count"):
-                    sep_idx = raw_line.rfind(":")
-                    if sep_idx <= 0:
+                    parsed_cnt = _parse_rg_null_line(raw_line, count_mode=True)
+                    if parsed_cnt is None:
                         continue
-                    raw_fpath, raw_cnt = raw_line[:sep_idx], raw_line[sep_idx + 1 :]
-                    try:
-                        cnt = int(raw_cnt.strip())
-                    except ValueError:
-                        continue
+                    raw_fpath, cnt, _ = parsed_cnt
                     fpath = Path(raw_fpath).resolve()
                     if (
                         fpath in seen_files
                         or not fpath.is_relative_to(matched_root)
+                        or _has_skipped_dir(fpath, matched_root)
                         or _is_secret_env_file(fpath)
                     ):
                         continue
@@ -505,21 +542,23 @@ class SearchCodeTool:
                         self._session.mark_searched(fpath)
                     continue
 
-                # Standard line-number format: path:line:text
-                parts = raw_line.split(":", 2)
-                if len(parts) < 3:
+                parsed_line = _parse_rg_null_line(raw_line, count_mode=False)
+                if parsed_line is None:
                     continue
-                raw_fpath, raw_lineno, text_line = parts
-                try:
-                    lineno = int(raw_lineno)
-                except ValueError:
-                    continue
+                raw_fpath, lineno, text_line = parsed_line
                 fpath = Path(raw_fpath).resolve()
-                if not fpath.is_relative_to(matched_root) or _is_secret_env_file(fpath):
+                if (
+                    not fpath.is_relative_to(matched_root)
+                    or _has_skipped_dir(fpath, matched_root)
+                    or _is_secret_env_file(fpath)
+                ):
                     continue
                 rel = _display_path(fpath, matched_root)
                 if glob_pat and not _matches_glob_pattern(rel, glob_pat):
                     continue
+                if len(matches) >= max_matches:
+                    truncated = True
+                    break
                 if fpath not in seen_files:
                     seen_files.add(fpath)
                     if self._session is not None:
@@ -542,15 +581,6 @@ class SearchCodeTool:
                             for ln in range(lo, hi + 1)
                         ]
                 matches.append(entry)
-                if len(matches) >= max_matches:
-                    return {
-                        "pattern": pattern,
-                        "output_mode": "content",
-                        "count": len(matches),
-                        "truncated": True,
-                        "matches": matches,
-                        "evidence_count": min(25, len(matches)),
-                    }
 
         if output_mode == "files_with_matches":
             ranked = sorted(file_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:max_matches]
@@ -577,7 +607,7 @@ class SearchCodeTool:
             "pattern": pattern,
             "output_mode": "content",
             "count": len(matches),
-            "truncated": False,
+            "truncated": truncated,
             "matches": matches,
             "evidence_count": min(25, len(matches)),
         }
@@ -625,7 +655,10 @@ class SearchCodeTool:
         file_counts: dict[str, int] = {}
         total_matches = 0
         skipped_large_files = 0
+        truncated = False
         for fpath, rel in _iter_confined_files(self._roots, subdir=subdir, extensions=extensions):
+            if truncated:
+                break
             if glob_pat and not _matches_glob_pattern(rel, glob_pat):
                 continue
             try:
@@ -643,9 +676,12 @@ class SearchCodeTool:
                 matched = bool(compiled.search(line)) if compiled is not None else (pattern in line)
                 if not matched:
                     continue
-                file_hit_count += 1
-                total_matches += 1
                 if output_mode == "content":
+                    if len(matches) >= max_matches:
+                        truncated = True
+                        break
+                    file_hit_count += 1
+                    total_matches += 1
                     redacted = self._redactor.redact_text(line.strip())
                     entry: dict[str, Any] = {"path": rel, "line": idx, "snippet": redacted}
                     if context_lines > 0:
@@ -656,18 +692,9 @@ class SearchCodeTool:
                             for ln in range(lo, hi + 1)
                         ]
                     matches.append(entry)
-                    if len(matches) >= max_matches:
-                        if self._session is not None:
-                            self._session.mark_searched(fpath)
-                        return {
-                            "pattern": pattern,
-                            "output_mode": "content",
-                            "count": len(matches),
-                            "truncated": True,
-                            "skipped_large_files": skipped_large_files,
-                            "matches": matches,
-                            "evidence_count": min(25, len(matches)),
-                        }
+                else:
+                    file_hit_count += 1
+                    total_matches += 1
             if file_hit_count > 0:
                 file_counts[rel] = file_hit_count
                 if self._session is not None:
@@ -701,7 +728,7 @@ class SearchCodeTool:
             "pattern": pattern,
             "output_mode": "content",
             "count": len(matches),
-            "truncated": False,
+            "truncated": truncated,
             "skipped_large_files": skipped_large_files,
             "matches": matches,
             "evidence_count": min(25, len(matches)),
