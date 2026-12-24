@@ -134,6 +134,26 @@ def _get_or_create_dispatcher(
     return dispatcher
 
 
+def _record_pipeline_store(
+    server: Any,
+    ws_dir: str | Path,
+    store: SecurityGraph,
+    snap_path: Path | None = None,
+) -> None:
+    """Cache the latest ``wallfacer_run_pipeline`` graph paired with its snapshot signature."""
+    cache: dict[str, tuple[SecurityGraph, tuple[int, int] | None]] | None = getattr(
+        server, "_pipeline_stores", None
+    )
+    if cache is None:
+        cache = {}
+        server._pipeline_stores = cache
+    resolved_dir = Path(ws_dir)
+    effective_snap = (
+        snap_path if snap_path is not None else default_graph_snapshot_path(resolved_dir)
+    )
+    cache[str(resolved_dir)] = (store, _snapshot_signature(effective_snap))
+
+
 def _load_workspace_graph_with_chains(
     server: Any,
     arguments: dict[str, Any],
@@ -144,6 +164,17 @@ def _load_workspace_graph_with_chains(
     ws_dir = server._resolve_workspace_path(raw_ws)
     ws = server._manager.load_workspace(str(ws_dir))
     snap_path = default_graph_snapshot_path(ws_dir)
+    current_sig = _snapshot_signature(snap_path)
+    pipeline_cache: dict[str, tuple[SecurityGraph, tuple[int, int] | None]] = (
+        getattr(server, "_pipeline_stores", None) or {}
+    )
+    cached_entry = pipeline_cache.get(str(ws_dir))
+    if cached_entry is not None:
+        cached_store, cached_sig = cached_entry
+        if cached_sig == current_sig and cached_store.list_chains(project_id=ws.project_id):
+            return ws, cached_store, snap_path
+        # Snapshot changed externally — drop stale pipeline cache and reload from disk.
+        pipeline_cache.pop(str(ws_dir), None)
     if snap_path.is_file():
         store = load_graph_snapshot(snap_path)
     else:
@@ -174,6 +205,17 @@ def handle_poll_sandbox_probes(server: Any, arguments: dict[str, Any]) -> dict[s
     result = tool.execute(poll_args)
     if result.get("persisted_chains"):
         save_graph_snapshot(store, snap_path, project_id=ws.project_id)
+        new_sig = _snapshot_signature(snap_path)
+        signatures: dict[str, tuple[int, int] | None] | None = getattr(
+            server, "_probe_dispatcher_snapshots", None
+        )
+        if isinstance(signatures, dict):
+            signatures[str(ws.root_dir)] = new_sig
+        pipeline_cache: dict[str, tuple[SecurityGraph, tuple[int, int] | None]] | None = getattr(
+            server, "_pipeline_stores", None
+        )
+        if isinstance(pipeline_cache, dict) and str(ws.root_dir) in pipeline_cache:
+            pipeline_cache[str(ws.root_dir)] = (store, new_sig)
         result["snapshot_path"] = str(snap_path)
     return result
 
@@ -189,6 +231,7 @@ def handle_cancel_chain_probes(server: Any, arguments: dict[str, Any]) -> dict[s
 __all__ = [
     "CONVERGE_EXISTING_TOOLS",
     "CONVERGE_TOOL_DEFINITIONS",
+    "_record_pipeline_store",
     "handle_cancel_chain_probes",
     "handle_poll_sandbox_probes",
     "handle_submit_sandbox_probe",

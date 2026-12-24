@@ -398,6 +398,52 @@ class HarnessCompactionTests(unittest.TestCase):
         self.assertIn("[compacted earlier tool result: echo", turn2_tool_msgs[0]["content"])
         self.assertNotIn("[compacted earlier tool result:", turn2_tool_msgs[1]["content"])
 
+    def test_llm_client_retries_transient_dns_urlerror_with_30s_backoff_cap(self) -> None:
+        import urllib.error
+        from unittest.mock import patch
+
+        client = OpenAICompatibleClient(
+            base_url="http://127.0.0.1:9999/v1",
+            model="test-model",
+            api_key="test-key",
+            stream=False,
+        )
+        self.assertEqual(client.max_retries, 6)
+        sleeps: list[float] = []
+        calls = {"count": 0}
+        payload = {
+            "choices": [{"message": {"content": "ok", "tool_calls": []}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+        class _FakeResp:
+            headers: dict[str, str] = {}
+
+            def read(self, _n: int = -1) -> bytes:
+                return json.dumps(payload).encode("utf-8")
+
+            def __enter__(self) -> _FakeResp:
+                return self
+
+            def __exit__(self, *_args: object) -> bool:
+                return False
+
+        def _fake_urlopen(_req: object, timeout: float = 0) -> _FakeResp:
+            del timeout
+            calls["count"] += 1
+            if calls["count"] <= 6:
+                raise urllib.error.URLError(OSError(-3, "Temporary failure in name resolution"))
+            return _FakeResp()
+
+        with (
+            patch("wallfacer.agentcore.llm.urllib.request.urlopen", side_effect=_fake_urlopen),
+            patch("wallfacer.agentcore.llm.time.sleep", side_effect=sleeps.append),
+        ):
+            res = client.complete([{"role": "user", "content": "ping"}])
+        self.assertEqual(res["content"], "ok")
+        self.assertEqual(calls["count"], 7)
+        self.assertEqual(sleeps, [1.0, 2.0, 4.0, 8.0, 16.0, 30.0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -586,6 +586,7 @@ class WorkspacePipelineService:
         run_deterministic: bool = True,
         fast_align: bool = False,
         exploration: ExplorationGraph | None = None,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> tuple[ConfigReconReport, list[SecurityEdge]]:
         """Run deterministic and optional ConfigReconAgent / LLMEntityAligner cross-layer alignment."""
         aligned_edges: list[SecurityEdge] = []
@@ -617,6 +618,7 @@ class WorkspacePipelineService:
             store,
             project_id=ws.project_id,
             target_files=target_files,
+            on_progress=on_progress,
         )
         aligned_edges = merge_unique_edges(aligned_edges, report.created_edges)
         if report.discovered_node_ids or report.enriched_node_ids:

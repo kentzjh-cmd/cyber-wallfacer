@@ -920,6 +920,9 @@ class WallfacerMcpServer:
         snapshots = getattr(self, "_probe_dispatcher_snapshots", None)
         if isinstance(snapshots, dict):
             snapshots.clear()
+        pipeline_stores = getattr(self, "_pipeline_stores", None)
+        if isinstance(pipeline_stores, dict):
+            pipeline_stores.clear()
 
     @staticmethod
     def _is_cve_chain_id(chain_id: str) -> bool:
@@ -2139,6 +2142,10 @@ class WallfacerMcpServer:
             finally:
                 if isinstance(sandbox, TwinSandbox):
                     sandbox.close()
+
+        from wallfacer.cli.mcp.converge import _record_pipeline_store
+
+        _record_pipeline_store(self, ws_dir, store, default_graph_snapshot_path(ws_dir))
 
         persisted_run_id: str | None = None
         if save_run:

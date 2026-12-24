@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -153,6 +153,8 @@ class ConfigReconAgent:
         store: GraphStore,
         project_id: str = "default",
         target_files: Sequence[str] | None = None,
+        *,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> ConfigReconReport:
         """Analyze unaligned/gap entities and optionally run batched ConfigReconAgent sessions."""
         unaligned_before = tuple(find_unaligned_nodes(store, project_id=project_id))
@@ -281,8 +283,19 @@ class ConfigReconAgent:
                         f"edges (record_alignment_edge) or config findings (record_config_finding){truncate_hint}:\n"
                         + json.dumps(redactor.redact_mapping(payload), ensure_ascii=False)
                     )
+                    def _emit_step(
+                        step_payload: dict[str, Any],
+                        bk: str = batch_key,
+                    ) -> None:
+                        if on_progress is not None:
+                            on_progress({**step_payload, "batch": bk})
+
                     try:
-                        run_res = harness.run(_CONFIG_RECON_SYSTEM_PROMPT, user_prompt)
+                        run_res = harness.run(
+                            _CONFIG_RECON_SYSTEM_PROMPT,
+                            user_prompt,
+                            on_step=_emit_step if on_progress is not None else None,
+                        )
                         agent_runs[batch_key] = run_res
                         self._record_batch_exploration(exploration, batch_key, run_res)
                         used_steps += run_res.steps_used

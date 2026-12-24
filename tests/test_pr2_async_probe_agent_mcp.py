@@ -10,7 +10,12 @@ import time
 import unittest
 from pathlib import Path
 
-from wallfacer.agentcore import AgentGuardrailError, ScriptedLLMClient
+from wallfacer.agentcore import (
+    AgentBudget,
+    AgentGuardrailError,
+    ScriptedLLMClient,
+    TerminationReason,
+)
 from wallfacer.agentcore.graph_tools import RecordGateVerdictTool
 from wallfacer.agentcore.probe_tools import (
     CancelChainProbesTool,
@@ -271,6 +276,91 @@ class AsyncProbeToolsAndGuardrailTests(unittest.TestCase):
         statuses = {c.chain_id: c.status for c in report.chains}
         self.assertEqual(statuses["orders-benchmark:sink-sqli-orders:2"], ChainStatus.EXPLOITABLE)
 
+    def test_agent_engine_skips_gateless_chains_and_preserves_budget_truncation(self) -> None:
+        store = SecurityGraph()
+        gateless = AttackChain(
+            chain_id="demo:sink-1:no-route",
+            target_node_id="sink-1",
+            path_node_ids=[],
+            gates=[],
+            project_id="demo",
+        )
+        actionable = AttackChain(
+            chain_id="demo:chain:actionable",
+            target_node_id="sink-2",
+            path_node_ids=["ep-1", "sink-2"],
+            gates=[
+                ControlGate(
+                    gate_id="gate-p3-waf",
+                    layer=ControlLayer.WAF,
+                    stage=KillChainStage.WAF_BYPASS,
+                    description="WAF check",
+                    verdict=GateVerdict.UNKNOWN,
+                )
+            ],
+            exploit_hypothesis=ExploitHypothesis(
+                vuln_type="SQLi",
+                vector="GET /api/orders",
+                entry_point="/api/orders",
+                minimal_payload="1' OR 1=1--",
+            ),
+            project_id="demo",
+        )
+        # First verify only-gateless chains skip the LLM entirely.
+        noop_llm = ScriptedLLMClient([])
+        noop_engine = WallbreakerAgentEngine(
+            llm_client=noop_llm,
+            sandbox=_LiveTierStubSandbox(),
+        )
+        noop_report = noop_engine.deduce_with_report(
+            store, project_id="demo", initial_chains=[gateless]
+        )
+        self.assertEqual(noop_report.agent_runs, {})
+        self.assertEqual(noop_report.termination_reason, TerminationReason.COMPLETED)
+
+        # Next verify budget truncation preserves agent_runs, tokens, and detail.
+        busy_llm = ScriptedLLMClient(
+            [
+                {
+                    "tool_calls": [
+                        {
+                            "id": "call-1",
+                            "name": "submit_sandbox_probe",
+                            "arguments": {
+                                "chain_id": "demo:chain:actionable",
+                                "gate_id": "gate-p3-waf",
+                            },
+                        },
+                        {
+                            "id": "call-2",
+                            "name": "submit_sandbox_probe",
+                            "arguments": {
+                                "chain_id": "demo:chain:actionable",
+                                "gate_id": "gate-p3-waf",
+                            },
+                        },
+                    ],
+                    "usage": {"prompt_tokens": 120, "completion_tokens": 30, "total_tokens": 150},
+                }
+            ]
+        )
+        budgeted_engine = WallbreakerAgentEngine(
+            llm_client=busy_llm,
+            sandbox=_LiveTierStubSandbox(),
+            budget=AgentBudget(max_steps=5, max_tool_calls=1),
+        )
+        report = budgeted_engine.deduce_with_report(
+            store, project_id="demo", initial_chains=[gateless, actionable]
+        )
+        self.assertEqual(report.termination_reason, TerminationReason.TRUNCATED_BUDGET)
+        self.assertIn("wallbreaker:stage3", report.agent_runs)
+        self.assertEqual(report.agent_runs["wallbreaker:stage3"].tokens_used, 150)
+        self.assertIn("tool-call budget exceeded", report.budget_exhausted_reason or "")
+        # Confirm gateless noise chain was filtered out of the LLM prompt.
+        seen_prompt = busy_llm.recorded_messages[0][1]["content"]
+        self.assertIn("demo:chain:actionable", seen_prompt)
+        self.assertNotIn("demo:sink-1:no-route", seen_prompt)
+
 
 class McpAsyncProbeToolsTests(unittest.TestCase):
     """Verify MCP exposes and executes async sandbox probe tools over persistent snapshots."""
@@ -421,6 +511,62 @@ class McpAsyncProbeToolsTests(unittest.TestCase):
             finally:
                 server.close()
             self.assertEqual(server._probe_dispatchers, {})
+
+    def test_mcp_submit_finds_chains_from_prior_run_pipeline_with_chainless_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws_dir = Path(tmp) / "orders-benchmark"
+            shutil.copytree(
+                _BENCHMARK_DIR,
+                ws_dir,
+                ignore=shutil.ignore_patterns("runs", ".env*", "graph_snapshot.json"),
+            )
+            server = WallfacerMcpServer()
+            try:
+                from wallfacer.graph import default_graph_snapshot_path, save_graph_snapshot
+
+                # Write an agent-only chainless snapshot (matches real Dolibarr workspace layout).
+                snap_path = default_graph_snapshot_path(ws_dir)
+                empty_graph = SecurityGraph()
+                empty_graph.upsert_node(
+                    SecurityNode(
+                        node_id="agent:note-1",
+                        node_type=NodeType.INGRESS_ROUTE,
+                        layer=ControlLayer.WAF,
+                        name="agent anchored note",
+                        project_id="orders-benchmark",
+                    )
+                )
+                save_graph_snapshot(empty_graph, snap_path, project_id="orders-benchmark")
+
+                pipeline_res = server.call_tool(
+                    "wallfacer_run_pipeline",
+                    {
+                        "workspace": str(ws_dir),
+                        "verify": False,
+                        "save_run": False,
+                    },
+                )
+                self.assertGreater(pipeline_res["chain_count"], 0)
+                target_chain_id = pipeline_res["chains"][0]["chain_id"]
+                gate_id = "gate-p3-waf"
+
+                submitted = server.call_tool(
+                    "wallfacer_submit_sandbox_probe",
+                    {
+                        "workspace": str(ws_dir),
+                        "chain_id": target_chain_id,
+                        "gate_id": gate_id,
+                    },
+                )
+                self.assertTrue(submitted["job_id"].startswith("probe-"))
+                cancelled = server.call_tool(
+                    "wallfacer_cancel_chain_probes",
+                    {"workspace": str(ws_dir), "chain_id": target_chain_id},
+                )
+                self.assertIn("cancelled_count", cancelled)
+            finally:
+                server.close()
+            self.assertEqual(getattr(server, "_pipeline_stores", {}), {})
 
 
 if __name__ == "__main__":

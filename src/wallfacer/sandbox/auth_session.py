@@ -38,6 +38,21 @@ _SAFE_LOGIN_METHODS = frozenset({"GET", "POST", "PUT"})
 _ANONYMOUS_PROFILES = frozenset({"anonymous", "none", "unauthenticated"})
 
 
+def _extract_html_csrf_token(html: str, field_name: str = "") -> str:
+    """Extract a hidden HTML CSRF token value matching ``field_name`` (or common names)."""
+    names = (field_name.strip(),) if field_name.strip() else ("token", "csrf_token", "_csrf", "authenticity_token")
+    for name in names:
+        esc = re.escape(name)
+        for pattern in (
+            rf'<input[^>]*name=["\']{esc}["\'][^>]*value=["\']([^"\']+)["\']',
+            rf'<input[^>]*value=["\']([^"\']+)["\'][^>]*name=["\']{esc}["\']',
+        ):
+            match = re.search(pattern, html, re.IGNORECASE)
+            if match:
+                return match.group(1)
+    return ""
+
+
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Return 3xx responses unchanged instead of following redirects."""
 
@@ -153,6 +168,7 @@ class AuthLoginSpec:
     csrf_preflight_path: str = ""
     csrf_header: str = "X-CSRF-Token"
     csrf_cookie_name: str = ""
+    csrf_form_field: str = ""
     base_url: str = ""
 
     def __post_init__(self) -> None:
@@ -335,9 +351,10 @@ class AuthSessionProvider:
 
         req_headers: dict[str, str] = dict(spec.headers)
         collected_cookies: dict[str, str] = {}
+        form_payload: dict[str, str] | None = dict(spec.form_body) if spec.form_body is not None else None
 
         if spec.csrf_preflight_path.strip():
-            pre_status, _, pre_set_cookies, pre_hdrs, pre_err = self._http_call(
+            pre_status, pre_body, pre_set_cookies, pre_hdrs, pre_err = self._http_call(
                 "GET",
                 target_base,
                 spec.csrf_preflight_path.strip(),
@@ -356,6 +373,14 @@ class AuthSessionProvider:
                 req_headers[spec.csrf_header] = csrf_val
                 if len(csrf_val) >= 4:
                     self._secrets.append(csrf_val)
+            if form_payload is not None and pre_body:
+                target_field = spec.csrf_form_field.strip()
+                html_token = _extract_html_csrf_token(pre_body, target_field)
+                inject_key = target_field or "token"
+                if html_token and inject_key not in form_payload:
+                    form_payload[inject_key] = html_token
+                    if len(html_token) >= 4:
+                        self._secrets.append(html_token)
             if collected_cookies:
                 req_headers["Cookie"] = "; ".join(
                     f"{k}={v}" for k, v in collected_cookies.items()
@@ -365,8 +390,8 @@ class AuthSessionProvider:
         if spec.json_body is not None:
             body_bytes = json.dumps(spec.json_body).encode("utf-8")
             req_headers.setdefault("Content-Type", "application/json")
-        elif spec.form_body is not None:
-            body_bytes = urllib.parse.urlencode(spec.form_body).encode("utf-8")
+        elif form_payload is not None:
+            body_bytes = urllib.parse.urlencode(form_payload).encode("utf-8")
             req_headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
 
         status, body_text, set_cookies, _, err = self._http_call(
@@ -471,6 +496,7 @@ def _parse_login_spec(
         csrf_preflight_path=str(raw.get("csrf_preflight_path") or "").strip(),
         csrf_header=str(raw.get("csrf_header") or "X-CSRF-Token").strip(),
         csrf_cookie_name=str(raw.get("csrf_cookie_name") or "").strip(),
+        csrf_form_field=str(raw.get("csrf_form_field") or "").strip(),
         base_url=str(raw.get("base_url") or "").strip(),
     )
 
@@ -494,6 +520,49 @@ def _resolve_static_headers_env(
             if len(val) >= 4:
                 collected_secrets.append(val)
     return resolved
+
+
+def _normalize_flat_login_profile(cfg: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Adapt flat ``auth_matrix``-style profiles (``login_url``/``body``) into ``login`` dict."""
+    raw_path = str(cfg.get("path") or cfg.get("login_path") or cfg.get("login_url") or "").strip()
+    if not raw_path:
+        return None
+    normalized: dict[str, Any] = {
+        "path": raw_path,
+        "method": cfg.get("method") or "POST",
+    }
+    if isinstance(cfg.get("json_body"), dict):
+        normalized["json_body"] = cfg["json_body"]
+    if isinstance(cfg.get("form_body"), dict):
+        normalized["form_body"] = cfg["form_body"]
+    if (
+        "json_body" not in normalized
+        and "form_body" not in normalized
+        and isinstance(cfg.get("body"), dict)
+    ):
+        ctype = str(cfg.get("content_type") or "").strip().lower()
+        if "json" in ctype:
+            normalized["json_body"] = cfg["body"]
+        else:
+            normalized["form_body"] = cfg["body"]
+    for key in (
+        "headers",
+        "extract_json_token_path",
+        "token_header",
+        "token_prefix",
+        "extract_cookies",
+        "cookie_names",
+        "csrf_preflight_path",
+        "csrf_header",
+        "csrf_cookie_name",
+        "csrf_form_field",
+        "base_url",
+    ):
+        if key in cfg:
+            normalized[key] = cfg[key]
+    if "form_body" in normalized and "csrf_preflight_path" not in normalized:
+        normalized["csrf_preflight_path"] = raw_path
+    return normalized
 
 
 def build_auth_session_provider(
@@ -552,6 +621,8 @@ def build_auth_session_provider(
                 cfg.get("auth_headers_env"), secrets, collected_secrets
             )
             login_raw = cfg.get("login")
+            if not isinstance(login_raw, dict):
+                login_raw = _normalize_flat_login_profile(cfg)
             login_spec = (
                 _parse_login_spec(
                     login_raw,
