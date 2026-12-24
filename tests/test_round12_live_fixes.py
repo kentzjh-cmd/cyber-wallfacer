@@ -244,6 +244,42 @@ class Round12LiveFixesTests(unittest.TestCase):
         self.assertIsInstance(ctx.exception, AgentGuardrailError)
         self.assertIn("poll_sandbox_probes", str(ctx.exception))
 
+    def test_record_gate_verdict_layer_change_is_recoverable(self) -> None:
+        store = SecurityGraph()
+        store.save_chain(
+            AttackChain(
+                chain_id="p:c2",
+                target_node_id="sink:2",
+                path_node_ids=["entry", "sink:2"],
+                gates=[
+                    ControlGate(
+                        gate_id="gate-p3-waf",
+                        layer=ControlLayer.WAF,
+                        stage=KillChainStage.WAF_BYPASS,
+                        description="waf gate",
+                        verdict=GateVerdict.UNKNOWN,
+                    )
+                ],
+                project_id="p",
+            )
+        )
+        tool = RecordGateVerdictTool(store, "p")
+        with self.assertRaises(ToolInputError) as ctx:
+            tool.execute(
+                {
+                    "chain_id": "p:c2",
+                    "gate_id": "gate-p3-waf",
+                    "layer": "code",
+                    "stage": "waf_bypass",
+                    "verdict": "blocked",
+                    "verification_level": "static_analysis",
+                    "description": "wrong layer",
+                    "evidences": [{"source": "s", "location": "l", "summary": "x"}],
+                }
+            )
+        self.assertIsInstance(ctx.exception, AgentGuardrailError)
+        self.assertIn("separate gate_id", str(ctx.exception))
+
     def test_harness_preserves_telemetry_when_non_recoverable_guardrail_fires(self) -> None:
         class _GuardrailTool:
             name = "trip_guardrail"

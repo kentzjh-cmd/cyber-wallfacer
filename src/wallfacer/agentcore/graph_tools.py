@@ -7,7 +7,6 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from wallfacer.agentcore import (
-    AgentGuardrailError,
     Redactor,
     ToolInputError,
     enforce_verdict_evidence,
@@ -384,7 +383,7 @@ class ReplayInSandboxTool:
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         if self._sandbox is None:
-            raise AgentGuardrailError("No VerificationSandbox configured for replay_in_sandbox.")
+            raise ToolInputError("No VerificationSandbox configured for replay_in_sandbox.")
         chain_id = str(args["chain_id"])
         chain = self._store.get_chain(chain_id, project_id=self._project_id)
         if chain is None:
@@ -460,7 +459,7 @@ class RecordGateVerdictTool:
         if chain is None:
             raise ToolInputError(f"AttackChain '{chain_id}' not found in project '{self._project_id}'.")
         if chain.status == ChainStatus.CLOSED:
-            raise AgentGuardrailError(
+            raise ToolInputError(
                 f"Cannot mutate gate on CLOSED AttackChain '{chain_id}'."
             )
 
@@ -492,9 +491,10 @@ class RecordGateVerdictTool:
         existing_gate = next((g for g in chain.gates if g.gate_id == gate.gate_id), None)
         if existing_gate is not None and existing_gate.layer == ControlLayer.WAF:
             if gate.layer != ControlLayer.WAF:
-                raise AgentGuardrailError(
+                raise ToolInputError(
                     f"Cannot change layer of existing WAF ControlGate '{gate.gate_id}' "
-                    f"from 'waf' to '{gate.layer.value}'."
+                    f"from 'waf' to '{gate.layer.value}'. Keep layer='waf' on this gate "
+                    "or record the finding under a separate gate_id."
                 )
 
         if (
