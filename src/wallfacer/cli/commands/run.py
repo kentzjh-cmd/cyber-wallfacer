@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import AgentBudget, AgentRunResult, LLMClient
+from wallfacer.agentcore import AgentRunResult, LLMClient
 from wallfacer.cli.commands.common import _build_llm_client, _build_sandbox, _build_store
 from wallfacer.cli.render import (
     _render_audit_report,
@@ -59,7 +59,6 @@ from wallfacer.workspace import (
 )
 from wallfacer.workspace.manager import load_env_local
 
-_CONFIG_RECON_BUDGET = AgentBudget(max_steps=20, max_tool_calls=40)
 _MAX_AUTO_AUTH_MATRIX_PATHS = 12
 
 
@@ -475,7 +474,6 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 target_files=getattr(args, "target_files", ()),
                 run_deterministic=False,
                 fast_align=bool(llm_client is not None and getattr(args, "fast_align", False)),
-                budget=_CONFIG_RECON_BUDGET,
                 exploration=exploration,
                 on_progress=_on_recon_progress if tracker is not None else None,
             )
@@ -520,7 +518,6 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 llm_client=llm_client,
                 run_deterministic=False,
                 fast_align=bool(use_fast_align),
-                budget=_CONFIG_RECON_BUDGET,
                 exploration=exploration,
                 on_progress=_on_recon_progress if tracker is not None else None,
             )

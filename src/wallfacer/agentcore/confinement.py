@@ -289,6 +289,17 @@ def resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[
         if ext_candidate.exists():
             return ext_candidate, ext_root
 
+    # Recover leading-slash-stripped absolute paths that remain strictly inside allowed roots
+    # (e.g. an LLM passing 'home/user/workspace/sub' instead of '/home/user/workspace/sub').
+    if not raw_str.startswith("/"):
+        abs_candidate = Path("/" + raw_str).resolve()
+        for root in roots:
+            if abs_candidate.is_relative_to(root):
+                if _is_secret_env_file(abs_candidate):
+                    raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
+                if abs_candidate.exists():
+                    return abs_candidate, root
+
     return primary_candidate, primary_root
 
 

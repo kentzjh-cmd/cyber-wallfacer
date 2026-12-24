@@ -186,6 +186,7 @@ class WallbreakerAgentEngine:
                 llm_client=role_client,
                 tools=tools,
                 budget=self.budget or AgentBudget(),
+                max_consecutive_tool_errors=8,
             )
             user_prompt = self._build_stage3_prompt(
                 project_id,
