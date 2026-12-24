@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any, cast, overload
 
 from wallfacer.agentcore import (
+    DEFAULT_MAX_CONTEXT_TOKENS,
     AgentGuardrailError,
     LiteralSecretRedactor,
     LLMClient,
@@ -64,6 +65,30 @@ _QUOTA_EXHAUSTED_MARKERS: tuple[str, ...] = (
     "配额已用完",
     "配额不足",
 )
+
+
+_CONTEXT_OVERFLOW_MARKERS: tuple[str, ...] = (
+    "context_length_exceeded",
+    "maximum context length",
+    "context window",
+    "context length",
+    "prompt is too long",
+    "input is too long",
+    "input length exceeds",
+    "too many tokens",
+    "token limit exceeded",
+    "exceeds the model",
+    "exceeds maximum",
+    "max_context_length",
+)
+
+
+def is_context_overflow_error(error_text: str) -> bool:
+    """Return True when *error_text* indicates prompt/context length exceeded the model limit."""
+    if not error_text:
+        return False
+    lower = error_text.lower()
+    return any(marker in lower for marker in _CONTEXT_OVERFLOW_MARKERS)
 
 
 def _is_quota_exhausted_error(error_text: str) -> bool:
@@ -143,6 +168,7 @@ class LLMProviderError(LLMClientError):
         retryable: bool | None = None,
         provider_id: str = "",
         failure_kind: str = "",
+        is_context_overflow: bool = False,
     ) -> None:
         """Store the provider status metadata next to the redacted failure message.
 
@@ -172,6 +198,9 @@ class LLMProviderError(LLMClientError):
         else:
             self.retryable = retryable
         self.provider_id = provider_id
+        self.is_context_overflow = bool(
+            is_context_overflow or is_context_overflow_error(message)
+        )
 
 
 class OpenAICompatibleClient:
@@ -453,8 +482,9 @@ class OpenAICompatibleClient:
                     f"HTTP {exc.code} from {endpoint}: {err_snippet or exc.reason}"
                 )
                 last_status_code = exc.code
+                overflow = is_context_overflow_error(err_snippet)
                 kind = _classify_status(exc.code, err_snippet)
-                if kind == "transient" and attempt < self.max_retries:
+                if not overflow and kind == "transient" and attempt < self.max_retries:
                     last_error_msg = detail
                     self._sleep_before_retry(attempt, retry_after)
                     attempt += 1
@@ -463,6 +493,7 @@ class OpenAICompatibleClient:
                     f"LLM request failed ({detail})",
                     status_code=exc.code,
                     failure_kind=kind,
+                    is_context_overflow=overflow,
                 ) from exc
             except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
                 detail = self._redactor.redact_text(str(exc))
@@ -498,6 +529,14 @@ class OpenAICompatibleClient:
                 detail = self._redactor.redact_text(
                     f"HTTP 200 error payload from {endpoint}: {err_msg}"
                 )
+                if is_context_overflow_error(err_msg):
+                    raise LLMProviderError(
+                        f"LLM request failed ({detail})",
+                        status_code=200,
+                        failure_kind="request",
+                        retryable=False,
+                        is_context_overflow=True,
+                    )
                 if _is_quota_exhausted_error(err_msg):
                     raise LLMProviderError(
                         f"LLM request failed ({detail})",
@@ -874,6 +913,7 @@ def build_model_pool(
                     api_key=credentials.get(provider.provider_id),
                     timeout_seconds=provider.timeout_seconds,
                     max_retries=provider.max_retries,
+                    context_window=provider.context_window,
                     redactor=resolved_redactor,
                 ),
                 priority=provider.priority,
@@ -903,25 +943,13 @@ def build_model_pool(
     )
 
 
+# Explicit overrides only for ultra-long-context families and legacy small-window
+# models. Modern models default to ``DEFAULT_MAX_CONTEXT_TOKENS`` (400,000) unless
+# ``LLMProviderConfig.context_window`` or ``WALLFACER_LLM_CONTEXT_WINDOW`` overrides
+# it, and ``AgentHarness`` performs reactive overflow compaction if a provider ever
+# rejects a prompt for exceeding its true context window.
 _MODEL_CONTEXT_WINDOW_HINTS: tuple[tuple[str, int], ...] = (
-    ("claude", 200_000),
-    ("gemini", 200_000),
-    ("gpt-5", 200_000),
-    ("gpt-4.1", 200_000),
-    ("gpt-4o", 128_000),
-    ("o1", 128_000),
-    ("o3", 128_000),
-    ("o4", 128_000),
-    ("deepseek", 128_000),
-    ("qwen", 128_000),
-    ("glm", 128_000),
-    ("kimi", 128_000),
-    ("moonshot", 128_000),
-    ("minimax", 128_000),
-    ("doubao", 128_000),
-    ("llama-3.1", 128_000),
-    ("llama-3.3", 128_000),
-    ("mistral", 128_000),
+    ("gemini", 1_000_000),
     ("gpt-4-0613", 32_000),
     ("gpt-3.5", 16_000),
 )
@@ -939,7 +967,11 @@ def _parse_env_context_window(env: Mapping[str, str] | None = None) -> int | Non
     return max(4_096, parsed) if parsed > 0 else None
 
 
-def infer_model_context_window(model: str, *, default: int = 128_000) -> int:
+def infer_model_context_window(
+    model: str,
+    *,
+    default: int = DEFAULT_MAX_CONTEXT_TOKENS,
+) -> int:
     """Infer a practical context window (in tokens) from a model identifier."""
     lower = str(model or "").strip().lower()
     if lower:
@@ -1000,6 +1032,7 @@ __all__ = [
     "ScriptedLLMClient",
     "build_model_pool",
     "infer_model_context_window",
+    "is_context_overflow_error",
     "is_live_network_llm_client",
     "resolve_client_context_window",
     "resolve_role_client",

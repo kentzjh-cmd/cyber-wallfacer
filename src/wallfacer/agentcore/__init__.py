@@ -38,7 +38,7 @@ class LLMClientError(AgentGuardrailError):
     """Raised when an LLM transport, timeout, HTTP, or response-decoding failure occurs."""
 
 
-DEFAULT_MAX_CONTEXT_TOKENS = 128_000
+DEFAULT_MAX_CONTEXT_TOKENS = 400_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,7 +50,7 @@ class AgentBudget:
     max_tokens: int | None = None
     max_wall_clock_seconds: float | None = None
     max_context_tokens: int = DEFAULT_MAX_CONTEXT_TOKENS
-    compact_trigger_ratio: float = 0.7
+    compact_trigger_ratio: float = 0.8
 
 
 @dataclass(frozen=True, slots=True)

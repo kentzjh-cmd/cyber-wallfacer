@@ -738,6 +738,9 @@ class LLMProviderConfig:
     #: matches the single-provider client, so a manifest behaves like the
     #: ``WALLFACER_LLM_*`` fallback unless it declares another value.
     max_retries: int = 2
+    #: Optional explicit context window (in tokens) for this provider. When
+    #: omitted, ``WALLFACER_LLM_CONTEXT_WINDOW`` or model-family defaults apply.
+    context_window: int | None = None
 
 
 @dataclass(slots=True)

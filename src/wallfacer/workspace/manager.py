@@ -100,6 +100,11 @@ def _parse_llm_pool(raw_llm: dict[str, Any]) -> LLMPoolConfig:
                 cooldown_seconds=_float_or_default(item.get("cooldown_seconds"), 60.0),
                 timeout_seconds=_float_or_default(item.get("timeout_seconds"), 180.0),
                 max_retries=_int_or_default(item.get("max_retries"), 2),
+                context_window=(
+                    int(item["context_window"])
+                    if item.get("context_window") is not None
+                    else None
+                ),
             )
         )
     return LLMPoolConfig(
@@ -820,6 +825,8 @@ class LocalWorkspaceManager:
                 entry["cooldown_seconds"] = provider.cooldown_seconds
                 entry["timeout_seconds"] = provider.timeout_seconds
                 entry["max_retries"] = provider.max_retries
+                if provider.context_window is not None:
+                    entry["context_window"] = provider.context_window
                 provider_payloads.append(entry)
             payload["llm"] = {
                 "default_role": workspace.llm_pool.default_role,
