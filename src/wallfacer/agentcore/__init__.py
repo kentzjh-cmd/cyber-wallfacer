@@ -331,6 +331,7 @@ from wallfacer.agentcore.llm import (  # noqa: E402
     RoleScopedClient,
     ScriptedLLMClient,
     build_model_pool,
+    is_live_network_llm_client,
     resolve_role_client,
 )
 from wallfacer.agentcore.strategist_tools import (  # noqa: E402
@@ -418,6 +419,7 @@ __all__ = [
     "build_wallbreaker_tools",
     "enforce_epistemic_grading",
     "enforce_verdict_evidence",
+    "is_live_network_llm_client",
     "resolve_role_client",
     "validate_dispatch_preflight",
 ]

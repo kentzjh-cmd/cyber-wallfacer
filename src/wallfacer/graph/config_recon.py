@@ -17,11 +17,10 @@ from wallfacer.agentcore import (
     AgentRunResult,
     CodeAuditSessionState,
     LLMClient,
-    ModelPool,
-    OpenAICompatibleClient,
     RegexRedactor,
-    RoleScopedClient,
+    TerminationReason,
     build_config_recon_tools,
+    is_live_network_llm_client,
     resolve_role_client,
 )
 from wallfacer.agentcore.confinement import confined_file_fingerprint, normalize_roots
@@ -165,7 +164,7 @@ class ConfigReconAgent:
     def _effective_batch_concurrency(self) -> int:
         if self.max_batch_concurrency is not None:
             return self.max_batch_concurrency
-        if isinstance(self.llm_client, (OpenAICompatibleClient, ModelPool, RoleScopedClient)):
+        if is_live_network_llm_client(self.llm_client):
             return 3
         return 1
 
@@ -309,14 +308,25 @@ class ConfigReconAgent:
                         run_res = harness.run(
                             _CONFIG_RECON_SYSTEM_PROMPT,
                             user_prompt,
+                            raise_on_budget=False,
                             on_step=_emit_step if on_progress is not None else None,
                         )
                         self._record_batch_exploration(exploration, batch_key, run_res)
-                        return batch_key, run_res, None
+                        err_msg = (
+                            redactor.redact_text(
+                                run_res.termination_detail or run_res.termination_reason.value
+                            )
+                            if run_res.termination_reason != TerminationReason.COMPLETED
+                            else None
+                        )
+                        return batch_key, run_res, err_msg
                     except AgentGuardrailError as exc:
                         return batch_key, None, redactor.redact_text(str(exc))
 
                 if concurrency > 1 and len(batches) > 1:
+                    # Parallel mode intentionally grants each batch an independent full
+                    # ``effective_budget`` (matching CodeAuditAgent) so concurrent deep-recon
+                    # batches neither starve nor race against one another.
                     def _run_parallel(
                         item: tuple[int, list[dict[str, Any]]],
                     ) -> tuple[str, AgentRunResult | None, str | None]:
@@ -348,6 +358,9 @@ class ConfigReconAgent:
                         if err is not None:
                             batch_errors[b_key] = err
                 else:
+                    # Serial mode enforces cumulative budget across completed batches while
+                    # keeping truncated/errored batches isolated (and preserving their partial
+                    # AgentRunResult + exploration trace).
                     used_steps = 0
                     used_tool_calls = 0
                     used_tokens = 0
@@ -381,9 +394,10 @@ class ConfigReconAgent:
                         )
                         if run_res is not None:
                             agent_runs[b_key] = run_res
-                            used_steps += run_res.steps_used
-                            used_tool_calls += run_res.tool_calls_used
-                            used_tokens += run_res.tokens_used
+                            if run_res.termination_reason == TerminationReason.COMPLETED:
+                                used_steps += run_res.steps_used
+                                used_tool_calls += run_res.tool_calls_used
+                                used_tokens += run_res.tokens_used
                         if err is not None:
                             batch_errors[b_key] = err
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import tempfile
 import threading
 import time
@@ -12,16 +13,24 @@ from unittest.mock import patch
 
 from wallfacer.agentcore import (
     AgentBudget,
+    AgentGuardrailError,
     AgentHarness,
     AgentTool,
     CodeAuditSessionState,
     ListWorkspaceFilesTool,
+    ModelPool,
+    ModelProvider,
+    OpenAICompatibleClient,
     ReadCodeContextTool,
     RegexRedactor,
     ScriptedLLMClient,
     SearchCodeTool,
+    TerminationReason,
+    ToolInputError,
+    is_live_network_llm_client,
 )
 from wallfacer.agentcore import code_tools as code_tools_mod
+from wallfacer.agentcore import harness as harness_mod
 from wallfacer.deduction import CodeAuditAgent
 from wallfacer.graph import ConfigReconAgent, SecurityGraph
 from wallfacer.models import ControlLayer, NodeType, SecurityNode
@@ -113,6 +122,78 @@ class CodingAgentCodeToolsTests(unittest.TestCase):
                 self.assertIn("context", ctx_res["matches"][0])
                 self.assertTrue(any("$x = 1;" in ln for ln in ctx_res["matches"][0]["context"]))
                 self.assertNotIn("evidences", ctx_res)
+
+                # Exact max_matches boundary must NOT falsely report truncated=True
+                exact_res = tool.execute({"pattern": "NEEDLE_TOKEN", "glob": "*.php", "max_matches": 2})
+                self.assertEqual(exact_res["count"], 2)
+                self.assertFalse(exact_res["truncated"])
+
+                capped_res = tool.execute({"pattern": "NEEDLE_TOKEN", "glob": "*.php", "max_matches": 1})
+                self.assertEqual(capped_res["count"], 1)
+                self.assertTrue(capped_res["truncated"])
+
+    def test_search_code_rg_null_parsing_flags_windows_paths_and_truncation_boundary(self) -> None:
+        # Windows drive letter & colons in code must parse cleanly with --null
+        self.assertEqual(
+            code_tools_mod._parse_rg_null_line(
+                r"C:\repo\app.py" + "\x0042:url = 'http://example.com:8080'",
+                count_mode=False,
+            ),
+            (r"C:\repo\app.py", 42, "url = 'http://example.com:8080'"),
+        )
+        self.assertEqual(
+            code_tools_mod._parse_rg_null_line(r"C:\repo\app.py" + "\x007", count_mode=True),
+            (r"C:\repo\app.py", 7, ""),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            htaccess = root / ".htaccess"
+            htaccess.write_text("RewriteRule ^admin - [L]\n", encoding="utf-8")
+            (root / ".git").mkdir()
+            git_cfg = root / ".git" / "config"
+            git_cfg.write_text("RewriteRule leaked\n", encoding="utf-8")
+            env_file = root / ".env.local"
+            env_file.write_text("RewriteRule secret\n", encoding="utf-8")
+            app_file = root / "app.conf"
+            app_file.write_text("RewriteRule ^api - [L]\n", encoding="utf-8")
+
+            captured_cmds: list[list[str]] = []
+
+            def _fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+                captured_cmds.append(list(cmd))
+                stdout = "\n".join(
+                    [
+                        f"{htaccess}\x001:RewriteRule ^admin - [L]",
+                        f"{git_cfg}\x001:RewriteRule leaked",
+                        f"{env_file}\x001:RewriteRule secret",
+                        f"{app_file}\x001:RewriteRule ^api - [L]",
+                    ]
+                )
+                return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+            tool = SearchCodeTool(root, RegexRedactor())
+            with (
+                patch.object(code_tools_mod, "_RG_EXECUTABLE", "/usr/bin/rg"),
+                patch.object(code_tools_mod.subprocess, "run", side_effect=_fake_run),
+            ):
+                exact = tool.execute({"pattern": "RewriteRule", "max_matches": 2})
+                capped = tool.execute({"pattern": "RewriteRule", "max_matches": 1})
+
+            self.assertTrue(captured_cmds)
+            self.assertIn("--no-ignore", captured_cmds[0])
+            self.assertIn("--hidden", captured_cmds[0])
+            self.assertIn("--null", captured_cmds[0])
+
+            # .htaccess and app.conf matched; .git/config and .env.local excluded; exact limit -> truncated=False
+            self.assertEqual(exact["count"], 2)
+            self.assertFalse(exact["truncated"])
+            matched_paths = [m["path"] for m in exact["matches"]]
+            self.assertTrue(any(p.endswith("/.htaccess") for p in matched_paths))
+            self.assertFalse(any(".git" in p or ".env" in p for p in matched_paths))
+
+            self.assertEqual(capped["count"], 1)
+            self.assertTrue(capped["truncated"])
 
 
 class HarnessPrefixCacheAndParallelTests(unittest.TestCase):
@@ -212,6 +293,125 @@ class HarnessPrefixCacheAndParallelTests(unittest.TestCase):
         # Deterministic ordering preserved
         self.assertEqual([r.args_summary for r in res.audit_log], ['{"n": 1}', '{"n": 2}', '{"n": 3}'])
 
+    def test_stateful_http_and_probe_poll_tools_are_never_parallelized(self) -> None:
+        self.assertNotIn("sandbox_http_request", harness_mod._PARALLEL_SAFE_TOOLS)
+        self.assertNotIn("poll_sandbox_probes", harness_mod._PARALLEL_SAFE_TOOLS)
+
+        active = {"cur": 0, "peak": 0}
+        order: list[int] = []
+        lock = threading.Lock()
+
+        class _StatefulHttpStub(AgentTool):
+            name = "sandbox_http_request"
+            description = "stateful http stub"
+            input_schema: dict[str, Any] = {"type": "object", "properties": {"seq": {"type": "integer"}}}
+
+            def execute(self, args: dict[str, Any]) -> dict[str, Any]:
+                with lock:
+                    active["cur"] += 1
+                    active["peak"] = max(active["peak"], active["cur"])
+                time.sleep(0.05)
+                order.append(int(args["seq"]))
+                with lock:
+                    active["cur"] -= 1
+                return {"seq": args["seq"], "evidence_count": 1}
+
+        client = ScriptedLLMClient(
+            [
+                {
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "h1", "function": {"name": "sandbox_http_request", "arguments": '{"seq":1}'}},
+                        {"id": "h2", "function": {"name": "sandbox_http_request", "arguments": '{"seq":2}'}},
+                    ],
+                },
+                {"content": "ok", "tool_calls": []},
+            ]
+        )
+        res = AgentHarness(client, [_StatefulHttpStub()], max_parallel_tool_calls=4).run("sys", "usr")
+        self.assertEqual(res.final_answer, "ok")
+        self.assertEqual(active["peak"], 1)
+        self.assertEqual(order, [1, 2])
+
+    def test_parallel_non_recoverable_exception_respects_call_order_and_preceding_records(self) -> None:
+        class _RecoverableFailTool(AgentTool):
+            name = "read_code_context"
+            description = "recoverable fail"
+            input_schema: dict[str, Any] = {"type": "object", "properties": {}}
+
+            def execute(self, args: dict[str, Any]) -> dict[str, Any]:
+                del args
+                raise ToolInputError("bad path")
+
+        class _FatalTool(AgentTool):
+            name = "search_code"
+            description = "fatal error"
+            input_schema: dict[str, Any] = {"type": "object", "properties": {}}
+
+            def execute(self, args: dict[str, Any]) -> dict[str, Any]:
+                del args
+                raise AgentGuardrailError("hard security boundary")
+
+        # Case 1: idx=0 triggers recoverable limit with raise_on_budget=False BEFORE idx=1's fatal error
+        client1 = ScriptedLLMClient(
+            [
+                {
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "c1", "function": {"name": "read_code_context", "arguments": "{}"}},
+                        {"id": "c2", "function": {"name": "search_code", "arguments": "{}"}},
+                    ],
+                }
+            ]
+        )
+        res = AgentHarness(
+            client1,
+            [_RecoverableFailTool(), _FatalTool()],
+            max_consecutive_tool_errors=1,
+            max_parallel_tool_calls=4,
+            raise_on_budget=False,
+        ).run("sys", "usr")
+        self.assertEqual(res.termination_reason, TerminationReason.ERROR)
+        self.assertIn("bad path", res.termination_detail)
+
+        # Case 2: idx=0 succeeds and idx=1 raises AgentGuardrailError -> idx=0 is audited before raise
+        class _OkReadTool(AgentTool):
+            name = "read_code_context"
+            description = "ok read"
+            input_schema: dict[str, Any] = {"type": "object", "properties": {}}
+
+            def execute(self, args: dict[str, Any]) -> dict[str, Any]:
+                del args
+                return {"ok": True, "evidence_count": 1}
+
+        audited_payloads: list[str] = []
+
+        class _SpyRedactor(RegexRedactor):
+            def redact_text(self, text: str) -> str:
+                if '"ok": true' in text:
+                    audited_payloads.append(text)
+                return super().redact_text(text)
+
+        client2 = ScriptedLLMClient(
+            [
+                {
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "c1", "function": {"name": "read_code_context", "arguments": "{}"}},
+                        {"id": "c2", "function": {"name": "search_code", "arguments": "{}"}},
+                    ],
+                }
+            ]
+        )
+        with self.assertRaises(AgentGuardrailError):
+            AgentHarness(
+                client2,
+                [_OkReadTool(), _FatalTool()],
+                redactor=_SpyRedactor(),
+                max_parallel_tool_calls=4,
+            ).run("sys", "usr")
+        self.assertTrue(audited_payloads)
+
 
 class ParallelBatchExecutionTests(unittest.TestCase):
     """P2: thread-safe parallel batch execution for ConfigReconAgent & CodeAuditAgent."""
@@ -273,6 +473,108 @@ class ParallelBatchExecutionTests(unittest.TestCase):
             ).audit(graph, project_id="par")
             self.assertEqual(list(audit_report.agent_runs.keys()), ["par:code-audit:batch-1", "par:code-audit:batch-2"])
             self.assertGreaterEqual(active["peak"], 2)
+
+    def test_config_recon_parallel_budget_truncation_preserves_run_result(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.conf").write_text("listen 80;\n", encoding="utf-8")
+            (root / "b.conf").write_text("listen 443;\n", encoding="utf-8")
+            graph = SecurityGraph()
+            for idx, fname in enumerate(("a.conf", "b.conf"), start=1):
+                graph.upsert_node(
+                    SecurityNode(
+                        node_id=f"waf:{idx}",
+                        node_type=NodeType.WAF_POLICY,
+                        layer=ControlLayer.WAF,
+                        name=f"waf-{idx}",
+                        attributes={"file": fname},
+                        project_id="p",
+                    )
+                )
+
+            class _BudgetExhaustingLLM:
+                def complete(
+                    self,
+                    messages: list[dict[str, Any]],
+                    tools: list[dict[str, Any]] | None = None,
+                ) -> dict[str, Any]:
+                    del messages, tools
+                    return {
+                        "content": "",
+                        "tool_calls": [
+                            {"id": "t1", "function": {"name": "list_workspace_files", "arguments": "{}"}},
+                            {"id": "t2", "function": {"name": "list_workspace_files", "arguments": "{}"}},
+                        ],
+                        "usage": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25},
+                    }
+
+            report = ConfigReconAgent(
+                llm_client=_BudgetExhaustingLLM(),
+                workspace_root=root,
+                budget=AgentBudget(max_steps=3, max_tool_calls=1, max_tokens=1000),
+                batch_size=1,
+                max_batches=2,
+                run_deterministic=False,
+                max_batch_concurrency=2,
+            ).recon(graph, project_id="p")
+
+            self.assertEqual(
+                list(report.agent_runs.keys()),
+                ["p:config-recon:batch-1", "p:config-recon:batch-2"],
+            )
+            for bkey in ("p:config-recon:batch-1", "p:config-recon:batch-2"):
+                self.assertIn(bkey, report.batch_errors)
+                self.assertEqual(
+                    report.agent_runs[bkey].termination_reason,
+                    TerminationReason.TRUNCATED_BUDGET,
+                )
+                self.assertEqual(report.agent_runs[bkey].tokens_used, 25)
+
+    def test_auto_batch_concurrency_only_parallelizes_live_network_providers(self) -> None:
+        scripted_pool = ModelPool(
+            [
+                ModelProvider(
+                    provider_id="mock",
+                    client=ScriptedLLMClient([]),
+                    priority=1,
+                )
+            ]
+        )
+        live_pool = ModelPool(
+            [
+                ModelProvider(
+                    provider_id="live",
+                    client=OpenAICompatibleClient(
+                        base_url="http://127.0.0.1:9999/v1",
+                        model="test-model",
+                    ),
+                    priority=1,
+                )
+            ]
+        )
+        self.assertFalse(is_live_network_llm_client(scripted_pool))
+        self.assertFalse(is_live_network_llm_client(scripted_pool.for_role("planner")))
+        self.assertTrue(is_live_network_llm_client(live_pool))
+        self.assertTrue(is_live_network_llm_client(live_pool.for_role("worker")))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(
+                CodeAuditAgent(llm_client=scripted_pool, workspace_root=root)._effective_batch_concurrency(),
+                1,
+            )
+            self.assertEqual(
+                CodeAuditAgent(llm_client=live_pool, workspace_root=root)._effective_batch_concurrency(),
+                3,
+            )
+            self.assertEqual(
+                ConfigReconAgent(llm_client=scripted_pool, workspace_root=root)._effective_batch_concurrency(),
+                1,
+            )
+            self.assertEqual(
+                ConfigReconAgent(llm_client=live_pool, workspace_root=root)._effective_batch_concurrency(),
+                3,
+            )
 
 
 if __name__ == "__main__":

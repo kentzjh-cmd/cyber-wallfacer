@@ -170,9 +170,14 @@ _PARALLEL_SAFE_TOOLS: frozenset[str] = frozenset(
         "find_config_references",
         "search_worker_traces",
         "get_worker_trace",
-        "sandbox_http_request",
-        "poll_sandbox_probes",
     }
+)
+
+_RECOVERABLE_TOOL_ERRORS: tuple[type[Exception], ...] = (
+    ToolInputError,
+    KeyError,
+    TypeError,
+    ValueError,
 )
 
 
@@ -356,7 +361,7 @@ class AgentHarness:
                             s_args = self.redactor.redact_mapping(p_args)
                             out = self._tools[tname].execute(s_args)
                             return s_args, out, None
-                        except (ToolInputError, KeyError, TypeError, ValueError) as exc:
+                        except Exception as exc:  # noqa: BLE001
                             return s_args, None, exc
 
                     workers = min(len(parsed_headers), self.max_parallel_tool_calls)
@@ -396,6 +401,8 @@ class AgentHarness:
                 raw_output: dict[str, Any] = {}
                 if prefetched is not None:
                     sanitized_args, p_out, exec_exc = prefetched[idx]
+                    if exec_exc is not None and not isinstance(exec_exc, _RECOVERABLE_TOOL_ERRORS):
+                        raise exec_exc
                     if p_out is not None:
                         raw_output = p_out
                 else:
@@ -403,7 +410,7 @@ class AgentHarness:
                         parsed_args = _parse_tool_args(tool_name, raw_args)
                         sanitized_args = self.redactor.redact_mapping(parsed_args)
                         raw_output = tool.execute(sanitized_args)
-                    except (ToolInputError, KeyError, TypeError, ValueError) as exc:
+                    except _RECOVERABLE_TOOL_ERRORS as exc:
                         exec_exc = exc
 
                 if exec_exc is not None:
