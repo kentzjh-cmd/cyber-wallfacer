@@ -269,8 +269,209 @@
     }
   },
   "open_p2_observations": [
-    "summary.json reports 100 chains (needs_sandbox_check=95, mitigated=5) while chains.json exports 52 chains (6 signal, 46 :no-route); reproduced in both deterministic and LLM runs.",
+    "[RESOLVED in PR #139] summary.json reports 100 chains (needs_sandbox_check=95, mitigated=5) while chains.json exports 52 chains (6 signal, 46 :no-route); reproduced in both deterministic and LLM runs. Now verified exact match (325 == 325) in Round 12e.",
     "ConfigReconAgent retains raise_on_budget=True for batch isolation, so partial AgentRunResult on a failing batch is not persisted.",
     "Three Caddyfile edge anchor hashes in local graph_snapshot.json drifted and auto-reverted from confirmed to unreviewed during MCP review-queue reload."
-  ]
+  ],
+  "round11_12_series": {
+    "date": "2026-12-25",
+    "prs": "PR #135-#143",
+    "final_commit": "d1bdc2f",
+    "deterministic_baseline": {
+      "nodes": 127,
+      "edges": 69,
+      "aligned_edges": 1,
+      "chains_exported": 52,
+      "receipts": 12,
+      "agent_anchored_nodes": 0,
+      "llm_inferred_edges": 0,
+      "stateful_findings": 0
+    },
+    "runs": [
+      {
+        "label": "round11-recon-400k-diagnostic",
+        "commit": "0ecee68",
+        "mode": "--use-llm (400K context, 3-domain recon, stopped on quota in audit)",
+        "recon_elapsed_ms": 973488.8,
+        "recon_compactions": 0,
+        "recon_edges_added": 84,
+        "recon_handoffs": 11,
+        "termination_reason": "cancelled_quota"
+      },
+      {
+        "label": "round12-full-recon-audit-checkpoint",
+        "commit": "69b01af",
+        "mode": "--use-llm --audit-code --include-crown-jewels --include-cves --verify (checkpointed recon+audit)",
+        "nodes": 177,
+        "edges": 210,
+        "stage_elapsed_ms": {
+          "sync": 10286.4,
+          "recon": 1223057.9,
+          "audit": 1013106.2,
+          "deduce": 228245.9
+        },
+        "recon_batches_checkpointed": 3,
+        "audit_batches_checkpointed": 3,
+        "recon_compactions": 0,
+        "audit_compactions": 0,
+        "receipts_count": 155,
+        "llm_incremental_discovery": {
+          "agent_anchored_nodes": 19,
+          "agent_anchored_edges": 8,
+          "llm_inferred_edges": 121,
+          "code_audit_sinks_found": 12,
+          "code_audit_raw_types": {
+            "UNAUTHENTICATED_FILE_WRITE": 1,
+            "CORS_MISCONFIGURATION": 1,
+            "AUTH_BYPASS": 1,
+            "IP_ALLOWLIST_BYPASS": 1,
+            "INSTALLER_EXPOSURE": 1,
+            "CODE_EXEC": 1,
+            "BASELINE_CONTROL_VERIFIED": 1,
+            "AUTH_GUARD_VERIFIED": 2,
+            "RBAC_GUARD_VERIFIED": 3
+          },
+          "stateful_findings_persisted": 3,
+          "framework_defects_exposed": [
+            "Missing enum constraints on record_gate_verdict caused step-7 abort ('mitigated' invalid GateVerdict).",
+            "record_code_finding and record_stateful_finding left new nodes as collector/unreviewed instead of agent_anchored/confirmed.",
+            "find_backward_paths unbounded DFS + HAS_BASELINE traversal exploded graph to 7,098 chains and 556K Step-1 prompt tokens.",
+            "Clean/verified guards recorded as CODE_SINK nodes because no dedicated guard verdict hint existed in record_code_finding description."
+          ]
+        },
+        "termination_reason": "cancelled_after_checkpoint"
+      },
+      {
+        "label": "round12b-resume-pr139-pr140",
+        "commit": "be42519",
+        "mode": "--resume-run (restored recon+audit checkpoints)",
+        "nodes": 177,
+        "edges": 210,
+        "chains_summary_total": 323,
+        "chains_file_total": 323,
+        "chains_statuses": {
+          "mitigated": 185,
+          "needs_sandbox_check": 138
+        },
+        "stage_elapsed_ms": {
+          "sync": 9948.2,
+          "recon": 1269.5,
+          "audit": 772.4,
+          "deduce": 45967.4,
+          "verify": 17762.3
+        },
+        "step1_prompt_tokens": 28242,
+        "receipts_count": 117,
+        "wallbreaker_telemetry_dropped": true,
+        "framework_defect_exposed": "RecordGateVerdictTool raised non-recoverable AgentGuardrailError on missing session proof, aborting Stage 3 and dropping agent_runs telemetry.",
+        "termination_reason": "completed"
+      },
+      {
+        "label": "round12c-resume-pr141",
+        "commit": "f8d71b3",
+        "mode": "--resume-run (recoverable gate proof + telemetry preservation)",
+        "nodes": 178,
+        "edges": 210,
+        "chains_summary_total": 323,
+        "chains_file_total": 323,
+        "receipts_count": 116,
+        "wallbreaker_agent": {
+          "steps_used": 11,
+          "tool_calls_used": 19,
+          "prompt_tokens": 360333,
+          "completion_tokens": 3370,
+          "total_tokens": 363703,
+          "elapsed_ms": 67398.79,
+          "termination_reason": "error"
+        },
+        "llm_incremental_discovery": {
+          "new_stateful_findings_agent_anchored": 1,
+          "cumulative_stateful_nodes": 4,
+          "cumulative_stateful_agent_anchored": 1
+        },
+        "framework_defect_exposed": "One remaining raw AgentGuardrailError on WAF gate layer change (waf -> code) stopped Stage 3 at step 11 (telemetry preserved).",
+        "termination_reason": "error"
+      },
+      {
+        "label": "round12d-resume-pr142",
+        "commit": "64d3276",
+        "mode": "--resume-run (all graph_tools validation errors recoverable)",
+        "nodes": 179,
+        "edges": 210,
+        "chains_summary_total": 324,
+        "chains_file_total": 324,
+        "chains_statuses": {
+          "mitigated": 187,
+          "needs_sandbox_check": 137
+        },
+        "receipts_count": 117,
+        "wallbreaker_agent": {
+          "steps_used": 15,
+          "tool_calls_used": 35,
+          "prompt_tokens": 554429,
+          "completion_tokens": 6489,
+          "total_tokens": 560918,
+          "elapsed_ms": 116961.7,
+          "termination_reason": "error"
+        },
+        "llm_incremental_discovery": {
+          "new_stateful_findings_agent_anchored": 1,
+          "cumulative_stateful_nodes": 5,
+          "cumulative_stateful_agent_anchored": 2,
+          "auth_gates_mitigated_by_agent": 2
+        },
+        "framework_defect_exposed": "Deadlock when replay_in_sandbox returned http_status=null (probe_executed=false): agent alternated blocked/bypassed with static_analysis vs sandbox_confirmed until hitting 8-error limit.",
+        "termination_reason": "error"
+      },
+      {
+        "label": "round12e-resume-pr143-completed",
+        "commit": "d1bdc2f",
+        "mode": "--resume-run (probe_executed hint + WAF verdict escape hatch)",
+        "nodes": 180,
+        "edges": 211,
+        "chains_summary_total": 325,
+        "chains_file_total": 325,
+        "chains_statuses": {
+          "mitigated": 185,
+          "needs_sandbox_check": 140
+        },
+        "stage_elapsed_ms": {
+          "sync": 9088.8,
+          "recon": 1144.9,
+          "audit": 605.5,
+          "deduce": 123992.6,
+          "verify": 17389.0
+        },
+        "step1_prompt_tokens": 28501,
+        "receipts_count": 133,
+        "wallbreaker_agent": {
+          "steps_used": 20,
+          "tool_calls_used": 46,
+          "prompt_tokens": 754483,
+          "completion_tokens": 6316,
+          "total_tokens": 760799,
+          "elapsed_ms": 121119.53,
+          "termination_reason": "completed"
+        },
+        "llm_incremental_discovery": {
+          "agent_anchored_nodes_total": 22,
+          "agent_anchored_edges_total": 8,
+          "llm_inferred_edges_total": 121,
+          "code_audit_sinks_from_checkpoint": 12,
+          "stateful_nodes_total": 6,
+          "stateful_nodes_agent_anchored": 3,
+          "confirmed_finding_highlighted": "Unauthenticated perimeter exposure of /admin/tools/ui/components/test_buttons.php anchored to Caddyfile:12-17 with live HTTP receipt",
+          "body_marker_verifications": "18+ public/auth routes accurately classified via HTTP body markers (disabled modules, MissingOrBadSecureKey, input filter 403, install.lock mitigation page); zero false sandbox_confirmed claims."
+        },
+        "termination_reason": "completed"
+      }
+    ],
+    "fixes_merged": [
+      "PR #139 (69b01af): Prune superseded duplicate leaf and corridor chains from GraphStore (summary.json == chains.json).",
+      "PR #140 (be42519): Add enums to record_gate_verdict, set AGENT_ANCHORED/CONFIRMED provenance in record_code_finding/record_stateful_finding/anchor_runtime_observation, update node review_status in review_ast_finding, shortest-first bounded BFS in find_backward_paths (7,098 -> 323 chains), cap Stage 3 prompt to top 40 chains (556K -> 28K tokens), add [batch-N] prefix and raise timeline cap 200 -> 1000.",
+      "PR #141 (f8d71b3): Convert gate-proof rejections to recoverable ToolInputError, preserve AgentHarness telemetry on guardrail errors when raise_on_budget=False, add KillChainStage enum to submit_sandbox_probe.",
+      "PR #142 (64d3276): Convert remaining 3 validation raises in graph_tools.py to recoverable ToolInputError.",
+      "PR #143 (d1bdc2f): Expose probe_executed flag and escape-hatch note in replay_in_sandbox, update record_gate_verdict hints and Stage 3 system prompt."
+    ]
+  }
 }

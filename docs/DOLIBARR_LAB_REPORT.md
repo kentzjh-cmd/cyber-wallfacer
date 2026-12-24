@@ -129,6 +129,37 @@ Fixed in PR #127 (`205709b`):
 - Zero-breaking flat `auth_profiles` normalization and generic HTML hidden CSRF preflight extraction in `sandbox/auth_session.py`.
 
 Open P2 observations (tracked for follow-up):
-- `summary.json` reports `100` chains (`needs_sandbox_check: 95`, `mitigated: 5`) while `chains.json` exports `52` chains (`6` signal / `46` `:no-route`); reproduced across both deterministic and LLM runs.
+- **[Resolved in PR #139]** `summary.json` reports `100` chains (`needs_sandbox_check: 95`, `mitigated: 5`) while `chains.json` exports `52` chains (`6` signal / `46` `:no-route`); reproduced across both deterministic and LLM runs. Now exact match (`325 == 325`) in Round 12e.
 - `ConfigReconAgent` keeps `raise_on_budget=True` for batch isolation, so a failing batch's partial `AgentRunResult` is not persisted to `audit_log.json`.
 - Three `Caddyfile` edge anchor hashes drifted and auto-reverted from `confirmed` to `unreviewed` during MCP review-queue reload.
+
+---
+
+## 7. Round 11–12e Live Iteration, Checkpoint Resume & Full Completion (2026-12-25, PR #135–#143)
+
+Sanitized series appended to [`results/single-agent-20261224.json`](../examples/dolibarr-benchmark/results/single-agent-20261224.json) (`round11_12_series`; frozen `regression-summary.json` remains immutable).
+
+Against the unmodified Dolibarr 24.0.4 3-node baseline (`127` nodes, `69` edges, `1` aligned edge, `52` exported chains, `12` receipts, `0` stateful findings), we executed a full live discovery run with MiniMax primary + backup failover and iterated through five CI-verified PRs (#139–#143), resuming directly from the checkpointed `recon` + `audit` stages (saving `37m16s` per resume):
+
+| Run Label | Commit | Nodes / Edges | Chains (`summary == chains`) | Stage 3 `WallbreakerAgentEngine` | Receipts | Outcome |
+| --- | --- | --- | --- | --- | ---: | --- |
+| `deterministic-baseline` | — | `127` / `69` | `52` (`47` / `5` exported; old `summary`: `100`) | — | 12 | `completed` (`9.7s`) |
+| `round12-full-recon-audit-checkpoint` | `69b01af` | `177` / `210` | `7,098` (pre-PR #140 explosion) | Aborted step 7 (`'mitigated'` invalid enum; `556.8K` Step-1 tokens) | 155 | Checkpointed `recon` (`20m23s`) + `audit` (`16m53s`), `0` compactions |
+| `round12b-resume-pr139-pr140` | `be42519` | `177` / `210` | `323 == 323` (`185` mitigated / `138` check) | Step 4 guardrail error (telemetry dropped); Step-1 prompt `28.2K` | 117 | `recon` `1.3s` / `audit` `0.8s` resume; `verify` `17.8s` |
+| `round12c-resume-pr141` | `f8d71b3` | `178` / `210` | `323 == 323` | `11` steps / `19` calls / `363.7K` tokens (`67.4s`, preserved) | 116 | Exposed WAF layer-change raw `AgentGuardrailError` |
+| `round12d-resume-pr142` | `64d3276` | `179` / `210` | `324 == 324` (`187` / `137`) | `15` steps / `35` calls / `560.9K` tokens (`117.0s`, preserved) | 117 | Exposed `probe_executed=false` WAF verdict deadlock |
+| `round12e-resume-pr143-completed` | `d1bdc2f` | **`180` / `211`** | **`325 == 325`** (`185` / `140`) | **`20` steps / `46` calls / `760.8K` tokens (`121.1s`)** | **133** | **`completed`** (clean `final_answer`, zero deadlocks) |
+
+### 7.1 LLM Incremental Discovery vs. Deterministic Baseline (`round12e`)
+
+- **Cross-layer topology (`ConfigReconAgent`, `3/3` batches, `0` compactions)**: added **`111` cross-layer edges** (`121` `llm_inferred` + `8` `agent_anchored` edges total in graph, vs. `1` deterministic aligned edge) and `16` `request_code_audit` handoffs.
+- **White-box code audit (`CodeAuditAgent`, `3/3` batches, `0` compactions)**: discovered **`12` new `CODE_SINK` entries** beyond Semgrep (`UNAUTHENTICATED_FILE_WRITE`, `IP_ALLOWLIST_BYPASS` on `dav/fileserver.php`, `CODE_EXEC` in `install/step1.php:write_conf_file()`, `AUTH_BYPASS` on `test_buttons.php`, `CORS_MISCONFIGURATION` on `/api/index.php`, `INSTALLER_EXPOSURE` on `install/inc.php`, plus 6 guard verification notes).
+- **Autonomous stateful multi-role verification (`WallbreakerAgentEngine`)**: persisted **`6` receipt-backed stateful/runtime nodes** (**`3` `agent_anchored` / `confirmed`** after PR #140), anchored `/admin/tools/ui/components/test_buttons.php` exposure directly to `Caddyfile:12-17`, and classified 18+ routes via real HTTP body markers (disabled modules, `MissingOrBadSecureKey`, input filter `403`, `install.lock` mitigation page) without falsely claiming `sandbox_confirmed`.
+
+### 7.2 Live Defects Fixed in PR #139–#143
+
+- **PR #139 (`69b01af`)**: Pruned superseded duplicate leaf/corridor chains from `GraphStore` (`summary.json == chains.json`).
+- **PR #140 (`be42519`)**: Added `enum` constraints to `record_gate_verdict`; set `AGENT_ANCHORED` / `CONFIRMED` provenance on `record_code_finding`, `record_stateful_finding`, and `anchor_runtime_observation` (and `review_status` on `review_ast_finding`); clarified `record_code_finding` against recording clean guards; switched `find_backward_paths()` in both `SecurityGraph` and `Neo4jGraphStore` to shortest-first bounded BFS (`max_paths=64`, excluding `HAS_BASELINE`/context hops while retaining `PROTECTED_BY`) cutting Dolibarr from **`7,098 -> 323` chains (95.4% reduction)**; bounded Stage 3 prompt to top 40 prioritized chains (`556.8K -> 28.2K` tokens); added `[batch-N]` prefixes and raised timeline retention `200 -> 1000`.
+- **PR #141 (`f8d71b3`)**: Converted gate-proof rejections in `RecordGateVerdictTool` to recoverable `ToolInputError`, preserved `AgentHarness` telemetry on guardrail errors (`raise_on_budget=False`), and added `KillChainStage` enum to `submit_sandbox_probe`.
+- **PR #142 (`64d3276`)**: Converted the remaining 3 validation raises in `graph_tools.py` to recoverable `ToolInputError`.
+- **PR #143 (`d1bdc2f`)**: Exposed `probe_executed` + escape-hatch note in `ReplayInSandboxTool`, updated `RecordGateVerdictTool` hints, and added the rule to `_WALLBREAKER_STAGE3_SYSTEM_PROMPT`.

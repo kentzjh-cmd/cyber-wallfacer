@@ -129,6 +129,37 @@ PR #127（`205709b`）已合并修复：
 - `sandbox/auth_session.py` 兼容扁平 `auth_profiles` 并支持通用 HTML 隐藏 CSRF 字段预检提取。
 
 遗留 P2 观察（待后续跟进）：
-- `summary.json` 报告 `100` 条链（`needs_sandbox_check: 95`、`mitigated: 5`），而 `chains.json` 导出 `52` 条链（`6` 条信号 / `46` 条 `:no-route`），在确定性与 LLM 运行中均稳定复现。
+- **[已在 PR #139 修复]** `summary.json` 报告 `100` 条链（`needs_sandbox_check: 95`、`mitigated: 5`），而 `chains.json` 导出 `52` 条链（`6` 条信号 / `46` 条 `:no-route`），在确定性与 LLM 运行中均稳定复现。Round 12e 已实测严格一致（`325 == 325`）。
 - `ConfigReconAgent` 为保持批次隔离仍使用 `raise_on_budget=True`，失败批次的部分 `AgentRunResult` 尚未落盘至 `audit_log.json`。
 - 本地 `graph_snapshot.json` 中 3 条 `Caddyfile` 边锚点哈希发生漂移，在 MCP 审查队列加载时自动回退为 `unreviewed`。
+
+---
+
+## 7. Round 11–12e 实弹迭代、断点续跑与完整收官（2026-12-25，PR #135–#143）
+
+脱敏序列已追加至 [`results/single-agent-20261224.json`](../../examples/dolibarr-benchmark/results/single-agent-20261224.json)（`round11_12_series`；冻结历史基线 `regression-summary.json` 保持不可变）。
+
+针对未修改的 Dolibarr 24.0.4 三节点基线（`127` 节点、`69` 边、`1` 条对齐边、`52` 条导出链、`12` 条回执、`0` 条有状态发现），我们启用 MiniMax 主备故障转移执行全量实弹测试，并通过 5 个 CI 全绿 PR（#139–#143）完成现场问题闭环，后续验证直接从 `recon` + `audit` 检查点续跑（每次节省 `37m16s`）：
+
+| 运行标签 | 提交 | 节点 / 边 | 攻击链（`summary == chains`） | Stage 3 `WallbreakerAgentEngine` | 回执 | 结论 |
+| --- | --- | --- | --- | --- | ---: | --- |
+| `deterministic-baseline` | — | `127` / `69` | `52`（导出 `47`/`5`；旧 `summary` 为 `100`） | — | 12 | `completed`（`9.7s`） |
+| `round12-full-recon-audit-checkpoint` | `69b01af` | `177` / `210` | `7,098`（PR #140 修复前爆炸） | 第 7 步中止（`'mitigated'` 非法枚举；首步 `556.8K` tokens） | 155 | 检查点落盘 `recon`（`20m23s`）+ `audit`（`16m53s`），`0` 次压缩 |
+| `round12b-resume-pr139-pr140` | `be42519` | `177` / `210` | `323 == 323`（`185` 缓解 / `138` 待查） | 第 4 步守卫报错（遥测丢失）；首步 prompt `28.2K` | 117 | `recon` `1.3s` / `audit` `0.8s` 续跑；`verify` `17.8s` |
+| `round12c-resume-pr141` | `f8d71b3` | `178` / `210` | `323 == 323` | `11` 步 / `19` 调用 / `363.7K` tokens（`67.4s`，已保留） | 116 | 暴露 WAF 门禁改层裸 `AgentGuardrailError` |
+| `round12d-resume-pr142` | `64d3276` | `179` / `210` | `324 == 324`（`187` / `137`） | `15` 步 / `35` 调用 / `560.9K` tokens（`117.0s`，已保留） | 117 | 暴露 `probe_executed=false` WAF 判定死锁 |
+| `round12e-resume-pr143-completed` | `d1bdc2f` | **`180` / `211`** | **`325 == 325`**（`185` / `140`） | **`20` 步 / `46` 调用 / `760.8K` tokens（`121.1s`）** | **133** | **`completed`**（完整 `final_answer`，零死锁） |
+
+### 7.1 LLM 增量发现与确定性基线对比（`round12e`）
+
+- **跨层拓扑（`ConfigReconAgent`，`3/3` 批次，`0` 次压缩）**：新增 **`111` 条跨层边**（图谱累计 `121` 条 `llm_inferred` + `8` 条 `agent_anchored` 边，对比确定性基线 `1` 条对齐边）及 `16` 条 `request_code_audit` 移交记录。
+- **白盒代码审计（`CodeAuditAgent`，`3/3` 批次，`0` 次压缩）**：在 Semgrep 之外新增发现 **`12` 个 `CODE_SINK` 条目**（包括 `dav/fileserver.php` 的 `UNAUTHENTICATED_FILE_WRITE` / `IP_ALLOWLIST_BYPASS`、`install/step1.php:write_conf_file()` 的 `CODE_EXEC`、`test_buttons.php` 的 `AUTH_BYPASS`、`/api/index.php` 的 `CORS_MISCONFIGURATION`、`install/inc.php` 的 `INSTALLER_EXPOSURE`，以及 6 条防线核查记录）。
+- **自主多角色有状态核验（`WallbreakerAgentEngine`）**：持久化 **`6` 个回执锚定的有状态/运行时节点**（PR #140 后 **`3` 个为 `agent_anchored` / `confirmed`**），将 `/admin/tools/ui/components/test_buttons.php` 未授权暴露直接锚定至 `Caddyfile:12-17`，并基于真实 HTTP 响应体标记精准分类 18+ 条路由（未启用模块、`MissingOrBadSecureKey`、输入过滤 `403`、`install.lock` 阻断页），未出现任何虚标 `sandbox_confirmed`。
+
+### 7.2 PR #139–#143 修复的实弹缺陷
+
+- **PR #139（`69b01af`）**：推演时从 `GraphStore` 清理被替代的重复叶子/走廊链，消除 `summary.json` 与 `chains.json` 数量不一致。
+- **PR #140（`be42519`）**：为 `record_gate_verdict` 补齐 `enum` 约束；在 `record_code_finding`、`record_stateful_finding`、`anchor_runtime_observation` 上写入 `AGENT_ANCHORED` / `CONFIRMED` 溯源（`review_ast_finding` 同步更新节点 `review_status`）；在 `record_code_finding` 描述中明确禁止将干净防线录为缺陷；`SecurityGraph` 与 `Neo4jGraphStore` 的 `find_backward_paths()` 改为最短路径优先有界 BFS（`max_paths=64`，排除 `HAS_BASELINE` 等非路径上下文边并保留 `PROTECTED_BY`），将 Dolibarr 链数量从 **`7,098 -> 323`（下降 95.4%）**；Stage 3 首步 prompt 截断至 Top 40 优先链（`556.8K -> 28.2K` tokens）；新增 `[batch-N]` 前缀并将进度事件上限从 `200` 提至 `1000`。
+- **PR #141（`f8d71b3`）**：将 `RecordGateVerdictTool` 缺少会话回放证据的拒绝改为可恢复 `ToolInputError`；`AgentHarness` 在 `raise_on_budget=False` 时保留守卫中止遥测；为 `submit_sandbox_probe` 补齐 `KillChainStage` 枚举。
+- **PR #142（`64d3276`）**：将 `graph_tools.py` 中其余 3 处校验异常统一改为可恢复 `ToolInputError`。
+- **PR #143（`d1bdc2f`）**：在 `ReplayInSandboxTool` 输出中暴露 `probe_executed` 与无探针逃生提示，同步更新 `RecordGateVerdictTool` 报错提示与 `_WALLBREAKER_STAGE3_SYSTEM_PROMPT`。
