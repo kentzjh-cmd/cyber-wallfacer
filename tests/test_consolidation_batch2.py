@@ -507,7 +507,7 @@ class DeductionGatesAndPathsTests(unittest.TestCase):
         store = Neo4jGraphStore(_FakeDriver())
         paths = store.find_backward_paths("sink-1", project_id="proj-b2")
         self.assertEqual(paths, [["ep-a", "sink-1"], ["ep-b", "sink-1"]])
-        self.assertTrue(any("ORDER BY path_node_ids" in q for q in recorded_queries))
+        self.assertTrue(any("ORDER BY plen, path_node_ids" in q for q in recorded_queries))
 
 
 class Neo4jSerializationTests(unittest.TestCase):

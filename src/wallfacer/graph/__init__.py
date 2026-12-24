@@ -397,36 +397,65 @@ class SecurityGraph:
         project_id: str = "default",
         max_depth: int = 8,
         min_confidence: float = 0.0,
+        max_paths: int = 64,
     ) -> list[list[str]]:
-        """Trace cycle-free paths ending at ``target_id``, ordered entry -> ... -> target."""
+        """Trace cycle-free paths ending at ``target_id`` (entry -> ... -> target).
+
+        Traverses shortest-first (BFS), skips non-path control/context edges
+        (while retaining ``PROTECTED_BY`` so ingress->WAF chains remain intact),
+        deduplicates identical node sequences produced by parallel edges, and
+        bounds total emitted paths at ``max_paths`` to prevent exponential
+        blowup on dense LLM-aligned graphs.
+        """
+        non_path_relations = frozenset(
+            {
+                RelationType.OBSERVED_AS,
+                RelationType.HAS_BASELINE,
+                RelationType.MONITORED_BY,
+                RelationType.DETECTED_BY,
+                RelationType.HAS_RULE,
+                RelationType.GUARDED_BY_AUTH,
+            }
+        )
+        cap = max(1, int(max_paths))
         with self._lock:
             if self.get_node(target_id, project_id=project_id) is None:
                 return []
 
             results: list[list[str]] = []
+            seen_paths: set[tuple[str, ...]] = set()
+            queue: deque[tuple[str, tuple[str, ...]]] = deque([(target_id, (target_id,))])
 
-            def _dfs(current_id: str, reverse_path: list[str], depth: int) -> None:
-                incoming_edges = [
-                    edge
-                    for edge in self.incoming(current_id, project_id=project_id)
-                    if edge.confidence >= min_confidence
-                    and edge.review_status is not ReviewStatus.REFUTED
-                    and edge.source_id not in reverse_path
-                    and edge.relation != RelationType.OBSERVED_AS
-                ]
-                if not incoming_edges or depth >= max_depth:
+            while queue and len(results) < cap:
+                current_id, reverse_path = queue.popleft()
+                depth = len(reverse_path) - 1
+                next_ids: list[str] = []
+                if depth < max_depth:
+                    seen_next: set[str] = set()
+                    for edge in self.incoming(current_id, project_id=project_id):
+                        if (
+                            edge.confidence < min_confidence
+                            or edge.review_status is ReviewStatus.REFUTED
+                            or edge.source_id in reverse_path
+                            or edge.relation in non_path_relations
+                        ):
+                            continue
+                        if edge.source_id not in seen_next:
+                            seen_next.add(edge.source_id)
+                            next_ids.append(edge.source_id)
+                    next_ids.sort()
+
+                if not next_ids:
                     if len(reverse_path) > 1:
-                        results.append(list(reversed(reverse_path)))
-                    return
+                        forward = tuple(reversed(reverse_path))
+                        if forward not in seen_paths:
+                            seen_paths.add(forward)
+                            results.append(list(forward))
+                    continue
 
-                extended = False
-                for edge in incoming_edges:
-                    extended = True
-                    _dfs(edge.source_id, [*reverse_path, edge.source_id], depth + 1)
-                if not extended and len(reverse_path) > 1:
-                    results.append(list(reversed(reverse_path)))
+                for src_id in next_ids:
+                    queue.append((src_id, (*reverse_path, src_id)))
 
-            _dfs(target_id, [target_id], 0)
             return results
 
     def find_blast_radius(

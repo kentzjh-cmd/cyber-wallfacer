@@ -564,7 +564,9 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 calls = payload.get("tool_calls_used", 0)
                 tokens = payload.get("tokens_used", 0)
                 tools = ",".join(str(t) for t in (payload.get("tools") or [])[:4]) or "none"
-                summary = f"Step {step}/{max_steps} | calls={calls} | tokens={tokens} | tools={tools}"
+                raw_batch = str(payload.get("batch") or "").strip()
+                batch_prefix = f"[{raw_batch.rsplit(':', 1)[-1]}] " if raw_batch else ""
+                summary = f"{batch_prefix}Step {step}/{max_steps} | calls={calls} | tokens={tokens} | tools={tools}"
                 tracker.record_event(stage_key, summary, progress=payload)
 
             return _on_step

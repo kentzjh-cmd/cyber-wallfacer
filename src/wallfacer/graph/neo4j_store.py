@@ -846,13 +846,25 @@ class Neo4jGraphStore:
         project_id: str = "default",
         max_depth: int = 8,
         min_confidence: float = 0.0,
+        max_paths: int = 64,
     ) -> list[list[str]]:
-        """Trace cycle-free paths ending at ``target_id``, ordered entry -> ... -> target."""
+        """Trace cycle-free paths ending at ``target_id``, ordered shortest-first."""
         depth = _validate_max_depth(max_depth)
+        cap = max(1, int(max_paths))
+        excluded_rels = sorted(
+            [
+                RelationType.OBSERVED_AS.value,
+                RelationType.HAS_BASELINE.value,
+                RelationType.MONITORED_BY.value,
+                RelationType.DETECTED_BY.value,
+                RelationType.HAS_RULE.value,
+                RelationType.GUARDED_BY_AUTH.value,
+            ]
+        )
         query = (
             f"MATCH p = (start:SecurityNode {{project_id: $project_id}})-[r*1..{depth}]->"
             "(target:SecurityNode {project_id: $project_id, node_id: $target_id}) "
-            "WHERE ALL(rel IN r WHERE rel.project_id = $project_id AND rel.confidence >= $min_confidence AND type(rel) <> 'OBSERVED_AS') "
+            "WHERE ALL(rel IN r WHERE rel.project_id = $project_id AND rel.confidence >= $min_confidence AND NOT type(rel) IN $excluded_rels) "
             "AND ALL(i IN range(0, size(nodes(p)) - 2) WHERE NOT nodes(p)[i] IN nodes(p)[i + 1..]) "
             "AND ("
             "length(p) = $max_depth "
@@ -860,12 +872,13 @@ class Neo4jGraphStore:
             "MATCH (prev:SecurityNode {project_id: $project_id})-[inRel]->(start) "
             "WHERE inRel.project_id = $project_id "
             "AND inRel.confidence >= $min_confidence "
-            "AND type(inRel) <> 'OBSERVED_AS' "
+            "AND NOT type(inRel) IN $excluded_rels "
             "AND NOT prev IN nodes(p)"
             " }"
             ") "
-            "RETURN DISTINCT [n IN nodes(p) | n.node_id] AS path_node_ids "
-            "ORDER BY path_node_ids"
+            "RETURN DISTINCT [n IN nodes(p) | n.node_id] AS path_node_ids, length(p) AS plen "
+            "ORDER BY plen, path_node_ids "
+            "LIMIT $max_paths"
         )
         rows = self._run(
             query,
@@ -873,9 +886,12 @@ class Neo4jGraphStore:
             target_id=target_id,
             min_confidence=min_confidence,
             max_depth=depth,
+            excluded_rels=excluded_rels,
+            max_paths=cap,
         )
         return sorted(
-            [list(row["path_node_ids"]) for row in rows if row.get("path_node_ids")]
+            [list(row["path_node_ids"]) for row in rows if row.get("path_node_ids")],
+            key=lambda p: (len(p), p),
         )
 
     def find_blast_radius(

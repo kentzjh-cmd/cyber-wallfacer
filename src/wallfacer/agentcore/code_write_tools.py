@@ -27,8 +27,10 @@ from wallfacer.models import (
     ControlLayer,
     EdgeOrigin,
     Evidence,
+    GraphProvenance,
     NodeType,
     RelationType,
+    ReviewStatus,
     SecurityEdge,
     SecurityNode,
 )
@@ -75,8 +77,11 @@ class RecordCodeFindingTool:
 
     name = "record_code_finding"
     description = (
-        "Persist a verified code sink finding (CODE_SINK, VULNERABILITY, and optional endpoint CALLS edge) "
-        "after verifying file inspection, line range, and node validity."
+        "Persist a verified code defect/exposure finding (CODE_SINK, VULNERABILITY, and optional "
+        "endpoint CALLS edge) after verifying file inspection, line range, and node validity. "
+        "Only record genuine vulnerabilities or exposures—do NOT record clean/verified guards "
+        "with no bypass found; summarize verified guards in your final answer or use "
+        "review_ast_finding for existing AST nodes."
     )
     input_schema: dict[str, Any] = {
         "type": "object",
@@ -306,6 +311,11 @@ class RecordCodeFindingTool:
         if auth_bypass_summary:
             merged_attrs["auth_bypass_summary"] = self._redactor.redact_text(auth_bypass_summary)
 
+        sink_provenance = (
+            existing_same_loc.provenance
+            if deduplicated and existing_same_loc is not None
+            else GraphProvenance.AGENT_ANCHORED
+        )
         sink_node = SecurityNode(
             node_id=sink_id,
             node_type=NodeType.CODE_SINK,
@@ -315,6 +325,8 @@ class RecordCodeFindingTool:
             project_id=self._project_id,
             attr_owners={key: "agent" for key in AGENT_OWNED_ATTRIBUTES if key in merged_attrs},
             evidence=(ev, *ref_evidences),
+            provenance=sink_provenance,
+            review_status=ReviewStatus.CONFIRMED,
         )
         vuln_node = SecurityNode(
             node_id=vuln_id,
@@ -333,6 +345,8 @@ class RecordCodeFindingTool:
             },
             project_id=self._project_id,
             evidence=(ev,),
+            provenance=sink_provenance,
+            review_status=ReviewStatus.CONFIRMED,
         )
         self._store.upsert_node(sink_node)
         self._store.upsert_node(vuln_node)
@@ -558,6 +572,11 @@ class ReviewAstFindingTool:
             "summary": ev.summary,
         }
 
+        node_review_status = (
+            ReviewStatus.REFUTED
+            if verdict == "false_positive"
+            else ReviewStatus.CONFIRMED
+        )
         self._store.upsert_node(
             SecurityNode(
                 node_id=sink_node.node_id,
@@ -572,6 +591,8 @@ class ReviewAstFindingTool:
                     if key in updated_attrs
                 },
                 evidence=(ev, *ref_evidences),
+                provenance=sink_node.provenance,
+                review_status=node_review_status,
             )
         )
 

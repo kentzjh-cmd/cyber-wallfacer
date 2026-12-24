@@ -23,8 +23,10 @@ from wallfacer.models import (
     ControlLayer,
     Evidence,
     EvidenceGrade,
+    GraphProvenance,
     NodeType,
     RelationType,
+    ReviewStatus,
     SecurityEdge,
     SecurityNode,
     VulnType,
@@ -501,6 +503,8 @@ class RecordStatefulFindingTool(AgentTool):
                 attributes=attrs,
                 evidence=tuple(evidences),
                 project_id=self._project_id,
+                provenance=GraphProvenance.AGENT_ANCHORED,
+                review_status=ReviewStatus.CONFIRMED,
             )
             self._store.upsert_node(node)
             if is_anchored and hasattr(self._store, "upsert_edge"):
@@ -689,6 +693,8 @@ class AnchorRuntimeObservationTool(AgentTool):
             attributes=sink_attrs,
             evidence=tuple(obs_node.evidence) + code_evidences,
             project_id=self._project_id,
+            provenance=GraphProvenance.AGENT_ANCHORED,
+            review_status=ReviewStatus.CONFIRMED,
         )
         self._store.upsert_node(sink_node)
 
@@ -704,6 +710,8 @@ class AnchorRuntimeObservationTool(AgentTool):
             attributes=updated_obs_attrs,
             evidence=tuple(obs_node.evidence) + code_evidences,
             project_id=self._project_id,
+            provenance=GraphProvenance.AGENT_ANCHORED,
+            review_status=ReviewStatus.CONFIRMED,
         )
         self._store.upsert_node(updated_obs)
 

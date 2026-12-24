@@ -23,7 +23,7 @@ from wallfacer.models import AttackChain, ChokePointRecommendation
 from wallfacer.workspace import WorkspaceStatus
 
 _SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-_MAX_TIMELINE_EVENTS = 200
+_MAX_TIMELINE_EVENTS = 1000
 
 EXPLORATION_FILENAME = "exploration.jsonl"
 """Append-only exploration lineage log written next to the run audit bundle."""
