@@ -379,14 +379,28 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             tracker.record_event(stage_key, summary, progress=progress)
 
         collector_fingerprint = ""
+        resume_run_id = str(getattr(args, "resume_run", "") or "")
+        prior_checkpoint: dict[str, Any] | None = None
+        prior_snap: Path | None = None
+        if resume_run_id:
+            prior_checkpoint = load_run_checkpoint(ws.root_dir, resume_run_id, runs_dir=runs_dir)
+            prior_snap = find_run_graph_snapshot(ws.root_dir, resume_run_id, runs_dir=runs_dir)
+        workspace_snap_path = (
+            Path(runs_dir) / "graph_snapshot.json"
+            if runs_dir is not None
+            else default_graph_snapshot_path(ws.root_dir)
+        )
         if args.store == "memory" or args.command == "run":
             if tracker is not None:
                 tracker.start_stage("sync", f"Syncing {len(ws.sources)} source(s)")
             manager.sync_sources(ws, store=store, persist=False)
             collector_fingerprint = service.collector_state_fingerprint(ws, store)
-            snap_path = default_graph_snapshot_path(ws.root_dir)
-            if isinstance(store, SecurityGraph) and snap_path.is_file():
-                load_graph_snapshot(snap_path, store=store, project_id=ws.project_id)
+            if (
+                prior_snap is None
+                and isinstance(store, SecurityGraph)
+                and workspace_snap_path.is_file()
+            ):
+                load_graph_snapshot(workspace_snap_path, store=store, project_id=ws.project_id)
                 review_roots = resolve_workspace_review_roots(ws.root_dir, ws)
                 invalidate_stale_reviews(store, review_roots, project_id=ws.project_id)
             if tracker is not None:
@@ -400,12 +414,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
 
         exploration = service.create_exploration(ws, store)
         reusable_gate_keys: tuple[tuple[str, str], ...] = ()
-        resume_run_id = str(getattr(args, "resume_run", "") or "")
-        prior_checkpoint: dict[str, Any] | None = None
         resume_has_changed_assets = False
         if resume_run_id:
-            prior_checkpoint = load_run_checkpoint(ws.root_dir, resume_run_id, runs_dir=runs_dir)
-            prior_snap = find_run_graph_snapshot(ws.root_dir, resume_run_id, runs_dir=runs_dir)
             if prior_snap is not None and isinstance(store, SecurityGraph):
                 load_graph_snapshot(prior_snap, store=store, project_id=ws.project_id)
                 review_roots = resolve_workspace_review_roots(ws.root_dir, ws)
@@ -986,13 +996,10 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                         }
                         after_edge_count = len(store.list_edges(project_id=ws.project_id))
                         if after_node_ids != before_node_ids or after_edge_count != before_edge_count:
-                            snap_target = (
-                                Path(runs_dir) / "graph_snapshot.json"
-                                if runs_dir is not None
-                                else default_graph_snapshot_path(ws.root_dir)
-                            )
                             try:
-                                save_graph_snapshot(store, snap_target, project_id=ws.project_id)
+                                save_graph_snapshot(
+                                    store, workspace_snap_path, project_id=ws.project_id
+                                )
                             except OSError:
                                 pass
                     chains = list(agent_report.chains)

@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from wallfacer.agentcore import (
+    AgentGuardrailError,
     Redactor,
     ToolInputError,
     enforce_verdict_evidence,
@@ -538,7 +539,12 @@ class RecordGateVerdictTool:
                     "verdict='unknown' with verification_level='static_analysis'."
                 )
 
-        enforce_verdict_evidence(gate, receipt_resolver=self._receipt_resolver)
+        try:
+            enforce_verdict_evidence(gate, receipt_resolver=self._receipt_resolver)
+        except ToolInputError:
+            raise
+        except AgentGuardrailError as exc:
+            raise ToolInputError(str(exc)) from exc
 
         replaced = False
         for idx, existing in enumerate(chain.gates):

@@ -398,14 +398,16 @@ class SecurityGraph:
         max_depth: int = 8,
         min_confidence: float = 0.0,
         max_paths: int = 64,
+        max_expansions: int | None = None,
     ) -> list[list[str]]:
         """Trace cycle-free paths ending at ``target_id`` (entry -> ... -> target).
 
         Traverses shortest-first (BFS), skips non-path control/context edges
         (while retaining ``PROTECTED_BY`` so ingress->WAF chains remain intact),
         deduplicates identical node sequences produced by parallel edges, and
-        bounds total emitted paths at ``max_paths`` to prevent exponential
-        blowup on dense LLM-aligned graphs.
+        bounds both emitted paths (``max_paths``) and BFS node expansions
+        (``max_expansions``) to prevent exponential blowup on dense LLM-aligned
+        graphs.
         """
         non_path_relations = frozenset(
             {
@@ -418,6 +420,9 @@ class SecurityGraph:
             }
         )
         cap = max(1, int(max_paths))
+        expansion_cap = (
+            max(cap * 64, 4096) if max_expansions is None else max(1, int(max_expansions))
+        )
         with self._lock:
             if self.get_node(target_id, project_id=project_id) is None:
                 return []
@@ -425,9 +430,11 @@ class SecurityGraph:
             results: list[list[str]] = []
             seen_paths: set[tuple[str, ...]] = set()
             queue: deque[tuple[str, tuple[str, ...]]] = deque([(target_id, (target_id,))])
+            expansions = 0
 
-            while queue and len(results) < cap:
+            while queue and len(results) < cap and expansions < expansion_cap:
                 current_id, reverse_path = queue.popleft()
+                expansions += 1
                 depth = len(reverse_path) - 1
                 next_ids: list[str] = []
                 if depth < max_depth:
@@ -453,7 +460,10 @@ class SecurityGraph:
                             results.append(list(forward))
                     continue
 
+                remaining = expansion_cap - expansions
                 for src_id in next_ids:
+                    if len(queue) >= remaining:
+                        break
                     queue.append((src_id, (*reverse_path, src_id)))
 
             return results

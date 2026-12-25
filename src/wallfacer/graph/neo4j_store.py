@@ -864,7 +864,7 @@ class Neo4jGraphStore:
         query = (
             f"MATCH p = (start:SecurityNode {{project_id: $project_id}})-[r*1..{depth}]->"
             "(target:SecurityNode {project_id: $project_id, node_id: $target_id}) "
-            "WHERE ALL(rel IN r WHERE rel.project_id = $project_id AND rel.confidence >= $min_confidence AND NOT type(rel) IN $excluded_rels) "
+            "WHERE ALL(rel IN r WHERE rel.project_id = $project_id AND rel.confidence >= $min_confidence AND coalesce(rel.review_status, '') <> 'refuted' AND NOT type(rel) IN $excluded_rels) "
             "AND ALL(i IN range(0, size(nodes(p)) - 2) WHERE NOT nodes(p)[i] IN nodes(p)[i + 1..]) "
             "AND ("
             "length(p) = $max_depth "
@@ -872,6 +872,7 @@ class Neo4jGraphStore:
             "MATCH (prev:SecurityNode {project_id: $project_id})-[inRel]->(start) "
             "WHERE inRel.project_id = $project_id "
             "AND inRel.confidence >= $min_confidence "
+            "AND coalesce(inRel.review_status, '') <> 'refuted' "
             "AND NOT type(inRel) IN $excluded_rels "
             "AND NOT prev IN nodes(p)"
             " }"

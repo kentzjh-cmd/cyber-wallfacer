@@ -14,7 +14,13 @@ from unittest.mock import patch
 
 from wallfacer.cli.commands.run import handle_pipeline
 from wallfacer.deduction import CodeAuditAgent
-from wallfacer.graph import ConfigReconAgent, SecurityGraph
+from wallfacer.graph import (
+    ConfigReconAgent,
+    SecurityGraph,
+    default_graph_snapshot_path,
+    load_graph_snapshot,
+    save_graph_snapshot,
+)
 from wallfacer.models import (
     ConnectorMode,
     ControlLayer,
@@ -545,6 +551,171 @@ class TestStageBatchCheckpointResume(unittest.TestCase):
                 recon_calls_3,
                 1,
                 "Modified config file must invalidate recon checkpoint and re-run recon",
+            )
+
+    def test_resume_run_skips_stale_workspace_snapshot_and_runs_dir_is_symmetric(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws_dir = root / "ws"
+            src_dir = ws_dir / "sources" / "code"
+            src_dir.mkdir(parents=True)
+            (src_dir / "app.py").write_text("def handle(): return 'ok'\n", encoding="utf-8")
+
+            mgr = LocalWorkspaceManager()
+            ws = mgr.init_workspace(str(ws_dir), project_id="snap-iso", name="Snap Iso")
+            mgr.register_source(
+                ws,
+                DataSourceConfig(
+                    source_id="src-code",
+                    layer=ControlLayer.CODE,
+                    mode=ConnectorMode.OFFLINE_SNAPSHOT,
+                    provider="python_code",
+                    location="sources/code",
+                ),
+            )
+            ws = mgr.load_workspace(str(ws_dir))
+
+            # Create a clean prior run snapshot WITHOUT the stale node.
+            prior_run_id = "20260101T000000Z-prior01"
+            ckpt = RunCheckpointStore(
+                ws_dir,
+                run_id=prior_run_id,
+                project_id=ws.project_id,
+            )
+            clean_store = SecurityGraph()
+            clean_store.upsert_node(
+                SecurityNode(
+                    node_id="obs:stateful:from-prior",
+                    node_type=NodeType.CODE_SINK,
+                    layer=ControlLayer.CODE,
+                    name="from prior",
+                    project_id=ws.project_id,
+                )
+            )
+            save_graph_snapshot(
+                clean_store, ckpt.graph_snapshot_path, project_id=ws.project_id
+            )
+            ckpt.mark_stage_completed("deduce", fingerprint="fp-1", detail="done", meta={"used_llm": True})
+
+            # Pollute default workspace snapshot with a stale node from a previous failed run.
+            stale_store = SecurityGraph()
+            stale_store.upsert_node(
+                SecurityNode(
+                    node_id="obs:stateful:stale-ws",
+                    node_type=NodeType.CODE_SINK,
+                    layer=ControlLayer.CODE,
+                    name="stale workspace node",
+                    project_id=ws.project_id,
+                )
+            )
+            save_graph_snapshot(
+                stale_store, default_graph_snapshot_path(ws_dir), project_id=ws.project_id
+            )
+
+            class _DoneClient:
+                def complete(
+                    self,
+                    messages: list[dict[str, Any]],
+                    tools: list[dict[str, Any]] | None = None,
+                ) -> dict[str, Any]:
+                    return _ok_reply("Done.")
+
+            base_args = dict(
+                command="run",
+                workspace=str(ws_dir),
+                store="memory",
+                use_llm=True,
+                recon_config=False,
+                fast_align=True,
+                audit_code=False,
+                verify=False,
+                close=False,
+                collaborate=False,
+                save_run=True,
+                no_record_run=False,
+                runs_dir=None,
+                resume_run=prior_run_id,
+                format="json",
+                target=None,
+                assume_breach=None,
+                include_crown_jewels=False,
+                include_cves=False,
+                min_cve_severity="HIGH",
+                max_rounds=1,
+                max_concurrency=1,
+                sandbox=None,
+                allow_synthesis=None,
+            )
+            with (
+                patch("wallfacer.cli.commands.run._build_llm_client", return_value=_DoneClient()),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                rc = handle_pipeline(mgr, argparse.Namespace(**base_args))
+            self.assertEqual(rc, 0)
+
+            resumed_runs = [
+                r["run_id"] for r in list_persisted_runs(ws_dir) if r["run_id"] != prior_run_id
+            ]
+            self.assertEqual(len(resumed_runs), 1)
+            resumed_snap = find_run_graph_snapshot(ws_dir, resumed_runs[0])
+            self.assertIsNotNone(resumed_snap)
+            assert resumed_snap is not None
+            loaded_resumed = load_graph_snapshot(resumed_snap, project_id=ws.project_id)
+            self.assertIsNotNone(
+                loaded_resumed.get_node("obs:stateful:from-prior", project_id=ws.project_id)
+            )
+            self.assertIsNone(
+                loaded_resumed.get_node("obs:stateful:stale-ws", project_id=ws.project_id),
+                "--resume-run must not merge stale default workspace graph_snapshot.json",
+            )
+
+            # Custom --runs-dir must read snapshot from runs_dir/graph_snapshot.json,
+            # matching where handle_pipeline writes it.
+            custom_runs_dir = root / "custom-runs"
+            custom_runs_dir.mkdir()
+            custom_store = SecurityGraph()
+            custom_store.upsert_node(
+                SecurityNode(
+                    node_id="obs:stateful:from-custom-runs",
+                    node_type=NodeType.CODE_SINK,
+                    layer=ControlLayer.CODE,
+                    name="from custom runs dir",
+                    project_id=ws.project_id,
+                )
+            )
+            save_graph_snapshot(
+                custom_store,
+                custom_runs_dir / "graph_snapshot.json",
+                project_id=ws.project_id,
+            )
+
+            custom_args = dict(base_args)
+            custom_args["runs_dir"] = str(custom_runs_dir)
+            custom_args["resume_run"] = None
+            with (
+                patch("wallfacer.cli.commands.run._build_llm_client", return_value=_DoneClient()),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                rc_custom = handle_pipeline(mgr, argparse.Namespace(**custom_args))
+            self.assertEqual(rc_custom, 0)
+
+            custom_runs = list_persisted_runs(ws_dir, runs_dir=custom_runs_dir)
+            self.assertEqual(len(custom_runs), 1)
+            custom_snap = find_run_graph_snapshot(
+                ws_dir, custom_runs[0]["run_id"], runs_dir=custom_runs_dir
+            )
+            self.assertIsNotNone(custom_snap)
+            assert custom_snap is not None
+            loaded_custom = load_graph_snapshot(custom_snap, project_id=ws.project_id)
+            self.assertIsNotNone(
+                loaded_custom.get_node("obs:stateful:from-custom-runs", project_id=ws.project_id),
+                "--runs-dir must load snapshot from <runs_dir>/graph_snapshot.json",
+            )
+            self.assertIsNone(
+                loaded_custom.get_node("obs:stateful:stale-ws", project_id=ws.project_id),
+                "--runs-dir must not fall back to default workspace graph_snapshot.json",
             )
 
 
