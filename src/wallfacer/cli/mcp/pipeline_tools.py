@@ -516,14 +516,17 @@ def handle_get_priority_frontier(server: Any, arguments: dict[str, Any]) -> dict
     include_cves = bool(arguments.get("include_cves", False))
     custom_deduce = bool(assume_breach_node_id or include_crown_jewels or include_cves)
 
-    pipeline_cache: dict[str, tuple[SecurityGraph, tuple[int, int] | None]] = (
-        getattr(server, "_pipeline_stores", None) or {}
+    from wallfacer.cli.mcp.converge import _get_fresh_pipeline_store
+
+    cached_store = (
+        None
+        if custom_deduce
+        else _get_fresh_pipeline_store(server, ws_dir, ws.project_id)
     )
-    cached_entry = None if custom_deduce else pipeline_cache.get(str(ws_dir))
     store: SecurityGraph
     chains: list[Any]
-    if cached_entry is not None and cached_entry[0].list_chains(project_id=ws.project_id):
-        store = cached_entry[0]
+    if cached_store is not None:
+        store = cached_store
         chains = list(store.list_chains(project_id=ws.project_id))
     else:
         store = SecurityGraph()

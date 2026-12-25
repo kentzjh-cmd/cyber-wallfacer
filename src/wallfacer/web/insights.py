@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.closure import rank_choke_points
+from wallfacer.deduction.context_brief import classify_auth_profile_tier
 from wallfacer.deduction.frontier import build_frontier_choke_inputs
 from wallfacer.graph import ExplorationGraph, GraphStore
 from wallfacer.models import (
@@ -560,10 +561,27 @@ def build_choke_points_payload(
         serialized_cps = persisted_choke_points[:clamped_top_n]
     else:
         active_store = store if store_nodes else None
+        raw_auth_profiles = getattr(getattr(ws, "verification", None), "options", {}).get(
+            "auth_profiles"
+        )
+        available_profiles: list[str] = []
+        profile_tiers: dict[str, str] = {}
+        if isinstance(raw_auth_profiles, dict):
+            for pname, pcfg in raw_auth_profiles.items():
+                name = str(pname).strip()
+                if not name:
+                    continue
+                available_profiles.append(name)
+                tier, _is_oracle = classify_auth_profile_tier(
+                    name, pcfg if isinstance(pcfg, dict) else None
+                )
+                profile_tiers[name] = tier
         frontier_scores, frontier_tags = build_frontier_choke_inputs(
             chains,
             active_store,
             project_id=project_id,
+            available_auth_profiles=available_profiles,
+            auth_profile_tiers=profile_tiers or None,
         )
         recommendations = rank_choke_points(
             chains,

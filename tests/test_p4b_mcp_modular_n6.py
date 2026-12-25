@@ -84,7 +84,10 @@ class _FakeDiffHttpSession:
 
     def get_receipt_text(self, receipt_id: str) -> str | None:
         rec = self._receipts.get(receipt_id)
-        return rec.response_body_excerpt if rec is not None else None
+        return rec.response_body_snippet if rec is not None else None
+
+    def receipt_resolver(self) -> Any:
+        return self.get_receipt
 
     def get_step(self, step_index: int) -> SessionStepRecord | None:
         return None
@@ -200,6 +203,76 @@ class TestP4BMcpModularAndN6Tools(unittest.TestCase):
                 )
                 self.assertTrue(closed["closed"])
                 self.assertIn("Proof-of-Closure", closed["closure_proof_markdown"])
+            finally:
+                server.close()
+
+    def test_get_priority_frontier_invalidates_cache_on_stateful_finding_and_snapshot_drift(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws_copy = Path(tmpdir) / "orders-benchmark"
+            shutil.copytree(_REPO_ROOT / "examples" / "orders-benchmark", ws_copy)
+
+            fake_session = _FakeDiffHttpSession(patched=False)
+            server = WallfacerMcpServer(
+                allowed_roots=(Path(tmpdir),),
+                http_session_factory=lambda _ws: fake_session,
+            )
+            try:
+                # 1. Warm the pipeline cache
+                server.call_tool(
+                    "wallfacer_run_pipeline",
+                    {"workspace": str(ws_copy), "verify": False},
+                )
+                before = server.call_tool(
+                    "wallfacer_get_priority_frontier",
+                    {"workspace": str(ws_copy), "limit": 5},
+                )
+                self.assertEqual(before["unlocked_foothold_count"], 0)
+
+                # 2. Issue a sandbox request and record a stateful finding -> must invalidate cache
+                req = server.call_tool(
+                    "wallfacer_sandbox_request",
+                    {
+                        "workspace": str(ws_copy),
+                        "path": "/system/notice/1",
+                        "auth_profile": "operator-console",
+                    },
+                )
+                server.call_tool(
+                    "wallfacer_record_stateful_finding",
+                    {
+                        "workspace": str(ws_copy),
+                        "title": "Notice IDOR foothold",
+                        "vuln_type": "IDOR",
+                        "summary": "Low-priv user read secret notice",
+                        "receipt_ids": [req["receipt_id"]],
+                        "verbatim_quotes": {req["receipt_id"]: "Secret Notice"},
+                        "entry_point": "/system/notice/1",
+                    },
+                )
+                after = server.call_tool(
+                    "wallfacer_get_priority_frontier",
+                    {"workspace": str(ws_copy), "limit": 5},
+                )
+                self.assertGreater(after["unlocked_foothold_count"], 0)
+
+                # 3. External snapshot modification on disk must also drop stale cache
+                snap_path = ws_copy / "runs" / "graph_snapshot.json"
+                snap_path.parent.mkdir(parents=True, exist_ok=True)
+                server.call_tool(
+                    "wallfacer_run_pipeline",
+                    {"workspace": str(ws_copy), "verify": False},
+                )
+                from wallfacer.cli.mcp.converge import _get_fresh_pipeline_store
+
+                self.assertIsNotNone(
+                    _get_fresh_pipeline_store(server, ws_copy, "orders-benchmark")
+                )
+                snap_path.write_text('{"project_id":"orders-benchmark","nodes":[],"edges":[]}\n', encoding="utf-8")
+                self.assertIsNone(
+                    _get_fresh_pipeline_store(server, ws_copy, "orders-benchmark")
+                )
             finally:
                 server.close()
 

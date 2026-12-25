@@ -17,6 +17,7 @@ from wallfacer.models import (
     ControlGate,
     ControlLayer,
     Evidence,
+    ExploitHypothesis,
     GateVerdict,
     KillChainStage,
     NodeType,
@@ -171,6 +172,92 @@ class TestP4CSiblingGatePropagation(unittest.TestCase):
         assert bypassed is not None
         self.assertEqual(bypassed.gates[0].verdict, GateVerdict.BYPASSED)
         self.assertEqual(bypassed.status, ChainStatus.EXPLOITABLE)
+
+    def test_waf_gate_never_broadcasts_across_different_routes_or_vuln_types_on_global_policy(
+        self,
+    ) -> None:
+        store = SecurityGraph()
+        pid = "app"
+        global_waf_id = "waf:coraza:default"
+
+        def _seed(
+            cid: str, entry: str, target: str, file_path: str, vuln_type: str
+        ) -> None:
+            store.upsert_node(
+                SecurityNode(
+                    node_id=target,
+                    node_type=NodeType.CODE_SINK,
+                    layer=ControlLayer.CODE,
+                    name=target,
+                    attributes={"file": file_path, "vuln_type": vuln_type},
+                    project_id=pid,
+                )
+            )
+            ch = _make_chain(
+                cid,
+                entry_id=entry,
+                target_id=target,
+                gate_node_id=global_waf_id,
+            )
+            ch.project_id = pid
+            ch.exploit_hypothesis = ExploitHypothesis(
+                vuln_type=vuln_type,
+                vector=f"GET {entry}",
+                entry_point=entry,
+            )
+            store.save_chain(ch)
+
+        # Primary: /api/a SQLi
+        _seed("app:a:sqli:1", "ep:get:/api/a", "sink:a:sqli:1", "src/a.py", "SQLi")
+        # Eligible sibling: same entry /api/a AND same normalized vuln_type (SQLi) in helper file
+        _seed("app:a:sqli:2", "ep:get:/api/a", "sink:a:sqli:2", "src/a_helper.py", "sql_injection")
+        # Ineligible #1: same global WAF_POLICY, DIFFERENT route /api/b (SSRF)
+        _seed("app:b:ssrf:1", "ep:get:/api/b", "sink:b:ssrf:1", "src/b.py", "SSRF")
+        # Ineligible #2: same entry /api/a, DIFFERENT vuln_type (XSS) & different file
+        _seed("app:a:xss:1", "ep:get:/api/a", "sink:a:xss:1", "src/a_render.py", "XSS")
+
+        verified_gates = {("app:a:sqli:1", "gate-p3-waf"): {GateVerdict.BLOCKED}}
+        tool = RecordGateVerdictTool(store, pid, verified_sandbox_gates=verified_gates)
+
+        out = tool.execute(
+            {
+                "chain_id": "app:a:sqli:1",
+                "gate_id": "gate-p3-waf",
+                "layer": "waf",
+                "stage": "waf_bypass",
+                "verdict": "blocked",
+                "verification_level": "sandbox_confirmed",
+                "node_id": global_waf_id,
+                "description": "Coraza CRS 942100 blocked SQLi on /api/a",
+                "evidences": [
+                    {
+                        "source": "live-target-probe",
+                        "location": "http://127.0.0.1:8080/api/a",
+                        "summary": 'WAF 403 quote="403 Forbidden"',
+                    }
+                ],
+                "propagate_to_sibling_chains": True,
+            }
+        )
+
+        # ONLY app:a:sqli:2 (same entry + same SQLi vuln_type) is propagated;
+        # /api/b (different route) and /api/a XSS (different vuln_type) MUST NOT be stamped!
+        self.assertEqual(out["propagated_chain_ids"], ["app:a:sqli:2"])
+
+        b_ssrf = store.get_chain("app:b:ssrf:1", project_id=pid)
+        assert b_ssrf is not None
+        self.assertEqual(b_ssrf.status, ChainStatus.NEEDS_SANDBOX_CHECK)
+        self.assertEqual(b_ssrf.gates[0].verdict, GateVerdict.PARTIAL)
+
+        a_xss = store.get_chain("app:a:xss:1", project_id=pid)
+        assert a_xss is not None
+        self.assertEqual(a_xss.status, ChainStatus.NEEDS_SANDBOX_CHECK)
+        self.assertEqual(a_xss.gates[0].verdict, GateVerdict.PARTIAL)
+
+        a_sqli2 = store.get_chain("app:a:sqli:2", project_id=pid)
+        assert a_sqli2 is not None
+        self.assertEqual(a_sqli2.status, ChainStatus.MITIGATED)
+        self.assertEqual(a_sqli2.gates[0].verdict, GateVerdict.BLOCKED)
 
     def test_resolve_enclosing_endpoints_ignores_malformed_non_numeric_line_attrs(self) -> None:
         store = SecurityGraph()

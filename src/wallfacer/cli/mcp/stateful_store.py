@@ -14,8 +14,10 @@ from wallfacer.models import (
     ControlLayer,
     Evidence,
     EvidenceGrade,
+    GraphProvenance,
     NodeType,
     RelationType,
+    ReviewStatus,
     SecurityEdge,
     SecurityNode,
 )
@@ -42,6 +44,8 @@ def serialize_stateful_node(node: SecurityNode) -> dict[str, Any]:
         "name": node.name,
         "attributes": dict(node.attributes),
         "project_id": node.project_id,
+        "provenance": node.provenance.value,
+        "review_status": node.review_status.value,
         "evidence": [
             {
                 "source": ev.source,
@@ -102,6 +106,25 @@ def deserialize_stateful_node(raw: Any) -> SecurityNode | None:
             attributes["hint_file"] = attributes.pop("file")
         if "line" in attributes and "hint_line" not in attributes:
             attributes["hint_line"] = attributes.pop("line")
+    raw_prov = str(raw.get("provenance") or "").strip()
+    if raw_prov:
+        try:
+            provenance = GraphProvenance(raw_prov)
+        except ValueError:
+            provenance = GraphProvenance.AGENT_ANCHORED
+    elif node_id.startswith(("obs:stateful:", "sink:stateful:")) or bool(
+        attributes.get("verified_by_stateful_session")
+    ):
+        provenance = GraphProvenance.AGENT_ANCHORED
+    else:
+        provenance = GraphProvenance.COLLECTOR
+
+    raw_review = str(raw.get("review_status") or "").strip()
+    try:
+        review_status = ReviewStatus(raw_review) if raw_review else ReviewStatus.UNREVIEWED
+    except ValueError:
+        review_status = ReviewStatus.UNREVIEWED
+
     return SecurityNode(
         node_id=node_id,
         node_type=node_type,
@@ -110,6 +133,8 @@ def deserialize_stateful_node(raw: Any) -> SecurityNode | None:
         attributes=attributes,
         project_id=project_id,
         evidence=tuple(evidences),
+        provenance=provenance,
+        review_status=review_status,
     )
 
 

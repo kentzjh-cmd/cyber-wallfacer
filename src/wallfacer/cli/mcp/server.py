@@ -223,7 +223,11 @@ class WallfacerMcpServer:
         nodes: list[SecurityNode],
         edges: list[SecurityEdge] | None = None,
     ) -> Path:
-        return persist_stateful_state(ws, self._stateful_findings_lock, nodes, edges)
+        path = persist_stateful_state(ws, self._stateful_findings_lock, nodes, edges)
+        from wallfacer.cli.mcp.converge import _invalidate_pipeline_store
+
+        _invalidate_pipeline_store(self, ws.root_dir)
+        return path
 
     def _persist_stateful_finding(self, ws: Any, node: SecurityNode) -> Path:
         return self._persist_stateful_state(ws, [node])
