@@ -24,10 +24,10 @@ from dataclasses import replace
 from pathlib import Path
 
 from wallfacer.agentcore import AgentGuardrailError, ToolInputError, enforce_verdict_evidence
-from wallfacer.deduction.blackboard import CollaborationBlackboard
-from wallfacer.deduction.collab_agents import DeterministicStrategist
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
 from wallfacer.graph.exploration import ExplorationGraph
+from wallfacer.legacy.blackboard import CollaborationBlackboard
+from wallfacer.legacy.collab_agents import DeterministicStrategist
 from wallfacer.models import (
     AttackChain,
     ControlGate,

@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from wallfacer.cli.sarif import chains_to_sarif
+from wallfacer.closure import render_choke_points_markdown
 from wallfacer.deduction import CodeAuditReport, CollaborationReport
 from wallfacer.graph import ConfigReconReport
 from wallfacer.models import AttackChain, ChokePointRecommendation, stage_attack_metadata
@@ -347,6 +348,9 @@ def _serialize_choke_point(cp: ChokePointRecommendation) -> dict[str, Any]:
         "weighted_cut_risk": cp.weighted_cut_risk,
         "remediation_cost": cp.remediation_cost,
         "leverage_score": cp.leverage_score,
+        "frontier_risk_reduction": cp.frontier_risk_reduction,
+        "top_frontier_chains_cut": cp.top_frontier_chains_cut,
+        "target_summary": cp.target_summary,
         "recommended_action": cp.recommended_action,
         "rationale": cp.rationale,
         "advisory": cp.advisory,
@@ -540,16 +544,7 @@ def _render_report(
             )
         lines.append("")
         if choke_points:
-            lines.append("## Global Choke Points (Cross-Chain Convergence)")
-            lines.append("| Rank | Node | Type | Layer | Action | Cut % | Cumulative Cut % | Leverage | Advisory |")
-            lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
-            for rank, cp in enumerate(choke_points, start=1):
-                lines.append(
-                    f"| {rank} | `{cp.node_id}` | `{cp.node_type.value}` | `{cp.layer.value}` "
-                    f"| `{cp.recommended_action}` | {cp.cut_ratio * 100:.1f}% "
-                    f"| {cp.cumulative_cut_ratio * 100:.1f}% | {cp.leverage_score:.2f} "
-                    f"| {'advisory' if cp.advisory else 'closable'} |"
-                )
+            lines.append(render_choke_points_markdown(choke_points))
             lines.append("")
         lines.append("## Deduced Attack Chains (Kill Chain P1 -> P2 -> P3)")
     else:
@@ -576,8 +571,11 @@ def _render_report(
         if choke_points:
             lines.append("Top Choke Points:")
             for rank, cp in enumerate(choke_points, start=1):
+                target = cp.target_summary or cp.node_id
                 lines.append(
-                    f"  #{rank} {cp.node_id} ({cp.node_type.value}/{cp.recommended_action}): "
+                    f"  #{rank} {cp.node_id} [{target}] ({cp.node_type.value}/{cp.recommended_action}): "
+                    f"frontier_cut=-{cp.frontier_risk_reduction:.2f}, "
+                    f"top_frontier={cp.top_frontier_chains_cut}, "
                     f"cut={cp.cut_ratio * 100:.1f}%, cumulative={cp.cumulative_cut_ratio * 100:.1f}%, "
                     f"leverage={cp.leverage_score:.2f}, "
                     f"{'advisory' if cp.advisory else 'closable'}"

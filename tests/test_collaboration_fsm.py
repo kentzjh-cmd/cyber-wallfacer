@@ -6,14 +6,14 @@ import concurrent.futures
 import time
 import unittest
 
-from wallfacer.deduction import (
+from wallfacer.graph import SecurityGraph
+from wallfacer.legacy import (
     COLLABORATION_TRANSITIONS,
     AsyncCollaborationCoordinator,
     CollaborationBlackboard,
     CollaborationPhase,
 )
-from wallfacer.deduction.collaboration import _CoordinatorSession
-from wallfacer.graph import SecurityGraph
+from wallfacer.legacy.collaboration import _CoordinatorSession
 from wallfacer.models import (
     AttackChain,
     ChainStatus,

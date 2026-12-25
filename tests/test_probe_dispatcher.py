@@ -13,7 +13,7 @@ from typing import Any
 from unittest.mock import patch
 
 from wallfacer.cli import main as cli_main
-from wallfacer.deduction.collab_agents import VerificationExecutorAgent
+from wallfacer.legacy.collab_agents import VerificationExecutorAgent
 from wallfacer.models import (
     AttackChain,
     ControlGate,

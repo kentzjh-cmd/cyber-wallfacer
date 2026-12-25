@@ -512,7 +512,7 @@ class LayerFreshnessSyncStampingTests(unittest.TestCase):
         self.assertFalse(edr_gates[0].resolved_epistemic_state.allows_prune)
 
     def test_runs_snapshot_and_blackboard_clone_preserve_freshness_degraded_and_scope(self) -> None:
-        from wallfacer.deduction.blackboard import _clone_gate
+        from wallfacer.legacy.blackboard import _clone_gate
         from wallfacer.models import AttackChain, Evidence, GateApplicability, KillChainStage
         from wallfacer.workspace.runs import _serialize_chain
 

@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import unittest
 
-from wallfacer.deduction import AsyncCollaborationCoordinator, CollaborationBlackboard
 from wallfacer.graph import SecurityGraph
+from wallfacer.legacy import (
+    AsyncCollaborationCoordinator,
+    CollaborationBlackboard,
+)
 from wallfacer.models import (
     AttackChain,
     ChainStatus,

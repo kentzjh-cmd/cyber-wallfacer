@@ -7,11 +7,11 @@ from unittest.mock import patch
 
 from wallfacer.agentcore import RegexRedactor
 from wallfacer.agentcore.graph_tools import InspectWafRulesTool, QueryGraphTool
-from wallfacer.deduction.collaboration import (
+from wallfacer.graph import SecurityGraph
+from wallfacer.legacy.collaboration import (
     AsyncCollaborationCoordinator,
     ThreatStrategistAgent,
 )
-from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
     AttackChain,
     ChainStatus,

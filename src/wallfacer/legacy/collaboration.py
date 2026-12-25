@@ -20,16 +20,6 @@ from wallfacer.agentcore import (
     ToolInputError,
 )
 from wallfacer.closure import MinimalCostClosurePlanner
-from wallfacer.deduction.blackboard import (
-    CollaborationBlackboard,
-    _parse_remediation,
-    _serialize_remediation,
-)
-from wallfacer.deduction.collab_agents import (
-    DeterministicStrategist,
-    ThreatStrategistAgent,
-    VerificationExecutorAgent,
-)
 from wallfacer.deduction.collab_telemetry import (
     CollaborationReport,
     CollaborationTelemetry,
@@ -41,6 +31,16 @@ from wallfacer.deduction.collab_telemetry import (
 from wallfacer.deduction.engine import WallbreakerDeductionEngine
 from wallfacer.graph import GraphStore
 from wallfacer.graph.exploration import ExplorationGraph
+from wallfacer.legacy.blackboard import (
+    CollaborationBlackboard,
+    _parse_remediation,
+    _serialize_remediation,
+)
+from wallfacer.legacy.collab_agents import (
+    DeterministicStrategist,
+    ThreatStrategistAgent,
+    VerificationExecutorAgent,
+)
 from wallfacer.models import (
     AttackChain,
     ChainStatus,

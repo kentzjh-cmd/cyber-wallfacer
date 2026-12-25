@@ -292,7 +292,7 @@ ChainStep {
 - [engine_p3.py](../../src/wallfacer/deduction/engine_p3.py)：P3 鉴权、WAF、边界门控与 `ExploitHypothesis`。
 - [policies.py](../../src/wallfacer/deduction/policies.py)：原语适用性矩阵、WAF 策略收集、EDR 姿态。
 - [context_compiler.py](../../src/wallfacer/deduction/context_compiler.py)：面向 agent/探针的确定性 `VerificationContext` 编译。
-- [collaboration.py](../../src/wallfacer/deduction/collaboration.py) + [blackboard.py](../../src/wallfacer/deduction/blackboard.py)：异步双 agent 协作、意图租约、黑板、覆盖增量刹车。
+- [collaboration.py](../../src/wallfacer/legacy/collaboration.py) + [blackboard.py](../../src/wallfacer/legacy/blackboard.py)：异步双 agent 协作、意图租约、黑板、覆盖增量刹车。
 - [code_audit.py](../../src/wallfacer/deduction/code_audit.py)、[cve_verifier.py](../../src/wallfacer/deduction/cve_verifier.py)：有界代码审计与 CVE 可达性/运行时前置条件检查。
 
 默认流程 **[已实现]**：同步 → 对齐 → `deduce_all_sinks` → 验证不确定门控 → 闭合。可选流程：显式 `--target` 锚点、`assume_breach`（从失守节点正向推演）、`deduce_from_crown_jewels`（无 sink 的配置/身份路径）、`--include-cves`（组件 CVE 链）。

@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from wallfacer.agentcore.strategist_tools import validate_dispatch_preflight
 from wallfacer.graph import SecurityGraph
+from wallfacer.legacy.strategist_tools import validate_dispatch_preflight
 from wallfacer.models import (
     AttackChain,
     ControlGate,

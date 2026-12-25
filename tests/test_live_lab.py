@@ -1135,7 +1135,7 @@ class LiveSandboxClosureRegressionTests(unittest.TestCase):
         self.assertEqual(obs_missing.runtime_artifacts["reason"], "missing_remediation_override")
 
     def test_async_collaboration_auto_close_with_live_http_sandbox(self) -> None:
-        from wallfacer.deduction import AsyncCollaborationCoordinator
+        from wallfacer.legacy import AsyncCollaborationCoordinator
 
         graph = SecurityGraph()
         # N2-1: the only closable remediation for a WAF bypass gate is a

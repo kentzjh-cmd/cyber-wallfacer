@@ -86,6 +86,9 @@ def build_decision_report(
                 "newly_cut_chain_ids": list(cp.get("newly_cut_chain_ids") or []),
                 "total_active_chains": cp.get("total_active_chains"),
                 "weighted_cut_risk": cp.get("weighted_cut_risk"),
+                "frontier_risk_reduction": float(cp.get("frontier_risk_reduction") or 0.0),
+                "top_frontier_chains_cut": int(cp.get("top_frontier_chains_cut") or 0),
+                "target_summary": str(cp.get("target_summary") or ""),
                 "advisory": bool(cp.get("advisory")),
             }
         return {
@@ -100,6 +103,9 @@ def build_decision_report(
             "newly_cut_chain_ids": list(cp.newly_cut_chain_ids),
             "total_active_chains": cp.total_active_chains,
             "weighted_cut_risk": cp.weighted_cut_risk,
+            "frontier_risk_reduction": cp.frontier_risk_reduction,
+            "top_frontier_chains_cut": cp.top_frontier_chains_cut,
+            "target_summary": cp.target_summary,
             "advisory": cp.advisory,
         }
 

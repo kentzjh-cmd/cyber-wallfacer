@@ -12,16 +12,10 @@ from wallfacer.agentcore.code_tools import CodeAuditSessionState, ReadCodeContex
 from wallfacer.agentcore.code_write_tools import RecordCodeFindingTool, ReviewAstFindingTool
 from wallfacer.agentcore.config_tools import RecordConfigFindingTool
 from wallfacer.agentcore.graph_tools import RecordGateVerdictTool
-from wallfacer.agentcore.strategist_tools import (
-    DispatchVerificationTaskTool,
-    RecordVerifiedGateVerdictTool,
-)
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.closure.brief import build_remediation_brief, render_pr_closure_markdown
 from wallfacer.deduction import WallbreakerDeductionEngine
-from wallfacer.deduction.blackboard import CollaborationBlackboard
 from wallfacer.deduction.collab_telemetry import _build_gate_from_observation
-from wallfacer.deduction.collaboration import AsyncCollaborationCoordinator, _CoordinatorSession
 from wallfacer.deduction.cve_verifier import (
     check_package_code_reachability,
     deduce_cve_chains,
@@ -36,6 +30,12 @@ from wallfacer.deduction.engine_paths import find_forward_paths
 from wallfacer.graph import SecurityGraph
 from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.graph.neo4j_store import _deserialize_chain, _serialize_chain
+from wallfacer.legacy.blackboard import CollaborationBlackboard
+from wallfacer.legacy.collaboration import AsyncCollaborationCoordinator, _CoordinatorSession
+from wallfacer.legacy.strategist_tools import (
+    DispatchVerificationTaskTool,
+    RecordVerifiedGateVerdictTool,
+)
 from wallfacer.models import (
     AnchorMode,
     AttackChain,

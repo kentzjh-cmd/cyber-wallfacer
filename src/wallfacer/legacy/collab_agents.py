@@ -15,14 +15,12 @@ from wallfacer.agentcore import (
     LLMClient,
     Redactor,
     RegexRedactor,
-    build_strategist_tools,
     resolve_role_client,
-)
-from wallfacer.deduction.blackboard import (
-    CollaborationBlackboard,
 )
 from wallfacer.deduction.context_compiler import VerificationContextCompiler
 from wallfacer.deduction.engine import WallbreakerDeductionEngine
+from wallfacer.legacy.blackboard import CollaborationBlackboard
+from wallfacer.legacy.strategist_tools import build_strategist_tools
 from wallfacer.models import (
     LLM_ROLE_PLANNER,
     AttackChain,

@@ -10,8 +10,9 @@ import uuid
 from pathlib import Path
 
 from wallfacer.closure import MinimalCostClosurePlanner
-from wallfacer.deduction import AsyncCollaborationCoordinator, WallbreakerDeductionEngine
+from wallfacer.deduction import WallbreakerDeductionEngine
 from wallfacer.graph import DeterministicEntityAligner, Neo4jGraphStore, SecurityGraph
+from wallfacer.legacy import AsyncCollaborationCoordinator
 from wallfacer.models import (
     AttackChain,
     ChainStatus,

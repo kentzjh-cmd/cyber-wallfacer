@@ -481,6 +481,24 @@ class RecordGateVerdictTool:
                     "required": ["summary"],
                 },
             },
+            "propagate_to_sibling_chains": {
+                "type": "boolean",
+                "default": False,
+                "description": (
+                    "When true, propagate this evidence-verified gate verdict in one batch to "
+                    "non-CLOSED sibling chains in the same project that share the exact same "
+                    "gate_id, layer, and underlying control node or entry+target root key. "
+                    "Never downgrades existing sandbox_confirmed verdicts or stamps unrelated chains."
+                ),
+            },
+            "sibling_chain_ids": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "Optional explicit subset of sibling chain IDs to propagate to (still "
+                    "subject to the same shared gate_id/layer/root-cause mechanical check)."
+                ),
+            },
         },
         "required": ["chain_id", "gate_id", "layer", "stage", "verdict", "description", "evidences"],
     }
@@ -610,13 +628,147 @@ class RecordGateVerdictTool:
 
         status = chain.refresh_status()
         self._store.save_chain(chain)
-        return {
+
+        propagate = bool(args.get("propagate_to_sibling_chains", False))
+        raw_siblings = args.get("sibling_chain_ids")
+        explicit_siblings: set[str] | None = None
+        if raw_siblings is not None:
+            if not isinstance(raw_siblings, list):
+                raise ToolInputError("sibling_chain_ids must be a list of chain ID strings.")
+            explicit_siblings = {str(cid).strip() for cid in raw_siblings if str(cid).strip()}
+            explicit_siblings.discard(chain.chain_id)
+            if explicit_siblings:
+                propagate = True
+
+        propagated_chain_ids: list[str] = []
+        skipped_siblings: list[dict[str, str]] = []
+        if propagate:
+            primary_entry = chain.path_node_ids[0] if chain.path_node_ids else ""
+            primary_target_node = self._store.get_node(
+                chain.target_node_id, project_id=self._project_id
+            )
+            primary_target_file = (
+                str(primary_target_node.attributes.get("file") or "").strip()
+                if primary_target_node is not None
+                else ""
+            )
+            primary_gate_node_id = str(
+                gate.node_id or (existing_gate.node_id if existing_gate is not None else "") or ""
+            ).strip()
+
+            for sibling in self._store.list_chains(project_id=self._project_id):
+                if sibling.chain_id == chain.chain_id:
+                    continue
+                if explicit_siblings is not None and sibling.chain_id not in explicit_siblings:
+                    continue
+                if sibling.status == ChainStatus.CLOSED:
+                    if explicit_siblings is not None:
+                        skipped_siblings.append({"chain_id": sibling.chain_id, "reason": "closed"})
+                    continue
+
+                sib_idx = next(
+                    (i for i, g in enumerate(sibling.gates) if g.gate_id == gate.gate_id),
+                    None,
+                )
+                if sib_idx is None:
+                    if explicit_siblings is not None:
+                        skipped_siblings.append(
+                            {"chain_id": sibling.chain_id, "reason": "missing_matching_gate_id"}
+                        )
+                    continue
+
+                sib_existing = sibling.gates[sib_idx]
+                if sib_existing.layer != gate.layer:
+                    if explicit_siblings is not None:
+                        skipped_siblings.append(
+                            {"chain_id": sibling.chain_id, "reason": "layer_mismatch"}
+                        )
+                    continue
+
+                # Require a deterministic shared control node OR identical (entry, target_file/id) root.
+                sib_gate_node_id = str(sib_existing.node_id or "").strip()
+                same_control_node = bool(
+                    primary_gate_node_id
+                    and sib_gate_node_id
+                    and primary_gate_node_id == sib_gate_node_id
+                )
+                sib_entry = sibling.path_node_ids[0] if sibling.path_node_ids else ""
+                sib_target_node = self._store.get_node(
+                    sibling.target_node_id, project_id=self._project_id
+                )
+                sib_target_file = (
+                    str(sib_target_node.attributes.get("file") or "").strip()
+                    if sib_target_node is not None
+                    else ""
+                )
+                same_root = bool(
+                    primary_entry
+                    and sib_entry == primary_entry
+                    and (
+                        (primary_target_file and sib_target_file == primary_target_file)
+                        or sibling.target_node_id == chain.target_node_id
+                    )
+                )
+                if not (same_control_node or same_root):
+                    if explicit_siblings is not None:
+                        skipped_siblings.append(
+                            {"chain_id": sibling.chain_id, "reason": "not_sibling_shared_gate"}
+                        )
+                    continue
+
+                # Never downgrade SANDBOX_CONFIRMED or overwrite SANDBOX_CONFIRMED BYPASSED.
+                if (
+                    sib_existing.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+                    and gate.verification_level != VerificationLevel.SANDBOX_CONFIRMED
+                ):
+                    skipped_siblings.append(
+                        {"chain_id": sibling.chain_id, "reason": "no_sandbox_downgrade"}
+                    )
+                    continue
+                if (
+                    sib_existing.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+                    and sib_existing.verdict == GateVerdict.BYPASSED
+                    and gate.verdict != GateVerdict.BYPASSED
+                ):
+                    skipped_siblings.append(
+                        {"chain_id": sibling.chain_id, "reason": "no_bypassed_overwrite"}
+                    )
+                    continue
+
+                propagated_gate = ControlGate(
+                    gate_id=gate.gate_id,
+                    layer=gate.layer,
+                    stage=gate.stage,
+                    description=gate.description,
+                    verdict=gate.verdict,
+                    verification_level=gate.verification_level,
+                    evidences=list(gate.evidences),
+                    node_id=sib_existing.node_id or gate.node_id,
+                    applicability=sib_existing.applicability,
+                    detection_coverage=sib_existing.detection_coverage,
+                    scope=sib_existing.scope,
+                )
+                enforce_verdict_evidence(
+                    propagated_gate, receipt_resolver=self._receipt_resolver
+                )
+                sibling.gates[sib_idx] = propagated_gate
+                sibling.refresh_status()
+                self._store.save_chain(sibling)
+                propagated_chain_ids.append(sibling.chain_id)
+
+        result: dict[str, Any] = {
             "chain_id": chain.chain_id,
             "gate_id": gate.gate_id,
             "verdict": gate.verdict.value,
             "chain_status": status.value,
             "evidence_count": len(gate.evidences),
         }
+        if propagate:
+            result["propagated_count"] = len(propagated_chain_ids)
+            result["propagated_chain_ids"] = sorted(propagated_chain_ids)
+            if skipped_siblings:
+                result["skipped_siblings"] = skipped_siblings
+        return result
 
 
 class VerifyCveRuntimeTool:

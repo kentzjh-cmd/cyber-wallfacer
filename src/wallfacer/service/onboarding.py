@@ -21,6 +21,7 @@ from typing import Any
 
 from wallfacer.agentcore import RegexRedactor
 from wallfacer.closure import MinimalCostClosurePlanner
+from wallfacer.deduction.frontier import build_frontier_choke_inputs
 from wallfacer.graph import Neo4jGraphStore, SecurityGraph
 from wallfacer.models import (
     ConnectorMode,
@@ -793,8 +794,15 @@ def run_guided_onboarding(
 
     gaps_report = analyze_workspace_gaps(manager, store, ws, chains=chains)
     planner = MinimalCostClosurePlanner()
+    frontier_scores, frontier_tags = build_frontier_choke_inputs(
+        chains, store, project_id=ws.project_id
+    )
     choke_points = planner.plan_choke_points(
-        chains, store=store, top_n=choke_point_top_n
+        chains,
+        store=store,
+        top_n=choke_point_top_n,
+        frontier_scores=frontier_scores,
+        frontier_tags=frontier_tags,
     )
 
     ranked: list[dict[str, Any]] = []

@@ -20,7 +20,6 @@ from wallfacer.collectors import BaseCollector, CollectorHealth
 from wallfacer.collectors.edr import EdrCollector
 from wallfacer.collectors.live.wazuh import WazuhSnapshotExporter, _enforcing_active_response
 from wallfacer.deduction import (
-    AsyncCollaborationCoordinator,
     CodeAuditAgent,
     VerificationContextCompiler,
     WallbreakerDeductionEngine,
@@ -32,6 +31,7 @@ from wallfacer.graph import (
     Neo4jGraphStore,
     SecurityGraph,
 )
+from wallfacer.legacy import AsyncCollaborationCoordinator
 from wallfacer.models import (
     AttackChain,
     AttrLayer,
@@ -435,7 +435,7 @@ class Batch2CollaborationAndLLMClientTests(unittest.TestCase):
             project_id="p",
         )
         with patch(
-            "wallfacer.deduction.collaboration.VerificationExecutorAgent.execute_task",
+            "wallfacer.legacy.collaboration.VerificationExecutorAgent.execute_task",
             side_effect=RuntimeError("boom access_token=stub-token-aaa"),
         ):
             report = AsyncCollaborationCoordinator(

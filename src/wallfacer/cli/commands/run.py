@@ -23,6 +23,8 @@ from wallfacer.deduction import (
     WallbreakerAgentEngine,
     build_cross_layer_brief,
 )
+from wallfacer.deduction.context_brief import classify_auth_profile_tier
+from wallfacer.deduction.frontier import build_frontier_choke_inputs
 from wallfacer.graph import (
     GraphStore,
     SecurityGraph,
@@ -1168,7 +1170,29 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             if collab_report is not None
             else None
         )
-        choke_points = service.planner.plan_choke_points(chains, store=store)
+        raw_auth_profiles = ws.verification.options.get("auth_profiles")
+        available_profiles: list[str] = []
+        profile_tiers: dict[str, str] = {}
+        if isinstance(raw_auth_profiles, dict):
+            for pname, pcfg in raw_auth_profiles.items():
+                available_profiles.append(str(pname))
+                tier, _is_oracle = classify_auth_profile_tier(
+                    str(pname), pcfg if isinstance(pcfg, dict) else None
+                )
+                profile_tiers[str(pname)] = tier
+        frontier_scores, frontier_tags = build_frontier_choke_inputs(
+            chains,
+            store,
+            project_id=ws.project_id,
+            available_auth_profiles=available_profiles,
+            auth_profile_tiers=profile_tiers or None,
+        )
+        choke_points = service.planner.plan_choke_points(
+            chains,
+            store=store,
+            frontier_scores=frontier_scores,
+            frontier_tags=frontier_tags,
+        )
         composed_chains = service.compose_chains(chains)
         _finalize_run(
             status,

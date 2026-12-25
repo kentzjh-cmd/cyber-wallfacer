@@ -12,8 +12,8 @@ from unittest.mock import patch
 from wallfacer.cli.app import main as cli_main
 from wallfacer.cli.render import _serialize_collaboration_report
 from wallfacer.cli.sarif import chains_to_sarif
-from wallfacer.deduction.collaboration import AsyncCollaborationCoordinator
 from wallfacer.graph import SecurityGraph
+from wallfacer.legacy.collaboration import AsyncCollaborationCoordinator
 from wallfacer.models import (
     AttackChain,
     ChainStatus,

@@ -12,12 +12,12 @@ from unittest.mock import patch
 from wallfacer.agentcore import AgentBudget, AgentHarness, AgentRunResult, AgentTool
 from wallfacer.agentcore.llm import OpenAICompatibleClient, ScriptedLLMClient
 from wallfacer.cli.render import _serialize_collaboration_report
-from wallfacer.deduction.collaboration import (
+from wallfacer.graph import SecurityGraph
+from wallfacer.legacy.collaboration import (
     AsyncCollaborationCoordinator,
     CollaborationReport,
     _compute_collaboration_telemetry,
 )
-from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
     AttackChain,
     ChainStatus,

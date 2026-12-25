@@ -6,14 +6,15 @@ import json
 import unittest
 from typing import Any
 
-from wallfacer.agentcore import ScriptedLLMClient, build_strategist_tools
+from wallfacer.agentcore import ScriptedLLMClient
 from wallfacer.cli.render import _serialize_collaboration_report
-from wallfacer.deduction import (
+from wallfacer.graph import SecurityGraph
+from wallfacer.legacy import (
     AsyncCollaborationCoordinator,
     CollaborationBlackboard,
     ThreatStrategistAgent,
+    build_strategist_tools,
 )
-from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
     AttackChain,
     ChainStatus,

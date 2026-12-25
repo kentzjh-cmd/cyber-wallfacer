@@ -16,16 +16,16 @@ from wallfacer.agentcore import (
     AgentGuardrailError,
     ScriptedLLMClient,
     ToolInputError,
-    build_strategist_tools,
 )
 from wallfacer.cli import main as cli_main
-from wallfacer.deduction import (
+from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
+from wallfacer.legacy import (
     AsyncCollaborationCoordinator,
     CollaborationBlackboard,
     DeterministicStrategist,
     VerificationExecutorAgent,
+    build_strategist_tools,
 )
-from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
 from wallfacer.models import (
     AttackChain,
     ChainStatus,

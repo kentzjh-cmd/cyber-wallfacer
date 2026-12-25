@@ -419,9 +419,42 @@ def rank_frontier_chains(
     return ordered
 
 
+def build_frontier_choke_inputs(
+    chains: Sequence[AttackChain],
+    store: GraphStore | None = None,
+    *,
+    project_id: str = "default",
+    available_auth_profiles: Collection[str] = (),
+    auth_profile_tiers: Mapping[str, str] | None = None,
+) -> tuple[dict[str, float], dict[str, tuple[str, ...]]]:
+    """Compute per-chain frontier scores and resistance tags for Choke-Point convergence (P4-A).
+
+    Includes all active chains (ignoring root-key truncation) so ``rank_choke_points()``
+    can weight every chain by its exact adversarial least-resistance score and
+    three-tier role classification without introducing a ``closure -> deduction`` import.
+    """
+    candidates = rank_frontier_chains(
+        chains,
+        store,
+        project_id=project_id,
+        available_auth_profiles=available_auth_profiles,
+        auth_profile_tiers=auth_profile_tiers,
+        limit=None,
+        max_per_root=max(len(chains), 1),
+        include_exhausted=True,
+    )
+    scores: dict[str, float] = {}
+    tags: dict[str, tuple[str, ...]] = {}
+    for item in candidates:
+        scores[item.chain.chain_id] = item.score
+        tags[item.chain.chain_id] = item.resistance_tags
+    return scores, tags
+
+
 __all__ = [
     "FrontierCandidate",
     "FrontierFeedback",
+    "build_frontier_choke_inputs",
     "chain_root_key",
     "derive_frontier_feedback",
     "rank_frontier_chains",

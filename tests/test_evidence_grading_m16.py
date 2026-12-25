@@ -20,8 +20,8 @@ from wallfacer.cli.mcp_server import WallfacerMcpServer
 from wallfacer.cli.render import _render_report
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.deduction import CodeAuditAgent, WallbreakerDeductionEngine
-from wallfacer.deduction.blackboard import CollaborationBlackboard
 from wallfacer.graph import SecurityGraph
+from wallfacer.legacy.blackboard import CollaborationBlackboard
 from wallfacer.models import (
     ControlLayer,
     EvidenceGrade,
