@@ -729,12 +729,15 @@ class RecordGateVerdictTool:
                 )
                 if gate.layer == ControlLayer.WAF:
                     # Global WAF_POLICY nodes are shared across unrelated routes and payload
-                    # classes, so WAF verdicts MUST NOT broadcast on same_control_node alone.
+                    # classes, so WAF verdicts MUST NOT broadcast on same_control_node alone
+                    # or across conflicting normalized vulnerability classes in the same file.
                     sib_vuln = _chain_vuln(sibling, sib_target_node)
                     same_entry_and_vuln = bool(
                         same_entry and primary_vuln and sib_vuln == primary_vuln
                     )
                     eligible = same_root or same_entry_and_vuln
+                    if primary_vuln and sib_vuln and primary_vuln != sib_vuln:
+                        eligible = False
                 else:
                     eligible = same_control_node or same_root
 

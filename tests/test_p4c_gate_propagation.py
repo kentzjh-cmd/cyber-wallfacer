@@ -215,6 +215,8 @@ class TestP4CSiblingGatePropagation(unittest.TestCase):
         _seed("app:b:ssrf:1", "ep:get:/api/b", "sink:b:ssrf:1", "src/b.py", "SSRF")
         # Ineligible #2: same entry /api/a, DIFFERENT vuln_type (XSS) & different file
         _seed("app:a:xss:1", "ep:get:/api/a", "sink:a:xss:1", "src/a_render.py", "XSS")
+        # Ineligible #3: same entry /api/a AND SAME file src/a.py, but DIFFERENT vuln_type (XSS)
+        _seed("app:a:xss:samefile", "ep:get:/api/a", "sink:a:xss:samefile", "src/a.py", "XSS")
 
         verified_gates = {("app:a:sqli:1", "gate-p3-waf"): {GateVerdict.BLOCKED}}
         tool = RecordGateVerdictTool(store, pid, verified_sandbox_gates=verified_gates)
@@ -253,6 +255,11 @@ class TestP4CSiblingGatePropagation(unittest.TestCase):
         assert a_xss is not None
         self.assertEqual(a_xss.status, ChainStatus.NEEDS_SANDBOX_CHECK)
         self.assertEqual(a_xss.gates[0].verdict, GateVerdict.PARTIAL)
+
+        a_xss_samefile = store.get_chain("app:a:xss:samefile", project_id=pid)
+        assert a_xss_samefile is not None
+        self.assertEqual(a_xss_samefile.status, ChainStatus.NEEDS_SANDBOX_CHECK)
+        self.assertEqual(a_xss_samefile.gates[0].verdict, GateVerdict.PARTIAL)
 
         a_sqli2 = store.get_chain("app:a:sqli:2", project_id=pid)
         assert a_sqli2 is not None
