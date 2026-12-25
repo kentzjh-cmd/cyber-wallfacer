@@ -520,11 +520,16 @@ class Neo4jGraphStore:
                 node.review_status.value,
                 anchors,
             )
+        incoming_owners = resolve_owners(
+            node.attributes,
+            node.attr_owners,
+            default_layer=node.provenance.to_attr_layer().value,
+        )
         attributes, owners = merge_attributes(
             existing.get("attributes", {}),
             existing.get("attr_owners", {}),
             node.attributes,
-            node.attr_owners,
+            incoming_owners,
         )
         incoming_evidence = [_evidence_to_dict(item) for item in node.evidence]
         merged_evidence = [
