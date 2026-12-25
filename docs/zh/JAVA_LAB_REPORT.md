@@ -214,3 +214,54 @@ PYTHONPATH=src python3 -m wallfacer.cli source pull --workspace examples/java-la
 1. **三个通用平台缺陷**（G1-G3），只有真实 Java 目标才能暴露，每个都配了回归测试。G2 最重要：所有带参数 REST 路由上的静默假阴性，而唯一痕迹是靶场自己的访问日志。
 2. **一句关于 WAF、EDR 与业务逻辑的实测结论。** WAF 会拦截 CRS 能识别的攻击，对普通对象读取保持沉默；EDR 对噪声请求报 6/7 级告警，对成功的跨角色读取毫无反应。授权缺陷两层都覆盖不到 - 只有应用侧的权限注解能覆盖。
 3. **一条诚实的边界。** 剩余未闭环的链之所以未闭环，是因为平台拒绝重放破坏性探针；SAST 发现之所以只是候选，是因为没有任何东西能到达它们。两者都如实记录，而不是为了好看而强行闭环。
+
+---
+
+## 10. N6 跨技术栈实弹验证、角色分层前沿与 PHP+Java 双栈基线（2026-12-25，PR #148）
+
+> 验证日期：2026-12-25 | 基线：`main` @ `0187e83`（修复前）-> `e5da3e9`（PR #148，修复后）  
+> 验证环境：本地隔离全栈目标（`RuoYi-Vue v3.9.3` 监听 `127.0.0.1:18095`，MySQL 8.0，Redis 7.4，OWASP ModSecurity CRS v4 Nginx TLS 监听 `https://127.0.0.1:15085`，Wazuh Manager/Indexer `online_readonly`），单 Agent N6 内核（`--store memory --sandbox live --use-llm --recon-config --audit-code --verify --include-cves --save-run`），模型 `glm-5.3-flash`
+
+为验证 **N6** 最小阻力贪心内核（`deduction/frontier.py`、`CodeAuditAgent` 对称性违背审计、`sandbox_diff_request`、`read_code_context`、异步 `AsyncProbeDispatcher`）在 PHP（Dolibarr）之外对强类型 **Java / Spring Boot + JWT + OWASP CRS + Wazuh** 技术栈的跨栈泛化能力，并同步实测领域无关的**角色分层贪心前沿**（Tier 0 `anonymous` -> Tier 1 `low_priv` 立足点 -> Tier 2 `privileged` 对照 Oracle），我们对 `examples/java-lab` 执行了三轮完整实弹演练。
+
+| 轮次 | 代码状态与目标构建 | `AuthMatrix` 预检 | `CodeAuditAgent`（汇 / 边） | 图谱（`节点 / 边`） | 攻击链（`mitigated / exploitable / check`） | `sandbox_confirmed` 门控 | Stage 3（`步数 / 调用 / 错误 / Receipt`） | 持久化 `code_anchored` 发现 |
+| --- | --- | --- | --- | --- | --- | ---: | --- | ---: |
+| `20261225T033636Z-a88d74`（Run 1，修复前冷启动） | `main@0187e83`（本地缓存的 12-14 jar） | 降级跳过（`No target base URL`） | `4` 汇 / `1` 边（`endpoint_node_id=null` 断链） | `999` / `1,561` | `136`（`89` / `8` / `39`） | `8` | `21` / `43` / `11` / `21`（总 `2.39M` tok） | `1`（`/test/user/{userId}`；Druid 被 `.yml` 规则误拒） |
+| `20261225T035410Z-258bfa`（Run 2，修复后热图谱） | PR #148 + 纯净上游 `v3.9.3` jar | **通过（3/3 角色，JSON 401/403）** | 新增 `1` 汇 / `1` 边（`SecurityConfig.java:106`） | `1,004` / `1,568` | `135`（`89` / **`11`** / `35`） | **`12`** | `28` / `46` / **`4`** / `19`（总 `3.01M` tok） | **`2`**（`/test/user/{userId}` + `/druid/*` 经 `.yml` 锚定） |
+| `20261225T040441Z-601e1f`（Run 3，修复后冷启动） | PR #148 + 纯净上游 `v3.9.3` jar（零快照复用） | **通过（3/3 角色，JSON 401/403）** | **`8` 汇 / `7` 边**（自动回挂路由） | `1,007` / `1,576` | `138`（`75` / `8` / `55`） | **`11`** | `15` / `34` / `8` / `17`（总 `2.99M` tok） | **`3`**（`/system/notice/{id}`、`/roleMenuTreeselect/{id}`、`/test/user/list`） |
+
+### 10.1 超越确定性采集器与静态探针的 LLM 增量发现
+
+将确定性基线信号（`12` 条 Semgrep 候选、`147` 条 Spring MVC 路由、`796` 条 CRS 规则、`16` 条 Trivy 产品 CVE、`7` 条静态探针）与 **LLM 增量发现**显式分离：
+
+- **端到端实弹证实的代码攻击链（Run 2 与 Run 3）**：
+  - `GET /system/notice/{noticeId}`（`java-lab:sink:3c44822c54042fc3:idor:1`，Run 3）：`CodeAuditAgent` 通过对称性违背定位缺失 `@PreAuthorize`，`RecordCodeFindingTool` 自动回挂 `ep:get:/system/notice/{noticeId}`，Stage 3 实弹证实为 `exploitable` 且拿到 **3 个 `sandbox_confirmed` 门控**（`gate-p3-auth`、`gate-p3-waf`、`gate-p1-edr`），联动解锁下游 **10** 条皇冠资产链（`unlocked_by_foothold`，score `24.6`）。
+  - `GET /test/user/{userId}`（`java-lab:sink:stateful:rcpt-76173391f4c33a67:1`，Run 2）：公网->WAF->Ingress->端点的完整路径转为 `exploitable` 且拿到 **3 个 `sandbox_confirmed` 门控**，同时自主枚举静态探针（`userId=1`）之外的 `/test/user/2`（泄露次要用户凭据）。
+  - **Druid 控制台跨层链路**（`sink:stateful:rcpt-68335aaa019b378b`，Run 2）：`CodeAuditAgent` 独立发现 `SecurityConfig.java:106`（`/druid/**` `permitAll`）并与 `application-druid.yml:44-51` 串联；Stage 3 越过 `probes.json` 自主探测 **`GET /druid/basic.json`**（泄露 Druid `1.2.28`、JDBC 驱动与 JVM/Classpath 内部信息），结合 `/druid/sql.json` 证实指向 `ry-vue-db` 与 `ruoyi-session-store` 的暴露走廊 `:21/:22/:23`。
+- **超出 `java-lab.probes.json` 与 12 月 14 日初版报告的新增自主发现（Run 3）**：
+  - **`GET /test/user/list`**（`TestController.java:32-44`）：无权限注解接口向任意低权已认证会话返回硬编码明文凭据（`operator-console` HTTP 200 对比匿名 JSON `401`），持久化为 `sink:stateful:rcpt-7471399f6e916ea1`（`code_anchored`）。
+  - **`CacheController.clearCacheKey` / `clearCacheAll`**（`CacheController.java:106-121`）：破坏性 `redisTemplate.delete()` 仅受只读权限 `monitor:cache:list` 保护；非破坏性沙箱护栏正确拦截了 `DELETE` 请求。
+  - **揪出 `/system/menu/roleMenuTreeselect/{roleId}` 静态探针盲区**：静态探针查询 `roleId=1`（超级管理员角色返回空的 `checkedKeys`/`menus`），Agent 独立对 `roleId=2` 发起 `sandbox_diff_request` 拿到低权 `operator-console` 越权实证，同时严格遵守证据护栏未篡改静态探针门控结论。
+  - **源码与部署包漂移运行时纠偏（Run 1）**：面对缓存的 12-14 已打补丁 jar，Stage 3 对 `/system/notice/1` 发起 `sandbox_diff_request` 实测出 `operator-console` 返回 `34B`（`{"code":403}`）对比 `admin-console` `302B`（`noticeContent`），在运行时直接证伪纯静态 IDOR 假说（随后在 Run 2–3 重建纯净上游 jar 还原未修复态）。
+
+### 10.2 PR #148（`e5da3e9`）修复的四个跨技术栈通用缺陷
+
+| 缺陷 | 在 `java-lab` 上观察到的跨栈现象 | 交付的领域无关修复 | 回归测试 |
+| --- | --- | --- | --- |
+| **C1：`record_code_finding` 未自动回挂包围的 `CODE_ENDPOINT`** | 当 `CodeAuditAgent` 省略 `endpoint_node_id` 时，4 个已确认的 IDOR/鉴权缺陷全部退化为 `:no-route`（`path=[]`、`gates=[]`），导致 Stage 3 缺乏可执行 HTTP 链 | [`agentcore/code_write_tools.py`](../../src/wallfacer/agentcore/code_write_tools.py)：按 `(file_path, start_line..end_line)` 自动解析最窄包围 `CODE_ENDPOINT`（`handler_start_line`/`line` .. `handler_end_line`/`end_line`），建立 `CALLS` 边并继承 `service`（冷启动边数 `1 -> 7`） | `tests/test_cross_stack_n6_fixes.py::TestCrossStackN6Fixes::test_record_code_finding_auto_links_enclosing_endpoint` |
+| **C2：`auth_matrix` 预检缺少 `probe_profile` URL 回退与声明式 JWT/JSON 支持** | 将 `direct.base_url` 写在 `probes/*.probes.json` 的工作区触发 `No target base URL` 静默降级；纯表单登录逻辑无法登录 JSON JWT 角色或识别 HTTP-200 JSON `{"code":401\|403}` 信封 | [`sandbox/http_session.py`](../../src/wallfacer/sandbox/http_session.py)、[`cli/commands/run.py`](../../src/wallfacer/cli/commands/run.py)、[`sandbox/auth_matrix.py`](../../src/wallfacer/sandbox/auth_matrix.py)：复用 `SandboxHttpSession.direct_base_url`/`waf_base_url`，将嵌套 `login:` / `auth_headers_env` 角色委托给 `AuthSessionProvider`，并识别 JSON `code`/`status` `401`/`403` 信封 | `tests/test_cross_stack_n6_fixes.py::TestCrossStackN6Fixes::test_auth_matrix_supports_declarative_jwt_and_json_200_envelopes` |
+| **C3：`verify_code_anchor` 误拒仓库内应用配置文件** | 将实弹验证通过的 Druid 控制台缺陷锚定到 `ruoyi-admin/src/main/resources/application-druid.yml:44-51` 时被 `not a source code file` 拒绝 | [`agentcore/confinement.py`](../../src/wallfacer/agentcore/confinement.py)：允许受限根目录下的仓库应用配置文件作为锚点，同时继续严格拒绝 `wallfacer.yaml`、文档以及 `sources/`/`probes/`/`runs/` 快照 | `tests/test_cross_stack_n6_fixes.py::TestCrossStackN6Fixes::test_verify_code_anchor_allows_repo_app_config_but_rejects_workspace_artifacts` |
+| **C4：角色分层贪心前沿与 `"operator"` 分层一致性** | 高权限配置应作为 Tier 2 差分对照 Oracle 而非假设的外部起点立足点，且 `operator-console` 需稳定归类为 `low_priv` | [`deduction/context_brief.py`](../../src/wallfacer/deduction/context_brief.py)、[`deduction/frontier.py`](../../src/wallfacer/deduction/frontier.py)、[`deduction/agent_engine.py`](../../src/wallfacer/deduction/agent_engine.py)：新增 `classify_auth_profile_tier()`（Tier 0 `anonymous` < Tier 1 `low_priv` < Tier 2 `privileged` Oracle）并对齐 `_PRIVILEGED_NAME_HINTS` 与 `_PRIVILEGED_ROLE_TOKENS` | `tests/test_phase2_greedy_frontier.py::TestPhase2ToolsAndWiring::test_role_tier_classification_and_frontier_ordering`、`tests/test_cross_stack_n6_fixes.py::TestCrossStackN6Fixes::test_operator_console_classified_consistently_as_low_priv` |
+
+### 10.3 PHP + Java 双技术栈 N6 基线对照
+
+结合 [docs/zh/DOLIBARR_LAB_REPORT.md](DOLIBARR_LAB_REPORT.md) 第 8 节，N6 单 Agent 内核现已在两套迥异的企业级技术栈与两款独立大模型上形成可复现的双栈实弹基线：
+
+| 维度 | PHP 栈基线（`Dolibarr 24.0.4`，Round 13b） | Java 栈基线（`RuoYi-Vue v3.9.3`，PR #148 Run 2–3） |
+| --- | --- | --- |
+| **应用与防护栈** | PHP 8.5-FPM + Nginx + MariaDB + Caddy 边界代理（`4` 层；EDR 关闭） | Java 17 + Spring Boot 4.1.2 + MySQL 8 + Redis 7.4 + OWASP ModSecurity CRS v4 + Wazuh EDR（`5` 层全开） |
+| **认证与拒绝协议** | 表单 POST + CSRF token + PHP 会话 Cookie；HTTP 200 HTML 拒绝横幅 | JSON `POST /login` JWT `Bearer` + Druid Servlet `JSESSIONID`；HTTP 200 JSON `{"code":401\|403}` 信封 |
+| **实测模型** | `MiniMax-M3.1-Flash`（并验证 `glm-5.3-flash` 故障切换） | `glm-5.3-flash`（零改动跨模型直跑） |
+| **规模与收敛** | `180` 节点 / `211` 边 / `323` 条链（`166` 条 `sandbox_confirmed`、`15` 条 `exploitable`、`182` 份 Receipt） | `1,007` 节点 / `1,576` 边 / `135–138` 条链（`11–12` 个 `sandbox_confirmed` 门控、`8–11` 条 `exploitable`、`17–19` 份 Receipt） |
+| **代表性 LLM 增量发现** | 未认证 `/install/step1.php` 逃逸 `install.lock` -> `write_conf_file()`、`/admin/tools/ui/components/test_buttons.php` `NOLOGIN`、`/api/index.php` 泛域名 CORS | `/system/notice/{id}` 与 `/test/user/{id}` 三门控 `sandbox_confirmed` IDOR、`/test/user/list` 明文凭据泄露、`CacheController` 读权限清空 Redis、`SecurityConfig.java:106` + `/druid/basic.json` 内部信息泄露 |
+| **基线出处** | [DOLIBARR_LAB_REPORT.md](DOLIBARR_LAB_REPORT.md) 第 8 节 | 本报告第 10 节（`PR #148`，`main@e5da3e9`） |
