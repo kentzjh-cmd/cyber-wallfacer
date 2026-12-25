@@ -220,3 +220,14 @@ M1–M16-A, the Sprint 1–4 planning era, and the Gogs D1–D4 fix records are 
 ## 10. Starting Executable Queue (N1)
 
 The first executable slice is N1-1a through N1-6 in [TASKS.md](TASKS.md) §2. Recommended start order: N1-1a → N1-1b → N1-2 → N1-3 → N1-4 → N1-5 → N1-6 (with `N2-5` MCP tools and annotated offline fixture preparation for `N1-5` able to start in parallel once `N1-1b` lands, and final noise-reduction baseline frozen after `N1-3`).
+
+---
+
+## 11. N6 — Adversarial Least-Resistance Greedy Exploration & Multi-Step Chaining (P0)
+
+Building on N5's persistent single-agent architecture (`main@2f2394b`, PR #145), N6 aligns exploration effort with how red teams actually operate—**attacking the path of least resistance first**—while remaining 100% domain-agnostic:
+
+- **N6-1 Dynamic Greedy Frontier (`deduction/frontier.py`)**: Rank candidate `AttackChain`s by `(Impact * Evidence) / Resistance` using universal graph metadata (`provenance`, `ControlLayer`, `GateVerdict`, `auth_profiles`, `exploit_hypothesis`) with root-key diversity caps, dead-end sibling pruning (`x5` resistance), and foothold-unlock boosting (`/2` resistance).
+- **N6-2 Dynamic Frontier Refresh & Source-Pivot Loop (`get_priority_frontier`)**: Expose live re-ranking to Stage 3 and guide `WallbreakerAgentEngine` to inspect read-only source context (`read_code_context` / `search_code`) whenever runtime probes reveal unexpected responses or guard errors.
+- **N6-3 Multi-Profile Differential Verification (`sandbox_diff_request`) & Field Extraction**: Execute one request template across 2–5 `auth_profiles` with independent verifiable `HttpReceipt`s and structured status/length/JSON-key diffs, plus optional `extract_fields` (`json:` / `regex:`) for multi-step stateful chaining.
+- **N6-4 Symmetry-Violation Code Audit (`code_audit.py`)**: Guide `CodeAuditAgent` to infer each target's own security conventions first, group targets sharing the same `shared_state` / `resource_key`, and audit sibling entrypoints for missing or short-circuited guards.

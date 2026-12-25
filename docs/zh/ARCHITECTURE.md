@@ -467,5 +467,6 @@ ChainStep {
 2. **N2 MCP 优先的易用性与产品化**：优先交付 MCP 层信号/走廊工具；面向未修改仓库及纯 IaC/K8s/Trivy 目录的免 Docker 上手；PR 门禁 / diff-aware SARIF + GitHub Action；决策优先报告；层优先 Web 上下文矩阵。
 3. **N3 证据与状态**：分层锚定验证；`ChainStep` 模型；M15 receipt 写入链步骤；M16-B 锚定阈值；动作实例截断成本、K8s 建议性动作类型与 AND/OR 截断杠杆建模。
 4. **N4 层间对等与深度**：按层上下文新鲜度（`L13`）+ 在线只读云/K8s 连接器；ATT&CK 对齐阶段与前置条件；组合式多漏洞级联；真实产品按层精确率/召回率发布。
+5. **N6 对抗红队的最小阻力贪心探索（`deduction/frontier.py`）**：以蓝队全局白盒图谱动态计算领域无关的 `Impact * Evidence / Resistance` 前沿排序（含根因多样性去重）、实测撞墙同源剪枝与立足点解锁提权（`get_priority_frontier`）、Stage 3 运行时回执到源码的只读回查闭环，以及通用多身份差分验证（`sandbox_diff_request`）。
 
 **冻结项**：Neo4j 增量开发、L2 `compose` 执行器、新增靶场模板、Phase 0 Semgrep OSS 规则集（CI Py 3.12 棘轮）、worker 中的攻击性二进制、生产主动测试。

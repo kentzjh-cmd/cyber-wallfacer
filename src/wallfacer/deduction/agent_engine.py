@@ -28,6 +28,7 @@ from wallfacer.agentcore.session_tools import HttpSessionRunner
 from wallfacer.agentcore.tools import build_wallbreaker_tools
 from wallfacer.deduction.context_brief import CrossLayerAuditBrief
 from wallfacer.deduction.engine import WallbreakerDeductionEngine
+from wallfacer.deduction.frontier import derive_frontier_feedback, rank_frontier_chains
 from wallfacer.graph import GraphStore
 from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import (
@@ -41,27 +42,30 @@ from wallfacer.sandbox import AsyncProbeDispatcher, VerificationSandbox
 
 _WALLBREAKER_STAGE3_SYSTEM_PROMPT = (
     "You are Cyber Wallfacer's Stage 3/4 Wallbreaker Verification Agent. "
-    "You read the persistent SecurityGraph, source code, WAF rules, and any injected "
-    "Cross-Layer Audit Brief, and drive isolated non-destructive sandbox verification:\n"
-    "1. Stateless single-gate verification: use submit_sandbox_probe, poll_sandbox_probes, "
-    "and cancel_chain_probes (or synchronous replay_in_sandbox) to verify uncertain gates "
-    "concurrently, cancel remaining probes on mitigated chains, and persist evidence-backed "
-    "verdicts via record_gate_verdict.\n"
-    "2. Multi-role & cross-layer stateful verification (when sandbox_http_request is available): "
-    "use sandbox_http_request(auth_profile=...) and sandbox_session_reset to compare responses "
-    "across roles (e.g. admin vs low-privilege profiles vs 'anonymous') for IDOR/BOLA, vertical "
-    "privilege escalation, unreviewed perimeter bypasses, and cross-layer host/code composite risks. "
-    "Use anchor_runtime_observation / refute_runtime_observation or replay_stateful_closure when "
-    "linking observations to code or confirming remediation.\n"
-    "3. Strict evidence & safety guardrails: NEVER claim sandbox_confirmed without a matching "
+    "You operate with a blue-team global white-box view while executing an adversarial "
+    "least-resistance greedy exploration strategy inside isolated non-destructive sandboxes:\n"
+    "1. Dynamic Least-Resistance Frontier: Attack chains are pre-ranked by Impact * Evidence / "
+    "Resistance with root-key diversity. Start with the lowest-resistance, highest-ROI targets. "
+    "Whenever a branch hits a confirmed dead end (disabled module, install lock, confirmed block) "
+    "OR unlocks a new foothold (bypassed gate, exposed route, credential/session), call "
+    "get_priority_frontier to prune sibling dead ends and surface newly unlocked downstream targets.\n"
+    "2. Runtime-to-Source Pivot Loop: When sandbox_http_request or sandbox_diff_request returns "
+    "an unexpected 200, partial leak, or specific guard error, use read-only read_code_context / "
+    "search_code / get_file_outline to inspect the exact handler condition before crafting your "
+    "next hop—chaining low-resistance footholds rather than stopping at isolated probes.\n"
+    "3. Multi-role & Stateless Verification: Use submit_sandbox_probe / poll_sandbox_probes / "
+    "cancel_chain_probes (or replay_in_sandbox) for stateless gates, and sandbox_diff_request / "
+    "sandbox_http_request(extract_fields=...) for multi-profile authorization boundary checks "
+    "and stateful chaining. Use anchor_runtime_observation / refute_runtime_observation or "
+    "replay_stateful_closure when linking observations to code or confirming remediation.\n"
+    "4. Strict evidence & safety guardrails: NEVER claim sandbox_confirmed without a matching "
     "probe-executing sandbox observation (probe_executed=true). If replay_in_sandbox returns "
     "probe_executed=false / http_status=null, leave the WAF gate as verdict='unknown' "
     "(static_analysis) rather than retrying blocked/bypassed, and pivot to "
-    "sandbox_http_request + record_stateful_finding. Every newly discovered authorization "
-    "bypass, IDOR/BOLA, or cross-layer "
-    "finding MUST be persisted back to the SecurityGraph via record_stateful_finding with real "
-    "HttpReceipt IDs and exact verbatim_quotes from the recorded responses—never assert unverified "
-    "findings, and strictly stay within non-destructive isolated sandbox boundaries."
+    "sandbox_http_request / sandbox_diff_request + record_stateful_finding. Every newly "
+    "discovered authorization bypass, IDOR/BOLA, or cross-layer finding MUST be persisted back "
+    "to the SecurityGraph via record_stateful_finding with real HttpReceipt IDs and exact "
+    "verbatim_quotes from recorded responses—never assert unverified findings."
 )
 
 
@@ -176,6 +180,46 @@ class WallbreakerAgentEngine:
         agent_runs: dict[str, AgentRunResult] = {}
         errors: list[str] = []
 
+        available_profiles: tuple[str, ...] = (
+            tuple(self.cross_layer_brief.available_auth_profiles)
+            if self.cross_layer_brief is not None
+            else ()
+        )
+
+        def _frontier_provider(
+            *,
+            store: GraphStore,
+            project_id: str,
+            limit: int = 10,
+            include_mitigated: bool = False,
+            exclude_chain_ids: Sequence[str] = (),
+        ) -> dict[str, Any]:
+            all_chains = store.list_chains(project_id=project_id)
+            feedback = derive_frontier_feedback(
+                store,
+                project_id,
+                all_chains,
+                available_auth_profiles=available_profiles,
+                exclude_chain_ids=exclude_chain_ids,
+            )
+            ranked = rank_frontier_chains(
+                all_chains,
+                store,
+                project_id=project_id,
+                available_auth_profiles=available_profiles,
+                feedback=feedback,
+                limit=limit,
+                include_exhausted=include_mitigated,
+            )
+            return {
+                "project_id": project_id,
+                "total_chains": len(all_chains),
+                "pruned_root_count": len(feedback.blocked_root_keys),
+                "unlocked_foothold_count": len(feedback.unlocked_node_ids),
+                "returned": len(ranked),
+                "frontier": [item.to_summary_dict() for item in ranked],
+            }
+
         with AsyncProbeDispatcher(self.sandbox, max_workers=max_workers) as dispatcher:
             tools = build_wallbreaker_tools(
                 store=store,
@@ -185,6 +229,7 @@ class WallbreakerAgentEngine:
                 allowed_roots=self.allowed_roots or None,
                 http_session=self.http_session,
                 probe_dispatcher=dispatcher,
+                frontier_provider=_frontier_provider,
             )
             harness = AgentHarness(
                 llm_client=role_client,
@@ -195,6 +240,7 @@ class WallbreakerAgentEngine:
             user_prompt = self._build_stage3_prompt(
                 project_id,
                 uncertain,
+                store=store,
                 cross_layer_brief=self.cross_layer_brief,
                 has_http_session=self.http_session is not None,
             )
@@ -250,50 +296,33 @@ class WallbreakerAgentEngine:
         project_id: str,
         uncertain_chains: Sequence[AttackChain],
         *,
+        store: GraphStore | None = None,
         cross_layer_brief: CrossLayerAuditBrief | None = None,
         has_http_session: bool = False,
         max_prompt_chains: int = 40,
     ) -> str:
-        def _chain_priority(chain: AttackChain) -> tuple[int, int, int, str]:
-            has_hyp = 0 if chain.exploit_hypothesis is not None else 1
-            is_unknown = 1 if ":unknown" in chain.target_node_id.lower() else 0
-            return (has_hyp, is_unknown, len(chain.path_node_ids), chain.chain_id)
-
-        ranked_chains = sorted(uncertain_chains, key=_chain_priority)
-        shown_chains = ranked_chains[: max(1, int(max_prompt_chains))]
-        omitted_count = len(ranked_chains) - len(shown_chains)
-        summary = [
-            {
-                "chain_id": c.chain_id,
-                "target_node_id": c.target_node_id,
-                "status": c.status.value,
-                "gates": [
-                    {
-                        "gate_id": g.gate_id,
-                        "layer": g.layer.value,
-                        "stage": g.stage.value,
-                        "verdict": g.verdict.value,
-                    }
-                    for g in c.ordered_gates()
-                ],
-                "exploit_hypothesis": (
-                    {
-                        "vuln_type": c.exploit_hypothesis.vuln_type,
-                        "vector": c.exploit_hypothesis.vector,
-                        "entry_point": c.exploit_hypothesis.entry_point,
-                        "minimal_payload": c.exploit_hypothesis.minimal_payload,
-                    }
-                    if c.exploit_hypothesis is not None
-                    else None
-                ),
-            }
-            for c in shown_chains
-        ]
+        available_profiles: tuple[str, ...] = (
+            tuple(cross_layer_brief.available_auth_profiles)
+            if cross_layer_brief is not None
+            else ()
+        )
+        ranked_candidates = rank_frontier_chains(
+            uncertain_chains,
+            store,
+            project_id=project_id,
+            available_auth_profiles=available_profiles,
+            include_exhausted=True,
+        )
+        shown_candidates = ranked_candidates[: max(1, int(max_prompt_chains))]
+        omitted_count = len(ranked_candidates) - len(shown_candidates)
+        ranked_chains = [item.chain for item in ranked_candidates]
+        shown_chains = [item.chain for item in shown_candidates]
+        summary = [item.to_summary_dict() for item in shown_candidates]
         parts = [f"Project: {project_id}"]
         if summary:
             trunc_note = (
                 f" (showing top {len(shown_chains)} prioritized chains; {omitted_count} "
-                "additional chain(s) omitted from prompt — use query_graph to inspect more)"
+                "additional chain(s) omitted — call get_priority_frontier or query_graph to inspect more)"
                 if omitted_count > 0
                 else ""
             )
