@@ -87,8 +87,20 @@
 | **N5-1** | ✅ Done | P0 | 双源持久化图契约（`provenance`、`review_status`、`layered_anchors`）、基于内容哈希的过期失效与存储往返 | PRD §6.12；ARCH §1.1、§7.2 | N1–N4 | `src/wallfacer/models.py`、`src/wallfacer/graph/__init__.py`、`src/wallfacer/graph/neo4j_store.py`、`src/wallfacer/graph/snapshot.py` | 已实现（`GraphProvenance`/`ReviewStatus`/`EdgeOrigin.AGENT_ANCHORED`、`SecurityNode`/`SecurityEdge` 字段、`is_suppressed` 识别 `REFUTED`、collector 重同步保留审查状态、纯 stdlib `graph/snapshot.py`、Neo4j 往返与 `service/review_queue.py:invalidate_stale_reviews`）；由 `tests/test_n5_dual_source_graph.py` 覆盖 |
 | **N5-2** | ✅ Done | P0 | 防幻觉 MCP 注图与附证据排除闸门（`wallfacer_assert_finding`、`wallfacer_assert_link`、`wallfacer_refute_item`） | PRD §6.12；ARCH §7.2 | N5-1 | `src/wallfacer/cli/mcp/assert_refute.py`、`src/wallfacer/agentcore/layered_anchors.py` | 已实现落库前机械调用 `verify_layered_anchor()`；`_CONFIG_BASENAMES` 支持无扩展名代理配置（`Caddyfile`、`httpd.conf`、`apache2.conf`、`envoy.yaml`、`haproxy.cfg` 等）；缺失/篡改/越界/写操作云锚点 100% 拦截 |
 | **N5-3** | ✅ Done | P0 | 防模型偷懒的持久化 `review_queue`（`wallfacer_get_review_queue`）与轻量配置文件枚举 | PRD §6.12；ARCH §7.2 | N5-1 | `src/wallfacer/service/review_queue.py`、`src/wallfacer/service/gaps.py`、`src/wallfacer/cli/mcp/orient.py` | 已实现 `build_review_queue()` + 纯路径 `discover_proxy_config_files()`（零指令正则解析）、加载时自动哈希失效回退、`wallfacer_get_review_queue` MCP 工具，并在 `gaps.py` 输出 `review_queue` 与 `gap-review-queue-incomplete` 缺口 |
-| **N5-4** | 🚧 In progress | P1 | 将 `cli/mcp_server.py`（2,500+ 行）拆分为 `cli/mcp/` 工作流子包并重写框架型 Playbook | PRD §6.12；ARCH §7.2 | N5-1（可与 N5-2/N5-3 并行） | `src/wallfacer/cli/mcp/`、`skills/wallfacer/SKILL.md`、`src/wallfacer/playbooks/SKILL.md` | 四族工作流分类（`orient` / `inspect` / `assert_refute` / `converge`）、N5 新 handler（`orient.py`、`assert_refute.py`）、干净顶层导入与 `SKILL.md` 更新已完成（`tests/test_skill_contract.py` 通过）；将旧 `inspect`/`converge` handler 函数体迁出 `mcp_server.py` 待续 |
+| **N5-4** | ✅ Done | P1 | 将 `cli/mcp_server.py`（2,500+ 行）拆分为 `cli/mcp/` 工作流子包并重写框架型 Playbook | PRD §6.12；ARCH §7.2 | N5-1（可与 N5-2/N5-3 并行） | `src/wallfacer/cli/mcp/`、`skills/wallfacer/SKILL.md`、`src/wallfacer/playbooks/SKILL.md` | 已于 `P4-B`（PR #150）全部完成：`cli/mcp_server.py` 缩减为 28 行兼容壳，完整拆分为 `cli/mcp/` 下全员 `<700` 行子模块（`protocol.py`、`stateful_store.py`、`workspace_tools.py`、`pipeline_tools.py`、`graph_tools.py`、`verification_tools.py`、`stateful_tools.py`、`server.py` 及 `orient.py`/`inspect.py`/`assert_refute.py`/`converge.py`），统一暴露 33 个 MCP 工具并与 `SKILL.md` 字节一致（`tests/test_p4b_mcp_modular_n6.py` 与 `tests/test_skill_contract.py` 全绿） |
 | **N5-5** | ✅ Done | P0 | 在未内置解析器的 Web 代理 + 应用仓库上执行零新解析器端到端验收（含篡改与失效用例） | PRD §6.12、§7.2；ARCH §10 | N5-2、N5-3、N5-4 | `tests/test_n5_agent_first_e2e.py` | 在 Apache `httpd.conf` + Caddy `Caddyfile` + Python 应用上零新增解析器跑通闭环：发现未审查配置、篡改锚点 100% 被拒、跨 MCP 实例持久化 `agent_anchored` 发现与边、支持附证据排除，并在修改文件后自动将 `refuted` 回退为 `unreviewed` |
+
+---
+
+## 6b. 已交付阶段看板 — N6 与 Phase 4（对抗性最小阻力前沿、咽喉点收敛与架构减负）
+
+| ID | 状态 | 优先级 | 任务 | 目标文件 | 验收标准 |
+| --- | --- | --- | --- | --- | --- |
+| **N6** | ✅ Done | P0 | 对抗性最小阻力贪心前沿（`Impact * Evidence / Resistance`）、Tier 0/1/2 角色分层、多角色 `sandbox_diff_request`、运行时到源码只读跳转，以及 PHP + Java 双栈实弹验证（PR #148） | `src/wallfacer/deduction/frontier.py`、`src/wallfacer/deduction/agent_engine.py`、`src/wallfacer/sandbox/auth_matrix.py`、`src/wallfacer/agentcore/session_tools.py`、`src/wallfacer/agentcore/code_write_tools.py` | 在 Dolibarr 24.0.4（PHP）与 RuoYi-Vue v3.9.3（Java）双栈实弹验收通过，均落盘 `sandbox_confirmed exploitable` 攻击链与带收据的有状态发现（`tests/test_phase2_greedy_frontier.py`、`tests/test_cross_stack_n6_fixes.py`） |
+| **P4-A** | ✅ Done | P0 | 将咽喉点与 N6 最小阻力前沿强绑定（`frontier_risk_reduction`、`top_frontier_chains_cut`、`target_summary`），统一 CLI、MCP 与 Web 多角色口径（PR #150、PR #151） | `src/wallfacer/models.py`、`src/wallfacer/deduction/frontier.py`、`src/wallfacer/closure/planner.py`、`src/wallfacer/closure/brief.py`、`src/wallfacer/web/insights.py` | 保持无环分层（`closure` 不依赖 `deduction`）；Dolibarr 实弹回归跨模型稳定将 `/install/inc.php`（#1）与 `/admin/tools/ui/components/test_buttons.php`（#3）置顶于粗粒度代理回退项之上（`tests/test_p4a_choke_frontier.py`） |
+| **P4-B** | ✅ Done | P0 | 拆解 `cli/mcp_server.py`（2,525 -> 28 行兼容壳）为全员 `<700` 行的 `cli/mcp/` 子包，暴露 `wallfacer_get_priority_frontier` 与 `wallfacer_sandbox_diff_request`（31 -> 33 个 MCP 工具），并补齐复合快照新鲜度校验（PR #150、PR #151） | `src/wallfacer/cli/mcp/*`、`src/wallfacer/cli/mcp_server.py`、`skills/wallfacer/SKILL.md` | `cli/mcp/*.py` 全员 `<700` 行；Blank-Client Wheel & Pure-MCP E2E 全 33 个工具绿灯（`tests/test_p4b_mcp_modular_n6.py`） |
+| **P4-C** | ✅ Done | P1 | 在 `RecordGateVerdictTool` 中增加受控同源门禁批量传播（`propagate_to_sibling_chains` / `sibling_chain_ids`），严格维持 `enforce_verdict_evidence` 并收紧 `ControlLayer.WAF` 跨路由/跨漏洞类型防过传播护栏（PR #150、PR #151） | `src/wallfacer/agentcore/graph_tools.py`、`src/wallfacer/deduction/agent_engine.py`、`src/wallfacer/agentcore/code_write_tools.py`、`src/wallfacer/agentcore/confinement.py` | Java 同模型（`glm-5.3-flash`）Stage 3 对照中单次敲章产出由 `1.0` 提升至 `2.44` 条链（`9` 次完成 `22` 条链落盘，调用降 `59%`），同时 WAF 护栏实弹拦截非同源传播（`tests/test_p4c_gate_propagation.py`） |
+| **P4-D** | ✅ Done | P1 | 将 4 个已冻结旧双 Agent 黑板文件（4,185 行）整体迁入 `src/wallfacer/legacy/`，仅在 `service/pipeline.py::collaborate()` 保留单一懒加载入口（PR #150） | `src/wallfacer/legacy/*`、`src/wallfacer/service/pipeline.py`、`tests/test_architecture_guard.py` | 消除 3 条历史跨包边；`test_legacy_package_only_lazy_imported_from_single_entrypoint` 锁死零主干新依赖，并保持 `wallfacer-core-eval-v1` 20/20 |
 
 ---
 
@@ -103,7 +115,7 @@
 | 序列化向后兼容 | 增量字段加旧字段映射；`chains.json`、SARIF、MCP、Web 有 golden 测试 |
 | 文档镜像一致 | 同一次变更内更新中英镜像；`make docs-guard` |
 | 上下文保真度 | extractor/对齐变更需运行未修改上游回归并公布修复前后计数 |
-| 技术债触碰即偿还 | 修改 [TECHDEBT.md](TECHDEBT.md) 所列热点时（如 `cli/mcp_server.py:_dispatch_tool`、`cli/commands/run.py:handle_pipeline`、`workspace/runs.py:_build_run_record`、`deduction/engine_p3.py:evaluate_p3_gates`、`closure/planner.py:plan_remediations`、`cli/render.py:_render_report`、`service/onboarding.py:check_workspace_readiness`），在能提升可读性时做局部拆分（不发起全局重构运动） |
+| 技术债触碰即偿还 | 修改 [TECHDEBT.md](TECHDEBT.md) 所列热点时（如 `cli/commands/run.py:handle_pipeline`、`workspace/runs.py:_build_run_record`、`deduction/engine_p3.py:evaluate_p3_gates`、`closure/planner.py:plan_remediations`、`cli/render.py:_render_report`、`service/onboarding.py:check_workspace_readiness`），在能提升可读性时做局部拆分（不发起全局重构运动） |
 
 ---
 
@@ -115,6 +127,7 @@
 | 重型靶场扩展 | 新增 KVM/容器模板、扩展 `lab/builder.py` / `target.py` | ❄️ Frozen | 基础设施编排不得挤占核心推演 |
 | 图数据库扩展 | 为单项目分析扩展重量级 Neo4j Cypher 查询（接口与 CI 基线不变） | ❄️ Frozen | stdlib `SecurityGraph` 已覆盖单项目遍历 |
 | 非核心平台基础设施 | 跨 run 记忆存储、Web SSE/OpenAPI/UI 美化、worker 并发重写、独立 ADR、新增运行时依赖 | ❌ Dropped | 保持零依赖确定性内核与最短产品路径 |
+| 旧双 Agent 协作黑板 | `src/wallfacer/legacy/{blackboard,collaboration,collab_agents,strategist_tools}.py`（仅 `--collaborate` 显式回退） | ❄️ 已冻结并隔离（`P4-D`） | 由 AST 架构守卫与主干彻底解耦；仅保留 `service/pipeline.py::collaborate()` 单一懒加载入口以兼容 `wallfacer-core-eval-v1` 20/20 |
 | 沙箱形态扩展 | 原始 SB-1..SB-6、新靶场模板、独立探针契约 | ❄️ Converged-Superseded | 通过 [SANDBOX_PLAN.md](SANDBOX_PLAN.md) 的 L0/L1/L2/L3 执行；L2 `compose-lite` 执行器保持冻结 |
 
 ---
@@ -136,6 +149,7 @@
 | v0.9 需求对齐 | `N1-1` 拆分为 `N1-1a`（锚点角色 + 走廊-攻击链合流）与 `N1-1b`（全层限量 + 默认切换）；不含缺陷原语的纯拓扑路径保持为**潜在暴露走廊**而非 `EXPLOITABLE` 链；跨层截断明确定位为建议性（`N3-6` 不做重型非 HTTP 模拟器）；`N2-5` MCP 工具提至 N2 第一顺位 | 系统不能判断 IAM 配置是否符合业务诉求，截断建议不拍胸脯保证生产效果，且以跨层整合发现为核心、MCP 易用性优先、不锁死单一用户定位 |
 | N4 交付 | N4-2 保持增量式：原有八个 `KillChainStage` 取值不变、P1→P2→P3 顺序不变，只新增 ATT&CK 对齐阶段与 `precondition` 元数据；N4-3 组合对已阻断或 `no_route` 的前缀降级（永不交接能力）且不修改输入；N4-4 只为真实上游产品发布按层指标，并让可选经验层级始终排在 `compose`/`lab` 之下（`EMPIRICAL_TIER_ORDER`） | 新契约不得破坏旧阶段加载，也不得夸大组合或经验结论强度；隐藏层级或夸大组合会让守卫变成负担 |
 | v0.12 Agent 优先对齐 | 冻结新增单品类/单语言硬编码正则解析器；采用与 `EdgeOrigin`/`AttrLayer` 对齐的双源持久化融合（`N5-1`）、防幻觉 `verify_layered_anchor()` 闸门（`N5-2`）、带纯路径代理发现的防偷懒 `review_queue`（`N5-3`）及哈希过期回退；将 `cli/mcp_server.py` 拆为 `cli/mcp/` 并与 N5-2/N5-3 协同推进 | 由模型决定发现能力上限，框架负责持久化融合、防幻觉与防偷懒；并移除 N5-1 中不存在的 SQLite GraphStore 表述 |
+| Phase 4 交付（`PR #150`、`PR #151`） | 通过调用方注入 `build_frontier_choke_inputs()` 将咽喉点与 N6 前沿强绑定（恪守 `closure -> deduction` 禁止边），完成 `cli/mcp/` 模块化（全员 `<700` 行、33 工具），将 `ControlLayer.WAF` 同源传播收紧至 `same_root` 或 `(same_entry + 同 vuln_type)` 并阻断冲突漏洞类型，将 4 个旧黑板文件隔离至 `src/wallfacer/legacy/` | 在不放松防幻觉底线、不破坏 20/20 评测基线的前提下，交付最小阻力防守收敛与产品化 N6 MCP 能力 |
 
 ---
 

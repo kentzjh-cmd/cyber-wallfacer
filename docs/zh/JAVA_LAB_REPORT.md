@@ -265,3 +265,20 @@ PYTHONPATH=src python3 -m wallfacer.cli source pull --workspace examples/java-la
 | **规模与收敛** | `180` 节点 / `211` 边 / `323` 条链（`166` 条 `sandbox_confirmed`、`15` 条 `exploitable`、`182` 份 Receipt） | `1,007` 节点 / `1,576` 边 / `135–138` 条链（`11–12` 个 `sandbox_confirmed` 门控、`8–11` 条 `exploitable`、`17–19` 份 Receipt） |
 | **代表性 LLM 增量发现** | 未认证 `/install/step1.php` 逃逸 `install.lock` -> `write_conf_file()`、`/admin/tools/ui/components/test_buttons.php` `NOLOGIN`、`/api/index.php` 泛域名 CORS | `/system/notice/{id}` 与 `/test/user/{id}` 三门控 `sandbox_confirmed` IDOR、`/test/user/list` 明文凭据泄露、`CacheController` 读权限清空 Redis、`SecurityConfig.java:106` + `/druid/basic.json` 内部信息泄露 |
 | **基线出处** | [DOLIBARR_LAB_REPORT.md](DOLIBARR_LAB_REPORT.md) 第 8 节 | 本报告第 10 节（`PR #148`，`main@e5da3e9`） |
+
+---
+
+## 11. Phase 4 实弹回归与同模型对照（2026-12-25，`main@2ce8b94`）
+
+> 基线：`main` @ `2ce8b94`（`P4-A`..`P4-D` + PR #151 合并后）| 模型池：主 `MiniMax-M3.1-Flash` -> 备 `glm-5.3-flash`（自动切换后 Stage 3 全程由 `glm-5.3-flash` 执行）| Run ID：`20261225T051612Z-9973f5`（`recon` + `audit` 检查点）-> `20261225T052857Z-3a69a7`（Stage 3 断点续跑）
+
+在严格控制 **Stage 3 同模型变量（`glm-5.3-flash`）** 的前提下，验证 **P4-A**（最小阻力前沿加权咽喉点）与 **P4-C**（受控同源门禁批量传播 + PR #151 WAF 防过传播护栏）的实际收益：
+
+| 指标 | P4 前基线（`20261225T040441Z-601e1f`，Stage 3 GLM） | P4 后回归（`20261225T052857Z-3a69a7`，Stage 3 GLM） | 受控解读 |
+| --- | --- | --- | --- |
+| **图谱与攻击链规模** | `1,007` 节点 / `1,576` 边（对齐 `478`） / `138` 条链 | `1,021` 节点 / `1,747` 边（对齐 `632`） / **`230` 条链**（`+67%`） | Stage 1 深度侦察（切备前 MiniMax 执行 `55` 步）扩大了跨层对齐面 |
+| **Stage 3（`步数 / 调用 / Token / 耗时`）** | `15` / `34` / `697,975` / `2m58s` | `21` / `40` / `939,435` / `3m33s` | 在链规模扩大 `67%` 下 Stage 3 收敛耗时保持稳定 |
+| **`record_gate_verdict` 调用 -> 落盘门禁数** | `12` 次 -> `12` 条链（`+0` 传播；`1.00` 条/次） | **`9` 次 -> `22` 条链**（`+13` 条兄弟链传播；**`2.44` 条/次**） | **单链敲章调用数下降 59%**，并收敛 `155` 条链为 `mitigated` |
+| **可利用链与有状态增量发现** | `8` 条可利用（`1` 条 `sandbox_confirmed`），`3` 项 `code_anchored` 发现 | `9` 条可利用（`1` 条 `sandbox_confirmed`），**`7` 个持久化有状态节点**（`4` 类超出静态探针实证） | 新增带 HTTP Receipt 实证：`/system/config/configKey` 越权、`/test/user/list` 明文密码演示账号泄露、`/v3/api-docs` 匿名 OpenAPI 全量泄露、Druid `permitAll` + 空 IP 白名单 + 仓库硬编码凭据 |
+| **P4-A Top 咽喉点（`frontier_risk_reduction` / `top_cut`）** | 旧版仅按覆盖数排序 | `ep:any:/`（`247.97` / `4`）、`ep:get:/tool/gen/batchGenCode`（`196.60` / `7`）、`ep:get:/tool/gen/download/{tableName}`（`185.98` / `7`）、`waf-crs-java-range`（`247.97` / `4`） | 量化前沿权重落地；同时暴露真实改进点：未显式绑定到具体路由端点的 `obs:stateful:*` / `sink:stateful:*` 节点可能让共享根入口（`ep:any:/`）在汇聚度上压过具体新实证路由 |
+

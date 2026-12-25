@@ -265,3 +265,20 @@ Together with [docs/DOLIBARR_LAB_REPORT.md](DOLIBARR_LAB_REPORT.md) §8, the N6 
 | **Scale & Convergence** | `180` nodes / `211` edges / `323` chains (`166` `sandbox_confirmed`, `15` `exploitable`, `182` receipts) | `1,007` nodes / `1,576` edges / `135–138` chains (`11–12` `sandbox_confirmed` gates, `8–11` `exploitable`, `17–19` receipts) |
 | **Headline LLM Incremental Discoveries** | Unauthenticated `/install/step1.php` `install.lock` bypass -> `write_conf_file()`, `/admin/tools/ui/components/test_buttons.php` `NOLOGIN`, `/api/index.php` wildcard CORS | `/system/notice/{id}` & `/test/user/{id}` 3-gate `sandbox_confirmed` IDORs, `/test/user/list` plaintext credential leak, `CacheController` read-perm Redis flush, `SecurityConfig.java:106` + `/druid/basic.json` internal leak |
 | **Reference** | [DOLIBARR_LAB_REPORT.md](DOLIBARR_LAB_REPORT.md) §8 | This report §10 (`PR #148`, `main@e5da3e9`) |
+
+---
+
+## 11. Phase 4 Live Regression & Same-Model Control (2026-12-25, `main@2ce8b94`)
+
+> Baseline: `main` @ `2ce8b94` (post-`P4-A`..`P4-D` + PR #151) | ModelPool: primary `MiniMax-M3.1-Flash` -> backup `glm-5.3-flash` (Stage 3 executed entirely on `glm-5.3-flash` after automatic failover) | Run IDs: `20261225T051612Z-9973f5` (`recon` + `audit` checkpoint) -> `20261225T052857Z-3a69a7` (Stage 3 resumed)
+
+To evaluate **P4-A** (frontier-weighted Choke Points) and **P4-C** (controlled sibling-gate batch propagation + PR #151 WAF over-propagation guardrails) under a **same-model Stage 3 control (`glm-5.3-flash`)**:
+
+| Metric | Pre-P4 Baseline (`20261225T040441Z-601e1f`, Stage 3 GLM) | Post-P4 Regression (`20261225T052857Z-3a69a7`, Stage 3 GLM) | Controlled Interpretation |
+| --- | --- | --- | --- |
+| **Graph & Chain Scale** | `1,007` nodes / `1,576` edges (`478` aligned) / `138` chains | `1,021` nodes / `1,747` edges (`632` aligned) / **`230` chains** (`+67%`) | Deeper Stage 1 `recon` (`55` steps on MiniMax before failover) expanded cross-layer alignment |
+| **Stage 3 (`steps / calls / tokens / elapsed`)** | `15` / `34` / `697,975` / `2m58s` | `21` / `40` / `939,435` / `3m33s` | Stable Stage 3 convergence despite `+67%` larger chain surface |
+| **`record_gate_verdict` Calls -> Persisted Verdicts** | `12` calls -> `12` chains (`+0` propagated; `1.00` chains/call) | **`9` calls -> `22` chains** (`+13` sibling chains propagated; **`2.44` chains/call**) | **-59% verdict-recording calls per settled chain** while converging `155` chains to `mitigated` |
+| **Exploitable & Stateful Discoveries** | `8` exploitable (`1` `sandbox_confirmed`), `3` `code_anchored` findings | `9` exploitable (`1` `sandbox_confirmed`), **`7` persisted stateful nodes** (`4` classes beyond static probes) | Newly receipt-backed: `/system/config/configKey` auth bypass, `/test/user/list` plaintext demo credentials, `/v3/api-docs` unauthenticated OpenAPI disclosure, and Druid `permitAll` + empty IP allow-list + repo credentials |
+| **P4-A Top Choke Points (`frontier_risk_reduction` / `top_cut`)** | Legacy coverage-only ranking | `ep:any:/` (`247.97` / `4`), `ep:get:/tool/gen/batchGenCode` (`196.60` / `7`), `ep:get:/tool/gen/download/{tableName}` (`185.98` / `7`), `waf-crs-java-range` (`247.97` / `4`) | Quantified frontier weights landed; also exposed a genuine improvement item: `obs:stateful:*` / `sink:stateful:*` nodes not explicitly bound to a specific endpoint can let shared root endpoints (`ep:any:/`) outrank concrete newly proved routes |
+

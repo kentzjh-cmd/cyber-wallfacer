@@ -6,7 +6,7 @@
 > into it. There is deliberately **no campaign** to reduce every number below.
 >
 > The line numbers and complexity scores below were measured on `kentzjh-cmd/cyber-wallfacer`
-> `v0.8.1` + Gogs lab defect fixes (post-`779a22f`), with `radon cc src/wallfacer -s -j`. Re-measure with:
+> `v0.8.1` + Phase 4 (`P4-A`..`P4-D` + PR #151, post-`2ce8b94`), with `radon cc src/wallfacer -s -j`. Re-measure with:
 >
 > ```bash
 > python3 -m radon cc src/wallfacer -s -j
@@ -14,75 +14,90 @@
 >
 > **Gate policy** (from [AGENTS.md](../AGENTS.md) section 4 and the Sprint 2 decision in
 > [docs/ITERATION_PLAN.md](ITERATION_PLAN.md)): only the two rank-F hotspots
-> `aligner.align` and `collaboration.run` were cleared as a targeted campaign; every
-> other entry is repaid opportunistically. The M3/M4/M5–M16-A milestones delivered after
-> that decision introduced new functions, so the register is larger than the
-> original 10-entry snapshot.
+> `aligner.align` and `collaboration.run` were cleared as a targeted campaign, and
+> Phase 4 (`P4-B` / `P4-D`) decomposed the former `cli/mcp_server.py` monolith
+> (`2,525` LOC -> `<700` LOC modules under `cli/mcp/`) and quarantined the frozen
+> dual-agent blackboard into `legacy/`. Every remaining entry is repaid opportunistically.
 
-## 1. Complexity Hotspots (the 20 highest of the 228 functions with CC >= 15)
+## 1. Complexity Hotspots (the 20 highest of the 325 functions with CC >= 15)
 
 | Location | Function | Cyclomatic complexity | Lines |
 | --- | --- | --- | --- |
-| `cli/mcp_server.py:1192` | `_dispatch_tool` | 132 | 420 |
+| `cli/commands/run.py:260` | `handle_pipeline` | 165 | 980 |
 | `collectors/cloud.py:348` | `_parse_k8s` | 111 | 276 |
-| `cli/commands/run.py:58` | `handle_pipeline` | 90 | 482 |
-| `workspace/runs.py:636` | `_build_run_record` | 75 | 99 |
+| `cli/render.py:374` | `_render_report` | 87 | 341 |
+| `deduction/code_audit.py:441` | `audit` | 82 | 405 |
+| `workspace/runs.py:861` | `_build_run_record` | 82 | 114 |
+| `agentcore/harness.py:515` | `run` | 80 | 402 |
+| `agentcore/graph_tools.py:523` | `execute` | 80 | 281 |
+| `agentcore/code_write_tools.py:193` | `execute` | 76 | 280 |
 | `lab/template.py:515` | `validate_document` | 73 | 197 |
-| `agentcore/code_write_tools.py:132` | `execute` | 68 | 244 |
-| `service/onboarding.py:476` | `check_workspace_readiness` | 66 | 247 |
-| `cli/render.py:343` | `_render_report` | 64 | 261 |
-| `deduction/engine_p3.py:38` | `evaluate_p3_gates` | 63 | 316 |
-| `sandbox/probe_profile.py:534` | `load_probe_profile` | 63 | 165 |
-| `agentcore/config_tools.py:969` | `execute` | 62 | 221 |
-| `closure/planner.py:454` | `plan_remediations` | 59 | 318 |
-| `closure/brief.py:78` | `build_remediation_brief` | 57 | 163 |
-| `workspace/discovery.py:104` | `discover_workspace` | 56 | 237 |
-| `deduction/code_audit.py:283` | `audit` | 55 | 214 |
-| `cli/mcp_server.py:1791` | `_handle_run_pipeline` | 54 | 216 |
+| `workspace/discovery.py:239` | `discover_workspace` | 72 | 290 |
+| `deduction/engine_p3.py:38` | `evaluate_p3_gates` | 67 | 322 |
+| `service/onboarding.py:478` | `check_workspace_readiness` | 66 | 247 |
+| `agentcore/config_tools.py:1079` | `execute` | 63 | 241 |
+| `sandbox/probe_profile.py:570` | `load_probe_profile` | 63 | 165 |
+| `closure/brief.py:90` | `build_remediation_brief` | 57 | 163 |
+| `service/gaps.py:126` | `analyze_workspace_gaps` | 56 | 365 |
+| `cli/mcp/pipeline_tools.py:213` | `handle_run_pipeline` | 55 | 229 |
+| `agentcore/llm.py:389` | `complete` | 54 | 211 |
+| `agentcore/session_tools.py:637` | `execute` | 54 | 182 |
 | `collectors/cloud.py:201` | `_parse_terraform` | 54 | 146 |
-| `closure/planner.py:242` | `_extract_chain_context` | 54 | 92 |
-| `workspace/schema.py:341` | `validate_workspace_manifest` | 52 | 251 |
-| `agentcore/session_tools.py:367` | `execute` | 52 | 178 |
 
-**Total functions with CC >= 15:** 228 across `src/wallfacer/`.
+**Total functions with CC >= 15:** 325 across `src/wallfacer/`.
 
-> The table above lists the 20 highest-complexity functions of those 228. Several
-> functions share the same complexity score (ties at 63, 54, and 52), so a
+> The table above lists the 20 highest-complexity functions of those 325. Several
+> functions share the same complexity score (ties at 82, 80, 63, and 54 — including
+> `closure/planner.py:572` `_extract_chain_context` also at CC 54), so a
 > re-measurement may swap entries at a tie or cut-off without invalidating the table:
 > every row's location, function name, complexity value, and line count is a direct
-> `radon` measurement.
+> `radon` measurement. Notably, the former #1 hotspot `cli/mcp_server.py:_dispatch_tool`
+> (CC 132) was retired by `P4-B`.
 
 ## 2. Largest Modules by Line Count (850 lines and above)
 
 | Module | Lines | Note |
 | --- | --- | --- |
-| `cli/mcp_server.py` | 2203 | Stdlib JSON-RPC MCP server for external Coding Agents (`M14-3`, `M15`, `M16-A`); next dispatch-registry split candidate |
-| `web/server.py` | 1588 | Loopback workbench (`M14-4` coverage/lineage/choke-point API); read-only dashboard already extracted (`#54`) |
-| `deduction/blackboard.py` | 1407 | Shared exploration blackboard and intent registry (`M12`, `M13-1`, `M13-5`) |
+| `models.py` | 1758 | Core domain models (`N1`–`N6`, `P4-A` frontier choke-point fields) |
+| `web/server.py` | 1648 | Loopback workbench (`M14-4` coverage/lineage/choke-point API); read-only dashboard extracted (`#54`) |
+| `agentcore/config_tools.py` | 1562 | Controlled config recon; decomposition candidate |
+| `agentcore/code_tools.py` | 1480 | Confined workspace code navigation, search & context-window slicing |
+| `legacy/blackboard.py` | 1410 | **Frozen / Quarantined (`P4-D`)** — opt-in `--collaborate` blackboard only; locked against new mainstream imports |
+| `web/dashboard.py` | 1409 | Read-only progress, coverage, Choke-Point & SVG/Mermaid lineage dashboard (`M14-4`) |
 | `collectors/code_go.py` | 1373 | Go extractor (`M8`, cross-package call resolution, Macaron groups & in-handler guards) |
-| `web/dashboard.py` | 1316 | Read-only progress, coverage, Choke-Point & SVG/Mermaid lineage dashboard (`M14-4`) |
-| `deduction/collaboration.py` | 1307 | Blackboard + async dual-agent engine + intent loop (`M13-1`, `M13-5`) |
-| `agentcore/config_tools.py` | 1277 | Controlled config recon; decomposition candidate |
+| `agentcore/session_tools.py` | 1350 | Interactive stateful sandbox, multi-role diff & runtime observation anchoring tools (`M15`, `M16-A`, `N6`) |
+| `legacy/collaboration.py` | 1320 | **Frozen / Quarantined (`P4-D`)** — opt-in `--collaborate` dual-agent engine only; single lazy entrypoint in `service/pipeline.py` |
+| `deduction/code_audit.py` | 1315 | Bounded local source-code audit agent prioritized by graph risk (`N6` symmetry-violation hints) |
+| `cli/commands/run.py` | 1272 | CLI `run` entrypoint wiring pipeline, frontier choke-points, verification & audit bundles |
+| `closure/planner.py` | 1271 | Minimal-cost remediation & frontier-weighted Choke-Point planner (`P4-A`) |
+| `service/pipeline.py` | 1233 | Shared workspace pipeline service (`M14-3` lineage & resume; single lazy entrypoint to `legacy/`) |
 | `graph/aligner.py` | 1189 | Deterministic alignment rule table (`S2-4`, `M14-2`) |
-| `models.py` | 1136 | Core domain models (`M15`, `M16-A`) |
-| `sandbox/live.py` | 1073 | Live HTTP sandbox; split into `live_transport` / `live_verdict` / `live_probe` / `live_evidence` / `live_execution` / `live_observation` (`#82`, `M13-4`) |
-| `agentcore/session_tools.py` | 1060 | Interactive stateful sandbox & runtime observation anchoring tools (`M15`, `M16-A`) |
+| `workspace/runs.py` | 1137 | Redacted audit bundle, checkpoint & live progress persistence under `runs/<run_id>/` |
+| `deduction/engine.py` | 1104 | `WallbreakerDeductionEngine` facade for deterministic P1->P2->P3 reverse deduction |
+| `graph/neo4j_store.py` | 1092 | Neo4j `GraphStore` adapter with provenance-aware attribute ownership |
+| `sandbox/live.py` | 1075 | Live HTTP sandbox facade; helpers split across `live_transport` / `live_verdict` / `live_probe` / `live_evidence` / `live_execution` / `live_observation` |
+| `agentcore/llm.py` | 1039 | Pure-stdlib OpenAI-compatible HTTP client, SSE streaming, `ModelPool` & failover |
 | `collectors/code_java.py` | 1035 | Java Spring extractor (`M8`, `JAVA-8` multi-hop BFS & permission annotations) |
-| `agentcore/strategist_tools.py` | 987 | Pre-flight validation lives here (`S3-4`) |
+| `collectors/code.py` | 1001 | Python / SARIF collector |
+| `legacy/strategist_tools.py` | 987 | **Frozen / Quarantined (`P4-D`)** — legacy blackboard strategist tools only |
 | `lab/builder.py` | 963 | Lab lifecycle; deliberately frozen for test expansion |
-| `service/pipeline.py` | 951 | Shared workspace pipeline service (`M14-3` lineage & resume) |
-| `collectors/code.py` | 946 | Python / SARIF collector |
+| `agentcore/graph_tools.py` | 940 | Graph query, WAF inspection, sandbox replay & controlled sibling-gate propagation (`P4-C`) |
 | `collectors/cloud.py` | 939 | Read-only Cloud, IAM, Terraform & K8s IaC collector (`M14-2`) |
-| `deduction/code_audit.py` | 931 | Bounded local source-code audit agent prioritized by graph risk |
-| `graph/neo4j_store.py` | 910 | Neo4j adapter |
+| `graph/config_recon.py` | 932 | Multi-turn autonomous configuration reconnaissance |
+| `service/onboarding.py` | 926 | Guided Coding-Agent onboarding, readiness & optional layers |
+| `agentcore/harness.py` | 919 | Auditable tool-calling harness with redaction, budget & context compaction |
+| `sandbox/probe_profile.py` | 912 | Live probe profile contracts & bounded candidate selection (`M13-4`) |
+| `workspace/manager.py` | 898 | Local workspace lifecycle, secret isolation & source synchronization |
 | `sandbox/probe_synthesis.py` | 897 | Controlled probe synthesis; `synthesize_live_probe` split from CC 103 to CC 39 (`M13-4`) |
-| `sandbox/probe_profile.py` | 875 | Live probe profile contracts & bounded candidate selection (`M13-4`) |
+| `deduction/engine_gates.py` | 894 | Lateral, EDR, P2 & non-sink P2 control gate evaluation |
 | `lab/render.py` | 866 | Verification environment rendering |
-| `workspace/manager.py` | 854 | Local workspace lifecycle, secret isolation & source synchronization |
+| `agentcore/confinement.py` | 855 | Workspace path confinement, secret filtering & code-anchor verification |
 | `collectors/live/wazuh.py` | 853 | Read-only Wazuh manager adapter & paginated alert queries |
 | `sandbox/runtime_cve.py` | 852 | Non-destructive dynamic P1–P3 CVE runtime verifier (`M10`) |
 
-Total `src/wallfacer/` size: **61 699 lines** (excluding `__pycache__`).
+> Retired in `P4-B`: `cli/mcp_server.py` (previously 2,525 lines) is now a 28-line compatibility shim delegating to `cli/mcp/` modules, every one of which stays under 700 lines (enforced by `tests/test_p4b_mcp_modular_n6.py`).
+
+Total `src/wallfacer/` size: **80 152 lines** (excluding `__pycache__`; `4 185` lines live inside the quarantined `legacy/` package).
 
 ## 3. Repayment Rules
 
@@ -92,9 +107,10 @@ Total `src/wallfacer/` size: **61 699 lines** (excluding `__pycache__`).
    focused; split only if the change is easier to review after the split.
 3. **Do not regress the evaluation baseline.** Every repayment must keep `make eval` at
    20/20 with zero metric delta, and must not weaken `enforce_verdict_evidence`.
-4. **Frozen scope stays frozen.** `lab/builder.py` and `lab/target.py` are explicitly
-   frozen for supplementary test expansion (see [docs/TASKS.md](TASKS.md) section 6);
-   they appear here for visibility only.
+4. **Frozen scope stays frozen.** `lab/builder.py`, `lab/target.py`, and `legacy/` are
+   explicitly frozen (see [docs/TASKS.md](TASKS.md) section 8); they appear here for
+   visibility only, and `tests/test_architecture_guard.py` enforces zero new imports of
+   `wallfacer.legacy` outside `service/pipeline.py::collaborate()`.
 5. **Update the measurement, not the policy.** When a function is split, re-run the
    `radon` command above and refresh the table so the register keeps describing the
    current tree.
