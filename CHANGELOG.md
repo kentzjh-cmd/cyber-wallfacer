@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-25
+
 ### Added
 - **Phase 4 (P4-A..P4-D) defensive convergence, modular MCP + N6 tools, sibling-gate batch propagation & legacy blackboard quarantine**:
   - **P4-A (Choke Point × least-resistance frontier binding)**: added `frontier_risk_reduction`, `top_frontier_chains_cut`, and `target_summary` to `ChokePointRecommendation` (`models.py`), added `build_frontier_choke_inputs()` (`deduction/frontier.py`), weighted `rank_choke_points()` (`closure/planner.py`) with least-resistance frontier scores, `sandbox_confirmed` `exploitable` amplification, Tier 0/1/2 role weighting, and selective `CODE_ENDPOINT` choke-point eligibility for WAF-blind/confirmed code-layer flaws, and surfaced Top 1–3 Priority Fixes at the top of `render_choke_points_markdown()` (`closure/brief.py`) and CLI/Web/MCP outputs; covered by [`tests/test_p4a_choke_frontier.py`](tests/test_p4a_choke_frontier.py).
