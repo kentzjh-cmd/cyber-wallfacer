@@ -25,6 +25,7 @@ from wallfacer.models import (
     SecurityEdge,
     VerificationLevel,
 )
+from wallfacer.vulns import normalize_vuln_type
 
 if TYPE_CHECKING:
     from wallfacer.graph import GraphStore
@@ -487,8 +488,10 @@ class RecordGateVerdictTool:
                 "description": (
                     "When true, propagate this evidence-verified gate verdict in one batch to "
                     "non-CLOSED sibling chains in the same project that share the exact same "
-                    "gate_id, layer, and underlying control node or entry+target root key. "
-                    "Never downgrades existing sandbox_confirmed verdicts or stamps unrelated chains."
+                    "gate_id and layer. For WAF gates, propagation never broadcasts across a "
+                    "global WAF_POLICY and requires the same entry+target root or the same "
+                    "entry and normalized vuln_type. Never downgrades existing sandbox_confirmed "
+                    "verdicts or stamps unrelated chains."
                 ),
             },
             "sibling_chain_ids": {
@@ -643,6 +646,21 @@ class RecordGateVerdictTool:
         propagated_chain_ids: list[str] = []
         skipped_siblings: list[dict[str, str]] = []
         if propagate:
+            def _chain_vuln(c: Any, target_node: Any) -> str:
+                raw = ""
+                if getattr(c, "exploit_hypothesis", None) is not None and c.exploit_hypothesis.vuln_type:
+                    raw = str(c.exploit_hypothesis.vuln_type).strip()
+                elif target_node is not None:
+                    raw = str(
+                        target_node.attributes.get("vuln_type")
+                        or target_node.attributes.get("raw_vuln_type")
+                        or ""
+                    ).strip()
+                if not raw:
+                    return ""
+                norm = normalize_vuln_type(raw)
+                return "" if norm == "unknown" else norm
+
             primary_entry = chain.path_node_ids[0] if chain.path_node_ids else ""
             primary_target_node = self._store.get_node(
                 chain.target_node_id, project_id=self._project_id
@@ -652,6 +670,7 @@ class RecordGateVerdictTool:
                 if primary_target_node is not None
                 else ""
             )
+            primary_vuln = _chain_vuln(chain, primary_target_node)
             primary_gate_node_id = str(
                 gate.node_id or (existing_gate.node_id if existing_gate is not None else "") or ""
             ).strip()
@@ -685,7 +704,6 @@ class RecordGateVerdictTool:
                         )
                     continue
 
-                # Require a deterministic shared control node OR identical (entry, target_file/id) root.
                 sib_gate_node_id = str(sib_existing.node_id or "").strip()
                 same_control_node = bool(
                     primary_gate_node_id
@@ -701,15 +719,29 @@ class RecordGateVerdictTool:
                     if sib_target_node is not None
                     else ""
                 )
+                same_entry = bool(primary_entry and sib_entry == primary_entry)
                 same_root = bool(
-                    primary_entry
-                    and sib_entry == primary_entry
+                    same_entry
                     and (
                         (primary_target_file and sib_target_file == primary_target_file)
                         or sibling.target_node_id == chain.target_node_id
                     )
                 )
-                if not (same_control_node or same_root):
+                if gate.layer == ControlLayer.WAF:
+                    # Global WAF_POLICY nodes are shared across unrelated routes and payload
+                    # classes, so WAF verdicts MUST NOT broadcast on same_control_node alone
+                    # or across conflicting normalized vulnerability classes in the same file.
+                    sib_vuln = _chain_vuln(sibling, sib_target_node)
+                    same_entry_and_vuln = bool(
+                        same_entry and primary_vuln and sib_vuln == primary_vuln
+                    )
+                    eligible = same_root or same_entry_and_vuln
+                    if primary_vuln and sib_vuln and primary_vuln != sib_vuln:
+                        eligible = False
+                else:
+                    eligible = same_control_node or same_root
+
+                if not eligible:
                     if explicit_siblings is not None:
                         skipped_siblings.append(
                             {"chain_id": sibling.chain_id, "reason": "not_sibling_shared_gate"}

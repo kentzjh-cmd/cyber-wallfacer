@@ -169,11 +169,16 @@ class SecurityGraph:
                     layered_anchors=merge_layered_anchors((), node.layered_anchors),
                 )
             else:
+                incoming_owners = resolve_owners(
+                    node.attributes,
+                    node.attr_owners,
+                    default_layer=node.provenance.to_attr_layer().value,
+                )
                 attributes, owners = merge_attributes(
                     existing.attributes,
                     existing.attr_owners,
                     node.attributes,
-                    node.attr_owners,
+                    incoming_owners,
                 )
                 merged_provenance = (
                     GraphProvenance.AGENT_ANCHORED

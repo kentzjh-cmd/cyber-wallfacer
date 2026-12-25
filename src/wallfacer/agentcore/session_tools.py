@@ -1151,6 +1151,8 @@ class RefuteRuntimeObservationTool(AgentTool):
             attributes=updated_attrs,
             evidence=tuple(obs_node.evidence) + tuple(extra_evidences),
             project_id=self._project_id,
+            provenance=GraphProvenance.AGENT_ANCHORED,
+            review_status=ReviewStatus.REFUTED,
         )
         self._store.upsert_node(updated)
         return {
@@ -1273,6 +1275,8 @@ class ReplayStatefulClosureTool(AgentTool):
                             attributes=updated_attrs,
                             evidence=tuple(node.evidence) + (closure_ev,),
                             project_id=self._project_id,
+                            provenance=GraphProvenance.AGENT_ANCHORED,
+                            review_status=node.review_status,
                         )
                     )
             else:
