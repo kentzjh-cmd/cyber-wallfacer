@@ -473,5 +473,155 @@
       "PR #142 (64d3276): Convert remaining 3 validation raises in graph_tools.py to recoverable ToolInputError.",
       "PR #143 (d1bdc2f): Expose probe_executed flag and escape-hatch note in replay_in_sandbox, update record_gate_verdict hints and Stage 3 system prompt."
     ]
+  },
+  "round13_n6_series": {
+    "date": "2026-12-25",
+    "baseline_commit": "f808115",
+    "target_branch": "fix/round13-live-defects",
+    "runs": [
+      {
+        "label": "round13a-n6-raw-resume",
+        "commit": "f808115",
+        "mode": "--resume-run (PR #145 + PR #146 N6 greedy frontier, pre-fix)",
+        "nodes": 180,
+        "edges": 214,
+        "chains_summary_total": 323,
+        "chains_file_total": 323,
+        "chains_statuses": {
+          "mitigated": 192,
+          "needs_sandbox_check": 131
+        },
+        "chains_verification_levels": {
+          "sandbox_confirmed": 137,
+          "static_analysis": 186
+        },
+        "receipts_count": 140,
+        "stage_elapsed_ms": {
+          "sync": 10273.26,
+          "recon": 1596.42,
+          "audit": 638.97,
+          "deduce": 1654313.78,
+          "verify": 20332.65
+        },
+        "wallbreaker_agent": {
+          "steps_used": 75,
+          "tool_calls_used": 173,
+          "prompt_tokens": 8140924,
+          "completion_tokens": 86433,
+          "total_tokens": 8227357,
+          "elapsed_ms": 1650787.67,
+          "termination_reason": "completed",
+          "n6_tool_calls": {
+            "get_priority_frontier": 4,
+            "sandbox_diff_request": 3,
+            "cancel_chain_probes": 7,
+            "sandbox_http_request": 23,
+            "record_stateful_finding": 6,
+            "anchor_runtime_observation": 1
+          }
+        },
+        "llm_incremental_discovery": {
+          "agent_anchored_nodes_total": 23,
+          "agent_anchored_edges_total": 8,
+          "llm_inferred_edges_total": 121,
+          "stateful_nodes_total": 6,
+          "stateful_nodes_agent_anchored": 4,
+          "cross_layer_findings": [
+            "Confirmed unauthenticated /admin/tools/ui/components/test_buttons.php via 3-profile diff + sibling test_forms.php delta proof",
+            "Confirmed wildcard CORS (ACAO: *) with Authorization/DOLAPIKEY on /api/index.php",
+            "Static cross-layer trace: Caddyfile:14 X-Forwarded-For passthrough -> functions.lib.php:5247 getUserRemoteIP(0) -> IP allowlist & brute-force counter"
+          ],
+          "framework_defects_exposed": [
+            "DEFAULT_SESSION_MAX_STEPS=24 locked out stateful HTTP probing at step 21 (6 errors + 3 futile resets).",
+            "sandbox_diff_request computed length on 4096B truncated body_snippet (false length_spread=0 on >4KB HTML pages).",
+            "probe_profile.py body_regex ignored 'pattern' alias used in dolibarr.probes.json, failing all probes with invalid sink predicate (probe_executed=false).",
+            "RecordGateVerdictTool evidences lacked items schema and raised cryptic KeyError('summary').",
+            "SubmitSandboxProbeTool lacked live-supported stage guidance; PollSandboxProbesTool re-emitted old terminal jobs without job_ids.",
+            "RecordStatefulFindingTool/AnchorRuntimeObservationTool code_quotes description caused 3 malformed JSON escapes despite active read_code_context session.",
+            "derive_frontier_feedback checked stateful_verified/endpoint_node_id while RecordStatefulFindingTool wrote verified_by_stateful_session without persisting endpoint_node_id."
+          ]
+        },
+        "termination_reason": "completed"
+      },
+      {
+        "label": "round13b-n6-post-fix-resume",
+        "mode": "--resume-run (after Round 13 7-defect fix pass)",
+        "nodes": 180,
+        "edges": 212,
+        "chains_summary_total": 323,
+        "chains_file_total": 323,
+        "chains_statuses": {
+          "mitigated": 231,
+          "exploitable": 15,
+          "needs_sandbox_check": 77
+        },
+        "chains_verification_levels": {
+          "sandbox_confirmed": 166,
+          "static_analysis": 157
+        },
+        "receipts_count": 182,
+        "compactions": 1,
+        "compaction_detail": "Step 133: 320,634 -> 159,247 prompt tokens (clean L1-L3 compaction)",
+        "stage_elapsed_ms": {
+          "sync": 8886.03,
+          "recon": 1138.62,
+          "audit": 600.85,
+          "deduce": 1828985.0,
+          "verify": 20134.27
+        },
+        "wallbreaker_agent": {
+          "steps_used": 159,
+          "tool_calls_used": 355,
+          "prompt_tokens": 27845717,
+          "completion_tokens": 138525,
+          "total_tokens": 27984242,
+          "elapsed_ms": 1825010.52,
+          "termination_reason": "completed",
+          "n6_tool_calls": {
+            "get_priority_frontier": 16,
+            "sandbox_diff_request": 5,
+            "cancel_chain_probes": 7,
+            "sandbox_http_request": 48,
+            "submit_sandbox_probe": 65,
+            "poll_sandbox_probes": 30,
+            "record_gate_verdict": 108,
+            "record_stateful_finding": 6
+          },
+          "zero_regression_checks": {
+            "max_steps_lockout_errors": 0,
+            "body_regex_invalid_predicate_errors": 0,
+            "record_gate_verdict_summary_keyerrors": 0,
+            "record_stateful_finding_malformed_json_errors": 0,
+            "submit_sandbox_probe_errors": 0,
+            "sandbox_diff_request_errors": 0
+          }
+        },
+        "llm_incremental_discovery": {
+          "agent_anchored_nodes_total": 22,
+          "agent_anchored_edges_total": 8,
+          "llm_inferred_edges_total": 121,
+          "stateful_nodes_total": 6,
+          "stateful_nodes_agent_anchored": 3,
+          "breakthrough_new_finding": "Unauthenticated live installer bypass at /install/step1.php (escapes install.lock because step1.php:31 defines DONOTLOADCONF -> DOL_DATA_ROOT is null -> inc.php:323-328 checks non-existent relative ../../documents/install.lock -> HTTP 200 installer form while all 6 sibling installer files return 453B lock page; paired with host-posture writable conf.php enables config-rewrite takeover of DB connection)",
+          "differential_matrix_highlights": {
+            "/install/step1.php": "4 roles identical 2549B (length_spread=0, confirms unauth bypass)",
+            "/admin/tools/ui/components/test_buttons.php": "4 roles identical 8739B (length_spread=0, confirms unauth NOLOGIN)",
+            "/commande/card.php": "anonymous=7832B vs admin=24647B vs sales=22907B vs viewer=23964B (length_spread=16815, body_diverged=true)",
+            "/takepos/invoice.php": "anonymous=7834B vs auth=4787B (length_spread=3047, body_diverged=true)"
+          }
+        },
+        "termination_reason": "completed"
+      }
+    ],
+    "backup_model_failover_check": {
+      "primary_provider": "minimax-primary",
+      "backup_provider": "glm-5.3-flash-backup",
+      "backup_direct_tool_call_ok": true,
+      "backup_direct_tool_call_ms": 5259,
+      "hard_429_fail_fast_primary_hits": 1,
+      "hard_429_failover_ms": 2875,
+      "cooldown_sticky_backup_primary_hits": 1,
+      "cooldown_sticky_backup_ms": 1627
+    }
   }
 }

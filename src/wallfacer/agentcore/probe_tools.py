@@ -216,7 +216,13 @@ class SubmitSandboxProbeTool:
             "stage": {
                 "type": "string",
                 "enum": [e.value for e in KillChainStage],
-                "description": "Kill-chain stage (default: waf_bypass)",
+                "description": (
+                    "Kill-chain stage (default: waf_bypass). Live HTTP sandboxes execute "
+                    "'waf_bypass' and 'initial_access' probes (plus 'edr_evasion' when an EDR "
+                    "observer is active); for 'perimeter_exposure' or multi-role HTTP checks, "
+                    "use sandbox_http_request / sandbox_diff_request or target gate-p3-waf with "
+                    "stage='waf_bypass'."
+                ),
             },
             "hypothesis": {
                 "type": "object",
@@ -313,6 +319,13 @@ class PollSandboxProbesTool:
                 "type": "boolean",
                 "description": "Persist completed observations directly to SecurityGraph (default: false)",
             },
+            "include_delivered": {
+                "type": "boolean",
+                "description": (
+                    "When polling without explicit job_ids, include terminal jobs already "
+                    "returned by an earlier poll call (default: false to avoid prompt bloat)."
+                ),
+            },
         },
     }
 
@@ -328,6 +341,7 @@ class PollSandboxProbesTool:
         self._project_id = project_id
         self._dispatcher = dispatcher
         self._verified_sandbox_gates = verified_sandbox_gates
+        self._delivered_terminal_ids: set[str] = set()
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         raw_ids = args.get("job_ids")
@@ -342,6 +356,7 @@ class PollSandboxProbesTool:
             raise ToolInputError("timeout must be a number") from exc
         only_completed = bool(args.get("only_completed", False))
         persist_to_graph = bool(args.get("persist_to_graph", False))
+        include_delivered = bool(args.get("include_delivered", False))
 
         jobs = self._dispatcher.poll(
             job_ids=job_ids,
@@ -349,8 +364,22 @@ class PollSandboxProbesTool:
             timeout=timeout,
             only_completed=only_completed,
         )
+        terminal_statuses = {
+            VerificationTaskStatus.COMPLETED,
+            VerificationTaskStatus.CANCELLED,
+            VerificationTaskStatus.FAILED,
+        }
+        if job_ids is None and not include_delivered:
+            jobs = [
+                job
+                for job in jobs
+                if job.status not in terminal_statuses
+                or job.job_id not in self._delivered_terminal_ids
+            ]
         persisted_chains: list[str] = []
         for job in jobs:
+            if job.status in terminal_statuses:
+                self._delivered_terminal_ids.add(job.job_id)
             if job.status != VerificationTaskStatus.COMPLETED or job.observation is None:
                 continue
             verdict = _observation_to_verdict(job.observation)

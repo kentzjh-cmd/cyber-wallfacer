@@ -163,3 +163,38 @@ PR #127（`205709b`）已合并修复：
 - **PR #141（`f8d71b3`）**：将 `RecordGateVerdictTool` 缺少会话回放证据的拒绝改为可恢复 `ToolInputError`；`AgentHarness` 在 `raise_on_budget=False` 时保留守卫中止遥测；为 `submit_sandbox_probe` 补齐 `KillChainStage` 枚举。
 - **PR #142（`64d3276`）**：将 `graph_tools.py` 中其余 3 处校验异常统一改为可恢复 `ToolInputError`。
 - **PR #143（`d1bdc2f`）**：在 `ReplayInSandboxTool` 输出中暴露 `probe_executed` 与无探针逃生提示，同步更新 `RecordGateVerdictTool` 报错提示与 `_WALLBREAKER_STAGE3_SYSTEM_PROMPT`。
+
+---
+
+## 8. Round 13a–13b N6 最小阻力贪心实弹演练与加固（2026-12-25）
+
+脱敏序列已追加至 [`results/single-agent-20261224.json`](../../examples/dolibarr-benchmark/results/single-agent-20261224.json)（`round13_n6_series`）。
+
+在合入 PR #145（续跑快照隔离、有界 BFS、审查账本）与 PR #146（**N6** 最小阻力贪心前沿 `deduction/frontier.py`、`get_priority_frontier`、`sandbox_diff_request`、`extract_fields`）后，我们复用 Round 12 的 `recon` + `audit` 检查点，针对未修改的 Dolibarr 24.0.4 三节点靶场执行了两轮实弹演练：
+
+| 运行标签 | 代码状态 | 攻击链（`mitigated` / `exploitable` / `check`） | `sandbox_confirmed` 链数 | Stage 3 步数 / 调用 / Tokens | 回执 | 核心结果 |
+| --- | --- | --- | ---: | --- | ---: | --- |
+| `round12e-resume-pr143-completed` | N6 前（`d1bdc2f`） | `325`（`185` / `0` / `140`） | — | `20` / `46` / `760.8K`（`2m01s`） | 133 | 单 Agent 基线收官 |
+| `round13a-n6-raw-resume` | N6 原版（`f808115`） | `323`（`192` / `0` / `131`） | `137` | `75` / `173` / `8.23M`（`27m31s`） | 140 | 实战触发前沿重排（`4`）、差分（`3`）、早停（`7`）；暴露 7 项缺陷 |
+| `round13b-n6-post-fix-resume` | N6 + Round 13 修复 | **`323`（`231` / `15` / `77`）** | **`166`** | **`159` / `355` / `27.98M`（`30m25s`）** | **182** | **自主发现并实弹实证 `/install/step1.php` 绕过 `install.lock`**；第 133 步平滑触发 L1–L3 压缩（`320.6K -> 159.2K`） |
+
+### 8.1 突破性 LLM 增量发现（`round13b`）
+
+- **未授权安装器绕过 `install.lock`（`/install/step1.php`）**——此前 Semgrep、Trivy、静态探针及 Round 1–13a 全部轮次均漏报：
+  - **根因链条**：`htdocs/install/step1.php:31` 定义了 `DONOTLOADCONF`，导致 `htdocs/install/inc.php:204` 跳过加载 `conf.php`、`DOL_DATA_ROOT` 保持为空；随后 `inc.php:323-328` 回退检查相对路径 `'../../documents/install.lock'`（实际锁文件位于 `/var/lib/dolibarr/documents/install.lock`，该相对路径不存在），使 `$islocked` 始终为 `false`。
+  - **实弹证明**：经边缘代理匿名请求 `GET /install/step1.php` 返回 `HTTP 200`（`2,549B`，完整渲染 Dolibarr 安装配置页，`anonymous`/`admin`/`sales`/`viewer` 四角色 `length_spread=0`），而同目录其余 6 个安装器入口（`index.php`、`check.php`、`step2.php`、`repair.php`、`phpinfo.php`、`inc.php`）均返回 `453B` 的 `install.lock` 拦截页。
+  - **跨层皇冠明珠影响**：结合离线主机基线（`htdocs/conf/conf.php` 对 `www-data` 可写），`is_writable($conffile)`（`step1.php:219-223`）条件满足，进而触达 `write_conf_file()`（`step1.php:571,892-949`）实现未授权覆写应用数据库配置。
+- **边界/鉴权确认与多角色差分实证**：
+  - `/admin/tools/ui/components/test_buttons.php`（`AUTH_BYPASS`、`NOLOGIN`）：四角色响应完全一致 `8,739B`（`length_spread=0`），将 `15` 条 `/admin/*` 链翻转确认至 `status=exploitable`（`verification_level=sandbox_confirmed`）。
+  - `/api/index.php`（`CORS_MISCONFIGURATION`）：携带恶意 `Origin` 实证实测返回通配 `ACAO: *` 并放行 `Authorization, DOLAPIKEY`。
+  - 多角色差分矩阵在 HTTP 200 陷阱下精准区分受保护企业 HTML 路由：`/commande/card.php`（`anonymous=7,832B` 对比 `admin=24,647B`，`length_spread=16,815`，`body_diverged=true`）与 `/takepos/invoice.php`（`anonymous=7,834B` 对比已登录 `4,787B`，`length_spread=3,047`）。
+  - 静态跨层风险提示（Round 13a）：`Caddyfile:14` 原样透传客户端 `X-Forwarded-For`，被 `functions.lib.php:5247`（`getUserRemoteIP(0)`）直接信任并用于 IP 白名单与防爆破计数。
+
+### 8.2 Round 13a→13b 修复的实弹缺陷与后续微调
+
+- **有状态 HTTP 会话预算**：将 `sandbox/http_session.py` 中 `DEFAULT_SESSION_MAX_STEPS` 从 `24` 提升至 `200`（消除 6 次预算锁死报错与 3 次无效重置；Round 13b 共执行 48 次 `sandbox_http_request` + 5 次 `sandbox_diff_request`，零预算错误）。
+- **完整响应长度与哈希差分**：在 `SessionStepRecord` 记录完整脱敏后的 `response_length` 与 `body_sha256`，在 `SandboxDiffRequestTool` 输出真实 `length_spread`、`body_diverged`、`first_diff_offset` 与 `diff_excerpts`（消除 >4KB HTML 页面 `4096 == 4096` / `length_spread=0` 的假阴性）。
+- **`body_regex` `"pattern"` 别名兼容**：在 `sandbox/probe_profile.py`（`_validate_sink_spec` 与 `evaluate_sink`）同时支持 `"value"` 与 `"pattern"`，修复 Dolibarr 探针 `invalid sink predicate` 失效，使 `15` 条链首次达到 `sandbox_confirmed` `exploitable`。
+- **工具 Schema 与上下文效率**：为 `RecordGateVerdictTool` 补齐 `evidences.items` Schema（含 `receipt:` 必须携带 `quote="..."` 提示）及摘要字段别名；为 `QueryGraphTool` 增加可选 `provenance` / `node_id_prefix` 过滤；为 `SubmitSandboxProbeTool` 补全实时沙箱支持阶段提示；为 `PollSandboxProbesTool` 增加默认终态去重（`include_delivered=false`）；在 `RecordStatefulFindingTool` / `AnchorRuntimeObservationTool` 明确已读上下文时省略 `code_quotes`（畸形 JSON 报错 `3 -> 0`）。
+- **立足点解锁契约对齐**：在 `session_tools.py` 为锚定有状态节点持久化 `endpoint_node_id`，并在 `deduction/frontier.py` 同时识别 `verified_by_stateful_session` 与入向 `CALLS`/`OBSERVED_AS` 边。
+- **备用模型切换实测**：实测验证 `glm-5.3-flash-backup` 原生工具调用正常（`5.26s`）、主模型硬配额 HTTP 429 零退避快速失败切换（`primary_hits=1`，`2.88s` 切至备模型），以及冷却期内粘性直连备模型（`primary_hits=1`，`1.63s`）。

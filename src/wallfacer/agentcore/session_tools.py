@@ -6,6 +6,7 @@ introduces an eager import dependency on ``wallfacer.sandbox``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import urllib.parse
@@ -323,6 +324,27 @@ def _extract_response_fields(body_text: str, specs: Mapping[str, Any]) -> dict[s
     return extracted
 
 
+def _find_first_diff_offset(excerpts_by_profile: Mapping[str, str]) -> int | None:
+    """Return the earliest character offset where any two profile snippets diverge."""
+    texts = list(excerpts_by_profile.values())
+    if len(texts) < 2:
+        return None
+    baseline = texts[0]
+    earliest: int | None = None
+    for other in texts[1:]:
+        if other == baseline:
+            continue
+        limit = min(len(baseline), len(other))
+        idx = limit
+        for pos in range(limit):
+            if baseline[pos] != other[pos]:
+                idx = pos
+                break
+        if earliest is None or idx < earliest:
+            earliest = idx
+    return earliest
+
+
 class SandboxDiffRequestTool(AgentTool):
     """Execute one HTTP request template across multiple auth_profiles and diff responses."""
 
@@ -399,6 +421,8 @@ class SandboxDiffRequestTool(AgentTool):
         per_profile: dict[str, dict[str, Any]] = {}
         status_codes: dict[str, int | None] = {}
         content_lengths: dict[str, int] = {}
+        body_hashes: dict[str, str] = {}
+        excerpts_by_profile: dict[str, str] = {}
         json_keys: dict[str, set[str]] = {}
 
         for profile in profiles:
@@ -420,14 +444,29 @@ class SandboxDiffRequestTool(AgentTool):
                 raise ToolInputError(f"Profile {profile!r} request failed: {exc}") from exc
             rec_dict = record.to_dict() if hasattr(record, "to_dict") else dict(record)
             excerpt = _extract_body_text(rec_dict)
+            excerpts_by_profile[profile] = excerpt
             status = rec_dict.get("status_code")
             status_codes[profile] = int(status) if isinstance(status, int) else None
-            content_lengths[profile] = len(excerpt)
+            raw_resp_len = rec_dict.get("response_length")
+            true_len = (
+                int(raw_resp_len)
+                if isinstance(raw_resp_len, int) and raw_resp_len > 0
+                else len(excerpt)
+            )
+            content_lengths[profile] = true_len
+            raw_hash = str(rec_dict.get("body_sha256") or "").strip()
+            body_hash = (
+                raw_hash
+                if raw_hash
+                else hashlib.sha256(excerpt.encode("utf-8", errors="replace")).hexdigest()
+            )
+            body_hashes[profile] = body_hash
             per_profile[profile] = {
                 "receipt_id": rec_dict.get("receipt_id"),
                 "raw_ref": rec_dict.get("raw_ref"),
                 "status_code": status_codes[profile],
-                "content_length": content_lengths[profile],
+                "content_length": true_len,
+                "body_sha256": body_hash[:16],
                 "body_snippet": excerpt[:400],
             }
             try:
@@ -438,6 +477,8 @@ class SandboxDiffRequestTool(AgentTool):
                 pass
 
         unique_statuses = {s for s in status_codes.values() if s is not None}
+        unique_hashes = {h for h in body_hashes.values() if h}
+        body_diverged = len(unique_hashes) > 1
         lengths = list(content_lengths.values())
         all_keys = set().union(*json_keys.values()) if json_keys else set()
         json_key_diffs = (
@@ -445,6 +486,17 @@ class SandboxDiffRequestTool(AgentTool):
             if len(json_keys) >= 2
             else {}
         )
+        first_diff_offset: int | None = None
+        diff_excerpts: dict[str, str] = {}
+        diff_beyond_snippet = False
+        if body_diverged:
+            first_diff_offset = _find_first_diff_offset(excerpts_by_profile)
+            if first_diff_offset is not None:
+                start = max(0, first_diff_offset - 40)
+                end = start + 280
+                diff_excerpts = {p: text[start:end] for p, text in excerpts_by_profile.items()}
+            else:
+                diff_beyond_snippet = True
         return {
             "method": str(args.get("method") or "GET").upper(),
             "path": path,
@@ -452,7 +504,11 @@ class SandboxDiffRequestTool(AgentTool):
             "status_codes": status_codes,
             "content_lengths": content_lengths,
             "status_diverged": len(unique_statuses) > 1,
+            "body_diverged": body_diverged,
             "length_spread": (max(lengths) - min(lengths)) if lengths else 0,
+            "first_diff_offset": first_diff_offset,
+            "diff_beyond_snippet": diff_beyond_snippet,
+            "diff_excerpts": diff_excerpts,
             "json_missing_keys_by_profile": json_key_diffs,
             "per_profile": per_profile,
             "steps_used": self._session.steps_used,
@@ -542,7 +598,11 @@ class RecordStatefulFindingTool(AgentTool):
             "code_quotes": {
                 "type": "object",
                 "additionalProperties": {"type": "string"},
-                "description": "Required with evidence_refs when no code-read session is active (MCP): ref -> verbatim code snippet",
+                "description": (
+                    "Optional verbatim code snippet per evidence_ref. OMIT when you have already "
+                    "read those exact lines via read_code_context in this session (required only "
+                    "when no code-read session is active, e.g. stateless MCP)."
+                ),
             },
             "remediation_title": {"type": "string", "description": "Optional code-grounded fix title"},
             "remediation_patch_preview": {
@@ -703,6 +763,15 @@ class RecordStatefulFindingTool(AgentTool):
                 attrs["remediation_title"] = rem_title
             if rem_patch:
                 attrs["remediation_patch_preview"] = rem_patch
+            if is_anchored:
+                matched_endpoint = _match_endpoint_for_observation(
+                    self._store,
+                    self._project_id,
+                    str(getattr(last_rcpt, "method", "") or ""),
+                    entry_point,
+                )
+                if matched_endpoint is not None:
+                    attrs["endpoint_node_id"] = matched_endpoint
             node = SecurityNode(
                 node_id=node_id,
                 node_type=node_type,
@@ -715,24 +784,17 @@ class RecordStatefulFindingTool(AgentTool):
                 review_status=ReviewStatus.CONFIRMED,
             )
             self._store.upsert_node(node)
-            if is_anchored and hasattr(self._store, "upsert_edge"):
-                matched_endpoint = _match_endpoint_for_observation(
-                    self._store,
-                    self._project_id,
-                    str(getattr(last_rcpt, "method", "") or ""),
-                    entry_point,
-                )
-                if matched_endpoint is not None:
-                    self._store.upsert_edge(
-                        SecurityEdge(
-                            source_id=matched_endpoint,
-                            target_id=node_id,
-                            relation=RelationType.CALLS,
-                            confidence=0.9,
-                            evidence=code_evidences,
-                            project_id=self._project_id,
-                        )
+            if is_anchored and matched_endpoint is not None and hasattr(self._store, "upsert_edge"):
+                self._store.upsert_edge(
+                    SecurityEdge(
+                        source_id=matched_endpoint,
+                        target_id=node_id,
+                        relation=RelationType.CALLS,
+                        confidence=0.9,
+                        evidence=code_evidences,
+                        project_id=self._project_id,
                     )
+                )
 
         out: dict[str, Any] = {
             "recorded": True,
@@ -780,7 +842,11 @@ class AnchorRuntimeObservationTool(AgentTool):
             "code_quotes": {
                 "type": "object",
                 "additionalProperties": {"type": "string"},
-                "description": "Verbatim code snippet per evidence_ref (required when no code-read session is active)",
+                "description": (
+                    "Optional verbatim code snippet per evidence_ref. OMIT when you have already "
+                    "read those exact lines via read_code_context in this session (required only "
+                    "when no code-read session is active, e.g. stateless MCP)."
+                ),
             },
             "rationale": {
                 "type": "string",
@@ -886,6 +952,8 @@ class AnchorRuntimeObservationTool(AgentTool):
         sink_attrs["line"] = primary_start
         sink_attrs["end_line"] = primary_end
         sink_attrs["observation_id"] = obs_id
+        if matched_endpoint is not None:
+            sink_attrs["endpoint_node_id"] = matched_endpoint
         if rationale:
             sink_attrs["anchor_rationale"] = rationale
         if rem_title:
