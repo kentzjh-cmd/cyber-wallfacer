@@ -346,6 +346,44 @@ class SharedWorkLedgerAndWorkspaceMapTests(unittest.TestCase):
             self.assertTrue(cf2.get("peer_duplicate"))
             self.assertEqual(cf2.get("recorded_by"), "audit-1")
 
+            # review_ast_finding must also deduplicate across sibling workers via work_ledger.
+            sink_id = cf1["sink_id"]
+            rv1 = ctools1["review_ast_finding"].execute(
+                {
+                    "sink_id": sink_id,
+                    "verdict": "confirmed",
+                    "file_path": "app.php",
+                    "start_line": 2,
+                    "reason": "verified unsanitized input",
+                    "evidence_refs": ["app.php:2-3"],
+                }
+            )
+            self.assertNotIn("peer_duplicate", rv1)
+            rv1_again = ctools1["review_ast_finding"].execute(
+                {
+                    "sink_id": sink_id,
+                    "verdict": "confirmed",
+                    "file_path": "app.php",
+                    "start_line": 2,
+                    "reason": "refined confirmation",
+                    "evidence_refs": ["app.php:2-3"],
+                }
+            )
+            self.assertNotIn("peer_duplicate", rv1_again)
+            rv2 = ctools2["review_ast_finding"].execute(
+                {
+                    "sink_id": sink_id,
+                    "verdict": "confirmed",
+                    "file_path": "app.php",
+                    "start_line": 2,
+                    "reason": "duplicate review",
+                    "evidence_refs": ["app.php:2-3"],
+                }
+            )
+            self.assertTrue(rv2.get("peer_duplicate"))
+            self.assertEqual(rv2.get("recorded_by"), "audit-1")
+            self.assertIn("audit-1", str(rv2.get("coordination_hint")))
+
     def test_workspace_map_skips_secrets_and_skip_dirs(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

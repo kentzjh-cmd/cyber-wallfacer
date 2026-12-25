@@ -621,7 +621,7 @@ class ReviewAstFindingTool:
                 )
             )
 
-        return {
+        result: dict[str, Any] = {
             "sink_id": sink_id,
             "verdict": verdict,
             "false_positive": verdict == "false_positive",
@@ -636,6 +636,15 @@ class ReviewAstFindingTool:
                 for item in (ev, *ref_evidences)
             ],
         }
+        if self._work_ledger is not None:
+            peer = self._work_ledger.claim("ast_review", sink_id, self._worker_id)
+            if peer is not None:
+                result["peer_duplicate"] = True
+                result["recorded_by"] = peer
+                result["coordination_hint"] = (
+                    f"Already reviewed by peer worker {peer}; move on to your remaining owned targets."
+                )
+        return result
 
 
 __all__ = [

@@ -295,6 +295,8 @@ class Neo4jGraphStoreTests(unittest.TestCase):
             self.assertIn("EXISTS {", backward_query)
             self.assertIn("NOT prev IN nodes(p)", backward_query)
             self.assertIn("nodes(p)[i + 1..]", backward_query)
+            self.assertIn("coalesce(rel.review_status, '') <> 'refuted'", backward_query)
+            self.assertIn("coalesce(inRel.review_status, '') <> 'refuted'", backward_query)
             self.assertEqual(backward_params["max_depth"], 8)
 
             driver.canned_blast_nodes = [

@@ -229,6 +229,8 @@ def build_code_audit_tools(
             allowed_roots=allowed_roots,
             session=active_session,
             max_file_bytes=max_file_bytes,
+            work_ledger=work_ledger,
+            worker_id=worker_id,
         ),
     ]
     if exploration is not None:
