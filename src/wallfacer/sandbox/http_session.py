@@ -15,6 +15,7 @@ Deterministic guardrails stay strictly enforced at the physics boundary:
 
 from __future__ import annotations
 
+import hashlib
 import http.cookies
 import json
 import threading
@@ -43,7 +44,7 @@ from wallfacer.sandbox.receipt import (
 if TYPE_CHECKING:
     from wallfacer.sandbox.auth_session import AuthSessionProvider
 
-DEFAULT_SESSION_MAX_STEPS = 24
+DEFAULT_SESSION_MAX_STEPS = 200
 DEFAULT_BODY_SNIPPET_LIMIT = 4096
 _ALLOWED_SESSION_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH"})
 _ANONYMOUS_PROFILES = frozenset({"anonymous", "none", "unauthenticated"})
@@ -87,6 +88,8 @@ class SessionStepRecord:
     raw_ref: str
     cookie_names: tuple[str, ...] = ()
     error: str = ""
+    response_length: int = 0
+    body_sha256: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize step record to a JSON-compatible dictionary."""
@@ -101,6 +104,8 @@ class SessionStepRecord:
             "status_code": self.status_code,
             "response_headers": {k: v for k, v in self.response_headers},
             "body_snippet": self.body_snippet,
+            "response_length": self.response_length,
+            "body_sha256": self.body_sha256,
             "receipt_id": self.receipt_id,
             "raw_ref": self.raw_ref,
             "cookie_names": list(self.cookie_names),
@@ -550,7 +555,12 @@ class SandboxHttpSession:
         self._receipt_store.save(receipt)
 
         safe_url = _redact_url(response.url or f"{base_url.rstrip('/')}{path}", self._redactor)
-        safe_body = self._redactor.redact_text(response.body)[: self._body_snippet_limit]
+        redacted_full_body = self._redactor.redact_text(response.body)
+        response_length = len(redacted_full_body)
+        body_sha256 = hashlib.sha256(
+            redacted_full_body.encode("utf-8", errors="replace")
+        ).hexdigest()
+        safe_body = redacted_full_body[: self._body_snippet_limit]
         safe_error = self._redactor.redact_text(response.error) if response.error else ""
 
         with self._lock:
@@ -585,6 +595,8 @@ class SandboxHttpSession:
                 raw_ref=receipt.raw_ref,
                 cookie_names=cookie_names,
                 error=safe_error,
+                response_length=response_length,
+                body_sha256=body_sha256,
             )
             self._steps.append(step_record)
             self._specs_by_receipt[receipt.receipt_id] = _RecordedRequestSpec(

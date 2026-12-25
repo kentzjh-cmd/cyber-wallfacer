@@ -770,7 +770,7 @@ def _validate_sink_spec(spec: Any) -> str | None:
             return "status_in value must be an int or list of ints"
         return None
     if kind == "body_regex":
-        pattern = spec.get("value")
+        pattern = spec.get("value") if spec.get("value") is not None else spec.get("pattern")
         if not isinstance(pattern, str) or not pattern:
             return "body_regex value must be a non-empty string"
         try:
@@ -855,7 +855,8 @@ def evaluate_sink(spec: dict[str, Any], response: ProbeResponse) -> tuple[bool, 
             matched = response.status in codes
             return matched, f"status={response.status} expected_one_of={codes}"
         if kind == "body_regex":
-            pattern = str(spec.get("value") or "")
+            raw_pattern = spec.get("value") if spec.get("value") is not None else spec.get("pattern")
+            pattern = str(raw_pattern or "")
             if not pattern:
                 return False, "invalid sink predicate: empty body_regex"
             matched = bool(re.search(pattern, response.body, re.DOTALL))

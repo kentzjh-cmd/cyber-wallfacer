@@ -163,3 +163,38 @@ Against the unmodified Dolibarr 24.0.4 3-node baseline (`127` nodes, `69` edges,
 - **PR #141 (`f8d71b3`)**: Converted gate-proof rejections in `RecordGateVerdictTool` to recoverable `ToolInputError`, preserved `AgentHarness` telemetry on guardrail errors (`raise_on_budget=False`), and added `KillChainStage` enum to `submit_sandbox_probe`.
 - **PR #142 (`64d3276`)**: Converted the remaining 3 validation raises in `graph_tools.py` to recoverable `ToolInputError`.
 - **PR #143 (`d1bdc2f`)**: Exposed `probe_executed` + escape-hatch note in `ReplayInSandboxTool`, updated `RecordGateVerdictTool` hints, and added the rule to `_WALLBREAKER_STAGE3_SYSTEM_PROMPT`.
+
+---
+
+## 8. Round 13a–13b N6 Least-Resistance Greedy Exercise & Hardening (2026-12-25)
+
+Sanitized series appended to [`results/single-agent-20261224.json`](../examples/dolibarr-benchmark/results/single-agent-20261224.json) (`round13_n6_series`).
+
+After landing PR #145 (resume snapshot isolation, bounded BFS, review ledger) and PR #146 (**N6** least-resistance greedy frontier `deduction/frontier.py`, `get_priority_frontier`, `sandbox_diff_request`, `extract_fields`), we ran two live-fire drills against the unmodified Dolibarr 24.0.4 3-node range resuming from the Round 12 `recon` + `audit` checkpoints:
+
+| Run Label | Code State | Chains (`mitigated` / `exploitable` / `check`) | `sandbox_confirmed` Chains | Stage 3 Steps / Calls / Tokens | Receipts | Key Outcome |
+| --- | --- | --- | ---: | --- | ---: | --- |
+| `round12e-resume-pr143-completed` | Pre-N6 (`d1bdc2f`) | `325` (`185` / `0` / `140`) | — | `20` / `46` / `760.8K` (`2m01s`) | 133 | Baseline single-agent completion |
+| `round13a-n6-raw-resume` | N6 raw (`f808115`) | `323` (`192` / `0` / `131`) | `137` | `75` / `173` / `8.23M` (`27m31s`) | 140 | Exercised N6 frontier (`4`), diff (`3`), cancel (`7`); exposed 7 live defects |
+| `round13b-n6-post-fix-resume` | N6 + Round 13 fixes | **`323` (`231` / `15` / `77`)** | **`166`** | **`159` / `355` / `27.98M` (`30m25s`)** | **182** | **Discovered & live-proved `/install/step1.php` `install.lock` bypass**; clean L1–L3 compaction at Step 133 (`320.6K -> 159.2K`) |
+
+### 8.1 Breakthrough LLM Incremental Discovery (`round13b`)
+
+- **Unauthenticated live installer bypass escaping `install.lock` (`/install/step1.php`)** — missed by Semgrep, Trivy, static probes, and all prior benchmark rounds (Rounds 1–13a):
+  - **Root cause chain**: `htdocs/install/step1.php:31` defines `DONOTLOADCONF`, so `htdocs/install/inc.php:204` skips loading `conf.php`, leaving `DOL_DATA_ROOT` null; `inc.php:323-328` then falls back to the relative path `'../../documents/install.lock'` (which does not exist because the actual lock resides at `/var/lib/dolibarr/documents/install.lock`), keeping `$islocked = false`.
+  - **Live proof**: Anonymous `GET /install/step1.php` via the edge proxy returns `HTTP 200` (`2,549B`, rendering the live Dolibarr installer configuration page, `length_spread=0` across `anonymous`/`admin`/`sales`/`viewer`), while all 6 sibling installer endpoints (`index.php`, `check.php`, `step2.php`, `repair.php`, `phpinfo.php`, `inc.php`) return the 453-byte `install.lock` guard.
+  - **Cross-layer crown-jewel impact**: Fused with offline host posture (`htdocs/conf/conf.php` writable by `www-data`), `is_writable($conffile)` (`step1.php:219-223`) passes, unlocking `write_conf_file()` (`step1.php:571,892-949`) for unauthenticated configuration overwrite.
+- **Confirmed perimeter/auth findings & differential proofs**:
+  - `/admin/tools/ui/components/test_buttons.php` (`AUTH_BYPASS`, `NOLOGIN`): all 4 roles identical `8,739B` (`length_spread=0`), flipping `15` `/admin/*` chains to `status=exploitable` (`verification_level=sandbox_confirmed`).
+  - `/api/index.php` (`CORS_MISCONFIGURATION`): wildcard `ACAO: *` + `Authorization, DOLAPIKEY` verified with hostile `Origin`.
+  - Multi-role differential matrix accurately separated protected enterprise HTML routes despite HTTP 200 status codes: `/commande/card.php` (`anonymous=7,832B` vs `admin=24,647B`, `length_spread=16,815`, `body_diverged=true`) and `/takepos/invoice.php` (`anonymous=7,834B` vs auth `4,787B`, `length_spread=3,047`).
+  - Static cross-layer note (Round 13a): `Caddyfile:14` forwards raw client `X-Forwarded-For`, trusted by `functions.lib.php:5247` (`getUserRemoteIP(0)`) for IP allowlists and brute-force counters.
+
+### 8.2 Live Defects Fixed Between Round 13a and Round 13b (Plus Post-13b Polish)
+
+- **HTTP session budget**: Raised `DEFAULT_SESSION_MAX_STEPS` in `sandbox/http_session.py` from `24` to `200` (eliminating 6 lockout errors + 3 futile resets; Round 13b executed 48 `sandbox_http_request` + 5 `sandbox_diff_request` calls with 0 budget errors).
+- **True response length & body-hash differential**: Recorded full redacted `response_length` and `body_sha256` on `SessionStepRecord` and surfaced true `length_spread`, `body_diverged`, `first_diff_offset`, and `diff_excerpts` in `SandboxDiffRequestTool` (resolving false `4096 == 4096` / `length_spread=0` on >4KB HTML responses).
+- **`body_regex` `"pattern"` alias**: Accepted `"pattern"` alongside canonical `"value"` in `sandbox/probe_profile.py` (`_validate_sink_spec` and `evaluate_sink`), resolving the `invalid sink predicate` failure on Dolibarr probes and enabling `15` `sandbox_confirmed` `exploitable` chains.
+- **Tool schema & prompt efficiency**: Added explicit `evidences.items` schema (including `receipt:` verbatim `quote="..."` guidance) + summary aliases in `RecordGateVerdictTool`, optional `provenance` / `node_id_prefix` filters in `QueryGraphTool`, live-stage hints in `SubmitSandboxProbeTool`, terminal-job delivery deduplication (`include_delivered=false`) in `PollSandboxProbesTool`, and `code_quotes` omission guidance when `read_code_context` is active in `RecordStatefulFindingTool` / `AnchorRuntimeObservationTool` (malformed JSON errors `3 -> 0`).
+- **Foothold-unlock contract alignment**: Persisted `endpoint_node_id` on anchored stateful nodes in `session_tools.py` and checked both `verified_by_stateful_session` and incoming `CALLS`/`OBSERVED_AS` edges in `deduction/frontier.py`.
+- **Live backup-model failover verification**: Verified live `glm-5.3-flash-backup` native OpenAI tool calling (`5.26s`), hard-quota HTTP 429 fail-fast (`primary_hits=1`, zero retry backoff, failover in `2.88s`), and cooldown sticky routing (`primary_hits=1`, `1.63s`).

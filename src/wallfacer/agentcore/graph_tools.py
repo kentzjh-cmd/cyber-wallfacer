@@ -92,9 +92,17 @@ def _parse_evidence_items(
             or item.get("detail")
             or item.get("description")
             or item.get("quote")
+            or item.get("text")
+            or item.get("message")
+            or item.get("rationale")
+            or item.get("evidence")
+            or item.get("note")
         )
         if summary_val is None or not str(summary_val).strip():
-            raise KeyError("summary")
+            raise ValueError(
+                "each evidence object must include a non-empty 'summary' string "
+                "(e.g. {'source': '...', 'location': '...', 'summary': '...', 'raw_ref': '...'})"
+            )
         raw_ref = item.get("raw_ref")
         evidences.append(
             Evidence(
@@ -173,6 +181,14 @@ class QueryGraphTool:
             "node_type": {"type": "string"},
             "layer": {"type": "string"},
             "service": {"type": "string"},
+            "provenance": {
+                "type": "string",
+                "description": "Optional provenance filter (e.g. 'agent_anchored' or 'collector').",
+            },
+            "node_id_prefix": {
+                "type": "string",
+                "description": "Optional node_id prefix filter (e.g. 'sink:stateful:' or 'obs:stateful:').",
+            },
             "limit": {"type": "integer"},
         },
     }
@@ -186,6 +202,8 @@ class QueryGraphTool:
         node_type = args.get("node_type")
         layer = args.get("layer")
         service = args.get("service")
+        provenance = str(args.get("provenance") or "").strip().lower()
+        node_id_prefix = str(args.get("node_id_prefix") or "").strip()
         raw_limit = args.get("limit", 50)
         try:
             limit = max(1, min(100, int(raw_limit)))
@@ -200,6 +218,10 @@ class QueryGraphTool:
                 continue
             if service and str(node.attributes.get("service", "")) != service:
                 continue
+            if provenance and node.provenance.value.lower() != provenance:
+                continue
+            if node_id_prefix and not node.node_id.startswith(node_id_prefix):
+                continue
             total_count += 1
             if len(matched) < limit:
                 redacted_attrs = self._redactor.redact_mapping(node.attributes)
@@ -208,6 +230,7 @@ class QueryGraphTool:
                         "node_id": node.node_id,
                         "node_type": node.node_type.value,
                         "layer": node.layer.value,
+                        "provenance": node.provenance.value,
                         "name": node.name,
                         "attributes": _compact_attributes(redacted_attrs),
                     }
@@ -444,7 +467,20 @@ class RecordGateVerdictTool:
                 "enum": [e.value for e in VerificationLevel],
             },
             "description": {"type": "string"},
-            "evidences": {"type": "array"},
+            "evidences": {
+                "type": "array",
+                "description": "List of verifiable evidence objects (or concise summary strings).",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "source": {"type": "string", "description": "Evidence source (e.g. 'live-target-probe', 'code-audit', 'sandbox:stateful-session')"},
+                        "location": {"type": "string", "description": "File:line, URL, or gate/node ID"},
+                        "summary": {"type": "string", "description": "Required concise factual summary of observed evidence. When raw_ref starts with 'receipt:', you MUST include verbatim quote=\"<exact substring from that receipt>\" inside summary."},
+                        "raw_ref": {"type": "string", "description": "Optional verifiable raw_ref such as 'receipt:rcpt-...'. If set to a 'receipt:...' ref, summary MUST include quote=\"<exact substring>\" present in that receipt."},
+                    },
+                    "required": ["summary"],
+                },
+            },
         },
         "required": ["chain_id", "gate_id", "layer", "stage", "verdict", "description", "evidences"],
     }

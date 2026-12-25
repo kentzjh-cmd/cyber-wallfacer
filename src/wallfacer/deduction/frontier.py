@@ -23,6 +23,7 @@ from wallfacer.models import (
     GateVerdict,
     GraphProvenance,
     NodeType,
+    RelationType,
     VerificationLevel,
 )
 
@@ -164,11 +165,16 @@ def derive_frontier_feedback(
         if node.provenance == GraphProvenance.AGENT_ANCHORED and (
             node.node_id.startswith(("obs:stateful:", "sink:stateful:"))
             or node.attributes.get("stateful_verified") is True
+            or node.attributes.get("verified_by_stateful_session") is True
         ):
             unlocked_nodes.add(node.node_id)
             linked_ep = str(node.attributes.get("endpoint_node_id") or "").strip()
             if linked_ep:
                 unlocked_nodes.add(linked_ep)
+            for edge in store.incoming(node.node_id, project_id=project_id):
+                rel = edge.relation.value if isinstance(edge.relation, RelationType) else str(edge.relation)
+                if rel in (RelationType.CALLS.value, RelationType.OBSERVED_AS.value):
+                    unlocked_nodes.add(edge.source_id)
             profile = str(node.attributes.get("auth_profile") or "").strip().lower()
             if profile:
                 unlocked_profiles.add(profile)
