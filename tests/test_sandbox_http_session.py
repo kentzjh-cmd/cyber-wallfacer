@@ -319,8 +319,9 @@ class SandboxHttpSessionTests(unittest.TestCase):
         )
         tool_names = {t.name for t in tools}
         self.assertIn("sandbox_http_request", tool_names)
+        self.assertIn("sandbox_diff_request", tool_names)
         self.assertIn("sandbox_session_reset", tool_names)
-        self.assertEqual(len(build_session_tools(session)), 6)
+        self.assertEqual(len(build_session_tools(session)), 7)
 
     def test_mcp_sandbox_request_and_reset_without_probes_json(self) -> None:
         app = _StatefulOrderApp()
