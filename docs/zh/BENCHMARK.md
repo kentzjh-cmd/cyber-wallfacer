@@ -361,3 +361,18 @@ PYTHONPATH=src python3 scripts/run_per_layer_metrics.py \
 2. **深度优先预算纪律**：不得对内部发现 Agent（`ConfigReconAgent`、`CodeAuditAgent`、`WallbreakerAgentEngine`）施加过小预算导致其在 `record_*` 写回前被截断；每轮同时追踪探索广度与最终落盘的 `AGENT_ANCHORED` / 有状态实证发现数。
 3. **严格脱敏**：提交任何实弹基线产物前，必须剥离所有主机名、非回环 IP、本地文件路径、凭据、Cookie、用户名及 LLM API 端点。
 
+## D4. Phase 4 双栈回归汇总（排除模型变量的受控评估，`main@2ce8b94`）
+
+在 Phase 4（`P4-A`..`P4-D`，PR #150）与评审加固（PR #151）合并后，我们对 **PHP（Dolibarr 24.0.4）** 与 **Java（RuoYi-Vue v3.9.3）** 执行了并行实弹回归，并严格剥离模型风格差异（`MiniMax-M3.1-Flash` 深度展开 vs `glm-5.3-flash` 快速收敛），按同模型对照给出真实框架收益：
+
+| 靶场与对照组 | 基线（P4 前 / N6 前） | P4 后（`main@2ce8b94`） | 排除模型变量后的框架结论 |
+| --- | --- | --- | --- |
+| **Dolibarr 24.0.4 · 同模型 GLM 对照**（`20261224T171709Z-80c0df` vs `20261225T053625Z-daf8e4`） | `20` 步 / `760,799` tok；`138` 条含 `sandbox_confirmed` 门禁；`0` 条 `sandbox_confirmed exploitable`；`6` 个有状态节点 | `28` 步 / `1,398,456` tok（`3m40s`）；**`171` 条含 `sandbox_confirmed` 门禁（`+24%`）**；**`3` 条 `sandbox_confirmed exploitable`**（命中全部 3 类核心目标）；**`8` 个有状态节点**（新增 `/public/recruitment/view.php`、`/viewimage.php`） | 在同一快收敛模型下，N6+P4 实质抬高了真实沙箱可利用转化率；`P4-C` 传播 `+1` 条兄弟链，PR #151 WAF 护栏实弹拦截 `2` 次跨路由非同源传播 |
+| **Dolibarr 24.0.4 · 确定性 P4-A 咽喉点**（323 链图谱，模型无关） | #1 `proxy:43-backend:nginx`、#2 `authm:dolibarr:api_key`、#3 `proxy:caddy:/admin` | **#1 `/install/inc.php`**（`frontier_risk_reduction=1009.7–1039.5`，`top_cut=36`）、#2 `proxy:43-backend:nginx`（`647.9–659.5`，`top_cut=34–35`）、**#3 `/admin/tools/ui/components/test_buttons.php`**（`132.0`，`top_cut=3`） | 在 MiniMax（`20261225T051612Z-395406`，第 52 步因配额中断）与 GLM 完整轮次中完全一致复现 |
+| **RuoYi-Vue v3.9.3 · Stage 3 同模型 GLM 对照**（`20261225T040441Z-601e1f` vs `20261225T052857Z-3a69a7`） | `138` 条链；`12` 次 `record_gate_verdict` -> `12` 条链（`1.00` 条/次）；`75` 条 `mitigated` | **`230` 条链（`+67%`）**；**`9` 次 `record_gate_verdict` -> `22` 条链**（`+13` 条兄弟链传播；**`2.44` 条/次**，单链调用降 `59%`）；`155` 条 `mitigated`；`7` 个有状态节点 | 验证了 `P4-C` 在不放松 `enforce_verdict_evidence` 下的真实降本提效；详见 [`docs/zh/JAVA_LAB_REPORT.md`](JAVA_LAB_REPORT.md) 第 11 节 |
+
+**诚实记录的待跟进项**：
+1. Dolibarr 上 **MiniMax 对 MiniMax 满跑**的 `P4-C` 整轮 Token 降幅仍有待补测（本轮 MiniMax 在第 52 步触发配额 HTTP 429 前，7 次有效 `record_gate_verdict` 已额外传播 `+6` 条同源链，达 `1.86` 条/次；PR #151 收紧 `ControlLayer.WAF` 同源范围以零跨路由误传播为优先）。
+2. 当主模型长程上下文积累到 `~191K` tokens 后切换至中小窗口备模型代理时，需配置 `context_window` 或 `WALLFACER_LLM_CONTEXT_WINDOW`（显式设置为 `128000` 后，Dolibarr GLM 完整轮次在 `3m40s` 内零异常完赛）。
+
+

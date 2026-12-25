@@ -363,3 +363,18 @@ Every live-range verification round recorded in the repository MUST separate:
 2. **Depth-first budget discipline**: Do not cap inner discovery Agents (`ConfigReconAgent`, `CodeAuditAgent`, `WallbreakerAgentEngine`) with micro-budgets that terminate exploration before `record_*` write-back steps; track both exploration breadth and persisted `AGENT_ANCHORED` / stateful findings across every round.
 3. **Strict sanitization**: Strip all hostnames, non-loopback IPs, local filesystem paths, credentials, cookies, usernames, and LLM API endpoints before committing any live baseline artifact.
 
+## D4. Phase 4 Dual-Stack Regression Summary (Model-Controlled Assessment, `main@2ce8b94`)
+
+Following the merge of Phase 4 (`P4-A`..`P4-D`, PR #150) and review hardening (PR #151), we executed parallel live-range regressions on both **PHP (Dolibarr 24.0.4)** and **Java (RuoYi-Vue v3.9.3)** and separated model-style variance (`MiniMax-M3.1-Flash` deep exploration vs. `glm-5.3-flash` fast convergence) from model-controlled framework gains:
+
+| Target & Control Pair | Baseline (Pre-P4 / Pre-N6) | Post-P4 (`main@2ce8b94`) | Model-Controlled Framework Finding |
+| --- | --- | --- | --- |
+| **Dolibarr 24.0.4 · Same-Model GLM** (`20261224T171709Z-80c0df` vs. `20261225T053625Z-daf8e4`) | `20` steps / `760,799` tok; `138` `sandbox_confirmed` gates; `0` `sandbox_confirmed exploitable`; `6` stateful nodes | `28` steps / `1,398,456` tok (`3m40s`); **`171` `sandbox_confirmed` gates (`+24%`)**; **`3` `sandbox_confirmed exploitable`** (all 3 core targets); **`8` stateful nodes** (+`/public/recruitment/view.php`, `/viewimage.php`) | N6+P4 substantially raised live exploit confirmation under the same fast-converging model; `P4-C` propagated `+1` sibling while PR #151 WAF guardrail blocked `2` non-sibling cross-route attempts |
+| **Dolibarr 24.0.4 · Deterministic P4-A Choke Points** (model-independent on 323-chain graph) | #1 `proxy:43-backend:nginx`, #2 `authm:dolibarr:api_key`, #3 `proxy:caddy:/admin` | **#1 `/install/inc.php`** (`frontier_risk_reduction=1009.7–1039.5`, `top_cut=36`), #2 `proxy:43-backend:nginx` (`647.9–659.5`, `top_cut=34–35`), **#3 `/admin/tools/ui/components/test_buttons.php`** (`132.0`, `top_cut=3`) | Reproduced identically across both MiniMax (`20261225T051612Z-395406`, interrupted at step 52 on quota exhaustion) and GLM full runs |
+| **RuoYi-Vue v3.9.3 · Same-Model Stage 3 GLM** (`20261225T040441Z-601e1f` vs. `20261225T052857Z-3a69a7`) | `138` chains; `12` `record_gate_verdict` calls -> `12` chains (`1.00` chains/call); `75` `mitigated` | **`230` chains (`+67%`)**; **`9` `record_gate_verdict` calls -> `22` chains** (`+13` sibling propagated; **`2.44` chains/call**, `-59%` calls/verdict); `155` `mitigated`; `7` stateful nodes | Confirmed `P4-C` sibling propagation efficiency without relaxing `enforce_verdict_evidence`; see [`docs/JAVA_LAB_REPORT.md`](JAVA_LAB_REPORT.md) §11 |
+
+**Open empirical items tracked honestly**:
+1. Full-run **MiniMax-to-MiniMax** Dolibarr token reduction for `P4-C` remains pending (the MiniMax run reached step 52 with `7` valid `record_gate_verdict` calls propagating `+6` siblings — `1.86` chains/call — before hitting provider quota HTTP 429; tightening `ControlLayer.WAF` propagation in PR #151 trades raw broadcast volume for zero cross-route false verdicts).
+2. Cross-provider failover from a large-context primary (`~191K` tokens) to a smaller-window relay requires configuring `context_window` or `WALLFACER_LLM_CONTEXT_WINDOW` (setting `128000` let the full GLM Dolibarr run complete cleanly in `3m40s`).
+
+
