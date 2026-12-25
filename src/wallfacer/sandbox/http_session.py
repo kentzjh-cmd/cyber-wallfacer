@@ -308,6 +308,14 @@ class SandboxHttpSession:
         )
 
     @property
+    def direct_base_url(self) -> str:
+        return self._direct_base_url
+
+    @property
+    def waf_base_url(self) -> str:
+        return self._waf_base_url
+
+    @property
     def max_steps(self) -> int:
         return self._max_steps
 

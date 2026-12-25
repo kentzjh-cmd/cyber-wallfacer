@@ -195,6 +195,7 @@ def _build_wallbreaker_stateful_context(
                     v_opts,
                     candidate_paths,
                     secrets,
+                    base_url=http_session.direct_base_url or http_session.waf_base_url or None,
                     timeout=10.0,
                 )
             except Exception as exc:  # noqa: BLE001

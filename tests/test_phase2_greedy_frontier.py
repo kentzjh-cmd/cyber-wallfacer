@@ -17,6 +17,10 @@ from wallfacer.agentcore.session_tools import (
 from wallfacer.agentcore.tools import build_wallbreaker_tools
 from wallfacer.deduction.agent_engine import WallbreakerAgentEngine
 from wallfacer.deduction.code_audit import _resource_group_key
+from wallfacer.deduction.context_brief import (
+    build_cross_layer_brief,
+    classify_auth_profile_tier,
+)
 from wallfacer.deduction.frontier import (
     derive_frontier_feedback,
     rank_frontier_chains,
@@ -376,6 +380,107 @@ class TestPhase2ToolsAndWiring(unittest.TestCase):
             _resource_group_key({"path": "/api/v1/orders/{id}"}),
             "resource:orders",
         )
+
+
+    def test_role_tier_classification_and_frontier_ordering(self) -> None:
+        self.assertEqual(classify_auth_profile_tier("anonymous"), ("anonymous", False))
+        self.assertEqual(classify_auth_profile_tier("sales"), ("low_priv", False))
+        self.assertEqual(classify_auth_profile_tier("admin"), ("privileged", True))
+        self.assertEqual(
+            classify_auth_profile_tier("custom_op", {"tier": "low_priv", "is_baseline_oracle": False}),
+            ("low_priv", False),
+        )
+
+        store = SecurityGraph()
+        project_id = "proj-tiers"
+        store.upsert_node(
+            SecurityNode(
+                node_id="ep:open",
+                node_type=NodeType.CODE_ENDPOINT,
+                layer=ControlLayer.CODE,
+                name="/public",
+                project_id=project_id,
+                attributes={"auth_required": False},
+            )
+        )
+        store.upsert_node(
+            SecurityNode(
+                node_id="ep:user",
+                node_type=NodeType.CODE_ENDPOINT,
+                layer=ControlLayer.CODE,
+                name="/member/item",
+                project_id=project_id,
+                attributes={"auth_required": True, "auth_level": "authenticated"},
+            )
+        )
+        store.upsert_node(
+            SecurityNode(
+                node_id="ep:admin",
+                node_type=NodeType.CODE_ENDPOINT,
+                layer=ControlLayer.CODE,
+                name="/admin/settings",
+                project_id=project_id,
+                attributes={"auth_required": True, "auth_level": "admin"},
+            )
+        )
+        store.upsert_node(
+            SecurityNode(
+                node_id="sink:idor",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="handler",
+                project_id=project_id,
+                attributes={"vuln_type": "IDOR", "file": "handler.py"},
+            )
+        )
+
+        brief = build_cross_layer_brief(
+            store,
+            project_id=project_id,
+            auth_profiles={
+                "admin": {"tier": "privileged"},
+                "user_a": {"tier": "low_priv"},
+                "user_b": {"tier": "low_priv"},
+            },
+        )
+        self.assertEqual(
+            dict(brief.auth_profile_tiers),
+            {"admin": "privileged", "user_a": "low_priv", "user_b": "low_priv"},
+        )
+        self.assertEqual(brief.baseline_oracle_profiles, ("admin",))
+
+        c_open = AttackChain(
+            chain_id="c:open",
+            project_id=project_id,
+            target_node_id="sink:idor",
+            path_node_ids=("ep:open", "sink:idor"),
+            status=ChainStatus.NEEDS_SANDBOX_CHECK,
+        )
+        c_user = AttackChain(
+            chain_id="c:user",
+            project_id=project_id,
+            target_node_id="sink:idor",
+            path_node_ids=("ep:user", "sink:idor"),
+            status=ChainStatus.NEEDS_SANDBOX_CHECK,
+        )
+        c_admin = AttackChain(
+            chain_id="c:admin",
+            project_id=project_id,
+            target_node_id="sink:idor",
+            path_node_ids=("ep:admin", "sink:idor"),
+            status=ChainStatus.NEEDS_SANDBOX_CHECK,
+        )
+        ranked = rank_frontier_chains(
+            [c_admin, c_user, c_open],
+            store,
+            project_id=project_id,
+            available_auth_profiles=brief.available_auth_profiles,
+            auth_profile_tiers=dict(brief.auth_profile_tiers),
+        )
+        self.assertEqual([r.chain.chain_id for r in ranked], ["c:open", "c:user", "c:admin"])
+        self.assertIn("pre_auth_or_open", ranked[0].resistance_tags)
+        self.assertIn("low_priv_foothold", ranked[1].resistance_tags)
+        self.assertIn("privileged_oracle_only", ranked[2].resistance_tags)
 
 
 if __name__ == "__main__":

@@ -72,6 +72,41 @@ review verdict, a hypothesis, or the evidence trail that explains it.
 """
 
 
+def _resolve_enclosing_endpoints(
+    store: GraphStore,
+    project_id: str,
+    rel_path: str,
+    start_line: int,
+    end_line: int,
+) -> list[SecurityNode]:
+    """Find narrowest CODE_ENDPOINT node(s) whose handler span covers ``start_line..end_line``."""
+    matched: list[tuple[int, str, SecurityNode]] = []
+    for node in store.list_nodes(project_id=project_id):
+        if node.node_type != NodeType.CODE_ENDPOINT:
+            continue
+        ep_file = str(node.attributes.get("handler_file") or node.attributes.get("file") or "")
+        if not ep_file or not _paths_match(ep_file, rel_path):
+            continue
+        ep_start = int(
+            node.attributes.get("handler_start_line") or node.attributes.get("line") or 0
+        )
+        ep_end = int(
+            node.attributes.get("handler_end_line")
+            or node.attributes.get("end_line")
+            or ep_start
+        )
+        if ep_start <= 0:
+            continue
+        if _line_ranges_overlap(ep_start, ep_end, start_line, end_line):
+            span = max(0, ep_end - ep_start)
+            matched.append((span, node.node_id, node))
+    if not matched:
+        return []
+    matched.sort(key=lambda item: (item[0], item[1]))
+    min_span = matched[0][0]
+    return [node for span, _nid, node in matched if span == min_span]
+
+
 class RecordCodeFindingTool:
     """Persist an evidence-backed CODE_SINK and optional CALLS link preserving authoritative edges."""
 
@@ -211,6 +246,17 @@ class RecordCodeFindingTool:
                 )
 
         rel_path = _display_path(candidate, matched_root)
+        linked_endpoints: list[SecurityNode] = []
+        if ep_node is not None:
+            linked_endpoints = [ep_node]
+        else:
+            linked_endpoints = _resolve_enclosing_endpoints(
+                self._store, self._project_id, rel_path, start_line, end_line
+            )
+            if linked_endpoints:
+                ep_node = linked_endpoints[0]
+                endpoint_node_id = ep_node.node_id
+
         evidence_refs, ref_evidences = verify_evidence_refs(
             args.get("evidence_refs"),
             roots=self._roots,
@@ -367,12 +413,15 @@ class RecordCodeFindingTool:
 
         final_origin = vuln_edge.origin
         final_confidence = vuln_edge.confidence
-        if endpoint_node_id is not None:
+        linked_endpoint_ids: list[str] = []
+        for target_ep in linked_endpoints:
+            if target_ep.node_id == sink_id:
+                continue
             calls_edge = _merge_preserving_authoritative_edge(
                 self._store,
                 self._project_id,
                 SecurityEdge(
-                    source_id=endpoint_node_id,
+                    source_id=target_ep.node_id,
                     target_id=sink_id,
                     relation=RelationType.CALLS,
                     evidence=(ev,),
@@ -381,6 +430,7 @@ class RecordCodeFindingTool:
                     project_id=self._project_id,
                 ),
             )
+            linked_endpoint_ids.append(target_ep.node_id)
             final_origin = calls_edge.origin
             final_confidence = calls_edge.confidence
 
@@ -388,6 +438,7 @@ class RecordCodeFindingTool:
             "sink_id": sink_id,
             "vuln_id": vuln_id,
             "endpoint_node_id": endpoint_node_id,
+            **({"linked_endpoint_ids": linked_endpoint_ids} if len(linked_endpoint_ids) > 1 else {}),
             "deduplicated": deduplicated,
             "origin": final_origin.value,
             "confidence": final_confidence,

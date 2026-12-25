@@ -8,7 +8,9 @@ accurately without ever echoing credentials or session cookies.
 from __future__ import annotations
 
 import http.cookiejar
+import json
 import re
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -16,6 +18,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from wallfacer.sandbox.auth_session import build_auth_session_provider
 from wallfacer.sandbox.probe_profile import validate_target_url
 
 _DEFAULT_LOGIN_MARKERS = (
@@ -98,6 +101,24 @@ def _classify_body(
     lower = body.lower()
     if status in (401, 403):
         return "DENIED", f"http_{status}"
+    stripped = body.lstrip()
+    if stripped.startswith("{"):
+        try:
+            payload = json.loads(stripped)
+        except (ValueError, TypeError):
+            payload = None
+        if isinstance(payload, Mapping):
+            raw_code = payload.get("code")
+            if raw_code is None:
+                raw_code = payload.get("status")
+            try:
+                envelope_code = int(raw_code) if raw_code is not None and not isinstance(raw_code, bool) else None
+            except (TypeError, ValueError):
+                envelope_code = None
+            if envelope_code == 401:
+                return "LOGIN", "json_code_401"
+            if envelope_code == 403:
+                return "DENIED", "json_code_403"
     for marker in login_markers:
         if marker.lower() in lower:
             return "LOGIN", marker
@@ -123,6 +144,7 @@ def run_auth_matrix(
     *,
     timeout: float = 10.0,
     allow_remote: bool = False,
+    verify_tls: bool = True,
     login_markers: Sequence[str] = _DEFAULT_LOGIN_MARKERS,
     denied_markers: Sequence[str] = _DEFAULT_DENIED_MARKERS,
 ) -> AuthMatrixReport:
@@ -132,9 +154,28 @@ def run_auth_matrix(
     login_status: dict[str, bool] = {}
     anon_exposures: list[str] = []
 
-    def _fetch(opener: urllib.request.OpenerDirector, rel_path: str) -> tuple[int, str]:
+    handlers: list[urllib.request.BaseHandler] = []
+    if not verify_tls:
+        ssl_ctx = ssl.create_default_context()
+        ssl_ctx.check_hostname = False
+        ssl_ctx.verify_mode = ssl.CERT_NONE
+        handlers.append(urllib.request.HTTPSHandler(context=ssl_ctx))
+
+    def _build_opener(*extra: urllib.request.BaseHandler) -> urllib.request.OpenerDirector:
+        return urllib.request.build_opener(*handlers, *extra)
+
+    def _fetch(
+        opener: urllib.request.OpenerDirector,
+        rel_path: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+    ) -> tuple[int, str]:
         path = rel_path if rel_path.startswith("/") else "/" + rel_path
-        req = urllib.request.Request(safe_base + path, method="GET")  # noqa: S310
+        req = urllib.request.Request(  # noqa: S310
+            safe_base + path,
+            headers=dict(headers or {}),
+            method="GET",
+        )
         try:
             with opener.open(req, timeout=timeout) as resp:  # noqa: S310
                 raw = resp.read(256 * 1024)
@@ -149,7 +190,7 @@ def run_auth_matrix(
             return int(exc.code), raw.decode("utf-8", "replace")
 
     # 1. Anonymous baseline
-    anon_opener = urllib.request.build_opener()
+    anon_opener = _build_opener()
     for p in paths:
         try:
             st, body = _fetch(anon_opener, p)
@@ -164,11 +205,6 @@ def run_auth_matrix(
 
     # 2. Each configured role
     for role, profile in auth_profiles.items():
-        cj = http.cookiejar.CookieJar()
-        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
-        login_url = str(profile.get("login_url") or "/login")
-        if not login_url.startswith("/"):
-            login_url = "/" + login_url
         role_login_markers = tuple(
             str(m) for m in (profile.get("login_markers") or login_markers) if str(m)
         )
@@ -178,6 +214,55 @@ def run_auth_matrix(
         logged_in_markers = tuple(
             str(m) for m in (profile.get("logged_in_markers") or ()) if str(m)
         )
+
+        # Declarative AuthSessionProvider path (nested `login:` JSON/JWT/form/cookie
+        # or `auth_headers_env`), covering Spring/Go/Node REST & servlet stacks.
+        uses_declarative_provider = (
+            isinstance(profile.get("login"), Mapping)
+            or isinstance(profile.get("auth_headers_env"), Mapping)
+            or "json_body" in profile
+            or "extract_json_token_path" in profile
+        )
+        if uses_declarative_provider:
+            try:
+                provider = build_auth_session_provider(
+                    {"auth_profiles": {role: dict(profile)}},
+                    secrets=secrets,
+                    base_url=safe_base,
+                    allow_remote=allow_remote,
+                    verify_tls=verify_tls,
+                    timeout=max(1, int(timeout)),
+                )
+                role_headers = provider.get_headers(role) if provider is not None else {}
+                ok = bool(role_headers)
+                login_status[role] = ok
+                if not ok:
+                    continue
+            except Exception:
+                login_status[role] = False
+                continue
+
+            role_opener = _build_opener()
+            for p in paths:
+                try:
+                    st, body = _fetch(role_opener, p, headers=role_headers)
+                    verdict, marker = _classify_body(
+                        st,
+                        body,
+                        login_markers=role_login_markers,
+                        denied_markers=role_denied_markers,
+                    )
+                    results.append(MatrixProbeResult(role, p, st, verdict, len(body), marker))
+                except Exception as exc:
+                    results.append(MatrixProbeResult(role, p, 0, "ERROR", 0, type(exc).__name__))
+            continue
+
+        # Flat HTML form-POST + CSRF hidden token path (e.g. PHP ERP/CRM apps)
+        cj = http.cookiejar.CookieJar()
+        opener = _build_opener(urllib.request.HTTPCookieProcessor(cj))
+        login_url = str(profile.get("login_url") or "/login")
+        if not login_url.startswith("/"):
+            login_url = "/" + login_url
         try:
             _, login_html = _fetch(opener, login_url)
             token = _extract_csrf_token(login_html)
@@ -262,6 +347,7 @@ def run_workspace_auth_matrix(
         secrets,
         timeout=timeout,
         allow_remote=allow_remote or bool(verification_options.get("allow_remote", False)),
+        verify_tls=bool(verification_options.get("verify_tls", True)),
         login_markers=login_markers,
         denied_markers=denied_markers,
     )
