@@ -11,7 +11,7 @@ runtime observations)—never from application- or industry-specific rules.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -242,6 +242,24 @@ def _score_evidence(chain: AttackChain, store: GraphStore | None, project_id: st
     return score, tags
 
 
+_PRIVILEGED_NAME_HINTS: tuple[str, ...] = ("admin", "root", "super", "owner")
+
+
+def _has_low_priv_profile(
+    available_profiles: frozenset[str],
+    auth_profile_tiers: Mapping[str, str] | None,
+) -> bool:
+    if auth_profile_tiers:
+        return any(str(t).strip().lower() == "low_priv" for t in auth_profile_tiers.values())
+    for prof in available_profiles:
+        low = prof.strip().lower()
+        if not low or low in {"anonymous", "none", "unauthenticated"}:
+            continue
+        if not any(tok in low for tok in _PRIVILEGED_NAME_HINTS):
+            return True
+    return False
+
+
 def _score_resistance(
     chain: AttackChain,
     store: GraphStore | None,
@@ -249,28 +267,40 @@ def _score_resistance(
     *,
     root_key: str,
     available_profiles: frozenset[str],
+    auth_profile_tiers: Mapping[str, str] | None,
     feedback: FrontierFeedback,
 ) -> tuple[float, list[str]]:
     tags: list[str] = []
     resistance = 1.0
 
-    # 1. Authentication barrier from entry node metadata.
+    # 1. Authentication barrier from entry node metadata (Tier 0 -> Tier 1 -> Tier 2 oracle-only).
     entry_node = (
         store.get_node(chain.path_node_ids[0], project_id=project_id)
         if store is not None and chain.path_node_ids
         else None
     )
     auth_required = False
+    privileged_only = False
     if entry_node is not None:
         raw_auth = entry_node.attributes.get("auth_required")
         auth_level = str(entry_node.attributes.get("auth_level") or "").strip().lower()
-        if raw_auth is True or auth_level in {"authenticated", "admin", "privileged", "role"}:
+        if auth_level in {"admin", "privileged"}:
+            auth_required = True
+            privileged_only = True
+        elif raw_auth is True or auth_level in {"authenticated", "role"}:
             auth_required = True
     if not auth_required:
         tags.append("pre_auth_or_open")
+    elif privileged_only:
+        # Privileged profiles are differential oracles, not assumed external starting footholds.
+        resistance += 1.8
+        tags.append("privileged_oracle_only")
+    elif _has_low_priv_profile(available_profiles, auth_profile_tiers):
+        resistance += 0.4
+        tags.append("low_priv_foothold")
     elif available_profiles - {"anonymous"}:
-        resistance += 0.5
-        tags.append("auth_with_profile")
+        resistance += 1.2
+        tags.append("auth_oracle_profile_only")
     else:
         resistance += 2.2
         tags.append("auth_no_profile")
@@ -313,6 +343,7 @@ def rank_frontier_chains(
     *,
     project_id: str = "default",
     available_auth_profiles: Collection[str] = (),
+    auth_profile_tiers: Mapping[str, str] | None = None,
     feedback: FrontierFeedback | None = None,
     limit: int | None = None,
     max_per_root: int = 2,
@@ -346,6 +377,7 @@ def rank_frontier_chains(
             project_id,
             root_key=root_key,
             available_profiles=profile_set,
+            auth_profile_tiers=auth_profile_tiers,
             feedback=active_feedback,
         )
         score = (impact * evidence) / resistance

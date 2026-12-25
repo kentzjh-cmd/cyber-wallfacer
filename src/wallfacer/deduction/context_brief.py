@@ -76,9 +76,44 @@ def _truncate(text: Any, limit: int = _TEXT_LIMIT) -> str:
     return cleaned[: max(1, limit - 3)] + "..."
 
 
+_VALID_PROFILE_TIERS = frozenset({"anonymous", "low_priv", "privileged"})
+
+
 def _is_privileged_role(role: str) -> bool:
     low = role.strip().lower()
     return any(tok in low for tok in _PRIVILEGED_ROLE_TOKENS)
+
+
+def classify_auth_profile_tier(
+    name: str,
+    config: Mapping[str, Any] | None = None,
+) -> tuple[str, bool]:
+    """Classify a workspace auth profile into ``(tier, is_baseline_oracle)``.
+
+    Tiers are domain-agnostic: ``anonymous`` (Tier 0), ``low_priv`` (Tier 1
+    starting foothold / self-registered user), and ``privileged`` (Tier 2
+    reference oracle for differential boundary verification).
+    """
+    low = name.strip().lower()
+    raw_tier = (
+        str(config.get("tier") or "").strip().lower()
+        if isinstance(config, Mapping)
+        else ""
+    )
+    if raw_tier in _VALID_PROFILE_TIERS:
+        tier = raw_tier
+    elif low in _ANON_ROLE_NAMES:
+        tier = "anonymous"
+    elif _is_privileged_role(low):
+        tier = "privileged"
+    else:
+        tier = "low_priv"
+
+    if isinstance(config, Mapping) and "is_baseline_oracle" in config:
+        is_oracle = bool(config.get("is_baseline_oracle"))
+    else:
+        is_oracle = tier == "privileged"
+    return tier, is_oracle
 
 
 def _is_sensitive_path(path: str) -> bool:
@@ -95,6 +130,8 @@ class CrossLayerAuditBrief:
     perimeter_review_items: tuple[dict[str, Any], ...] = ()
     auth_matrix_anomalies: tuple[dict[str, Any], ...] = ()
     available_auth_profiles: tuple[str, ...] = ()
+    auth_profile_tiers: tuple[tuple[str, str], ...] = ()
+    baseline_oracle_profiles: tuple[str, ...] = ()
     code_audit_highlights: tuple[dict[str, Any], ...] = ()
     config_recon_handoffs: tuple[dict[str, Any], ...] = ()
 
@@ -114,6 +151,10 @@ class CrossLayerAuditBrief:
             "project_id": self.project_id,
             "available_auth_profiles": list(self.available_auth_profiles),
         }
+        if self.auth_profile_tiers:
+            payload["auth_profile_tiers"] = dict(self.auth_profile_tiers)
+        if self.baseline_oracle_profiles:
+            payload["baseline_oracle_profiles"] = list(self.baseline_oracle_profiles)
         if self.host_posture_weaknesses:
             payload["host_posture_weaknesses"] = list(self.host_posture_weaknesses)
         if self.perimeter_review_items:
@@ -479,6 +520,17 @@ def build_cross_layer_brief(
     host_weaknesses = _extract_host_posture_weaknesses(nodes, limit)
     perimeter_items = _extract_perimeter_review_items(store, project_id, review_queue, limit)
     auth_anomalies, profiles = _extract_auth_matrix_context(auth_matrix, auth_profiles, limit)
+    tier_pairs: list[tuple[str, str]] = []
+    oracle_profiles: list[str] = []
+    profile_cfg_map = auth_profiles if isinstance(auth_profiles, Mapping) else {}
+    for prof_name in profiles:
+        raw_cfg = profile_cfg_map.get(prof_name)
+        tier, is_oracle = classify_auth_profile_tier(
+            prof_name, raw_cfg if isinstance(raw_cfg, Mapping) else None
+        )
+        tier_pairs.append((prof_name, tier))
+        if is_oracle:
+            oracle_profiles.append(prof_name)
     code_highlights = _extract_code_audit_highlights(nodes, limit)
     config_handoffs = _extract_config_recon_handoffs(exploration_hints, limit)
     return CrossLayerAuditBrief(
@@ -487,6 +539,8 @@ def build_cross_layer_brief(
         perimeter_review_items=perimeter_items,
         auth_matrix_anomalies=auth_anomalies,
         available_auth_profiles=profiles,
+        auth_profile_tiers=tuple(tier_pairs),
+        baseline_oracle_profiles=tuple(oracle_profiles),
         code_audit_highlights=code_highlights,
         config_recon_handoffs=config_handoffs,
     )
@@ -496,4 +550,5 @@ __all__ = [
     "DEFAULT_BRIEF_MAX_ITEMS",
     "CrossLayerAuditBrief",
     "build_cross_layer_brief",
+    "classify_auth_profile_tier",
 ]

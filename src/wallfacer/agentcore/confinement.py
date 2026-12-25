@@ -533,12 +533,19 @@ def verify_evidence_refs(
     return tuple(canonical), tuple(evidences)
 
 
-_NON_CODE_ANCHOR_SUFFIXES: frozenset[str] = frozenset(
+_ALWAYS_NON_CODE_ANCHOR_SUFFIXES: frozenset[str] = frozenset(
     {
         ".md",
         ".markdown",
         ".rst",
         ".txt",
+        ".csv",
+        ".log",
+        ".lock",
+    }
+)
+_CONFIG_ANCHOR_SUFFIXES: frozenset[str] = frozenset(
+    {
         ".yaml",
         ".yml",
         ".json",
@@ -546,12 +553,43 @@ _NON_CODE_ANCHOR_SUFFIXES: frozenset[str] = frozenset(
         ".ini",
         ".cfg",
         ".conf",
-        ".csv",
-        ".log",
-        ".lock",
     }
 )
+_NON_CODE_ANCHOR_SUFFIXES: frozenset[str] = (
+    _ALWAYS_NON_CODE_ANCHOR_SUFFIXES | _CONFIG_ANCHOR_SUFFIXES
+)
+_WORKSPACE_ARTIFACT_FILENAMES: frozenset[str] = frozenset(
+    {"wallfacer.yaml", "wallfacer.yml", ".env", ".env.local", ".env.local.example"}
+)
+_WORKSPACE_ARTIFACT_DIRS: frozenset[str] = frozenset(
+    {"sources", "probes", "runs", ".wallfacer"}
+)
 _MIN_CODE_QUOTE_CHARS = 4
+
+
+def _is_rejected_code_anchor(candidate: Path, matched_root: Path) -> bool:
+    """Return True for docs, logs, workspace manifests, and offline snapshots.
+
+    Application-bundled configuration files inside a source repository (e.g.,
+    ``src/main/resources/application-druid.yml`` or ``config/security.yaml``)
+    remain anchorable once verified by confinement + line-range + read/quote.
+    """
+    name_low = candidate.name.lower()
+    suffix = candidate.suffix.lower()
+    if name_low in _WORKSPACE_ARTIFACT_FILENAMES:
+        return True
+    if name_low.endswith((".probes.json", ".sarif.json", ".sarif")):
+        return True
+    if suffix in _ALWAYS_NON_CODE_ANCHOR_SUFFIXES:
+        return True
+    if suffix in _CONFIG_ANCHOR_SUFFIXES:
+        try:
+            rel_parts = candidate.resolve().relative_to(matched_root.resolve()).parts
+        except ValueError:
+            return True
+        if any(part.lower() in _WORKSPACE_ARTIFACT_DIRS for part in rel_parts[:-1]):
+            return True
+    return False
 
 
 def _normalize_code_ws(text: str) -> str:
@@ -611,11 +649,10 @@ def verify_code_anchor(
             raise ToolInputError(f"evidence_refs entry rejected: {exc}") from exc
         if not candidate.is_file():
             raise ToolInputError(f"evidence_refs entry points at a missing file: {ref_path!r}.")
-        suffix = candidate.suffix.lower()
-        if suffix in _NON_CODE_ANCHOR_SUFFIXES or candidate.name.lower() == "wallfacer.yaml":
+        if _is_rejected_code_anchor(candidate, matched_root):
             raise ToolInputError(
-                f"evidence_refs entry {ref_path!r} is not a source code file; "
-                "manifests, documentation, and config snapshots cannot serve as code anchors."
+                f"evidence_refs entry {ref_path!r} is not a source code or application config file; "
+                "workspace manifests, documentation, and collector snapshots cannot serve as code anchors."
             )
         lines = _read_confined_text(candidate, ref_path, max_file_bytes).splitlines()
         if start < 1 or end < start or end > len(lines):

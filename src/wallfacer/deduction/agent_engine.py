@@ -56,8 +56,11 @@ _WALLBREAKER_STAGE3_SYSTEM_PROMPT = (
     "3. Multi-role & Stateless Verification: Use submit_sandbox_probe / poll_sandbox_probes / "
     "cancel_chain_probes (or replay_in_sandbox) for stateless gates, and sandbox_diff_request / "
     "sandbox_http_request(extract_fields=...) for multi-profile authorization boundary checks "
-    "and stateful chaining. Use anchor_runtime_observation / refute_runtime_observation or "
-    "replay_stateful_closure when linking observations to code or confirming remediation.\n"
+    "and stateful chaining. Treat anonymous (Tier 0) and low_priv/self-registered (Tier 1) "
+    "profiles as primary starting footholds, and use privileged profiles (Tier 2) as "
+    "differential reference oracles to verify horizontal/vertical isolation. Use "
+    "anchor_runtime_observation / refute_runtime_observation or replay_stateful_closure when "
+    "linking observations to code or confirming remediation.\n"
     "4. Strict evidence & safety guardrails: NEVER claim sandbox_confirmed without a matching "
     "probe-executing sandbox observation (probe_executed=true). If replay_in_sandbox returns "
     "probe_executed=false / http_status=null, leave the WAF gate as verdict='unknown' "
@@ -185,6 +188,11 @@ class WallbreakerAgentEngine:
             if self.cross_layer_brief is not None
             else ()
         )
+        profile_tiers: dict[str, str] = (
+            dict(self.cross_layer_brief.auth_profile_tiers)
+            if self.cross_layer_brief is not None
+            else {}
+        )
 
         def _frontier_provider(
             *,
@@ -207,6 +215,7 @@ class WallbreakerAgentEngine:
                 store,
                 project_id=project_id,
                 available_auth_profiles=available_profiles,
+                auth_profile_tiers=profile_tiers,
                 feedback=feedback,
                 limit=limit,
                 include_exhausted=include_mitigated,
@@ -306,11 +315,17 @@ class WallbreakerAgentEngine:
             if cross_layer_brief is not None
             else ()
         )
+        profile_tiers: dict[str, str] = (
+            dict(cross_layer_brief.auth_profile_tiers)
+            if cross_layer_brief is not None
+            else {}
+        )
         ranked_candidates = rank_frontier_chains(
             uncertain_chains,
             store,
             project_id=project_id,
             available_auth_profiles=available_profiles,
+            auth_profile_tiers=profile_tiers,
             include_exhausted=True,
         )
         shown_candidates = ranked_candidates[: max(1, int(max_prompt_chains))]
