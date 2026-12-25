@@ -220,3 +220,14 @@ M1–M16-A、Sprint 1–4 规划期与 Gogs D1–D4 修复记录保留在 [DELIV
 ## 10. 起始可执行队列（N1）
 
 首批可执行切片为 [TASKS.md](TASKS.md) §2 中的 N1-1a 至 N1-6。推荐启动顺序：N1-1a → N1-1b → N1-2 → N1-3 → N1-4 → N1-5 → N1-6（其中 `N2-5` MCP 工具与 `N1-5` 离线标注夹具准备可在 `N1-1b` 落地后并行开始，最终噪声削减基线在 `N1-3` 之后冻结）。
+
+---
+
+## 11. N6 — 对抗红队的最小阻力贪心探索与多步串链（P0）
+
+在 N5 持久化单 Agent 架构（`main@2f2394b`，PR #145）之上，N6 将探索算力彻底对齐红队真实攻击思路——**优先打穿阻力最小路径**——同时保持 100% 领域无关内核：
+
+- **N6-1 动态贪心前沿调度器（`deduction/frontier.py`）**：严格基于通用图谱元数据（`provenance`、`ControlLayer`、`GateVerdict`、`auth_profiles`、`exploit_hypothesis`）按 `(Impact * Evidence) / Resistance` 排序，支持根因多样性配额、撞墙同源分支剪枝（阻力 `x5`）与立足点解锁提权（阻力 `/2`）。
+- **N6-2 动态前沿刷新与源码回查闭环（`get_priority_frontier`）**：向 Stage 3 暴露实时重排工具，并引导 `WallbreakerAgentEngine` 在运行时探测遇到意外响应或拦截提示时回查只读源码（`read_code_context` / `search_code`）修正下一跳假设。
+- **N6-3 多身份差分验证（`sandbox_diff_request`）与响应字段提取**：单次调用跨 2–5 个 `auth_profiles` 执行同一请求模板，各自签发独立可验证的 `HttpReceipt` 并返回状态码/长度/JSON 键差异矩阵，同时为 `sandbox_http_request` 提供 `extract_fields`（`json:` / `regex:`）支撑多步串链。
+- **N6-4 横向一致性代码审计（`code_audit.py`）**：引导 `CodeAuditAgent` 先从目标代码归纳本项目自身的安全约定，优先按 `shared_state` / `resource_key` 聚合兄弟入口，专门排查缺失或短路防线的例外路径。

@@ -620,9 +620,96 @@ class VerifyCveRuntimeTool:
         return result.to_dict()
 
 
+class GetPriorityFrontierTool:
+    """Dynamically re-rank uncertain AttackChains by adversarial least-resistance ROI."""
+
+    name = "get_priority_frontier"
+    description = (
+        "Fetch the dynamically re-ranked lowest-resistance AttackChain frontier from the "
+        "persistent SecurityGraph. Call this after hitting a dead end (mitigated/blocked) "
+        "or unlocking a new foothold (stateful observation or bypassed gate) to prune "
+        "dead-end sibling branches and surface newly unlocked high-ROI targets."
+    )
+    input_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 40,
+                "default": 10,
+                "description": "Maximum number of ranked frontier chains to return.",
+            },
+            "include_mitigated": {
+                "type": "boolean",
+                "default": False,
+                "description": "Include already mitigated/closed chains for inspection.",
+            },
+            "exclude_chain_ids": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Optional chain IDs already inspected in this session to skip.",
+            },
+        },
+        "additionalProperties": False,
+    }
+
+    def __init__(
+        self,
+        store: GraphStore,
+        project_id: str,
+        frontier_provider: Callable[..., dict[str, Any]] | None = None,
+    ) -> None:
+        self._store = store
+        self._project_id = project_id
+        self._frontier_provider = frontier_provider
+
+    def execute(self, args: dict[str, Any]) -> dict[str, Any]:
+        raw_limit = args.get("limit", 10)
+        try:
+            limit = max(1, min(40, int(raw_limit)))
+        except (TypeError, ValueError) as exc:
+            raise ToolInputError(f"limit must be an integer between 1 and 40, got {raw_limit!r}") from exc
+        include_mitigated = bool(args.get("include_mitigated", False))
+        raw_exclude = args.get("exclude_chain_ids") or []
+        if not isinstance(raw_exclude, list):
+            raise ToolInputError("exclude_chain_ids must be a list of chain ID strings.")
+        exclude_ids = [str(cid).strip() for cid in raw_exclude if str(cid).strip()]
+
+        if self._frontier_provider is not None:
+            return self._frontier_provider(
+                store=self._store,
+                project_id=self._project_id,
+                limit=limit,
+                include_mitigated=include_mitigated,
+                exclude_chain_ids=exclude_ids,
+            )
+
+        # Fallback when constructed without a custom provider: return uncertain chains directly.
+        chains = self._store.list_chains(project_id=self._project_id)
+        excluded = set(exclude_ids)
+        items = [
+            {
+                "chain_id": c.chain_id,
+                "target_node_id": c.target_node_id,
+                "status": c.status.value,
+            }
+            for c in chains
+            if c.chain_id not in excluded
+            and (include_mitigated or c.status == ChainStatus.NEEDS_SANDBOX_CHECK)
+        ]
+        return {
+            "project_id": self._project_id,
+            "total_candidates": len(items),
+            "returned": min(limit, len(items)),
+            "frontier": items[:limit],
+        }
+
+
 __all__ = [
     "GetBackwardPathsTool",
     "GetBlastRadiusTool",
+    "GetPriorityFrontierTool",
     "InspectWafRulesTool",
     "QueryGraphTool",
     "RecordGateVerdictTool",

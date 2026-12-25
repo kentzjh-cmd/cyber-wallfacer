@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from wallfacer.agentcore import AgentTool, Redactor, RegexRedactor
 from wallfacer.agentcore.code_tools import (
@@ -35,6 +35,7 @@ from wallfacer.agentcore.exploration_tools import (
 from wallfacer.agentcore.graph_tools import (
     GetBackwardPathsTool,
     GetBlastRadiusTool,
+    GetPriorityFrontierTool,
     InspectWafRulesTool,
     QueryGraphTool,
     RecordGateVerdictTool,
@@ -79,6 +80,7 @@ def build_wallbreaker_tools(
     cve_verifier: CveRuntimeVerifier | None = None,
     http_session: HttpSessionRunner | None = None,
     probe_dispatcher: AsyncProbeDispatcher | None = None,
+    frontier_provider: Callable[..., dict[str, Any]] | None = None,
 ) -> list[AgentTool]:
     """Build the controlled Wallbreaker tools for a workspace."""
     active_redactor = redactor if redactor is not None else RegexRedactor()
@@ -131,6 +133,8 @@ def build_wallbreaker_tools(
             ),
         ),
     ]
+    if frontier_provider is not None:
+        tools.append(GetPriorityFrontierTool(store, project_id, frontier_provider=frontier_provider))
     if cve_verifier is not None:
         tools.append(VerifyCveRuntimeTool(store, project_id, cve_verifier))
     if probe_dispatcher is not None:

@@ -1,0 +1,382 @@
+"""Regression tests for Phase 2 (N6) adversarial least-resistance greedy frontier."""
+
+from __future__ import annotations
+
+import json
+import unittest
+from dataclasses import dataclass
+from typing import Any
+
+from wallfacer.agentcore import ToolInputError
+from wallfacer.agentcore.graph_tools import GetPriorityFrontierTool
+from wallfacer.agentcore.session_tools import (
+    SandboxDiffRequestTool,
+    SandboxHttpRequestTool,
+    build_session_tools,
+)
+from wallfacer.agentcore.tools import build_wallbreaker_tools
+from wallfacer.deduction.agent_engine import WallbreakerAgentEngine
+from wallfacer.deduction.code_audit import _resource_group_key
+from wallfacer.deduction.frontier import (
+    derive_frontier_feedback,
+    rank_frontier_chains,
+)
+from wallfacer.graph import SecurityGraph
+from wallfacer.models import (
+    AttackChain,
+    ChainStatus,
+    ControlGate,
+    ControlLayer,
+    ExploitHypothesis,
+    GateVerdict,
+    GraphProvenance,
+    KillChainStage,
+    NodeType,
+    SecurityNode,
+    VerificationLevel,
+)
+
+
+def _make_chain(
+    chain_id: str,
+    entry_id: str,
+    target_id: str,
+    *,
+    status: ChainStatus = ChainStatus.NEEDS_SANDBOX_CHECK,
+    gates: tuple[ControlGate, ...] = (),
+    hypothesis: ExploitHypothesis | None = None,
+) -> AttackChain:
+    return AttackChain(
+        chain_id=chain_id,
+        project_id="proj-p2",
+        target_node_id=target_id,
+        path_node_ids=[entry_id, target_id],
+        gates=list(gates),
+        status=status,
+        exploit_hypothesis=hypothesis,
+    )
+
+
+@dataclass
+class _StubRecord:
+    receipt_id: str
+    status_code: int
+    body_snippet: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "receipt_id": self.receipt_id,
+            "raw_ref": f"receipt:{self.receipt_id}",
+            "status_code": self.status_code,
+            "body_snippet": self.body_snippet,
+        }
+
+
+class _StubHttpSession:
+    def __init__(self, responses: dict[str, _StubRecord]) -> None:
+        self._responses = responses
+        self._steps = 0
+        self._max_steps = 20
+
+    @property
+    def max_steps(self) -> int:
+        return self._max_steps
+
+    @property
+    def steps_used(self) -> int:
+        return self._steps
+
+    def request(self, **kwargs: Any) -> _StubRecord:
+        self._steps += 1
+        profile = str(kwargs.get("auth_profile") or "anonymous")
+        if profile not in self._responses:
+            raise ValueError(f"Unknown auth_profile: {profile}")
+        return self._responses[profile]
+
+    def reset(self, *, session_id: str | None = None) -> dict[str, Any]:
+        return {"reset": session_id or "all"}
+
+    def receipt_resolver(self) -> Any:
+        return lambda _rid: None
+
+    def replay_closure(self, **_kwargs: Any) -> dict[str, Any]:
+        return {"closed": False}
+
+
+class TestGreedyFrontierScheduler(unittest.TestCase):
+    def setUp(self) -> None:
+        self.store = SecurityGraph()
+        self.project_id = "proj-p2"
+
+    def test_pre_auth_anchored_high_impact_outranks_privileged_unknown(self) -> None:
+        self.store.upsert_node(
+            SecurityNode(
+                node_id="ep:open",
+                node_type=NodeType.CODE_ENDPOINT,
+                layer=ControlLayer.CODE,
+                name="/public/upload",
+                project_id=self.project_id,
+                attributes={"auth_required": False},
+            )
+        )
+        self.store.upsert_node(
+            SecurityNode(
+                node_id="ep:admin",
+                node_type=NodeType.CODE_ENDPOINT,
+                layer=ControlLayer.CODE,
+                name="/admin/debug",
+                project_id=self.project_id,
+                attributes={"auth_required": True},
+            )
+        )
+        self.store.upsert_node(
+            SecurityNode(
+                node_id="sink:rce",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="write_file",
+                project_id=self.project_id,
+                provenance=GraphProvenance.AGENT_ANCHORED,
+                attributes={"vuln_type": "CODE_EXEC", "file": "app/upload.php"},
+            )
+        )
+        self.store.upsert_node(
+            SecurityNode(
+                node_id="sink:unknown",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="unknown",
+                project_id=self.project_id,
+                attributes={},
+            )
+        )
+
+        c_low_res = _make_chain(
+            "chain:low-res",
+            "ep:open",
+            "sink:rce",
+            hypothesis=ExploitHypothesis(
+                vuln_type="CODE_EXEC",
+                vector="POST /public/upload",
+                entry_point="/public/upload",
+                minimal_payload="probe",
+            ),
+        )
+        c_high_res = _make_chain("chain:high-res", "ep:admin", "sink:unknown")
+
+        ranked = rank_frontier_chains(
+            [c_high_res, c_low_res],
+            self.store,
+            project_id=self.project_id,
+        )
+        self.assertEqual([r.chain.chain_id for r in ranked], ["chain:low-res", "chain:high-res"])
+        self.assertGreater(ranked[0].score, ranked[1].score)
+        self.assertIn("pre_auth_or_open", ranked[0].resistance_tags)
+        self.assertIn("agent_anchored", ranked[0].resistance_tags)
+
+    def test_root_key_diversity_caps_duplicate_variants_in_top_window(self) -> None:
+        self.store.upsert_node(
+            SecurityNode(
+                node_id="sink:a",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="sink_a",
+                project_id=self.project_id,
+                provenance=GraphProvenance.AGENT_ANCHORED,
+                attributes={"vuln_type": "CODE_EXEC", "file": "a.php"},
+            )
+        )
+        self.store.upsert_node(
+            SecurityNode(
+                node_id="sink:b",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="sink_b",
+                project_id=self.project_id,
+                attributes={"vuln_type": "IDOR", "file": "b.php"},
+            )
+        )
+        chains = [
+            _make_chain("c:a1", "ep:1", "sink:a"),
+            _make_chain("c:a2", "ep:1", "sink:a"),
+            _make_chain("c:a3", "ep:1", "sink:a"),
+            _make_chain("c:b1", "ep:2", "sink:b"),
+        ]
+        ranked = rank_frontier_chains(
+            chains,
+            self.store,
+            project_id=self.project_id,
+            max_per_root=2,
+            limit=3,
+        )
+        ids = [r.chain.chain_id for r in ranked]
+        self.assertIn("c:b1", ids)
+        self.assertEqual(ids.count("c:a3"), 0)
+
+    def test_dynamic_dead_end_pruning_and_foothold_unlock(self) -> None:
+        self.store.upsert_node(
+            SecurityNode(
+                node_id="sink:shared",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="shared",
+                project_id=self.project_id,
+                attributes={"vuln_type": "IDOR", "file": "mod/x.php"},
+            )
+        )
+        self.store.upsert_node(
+            SecurityNode(
+                node_id="sink:other",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="other",
+                project_id=self.project_id,
+                attributes={"vuln_type": "IDOR", "file": "mod/y.php"},
+            )
+        )
+        blocked_gate = ControlGate(
+            gate_id="gate:waf",
+            layer=ControlLayer.WAF,
+            stage=KillChainStage.WAF_BYPASS,
+            verdict=GateVerdict.BLOCKED,
+            verification_level=VerificationLevel.SANDBOX_CONFIRMED,
+            description="WAF blocked in sandbox",
+        )
+        c_mitigated = _make_chain(
+            "c:dead",
+            "ep:x",
+            "sink:shared",
+            status=ChainStatus.MITIGATED,
+            gates=(blocked_gate,),
+        )
+        c_sibling = _make_chain("c:sibling", "ep:x", "sink:shared")
+        c_unlocked = _make_chain("c:unlocked", "ep:foothold", "sink:other")
+        self.store.upsert_node(
+            SecurityNode(
+                node_id="obs:stateful:1",
+                node_type=NodeType.VULNERABILITY,
+                layer=ControlLayer.CODE,
+                name="exposed_route",
+                project_id=self.project_id,
+                provenance=GraphProvenance.AGENT_ANCHORED,
+                attributes={"endpoint_node_id": "ep:foothold", "stateful_verified": True},
+            )
+        )
+        for c in (c_mitigated, c_sibling, c_unlocked):
+            self.store.save_chain(c)
+
+        fb = derive_frontier_feedback(
+            self.store,
+            self.project_id,
+            [c_mitigated, c_sibling, c_unlocked],
+        )
+        self.assertIn("ep:x->mod/x.php", fb.blocked_root_keys)
+        self.assertIn("ep:foothold", fb.unlocked_node_ids)
+
+        ranked = rank_frontier_chains(
+            [c_mitigated, c_sibling, c_unlocked],
+            self.store,
+            project_id=self.project_id,
+            feedback=fb,
+        )
+        self.assertEqual([r.chain.chain_id for r in ranked], ["c:unlocked", "c:sibling"])
+        self.assertIn("unlocked_by_foothold", ranked[0].resistance_tags)
+        self.assertIn("pruned_sibling_dead_end", ranked[1].resistance_tags)
+
+
+class TestPhase2ToolsAndWiring(unittest.TestCase):
+    def test_get_priority_frontier_tool_with_provider(self) -> None:
+        store = SecurityGraph()
+        chain = _make_chain("c:1", "ep:1", "sink:1")
+        store.save_chain(chain)
+        tool = GetPriorityFrontierTool(
+            store,
+            "proj-p2",
+            frontier_provider=lambda **kw: {
+                "project_id": kw["project_id"],
+                "returned": 1,
+                "frontier": [{"chain_id": "c:1", "frontier_score": 4.2}],
+            },
+        )
+        out = tool.execute({"limit": 5})
+        self.assertEqual(out["returned"], 1)
+        self.assertEqual(out["frontier"][0]["chain_id"], "c:1")
+
+        with self.assertRaises(ToolInputError):
+            tool.execute({"exclude_chain_ids": "not-a-list"})
+
+    def test_sandbox_diff_request_and_extract_fields(self) -> None:
+        stub = _StubHttpSession(
+            {
+                "admin": _StubRecord("rcpt-admin", 200, json.dumps({"id": 42, "secret": "ok"})),
+                "user_a": _StubRecord("rcpt-user", 200, json.dumps({"id": 42})),
+                "anonymous": _StubRecord("rcpt-anon", 403, "Forbidden token=abc123"),
+            }
+        )
+        diff_tool = SandboxDiffRequestTool(stub)
+        diff_out = diff_tool.execute(
+            {"method": "GET", "path": "/api/items/42", "profiles": ["admin", "user_a", "anonymous"]}
+        )
+        self.assertTrue(diff_out["status_diverged"])
+        self.assertEqual(diff_out["status_codes"]["admin"], 200)
+        self.assertEqual(diff_out["status_codes"]["anonymous"], 403)
+        self.assertEqual(diff_out["per_profile"]["admin"]["receipt_id"], "rcpt-admin")
+        self.assertEqual(diff_out["per_profile"]["admin"]["raw_ref"], "receipt:rcpt-admin")
+        self.assertEqual(diff_out["json_missing_keys_by_profile"]["user_a"], ["secret"])
+
+        with self.assertRaises(ToolInputError):
+            diff_tool.execute({"path": "/api/items/42", "profiles": ["only_one"]})
+
+        with self.assertRaises(ToolInputError):
+            diff_tool.execute({"path": "/api/items/42", "profiles": ["admin", "admin"]})
+
+        req_tool = SandboxHttpRequestTool(stub)
+        req_out = req_tool.execute(
+            {
+                "path": "/api/items/42",
+                "auth_profile": "admin",
+                "extract_fields": {"item_id": "json:id"},
+            }
+        )
+        self.assertEqual(req_out["extracted_fields"]["item_id"], 42)
+
+        req_out_re = req_tool.execute(
+            {
+                "path": "/api/items/42",
+                "auth_profile": "anonymous",
+                "extract_fields": {"tok": "regex:token=([a-z0-9]+)"},
+            }
+        )
+        self.assertEqual(req_out_re["extracted_fields"]["tok"], "abc123")
+
+        tool_names = {t.name for t in build_session_tools(stub)}
+        self.assertIn("sandbox_diff_request", tool_names)
+
+    def test_wallbreaker_tools_and_stage3_prompt_use_frontier(self) -> None:
+        store = SecurityGraph()
+        tools = build_wallbreaker_tools(
+            store=store,
+            project_id="proj-p2",
+            workspace_root=".",
+            frontier_provider=lambda **_kw: {"frontier": []},
+        )
+        self.assertIn("get_priority_frontier", {t.name for t in tools})
+
+        c1 = _make_chain("c:1", "ep:1", "sink:1")
+        prompt = WallbreakerAgentEngine._build_stage3_prompt("proj-p2", [c1], store=store)
+        self.assertIn("frontier_score", prompt)
+        self.assertIn("resistance_tags", prompt)
+
+    def test_resource_group_key_honors_shared_state(self) -> None:
+        self.assertEqual(
+            _resource_group_key({"shared_state": "SessionStore", "file": "a.py"}),
+            "state:sessionstore",
+        )
+        self.assertEqual(
+            _resource_group_key({"path": "/api/v1/orders/{id}"}),
+            "resource:orders",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

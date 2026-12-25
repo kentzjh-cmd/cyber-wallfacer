@@ -138,10 +138,12 @@ _CODE_AUDIT_SYSTEM_PROMPT = (
     "Use list_workspace_files, get_file_outline, search_code, find_callers, and read_code_context "
     "to trace prioritized entrypoints across functions and files into dangerous sinks "
     "(SQLi, SSRF, CMD_INJECTION, PATH_TRAVERSAL, CODE_EXEC, SSTI, IDOR, AUTH_BYPASS). "
-    "For endpoints with object IDs (e.g. /:id, /{id}) or auth middleware, specifically verify "
-    "whether the handler enforces resource ownership (owner_id == current_user) or role/admin "
-    "checks (record as IDOR when missing) and whether sensitive routes omit or short-circuit "
-    "authentication (record as AUTH_BYPASS). "
+    "Symmetry-violation audit (domain-agnostic): first infer this project's own security "
+    "conventions (auth middleware, ownership/tenant checks, state-transition guards), then "
+    "compare sibling entrypoints touching the same shared resource or state (web, API, batch, "
+    "export, legacy/proxy bypass routes) to find exceptions that omit or short-circuit those "
+    "guards (record as IDOR or AUTH_BYPASS, and include an actionable exploit_hypothesis with "
+    "auth barrier and next-hop vector so Stage 3 can prioritize lowest-resistance chains). "
     "Write-back contract: read_code_context is the ONLY way to unlock a write. A search_code hit "
     "does NOT count as having read those lines. Before record_code_finding or "
     "review_ast_finding you MUST read the exact lines you are about to cite, and pass "
@@ -253,7 +255,11 @@ def _compute_audit_batch_fingerprint(
 
 
 def _resource_group_key(target: dict[str, Any]) -> str:
-    """Group related workflow targets by first API resource segment or source file."""
+    """Group related workflow targets by shared state/resource key, API segment, or source file."""
+    for shared_key in ("shared_state", "resource_key", "model"):
+        shared_val = str(target.get(shared_key) or "").strip().lower()
+        if shared_val:
+            return f"state:{shared_val}"
     raw_path = str(target.get("path") or "").strip()
     if raw_path.startswith("/"):
         segments = [
