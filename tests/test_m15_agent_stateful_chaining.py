@@ -16,13 +16,13 @@ from wallfacer.agentcore.session_tools import (
     RecordStatefulFindingTool,
     ReplayStatefulClosureTool,
 )
-from wallfacer.agentcore.strategist_tools import validate_dispatch_preflight
 from wallfacer.agentcore.tools import build_code_audit_tools
 from wallfacer.cli.mcp_server import WallfacerMcpServer
 from wallfacer.closure.planner import MinimalCostClosurePlanner
 from wallfacer.deduction.code_audit import CodeAuditAgent
 from wallfacer.deduction.policies import evaluate_gate_applicability, infer_anchor_primitive
 from wallfacer.graph import SecurityGraph
+from wallfacer.legacy.strategist_tools import validate_dispatch_preflight
 from wallfacer.models import (
     LLM_ROLE_PLANNER,
     LLM_ROLE_WORKER,

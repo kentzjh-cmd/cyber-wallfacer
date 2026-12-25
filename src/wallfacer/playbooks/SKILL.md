@@ -63,10 +63,10 @@ Whenever `required_env_keys` is non-empty:
 Once ready, run the standard blue-team verification and closure loop:
 
 1. **Discover gaps & run pipeline**: Call `wallfacer_list_gaps(workspace=..., sync=true)` and `wallfacer_run_pipeline(workspace=..., verify=true, include_cves=true, save_run=true)` to identify reachable code and system/component CVE chains with bypassed gates, cross-chain Choke Points, and asset coverage. For post-compromise / internal blast-radius analysis, pass `assume_breach_node_id="<node-id>"` (or `include_crown_jewels=true`). On subsequent runs, pass `resume_run_id="<run-id>"` (or inspect via `wallfacer_get_coverage(workspace=..., run_id="<run-id>")`) to reuse unchanged refuted gates while automatically invalidating changed assets.
-2. **Prioritize cross-chain Choke Points**: Call `wallfacer_plan_choke_points(workspace=..., top_n=5)` (optionally with `assume_breach_node_id` or `include_crown_jewels=true`) to rank single-point mitigations that cut the highest fraction of active attack chains.
+2. **Prioritize cross-chain Choke Points & Least-Resistance Frontier**: Call `wallfacer_get_priority_frontier(workspace=..., limit=10)` to pull the N6 least-resistance greedy frontier (with Tier 0/1/2 role classification and resistance tags) and `wallfacer_plan_choke_points(workspace=..., top_n=5)` (optionally with `assume_breach_node_id` or `include_crown_jewels=true`) to rank single-point mitigations by `frontier_risk_reduction` and `top_frontier_chains_cut`.
 3. **Dynamic CVE & APT P1–P3 runtime verification (when a sandbox container is declared)**: Call `wallfacer_verify_cve_runtime(workspace=..., container="<sandbox-container>")` to run non-destructive P1 (EDR shell canary + alert window), P2 (`Uid`/`CapEff`/`NoNewPrivs`/read-only rootfs), and P3 (live installed package version) checks inside the isolated sandbox container.
 4. **Fetch structured remediation context**: Call `wallfacer_get_remediation_brief(workspace=..., chain_id=..., preferred_action="code_patch")` (pass `include_cves=true` for CVE chains, or rely on `:cve:` auto-detection) to obtain exact `file:start-end`, parameter carrier, failed gates, ranked remediations (including `dependency_upgrade` / `package_upgrade` / `edr_policy_harden`), and regression contract.
-5. **Apply minimal fix locally**: Edit the target source code (or upgrade the vulnerable dependency / harden container & EDR policy) on a feature branch, run project unit tests, and reload the isolated sandbox target if running a live lab. Never "fix" a route by deleting it or returning unconditional 403/500 responses.
+5. **Apply minimal fix locally & run multi-role differential check**: Edit the target source code (or upgrade the vulnerable dependency / harden container & EDR policy) on a feature branch, run project unit tests, reload the isolated sandbox target if running a live lab, and call `wallfacer_sandbox_diff_request(workspace=..., path=..., profiles=[...])` to verify Tier 0/1/2 authorization isolation after patching. Never "fix" a route by deleting it or returning unconditional 403/500 responses.
 6. **Verify Proof-of-Closure & open PR**: Call `wallfacer_close_chain(workspace=..., chain_id=..., action_type="code_patch", apply_sandbox=true)` (or `include_cves=true, action_type="dependency_upgrade", container="<sandbox-container>"` for CVE chains). Only open the remediation PR once `closed == true` (and `control_passed != false`), and paste the returned `closure_proof_markdown` verbatim into the PR description.
 
 ---
@@ -118,7 +118,8 @@ The LLM/Agent defines the discovery capability ceiling for external intrusion be
 - `wallfacer_workspace_status` — validate `wallfacer.yaml` schema/secret hygiene, `disabled_layers`, `required_env_keys`, and source statuses.
 - `wallfacer_list_gaps` — emit `wallfacer.gaps.v1` action queue (respecting `disabled_layers`).
 - `wallfacer_run_pipeline` — sync, align, deduce (including `assume_breach_node_id` and `include_crown_jewels`), rank Choke Points, resume incrementally via `resume_run_id` / `save_run`, and optionally verify chains.
-- `wallfacer_plan_choke_points` — compute global cross-chain Top-N Choke Point convergence recommendations and asset coverage (supports `assume_breach_node_id` and `include_crown_jewels`).
+- `wallfacer_plan_choke_points` — compute global cross-chain Top-N Choke Point convergence recommendations (weighted by least-resistance `frontier_risk_reduction` and `top_frontier_chains_cut`) and asset coverage (supports `assume_breach_node_id` and `include_crown_jewels`).
+- `wallfacer_get_priority_frontier` — pull the dynamically ranked N6 least-resistance greedy frontier (`Impact * Evidence / Resistance`) with Tier 0/1/2 auth-profile classification, resistance tags, dead-end pruning, and foothold-unlock counts.
 - `wallfacer_get_coverage` — return workspace asset coverage summary (`covered_assets` / `total_assets` / `coverage_ratio`, per-layer counts) and optional `run_id` incremental resume diff.
 - `wallfacer_layer_signals` — enumerate and rank all-layer `RiskSignal`s (exposure/identity/baseline/CVE/EDR/WAF/auth/code-sink) by reachability to a high-value target plus impact level, applying per-layer caps as a volume safeguard.
 - `wallfacer_exposure_corridors` — return potential exposure corridors (reverse paths from entries to terminal/high-value targets) without claiming exploitability; `confluent_only` keeps corridors carrying an exposure/defect primitive.
@@ -134,6 +135,7 @@ The LLM/Agent defines the discovery capability ceiling for external intrusion be
 - `wallfacer_get_remediation_brief` — emit a redacted `wallfacer.remediation_brief.v1` package.
 - `wallfacer_close_chain` — verify proof-of-closure in an isolated sandbox and emit PR-ready `closure_proof_markdown`.
 - `wallfacer_sandbox_request` — execute a guarded stateful HTTP request inside an isolated sandbox session with content-addressed receipts.
+- `wallfacer_sandbox_diff_request` — execute the same HTTP request across multiple Tier 0/1/2 `auth_profiles` (`anonymous`, `low_priv`, `privileged`) in one call and return status/body/length divergence and receipt IDs.
 - `wallfacer_sandbox_session_reset` — clear cached cookies/headers for an isolated stateful sandbox session.
 - `wallfacer_record_stateful_finding` — persist a receipt-backed multi-step stateful vulnerability finding into the workspace graph.
 - `wallfacer_anchor_runtime_observation` — anchor a runtime observation to exact source coordinates (`file:start-end`) in the workspace.
@@ -194,12 +196,14 @@ wallfacer serve --workspace <workspace-dir> --port 8765
     "wallfacer_list_gaps",
     "wallfacer_run_pipeline",
     "wallfacer_plan_choke_points",
+    "wallfacer_get_priority_frontier",
     "wallfacer_get_coverage",
     "wallfacer_verify_gate",
     "wallfacer_verify_cve_runtime",
     "wallfacer_get_remediation_brief",
     "wallfacer_close_chain",
     "wallfacer_sandbox_request",
+    "wallfacer_sandbox_diff_request",
     "wallfacer_sandbox_session_reset",
     "wallfacer_record_stateful_finding",
     "wallfacer_anchor_runtime_observation",

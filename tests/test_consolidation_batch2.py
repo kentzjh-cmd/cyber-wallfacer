@@ -5,15 +5,6 @@ from __future__ import annotations
 import json
 import unittest
 
-from wallfacer.deduction.blackboard import CollaborationBlackboard
-from wallfacer.deduction.collab_agents import (
-    DeterministicStrategist,
-    VerificationExecutorAgent,
-)
-from wallfacer.deduction.collaboration import (
-    AsyncCollaborationCoordinator,
-    _CoordinatorSession,
-)
 from wallfacer.deduction.engine_gates import (
     evaluate_identity_pivot_gates,
     evaluate_non_sink_p2_gates,
@@ -23,6 +14,15 @@ from wallfacer.deduction.engine_paths import collect_path_control_nodes
 from wallfacer.graph import SecurityGraph
 from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.graph.neo4j_store import Neo4jGraphStore, _deserialize_chain, _serialize_chain
+from wallfacer.legacy.blackboard import CollaborationBlackboard
+from wallfacer.legacy.collab_agents import (
+    DeterministicStrategist,
+    VerificationExecutorAgent,
+)
+from wallfacer.legacy.collaboration import (
+    AsyncCollaborationCoordinator,
+    _CoordinatorSession,
+)
 from wallfacer.models import (
     AnchorMode,
     AttackChain,

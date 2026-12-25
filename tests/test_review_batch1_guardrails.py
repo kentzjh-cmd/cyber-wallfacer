@@ -21,10 +21,10 @@ from wallfacer.agentcore.code_tools import (
 )
 from wallfacer.agentcore.config_tools import InspectConfigSectionTool
 from wallfacer.agentcore.harness import AgentHarness
-from wallfacer.agentcore.strategist_tools import RecordVerifiedGateVerdictTool
 from wallfacer.agentcore.tools import build_wallbreaker_tools
-from wallfacer.deduction.collaboration import CollaborationBlackboard
 from wallfacer.graph import SecurityGraph
+from wallfacer.legacy.collaboration import CollaborationBlackboard
+from wallfacer.legacy.strategist_tools import RecordVerifiedGateVerdictTool
 from wallfacer.models import (
     AttackChain,
     ConnectorMode,

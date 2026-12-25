@@ -13,9 +13,12 @@ import time
 import unittest
 from typing import Any
 
-from wallfacer.deduction import AsyncCollaborationCoordinator, CollaborationBlackboard
-from wallfacer.deduction.collaboration import _CoordinatorSession
 from wallfacer.graph import SecurityGraph
+from wallfacer.legacy import (
+    AsyncCollaborationCoordinator,
+    CollaborationBlackboard,
+)
+from wallfacer.legacy.collaboration import _CoordinatorSession
 from wallfacer.models import (
     AttackChain,
     AuditIntent,

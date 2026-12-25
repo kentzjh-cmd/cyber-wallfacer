@@ -133,10 +133,8 @@ _ALLOWED_EAGER_EDGES = frozenset(
         ("collectors", "paths"),
         ("collectors", "vulns"),
         ("deduction", "agentcore"),
-        ("deduction", "closure"),
         ("deduction", "graph"),
         ("deduction", "models"),
-        ("deduction", "observability"),
         # paths is a dependency-free leaf module (canonical coordinates and
         # content fingerprints); the code-audit agent needs it to fingerprint
         # the exact file bytes behind a sink.
@@ -146,6 +144,17 @@ _ALLOWED_EAGER_EDGES = frozenset(
         ("deduction", "playbooks"),
         ("deduction", "sandbox"),
         ("deduction", "vulns"),
+        # Quarantined legacy dual-agent blackboard (P4-D): allowed to depend on
+        # mainstream layers one-way, never imported eagerly by mainstream code.
+        ("legacy", "agentcore"),
+        ("legacy", "closure"),
+        ("legacy", "deduction"),
+        ("legacy", "graph"),
+        ("legacy", "models"),
+        ("legacy", "observability"),
+        ("legacy", "paths"),
+        ("legacy", "playbooks"),
+        ("legacy", "sandbox"),
         ("graph", "agentcore"),
         ("graph", "models"),
         # paths stays a dependency-free leaf module; config recon uses the
@@ -202,7 +211,6 @@ _ALLOWED_EAGER_EDGES = frozenset(
 _ALLOWED_DEFERRED_EDGES = frozenset(
     {
         ("deduction", "playbooks"),  # cve_verifier emits non-destructive intents via playbooks.
-        ("agentcore", "deduction"),
         ("agentcore", "graph"),
         ("agentcore", "models"),
         ("agentcore", "sandbox"),
@@ -211,10 +219,13 @@ _ALLOWED_DEFERRED_EDGES = frozenset(
         ("cli", "workspace"),
         ("closure", "graph"),
         ("collectors", "sandbox"),
-        ("deduction", "closure"),
         ("lab", "collectors"),
+        ("legacy", "closure"),
+        ("legacy", "deduction"),
+        ("legacy", "graph"),
         ("sandbox", "observability"),  # AsyncProbeDispatcher binds chain_id log context around sandbox probes.
         ("sandbox", "deduction"),
+        ("service", "legacy"),  # Single opt-in lazy entrypoint inside WorkspacePipelineService.collaborate().
         ("service", "sandbox"),
         ("workspace", "cli"),
     }
@@ -291,6 +302,21 @@ _FORBIDDEN_EDGES = frozenset(
         ("workers", "lab"),
         ("workers", "sandbox"),
         ("workers", "workspace"),
+        # P4-D: quarantined legacy dual-agent blackboard must never be imported
+        # by any mainstream package (only a single lazy import in service/pipeline.py).
+        ("<root>", "legacy"),
+        ("agentcore", "legacy"),
+        ("cli", "legacy"),
+        ("closure", "legacy"),
+        ("collectors", "legacy"),
+        ("deduction", "legacy"),
+        ("graph", "legacy"),
+        ("lab", "legacy"),
+        ("playbooks", "legacy"),
+        ("sandbox", "legacy"),
+        ("web", "legacy"),
+        ("workers", "legacy"),
+        ("workspace", "legacy"),
     }
 )
 
@@ -365,6 +391,35 @@ class PackageDependencyLayeringTests(unittest.TestCase):
             set(),
             "The dependency allowlist lists edges that no longer exist. "
             "Remove them so the ratchet reflects the real dependency graph.",
+        )
+
+    def test_legacy_package_only_lazy_imported_from_single_entrypoint(self) -> None:
+        """P4-D: only ``service/pipeline.py`` may lazily import ``wallfacer.legacy``."""
+        eager_importers: list[str] = []
+        deferred_importers: list[str] = []
+        for file_path in sorted(_SRC_ROOT.rglob("*.py")):
+            rel = file_path.relative_to(_SRC_ROOT)
+            if "__pycache__" in rel.parts or rel.parts[0] == "legacy":
+                continue
+            tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+            for stmt in tree.body:
+                if "legacy" in _imported_wallfacer_modules(stmt):
+                    eager_importers.append(str(rel))
+                for node in ast.walk(stmt):
+                    if node is stmt:
+                        continue
+                    if isinstance(node, (ast.Import, ast.ImportFrom)):
+                        if "legacy" in _imported_wallfacer_modules(node):
+                            deferred_importers.append(str(rel))
+        self.assertEqual(
+            eager_importers,
+            [],
+            f"Mainstream code must never eagerly import wallfacer.legacy: {eager_importers}",
+        )
+        self.assertEqual(
+            sorted(set(deferred_importers)),
+            ["service/pipeline.py"],
+            "Only service/pipeline.py may lazily load wallfacer.legacy.",
         )
 
 

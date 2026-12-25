@@ -86,11 +86,11 @@ default_payload = "{\"id\":\"1\\u0027 OR 1=1--\"}" if "sql" in vuln_type.lower()
 ```
 
 The LLM strategist is allowed to refine the hypothesis, and
-`_merge_hypothesis()` (`src/wallfacer/agentcore/strategist_tools.py`) lets the
+`_merge_hypothesis()` (`src/wallfacer/legacy/strategist_tools.py`) lets the
 agent replace `minimal_payload` with a bare-quote payload
 (`{"id": "1' OR 1=1--"}`). The sandbox then replays *that* payload, the WAF
 matches it, and `finalize_blocked_observation()`
-(`src/wallfacer/deduction/collaboration.py`) settles the gate as
+(`src/wallfacer/legacy/collaboration.py`) settles the gate as
 `BLOCKED / SANDBOX_CONFIRMED`. The pre-existing "never overwrite a
 SANDBOX_CONFIRMED BYPASSED gate" guard did not fire, because at that moment the
 gate only carried a `STATIC_ANALYSIS` verdict.
@@ -106,10 +106,10 @@ which is a false conclusion about the attack chain.
 - `LocalRuleSandbox.replay_task()` (`src/wallfacer/sandbox/local.py:271,332,400`)
   stamps `canonical_payload_match` into the observation artifacts.
 - `CollaborationBlackboard.has_matching_sandbox_observation()`
-  (`src/wallfacer/deduction/collaboration.py:523,565`) only accepts a
+  (`src/wallfacer/legacy/collaboration.py:523,565`) only accepts a
   `BLOCKED` observation as evidence for a blocked verdict when it is
   attributable to the canonical exploit payload.
-- `finalize_blocked_observation()` (`src/wallfacer/deduction/collaboration.py:1574`)
+- `finalize_blocked_observation()` (`src/wallfacer/legacy/collaboration.py:1574`)
   keeps the gate verdict unchanged for a mutated probe and records an explicit
   diagnostic in the collaboration error trail.
 
@@ -266,7 +266,7 @@ PYTHONPATH=src python3 -m wallfacer.cli verify --workspace examples/juice-shop-l
 - **L3-1 (P0) — `VerificationContext.to_dict()` overflowed Strategist prompt budget on full CRS rule sets (`58,775` chars for 73 rules).**
   Added `VerificationContext.to_prompt_dict()` (`src/wallfacer/models.py`) prioritizing `covers_target_vuln=True` rules, capping rule count (`12`), operator/msg length (`120` chars), and `source_node_ids` (`24`), while leaving `to_dict()` lossless. Context JSON shrank from `58,775` to `8,650` chars.
 - **L3-6 (P0) — `ThreatStrategistAgent._summarize_chain()` dumped 2,180 Trivy CVE node IDs (`116,520` chars) into Step 1.**
-  Prioritized non-`vuln:` infrastructure/identity nodes first and capped `blast_radius_node_ids` to `25` (`blast_radius_count` / `omitted_blast_radius_count`) in `src/wallfacer/deduction/collaboration.py`.
+  Prioritized non-`vuln:` infrastructure/identity nodes first and capped `blast_radius_node_ids` to `25` (`blast_radius_count` / `omitted_blast_radius_count`) in `src/wallfacer/legacy/collaboration.py`.
 - **L3-4 (P0) — Unbounded `QueryGraphTool` & `InspectWafRulesTool` outputs on 2,455-node graphs.**
   Added bounded `limit` defaults (`50` / `25`, max `100`), `_compact_attributes()` (200-char string cap), and truncation metadata in `src/wallfacer/agentcore/graph_tools.py`, plus a `16,000`-char tool-message cap in `AgentHarness.run()` (`src/wallfacer/agentcore/harness.py`).
 - **L3-2 & L3-5 (P1) — `LiveHttpSandbox.replay_task()` lacked `canonical_payload_match` provenance.**

@@ -165,8 +165,8 @@ class TestObservability(unittest.TestCase):
         self.assertNotIn("topsecret123", text_line)
 
     def test_workbench_startup_configures_logging_and_pipeline_binds_run_and_chain_ids(self) -> None:
-        from wallfacer.deduction.collaboration import AsyncCollaborationCoordinator
         from wallfacer.graph import SecurityGraph
+        from wallfacer.legacy.collaboration import AsyncCollaborationCoordinator
         from wallfacer.sandbox.local import LocalRuleSandbox
         from wallfacer.service import WorkspacePipelineService
         from wallfacer.web import WebServerConfig

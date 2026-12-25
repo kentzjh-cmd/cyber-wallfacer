@@ -17,8 +17,9 @@ from urllib.parse import urlsplit
 
 from wallfacer.agentcore import LLMClient
 from wallfacer.agentcore.llm import OpenAICompatibleClient
-from wallfacer.deduction import AsyncCollaborationCoordinator, WallbreakerDeductionEngine
+from wallfacer.deduction import WallbreakerDeductionEngine
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
+from wallfacer.legacy import AsyncCollaborationCoordinator
 from wallfacer.models import (
     AttackChain,
     ChainStatus,

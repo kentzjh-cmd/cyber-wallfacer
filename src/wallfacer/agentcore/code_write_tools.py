@@ -72,6 +72,15 @@ review verdict, a hypothesis, or the evidence trail that explains it.
 """
 
 
+def _safe_line_int(value: Any, default: int = 0) -> int:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def _resolve_enclosing_endpoints(
     store: GraphStore,
     project_id: str,
@@ -87,13 +96,13 @@ def _resolve_enclosing_endpoints(
         ep_file = str(node.attributes.get("handler_file") or node.attributes.get("file") or "")
         if not ep_file or not _paths_match(ep_file, rel_path):
             continue
-        ep_start = int(
-            node.attributes.get("handler_start_line") or node.attributes.get("line") or 0
+        ep_start = _safe_line_int(
+            node.attributes.get("handler_start_line") or node.attributes.get("line"),
+            default=0,
         )
-        ep_end = int(
-            node.attributes.get("handler_end_line")
-            or node.attributes.get("end_line")
-            or ep_start
+        ep_end = _safe_line_int(
+            node.attributes.get("handler_end_line") or node.attributes.get("end_line"),
+            default=ep_start,
         )
         if ep_start <= 0:
             continue

@@ -25,7 +25,6 @@ from wallfacer.agentcore.layer_freshness import (
 )
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.deduction import (
-    AsyncCollaborationCoordinator,
     CodeAuditAgent,
     CodeAuditReport,
     CollaborationReport,
@@ -1025,6 +1024,8 @@ class WorkspacePipelineService:
                     )
                     for chain in additional_chains:
                         store.save_chain(chain)
+                from wallfacer.legacy.collaboration import AsyncCollaborationCoordinator
+
                 coordinator = AsyncCollaborationCoordinator(
                     store=store,
                     project_id=ws.project_id,

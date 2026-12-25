@@ -14,9 +14,9 @@ from wallfacer.agentcore import build_exploration_tools
 from wallfacer.agentcore.confinement import confined_file_fingerprint, normalize_roots
 from wallfacer.cli import main as cli_main
 from wallfacer.deduction import WallbreakerAgentEngine
-from wallfacer.deduction.blackboard import CollaborationBlackboard
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
 from wallfacer.graph.exploration import ExplorationGraph
+from wallfacer.legacy.blackboard import CollaborationBlackboard
 from wallfacer.models import (
     AttackChain,
     CollaborationBudget,

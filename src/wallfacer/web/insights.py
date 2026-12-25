@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.closure import rank_choke_points
+from wallfacer.deduction.frontier import build_frontier_choke_inputs
 from wallfacer.graph import ExplorationGraph, GraphStore
 from wallfacer.models import (
     AnchorMode,
@@ -56,6 +57,9 @@ def serialize_choke_point(rank: int, rec: ChokePointRecommendation) -> dict[str,
         "weighted_cut_risk": rec.weighted_cut_risk,
         "remediation_cost": rec.remediation_cost,
         "leverage_score": rec.leverage_score,
+        "frontier_risk_reduction": rec.frontier_risk_reduction,
+        "top_frontier_chains_cut": rec.top_frontier_chains_cut,
+        "target_summary": rec.target_summary,
         "recommended_action": rec.recommended_action,
         "rationale": rec.rationale,
         "advisory": rec.advisory,
@@ -555,11 +559,19 @@ def build_choke_points_payload(
     if not store_nodes and not include_mitigated and persisted_choke_points is not None:
         serialized_cps = persisted_choke_points[:clamped_top_n]
     else:
+        active_store = store if store_nodes else None
+        frontier_scores, frontier_tags = build_frontier_choke_inputs(
+            chains,
+            active_store,
+            project_id=project_id,
+        )
         recommendations = rank_choke_points(
             chains,
-            store=store if store_nodes else None,
+            store=active_store,
             top_n=clamped_top_n,
             include_mitigated=include_mitigated,
+            frontier_scores=frontier_scores,
+            frontier_tags=frontier_tags,
         )
         serialized_cps = [
             serialize_choke_point(idx, rec)

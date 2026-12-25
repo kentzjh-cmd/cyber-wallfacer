@@ -1063,6 +1063,12 @@ class ChokePointRecommendation:
     #: N3-6: True when ``recommended_action`` is an advisory action type (it
     #: cannot be verified by the HTTP-only benign-control contract).
     advisory: bool = False
+    #: P4-A: Sum of least-resistance frontier risk cut across ``newly_cut_chain_ids``.
+    frontier_risk_reduction: float = 0.0
+    #: P4-A: Count of Top least-resistance frontier chains cut by this node.
+    top_frontier_chains_cut: int = 0
+    #: P4-A: Concrete defender fix target hint (route, file:line, proxy rule, or permission).
+    target_summary: str = ""
 
 
 @dataclass(frozen=True, slots=True)

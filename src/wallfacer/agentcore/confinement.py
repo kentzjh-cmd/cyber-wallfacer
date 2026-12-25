@@ -587,7 +587,10 @@ def _is_rejected_code_anchor(candidate: Path, matched_root: Path) -> bool:
             rel_parts = candidate.resolve().relative_to(matched_root.resolve()).parts
         except ValueError:
             return True
-        if any(part.lower() in _WORKSPACE_ARTIFACT_DIRS for part in rel_parts[:-1]):
+        # Only reject workspace-level snapshot directories at the top level of the matched root,
+        # so legitimate nested repository directories (e.g., src/main/resources/sources/app.yml)
+        # remain anchorable.
+        if len(rel_parts) > 1 and rel_parts[0].lower() in _WORKSPACE_ARTIFACT_DIRS:
             return True
     return False
 

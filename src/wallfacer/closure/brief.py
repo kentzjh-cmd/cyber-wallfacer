@@ -312,13 +312,30 @@ def render_choke_points_markdown(
     lines = [
         "## Global Choke Points (Cross-Chain Convergence)",
         "",
-        "| Rank | Node | Type | Layer | Action | Cut % | Cumulative Cut % | Leverage | Advisory |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "### Top Priority Fixes (Highest Least-Resistance Risk Reduction)",
+        "",
     ]
-    for rank, cp in enumerate(choke_points, start=1):
+    for rank, cp in enumerate(choke_points[:3], start=1):
+        target = cp.target_summary or cp.name or cp.node_id
+        advisory_tag = "advisory" if cp.advisory else "closable"
         lines.append(
-            f"| {rank} | `{cp.node_id}` | `{cp.node_type.value}` | `{cp.layer.value}` "
-            f"| `{cp.recommended_action}` | {cp.cut_ratio * 100:.1f}% "
+            f"{rank}. **`{cp.recommended_action}`** on `{target}` (`{cp.layer.value}` / `{cp.node_type.value}`, {advisory_tag}) — "
+            f"frontier risk **-{cp.frontier_risk_reduction:.2f}**, cuts **{cp.top_frontier_chains_cut}** top-frontier chain(s), "
+            f"**{len(cp.newly_cut_chain_ids)}/{cp.total_active_chains}** active chain(s) (cumulative **{cp.cumulative_cut_ratio * 100:.1f}%**)."
+        )
+    lines.extend(
+        [
+            "",
+            "| Rank | Node | Target | Layer | Action | Frontier Cut | Top-Frontier Chains | Cut % | Cumulative Cut % | Leverage | Advisory |",
+            "| --- | --- | --- | --- | --- | ---: | ---: | --- | --- | --- | --- |",
+        ]
+    )
+    for rank, cp in enumerate(choke_points, start=1):
+        target = cp.target_summary or cp.name or cp.node_id
+        lines.append(
+            f"| {rank} | `{cp.node_id}` | `{target}` | `{cp.layer.value}` "
+            f"| `{cp.recommended_action}` | -{cp.frontier_risk_reduction:.2f} | {cp.top_frontier_chains_cut} "
+            f"| {cp.cut_ratio * 100:.1f}% "
             f"| {cp.cumulative_cut_ratio * 100:.1f}% | {cp.leverage_score:.2f} "
             f"| {'advisory' if cp.advisory else 'closable'} |"
         )

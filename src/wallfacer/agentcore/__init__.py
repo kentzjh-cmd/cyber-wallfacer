@@ -340,15 +340,6 @@ from wallfacer.agentcore.llm import (  # noqa: E402
     resolve_client_context_window,
     resolve_role_client,
 )
-from wallfacer.agentcore.strategist_tools import (  # noqa: E402
-    CancelChainTasksTool,
-    CollaborationBlackboardProtocol,
-    DispatchVerificationTaskTool,
-    ExpandChainAnchorTool,
-    RecordVerifiedGateVerdictTool,
-    build_strategist_tools,
-    validate_dispatch_preflight,
-)
 from wallfacer.agentcore.tools import (  # noqa: E402
     CodeAuditSessionState,
     FindCallersTool,
@@ -375,11 +366,7 @@ __all__ = [
     "AgentHarness",
     "AgentRunResult",
     "AgentTool",
-    "CancelChainTasksTool",
     "CodeAuditSessionState",
-    "CollaborationBlackboardProtocol",
-    "DispatchVerificationTaskTool",
-    "ExpandChainAnchorTool",
     "ExplorationTraceProvider",
     "GetWorkerTraceTool",
     "FindCallersTool",
@@ -403,7 +390,6 @@ __all__ = [
     "RecordCodeFindingTool",
     "RecordConfigFindingTool",
     "RecordGateVerdictTool",
-    "RecordVerifiedGateVerdictTool",
     "Redactor",
     "RegexRedactor",
     "ReplayInSandboxTool",
@@ -422,7 +408,6 @@ __all__ = [
     "build_config_recon_tools",
     "build_model_pool",
     "build_exploration_tools",
-    "build_strategist_tools",
     "build_wallbreaker_tools",
     "build_workspace_map",
     "DEFAULT_MAX_CONTEXT_TOKENS",
@@ -432,5 +417,4 @@ __all__ = [
     "is_live_network_llm_client",
     "resolve_client_context_window",
     "resolve_role_client",
-    "validate_dispatch_preflight",
 ]

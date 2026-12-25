@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from math import ceil
 from typing import TYPE_CHECKING, Any
 
 from wallfacer.models import (
@@ -22,6 +23,7 @@ from wallfacer.models import (
     RemediationOption,
     SecurityNode,
     VerificationContext,
+    VerificationLevel,
     VulnType,
 )
 from wallfacer.sandbox import VerificationSandbox
@@ -68,6 +70,7 @@ _IMPACT_RISK_WEIGHT: dict[ImpactLevel, float] = {
 _CHOKE_POINT_SPEC: dict[NodeType, tuple[float, str]] = {
     NodeType.WAF_POLICY: (1.0, "waf_virtual_patch"),
     NodeType.NETWORK_ENTRY: (1.2, "sg_tighten"),
+    NodeType.CODE_ENDPOINT: (1.2, "enforce_auth_middleware"),
     NodeType.INGRESS_ROUTE: (1.5, "ingress_restrict"),
     NodeType.AUTH_MIDDLEWARE: (1.5, "enforce_auth_middleware"),
     NodeType.EDR_POLICY: (1.5, "edr_policy_harden"),
@@ -184,6 +187,146 @@ def _blind_layers_for_chain(chain: AttackChain) -> set[ControlLayer]:
     }
 
 
+def _is_endpoint_choke_eligible(
+    chain: AttackChain,
+    node: SecurityNode,
+    blind_layers: set[ControlLayer],
+) -> bool:
+    """Allow CODE_ENDPOINT as a choke point when code-layer auth/handler fixing is the true cut.
+
+    Keeps traditional unverified WAF-covered injection chains anchored at their WAF/network
+    controls (preserving M11/N1/N3 baselines), while surfacing exact endpoints for:
+    - WAF-blind access-control / business-logic chains (IDOR, AUTH_BYPASS, installer bypass),
+    - empirically confirmed or exploitable chains with open code-layer gates.
+    """
+    if node.node_type != NodeType.CODE_ENDPOINT:
+        return True
+    if ControlLayer.WAF in blind_layers:
+        return True
+    if chain.status == ChainStatus.EXPLOITABLE:
+        return True
+    if chain.verification_level == VerificationLevel.SANDBOX_CONFIRMED and any(
+        g.verdict == GateVerdict.BYPASSED
+        and g.layer in (ControlLayer.CODE, ControlLayer.IDENTITY)
+        for g in chain.gates
+    ):
+        return True
+    vuln = (
+        normalize_vuln_type(chain.exploit_hypothesis.vuln_type)
+        if chain.exploit_hypothesis is not None and chain.exploit_hypothesis.vuln_type
+        else ""
+    )
+    return vuln in (VulnType.IDOR.value, VulnType.AUTH_BYPASS.value)
+
+
+def _format_choke_target_summary(node: SecurityNode | None, node_id: str, node_type: NodeType) -> str:
+    """Build a concise human-readable fix target label for blue-team reports (P4-A)."""
+    if node is None:
+        return node_id
+    attrs = node.attributes
+    if node_type == NodeType.CODE_ENDPOINT:
+        method = str(attrs.get("method") or "").strip().upper()
+        route = str(attrs.get("route") or attrs.get("path") or node.name or node_id).strip()
+        file_loc = str(attrs.get("handler_file") or attrs.get("file") or "").strip()
+        line = attrs.get("handler_start_line") or attrs.get("line")
+        route_label = f"{method} {route}".strip() if method and not route.upper().startswith(method) else route
+        if file_loc:
+            return f"{route_label} ({file_loc}:{line})" if line else f"{route_label} ({file_loc})"
+        return route_label
+    if node_type == NodeType.INGRESS_ROUTE:
+        path = str(attrs.get("path") or attrs.get("location") or attrs.get("route") or node.name or node_id).strip()
+        cfg = str(attrs.get("config_file") or attrs.get("file") or "").strip()
+        return f"proxy rule {path} ({cfg})" if cfg else f"proxy rule {path}"
+    if node_type == NodeType.BASELINE_CONTROL:
+        target = str(attrs.get("path") or attrs.get("config_file") or attrs.get("check") or node.name or node_id).strip()
+        return f"host/config permission {target}"
+    if node_type == NodeType.AUTH_MIDDLEWARE:
+        return f"auth guard {node.name or node_id}"
+    return node.name or node_id
+
+
+def _chain_frontier_risk_profile(
+    chain: AttackChain,
+    store: GraphStore | None,
+    *,
+    frontier_scores: Mapping[str, float] | None,
+    frontier_tags: Mapping[str, Sequence[str]] | None,
+) -> tuple[float, float, bool]:
+    """Return ``(effective_weight, frontier_risk, is_priority_frontier)`` for ``chain`` (P4-A).
+
+    Combines base impact weight with least-resistance frontier risk, amplifying
+    empirically confirmed exploitable chains and Tier 0 (anonymous) / Tier 1
+    (low_priv) footholds while preserving deterministic ranking when static
+    chains have equal epistemic state.
+    """
+    base_impact = _IMPACT_RISK_WEIGHT.get(chain.impact_level, 1.0)
+    tags = {str(t).strip().lower() for t in (frontier_tags or {}).get(chain.chain_id, ())}
+
+    # Derive role-tier multiplier (Tier 0 > Tier 1 > Tier 2 privileged-only).
+    role_mult = 1.0
+    if "pre_auth_or_open" in tags:
+        role_mult = 1.5
+    elif "low_priv_foothold" in tags:
+        role_mult = 1.25
+    elif "privileged_oracle_only" in tags:
+        role_mult = 0.85
+    elif store is not None and chain.path_node_ids:
+        entry_node = store.get_node(chain.path_node_ids[0], project_id=chain.project_id)
+        if entry_node is not None:
+            auth_level = str(entry_node.attributes.get("auth_level") or "").strip().lower()
+            raw_auth = entry_node.attributes.get("auth_required")
+            if auth_level in {"admin", "privileged"}:
+                role_mult = 0.85
+            elif raw_auth is False or (raw_auth is None and not auth_level):
+                role_mult = 1.5
+            elif raw_auth is True or auth_level in {"authenticated", "role"}:
+                role_mult = 1.25
+
+    # Empirical exploitability amplification (sandbox_confirmed exploitable dominates).
+    is_confirmed_exploitable = (
+        chain.status == ChainStatus.EXPLOITABLE
+        and chain.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+    )
+    if is_confirmed_exploitable:
+        empirical_mult = 2.0
+    elif chain.status == ChainStatus.EXPLOITABLE or (
+        chain.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+        and any(g.verdict == GateVerdict.BYPASSED for g in chain.gates)
+    ):
+        empirical_mult = 1.4
+    else:
+        empirical_mult = 1.0
+
+    foothold_mult = 1.2 if "unlocked_by_foothold" in tags else 1.0
+
+    raw_frontier = (
+        float(frontier_scores[chain.chain_id])
+        if frontier_scores is not None and chain.chain_id in frontier_scores
+        else None
+    )
+    if raw_frontier is None:
+        # Pure-stdlib fallback when frontier_scores is omitted: estimate least-resistance score
+        # directly from impact, bypassed gates, and empirical confirmation.
+        bypassed_count = sum(1 for g in chain.gates if g.verdict == GateVerdict.BYPASSED)
+        resistance = max(0.5, 1.0 - 0.15 * bypassed_count)
+        raw_frontier = (base_impact * 0.5) / resistance
+
+    frontier_risk = round(raw_frontier * role_mult * empirical_mult * foothold_mult, 4)
+
+    # When explicit frontier_scores are supplied OR chain is empirically confirmed/exploitable,
+    # feed frontier_risk directly into greedy weighted set cover; for pure static baseline
+    # calls without frontier_scores, preserve exact base impact dominance.
+    if frontier_scores is not None or empirical_mult > 1.0:
+        effective_weight = round(base_impact + frontier_risk, 4)
+    else:
+        effective_weight = base_impact
+
+    is_priority = is_confirmed_exploitable or (
+        raw_frontier >= 2.0 and role_mult >= 1.25
+    )
+    return effective_weight, frontier_risk, is_priority
+
+
 def _collect_chain_choke_candidates(
     chain: AttackChain,
     store: GraphStore | None,
@@ -196,6 +339,8 @@ def _collect_chain_choke_candidates(
         if node.node_type not in _CHOKE_POINT_SPEC:
             return
         if node.layer in blind_layers:
+            return
+        if not _is_endpoint_choke_eligible(chain, node, blind_layers):
             return
         candidates.setdefault(node.node_id, (node.node_type, node.layer, node.name or node.node_id))
 
@@ -265,12 +410,19 @@ def rank_choke_points(
     *,
     top_n: int = 5,
     include_mitigated: bool = False,
+    frontier_scores: Mapping[str, float] | None = None,
+    frontier_tags: Mapping[str, Sequence[str]] | None = None,
 ) -> list[ChokePointRecommendation]:
-    """Rank Top-N cross-chain controllable choke points via greedy weighted set cover.
+    """Rank Top-N cross-chain controllable choke points via frontier-weighted greedy set cover.
 
     At each step, selects the controllable node maximizing
     ``weighted_cut_risk / remediation_cost`` over the remaining uncovered active
     chains, excluding control planes marked ``GateApplicability.BLIND`` on a chain.
+    When ``frontier_scores`` (from ``deduction/frontier.py``) or empirically
+    confirmed exploitable chains are present, weights incorporate adversarial
+    least-resistance ROI and Tier 0/1 role priority, recording
+    ``frontier_risk_reduction`` and ``top_frontier_chains_cut`` on every
+    recommendation (P4-A).
     """
     if top_n < 1:
         return []
@@ -289,6 +441,30 @@ def rank_choke_points(
 
     chain_by_id = {c.chain_id: c for c in active_chains}
     total_active = len(chain_by_id)
+    chain_effective_weight: dict[str, float] = {}
+    chain_frontier_risk: dict[str, float] = {}
+    priority_chain_ids: set[str] = set()
+    for chain in active_chains:
+        eff_w, f_risk, is_prio = _chain_frontier_risk_profile(
+            chain,
+            store,
+            frontier_scores=frontier_scores,
+            frontier_tags=frontier_tags,
+        )
+        chain_effective_weight[chain.chain_id] = eff_w
+        chain_frontier_risk[chain.chain_id] = f_risk
+        if is_prio:
+            priority_chain_ids.add(chain.chain_id)
+
+    # Also treat the top frontier slice as priority chains when frontier_scores are supplied.
+    if frontier_scores is not None:
+        top_k = max(3, min(10, ceil(total_active * 0.25)))
+        ranked_ids = sorted(
+            chain_by_id,
+            key=lambda cid: (-chain_frontier_risk[cid], cid),
+        )
+        priority_chain_ids.update(ranked_ids[:top_k])
+
     node_meta: dict[str, tuple[NodeType, ControlLayer, str]] = {}
     node_to_chains: dict[str, set[str]] = {}
 
@@ -317,7 +493,7 @@ def rank_choke_points(
     recommendations: list[ChokePointRecommendation] = []
 
     while uncovered and len(recommendations) < top_n:
-        scored: list[tuple[float, int, float, float, str, set[str]]] = []
+        scored: list[tuple[float, float, int, float, float, str, set[str]]] = []
         for nid, covered in node_to_chains.items():
             if nid in selected:
                 continue
@@ -326,30 +502,37 @@ def rank_choke_points(
                 continue
             node_type, _layer, _name = node_meta[nid]
             cost = _action_instance_cost(node_objects.get(nid), node_type)
-            weighted_risk = sum(
-                _IMPACT_RISK_WEIGHT.get(chain_by_id[cid].impact_level, 1.0)
-                for cid in newly_cut
-            )
+            weighted_risk = sum(chain_effective_weight[cid] for cid in newly_cut)
+            frontier_cut = sum(chain_frontier_risk[cid] for cid in newly_cut)
             leverage = weighted_risk / cost
-            scored.append((leverage, len(newly_cut), weighted_risk, cost, nid, newly_cut))
+            scored.append(
+                (leverage, frontier_cut, len(newly_cut), weighted_risk, cost, nid, newly_cut)
+            )
 
         if not scored:
             break
 
-        scored.sort(key=lambda item: (-item[0], -item[1], -item[2], item[3], item[4]))
-        leverage, _cut_count, weighted_risk, cost, best_id, newly_cut = scored[0]
+        scored.sort(key=lambda item: (-item[0], -item[1], -item[2], -item[3], item[4], item[5]))
+        leverage, frontier_cut, _cut_count, weighted_risk, cost, best_id, newly_cut = scored[0]
         selected.add(best_id)
         uncovered -= newly_cut
 
         node_type, layer, name = node_meta[best_id]
         _cost, action = _CHOKE_POINT_SPEC[node_type]
-        k8s_action = _k8s_action_type(node_objects.get(best_id))
+        node_obj = node_objects.get(best_id)
+        k8s_action = _k8s_action_type(node_obj)
         if k8s_action is not None:
             action = k8s_action
+        elif node_type == NodeType.CODE_ENDPOINT:
+            # Distinguish auth-guard additions from general endpoint code fixes.
+            if node_obj is not None and node_obj.attributes.get("auth_required") is True:
+                action = "code_patch"
         all_covered = tuple(sorted(node_to_chains[best_id]))
         newly_cut_sorted = tuple(sorted(newly_cut))
+        top_frontier_cut = sum(1 for cid in newly_cut_sorted if cid in priority_chain_ids)
         cut_ratio = round(len(all_covered) / total_active, 4)
         cumulative_ratio = round((total_active - len(uncovered)) / total_active, 4)
+        target_summary = _format_choke_target_summary(node_obj, best_id, node_type)
 
         recommendations.append(
             ChokePointRecommendation(
@@ -368,10 +551,14 @@ def rank_choke_points(
                 recommended_action=action,
                 rationale=(
                     f"Cuts {len(newly_cut_sorted)}/{total_active} new active chain(s) "
-                    f"({len(all_covered)}/{total_active} total, cumulative {cumulative_ratio * 100:.1f}%) "
-                    f"via {action} on {node_type.value} '{best_id}'"
+                    f"(frontier risk -{frontier_cut:.2f}, {top_frontier_cut} top-frontier chain(s), "
+                    f"{len(all_covered)}/{total_active} total, cumulative {cumulative_ratio * 100:.1f}%) "
+                    f"via {action} on {node_type.value} '{target_summary}'"
                 ),
                 advisory=action in ADVISORY_ACTION_TYPES,
+                frontier_risk_reduction=round(frontier_cut, 4),
+                top_frontier_chains_cut=top_frontier_cut,
+                target_summary=target_summary,
             )
         )
 
@@ -1030,6 +1217,8 @@ class MinimalCostClosurePlanner:
         *,
         top_n: int = 5,
         include_mitigated: bool = False,
+        frontier_scores: Mapping[str, float] | None = None,
+        frontier_tags: Mapping[str, Sequence[str]] | None = None,
     ) -> list[ChokePointRecommendation]:
         """Compute global cross-chain Top-N Choke Point convergence recommendations."""
         return rank_choke_points(
@@ -1037,6 +1226,8 @@ class MinimalCostClosurePlanner:
             store=store,
             top_n=top_n,
             include_mitigated=include_mitigated,
+            frontier_scores=frontier_scores,
+            frontier_tags=frontier_tags,
         )
 
     def close_chain(

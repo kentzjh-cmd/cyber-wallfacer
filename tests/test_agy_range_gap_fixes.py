@@ -388,8 +388,8 @@ class AgyRangeGapFixesTests(unittest.TestCase):
         self.assertEqual(parsed_dict[0].summary, "Differential IDOR confirmed")
 
     def test_g9_collaboration_prioritizes_and_promotes_probe_backed_chains(self) -> None:
-        from wallfacer.deduction.collab_agents import ThreatStrategistAgent
-        from wallfacer.deduction.collaboration import AsyncCollaborationCoordinator
+        from wallfacer.legacy.collab_agents import ThreatStrategistAgent
+        from wallfacer.legacy.collaboration import AsyncCollaborationCoordinator
         from wallfacer.models import CollaborationBudget, VerificationLevel
 
         # Chain A: needs_sandbox_check ONLY on unsupported gate-p3-perimeter, NO probe

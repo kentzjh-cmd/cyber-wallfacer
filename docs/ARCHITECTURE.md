@@ -292,7 +292,7 @@ Each backward path to an anchor becomes an independent `AttackChain` (multi-path
 - [engine_p3.py](../src/wallfacer/deduction/engine_p3.py): P3 auth, WAF, perimeter gates and `ExploitHypothesis`.
 - [policies.py](../src/wallfacer/deduction/policies.py): primitive applicability matrix, WAF policy collection, EDR posture.
 - [context_compiler.py](../src/wallfacer/deduction/context_compiler.py): deterministic `VerificationContext` compilation for agents/probes.
-- [collaboration.py](../src/wallfacer/deduction/collaboration.py) + [blackboard.py](../src/wallfacer/deduction/blackboard.py): async dual-agent collaboration, intent leases, blackboard, coverage-delta brake.
+- [collaboration.py](../src/wallfacer/legacy/collaboration.py) + [blackboard.py](../src/wallfacer/legacy/blackboard.py): async dual-agent collaboration, intent leases, blackboard, coverage-delta brake.
 - [code_audit.py](../src/wallfacer/deduction/code_audit.py), [cve_verifier.py](../src/wallfacer/deduction/cve_verifier.py): bounded code audit and CVE reachability / runtime precondition checks.
 
 Default flow **[Implemented]**: sync → align → `deduce_all_sinks` → verify uncertain gates → closure. Alternative flows: explicit `--target` anchor, `assume_breach` (forward paths from a compromised node), `deduce_from_crown_jewels` (sinkless config/identity paths), `--include-cves` (component CVE chains).

@@ -80,9 +80,9 @@ default_payload = "{\"id\":\"1\\u0027 OR 1=1--\"}" if "sql" in vuln_type.lower()
 ```
 
 LLM 策略智能体被允许精化假设，而 `_merge_hypothesis()`
-（`src/wallfacer/agentcore/strategist_tools.py`）允许智能体把 `minimal_payload`
+（`src/wallfacer/legacy/strategist_tools.py`）允许智能体把 `minimal_payload`
 替换为一个裸引号载荷（`{"id": "1' OR 1=1--"}`）。沙箱随后回放*该*载荷，WAF 匹配上了它，
-`finalize_blocked_observation()`（`src/wallfacer/deduction/collaboration.py`）
+`finalize_blocked_observation()`（`src/wallfacer/legacy/collaboration.py`）
 于是把门控判定为 `BLOCKED / SANDBOX_CONFIRMED`。此前已有的"绝不覆盖
 SANDBOX_CONFIRMED BYPASSED 门控"守卫并未触发，因为那一刻门控上仅带有
 `STATIC_ANALYSIS` 判定。
@@ -97,9 +97,9 @@ SANDBOX_CONFIRMED BYPASSED 门控"守卫并未触发，因为那一刻门控上�
 - `LocalRuleSandbox.replay_task()`（`src/wallfacer/sandbox/local.py:271,332,400`）
   在观测产物中打上 `canonical_payload_match` 标记。
 - `CollaborationBlackboard.has_matching_sandbox_observation()`
-  （`src/wallfacer/deduction/collaboration.py:523,565`）只有在 `BLOCKED`
+  （`src/wallfacer/legacy/collaboration.py:523,565`）只有在 `BLOCKED`
   观测可归属于规范利用载荷时，才接受它作为"已阻断"判定的证据。
-- `finalize_blocked_observation()`（`src/wallfacer/deduction/collaboration.py:1574`）
+- `finalize_blocked_observation()`（`src/wallfacer/legacy/collaboration.py:1574`）
   对被改写的探针保持门控判定不变，并在协作错误轨迹中记录一条明确的诊断信息。
 
 成功的改写仍会被采纳：`TRIGGERED` 观测会把被改写的载荷提升为该链条的规范利用假设
@@ -233,7 +233,7 @@ PYTHONPATH=src python3 -m wallfacer.cli verify --workspace examples/juice-shop-l
   并限制规则数量（`12`）、操作符/消息长度（`120` 字符）与 `source_node_ids`（`24`），同时保持 `to_dict()` 无损。
   上下文 JSON 从 `58,775` 字符缩减到 `8,650` 字符。
 - **L3-6 (P0) — `ThreatStrategistAgent._summarize_chain()` 把 2,180 个 Trivy CVE 节点 id（`116,520` 字符）倾倒进了 Step 1。**
-  优先排列非 `vuln:` 的基础设施/身份节点，并在 `src/wallfacer/deduction/collaboration.py` 中把
+  优先排列非 `vuln:` 的基础设施/身份节点，并在 `src/wallfacer/legacy/collaboration.py` 中把
   `blast_radius_node_ids` 限制为 `25`（`blast_radius_count` / `omitted_blast_radius_count`）。
 - **L3-4 (P0) — 在 2,455 节点的图上，`QueryGraphTool` 与 `InspectWafRulesTool` 的输出无界。**
   在 `src/wallfacer/agentcore/graph_tools.py` 中新增了有界 `limit` 默认值（`50` / `25`，最大 `100`）、

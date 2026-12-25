@@ -11,9 +11,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from wallfacer.agentcore import AgentGuardrailError, LiteralSecretRedactor
-from wallfacer.deduction.blackboard import CollaborationBlackboard
 from wallfacer.graph import SecurityGraph
 from wallfacer.graph.exploration import ExplorationGraph
+from wallfacer.legacy.blackboard import CollaborationBlackboard
 from wallfacer.models import (
     AuditIntent,
     NodeType,

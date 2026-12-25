@@ -164,14 +164,14 @@ class CollaborationConfigRootTests(unittest.TestCase):
                     captured["allowed_roots"] = tuple(kwargs["allowed_roots"])
 
                 def run_sync(self, **kwargs: Any) -> Any:
-                    from wallfacer.deduction.collaboration import CollaborationReport
+                    from wallfacer.legacy.collaboration import CollaborationReport
 
                     return CollaborationReport(
                         chains=(),
                     )
 
             with patch(
-                "wallfacer.service.pipeline.AsyncCollaborationCoordinator",
+                "wallfacer.legacy.collaboration.AsyncCollaborationCoordinator",
                 _FakeCoordinator,
             ):
                 WorkspacePipelineService().collaborate(

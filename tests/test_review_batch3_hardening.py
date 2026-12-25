@@ -19,7 +19,6 @@ from wallfacer.agentcore import (
     RegexRedactor,
     ToolInputError,
     code_tools,
-    strategist_tools,
 )
 from wallfacer.agentcore.llm import ScriptedLLMClient
 from wallfacer.cli.sarif import chains_to_sarif
@@ -45,6 +44,7 @@ from wallfacer.lab.render import (
 )
 from wallfacer.lab.template import apply_overrides, validate_document
 from wallfacer.lab.waf import ensure_protection_app
+from wallfacer.legacy import strategist_tools
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
