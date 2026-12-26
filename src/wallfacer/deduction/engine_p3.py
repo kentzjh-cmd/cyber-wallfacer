@@ -8,6 +8,7 @@ hypothesis describes the minimal payload the path would need.
 
 from __future__ import annotations
 
+from wallfacer.agentcore.topology import is_confirmed_stateful_finding
 from wallfacer.deduction.engine_graph import edge_rel_name
 from wallfacer.deduction.policies import (
     WAF_MODE_PRECEDENCE,
@@ -21,6 +22,7 @@ from wallfacer.models import (
     ControlGate,
     ControlLayer,
     DetectionCoverage,
+    EpistemicState,
     Evidence,
     ExploitHypothesis,
     GateApplicability,
@@ -333,6 +335,31 @@ def evaluate_p3_gates(
                     )
                 ],
             )
+
+    # Empirical stateful-session confirmation: when the anchor itself is a
+    # non-refuted finding backed by real sandbox HTTP receipts, upgrade P3
+    # gates with those receipts so verified runtime findings converge into
+    # SANDBOX_CONFIRMED chains instead of stalling at static_analysis.
+    if is_confirmed_stateful_finding(anchor):
+        stateful_evidences = [
+            ev for ev in (anchor.evidence or ()) if ev.source == "sandbox:stateful-session"
+        ]
+        if stateful_evidences:
+            auth_gate.verdict = GateVerdict.BYPASSED
+            auth_gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
+            auth_gate.epistemic_state = EpistemicState.VERIFIED
+            auth_gate.evidences.extend(stateful_evidences)
+
+            waf_gate.verdict = GateVerdict.BYPASSED
+            waf_gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
+            waf_gate.epistemic_state = EpistemicState.VERIFIED
+            waf_gate.evidences.extend(stateful_evidences)
+
+            if perim_gate.verdict != GateVerdict.BLOCKED:
+                perim_gate.verdict = GateVerdict.BYPASSED
+                perim_gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
+                perim_gate.epistemic_state = EpistemicState.VERIFIED
+                perim_gate.evidences.extend(stateful_evidences)
 
     custom_hyp = anchor.attributes.get("exploit_hypothesis")
     default_payload = "{\"id\":\"1\\u0027 OR 1=1--\"}" if "sql" in vuln_type.lower() else ""

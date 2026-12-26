@@ -22,6 +22,7 @@ from wallfacer.models import (
     GateVerdict,
     NodeType,
     Reachability,
+    ReviewStatus,
     SecurityNode,
     WorkspaceConfig,
 )
@@ -106,11 +107,14 @@ def compute_observation_anchoring_metrics(
         elif (
             node.node_type == NodeType.CODE_SINK
             and bool(node.attributes.get("verified_by_stateful_session"))
-            and str(node.attributes.get("evidence_grade") or "") == EvidenceGrade.CODE_ANCHORED.value
             and not str(node.attributes.get("observation_id") or "").strip()
         ):
-            # Directly anchored on first record without a separate RUNTIME_OBSERVATION node.
-            code_anchored += 1
+            grade = str(node.attributes.get("evidence_grade") or "")
+            if grade == EvidenceGrade.REFUTED.value or node.review_status == ReviewStatus.REFUTED:
+                refuted += 1
+            elif grade == EvidenceGrade.CODE_ANCHORED.value:
+                # Directly anchored on first record without a separate RUNTIME_OBSERVATION node.
+                code_anchored += 1
     denom = observed + code_anchored
     rate = round(code_anchored / denom, 4) if denom > 0 else None
     return {

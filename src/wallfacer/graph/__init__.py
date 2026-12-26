@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from typing import Any, Protocol
 
 from wallfacer.graph.attributes import (
+    is_suppressed,
     merge_attributes,
     merge_evidence,
     merge_layered_anchors,
@@ -18,6 +19,7 @@ from wallfacer.models import (
     EdgeOrigin,
     Evidence,
     GraphProvenance,
+    NodeType,
     RelationType,
     ReviewStatus,
     SecurityEdge,
@@ -429,8 +431,10 @@ class SecurityGraph:
             max(cap * 64, 4096) if max_expansions is None else max(1, int(max_expansions))
         )
         with self._lock:
-            if self.get_node(target_id, project_id=project_id) is None:
+            target_node = self.get_node(target_id, project_id=project_id)
+            if target_node is None:
                 return []
+            forbid_code_sink_origin = target_node.node_type == NodeType.CODE_SINK
 
             results: list[list[str]] = []
             seen_paths: set[tuple[str, ...]] = set()
@@ -450,6 +454,12 @@ class SecurityGraph:
                             or edge.review_status is ReviewStatus.REFUTED
                             or edge.source_id in reverse_path
                             or edge.relation in non_path_relations
+                        ):
+                            continue
+                        src_node = self.get_node(edge.source_id, project_id=project_id)
+                        if src_node is not None and (
+                            is_suppressed(src_node)
+                            or (forbid_code_sink_origin and src_node.node_type == NodeType.CODE_SINK)
                         ):
                             continue
                         if edge.source_id not in seen_next:

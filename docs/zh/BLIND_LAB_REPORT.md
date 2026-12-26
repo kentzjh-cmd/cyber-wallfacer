@@ -1,6 +1,6 @@
 # 盲测靶场报告：Java Teedy（`sismics/docs v1.12`）与 PHP Kanboard（`v1.2.60`）
 
-> 验证时间：2026-12-25 至 2026-12-26 | 代码基线：`main` @ `3ef6137`（`v0.9.0`，修复前）→ `62c8fd8`（PR #153）→ 本 PR 分支  
+> 验证时间：2026-12-25 至 2026-12-26 | 代码基线：`main` @ `3ef6137`（`v0.9.0`，修复前）→ `62c8fd8`（PR #153）→ `efdb572`（PR #154）→ 单轨闭环分支（本 PR）  
 > 靶场目标：未修改上游 [`sismics/docs`](https://github.com/sismics/docs) `v1.12`（Java JAX-RS / Jersey + Jetty 12 + H2，**非 Spring MVC**）与 [`kanboard/kanboard`](https://github.com/kanboard/kanboard) `v1.2.60`（PHP 8.5.4-FPM + Nginx + MariaDB）  
 > 测试协议：**纯盲测**——零预设 `probes/*.probes.json`、零硬编码 JAX-RS 或 PHP 路由解析器，所有凭据仅存于本地 `.env.local`（`chmod 0600`），清单只写 `${ENV_VAR}` 占位符。  
 > 脱敏说明：主机别名、本地家目录与凭据均已使用占位符（`<range-host>`、`<workspace>`），仓库不提交任何明文凭据或实时靶场快照。
@@ -30,7 +30,8 @@
 | 修复前冷启动 (`20261225T153619Z-7bf1f1`) | `v0.9.0` (`3ef6137`) | **`verify` 崩溃（`exit 1`）**（`InvalidURL`） | `66`（丢失 `summary.json` / `audit_log.json`） | — | — | `0` 新 API sink；驳回 2/3 Semgrep 误报 | ~3M+ / `10m12s` |
 | 修复后确定性基线 | PR #153 (`62c8fd8`) | 完成（`0` LLM） | `65`（`41 / 0 / 24`） | **`0.0462`**（`signal=0.9538`） | **`0`** | `0` | `0` / ~25 s |
 | `recon` 失控中止 (`20261226T020617Z-f31d12`) | PR #153 (`62c8fd8`) | 中止于 `recon`（`batch-1` 跑到 Step `164` / `12.4M` tok） | 已 checkpoint `batch-2` & `batch-3` | — | — | 拦截 `wallfacer.yaml` 节点（`1` 次）；发现 `web.xml` `TokenBasedSecurityFilter` | ~20M / `23m` |
-| **修复后续跑 (`20261226T023033Z-336416`)** | **PR #153 + 本 PR** | **完整结束（`exit 0`，10 个产物齐全）** | **`185`（`134 / 9 / 42`）** | **`0.0216`**（`4/185` 噪声） | **`0`（`9` 静态候选）** | **`5 confirmed`、`0 refuted`** + **3/3 Semgrep 误报全部驳回** | **`17.70M`** / `29m19s`（`recon` 限制在 `2.05M` / `1.99M`） |
+| 修复后续跑 (`20261226T023033Z-336416`) | PR #153 + PR #154 | 完整结束（`exit 0`，10 个产物齐全） | `185`（`134 / 9 / 42`） | `0.0216`（`4/185` 噪声） | `0`（`9` 静态候选） | `5 confirmed`、`0 refuted` | `17.70M` / `29m19s` |
+| **二轮增量实弹（继承持久化图谱，`20261226T150835Z-4ef1d2`）** | **本 PR** | **完整结束（`exit 0`，`completed`，10 个产物齐全）** | **`164`（`41 / 58 / 65`）** | **`0.0366`**（`6/164` 噪声） | **`6` 条 `SANDBOX_CONFIRMED`**（`52` 静态候选） | **`6 confirmed`、`3 refuted/corrected`**；`Anchoring Rate: 100.0%` | **`3.66M`** / `10m19s` |
 
 ### 2.2 PHP Kanboard（`v1.2.60`）
 
@@ -39,6 +40,7 @@
 | 确定性基线 | `v0.9.0` (`3ef6137`) | 完成（`0` LLM） | `1`（`0 / 0 / 1`，`:no-route`） | `1` 条 `unknown` 链，`0` 个 Choke Point | `0` | `0` / ~5 s |
 | 修复前冷启动 (`20261225T153619Z-c85b16`) | `v0.9.0` (`3ef6137`) | 完成（`truncated_budget`，`200` 步） | `7`（`2 / 2 / 3`） | 埋没全部真实发现（`Sandbox-Confirmed: 0/7`） | **`116`** | `17.10M` / `22m28s` |
 | 重渲染 `report.md` | PR #153 (`62c8fd8`) | 重渲染已存图谱 | — | **首屏置顶 `7 confirmed, 3 refuted/corrected`** | `116` | `0` |
+| **二轮增量实弹（继承持久化图谱，`20261226T150835Z-c0a591`）** | **本 PR** | **完整结束（`exit 0`，`completed`，10 个产物齐全）** | **`29`（`9 / 11 / 9`）** | **`Confirmed Chains: 6`、`Anchoring Rate: 100.0%`、Top Choke Points `#1 GET /plugins/foo.php` + `#3 kanboard.conf`** | `6` 新增（含持久化回执） | **`3.84M`** / `8m42s` |
 
 ---
 
@@ -53,7 +55,7 @@
   - `UserResource.java:336`：`long_lived_token_no_revocation_on_password_change`（改密不吊销长期 token）。
   - `UserResource.java:330`：`x_forwarded_for_trusted_without_allowlist`（无白名单信任 `X-Forwarded-For`）。
 - **跨层认证中间件发现**：无 JAX-RS/Spring 解析器的情况下，`ConfigReconAgent` 自主定位 `WEB-INF/web.xml:40` 的 `TokenBasedSecurityFilter`，让 Choke Point 准确排名 `iam-role-teedy-admin`（`iam_least_privilege`，切断 `68.1%` 活跃链）。
-- **3/3 Semgrep 误报全部驳回**：准确排除默认引导 bcrypt 常量、`VideoFormatHandler.java:36` 固定 argv `ProcessBuilder(List)` 及 `FileUtil.java:73` `tesseract -l <lang>` 固定 argv `ProcessBuilder(List)`。
+- **Semgrep 精准裁决**：准确驳回固定 argv `ProcessBuilder(List)` 命令注入误报（`VideoFormatHandler.java:36/54` 及 `FileUtil.java:73` `tesseract -l <lang>`），并将默认引导 bcrypt 常量（`Constants.java:21`）与未认证 `is_default_password` oracle（`UserResource.java:585-586`）关联确认为默认凭据风险。
 
 ### 3.2 PHP Kanboard（`v1.2.60`）
 - **Nginx 正则优先级绕过**：对比运行 vhost 与上游 `docker/etc/nginx/nginx.conf`，证实 `location ~ \.php$` 位于 `location ~ ^/data/ { deny all; }` 之前，导致 `/data/*.php` 直达 FastCGI（`GET /data/foo.php` → `404` PHP-FPM vs `GET /data/foo.txt` → `403` Nginx deny）。
@@ -63,7 +65,7 @@
 
 ---
 
-## 4. 盲测暴露并已修复的 9 个缺陷
+## 4. 盲测暴露并已修复的 15 个缺陷
 
 | # | 盲测暴露的缺陷 | 修复方案 | 位置 |
 | --- | --- | --- | --- |
@@ -74,14 +76,18 @@
 | 5 | Semgrep 规则名含空格触发未捕获 `http.client.InvalidURL`，导致 `verify` 打挂整轮任务并丢失 `summary.json` | 在 `perform_request()` 捕获 `http.client.HTTPException`，在 `_validate_entry_path()` 拒绝空白与控制字符 | PR #153（`live_transport.py`、`probe_profile.py`） |
 | 6 | Agent 读取自身 `runs/.../exploration.jsonl`（烧掉 `918K` tok），并将 `wallfacer.yaml` 建成 `edr_policy` 节点 | `_SKIP_DIRS` 加入 `"runs"`；`RecordConfigFindingTool` 拒绝 `wallfacer.yaml`/`wallfacer.yml`/`.env*`/顶层 `runs/` | PR #153（`confinement.py`、`config_tools.py`） |
 | 7 | `ListWorkspaceFilesTool` 按根目录而非 `subdir` 计算 `max_depth`（返回 `count: 0, total_matching_files: 21`） | 改为相对请求 `subdir` 计算 `max_depth` | PR #153（`code_tools.py`） |
-| 8 | `RecordAlignmentEdgeTool` 漏掉了 `is_workspace_control_file()` 校验 | 在 `RecordAlignmentEdgeTool.execute()` 中补齐同款校验 | **本 PR**（`config_tools.py`） |
-| 9 | `ConfigReconAgent` 每个并发 batch 默认继承无上限 `AgentBudget(max_steps=200, max_tool_calls=400, max_tokens=None)`（Teedy `batch-1` 失控到 `164` 步 / `12.4M` tok） | 未显式传 `budget` 时采用 `DEFAULT_CONFIG_RECON_BUDGET`（`max_steps=40, max_tool_calls=80, max_tokens=2_000_000`） | **本 PR**（`config_recon.py`） |
+| 8 | `RecordAlignmentEdgeTool` 漏掉了 `is_workspace_control_file()` 校验 | 在 `RecordAlignmentEdgeTool.execute()` 中补齐同款校验 | PR #154（`config_tools.py`） |
+| 9 | `ConfigReconAgent` 每个并发 batch 默认继承无上限 `AgentBudget(max_steps=200, max_tool_calls=400, max_tokens=None)`（Teedy `batch-1` 失控到 `164` 步 / `12.4M` tok） | 增加 `DEFAULT_CONFIG_RECON_BUDGET`（`40/80`）与 `DEFAULT_CODE_AUDIT_BUDGET`（`100/200, max_tokens=None`），并在 `AgentHarness` 撞线前 20 轮注入递进式收敛提醒 | PR #154 + **本 PR**（`config_recon.py`、`code_audit.py`、`harness.py`） |
+| 10 | 已证实的有状态/Agent 发现游离于 `AttackChain` 和 `Global Choke Points` 之外（双靶场均显示 `Sandbox-Confirmed: 0`），且 `sources/proxy/*.conf` 被 `verify_code_anchor` 误拒 | 新增框架无关的 `wire_stateful_finding_topology()`，在 `WallbreakerDeductionEngine` / `WallbreakerAgentEngine` 自动合成 `SANDBOX_CONFIRMED` 链，并放行 `sources/` 下 Web 代理配置作为锚点 | **本 PR**（`topology.py`、`confinement.py`、`session_tools.py`、`engine.py`、`engine_p3.py`、`agent_engine.py`） |
+| 11 | `find_backward_paths()` 未过滤 `is_suppressed`/`REFUTED` 节点，且把其他 `CODE_SINK` 当作 `CODE_SINK` 目标的起点（产生 `sink:cmd_injection [refuted] -> ctr -> sink:hardcoded_secret`） | 始终跳过 suppressed 节点，并在目标为 `CODE_SINK` 时跳过上游 `CODE_SINK`（同时完整保留 `CROWN_JEWEL` 走廊） | **本 PR**（`graph/__init__.py`、`neo4j_store.py`） |
+| 12 | `RegexRedactor` 误伤 Markdown 标题中含 `hardcoded_secret:` 的冒号分隔链 ID（`[REDACTED_SECRET]` 吞掉闭合反引号） | 在通用键值脱敏正则中增加非冒号边界 `(?<![a-z0-9_:])` | **本 PR**（`agentcore/__init__.py`） |
+| 13 | `build_decision_report()` 提前将 `nodes` 过滤为 `RUNTIME_OBSERVATION`，导致直接锚定的 `sink:stateful:*` 在 `Anchoring Rate` 行显示 `n/a` | 透传完整 `nodes` 给 `compute_observation_anchoring_metrics()`，并计入有状态 `CODE_SINK` 的 `refuted` 计数 | **本 PR**（`decision_report.py`、`gaps.py`） |
+| 14 | `checkpoint.json` 续跑时因新增对齐边重排剩余目标导致已完成 `recon` batch 重跑 | 在已完成目标节点上记录 `config_recon_batch_fp` + `config_recon_file_fp`，续跑时跳过未变更目标并在文件修改后自动失效 | **本 PR**（`config_recon.py`） |
+| 15 | `_blind_layers_for_chain()` 因 P2 `cloud` 持久化盲区连带屏蔽 P3 `cloud` 层的 `INGRESS_ROUTE`，且 `rank_choke_points()` 从爆炸半径环借用无关 `CODE_ENDPOINT` 与 `isolated=True` 回环网段 | 仅当某层无任何 `APPLICABLE` 门禁时才判为整层盲区；实证绕过 WAF 时优先推荐根因 `INGRESS_ROUTE`/`CODE_ENDPOINT`，并排除非入站端点与孤立回环网段 | **本 PR**（`closure/planner.py`） |
 
 ---
 
 ## 5. 仍待跟进的诚实清单
 
-1. **`checkpoint.json` batch 跳过漏洞**：`20261226T023033Z-336416` 续跑时重复执行了已在 `20261226T020617Z-f31d12` `completed_batches` 中的 `recon:batch-2`。
-2. **`CodeAuditAgent` 成本收敛**：Teedy `audit:batch-3` 消耗 `72` 步 / `4.81M` tokens（`max_tokens=None`）；后续需在不截断证据写回的前提下引入更好的压缩或收益递减收敛策略。
-3. **`report.md` 的 `Anchoring Rate` 口径**：当前仍仅统计 `NodeType.RUNTIME_OBSERVATION`，导致直接锚定到 `file:line` 的 `sink:stateful:*` 虽已出现在 `Agent-Anchored Findings` 表中，但 `Anchoring Rate` 行仍显示 `n/a`。
-4. **陌生非 Spring / vendor PHP 栈上的纯确定性基线价值有限**：缺乏 SAST/SCA 覆盖时，纯确定性输出非常稀薄（Kanboard 仅 `1` 条 `no_route` 链）；Cyber Wallfacer 在陌生栈上的核心壁垒是**跨层 Agent 推理 + 实时 HTTP 回执验证**，而非独立静态扫描器。
+1. **陌生非 Spring / vendor PHP 栈上的纯确定性基线价值有限**：缺乏 SAST/SCA 覆盖时，纯确定性输出非常稀薄（Kanboard 仅 `1` 条 `no_route` 链）；Cyber Wallfacer 在陌生栈上的核心壁垒是**跨层 Agent 推理 + 实时 HTTP 回执验证**，而非独立静态扫描器。
+2. **历史 `real_baseline.py` 指标命名**：`benchmarks/real/per_layer_metrics.json` 为保持冻结基线兼容仍沿用旧 `signal / chain_count` 定义，`decision_report.py` 已全面报告真实 `noise / total` 与 `signal_ratio`。

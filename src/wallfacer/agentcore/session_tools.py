@@ -21,6 +21,7 @@ from wallfacer.agentcore.confinement import (
     normalize_roots,
     verify_code_anchor,
 )
+from wallfacer.agentcore.topology import wire_stateful_finding_topology
 from wallfacer.models import (
     ControlLayer,
     Evidence,
@@ -816,6 +817,13 @@ class RecordStatefulFindingTool(AgentTool):
                         project_id=self._project_id,
                     )
                 )
+            wiring_info: dict[str, Any] = {}
+            if not is_refuted:
+                wiring_info = wire_stateful_finding_topology(
+                    self._store, self._project_id, node
+                )
+                if matched_endpoint is None and wiring_info.get("endpoint_node_id"):
+                    matched_endpoint = str(wiring_info["endpoint_node_id"])
 
         out: dict[str, Any] = {
             "recorded": True,
@@ -835,6 +843,8 @@ class RecordStatefulFindingTool(AgentTool):
             out["endpoint_node_id"] = matched_endpoint
             out["endpoint_unresolved"] = matched_endpoint is None
         else:
+            if matched_endpoint is not None:
+                out["endpoint_node_id"] = matched_endpoint
             out["next_action"] = "anchor_runtime_observation"
         return out
 
@@ -1045,6 +1055,12 @@ class AnchorRuntimeObservationTool(AgentTool):
                         "relation": RelationType.CALLS.value,
                     }
                 )
+        wiring_info = wire_stateful_finding_topology(self._store, self._project_id, sink_node)
+        if matched_endpoint is None and wiring_info.get("endpoint_node_id"):
+            matched_endpoint = str(wiring_info["endpoint_node_id"])
+        for edge_info in wiring_info.get("created_edges") or ():
+            if edge_info not in created_edges:
+                created_edges.append(edge_info)
 
         return {
             "anchored": True,

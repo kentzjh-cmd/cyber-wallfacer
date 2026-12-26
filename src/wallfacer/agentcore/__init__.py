@@ -121,7 +121,7 @@ class RegexRedactor:
         ),
         (
             re.compile(
-                r"(?i)\b([a-z0-9_]*?(?:api[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|secret[_-]?key|token))([\"']?\s*[:=]\s*[\"']?)([^\s\"',;}{]+)"
+                r"(?i)(?<![a-z0-9_:])([a-z0-9_]*?(?:api[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|secret[_-]?key|token))([\"']?\s*[:=]\s*[\"']?)([^\s\"',;}{]+)"
             ),
             r"\1\2[REDACTED_SECRET]",
         ),
