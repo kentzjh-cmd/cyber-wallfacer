@@ -12,11 +12,11 @@
     "vendored": false
   },
   "runtime": {
-    "node_count": 3384,
+    "node_count": 3344,
     "edge_count": 1239,
-    "calls_edge_count": 777,
-    "linked_sink_count": 400,
-    "sink_node_count": 462,
+    "calls_edge_count": 745,
+    "linked_sink_count": 388,
+    "sink_node_count": 442,
     "endpoint_node_count": 2460,
     "unparsed_file_count": 0,
     "unparsed_file_examples": [],
@@ -27,11 +27,12 @@
       "OPEN_REDIRECT": 2,
       "PATH_TRAVERSAL": 4,
       "SQLi": 12,
-      "UNKNOWN": 163,
-      "XSS": 87,
+      "UNKNOWN": 122,
+      "WEAK_CRYPTO": 37,
+      "XSS": 71,
       "XXE": 57
     },
-    "vocabulary_coverage": 0.6472
+    "vocabulary_coverage": 0.724
   },
   "idempotent": true,
   "metrics": {
