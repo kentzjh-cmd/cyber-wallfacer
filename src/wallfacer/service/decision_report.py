@@ -59,6 +59,10 @@ def _is_refuted_or_correction_node(node: SecurityNode) -> bool:
     if node.review_status == ReviewStatus.REFUTED:
         return True
     attrs = node.attributes or {}
+    if attrs.get("suppressed") is True or attrs.get("false_positive") is True:
+        return True
+    if str(attrs.get("review_status") or "").strip().lower() in ("false_positive", "refuted"):
+        return True
     if str(attrs.get("evidence_grade") or "").strip().lower() == "refuted":
         return True
     if str(attrs.get("verdict") or "").strip().lower() == "refuted":

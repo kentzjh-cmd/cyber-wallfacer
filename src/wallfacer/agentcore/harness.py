@@ -27,6 +27,7 @@ from wallfacer.agentcore.llm import (
     is_live_network_llm_client,
     resolve_client_context_window,
 )
+from wallfacer.agentcore.scratchpad import AgentScratchpad
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,6 +196,7 @@ _PERSISTENT_WRITE_TOOL_PREFIXES: tuple[str, ...] = (
     "anchor_",
     "refute_",
     "review_ast_",
+    "update_plan",
 )
 
 
@@ -383,6 +385,7 @@ def _compact_to_checkpoint(
     redactor: Redactor,
     keep_recent_turns: int = 4,
     allow_llm_summary: bool = False,
+    scratchpad: AgentScratchpad | None = None,
 ) -> list[dict[str, Any]]:
     """L2 persistent auto-compaction: replace older turns with a rehydrated handoff checkpoint."""
     split_idx = _find_tail_split_index(messages, keep_recent_turns=keep_recent_turns)
@@ -393,6 +396,9 @@ def _compact_to_checkpoint(
     older = messages[2:split_idx]
     tail = messages[split_idx:]
     deterministic_summary = _build_deterministic_checkpoint(older)
+    plan_block = scratchpad.render_checkpoint() if scratchpad is not None else ""
+    if plan_block:
+        deterministic_summary = f"{plan_block}\n\n{deterministic_summary}"
 
     checkpoint_body = deterministic_summary
     if allow_llm_summary:
@@ -496,6 +502,7 @@ class AgentHarness:
         readonly_nudge_steps: int = 25,
         loop_detection_threshold: int = 3,
         convergence_warning_steps: int = 20,
+        scratchpad: AgentScratchpad | None = None,
     ) -> None:
         self.llm_client = llm_client
         self._tools: dict[str, AgentTool] = {tool.name: tool for tool in tools}
@@ -509,6 +516,7 @@ class AgentHarness:
         self.readonly_nudge_steps = max(0, int(readonly_nudge_steps))
         self.loop_detection_threshold = max(0, int(loop_detection_threshold))
         self.convergence_warning_steps = max(0, int(convergence_warning_steps))
+        self.scratchpad = scratchpad
 
     def run_bounded(self, system_prompt: str, user_prompt: str) -> AgentRunResult:
         """Execute multi-turn tool calling and return structured truncated results on budget exhaustion."""
@@ -607,6 +615,7 @@ class AgentHarness:
                         redactor=self.redactor,
                         keep_recent_turns=4,
                         allow_llm_summary=live_llm,
+                        scratchpad=self.scratchpad,
                     )
                     if checkpointed is not messages:
                         messages = checkpointed
@@ -642,6 +651,7 @@ class AgentHarness:
                             redactor=self.redactor,
                             keep_recent_turns=max(2, 5 - overflow_attempts * 2),
                             allow_llm_summary=False,
+                            scratchpad=self.scratchpad,
                         )
                         if forced_l2 is not messages:
                             messages = forced_l2

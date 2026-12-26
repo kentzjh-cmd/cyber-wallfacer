@@ -17,6 +17,7 @@ from wallfacer.agentcore.confinement import (
     _paths_match,
     _read_confined_text,
     _resolve_confined_path,
+    format_read_ranges_hint,
     verify_evidence_refs,
 )
 from wallfacer.agentcore.graph_tools import (
@@ -219,10 +220,12 @@ class RecordCodeFindingTool:
         if self._session is not None and not self._session.has_read_range(
             candidate, start_line, end_line
         ):
+            canonical_disp = _display_path(candidate, matched_root)
+            hint = format_read_ranges_hint(self._session, candidate, canonical_disp)
             raise ToolInputError(
                 f"Lines {start_line}-{end_line} of {args['file_path']!r} must be read via "
-                "read_code_context before calling record_code_finding; a search_code hit does "
-                "not count as reading those lines."
+                f"read_code_context before calling record_code_finding; a search_code hit does "
+                f"not count as reading those lines.{hint}"
             )
 
         vuln_type_raw = str(args["vuln_type"]).strip()
@@ -580,10 +583,11 @@ class ReviewAstFindingTool:
         if self._session is not None and not self._session.has_read_range(
             candidate, start_line, start_line
         ):
+            hint = format_read_ranges_hint(self._session, candidate, rel_path)
             raise ToolInputError(
                 f"Line {start_line} of {args['file_path']!r} must be read via read_code_context "
-                "before calling review_ast_finding; a search_code hit does not count as reading "
-                "that line."
+                f"before calling review_ast_finding; a search_code hit does not count as reading "
+                f"that line.{hint}"
             )
         default_conf = 0.1 if verdict == "false_positive" else 0.95
         raw_conf = args.get("confidence", default_conf)
