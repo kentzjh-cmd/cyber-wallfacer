@@ -216,7 +216,20 @@ _PROXY_DIR_HINTS = frozenset(
     {"nginx", "apache", "apache2", "httpd", "caddy", "envoy", "proxy", "haproxy", "traefik"}
 )
 _SKIP_DIRS = frozenset(
-    {".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", "runs"}
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        "node_modules",
+        ".venv",
+        "venv",
+        "__pycache__",
+        "dist",
+        "build",
+        "runs",
+        "proxy-profiles",
+        "templates",
+    }
 )
 _ENTRYPOINT_TYPES = frozenset(
     {NodeType.INGRESS_ROUTE, NodeType.NETWORK_ENTRY, NodeType.CODE_ENDPOINT}

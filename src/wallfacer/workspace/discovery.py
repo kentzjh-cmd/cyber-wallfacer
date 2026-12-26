@@ -176,6 +176,26 @@ def _looks_like_normalized_cloud_snapshot(path: Path) -> bool:
     )
 
 
+def _detect_code_provider(root: Path, rel_repo: str) -> str:
+    """Return an honest provider label based on repository language markers."""
+    repo_dir = (root / rel_repo).resolve() if rel_repo else root
+    if (repo_dir / "go.mod").is_file():
+        return "go-ast"
+    if (repo_dir / "pom.xml").is_file() or (repo_dir / "build.gradle").is_file():
+        return "java-ast"
+    if (repo_dir / "package.json").is_file() and not (
+        (repo_dir / "pyproject.toml").is_file() or (repo_dir / "requirements.txt").is_file()
+    ):
+        return "ts-ast"
+    if (
+        (repo_dir / "pyproject.toml").is_file()
+        or (repo_dir / "requirements.txt").is_file()
+        or (repo_dir / "setup.py").is_file()
+    ):
+        return "python-ast"
+    return "code"
+
+
 def _first_relative(paths: list[Path], root: Path) -> str:
     try:
         return paths[0].relative_to(root).as_posix()
@@ -281,7 +301,7 @@ def discover_workspace(
             DataSourceConfig(
                 source_id="src-code",
                 layer=ControlLayer.CODE,
-                provider="python-ast",
+                provider=_detect_code_provider(root, repo_paths[0]),
                 mode=ConnectorMode.OFFLINE_SNAPSHOT,
                 location=repo_paths[0],
                 status=ConnectorStatus.UNCONFIGURED,

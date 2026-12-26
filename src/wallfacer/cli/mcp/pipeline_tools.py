@@ -12,7 +12,12 @@ from wallfacer.deduction.frontier import (
     derive_frontier_feedback,
     rank_frontier_chains,
 )
-from wallfacer.graph import SecurityGraph, default_graph_snapshot_path
+from wallfacer.graph import (
+    SecurityGraph,
+    default_graph_snapshot_path,
+    load_graph_snapshot,
+    save_graph_snapshot,
+)
 from wallfacer.models import ChainStatus, Evidence, EvidenceGrade, GateVerdict, NodeType
 from wallfacer.sandbox import TwinSandbox
 from wallfacer.service import WorkspacePipelineService
@@ -214,7 +219,8 @@ def handle_run_pipeline(server: Any, arguments: dict[str, Any]) -> dict[str, Any
     """Run the unified pipeline with optional LLM stages, collaboration, and resume support."""
     ws_dir = server._resolve_workspace_path(str(arguments.get("workspace") or ""))
     ws = server._manager.load_workspace(str(ws_dir))
-    store = SecurityGraph()
+    snap_path = default_graph_snapshot_path(ws_dir)
+    store = load_graph_snapshot(snap_path, project_id=ws.project_id)
     service = WorkspacePipelineService(server._manager)
     use_llm = bool(arguments.get("use_llm", False))
     audit_code_flag = bool(arguments.get("audit_code", False))
@@ -379,7 +385,9 @@ def handle_run_pipeline(server: Any, arguments: dict[str, Any]) -> dict[str, Any
 
     from wallfacer.cli.mcp.converge import _record_pipeline_store
 
-    _record_pipeline_store(server, ws_dir, store, default_graph_snapshot_path(ws_dir))
+    if save_run:
+        save_graph_snapshot(store, snap_path, project_id=ws.project_id)
+    _record_pipeline_store(server, ws_dir, store, snap_path)
 
     persisted_run_id: str | None = None
     if save_run:
@@ -444,7 +452,8 @@ def handle_run_pipeline(server: Any, arguments: dict[str, Any]) -> dict[str, Any
 def handle_plan_choke_points(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     ws_dir = server._resolve_workspace_path(str(arguments.get("workspace") or ""))
     ws = server._manager.load_workspace(str(ws_dir))
-    store = SecurityGraph()
+    snap_path = default_graph_snapshot_path(ws_dir)
+    store = load_graph_snapshot(snap_path, project_id=ws.project_id)
     service = WorkspacePipelineService(server._manager)
     server._overlay_stateful_findings(ws, store)
     service.sync_and_align(ws, store)
