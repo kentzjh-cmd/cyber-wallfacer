@@ -30,6 +30,7 @@ from wallfacer.models import (
     SecurityEdge,
     SecurityNode,
 )
+from wallfacer.service.review_queue import resolve_workspace_review_roots
 
 LOGGER = logging.getLogger(__name__)
 
@@ -135,20 +136,14 @@ ASSERT_REFUTE_TOOL_DEFINITIONS: list[dict[str, Any]] = [
 
 def _resolve_workspace_and_roots(server: Any, arguments: dict[str, Any]) -> tuple[Path, str, list[Path]]:
     ws_dir = server._resolve_workspace_path(str(arguments.get("workspace", "")))
-    roots: list[Path] = [ws_dir.resolve()]
+    ws = None
     project_id = "default"
     try:
         ws = server._manager.load_workspace(str(ws_dir))
         project_id = ws.project_id
-        for src in getattr(ws, "sources", ()):
-            loc = getattr(src, "location", "") or ""
-            if not loc or "://" in loc:
-                continue
-            candidate = (ws_dir / loc).resolve()
-            if candidate.is_dir() and candidate not in roots:
-                roots.append(candidate)
     except Exception as exc:
         LOGGER.debug("Falling back to default workspace context for %s: %s", ws_dir, exc)
+    roots = resolve_workspace_review_roots(ws_dir, ws)
     return ws_dir, project_id, roots
 
 

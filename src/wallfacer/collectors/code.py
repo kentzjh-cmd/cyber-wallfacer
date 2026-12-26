@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import warnings
 from collections import deque
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -149,10 +150,15 @@ def _decorator_router_var(dec: ast.AST) -> str | None:
     return None
 
 
+_MOCK_PATCH_NAMES = frozenset({"patch", "mock.patch", "unittest.mock.patch"})
+
+
 def _extract_routes_from_decorator(dec: ast.AST) -> list[tuple[str, str]]:
     if not isinstance(dec, ast.Call):
         return []
     full_name = _decorator_name(dec.func)
+    if full_name.lower() in _MOCK_PATCH_NAMES or full_name.lower().endswith(".mock.patch"):
+        return []
     attr = full_name.split(".")[-1].lower()
     if attr not in _ROUTE_METHODS:
         return []
@@ -171,7 +177,7 @@ def _extract_routes_from_decorator(dec: ast.AST) -> list[tuple[str, str]]:
             ]
             if parsed_methods:
                 methods = parsed_methods
-    if not route_path:
+    if not route_path or not route_path.startswith("/"):
         return []
     return [(m, route_path) for m in dict.fromkeys(methods)]
 
@@ -566,7 +572,9 @@ class CodeCollector:
 
         for py_file, rel_label in py_files:
             try:
-                tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", SyntaxWarning)
+                    tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
             except SyntaxError as exc:
                 # Never drop a file silently: an unparsable file is an analysis blind spot.
                 self.unparsed_files.append((rel_label, f"SyntaxError: {exc.msg}"))

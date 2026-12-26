@@ -44,11 +44,18 @@ REVIEW_QUEUE_SCHEMA_VERSION = "wallfacer.review_queue.v1"
 
 
 def resolve_workspace_review_roots(ws_dir: Path | str, ws: Any | None = None) -> list[Path]:
-    """Return the workspace root plus all existing local source directories."""
+    """Return the workspace root plus all existing local repo and source directories."""
     root = Path(ws_dir).resolve()
     roots: list[Path] = [root]
     if ws is None:
         return roots
+    for repo in getattr(ws, "repo_paths", ()):
+        repo_s = str(repo or "").strip()
+        if not repo_s:
+            continue
+        candidate = (root / repo_s).resolve()
+        if candidate.is_dir() and candidate not in roots:
+            roots.append(candidate)
     for src in getattr(ws, "sources", ()):
         loc = getattr(src, "location", "") or ""
         if not loc or "://" in loc:
@@ -219,9 +226,10 @@ _ENTRYPOINT_TYPES = frozenset(
 def discover_proxy_config_files(roots: Sequence[Path]) -> list[tuple[Path, str]]:
     """Return ``(abs_path, rel_posix_path)`` pairs matching path-only proxy patterns.
 
-    Intentionally performs **zero** directive or semantic regex parsing.
+    Intentionally performs **zero** directive or semantic regex parsing. Deduplicates
+    by resolved absolute path so nested source roots never emit duplicate entries.
     """
-    seen: set[str] = set()
+    seen_abs: set[Path] = set()
     found: list[tuple[Path, str]] = []
     for raw_root in roots:
         root = Path(raw_root).resolve()
@@ -242,10 +250,11 @@ def discover_proxy_config_files(roots: Sequence[Path]) -> list[tuple[Path, str]]
                 if not is_match:
                     continue
                 full = cur / fname
-                rel = full.relative_to(root).as_posix()
-                if rel in seen:
+                resolved = full.resolve()
+                if resolved in seen_abs:
                     continue
-                seen.add(rel)
+                seen_abs.add(resolved)
+                rel = full.relative_to(root).as_posix()
                 found.append((full, rel))
     return found
 

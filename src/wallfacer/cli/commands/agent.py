@@ -18,6 +18,7 @@ from wallfacer.service import (
     evaluate_pr_gate,
     run_guided_onboarding,
 )
+from wallfacer.service.doctor import render_doctor_text, run_doctor
 from wallfacer.workspace import LocalWorkspaceManager, discover_workspace
 
 
@@ -351,4 +352,15 @@ def handle_skill(args: Any) -> int:
     raise ValueError(f"Unknown skill action {action!r}; expected 'show' or 'install'.")
 
 
-__all__ = ["handle_discover", "handle_gaps", "handle_mcp", "handle_skill"]
+def handle_doctor(args: Any) -> int:
+    """Run zero-dependency environment & workspace readiness diagnostics."""
+    ws_arg = getattr(args, "workspace", None) or None
+    report = run_doctor(ws_arg)
+    if bool(getattr(args, "json", False)) or getattr(args, "format", "text") == "json":
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print(render_doctor_text(report))
+    return 0 if report["ok"] else 1
+
+
+__all__ = ["handle_discover", "handle_doctor", "handle_gaps", "handle_mcp", "handle_skill"]
