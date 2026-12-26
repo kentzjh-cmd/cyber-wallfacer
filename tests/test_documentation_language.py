@@ -39,6 +39,7 @@ _ENGLISH_DOCUMENTS = (
     "docs/GOGS_LAB_REPORT.md",
     "docs/BLIND_LAB_REPORT.md",
     "docs/DOLIBARR_LAB_REPORT.md",
+    "docs/FRESH_LAB_AND_COMPONENT_SWAP_REPORT.md",
     "docs/INPUT_SPEC.md",
     "docs/ITERATION_PLAN.md",
     "docs/JAVA_LAB_REPORT.md",
