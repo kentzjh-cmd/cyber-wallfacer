@@ -215,10 +215,15 @@ def load_graph_snapshot(
     *,
     store: SecurityGraph | None = None,
     project_id: str | None = None,
+    agent_overlay_only: bool = False,
 ) -> SecurityGraph:
     """Load a JSON graph snapshot into ``store`` (or a new :class:`SecurityGraph`).
 
     Missing snapshot files return ``store`` unchanged (or an empty graph).
+    When ``agent_overlay_only=True``, stale collector warmup nodes and
+    ``RUNTIME_OBSERVATION`` entries are skipped so freshly synced sources and
+    stateful findings remain authoritative while ``agent_anchored`` discoveries
+    and explicit ``confirmed``/``refuted`` review decisions are preserved.
     """
     target = store if store is not None else SecurityGraph()
     path = Path(snapshot_path)
@@ -233,6 +238,22 @@ def load_graph_snapshot(
         node = _node_from_dict(node_data)
         if project_id is not None and node.project_id != project_id:
             continue
+        if agent_overlay_only:
+            if node.node_type == NodeType.RUNTIME_OBSERVATION:
+                continue
+            is_agent = node.provenance == GraphProvenance.AGENT_ANCHORED
+            is_reviewed = node.review_status != ReviewStatus.UNREVIEWED
+            if not (is_agent or is_reviewed):
+                continue
+            existing = target.get_node(node.node_id, project_id=node.project_id)
+            if existing is not None and not is_agent:
+                # Keep freshly collected attributes while preserving human/agent review state.
+                target.set_node_review_status(
+                    node.node_id,
+                    node.review_status,
+                    project_id=node.project_id,
+                )
+                continue
         target.upsert_node(node)
     for edge_data in raw.get("edges", []):
         if not isinstance(edge_data, dict):
@@ -240,6 +261,11 @@ def load_graph_snapshot(
         edge = _edge_from_dict(edge_data)
         if project_id is not None and edge.project_id != project_id:
             continue
+        if agent_overlay_only:
+            is_agent_e = edge.provenance == GraphProvenance.AGENT_ANCHORED
+            is_reviewed_e = edge.review_status != ReviewStatus.UNREVIEWED
+            if not (is_agent_e or is_reviewed_e):
+                continue
         target.upsert_edge(edge)
     return target
 

@@ -272,7 +272,12 @@ def persist_stateful_state(
 def overlay_stateful_findings(ws: Any, store: SecurityGraph) -> None:
     snap_path = default_graph_snapshot_path(ws.root_dir)
     if snap_path.is_file():
-        load_graph_snapshot(snap_path, store=store, project_id=ws.project_id)
+        load_graph_snapshot(
+            snap_path,
+            store=store,
+            project_id=ws.project_id,
+            agent_overlay_only=True,
+        )
         review_roots = resolve_workspace_review_roots(ws.root_dir, ws)
         invalidate_stale_reviews(store, review_roots, project_id=ws.project_id)
     nodes, edges = load_stateful_state(ws)
