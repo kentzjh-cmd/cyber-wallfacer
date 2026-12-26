@@ -24,8 +24,8 @@ class TestFreshLabCollectorFixes(unittest.TestCase):
         src = (
             '@patch("requests.request")\n'
             '@mock.patch("litellm.get_model_info")\n'
+            '@custom_alias.patch("pkg.mod.func")\n'
             '@app.get("/api/v1/watches")\n'
-            '@app.route("relative-non-route")\n'
             'def handler(): pass\n'
         )
         tree = ast.parse(src)

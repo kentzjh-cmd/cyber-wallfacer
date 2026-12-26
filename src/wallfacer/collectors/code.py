@@ -177,7 +177,7 @@ def _extract_routes_from_decorator(dec: ast.AST) -> list[tuple[str, str]]:
             ]
             if parsed_methods:
                 methods = parsed_methods
-    if not route_path or not route_path.startswith("/"):
+    if not route_path or (attr == "patch" and not route_path.startswith("/")):
         return []
     return [(m, route_path) for m in dict.fromkeys(methods)]
 
