@@ -942,6 +942,11 @@ class RecordAlignmentEdgeTool:
         candidate, matched_root = _resolve_confined_path(self._roots, raw_path)
         if not candidate.is_file():
             raise ToolInputError(f"Evidence file does not exist inside workspace: {raw_path!r}.")
+        if is_workspace_control_file(candidate, matched_root):
+            raise ToolInputError(
+                f"Refusing to record alignment edge from Wallfacer control/run artifact {raw_path!r}. "
+                "Cite actual target infrastructure, proxy, WAF, IAM, or application config files instead."
+            )
         if self._session is not None and not self._session.has_inspected(candidate):
             raise ToolInputError(
                 f"File {raw_path!r} must be inspected via inspect_config_section, "

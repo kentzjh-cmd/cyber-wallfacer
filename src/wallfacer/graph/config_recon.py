@@ -244,6 +244,13 @@ def _compute_recon_batch_fingerprint(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
+DEFAULT_CONFIG_RECON_BUDGET = AgentBudget(
+    max_steps=40,
+    max_tool_calls=80,
+    max_tokens=2_000_000,
+)
+
+
 class ConfigReconAgent:
     """Autonomous multi-turn configuration reconnaissance and cross-layer entity integrator."""
 
@@ -373,7 +380,9 @@ class ConfigReconAgent:
                     for n in store.list_nodes(project_id=project_id)
                 }
 
-                effective_budget = self.budget if self.budget is not None else AgentBudget()
+                effective_budget = (
+                    self.budget if self.budget is not None else DEFAULT_CONFIG_RECON_BUDGET
+                )
 
                 def _run_recon_batch(
                     batch_idx: int,
