@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.graph import default_graph_snapshot_path, load_graph_snapshot, save_graph_snapshot
-from wallfacer.service.review_queue import build_review_queue
+from wallfacer.service.review_queue import build_review_queue, resolve_workspace_review_roots
 
 LOGGER = logging.getLogger(__name__)
 
@@ -52,17 +52,9 @@ ORIENT_TOOL_DEFINITIONS: list[dict[str, Any]] = [
 
 
 def _collect_roots(ws_dir: Path, ws: Any, include_source_roots: bool) -> list[Path]:
-    roots: list[Path] = [ws_dir.resolve()]
     if not include_source_roots or ws is None:
-        return roots
-    for src in getattr(ws, "sources", ()):
-        loc = getattr(src, "location", "") or ""
-        if not loc or "://" in loc:
-            continue
-        candidate = (ws_dir / loc).resolve()
-        if candidate.is_dir() and candidate not in roots:
-            roots.append(candidate)
-    return roots
+        return [ws_dir.resolve()]
+    return resolve_workspace_review_roots(ws_dir, ws)
 
 
 def handle_get_review_queue(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:

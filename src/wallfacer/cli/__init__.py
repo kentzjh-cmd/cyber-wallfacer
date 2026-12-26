@@ -48,6 +48,10 @@ CLI_COMMANDS: tuple[CommandSpec, ...] = (
         "gate",
         "Diff-aware PR gate: only newly introduced reachable risks fail (baseline suppression)",
     ),
+    CommandSpec(
+        "doctor",
+        "Check Python runtime, optional scanners, LLM/env key presence, and workspace readiness",
+    ),
     CommandSpec("mcp", "Run zero-dependency stdio JSON-RPC 2.0 MCP server for external Coding Agents"),
     CommandSpec("skill", "Show or install the packaged Coding-Agent SKILL.md playbook", ("show", "install")),
     CommandSpec("auth-matrix", "Run read-only multi-role HTTP RBAC/IDOR matrix against an isolated target"),

@@ -13,6 +13,7 @@ from wallfacer.cli.commands import (
     handle_auth_matrix,
     handle_binding,
     handle_discover,
+    handle_doctor,
     handle_gaps,
     handle_gate,
     handle_graph,
@@ -482,6 +483,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Output format (sarif emits SARIF 2.1.0 for the failing findings)",
     )
 
+    # doctor
+    doc_p = sub.add_parser(
+        "doctor",
+        help="Check Python runtime, optional scanners, LLM/env key presence, and workspace readiness",
+    )
+    doc_p.add_argument("--workspace", default=None, help="Optional workspace directory to inspect")
+    doc_p.add_argument("--json", action="store_true", help="Emit JSON output")
+    doc_p.add_argument("--format", choices=("text", "json"), default="text")
+
     # mcp
     mcp_p = sub.add_parser(
         "mcp",
@@ -567,6 +577,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     manager = LocalWorkspaceManager()
 
     try:
+        if args.command == "doctor":
+            return handle_doctor(args)
         if args.command == "onboard":
             return handle_onboard(manager, args)
         if args.command == "gate":

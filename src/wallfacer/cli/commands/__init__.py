@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from wallfacer.cli.commands.agent import (
     handle_discover,
+    handle_doctor,
     handle_gaps,
     handle_gate,
     handle_mcp,
@@ -40,6 +41,7 @@ __all__ = [
     "handle_auth_matrix",
     "handle_binding",
     "handle_discover",
+    "handle_doctor",
     "handle_gaps",
     "handle_gate",
     "handle_graph",

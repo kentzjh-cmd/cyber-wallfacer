@@ -529,4 +529,35 @@ def discover_workspace(
     )
 
 
-__all__ = ["discover_workspace"]
+def diagnose_unrecognized_sources(root_dir: str | Path) -> list[dict[str, str]]:
+    """Flag JSON files under ``sources/cloud/`` that do not match any recognized snapshot schema."""
+    root = Path(root_dir).resolve()
+    cloud_dir = root / "sources" / "cloud"
+    if not cloud_dir.is_dir():
+        return []
+    findings: list[dict[str, str]] = []
+    for path in sorted(cloud_dir.rglob("*.json")):
+        if not path.is_file():
+            continue
+        if _looks_like_normalized_cloud_snapshot(path):
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(data, dict) and ("nodes" in data or "edges" in data):
+            rel = path.relative_to(root).as_posix()
+            findings.append(
+                {
+                    "path": rel,
+                    "message": (
+                        f"'{rel}' uses graph 'nodes'/'edges' keys instead of the normalized cloud "
+                        "snapshot schema (network_entries, ingress_routes, containers, hosts, "
+                        "iam_roles, crown_jewels); see docs/INPUT_SPEC.md."
+                    ),
+                }
+            )
+    return findings
+
+
+__all__ = ["diagnose_unrecognized_sources", "discover_workspace"]
