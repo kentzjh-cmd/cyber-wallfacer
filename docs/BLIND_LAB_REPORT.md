@@ -1,6 +1,6 @@
 # Blind-Test Range Report: Java Teedy (`sismics/docs v1.12`) & PHP Kanboard (`v1.2.60`)
 
-> Verification window: 2026-12-25 to 2026-12-26 | Baselines: `main` @ `3ef6137` (`v0.9.0`, pre-fix) -> `62c8fd8` (PR #153) -> follow-up branch (this PR)  
+> Verification window: 2026-12-25 to 2026-12-26 | Baselines: `main` @ `3ef6137` (`v0.9.0`, pre-fix) -> `62c8fd8` (PR #153) -> `efdb572` (PR #154) -> single-track closure branch (this PR)  
 > Targets: unmodified upstream [`sismics/docs`](https://github.com/sismics/docs) `v1.12` (Java JAX-RS / Jersey + Jetty 12 + H2, **not Spring MVC**) and [`kanboard/kanboard`](https://github.com/kanboard/kanboard) `v1.2.60` (PHP 8.5.4-FPM + Nginx + MariaDB)  
 > Protocol: **pure blind test** — zero preset `probes/*.probes.json`, zero hardcoded JAX-RS or PHP route parsers, credentials held strictly in local `.env.local` (`chmod 0600`) via `${ENV_VAR}` placeholders.  
 > Operational security note: host aliases, local home paths, and credentials are anonymized with placeholders (`<range-host>`, `<workspace>`). No secret or live target snapshot is committed.
@@ -30,7 +30,8 @@ After shipping `v0.9.0`, we ran a strict **blind test** on two completely unseen
 | Pre-fix cold-start (`20261225T153619Z-7bf1f1`) | `v0.9.0` (`3ef6137`) | **Crashed (`exit 1`)** in `verify` (`InvalidURL`) | `66` (lost `summary.json` / `audit_log.json`) | — | — | `0` new API sinks; 2/3 Semgrep FPs refuted | ~3M+ / `10m12s` |
 | Deterministic post-fix | PR #153 (`62c8fd8`) | Completed (`0` LLM) | `65` (`41 / 0 / 24`) | **`0.0462`** (`signal=0.9538`) | **`0`** | `0` | `0` / ~25 s |
 | Recon runaway aborted (`20261226T020617Z-f31d12`) | PR #153 (`62c8fd8`) | Aborted in `recon` (`batch-1` hit Step `164` / `12.4M` tok) | Checkpointed `batch-2` & `batch-3` | — | — | Blocked `wallfacer.yaml` node (`1` rejection); uncovered `web.xml` `TokenBasedSecurityFilter` | ~20M / `23m` |
-| **Post-fix resumed (`20261226T023033Z-336416`)** | **PR #153 + this PR** | **Completed (`exit 0`, all 10 artifacts saved)** | **`185` (`134 / 9 / 42`)** | **`0.0216`** (`4/185` noise) | **`0` (`9` static candidates)** | **`5 confirmed`, `0 refuted`** + **3/3 Semgrep FPs refuted** | **`17.70M`** / `29m19s` (`recon` capped at `2.05M` / `1.99M`) |
+| Post-fix resumed (`20261226T023033Z-336416`) | PR #153 + PR #154 | Completed (`exit 0`, all 10 artifacts saved) | `185` (`134 / 9 / 42`) | `0.0216` (`4/185` noise) | `0` (`9` static candidates) | `5 confirmed`, `0 refuted` | `17.70M` / `29m19s` |
+| **Single-track closure live run (`20261226T150835Z-4ef1d2`)** | **This PR** | **Completed (`exit 0`, `completed`, all 10 artifacts saved)** | **`164` (`41 / 58 / 65`)** | **`0.0366`** (`6/164` noise) | **`6` `SANDBOX_CONFIRMED`** (`52` static candidates) | **`6 confirmed`, `3 refuted/corrected`**; `Anchoring Rate: 100.0%` | **`3.66M`** / `10m19s` |
 
 ### 2.2 PHP Kanboard (`v1.2.60`)
 
@@ -39,6 +40,7 @@ After shipping `v0.9.0`, we ran a strict **blind test** on two completely unseen
 | Deterministic baseline | `v0.9.0` (`3ef6137`) | Completed (`0` LLM) | `1` (`0 / 0 / 1`, `:no-route`) | `1` `unknown` chain, `0` choke points | `0` | `0` / ~5 s |
 | Pre-fix cold-start (`20261225T153619Z-c85b16`) | `v0.9.0` (`3ef6137`) | Completed (`truncated_budget`, `200` steps) | `7` (`2 / 2 / 3`) | Buried all findings (`Sandbox-Confirmed: 0/7`) | **`116`** | `17.10M` / `22m28s` |
 | Re-rendered `report.md` | PR #153 (`62c8fd8`) | Re-rendered saved graph | — | **Surfaces `7 confirmed, 3 refuted/corrected` at top** | `116` | `0` |
+| **Single-track closure live run (`20261226T150835Z-c0a591`)** | **This PR** | **Completed (`exit 0`, `completed`, all 10 artifacts saved)** | **`29` (`9 / 11 / 9`)** | **`Confirmed Chains: 6`, `Anchoring Rate: 100.0%`, Top Choke Points `#1 GET /plugins/foo.php` + `#3 kanboard.conf`** | `6` new (plus persisted receipts) | **`3.84M`** / `8m42s` |
 
 ---
 
@@ -53,7 +55,7 @@ Separating deterministic baseline inputs (`4` Semgrep + `217` Trivy on Teedy; `1
   - `UserResource.java:336`: `long_lived_token_no_revocation_on_password_change`.
   - `UserResource.java:330`: `x_forwarded_for_trusted_without_allowlist`.
 - **Cross-layer auth middleware discovery**: `ConfigReconAgent` located `TokenBasedSecurityFilter` in `WEB-INF/web.xml:40` despite having no JAX-RS/Spring parser, enabling Choke-Point ranking of `iam-role-teedy-admin` (`iam_least_privilege`, cutting `68.1%` of active chains).
-- **100% Semgrep FP adjudication**: refuted all **3/3** Semgrep findings (bootstrap default bcrypt hash constant, `VideoFormatHandler.java:36` fixed-argv `ProcessBuilder(List)`, and `FileUtil.java:73` `tesseract -l <lang>` fixed-argv `ProcessBuilder(List)`).
+- **Semgrep triage precision**: refuted the fixed-argv `ProcessBuilder(List)` command-injection false positives (`VideoFormatHandler.java:36/54` and `FileUtil.java:73` `tesseract -l <lang>`), and cross-referenced the bootstrap default bcrypt constant (`Constants.java:21`) with the live unauthenticated `is_default_password` oracle (`UserResource.java:585-586`) as a confirmed default-credential risk.
 
 ### 3.2 PHP Kanboard (`v1.2.60`)
 - **Nginx regex-location precedence bypass**: compared the active vhost against upstream `docker/etc/nginx/nginx.conf` and proved `location ~ \.php$` placed before `location ~ ^/data/ { deny all; }` lets `/data/*.php` hit FastCGI (`GET /data/foo.php` -> `404` PHP-FPM vs `GET /data/foo.txt` -> `403` Nginx deny).
@@ -74,14 +76,18 @@ Separating deterministic baseline inputs (`4` Semgrep + `217` Trivy on Teedy; `1
 | 5 | Unhandled `http.client.InvalidURL` on Semgrep rule names with spaces crashed `verify` and lost `summary.json` | Catch `http.client.HTTPException` in `perform_request()` and reject whitespace/control chars in `_validate_entry_path()` | PR #153 (`live_transport.py`, `probe_profile.py`) |
 | 6 | Agents read their own `runs/.../exploration.jsonl` (`918K` tok) and cited `wallfacer.yaml` as an `edr_policy` node | Add `"runs"` to `_SKIP_DIRS`; reject `wallfacer.yaml`/`wallfacer.yml`/`.env*`/top-level `runs/` in `RecordConfigFindingTool` | PR #153 (`confinement.py`, `config_tools.py`) |
 | 7 | `ListWorkspaceFilesTool` measured `max_depth` from workspace root instead of `subdir` (returned `count: 0, total_matching_files: 21`) | Measure `max_depth` relative to the requested `subdir` | PR #153 (`code_tools.py`) |
-| 8 | `RecordAlignmentEdgeTool` lacked the `is_workspace_control_file()` check present in `RecordConfigFindingTool` | Enforce `is_workspace_control_file()` in `RecordAlignmentEdgeTool.execute()` | **This PR** (`config_tools.py`) |
-| 9 | `ConfigReconAgent` inherited unbounded `AgentBudget(max_steps=200, max_tool_calls=400, max_tokens=None)` per parallel batch (Teedy `batch-1` spiraled to `164` steps / `12.4M` tok) | Add `DEFAULT_CONFIG_RECON_BUDGET` (`max_steps=40, max_tool_calls=80, max_tokens=2_000_000`) when caller passes no explicit budget | **This PR** (`config_recon.py`) |
+| 8 | `RecordAlignmentEdgeTool` lacked the `is_workspace_control_file()` check present in `RecordConfigFindingTool` | Enforce `is_workspace_control_file()` in `RecordAlignmentEdgeTool.execute()` | PR #154 (`config_tools.py`) |
+| 9 | `ConfigReconAgent` inherited unbounded `AgentBudget(max_steps=200, max_tool_calls=400, max_tokens=None)` per parallel batch (Teedy `batch-1` spiraled to `164` steps / `12.4M` tok) | Add `DEFAULT_CONFIG_RECON_BUDGET` (`max_steps=40, max_tool_calls=80`) and `DEFAULT_CODE_AUDIT_BUDGET` (`max_steps=100, max_tool_calls=200, max_tokens=None`) paired with progressive 20-step convergence warnings in `AgentHarness` | PR #154 + **This PR** (`config_recon.py`, `code_audit.py`, `harness.py`) |
+| 10 | Confirmed stateful/agent findings remained isolated from `AttackChain` and `Global Choke Points` (`Sandbox-Confirmed: 0` on both targets) and proxy configs under `sources/proxy/*.conf` were rejected by `verify_code_anchor` | Add stack-agnostic `wire_stateful_finding_topology()`, synthesize `SANDBOX_CONFIRMED` chains in `WallbreakerDeductionEngine` / `WallbreakerAgentEngine`, and allow `sources/` web-proxy configs as anchors | **This PR** (`topology.py`, `confinement.py`, `session_tools.py`, `engine.py`, `engine_p3.py`, `agent_engine.py`) |
+| 11 | `find_backward_paths()` traversed `is_suppressed`/`REFUTED` nodes and used other `CODE_SINK` nodes as origins for `CODE_SINK` targets (`sink:cmd_injection [refuted] -> ctr -> sink:hardcoded_secret`) | Skip suppressed nodes always and skip upstream `CODE_SINK` nodes when the target is a `CODE_SINK` (preserving `CROWN_JEWEL` corridors) | **This PR** (`graph/__init__.py`, `neo4j_store.py`) |
+| 12 | `RegexRedactor` truncated colon-delimited chain IDs containing `hardcoded_secret:` in Markdown headers (`[REDACTED_SECRET]` ate the closing backtick) | Require non-colon boundary `(?<![a-z0-9_:])` in the generic key-value secret regex | **This PR** (`agentcore/__init__.py`) |
+| 13 | `build_decision_report()` pre-filtered `nodes` to `RUNTIME_OBSERVATION` only, causing `Anchoring Rate` to display `n/a` for directly anchored `sink:stateful:*` findings | Pass full `nodes` into `compute_observation_anchoring_metrics()` and count stateful `CODE_SINK` refutations | **This PR** (`decision_report.py`, `gaps.py`) |
+| 14 | `checkpoint.json` re-ran completed `recon` batches when newly added edges reshaped remaining unaligned targets | Stamp completed targets with `config_recon_batch_fp` + `config_recon_file_fp` and skip matching unchanged targets on resume while invalidating on file edits | **This PR** (`config_recon.py`) |
+| 15 | `_blind_layers_for_chain()` hid applicable cloud P3 `INGRESS_ROUTE` controls when cloud P2 persistence was `BLIND`, and `rank_choke_points()` borrowed unrelated `CODE_ENDPOINT` / isolated loopback entries from post-compromise blast-radius cycles | Treat a layer as blind only when no gate on that layer is `APPLICABLE`, prefer root-cause `INGRESS_ROUTE`/`CODE_ENDPOINT` over empirically bypassed `WAF_POLICY`, and exclude off-path endpoints and isolated loopback entries | **This PR** (`closure/planner.py`) |
 
 ---
 
 ## 5. Open Follow-Up Items (Recorded Honestly)
 
-1. **`checkpoint.json` batch skipping**: during `20261226T023033Z-336416`, `recon:batch-2` was re-executed despite already appearing in `completed_batches` from `20261226T020617Z-f31d12`.
-2. **`CodeAuditAgent` cost ceiling**: Teedy `audit:batch-3` completed in `72` steps / `4.81M` tokens (`max_tokens=None`); introducing smarter compaction or diminishing-returns early stop (without micro-budget truncation) remains high leverage.
-3. **`Anchoring Rate` scope in `report.md`**: still counts only `NodeType.RUNTIME_OBSERVATION` nodes, so `sink:stateful:*` anchored directly to `file:line` shows `n/a` in the `Anchoring Rate` row despite appearing in `Agent-Anchored Findings`.
-4. **Deterministic zero-LLM value on non-Spring / vendor-PHP stacks**: without SAST/SCA coverage, deterministic output alone stays minimal (`1` `no_route` chain on Kanboard); Cyber Wallfacer's primary differentiator on unseen stacks is the **multi-layer Agent + live HTTP receipt workflow**, not standalone deterministic scanning.
+1. **Deterministic zero-LLM value on non-Spring / vendor-PHP stacks**: without SAST/SCA coverage, deterministic output alone stays minimal (`1` `no_route` chain on Kanboard); Cyber Wallfacer's primary differentiator on unseen stacks is the **multi-layer Agent + live HTTP receipt workflow**, not standalone deterministic scanning.
+2. **Legacy `real_baseline.py` metric naming**: `benchmarks/real/per_layer_metrics.json` retains the legacy `signal / chain_count` definition for frozen baseline compatibility, while `decision_report.py` reports true `noise / total` + `signal_ratio`.

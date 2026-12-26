@@ -150,8 +150,7 @@ def build_decision_report(
         if c.closure_evidences
     ]
 
-    observation_nodes = [n for n in nodes if n.node_type == NodeType.RUNTIME_OBSERVATION]
-    anchoring = compute_observation_anchoring_metrics(observation_nodes)
+    anchoring = compute_observation_anchoring_metrics(list(nodes))
     agent_discoveries = _collect_agent_discoveries(nodes)
 
     def _cp_view(cp: Any) -> dict[str, Any]:

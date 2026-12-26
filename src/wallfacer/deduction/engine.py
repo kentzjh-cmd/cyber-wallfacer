@@ -12,6 +12,10 @@ from wallfacer.agentcore.layer_freshness import (
     collect_layer_snapshots,
     degrade_gates_on_skewed_layers,
 )
+from wallfacer.agentcore.topology import (
+    is_confirmed_stateful_finding,
+    wire_stateful_finding_topology,
+)
 from wallfacer.deduction.chain_steps import derive_chain_steps
 from wallfacer.deduction.cve_verifier import deduce_cve_chains
 from wallfacer.deduction.engine_gates import (
@@ -56,6 +60,7 @@ from wallfacer.models import (
     Reachability,
     ReviewStatus,
     SecurityNode,
+    VerificationLevel,
 )
 
 _TERMINAL_ANCHOR_TYPES: frozenset[NodeType] = frozenset(
@@ -103,6 +108,8 @@ def resolve_anchor_role(anchor: SecurityNode) -> AnchorRole | None:
         return AnchorRole.TERMINAL_HIGH_VALUE
     if anchor.node_type in _EXPOSURE_DEFECT_ANCHOR_TYPES:
         return AnchorRole.EXPOSURE_DEFECT
+    if anchor.node_type == NodeType.RUNTIME_OBSERVATION and is_confirmed_stateful_finding(anchor):
+        return AnchorRole.EXPOSURE_DEFECT
     if anchor.node_type in _CONTROL_MODIFIER_ANCHOR_TYPES:
         return AnchorRole.CONTROL_CONTEXT_MODIFIER
     return None
@@ -122,6 +129,8 @@ def _infer_anchor_mode(anchor: SecurityNode) -> AnchorMode | None:
         NodeType.NETWORK_ENTRY,
         NodeType.INGRESS_ROUTE,
     ):
+        return AnchorMode.EXPOSURE
+    if anchor.node_type == NodeType.RUNTIME_OBSERVATION and is_confirmed_stateful_finding(anchor):
         return AnchorMode.EXPOSURE
     return None
 
@@ -160,6 +169,8 @@ def _has_exposure_defect(node: SecurityNode) -> bool:
         return False
     if node.node_type == NodeType.CODE_SINK:
         return is_active_sink(node)
+    if node.node_type == NodeType.RUNTIME_OBSERVATION:
+        return is_confirmed_stateful_finding(node)
     if node.node_type == NodeType.VULNERABILITY:
         return True
     if node.node_type in (NodeType.NETWORK_ENTRY, NodeType.INGRESS_ROUTE):
@@ -381,7 +392,76 @@ class WallbreakerDeductionEngine:
                 continue
             chain_ids.add(chain.chain_id)
             chains.append(chain)
-        return chains
+        return self.synthesize_stateful_chains(
+            store,
+            project_id,
+            existing_chains=chains,
+            max_time_drift_seconds=max_time_drift_seconds,
+            _layer_timestamps=layer_timestamps,
+        )
+
+    def synthesize_stateful_chains(
+        self,
+        store: GraphStore,
+        project_id: str = "default",
+        *,
+        existing_chains: Sequence[AttackChain] = (),
+        max_time_drift_seconds: float | None = None,
+        _layer_timestamps: Mapping[str, str] | None = None,
+    ) -> list[AttackChain]:
+        """Wire and deduce AttackChains for confirmed stateful findings in ``store``.
+
+        Ensures findings persisted via ``record_stateful_finding`` or
+        ``anchor_runtime_observation`` do not remain disconnected from the
+        chain list and Choke-Point planner on stacks without a deterministic
+        route extractor. Existing non-matching chains are preserved untouched.
+        """
+        layer_timestamps = (
+            _layer_timestamps
+            if _layer_timestamps is not None
+            else self._collect_layer_timestamps(store, project_id)
+        )
+        merged: list[AttackChain] = list(existing_chains)
+        by_id: dict[str, int] = {c.chain_id: idx for idx, c in enumerate(merged)}
+
+        candidates = sorted(
+            (
+                n
+                for n in store.list_nodes(project_id=project_id)
+                if is_confirmed_stateful_finding(n)
+                and not (
+                    n.node_type == NodeType.RUNTIME_OBSERVATION
+                    and str(n.attributes.get("promoted_node_id") or "").strip()
+                )
+            ),
+            key=lambda n: n.node_id,
+        )
+        for node in candidates:
+            wire_stateful_finding_topology(store, project_id, node)
+            # Drop stale no-route marker if wiring now connects this anchor.
+            no_route_id = f"{project_id}:{node.node_id}:no-route"
+            synthesized = self.deduce_chains(
+                store,
+                node.node_id,
+                project_id=project_id,
+                max_time_drift_seconds=max_time_drift_seconds,
+                _layer_timestamps=layer_timestamps,
+            )
+            has_routed = any(c.reachability != Reachability.NO_ROUTE for c in synthesized)
+            if has_routed and no_route_id in by_id:
+                store.delete_chain(no_route_id, project_id=project_id)
+                merged[by_id[no_route_id]] = None  # type: ignore[call-overload]
+                del by_id[no_route_id]
+            for chain in synthesized:
+                if has_routed and chain.reachability == Reachability.NO_ROUTE:
+                    continue
+                if chain.chain_id in by_id:
+                    merged[by_id[chain.chain_id]] = chain
+                else:
+                    by_id[chain.chain_id] = len(merged)
+                    merged.append(chain)
+
+        return [c for c in merged if c is not None]
 
     def compose_multi_vulnerability_chains(
         self,
@@ -682,6 +762,12 @@ class WallbreakerDeductionEngine:
                 layer_timestamps,
                 threshold_seconds=max_time_drift_seconds,
             )
+            if is_confirmed_stateful_finding(anchor) and p3_gates and all(
+                g.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+                and g.verdict == GateVerdict.BYPASSED
+                for g in p3_gates
+            ):
+                chain.verification_level = VerificationLevel.SANDBOX_CONFIRMED
             chain.refresh_status()
             store.save_chain(chain)
             chains.append(chain)

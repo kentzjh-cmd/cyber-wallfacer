@@ -38,6 +38,7 @@ from wallfacer.models import (
     NodeType,
     RelationType,
     SecurityEdge,
+    SecurityNode,
     WorkspaceConfig,
 )
 from wallfacer.paths import asset_fingerprint
@@ -247,7 +248,7 @@ def _compute_recon_batch_fingerprint(
 DEFAULT_CONFIG_RECON_BUDGET = AgentBudget(
     max_steps=40,
     max_tool_calls=80,
-    max_tokens=2_000_000,
+    max_tokens=None,
 )
 
 
@@ -345,15 +346,65 @@ class ConfigReconAgent:
 
         if self.llm_client is not None:
             concurrency = self._effective_batch_concurrency()
+            # When resuming with prior completed batch fingerprints, filter out targets
+            # already stamped as completed by a matching prior batch fingerprint (even if
+            # newly added edges reshaped the remaining target list).
+            active_targets = scored_targets
+            if prior_batch_fp_values and scored_targets:
+                recon_roots_check = normalize_roots(self.workspace_root, self.allowed_roots)
+                remaining_targets: list[dict[str, Any]] = []
+                skipped_keys: set[str] = set()
+                for item in scored_targets:
+                    tid = str(item.get("node_id") or "")
+                    node_obj = store.get_node(tid, project_id=project_id) if tid else None
+                    prev_fp = (
+                        str(node_obj.attributes.get("config_recon_batch_fp") or "")
+                        if node_obj is not None
+                        else ""
+                    )
+                    if prev_fp and prev_fp in prior_batch_fp_values:
+                        prev_file_fp = (
+                            str(node_obj.attributes.get("config_recon_file_fp") or "")
+                            if node_obj is not None
+                            else ""
+                        )
+                        file_attr = str(item.get("file") or "").strip()
+                        cur_file_fp = (
+                            confined_file_fingerprint(recon_roots_check, file_attr)[1]
+                            if file_attr
+                            else ""
+                        )
+                        if cur_file_fp != prev_file_fp:
+                            remaining_targets.append(item)
+                            continue
+                        prev_key = (
+                            str(node_obj.attributes.get("config_recon_batch_key") or "")
+                            if node_obj is not None
+                            else ""
+                        )
+                        if prev_key and prev_key not in skipped_keys:
+                            skipped_keys.add(prev_key)
+                            skipped_batches.append(prev_key)
+                            if on_progress is not None:
+                                on_progress(
+                                    {
+                                        "batch": prev_key,
+                                        "skipped": True,
+                                        "reason": "checkpoint_hit",
+                                    }
+                                )
+                        continue
+                    remaining_targets.append(item)
+                active_targets = remaining_targets
             batch_specs: list[tuple[str, list[dict[str, Any]]]] = []
-            if scored_targets:
+            if active_targets:
                 batch_specs = _partition_recon_batches(
-                    scored_targets,
+                    active_targets,
                     batch_size=self.batch_size,
                     max_batches=self.max_batches,
                     concurrency=concurrency,
                 )
-            elif normalized_targets:
+            elif normalized_targets and not skipped_batches:
                 batch_specs = [("all", [])]
 
             if batch_specs:
@@ -483,6 +534,38 @@ class ConfigReconAgent:
                             if run_res.termination_reason != TerminationReason.COMPLETED
                             else None
                         )
+                        if err_msg is None:
+                            for target_item in batch_targets:
+                                tid = str(target_item.get("node_id") or "").strip()
+                                if not tid:
+                                    continue
+                                existing_node = store.get_node(tid, project_id=project_id)
+                                if existing_node is None:
+                                    continue
+                                updated_attrs = dict(existing_node.attributes)
+                                updated_attrs["config_recon_reviewed"] = True
+                                updated_attrs["config_recon_batch_fp"] = batch_fp
+                                updated_attrs["config_recon_batch_key"] = batch_key
+                                file_attr = str(target_item.get("file") or "").strip()
+                                updated_attrs["config_recon_file_fp"] = (
+                                    confined_file_fingerprint(recon_roots, file_attr)[1]
+                                    if file_attr
+                                    else ""
+                                )
+                                store.upsert_node(
+                                    SecurityNode(
+                                        node_id=existing_node.node_id,
+                                        node_type=existing_node.node_type,
+                                        layer=existing_node.layer,
+                                        name=existing_node.name,
+                                        attributes=updated_attrs,
+                                        evidence=existing_node.evidence,
+                                        project_id=existing_node.project_id,
+                                        provenance=existing_node.provenance,
+                                        review_status=existing_node.review_status,
+                                        layered_anchors=existing_node.layered_anchors,
+                                    )
+                                )
                         if on_batch_complete is not None:
                             on_batch_complete(batch_key, batch_fp, run_res, err_msg)
                         return batch_key, run_res, err_msg

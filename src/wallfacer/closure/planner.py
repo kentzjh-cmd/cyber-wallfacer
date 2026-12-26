@@ -15,6 +15,7 @@ from wallfacer.models import (
     ControlLayer,
     GateApplicability,
     GateVerdict,
+    GraphProvenance,
     ImpactLevel,
     KillChainStage,
     NodeType,
@@ -125,6 +126,14 @@ def _action_instance_cost(node: SecurityNode | None, node_type: NodeType) -> flo
         if rule_count > 0:
             return round(base + min(2.0, rule_count * 0.05), 4)
         return base
+    if node_type == NodeType.INGRESS_ROUTE:
+        if bool(attrs.get("agent_defect")) or node.provenance == GraphProvenance.AGENT_ANCHORED:
+            return 0.9
+        return base
+    if node_type == NodeType.CODE_ENDPOINT:
+        if node.provenance == GraphProvenance.AGENT_ANCHORED:
+            return 1.0
+        return base
     if node_type == NodeType.CLOUD_RESOURCE:
         if bool(attrs.get("pod_selector_selects_all")):
             return round(base + 1.0, 4)
@@ -180,11 +189,20 @@ _LAYER_FALLBACK_NODE_TYPE: dict[ControlLayer, NodeType] = {
 
 
 def _blind_layers_for_chain(chain: AttackChain) -> set[ControlLayer]:
-    return {
+    blind_layers = {
         gate.layer
         for gate in chain.gates
         if gate.applicability == GateApplicability.BLIND
     }
+    applicable_layers = {
+        gate.layer
+        for gate in chain.gates
+        if gate.applicability == GateApplicability.APPLICABLE
+    }
+    # A layer is only blind as a whole when no gate on that layer is applicable
+    # (e.g., cloud P2 persistence being blind to identity_abuse must not hide
+    # applicable cloud P3 perimeter/ingress controls such as INGRESS_ROUTE).
+    return blind_layers - applicable_layers
 
 
 def _is_endpoint_choke_eligible(
@@ -205,11 +223,7 @@ def _is_endpoint_choke_eligible(
         return True
     if chain.status == ChainStatus.EXPLOITABLE:
         return True
-    if chain.verification_level == VerificationLevel.SANDBOX_CONFIRMED and any(
-        g.verdict == GateVerdict.BYPASSED
-        and g.layer in (ControlLayer.CODE, ControlLayer.IDENTITY)
-        for g in chain.gates
-    ):
+    if chain.verification_level == VerificationLevel.SANDBOX_CONFIRMED:
         return True
     vuln = (
         normalize_vuln_type(chain.exploit_hypothesis.vuln_type)
@@ -353,22 +367,36 @@ def _collect_chain_choke_candidates(
         # A node that appears only in the over-approximated blast radius
         # (reached via control-plane context edges) must not be counted as
         # cutting a chain.
-        typed_nodes = list(
-            dict.fromkeys(
-                [
-                    *typed_path_node_ids(store, chain.path_node_ids, chain.project_id),
-                    *typed_blast_radius_nodes(
-                        store,
-                        chain.anchor_node_id or chain.target_node_id,
-                        chain.project_id,
-                    ),
-                ]
-            )
+        entry_path_set = set(chain.path_node_ids)
+        path_typed_ids = typed_path_node_ids(store, chain.path_node_ids, chain.project_id)
+        blast_typed_ids = typed_blast_radius_nodes(
+            store,
+            chain.anchor_node_id or chain.target_node_id,
+            chain.project_id,
         )
-        for nid in typed_nodes:
+        for nid in path_typed_ids:
             node = store.get_node(nid, project_id=chain.project_id)
             if node is not None:
                 _register_node(node)
+        for nid in blast_typed_ids:
+            if nid in entry_path_set:
+                continue
+            node = store.get_node(nid, project_id=chain.project_id)
+            if node is None:
+                continue
+            # Fixing an unrelated CODE_ENDPOINT reached via post-compromise
+            # host/ingress cycles cannot cut this chain's own entry path.
+            if node.node_type == NodeType.CODE_ENDPOINT:
+                continue
+            # Tightening an already-isolated non-public loopback network entry
+            # outside the entry path does not cut an external ingress chain.
+            if (
+                node.node_type == NodeType.NETWORK_ENTRY
+                and bool(node.attributes.get("isolated"))
+                and not bool(node.attributes.get("public_exposed"))
+            ):
+                continue
+            _register_node(node)
 
     def _is_non_controllable(node_id: str, gate_layer: ControlLayer) -> bool:
         if node_id in chain.crown_jewel_ids:
@@ -400,6 +428,24 @@ def _collect_chain_choke_candidates(
         fallback_type = _LAYER_FALLBACK_NODE_TYPE.get(gate.layer)
         if fallback_type is not None and gate.layer not in blind_layers:
             candidates.setdefault(gate.node_id, (fallback_type, gate.layer, gate.node_id))
+
+    if (
+        any(
+            g.layer == ControlLayer.WAF
+            and g.verdict == GateVerdict.BYPASSED
+            and g.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+            for g in chain.gates
+        )
+        and any(
+            ntype in (NodeType.INGRESS_ROUTE, NodeType.CODE_ENDPOINT)
+            for ntype, _layer, _name in candidates.values()
+        )
+    ):
+        candidates = {
+            nid: meta
+            for nid, meta in candidates.items()
+            if meta[0] != NodeType.WAF_POLICY
+        }
 
     return candidates
 

@@ -392,6 +392,13 @@ def _build_recon_context_summary(
     return summary
 
 
+DEFAULT_CODE_AUDIT_BUDGET = AgentBudget(
+    max_steps=100,
+    max_tool_calls=200,
+    max_tokens=None,
+)
+
+
 class CodeAuditAgent:
     """Graph-prioritized local source-code audit orchestrator complementing static collectors."""
 
@@ -415,11 +422,7 @@ class CodeAuditAgent:
         self.llm_role = str(llm_role or LLM_ROLE_WORKER).strip() or LLM_ROLE_WORKER
         self.llm_client = resolve_role_client(llm_client, self.llm_role)
         self.workspace_root = Path(workspace_root)
-        self.budget = budget or AgentBudget(
-            max_steps=200,
-            max_tool_calls=400,
-            max_tokens=None,
-        )
+        self.budget = budget if budget is not None else DEFAULT_CODE_AUDIT_BUDGET
         self.allowed_roots = tuple(allowed_roots) if allowed_roots is not None else ()
         self.batch_size: int | None = None if batch_size is None else max(1, batch_size)
         self.max_batches = max(1, max_batches)

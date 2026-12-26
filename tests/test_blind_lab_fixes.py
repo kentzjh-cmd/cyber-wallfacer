@@ -294,6 +294,476 @@ class BlindLabRegressionTests(unittest.TestCase):
         self.assertEqual(node.review_status, ReviewStatus.REFUTED)
         self.assertEqual(node.attributes.get("evidence_grade"), "refuted")
 
+    def test_backward_paths_skip_suppressed_and_code_sink_origins(self) -> None:
+        graph = SecurityGraph()
+        graph.upsert_node(
+            SecurityNode("net-pub", NodeType.NETWORK_ENTRY, ControlLayer.CLOUD, "pub", project_id="p")
+        )
+        graph.upsert_node(
+            SecurityNode(
+                "sink:refuted:cmd",
+                NodeType.CODE_SINK,
+                ControlLayer.CODE,
+                "refuted cmd",
+                attributes={"suppressed": True, "false_positive": True},
+                review_status=ReviewStatus.REFUTED,
+                project_id="p",
+            )
+        )
+        graph.upsert_node(
+            SecurityNode(
+                "sink:other:sqli",
+                NodeType.CODE_SINK,
+                ControlLayer.CODE,
+                "other active sink",
+                project_id="p",
+            )
+        )
+        graph.upsert_node(
+            SecurityNode("ctr:app", NodeType.CONTAINER, ControlLayer.CLOUD, "app", project_id="p")
+        )
+        graph.upsert_node(
+            SecurityNode(
+                "sink:target:secret",
+                NodeType.CODE_SINK,
+                ControlLayer.CODE,
+                "target sink",
+                project_id="p",
+            )
+        )
+        for src, dst, rel in (
+            ("sink:refuted:cmd", "ctr:app", RelationType.DEPLOYED_ON),
+            ("sink:other:sqli", "ctr:app", RelationType.DEPLOYED_ON),
+            ("net-pub", "ctr:app", RelationType.ALLOWS_TRAFFIC),
+            ("ctr:app", "sink:target:secret", RelationType.EXPOSES),
+        ):
+            graph.upsert_edge(
+                SecurityEdge(
+                    source_id=src,
+                    target_id=dst,
+                    relation=rel,
+                    confidence=0.9,
+                    project_id="p",
+                )
+            )
+        paths = graph.find_backward_paths("sink:target:secret", project_id="p")
+        self.assertEqual(paths, [["net-pub", "ctr:app", "sink:target:secret"]])
+
+    def test_redactor_preserves_colon_delimited_chain_id_and_redacts_real_secrets(self) -> None:
+        redactor = RegexRedactor()
+        header = "### Chain `blind-java-teedy:sink:ed3b0bb9353abd5e:hardcoded_secret:1`"
+        self.assertEqual(redactor.redact_text(header), header)
+        self.assertEqual(
+            redactor.redact_text('secret: "mySuperSecret123"'),
+            'secret: "[REDACTED_SECRET]"',
+        )
+        self.assertEqual(
+            redactor.redact_text("api_key=realkey999"),
+            "api_key=[REDACTED_SECRET]",
+        )
+
+    def test_decision_report_anchoring_rate_counts_stateful_sinks(self) -> None:
+        confirmed_sink = SecurityNode(
+            node_id="sink:stateful:rcpt-1",
+            node_type=NodeType.CODE_SINK,
+            layer=ControlLayer.CODE,
+            name="Default password oracle",
+            attributes={
+                "verified_by_stateful_session": True,
+                "evidence_grade": "code_anchored",
+                "receipt_ids": ["rcpt-1"],
+                "file": "UserResource.java",
+                "line": 585,
+            },
+            provenance=GraphProvenance.AGENT_ANCHORED,
+            review_status=ReviewStatus.CONFIRMED,
+            project_id="p",
+        )
+        refuted_sink = SecurityNode(
+            node_id="sink:stateful:rcpt-2",
+            node_type=NodeType.CODE_SINK,
+            layer=ControlLayer.CODE,
+            name="Refuted: RBAC holds",
+            attributes={
+                "verified_by_stateful_session": True,
+                "evidence_grade": "refuted",
+                "receipt_ids": ["rcpt-2"],
+            },
+            provenance=GraphProvenance.AGENT_ANCHORED,
+            review_status=ReviewStatus.REFUTED,
+            project_id="p",
+        )
+        report = build_decision_report([], nodes=[confirmed_sink, refuted_sink])
+        self.assertEqual(report["anchoring_rate"]["white_box_anchoring_rate"], 1.0)
+        self.assertEqual(report["anchoring_rate"]["observations_by_grade"]["code_anchored"], 1)
+        self.assertEqual(report["anchoring_rate"]["observations_by_grade"]["refuted"], 1)
+
+    def test_code_audit_default_budget_and_config_recon_reviewed_skip(self) -> None:
+        from wallfacer.agentcore.llm import ScriptedLLMClient
+        from wallfacer.deduction.code_audit import DEFAULT_CODE_AUDIT_BUDGET, CodeAuditAgent
+        from wallfacer.graph.config_recon import ConfigReconAgent
+
+        agent = CodeAuditAgent()
+        self.assertEqual(agent.budget, DEFAULT_CODE_AUDIT_BUDGET)
+        self.assertEqual(agent.budget.max_steps, 100)
+        self.assertIsNone(agent.budget.max_tokens)
+
+        graph = SecurityGraph()
+        graph.upsert_node(
+            SecurityNode(
+                "ing-done",
+                NodeType.INGRESS_ROUTE,
+                ControlLayer.CLOUD,
+                "done",
+                attributes={
+                    "config_recon_reviewed": True,
+                    "config_recon_batch_fp": "fp-done-batch-2",
+                    "config_recon_batch_key": "p:config-recon:batch-2",
+                    "config_recon_file_fp": "",
+                },
+                project_id="p",
+            )
+        )
+        graph.upsert_node(
+            SecurityNode(
+                "ing-todo",
+                NodeType.INGRESS_ROUTE,
+                ControlLayer.CLOUD,
+                "todo",
+                project_id="p",
+            )
+        )
+        mock_llm = ScriptedLLMClient([{"content": "Done inspecting ing-todo."}])
+        recon_agent = ConfigReconAgent(
+            llm_client=mock_llm,
+            batch_size=1,
+            max_batch_concurrency=1,
+            run_deterministic=False,
+        )
+        rep = recon_agent.recon(
+            graph,
+            project_id="p",
+            completed_batch_fingerprints={"p:config-recon:batch-2": "fp-done-batch-2"},
+        )
+        self.assertEqual(rep.skipped_batches, ("p:config-recon:batch-2",))
+        self.assertEqual(len(mock_llm.recorded_messages), 1)
+
+    def test_stateful_finding_wires_topology_and_synthesizes_sandbox_confirmed_chain(self) -> None:
+        from types import SimpleNamespace
+
+        from wallfacer.deduction.engine import WallbreakerDeductionEngine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "repos" / "docs" / "UserResource.java"
+            src.parent.mkdir(parents=True)
+            src.write_text("public Response check() {\n    return ok(isDefaultPassword);\n}\n", encoding="utf-8")
+
+            graph = SecurityGraph()
+            graph.upsert_node(
+                SecurityNode(
+                    "net-public",
+                    NodeType.NETWORK_ENTRY,
+                    ControlLayer.CLOUD,
+                    "Public WAF entry",
+                    attributes={"public_exposed": True, "cidr": "0.0.0.0/0"},
+                    project_id="p",
+                )
+            )
+            graph.upsert_node(
+                SecurityNode(
+                    "waf-crs",
+                    NodeType.WAF_POLICY,
+                    ControlLayer.WAF,
+                    "OWASP CRS v4",
+                    attributes={"mode": "block"},
+                    project_id="p",
+                )
+            )
+            graph.upsert_node(
+                SecurityNode(
+                    "ctr:/workspace/repos/docs",
+                    NodeType.CONTAINER,
+                    ControlLayer.CLOUD,
+                    "teedy-app",
+                    project_id="p",
+                )
+            )
+            graph.upsert_node(
+                SecurityNode(
+                    "db-h2",
+                    NodeType.CROWN_JEWEL,
+                    ControlLayer.CLOUD,
+                    "Teedy H2 DB",
+                    project_id="p",
+                )
+            )
+            graph.upsert_edge(
+                SecurityEdge(
+                    source_id="ctr:/workspace/repos/docs",
+                    target_id="db-h2",
+                    relation=RelationType.CAN_ACCESS,
+                    confidence=0.95,
+                    project_id="p",
+                )
+            )
+
+            fake_rcpt = SimpleNamespace(
+                receipt_id="rcpt-teedy-1",
+                method="GET",
+                url="https://127.0.0.1:15087/api/user",
+                status_code=200,
+                raw_ref="receipts/rcpt-teedy-1.json",
+                searchable_response_text=lambda: '{"anonymous":true,"is_default_password":false}',
+            )
+            fake_session = SimpleNamespace(
+                receipt_resolver=lambda: (lambda rid: fake_rcpt if rid == "rcpt-teedy-1" else None)
+            )
+            tool = RecordStatefulFindingTool(
+                fake_session,  # type: ignore[arg-type]
+                store=graph,
+                project_id="p",
+                code_roots=(root,),
+            )
+            res = tool.execute(
+                {
+                    "title": "Unauthenticated default-admin-password oracle on GET /api/user",
+                    "vuln_type": "AUTH_BYPASS",
+                    "summary": "Anonymous GET /api/user discloses is_default_password.",
+                    "entry_point": "GET /api/user",
+                    "receipt_ids": ["rcpt-teedy-1"],
+                    "evidence_refs": ["repos/docs/UserResource.java:1-3"],
+                    "code_quotes": {"repos/docs/UserResource.java:1-3": "isDefaultPassword"},
+                }
+            )
+            self.assertFalse(res["endpoint_unresolved"])
+            self.assertTrue(str(res["endpoint_node_id"]).startswith("ep:agent:"))
+
+            engine = WallbreakerDeductionEngine()
+            chains = engine.deduce_all_signals(graph, project_id="p")
+            confirmed = [
+                c
+                for c in chains
+                if c.anchor_node_id == res["node_id"]
+                and c.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+                and c.status == ChainStatus.EXPLOITABLE
+            ]
+            self.assertEqual(len(confirmed), 1)
+            self.assertIn("db-h2", confirmed[0].crown_jewel_ids)
+            self.assertIn("net-public", confirmed[0].path_node_ids)
+
+            decision = build_decision_report(chains, nodes=graph.list_nodes(project_id="p"))
+            self.assertEqual(decision["confirmed_chains"]["count"], 1)
+            self.assertEqual(decision["anchoring_rate"]["white_box_anchoring_rate"], 1.0)
+
+    def test_proxy_config_stateful_finding_surfaces_ingress_route_as_top_choke_point(self) -> None:
+        from types import SimpleNamespace
+
+        from wallfacer.closure.planner import rank_choke_points
+        from wallfacer.deduction.engine import WallbreakerDeductionEngine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "sources" / "proxy" / "kanboard.conf"
+            cfg.parent.mkdir(parents=True)
+            cfg.write_text(
+                "location ~ \\.php$ { fastcgi_pass php; }\nlocation ~ ^/data/ { deny all; }\n",
+                encoding="utf-8",
+            )
+
+            graph = SecurityGraph()
+            graph.upsert_node(
+                SecurityNode(
+                    "net-public",
+                    NodeType.NETWORK_ENTRY,
+                    ControlLayer.CLOUD,
+                    "Public WAF entry",
+                    attributes={"public_exposed": True, "cidr": "0.0.0.0/0"},
+                    project_id="p",
+                )
+            )
+            graph.upsert_node(
+                SecurityNode(
+                    "waf-crs",
+                    NodeType.WAF_POLICY,
+                    ControlLayer.WAF,
+                    "OWASP CRS v4",
+                    attributes={"mode": "block"},
+                    project_id="p",
+                )
+            )
+            graph.upsert_node(
+                SecurityNode(
+                    "ctr:/workspace/repos/kanboard",
+                    NodeType.CONTAINER,
+                    ControlLayer.CLOUD,
+                    "kanboard-app",
+                    project_id="p",
+                )
+            )
+            graph.upsert_node(
+                SecurityNode(
+                    "db-mariadb",
+                    NodeType.CROWN_JEWEL,
+                    ControlLayer.CLOUD,
+                    "Kanboard MariaDB",
+                    project_id="p",
+                )
+            )
+            graph.upsert_edge(
+                SecurityEdge(
+                    source_id="ctr:/workspace/repos/kanboard",
+                    target_id="db-mariadb",
+                    relation=RelationType.CAN_ACCESS,
+                    confidence=0.95,
+                    project_id="p",
+                )
+            )
+
+            fake_rcpt = SimpleNamespace(
+                receipt_id="rcpt-kb-1",
+                method="GET",
+                url="https://127.0.0.1:15089/data/foo.php",
+                status_code=404,
+                raw_ref="receipts/rcpt-kb-1.json",
+                searchable_response_text=lambda: "File not found.",
+            )
+            fake_session = SimpleNamespace(
+                receipt_resolver=lambda: (lambda rid: fake_rcpt if rid == "rcpt-kb-1" else None)
+            )
+            tool = RecordStatefulFindingTool(
+                fake_session,  # type: ignore[arg-type]
+                store=graph,
+                project_id="p",
+                code_roots=(root,),
+            )
+            res = tool.execute(
+                {
+                    "title": "Nginx regex location precedence bypass allows /data/*.php execution",
+                    "vuln_type": "CONFIG_MISCONFIG",
+                    "summary": "location ~ \\.php$ precedes location ~ ^/data/ { deny all; }.",
+                    "entry_point": "GET /data/foo.php",
+                    "receipt_ids": ["rcpt-kb-1"],
+                    "evidence_refs": ["sources/proxy/kanboard.conf:1-2"],
+                    "code_quotes": {"sources/proxy/kanboard.conf:1-2": "deny all"},
+                }
+            )
+            engine = WallbreakerDeductionEngine()
+            chains = engine.deduce_all_signals(graph, project_id="p")
+            confirmed = [
+                c
+                for c in chains
+                if c.anchor_node_id == res["node_id"]
+                and c.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+                and c.status == ChainStatus.EXPLOITABLE
+            ]
+            self.assertEqual(len(confirmed), 1)
+            chokes = rank_choke_points(confirmed, store=graph, top_n=3)
+            self.assertTrue(chokes)
+            self.assertEqual(chokes[0].node_type, NodeType.INGRESS_ROUTE)
+            self.assertEqual(chokes[0].recommended_action, "ingress_restrict")
+            self.assertIn("kanboard.conf", chokes[0].target_summary)
+
+    def test_refuted_stateful_finding_never_wires_or_synthesizes_chain(self) -> None:
+        from types import SimpleNamespace
+
+        from wallfacer.deduction.engine import WallbreakerDeductionEngine
+
+        fake_rcpt = SimpleNamespace(
+            receipt_id="rcpt-ref-2",
+            method="GET",
+            url="https://127.0.0.1:15089/admin",
+            status_code=403,
+            raw_ref="receipts/rcpt-ref-2.json",
+            searchable_response_text=lambda: "Forbidden",
+        )
+        fake_session = SimpleNamespace(
+            receipt_resolver=lambda: (lambda rid: fake_rcpt if rid == "rcpt-ref-2" else None)
+        )
+        graph = SecurityGraph()
+        tool = RecordStatefulFindingTool(fake_session, store=graph, project_id="p")  # type: ignore[arg-type]
+        tool.execute(
+            {
+                "title": "Admin access check",
+                "vuln_type": "AUTH_BYPASS",
+                "summary": "Admin endpoint returns 403 for user1.",
+                "entry_point": "GET /admin",
+                "receipt_ids": ["rcpt-ref-2"],
+                "verdict": "refuted",
+            }
+        )
+        engine = WallbreakerDeductionEngine()
+        chains = engine.synthesize_stateful_chains(graph, project_id="p")
+        self.assertEqual(chains, [])
+        self.assertEqual(
+            [n for n in graph.list_nodes(project_id="p") if n.node_type == NodeType.CODE_ENDPOINT],
+            [],
+        )
+
+    def test_harness_emits_progressive_convergence_warnings_in_final_20_steps(self) -> None:
+        from wallfacer.agentcore import AgentBudget
+        from wallfacer.agentcore.harness import AgentHarness
+        from wallfacer.agentcore.llm import ScriptedLLMClient
+
+        class _NoopTool:
+            name = "query_graph"
+            description = "noop"
+            input_schema = {"type": "object", "properties": {}}
+
+            def execute(self, args: dict[str, object]) -> dict[str, object]:
+                return {"ok": True}
+
+        class _WriteTool:
+            name = "record_code_finding"
+            description = "write"
+            input_schema = {"type": "object", "properties": {}}
+
+            def execute(self, args: dict[str, object]) -> dict[str, object]:
+                return {"recorded": True}
+
+        # max_steps=25 with convergence_warning_steps=20:
+        # steps 1..4 stay silent; step 5 (20 left) emits normal warning;
+        # step 15 (10 left) escalates to URGENT.
+        responses: list[dict[str, object]] = [
+            {
+                "content": "",
+                "tool_calls": [
+                    {"id": f"c{i}", "name": "query_graph", "arguments": {"q": i}}
+                ],
+            }
+            for i in range(1, 17)
+        ]
+        responses.append({"content": "Converged cleanly."})
+        llm = ScriptedLLMClient(responses)
+        harness = AgentHarness(
+            llm_client=llm,
+            tools=[_NoopTool(), _WriteTool()],  # type: ignore[list-item]
+            budget=AgentBudget(max_steps=25, max_tool_calls=50, max_tokens=None),
+            readonly_nudge_steps=0,
+            loop_detection_threshold=0,
+            convergence_warning_steps=20,
+        )
+        res = harness.run("sys", "usr")
+        self.assertEqual(res.final_answer, "Converged cleanly.")
+        # Before step 5 (turn index 4 = after step 4), no convergence notice yet.
+        self.assertFalse(
+            any(
+                "[Budget convergence" in str(m.get("content") or "")
+                for m in llm.recorded_messages[4]
+            )
+        )
+        # After step 5 (turn index 5), normal convergence notice appears with 20 steps left.
+        step5_msgs = [str(m.get("content") or "") for m in llm.recorded_messages[5]]
+        self.assertTrue(any("[Budget convergence] 20 step(s)" in c for c in step5_msgs))
+        # After step 15 (turn index 15), urgent notice appears with 10 steps left and write tool hint.
+        step15_msgs = [str(m.get("content") or "") for m in llm.recorded_messages[15]]
+        self.assertTrue(
+            any(
+                "[Budget convergence URGENT] Only 10 step(s)" in c and "record_code_finding" in c
+                for c in step15_msgs
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

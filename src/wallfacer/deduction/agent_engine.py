@@ -279,6 +279,12 @@ class WallbreakerAgentEngine:
             reloaded = store.get_chain(chain.chain_id, project_id=project_id)
             final_chains.append(reloaded if reloaded is not None else chain)
 
+        final_chains = self._deterministic.synthesize_stateful_chains(
+            store,
+            project_id=project_id,
+            existing_chains=final_chains,
+        )
+
         termination = TerminationReason.COMPLETED
         budget_reason: str | None = None
         if errors:

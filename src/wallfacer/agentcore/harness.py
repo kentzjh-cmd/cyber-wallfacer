@@ -495,6 +495,7 @@ class AgentHarness:
         max_parallel_tool_calls: int = 6,
         readonly_nudge_steps: int = 25,
         loop_detection_threshold: int = 3,
+        convergence_warning_steps: int = 20,
     ) -> None:
         self.llm_client = llm_client
         self._tools: dict[str, AgentTool] = {tool.name: tool for tool in tools}
@@ -507,6 +508,7 @@ class AgentHarness:
         self.max_parallel_tool_calls = max(1, int(max_parallel_tool_calls))
         self.readonly_nudge_steps = max(0, int(readonly_nudge_steps))
         self.loop_detection_threshold = max(0, int(loop_detection_threshold))
+        self.convergence_warning_steps = max(0, int(convergence_warning_steps))
 
     def run_bounded(self, system_prompt: str, user_prompt: str) -> AgentRunResult:
         """Execute multi-turn tool calling and return structured truncated results on budget exhaustion."""
@@ -891,6 +893,57 @@ class AgentHarness:
                                 ),
                             }
                         )
+
+            if self.convergence_warning_steps > 0:
+                steps_remaining = self.budget.max_steps - step
+                calls_remaining = self.budget.max_tool_calls - tool_calls_used
+                token_ratio = (
+                    tokens_used / self.budget.max_tokens
+                    if (self.budget.max_tokens is not None and self.budget.max_tokens > 0)
+                    else 0.0
+                )
+                near_step_limit = (
+                    self.budget.max_steps > self.convergence_warning_steps
+                    and 0 < steps_remaining <= self.convergence_warning_steps
+                )
+                near_call_limit = (
+                    self.budget.max_tool_calls > self.convergence_warning_steps
+                    and 0 < calls_remaining <= self.convergence_warning_steps
+                )
+                near_token_limit = token_ratio >= 0.80 and steps_remaining > 0
+                if near_step_limit or near_call_limit or near_token_limit:
+                    urgent = (
+                        (near_step_limit and steps_remaining <= 10)
+                        or (near_call_limit and calls_remaining <= 10)
+                        or token_ratio >= 0.90
+                    )
+                    token_note = (
+                        f" ({int(token_ratio * 100)}% of token budget used)"
+                        if token_ratio >= 0.80
+                        else ""
+                    )
+                    write_hint = (
+                        ", ".join(write_tools_available)
+                        if write_tools_available
+                        else "your persistence tools"
+                    )
+                    if urgent:
+                        notice = (
+                            f"[Budget convergence URGENT] Only {steps_remaining} step(s) / "
+                            f"{max(0, calls_remaining)} tool call(s) remain{token_note}. "
+                            "STOP opening new exploration branches immediately. Persist every "
+                            f"confirmed finding, edge, verdict, or refutation now via {write_hint}, "
+                            "then emit your concise final summary."
+                        )
+                    else:
+                        notice = (
+                            f"[Budget convergence] {steps_remaining} step(s) / "
+                            f"{max(0, calls_remaining)} tool call(s) remain{token_note}. "
+                            "Begin converging: avoid low-priority detours, finish verifying your "
+                            f"highest-value leads, and persist confirmed items via {write_hint} "
+                            "before the budget ends."
+                        )
+                    messages.append({"role": "user", "content": notice})
 
             if on_step is not None:
                 try:

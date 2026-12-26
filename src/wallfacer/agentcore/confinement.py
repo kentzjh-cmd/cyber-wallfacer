@@ -601,8 +601,16 @@ def _is_rejected_code_anchor(candidate: Path, matched_root: Path) -> bool:
             return True
         # Only reject workspace-level snapshot directories at the top level of the matched root,
         # so legitimate nested repository directories (e.g., src/main/resources/sources/app.yml)
-        # remain anchorable.
+        # remain anchorable. Real web-proxy/server configs mounted under `sources/` (e.g.,
+        # `sources/proxy/kanboard.conf`, `sources/nginx/default.conf`, `sources/proxy/Caddyfile`)
+        # are also legitimate anchorable perimeter configs, whereas collector JSON/YAML snapshots
+        # and run artifacts remain rejected.
         if len(rel_parts) > 1 and rel_parts[0].lower() in _WORKSPACE_ARTIFACT_DIRS:
+            from wallfacer.agentcore.topology import is_proxy_or_web_config_path
+
+            rel_posix = "/".join(rel_parts)
+            if rel_parts[0].lower() == "sources" and is_proxy_or_web_config_path(rel_posix):
+                return False
             return True
     return False
 
