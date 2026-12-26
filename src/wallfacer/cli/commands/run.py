@@ -306,6 +306,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         aligned_edges_count: int = 0,
         choke_points: list[Any] | None = None,
         composed_chains: list[Any] | None = None,
+        nodes: list[Any] | None = None,
     ) -> None:
         should_save_bundle = bool(getattr(args, "save_run", False)) or tracker is not None
         if should_save_bundle:
@@ -324,6 +325,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     aligned_edges_count=aligned_edges_count,
                     choke_points=choke_points,
                     composed_chains=composed_chains,
+                    nodes=nodes,
                 )
                 if exploration is not None:
                     service.persist_exploration(
@@ -1194,6 +1196,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             frontier_tags=frontier_tags,
         )
         composed_chains = service.compose_chains(chains)
+        graph_nodes = store.list_nodes(project_id=ws.project_id)
         _finalize_run(
             status,
             chains,
@@ -1208,6 +1211,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             aligned_edges_count=len(aligned_edges),
             choke_points=choke_points,
             composed_chains=composed_chains,
+            nodes=graph_nodes,
         )
         print(
             _render_report(
@@ -1217,7 +1221,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 aligned_edges_count=len(aligned_edges),
                 collaboration_report=collab_report,
                 choke_points=choke_points,
-                nodes=store.list_nodes(project_id=ws.project_id),
+                nodes=graph_nodes,
             )
         )
         return 0

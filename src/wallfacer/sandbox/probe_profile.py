@@ -47,6 +47,8 @@ def _validate_entry_path(entry_point: str) -> str | None:
         return f"entry_point must start with '/' (got {entry_point!r})"
     if cleaned.startswith(("//", "@")) or "://" in cleaned.split("?", 1)[0]:
         return f"unsafe entry_point {entry_point!r}: must not override scheme or authority"
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in cleaned):
+        return f"invalid entry_point {entry_point!r}: must not contain whitespace or control characters"
     return None
 
 

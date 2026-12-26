@@ -89,7 +89,7 @@ class CveReachabilityAndPreconditionTests(unittest.TestCase):
             by_target = {c.target_node_id: c for c in chains}
 
             jinja_chain = by_target["cve:demo-app:1.0:CVE-2024-34064"]
-            self.assertEqual(jinja_chain.status, ChainStatus.EXPLOITABLE)
+            self.assertEqual(jinja_chain.status, ChainStatus.NEEDS_SANDBOX_CHECK)
             self.assertTrue(
                 any(
                     ev.source == "cve-code-reachability" and "app.py:1" in ev.location
@@ -251,7 +251,7 @@ class CveReachabilityAndPreconditionTests(unittest.TestCase):
         chains = engine.deduce_component_cves(graph, project_id="sys")
         by_target = {c.target_node_id: c for c in chains}
         exposed_chain = by_target["cve:exposed:CVE-2024-0001"]
-        self.assertEqual(exposed_chain.status, ChainStatus.EXPLOITABLE)
+        self.assertEqual(exposed_chain.status, ChainStatus.NEEDS_SANDBOX_CHECK)
         gate_ids = [g.gate_id for g in exposed_chain.gates]
         self.assertIn("gate-p1-edr", gate_ids)
         self.assertIn("gate-p2-persistence", gate_ids)

@@ -9,6 +9,7 @@ raising, so a probe verdict is never confused with a network failure.
 from __future__ import annotations
 
 import contextlib
+import http.client
 import ssl
 import urllib.error
 import urllib.parse
@@ -119,7 +120,7 @@ def perform_request(
         finally:
             with contextlib.suppress(Exception):
                 exc.close()
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
         return ProbeResponse(url=url, status=0, body="", error=str(exc))
 
 
