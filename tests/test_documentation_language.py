@@ -37,6 +37,7 @@ _ENGLISH_DOCUMENTS = (
     "docs/DELIVERED_MILESTONES.md",
     "docs/E2E_LIVE_LLM_VALIDATION.md",
     "docs/GOGS_LAB_REPORT.md",
+    "docs/BLIND_LAB_REPORT.md",
     "docs/DOLIBARR_LAB_REPORT.md",
     "docs/INPUT_SPEC.md",
     "docs/ITERATION_PLAN.md",

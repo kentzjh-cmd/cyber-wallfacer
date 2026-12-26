@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from wallfacer.agentcore import RegexRedactor, ToolInputError
 from wallfacer.agentcore.code_tools import ListWorkspaceFilesTool
-from wallfacer.agentcore.config_tools import RecordConfigFindingTool
+from wallfacer.agentcore.config_tools import RecordAlignmentEdgeTool, RecordConfigFindingTool
 from wallfacer.agentcore.confinement import _SKIP_DIRS, is_workspace_control_file
 from wallfacer.agentcore.session_tools import RecordStatefulFindingTool
 from wallfacer.cli.render import _render_report
@@ -222,6 +222,34 @@ class BlindLabRegressionTests(unittest.TestCase):
                     }
                 )
             self.assertIn("control/run artifact", str(ctx.exception))
+
+            edge_graph = SecurityGraph()
+            edge_graph.upsert_node(
+                SecurityNode("n1", NodeType.HOST, ControlLayer.CLOUD, "host", project_id="p")
+            )
+            edge_graph.upsert_node(
+                SecurityNode(
+                    "n2", NodeType.INGRESS_ROUTE, ControlLayer.CLOUD, "ing", project_id="p"
+                )
+            )
+            edge_tool = RecordAlignmentEdgeTool(
+                store=edge_graph,
+                project_id="p",
+                workspace_root=root,
+                redactor=RegexRedactor(),
+            )
+            with self.assertRaises(ToolInputError) as edge_ctx:
+                edge_tool.execute(
+                    {
+                        "source_id": "n1",
+                        "target_id": "n2",
+                        "relation": "ALLOWS_TRAFFIC",
+                        "file_path": "wallfacer.yaml",
+                        "start_line": 1,
+                        "summary": "should reject manifest edge",
+                    }
+                )
+            self.assertIn("control/run artifact", str(edge_ctx.exception))
 
     def test_list_workspace_files_measures_max_depth_relative_to_subdir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
