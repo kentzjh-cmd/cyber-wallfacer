@@ -31,7 +31,7 @@ After shipping `v0.9.0`, we ran a strict **blind test** on two completely unseen
 | Deterministic post-fix | PR #153 (`62c8fd8`) | Completed (`0` LLM) | `65` (`41 / 0 / 24`) | **`0.0462`** (`signal=0.9538`) | **`0`** | `0` | `0` / ~25 s |
 | Recon runaway aborted (`20261226T020617Z-f31d12`) | PR #153 (`62c8fd8`) | Aborted in `recon` (`batch-1` hit Step `164` / `12.4M` tok) | Checkpointed `batch-2` & `batch-3` | — | — | Blocked `wallfacer.yaml` node (`1` rejection); uncovered `web.xml` `TokenBasedSecurityFilter` | ~20M / `23m` |
 | Post-fix resumed (`20261226T023033Z-336416`) | PR #153 + PR #154 | Completed (`exit 0`, all 10 artifacts saved) | `185` (`134 / 9 / 42`) | `0.0216` (`4/185` noise) | `0` (`9` static candidates) | `5 confirmed`, `0 refuted` | `17.70M` / `29m19s` |
-| **Single-track closure live run (`20261226T150835Z-4ef1d2`)** | **This PR** | **Completed (`exit 0`, `completed`, all 10 artifacts saved)** | **`164` (`41 / 58 / 65`)** | **`0.0366`** (`6/164` noise) | **`6` `SANDBOX_CONFIRMED`** (`52` static candidates) | **`6 confirmed`, `3 refuted/corrected`**; `Anchoring Rate: 100.0%` | **`3.66M`** / `10m19s` |
+| **Incremental live run (persisted graph, `20261226T150835Z-4ef1d2`)** | **This PR** | **Completed (`exit 0`, `completed`, all 10 artifacts saved)** | **`164` (`41 / 58 / 65`)** | **`0.0366`** (`6/164` noise) | **`6` `SANDBOX_CONFIRMED`** (`52` static candidates) | **`6 confirmed`, `3 refuted/corrected`**; `Anchoring Rate: 100.0%` | **`3.66M`** / `10m19s` |
 
 ### 2.2 PHP Kanboard (`v1.2.60`)
 
@@ -40,7 +40,7 @@ After shipping `v0.9.0`, we ran a strict **blind test** on two completely unseen
 | Deterministic baseline | `v0.9.0` (`3ef6137`) | Completed (`0` LLM) | `1` (`0 / 0 / 1`, `:no-route`) | `1` `unknown` chain, `0` choke points | `0` | `0` / ~5 s |
 | Pre-fix cold-start (`20261225T153619Z-c85b16`) | `v0.9.0` (`3ef6137`) | Completed (`truncated_budget`, `200` steps) | `7` (`2 / 2 / 3`) | Buried all findings (`Sandbox-Confirmed: 0/7`) | **`116`** | `17.10M` / `22m28s` |
 | Re-rendered `report.md` | PR #153 (`62c8fd8`) | Re-rendered saved graph | — | **Surfaces `7 confirmed, 3 refuted/corrected` at top** | `116` | `0` |
-| **Single-track closure live run (`20261226T150835Z-c0a591`)** | **This PR** | **Completed (`exit 0`, `completed`, all 10 artifacts saved)** | **`29` (`9 / 11 / 9`)** | **`Confirmed Chains: 6`, `Anchoring Rate: 100.0%`, Top Choke Points `#1 GET /plugins/foo.php` + `#3 kanboard.conf`** | `6` new (plus persisted receipts) | **`3.84M`** / `8m42s` |
+| **Incremental live run (persisted graph, `20261226T150835Z-c0a591`)** | **This PR** | **Completed (`exit 0`, `completed`, all 10 artifacts saved)** | **`29` (`9 / 11 / 9`)** | **`Confirmed Chains: 6`, `Anchoring Rate: 100.0%`, Top Choke Points `#1 GET /plugins/foo.php` + `#3 kanboard.conf`** | `6` new (plus persisted receipts) | **`3.84M`** / `8m42s` |
 
 ---
 

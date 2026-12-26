@@ -31,7 +31,7 @@
 | 修复后确定性基线 | PR #153 (`62c8fd8`) | 完成（`0` LLM） | `65`（`41 / 0 / 24`） | **`0.0462`**（`signal=0.9538`） | **`0`** | `0` | `0` / ~25 s |
 | `recon` 失控中止 (`20261226T020617Z-f31d12`) | PR #153 (`62c8fd8`) | 中止于 `recon`（`batch-1` 跑到 Step `164` / `12.4M` tok） | 已 checkpoint `batch-2` & `batch-3` | — | — | 拦截 `wallfacer.yaml` 节点（`1` 次）；发现 `web.xml` `TokenBasedSecurityFilter` | ~20M / `23m` |
 | 修复后续跑 (`20261226T023033Z-336416`) | PR #153 + PR #154 | 完整结束（`exit 0`，10 个产物齐全） | `185`（`134 / 9 / 42`） | `0.0216`（`4/185` 噪声） | `0`（`9` 静态候选） | `5 confirmed`、`0 refuted` | `17.70M` / `29m19s` |
-| **单轨闭环实弹 (`20261226T150835Z-4ef1d2`)** | **本 PR** | **完整结束（`exit 0`，`completed`，10 个产物齐全）** | **`164`（`41 / 58 / 65`）** | **`0.0366`**（`6/164` 噪声） | **`6` 条 `SANDBOX_CONFIRMED`**（`52` 静态候选） | **`6 confirmed`、`3 refuted/corrected`**；`Anchoring Rate: 100.0%` | **`3.66M`** / `10m19s` |
+| **二轮增量实弹（继承持久化图谱，`20261226T150835Z-4ef1d2`）** | **本 PR** | **完整结束（`exit 0`，`completed`，10 个产物齐全）** | **`164`（`41 / 58 / 65`）** | **`0.0366`**（`6/164` 噪声） | **`6` 条 `SANDBOX_CONFIRMED`**（`52` 静态候选） | **`6 confirmed`、`3 refuted/corrected`**；`Anchoring Rate: 100.0%` | **`3.66M`** / `10m19s` |
 
 ### 2.2 PHP Kanboard（`v1.2.60`）
 
@@ -40,7 +40,7 @@
 | 确定性基线 | `v0.9.0` (`3ef6137`) | 完成（`0` LLM） | `1`（`0 / 0 / 1`，`:no-route`） | `1` 条 `unknown` 链，`0` 个 Choke Point | `0` | `0` / ~5 s |
 | 修复前冷启动 (`20261225T153619Z-c85b16`) | `v0.9.0` (`3ef6137`) | 完成（`truncated_budget`，`200` 步） | `7`（`2 / 2 / 3`） | 埋没全部真实发现（`Sandbox-Confirmed: 0/7`） | **`116`** | `17.10M` / `22m28s` |
 | 重渲染 `report.md` | PR #153 (`62c8fd8`) | 重渲染已存图谱 | — | **首屏置顶 `7 confirmed, 3 refuted/corrected`** | `116` | `0` |
-| **单轨闭环实弹 (`20261226T150835Z-c0a591`)** | **本 PR** | **完整结束（`exit 0`，`completed`，10 个产物齐全）** | **`29`（`9 / 11 / 9`）** | **`Confirmed Chains: 6`、`Anchoring Rate: 100.0%`、Top Choke Points `#1 GET /plugins/foo.php` + `#3 kanboard.conf`** | `6` 新增（含持久化回执） | **`3.84M`** / `8m42s` |
+| **二轮增量实弹（继承持久化图谱，`20261226T150835Z-c0a591`）** | **本 PR** | **完整结束（`exit 0`，`completed`，10 个产物齐全）** | **`29`（`9 / 11 / 9`）** | **`Confirmed Chains: 6`、`Anchoring Rate: 100.0%`、Top Choke Points `#1 GET /plugins/foo.php` + `#3 kanboard.conf`** | `6` 新增（含持久化回执） | **`3.84M`** / `8m42s` |
 
 ---
 
