@@ -116,6 +116,14 @@ class TestAgentScratchpad(unittest.TestCase):
         self.assertEqual(out["status_counts"]["in_progress"], 1)
         self.assertEqual(out["status_counts"]["dead_end"], 1)
 
+        # Partial update by existing id inherits title and maps 'completed' -> 'confirmed'.
+        out2 = tool.execute({"items": [{"id": "lead-1", "status": "completed"}]})
+        self.assertEqual(out2["status_counts"]["confirmed"], 1)
+        self.assertEqual(
+            next(it for it in out2["items"] if it["id"] == "lead-1")["title"],
+            "Check /api/export ownership guard",
+        )
+
         messages = [
             {"role": "system", "content": "sys"},
             {"role": "user", "content": "usr"},

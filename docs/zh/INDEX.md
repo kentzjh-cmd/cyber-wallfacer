@@ -41,6 +41,7 @@
 | [dev/README.md](./dev/README.md) | [README.md](../../dev/README.md) |
 | [BLIND_LAB_REPORT.md](./BLIND_LAB_REPORT.md) | [BLIND_LAB_REPORT.md](../BLIND_LAB_REPORT.md) |
 | [DOLIBARR_LAB_REPORT.md](./DOLIBARR_LAB_REPORT.md) | [DOLIBARR_LAB_REPORT.md](../DOLIBARR_LAB_REPORT.md) |
+| [FRESH_LAB_AND_COMPONENT_SWAP_REPORT.md](./FRESH_LAB_AND_COMPONENT_SWAP_REPORT.md) | [FRESH_LAB_AND_COMPONENT_SWAP_REPORT.md](../FRESH_LAB_AND_COMPONENT_SWAP_REPORT.md) |
 | [examples/java-lab/README.md](./examples/java-lab/README.md) | [README.md](../../examples/java-lab/README.md) |
 | [examples/juice-shop-lab/README.md](./examples/juice-shop-lab/README.md) | [README.md](../../examples/juice-shop-lab/README.md) |
 

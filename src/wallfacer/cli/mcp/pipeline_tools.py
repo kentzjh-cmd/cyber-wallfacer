@@ -15,7 +15,6 @@ from wallfacer.deduction.frontier import (
 from wallfacer.graph import (
     SecurityGraph,
     default_graph_snapshot_path,
-    load_graph_snapshot,
     save_graph_snapshot,
 )
 from wallfacer.models import ChainStatus, Evidence, EvidenceGrade, GateVerdict, NodeType
@@ -220,7 +219,7 @@ def handle_run_pipeline(server: Any, arguments: dict[str, Any]) -> dict[str, Any
     ws_dir = server._resolve_workspace_path(str(arguments.get("workspace") or ""))
     ws = server._manager.load_workspace(str(ws_dir))
     snap_path = default_graph_snapshot_path(ws_dir)
-    store = load_graph_snapshot(snap_path, project_id=ws.project_id)
+    store = SecurityGraph()
     service = WorkspacePipelineService(server._manager)
     use_llm = bool(arguments.get("use_llm", False))
     audit_code_flag = bool(arguments.get("audit_code", False))
@@ -452,8 +451,7 @@ def handle_run_pipeline(server: Any, arguments: dict[str, Any]) -> dict[str, Any
 def handle_plan_choke_points(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     ws_dir = server._resolve_workspace_path(str(arguments.get("workspace") or ""))
     ws = server._manager.load_workspace(str(ws_dir))
-    snap_path = default_graph_snapshot_path(ws_dir)
-    store = load_graph_snapshot(snap_path, project_id=ws.project_id)
+    store = SecurityGraph()
     service = WorkspacePipelineService(server._manager)
     server._overlay_stateful_findings(ws, store)
     service.sync_and_align(ws, store)

@@ -18,6 +18,11 @@ from wallfacer.agentcore import Redactor, ToolInputError
 VALID_PLAN_STATUSES: frozenset[str] = frozenset(
     {"pending", "in_progress", "confirmed", "dead_end", "blocked"}
 )
+_STATUS_ALIASES: dict[str, str] = {
+    "completed": "confirmed",
+    "done": "confirmed",
+    "resolved": "confirmed",
+}
 _STATUS_ORDER: dict[str, int] = {
     "in_progress": 0,
     "pending": 1,
@@ -57,6 +62,12 @@ class AgentScratchpad:
         self._lock = threading.Lock()
         self._items: dict[str, PlanItem] = {}
         self._max_items = max(1, int(max_items))
+
+    def existing_title(self, item_id: str) -> str:
+        """Return the current title for ``item_id``, or empty string if absent."""
+        with self._lock:
+            existing = self._items.get(item_id)
+            return existing.title if existing is not None else ""
 
     def replace(self, items: list[PlanItem]) -> list[PlanItem]:
         """Upsert items by ID (bounded to ``max_items``, dropping oldest closed items first)."""
@@ -151,14 +162,18 @@ class UpdatePlanTool:
                 raise ToolInputError(f"update_plan items[{idx}] must be an object.")
             item_id = self._redactor.redact_text(str(raw.get("id") or "").strip())[:48]
             title = self._redactor.redact_text(str(raw.get("title") or "").strip())[:160]
-            status = str(raw.get("status") or "").strip().lower()
+            if item_id and not title:
+                title = self._scratchpad.existing_title(item_id)
+            raw_status = str(raw.get("status") or "").strip().lower()
+            status = _STATUS_ALIASES.get(raw_status, raw_status)
             if not item_id or not title:
                 raise ToolInputError(
-                    f"update_plan items[{idx}] requires non-empty 'id' and 'title'."
+                    f"update_plan items[{idx}] requires non-empty 'id' and 'title' "
+                    "(title may be omitted only when updating an existing id)."
                 )
             if status not in VALID_PLAN_STATUSES:
                 raise ToolInputError(
-                    f"Invalid status {status!r} for item {item_id!r}; "
+                    f"Invalid status {raw_status!r} for item {item_id!r}; "
                     f"expected one of: {sorted(VALID_PLAN_STATUSES)}."
                 )
             evidence_ref = self._redactor.redact_text(
