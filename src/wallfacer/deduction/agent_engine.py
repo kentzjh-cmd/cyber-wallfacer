@@ -24,6 +24,7 @@ from wallfacer.agentcore import (
     resolve_role_client,
 )
 from wallfacer.agentcore.probe_tools import apply_observation_to_store
+from wallfacer.agentcore.scratchpad import AgentScratchpad
 from wallfacer.agentcore.session_tools import HttpSessionRunner
 from wallfacer.agentcore.tools import build_wallbreaker_tools
 from wallfacer.deduction.context_brief import CrossLayerAuditBrief
@@ -72,7 +73,9 @@ _WALLBREAKER_STAGE3_SYSTEM_PROMPT = (
     "sandbox_http_request / sandbox_diff_request + record_stateful_finding. Every newly "
     "discovered authorization bypass, IDOR/BOLA, or cross-layer finding MUST be persisted back "
     "to the SecurityGraph via record_stateful_finding with real HttpReceipt IDs and exact "
-    "verbatim_quotes from recorded responses—never assert unverified findings."
+    "verbatim_quotes from recorded responses—never assert unverified findings.\n"
+    "5. Working Memory: Use update_plan to track active leads, confirmed footholds, and dead ends "
+    "so your investigation plan survives context compaction."
 )
 
 
@@ -234,6 +237,7 @@ class WallbreakerAgentEngine:
             }
 
         with AsyncProbeDispatcher(self.sandbox, max_workers=max_workers) as dispatcher:
+            scratchpad = AgentScratchpad()
             tools = build_wallbreaker_tools(
                 store=store,
                 project_id=project_id,
@@ -243,12 +247,14 @@ class WallbreakerAgentEngine:
                 http_session=self.http_session,
                 probe_dispatcher=dispatcher,
                 frontier_provider=_frontier_provider,
+                scratchpad=scratchpad,
             )
             harness = AgentHarness(
                 llm_client=role_client,
                 tools=tools,
                 budget=self.budget or AgentBudget(),
                 max_consecutive_tool_errors=8,
+                scratchpad=scratchpad,
             )
             user_prompt = self._build_stage3_prompt(
                 project_id,

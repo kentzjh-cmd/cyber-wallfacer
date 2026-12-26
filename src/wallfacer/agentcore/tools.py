@@ -51,6 +51,7 @@ from wallfacer.agentcore.probe_tools import (
     apply_observation_to_store,
     build_probe_tools,
 )
+from wallfacer.agentcore.scratchpad import AgentScratchpad, UpdatePlanTool
 from wallfacer.agentcore.session_tools import (
     AnchorRuntimeObservationTool,
     HttpSessionRunner,
@@ -81,6 +82,7 @@ def build_wallbreaker_tools(
     http_session: HttpSessionRunner | None = None,
     probe_dispatcher: AsyncProbeDispatcher | None = None,
     frontier_provider: Callable[..., dict[str, Any]] | None = None,
+    scratchpad: AgentScratchpad | None = None,
 ) -> list[AgentTool]:
     """Build the controlled Wallbreaker tools for a workspace."""
     active_redactor = redactor if redactor is not None else RegexRedactor()
@@ -159,6 +161,8 @@ def build_wallbreaker_tools(
                 max_file_bytes=max_file_bytes,
             )
         )
+    if scratchpad is not None:
+        tools.append(UpdatePlanTool(scratchpad, active_redactor))
     return tools
 
 
@@ -174,6 +178,7 @@ def build_code_audit_tools(
     http_session: HttpSessionRunner | None = None,
     work_ledger: SharedWorkLedger | None = None,
     worker_id: str = "",
+    scratchpad: AgentScratchpad | None = None,
 ) -> list[AgentTool]:
     """Build the 9 controlled source-code audit tools for a local workspace.
 
@@ -273,6 +278,8 @@ def build_code_audit_tools(
                 ),
             ]
         )
+    if scratchpad is not None:
+        tools.append(UpdatePlanTool(scratchpad, active_redactor))
     return tools
 
 

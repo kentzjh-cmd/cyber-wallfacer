@@ -28,6 +28,7 @@ from wallfacer.agentcore import (
 )
 from wallfacer.agentcore import code_tools as code_tool_helpers
 from wallfacer.agentcore.confinement import confined_file_fingerprint, normalize_roots
+from wallfacer.agentcore.scratchpad import AgentScratchpad
 from wallfacer.deduction.policies import evaluate_edr_posture, is_blocking_edr_policy
 from wallfacer.graph import GraphStore
 from wallfacer.graph.attributes import is_active_sink, is_stale_snapshot, is_suppressed
@@ -573,6 +574,7 @@ class CodeAuditAgent:
         else:
             redactor = RegexRedactor()
             session = CodeAuditSessionState()
+            scratchpad = AgentScratchpad()
             work_ledger = SharedWorkLedger()
             audit_roots = normalize_roots(self.workspace_root, self.allowed_roots)
             workspace_map = build_workspace_map(audit_roots, max_depth=2, max_entries=40)
@@ -588,6 +590,7 @@ class CodeAuditAgent:
                 http_session=self.http_session,
                 work_ledger=work_ledger,
                 worker_id=f"{project_id}:code-audit",
+                scratchpad=scratchpad,
             )
 
             concurrency = self._effective_batch_concurrency()
@@ -605,6 +608,7 @@ class CodeAuditAgent:
                 *,
                 batch_tools: list[Any],
                 batch_fp: str,
+                batch_scratchpad: AgentScratchpad | None = None,
             ) -> tuple[str, AgentRunResult | None, str | None]:
                 batch_key = (
                     f"{project_id}:code-audit"
@@ -617,6 +621,7 @@ class CodeAuditAgent:
                     redactor=redactor,
                     budget=self.budget,
                     max_consecutive_tool_errors=8,
+                    scratchpad=batch_scratchpad,
                 )
                 scoped_sinks, omitted_sinks = _filter_batch_existing_sinks(
                     batch_targets, existing_sinks_summary
@@ -777,6 +782,7 @@ class CodeAuditAgent:
                 ) -> tuple[str, AgentRunResult | None, str | None]:
                     b_idx, b_targets, b_key, b_fp = item
                     b_session = CodeAuditSessionState()
+                    b_scratchpad = AgentScratchpad()
                     b_tools = build_code_audit_tools(
                         store=store,
                         project_id=project_id,
@@ -788,8 +794,15 @@ class CodeAuditAgent:
                         http_session=self.http_session,
                         work_ledger=work_ledger,
                         worker_id=b_key,
+                        scratchpad=b_scratchpad,
                     )
-                    return _run_audit_batch(b_idx, b_targets, batch_tools=b_tools, batch_fp=b_fp)
+                    return _run_audit_batch(
+                        b_idx,
+                        b_targets,
+                        batch_tools=b_tools,
+                        batch_fp=b_fp,
+                        batch_scratchpad=b_scratchpad,
+                    )
 
                 workers = min(len(indexed_audit_batches), concurrency)
                 with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -802,7 +815,11 @@ class CodeAuditAgent:
             else:
                 for batch_idx, batch_targets, _b_key, batch_fp in indexed_audit_batches:
                     b_key, run_res, err = _run_audit_batch(
-                        batch_idx, batch_targets, batch_tools=tools, batch_fp=batch_fp
+                        batch_idx,
+                        batch_targets,
+                        batch_tools=tools,
+                        batch_fp=batch_fp,
+                        batch_scratchpad=scratchpad,
                     )
                     if run_res is not None:
                         agent_runs[b_key] = run_res

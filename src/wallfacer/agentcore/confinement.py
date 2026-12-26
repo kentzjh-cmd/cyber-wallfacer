@@ -269,7 +269,8 @@ def resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[
     if _is_secret_env_file(primary_candidate):
         raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
 
-    # Canonical coordinates '{repo_id}/{rel_path}' resolve against the owning root.
+    # Canonical coordinates '{repo_id}/{rel_path}' (and bare '{repo_id}') resolve
+    # directly against the owning root without failing on directory lookups.
     normalized_posix = normalize_rel_path(raw_str)
     for root in roots:
         if root.is_file():
@@ -278,6 +279,8 @@ def resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[
                     raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
                 return root, root
             continue
+        if normalized_posix == root.name:
+            return root, root
         prefix = f"{root.name}/"
         if not normalized_posix.startswith(prefix):
             continue
@@ -292,23 +295,33 @@ def resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[
     if primary_candidate.exists():
         return primary_candidate, primary_root
 
+    # Also allow '<workspace_root.name>/<repo_id>/<rel>' nested coordinates emitted
+    # when a workspace contains repos/ or sources/ sub-roots.
+    primary_prefix = f"{primary_root.name}/"
+    lookup_variants = [normalized_posix]
+    if normalized_posix.startswith(primary_prefix):
+        lookup_variants.append(normalized_posix[len(primary_prefix) :])
+
     # Check additional repo_paths roots (matching either '<repo_name>/<rel>' or '<rel>')
     for ext_root in roots[1:]:
         if ext_root.is_file():
-            if normalized_posix == ext_root.name:
+            if any(v == ext_root.name for v in lookup_variants):
                 if _is_secret_env_file(ext_root):
                     raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
                 return ext_root, ext_root
             continue
         prefix = f"{ext_root.name}/"
-        sub_raw = normalized_posix[len(prefix) :] if normalized_posix.startswith(prefix) else normalized_posix
-        ext_candidate = (ext_root / sub_raw).resolve()
-        if not ext_candidate.is_relative_to(ext_root):
-            continue
-        if _is_secret_env_file(ext_candidate):
-            raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
-        if ext_candidate.exists():
-            return ext_candidate, ext_root
+        for variant in lookup_variants:
+            if variant == ext_root.name:
+                return ext_root, ext_root
+            sub_raw = variant[len(prefix) :] if variant.startswith(prefix) else variant
+            ext_candidate = (ext_root / sub_raw).resolve()
+            if not ext_candidate.is_relative_to(ext_root):
+                continue
+            if _is_secret_env_file(ext_candidate):
+                raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
+            if ext_candidate.exists():
+                return ext_candidate, ext_root
 
     # Recover leading-slash-stripped absolute paths that remain strictly inside allowed roots
     # (e.g. an LLM passing 'home/user/workspace/sub' instead of '/home/user/workspace/sub').
@@ -458,6 +471,21 @@ def parse_evidence_ref(raw: Any) -> tuple[str, int, int]:
     return path.strip(), start, end
 
 
+def format_read_ranges_hint(
+    session: CodeAuditSessionState | None,
+    candidate: Path,
+    canonical_display: str,
+) -> str:
+    """Return a concise self-healing hint listing exact ranges already read."""
+    if session is None:
+        return ""
+    ranges = session.read_ranges_for(candidate)
+    if not ranges:
+        return f" Call read_code_context(path={canonical_display!r}, start_line=..., end_line=...) first."
+    formatted = ", ".join(f"{lo}-{hi}" for lo, hi in ranges[:8])
+    return f" Already read on {canonical_display!r}: [{formatted}]."
+
+
 def verify_evidence_refs(
     raw_refs: Any,
     *,
@@ -503,9 +531,11 @@ def verify_evidence_refs(
                 f"evidence_refs entry {ref_path}:{start}-{end} is out of range (1..{len(lines)})."
             )
         if session is not None and not session.has_read_range(candidate, start, end):
+            canonical_disp = _display_path(candidate, matched_root)
+            hint = format_read_ranges_hint(session, candidate, canonical_disp)
             raise ToolInputError(
                 f"evidence_refs entry {ref_path}:{start}-{end} was not read via read_code_context; "
-                "a search_code hit does not count as reading those lines."
+                f"a search_code hit does not count as reading those lines.{hint}"
             )
 
         rel = _display_path(candidate, matched_root)
@@ -837,7 +867,7 @@ def build_workspace_map(
                 if len(entries) >= limit:
                     break
                 fpath = cur_path / fname
-                if _is_secret_env_file(fpath):
+                if _is_secret_env_file(fpath) or is_workspace_control_file(fpath, root):
                     continue
                 flabel = _display_path(fpath, root)
                 if flabel not in seen:
@@ -866,6 +896,8 @@ __all__ = [
     "build_workspace_map",
     "confined_file_fingerprint",
     "display_path",
+    "format_read_ranges_hint",
+    "is_workspace_control_file",
     "iter_confined_files",
     "normalize_roots",
     "parse_evidence_ref",

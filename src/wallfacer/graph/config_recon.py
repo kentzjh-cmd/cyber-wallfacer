@@ -27,6 +27,7 @@ from wallfacer.agentcore import (
     resolve_role_client,
 )
 from wallfacer.agentcore.confinement import confined_file_fingerprint, normalize_roots
+from wallfacer.agentcore.scratchpad import AgentScratchpad
 from wallfacer.agentcore.tools import DEFAULT_MAX_FILE_BYTES
 from wallfacer.graph import GraphStore
 from wallfacer.graph.aligner import DeterministicEntityAligner, find_unaligned_nodes
@@ -410,6 +411,7 @@ class ConfigReconAgent:
             if batch_specs:
                 redactor = RegexRedactor()
                 session = CodeAuditSessionState(max_file_bytes=self.max_file_bytes)
+                scratchpad = AgentScratchpad()
                 work_ledger = SharedWorkLedger()
                 recon_roots = normalize_roots(self.workspace_root, self.allowed_roots)
                 workspace_map = build_workspace_map(recon_roots, max_depth=2, max_entries=40)
@@ -424,6 +426,7 @@ class ConfigReconAgent:
                     exploration=exploration,
                     work_ledger=work_ledger,
                     worker_id=f"{project_id}:config-recon",
+                    scratchpad=scratchpad,
                 )
                 mid_node_ids = {n.node_id for n in store.list_nodes(project_id=project_id)}
                 mid_attrs = {
@@ -443,6 +446,7 @@ class ConfigReconAgent:
                     batch_budget: AgentBudget,
                     batch_tools: list[Any],
                     batch_fp: str,
+                    batch_scratchpad: AgentScratchpad | None = None,
                 ) -> tuple[str, AgentRunResult | None, str | None]:
                     batch_key = (
                         f"{project_id}:config-recon"
@@ -455,6 +459,7 @@ class ConfigReconAgent:
                         redactor=redactor,
                         budget=batch_budget,
                         max_consecutive_tool_errors=8,
+                        scratchpad=batch_scratchpad,
                     )
                     candidate_catalog, candidate_total = self._build_batch_candidate_catalog(
                         store=store,
@@ -607,6 +612,7 @@ class ConfigReconAgent:
                     ) -> tuple[str, AgentRunResult | None, str | None]:
                         b_idx, b_domain, b_targets, b_key, b_fp = item
                         b_session = CodeAuditSessionState(max_file_bytes=self.max_file_bytes)
+                        b_scratchpad = AgentScratchpad()
                         b_tools = build_config_recon_tools(
                             store=store,
                             project_id=project_id,
@@ -618,6 +624,7 @@ class ConfigReconAgent:
                             exploration=exploration,
                             work_ledger=work_ledger,
                             worker_id=b_key,
+                            scratchpad=b_scratchpad,
                         )
                         return _run_recon_batch(
                             b_idx,
@@ -626,6 +633,7 @@ class ConfigReconAgent:
                             batch_budget=effective_budget,
                             batch_tools=b_tools,
                             batch_fp=b_fp,
+                            batch_scratchpad=b_scratchpad,
                         )
 
                     workers = min(len(indexed_batches), concurrency)
@@ -669,6 +677,7 @@ class ConfigReconAgent:
                             ),
                             batch_tools=tools,
                             batch_fp=batch_fp,
+                            batch_scratchpad=scratchpad,
                         )
                         if run_res is not None:
                             agent_runs[b_key] = run_res

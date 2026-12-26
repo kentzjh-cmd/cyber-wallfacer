@@ -326,16 +326,17 @@ def render_choke_points_markdown(
     lines.extend(
         [
             "",
-            "| Rank | Node | Target | Layer | Action | Frontier Cut | Top-Frontier Chains | Cut % | Cumulative Cut % | Leverage | Advisory |",
-            "| --- | --- | --- | --- | --- | ---: | ---: | --- | --- | --- | --- |",
+            "| Rank | Node | Target | Layer | Action | Frontier Cut | Top-Frontier | Marginal Cut | Total Cut % | Cumulative % | Leverage | Advisory |",
+            "| --- | --- | --- | --- | --- | ---: | ---: | ---: | --- | --- | --- | --- |",
         ]
     )
     for rank, cp in enumerate(choke_points, start=1):
         target = cp.target_summary or cp.name or cp.node_id
+        marginal = f"{len(cp.newly_cut_chain_ids)}/{cp.total_active_chains}"
         lines.append(
             f"| {rank} | `{cp.node_id}` | `{target}` | `{cp.layer.value}` "
             f"| `{cp.recommended_action}` | -{cp.frontier_risk_reduction:.2f} | {cp.top_frontier_chains_cut} "
-            f"| {cp.cut_ratio * 100:.1f}% "
+            f"| {marginal} | {cp.cut_ratio * 100:.1f}% "
             f"| {cp.cumulative_cut_ratio * 100:.1f}% | {cp.leverage_score:.2f} "
             f"| {'advisory' if cp.advisory else 'closable'} |"
         )

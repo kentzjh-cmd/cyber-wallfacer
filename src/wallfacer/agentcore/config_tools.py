@@ -28,6 +28,7 @@ from wallfacer.agentcore.exploration_tools import (
     ExplorationTraceProvider,
     build_exploration_tools,
 )
+from wallfacer.agentcore.scratchpad import AgentScratchpad, UpdatePlanTool
 from wallfacer.agentcore.tools import (
     DEFAULT_MAX_FILE_BYTES,
     CodeAuditSessionState,
@@ -1481,6 +1482,7 @@ def build_config_recon_tools(
     exploration: ExplorationTraceProvider | None = None,
     work_ledger: SharedWorkLedger | None = None,
     worker_id: str = "",
+    scratchpad: AgentScratchpad | None = None,
 ) -> list[AgentTool]:
     """Build the 10 controlled configuration reconnaissance tools for a workspace.
 
@@ -1559,6 +1561,8 @@ def build_config_recon_tools(
                     worker_id=worker_id,
                 )
             )
+    if scratchpad is not None:
+        tools.append(UpdatePlanTool(scratchpad, active_redactor))
     return tools
 
 
