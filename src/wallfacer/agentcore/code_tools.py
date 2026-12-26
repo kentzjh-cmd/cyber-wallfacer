@@ -625,16 +625,31 @@ class ListWorkspaceFilesTool:
             ]
 
         if max_depth is not None:
+            depth_base_len = 1
+            if subdir is not None and subdir.strip():
+                base_norm = PurePosixPath(subdir.strip().replace("\\", "/").strip("/"))
+                if base_norm.parts and base_norm.parts != (".",):
+                    depth_base_len = len(base_norm.parts)
             shallow_files: list[str] = []
             dir_counts: dict[str, int] = {}
             for _, rel in all_files:
                 parts = PurePosixPath(rel).parts
-                # parts[0] is the root repo_id prefix; count segments beneath root
-                rel_parts = parts[1:] if len(parts) > 1 else parts
+                # Measure depth relative to the requested subdir (or root repo_id prefix).
+                if len(parts) > depth_base_len and (
+                    subdir is not None
+                    and subdir.strip()
+                    and parts[:depth_base_len]
+                    == PurePosixPath(subdir.strip().replace("\\", "/").strip("/")).parts
+                ):
+                    rel_parts = parts[depth_base_len:]
+                    base_prefix_len = depth_base_len
+                else:
+                    rel_parts = parts[1:] if len(parts) > 1 else parts
+                    base_prefix_len = 1
                 if len(rel_parts) <= max_depth:
                     shallow_files.append(rel)
                 else:
-                    dir_key = "/".join(parts[: max_depth + 1]) + "/"
+                    dir_key = "/".join(parts[: base_prefix_len + max_depth]) + "/"
                     dir_counts[dir_key] = dir_counts.get(dir_key, 0) + 1
             selected_files = shallow_files[:max_results]
             dir_summary = [

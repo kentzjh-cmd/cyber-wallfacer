@@ -15,7 +15,7 @@ from wallfacer.models import Evidence
 from wallfacer.paths import canonical_path, content_fingerprint, files_match, normalize_rel_path
 
 _SKIP_DIRS = frozenset(
-    {".git", "__pycache__", ".venv", "venv", "node_modules", ".mypy_cache", ".ruff_cache"}
+    {".git", "__pycache__", ".venv", "venv", "node_modules", ".mypy_cache", ".ruff_cache", "runs"}
 )
 
 DEFAULT_MAX_FILE_BYTES: int = 2 * 1024 * 1024
@@ -565,6 +565,18 @@ _WORKSPACE_ARTIFACT_DIRS: frozenset[str] = frozenset(
     {"sources", "probes", "runs", ".wallfacer"}
 )
 _MIN_CODE_QUOTE_CHARS = 4
+
+
+def is_workspace_control_file(candidate: Path, matched_root: Path) -> bool:
+    """Return True for Wallfacer manifests, secret env files, and top-level run artifacts."""
+    name_low = candidate.name.lower()
+    if name_low in _WORKSPACE_ARTIFACT_FILENAMES:
+        return True
+    try:
+        rel_parts = candidate.resolve().relative_to(matched_root.resolve()).parts
+    except ValueError:
+        return False
+    return len(rel_parts) > 1 and rel_parts[0].lower() in {"runs", ".wallfacer"}
 
 
 def _is_rejected_code_anchor(candidate: Path, matched_root: Path) -> bool:

@@ -27,8 +27,10 @@ from wallfacer.models import (
     ChainStatus,
     ChokePointRecommendation,
     Exploitability,
+    GraphProvenance,
     NodeType,
     Reachability,
+    ReviewStatus,
     SecurityNode,
     VerificationLevel,
 )
@@ -36,12 +38,81 @@ from wallfacer.service.gaps import compute_observation_anchoring_metrics
 
 DECISION_REPORT_SCHEMA_VERSION = "wallfacer.decision_report.v1"
 
+_REFUTED_TITLE_PREFIXES: tuple[str, ...] = (
+    "refuted:",
+    "refuted -",
+    "refuted —",
+    "corrected:",
+    "correction:",
+    "not exploitable:",
+)
+
 
 def _is_noise_chain(chain: AttackChain) -> bool:
     """A chain is noise when it has no route or is a single-node artifact."""
     if chain.reachability == Reachability.NO_ROUTE:
         return True
     return len(chain.path_node_ids) <= 1
+
+
+def _is_refuted_or_correction_node(node: SecurityNode) -> bool:
+    if node.review_status == ReviewStatus.REFUTED:
+        return True
+    attrs = node.attributes or {}
+    if str(attrs.get("evidence_grade") or "").strip().lower() == "refuted":
+        return True
+    if str(attrs.get("verdict") or "").strip().lower() == "refuted":
+        return True
+    title = str(node.name or "").strip().lower()
+    return title.startswith(_REFUTED_TITLE_PREFIXES)
+
+
+def _collect_agent_discoveries(nodes: Sequence[SecurityNode]) -> dict[str, Any]:
+    """Summarize agent-anchored and stateful session findings separately from static chains."""
+    confirmed: list[dict[str, Any]] = []
+    refuted: list[dict[str, Any]] = []
+    for node in nodes:
+        nid = str(node.node_id or "")
+        is_stateful = nid.startswith(("sink:stateful:", "obs:stateful:"))
+        is_agent_sink = (
+            node.provenance == GraphProvenance.AGENT_ANCHORED
+            and node.node_type in (NodeType.CODE_SINK, NodeType.RUNTIME_OBSERVATION)
+        )
+        if not (is_stateful or is_agent_sink):
+            continue
+        attrs = node.attributes or {}
+        raw_receipts = attrs.get("receipt_ids")
+        receipt_ids = (
+            [str(r) for r in raw_receipts if r]
+            if isinstance(raw_receipts, (list, tuple))
+            else []
+        )
+        file_path = str(attrs.get("file") or attrs.get("file_path") or attrs.get("hint_file") or "")
+        line_no = attrs.get("line") or attrs.get("start_line") or attrs.get("hint_line") or 0
+        location = f"{file_path}:{line_no}" if (file_path and line_no) else file_path
+        entry = {
+            "node_id": nid,
+            "node_type": node.node_type.value,
+            "title": str(node.name or ""),
+            "vuln_type": str(attrs.get("vuln_type") or ""),
+            "entry_point": str(attrs.get("entry_point") or ""),
+            "location": location,
+            "evidence_grade": str(attrs.get("evidence_grade") or ""),
+            "review_status": node.review_status.value,
+            "receipt_count": len(receipt_ids),
+            "receipt_ids": receipt_ids,
+            "summary": str(attrs.get("summary") or attrs.get("message") or "")[:240],
+        }
+        if _is_refuted_or_correction_node(node):
+            refuted.append(entry)
+        else:
+            confirmed.append(entry)
+    return {
+        "confirmed_count": len(confirmed),
+        "refuted_count": len(refuted),
+        "confirmed": confirmed,
+        "refuted": refuted,
+    }
 
 
 def build_decision_report(
@@ -54,13 +125,23 @@ def build_decision_report(
     total = len(chains)
     noise = sum(1 for c in chains if _is_noise_chain(c))
     signal = total - noise
-    noise_reduction = round(signal / total, 4) if total else 0.0
+    noise_reduction = round(noise / total, 4) if total else 0.0
+    signal_ratio = round(signal / total, 4) if total else 0.0
 
     confirmed = [
         c
         for c in chains
-        if (c.exploitability == Exploitability.CONFIRMED)
-        or c.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+        if c.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+        or (
+            c.exploitability == Exploitability.CONFIRMED
+            and c.verification_level != VerificationLevel.STATIC_ANALYSIS
+        )
+    ]
+    static_candidates = [
+        c
+        for c in chains
+        if c.verification_level == VerificationLevel.STATIC_ANALYSIS
+        and c.status == ChainStatus.EXPLOITABLE
     ]
     closed = [c for c in chains if c.status == ChainStatus.CLOSED]
     closure_proofs = [
@@ -71,6 +152,7 @@ def build_decision_report(
 
     observation_nodes = [n for n in nodes if n.node_type == NodeType.RUNTIME_OBSERVATION]
     anchoring = compute_observation_anchoring_metrics(observation_nodes)
+    agent_discoveries = _collect_agent_discoveries(nodes)
 
     def _cp_view(cp: Any) -> dict[str, Any]:
         if isinstance(cp, dict):
@@ -138,11 +220,14 @@ def build_decision_report(
             "signal_chains": signal,
             "noise_chains": noise,
             "noise_reduction": noise_reduction,
+            "signal_ratio": signal_ratio,
         },
         "confirmed_chains": {
             "count": len(confirmed),
+            "static_analysis_candidates": len(static_candidates),
             "chain_ids": [c.chain_id for c in confirmed],
         },
+        "agent_discoveries": agent_discoveries,
         "anchoring_rate": {
             "white_box_anchoring_rate": anchoring["white_box_anchoring_rate"],
             "observations_by_grade": anchoring["observations_by_grade"],

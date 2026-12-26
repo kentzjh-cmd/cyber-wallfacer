@@ -467,11 +467,23 @@ def _render_report(
         lines.append("| --- | --- |")
         nr = decision_report["noise_reduction"]
         lines.append(
-            f"| Noise Reduction | {nr['signal_chains']}/{nr['total_chains']} signal chains "
-            f"({nr['noise_reduction'] * 100:.1f}%; {nr['noise_chains']} noise) |"
+            f"| Noise Reduction | {nr['noise_chains']}/{nr['total_chains']} noise filtered "
+            f"({nr['noise_reduction'] * 100:.1f}%; {nr['signal_chains']} signal) |"
         )
         cf = decision_report["confirmed_chains"]
-        lines.append(f"| Confirmed Chains | {cf['count']} |")
+        static_cands = int(cf.get("static_analysis_candidates") or 0)
+        cf_label = (
+            f"{cf['count']} ({static_cands} unverified static candidate(s))"
+            if static_cands
+            else f"{cf['count']}"
+        )
+        lines.append(f"| Confirmed Chains | {cf_label} |")
+        ad = decision_report.get("agent_discoveries") or {}
+        if ad.get("confirmed_count") or ad.get("refuted_count"):
+            lines.append(
+                f"| Agent-Anchored Findings | {ad.get('confirmed_count', 0)} confirmed, "
+                f"{ad.get('refuted_count', 0)} refuted/corrected |"
+            )
         ar = decision_report["anchoring_rate"]
         rate = ar["white_box_anchoring_rate"]
         lines.append(
@@ -546,6 +558,36 @@ def _render_report(
         if choke_points:
             lines.append(render_choke_points_markdown(choke_points))
             lines.append("")
+        ad_section = decision_report.get("agent_discoveries") or {}
+        if ad_section.get("confirmed") or ad_section.get("refuted"):
+            lines.append("## Agent-Anchored & Stateful Findings")
+            lines.append(
+                "_Verified discoveries and refuted/corrected notes persisted during the run "
+                "(separate from static deduction chains)._"
+            )
+            lines.append("| Status | Node | Entry / Location | Receipts | Summary |")
+            lines.append("| --- | --- | --- | ---: | --- |")
+            for item in ad_section.get("confirmed") or ():
+                where = " · ".join(
+                    p for p in (item.get("entry_point"), item.get("location")) if p
+                )
+                title = (item.get("title") or "").replace("|", "\\|")
+                where_safe = where.replace("|", "\\|")
+                lines.append(
+                    f"| **confirmed** | `{item['node_id']}` | `{where_safe}` | "
+                    f"{item.get('receipt_count', 0)} | {title} |"
+                )
+            for item in ad_section.get("refuted") or ():
+                where = " · ".join(
+                    p for p in (item.get("entry_point"), item.get("location")) if p
+                )
+                title = (item.get("title") or "").replace("|", "\\|")
+                where_safe = where.replace("|", "\\|")
+                lines.append(
+                    f"| refuted/corrected | `{item['node_id']}` | `{where_safe}` | "
+                    f"{item.get('receipt_count', 0)} | {title} |"
+                )
+            lines.append("")
         lines.append("## Deduced Attack Chains (Kill Chain P1 -> P2 -> P3)")
     else:
         lines.append(f"Workspace: {status.workspace_name} ({status.project_id})")
@@ -559,11 +601,13 @@ def _render_report(
         cf_t = decision_report["confirmed_chains"]
         ar_t = decision_report["anchoring_rate"]
         cl_t = decision_report["closure_proofs"]
+        ad_t = decision_report.get("agent_discoveries") or {}
         lines.append(
             "Decision Summary: "
             f"noise_reduction={nr_t['noise_reduction'] * 100:.1f}% "
-            f"(noise={nr_t['noise_chains']}/{nr_t['total_chains']}), "
-            f"confirmed={cf_t['count']}, "
+            f"(noise={nr_t['noise_chains']}/{nr_t['total_chains']}, signal={nr_t['signal_chains']}), "
+            f"confirmed={cf_t['count']} (static_candidates={cf_t.get('static_analysis_candidates', 0)}), "
+            f"agent_findings={ad_t.get('confirmed_count', 0)}/{ad_t.get('refuted_count', 0)}r, "
             f"anchoring_rate={ar_t['white_box_anchoring_rate']}, "
             f"closure_proofs={cl_t['closed_chains']}, "
             f"top_choke_points={len(decision_report['top_choke_points'])}"

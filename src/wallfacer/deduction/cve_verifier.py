@@ -690,14 +690,11 @@ def deduce_cve_chains(
             node_id=cve_node.node_id,
             description=(
                 f"CVE {assessment.cve_id} ({assessment.package_name} "
-                f"{assessment.installed_version or ''}) {assessment.reachability_status}: "
+                f"{assessment.installed_version or ''}) {assessment.reachability_status} "
+                f"(static analysis only; runtime reachability unverified): "
                 f"{', '.join(assessment.preconditions_met) or 'unverified'}"
             ).strip(),
-            verdict=(
-                GateVerdict.BYPASSED
-                if assessment.reachability_status in ("reachable_in_code", "runtime_precondition_met")
-                else GateVerdict.UNKNOWN
-            ),
+            verdict=GateVerdict.UNKNOWN,
             verification_level=VerificationLevel.STATIC_ANALYSIS,
             evidences=list(assessment.evidences),
         )

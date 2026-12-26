@@ -609,6 +609,16 @@ class RecordStatefulFindingTool(AgentTool):
                 "type": "string",
                 "description": "Optional minimal code patch preview",
             },
+            "verdict": {
+                "type": "string",
+                "enum": ["confirmed", "refuted"],
+                "default": "confirmed",
+                "description": (
+                    "Use 'refuted' when recording a runtime refutation or correction note "
+                    "(e.g. confirming an authorization guard holds or superseding a false claim) "
+                    "so it does not pollute confirmed findings."
+                ),
+            },
         },
         "required": ["title", "vuln_type", "summary", "receipt_ids"],
     }
@@ -701,7 +711,18 @@ class RecordStatefulFindingTool(AgentTool):
             )
 
         is_anchored = bool(canonical_code_refs)
-        grade = EvidenceGrade.CODE_ANCHORED if is_anchored else EvidenceGrade.OBSERVED
+        raw_verdict = str(args.get("verdict") or "").strip().lower()
+        title_lower = title.lower()
+        inferred_refuted = title_lower.startswith(
+            ("refuted:", "refuted -", "refuted —", "corrected:", "correction:", "not exploitable:")
+        )
+        is_refuted = raw_verdict == "refuted" or (not raw_verdict and inferred_refuted)
+        if is_refuted:
+            grade = EvidenceGrade.REFUTED
+            review_status = ReviewStatus.REFUTED
+        else:
+            grade = EvidenceGrade.CODE_ANCHORED if is_anchored else EvidenceGrade.OBSERVED
+            review_status = ReviewStatus.CONFIRMED
         canonical_vuln = normalize_vuln_type(vuln_raw)
         primitive = (
             "identity_abuse"
@@ -781,7 +802,7 @@ class RecordStatefulFindingTool(AgentTool):
                 evidence=tuple(evidences),
                 project_id=self._project_id,
                 provenance=GraphProvenance.AGENT_ANCHORED,
-                review_status=ReviewStatus.CONFIRMED,
+                review_status=review_status,
             )
             self._store.upsert_node(node)
             if is_anchored and matched_endpoint is not None and hasattr(self._store, "upsert_edge"):

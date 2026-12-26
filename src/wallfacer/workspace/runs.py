@@ -467,6 +467,7 @@ def save_run_audit(
     aligned_edges_count: int = 0,
     choke_points: Sequence[ChokePointRecommendation] | None = None,
     composed_chains: Sequence[Any] | None = None,
+    nodes: Sequence[Any] | None = None,
 ) -> Path:
     """Persist redacted ``summary.json``, ``chains.json``, ``audit_log.json``, ``report.sarif.json``, and ``report.md``."""
     from wallfacer.cli.render import _render_report
@@ -601,6 +602,7 @@ def save_run_audit(
             aligned_edges_count=int(aligned_edges_count),
             termination_reason=overall_termination,
             choke_points=choke_points,
+            nodes=nodes,
         )
     )
     _atomic_write_text(run_dir / "report.md", markdown_report + "\n")
