@@ -13,18 +13,7 @@ from wallfacer.graph import ConfigReconReport
 from wallfacer.models import AttackChain, ChokePointRecommendation, stage_attack_metadata
 from wallfacer.service.decision_report import build_decision_report
 from wallfacer.workspace import WorkspaceStatus
-
-
-def _serialize_status(status: WorkspaceStatus) -> dict[str, Any]:
-    return {
-        "project_id": status.project_id,
-        "workspace_name": status.workspace_name,
-        "source_statuses": {k: v.value for k, v in status.source_statuses.items()},
-        "node_count": status.node_count,
-        "edge_count": status.edge_count,
-        "unaligned_node_ids": list(status.unaligned_node_ids),
-        "chain_counts_by_status": {k.value: v for k, v in status.chain_counts_by_status.items()},
-    }
+from wallfacer.workspace import serialize_workspace_status as _serialize_status
 
 
 def _serialize_chain(chain: AttackChain) -> dict[str, Any]:

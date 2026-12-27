@@ -73,6 +73,7 @@ from wallfacer.workspace.runs import (  # noqa: E402
     run_graph_snapshot_path,
     runs_directory_signature,
     save_run_audit,
+    serialize_workspace_status,
 )
 from wallfacer.workspace.schema import (  # noqa: E402
     ManifestValidationIssue,
@@ -109,5 +110,6 @@ __all__ = [
     "run_graph_snapshot_path",
     "runs_directory_signature",
     "save_run_audit",
+    "serialize_workspace_status",
     "validate_workspace_manifest",
 ]
