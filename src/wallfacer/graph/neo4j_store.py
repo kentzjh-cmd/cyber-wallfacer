@@ -9,7 +9,12 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, TypeVar, cast
 
-from wallfacer.graph.attributes import merge_attributes, merge_layered_anchors, resolve_owners
+from wallfacer.graph.attributes import (
+    merge_attributes,
+    merge_evidence,
+    merge_layered_anchors,
+    resolve_owners,
+)
 from wallfacer.models import (
     AnchorMode,
     AnchorRole,
@@ -43,6 +48,27 @@ from wallfacer.models import (
 
 _ALLOWED_NODE_LABELS: frozenset[str] = frozenset(nt.name for nt in NodeType)
 _ALLOWED_REL_TYPES: frozenset[str] = frozenset(rt.value for rt in RelationType)
+_EDGE_ORIGIN_RANK: dict[EdgeOrigin, int] = {
+    EdgeOrigin.MANUAL_OVERRIDE: 4,
+    EdgeOrigin.AGENT_ANCHORED: 3,
+    EdgeOrigin.DETERMINISTIC: 2,
+    EdgeOrigin.LLM_INFERRED: 1,
+}
+
+
+def _is_suppressed_attrs(attributes: Mapping[str, Any]) -> bool:
+    return bool(attributes.get("suppressed") or attributes.get("false_positive"))
+
+
+def _validate_node_type_label(raw_node_type: str) -> str:
+    if not raw_node_type:
+        return ""
+    try:
+        return _validate_node_label(NodeType(raw_node_type))
+    except ValueError:
+        return ""
+
+
 _T = TypeVar("_T")
 
 
@@ -86,6 +112,19 @@ def _load_json_list(raw: Any) -> list[dict[str, Any]]:
     except (TypeError, ValueError):
         return []
     return [dict(item) for item in decoded if isinstance(item, dict)] if isinstance(decoded, list) else []
+
+
+def _load_json_str_list(raw: Any) -> list[str]:
+    """Decode a persisted JSON array of strings, tolerating missing or malformed payloads."""
+    if isinstance(raw, list):
+        return [str(item) for item in raw if str(item).strip()]
+    if not raw:
+        return []
+    try:
+        decoded = json.loads(str(raw))
+    except (TypeError, ValueError):
+        return []
+    return [str(item) for item in decoded if str(item).strip()] if isinstance(decoded, list) else []
 
 
 def _load_json_string_tuple(raw: Any) -> tuple[str, ...]:
@@ -532,7 +571,8 @@ class Neo4jGraphStore:
         query = (
             "UNWIND $scoped_ids AS sid "
             "MATCH (n:SecurityNode {scoped_id: sid}) "
-            "RETURN n.scoped_id AS scoped_id, n.attributes_json AS attributes_json, "
+            "RETURN n.scoped_id AS scoped_id, n.node_type AS node_type, "
+            "n.attributes_json AS attributes_json, "
             "n.attr_owners_json AS attr_owners_json, n.evidence_json AS evidence_json, "
             "n.provenance AS provenance, n.review_status AS review_status, "
             "n.layered_anchors_json AS layered_anchors_json"
@@ -545,6 +585,7 @@ class Neo4jGraphStore:
         existing: dict[str, dict[str, Any]] = {}
         for row in rows:
             existing[str(row.get("scoped_id"))] = {
+                "node_type": str(row.get("node_type") or ""),
                 "attributes": _load_json_object(row.get("attributes_json")),
                 "attr_owners": _load_json_object(row.get("attr_owners_json")),
                 "evidence": _load_json_list(row.get("evidence_json")),
@@ -646,19 +687,25 @@ class Neo4jGraphStore:
         """
         label = _validate_node_label(node.node_type)
         scoped_id = _scoped_id(node.project_id, node.node_id)
-        query = (
-            "MERGE (n:SecurityNode {scoped_id: $scoped_id}) "
-            f"SET n:{label}, n.project_id = $project_id, n.node_id = $node_id, "
-            "n.name = $name, n.node_type = $node_type, n.layer = $layer, "
-            "n.attributes_json = $attributes_json, n.attr_owners_json = $attr_owners_json, "
-            "n.evidence_json = $evidence_json, n.provenance = $provenance, "
-            "n.review_status = $review_status, n.layered_anchors_json = $layered_anchors_json"
-        )
-
         def _tx(tx: Any) -> None:
             existing = self._load_existing_nodes([scoped_id], tx=tx).get(scoped_id)
             attributes, owners, evidence, provenance, review_status, anchors = (
                 self._merge_node_payloads(node, existing)
+            )
+            old_label = (
+                _validate_node_type_label(str(existing.get("node_type") or ""))
+                if existing is not None
+                else ""
+            )
+            remove_clause = f" REMOVE n:{old_label}" if (old_label and old_label != label) else ""
+            query = (
+                "MERGE (n:SecurityNode {scoped_id: $scoped_id}) "
+                f"SET n:{label}, n.project_id = $project_id, n.node_id = $node_id, "
+                "n.name = $name, n.node_type = $node_type, n.layer = $layer, "
+                "n.attributes_json = $attributes_json, n.attr_owners_json = $attr_owners_json, "
+                "n.evidence_json = $evidence_json, n.provenance = $provenance, "
+                "n.review_status = $review_status, n.layered_anchors_json = $layered_anchors_json, "
+                f"n.suppressed = $suppressed{remove_clause}"
             )
             self._run_on(
                 tx,
@@ -675,6 +722,7 @@ class Neo4jGraphStore:
                 provenance=provenance,
                 review_status=review_status,
                 layered_anchors_json=json.dumps(anchors, ensure_ascii=False),
+                suppressed=_is_suppressed_attrs(attributes),
             )
 
         self._execute_write(_tx)
@@ -687,7 +735,11 @@ class Neo4jGraphStore:
 
         def _tx(tx: Any) -> None:
             existing_nodes = self._load_existing_nodes(scoped_ids, tx=tx)
-            grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            original_labels: dict[str, str] = {
+                sid: _validate_node_type_label(str(payload.get("node_type") or ""))
+                for sid, payload in existing_nodes.items()
+            }
+            final_by_scoped_id: dict[str, tuple[str, str, dict[str, Any]]] = {}
             for node in nodes:
                 label = _validate_node_label(node.node_type)
                 scoped_id = _scoped_id(node.project_id, node.node_id)
@@ -695,6 +747,7 @@ class Neo4jGraphStore:
                     self._merge_node_payloads(node, existing_nodes.get(scoped_id))
                 )
                 existing_nodes[scoped_id] = {
+                    "node_type": node.node_type.value,
                     "attributes": attributes,
                     "attr_owners": owners,
                     "evidence": evidence,
@@ -702,7 +755,11 @@ class Neo4jGraphStore:
                     "review_status": review_status,
                     "layered_anchors": anchors,
                 }
-                grouped[label].append(
+                orig_label = original_labels.get(scoped_id, "")
+                old_label = orig_label if (orig_label and orig_label != label) else ""
+                final_by_scoped_id[scoped_id] = (
+                    label,
+                    old_label,
                     {
                         "scoped_id": scoped_id,
                         "project_id": node.project_id,
@@ -716,9 +773,14 @@ class Neo4jGraphStore:
                         "provenance": provenance,
                         "review_status": review_status,
                         "layered_anchors_json": json.dumps(anchors, ensure_ascii=False),
-                    }
+                        "suppressed": _is_suppressed_attrs(attributes),
+                    },
                 )
-            for label, rows in grouped.items():
+            grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+            for label, old_label, row in final_by_scoped_id.values():
+                grouped[(label, old_label)].append(row)
+            for (label, old_label), rows in grouped.items():
+                remove_clause = f" REMOVE n:{old_label}" if old_label else ""
                 query = (
                     "UNWIND $rows AS row "
                     "MERGE (n:SecurityNode {scoped_id: row.scoped_id}) "
@@ -733,7 +795,8 @@ class Neo4jGraphStore:
                     "n.evidence_json = row.evidence_json, "
                     "n.provenance = row.provenance, "
                     "n.review_status = row.review_status, "
-                    "n.layered_anchors_json = row.layered_anchors_json"
+                    "n.layered_anchors_json = row.layered_anchors_json, "
+                    f"n.suppressed = row.suppressed{remove_clause}"
                 )
                 self._run_on(tx, query, rows=rows)
 
@@ -773,7 +836,8 @@ class Neo4jGraphStore:
             "MATCH (n:SecurityNode {project_id: $project_id, node_id: $node_id}) "
             "SET n.review_status = $review_status, n.provenance = $provenance, "
             "n.attributes_json = $attributes_json, n.attr_owners_json = $attr_owners_json, "
-            "n.evidence_json = $evidence_json, n.layered_anchors_json = $layered_anchors_json",
+            "n.evidence_json = $evidence_json, n.layered_anchors_json = $layered_anchors_json, "
+            "n.suppressed = $suppressed",
             project_id=project_id,
             node_id=node_id,
             review_status=review_status.value,
@@ -782,6 +846,7 @@ class Neo4jGraphStore:
             attr_owners_json=json.dumps(owners, ensure_ascii=False),
             evidence_json=_serialize_evidences(new_ev),
             layered_anchors_json=json.dumps([dict(a) for a in new_anchors], ensure_ascii=False),
+            suppressed=_is_suppressed_attrs(attributes),
         )
         return SecurityNode(
             node_id=existing.node_id,
@@ -849,67 +914,226 @@ class Neo4jGraphStore:
             return None
         return self._row_to_edge(rows[0])
 
+    def _load_existing_edges(
+        self,
+        edges: Sequence[SecurityEdge],
+        *,
+        tx: Any,
+    ) -> dict[tuple[str, str, str, str], dict[str, Any]]:
+        """Load persisted edge payloads grouped by validated relation type."""
+        keys_by_rel: dict[str, list[dict[str, str]]] = defaultdict(list)
+        seen: set[tuple[str, str, str, str]] = set()
+        for edge in edges:
+            rel_type = _validate_rel_type(edge.relation)
+            key = (edge.project_id, edge.source_id, edge.target_id, rel_type)
+            if key in seen:
+                continue
+            seen.add(key)
+            keys_by_rel[rel_type].append(
+                {
+                    "project_id": edge.project_id,
+                    "source_id": edge.source_id,
+                    "target_id": edge.target_id,
+                }
+            )
+        existing: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        for rel_type, edge_keys in keys_by_rel.items():
+            query = (
+                "UNWIND $edge_keys AS ek "
+                "MATCH (a:SecurityNode {project_id: ek.project_id, node_id: ek.source_id})"
+                f"-[r:{rel_type} {{project_id: ek.project_id}}]->"
+                "(b:SecurityNode {project_id: ek.project_id, node_id: ek.target_id}) "
+                "RETURN ek.project_id AS project_id, ek.source_id AS source_id, "
+                "ek.target_id AS target_id, r.origin AS origin, r.confidence AS confidence, "
+                "r.evidence_json AS evidence_json, r.requires_all_json AS requires_all_json, "
+                "r.provenance AS provenance, r.review_status AS review_status, "
+                "r.layered_anchors_json AS layered_anchors_json"
+            )
+            for row in self._run_on(tx, query, edge_keys=edge_keys):
+                if row.get("project_id") is None or row.get("source_id") is None or row.get("target_id") is None:
+                    continue
+                ekey = (
+                    str(row["project_id"]),
+                    str(row["source_id"]),
+                    str(row["target_id"]),
+                    rel_type,
+                )
+                existing[ekey] = {
+                    "origin": str(row.get("origin") or EdgeOrigin.DETERMINISTIC.value),
+                    "confidence": float(row.get("confidence", 1.0)),
+                    "evidence": _load_json_list(row.get("evidence_json")),
+                    "requires_all": _load_json_str_list(row.get("requires_all_json")),
+                    "provenance": str(row.get("provenance") or GraphProvenance.COLLECTOR.value),
+                    "review_status": str(row.get("review_status") or ReviewStatus.UNREVIEWED.value),
+                    "layered_anchors": _load_json_list(row.get("layered_anchors_json")),
+                }
+        return existing
+
+    @staticmethod
+    def _merge_edge_payload(
+        edge: SecurityEdge,
+        existing: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """Merge an incoming edge with its persisted counterpart matching SecurityGraph."""
+        if existing is None:
+            return {
+                "project_id": edge.project_id,
+                "source_id": edge.source_id,
+                "target_id": edge.target_id,
+                "origin": edge.origin.value,
+                "confidence": edge.confidence,
+                "evidence": [
+                    {
+                        "source": ev.source,
+                        "location": ev.location,
+                        "summary": ev.summary,
+                        **({"raw_ref": ev.raw_ref} if ev.raw_ref is not None else {}),
+                    }
+                    for ev in edge.evidence
+                ],
+                "requires_all": list(edge.requires_all),
+                "provenance": edge.provenance.value,
+                "review_status": edge.review_status.value,
+                "layered_anchors": [dict(a) for a in edge.layered_anchors],
+            }
+
+        try:
+            existing_origin = EdgeOrigin(str(existing.get("origin") or EdgeOrigin.DETERMINISTIC.value))
+        except ValueError:
+            existing_origin = EdgeOrigin.DETERMINISTIC
+        existing_rank = _EDGE_ORIGIN_RANK.get(existing_origin, 1)
+        new_rank = _EDGE_ORIGIN_RANK.get(edge.origin, 1)
+        if new_rank < existing_rank:
+            resolved_origin = existing_origin.value
+            resolved_confidence = float(existing.get("confidence", 1.0))
+        else:
+            resolved_origin = edge.origin.value
+            resolved_confidence = edge.confidence
+
+        existing_ev = tuple(
+            Evidence(
+                source=str(item.get("source", "")),
+                location=str(item.get("location", "")),
+                summary=str(item.get("summary", "")),
+                raw_ref=item.get("raw_ref"),
+            )
+            for item in existing.get("evidence", [])
+            if isinstance(item, dict)
+        )
+        merged_ev = merge_evidence(existing_ev, edge.evidence)
+        existing_req = tuple(str(x) for x in existing.get("requires_all", []) if str(x).strip())
+        merged_req = list(edge.requires_all) if edge.requires_all else list(existing_req)
+        existing_prov = str(existing.get("provenance") or GraphProvenance.COLLECTOR.value)
+        merged_prov = (
+            GraphProvenance.AGENT_ANCHORED.value
+            if (
+                existing_prov == GraphProvenance.AGENT_ANCHORED.value
+                or edge.provenance is GraphProvenance.AGENT_ANCHORED
+            )
+            else GraphProvenance.COLLECTOR.value
+        )
+        existing_review = str(existing.get("review_status") or ReviewStatus.UNREVIEWED.value)
+        if edge.provenance is GraphProvenance.AGENT_ANCHORED:
+            merged_review = (
+                edge.review_status.value
+                if edge.review_status is not ReviewStatus.UNREVIEWED
+                else existing_review
+            )
+        elif existing_review != ReviewStatus.UNREVIEWED.value:
+            merged_review = existing_review
+        else:
+            merged_review = edge.review_status.value
+        merged_anchors = [
+            dict(a)
+            for a in merge_layered_anchors(
+                existing.get("layered_anchors", []), edge.layered_anchors
+            )
+        ]
+        return {
+            "project_id": edge.project_id,
+            "source_id": edge.source_id,
+            "target_id": edge.target_id,
+            "origin": resolved_origin,
+            "confidence": resolved_confidence,
+            "evidence": [
+                {
+                    "source": ev.source,
+                    "location": ev.location,
+                    "summary": ev.summary,
+                    **({"raw_ref": ev.raw_ref} if ev.raw_ref is not None else {}),
+                }
+                for ev in merged_ev
+            ],
+            "requires_all": merged_req,
+            "provenance": merged_prov,
+            "review_status": merged_review,
+            "layered_anchors": merged_anchors,
+        }
+
     def upsert_edge(self, edge: SecurityEdge) -> None:
         """Insert or update a directed security edge scoped by ``edge.project_id``."""
         rel_type = _validate_rel_type(edge.relation)
+        key = (edge.project_id, edge.source_id, edge.target_id, rel_type)
         query = (
             "MATCH (a:SecurityNode {project_id: $project_id, node_id: $source_id}), "
             "(b:SecurityNode {project_id: $project_id, node_id: $target_id}) "
             f"MERGE (a)-[r:{rel_type} {{project_id: $project_id}}]->(b) "
             "SET r.origin = $origin, r.confidence = $confidence, "
             "r.evidence_json = $evidence_json, r.requires_all_json = $requires_all_json, "
-            "r.provenance = CASE WHEN r.provenance = 'agent_anchored' OR $provenance = 'agent_anchored' "
-            "THEN 'agent_anchored' ELSE $provenance END, "
-            "r.review_status = CASE WHEN $provenance = 'agent_anchored' AND $review_status <> 'unreviewed' "
-            "THEN $review_status "
-            "WHEN r.review_status IS NOT NULL AND r.review_status <> 'unreviewed' "
-            "THEN r.review_status ELSE $review_status END, "
-            "r.layered_anchors_json = CASE WHEN $layered_anchors_json <> '[]' "
-            "THEN $layered_anchors_json "
-            "WHEN r.layered_anchors_json IS NOT NULL "
-            "THEN r.layered_anchors_json ELSE $layered_anchors_json END"
+            "r.provenance = $provenance, r.review_status = $review_status, "
+            "r.layered_anchors_json = $layered_anchors_json"
         )
-        self._run(
-            query,
-            project_id=edge.project_id,
-            source_id=edge.source_id,
-            target_id=edge.target_id,
-            origin=edge.origin.value,
-            confidence=edge.confidence,
-            evidence_json=_serialize_evidences(edge.evidence),
-            requires_all_json=json.dumps(list(edge.requires_all), ensure_ascii=False),
-            provenance=edge.provenance.value,
-            review_status=edge.review_status.value,
-            layered_anchors_json=json.dumps(
-                [dict(a) for a in edge.layered_anchors], ensure_ascii=False
-            ),
-        )
+
+        def _tx(tx: Any) -> None:
+            existing = self._load_existing_edges([edge], tx=tx).get(key)
+            merged = self._merge_edge_payload(edge, existing)
+            self._run_on(
+                tx,
+                query,
+                project_id=merged["project_id"],
+                source_id=merged["source_id"],
+                target_id=merged["target_id"],
+                origin=merged["origin"],
+                confidence=merged["confidence"],
+                evidence_json=json.dumps(merged["evidence"], ensure_ascii=False),
+                requires_all_json=json.dumps(merged["requires_all"], ensure_ascii=False),
+                provenance=merged["provenance"],
+                review_status=merged["review_status"],
+                layered_anchors_json=json.dumps(merged["layered_anchors"], ensure_ascii=False),
+            )
+
+        self._execute_write(_tx)
 
     def upsert_edges_batch(self, edges: Sequence[SecurityEdge]) -> int:
         """Bulk-upsert directed security edges grouped by type using parameterized ``UNWIND``."""
         if not edges:
             return 0
-        grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for edge in edges:
-            rel_type = _validate_rel_type(edge.relation)
-            grouped[rel_type].append(
-                {
-                    "project_id": edge.project_id,
-                    "source_id": edge.source_id,
-                    "target_id": edge.target_id,
-                    "origin": edge.origin.value,
-                    "confidence": edge.confidence,
-                    "evidence_json": _serialize_evidences(edge.evidence),
-                    "requires_all_json": json.dumps(list(edge.requires_all), ensure_ascii=False),
-                    "provenance": edge.provenance.value,
-                    "review_status": edge.review_status.value,
-                    "layered_anchors_json": json.dumps(
-                        [dict(a) for a in edge.layered_anchors], ensure_ascii=False
-                    ),
-                }
-            )
+            _validate_rel_type(edge.relation)
 
         def _tx(tx: Any) -> None:
+            existing_edges = self._load_existing_edges(edges, tx=tx)
+            final_by_key: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+            for edge in edges:
+                rel_type = _validate_rel_type(edge.relation)
+                key = (edge.project_id, edge.source_id, edge.target_id, rel_type)
+                merged = self._merge_edge_payload(edge, existing_edges.get(key))
+                existing_edges[key] = merged
+                final_by_key[key] = {
+                    "project_id": merged["project_id"],
+                    "source_id": merged["source_id"],
+                    "target_id": merged["target_id"],
+                    "origin": merged["origin"],
+                    "confidence": merged["confidence"],
+                    "evidence_json": json.dumps(merged["evidence"], ensure_ascii=False),
+                    "requires_all_json": json.dumps(merged["requires_all"], ensure_ascii=False),
+                    "provenance": merged["provenance"],
+                    "review_status": merged["review_status"],
+                    "layered_anchors_json": json.dumps(merged["layered_anchors"], ensure_ascii=False),
+                }
+            grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            for (_, _, _, rel_type), row in final_by_key.items():
+                grouped[rel_type].append(row)
             for rel_type, rows in grouped.items():
                 query = (
                     "UNWIND $rows AS row "
@@ -920,16 +1144,9 @@ class Neo4jGraphStore:
                     "r.confidence = row.confidence, "
                     "r.evidence_json = row.evidence_json, "
                     "r.requires_all_json = row.requires_all_json, "
-                    "r.provenance = CASE WHEN r.provenance = 'agent_anchored' OR row.provenance = 'agent_anchored' "
-                    "THEN 'agent_anchored' ELSE row.provenance END, "
-                    "r.review_status = CASE WHEN row.provenance = 'agent_anchored' AND row.review_status <> 'unreviewed' "
-                    "THEN row.review_status "
-                    "WHEN r.review_status IS NOT NULL AND r.review_status <> 'unreviewed' "
-                    "THEN r.review_status ELSE row.review_status END, "
-                    "r.layered_anchors_json = CASE WHEN row.layered_anchors_json <> '[]' "
-                    "THEN row.layered_anchors_json "
-                    "WHEN r.layered_anchors_json IS NOT NULL "
-                    "THEN r.layered_anchors_json ELSE row.layered_anchors_json END"
+                    "r.provenance = row.provenance, "
+                    "r.review_status = row.review_status, "
+                    "r.layered_anchors_json = row.layered_anchors_json"
                 )
                 self._run_on(tx, query, rows=rows)
 
@@ -1036,7 +1253,7 @@ class Neo4jGraphStore:
             f"MATCH p = (start:SecurityNode {{project_id: $project_id}})-[r*1..{depth}]->"
             "(target:SecurityNode {project_id: $project_id, node_id: $target_id}) "
             "WHERE ALL(rel IN r WHERE rel.project_id = $project_id AND rel.confidence >= $min_confidence AND coalesce(rel.review_status, '') <> 'refuted' AND NOT type(rel) IN $excluded_rels) "
-            "AND ALL(n IN nodes(p)[0..-1] WHERE coalesce(n.review_status, '') <> 'refuted' AND (coalesce(target.node_type, '') <> 'code_sink' OR coalesce(n.node_type, '') <> 'code_sink')) "
+            "AND ALL(n IN nodes(p)[0..-1] WHERE coalesce(n.review_status, '') <> 'refuted' AND NOT coalesce(n.suppressed, false) AND (coalesce(target.node_type, '') <> 'code_sink' OR coalesce(n.node_type, '') <> 'code_sink')) "
             "AND ALL(i IN range(0, size(nodes(p)) - 2) WHERE NOT nodes(p)[i] IN nodes(p)[i + 1..]) "
             "AND ("
             "length(p) = $max_depth "
@@ -1046,6 +1263,7 @@ class Neo4jGraphStore:
             "AND inRel.confidence >= $min_confidence "
             "AND coalesce(inRel.review_status, '') <> 'refuted' "
             "AND coalesce(prev.review_status, '') <> 'refuted' "
+            "AND NOT coalesce(prev.suppressed, false) "
             "AND (coalesce(target.node_type, '') <> 'code_sink' OR coalesce(prev.node_type, '') <> 'code_sink') "
             "AND NOT type(inRel) IN $excluded_rels "
             "AND NOT prev IN nodes(p)"

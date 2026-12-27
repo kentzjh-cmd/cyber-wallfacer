@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
 from wallfacer.collectors import CollectorHealth
+from wallfacer.collectors._io import (
+    is_loopback_or_unspecified_host,
+    iter_confined_files,
+    read_bounded_text,
+)
 from wallfacer.models import (
     ControlLayer,
     DataSourceConfig,
@@ -18,7 +24,8 @@ from wallfacer.models import (
     SecurityNode,
 )
 
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "0:0:0:0:0:0:0:1"})
+_log = logging.getLogger(__name__)
+_LOOPBACK_ATTR_KEYS = frozenset({"ip", "address", "private_ip", "hostname"})
 
 
 def _machine_identity(reported_host: str, agent_name: str) -> str:
@@ -35,7 +42,7 @@ def _machine_identity(reported_host: str, agent_name: str) -> str:
     host = str(reported_host or "").strip()
     if not host:
         return ""
-    if host.lower() not in _LOOPBACK_HOSTS:
+    if not is_loopback_or_unspecified_host(host):
         return host
     return str(agent_name or "").strip()
 
@@ -87,14 +94,18 @@ class EdrCollector:
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
         """Normalize EDR agents and policies into ``EDR_AGENT`` and ``EDR_POLICY`` nodes."""
         loc = Path(config.location)
-        files = [loc] if loc.is_file() else sorted(loc.rglob("*.json"))
+        files = iter_confined_files(loc, ("*.json",))
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
 
         for file_path in files:
+            raw_text = read_bounded_text(file_path)
+            if raw_text is None:
+                continue
             try:
-                data = json.loads(file_path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
+                data = json.loads(raw_text)
+            except json.JSONDecodeError as exc:
+                _log.warning("Skipping invalid EDR JSON snapshot %s: %s", file_path, exc)
                 continue
             if not isinstance(data, dict):
                 continue
@@ -151,11 +162,21 @@ class EdrCollector:
                     agent_attrs["policy_mode"] = str(agent["policy_mode"])
                 if reported_host and reported_host != agent_attrs["host"]:
                     agent_attrs["reported_host"] = reported_host
-                if config.options.get("network_scope") and not agent.get("network_scope"):
-                    agent_attrs["network_scope"] = str(config.options["network_scope"])
                 for extra_key, extra_value in agent.items():
-                    if extra_key not in self._KNOWN_AGENT_KEYS:
-                        agent_attrs[extra_key] = extra_value
+                    if extra_key in self._KNOWN_AGENT_KEYS:
+                        continue
+                    if (
+                        extra_key in _LOOPBACK_ATTR_KEYS
+                        and isinstance(extra_value, str)
+                        and is_loopback_or_unspecified_host(extra_value)
+                    ):
+                        continue
+                    agent_attrs[extra_key] = extra_value
+                if config.options.get("network_scope") and not agent_attrs.get("network_scope"):
+                    agent_attrs["network_scope"] = str(config.options["network_scope"])
+                for opt_key in ("service", "host", "cluster"):
+                    if config.options.get(opt_key) and not agent_attrs.get(opt_key):
+                        agent_attrs[opt_key] = str(config.options[opt_key])
                 agent_node = SecurityNode(
                     node_id=agent_id,
                     node_type=NodeType.EDR_AGENT,
