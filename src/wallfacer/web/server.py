@@ -32,7 +32,6 @@ from wallfacer.graph import (
     apply_manual_override,
 )
 from wallfacer.models import (
-    AttackChain,
     CollaborationBudget,
     ConnectorMode,
     ControlLayer,
@@ -69,6 +68,9 @@ from wallfacer.workspace import (
 )
 from wallfacer.workspace import (
     serialize_workspace_status as _serialize_status,
+)
+from wallfacer.workspace.runs import (
+    serialize_chain as _serialize_chain,
 )
 
 _logger = get_logger(__name__)
@@ -218,66 +220,7 @@ def _is_allowed_origin(raw_url: str, allowed_hosts: frozenset[str], server_port:
     effective_port = port if port is not None else (80 if scheme == "http" else 443)
     return effective_port == server_port
 
-def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
-    return {
-        "chain_id": chain.chain_id,
-        "project_id": chain.project_id,
-        "target_node_id": chain.target_node_id,
-        "anchor_node_id": chain.anchor_node_id,
-        "anchor_mode": chain.anchor_mode.value,
-        "status": chain.status.value,
-        "broken_stage": chain.broken_stage.value if chain.broken_stage else None,
-        "reachability": chain.reachability.value,
-        "exploitability": (
-            chain.exploitability.value if chain.exploitability is not None else None
-        ),
-        "verification_level": chain.verification_level.value,
-        "path_node_ids": list(chain.path_node_ids),
-        "blast_radius_node_ids": list(chain.blast_radius_node_ids),
-        "impact_level": chain.impact_level.value,
-        "crown_jewel_ids": list(chain.crown_jewel_ids),
-        "gates": [
-            {
-                "gate_id": g.gate_id,
-                "priority": g.priority,
-                "stage": g.stage.value,
-                "layer": g.layer.value,
-                "verdict": g.verdict.value,
-                "applicability": g.applicability.value,
-                "verification_level": g.verification_level.value,
-                "epistemic_state": g.resolved_epistemic_state.value,
-                "scope": g.scope,
-                "freshness_degraded": g.freshness_degraded,
-                "description": g.description,
-                **({"node_id": g.node_id} if g.node_id else {}),
-                **({"requires_all": list(g.requires_all)} if g.requires_all else {}),
-                "evidences": [
-                    {"source": e.source, "location": e.location, "summary": e.summary}
-                    for e in g.evidences
-                ],
-            }
-            for g in chain.ordered_gates()
-        ],
-        "remediations": [
-            {
-                "layer": r.layer.value,
-                "title": r.title,
-                "action_type": r.action_type,
-                "estimated_cost": r.estimated_cost,
-                "time_to_apply": r.time_to_apply,
-                "target_stage": r.target_stage.value if r.target_stage else None,
-                "patch_preview": r.patch_preview,
-                "advisory": r.advisory,
-                "closable": r.closable,
-                "closure_note": r.closure_note,
-            }
-            for r in chain.remediations
-        ],
-        "closure_evidences": [
-            {"source": e.source, "location": e.location, "summary": e.summary}
-            for e in chain.closure_evidences
-        ],
-    }
+
 
 
 def _require_str_tuple(payload: dict[str, Any], field_name: str) -> tuple[str, ...]:
@@ -941,6 +884,7 @@ class WorkbenchState:
             result["decision_report"] = build_decision_report(
                 parsed_chains,
                 choke_points=choke_payload.get("choke_points", []),
+                nodes=store_nodes,
             )
         return record
 
@@ -1000,6 +944,8 @@ class WorkbenchState:
             ws = self._require_ws(project_id)
             sandbox = self._get_sandbox(ws)
             chains = self.store.list_chains(project_id=project_id)
+        project_lock = self._get_project_lock(project_id)
+        with project_lock:
             _, replay_results = self.service.verify_chains(
                 ws,
                 self.store,
@@ -1010,13 +956,14 @@ class WorkbenchState:
                 skip_sandbox_confirmed=False,
                 raise_if_missing=True,
             )
-
+        with self._lock:
             status = self.manager.get_status(ws, store=self.store)
-            return {
-                "workspace": _serialize_status(status),
-                "verified": replay_results,
-                "chains": [_serialize_chain(c) for c in self.store.list_chains(project_id=project_id)],
-            }
+            final_chains = self.store.list_chains(project_id=project_id)
+        return {
+            "workspace": _serialize_status(status),
+            "verified": replay_results,
+            "chains": [_serialize_chain(c) for c in final_chains],
+        }
 
     def close(self, project_id: str, chain_id: str | None = None) -> dict[str, Any]:
         """Plan minimal-cost remediations and run sandbox proof-of-closure."""
@@ -1024,6 +971,8 @@ class WorkbenchState:
             ws = self._require_ws(project_id)
             sandbox = self._get_sandbox(ws)
             chains = self.store.list_chains(project_id=project_id)
+        project_lock = self._get_project_lock(project_id)
+        with project_lock:
             _, proof_objs = self.service.close_chains(
                 ws,
                 self.store,
@@ -1034,25 +983,26 @@ class WorkbenchState:
                 only_exploitable=False,
                 raise_if_missing=True,
             )
-            proofs = [
-                {
-                    "chain_id": proof.chain_id,
-                    "closed": proof.closed,
-                    "remediation": proof.remediation.action_type,
-                    "evidences": [
-                        {"source": e.source, "location": e.location, "summary": e.summary}
-                        for e in proof.evidences
-                    ],
-                }
-                for proof in proof_objs
-            ]
-
-            status = self.manager.get_status(ws, store=self.store)
-            return {
-                "workspace": _serialize_status(status),
-                "proofs": proofs,
-                "chains": [_serialize_chain(c) for c in self.store.list_chains(project_id=project_id)],
+        proofs = [
+            {
+                "chain_id": proof.chain_id,
+                "closed": proof.closed,
+                "remediation": proof.remediation.action_type,
+                "evidences": [
+                    {"source": e.source, "location": e.location, "summary": e.summary}
+                    for e in proof.evidences
+                ],
             }
+            for proof in proof_objs
+        ]
+        with self._lock:
+            status = self.manager.get_status(ws, store=self.store)
+            final_chains = self.store.list_chains(project_id=project_id)
+        return {
+            "workspace": _serialize_status(status),
+            "proofs": proofs,
+            "chains": [_serialize_chain(c) for c in final_chains],
+        }
 
     def override_edge(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Persist an authoritative manual edge override and return updated workspace status."""

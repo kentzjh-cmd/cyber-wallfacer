@@ -10,106 +10,11 @@ from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.closure import render_choke_points_markdown
 from wallfacer.deduction import CodeAuditReport, CollaborationReport
 from wallfacer.graph import ConfigReconReport
-from wallfacer.models import AttackChain, ChokePointRecommendation, stage_attack_metadata
+from wallfacer.models import AttackChain, ChokePointRecommendation
 from wallfacer.service.decision_report import build_decision_report
 from wallfacer.workspace import WorkspaceStatus
 from wallfacer.workspace import serialize_workspace_status as _serialize_status
-
-
-def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
-    return {
-        "chain_id": chain.chain_id,
-        "project_id": chain.project_id,
-        "target_node_id": chain.target_node_id,
-        "anchor_node_id": chain.anchor_node_id,
-        "anchor_mode": chain.anchor_mode.value,
-        "status": chain.status.value,
-        "broken_stage": chain.broken_stage.value if chain.broken_stage else None,
-        "reachability": chain.reachability.value,
-        "exploitability": (
-            chain.exploitability.value if chain.exploitability is not None else None
-        ),
-        "verification_level": chain.verification_level.value,
-        "path_node_ids": list(chain.path_node_ids),
-        "blast_radius_node_ids": list(chain.blast_radius_node_ids),
-        "impact_level": chain.impact_level.value,
-        "crown_jewel_ids": list(chain.crown_jewel_ids),
-        "exploit_hypothesis": (
-            {
-                "vuln_type": chain.exploit_hypothesis.vuln_type,
-                "vector": chain.exploit_hypothesis.vector,
-                "entry_point": chain.exploit_hypothesis.entry_point,
-                "minimal_payload": chain.exploit_hypothesis.minimal_payload,
-                "expected_indicator": chain.exploit_hypothesis.expected_indicator,
-            }
-            if chain.exploit_hypothesis is not None
-            else None
-        ),
-        "gates": [
-            {
-                "gate_id": gate.gate_id,
-                "priority": gate.priority,
-                "stage": gate.stage.value,
-                "layer": gate.layer.value,
-                "verdict": gate.verdict.value,
-                "applicability": gate.applicability.value,
-                "detection_coverage": gate.detection_coverage.value,
-                "verification_level": gate.verification_level.value,
-                "epistemic_state": gate.resolved_epistemic_state.value,
-                "scope": gate.scope,
-                "description": gate.description,
-                **({"requires_all": list(gate.requires_all)} if gate.requires_all else {}),
-                **(
-                    {"stage_attack": stage_attack_metadata(gate.stage)}
-                    if stage_attack_metadata(gate.stage)
-                    else {}
-                ),
-                "evidences": [
-                    (
-                        {
-                            "source": ev.source,
-                            "location": ev.location,
-                            "summary": ev.summary,
-                            "raw_ref": ev.raw_ref,
-                        }
-                        if ev.raw_ref is not None
-                        else {"source": ev.source, "location": ev.location, "summary": ev.summary}
-                    )
-                    for ev in gate.evidences
-                ],
-            }
-            for gate in chain.ordered_gates()
-        ],
-        "remediations": [
-            {
-                "layer": r.layer.value,
-                "title": r.title,
-                "action_type": r.action_type,
-                "estimated_cost": r.estimated_cost,
-                "time_to_apply": r.time_to_apply,
-                "target_stage": r.target_stage.value if r.target_stage else None,
-                "patch_preview": r.patch_preview,
-                "advisory": r.advisory,
-                "closable": r.closable,
-                "closure_note": r.closure_note,
-            }
-            for r in chain.remediations
-        ],
-        "closure_evidences": [
-            (
-                {
-                    "source": ev.source,
-                    "location": ev.location,
-                    "summary": ev.summary,
-                    "raw_ref": ev.raw_ref,
-                }
-                if ev.raw_ref is not None
-                else {"source": ev.source, "location": ev.location, "summary": ev.summary}
-            )
-            for ev in chain.closure_evidences
-        ],
-        **({"steps": [step.to_dict() for step in chain.steps]} if chain.steps else {}),
-    }
+from wallfacer.workspace.runs import serialize_chain as _serialize_chain
 
 
 def _serialize_audit_report(report: CodeAuditReport) -> dict[str, Any]:
@@ -560,8 +465,8 @@ def _render_report(
                 where = " · ".join(
                     p for p in (item.get("entry_point"), item.get("location")) if p
                 )
-                title = (item.get("title") or "").replace("|", "\\|")
-                where_safe = where.replace("|", "\\|")
+                title = _escape_md_cell(item.get("title") or "")
+                where_safe = _escape_md_cell(where)
                 lines.append(
                     f"| **confirmed** | `{item['node_id']}` | `{where_safe}` | "
                     f"{item.get('receipt_count', 0)} | {title} |"
@@ -570,8 +475,8 @@ def _render_report(
                 where = " · ".join(
                     p for p in (item.get("entry_point"), item.get("location")) if p
                 )
-                title = (item.get("title") or "").replace("|", "\\|")
-                where_safe = where.replace("|", "\\|")
+                title = _escape_md_cell(item.get("title") or "")
+                where_safe = _escape_md_cell(where)
                 lines.append(
                     f"| refuted/corrected | `{item['node_id']}` | `{where_safe}` | "
                     f"{item.get('receipt_count', 0)} | {title} |"
