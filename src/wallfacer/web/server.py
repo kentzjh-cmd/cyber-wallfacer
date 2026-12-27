@@ -879,10 +879,20 @@ class WorkbenchState:
                 for c in raw_chains
                 if isinstance(c, dict)
             ]
-            choke_points = self.get_choke_points(project_id, run_id=run_id).get("choke_points", [])
+            with self._lock:
+                store_nodes = self.store.list_nodes(project_id=project_id)
+                live_chains = self.store.list_chains(project_id=project_id)
+            choke_payload = build_choke_points_payload(
+                ws,
+                self.store,
+                store_nodes,
+                live_chains,
+                run_id=run_id,
+                get_run_fn=lambda _pid, _rid: record,
+            )
             result["decision_report"] = build_decision_report(
                 parsed_chains,
-                choke_points=choke_points,
+                choke_points=choke_payload.get("choke_points", []),
             )
         return record
 
