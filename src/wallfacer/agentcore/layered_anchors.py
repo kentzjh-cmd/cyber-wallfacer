@@ -190,7 +190,7 @@ def _normalize_layer(raw: Any) -> AnchorLayer:
     text = str(raw or "").strip().lower()
     if text in ("code", "code_quote", "source"):
         return AnchorLayer.CODE
-    if text in ("config", "config_quote", "policy", "iac", "k8s", "waf", "edr", "baseline"):
+    if text in ("config", "config_quote", "policy", "iac", "waf", "edr", "baseline"):
         return AnchorLayer.CONFIG
     if text in ("cloud_k8s", "cloud", "k8s", "cloud_receipt", "identity", "iam"):
         return AnchorLayer.CLOUD_K8S
@@ -231,6 +231,11 @@ def _verify_file_quote(
     if is_workspace_control_file(candidate, matched_root):
         raise ToolInputError(
             f"anchor rejected: {ref_path!r} is a workspace control/artifact file and cannot anchor findings."
+        )
+    low_name = candidate.name.lower()
+    if low_name.endswith((".sarif", ".sarif.json", ".probes.json")):
+        raise ToolInputError(
+            f"anchor rejected: {ref_path!r} is a generated scan artifact and cannot anchor findings."
         )
     suffix = candidate.suffix.lower()
     if layer is AnchorLayer.CODE and suffix not in _CODE_SUFFIXES:
@@ -288,12 +293,23 @@ def _verify_cloud_receipt(
     call_text = str(call or ref or "").strip()
     if not call_text:
         raise ToolInputError("cloud_receipt anchor requires a read-only API call description.")
+    if any(ch in call_text for ch in (";", "|", "&", "`", "$", "\n", "\r")):
+        raise ToolInputError(
+            f"cloud_receipt anchor rejected: {call_text!r} contains disallowed shell/command metacharacters."
+        )
     raw_verb = call_text.split()[0].strip(":/")
     verb = raw_verb.lower()
-    if any(verb.startswith(m) for m in _MUTATING_VERBS):
+    if any(m in call_text.lower() for m in _MUTATING_VERBS):
+        if not all(m not in re.split(r"[^a-z]+", call_text.lower()) for m in _MUTATING_VERBS) or any(
+            verb.startswith(m) for m in _MUTATING_VERBS
+        ):
+            raise ToolInputError(
+                f"cloud_receipt anchor rejected: {call_text!r} contains a mutating verb, "
+                "but only read-only Describe*/Get*/List* receipts may anchor evidence."
+            )
+    if re.search(r"(?:Or|_|-)(?:Create|Update|Delete|Patch|Put|Post|Apply|Set|Remove|Attach|Detach|Replace|Scale)", raw_verb, re.IGNORECASE):
         raise ToolInputError(
-            f"cloud_receipt anchor rejected: {call_text!r} is a mutating call, "
-            "but only read-only Describe*/Get*/List* receipts may anchor evidence."
+            f"cloud_receipt anchor rejected: {call_text!r} is a compound mutating verb."
         )
     if not _READ_ONLY_CALL_RE.match(raw_verb) and not _READ_ONLY_CALL_RE.match(verb):
         raise ToolInputError(

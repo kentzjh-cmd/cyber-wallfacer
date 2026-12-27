@@ -284,9 +284,9 @@ def _cwe_identifiers(value: Any, numeric_ok: bool) -> Iterable[str]:
         yield f"CWE-{int(match.group(1))}"
 
 
-def vuln_type_from_cwes(cwes: Iterable[str]) -> VulnType | None:
+def vuln_type_from_cwes(cwes: Iterable[str | int]) -> VulnType | None:
     """Return the vulnerability class implied by the given CWE identifiers."""
-    for cwe in extract_cwes(list(cwes)):
+    for cwe in extract_cwes({"cwes": list(cwes)}):
         mapped = CWE_TO_VULN_TYPE.get(cwe)
         if mapped is not None:
             return mapped
@@ -333,8 +333,7 @@ def classify_vuln_type(
     label is the unnormalised input, preserved for auditing.
     """
     raw_label = str(explicit or rule_id or "").strip()
-    cwe_list = [str(c).upper() for c in cwes]
-    from_cwe = vuln_type_from_cwes(cwe_list)
+    from_cwe = vuln_type_from_cwes(cwes)
     if from_cwe is not None:
         return from_cwe.value, raw_label
     if explicit:

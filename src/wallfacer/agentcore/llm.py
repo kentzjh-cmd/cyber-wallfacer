@@ -8,6 +8,7 @@ import os
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -27,6 +28,48 @@ from wallfacer.models import (
     LLM_ROLE_WORKER,
     LLMPoolConfig,
 )
+
+_STDLIB_URLOPEN = urllib.request.urlopen
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP redirects so LLM Bearer API keys are never sent cross-origin."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
+def _read_next_sse_line(resp: Any, remaining: int) -> bytes | None:
+    """Read one SSE line bounded by ``remaining + 1`` bytes when ``readline`` is available."""
+    readline_fn = getattr(resp, "readline", None)
+    if callable(readline_fn):
+        try:
+            raw = readline_fn(remaining + 1)
+        except TypeError:
+            raw = readline_fn()
+        if not raw:
+            return None
+        return bytes(raw) if isinstance(raw, (bytes, bytearray)) else b""
+    return None
+
+
+def _open_llm_request(req: urllib.request.Request, *, timeout: float) -> Any:
+    """Open an LLM HTTP request without following credential-leaking redirects."""
+    if urllib.request.urlopen is not _STDLIB_URLOPEN:
+        return urllib.request.urlopen(req, timeout=timeout)  # noqa: S310
+    return _NO_REDIRECT_OPENER.open(req, timeout=timeout)
+
 
 # The provider rejected the request on its own terms: the request itself is
 # wrong, so failing over to another provider would only repeat the mistake.
@@ -300,7 +343,18 @@ class OpenAICompatibleClient:
         saw_done = False
         finish_reason: str | None = None
 
-        for raw_line in resp:
+        def _iter_sse_lines() -> Any:
+            if callable(getattr(resp, "readline", None)):
+                while True:
+                    remaining = max(0, self.max_response_bytes - total_bytes)
+                    chunk_line = _read_next_sse_line(resp, remaining)
+                    if chunk_line is None:
+                        break
+                    yield chunk_line
+            else:
+                yield from resp
+
+        for raw_line in _iter_sse_lines():
             if not isinstance(raw_line, (bytes, bytearray)):
                 continue
             total_bytes += len(raw_line)
@@ -348,7 +402,13 @@ class OpenAICompatibleClient:
             for tc in delta.get("tool_calls") or []:
                 if not isinstance(tc, dict):
                     continue
-                idx = int(tc.get("index", 0) or 0)
+                try:
+                    idx = int(tc.get("index", 0) or 0)
+                except (TypeError, ValueError) as exc:
+                    raise LLMProviderError(
+                        f"LLM SSE chunk contained invalid tool_call index: {tc.get('index')!r}",
+                        retryable=True,
+                    ) from exc
                 slot = tool_calls_by_idx.setdefault(
                     idx,
                     {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
@@ -410,8 +470,9 @@ class OpenAICompatibleClient:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
         endpoint = self._endpoint()
-        if not endpoint.startswith(("http://", "https://")):
-            raise ValueError(f"Unsupported LLM endpoint scheme: {endpoint!r}")
+        parsed_ep = urllib.parse.urlsplit(endpoint)
+        if parsed_ep.scheme.lower() not in ("http", "https") or not parsed_ep.hostname:
+            raise ValueError(f"Unsupported LLM endpoint URL: {endpoint!r}")
 
         body_bytes = json.dumps(payload).encode("utf-8")
         started_at = time.perf_counter()
@@ -431,7 +492,7 @@ class OpenAICompatibleClient:
             )
             parsed_sse: dict[str, Any] | None = None
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:  # noqa: S310
+                with _open_llm_request(req, timeout=self.timeout_seconds) as resp:  # noqa: S310
                     resp_headers = getattr(resp, "headers", None)
                     ctype = (
                         str(resp_headers.get("Content-Type") or "").lower()
@@ -991,9 +1052,6 @@ def resolve_client_context_window(client: Any) -> tuple[int | None, bool]:
     if isinstance(client, OpenAICompatibleClient):
         return client.context_window, bool(getattr(client, "_explicit_context_window", False))
     if isinstance(client, RoleScopedClient):
-        role_pool = getattr(client, "_role_pool", None)
-        if role_pool is not None:
-            return resolve_client_context_window(role_pool)
         return resolve_client_context_window(client._pool)
     if isinstance(client, ModelPool):
         windows: list[tuple[int, bool]] = []

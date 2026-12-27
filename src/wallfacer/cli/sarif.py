@@ -77,7 +77,8 @@ def chains_to_sarif(
 
     for chain in chains:
         vuln_type = chain.exploit_hypothesis.vuln_type if chain.exploit_hypothesis else "KillChainRisk"
-        rule_id = f"wallfacer/{vuln_type.lower().replace(' ', '-')}"
+        slug = re.sub(r"[^a-z0-9_.-]+", "-", vuln_type.lower()).strip("-") or "unknown"
+        rule_id = f"wallfacer/{slug}"
         if rule_id not in rules_by_id:
             rules_by_id[rule_id] = {
                 "id": rule_id,
@@ -185,7 +186,8 @@ def chains_to_sarif(
         if grade != EvidenceGrade.OBSERVED.value:
             continue
         vuln_type = str(obs.attributes.get("vuln_type") or "runtime_observation")
-        obs_rule_id = f"wallfacer/runtime-observation/{vuln_type.lower().replace(' ', '-')}"
+        obs_slug = re.sub(r"[^a-z0-9_.-]+", "-", vuln_type.lower()).strip("-") or "unknown"
+        obs_rule_id = f"wallfacer/runtime-observation/{obs_slug}"
         if obs_rule_id not in rules_by_id:
             rules_by_id[obs_rule_id] = {
                 "id": obs_rule_id,
