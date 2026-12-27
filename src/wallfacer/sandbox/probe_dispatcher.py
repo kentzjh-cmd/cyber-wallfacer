@@ -126,11 +126,15 @@ class AsyncProbeDispatcher:
         redactor: Redactor | None = None,
         max_workers: int = 4,
         max_local_retries: int = 1,
+        close_sandbox_on_shutdown: bool = False,
+        max_retained_jobs: int = 512,
     ) -> None:
         self.sandbox = sandbox
         self.redactor: Redactor = redactor if redactor is not None else RegexRedactor()
         self.max_workers = max(1, int(max_workers))
         self.max_local_retries = max(0, int(max_local_retries))
+        self._close_sandbox_on_shutdown = bool(close_sandbox_on_shutdown)
+        self._max_retained_jobs = max(16, int(max_retained_jobs))
         self._replay_task_accepts_cancel = self._detect_replay_cancel_support(sandbox)
 
         self._lock = threading.RLock()
@@ -138,6 +142,25 @@ class AsyncProbeDispatcher:
         self._jobs: dict[str, ProbeJob] = {}
         self._futures: dict[str, Future[ExecutionObservation]] = {}
         self._cancel_events: dict[str, threading.Event] = {}
+
+    def _evict_terminal_jobs_locked(self) -> None:
+        if len(self._jobs) <= self._max_retained_jobs:
+            return
+        terminal = {
+            VerificationTaskStatus.COMPLETED,
+            VerificationTaskStatus.CANCELLED,
+            VerificationTaskStatus.FAILED,
+        }
+        overflow = len(self._jobs) - self._max_retained_jobs
+        for jid in list(self._jobs.keys()):
+            if overflow <= 0:
+                break
+            fut = self._futures.get(jid)
+            if self._jobs[jid].status in terminal and (fut is None or fut.done()):
+                self._jobs.pop(jid, None)
+                self._futures.pop(jid, None)
+                self._cancel_events.pop(jid, None)
+                overflow -= 1
 
     def replace_sandbox(self, sandbox: VerificationSandbox | None) -> None:
         """Swap the sandbox used by future probes without dropping queued jobs."""
@@ -229,10 +252,20 @@ class AsyncProbeDispatcher:
                 return self.cancelled_observation(task)
             try:
                 obs = self._run_sandbox_once(chain, task, cancel_event=cancel_event)
+                redacted_evidences = tuple(
+                    Evidence(
+                        source=self.redactor.redact_text(ev.source),
+                        location=self.redactor.redact_text(ev.location),
+                        summary=self.redactor.redact_text(ev.summary),
+                        raw_ref=self.redactor.redact_text(ev.raw_ref) if ev.raw_ref else None,
+                    )
+                    for ev in obs.evidences
+                )
                 return replace(
                     obs,
                     runtime_artifacts=self.redactor.redact_mapping(dict(obs.runtime_artifacts)),
                     error_message=self.redactor.redact_text(obs.error_message),
+                    evidences=redacted_evidences,
                 )
             except (TimeoutError, ConnectionError, OSError) as exc:
                 last_exc = exc
@@ -285,7 +318,7 @@ class AsyncProbeDispatcher:
         temp_chain = _clone_chain(chain)
         temp_chain.exploit_hypothesis = task.hypothesis or chain.exploit_hypothesis
         if task.kind == VerificationTaskKind.CLOSURE_REGRESSION:
-            return self._run_closure_regression(temp_chain, task)
+            return self._run_closure_regression(sandbox, temp_chain, task)
 
         replay = sandbox.replay_chain(temp_chain)
         if not replay.probe_executed:
@@ -317,11 +350,10 @@ class AsyncProbeDispatcher:
 
     def _run_closure_regression(
         self,
+        sandbox: VerificationSandbox,
         temp_chain: AttackChain,
         task: VerificationTask,
     ) -> ExecutionObservation:
-        if self.sandbox is None:
-            raise RuntimeError("AsyncProbeDispatcher requires a VerificationSandbox")
         remediation = _parse_remediation((task.probe_overrides or {}).get("remediation"))
         if remediation is None:
             return ExecutionObservation(
@@ -342,7 +374,7 @@ class AsyncProbeDispatcher:
                 project_id=task.project_id,
             )
 
-        proof = self.sandbox.verify_closure(temp_chain, remediation)
+        proof = sandbox.verify_closure(temp_chain, remediation)
         if proof.replay_result is not None and not proof.replay_result.probe_executed:
             outcome = ObservationOutcome.INCONCLUSIVE
         elif proof.closed:
@@ -452,9 +484,15 @@ class AsyncProbeDispatcher:
             return obs
 
         with self._lock:
+            self._evict_terminal_jobs_locked()
             self._jobs[job_id] = initial
             self._cancel_events[job_id] = cancel_event
-            self._futures[job_id] = self._ensure_executor().submit(_worker)
+            try:
+                self._futures[job_id] = self._ensure_executor().submit(_worker)
+            except Exception:
+                self._jobs.pop(job_id, None)
+                self._cancel_events.pop(job_id, None)
+                raise
         return initial
 
     def poll(
@@ -491,7 +529,15 @@ class AsyncProbeDispatcher:
         with self._lock:
             results = [self._jobs[jid] for jid in selected_ids if jid in self._jobs]
             if only_completed:
-                results = [job for job in results if job.status in terminal]
+                results = [
+                    job
+                    for job in results
+                    if job.status in terminal
+                    and (
+                        job.job_id not in self._futures
+                        or self._futures[job.job_id].done()
+                    )
+                ]
             return results
 
     def cancel_job(self, job_id: str, reason: str = "cancelled") -> bool:
@@ -529,22 +575,30 @@ class AsyncProbeDispatcher:
         return [jid for jid in candidates if self.cancel_job(jid, reason=reason)]
 
     def pending_count(self, chain_id: str | None = None) -> int:
-        """Count jobs that are currently pending or running."""
+        """Count jobs that are currently pending, running, or have an unfinished future."""
         active = {VerificationTaskStatus.PENDING, VerificationTaskStatus.RUNNING}
         with self._lock:
-            return sum(
-                1
-                for job in self._jobs.values()
-                if job.status in active and (chain_id is None or job.chain_id == chain_id)
-            )
+            count = 0
+            for jid, job in self._jobs.items():
+                if chain_id is not None and job.chain_id != chain_id:
+                    continue
+                fut = self._futures.get(jid)
+                if job.status in active or (fut is not None and not fut.done()):
+                    count += 1
+            return count
 
     def shutdown(self, wait: bool = True) -> None:
-        """Shut down the underlying worker pool cleanly."""
+        """Shut down the underlying worker pool (and owned sandbox when requested)."""
         with self._lock:
             executor = self._executor
             self._executor = None
+            sandbox_to_close = self.sandbox if self._close_sandbox_on_shutdown else None
         if executor is not None:
             executor.shutdown(wait=wait, cancel_futures=not wait)
+        if sandbox_to_close is not None:
+            closer = getattr(sandbox_to_close, "close", None)
+            if callable(closer):
+                closer()
 
     def __enter__(self) -> AsyncProbeDispatcher:
         return self

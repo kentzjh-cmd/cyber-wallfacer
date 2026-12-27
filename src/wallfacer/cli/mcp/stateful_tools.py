@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from wallfacer.agentcore import ToolInputError
 from wallfacer.agentcore.session_tools import (
     AnchorRuntimeObservationTool,
     RecordStatefulFindingTool,
@@ -250,19 +251,22 @@ def handle_sandbox_request(server: Any, arguments: dict[str, Any]) -> dict[str, 
     raw_body = arguments.get("body")
     if raw_body is not None and not isinstance(raw_body, str):
         raise ValueError("'body' must be a string.")
-    record = session.request(
-        method=str(arguments.get("method") or "GET"),
-        path=path,
-        params=raw_params,
-        headers=raw_headers,
-        body=raw_body,
-        json_body=arguments.get("json_body"),
-        auth_profile=str(arguments.get("auth_profile") or ""),
-        channel=str(arguments.get("channel") or ""),
-        session_id=str(arguments.get("session_id") or "default"),
-        chain_id=str(arguments.get("chain_id") or ""),
-        gate_id=str(arguments.get("gate_id") or ""),
-    )
+    try:
+        record = session.request(
+            method=str(arguments.get("method") or "GET"),
+            path=path,
+            params=raw_params,
+            headers=raw_headers,
+            body=raw_body,
+            json_body=arguments.get("json_body"),
+            auth_profile=str(arguments.get("auth_profile") or ""),
+            channel=str(arguments.get("channel") or ""),
+            session_id=str(arguments.get("session_id") or "default"),
+            chain_id=str(arguments.get("chain_id") or ""),
+            gate_id=str(arguments.get("gate_id") or ""),
+        )
+    except RuntimeError as exc:
+        raise ToolInputError(str(exc)) from exc
     payload: dict[str, Any] = dict(record.to_dict())
     payload["project_id"] = ws.project_id
     payload["steps_used"] = session.steps_used
@@ -293,12 +297,33 @@ def handle_sandbox_diff_request(server: Any, arguments: dict[str, Any]) -> dict[
             )
             profile_tiers[name] = tier
 
+    ver_opts = getattr(getattr(ws, "verification", None), "options", None) or {}
     if raw_profiles is None:
-        profiles = ["anonymous", *configured_profiles]
+        if configured_profiles:
+            deduped = list(dict.fromkeys(["anonymous", *configured_profiles]))
+            if len(deduped) > 5:
+                selected: list[str] = ["anonymous"]
+                seen_tiers: set[str] = {"anonymous"}
+                for p in deduped[1:]:
+                    tier = profile_tiers.get(p, "low_priv")
+                    if tier not in seen_tiers and len(selected) < 5:
+                        selected.append(p)
+                        seen_tiers.add(tier)
+                for p in deduped[1:]:
+                    if p not in selected and len(selected) < 5:
+                        selected.append(p)
+                profiles = selected
+            else:
+                profiles = deduped
+        elif isinstance(ver_opts.get("auth"), dict) or ver_opts.get("auth_headers_env"):
+            profiles = ["anonymous", "default"]
+            profile_tiers.setdefault("default", "low_priv")
+        else:
+            profiles = ["anonymous"]
     else:
         if not isinstance(raw_profiles, list):
             raise ValueError("'profiles' must be an array of auth profile names.")
-        profiles = [str(p).strip() for p in raw_profiles if str(p).strip()]
+        profiles = list(dict.fromkeys(str(p).strip() for p in raw_profiles if str(p).strip()))
         for p in profiles:
             if p not in profile_tiers:
                 tier, _is_oracle = classify_auth_profile_tier(p)
@@ -352,6 +377,15 @@ def handle_record_stateful_finding(server: Any, arguments: dict[str, Any]) -> di
     server._overlay_stateful_findings(ws, store)
     if arguments.get("evidence_refs"):
         WorkspacePipelineService(server._manager).sync_and_align(ws, store)
+    before_node_ids = {n.node_id for n in store.list_nodes(project_id=ws.project_id)}
+    before_edge_keys = {
+        (
+            e.source_id,
+            e.relation.value if hasattr(e.relation, "value") else str(e.relation),
+            e.target_id,
+        )
+        for e in store.list_edges(project_id=ws.project_id)
+    }
     tool = RecordStatefulFindingTool(
         session,
         store=store,
@@ -366,12 +400,22 @@ def handle_record_stateful_finding(server: Any, arguments: dict[str, Any]) -> di
     if node is None:
         out["persisted"] = False
         return out
+    nodes_by_id: dict[str, Any] = {node.node_id: node}
+    for n in store.list_nodes(project_id=ws.project_id):
+        if n.node_id not in before_node_ids:
+            nodes_by_id[n.node_id] = n
     edges_to_save = [
         e
         for e in store.list_edges(project_id=ws.project_id)
-        if e.target_id == node_id and e.relation == RelationType.CALLS
+        if (
+            e.source_id,
+            e.relation.value if hasattr(e.relation, "value") else str(e.relation),
+            e.target_id,
+        )
+        not in before_edge_keys
+        or (e.target_id == node_id and e.relation == RelationType.CALLS)
     ]
-    path = server._persist_stateful_state(ws, [node], edges_to_save)
+    path = server._persist_stateful_state(ws, list(nodes_by_id.values()), edges_to_save)
     out["persisted"] = True
     out["findings_path"] = str(path)
     return out
@@ -383,6 +427,15 @@ def handle_anchor_runtime_observation(server: Any, arguments: dict[str, Any]) ->
     store = SecurityGraph()
     server._overlay_stateful_findings(ws, store)
     WorkspacePipelineService(server._manager).sync_and_align(ws, store)
+    before_node_ids = {n.node_id for n in store.list_nodes(project_id=ws.project_id)}
+    before_edge_keys = {
+        (
+            e.source_id,
+            e.relation.value if hasattr(e.relation, "value") else str(e.relation),
+            e.target_id,
+        )
+        for e in store.list_edges(project_id=ws.project_id)
+    }
     tool = AnchorRuntimeObservationTool(
         store=store,
         project_id=ws.project_id,
@@ -393,17 +446,25 @@ def handle_anchor_runtime_observation(server: Any, arguments: dict[str, Any]) ->
     out["project_id"] = ws.project_id
     obs_id = str(out.get("observation_id") or "")
     sink_id = str(out.get("sink_node_id") or "")
-    nodes_to_save = [
-        n
-        for nid in (obs_id, sink_id)
-        if nid and (n := store.get_node(nid, project_id=ws.project_id)) is not None
-    ]
+    nodes_by_id: dict[str, Any] = {}
+    for nid in (obs_id, sink_id):
+        if nid and (n := store.get_node(nid, project_id=ws.project_id)) is not None:
+            nodes_by_id[nid] = n
+    for n in store.list_nodes(project_id=ws.project_id):
+        if n.node_id not in before_node_ids:
+            nodes_by_id[n.node_id] = n
     edges_to_save = [
         e
         for e in store.list_edges(project_id=ws.project_id)
-        if e.target_id == sink_id and e.relation in (RelationType.OBSERVED_AS, RelationType.CALLS)
+        if (
+            e.source_id,
+            e.relation.value if hasattr(e.relation, "value") else str(e.relation),
+            e.target_id,
+        )
+        not in before_edge_keys
+        or (e.target_id == sink_id and e.relation in (RelationType.OBSERVED_AS, RelationType.CALLS))
     ]
-    path = server._persist_stateful_state(ws, nodes_to_save, edges_to_save)
+    path = server._persist_stateful_state(ws, list(nodes_by_id.values()), edges_to_save)
     out["persisted"] = True
     out["findings_path"] = str(path)
     return out
@@ -416,6 +477,11 @@ def handle_refute_runtime_observation(server: Any, arguments: dict[str, Any]) ->
     server._overlay_stateful_findings(ws, store)
     cache_key = str(ws_dir.resolve())
     session = server._http_sessions.get(cache_key)
+    if session is None and arguments.get("receipt_ids"):
+        try:
+            session = server._get_or_create_http_session(ws_dir, ws)
+        except (OSError, ValueError):
+            session = None
     tool = RefuteRuntimeObservationTool(
         session,
         store=store,
@@ -447,21 +513,35 @@ def handle_replay_stateful_closure(server: Any, arguments: dict[str, Any]) -> di
     out = tool.execute(arguments)
     out["project_id"] = ws.project_id
     chain_id = str(arguments.get("chain_id") or "").strip()
+    target_id = str(out.get("resolved_finding_id") or out.get("finding_id") or "")
     if chain_id:
         chains = store.list_chains(project_id=ws.project_id)
         target_chain = next((c for c in chains if c.chain_id == chain_id), None)
-        if target_chain is not None:
-            attack_blocked = bool(out.get("attack_blocked"))
-            attack_rcpts = list(out.get("attack_receipt_ids") or [])
-            out["stateful_closure"] = evaluate_stateful_closure(
-                target_chain,
-                closed_attack=attack_blocked,
-                control_passed=bool(out.get("control_passed")),
-                blocked_receipt_ids=attack_rcpts if attack_blocked else (),
-                attack_receipt_ids=attack_rcpts,
-            )
+        if target_chain is None:
+            raise KeyError(f"Chain '{chain_id}' not found in workspace '{ws.project_id}'.")
+        attack_blocked = bool(out.get("attack_blocked"))
+        attack_rcpts = list(out.get("attack_receipt_ids") or [])
+        raw_orig = arguments.get("attack_receipt_ids") or ()
+        replayed_orig = [
+            str(r).removeprefix("receipt:").strip()
+            for r in raw_orig
+            if str(r).strip()
+        ]
+        blocked_ids = (
+            list(dict.fromkeys([*replayed_orig, *attack_rcpts])) if attack_blocked else ()
+        )
+        blocked_nodes = (
+            [target_id] if (attack_blocked and out.get("closure_eligible") and target_id) else ()
+        )
+        out["stateful_closure"] = evaluate_stateful_closure(
+            target_chain,
+            closed_attack=attack_blocked,
+            control_passed=bool(out.get("control_passed")),
+            blocked_receipt_ids=blocked_ids,
+            blocked_node_ids=blocked_nodes,
+            attack_receipt_ids=attack_rcpts,
+        )
     if out.get("closure_eligible"):
-        target_id = str(out.get("resolved_finding_id") or out.get("finding_id") or "")
         node = store.get_node(target_id, project_id=ws.project_id) if target_id else None
         if node is not None:
             server._persist_stateful_state(ws, [node])
