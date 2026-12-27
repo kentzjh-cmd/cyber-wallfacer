@@ -20,6 +20,7 @@ from wallfacer.agentcore import (
     AgentHarness,
     AgentRunResult,
     LLMClient,
+    RegexRedactor,
     TerminationReason,
     resolve_role_client,
 )
@@ -272,7 +273,7 @@ class WallbreakerAgentEngine:
                 )
                 agent_runs["wallbreaker:stage3"] = run_result
             except Exception as exc:  # noqa: BLE001
-                errors.append(str(exc))
+                errors.append(RegexRedactor().redact_text(str(exc)))
 
             # Harvest any submitted async probes and persist completed observations to GraphStore.
             drained = dispatcher.poll(timeout=5.0, only_completed=True)
