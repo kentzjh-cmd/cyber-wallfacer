@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
 from wallfacer._yaml_fallback import load_all_yaml_or_json
 from wallfacer.collectors import CollectorHealth
+from wallfacer.collectors._io import iter_confined_files, read_bounded_text
 from wallfacer.models import (
     ControlLayer,
     DataSourceConfig,
@@ -19,12 +21,24 @@ from wallfacer.models import (
     SecurityNode,
 )
 
+_log = logging.getLogger(__name__)
+
 
 def _load_structured_docs(file_path: Path) -> list[dict[str, Any]]:
-    text = file_path.read_text(encoding="utf-8")
+    text = read_bounded_text(file_path)
+    if text is None:
+        return []
     if file_path.suffix == ".json":
-        loaded = json.loads(text)
-        return loaded if isinstance(loaded, list) else [loaded]
+        try:
+            loaded = json.loads(text)
+        except json.JSONDecodeError as exc:
+            _log.warning("Skipping invalid JSON snapshot %s: %s", file_path, exc)
+            return []
+        if isinstance(loaded, list):
+            return [doc for doc in loaded if isinstance(doc, dict)]
+        if isinstance(loaded, dict):
+            return [loaded]
+        return []
     try:
         import yaml
 
@@ -62,13 +76,7 @@ class CloudCollector:
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
         """Normalize cloud network entries, ingress routes, containers, IAM roles, and crown jewels."""
         loc = Path(config.location)
-        files = (
-            [loc]
-            if loc.is_file()
-            else sorted(
-                list(loc.rglob("*.json")) + list(loc.rglob("*.yaml")) + list(loc.rglob("*.yml"))
-            )
-        )
+        files = iter_confined_files(loc, ("*.json", "*.yaml", "*.yml"))
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
         crown_jewel_ids = set(config.options.get("crown_jewel_ids", []))
@@ -732,19 +740,86 @@ class CloudCollector:
         principal = stmt.get("Principal")
         if not isinstance(principal, dict) or not principal:
             return False
-        vals = list(principal.values())
-        def _is_wildcard_arn(entry: Any) -> bool:
+
+        def _is_concrete_principal(entry: Any) -> bool:
             if not isinstance(entry, str):
                 return False
             s = entry.strip()
-            return s == "*" or ":*:" in s or s.endswith(":*")
+            return bool(s) and "*" not in s and "?" not in s
 
-        is_wildcard_principal = any(
-            _is_wildcard_arn(v)
-            or (isinstance(v, list) and any(_is_wildcard_arn(item) for item in v))
-            for v in vals
+        for val in principal.values():
+            if isinstance(val, list):
+                if not val or not all(_is_concrete_principal(item) for item in val):
+                    return False
+            elif not _is_concrete_principal(val):
+                return False
+
+        allowed_ops = frozenset(
+            {
+                "bool",
+                "stringequals",
+                "stringequalsignorecase",
+                "arnequals",
+                "arnlike",
+                "stringlike",
+                "ipaddress",
+            }
         )
-        return not is_wildcard_principal
+
+        def _value_restricts(op: str, key: str, value: Any) -> bool:
+            items = value if isinstance(value, list) else [value]
+            if not items:
+                return False
+            key_lower = key.strip().lower()
+            for item in items:
+                if op == "bool":
+                    if item is True:
+                        continue
+                    if isinstance(item, str) and item.strip().lower() == "true":
+                        continue
+                    return False
+                if not isinstance(item, str):
+                    return False
+                cleaned = item.strip()
+                if not cleaned:
+                    return False
+                if op in ("stringequals", "stringequalsignorecase", "arnequals"):
+                    if cleaned == "*":
+                        return False
+                elif op in ("stringlike", "arnlike"):
+                    if cleaned.strip("*?") == "":
+                        return False
+                    if cleaned.endswith(":*") or cleaned.endswith("/*"):
+                        return False
+                    if key_lower == "sts:externalid" and ("*" in cleaned or "?" in cleaned):
+                        return False
+                elif op == "ipaddress":
+                    if cleaned in ("0.0.0.0/0", "::/0"):
+                        return False
+            return True
+
+        has_positive_constraint = False
+        for raw_op, body in cond.items():
+            if not isinstance(raw_op, str) or not isinstance(body, dict) or not body:
+                continue
+            op = raw_op.strip().lower()
+            if op.endswith("ifexists"):
+                continue
+            for prefix in ("foranyvalue:", "forallvalues:"):
+                if op.startswith(prefix):
+                    op = op[len(prefix) :]
+                    break
+            if op not in allowed_ops:
+                continue
+            for key, val in body.items():
+                if not isinstance(key, str) or not key.strip():
+                    continue
+                if _value_restricts(op, key, val):
+                    has_positive_constraint = True
+                    break
+            if has_positive_constraint:
+                break
+        return has_positive_constraint
 
     @staticmethod
     def _parse_policy_statements(doc_or_str: Any) -> list[dict[str, Any]]:

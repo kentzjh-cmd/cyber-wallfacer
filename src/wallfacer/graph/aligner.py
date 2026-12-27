@@ -26,6 +26,21 @@ def _match_service(a: SecurityNode, b: SecurityNode) -> bool:
     return bool(svc_a and svc_b and svc_a == svc_b)
 
 
+def _is_loopback_or_unspecified(value: str) -> bool:
+    raw = value.strip().lower()
+    if not raw:
+        return False
+    if raw == "localhost":
+        return True
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1]
+    try:
+        ip = ipaddress.ip_address(raw)
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_unspecified
+
+
 def _host_identities(node: SecurityNode) -> set[str]:
     """Return the set of names/addresses that identify ``node``'s machine.
 
@@ -37,18 +52,18 @@ def _host_identities(node: SecurityNode) -> set[str]:
     tokens: set[str] = set()
     for key in ("host", "hostname", "ip", "private_ip", "address"):
         value = str(node.attributes.get(key) or "").strip().lower()
-        if value:
+        if value and not _is_loopback_or_unspecified(value):
             tokens.add(value)
     for list_key in ("private_ips", "public_ips"):
         raw_ips = node.attributes.get(list_key)
         if isinstance(raw_ips, (list, tuple, set)):
             for item in raw_ips:
                 val = str(item or "").strip().lower()
-                if val:
+                if val and not _is_loopback_or_unspecified(val):
                     tokens.add(val)
     if node.node_type == NodeType.HOST:
         name = str(node.name or "").strip().lower()
-        if name:
+        if name and not _is_loopback_or_unspecified(name):
             tokens.add(name)
     return tokens
 
@@ -353,6 +368,12 @@ def _match_container_to_host(ctr: SecurityNode, host: SecurityNode) -> str | Non
 def _match_runtime_to_baseline(runtime: SecurityNode, base: SecurityNode) -> str | None:
     rt_image = str(runtime.attributes.get("image") or "")
     base_image = str(base.attributes.get("image") or "")
+    if rt_image and base_image and rt_image != base_image:
+        return None
+    rt_hosts = _host_identities(runtime)
+    base_hosts = _host_identities(base)
+    if rt_hosts and base_hosts and rt_hosts.isdisjoint(base_hosts):
+        return None
     if rt_image and base_image and rt_image == base_image:
         return f"Matched container image={rt_image!r}"
     if _match_service(runtime, base):
@@ -363,8 +384,12 @@ def _match_runtime_to_baseline(runtime: SecurityNode, base: SecurityNode) -> str
 
 
 def _match_runtime_to_edr(runtime: SecurityNode, agent: SecurityNode) -> str | None:
-    if _match_host(runtime, agent):
-        return "Matched host for EDR agent"
+    rt_hosts = _host_identities(runtime)
+    ag_hosts = _host_identities(agent)
+    if rt_hosts and ag_hosts:
+        if rt_hosts & ag_hosts:
+            return "Matched host for EDR agent"
+        return None
     if _match_service(runtime, agent):
         return "Matched service tag for EDR agent"
     rt_cluster = str(runtime.attributes.get("cluster") or "")
