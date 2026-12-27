@@ -753,9 +753,9 @@ class CodeAuditAgent:
                     else f"{project_id}:code-audit:batch-{batch_idx}"
                 )
                 batch_handoff_ids = {
-                    str(t.get("hint_node_id") or "")
+                    str(t.get("target_id") or "")
                     for t in batch_targets
-                    if t.get("kind") == "config_handoff" and t.get("hint_node_id")
+                    if t.get("kind") == "config_handoff" and t.get("target_id")
                 }
                 batch_reqs = (
                     [req for req in config_audit_requests if str(req.get("node_id") or "") in batch_handoff_ids]

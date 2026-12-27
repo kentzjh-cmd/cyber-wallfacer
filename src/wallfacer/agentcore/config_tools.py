@@ -51,8 +51,10 @@ from wallfacer.models import (
     ControlLayer,
     EdgeOrigin,
     Evidence,
+    GraphProvenance,
     NodeType,
     RelationType,
+    ReviewStatus,
     SecurityEdge,
     SecurityNode,
 )
@@ -992,6 +994,8 @@ class RecordAlignmentEdgeTool:
                 origin=EdgeOrigin.LLM_INFERRED,
                 confidence=confidence,
                 project_id=self._project_id,
+                provenance=GraphProvenance.AGENT_ANCHORED,
+                review_status=ReviewStatus.CONFIRMED,
             ),
         )
         result: dict[str, Any] = {
@@ -1269,7 +1273,10 @@ class RecordConfigFindingTool:
             layer=existing_node.layer if existing_node is not None else layer,
             name=existing_node.name if existing_node is not None else node_name,
             attributes=merged_attrs,
+            evidence=(ev,),
             project_id=self._project_id,
+            provenance=GraphProvenance.AGENT_ANCHORED,
+            review_status=ReviewStatus.CONFIRMED,
         )
         self._store.upsert_node(persisted_node)
 
@@ -1288,6 +1295,8 @@ class RecordConfigFindingTool:
                     origin=EdgeOrigin.LLM_INFERRED,
                     confidence=confidence,
                     project_id=self._project_id,
+                    provenance=GraphProvenance.AGENT_ANCHORED,
+                    review_status=ReviewStatus.CONFIRMED,
                 ),
             )
 

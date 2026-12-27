@@ -22,6 +22,7 @@ from typing import Any
 from wallfacer.deduction.engine_impact import grade_high_value_target
 from wallfacer.graph import GraphStore
 from wallfacer.graph.attributes import is_active_sink
+from wallfacer.graph.transitions import is_forward_traversable
 from wallfacer.models import (
     AnchorRole,
     ControlLayer,
@@ -309,6 +310,10 @@ def _reachable_high_value(
             continue
         for edge in store.outgoing(current_id, project_id=project_id):
             if edge.confidence < min_confidence or edge.target_id in visited:
+                continue
+            if edge.review_status == ReviewStatus.REFUTED:
+                continue
+            if not is_forward_traversable(edge.relation):
                 continue
             visited.add(edge.target_id)
             node = store.get_node(edge.target_id, project_id=project_id)

@@ -111,10 +111,10 @@ def build_remediation_brief(
         if requested:
             recommended = next(
                 (opt for opt in ranked_options if opt.action_type == requested),
-                ranked_options[0],
+                select_remediation_option(ranked_options),
             )
         else:
-            recommended = ranked_options[0]
+            recommended = select_remediation_option(ranked_options)
 
     vuln_type_raw = ""
     cwe = ""

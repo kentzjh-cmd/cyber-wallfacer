@@ -366,6 +366,7 @@ class RecordCodeFindingTool:
             "ruleset": str(base_attrs.get("ruleset") or AGENT_RULESET),
             "ruleset_version": str(base_attrs.get("ruleset_version") or AGENT_RULESET_VERSION),
             "agent_reviewed": True,
+            "evidence_grade": str(base_attrs.get("evidence_grade") or "code_anchored"),
             "evidence_refs": list(evidence_refs),
         }
         raw_call_chain = args.get("call_chain")
