@@ -39,6 +39,7 @@ from wallfacer.collectors.live._http import (
 from wallfacer.collectors.live._http import (
     build_ssl_context,
     read_bounded,
+    sanitize_url_for_error,
     validate_origin_url,
 )
 from wallfacer.collectors.live._http import (
@@ -644,7 +645,9 @@ class WazuhIndexerClient:
                 alerts_found=0,
                 enforced=False,
                 source="live-wazuh-indexer",
-                query_error=f"Invalid Wazuh Indexer base_url {self.base_url!r}",
+                query_error=(
+                    f"Invalid Wazuh Indexer base_url {sanitize_url_for_error(self.base_url)!r}"
+                ),
                 summary="Wazuh indexer query skipped: invalid base_url",
             )
         url = f"{self.base_url.rstrip('/')}/wazuh-alerts-*/_search"
@@ -660,7 +663,7 @@ class WazuhIndexerClient:
                 alerts_found=0,
                 enforced=False,
                 source="live-wazuh-indexer",
-                query_error=f"Invalid Wazuh Indexer URL {url!r}",
+                query_error=f"Invalid Wazuh Indexer URL {sanitize_url_for_error(url)!r}",
                 summary="Wazuh indexer query skipped: invalid URL",
             )
 
@@ -691,7 +694,14 @@ class WazuhIndexerClient:
                 with opener.open(request, timeout=self.timeout) as response:
                     payload = _read_bounded(response, _MAX_RESPONSE_BYTES).decode("utf-8", "replace")
             decoded = json.loads(payload)
-        except (urllib.error.HTTPError, urllib.error.URLError, OSError, json.JSONDecodeError, ValueError) as exc:
+        except (
+            urllib.error.HTTPError,
+            urllib.error.URLError,
+            OSError,
+            http.client.HTTPException,
+            json.JSONDecodeError,
+            ValueError,
+        ) as exc:
             if isinstance(exc, urllib.error.HTTPError):
                 with contextlib.suppress(Exception):
                     exc.close()

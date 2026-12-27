@@ -405,13 +405,22 @@ def _parse_publish(entry: Any) -> tuple[str, int, int] | None:
             return host_ip, int(host_port), int(container_port)
         except (TypeError, ValueError):
             return None
-    parts = [part for part in str(entry).split(":") if part]
-    if len(parts) == 2:
-        host_ip, host_port, container_port = "127.0.0.1", parts[0], parts[1]
-    elif len(parts) == 3:
-        host_ip, host_port, container_port = parts
+    raw = str(entry).strip()
+    if raw.startswith("[") and "]:" in raw:
+        host_part, rest = raw.split("]:", 1)
+        host_ip = host_part + "]"
+        rest_parts = rest.split(":")
+        if len(rest_parts) != 2:
+            return None
+        host_port, container_port = rest_parts
     else:
-        return None
+        parts = [part for part in raw.split(":") if part]
+        if len(parts) == 2:
+            host_ip, host_port, container_port = "127.0.0.1", parts[0], parts[1]
+        elif len(parts) == 3:
+            host_ip, host_port, container_port = parts
+        else:
+            return None
     try:
         return host_ip, int(host_port), int(container_port)
     except ValueError:
