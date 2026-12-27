@@ -148,7 +148,7 @@ class TwinSandbox:
                 secret_values=secret_values,
             )
         except Exception:
-            self._server.stop()
+            self._finalizer()
             raise
 
     def _bind_profile(
