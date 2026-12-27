@@ -377,6 +377,7 @@ class PollSandboxProbesTool:
                 or job.job_id not in self._delivered_terminal_ids
             ]
         persisted_chains: list[str] = []
+        unpersisted_terminal = 0
         for job in jobs:
             if job.status in terminal_statuses:
                 self._delivered_terminal_ids.add(job.job_id)
@@ -390,12 +391,22 @@ class PollSandboxProbesTool:
                 updated = apply_observation_to_store(self._store, self._project_id, job.observation)
                 if updated is not None and updated.chain_id not in persisted_chains:
                     persisted_chains.append(updated.chain_id)
+            elif verdict is not None and not persist_to_graph:
+                unpersisted_terminal += 1
 
-        return {
+        out: dict[str, Any] = {
             "jobs": [serialize_probe_job(job) for job in jobs],
             "pending_count": self._dispatcher.pending_count(chain_id=chain_id),
             "persisted_chains": persisted_chains,
         }
+        if unpersisted_terminal > 0:
+            out["unpersisted_terminal_count"] = unpersisted_terminal
+            out["hint"] = (
+                "Terminal probe result(s) were returned with persist_to_graph=false; "
+                "call record_gate_verdict or re-poll with include_delivered=true and "
+                "persist_to_graph=true to persist them."
+            )
+        return out
 
 
 class CancelChainProbesTool:

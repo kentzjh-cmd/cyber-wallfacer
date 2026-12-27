@@ -219,6 +219,9 @@ def _summarize_assistant_text(raw_content: str, *, max_chars: int = 320) -> str:
     return f"[compacted earlier reasoning ({len(raw_content)} chars): {head} ... {tail}]"
 
 
+DEFAULT_L1_COMPACT_TOKENS = 160_000
+
+
 def _compact_tool_messages(
     messages: list[dict[str, Any]],
     *,
@@ -638,10 +641,21 @@ class AgentHarness:
             if runtime_context_cap is not None:
                 effective_context_tokens = min(effective_context_tokens, runtime_context_cap)
 
+            l1_context_tokens = effective_context_tokens
+            if (
+                self.budget.max_context_tokens == DEFAULT_MAX_CONTEXT_TOKENS
+                and not _client_explicit
+                and runtime_context_cap is None
+            ):
+                # Cap only the default L1 soft trigger so inferred 400k/1M windows
+                # fold stale read-only tool dumps before turns balloon, while L2
+                # checkpoint compaction and explicit budgets keep full headroom.
+                l1_context_tokens = min(effective_context_tokens, DEFAULT_L1_COMPACT_TOKENS)
+
             request_messages = _compact_tool_messages(
                 messages,
                 keep_recent=self.compact_keep_recent_tools,
-                max_context_tokens=effective_context_tokens,
+                max_context_tokens=l1_context_tokens,
                 compact_trigger_ratio=self.budget.compact_trigger_ratio,
                 last_prompt_tokens=last_prompt_tokens,
             )

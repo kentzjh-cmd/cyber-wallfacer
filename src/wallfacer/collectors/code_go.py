@@ -620,6 +620,7 @@ def _collect_group_delegate_bindings(
     """Scan all Go files for route-group definitions passed into helper registration functions."""
     bindings: dict[tuple[str, str], _GroupScope] = {}
     for rel_label, text in source_texts.items():
+        file_pkg = _extract_package_name(text)
         lines = text.splitlines()
         local_aliases = (parsed_imports or {}).get(rel_label, ({}, frozenset()))[0]
         scopes: dict[str, list[_GroupScope]] = {}
@@ -736,7 +737,7 @@ def _collect_group_delegate_bindings(
                 if not scope.prefix and not scope.middlewares and "." in arg:
                     scope = _active_scope(scopes, arg.split(".", 1)[0], line_no)
                 if scope.prefix or scope.middlewares:
-                    target_pkg = local_aliases.get(qual, "") if qual else ""
+                    target_pkg = local_aliases.get(qual, file_pkg) if qual else file_pkg
                     bindings[(target_pkg, callee)] = _GroupScope(
                         prefix=scope.prefix,
                         middlewares=scope.middlewares,
@@ -764,7 +765,9 @@ def _seed_delegate_scopes(
         if not fn_match:
             continue
         fn_name = fn_match.group("name")
-        inherited = delegate_bindings.get((pkg, fn_name)) or delegate_bindings.get(("", fn_name))
+        inherited = delegate_bindings.get((pkg, fn_name))
+        if inherited is None and not pkg:
+            inherited = delegate_bindings.get(("", fn_name))
         if inherited is None:
             continue
         param_match = _GROUP_PARAM_TYPE_RE.search(fn_match.group("params"))
@@ -850,6 +853,7 @@ def _extract_go_route_records(
             new_scope = _GroupScope(
                 prefix=join_route_paths(parent_scope.prefix, prefix),
                 middlewares=parent_scope.middlewares,
+                start_line=line_no,
                 end_line=block_end,
             )
             _push_scope(scopes, subvar, new_scope)

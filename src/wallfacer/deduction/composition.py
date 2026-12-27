@@ -95,7 +95,7 @@ def _gate_dict(gate: ControlGate) -> dict[str, Any]:
 
 
 def _blocked(chain: AttackChain) -> bool:
-    return bool(chain.is_blocked) or chain.status is not None and chain.is_blocked
+    return bool(chain.is_blocked)
 
 
 def _reachable(chain: AttackChain) -> bool:
