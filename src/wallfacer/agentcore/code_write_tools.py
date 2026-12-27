@@ -323,6 +323,17 @@ class RecordCodeFindingTool:
                     f"sink_id '{sink_id}' already exists with non-CODE_SINK type "
                     f"'{existing_by_id.node_type.value}' and cannot be overwritten."
                 )
+            if (
+                existing_by_id is not None
+                and requested_sink_id is not None
+                and str(existing_by_id.attributes.get("file") or "").strip()
+                and not _paths_match(str(existing_by_id.attributes.get("file") or ""), rel_path)
+            ):
+                raise ToolInputError(
+                    f"sink_id '{sink_id}' already belongs to file "
+                    f"'{existing_by_id.attributes.get('file')}' and cannot be overwritten "
+                    f"from '{rel_path}'."
+                )
             base_attrs = dict(existing_by_id.attributes) if existing_by_id is not None else {}
 
         if endpoint_node_id is not None and endpoint_node_id == sink_id:
@@ -639,8 +650,27 @@ class ReviewAstFindingTool:
         node_review_status = (
             ReviewStatus.REFUTED
             if verdict == "false_positive"
-            else ReviewStatus.CONFIRMED
+            else (
+                ReviewStatus.CONFIRMED
+                if verdict == "confirmed"
+                else ReviewStatus.UNREVIEWED
+            )
         )
+        new_layered_anchors: list[dict[str, Any]] = list(sink_node.layered_anchors)
+        if evidence_refs:
+            existing_refs = {str(a.get("ref") or "") for a in new_layered_anchors if isinstance(a, dict)}
+            for ref in evidence_refs:
+                if ref not in existing_refs:
+                    new_layered_anchors.append(
+                        {
+                            "layer": "code",
+                            "kind": "code_quote",
+                            "ref": ref,
+                            "location": rel_path,
+                            "line_start": anchor_start,
+                            "line_end": anchor_end,
+                        }
+                    )
         self._store.upsert_node(
             SecurityNode(
                 node_id=sink_node.node_id,
@@ -657,6 +687,7 @@ class ReviewAstFindingTool:
                 evidence=(ev, *ref_evidences),
                 provenance=sink_node.provenance,
                 review_status=node_review_status,
+                layered_anchors=tuple(new_layered_anchors),
             )
         )
 

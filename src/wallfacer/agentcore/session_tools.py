@@ -759,6 +759,23 @@ class RecordStatefulFindingTool(AgentTool):
         )
         matched_endpoint: str | None = None
         if self._store is not None and hasattr(self._store, "upsert_node"):
+            existing_node = (
+                self._store.get_node(node_id, project_id=self._project_id)
+                if hasattr(self._store, "get_node")
+                else None
+            )
+            if (
+                existing_node is not None
+                and existing_node.review_status is ReviewStatus.REFUTED
+                and not is_refuted
+            ):
+                raise ToolInputError(
+                    f"Node '{node_id}' is already marked REFUTED and cannot be overwritten "
+                    "as confirmed by record_stateful_finding; record under a new receipt or "
+                    "keep verdict='refuted'."
+                )
+            rcpt_channel = str(getattr(last_rcpt, "channel", "") or "").strip().lower()
+            rcpt_auth_profile = str(getattr(last_rcpt, "auth_profile", "") or "").strip()
             attrs: dict[str, Any] = {
                 "vuln_type": canonical_vuln,
                 "vuln_type_raw": vuln_raw,
@@ -769,6 +786,11 @@ class RecordStatefulFindingTool(AgentTool):
                 "verified_by_stateful_session": True,
                 "evidence_grade": grade.value,
             }
+            if rcpt_channel:
+                attrs["channel"] = rcpt_channel
+                attrs["waf_traversed"] = rcpt_channel == "waf"
+            if rcpt_auth_profile:
+                attrs["auth_profile"] = rcpt_auth_profile
             if primitive:
                 attrs["primitive_type"] = primitive
             if is_anchored:
@@ -1285,6 +1307,9 @@ class ReplayStatefulClosureTool(AgentTool):
             if node is None:
                 out["closure_eligible"] = False
                 out["closure_reason"] = "finding_not_found"
+            elif node.review_status is ReviewStatus.REFUTED:
+                out["closure_eligible"] = False
+                out["closure_reason"] = "finding_refuted"
             elif (
                 node.node_type == NodeType.RUNTIME_OBSERVATION
                 or node.attributes.get("evidence_grade") != EvidenceGrade.CODE_ANCHORED.value
