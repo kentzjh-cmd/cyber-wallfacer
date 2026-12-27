@@ -105,6 +105,9 @@ def redact_graph_artifacts(
 
     for node in nodes:
         node_evs = tuple(redact_evidence(ev, active_redactor) for ev in node.evidence)
+        node_anchors = tuple(
+            active_redactor.redact_mapping(dict(a)) for a in node.layered_anchors
+        )
         clean_nodes.append(
             SecurityNode(
                 node_id=active_redactor.redact_text(node.node_id),
@@ -115,12 +118,18 @@ def redact_graph_artifacts(
                 project_id=node.project_id,
                 evidence=node_evs,
                 attr_owners=dict(node.attr_owners),
+                provenance=node.provenance,
+                review_status=node.review_status,
+                layered_anchors=node_anchors,
             )
         )
         evidences.extend(node_evs)
 
     for edge in edges:
         edge_evs = tuple(redact_evidence(ev, active_redactor) for ev in edge.evidence)
+        edge_anchors = tuple(
+            active_redactor.redact_mapping(dict(a)) for a in edge.layered_anchors
+        )
         clean_edges.append(
             SecurityEdge(
                 source_id=active_redactor.redact_text(edge.source_id),
@@ -130,6 +139,10 @@ def redact_graph_artifacts(
                 origin=edge.origin,
                 confidence=edge.confidence,
                 project_id=edge.project_id,
+                requires_all=edge.requires_all,
+                provenance=edge.provenance,
+                review_status=edge.review_status,
+                layered_anchors=edge_anchors,
             )
         )
         evidences.extend(edge_evs)
