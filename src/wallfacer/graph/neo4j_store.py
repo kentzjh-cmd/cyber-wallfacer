@@ -14,6 +14,7 @@ from wallfacer.models import (
     AnchorMode,
     AnchorRole,
     AttackChain,
+    AttrLayer,
     ChainStatus,
     ChainStep,
     ControlGate,
@@ -738,6 +739,115 @@ class Neo4jGraphStore:
 
         self._execute_write(_tx)
         return len(nodes)
+
+    def set_node_review_status(
+        self,
+        node_id: str,
+        review_status: ReviewStatus,
+        *,
+        project_id: str = "default",
+        extra_attributes: dict[str, Any] | None = None,
+        layered_anchors: tuple[dict[str, Any], ...] | None = None,
+        evidence: tuple[Evidence, ...] | None = None,
+        provenance: GraphProvenance | None = None,
+    ) -> SecurityNode | None:
+        """Explicitly update a node's ``review_status`` bypassing merge preservation."""
+        existing = self.get_node(node_id, project_id=project_id)
+        if existing is None:
+            return None
+        attributes = dict(existing.attributes)
+        owners = dict(existing.attr_owners)
+        if extra_attributes:
+            owner_layer = (
+                provenance.to_attr_layer().value
+                if provenance is not None
+                else AttrLayer.MANUAL.value
+            )
+            for key, val in extra_attributes.items():
+                attributes[key] = val
+                owners[key] = owner_layer
+        new_prov = provenance if provenance is not None else existing.provenance
+        new_ev = evidence if evidence is not None else existing.evidence
+        new_anchors = layered_anchors if layered_anchors is not None else existing.layered_anchors
+        self._run(
+            "MATCH (n:SecurityNode {project_id: $project_id, node_id: $node_id}) "
+            "SET n.review_status = $review_status, n.provenance = $provenance, "
+            "n.attributes_json = $attributes_json, n.attr_owners_json = $attr_owners_json, "
+            "n.evidence_json = $evidence_json, n.layered_anchors_json = $layered_anchors_json",
+            project_id=project_id,
+            node_id=node_id,
+            review_status=review_status.value,
+            provenance=new_prov.value,
+            attributes_json=json.dumps(attributes, ensure_ascii=False),
+            attr_owners_json=json.dumps(owners, ensure_ascii=False),
+            evidence_json=_serialize_evidences(new_ev),
+            layered_anchors_json=json.dumps([dict(a) for a in new_anchors], ensure_ascii=False),
+        )
+        return SecurityNode(
+            node_id=existing.node_id,
+            node_type=existing.node_type,
+            layer=existing.layer,
+            name=existing.name,
+            attributes=attributes,
+            project_id=existing.project_id,
+            attr_owners=owners,
+            evidence=new_ev,
+            provenance=new_prov,
+            review_status=review_status,
+            layered_anchors=new_anchors,
+        )
+
+    def set_edge_review_status(
+        self,
+        source_id: str,
+        target_id: str,
+        relation: RelationType | str,
+        review_status: ReviewStatus,
+        *,
+        project_id: str = "default",
+        layered_anchors: tuple[dict[str, Any], ...] | None = None,
+        evidence: tuple[Evidence, ...] | None = None,
+        provenance: GraphProvenance | None = None,
+        origin: EdgeOrigin | None = None,
+    ) -> SecurityEdge | None:
+        """Explicitly update an edge's ``review_status`` bypassing merge preservation."""
+        rel_type = _validate_rel_type(relation)
+        sets = ["r.review_status = $review_status"]
+        params: dict[str, Any] = {
+            "project_id": project_id,
+            "source_id": source_id,
+            "target_id": target_id,
+            "review_status": review_status.value,
+        }
+        if provenance is not None:
+            sets.append("r.provenance = $provenance")
+            params["provenance"] = provenance.value
+        if origin is not None:
+            sets.append("r.origin = $origin")
+            params["origin"] = origin.value
+        if evidence is not None:
+            sets.append("r.evidence_json = $evidence_json")
+            params["evidence_json"] = _serialize_evidences(evidence)
+        if layered_anchors is not None:
+            sets.append("r.layered_anchors_json = $layered_anchors_json")
+            params["layered_anchors_json"] = json.dumps(
+                [dict(a) for a in layered_anchors], ensure_ascii=False
+            )
+        rows = self._run(
+            "MATCH (a:SecurityNode {project_id: $project_id, node_id: $source_id})"
+            f"-[r:{rel_type} {{project_id: $project_id}}]->"
+            "(b:SecurityNode {project_id: $project_id, node_id: $target_id}) "
+            f"SET {', '.join(sets)} "
+            "RETURN a.node_id AS source_id, b.node_id AS target_id, type(r) AS relation, "
+            "r.project_id AS project_id, r.origin AS origin, r.confidence AS confidence, "
+            "r.evidence_json AS evidence_json, r.requires_all_json AS requires_all_json, "
+            "r.provenance AS provenance, r.review_status AS review_status, "
+            "r.layered_anchors_json AS layered_anchors_json",
+            **params,
+        )
+        if not rows:
+            return None
+        return self._row_to_edge(rows[0])
 
     def upsert_edge(self, edge: SecurityEdge) -> None:
         """Insert or update a directed security edge scoped by ``edge.project_id``."""
