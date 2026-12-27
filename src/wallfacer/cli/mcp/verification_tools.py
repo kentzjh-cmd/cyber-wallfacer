@@ -214,6 +214,14 @@ def handle_verify_gate(server: Any, arguments: dict[str, Any]) -> dict[str, Any]
                     "evidence_count": len(gate.evidences),
                 }
             )
+        if gate_id and not verified_gates:
+            raise KeyError(f"Gate '{gate_id}' not found on chain '{chain_id}'.")
+        target_chain.refresh_status()
+        pipeline_stores = getattr(server, "_pipeline_stores", None)
+        if isinstance(pipeline_stores, dict):
+            cached = pipeline_stores.get(str(ws_dir.resolve()))
+            if cached is not None and hasattr(cached, "save_chain"):
+                cached.save_chain(target_chain)
     finally:
         if isinstance(sandbox, TwinSandbox):
             sandbox.close()
@@ -398,6 +406,11 @@ def handle_close_chain(server: Any, arguments: dict[str, Any]) -> dict[str, Any]
         finally:
             if isinstance(sandbox, TwinSandbox):
                 sandbox.close()
+    pipeline_stores = getattr(server, "_pipeline_stores", None)
+    if isinstance(pipeline_stores, dict):
+        cached = pipeline_stores.get(str(ws_dir.resolve()))
+        if cached is not None and hasattr(cached, "save_chain"):
+            cached.save_chain(target_chain)
     result: dict[str, Any] = {
         "chain": server._serialize_chain_summary(target_chain),
         "closed": target_chain.status == ChainStatus.CLOSED,
