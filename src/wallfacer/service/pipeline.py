@@ -1142,9 +1142,11 @@ class WorkspacePipelineService:
                         self.record_gate_verification_lineage(
                             ws, store, exploration, chain, target_gate
                         )
-                if was_closed:
-                    # Closure evidence stays authoritative; only gate evidence is upgraded.
+                if was_closed and target_gate.verdict != GateVerdict.BYPASSED:
+                    # Preserve CLOSED when the gate did not regress; reopen when BYPASSED.
                     chain.status = ChainStatus.CLOSED
+                elif was_closed and target_gate.verdict == GateVerdict.BYPASSED:
+                    chain.refresh_status()
                 store.save_chain(chain)
                 replay_results.append(
                     {

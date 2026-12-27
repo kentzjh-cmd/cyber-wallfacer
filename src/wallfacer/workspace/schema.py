@@ -80,14 +80,38 @@ def _scan_plaintext_secrets(
             child_path = f"{path}.{key_str}"
             if (
                 lowered != "secret_env_keys"
+                and (
+                    lowered.endswith("_env")
+                    or lowered.endswith("_env_key")
+                    or lowered.endswith("_env_keys")
+                )
+            ):
+                env_vals = v if isinstance(v, list) else ([v] if isinstance(v, str) else [])
+                for item in env_vals:
+                    if isinstance(item, str) and item.strip() and not _ENV_KEY_RE.match(item.strip()):
+                        issues.append(
+                            ManifestValidationIssue(
+                                field_path=child_path,
+                                severity="error",
+                                message=(
+                                    "Environment-key reference field must contain only "
+                                    "UPPER_SNAKE_CASE env var names, not plaintext secrets."
+                                ),
+                            )
+                        )
+                        break
+            elif (
+                lowered != "secret_env_keys"
                 and lowered not in _AUTH_META_FIELD_NAMES
-                and not lowered.endswith("_env")
-                and not lowered.endswith("_env_key")
-                and not lowered.endswith("_env_keys")
                 and any(frag in lowered for frag in _SECRET_KEY_FRAGMENTS)
-                and isinstance(v, str)
-                and v.strip()
-                and not _ENV_PLACEHOLDER_ONLY_RE.match(v.strip())
+                and (
+                    (
+                        isinstance(v, str)
+                        and v.strip()
+                        and not _ENV_PLACEHOLDER_ONLY_RE.match(v.strip())
+                    )
+                    or (isinstance(v, (int, float)) and not isinstance(v, bool))
+                )
             ):
                 issues.append(
                     ManifestValidationIssue(

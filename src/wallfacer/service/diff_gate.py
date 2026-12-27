@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from wallfacer.models import AttackChain, ChainStatus, Reachability
@@ -195,22 +195,22 @@ def evaluate_pr_gate(
         )
         if chain.reachability == Reachability.NO_ROUTE:
             report.excluded_findings.append(
-                GateFinding(**{**finding.to_dict(), "reasons": ("no_route",)})
+                replace(finding, reasons=("no_route",))
             )
             continue
         if key in suppressed:
             report.baselined_findings.append(
-                GateFinding(**{**finding.to_dict(), "reasons": ("baselined",)})
+                replace(finding, reasons=("baselined",))
             )
             continue
         if chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
             report.excluded_findings.append(
-                GateFinding(**{**finding.to_dict(), "reasons": ("not_exploitable",)})
+                replace(finding, reasons=("not_exploitable",))
             )
             continue
-        if has_diff and not _paths_intersect(touched, changed):
+        if has_diff and touched and not _paths_intersect(touched, changed):
             report.excluded_findings.append(
-                GateFinding(**{**finding.to_dict(), "reasons": ("outside_diff",)})
+                replace(finding, reasons=("outside_diff",))
             )
             continue
         report.new_findings.append(finding)

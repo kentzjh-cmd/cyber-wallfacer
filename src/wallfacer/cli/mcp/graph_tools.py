@@ -10,7 +10,7 @@ from wallfacer.agentcore.layered_anchors import (
     layered_anchor_summary,
     verify_layered_anchors,
 )
-from wallfacer.deduction import WallbreakerDeductionEngine, resolve_workspace_code_roots
+from wallfacer.deduction import WallbreakerDeductionEngine
 from wallfacer.deduction.engine import resolve_anchor_role
 from wallfacer.deduction.signals import (
     enumerate_risk_signals,
@@ -261,11 +261,11 @@ def handle_verify_layered_anchor(server: Any, arguments: dict[str, Any]) -> dict
     roots: tuple[Path, ...] = ()
     ws_dir_raw = str(arguments.get("workspace") or "").strip()
     if ws_dir_raw:
+        from wallfacer.service.review_queue import resolve_workspace_review_roots
+
         ws_dir = server._resolve_workspace_path(ws_dir_raw)
         ws = server._manager.load_workspace(str(ws_dir))
-        roots = resolve_workspace_code_roots(ws)
-        if not roots:
-            roots = (ws_dir,)
+        roots = tuple(resolve_workspace_review_roots(ws_dir, ws))
     anchors = verify_layered_anchors(list(raw_anchors or []), roots=roots)
     summary = layered_anchor_summary(anchors)
     summary["schema_version"] = LAYERED_ANCHOR_SCHEMA_VERSION
