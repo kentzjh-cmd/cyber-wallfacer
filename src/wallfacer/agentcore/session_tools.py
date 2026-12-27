@@ -21,9 +21,14 @@ from wallfacer.agentcore.confinement import (
     normalize_roots,
     verify_code_anchor,
 )
-from wallfacer.agentcore.topology import wire_stateful_finding_topology
+from wallfacer.agentcore.topology import (
+    _find_matching_endpoint,
+    _split_method_and_path,
+    wire_stateful_finding_topology,
+)
 from wallfacer.models import (
     ControlLayer,
+    EdgeOrigin,
     Evidence,
     EvidenceGrade,
     GraphProvenance,
@@ -75,35 +80,13 @@ def _match_endpoint_for_observation(
 ) -> str | None:
     if store is None or not hasattr(store, "list_nodes"):
         return None
-    obs_method = str(method or "").strip().upper()
-    obs_path = _normalize_http_path(entry_point)
-    candidates = sorted(
-        (
-            n
-            for n in store.list_nodes(project_id=project_id)
-            if n.node_type == NodeType.CODE_ENDPOINT
-        ),
-        key=lambda n: n.node_id,
+    obs_method, obs_path = _split_method_and_path(entry_point, method)
+    matched = _find_matching_endpoint(
+        list(store.list_nodes(project_id=project_id)),
+        obs_method,
+        obs_path,
     )
-    for ep in candidates:
-        ep_methods_raw = ep.attributes.get("methods") or ep.attributes.get("method")
-        if ep_methods_raw:
-            if isinstance(ep_methods_raw, (list, tuple, set)):
-                ep_methods = {str(m).strip().upper() for m in ep_methods_raw if str(m).strip()}
-            else:
-                ep_methods = {str(ep_methods_raw).strip().upper()}
-            if obs_method and ep_methods and obs_method not in ep_methods and "ANY" not in ep_methods and "*" not in ep_methods:
-                continue
-        ep_path = str(
-            ep.attributes.get("path")
-            or ep.attributes.get("route")
-            or ep.attributes.get("entry_point")
-            or ep.name
-            or ""
-        )
-        if ep_path and _endpoint_path_matches(ep_path, obs_path):
-            return str(ep.node_id)
-    return None
+    return str(matched.node_id) if matched is not None else None
 
 
 class HttpSessionRunner(Protocol):
@@ -731,7 +714,9 @@ class RecordStatefulFindingTool(AgentTool):
             else ""
         )
         last_rcpt = resolved_receipts[-1]
-        entry_point = str(args.get("entry_point") or last_rcpt.url or "/").strip()
+        entry_point = self._redactor.redact_text(
+            str(args.get("entry_point") or last_rcpt.url or "/").strip()
+        )
         hint_file = str(args.get("file_path") or "").strip()
         raw_line = args.get("start_line")
         hint_line = int(raw_line) if isinstance(raw_line, int) and raw_line > 0 else 0
@@ -759,29 +744,34 @@ class RecordStatefulFindingTool(AgentTool):
         )
         matched_endpoint: str | None = None
         if self._store is not None and hasattr(self._store, "upsert_node"):
-            existing_node = (
-                self._store.get_node(node_id, project_id=self._project_id)
-                if hasattr(self._store, "get_node")
-                else None
-            )
-            if (
-                existing_node is not None
-                and existing_node.review_status is ReviewStatus.REFUTED
-                and not is_refuted
-            ):
-                raise ToolInputError(
-                    f"Node '{node_id}' is already marked REFUTED and cannot be overwritten "
-                    "as confirmed by record_stateful_finding; record under a new receipt or "
-                    "keep verdict='refuted'."
-                )
+            check_ids = [node_id]
+            sibling_obs = f"obs:stateful:{last_rcpt.receipt_id}"
+            sibling_sink = f"sink:stateful:{last_rcpt.receipt_id}"
+            for sib in (sibling_obs, sibling_sink):
+                if sib not in check_ids:
+                    check_ids.append(sib)
+            if hasattr(self._store, "get_node") and not is_refuted:
+                for cid in check_ids:
+                    existing_node = self._store.get_node(cid, project_id=self._project_id)
+                    if existing_node is not None and (
+                        existing_node.review_status is ReviewStatus.REFUTED
+                        or bool(existing_node.attributes.get("suppressed"))
+                    ):
+                        raise ToolInputError(
+                            f"Node '{cid}' is already marked REFUTED and cannot be overwritten "
+                            "as confirmed by record_stateful_finding; record under a new receipt or "
+                            "keep verdict='refuted'."
+                        )
             rcpt_channel = str(getattr(last_rcpt, "channel", "") or "").strip().lower()
             rcpt_auth_profile = str(getattr(last_rcpt, "auth_profile", "") or "").strip()
+            last_status_code = int(getattr(last_rcpt, "status_code", 0) or 0)
             attrs: dict[str, Any] = {
                 "vuln_type": canonical_vuln,
                 "vuln_type_raw": vuln_raw,
                 "summary": summary,
                 "entry_point": entry_point,
                 "method": str(getattr(last_rcpt, "method", "") or "").upper(),
+                "last_status_code": last_status_code,
                 "receipt_ids": [r.receipt_id for r in resolved_receipts],
                 "verified_by_stateful_session": True,
                 "evidence_grade": grade.value,
@@ -828,7 +818,7 @@ class RecordStatefulFindingTool(AgentTool):
                 review_status=review_status,
             )
             self._store.upsert_node(node)
-            if is_anchored and matched_endpoint is not None and hasattr(self._store, "upsert_edge"):
+            if is_anchored and not is_refuted and matched_endpoint is not None and hasattr(self._store, "upsert_edge"):
                 self._store.upsert_edge(
                     SecurityEdge(
                         source_id=matched_endpoint,
@@ -837,6 +827,9 @@ class RecordStatefulFindingTool(AgentTool):
                         confidence=0.9,
                         evidence=code_evidences,
                         project_id=self._project_id,
+                        origin=EdgeOrigin.AGENT_ANCHORED,
+                        provenance=GraphProvenance.AGENT_ANCHORED,
+                        review_status=ReviewStatus.CONFIRMED,
                     )
                 )
             wiring_info: dict[str, Any] = {}
@@ -945,7 +938,11 @@ class AnchorRuntimeObservationTool(AgentTool):
             raise ToolInputError(
                 f"Runtime observation '{obs_id}' not found in project '{self._project_id}'."
             )
-        if obs_node.attributes.get("evidence_grade") == EvidenceGrade.REFUTED.value:
+        if (
+            obs_node.review_status is ReviewStatus.REFUTED
+            or bool(obs_node.attributes.get("suppressed"))
+            or obs_node.attributes.get("evidence_grade") == EvidenceGrade.REFUTED.value
+        ):
             raise ToolInputError(
                 f"Runtime observation '{obs_id}' has been refuted and cannot be anchored."
             )
@@ -984,6 +981,15 @@ class AnchorRuntimeObservationTool(AgentTool):
 
         suffix = obs_id[len("obs:stateful:") :] if obs_id.startswith("obs:stateful:") else obs_id
         sink_id = f"sink:stateful:{suffix}"
+        existing_sink = self._store.get_node(sink_id, project_id=self._project_id)
+        if existing_sink is not None and (
+            existing_sink.review_status is ReviewStatus.REFUTED
+            or bool(existing_sink.attributes.get("suppressed"))
+        ):
+            raise ToolInputError(
+                f"Target sink '{sink_id}' is already marked REFUTED and cannot be overwritten "
+                "as confirmed by anchor_runtime_observation."
+            )
         rationale = self._redactor.redact_text(str(args.get("rationale") or "").strip())
         rem_title = self._redactor.redact_text(
             str(args.get("remediation_title") or obs_node.attributes.get("remediation_title") or "").strip()
@@ -1054,6 +1060,9 @@ class AnchorRuntimeObservationTool(AgentTool):
                     confidence=1.0,
                     evidence=code_evidences,
                     project_id=self._project_id,
+                    origin=EdgeOrigin.AGENT_ANCHORED,
+                    provenance=GraphProvenance.AGENT_ANCHORED,
+                    review_status=ReviewStatus.CONFIRMED,
                 )
             )
             created_edges.append(
@@ -1068,6 +1077,9 @@ class AnchorRuntimeObservationTool(AgentTool):
                         confidence=0.9,
                         evidence=code_evidences,
                         project_id=self._project_id,
+                        origin=EdgeOrigin.AGENT_ANCHORED,
+                        provenance=GraphProvenance.AGENT_ANCHORED,
+                        review_status=ReviewStatus.CONFIRMED,
                     )
                 )
                 created_edges.append(
@@ -1215,12 +1227,42 @@ class RefuteRuntimeObservationTool(AgentTool):
             layered_anchors=obs_node.layered_anchors,
         )
         self._store.upsert_node(updated)
-        return {
+        promoted_id = str(obs_node.attributes.get("promoted_node_id") or "").strip()
+        if not promoted_id and obs_id.startswith("obs:stateful:"):
+            promoted_id = f"sink:stateful:{obs_id[len('obs:stateful:') :]}"
+        cascaded_sink_id: str | None = None
+        if promoted_id:
+            sink_node = self._store.get_node(promoted_id, project_id=self._project_id)
+            if sink_node is not None:
+                sink_attrs = dict(sink_node.attributes)
+                sink_attrs["evidence_grade"] = EvidenceGrade.REFUTED.value
+                sink_attrs["review_status"] = "suppressed"
+                sink_attrs["suppressed"] = True
+                sink_attrs["refutation_rationale"] = rationale
+                self._store.upsert_node(
+                    SecurityNode(
+                        node_id=sink_node.node_id,
+                        node_type=sink_node.node_type,
+                        layer=sink_node.layer,
+                        name=sink_node.name,
+                        attributes=sink_attrs,
+                        evidence=tuple(sink_node.evidence) + tuple(extra_evidences),
+                        project_id=self._project_id,
+                        provenance=GraphProvenance.AGENT_ANCHORED,
+                        review_status=ReviewStatus.REFUTED,
+                        layered_anchors=sink_node.layered_anchors,
+                    )
+                )
+                cascaded_sink_id = sink_node.node_id
+        res_out: dict[str, Any] = {
             "refuted": True,
             "observation_id": obs_id,
             "evidence_grade": EvidenceGrade.REFUTED.value,
             "evidence_count": len(updated.evidence),
         }
+        if cascaded_sink_id is not None:
+            res_out["cascaded_sink_id"] = cascaded_sink_id
+        return res_out
 
 
 class ReplayStatefulClosureTool(AgentTool):
@@ -1274,11 +1316,93 @@ class ReplayStatefulClosureTool(AgentTool):
         self._project_id = project_id
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
-        attack_rids = args.get("attack_receipt_ids") or ()
-        attack_steps = args.get("attack_steps") or ()
-        benign_steps = args.get("benign_steps") or ()
+        raw_rids = args.get("attack_receipt_ids")
+        raw_steps = args.get("attack_steps")
+        raw_benign = args.get("benign_steps")
+        for field_name, val in (
+            ("attack_receipt_ids", raw_rids),
+            ("attack_steps", raw_steps),
+            ("benign_steps", raw_benign),
+        ):
+            if val is not None and not isinstance(val, (list, tuple)):
+                raise ToolInputError(f"'{field_name}' must be a list.")
+        attack_rids = tuple(raw_rids) if raw_rids is not None else ()
+        attack_steps = tuple(raw_steps) if raw_steps is not None else ()
+        benign_steps = tuple(raw_benign) if raw_benign is not None else ()
         indicator = str(args.get("attack_indicator_quote") or "")
         finding_id = str(args.get("finding_id") or "").strip()
+
+        resolved_node: SecurityNode | None = None
+        resolved_finding_id: str | None = None
+        if finding_id:
+            node = (
+                self._store.get_node(finding_id, project_id=self._project_id)
+                if self._store is not None and hasattr(self._store, "get_node")
+                else None
+            )
+            if node is not None and node.node_type == NodeType.RUNTIME_OBSERVATION:
+                promoted_id = str(node.attributes.get("promoted_node_id") or "").strip()
+                if promoted_id and self._store is not None:
+                    promoted = self._store.get_node(promoted_id, project_id=self._project_id)
+                    if promoted is not None:
+                        node = promoted
+                        resolved_finding_id = promoted.node_id
+
+            def _early_reject(reason: str) -> dict[str, Any]:
+                payload: dict[str, Any] = {
+                    "closed": False,
+                    "attack_blocked": False,
+                    "control_passed": False,
+                    "finding_id": finding_id,
+                    "closure_eligible": False,
+                    "closure_reason": reason,
+                    "summary": f"Closure replay skipped: {reason}",
+                }
+                if resolved_finding_id is not None:
+                    payload["resolved_finding_id"] = resolved_finding_id
+                return payload
+
+            if node is None:
+                return _early_reject("finding_not_found")
+            if node.review_status is ReviewStatus.REFUTED or bool(node.attributes.get("suppressed")):
+                return _early_reject("finding_refuted")
+            if (
+                node.node_type == NodeType.RUNTIME_OBSERVATION
+                or node.attributes.get("evidence_grade") != EvidenceGrade.CODE_ANCHORED.value
+            ):
+                return _early_reject("no_code_anchor")
+
+            # Verify attack replay is bound to this finding's receipts or entry_point.
+            node_rids_raw = node.attributes.get("receipt_ids") or ()
+            node_rids = {
+                (str(r)[len("receipt:") :] if str(r).startswith("receipt:") else str(r)).strip()
+                for r in node_rids_raw
+                if str(r).strip()
+            }
+            req_rids = {
+                (str(r)[len("receipt:") :] if str(r).startswith("receipt:") else str(r)).strip()
+                for r in attack_rids
+                if str(r).strip()
+            }
+            if req_rids and node_rids:
+                if not (req_rids & node_rids):
+                    return _early_reject("attack_mismatch")
+            elif attack_steps and str(node.attributes.get("entry_point") or "").strip():
+                node_entry = _normalize_http_path(str(node.attributes["entry_point"]))
+                matched_step = False
+                for step in attack_steps:
+                    if not isinstance(step, Mapping):
+                        continue
+                    step_path = _normalize_http_path(str(step.get("path") or ""))
+                    if _endpoint_path_matches(node_entry, step_path) or _endpoint_path_matches(
+                        step_path, node_entry
+                    ):
+                        matched_step = True
+                        break
+                if not matched_step:
+                    return _early_reject("attack_mismatch")
+            resolved_node = node
+
         try:
             result = self._session.replay_closure(
                 attack_receipt_ids=attack_rids,
@@ -1291,56 +1415,35 @@ class ReplayStatefulClosureTool(AgentTool):
         out = result.to_dict() if hasattr(result, "to_dict") else dict(result)
         replay_closed = bool(out.get("closed"))
 
-        if finding_id:
+        if finding_id and resolved_node is not None:
             out["finding_id"] = finding_id
-            node = (
-                self._store.get_node(finding_id, project_id=self._project_id)
-                if self._store is not None and hasattr(self._store, "get_node")
-                else None
-            )
-            if node is not None and node.node_type == NodeType.RUNTIME_OBSERVATION:
-                promoted_id = str(node.attributes.get("promoted_node_id") or "").strip()
-                if promoted_id and self._store is not None:
-                    promoted = self._store.get_node(promoted_id, project_id=self._project_id)
-                    if promoted is not None:
-                        node = promoted
-                        out["resolved_finding_id"] = promoted.node_id
-            if node is None:
-                out["closure_eligible"] = False
-                out["closure_reason"] = "finding_not_found"
-            elif node.review_status is ReviewStatus.REFUTED:
-                out["closure_eligible"] = False
-                out["closure_reason"] = "finding_refuted"
-            elif (
-                node.node_type == NodeType.RUNTIME_OBSERVATION
-                or node.attributes.get("evidence_grade") != EvidenceGrade.CODE_ANCHORED.value
-            ):
-                out["closure_eligible"] = False
-                out["closure_reason"] = "no_code_anchor"
-            elif replay_closed:
+            if resolved_finding_id is not None:
+                out["resolved_finding_id"] = resolved_finding_id
+            if replay_closed:
                 out["closure_eligible"] = True
                 out["closure_reason"] = "verified_closed"
                 if self._store is not None and hasattr(self._store, "upsert_node"):
-                    updated_attrs = dict(node.attributes)
+                    updated_attrs = dict(resolved_node.attributes)
                     updated_attrs["closure_verified"] = True
                     updated_attrs["closure_summary"] = str(out.get("summary") or "")
                     closure_ev = Evidence(
                         source="sandbox:stateful-closure",
-                        location=node.node_id,
+                        location=resolved_node.node_id,
                         summary=str(out.get("summary") or "Stateful closure replay verified"),
                     )
+                    replay_evs = tuple(getattr(result, "evidences", ()) or ())
                     self._store.upsert_node(
                         SecurityNode(
-                            node_id=node.node_id,
-                            node_type=node.node_type,
-                            layer=node.layer,
-                            name=node.name,
+                            node_id=resolved_node.node_id,
+                            node_type=resolved_node.node_type,
+                            layer=resolved_node.layer,
+                            name=resolved_node.name,
                             attributes=updated_attrs,
-                            evidence=tuple(node.evidence) + (closure_ev,),
+                            evidence=tuple(resolved_node.evidence) + replay_evs + (closure_ev,),
                             project_id=self._project_id,
                             provenance=GraphProvenance.AGENT_ANCHORED,
-                            review_status=node.review_status,
-                            layered_anchors=node.layered_anchors,
+                            review_status=resolved_node.review_status,
+                            layered_anchors=resolved_node.layered_anchors,
                         )
                     )
             else:
