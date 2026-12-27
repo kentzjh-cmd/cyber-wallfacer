@@ -232,91 +232,119 @@ class SemgrepWorker:
         roots = normalize_roots(workspace_root, allowed_roots)
         resolved_configs = self._resolve_rule_configs(intent.rule_configs, roots)
 
-        confined_targets: list[Path] = []
-        matched_root = roots[0]
+        # Group targets by owning root so multi-root intents never mis-prefix
+        # relative SARIF URIs from one repository with another root's name.
+        targets_by_root: dict[Path, list[Path]] = {}
         if intent.target_files:
             for raw_file in intent.target_files:
                 target_path, root = resolve_confined_path(roots, raw_file)
-                confined_targets.append(target_path)
-                matched_root = root
+                targets_by_root.setdefault(root, []).append(target_path)
         else:
             target_path, matched_root = resolve_confined_path(roots, intent.target_path)
-            confined_targets.append(target_path)
+            targets_by_root.setdefault(matched_root, []).append(target_path)
 
-        argv = self.build_argv(
-            scan_mode=intent.scan_mode,
-            resolved_configs=resolved_configs,
-            confined_targets=confined_targets,
-        )
         env = sanitized_worker_env({"SEMGREP_SEND_METRICS": "off"})
-
-        _logger.info(
-            "Executing read-only Semgrep worker",
-            extra={
-                "event": "worker.semgrep.start",
-                "fields": {
-                    "intent_id": intent.intent_id,
-                    "target_count": len(confined_targets),
-                },
-            },
-        )
-
-        try:
-            run_out = self._runner(argv, matched_root, intent.timeout_seconds, env)
-        except FileNotFoundError:
-            err = self._redactor.redact_text(
-                f"Semgrep binary {self._binary!r} is not installed or not on PATH."
-            )
-            return self._failed_result(intent, leased_version, argv, err, exit_code=None)
-        except OSError as exc:
-            err = self._redactor.redact_text(f"Failed to invoke Semgrep worker: {exc}")
-            return self._failed_result(intent, leased_version, argv, err, exit_code=None)
-
-        if run_out.timed_out:
-            err = self._redactor.redact_text(
-                f"Semgrep scan timed out after {intent.timeout_seconds}s: {run_out.stderr.strip()}"
-            )
-            return self._failed_result(
-                intent, leased_version, argv, err, exit_code=run_out.returncode
-            )
-
-        if run_out.returncode != 0:
-            err = self._redactor.redact_text(
-                f"Semgrep exited with code {run_out.returncode}: {run_out.stderr.strip()}"
-            )
-            return self._failed_result(
-                intent, leased_version, argv, err, exit_code=run_out.returncode
-            )
-
-        try:
-            parsed = json.loads(run_out.stdout) if run_out.stdout.strip() else {"runs": []}
-        except json.JSONDecodeError as exc:
-            err = self._redactor.redact_text(f"Semgrep returned invalid SARIF JSON: {exc}")
-            return self._failed_result(
-                intent, leased_version, argv, err, exit_code=run_out.returncode
-            )
-
-        if not isinstance(parsed, dict):
-            err = "Semgrep SARIF root JSON value must be an object."
-            return self._failed_result(
-                intent, leased_version, argv, err, exit_code=run_out.returncode
-            )
-
         repo_ids = tuple(dict.fromkeys(r.name for r in roots if r.name))
-        normalized_sarif = _normalize_sarif_workspace_uris(
-            parsed,
-            matched_root=matched_root,
-            repo_ids=repo_ids,
-        )
-        raw_nodes, raw_edges, _ = self._collector.parse_sarif_data(
-            normalized_sarif,
-            source_name=f"semgrep-{intent.intent_id}.sarif.json",
-            project_id=intent.project_id,
-            default_service=intent.service,
-            repo_ids=repo_ids,
-            repo_roots=roots,
-        )
-        nodes, edges, evidences = redact_graph_artifacts(raw_nodes, raw_edges, self._redactor)
+        all_nodes_by_id: dict[str, Any] = {}
+        all_edges_by_key: dict[tuple[str, str, str], Any] = {}
+        all_evidences: list[Any] = []
+        seen_evidence_keys: set[tuple[str, str, str]] = set()
+        last_argv: tuple[str, ...] = ()
+        last_returncode = 0
+
+        for matched_root, group_targets in targets_by_root.items():
+            argv = self.build_argv(
+                scan_mode=intent.scan_mode,
+                resolved_configs=resolved_configs,
+                confined_targets=group_targets,
+            )
+            last_argv = argv
+
+            _logger.info(
+                "Executing read-only Semgrep worker",
+                extra={
+                    "event": "worker.semgrep.start",
+                    "fields": {
+                        "intent_id": intent.intent_id,
+                        "target_count": len(group_targets),
+                    },
+                },
+            )
+
+            try:
+                run_out = self._runner(argv, matched_root, intent.timeout_seconds, env)
+            except FileNotFoundError:
+                err = self._redactor.redact_text(
+                    f"Semgrep binary {self._binary!r} is not installed or not on PATH."
+                )
+                return self._failed_result(intent, leased_version, argv, err, exit_code=None)
+            except OSError as exc:
+                err = self._redactor.redact_text(f"Failed to invoke Semgrep worker: {exc}")
+                return self._failed_result(intent, leased_version, argv, err, exit_code=None)
+
+            last_returncode = run_out.returncode
+            if run_out.timed_out:
+                err = self._redactor.redact_text(
+                    f"Semgrep scan timed out after {intent.timeout_seconds}s: {run_out.stderr.strip()}"
+                )
+                return self._failed_result(
+                    intent, leased_version, argv, err, exit_code=run_out.returncode
+                )
+
+            if run_out.returncode != 0:
+                err = self._redactor.redact_text(
+                    f"Semgrep exited with code {run_out.returncode}: {run_out.stderr.strip()}"
+                )
+                return self._failed_result(
+                    intent, leased_version, argv, err, exit_code=run_out.returncode
+                )
+
+            try:
+                parsed = json.loads(run_out.stdout) if run_out.stdout.strip() else {"runs": []}
+            except json.JSONDecodeError as exc:
+                err = self._redactor.redact_text(f"Semgrep returned invalid SARIF JSON: {exc}")
+                return self._failed_result(
+                    intent, leased_version, argv, err, exit_code=run_out.returncode
+                )
+
+            if not isinstance(parsed, dict):
+                err = "Semgrep SARIF root JSON value must be an object."
+                return self._failed_result(
+                    intent, leased_version, argv, err, exit_code=run_out.returncode
+                )
+
+            normalized_sarif = _normalize_sarif_workspace_uris(
+                parsed,
+                matched_root=matched_root,
+                repo_ids=repo_ids,
+            )
+            raw_nodes, raw_edges, _ = self._collector.parse_sarif_data(
+                normalized_sarif,
+                source_name=f"semgrep-{intent.intent_id}.sarif.json",
+                project_id=intent.project_id,
+                default_service=intent.service,
+                repo_ids=repo_ids,
+                repo_roots=roots,
+            )
+            group_nodes, group_edges, group_evidences = redact_graph_artifacts(
+                raw_nodes, raw_edges, self._redactor
+            )
+            for node in group_nodes:
+                all_nodes_by_id.setdefault(node.node_id, node)
+            for edge in group_edges:
+                rel_val = edge.relation.value if hasattr(edge.relation, "value") else str(edge.relation)
+                all_edges_by_key.setdefault((edge.source_id, edge.target_id, rel_val), edge)
+            for ev in group_evidences:
+                ev_key = (ev.source, ev.location, ev.summary)
+                if ev_key not in seen_evidence_keys:
+                    seen_evidence_keys.add(ev_key)
+                    all_evidences.append(ev)
+
+        nodes = tuple(all_nodes_by_id.values())
+        edges = tuple(all_edges_by_key.values())
+        evidences = tuple(all_evidences)
+        argv = last_argv
+        run_returncode = last_returncode
 
         facts: list[str] = []
         anchors: list[str] = []
@@ -371,7 +399,7 @@ class SemgrepWorker:
             evidences=evidences,
             framed_output=framed,
             argv=argv,
-            raw_exit_code=run_out.returncode,
+            raw_exit_code=run_returncode,
             injection_markers=framed.injection_markers,
         )
 

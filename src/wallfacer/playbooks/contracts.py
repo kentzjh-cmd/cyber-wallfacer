@@ -44,27 +44,42 @@ class PlaybookContract:
         }
 
 
+def parse_playbook_contract(
+    raw: object,
+    *,
+    source: str = "playbook",
+    validate: bool = True,
+) -> PlaybookContract:
+    """Parse (and optionally validate) a single JSON object into a :class:`PlaybookContract`."""
+    if not isinstance(raw, dict):
+        raise ValueError(f"{source}: contract block must be a JSON object")
+    raw_nd = raw.get("non_destructive_only", True)
+    if not isinstance(raw_nd, bool):
+        raise ValueError(
+            f"PlaybookContract {raw.get('name')!r}: non_destructive_only must be a boolean, got {raw_nd!r}"
+        )
+    contract = PlaybookContract(
+        name=str(raw["name"]),
+        covers_vuln_types=tuple(str(v) for v in raw.get("covers_vuln_types", [])),
+        touches_gates=tuple(str(g) for g in raw.get("touches_gates", [])),
+        verification_ceiling=str(raw["verification_ceiling"]),
+        mcp_tools=tuple(str(t) for t in raw.get("mcp_tools", [])),
+        non_destructive_only=raw_nd,
+    )
+    if validate:
+        errors = validate_skill_contract(contract)
+        if errors:
+            raise ValueError(f"{source}: invalid PlaybookContract: {'; '.join(errors)}")
+    return contract
+
+
 def parse_skill_contracts(markdown_text: str) -> list[PlaybookContract]:
     """Extract all ``<!-- wallfacer-contract: {...} -->`` blocks from Markdown."""
     contracts: list[PlaybookContract] = []
     for match in _CONTRACT_BLOCK_RE.finditer(markdown_text):
         raw = json.loads(match.group(1))
-        if not isinstance(raw, dict):
-            raise ValueError("wallfacer-contract block must be a JSON object")
-        raw_nd = raw.get("non_destructive_only", True)
-        if not isinstance(raw_nd, bool):
-            raise ValueError(
-                f"PlaybookContract {raw.get('name')!r}: non_destructive_only must be a boolean, got {raw_nd!r}"
-            )
         contracts.append(
-            PlaybookContract(
-                name=str(raw["name"]),
-                covers_vuln_types=tuple(str(v) for v in raw.get("covers_vuln_types", [])),
-                touches_gates=tuple(str(g) for g in raw.get("touches_gates", [])),
-                verification_ceiling=str(raw["verification_ceiling"]),
-                mcp_tools=tuple(str(t) for t in raw.get("mcp_tools", [])),
-                non_destructive_only=raw_nd,
-            )
+            parse_playbook_contract(raw, source="wallfacer-contract", validate=False)
         )
     return contracts
 

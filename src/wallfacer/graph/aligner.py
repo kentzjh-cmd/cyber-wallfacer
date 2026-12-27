@@ -849,7 +849,9 @@ def _resolve_iam_role_token(
             return same_cluster[0]
         if same_cluster:
             candidates = same_cluster
-    return candidates[0]
+    # Ambiguous short name across accounts/namespaces/clusters: fail closed so
+    # callers keep the entity unaligned instead of guessing candidates[0].
+    return None
 
 
 def _rule_iam_identity_pivot_alignment(ctx: AlignmentContext) -> list[AlignmentMatch]:
@@ -1165,14 +1167,14 @@ class DeterministicEntityAligner:
         for rule in self._rules:
             for match in rule.evaluate(ctx):
                 edge = match.to_edge(project_id)
-                if edge.origin != EdgeOrigin.MANUAL_OVERRIDE:
-                    existing_manual = any(
+                if edge.origin not in (EdgeOrigin.MANUAL_OVERRIDE, EdgeOrigin.AGENT_ANCHORED):
+                    existing_higher = any(
                         ex.target_id == edge.target_id
                         and ex.relation == edge.relation
-                        and ex.origin == EdgeOrigin.MANUAL_OVERRIDE
+                        and ex.origin in (EdgeOrigin.MANUAL_OVERRIDE, EdgeOrigin.AGENT_ANCHORED)
                         for ex in store.outgoing(edge.source_id, project_id=project_id)
                     )
-                    if existing_manual:
+                    if existing_higher:
                         continue
                 store.upsert_edge(edge)
                 created_by_key[(edge.source_id, edge.target_id, edge.relation)] = edge

@@ -147,7 +147,12 @@ class LLMEntityAligner:
             existing_authoritative = any(
                 existing.target_id == target_id
                 and existing.relation == rel
-                and existing.origin in (EdgeOrigin.DETERMINISTIC, EdgeOrigin.MANUAL_OVERRIDE)
+                and existing.origin
+                in (
+                    EdgeOrigin.DETERMINISTIC,
+                    EdgeOrigin.AGENT_ANCHORED,
+                    EdgeOrigin.MANUAL_OVERRIDE,
+                )
                 for existing in store.outgoing(source_id, project_id=project_id)
             )
             if existing_authoritative:

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from wallfacer.models import AuditIntent, KillChainStage
-from wallfacer.playbooks.contracts import PlaybookContract
+from wallfacer.playbooks.contracts import PlaybookContract, parse_playbook_contract
 
 
 @dataclass(slots=True)
@@ -37,15 +37,7 @@ def load_packaged_playbooks() -> tuple[DefensivePlaybook, ...]:
         if not entry.name.endswith(".json"):
             continue
         raw = json.loads(entry.read_text(encoding="utf-8"))
-        c = raw["contract"]
-        contract = PlaybookContract(
-            name=str(c["name"]),
-            covers_vuln_types=tuple(str(v) for v in c.get("covers_vuln_types", [])),
-            touches_gates=tuple(str(g) for g in c.get("touches_gates", [])),
-            verification_ceiling=str(c["verification_ceiling"]),
-            mcp_tools=tuple(str(t) for t in c.get("mcp_tools", [])),
-            non_destructive_only=bool(c.get("non_destructive_only", True)),
-        )
+        contract = parse_playbook_contract(raw["contract"], source=entry.name)
         playbooks.append(
             DefensivePlaybook(
                 contract=contract,
@@ -55,9 +47,15 @@ def load_packaged_playbooks() -> tuple[DefensivePlaybook, ...]:
     return tuple(playbooks)
 
 
+_PACKAGED_PLAYBOOKS = load_packaged_playbooks()
 CVE_DEFENSIVE_PLAYBOOK = next(
-    pb for pb in load_packaged_playbooks() if pb.contract.name == "cve_defensive_verification"
+    (pb for pb in _PACKAGED_PLAYBOOKS if pb.contract.name == "cve_defensive_verification"),
+    None,
 )
+if CVE_DEFENSIVE_PLAYBOOK is None:
+    raise RuntimeError(
+        "Required packaged playbook 'cve_defensive_verification' was not found in wallfacer.playbooks."
+    )
 
 
 def build_cve_call_chain_intent(

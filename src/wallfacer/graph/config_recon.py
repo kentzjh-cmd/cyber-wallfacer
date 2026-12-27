@@ -35,6 +35,7 @@ from wallfacer.graph.attributes import is_stale_snapshot, is_suppressed
 from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import (
     LLM_ROLE_WORKER,
+    AttrLayer,
     DeploymentBinding,
     NodeType,
     RelationType,
@@ -548,6 +549,7 @@ class ConfigReconAgent:
                                 if existing_node is None:
                                     continue
                                 updated_attrs = dict(existing_node.attributes)
+                                updated_owners = dict(existing_node.attr_owners)
                                 updated_attrs["config_recon_reviewed"] = True
                                 updated_attrs["config_recon_batch_fp"] = batch_fp
                                 updated_attrs["config_recon_batch_key"] = batch_key
@@ -557,6 +559,13 @@ class ConfigReconAgent:
                                     if file_attr
                                     else ""
                                 )
+                                for ck in (
+                                    "config_recon_reviewed",
+                                    "config_recon_batch_fp",
+                                    "config_recon_batch_key",
+                                    "config_recon_file_fp",
+                                ):
+                                    updated_owners[ck] = AttrLayer.AGENT.value
                                 store.upsert_node(
                                     SecurityNode(
                                         node_id=existing_node.node_id,
@@ -564,6 +573,7 @@ class ConfigReconAgent:
                                         layer=existing_node.layer,
                                         name=existing_node.name,
                                         attributes=updated_attrs,
+                                        attr_owners=updated_owners,
                                         evidence=existing_node.evidence,
                                         project_id=existing_node.project_id,
                                         provenance=existing_node.provenance,
@@ -979,7 +989,10 @@ class ConfigReconAgent:
             ):
                 gap_reasons.append("runtime_missing_edr_iam_or_baseline")
                 score += 30
-            elif node.node_type == NodeType.WAF_POLICY and RelationType.PROTECTED_BY.value not in out_rels:
+            elif node.node_type == NodeType.WAF_POLICY and (
+                RelationType.PROTECTED_BY.value not in out_rels
+                and RelationType.PROTECTED_BY.value not in in_rels
+            ):
                 gap_reasons.append("waf_policy_unattached_to_ingress")
                 score += 25
             elif node.node_type == NodeType.IAM_ROLE and (
