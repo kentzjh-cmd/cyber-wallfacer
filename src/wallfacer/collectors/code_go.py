@@ -459,12 +459,6 @@ def _parse_file_imports(
     return local_aliases, frozenset(external_qualifiers)
 
 
-def _import_alias_map(text: str, package_dirs: Mapping[str, str]) -> dict[str, str]:
-    """Map every project-local import qualifier of a Go file to its package."""
-    local_aliases, _ = _parse_file_imports(text, package_dirs)
-    return local_aliases
-
-
 def extract_go_functions(text: str, file_path: str) -> list[GoFunction]:
     """Extract Go top-level functions and receiver methods with their body line ranges."""
     lines = text.splitlines()

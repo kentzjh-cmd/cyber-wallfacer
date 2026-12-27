@@ -361,12 +361,23 @@ class WallbreakerDeductionEngine:
                     for nid in chain.path_node_ids
                     if nid != anchor.node_id and nid in defect_anchors
                 ]
-                if other_defects:
+                if other_defects and anchor.node_type != NodeType.CODE_SINK:
                     # This defect is already represented by a more specific
                     # defect on the same path; keep the path, drop the leaf
                     # from both the returned list and persistent store.
                     store.delete_chain(chain.chain_id, project_id=project_id)
                     continue
+                if other_defects and anchor.node_type == NodeType.CODE_SINK:
+                    # Never let an earlier non-CODE_SINK defect suppress a
+                    # more specific CODE_SINK chain on the same path.
+                    has_sink_defect = any(
+                        (n := store.get_node(nid, project_id=project_id)) is not None
+                        and n.node_type == NodeType.CODE_SINK
+                        for nid in other_defects
+                    )
+                    if has_sink_defect:
+                        store.delete_chain(chain.chain_id, project_id=project_id)
+                        continue
                 chain_ids.add(chain.chain_id)
                 chains.append(chain)
                 defect_anchors.add(anchor.node_id)

@@ -12,6 +12,7 @@ from wallfacer.agentcore import RegexRedactor
 from wallfacer.cli.commands.common import _build_store
 from wallfacer.cli.render import _serialize_status
 from wallfacer.collectors import default_connector_registry
+from wallfacer.graph import SecurityGraph, default_graph_snapshot_path, save_graph_snapshot
 from wallfacer.models import ConnectorMode, ControlLayer, DataSourceConfig
 from wallfacer.workspace import LocalWorkspaceManager, load_env_local
 
@@ -234,6 +235,15 @@ def handle_source(manager: LocalWorkspaceManager, args: Any) -> int:
             return 2
         try:
             status = manager.sync_sources(ws, store=store, persist=False)
+            if isinstance(store, SecurityGraph):
+                try:
+                    save_graph_snapshot(
+                        store,
+                        default_graph_snapshot_path(ws.root_dir),
+                        project_id=ws.project_id,
+                    )
+                except OSError:
+                    pass
             print(json.dumps(_serialize_status(status), indent=2, ensure_ascii=False))
             return 0
         finally:

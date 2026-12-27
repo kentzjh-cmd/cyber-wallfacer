@@ -413,16 +413,6 @@ class WazuhClient:
         return [str(item.get("id")) for item in items if isinstance(item, dict) and item.get("id")]
 
 
-def _config_sections(config: dict[str, Any]) -> dict[str, Any]:
-    """Return the agent configuration keyed by section name."""
-    sections: dict[str, Any] = {}
-    for key, value in config.items():
-        name = str(key).lower()
-        if name in {"syscheck", "rootcheck", "sca", "active-response", "ruleset", "localfile"}:
-            sections[name] = value
-    return sections
-
-
 def _module_enabled(config: dict[str, Any], name: str) -> bool:
     """Return whether a monitoring module is enabled in an agent config."""
     value = config.get(name)

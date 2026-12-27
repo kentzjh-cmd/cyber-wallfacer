@@ -6,6 +6,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from wallfacer.deduction.engine_graph import edge_rel_name as _edge_rel_name
 from wallfacer.deduction.policies import (
     WAF_MODE_PRECEDENCE,
     evaluate_edr_posture,
@@ -42,10 +43,6 @@ _BRACE_PARAM_RE = re.compile(r"\{([A-Za-z0-9_.-]+)\}")
 _ANGLE_PARAM_RE = re.compile(r"<(?:[A-Za-z0-9_]+:)?([A-Za-z0-9_.-]+)>")
 _COLON_PARAM_RE = re.compile(r"(?:^|/)\:([A-Za-z0-9_.-]+)(?=/|$)")
 _VECTOR_PARAM_RE = re.compile(r"param=([A-Za-z0-9_.-]+)")
-
-
-def _edge_rel_name(rel: RelationType | str) -> str:
-    return rel.value if isinstance(rel, RelationType) else str(rel)
 
 
 def _normalize_path(raw: str) -> str:

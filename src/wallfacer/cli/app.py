@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Sequence
 
@@ -608,6 +609,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command in ("align", "audit", "deduce", "verify", "close", "run"):
             return handle_pipeline(manager, args)
     except BrokenPipeError:
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+            os.close(devnull)
+        except OSError:
+            pass
         return 0
     except (FileNotFoundError, ValueError, KeyError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

@@ -67,10 +67,6 @@ _MAPPING_ANN_RE = re.compile(
     r"(?:\s*\((?P<args>[^)]*)\))?",
 )
 
-_AUTH_ANN_RE = re.compile(
-    r"@(?P<ann>PreAuthorize|Secured|RolesAllowed)\s*\((?P<args>[^)]*)\)",
-)
-
 _QUOTED_STR_RE = re.compile(r"\"([^\"]*)\"")
 _REQUEST_METHOD_RE = re.compile(r"RequestMethod\.(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)")
 _BRACE_PATH_PARAM_RE = re.compile(r"\{([A-Za-z_]\w*)(?::[^}]+)?\}")
