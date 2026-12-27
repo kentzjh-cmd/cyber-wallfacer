@@ -155,6 +155,8 @@ def _classify_status(status_code: int | None, error_text: str = "") -> str:
         return "request"
     if status_code in _PROVIDER_FAULT_STATUS_CODES:
         return "provider_fault"
+    if 300 <= status_code < 400:
+        return "provider_fault"
     if status_code == 429 and _is_quota_exhausted_error(error_text):
         return "provider_fault"
     if status_code in _TRANSIENT_STATUS_CODES:
@@ -283,15 +285,9 @@ class OpenAICompatibleClient:
         else:
             self.context_window = infer_model_context_window(model)
             self._explicit_context_window = False
-        self._redactor: Redactor
-        if redactor is not None:
-            if isinstance(redactor, LiteralSecretRedactor) and api_key:
-                redactor.add_secrets((api_key,))
-            self._redactor = redactor
-        elif api_key:
-            self._redactor = LiteralSecretRedactor((api_key,))
-        else:
-            self._redactor = RegexRedactor()
+        self._redactor: Redactor = _resolve_pool_redactor(
+            redactor, (api_key,) if api_key else ()
+        )
 
     def _endpoint(self) -> str:
         if self.base_url.endswith("/chat/completions"):
@@ -544,7 +540,7 @@ class OpenAICompatibleClient:
                 )
                 last_status_code = exc.code
                 overflow = is_context_overflow_error(err_snippet)
-                kind = _classify_status(exc.code, err_snippet)
+                kind = "request" if overflow else _classify_status(exc.code, err_snippet)
                 if not overflow and kind == "transient" and attempt < self.max_retries:
                     last_error_msg = detail
                     self._sleep_before_retry(attempt, retry_after)
@@ -554,6 +550,7 @@ class OpenAICompatibleClient:
                     f"LLM request failed ({detail})",
                     status_code=exc.code,
                     failure_kind=kind,
+                    retryable=False if overflow else None,
                     is_context_overflow=overflow,
                 ) from exc
             except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
@@ -574,8 +571,16 @@ class OpenAICompatibleClient:
                 try:
                     parsed_raw = json.loads((raw_bytes or b"").decode("utf-8"))
                 except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    detail = self._redactor.redact_text(str(exc))
+                    if attempt < self.max_retries:
+                        last_error_msg = f"Invalid JSON in LLM response: {detail}"
+                        raw_bytes = None
+                        self._sleep_before_retry(attempt)
+                        attempt += 1
+                        continue
                     raise LLMProviderError(
-                        f"Invalid JSON in LLM response: {self._redactor.redact_text(str(exc))}",
+                        f"Invalid JSON in LLM response: {detail}",
+                        failure_kind="transient",
                         retryable=True,
                     ) from exc
             if not isinstance(parsed_raw, dict):
@@ -613,6 +618,24 @@ class OpenAICompatibleClient:
                     continue
                 raise LLMProviderError(
                     f"LLM request failed ({detail})",
+                    status_code=200,
+                    failure_kind="transient",
+                    retryable=True,
+                )
+            choices_check = parsed_raw.get("choices")
+            if (
+                not isinstance(choices_check, list)
+                or not choices_check
+                or not isinstance(choices_check[0], dict)
+            ):
+                if attempt < self.max_retries:
+                    last_error_msg = "LLM response contained no valid choices."
+                    raw_bytes = None
+                    self._sleep_before_retry(attempt)
+                    attempt += 1
+                    continue
+                raise LLMProviderError(
+                    "LLM response contained no valid choices.",
                     status_code=200,
                     failure_kind="transient",
                     retryable=True,
@@ -1052,7 +1075,15 @@ def resolve_client_context_window(client: Any) -> tuple[int | None, bool]:
     if isinstance(client, OpenAICompatibleClient):
         return client.context_window, bool(getattr(client, "_explicit_context_window", False))
     if isinstance(client, RoleScopedClient):
-        return resolve_client_context_window(client._pool)
+        candidates = client._pool._candidates(client.role) or list(client._pool._providers)
+        windows_r: list[tuple[int, bool]] = []
+        for provider in candidates:
+            w, explicit = resolve_client_context_window(provider.client)
+            if w is not None:
+                windows_r.append((w, explicit))
+        if not windows_r:
+            return None, False
+        return min(w for w, _ in windows_r), any(exp for _, exp in windows_r)
     if isinstance(client, ModelPool):
         windows: list[tuple[int, bool]] = []
         for provider in client._providers:
@@ -1075,7 +1106,8 @@ def is_live_network_llm_client(client: Any) -> bool:
     if isinstance(client, OpenAICompatibleClient):
         return True
     if isinstance(client, RoleScopedClient):
-        return is_live_network_llm_client(client._pool)
+        candidates = client._pool._candidates(client.role) or list(client._pool._providers)
+        return any(is_live_network_llm_client(p.client) for p in candidates)
     if isinstance(client, ModelPool):
         return any(is_live_network_llm_client(p.client) for p in client._providers)
     return False
