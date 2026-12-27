@@ -525,6 +525,10 @@ def save_run_audit(
                 "leverage_score": rec.leverage_score,
                 "recommended_action": rec.recommended_action,
                 "rationale": rec.rationale,
+                "advisory": rec.advisory,
+                "frontier_risk_reduction": rec.frontier_risk_reduction,
+                "top_frontier_chains_cut": rec.top_frontier_chains_cut,
+                "target_summary": rec.target_summary,
             }
             for idx, rec in enumerate(choke_points, start=1)
         ]

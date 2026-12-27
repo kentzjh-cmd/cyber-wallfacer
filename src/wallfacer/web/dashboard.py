@@ -1267,10 +1267,11 @@ DASHBOARD_HTML = """<!doctype html>
     }
 
     async function selectRun(runId) {
+      const projectId = currentProject;
       currentRunId = runId;
       renderRunsSidebar(runsCache);
-      if (!currentProject || !runId) return;
-      const pid = encodeURIComponent(currentProject);
+      if (!projectId || !runId) return;
+      const pid = encodeURIComponent(projectId);
       const rid = encodeURIComponent(runId);
       try {
         const [detail, coverageData, lineageData, chokeData, matrixData] = await Promise.all([
@@ -1280,7 +1281,7 @@ DASHBOARD_HTML = """<!doctype html>
           apiGetOptional(`/api/workspaces/${pid}/choke-points?run_id=${rid}&top_n=5`),
           apiGetOptional(`/api/workspaces/${pid}/context-matrix`)
         ]);
-        if (currentRunId !== runId) return;
+        if (currentProject !== projectId || currentRunId !== runId) return;
         renderRunDetail(detail, coverageData, lineageData, chokeData, matrixData);
       } catch (err) {
         console.error('Failed to load run detail', err);
@@ -1358,14 +1359,18 @@ DASHBOARD_HTML = """<!doctype html>
 
     async function exportCurrentSarif() {
       if (!currentProject || !currentRunId) return;
-      const sarif = await apiGet(`/api/workspaces/${encodeURIComponent(currentProject)}/runs/${encodeURIComponent(currentRunId)}/sarif`);
-      const blob = new Blob([JSON.stringify(sarif, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${currentProject}-${currentRunId}.sarif.json`;
-      a.click();
-      URL.revokeObjectURL(url);
+      try {
+        const sarif = await apiGet(`/api/workspaces/${encodeURIComponent(currentProject)}/runs/${encodeURIComponent(currentRunId)}/sarif`);
+        const blob = new Blob([JSON.stringify(sarif, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${currentProject}-${currentRunId}.sarif.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (err) {
+        console.error('Failed to export SARIF', err);
+      }
     }
 
     async function init() {
@@ -1384,6 +1389,14 @@ DASHBOARD_HTML = """<!doctype html>
       if (data.workspaces && data.workspaces.length) {
         currentProject = data.workspaces[0].project_id;
         sel.addEventListener('change', async () => {
+          if (eventSource) {
+            eventSource.close();
+            eventSource = null;
+          }
+          if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+          }
           currentProject = sel.value;
           currentRunId = null;
           await refreshWorkspaceRuns(false);

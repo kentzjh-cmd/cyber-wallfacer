@@ -107,7 +107,10 @@ class AwsIamApiClient:
                 "AWS base_url must be a clean http/https origin without query, "
                 f"fragment or userinfo, got {self.base_url!r}"
             )
-        query = {"Action": verb.title().replace("_", ""), "Version": "2010-05-08"}
+        action = verb.strip()
+        if "_" in action:
+            action = "".join(part[:1].upper() + part[1:] for part in action.split("_") if part)
+        query = {"Action": action, "Version": "2010-05-08"}
         if params:
             query.update({str(k): str(v) for k, v in params.items()})
         url = f"{self.base_url.rstrip('/')}/?{urllib.parse.urlencode(query)}"
@@ -138,6 +141,12 @@ class AwsIamApiClient:
     def list_roles(self) -> list[dict[str, Any]]:
         payload = self.call("ListRoles")
         roles = payload.get("Roles")
+        if roles is None:
+            resp = payload.get("ListRolesResponse")
+            if isinstance(resp, dict):
+                result = resp.get("ListRolesResult")
+                if isinstance(result, dict):
+                    roles = result.get("Roles")
         return [role for role in roles if isinstance(role, dict)] if isinstance(roles, list) else []
 
 

@@ -291,7 +291,9 @@ class WazuhReadOnlyContractTests(unittest.TestCase):
             if "/agents/001/config/syscheck/syscheck" in url:
                 return _FakeHttpResponse({"data": {"syscheck": {"disabled": "no"}}})
             if "/agents/001/config/com/active-response" in url:
-                return _FakeHttpResponse({"data": {"active-response": {"disabled": "no"}}})
+                return _FakeHttpResponse(
+                    {"data": {"active-response": {"disabled": "no", "command": "firewall-drop"}}}
+                )
             if "/agents/002/config/com/active-response" in url:
                 return _FakeHttpResponse({"data": {"active-response": {"disabled": "yes"}}})
             if "/agents/" in url and "/config/" in url:

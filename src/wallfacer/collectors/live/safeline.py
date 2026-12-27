@@ -148,7 +148,7 @@ def _event_action(raw: object) -> str:
     """
     if raw is None:
         return "observed"
-    if isinstance(raw, int):
+    if isinstance(raw, int) and not isinstance(raw, bool):
         return {0: "allow", 1: "deny"}.get(raw, f"action_{raw}")
     return str(raw)
 
@@ -467,7 +467,7 @@ class SafeLineClient:
 
 def _site_mode(site: dict[str, Any]) -> str:
     raw = site.get("mode")
-    if isinstance(raw, int):
+    if isinstance(raw, int) and not isinstance(raw, bool):
         return SITE_MODE_MAP.get(raw, DEFAULT_SITE_MODE)
     if isinstance(raw, str) and raw.isdigit():
         return SITE_MODE_MAP.get(int(raw), DEFAULT_SITE_MODE)
@@ -626,7 +626,7 @@ class SafeLineSnapshotExporter:
             library_policy = {
                 "policy_id": "waf-safeline-rule-library",
                 "name": "SafeLine rule library (skynet)",
-                "mode": "block" if modes.get("m_rule", "default") != "disable" else "detect_only",
+                "mode": "block" if _semantic_enabled(modes.get("m_rule")) else "detect_only",
                 "service": "safeline",
                 "scope_path": "/",
                 "rules": rules,
