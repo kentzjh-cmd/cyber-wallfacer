@@ -11,7 +11,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Protocol
 
 from wallfacer.agentcore import LiteralSecretRedactor
-from wallfacer.sandbox.live_verdict import classify_response, extract_matched_rule_ids
+from wallfacer.sandbox.live_verdict import (
+    classify_response,
+    extract_matched_rule_ids,
+    has_explicit_waf_block_signal,
+)
 from wallfacer.sandbox.probe_profile import (
     LiveProbe,
     LiveProbeProfile,
@@ -135,8 +139,13 @@ def execute_probe(
     sink_evaluated = False
     role_diff_summary: dict[str, Any] | None = None
     if probe.baseline_auth_profile:
+        baseline_probe_headers = {
+            k: v
+            for k, v in probe.headers.items()
+            if k.lower() not in ("authorization", "cookie")
+        }
         baseline_headers = resolve_headers(
-            probe.headers,
+            baseline_probe_headers,
             probe.baseline_auth_profile,
         )
         baseline_response = request(
@@ -154,7 +163,7 @@ def execute_probe(
             and auth_provider.can_refresh(probe.baseline_auth_profile)
         ):
             refreshed_baseline = resolve_headers(
-                probe.headers,
+                baseline_probe_headers,
                 probe.baseline_auth_profile,
                 force_refresh=True,
             )
@@ -204,15 +213,13 @@ def execute_probe(
                     f"owner access ({baseline_sink_detail}); refusing to claim IDOR/auth bypass"
                 )
             elif direct_response.status in (401, 403, 404):
-                waf_has_marker = any(
-                    marker.lower() in waf_response.body.lower()
-                    for marker in probe.block_markers
+                waf_has_signal = has_explicit_waf_block_signal(
+                    probe, waf_response, profile, event_id=event_id
                 )
                 if (
                     waf_response.ok
                     and waf_response.status == direct_response.status
-                    and not waf_has_marker
-                    and not event_id
+                    and not waf_has_signal
                 ):
                     blocked = False
                     block_reason = (
@@ -291,15 +298,14 @@ def execute_probe(
     ):
         # Target rejected the request due to missing/invalid authentication.
         # If the WAF entry returned the same auth rejection without any WAF
-        # block marker or event ID, do not misclassify it as a WAF block.
-        waf_has_marker = any(
-            marker.lower() in waf_response.body.lower() for marker in probe.block_markers
+        # block marker, header, or event ID, do not misclassify it as a WAF block.
+        waf_has_signal = has_explicit_waf_block_signal(
+            probe, waf_response, profile, event_id=event_id
         )
         if (
             waf_response.ok
             and waf_response.status == direct_response.status
-            and not waf_has_marker
-            and not event_id
+            and not waf_has_signal
         ):
             blocked = False
             block_reason = (

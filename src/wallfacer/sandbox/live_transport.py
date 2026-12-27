@@ -14,7 +14,7 @@ import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from wallfacer.agentcore import LiteralSecretRedactor
 from wallfacer.sandbox.probe_profile import (
@@ -98,6 +98,15 @@ def perform_request(
                 out["set-cookie"] = "\n".join(str(c) for c in set_cookies)
         return out
 
+    _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+
+    def _read_bounded(stream: Any) -> bytes:
+        try:
+            raw = stream.read(_MAX_RESPONSE_BYTES)
+        except TypeError:
+            raw = stream.read()
+        return bytes(raw[:_MAX_RESPONSE_BYTES])
+
     try:
         handlers: list[urllib.request.BaseHandler] = [
             urllib.request.ProxyHandler({}),
@@ -110,7 +119,7 @@ def perform_request(
             handlers.append(urllib.request.HTTPSHandler(context=ctx))
         opener = urllib.request.build_opener(*handlers)
         with opener.open(request, timeout=timeout) as response:  # noqa: S310
-            payload = response.read().decode("utf-8", "replace")
+            payload = _read_bounded(response).decode("utf-8", "replace")
             return ProbeResponse(
                 url=url,
                 status=int(response.status),
@@ -121,7 +130,7 @@ def perform_request(
         raise
     except urllib.error.HTTPError as exc:
         try:
-            payload = exc.read().decode("utf-8", "replace")
+            payload = _read_bounded(exc).decode("utf-8", "replace")
             return ProbeResponse(
                 url=url,
                 status=int(exc.code),

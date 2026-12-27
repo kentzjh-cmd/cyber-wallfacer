@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import tempfile
 import threading
 import urllib.parse
 from collections.abc import Mapping
@@ -17,6 +19,7 @@ from wallfacer.agentcore import Redactor, RegexRedactor
 
 _RECEIPT_PREFIX = "receipt:"
 _MAX_SNIPPET_CHARS = 4096
+_CONTENT_ADDRESSED_ID_RE = re.compile(r"^rcpt-[0-9a-f]{16}$")
 
 
 def _utc_now_iso() -> str:
@@ -115,10 +118,47 @@ def _redact_url_credentials(url: str, redactor: Redactor) -> str:
     if "@" in netloc:
         _, hostport = netloc.rsplit("@", 1)
         netloc = f"[REDACTED_SECRET]@{hostport}"
+    query = parsed.query
+    if query:
+        pairs = urllib.parse.parse_qsl(query, keep_blank_values=True)
+        redacted_pairs: list[tuple[str, str]] = []
+        for k, v in pairs:
+            masked = redactor.redact_mapping({k: v})
+            redacted_pairs.append((k, str(masked.get(k, v))))
+        query = urllib.parse.urlencode(redacted_pairs, doseq=True)
     rebuilt = urllib.parse.urlunsplit(
-        (parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment)
+        (parsed.scheme, netloc, parsed.path, query, parsed.fragment)
     )
     return redactor.redact_text(rebuilt)
+
+
+def _compute_receipt_id(
+    *,
+    method: str,
+    url: str,
+    request_headers: tuple[tuple[str, str], ...],
+    request_body: str,
+    status_code: int,
+    response_headers: tuple[tuple[str, str], ...],
+    response_body_snippet: str,
+    channel: str,
+) -> str:
+    canonical_payload = json.dumps(
+        {
+            "method": method.upper(),
+            "url": url,
+            "request_headers": request_headers,
+            "request_body": request_body,
+            "status_code": int(status_code),
+            "response_headers": response_headers,
+            "response_body_snippet": response_body_snippet,
+            "channel": channel,
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    ).encode("utf-8")
+    digest = hashlib.sha256(canonical_payload).hexdigest()[:16]
+    return f"rcpt-{digest}"
 
 
 def build_http_receipt(
@@ -145,23 +185,18 @@ def build_http_receipt(
         :_MAX_SNIPPET_CHARS
     ]
 
-    canonical_payload = json.dumps(
-        {
-            "method": method.upper(),
-            "url": safe_url,
-            "request_headers": safe_req_headers,
-            "request_body": safe_req_body,
-            "status_code": int(status_code),
-            "response_headers": safe_resp_headers,
-            "response_body_snippet": safe_resp_body,
-            "channel": channel,
-        },
-        sort_keys=True,
-        ensure_ascii=False,
-    ).encode("utf-8")
-    digest = hashlib.sha256(canonical_payload).hexdigest()[:16]
+    receipt_id = _compute_receipt_id(
+        method=method.upper(),
+        url=safe_url,
+        request_headers=safe_req_headers,
+        request_body=safe_req_body,
+        status_code=int(status_code),
+        response_headers=safe_resp_headers,
+        response_body_snippet=safe_resp_body,
+        channel=channel,
+    )
     return HttpReceipt(
-        receipt_id=f"rcpt-{digest}",
+        receipt_id=receipt_id,
         method=method.upper(),
         url=safe_url,
         request_headers=safe_req_headers,
@@ -199,19 +234,35 @@ class HttpReceiptStore:
 
     def save(self, receipt: HttpReceipt) -> str:
         """Persist ``receipt`` (atomically when on disk) and return its ``raw_ref``."""
+        rid = str(receipt.receipt_id or "")
+        if not rid or "/" in rid or "\\" in rid or ".." in rid:
+            raise ValueError(f"Invalid receipt_id {rid!r}: path separators and '..' are forbidden.")
         with self._lock:
-            self._by_id[receipt.receipt_id] = receipt
-            if receipt.receipt_id not in self._order:
-                self._order.append(receipt.receipt_id)
+            self._by_id[rid] = receipt
+            if rid not in self._order:
+                self._order.append(rid)
             if self._dir is not None:
                 self._dir.mkdir(parents=True, exist_ok=True)
-                target = self._dir / f"{receipt.receipt_id}.json"
-                tmp = target.with_suffix(".json.tmp")
-                tmp.write_text(
-                    json.dumps(receipt.to_dict(), indent=2, ensure_ascii=False) + "\n",
-                    encoding="utf-8",
+                target = (self._dir / f"{rid}.json").resolve()
+                if target.parent != self._dir:
+                    raise ValueError(f"Receipt path escapes receipts_dir for {rid!r}.")
+                fd, tmp_name = tempfile.mkstemp(
+                    dir=self._dir,
+                    prefix=f".{rid}.",
+                    suffix=".tmp",
                 )
-                os.replace(tmp, target)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        fh.write(
+                            json.dumps(receipt.to_dict(), indent=2, ensure_ascii=False) + "\n"
+                        )
+                    os.replace(tmp_name, target)
+                except BaseException:
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+                    raise
             return receipt.raw_ref
 
     def load(self, raw_ref: str) -> HttpReceipt | None:
@@ -232,7 +283,22 @@ class HttpReceiptStore:
                 loaded = HttpReceipt.from_dict(json.loads(path.read_text(encoding="utf-8")))
             except (OSError, ValueError, KeyError):
                 return None
-            self._by_id[loaded.receipt_id] = loaded
+            if loaded.receipt_id != rid:
+                return None
+            if _CONTENT_ADDRESSED_ID_RE.match(rid):
+                expected = _compute_receipt_id(
+                    method=loaded.method,
+                    url=loaded.url,
+                    request_headers=loaded.request_headers,
+                    request_body=loaded.request_body,
+                    status_code=loaded.status_code,
+                    response_headers=loaded.response_headers,
+                    response_body_snippet=loaded.response_body_snippet,
+                    channel=loaded.channel,
+                )
+                if expected != rid:
+                    return None
+            self._by_id[rid] = loaded
             return loaded
 
     def resolve_corpus(self, raw_ref: str) -> str | None:

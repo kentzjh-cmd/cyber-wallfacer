@@ -82,8 +82,18 @@ def resolve_static_probe_overrides(
         else {}
     )
     if overrides.get("cookies"):
+        existing_cookie = ""
+        for k, v in list(headers.items()):
+            if k.lower() == "cookie":
+                existing_cookie = v
+                del headers[k]
+        if not existing_cookie:
+            for k, v in static_probe.headers.items():
+                if k.lower() == "cookie":
+                    existing_cookie = v
+                    break
         merged_cookie = _merge_cookie_header(
-            headers.get("Cookie", static_probe.headers.get("Cookie", "")),
+            existing_cookie,
             overrides.get("cookies"),
         )
         if merged_cookie:
