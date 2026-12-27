@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from wallfacer.lab.errors import ContainerTargetError
 from wallfacer.lab.render import (
+    _SAFE_ENV_KEY_RE,
     container_publish_rules,
     render_container_bootstrap,
     render_container_run,
@@ -54,9 +55,27 @@ def _run(
         check=False,
     )
     if check and completed.returncode != 0:
+        safe_args: list[str] = []
+        redact_next_env = False
+        for arg in arguments:
+            if redact_next_env:
+                redact_next_env = False
+                if "=" in arg:
+                    key, _ = arg.split("=", 1)
+                    safe_args.append(f"{key}=[REDACTED]")
+                else:
+                    safe_args.append("[REDACTED]")
+            elif arg in ("-e", "--env"):
+                redact_next_env = True
+                safe_args.append(arg)
+            elif arg.startswith("--env=") and "=" in arg[6:]:
+                key, _ = arg[6:].split("=", 1)
+                safe_args.append(f"--env={key}=[REDACTED]")
+            else:
+                safe_args.append(arg)
         detail = (completed.stderr or completed.stdout or "").strip()
         raise ContainerTargetError(
-            f"command failed ({completed.returncode}): {' '.join(arguments)}\n{detail}"
+            f"command failed ({completed.returncode}): {' '.join(safe_args)}\n{detail}"
         )
     return completed
 
@@ -169,16 +188,19 @@ class ContainerTarget:
         resolved: dict[str, str] = {}
         missing: list[str] = []
         for env_name, secret_key in declared.items():
+            env_key = str(env_name)
+            if not _SAFE_ENV_KEY_RE.match(env_key):
+                raise ContainerTargetError(f"invalid secret_env key: {env_key!r}")
             key = str(secret_key or "").strip()
             value = str(self.builder.secrets.get(key) or os.environ.get(key, ""))
             if not value.strip():
-                missing.append(f"{env_name} (secret {key})")
+                missing.append(f"{env_key} (secret {key})")
                 continue
             if "\n" in value or "\r" in value:
                 raise ContainerTargetError(
                     f"the secret {key} contains a newline and cannot be injected as an env var"
                 )
-            resolved[str(env_name)] = value
+            resolved[env_key] = value
         if missing:
             raise ContainerTargetError(
                 "the target declares secret environment variables that are not available: "
@@ -250,10 +272,10 @@ class ContainerTarget:
         rules: list[str] = []
         gateway = str((self.builder.spec.get("network") or {}).get("gateway", ""))
         for rule in container_publish_rules(self.builder.document):
-            host_ip = rule.split(":")[0]
-            if host_ip not in ("127.0.0.1", gateway):
+            host_ip = rule.rsplit(":", 2)[0].strip("[]")
+            if host_ip not in ("127.0.0.1", "::1", gateway):
                 continue
-            if host_ip != "127.0.0.1" and not host_owns_address(host_ip):
+            if host_ip not in ("127.0.0.1", "::1") and not host_owns_address(host_ip):
                 continue
             rules.append(rule)
         return rules
