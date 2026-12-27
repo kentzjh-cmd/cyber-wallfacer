@@ -228,6 +228,18 @@ def init_guided_workspace(
         for cleaned_repo in validated_repo_paths:
             if cleaned_repo not in ws.repo_paths:
                 ws.repo_paths.append(cleaned_repo)
+        if not any(src.layer == ControlLayer.CODE for src in ws.sources):
+            existing_ids = {src.source_id for src in ws.sources}
+            code_source_id = "src-code" if "src-code" not in existing_ids else "src-code-repo"
+            ws.sources.append(
+                DataSourceConfig(
+                    source_id=code_source_id,
+                    layer=ControlLayer.CODE,
+                    provider="code",
+                    mode=ConnectorMode.OFFLINE_SNAPSHOT,
+                    location=validated_repo_paths[0],
+                )
+            )
 
     parsed_disabled = _parse_optional_layers(disabled_layers)
     ws.disabled_layers = parsed_disabled
@@ -487,7 +499,40 @@ def check_workspace_readiness(
     """Inspect graph backend, optional layers, credential presence (no values), and auth readiness."""
     active_redactor = redactor or RegexRedactor()
     validation = validate_workspace_manifest(workspace_dir)
-    ws = manager.load_workspace(str(workspace_dir))
+    try:
+        ws = manager.load_workspace(str(workspace_dir))
+    except (ValueError, OSError) as exc:
+        empty_layers = {
+            layer.value: {
+                "status": "unconfigured",
+                "required": layer == ControlLayer.CODE,
+            }
+            for layer in _CORE_LAYERS
+        }
+        err_msg = active_redactor.redact_text(f"Failed to load wallfacer.yaml: {exc}")
+        load_next_steps = [err_msg]
+        if not validation.valid:
+            load_next_steps.insert(
+                0,
+                "Fix wallfacer.yaml validation errors before running the pipeline.",
+            )
+        return {
+            "schema_version": READINESS_SCHEMA_VERSION,
+            "project_id": "",
+            "workspace_root": str(Path(workspace_dir).resolve()),
+            "ready": False,
+            "graph_store": {
+                "mode": str(store_mode or "memory").strip().lower(),
+                "ready": False,
+                "detail": "Skipped because wallfacer.yaml failed to load.",
+            },
+            "manifest_validation": validation.to_dict(),
+            "layers": empty_layers,
+            "env_keys": [],
+            "sources": [],
+            "auth_profiles": [],
+            "next_steps": load_next_steps,
+        }
     env_local = load_env_local(ws.root_dir)
 
     # 1. Knowledge graph backend readiness
@@ -580,7 +625,10 @@ def check_workspace_readiness(
     # 5. Optional live auth-profile login verification (strictly redacted)
     auth_checks: list[dict[str, Any]] = []
     auth_failed = False
+    probe_profile_path: Path | None = None
     probe_profile_note = ""
+    if ws.verification.probe_profile:
+        probe_profile_path, probe_profile_note = _resolve_workspace_probe_profile(ws, workspace_dir)
     ver_opts = ws.verification.options if isinstance(ws.verification.options, dict) else {}
     raw_profiles = ver_opts.get("auth_profiles")
     raw_auth = ver_opts.get("auth")
@@ -595,21 +643,19 @@ def check_workspace_readiness(
             or ver_opts.get("direct_base_url")
             or ""
         ).strip()
-        if not base_url and ws.verification.probe_profile:
-            profile_path, probe_profile_note = _resolve_workspace_probe_profile(ws, workspace_dir)
-            if profile_path is not None:
-                try:
-                    raw_profile = json.loads(profile_path.read_text(encoding="utf-8"))
-                    if isinstance(raw_profile, dict):
-                        waf_cfg = raw_profile.get("waf")
-                        direct_cfg = raw_profile.get("direct")
-                        base_url = str(
-                            (waf_cfg.get("base_url") if isinstance(waf_cfg, dict) else "")
-                            or (direct_cfg.get("base_url") if isinstance(direct_cfg, dict) else "")
-                            or ""
-                        ).strip()
-                except (OSError, ValueError):
-                    pass
+        if not base_url and probe_profile_path is not None:
+            try:
+                raw_profile = json.loads(probe_profile_path.read_text(encoding="utf-8"))
+                if isinstance(raw_profile, dict):
+                    waf_cfg = raw_profile.get("waf")
+                    direct_cfg = raw_profile.get("direct")
+                    base_url = str(
+                        (waf_cfg.get("base_url") if isinstance(waf_cfg, dict) else "")
+                        or (direct_cfg.get("base_url") if isinstance(direct_cfg, dict) else "")
+                        or ""
+                    ).strip()
+            except (OSError, ValueError):
+                pass
         try:
             provider = build_auth_session_provider(
                 ver_opts,
@@ -709,6 +755,7 @@ def check_workspace_readiness(
         and not missing_env_keys
         and not unhealthy_sources
         and not auth_failed
+        and not probe_profile_note
     )
     return {
         "schema_version": READINESS_SCHEMA_VERSION,
@@ -768,6 +815,13 @@ def run_guided_onboarding(
     """
     from wallfacer.service.gaps import analyze_workspace_gaps
     from wallfacer.service.pipeline import WorkspacePipelineService
+
+    normalized_sandbox = str(sandbox or "local_rule").strip().lower()
+    if normalized_sandbox not in {"local_rule", "twin", "live"}:
+        raise ValueError(
+            f"Unsupported sandbox {sandbox!r}; expected one of: live, local_rule, twin."
+        )
+    sandbox = normalized_sandbox
 
     root = Path(directory).resolve()
     if not root.exists():

@@ -15,18 +15,15 @@ _VALID_LAYERS: frozenset[str] = frozenset(layer.value for layer in ControlLayer)
 _VALID_MODES: frozenset[str] = frozenset(mode.value for mode in ConnectorMode)
 _VALID_SANDBOXES: frozenset[str] = frozenset({"", "local_rule", "twin", "live"})
 _ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
-_SECRET_KEY_FRAGMENTS: tuple[str, ...] = (
-    "password",
-    "secret",
-    "api_key",
-    "apikey",
-    "access_key",
-    "private_key",
-    "token",
-    "bearer",
+_FORBIDDEN_SECRET_KEY_RE = re.compile(
+    r"(?i)(?:api[_-]?key|apikey|secret|password|passwd|token|private[_-]?key|access[_-]?key|bearer)"
 )
+_SOURCE_ROOT_PATH_RE = re.compile(r"^\$\.sources\[\d+\]$")
 _PLAINTEXT_SECRET_VALUE_RE = re.compile(
     r"(?i)^(bearer\s+\S+|basic\s+\S+|sk-[a-z0-9_-]{8,}|ghp_[a-z0-9]{10,}|akia[0-9a-z]{12,})"
+)
+_AUTH_HEADER_ENV_PLACEHOLDER_RE = re.compile(
+    r"(?i)^(?:bearer|basic)\s+\$\{[A-Z][A-Z0-9_]*\}$"
 )
 
 
@@ -78,7 +75,18 @@ def _scan_plaintext_secrets(
             key_str = str(k)
             lowered = key_str.lower()
             child_path = f"{path}.{key_str}"
-            if (
+            if lowered == "secret_env_keys" and not _SOURCE_ROOT_PATH_RE.match(path):
+                issues.append(
+                    ManifestValidationIssue(
+                        field_path=child_path,
+                        severity="error",
+                        message=(
+                            "Misplaced 'secret_env_keys' in manifest; declare env var names "
+                            "on each source's top-level 'sources[i].secret_env_keys' only."
+                        ),
+                    )
+                )
+            elif (
                 lowered != "secret_env_keys"
                 and (
                     lowered.endswith("_env")
@@ -103,7 +111,7 @@ def _scan_plaintext_secrets(
             elif (
                 lowered != "secret_env_keys"
                 and lowered not in _AUTH_META_FIELD_NAMES
-                and any(frag in lowered for frag in _SECRET_KEY_FRAGMENTS)
+                and _FORBIDDEN_SECRET_KEY_RE.search(key_str)
                 and (
                     (
                         isinstance(v, str)
@@ -111,6 +119,18 @@ def _scan_plaintext_secrets(
                         and not _ENV_PLACEHOLDER_ONLY_RE.match(v.strip())
                     )
                     or (isinstance(v, (int, float)) and not isinstance(v, bool))
+                    or (
+                        isinstance(v, list)
+                        and any(
+                            (
+                                isinstance(item, str)
+                                and item.strip()
+                                and not _ENV_PLACEHOLDER_ONLY_RE.match(item.strip())
+                            )
+                            or (isinstance(item, (int, float)) and not isinstance(item, bool))
+                            for item in v
+                        )
+                    )
                 )
             ):
                 issues.append(
@@ -129,7 +149,9 @@ def _scan_plaintext_secrets(
             _scan_plaintext_secrets(item, f"{path}[{idx}]", issues)
     elif isinstance(value, str):
         stripped = value.strip()
-        if _PLAINTEXT_SECRET_VALUE_RE.match(stripped):
+        if _PLAINTEXT_SECRET_VALUE_RE.match(stripped) and not _AUTH_HEADER_ENV_PLACEHOLDER_RE.match(
+            stripped
+        ):
             issues.append(
                 ManifestValidationIssue(
                     field_path=path,

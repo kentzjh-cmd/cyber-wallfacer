@@ -162,6 +162,12 @@ def _snapshot_fingerprint(
 
 
 _ENV_PLACEHOLDER_ONLY_RE = re.compile(r"^\$\{[A-Z][A-Z0-9_]*\}$")
+_PLAINTEXT_SECRET_VALUE_RE = re.compile(
+    r"(?i)^(bearer\s+\S+|basic\s+\S+|sk-[a-z0-9_-]{8,}|ghp_[a-z0-9]{10,}|akia[0-9a-z]{12,})"
+)
+_AUTH_HEADER_ENV_PLACEHOLDER_RE = re.compile(
+    r"(?i)^(?:bearer|basic)\s+\$\{[A-Z][A-Z0-9_]*\}$"
+)
 _AUTH_META_FIELD_NAMES: frozenset[str] = frozenset(
     {"extract_json_token_path", "token_header", "token_prefix"}
 )
@@ -207,6 +213,13 @@ def _check_secret_mapping(mapping: Any, context: str) -> None:
             _check_secret_mapping(item, f"{context}[{idx}]")
     elif isinstance(mapping, str):
         text = mapping.strip()
+        if _PLAINTEXT_SECRET_VALUE_RE.match(text) and not _AUTH_HEADER_ENV_PLACEHOLDER_RE.match(
+            text
+        ):
+            raise ValueError(
+                f"Plaintext bearer/API token value in '{context}' is forbidden in wallfacer.yaml; "
+                "store secrets in .env.local and reference env var names only."
+            )
         if "://" in text and "@" in text.split("://", 1)[1].split("/", 1)[0]:
             raise ValueError(
                 f"Embedded URL credentials in '{context}' are forbidden in wallfacer.yaml; "
@@ -519,7 +532,12 @@ class LocalWorkspaceManager:
         statuses: dict[str, ConnectorStatus] = {}
         env_local = load_env_local(workspace.root_dir)
         for source in workspace.sources:
-            resolved = self._resolve_source_config(workspace, source)
+            try:
+                resolved = self._resolve_source_config(workspace, source)
+            except ValueError:
+                source.status = ConnectorStatus.ERROR
+                statuses[source.source_id] = source.status
+                continue
             collector = self._resolve_collector(source)
             if collector is None:
                 source.status = ConnectorStatus.ERROR
@@ -717,15 +735,28 @@ class LocalWorkspaceManager:
         workspace: WorkspaceConfig,
         source: DataSourceConfig,
     ) -> DataSourceConfig:
-        root = Path(workspace.root_dir)
+        root = Path(workspace.root_dir).resolve()
         location = source.location
         if location and "://" not in location and not Path(location).is_absolute():
-            location = str((root / location).resolve())
+            resolved_loc = (root / location).resolve()
+            if resolved_loc != root and root not in resolved_loc.parents:
+                raise ValueError(
+                    f"Source '{source.source_id}' location {source.location!r} "
+                    f"escapes workspace root '{root}'."
+                )
+            location = str(resolved_loc)
 
-        resolved_repos = [
-            str((root / repo).resolve()) if not Path(repo).is_absolute() else repo
-            for repo in workspace.repo_paths
-        ]
+        resolved_repos: list[str] = []
+        for repo in workspace.repo_paths:
+            if not Path(repo).is_absolute():
+                resolved_repo = (root / repo).resolve()
+                if resolved_repo != root and root not in resolved_repo.parents:
+                    raise ValueError(
+                        f"Workspace repo_paths entry {repo!r} escapes workspace root '{root}'."
+                    )
+                resolved_repos.append(str(resolved_repo))
+            else:
+                resolved_repos.append(repo)
         options = dict(source.options)
         if resolved_repos and "repo_paths" not in options:
             options["repo_paths"] = resolved_repos

@@ -24,6 +24,7 @@ from wallfacer.agentcore.layer_freshness import (
     resolve_freshness_policy,
 )
 from wallfacer.closure import MinimalCostClosurePlanner
+from wallfacer.closure.brief import select_remediation_option
 from wallfacer.deduction import (
     CodeAuditAgent,
     CodeAuditReport,
@@ -449,7 +450,6 @@ class WorkspacePipelineService:
         current_node_ids = {node.node_id for node in store.list_nodes(project_id=ws.project_id)}
         current_content = self._current_content_fingerprints(ws, store)
         current_semantic = self._current_semantic_fingerprints(store, ws.project_id)
-        current_node_ids = {n.node_id for n in store.list_nodes(project_id=ws.project_id)}
         recorded = self._recorded_asset_fingerprints(graph)
 
         unchanged: list[str] = []
@@ -1215,7 +1215,9 @@ class WorkspacePipelineService:
                             )
                             owns_closer = True
                     if isinstance(closer, LiveHttpSandbox):
-                        proofs.append(self.planner.close_chain(chain, options[0], closer))
+                        selected_opt = select_remediation_option(options)
+                        if selected_opt is not None:
+                            proofs.append(self.planner.close_chain(chain, selected_opt, closer))
                     else:
                         last_proof: ProofOfClosureResult | None = None
                         for opt in options:
