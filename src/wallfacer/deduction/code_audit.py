@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -44,7 +45,6 @@ from wallfacer.models import (
     VulnType,
     WorkspaceConfig,
 )
-from wallfacer.observability import get_logger
 from wallfacer.paths import asset_fingerprint
 from wallfacer.playbooks import render_playbook_guidance, select_code_audit_playbooks
 
@@ -1326,7 +1326,7 @@ class CodeAuditAgent:
                     raise_on_budget=False,
                 )
             except Exception as exc:  # noqa: BLE001
-                get_logger(__name__).debug(
+                logging.getLogger(__name__).debug(
                     "Skipping runtime observation %s after error: %s",
                     obs.node_id,
                     type(exc).__name__,
