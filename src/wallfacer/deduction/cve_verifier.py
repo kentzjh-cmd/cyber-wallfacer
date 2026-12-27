@@ -188,7 +188,9 @@ def check_package_code_reachability(
                 return True, tuple(evidences)
         if truncated:
             break
-    if truncated:
+    if truncated or scanned == 0:
+        # Inconclusive when scan truncated or zero supported source files existed
+        # (e.g. PHP/Ruby/Rust/C# repos outside _SOURCE_EXTS).
         return None, ()
     return False, ()
 

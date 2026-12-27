@@ -165,9 +165,10 @@ def build_decision_report(
     anchoring = compute_observation_anchoring_metrics(list(nodes))
     agent_discoveries = _collect_agent_discoveries(nodes)
 
-    def _cp_view(cp: Any) -> dict[str, Any]:
+    def _cp_view(cp: Any, idx: int) -> dict[str, Any]:
         if isinstance(cp, dict):
             return {
+                "rank": int(cp.get("rank") or idx),
                 "node_id": cp.get("node_id"),
                 "node_type": cp.get("node_type"),
                 "layer": cp.get("layer"),
@@ -185,6 +186,7 @@ def build_decision_report(
                 "advisory": bool(cp.get("advisory")),
             }
         return {
+            "rank": idx,
             "node_id": cp.node_id,
             "node_type": cp.node_type.value,
             "layer": cp.layer.value,
@@ -202,7 +204,7 @@ def build_decision_report(
             "advisory": cp.advisory,
         }
 
-    top_choke_points = [_cp_view(cp) for cp in choke_points]
+    top_choke_points = [_cp_view(cp, idx) for idx, cp in enumerate(choke_points, start=1)]
 
     compositions = compose_chains(chains)
     composed_chains = {

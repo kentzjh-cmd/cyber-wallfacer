@@ -307,6 +307,11 @@ def _is_public_entrypoint(node: Any) -> bool:
         return True
     if attrs.get("auth_required") is False:
         return True
+    # Treat CODE_ENDPOINTs with unknown auth posture (auth_required is None, e.g.
+    # Node/Express/Go/Java routes without parsed auth middleware) as unreviewed
+    # entrypoints so large stacks never falsely report review_complete=True.
+    if node.node_type == NodeType.CODE_ENDPOINT and attrs.get("auth_required") is None:
+        return True
     return False
 
 

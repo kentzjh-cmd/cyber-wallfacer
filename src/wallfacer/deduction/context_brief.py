@@ -250,7 +250,11 @@ def _extract_host_posture_weaknesses(
 
         if node.node_type in (NodeType.EDR_AGENT, NodeType.EDR_POLICY):
             mode = str(
-                attrs.get("mode") or attrs.get("enforcement_mode") or attrs.get("edr_mode") or ""
+                attrs.get("policy_mode")
+                or attrs.get("mode")
+                or attrs.get("enforcement_mode")
+                or attrs.get("edr_mode")
+                or ""
             ).strip().lower()
             if mode in _WEAK_EDR_MODES:
                 _add(

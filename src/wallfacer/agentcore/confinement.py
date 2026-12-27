@@ -158,8 +158,12 @@ class CodeAuditSessionState:
         lines = text.splitlines()
         tree: ast.Module | None = None
         if resolved.suffix.lower() == ".py":
+            import warnings
+
             try:
-                tree = ast.parse(text, filename=str(resolved))
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", SyntaxWarning)
+                    tree = ast.parse(text, filename=str(resolved))
             except SyntaxError:
                 tree = None
         entry = (lines, tree)

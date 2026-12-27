@@ -625,24 +625,29 @@ class ListWorkspaceFilesTool:
             ]
 
         if max_depth is not None:
-            depth_base_len = 1
-            if subdir is not None and subdir.strip():
-                base_norm = PurePosixPath(subdir.strip().replace("\\", "/").strip("/"))
-                if base_norm.parts and base_norm.parts != (".",):
-                    depth_base_len = len(base_norm.parts)
+            sub_parts = (
+                PurePosixPath(subdir.strip().replace("\\", "/").strip("/")).parts
+                if subdir is not None and subdir.strip()
+                else ()
+            )
+            if sub_parts == (".",):
+                sub_parts = ()
+            depth_base_len = len(sub_parts)
             shallow_files: list[str] = []
             dir_counts: dict[str, int] = {}
             for _, rel in all_files:
                 parts = PurePosixPath(rel).parts
-                # Measure depth relative to the requested subdir (or root repo_id prefix).
-                if len(parts) > depth_base_len and (
-                    subdir is not None
-                    and subdir.strip()
-                    and parts[:depth_base_len]
-                    == PurePosixPath(subdir.strip().replace("\\", "/").strip("/")).parts
-                ):
+                # Account for optional prepended workspace root name in display_path.
+                if sub_parts and len(parts) > depth_base_len and parts[:depth_base_len] == sub_parts:
                     rel_parts = parts[depth_base_len:]
                     base_prefix_len = depth_base_len
+                elif (
+                    sub_parts
+                    and len(parts) > depth_base_len + 1
+                    and parts[1 : 1 + depth_base_len] == sub_parts
+                ):
+                    rel_parts = parts[1 + depth_base_len :]
+                    base_prefix_len = 1 + depth_base_len
                 else:
                     rel_parts = parts[1:] if len(parts) > 1 else parts
                     base_prefix_len = 1
