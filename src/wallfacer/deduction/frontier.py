@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from wallfacer.graph import GraphStore
+from wallfacer.graph.attributes import is_suppressed
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -119,6 +120,14 @@ class FrontierCandidate:
 def chain_root_key(chain: AttackChain, store: GraphStore | None, project_id: str) -> str:
     """Derive a stable diversity/pruning key from entry route and target location."""
     entry_id = chain.path_node_ids[0] if chain.path_node_ids else ""
+    endpoint_part = ""
+    if len(chain.path_node_ids) >= 3 and store is not None:
+        entry_node = store.get_node(entry_id, project_id=project_id)
+        if entry_node is not None and entry_node.node_type in (
+            NodeType.NETWORK_ENTRY,
+            NodeType.INGRESS_ROUTE,
+        ):
+            endpoint_part = f"/{chain.path_node_ids[1]}"
     target_key = chain.target_node_id
     if store is not None:
         target_node = store.get_node(chain.target_node_id, project_id=project_id)
@@ -126,7 +135,7 @@ def chain_root_key(chain: AttackChain, store: GraphStore | None, project_id: str
             file_attr = str(target_node.attributes.get("file") or "").strip()
             if file_attr:
                 target_key = file_attr
-    return f"{entry_id}->{target_key}"
+    return f"{entry_id}{endpoint_part}->{target_key}"
 
 
 def derive_frontier_feedback(
@@ -162,6 +171,8 @@ def derive_frontier_feedback(
             unlocked_nodes.update(chain.path_node_ids)
 
     for node in store.list_nodes(project_id=project_id):
+        if is_suppressed(node):
+            continue
         if node.provenance == GraphProvenance.AGENT_ANCHORED and (
             node.node_id.startswith(("obs:stateful:", "sink:stateful:"))
             or node.attributes.get("stateful_verified") is True

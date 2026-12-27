@@ -12,6 +12,7 @@ from typing import Any, TypeVar, cast
 from wallfacer.graph.attributes import merge_attributes, merge_layered_anchors, resolve_owners
 from wallfacer.models import (
     AnchorMode,
+    AnchorRole,
     AttackChain,
     ChainStatus,
     ChainStep,
@@ -21,6 +22,7 @@ from wallfacer.models import (
     EdgeOrigin,
     EpistemicState,
     Evidence,
+    Exploitability,
     ExploitHypothesis,
     GateApplicability,
     GateVerdict,
@@ -28,6 +30,8 @@ from wallfacer.models import (
     ImpactLevel,
     KillChainStage,
     NodeType,
+    PruningDecision,
+    Reachability,
     RelationType,
     RemediationOption,
     ReviewStatus,
@@ -200,6 +204,14 @@ def _serialize_chain(chain: AttackChain) -> str:
         "crown_jewel_ids": list(chain.crown_jewel_ids),
         "impact_level": chain.impact_level.value,
         "anchor_mode": chain.anchor_mode.value,
+        "reachability": chain.reachability.value,
+        "exploitability": (
+            chain.exploitability.value if chain.exploitability is not None else None
+        ),
+        "anchor_role": chain.anchor_role.value if chain.anchor_role is not None else None,
+        "pruning_decision": (
+            chain.pruning_decision.to_dict() if chain.pruning_decision is not None else None
+        ),
         "verification_level": chain.verification_level.value,
         "exploit_hypothesis": (
             {
@@ -328,6 +340,46 @@ def _deserialize_chain(raw_json: str) -> AttackChain:
         )
         for ev in data.get("closure_evidences", [])
     ]
+    raw_anchor_role = data.get("anchor_role")
+    anchor_role: AnchorRole | None = None
+    if raw_anchor_role:
+        try:
+            anchor_role = AnchorRole(str(raw_anchor_role))
+        except ValueError:
+            anchor_role = None
+    raw_reach = data.get("reachability")
+    try:
+        reachability = Reachability(str(raw_reach)) if raw_reach else Reachability.UNKNOWN
+    except ValueError:
+        reachability = Reachability.UNKNOWN
+    raw_expl = data.get("exploitability")
+    try:
+        exploitability = (
+            Exploitability(str(raw_expl)) if raw_expl else Exploitability.CANDIDATE
+        )
+    except ValueError:
+        exploitability = Exploitability.CANDIDATE
+    raw_pd = data.get("pruning_decision")
+    pruning_decision: PruningDecision | None = None
+    if isinstance(raw_pd, dict):
+        try:
+            pruning_decision = PruningDecision(
+                gate_id=str(raw_pd.get("gate_id") or ""),
+                epistemic_state=EpistemicState(
+                    str(raw_pd.get("epistemic_state") or EpistemicState.CONFIGURED.value)
+                ),
+                scope=str(raw_pd.get("scope") or ""),
+                evidence_summary=tuple(str(x) for x in (raw_pd.get("evidence_summary") or ())),
+                alignment_fingerprint=str(raw_pd.get("alignment_fingerprint") or ""),
+                snapshot_fingerprint=str(raw_pd.get("snapshot_fingerprint") or ""),
+                reason=str(raw_pd.get("reason") or ""),
+                layers=tuple(str(x) for x in (raw_pd.get("layers") or ())),
+                layer_timestamps={
+                    str(k): str(v) for k, v in (raw_pd.get("layer_timestamps") or {}).items()
+                },
+            )
+        except ValueError:
+            pruning_decision = None
     return AttackChain(
         chain_id=data["chain_id"],
         target_node_id=data["target_node_id"],
@@ -346,6 +398,10 @@ def _deserialize_chain(raw_json: str) -> AttackChain:
         crown_jewel_ids=list(data.get("crown_jewel_ids", [])),
         impact_level=ImpactLevel(data.get("impact_level", ImpactLevel.LOW.value)),
         anchor_mode=AnchorMode(data.get("anchor_mode", AnchorMode.CODE_SINK.value)),
+        anchor_role=anchor_role,
+        reachability=reachability,
+        exploitability=exploitability,
+        pruning_decision=pruning_decision,
         steps=[ChainStep.from_dict(step) for step in (data.get("steps") or [])],
     )
 
@@ -916,10 +972,12 @@ class Neo4jGraphStore:
             "MATCH (anchor:SecurityNode {project_id: $project_id, node_id: $anchor_id})"
             f"-[r*1..{depth}]->(n:SecurityNode {{project_id: $project_id}}) "
             "WHERE n.node_id <> $anchor_id "
-            "AND ALL(rel IN r WHERE rel.project_id = $project_id AND rel.confidence >= $min_confidence) "
+            "AND ALL(rel IN r WHERE rel.project_id = $project_id AND rel.confidence >= $min_confidence AND coalesce(rel.review_status, '') <> 'refuted') "
             "RETURN DISTINCT n.node_id AS node_id, n.node_type AS node_type, n.layer AS layer, "
             "n.name AS name, n.attributes_json AS attributes_json, "
             "n.attr_owners_json AS attr_owners_json, n.evidence_json AS evidence_json, "
+            "n.provenance AS provenance, n.review_status AS review_status, "
+            "n.layered_anchors_json AS layered_anchors_json, "
             "n.project_id AS project_id"
         )
         rows = self._run(

@@ -22,7 +22,6 @@ from wallfacer.models import (
     GateVerdict,
     NodeType,
     Reachability,
-    ReviewStatus,
     SecurityNode,
     WorkspaceConfig,
 )
@@ -92,16 +91,18 @@ def compute_observation_anchoring_metrics(
     nodes: list[SecurityNode] | tuple[SecurityNode, ...],
 ) -> dict[str, Any]:
     """Summarize runtime-observation grades and the white-box anchoring rate."""
+    from wallfacer.service.decision_report import is_refuted_or_correction_node
+
     observed = 0
     code_anchored = 0
     refuted = 0
     for node in nodes:
         if node.node_type == NodeType.RUNTIME_OBSERVATION:
             grade = str(node.attributes.get("evidence_grade") or EvidenceGrade.OBSERVED.value)
-            if grade == EvidenceGrade.CODE_ANCHORED.value:
-                code_anchored += 1
-            elif grade == EvidenceGrade.REFUTED.value:
+            if is_refuted_or_correction_node(node) or grade == EvidenceGrade.REFUTED.value:
                 refuted += 1
+            elif grade == EvidenceGrade.CODE_ANCHORED.value:
+                code_anchored += 1
             else:
                 observed += 1
         elif (
@@ -110,7 +111,7 @@ def compute_observation_anchoring_metrics(
             and not str(node.attributes.get("observation_id") or "").strip()
         ):
             grade = str(node.attributes.get("evidence_grade") or "")
-            if grade == EvidenceGrade.REFUTED.value or node.review_status == ReviewStatus.REFUTED:
+            if is_refuted_or_correction_node(node) or grade == EvidenceGrade.REFUTED.value:
                 refuted += 1
             elif grade == EvidenceGrade.CODE_ANCHORED.value:
                 # Directly anchored on first record without a separate RUNTIME_OBSERVATION node.

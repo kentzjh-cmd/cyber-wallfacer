@@ -53,7 +53,7 @@ class SkillContractTests(unittest.TestCase):
         text = SKILL_MD.read_text(encoding="utf-8")
         for token in (
             "twin",
-            "--collaborate",
+            "wallfacer doctor",
             "wallfacer lab",
             "wallfacer source",
             "wallfacer serve",

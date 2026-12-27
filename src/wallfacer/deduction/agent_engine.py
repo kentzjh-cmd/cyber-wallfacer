@@ -336,10 +336,21 @@ class WallbreakerAgentEngine:
             if cross_layer_brief is not None
             else {}
         )
+        feedback = (
+            derive_frontier_feedback(
+                store,
+                project_id,
+                store.list_chains(project_id=project_id),
+                available_auth_profiles=available_profiles,
+            )
+            if store is not None
+            else None
+        )
         ranked_candidates = rank_frontier_chains(
             uncertain_chains,
             store,
             project_id=project_id,
+            feedback=feedback,
             available_auth_profiles=available_profiles,
             auth_profile_tiers=profile_tiers,
             include_exhausted=True,

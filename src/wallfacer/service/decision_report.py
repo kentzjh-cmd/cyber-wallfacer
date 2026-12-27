@@ -55,11 +55,12 @@ def _is_noise_chain(chain: AttackChain) -> bool:
     return len(chain.path_node_ids) <= 1
 
 
-def _is_refuted_or_correction_node(node: SecurityNode) -> bool:
+def is_refuted_or_correction_node(node: SecurityNode) -> bool:
+    """Return True when *node* is refuted, suppressed, false_positive, or a correction."""
     if node.review_status == ReviewStatus.REFUTED:
         return True
     attrs = node.attributes or {}
-    if attrs.get("suppressed") is True or attrs.get("false_positive") is True:
+    if bool(attrs.get("suppressed")) or bool(attrs.get("false_positive")):
         return True
     if str(attrs.get("review_status") or "").strip().lower() in ("false_positive", "refuted"):
         return True
@@ -69,6 +70,9 @@ def _is_refuted_or_correction_node(node: SecurityNode) -> bool:
         return True
     title = str(node.name or "").strip().lower()
     return title.startswith(_REFUTED_TITLE_PREFIXES)
+
+
+_is_refuted_or_correction_node = is_refuted_or_correction_node
 
 
 def _collect_agent_discoveries(nodes: Sequence[SecurityNode]) -> dict[str, Any]:
@@ -135,10 +139,14 @@ def build_decision_report(
     confirmed = [
         c
         for c in chains
-        if c.verification_level == VerificationLevel.SANDBOX_CONFIRMED
-        or (
-            c.exploitability == Exploitability.CONFIRMED
-            and c.verification_level != VerificationLevel.STATIC_ANALYSIS
+        if c.status not in (ChainStatus.CLOSED, ChainStatus.MITIGATED)
+        and c.reachability != Reachability.NO_ROUTE
+        and (
+            c.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+            or (
+                c.exploitability == Exploitability.CONFIRMED
+                and c.verification_level != VerificationLevel.STATIC_ANALYSIS
+            )
         )
     ]
     static_candidates = [
