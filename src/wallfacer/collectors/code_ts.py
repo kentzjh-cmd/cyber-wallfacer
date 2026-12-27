@@ -371,12 +371,6 @@ def _resolve_handler_and_module(
     return "", ""
 
 
-def _resolve_handler(text: str, match_end: int) -> str:
-    """Return the handler name registered after a route path."""
-    handler, _ = _resolve_handler_and_module(text, match_end)
-    return handler
-
-
 def extract_express_routes(text: str, rel_label: str) -> list[ExpressRoute]:
     """Extract the HTTP routes registered inside a TypeScript/JavaScript file."""
     imports = _extract_imports(text)

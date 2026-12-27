@@ -352,8 +352,20 @@ class AuthSessionProvider:
         target_base = spec.base_url.strip() or self._base_url
         if not target_base:
             return {}, "auth login requires a base_url"
+        if self._base_url and spec.base_url.strip():
+            base_parts = urllib.parse.urlsplit(self._base_url)
+            target_parts = urllib.parse.urlsplit(target_base)
+            if (target_parts.scheme.lower(), target_parts.netloc.lower()) != (
+                base_parts.scheme.lower(),
+                base_parts.netloc.lower(),
+            ):
+                return (
+                    {},
+                    f"auth login base_url {target_base!r} does not match sandbox origin {self._base_url!r}",
+                )
 
         req_headers: dict[str, str] = dict(spec.headers)
+        pre_cookies: dict[str, str] = {}
         collected_cookies: dict[str, str] = {}
         form_payload: dict[str, str] | None = dict(spec.form_body) if spec.form_body is not None else None
 
@@ -398,7 +410,7 @@ class AuthSessionProvider:
             body_bytes = urllib.parse.urlencode(form_payload).encode("utf-8")
             req_headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
 
-        status, body_text, set_cookies, _, err = self._http_call(
+        status, body_text, set_cookies, resp_hdrs, err = self._http_call(
             spec.method,
             target_base,
             spec.path,
@@ -411,14 +423,16 @@ class AuthSessionProvider:
             return {}, f"login rejected with HTTP {status}"
 
         result_headers: dict[str, str] = {}
+        login_cookies: dict[str, str] = {}
+        got_token = False
 
         if spec.extract_cookies:
             login_cookies = _parse_set_cookie_headers(set_cookies, spec.cookie_names)
-            collected_cookies.update(login_cookies)
-            if collected_cookies:
-                cookie_header = "; ".join(f"{k}={v}" for k, v in collected_cookies.items())
+            if login_cookies:
+                merged_cookies = {**pre_cookies, **login_cookies}
+                cookie_header = "; ".join(f"{k}={v}" for k, v in merged_cookies.items())
                 result_headers["Cookie"] = cookie_header
-                for val in collected_cookies.values():
+                for val in merged_cookies.values():
                     if len(val) >= 4:
                         self._secrets.append(val)
 
@@ -436,12 +450,21 @@ class AuthSessionProvider:
             if len(token) >= 4:
                 self._secrets.append(token)
             result_headers[spec.token_header] = f"{spec.token_prefix}{token}"
+            got_token = True
 
-        if spec.csrf_preflight_path.strip() and spec.csrf_header in req_headers:
-            result_headers[spec.csrf_header] = req_headers[spec.csrf_header]
+        if 300 <= status < 400 and not login_cookies and not got_token:
+            location = str(resp_hdrs.get("location") or "").strip()
+            return {}, (
+                f"login redirected (HTTP {status}"
+                + (f" -> {location}" if location else "")
+                + ") without issuing a session cookie or token"
+            )
 
         if not result_headers:
             return {}, "login succeeded but yielded neither session cookies nor a token"
+
+        if spec.csrf_preflight_path.strip() and spec.csrf_header in req_headers:
+            result_headers[spec.csrf_header] = req_headers[spec.csrf_header]
         return result_headers, ""
 
 

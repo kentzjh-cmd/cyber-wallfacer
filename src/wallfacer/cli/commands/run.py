@@ -1202,6 +1202,11 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         )
         composed_chains = service.compose_chains(chains)
         graph_nodes = store.list_nodes(project_id=ws.project_id)
+        if record_run and runs_dir is None and isinstance(store, SecurityGraph):
+            try:
+                save_graph_snapshot(store, workspace_snap_path, project_id=ws.project_id)
+            except OSError:
+                pass
         _finalize_run(
             status,
             chains,
