@@ -476,6 +476,12 @@ class RecordCodeFindingTool:
                 for item in (ev, *ref_evidences)
             ],
         }
+        if linked_endpoint_ids and final_confidence < 0.75:
+            result["warning"] = (
+                f"CALLS edge confidence {final_confidence:.2f} is below the default deduction "
+                "min_confidence (0.75), so this sink will deduce as 'no-route'. Verify the call "
+                "path and record confidence >= 0.75 if confirmed."
+            )
         if self._work_ledger is not None:
             peer = self._work_ledger.claim("code_finding", sink_id, self._worker_id)
             if peer is not None:
