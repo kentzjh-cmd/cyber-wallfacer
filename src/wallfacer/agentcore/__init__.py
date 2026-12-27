@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -201,6 +202,7 @@ class LiteralSecretRedactor(RegexRedactor):
 
     def __init__(self, secret_values: Sequence[str] = (), *, min_length: int = 1) -> None:
         """Store the literal secret values that must never appear in output."""
+        self._lock = threading.Lock()
         self._min_length = max(1, int(min_length))
         unique = dict.fromkeys(
             str(value)
@@ -217,13 +219,15 @@ class LiteralSecretRedactor(RegexRedactor):
             if str(value) and len(str(value)) >= self._min_length
         ]
         if additions:
-            merged = dict.fromkeys((*self._literals, *additions))
-            self._literals = tuple(sorted(merged, key=len, reverse=True))
+            with self._lock:
+                merged = dict.fromkeys((*self._literals, *additions))
+                self._literals = tuple(sorted(merged, key=len, reverse=True))
 
     def redact_text(self, text: str) -> str:
         """Mask the known credential patterns and every literal secret value."""
         redacted = super().redact_text(text)
-        for literal in self._literals:
+        literals = self._literals
+        for literal in literals:
             if literal in redacted:
                 redacted = redacted.replace(literal, "[REDACTED_SECRET]")
         return redacted
