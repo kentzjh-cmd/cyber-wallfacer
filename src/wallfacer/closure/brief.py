@@ -163,7 +163,7 @@ def build_remediation_brief(
             cwe = str(attrs.get("cwe") or attrs.get("cwe_id") or cwe)
             raw_snippet = str(attrs.get("snippet") or "")
             if raw_snippet:
-                sink_snippet = raw_snippet[:_SNIPPET_LIMIT]
+                sink_snippet = active_redactor.redact_text(raw_snippet)[:_SNIPPET_LIMIT]
 
         for node_id in chain.path_node_ids:
             node = store.get_node(node_id, project_id=pid)
@@ -171,11 +171,14 @@ def build_remediation_brief(
                 continue
             if node.node_type == NodeType.CODE_ENDPOINT:
                 attrs = node.attributes
-                entry_method = str(attrs.get("method") or entry_method)
+                if not entry_method:
+                    entry_method = str(attrs.get("method") or "")
                 if not entry_route:
                     entry_route = str(attrs.get("route") or attrs.get("path") or "")
-                entry_handler = str(attrs.get("handler") or entry_handler)
-                entry_framework = str(attrs.get("framework") or entry_framework)
+                if not entry_handler:
+                    entry_handler = str(attrs.get("handler") or "")
+                if not entry_framework:
+                    entry_framework = str(attrs.get("framework") or "")
                 if "auth_required" in attrs and entry_auth_required is None:
                     entry_auth_required = bool(attrs.get("auth_required"))
                 for carrier, attr_name in (
@@ -305,10 +308,13 @@ def render_pr_closure_markdown(
 
 def render_choke_points_markdown(
     choke_points: Sequence[ChokePointRecommendation],
+    *,
+    redactor: Redactor | None = None,
 ) -> str:
     """Render cross-chain Top-N Choke Point convergence recommendations as Markdown."""
     if not choke_points:
         return ""
+    active_redactor = redactor or RegexRedactor()
     lines = [
         "## Global Choke Points (Cross-Chain Convergence)",
         "",
@@ -316,7 +322,7 @@ def render_choke_points_markdown(
         "",
     ]
     for rank, cp in enumerate(choke_points[:3], start=1):
-        target = cp.target_summary or cp.name or cp.node_id
+        target = active_redactor.redact_text(cp.target_summary or cp.name or cp.node_id)
         advisory_tag = "advisory" if cp.advisory else "closable"
         lines.append(
             f"{rank}. **`{cp.recommended_action}`** on `{target}` (`{cp.layer.value}` / `{cp.node_type.value}`, {advisory_tag}) — "
@@ -331,10 +337,11 @@ def render_choke_points_markdown(
         ]
     )
     for rank, cp in enumerate(choke_points, start=1):
-        target = cp.target_summary or cp.name or cp.node_id
+        node_id = active_redactor.redact_text(cp.node_id)
+        target = active_redactor.redact_text(cp.target_summary or cp.name or cp.node_id)
         marginal = f"{len(cp.newly_cut_chain_ids)}/{cp.total_active_chains}"
         lines.append(
-            f"| {rank} | `{cp.node_id}` | `{target}` | `{cp.layer.value}` "
+            f"| {rank} | `{node_id}` | `{target}` | `{cp.layer.value}` "
             f"| `{cp.recommended_action}` | -{cp.frontier_risk_reduction:.2f} | {cp.top_frontier_chains_cut} "
             f"| {marginal} | {cp.cut_ratio * 100:.1f}% "
             f"| {cp.cumulative_cut_ratio * 100:.1f}% | {cp.leverage_score:.2f} "

@@ -197,7 +197,7 @@ def compose_chains(
                     continue
                 if not _reachable(prefix):
                     continue
-                if suffix.reachability is Reachability.NO_ROUTE:
+                if not _reachable(suffix):
                     continue
                 composition_id = (
                     f"{prefix.chain_id}+{suffix.chain_id}:{capability}"
