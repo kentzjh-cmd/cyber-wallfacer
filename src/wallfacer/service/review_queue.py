@@ -376,18 +376,26 @@ def build_review_queue(
             continue
         if node.review_status in (ReviewStatus.CONFIRMED, ReviewStatus.REFUTED):
             continue
-        items.append(
-            {
-                "item_id": f"entrypoint:{node.node_id}",
-                "kind": "public_entrypoint",
-                "priority": "high",
-                "review_status": node.review_status.value,
-                "node_id": node.node_id,
-                "name": node.name,
-                "layer": node.layer.value,
-                "reason": "Public entrypoint remains unreviewed.",
-            }
-        )
+        ep_attrs = node.attributes or {}
+        ep_item: dict[str, Any] = {
+            "item_id": f"entrypoint:{node.node_id}",
+            "kind": "public_entrypoint",
+            "priority": "high",
+            "review_status": node.review_status.value,
+            "node_id": node.node_id,
+            "name": node.name,
+            "layer": node.layer.value,
+            "reason": "Public entrypoint remains unreviewed.",
+        }
+        loc = str(ep_attrs.get("file") or ep_attrs.get("source_file") or "").strip()
+        if loc:
+            ep_item["location"] = loc
+        if ep_attrs.get("line"):
+            ep_item["line"] = ep_attrs["line"]
+        handler = str(ep_attrs.get("handler") or "").strip()
+        if handler:
+            ep_item["handler"] = handler
+        items.append(ep_item)
 
     # 2b. Unreviewed CODE_SINK hotspots (high-risk non-template findings first).
     high_risk_types = frozenset(

@@ -6,7 +6,9 @@ import json
 import os
 import re
 import secrets
+import signal
 import subprocess
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -278,35 +280,92 @@ def sanitized_worker_env(extra: Mapping[str, str] | None = None) -> dict[str, st
     return env
 
 
+DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024
+
+
+def _kill_process_group(proc: subprocess.Popen[bytes]) -> None:
+    """Terminate the spawned process group so child scanners (e.g. semgrep-core) never leak."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
 def default_subprocess_runner(
     argv: Sequence[str],
     cwd: Path,
     timeout_seconds: float,
     env: Mapping[str, str],
+    *,
+    max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
 ) -> CommandRunOutput:
-    """Execute one pre-validated simple command with ``shell=False`` and timeout."""
+    """Execute one pre-validated simple command with ``shell=False``, bounded output, and PG kill."""
     argv_tuple = tuple(argv)
+    cap = max(1024, int(max_output_bytes))
+    proc = subprocess.Popen(  # noqa: S603 - argv is validated by validate_simple_command_argv and shell=False
+        list(argv_tuple),
+        shell=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=str(cwd),
+        env=dict(env),
+        start_new_session=True,
+    )
+    overflow = threading.Event()
+    chunks: dict[str, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
+
+    def _drain(stream: Any, key: str) -> None:
+        buf = chunks[key]
+        if stream is None:
+            return
+        try:
+            while True:
+                part = stream.read(65536)
+                if not part:
+                    break
+                remaining = cap - len(buf)
+                if remaining > 0:
+                    buf.extend(part[:remaining])
+                if len(part) > remaining:
+                    overflow.set()
+                    _kill_process_group(proc)
+                    break
+        except OSError:
+            pass
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, "stdout"), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, "stderr"), daemon=True)
+    t_out.start()
+    t_err.start()
+    timed_out = False
     try:
-        completed = subprocess.run(  # noqa: S603 - argv is validated by validate_simple_command_argv and shell=False
-            list(argv_tuple),
-            shell=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-            cwd=str(cwd),
-            env=dict(env),
-            check=False,
-        )
+        returncode = int(proc.wait(timeout=timeout_seconds))
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _kill_process_group(proc)
+        returncode = int(proc.wait(timeout=5)) if proc.poll() is None else -1
+    finally:
+        t_out.join(timeout=2)
+        t_err.join(timeout=2)
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
+
+    stdout_text = chunks["stdout"].decode("utf-8", errors="replace")
+    stderr_text = chunks["stderr"].decode("utf-8", errors="replace")
+    if overflow.is_set() and not timed_out:
         return CommandRunOutput(
-            returncode=int(completed.returncode),
-            stdout=completed.stdout or "",
-            stderr=completed.stderr or "",
+            returncode=-1,
+            stdout="",
+            stderr=f"Command output exceeded {cap} byte limit.",
             argv=argv_tuple,
             timed_out=False,
         )
-    except subprocess.TimeoutExpired as exc:
-        stdout_text = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        stderr_text = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+    if timed_out:
         return CommandRunOutput(
             returncode=-1,
             stdout=stdout_text,
@@ -314,6 +373,13 @@ def default_subprocess_runner(
             argv=argv_tuple,
             timed_out=True,
         )
+    return CommandRunOutput(
+        returncode=returncode,
+        stdout=stdout_text,
+        stderr=stderr_text,
+        argv=argv_tuple,
+        timed_out=False,
+    )
 
 
 @dataclass(frozen=True, slots=True)
