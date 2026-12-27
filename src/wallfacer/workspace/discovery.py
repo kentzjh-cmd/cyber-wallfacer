@@ -26,6 +26,7 @@ _SKIP_DIRS = frozenset(
         "build",
         "__pycache__",
         "runs",
+        "proxy-profiles",
         "state",
         ".lab",
     }

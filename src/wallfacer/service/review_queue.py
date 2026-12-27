@@ -270,6 +270,8 @@ def discover_proxy_config_files(roots: Sequence[Path]) -> list[tuple[Path, str]]
                     continue
                 full = cur / fname
                 resolved = full.resolve()
+                if not resolved.is_relative_to(root):
+                    continue
                 if resolved in seen_abs:
                     continue
                 seen_abs.add(resolved)
@@ -278,29 +280,46 @@ def discover_proxy_config_files(roots: Sequence[Path]) -> list[tuple[Path, str]]
     return found
 
 
-def _anchored_locations(store: GraphStore, project_id: str) -> tuple[set[str], set[str]]:
-    """Return ``(confirmed_or_refuted_locs, any_reviewed_locs)`` from graph anchors."""
+def _anchored_locations(
+    store: GraphStore,
+    project_id: str,
+    *,
+    roots: Sequence[Path] = (),
+) -> tuple[set[str], set[str], set[Path], set[str]]:
+    """Return ``(confirmed_or_refuted_locs, any_reviewed_locs, resolved_paths, unresolved_locs)``."""
     reviewed_locs: set[str] = set()
     all_locs: set[str] = set()
+    resolved_paths: set[Path] = set()
+    unresolved_locs: set[str] = set()
+
+    def _record_anchor(anchor: dict[str, Any], is_reviewed: bool) -> None:
+        loc = str(anchor.get("location") or anchor.get("ref", "").split(":")[0]).strip()
+        if not loc:
+            return
+        all_locs.add(loc)
+        if not is_reviewed:
+            return
+        reviewed_locs.add(loc)
+        if roots:
+            try:
+                resolved, _ = _resolve_confined_path(roots, loc)
+                resolved_paths.add(resolved.resolve())
+                return
+            except (ValueError, OSError):
+                pass
+        unresolved_locs.add(loc)
+
     for node in store.list_nodes(project_id=project_id):
+        is_rev = node.review_status in (ReviewStatus.CONFIRMED, ReviewStatus.REFUTED)
         for anchor in node.layered_anchors:
-            loc = str(anchor.get("location") or anchor.get("ref", "").split(":")[0]).strip()
-            if not loc:
-                continue
-            all_locs.add(loc)
-            if node.review_status in (ReviewStatus.CONFIRMED, ReviewStatus.REFUTED):
-                reviewed_locs.add(loc)
+            _record_anchor(anchor, is_rev)
     list_edges = getattr(store, "list_edges", None)
     if callable(list_edges):
         for edge in list_edges(project_id=project_id):
+            is_rev = edge.review_status in (ReviewStatus.CONFIRMED, ReviewStatus.REFUTED)
             for anchor in edge.layered_anchors:
-                loc = str(anchor.get("location") or anchor.get("ref", "").split(":")[0]).strip()
-                if not loc:
-                    continue
-                all_locs.add(loc)
-                if edge.review_status in (ReviewStatus.CONFIRMED, ReviewStatus.REFUTED):
-                    reviewed_locs.add(loc)
-    return reviewed_locs, all_locs
+                _record_anchor(anchor, is_rev)
+    return reviewed_locs, all_locs, resolved_paths, unresolved_locs
 
 
 def _is_public_entrypoint(node: Any) -> bool:
@@ -355,12 +374,14 @@ def build_review_queue(
             graph, search_roots, project_id=project_id
         )
 
-    reviewed_locs, _ = _anchored_locations(graph, project_id)
+    _reviewed_locs, _, reviewed_paths, unresolved_reviewed_locs = _anchored_locations(
+        graph, project_id, roots=search_roots
+    )
     items: list[dict[str, Any]] = []
 
     # 1. Unreviewed web proxy configuration files (path-only enumeration).
-    for _abs_path, rel_path in discover_proxy_config_files(search_roots):
-        if rel_path in reviewed_locs:
+    for abs_path, rel_path in discover_proxy_config_files(search_roots):
+        if abs_path.resolve() in reviewed_paths or rel_path in unresolved_reviewed_locs:
             continue
         items.append(
             {

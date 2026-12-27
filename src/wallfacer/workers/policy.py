@@ -333,7 +333,7 @@ def default_subprocess_runner(
                     overflow.set()
                     _kill_process_group(proc)
                     break
-        except OSError:
+        except (OSError, ValueError):
             pass
 
     t_out = threading.Thread(target=_drain, args=(proc.stdout, "stdout"), daemon=True)
@@ -346,14 +346,26 @@ def default_subprocess_runner(
     except subprocess.TimeoutExpired:
         timed_out = True
         _kill_process_group(proc)
-        returncode = int(proc.wait(timeout=5)) if proc.poll() is None else -1
+        if proc.poll() is None:
+            try:
+                returncode = int(proc.wait(timeout=5))
+            except subprocess.TimeoutExpired:
+                returncode = -1
+        else:
+            returncode = -1
     finally:
         t_out.join(timeout=2)
         t_err.join(timeout=2)
-        if proc.stdout is not None:
-            proc.stdout.close()
-        if proc.stderr is not None:
-            proc.stderr.close()
+        if proc.stdout is not None and not t_out.is_alive():
+            try:
+                proc.stdout.close()
+            except (OSError, ValueError):
+                pass
+        if proc.stderr is not None and not t_err.is_alive():
+            try:
+                proc.stderr.close()
+            except (OSError, ValueError):
+                pass
 
     stdout_text = chunks["stdout"].decode("utf-8", errors="replace")
     stderr_text = chunks["stderr"].decode("utf-8", errors="replace")

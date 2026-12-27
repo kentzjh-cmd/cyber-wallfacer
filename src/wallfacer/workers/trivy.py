@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -140,77 +141,117 @@ class TrivyWorker:
         leased_version = intent.version
         mode = (intent.scan_mode or "fs").strip().lower()
         roots = normalize_roots(workspace_root, allowed_roots)
-        confined_target, matched_root = resolve_confined_path(roots, intent.target_path)
-        argv = self.build_argv(mode, confined_target)
+        targets: list[tuple[Path, Path]] = []
+        if intent.target_files:
+            for raw_file in intent.target_files:
+                targets.append(resolve_confined_path(roots, raw_file))
+        else:
+            targets.append(resolve_confined_path(roots, intent.target_path))
+
         env = sanitized_worker_env({"TRIVY_NO_PROGRESS": "true"})
+        deadline = time.monotonic() + float(intent.timeout_seconds)
+        all_nodes_by_id: dict[str, Any] = {}
+        all_edges_by_key: dict[tuple[str, str, str], Any] = {}
+        all_evidences: list[Any] = []
+        seen_evidence_keys: set[tuple[str, str, str]] = set()
+        last_argv: tuple[str, ...] = ()
+        last_returncode = 0
 
-        _logger.info(
-            "Executing read-only Trivy worker",
-            extra={
-                "event": "worker.trivy.start",
-                "fields": {"intent_id": intent.intent_id, "mode": mode},
-            },
-        )
+        for confined_target, matched_root in targets:
+            remaining = deadline - time.monotonic()
+            argv = self.build_argv(mode, confined_target)
+            last_argv = argv
+            if remaining <= 0:
+                err = self._redactor.redact_text(
+                    f"Trivy scan timed out after {intent.timeout_seconds}s before scanning {confined_target.name}"
+                )
+                return self._failed_result(intent, leased_version, argv, err, exit_code=-1)
 
-        try:
-            run_out = self._runner(argv, matched_root, intent.timeout_seconds, env)
-        except FileNotFoundError:
-            err = self._redactor.redact_text(
-                f"Trivy binary {self._binary!r} is not installed or not on PATH."
-            )
-            return self._failed_result(intent, leased_version, argv, err, exit_code=None)
-        except OSError as exc:
-            err = self._redactor.redact_text(f"Failed to invoke Trivy worker: {exc}")
-            return self._failed_result(intent, leased_version, argv, err, exit_code=None)
-
-        if run_out.timed_out:
-            err = self._redactor.redact_text(
-                f"Trivy scan timed out after {intent.timeout_seconds}s: {run_out.stderr.strip()}"
-            )
-            return self._failed_result(
-                intent, leased_version, argv, err, exit_code=run_out.returncode
+            _logger.info(
+                "Executing read-only Trivy worker",
+                extra={
+                    "event": "worker.trivy.start",
+                    "fields": {"intent_id": intent.intent_id, "mode": mode},
+                },
             )
 
-        if run_out.returncode != 0:
-            err = self._redactor.redact_text(
-                f"Trivy exited with code {run_out.returncode}: {run_out.stderr.strip()}"
-            )
-            return self._failed_result(
-                intent, leased_version, argv, err, exit_code=run_out.returncode
-            )
+            try:
+                run_out = self._runner(argv, matched_root, max(0.01, remaining), env)
+            except FileNotFoundError:
+                err = self._redactor.redact_text(
+                    f"Trivy binary {self._binary!r} is not installed or not on PATH."
+                )
+                return self._failed_result(intent, leased_version, argv, err, exit_code=None)
+            except OSError as exc:
+                err = self._redactor.redact_text(f"Failed to invoke Trivy worker: {exc}")
+                return self._failed_result(intent, leased_version, argv, err, exit_code=None)
 
-        try:
-            parsed = json.loads(run_out.stdout) if run_out.stdout.strip() else {}
-        except json.JSONDecodeError as exc:
-            err = self._redactor.redact_text(f"Trivy returned invalid JSON: {exc}")
-            return self._failed_result(
-                intent, leased_version, argv, err, exit_code=run_out.returncode
+            last_returncode = run_out.returncode
+            if run_out.timed_out:
+                err = self._redactor.redact_text(
+                    f"Trivy scan timed out after {intent.timeout_seconds}s: {run_out.stderr.strip()}"
+                )
+                return self._failed_result(
+                    intent, leased_version, argv, err, exit_code=run_out.returncode
+                )
+
+            if run_out.returncode != 0:
+                err = self._redactor.redact_text(
+                    f"Trivy exited with code {run_out.returncode}: {run_out.stderr.strip()}"
+                )
+                return self._failed_result(
+                    intent, leased_version, argv, err, exit_code=run_out.returncode
+                )
+
+            try:
+                parsed = json.loads(run_out.stdout) if run_out.stdout.strip() else {}
+            except json.JSONDecodeError as exc:
+                err = self._redactor.redact_text(f"Trivy returned invalid JSON: {exc}")
+                return self._failed_result(
+                    intent, leased_version, argv, err, exit_code=run_out.returncode
+                )
+
+            if not isinstance(parsed, dict):
+                err = "Trivy output root JSON value must be an object."
+                return self._failed_result(
+                    intent, leased_version, argv, err, exit_code=run_out.returncode
+                )
+
+            if not parsed.get("ArtifactName"):
+                parsed = {**parsed, "ArtifactName": confined_target.name or "workspace"}
+
+            source_cfg = DataSourceConfig(
+                source_id=f"worker:{self.worker_id}:{intent.intent_id}",
+                layer=ControlLayer.HOST,
+                provider="trivy",
+                mode=ConnectorMode.OFFLINE_SNAPSHOT,
+                location=str(confined_target),
+                options={"service": intent.service} if intent.service else {},
             )
-
-        if not isinstance(parsed, dict):
-            err = "Trivy output root JSON value must be an object."
-            return self._failed_result(
-                intent, leased_version, argv, err, exit_code=run_out.returncode
+            raw_nodes, raw_edges = self._collector.parse_trivy_report(
+                parsed,
+                filename=f"trivy-{mode}.json",
+                project_id=intent.project_id,
+                config=source_cfg,
             )
+            t_nodes, t_edges, t_evidences = redact_graph_artifacts(
+                raw_nodes, raw_edges, self._redactor
+            )
+            for node in t_nodes:
+                all_nodes_by_id.setdefault(node.node_id, node)
+            for edge in t_edges:
+                rel_val = edge.relation.value if hasattr(edge.relation, "value") else str(edge.relation)
+                all_edges_by_key.setdefault((edge.source_id, edge.target_id, rel_val), edge)
+            for ev in t_evidences:
+                ev_key = (ev.source, ev.location, ev.summary)
+                if ev_key not in seen_evidence_keys:
+                    seen_evidence_keys.add(ev_key)
+                    all_evidences.append(ev)
 
-        if not parsed.get("ArtifactName"):
-            parsed = {**parsed, "ArtifactName": confined_target.name or "workspace"}
-
-        source_cfg = DataSourceConfig(
-            source_id=f"worker:{self.worker_id}:{intent.intent_id}",
-            layer=ControlLayer.HOST,
-            provider="trivy",
-            mode=ConnectorMode.OFFLINE_SNAPSHOT,
-            location=str(confined_target),
-            options={"service": intent.service} if intent.service else {},
-        )
-        raw_nodes, raw_edges = self._collector.parse_trivy_report(
-            parsed,
-            filename=f"trivy-{mode}.json",
-            project_id=intent.project_id,
-            config=source_cfg,
-        )
-        nodes, edges, evidences = redact_graph_artifacts(raw_nodes, raw_edges, self._redactor)
+        nodes = tuple(all_nodes_by_id.values())
+        edges = tuple(all_edges_by_key.values())
+        evidences = tuple(all_evidences)
+        argv = last_argv
 
         facts: list[str] = []
         anchors: list[str] = []
@@ -282,7 +323,7 @@ class TrivyWorker:
             evidences=evidences,
             framed_output=framed,
             argv=argv,
-            raw_exit_code=run_out.returncode,
+            raw_exit_code=last_returncode,
             injection_markers=framed.injection_markers,
         )
 

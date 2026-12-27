@@ -31,6 +31,7 @@ from wallfacer.models import (
     WorkspaceConfig,
 )
 from wallfacer.sandbox.auth_session import build_auth_session_provider
+from wallfacer.sandbox.probe_profile import load_probe_profile, validate_target_url
 from wallfacer.workspace import (
     LocalWorkspaceManager,
     discover_workspace,
@@ -483,7 +484,7 @@ def _resolve_workspace_probe_profile(
             f"{raw}"
         )
     if not resolved.is_file():
-        return None, ""
+        return None, f"verification.probe_profile not found: {raw}"
     return resolved, ""
 
 
@@ -622,28 +623,82 @@ def check_workspace_readiness(
                 }
             )
 
-    # 5. Optional live auth-profile login verification (strictly redacted)
+    # 5. Probe-profile validation & optional live auth-profile login verification (strictly redacted)
     auth_checks: list[dict[str, Any]] = []
     auth_failed = False
     probe_profile_path: Path | None = None
     probe_profile_note = ""
+    probe_profile_warnings: list[str] = []
+    merged_env = dict(os.environ)
+    merged_env.update(env_local)
+    ver_opts = ws.verification.options if isinstance(ws.verification.options, dict) else {}
+    allow_remote = bool(ver_opts.get("allow_remote", False))
+    loaded_profile: Any = None
     if ws.verification.probe_profile:
         probe_profile_path, probe_profile_note = _resolve_workspace_probe_profile(ws, workspace_dir)
-    ver_opts = ws.verification.options if isinstance(ws.verification.options, dict) else {}
+        if probe_profile_path is not None and not probe_profile_note:
+            try:
+                loaded_profile = load_probe_profile(
+                    probe_profile_path,
+                    allow_remote=allow_remote,
+                    secrets=merged_env,
+                )
+            except (OSError, ValueError) as exc:
+                probe_profile_note = f"verification.probe_profile is invalid: {exc}"
+            else:
+                opt_waf_url = str(ver_opts.get("waf_base_url") or "").strip()
+                opt_direct_url = str(
+                    ver_opts.get("direct_base_url") or ver_opts.get("target_base_url") or ""
+                ).strip()
+                if opt_waf_url and opt_waf_url.rstrip("/") != loaded_profile.waf_base_url.rstrip("/"):
+                    probe_profile_warnings.append(
+                        "verification.options.waf_base_url differs from "
+                        "verification.probe_profile waf.base_url; build_workspace_sandbox "
+                        "uses probe_profile (update probe_profile when swapping WAFs)."
+                    )
+                if (
+                    opt_direct_url
+                    and opt_direct_url.rstrip("/") != loaded_profile.direct_base_url.rstrip("/")
+                ):
+                    probe_profile_warnings.append(
+                        "verification.options.direct_base_url/target_base_url differs from "
+                        "verification.probe_profile direct.base_url; build_workspace_sandbox "
+                        "uses probe_profile."
+                    )
+    elif ws.verification.sandbox == "live":
+        declared_urls = {
+            k: str(ver_opts.get(k) or "").strip()
+            for k in ("waf_base_url", "direct_base_url", "target_base_url")
+            if str(ver_opts.get(k) or "").strip()
+        }
+        if not declared_urls:
+            probe_profile_note = (
+                "verification.sandbox='live' requires verification.probe_profile or "
+                "verification.options.target_base_url/waf_base_url."
+            )
+        else:
+            for field_name, url_val in declared_urls.items():
+                try:
+                    validate_target_url(url_val, label=field_name, allow_remote=allow_remote)
+                except ValueError as exc:
+                    probe_profile_note = f"Invalid verification.options.{field_name}: {exc}"
+                    break
     raw_profiles = ver_opts.get("auth_profiles")
     raw_auth = ver_opts.get("auth")
     if test_auth_profiles and (
         (isinstance(raw_profiles, dict) and raw_profiles) or isinstance(raw_auth, dict)
     ):
-        merged_env = dict(os.environ)
-        merged_env.update(env_local)
         base_url = str(
             ver_opts.get("waf_base_url")
             or ver_opts.get("target_base_url")
             or ver_opts.get("direct_base_url")
             or ""
         ).strip()
-        if not base_url and probe_profile_path is not None:
+        if not base_url and loaded_profile is not None:
+            base_url = str(
+                loaded_profile.waf_base_url or loaded_profile.direct_base_url or ""
+            ).strip()
+        elif not base_url and probe_profile_path is not None and not probe_profile_note:
             try:
                 raw_profile = json.loads(probe_profile_path.read_text(encoding="utf-8"))
                 if isinstance(raw_profile, dict):
@@ -735,6 +790,8 @@ def check_workspace_readiness(
         )
     if probe_profile_note:
         next_steps.append(active_redactor.redact_text(probe_profile_note))
+    for warning in probe_profile_warnings:
+        next_steps.append(active_redactor.redact_text(warning))
     unconfigured_optional = [
         layer.value
         for layer in _CORE_LAYERS
