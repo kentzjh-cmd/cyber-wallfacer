@@ -607,6 +607,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return handle_auth_matrix(manager, args)
         if args.command in ("align", "audit", "deduce", "verify", "close", "run"):
             return handle_pipeline(manager, args)
+    except BrokenPipeError:
+        return 0
     except (FileNotFoundError, ValueError, KeyError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2

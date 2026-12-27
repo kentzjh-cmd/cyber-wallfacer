@@ -92,11 +92,19 @@ class EdrCollector:
         edges: list[SecurityEdge] = []
 
         for file_path in files:
-            data: dict[str, Any] = json.loads(file_path.read_text(encoding="utf-8"))
+            try:
+                data = json.loads(file_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                continue
+            if not isinstance(data, dict):
+                continue
             provider = str(data.get("provider", config.provider))
 
             policies_by_id: dict[str, SecurityNode] = {}
-            for pol in data.get("policies", []):
+            raw_policies = data.get("policies", [])
+            for pol in raw_policies if isinstance(raw_policies, list) else ():
+                if not isinstance(pol, dict) or not pol.get("policy_id"):
+                    continue
                 pol_id = str(pol["policy_id"])
                 pol_attrs: dict[str, Any] = {
                     "policy_id": pol_id,
@@ -121,7 +129,10 @@ class EdrCollector:
                 policies_by_id[pol_id] = pol_node
                 nodes.append(pol_node)
 
-            for agent in data.get("agents", []):
+            raw_agents = data.get("agents", [])
+            for agent in raw_agents if isinstance(raw_agents, list) else ():
+                if not isinstance(agent, dict) or not agent.get("agent_id"):
+                    continue
                 agent_id = str(agent["agent_id"])
                 reported_host = str(agent.get("host") or "")
                 machine_identity = _machine_identity(

@@ -242,10 +242,10 @@ class TwinHttpServer:
         headers: dict[str, str],
         body: str,
     ) -> tuple[int, str, dict[str, str]]:
-        if raw_path.startswith("/waf"):
+        if raw_path == "/waf" or raw_path.startswith("/waf/"):
             via = "waf"
             inner_path = raw_path[len("/waf") :] or "/"
-        elif raw_path.startswith("/direct"):
+        elif raw_path == "/direct" or raw_path.startswith("/direct/"):
             via = "direct"
             inner_path = raw_path[len("/direct") :] or "/"
         else:
