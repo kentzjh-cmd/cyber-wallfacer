@@ -1178,7 +1178,15 @@ def create_workbench_server(
         def _validate_request_headers(self, *, is_mutating: bool) -> bool:
             addr = self.server.server_address
             server_port = int(addr[1]) if isinstance(addr, tuple) and len(addr) >= 2 else cfg.port
-            raw_host = self.headers.get("Host") or ""
+            host_headers = self.headers.get_all("Host") or []
+            if len(host_headers) != 1:
+                _logger.warning(
+                    "Rejected request with missing or duplicate Host header",
+                    extra={"event": "web.reject_host", "fields": {"path": self.path}},
+                )
+                self._send_json(403, {"error": "Forbidden: invalid Host header."})
+                return False
+            raw_host = host_headers[0] or ""
             hostname, host_port = _parse_host_header(raw_host)
             host_valid = hostname is not None and hostname in allowed_hosts
             if host_valid and host_port is not None and host_port != server_port:

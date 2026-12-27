@@ -462,7 +462,7 @@ def _enforcing_active_response(config: dict[str, Any]) -> bool:
             continue
         raw_cmds = entry.get("command") if "command" in entry else entry.get("commands")
         if raw_cmds is None:
-            return True
+            return False
         if isinstance(raw_cmds, str):
             cmd_list = [part.strip().lower() for part in raw_cmds.split(",") if part.strip()]
         elif isinstance(raw_cmds, (list, tuple, set)):
@@ -743,7 +743,7 @@ class WazuhIndexerClient:
                 with urllib.request.urlopen(  # noqa: S310
                     request, timeout=self.timeout, context=ssl_ctx
                 ) as response:
-                    payload = response.read().decode("utf-8", "replace")
+                    payload = _read_bounded(response, _MAX_RESPONSE_BYTES).decode("utf-8", "replace")
             else:
                 opener = urllib.request.build_opener(
                     _NoRedirectHandler(),
@@ -751,7 +751,7 @@ class WazuhIndexerClient:
                     urllib.request.HTTPSHandler(context=ssl_ctx),
                 )
                 with opener.open(request, timeout=self.timeout) as response:
-                    payload = response.read().decode("utf-8", "replace")
+                    payload = _read_bounded(response, _MAX_RESPONSE_BYTES).decode("utf-8", "replace")
             decoded = json.loads(payload)
         except (urllib.error.HTTPError, urllib.error.URLError, OSError, json.JSONDecodeError, ValueError) as exc:
             if isinstance(exc, urllib.error.HTTPError):
@@ -775,7 +775,8 @@ class WazuhIndexerClient:
                 summary=f"Wazuh indexer query failed ({type(exc).__name__})",
             )
 
-        hits = decoded.get("hits", {}).get("hits", [])
+        raw_hits = decoded.get("hits") if isinstance(decoded, dict) else None
+        hits = raw_hits.get("hits", []) if isinstance(raw_hits, dict) else []
         if not isinstance(hits, list):
             hits = []
 

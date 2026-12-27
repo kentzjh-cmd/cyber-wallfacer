@@ -641,6 +641,12 @@ class CloudCollector:
                         continue
                     if not peer:
                         return True
+                    # In K8s NetworkPolicy, an empty podSelector or namespaceSelector
+                    # matches all pods / all namespaces.
+                    if "podSelector" in peer and peer["podSelector"] == {}:
+                        return True
+                    if "namespaceSelector" in peer and peer["namespaceSelector"] == {}:
+                        return True
                     ip_block = peer.get("ipBlock")
                     if isinstance(ip_block, dict):
                         cidr = str(ip_block.get("cidr") or "").strip()
@@ -653,9 +659,8 @@ class CloudCollector:
         """Return True when an IAM Condition explicitly enforces truthy MFA."""
         if not isinstance(cond, dict):
             return False
-        truthy_ops = frozenset(
-            {"bool", "boolifexists", "stringequals", "stringequalsifexists"}
-        )
+        # Exclude *IfExists operators: in AWS IAM they evaluate true when the key is absent.
+        truthy_ops = frozenset({"bool", "stringequals"})
         for op, kv in cond.items():
             if str(op).strip().lower() not in truthy_ops or not isinstance(kv, dict):
                 continue
@@ -681,29 +686,40 @@ class CloudCollector:
         """Return True when an IAM Condition enforces a non-wildcard ``sts:ExternalId``."""
         if not isinstance(cond, dict):
             return False
+        # Exclude *IfExists operators: in AWS IAM they allow missing ExternalId.
         eq_ops = frozenset(
             {
                 "stringequals",
-                "stringequalsifexists",
                 "stringlike",
-                "stringlikeifexists",
                 "foranyvalue:stringequals",
                 "forallvalues:stringequals",
             }
         )
         for op, kv in cond.items():
-            if str(op).strip().lower() not in eq_ops or not isinstance(kv, dict):
+            norm_op = str(op).strip().lower()
+            if norm_op not in eq_ops or not isinstance(kv, dict):
                 continue
             for key, val in kv.items():
                 if str(key).strip().lower() != "sts:externalid":
                     continue
                 if isinstance(val, list):
                     cleaned = [str(item).strip() for item in val if str(item).strip()]
-                    if cleaned and all(item != "*" for item in cleaned):
+                    if cleaned and all(
+                        item != "*"
+                        and not (norm_op == "stringlike" and ("*" in item or "?" in item))
+                        for item in cleaned
+                    ):
                         return True
                 else:
                     cleaned_val = str(val or "").strip()
-                    if cleaned_val and cleaned_val != "*":
+                    if (
+                        cleaned_val
+                        and cleaned_val != "*"
+                        and not (
+                            norm_op == "stringlike"
+                            and ("*" in cleaned_val or "?" in cleaned_val)
+                        )
+                    ):
                         return True
         return False
 
@@ -717,8 +733,16 @@ class CloudCollector:
         if not isinstance(principal, dict) or not principal:
             return False
         vals = list(principal.values())
+        def _is_wildcard_arn(entry: Any) -> bool:
+            if not isinstance(entry, str):
+                return False
+            s = entry.strip()
+            return s == "*" or ":*:" in s or s.endswith(":*")
+
         is_wildcard_principal = any(
-            v == "*" or (isinstance(v, list) and "*" in v) for v in vals
+            _is_wildcard_arn(v)
+            or (isinstance(v, list) and any(_is_wildcard_arn(item) for item in v))
+            for v in vals
         )
         return not is_wildcard_principal
 

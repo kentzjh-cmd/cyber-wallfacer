@@ -65,7 +65,7 @@ def _http_error(url: str, code: int, body: str) -> urllib.error.HTTPError:
 def _k8s_items(url: str) -> _FakeHttpResponse:
     if url.endswith("/api/v1/namespaces"):
         return _FakeHttpResponse({"items": [{"metadata": {"name": "prod"}}]})
-    if url.endswith("/apis/apps/deployments"):
+    if url.endswith("/apis/apps/v1/deployments"):
         return _FakeHttpResponse(
             {
                 "items": [
@@ -106,7 +106,7 @@ def _k8s_items(url: str) -> _FakeHttpResponse:
                 ]
             }
         )
-    if url.endswith("/apis/rbac.authorization.k8s.io/clusterroles"):
+    if url.endswith("/apis/rbac.authorization.k8s.io/v1/clusterroles"):
         return _FakeHttpResponse(
             {
                 "items": [
@@ -124,7 +124,7 @@ def _k8s_items(url: str) -> _FakeHttpResponse:
                 ]
             }
         )
-    if url.endswith("/apis/networking.k8s.io/networkpolicies"):
+    if url.endswith("/apis/networking.k8s.io/v1/networkpolicies"):
         return _FakeHttpResponse(
             {
                 "items": [
