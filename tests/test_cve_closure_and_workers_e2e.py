@@ -35,6 +35,8 @@ from wallfacer.models import (
     DataSourceConfig,
     GateVerdict,
     NodeType,
+    RelationType,
+    SecurityEdge,
     VerificationLevel,
     VerificationTaskStatus,
     WorkspaceConfig,
@@ -222,6 +224,14 @@ class CveClosureAndWorkersE2ETests(unittest.TestCase):
             manager.sync_sources(ws, store=store, persist=False)
             service = WorkspacePipelineService(manager=manager)
             service.aligner.align(store, project_id=ws.project_id, bindings=ws.deployment_bindings)
+            store.upsert_edge(
+                SecurityEdge(
+                    source_id="ctr:billing-api:1.0",
+                    target_id="edr-billing-01",
+                    relation=RelationType.MONITORED_BY,
+                    project_id=ws.project_id,
+                )
+            )
 
             chains = service.deduce(ws, store, include_cves=True)
             cve_chains = [c for c in chains if "CVE-2024-35195" in c.target_node_id or "cve" in c.target_node_id.lower()]

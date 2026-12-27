@@ -58,19 +58,28 @@ def step_receipt_map(chain: AttackChain) -> dict[str, list[str]]:
 def _step_blocked(
     step: ChainStep,
     *,
-    blocked_receipt_ids: Sequence[str],
-    blocked_node_ids: Sequence[str],
+    blocked_receipt_ids: Sequence[str] | frozenset[str],
+    blocked_node_ids: Sequence[str] | frozenset[str],
 ) -> tuple[bool, str]:
-    blocked_rcpt = set(str(r) for r in blocked_receipt_ids)
-    blocked_nodes = set(str(n) for n in blocked_node_ids)
-    if step.node_id in blocked_nodes:
+    blocked_rcpt = (
+        blocked_receipt_ids
+        if isinstance(blocked_receipt_ids, frozenset)
+        else frozenset(str(r).strip() for r in blocked_receipt_ids if str(r).strip())
+    )
+    blocked_nodes = (
+        blocked_node_ids
+        if isinstance(blocked_node_ids, frozenset)
+        else frozenset(str(n).strip() for n in blocked_node_ids if str(n).strip())
+    )
+    if step.node_id and step.node_id in blocked_nodes:
         return True, "node_blocked"
-    if blocked_rcpt and step.receipt_ids and set(step.receipt_ids) <= blocked_rcpt:
+    step_receipts = {str(r).strip() for r in step.receipt_ids if str(r).strip()}
+    if blocked_rcpt and step_receipts and step_receipts <= blocked_rcpt:
         return True, "receipt_blocked"
-    if blocked_rcpt and not step.receipt_ids:
+    if blocked_rcpt and not step_receipts:
         # A step without receipts cannot be proven blocked by a receipt-only replay.
         return False, "no_step_receipt"
-    if blocked_rcpt and step.receipt_ids and not (set(step.receipt_ids) <= blocked_rcpt):
+    if blocked_rcpt and step_receipts and not (step_receipts <= blocked_rcpt):
         return False, "receipt_not_blocked"
     return False, "unproven"
 
@@ -91,17 +100,20 @@ def evaluate_stateful_closure(
     1. the M15 closure replay reports ``closed_attack=True`` and
        ``control_passed=True`` (benign-control preservation);
     2. the chain has at least one step;
-    3. every step that carries a receipt is backed by a blocked receipt (or its
-       node/step is explicitly blocked), i.e. the neutralisation is proven at
-       step granularity, not merely at chain granularity.
+    3. every step is explicitly blocked by node or backed by non-empty blocked
+       receipts (receiptless steps fail closed as ``no_step_receipt`` /
+       ``unproven``), i.e. the neutralisation is proven at step granularity,
+       not merely at chain granularity.
     """
+    blocked_rcpt = frozenset(str(r).strip() for r in blocked_receipt_ids if str(r).strip())
+    blocked_nodes = frozenset(str(n).strip() for n in blocked_node_ids if str(n).strip())
     steps = list(chain.steps)
     step_results: list[StepClosureResult] = []
     for step in steps:
         blocked, reason = _step_blocked(
             step,
-            blocked_receipt_ids=blocked_receipt_ids,
-            blocked_node_ids=blocked_node_ids,
+            blocked_receipt_ids=blocked_rcpt,
+            blocked_node_ids=blocked_nodes,
         )
         step_results.append(
             StepClosureResult(

@@ -162,7 +162,7 @@ class CveRuntimeVerificationTests(unittest.TestCase):
         )
         store.upsert_edge(
             SecurityEdge(
-                source_id="container:demo-app:1.0",
+                source_id="ctr:demo-app:1.0",
                 target_id="edr:agent-001",
                 relation=RelationType.MONITORED_BY,
                 project_id="demo",

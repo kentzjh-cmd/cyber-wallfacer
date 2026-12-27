@@ -49,12 +49,24 @@ def resolve_workload_edr_agent(
             candidates.append(candidate_id)
 
     for anchor_id in candidates:
+        outgoing = store.outgoing(anchor_id, project_id=project_id)
+        # First check direct MONITORED_BY edges on the workload node itself
+        # (e.g., container-targeted CVE chains where path already holds the container).
+        direct_monitor_edges = sorted(
+            (edge for edge in outgoing if edge.relation == RelationType.MONITORED_BY),
+            key=lambda item: item.confidence,
+            reverse=True,
+        )
+        for monitor_edge in direct_monitor_edges:
+            node = store.get_node(monitor_edge.target_id, project_id=project_id)
+            if node is None or node.node_type != NodeType.EDR_AGENT:
+                continue
+            agent_id = str(node.attributes.get("agent_id") or node.node_id)
+            host = str(node.attributes.get("host") or node.name or "")
+            if agent_id:
+                return agent_id, host
         deploy_edges = sorted(
-            (
-                edge
-                for edge in store.outgoing(anchor_id, project_id=project_id)
-                if edge.relation == RelationType.DEPLOYED_ON
-            ),
+            (edge for edge in outgoing if edge.relation == RelationType.DEPLOYED_ON),
             key=lambda item: item.confidence,
             reverse=True,
         )
@@ -114,6 +126,37 @@ def observe_edr_window(
 ) -> tuple[Evidence | None, EdrAlertObservation]:
     """Query ``observer`` for alerts inside the replay window and build evidence."""
     agent_id, host = resolve_edr_target(store, chain)
+    if not agent_id and not host:
+        start_str = (
+            window_start.isoformat()
+            if isinstance(window_start, datetime)
+            else str(window_start)
+        )
+        end_str = (
+            window_end.isoformat()
+            if isinstance(window_end, datetime)
+            else str(window_end)
+        )
+        obs = EdrAlertObservation(
+            window_start=start_str,
+            window_end=end_str,
+            alerts_found=0,
+            enforced=False,
+            query_error="edr_target_unresolved",
+            source="edr-observer",
+            summary="edr_target_unresolved: no scoped agent_id or host resolved for chain",
+        )
+        return (
+            Evidence(
+                source="lab:live-edr-observer",
+                location=f"chain:{chain.chain_id}",
+                summary=(
+                    "edr_query_error: edr_target_unresolved "
+                    "(no scoped agent_id or host resolved for chain)"
+                ),
+            ),
+            obs,
+        )
     obs = observer.query_alerts(
         window_start,
         window_end,
