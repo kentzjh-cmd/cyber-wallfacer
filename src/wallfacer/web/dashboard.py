@@ -1290,8 +1290,10 @@ DASHBOARD_HTML = """<!doctype html>
 
     async function refreshWorkspaceRuns(preserveSelection = true) {
       if (!currentProject) return;
-      const pid = encodeURIComponent(currentProject);
+      const projectId = currentProject;
+      const pid = encodeURIComponent(projectId);
       const data = await apiGet(`/api/workspaces/${pid}/runs`);
+      if (currentProject !== projectId) return;
       runsCache = data.runs || [];
       if (!runsCache.length) {
         currentRunId = null;
@@ -1302,6 +1304,7 @@ DASHBOARD_HTML = """<!doctype html>
           apiGetOptional(`/api/workspaces/${pid}/choke-points?top_n=5`),
           apiGetOptional(`/api/workspaces/${pid}/context-matrix`)
         ]);
+        if (currentProject !== projectId) return;
         renderEmptyWorkspace(statusData, coverageData, chokeData, matrixData);
         return;
       }
@@ -1326,15 +1329,17 @@ DASHBOARD_HTML = """<!doctype html>
             const payload = JSON.parse(ev.data);
             runsCache = payload.runs || [];
             if (!runsCache.length) {
+              const projectId = currentProject;
               currentRunId = null;
               renderRunsSidebar([]);
-              const pid = encodeURIComponent(currentProject);
+              const pid = encodeURIComponent(projectId);
               const [statusData, coverageData, chokeData, matrixData] = await Promise.all([
                 apiGet(`/api/workspaces/${pid}/status`),
                 apiGetOptional(`/api/workspaces/${pid}/coverage`),
                 apiGetOptional(`/api/workspaces/${pid}/choke-points?top_n=5`),
                 apiGetOptional(`/api/workspaces/${pid}/context-matrix`)
               ]);
+              if (currentProject !== projectId) return;
               renderEmptyWorkspace(statusData, coverageData, chokeData, matrixData);
               return;
             }

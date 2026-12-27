@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
 
-from wallfacer.agentcore import RegexRedactor
+from wallfacer.agentcore import LiteralSecretRedactor, RegexRedactor
 from wallfacer.cli.mcp import build_n5_tool_definitions, dispatch_n5_tool
 from wallfacer.cli.mcp.graph_tools import (
     GRAPH_TOOL_DEFINITIONS,
@@ -78,6 +78,7 @@ from wallfacer.cli.mcp.workspace_tools import (
 )
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import ChokePointRecommendation, RelationType, SecurityEdge, SecurityNode
+from wallfacer.observability import get_logger
 from wallfacer.sandbox import (
     RuntimeCommandRunner,
     SandboxHttpSession,
@@ -132,6 +133,53 @@ class WallfacerMcpServer:
         pipeline_stores = getattr(self, "_pipeline_stores", None)
         if isinstance(pipeline_stores, dict):
             pipeline_stores.clear()
+        http_sessions = getattr(self, "_http_sessions", None)
+        if isinstance(http_sessions, dict):
+            for session in list(http_sessions.values()):
+                close_fn = getattr(session, "close", None)
+                if callable(close_fn):
+                    try:
+                        close_fn()
+                    except Exception as exc:
+                        get_logger(__name__).debug(
+                            "Ignoring MCP HTTP session close error: %s", type(exc).__name__
+                        )
+            http_sessions.clear()
+
+    def _build_redactor(self, ws_dir: Path | str | None = None) -> RegexRedactor:
+        from wallfacer.workspace import load_env_local
+
+        secrets: list[str] = []
+        if ws_dir is not None and str(ws_dir).strip():
+            try:
+                candidate = Path(str(ws_dir).strip()).resolve()
+                if candidate.is_dir():
+                    env_vals = load_env_local(candidate)
+                    secrets.extend(
+                        v for v in env_vals.values() if isinstance(v, str) and len(v) >= 8
+                    )
+            except (OSError, ValueError) as exc:
+                get_logger(__name__).debug(
+                    "Skipping MCP .env.local redaction load: %s", type(exc).__name__
+                )
+        for session in list(getattr(self, "_http_sessions", {}).values()):
+            auth_provider = getattr(session, "auth_provider", None)
+            secret_fn = getattr(auth_provider, "secret_values", None) or getattr(
+                session, "secret_values", None
+            )
+            if callable(secret_fn):
+                try:
+                    secrets.extend(
+                        str(v) for v in secret_fn() if isinstance(v, str) and len(v) >= 8
+                    )
+                except Exception as exc:
+                    get_logger(__name__).debug(
+                        "Skipping MCP HTTP session secret collection: %s", type(exc).__name__
+                    )
+                    continue
+        if secrets:
+            return LiteralSecretRedactor(secrets, min_length=8)
+        return self._redactor
 
     @staticmethod
     def _is_cve_chain_id(chain_id: str) -> bool:
@@ -268,8 +316,10 @@ class WallfacerMcpServer:
 
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Dispatch an MCP tool invocation and return a redacted, JSON-safe dict."""
+        ws_arg = arguments.get("workspace") or arguments.get("directory")
         result = self._dispatch_tool(name, arguments)
-        return self._redact_mapping_payload(result)
+        active_redactor = self._build_redactor(ws_arg if isinstance(ws_arg, (str, Path)) else None)
+        return redact_mapping_payload(active_redactor, result)
 
     def _dispatch_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         dispatch_table: dict[str, Callable[[Any, dict[str, Any]], dict[str, Any]]] = {
