@@ -237,23 +237,35 @@ def deserialize_stateful_edge(raw: Any) -> SecurityEdge | None:
     )
 
 
-def load_stateful_state(ws: Any) -> tuple[list[SecurityNode], list[SecurityEdge]]:
+def load_stateful_state(ws: Any, *, strict: bool = False) -> tuple[list[SecurityNode], list[SecurityEdge]]:
     path = stateful_findings_path(ws)
     if not path.is_file():
         return [], []
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise ValueError(
+                f"Refusing to overwrite unreadable stateful findings store {path}: {exc}"
+            ) from exc
         return [], []
     raw_edges: Any = []
     if isinstance(raw, dict):
-        if str(raw.get("project_id") or ws.project_id) != str(ws.project_id):
+        stored_pid = str(raw.get("project_id") or ws.project_id)
+        if stored_pid != str(ws.project_id):
+            if strict:
+                raise ValueError(
+                    f"Stateful findings project_id mismatch in {path}: "
+                    f"expected {ws.project_id!r}, got {stored_pid!r}"
+                )
             return [], []
         entries = raw.get("findings")
         raw_edges = raw.get("edges") or []
     else:
         entries = raw
     if not isinstance(entries, list):
+        if strict:
+            raise ValueError(f"Stateful findings store {path} has invalid 'findings' structure.")
         return [], []
     nodes: list[SecurityNode] = []
     for entry in entries:
@@ -277,7 +289,7 @@ def persist_stateful_state(
 ) -> Path:
     path = stateful_findings_path(ws)
     with lock:
-        existing_nodes_list, existing_edges_list = load_stateful_state(ws)
+        existing_nodes_list, existing_edges_list = load_stateful_state(ws, strict=True)
         existing_nodes = {item.node_id: item for item in existing_nodes_list}
         for node in nodes:
             existing_nodes[node.node_id] = node

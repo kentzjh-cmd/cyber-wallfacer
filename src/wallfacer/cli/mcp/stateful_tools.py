@@ -442,12 +442,14 @@ def handle_replay_stateful_closure(server: Any, arguments: dict[str, Any]) -> di
         chains = store.list_chains(project_id=ws.project_id)
         target_chain = next((c for c in chains if c.chain_id == chain_id), None)
         if target_chain is not None:
+            attack_blocked = bool(out.get("attack_blocked"))
+            attack_rcpts = list(out.get("attack_receipt_ids") or [])
             out["stateful_closure"] = evaluate_stateful_closure(
                 target_chain,
-                closed_attack=bool(out.get("attack_blocked")),
+                closed_attack=attack_blocked,
                 control_passed=bool(out.get("control_passed")),
-                blocked_receipt_ids=list(out.get("attack_receipt_ids") or []),
-                attack_receipt_ids=list(out.get("attack_receipt_ids") or []),
+                blocked_receipt_ids=attack_rcpts if attack_blocked else (),
+                attack_receipt_ids=attack_rcpts,
             )
     if out.get("closure_eligible"):
         target_id = str(out.get("resolved_finding_id") or out.get("finding_id") or "")
