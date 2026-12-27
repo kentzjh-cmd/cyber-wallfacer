@@ -333,7 +333,7 @@ def handle_run_pipeline(server: Any, arguments: dict[str, Any]) -> dict[str, Any
                 store.save_chain(chain)
 
     collaboration_summary: dict[str, Any] | None = None
-    if collaborate_flag or (use_llm and verify):
+    if collaborate_flag:
         report = service.collaborate(
             ws,
             store,

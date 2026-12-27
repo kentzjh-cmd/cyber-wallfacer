@@ -430,15 +430,19 @@ def discover_workspace(
         elif p.suffix.lower() in _YAML_SUFFIXES and _looks_like_k8s_manifest(p):
             k8s_files.append(p)
         elif p.suffix == ".json" and "cloud" in p.parent.name.lower():
-            try:
-                parsed = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
-            except (OSError, json.JSONDecodeError):
-                parsed = None
-            if isinstance(parsed, dict) and any(
-                k in parsed for k in ("resources", "ingresses", "iam_roles", "containers")
-            ):
+            if _looks_like_normalized_cloud_snapshot(p):
                 if p.parent not in cloud_json_dirs:
                     cloud_json_dirs.append(p.parent)
+            else:
+                try:
+                    parsed = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
+                except (OSError, json.JSONDecodeError):
+                    parsed = None
+                if isinstance(parsed, dict) and any(
+                    k in parsed for k in ("resources", "ingresses", "iam_roles", "containers")
+                ):
+                    if p.parent not in cloud_json_dirs:
+                        cloud_json_dirs.append(p.parent)
         elif _looks_like_aws_iam_snapshot(p):
             iam_files.append(p)
         elif _looks_like_ci_snapshot(p):

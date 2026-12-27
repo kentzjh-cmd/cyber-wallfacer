@@ -246,13 +246,36 @@ def load_graph_snapshot(
             if not (is_agent or is_reviewed):
                 continue
             existing = target.get_node(node.node_id, project_id=node.project_id)
+            if existing is None and not is_agent:
+                # Do not resurrect deleted/renamed collector nodes on re-sync.
+                continue
             if existing is not None and not is_agent:
-                # Keep freshly collected attributes while preserving human/agent review state.
-                target.set_node_review_status(
-                    node.node_id,
-                    node.review_status,
-                    project_id=node.project_id,
-                )
+                # Keep freshly collected attributes while preserving human/agent review
+                # state, layered anchors, evidence, and review-owned attributes so
+                # stale-review invalidation continues to work.
+                review_attrs = {
+                    k: v
+                    for k, v in node.attributes.items()
+                    if k
+                    in (
+                        "refutation_reason",
+                        "stale_review_reason",
+                        "suppressed",
+                        "false_positive",
+                        "review_status",
+                        "review_reason",
+                        "review_location",
+                    )
+                }
+                if hasattr(target, "set_node_review_status"):
+                    target.set_node_review_status(
+                        node.node_id,
+                        node.review_status,
+                        project_id=node.project_id,
+                        extra_attributes=review_attrs or None,
+                        layered_anchors=node.layered_anchors or None,
+                        evidence=node.evidence or None,
+                    )
                 continue
         target.upsert_node(node)
     for edge_data in raw.get("edges", []):
@@ -265,6 +288,12 @@ def load_graph_snapshot(
             is_agent_e = edge.provenance == GraphProvenance.AGENT_ANCHORED
             is_reviewed_e = edge.review_status != ReviewStatus.UNREVIEWED
             if not (is_agent_e or is_reviewed_e):
+                continue
+            if (
+                target.get_node(edge.source_id, project_id=edge.project_id) is None
+                or target.get_node(edge.target_id, project_id=edge.project_id) is None
+            ):
+                # Avoid dangling edges in InMemory SecurityGraph (matching Neo4j semantics).
                 continue
         target.upsert_edge(edge)
     return target

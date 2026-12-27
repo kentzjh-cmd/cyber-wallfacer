@@ -23,6 +23,7 @@ from wallfacer.graph import default_graph_snapshot_path, load_graph_snapshot
 from wallfacer.service.review_queue import build_review_queue, resolve_workspace_review_roots
 from wallfacer.workspace import LocalWorkspaceManager, load_env_local, validate_workspace_manifest
 from wallfacer.workspace.discovery import diagnose_unrecognized_sources
+from wallfacer.workspace.manager import _load_manifest
 
 DOCTOR_SCHEMA_VERSION = "wallfacer.doctor.v1"
 
@@ -121,11 +122,12 @@ def run_doctor(workspace_dir: str | Path | None = None) -> dict[str, Any]:
             for k, v in env_local.items():
                 merged_env.setdefault(k, v)
             mgr = LocalWorkspaceManager()
-            ws_obj = mgr.load_workspace(str(root))
-            raw_manifest = mgr.read_raw_manifest(root) if hasattr(mgr, "read_raw_manifest") else None
             schema_valid = True
-            if isinstance(raw_manifest, dict):
-                val = validate_workspace_manifest(raw_manifest)
+            ws_obj = None
+            try:
+                ws_obj = mgr.load_workspace(str(root))
+                manifest_dict = _load_manifest((root / "wallfacer.yaml").read_text(encoding="utf-8"))
+                val = validate_workspace_manifest(manifest_dict)
                 schema_valid = val.valid
                 for val_issue in val.issues:
                     if val_issue.severity == "error":
@@ -136,6 +138,31 @@ def run_doctor(workspace_dir: str | Path | None = None) -> dict[str, Any]:
                                 "message": f"{val_issue.field_path}: {val_issue.message}",
                             }
                         )
+            except Exception as exc:
+                schema_valid = False
+                issues.append(
+                    {
+                        "severity": "error",
+                        "code": "manifest_load_error",
+                        "message": f"Failed to load/validate wallfacer.yaml: {exc}",
+                    }
+                )
+            if ws_obj is None:
+                next_steps.append(f"Fix wallfacer.yaml syntax/schema errors in {root}.")
+                return {
+                    "schema_version": DOCTOR_SCHEMA_VERSION,
+                    "ok": False,
+                    "python": {"version": sys.version.split()[0], "ok": py_ok},
+                    "optional_tools": tools,
+                    "llm": {"ready": False, "mode": "none"},
+                    "workspace": {
+                        "workspace_dir": str(root),
+                        "manifest_exists": True,
+                        "schema_valid": False,
+                    },
+                    "issues": issues,
+                    "next_steps": next_steps,
+                }
 
             req_keys = mgr.collect_required_env_keys(ws_obj)
             env_keys_present = {k: bool(merged_env.get(k)) for k in req_keys}

@@ -455,7 +455,7 @@ class OpenAICompatibleClient:
             except urllib.error.HTTPError as exc:
                 retry_after = exc.headers.get("Retry-After") if exc.headers else None
                 try:
-                    err_snippet = exc.read(512).decode("utf-8", "replace")
+                    err_snippet = exc.read(4096).decode("utf-8", "replace")
                 except Exception:
                     err_snippet = ""
                 finally:
@@ -991,6 +991,9 @@ def resolve_client_context_window(client: Any) -> tuple[int | None, bool]:
     if isinstance(client, OpenAICompatibleClient):
         return client.context_window, bool(getattr(client, "_explicit_context_window", False))
     if isinstance(client, RoleScopedClient):
+        role_pool = getattr(client, "_role_pool", None)
+        if role_pool is not None:
+            return resolve_client_context_window(role_pool)
         return resolve_client_context_window(client._pool)
     if isinstance(client, ModelPool):
         windows: list[tuple[int, bool]] = []

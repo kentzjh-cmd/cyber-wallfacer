@@ -77,6 +77,7 @@ _CHOKE_POINT_SPEC: dict[NodeType, tuple[float, str]] = {
     NodeType.EDR_POLICY: (1.5, "edr_policy_harden"),
     NodeType.BASELINE_CONTROL: (2.0, "baseline_harden"),
     NodeType.IAM_ROLE: (2.0, "iam_least_privilege"),
+    NodeType.CLOUD_RESOURCE: (1.5, "k8s_network_policy_deny"),
     NodeType.CONTAINER: (2.5, "base_image_or_runtime_harden"),
     NodeType.HOST: (3.0, "host_harden"),
 }
@@ -351,6 +352,8 @@ def _collect_chain_choke_candidates(
 
     def _register_node(node: SecurityNode) -> None:
         if node.node_type not in _CHOKE_POINT_SPEC:
+            return
+        if node.node_type == NodeType.CLOUD_RESOURCE and _k8s_action_type(node) is None:
             return
         if node.layer in blind_layers:
             return

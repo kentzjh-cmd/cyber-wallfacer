@@ -76,7 +76,7 @@ Once ready, run the standard blue-team verification and closure loop:
 Select the lightest mode that answers the current blue-team question:
 
 - **Fast deterministic verification (default, zero LLM tokens)**: `wallfacer_run_pipeline(workspace=..., verify=true)` — syncs all layers, aligns routes/WAF/EDR, deduces P1->P3 chains, and replays declared probes in the isolated sandbox.
-- **Targeted LLM collaboration (low cost, ~1–2 min)**: pass `target="<sink-id>"`, `use_llm=true`, `collaborate=true`, `verify=true` when you need `ThreatStrategistAgent` to inspect WAF rules and confirm or refine a specific chain.
+- **Targeted LLM deduction (low cost, ~1–2 min)**: pass `target="<sink-id>"`, `use_llm=true`, `verify=true` to drive single-agent `AgentHarness` + persistent `SecurityGraph` verification (legacy `collaborate=true` dual-agent blackboard is frozen/deprecated and opt-in only).
 - **Full white-box semantic audit (deep, higher cost)**: add `audit_code=true` (and optionally `target_files`) when static SARIF/AST misses business-logic flaws such as IDOR/BOLA or `AUTH_BYPASS`.
 
 ## Authoring Non-Destructive Live Probes (`probes/*.probes.json`)
@@ -148,12 +148,13 @@ The LLM/Agent defines the discovery capability ceiling for external intrusion be
 ## Equivalent CLI Quick Reference
 
 ```bash
+wallfacer doctor --workspace <workspace-dir> --json
 wallfacer discover <target-dir> --dry-run --json
 wallfacer skill install --target agy
 wallfacer gaps --workspace <workspace-dir> --json
 wallfacer source check --workspace <workspace-dir>
 wallfacer source catalog
-wallfacer run --workspace <workspace-dir> --sandbox twin --verify --collaborate --save-run --format markdown
+wallfacer run --workspace <workspace-dir> --sandbox twin --verify --save-run --format markdown
 wallfacer run --workspace <workspace-dir> --verify --close --save-run --format markdown
 wallfacer run --workspace <workspace-dir> --verify --format sarif > wallfacer.sarif
 wallfacer lab status --workspace <workspace-dir>
