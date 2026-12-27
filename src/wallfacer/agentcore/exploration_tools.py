@@ -96,6 +96,8 @@ class GetWorkerTraceTool:
         "properties": {
             "intent_id": {"type": "string"},
             "step_ids": {"type": "array", "items": {"type": "string"}},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+            "offset": {"type": "integer", "minimum": 0, "default": 0},
         },
         "required": ["intent_id"],
     }
@@ -114,13 +116,23 @@ class GetWorkerTraceTool:
             raise ToolInputError("intent_id must be a non-empty string.")
         raw_steps = args.get("step_ids")
         step_ids = [str(s) for s in raw_steps] if isinstance(raw_steps, (list, tuple)) else None
+        limit = max(1, min(int(args.get("limit") or 20), 50))
+        offset = max(0, int(args.get("offset") or 0))
         raw_traces = self._provider.get_trace(intent_id, step_ids)
-        traces = [_redact_trace(self._redactor, dict(item)) for item in raw_traces]
-        return {
+        total = len(raw_traces)
+        page = raw_traces[offset : offset + limit]
+        traces = [_redact_trace(self._redactor, dict(item)) for item in page]
+        out: dict[str, Any] = {
             "intent_id": intent_id,
+            "total": total,
+            "offset": offset,
             "count": len(traces),
+            "truncated": (offset + len(traces)) < total,
             "traces": traces,
         }
+        if out["truncated"]:
+            out["next_offset"] = offset + len(traces)
+        return out
 
 
 def build_exploration_tools(
