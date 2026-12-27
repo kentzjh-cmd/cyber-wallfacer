@@ -58,16 +58,22 @@ _DISALLOWED_HOST_MOUNT_PREFIXES = (
     "/boot",
     "/dev",
     "/etc",
+    "/home",
     "/lib",
     "/lib64",
+    "/media",
+    "/mnt",
+    "/opt",
     "/proc",
     "/root",
     "/run",
     "/sbin",
+    "/srv",
     "/sys",
     "/usr",
     "/var",
 )
+_DISALLOWED_HOST_MOUNT_SEGMENTS = frozenset({".ssh", ".aws", ".gnupg", ".env", ".env.local"})
 
 
 class TemplateError(ValueError):
@@ -110,12 +116,22 @@ def repository_root() -> Path:
 
 
 def _candidate_paths(raw: str, workspace_dir: Path) -> list[Path]:
-    """Return the ordered lookup candidates for a template reference."""
+    """Return the ordered lookup candidates for a template reference.
+
+    Relative references are confined to each lookup root so ``..`` segments
+    cannot escape the workspace, repository, or packaged template directory.
+    """
     path = Path(raw).expanduser()
     if path.is_absolute():
         return [path]
     roots = [workspace_dir, repository_root(), package_template_dir().parent]
-    return [root / path for root in roots]
+    confined: list[Path] = []
+    for root in roots:
+        resolved_root = root.resolve()
+        candidate = (resolved_root / path).resolve()
+        if candidate.is_relative_to(resolved_root):
+            confined.append(candidate)
+    return confined
 
 
 def locate_document(ref: LabEnvironmentRef, workspace_dir: Path) -> Path:
@@ -357,7 +373,12 @@ def _validate_container_volume(entry: Any, index: int, errors: list[str]) -> Non
             normalized == prefix or (prefix != "/" and normalized.startswith(prefix + "/"))
             for prefix in _DISALLOWED_HOST_MOUNT_PREFIXES
         )
-        if is_system or mode != "ro":
+        has_secret_segment = any(
+            seg in _DISALLOWED_HOST_MOUNT_SEGMENTS or seg.startswith(".env.")
+            for seg in normalized.split("/")
+            if seg
+        )
+        if is_system or has_secret_segment or mode != "ro":
             errors.append(
                 f"spec.target.container.volumes[{index}] host bind mount must be non-system and ':ro': {entry!r}"
             )
