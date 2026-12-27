@@ -65,12 +65,12 @@ def _step_blocked(
     blocked_nodes = set(str(n) for n in blocked_node_ids)
     if step.node_id in blocked_nodes:
         return True, "node_blocked"
-    if blocked_rcpt and (set(step.receipt_ids) & blocked_rcpt):
+    if blocked_rcpt and step.receipt_ids and set(step.receipt_ids) <= blocked_rcpt:
         return True, "receipt_blocked"
     if blocked_rcpt and not step.receipt_ids:
         # A step without receipts cannot be proven blocked by a receipt-only replay.
         return False, "no_step_receipt"
-    if blocked_rcpt and step.receipt_ids and not (set(step.receipt_ids) & blocked_rcpt):
+    if blocked_rcpt and step.receipt_ids and not (set(step.receipt_ids) <= blocked_rcpt):
         return False, "receipt_not_blocked"
     return False, "unproven"
 

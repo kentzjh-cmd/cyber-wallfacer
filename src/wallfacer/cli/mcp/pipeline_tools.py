@@ -386,7 +386,14 @@ def handle_run_pipeline(server: Any, arguments: dict[str, Any]) -> dict[str, Any
 
     if save_run:
         save_graph_snapshot(store, snap_path, project_id=ws.project_id)
-    _record_pipeline_store(server, ws_dir, store, snap_path)
+    default_deduce_scope = (
+        target_node_id is None
+        and assume_breach_node_id is None
+        and not include_crown_jewels
+        and not include_cves
+    )
+    if default_deduce_scope:
+        _record_pipeline_store(server, ws_dir, store, snap_path)
 
     persisted_run_id: str | None = None
     if save_run:

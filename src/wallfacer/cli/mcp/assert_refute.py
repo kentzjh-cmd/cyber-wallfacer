@@ -8,6 +8,7 @@ verification against the confined workspace roots before any write happens.
 from __future__ import annotations
 
 import logging
+import math
 from pathlib import Path
 from typing import Any
 
@@ -141,8 +142,8 @@ def _resolve_workspace_and_roots(server: Any, arguments: dict[str, Any]) -> tupl
     try:
         ws = server._manager.load_workspace(str(ws_dir))
         project_id = ws.project_id
-    except Exception as exc:
-        LOGGER.debug("Falling back to default workspace context for %s: %s", ws_dir, exc)
+    except FileNotFoundError as exc:
+        LOGGER.debug("No manifest yet at %s; using default workspace context: %s", ws_dir, exc)
     roots = resolve_workspace_review_roots(ws_dir, ws)
     return ws_dir, project_id, roots
 
@@ -275,6 +276,10 @@ def handle_assert_link(server: Any, arguments: dict[str, Any]) -> dict[str, Any]
     except ValueError:
         relation = raw_rel
     confidence = float(arguments.get("confidence", 1.0))
+    if not math.isfinite(confidence) or not (0.0 <= confidence <= 1.0):
+        raise ToolInputError(
+            f"wallfacer_assert_link confidence must be finite in [0.0, 1.0], got {confidence!r}."
+        )
     summary = str(
         arguments.get("summary") or f"Agent-anchored link: {source_id} -[{raw_rel}]-> {target_id}"
     ).strip()

@@ -1212,6 +1212,7 @@ class RefuteRuntimeObservationTool(AgentTool):
             project_id=self._project_id,
             provenance=GraphProvenance.AGENT_ANCHORED,
             review_status=ReviewStatus.REFUTED,
+            layered_anchors=obs_node.layered_anchors,
         )
         self._store.upsert_node(updated)
         return {
@@ -1339,6 +1340,7 @@ class ReplayStatefulClosureTool(AgentTool):
                             project_id=self._project_id,
                             provenance=GraphProvenance.AGENT_ANCHORED,
                             review_status=node.review_status,
+                            layered_anchors=node.layered_anchors,
                         )
                     )
             else:
