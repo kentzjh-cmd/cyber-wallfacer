@@ -195,6 +195,10 @@ def _is_secret_env_file(path: Path) -> bool:
         name_lower.endswith(suffix) for suffix in (".example", ".sample", ".template")
     ):
         return True
+    if name_lower.endswith(".env") and not any(
+        name_lower.endswith(suffix) for suffix in (".example.env", ".sample.env", ".template.env")
+    ):
+        return True
     if path.suffix.lower() in _SECRET_FILE_SUFFIXES:
         return True
     parts_lower = tuple(part.lower() for part in path.parts)
@@ -624,11 +628,13 @@ def _is_rejected_code_anchor(candidate: Path, matched_root: Path) -> bool:
         return True
     if suffix in _ALWAYS_NON_CODE_ANCHOR_SUFFIXES:
         return True
+    try:
+        rel_parts = candidate.resolve().relative_to(matched_root.resolve()).parts
+    except ValueError:
+        return True
+    if len(rel_parts) > 1 and rel_parts[0].lower() in {"runs", ".wallfacer"}:
+        return True
     if suffix in _CONFIG_ANCHOR_SUFFIXES:
-        try:
-            rel_parts = candidate.resolve().relative_to(matched_root.resolve()).parts
-        except ValueError:
-            return True
         # Only reject workspace-level snapshot directories at the top level of the matched root,
         # so legitimate nested repository directories (e.g., src/main/resources/sources/app.yml)
         # remain anchorable. Real web-proxy/server configs mounted under `sources/` (e.g.,

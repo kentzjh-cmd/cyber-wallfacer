@@ -153,8 +153,10 @@ class CoreModelTests(unittest.TestCase):
         ev = Evidence("coraza-sandbox", "rules/virtual-patch.conf:1", "Blocked regression probe")
         status = chain.mark_closed([ev])
         self.assertEqual(status, ChainStatus.CLOSED)
-        self.assertEqual(chain.verification_level, VerificationLevel.SANDBOX_CONFIRMED)
+        self.assertEqual(chain.verification_level, VerificationLevel.STATIC_ANALYSIS)
         self.assertEqual(chain.refresh_status(), ChainStatus.CLOSED)
+        chain.mark_closed([ev], verification_level=VerificationLevel.SANDBOX_CONFIRMED)
+        self.assertEqual(chain.verification_level, VerificationLevel.SANDBOX_CONFIRMED)
 
     def test_graph_multipath_cycle_safety_blast_radius_and_project_isolation(self) -> None:
         graph = SecurityGraph()

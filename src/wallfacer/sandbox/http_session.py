@@ -748,10 +748,13 @@ class SandboxHttpSession:
         if final_attack_record.error:
             attack_blocked = False
         elif attack_indicator_quote.strip():
-            still_vulnerable = final_receipt is not None and verify_verbatim_quote(
-                attack_indicator_quote, final_receipt
-            )
-            attack_blocked = not still_vulnerable
+            if final_receipt is None:
+                attack_blocked = False
+            else:
+                still_vulnerable = verify_verbatim_quote(
+                    attack_indicator_quote, final_receipt
+                )
+                attack_blocked = not still_vulnerable
         else:
             blocked_set = {int(s) for s in attack_blocked_statuses}
             attack_blocked = final_attack_record.status_code in blocked_set

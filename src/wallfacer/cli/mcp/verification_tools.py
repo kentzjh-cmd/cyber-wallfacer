@@ -13,7 +13,7 @@ from wallfacer.closure import (
     select_remediation_option,
 )
 from wallfacer.graph import SecurityGraph
-from wallfacer.models import ChainStatus, GateVerdict, ProofOfClosureResult
+from wallfacer.models import ChainStatus, GateVerdict, ProofOfClosureResult, VerificationLevel
 from wallfacer.sandbox import TwinSandbox, build_cve_runtime_verifier
 from wallfacer.service import WorkspacePipelineService
 
@@ -341,7 +341,10 @@ def handle_close_chain(server: Any, arguments: dict[str, Any]) -> dict[str, Any]
                 f"Dynamic CVE runtime proof-of-closure failed for chain '{chain_id}'; "
                 "refusing to mark chain CLOSED without verified runtime closure evidence."
             )
-        target_chain.mark_closed(list(proof.evidences))
+        target_chain.mark_closed(
+            list(proof.evidences),
+            verification_level=VerificationLevel.SANDBOX_CONFIRMED,
+        )
     else:
         sandbox_kind = arguments.get("sandbox")
         build_sandbox = resolve_build_workspace_sandbox()
@@ -360,7 +363,14 @@ def handle_close_chain(server: Any, arguments: dict[str, Any]) -> dict[str, Any]
                     f"Sandbox proof-of-closure failed for chain '{chain_id}'; "
                     "refusing to mark chain CLOSED without verified closure evidence."
                 )
-            target_chain.mark_closed(list(proof.evidences))
+            target_chain.mark_closed(
+                list(proof.evidences),
+                sandbox_tier=(
+                    proof.replay_result.sandbox_tier
+                    if proof.replay_result is not None
+                    else None
+                ),
+            )
         finally:
             if isinstance(sandbox, TwinSandbox):
                 sandbox.close()

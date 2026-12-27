@@ -281,6 +281,14 @@ def handle_assert_link(server: Any, arguments: dict[str, Any]) -> dict[str, Any]
 
     snap_path = default_graph_snapshot_path(ws_dir)
     store = load_graph_snapshot(snap_path, project_id=project_id)
+    if store.get_node(source_id, project_id=project_id) is None:
+        raise ToolInputError(
+            f"wallfacer_assert_link source_id {source_id!r} not found in project {project_id!r}."
+        )
+    if store.get_node(target_id, project_id=project_id) is None:
+        raise ToolInputError(
+            f"wallfacer_assert_link target_id {target_id!r} not found in project {project_id!r}."
+        )
     edge = SecurityEdge(
         source_id=source_id,
         target_id=target_id,
