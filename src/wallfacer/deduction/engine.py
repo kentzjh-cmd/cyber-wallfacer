@@ -187,15 +187,45 @@ def _infer_path_primitive(
     fallback_anchor: SecurityNode,
 ) -> PrimitiveType:
     for node in path_nodes:
-        if node.node_type == NodeType.CODE_SINK:
+        if node.node_type == NodeType.CODE_SINK and is_active_sink(node):
             return infer_anchor_primitive(node)
     if any(node.node_type == NodeType.IAM_ROLE for node in path_nodes):
         return PrimitiveType.IDENTITY_ABUSE
-    if any(node.node_type == NodeType.VULNERABILITY for node in path_nodes):
+    if any(
+        node.node_type == NodeType.VULNERABILITY
+        and node.review_status is not ReviewStatus.REFUTED
+        for node in path_nodes
+    ):
         return PrimitiveType.SUPPLY_CHAIN
     if fallback_anchor.node_type == NodeType.CROWN_JEWEL:
         return PrimitiveType.DATA_QUERY
     return infer_anchor_primitive(fallback_anchor)
+
+
+def _select_corridor_p3_anchor(
+    path_nodes: Sequence[SecurityNode],
+    defect_signal_ids: Sequence[str],
+    fallback: SecurityNode,
+) -> SecurityNode:
+    """Select the primary defect node to anchor P3 gate evaluation on a corridor."""
+    node_by_id = {n.node_id: n for n in path_nodes}
+    defects = [node_by_id[nid] for nid in defect_signal_ids if nid in node_by_id]
+    for node in defects:
+        if node.node_type == NodeType.CODE_SINK and is_confirmed_stateful_finding(node):
+            return node
+    for node in defects:
+        if node.node_type == NodeType.CODE_SINK:
+            return node
+    for node in defects:
+        if node.node_type == NodeType.RUNTIME_OBSERVATION and is_confirmed_stateful_finding(node):
+            return node
+    for node in defects:
+        if node.node_type == NodeType.VULNERABILITY:
+            return node
+    for node in defects:
+        if str(node.attributes.get("vuln_type") or "").strip():
+            return node
+    return fallback
 
 
 class WallbreakerDeductionEngine:
@@ -1106,10 +1136,13 @@ class WallbreakerDeductionEngine:
         for gate in p2_gates:
             enforce_verdict_evidence(gate)
 
+        p3_anchor = _select_corridor_p3_anchor(
+            path_nodes, corridor.defect_signal_ids, target
+        )
         p3_gates, hypothesis = evaluate_p3_gates(
             store=store,
             path=path,
-            anchor=target,
+            anchor=p3_anchor,
             project_id=project_id,
             chain_id=chain_id,
             primitive=primitive,
