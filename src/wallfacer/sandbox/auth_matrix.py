@@ -19,7 +19,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from wallfacer.sandbox.auth_session import build_auth_session_provider
-from wallfacer.sandbox.probe_profile import validate_target_url
+from wallfacer.sandbox.factory import _coerce_bool
+from wallfacer.sandbox.probe_profile import (
+    _NoRedirectHandler,
+    _validate_entry_path,
+    validate_target_url,
+)
 
 _DEFAULT_LOGIN_MARKERS = (
     'type="password"',
@@ -154,15 +159,28 @@ def run_auth_matrix(
     login_status: dict[str, bool] = {}
     anon_exposures: list[str] = []
 
-    handlers: list[urllib.request.BaseHandler] = []
+    handlers: list[urllib.request.BaseHandler] = [
+        urllib.request.ProxyHandler({}),
+        _NoRedirectHandler(),
+    ]
     if not verify_tls:
         ssl_ctx = ssl.create_default_context()
         ssl_ctx.check_hostname = False
         ssl_ctx.verify_mode = ssl.CERT_NONE
         handlers.append(urllib.request.HTTPSHandler(context=ssl_ctx))
 
+    base_netloc = urllib.parse.urlsplit(safe_base).netloc.lower()
+
     def _build_opener(*extra: urllib.request.BaseHandler) -> urllib.request.OpenerDirector:
         return urllib.request.build_opener(*handlers, *extra)
+
+    def _safe_url(rel_path: str) -> str:
+        path = rel_path if rel_path.startswith("/") else "/" + rel_path
+        _validate_entry_path(path)
+        full = safe_base + path
+        if urllib.parse.urlsplit(full).netloc.lower() != base_netloc:
+            raise ValueError(f"Resolved auth-matrix path escapes target origin: {rel_path!r}")
+        return full
 
     def _fetch(
         opener: urllib.request.OpenerDirector,
@@ -170,9 +188,8 @@ def run_auth_matrix(
         *,
         headers: Mapping[str, str] | None = None,
     ) -> tuple[int, str]:
-        path = rel_path if rel_path.startswith("/") else "/" + rel_path
         req = urllib.request.Request(  # noqa: S310
-            safe_base + path,
+            _safe_url(rel_path),
             headers=dict(headers or {}),
             method="GET",
         )
@@ -275,7 +292,7 @@ def run_auth_matrix(
                 form_data["token"] = token
             encoded = urllib.parse.urlencode(form_data).encode("utf-8")
             req = urllib.request.Request(  # noqa: S310
-                safe_base + login_url, data=encoded, method="POST"
+                _safe_url(login_url), data=encoded, method="POST"
             )
             with opener.open(req, timeout=timeout) as resp:  # noqa: S310
                 after_html = resp.read(256 * 1024).decode("utf-8", "replace")
@@ -346,8 +363,9 @@ def run_workspace_auth_matrix(
         raw_profiles,
         secrets,
         timeout=timeout,
-        allow_remote=allow_remote or bool(verification_options.get("allow_remote", False)),
-        verify_tls=bool(verification_options.get("verify_tls", True)),
+        allow_remote=allow_remote
+        or _coerce_bool(verification_options.get("allow_remote"), default=False),
+        verify_tls=_coerce_bool(verification_options.get("verify_tls"), default=True),
         login_markers=login_markers,
         denied_markers=denied_markers,
     )

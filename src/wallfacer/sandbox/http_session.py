@@ -277,6 +277,7 @@ class SandboxHttpSession:
         self._cookie_jars: dict[tuple[str, str], dict[str, str]] = {}
         self._steps: list[SessionStepRecord] = []
         self._specs_by_receipt: dict[str, _RecordedRequestSpec] = {}
+        self._full_redacted_bodies: dict[str, str] = {}
         self._replay_counter = 0
         # Monotonic execution counter backing the step budget. It is deliberately
         # separate from the clearable step history so ``reset(clear_history=True)``
@@ -495,6 +496,9 @@ class SandboxHttpSession:
                 raise SessionBudgetError(
                     f"Sandbox HTTP session exceeded max_steps={self._max_steps}."
                 )
+            # Reserve the step slot up front so concurrent callers cannot exceed max_steps.
+            self._step_count += 1
+            my_step_index = self._step_count
             jar_snapshot = dict(self._cookie_jars.get(jar_key, {}))
 
         resolved_headers = resolve_request_headers(
@@ -572,11 +576,6 @@ class SandboxHttpSession:
         safe_error = self._redactor.redact_text(response.error) if response.error else ""
 
         with self._lock:
-            if self._step_count >= self._max_steps:
-                raise SessionBudgetError(
-                    f"Sandbox HTTP session exceeded max_steps={self._max_steps}."
-                )
-            self._step_count += 1
             if cookie_updates:
                 jar = self._cookie_jars.setdefault(jar_key, {})
                 for c_name, c_val, deleted in cookie_updates:
@@ -589,7 +588,7 @@ class SandboxHttpSession:
             active_jar = self._cookie_jars.get(jar_key, {})
             cookie_names = tuple(sorted(active_jar.keys()))
             step_record = SessionStepRecord(
-                step_index=self._step_count,
+                step_index=my_step_index,
                 session_id=clean_sid,
                 auth_profile=clean_profile or "default",
                 channel=eff_channel,
@@ -616,6 +615,10 @@ class SandboxHttpSession:
                 auth_profile=clean_profile,
                 channel=eff_channel,
             )
+            self._full_redacted_bodies[receipt.receipt_id] = redacted_full_body
+            if len(self._full_redacted_bodies) > 200:
+                oldest = next(iter(self._full_redacted_bodies))
+                self._full_redacted_bodies.pop(oldest, None)
             return step_record
 
     def _resolve_replay_steps(
@@ -745,10 +748,18 @@ class SandboxHttpSession:
         if final_attack_record is None:
             raise RuntimeError("replay_closure executed zero attack steps.")
         final_receipt = self._receipt_store.load(final_attack_record.raw_ref)
-        if final_attack_record.error:
+        if final_attack_record.error or final_attack_record.status_code == 0 or final_attack_record.status_code >= 500:
             attack_blocked = False
         elif attack_indicator_quote.strip():
-            if final_receipt is None:
+            full_bodies = getattr(self, "_full_redacted_bodies", {})
+            full_body = full_bodies.get(final_attack_record.receipt_id)
+            if full_body is not None:
+                attack_blocked = attack_indicator_quote not in full_body
+            elif final_receipt is None:
+                attack_blocked = False
+            elif final_attack_record.response_length > len(final_receipt.response_body_snippet):
+                # Snippet was truncated; do not falsely report closed=True if quote
+                # might appear after the 4KB receipt cutoff.
                 attack_blocked = False
             else:
                 still_vulnerable = verify_verbatim_quote(

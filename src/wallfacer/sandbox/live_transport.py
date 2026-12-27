@@ -87,6 +87,17 @@ def perform_request(
         request.add_header(key, value)
     if host_header:
         request.add_header("Host", host_header)
+    def _collect_headers(raw_hdrs: object) -> dict[str, str]:
+        if raw_hdrs is None or not hasattr(raw_hdrs, "items"):
+            return {}
+        out = {str(k).lower(): str(v) for k, v in raw_hdrs.items()}
+        get_all = getattr(raw_hdrs, "get_all", None)
+        if callable(get_all):
+            set_cookies = get_all("Set-Cookie")
+            if isinstance(set_cookies, list) and len(set_cookies) > 1:
+                out["set-cookie"] = "\n".join(str(c) for c in set_cookies)
+        return out
+
     try:
         handlers: list[urllib.request.BaseHandler] = [
             urllib.request.ProxyHandler({}),
@@ -104,7 +115,7 @@ def perform_request(
                 url=url,
                 status=int(response.status),
                 body=payload,
-                headers={k.lower(): v for k, v in response.headers.items()},
+                headers=_collect_headers(response.headers),
             )
     except UnsafeTargetURLError:
         raise
@@ -115,7 +126,7 @@ def perform_request(
                 url=url,
                 status=int(exc.code),
                 body=payload,
-                headers={k.lower(): v for k, v in (exc.headers or {}).items()},
+                headers=_collect_headers(exc.headers),
             )
         finally:
             with contextlib.suppress(Exception):
@@ -133,17 +144,25 @@ def resolve_request_headers(
     auth_provider: AuthSessionProvider | None,
     redactor: LiteralSecretRedactor,
 ) -> dict[str, str]:
-    """Merge static auth headers, dynamic session headers, and probe headers."""
+    """Merge static auth headers, dynamic session headers, and probe headers.
+
+    Anonymous profiles never receive static or session credentials, and named
+    non-default profiles do not inherit global static ``auth_headers`` so an
+    admin token can never bleed into low-privilege IDOR probes.
+    """
+    norm_profile = auth_profile.strip().lower()
+    if norm_profile in {"anonymous", "none", "unauthenticated"}:
+        return dict(probe_headers)
+    is_default_profile = norm_profile in {"", "default"}
+    base_static = auth_headers if is_default_profile else {}
     if auth_provider is not None:
         session_headers = auth_provider.get_headers(
             auth_profile or None,
             force_refresh=force_refresh,
         )
         redactor.add_secrets(auth_provider.secret_values())
-        if auth_profile.strip().lower() in {"anonymous", "none", "unauthenticated"}:
-            return dict(probe_headers)
-        return {**auth_headers, **session_headers, **probe_headers}
-    return {**auth_headers, **probe_headers}
+        return {**base_static, **session_headers, **probe_headers}
+    return {**base_static, **probe_headers}
 
 
 __all__ = [

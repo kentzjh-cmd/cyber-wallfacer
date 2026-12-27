@@ -268,11 +268,14 @@ class AsyncProbeDispatcher:
         task: VerificationTask,
         cancel_event: threading.Event | None = None,
     ) -> ExecutionObservation:
-        if self.sandbox is None:
+        with self._lock:
+            sandbox = self.sandbox
+            accepts_cancel = self._replay_task_accepts_cancel
+        if sandbox is None:
             raise RuntimeError("AsyncProbeDispatcher requires a VerificationSandbox")
-        replay_task = getattr(self.sandbox, "replay_task", None)
+        replay_task = getattr(sandbox, "replay_task", None)
         if callable(replay_task):
-            if self._replay_task_accepts_cancel:
+            if accepts_cancel:
                 return cast(
                     ExecutionObservation,
                     replay_task(chain, task, cancel_event=cancel_event),
@@ -284,7 +287,7 @@ class AsyncProbeDispatcher:
         if task.kind == VerificationTaskKind.CLOSURE_REGRESSION:
             return self._run_closure_regression(temp_chain, task)
 
-        replay = self.sandbox.replay_chain(temp_chain)
+        replay = sandbox.replay_chain(temp_chain)
         if not replay.probe_executed:
             outcome = ObservationOutcome.INCONCLUSIVE
         elif replay.waf_blocked or not replay.sink_triggered:
@@ -406,7 +409,26 @@ class AsyncProbeDispatcher:
                 cur = self._jobs.get(job_id)
                 if cur is not None and cur.status == VerificationTaskStatus.PENDING:
                     self._jobs[job_id] = replace(cur, status=VerificationTaskStatus.RUNNING)
-            obs = self.execute_task(chain_snapshot, task, cancel_event=cancel_event)
+            try:
+                obs = self.execute_task(chain_snapshot, task, cancel_event=cancel_event)
+            except Exception as exc:  # noqa: BLE001
+                err_msg = self.redactor.redact_text(f"{type(exc).__name__}: {exc}")
+                obs = ExecutionObservation(
+                    task_id=task.task_id,
+                    chain_id=task.chain_id,
+                    gate_id=task.gate_id,
+                    outcome=ObservationOutcome.ENV_ERROR,
+                    round_index=task.round_index,
+                    error_message=err_msg,
+                    evidences=(
+                        Evidence(
+                            source="verification-executor",
+                            location=f"task:{task.task_id}",
+                            summary=f"Unexpected worker exception: {err_msg}",
+                        ),
+                    ),
+                    project_id=task.project_id,
+                )
             if obs.runtime_artifacts.get("cancelled"):
                 final_status = VerificationTaskStatus.CANCELLED
             elif obs.outcome == ObservationOutcome.ENV_ERROR:
