@@ -70,6 +70,10 @@ def build_pruning_decision(
         f"{ev.source}: {ev.summary}" for ev in gate.evidences[:4] if ev.summary
     )
     layers: set[str] = {gate.layer.value}
+    if gate.node_id:
+        gate_node = store.get_node(gate.node_id, project_id=project_id)
+        if gate_node is not None:
+            layers.add(gate_node.layer.value)
     layer_timestamps: dict[str, str] = {}
     for node in store.list_nodes(project_id=project_id):
         collected_at = str((node.attributes or {}).get("collected_at") or "").strip()
@@ -81,10 +85,6 @@ def build_pruning_decision(
             prev = layer_timestamps.get(layer_name)
             if prev is None or collected_at > prev:
                 layer_timestamps[layer_name] = collected_at
-    if gate.node_id:
-        gate_node = store.get_node(gate.node_id, project_id=project_id)
-        if gate_node is not None:
-            layers.add(gate_node.layer.value)
     return PruningDecision(
         gate_id=gate.gate_id,
         epistemic_state=gate.resolved_epistemic_state,
@@ -207,7 +207,14 @@ def evaluate_non_sink_p2_gates(
                 )
             )
         else:
-            target_role = privileged[0] if privileged else iam_roles[0]
+            unprotected = [
+                r for r in iam_roles if not bool(r.attributes.get("mfa_required"))
+            ]
+            target_role = (
+                privileged[0]
+                if privileged
+                else (unprotected[0] if unprotected else iam_roles[0])
+            )
             gates.append(
                 ControlGate(
                     gate_id="gate-p2-iam",
@@ -295,9 +302,8 @@ def evaluate_edr_gate(
     if direct_runtimes:
         scoped_agents_by_id: dict[str, SecurityNode] = {}
         # Expand one hop of DEPLOYED_ON (e.g., CONTAINER -> HOST) for host-level EDR.
-        runtime_frontier = list(direct_runtimes)
         seen_rt_ids = {rt.node_id for rt in direct_runtimes}
-        for rt in list(runtime_frontier):
+        for rt in direct_runtimes:
             for edge in store.outgoing(rt.node_id, project_id=project_id):
                 if edge.confidence < min_confidence:
                     continue
@@ -313,7 +319,6 @@ def evaluate_edr_gate(
                     and target.node_id not in seen_rt_ids
                 ):
                     seen_rt_ids.add(target.node_id)
-                    runtime_frontier.append(target)
                     for host_edge in store.outgoing(target.node_id, project_id=project_id):
                         if host_edge.confidence < min_confidence:
                             continue
@@ -652,19 +657,28 @@ def _is_precondition_satisfied(
             for n in context_nodes
         )
     if lower == "network_reachable":
-        return any(
-            (
-                n.node_type in (NodeType.NETWORK_ENTRY, NodeType.INGRESS_ROUTE)
-                and n.attributes.get("public", True) is not False
-                and n.attributes.get("public_exposed", True) is not False
-                and n.attributes.get("network_reachable", True) is not False
-                and not bool(n.attributes.get("isolated"))
-            )
-            or bool(n.attributes.get("public_exposed"))
-            or bool(n.attributes.get("network_reachable"))
-            or bool(n.attributes.get("egress_open"))
-            for n in context_nodes
-        )
+        def _is_network_reachable_node(n: SecurityNode) -> bool:
+            attrs = n.attributes
+            if (
+                bool(attrs.get("isolated"))
+                or attrs.get("public") is False
+                or attrs.get("public_exposed") is False
+                or attrs.get("network_reachable") is False
+            ):
+                return False
+            if (
+                bool(attrs.get("public_exposed"))
+                or bool(attrs.get("network_reachable"))
+                or bool(attrs.get("egress_open"))
+            ):
+                return True
+            if n.node_type in (NodeType.NETWORK_ENTRY, NodeType.INGRESS_ROUTE):
+                return bool(attrs.get("public")) or (
+                    str(attrs.get("cidr") or "").strip() in ("0.0.0.0/0", "::/0")
+                )
+            return False
+
+        return any(_is_network_reachable_node(n) for n in context_nodes)
     if lower in ("no_mfa", "mfa_disabled"):
         if target_node is not None and target_node.node_type == NodeType.IAM_ROLE:
             return not bool(target_node.attributes.get("mfa_required"))

@@ -718,9 +718,14 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     checkpoint_store.invalidate_stage("recon")
                 _flush_checkpoint("recon")
             if tracker is not None:
+                err_suffix = (
+                    f", {len(recon_report.batch_errors)} batch error(s)"
+                    if recon_report.batch_errors
+                    else ""
+                )
                 tracker.complete_stage(
                     "recon",
-                    f"Config recon added {len(recon_edges)} edge(s)",
+                    f"Config recon added {len(recon_edges)} edge(s){err_suffix}",
                 )
                 tracker.complete_stage("align", f"Aligned {len(aligned_edges)} cross-layer edge(s)")
 
@@ -811,9 +816,14 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                         if recon_report.skipped_batches
                         else ""
                     )
+                    err_suffix = (
+                        f", {len(recon_report.batch_errors)} batch error(s)"
+                        if recon_report.batch_errors
+                        else ""
+                    )
                     tracker.complete_stage(
                         "recon",
-                        f"Config recon added {len(recon_edges)} edge(s){skip_suffix}",
+                        f"Config recon added {len(recon_edges)} edge(s){err_suffix}{skip_suffix}",
                     )
                     tracker.complete_stage(
                         "align", f"Aligned {len(aligned_edges)} cross-layer edge(s)"
@@ -884,10 +894,15 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                         if audit_report.skipped_batches
                         else ""
                     )
+                    err_suffix = (
+                        f", {len(audit_report.batch_errors)} batch error(s)"
+                        if audit_report.batch_errors
+                        else ""
+                    )
                     tracker.complete_stage(
                         "audit",
                         f"Code audit found {len(audit_report.discovered_sink_ids)} sink(s), "
-                        f"added {added_edges} edge(s){skip_suffix}",
+                        f"added {added_edges} edge(s){err_suffix}{skip_suffix}",
                     )
 
         target_arg = getattr(args, "target", None)

@@ -322,7 +322,7 @@ def evaluate_p3_gates(
                 node_id=net_entry.node_id,
                 description=(
                     f"Public Internet exposure ({cidr or '0.0.0.0/0'})"
-                    if public or cidr == "0.0.0.0/0"
+                    if public or cidr in ("0.0.0.0/0", "::/0")
                     else f"Internal VPC/network exposure via {net_entry.node_id} ({cidr})"
                 ),
                 verdict=GateVerdict.BYPASSED,
@@ -347,9 +347,9 @@ def evaluate_p3_gates(
             rcpt_channel = str(a_attrs.get("channel") or "").strip().lower()
             waf_traversed = a_attrs.get("waf_traversed")
             if waf_traversed is None:
-                # Legacy findings recorded before channel tagging only imply WAF
-                # traversal when they did not explicitly mark channel='direct'.
-                waf_traversed = rcpt_channel != "direct"
+                # Fail closed: only explicit entry channels imply WAF traversal
+                # when waf_traversed was not recorded.
+                waf_traversed = rcpt_channel in {"waf", "proxy", "edge", "entry"}
             else:
                 waf_traversed = bool(waf_traversed)
 
