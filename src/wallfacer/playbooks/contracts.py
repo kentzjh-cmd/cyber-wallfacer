@@ -44,8 +44,13 @@ class PlaybookContract:
         }
 
 
-def parse_playbook_contract(raw: object, *, source: str = "playbook") -> PlaybookContract:
-    """Parse and validate a single JSON object into a :class:`PlaybookContract`."""
+def parse_playbook_contract(
+    raw: object,
+    *,
+    source: str = "playbook",
+    validate: bool = True,
+) -> PlaybookContract:
+    """Parse (and optionally validate) a single JSON object into a :class:`PlaybookContract`."""
     if not isinstance(raw, dict):
         raise ValueError(f"{source}: contract block must be a JSON object")
     raw_nd = raw.get("non_destructive_only", True)
@@ -61,9 +66,10 @@ def parse_playbook_contract(raw: object, *, source: str = "playbook") -> Playboo
         mcp_tools=tuple(str(t) for t in raw.get("mcp_tools", [])),
         non_destructive_only=raw_nd,
     )
-    errors = validate_skill_contract(contract)
-    if errors:
-        raise ValueError(f"{source}: invalid PlaybookContract: {'; '.join(errors)}")
+    if validate:
+        errors = validate_skill_contract(contract)
+        if errors:
+            raise ValueError(f"{source}: invalid PlaybookContract: {'; '.join(errors)}")
     return contract
 
 
@@ -72,7 +78,9 @@ def parse_skill_contracts(markdown_text: str) -> list[PlaybookContract]:
     contracts: list[PlaybookContract] = []
     for match in _CONTRACT_BLOCK_RE.finditer(markdown_text):
         raw = json.loads(match.group(1))
-        contracts.append(parse_playbook_contract(raw, source="wallfacer-contract"))
+        contracts.append(
+            parse_playbook_contract(raw, source="wallfacer-contract", validate=False)
+        )
     return contracts
 
 
