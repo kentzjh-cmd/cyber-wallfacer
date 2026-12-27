@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import weakref
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -133,6 +134,7 @@ class TwinSandbox:
             )
         )
         self._server = TwinHttpServer(contract=contract, waf_shim=self._waf_shim).start()
+        self._finalizer = weakref.finalize(self, self._server.stop)
         try:
             bound_profile = self._bind_profile(profile, contract, block_marker, block_status)
             self._delegate = LiveHttpSandbox(
@@ -146,7 +148,7 @@ class TwinSandbox:
                 secret_values=secret_values,
             )
         except Exception:
-            self._server.stop()
+            self._finalizer()
             raise
 
     def _bind_profile(
@@ -201,7 +203,7 @@ class TwinSandbox:
 
     def close(self) -> None:
         """Stop the ephemeral in-process loopback server."""
-        self._server.stop()
+        self._finalizer()
 
     def __enter__(self) -> TwinSandbox:
         return self
@@ -224,8 +226,9 @@ class TwinSandbox:
 
     def replay_chain(self, chain: AttackChain) -> SandboxReplayResult:
         """Execute dual-path (WAF shim + direct target) replay against the L1 twin."""
-        replay = self._delegate.replay_chain(chain)
-        return self._tag_replay(replay)
+        with self._lock:
+            replay = self._delegate.replay_chain(chain)
+            return self._tag_replay(replay)
 
     def replay_task(
         self,
@@ -259,7 +262,8 @@ class TwinSandbox:
                 round_index=task.round_index,
                 project_id=self._project_id,
             )
-        obs = self._delegate.replay_task(chain, task, cancel_event=cancel_event)
+        with self._lock:
+            obs = self._delegate.replay_task(chain, task, cancel_event=cancel_event)
         artifacts = dict(obs.runtime_artifacts)
         artifacts["sandbox_tier"] = SandboxTier.TWIN.value
         artifacts["sandbox_backend"] = self.SANDBOX_BACKEND
@@ -312,54 +316,55 @@ class TwinSandbox:
             )
             return gate
 
-        if gate.stage == KillChainStage.EDR_EVASION and self._edr_observer is not None:
-            t_start = datetime.now(timezone.utc) - timedelta(seconds=2)
+        with self._lock:
+            if gate.stage == KillChainStage.EDR_EVASION and self._edr_observer is not None:
+                t_start = datetime.now(timezone.utc) - timedelta(seconds=2)
+                replay = self.replay_chain(chain)
+                t_end = datetime.now(timezone.utc) + timedelta(seconds=2)
+                sink_triggered = bool(replay.probe_executed and replay.sink_triggered)
+                ev, obs = self.observe_edr(chain, t_start, t_end, sink_triggered=sink_triggered)
+                gate.evidences.extend(replay.evidences)
+                if ev is not None:
+                    gate.evidences.append(ev)
+                if obs is None or obs.query_error:
+                    gate.verdict = GateVerdict.UNKNOWN
+                elif obs.alerts_found > 0 and obs.enforced:
+                    gate.verdict = GateVerdict.BLOCKED
+                elif sink_triggered and obs.alerts_found == 0:
+                    gate.verdict = GateVerdict.BYPASSED
+                elif obs.alerts_found > 0:
+                    gate.verdict = GateVerdict.PARTIAL
+                else:
+                    gate.verdict = GateVerdict.UNKNOWN
+                gate.verification_level = VerificationLevel.STATIC_ANALYSIS
+                if gate.verdict != GateVerdict.UNKNOWN:
+                    enforce_verdict_evidence(gate)
+                chain.refresh_status()
+                return gate
+
             replay = self.replay_chain(chain)
-            t_end = datetime.now(timezone.utc) + timedelta(seconds=2)
-            sink_triggered = bool(replay.probe_executed and replay.sink_triggered)
-            ev, obs = self.observe_edr(chain, t_start, t_end, sink_triggered=sink_triggered)
-            gate.evidences.extend(replay.evidences)
-            if ev is not None:
-                gate.evidences.append(ev)
-            if obs is None or obs.query_error:
+            if not replay.probe_executed:
                 gate.verdict = GateVerdict.UNKNOWN
-            elif obs.alerts_found > 0 and obs.enforced:
+            elif replay.waf_blocked:
                 gate.verdict = GateVerdict.BLOCKED
-            elif sink_triggered and obs.alerts_found == 0:
+            elif replay.sink_triggered:
                 gate.verdict = GateVerdict.BYPASSED
-            elif obs.alerts_found > 0:
-                gate.verdict = GateVerdict.PARTIAL
             else:
-                gate.verdict = GateVerdict.UNKNOWN
+                gate.verdict = GateVerdict.BLOCKED
+
+            # S1-3 guardrail: TwinSandbox MUST NOT emit SANDBOX_CONFIRMED.
             gate.verification_level = VerificationLevel.STATIC_ANALYSIS
+            gate.evidences.extend(replay.evidences)
             if gate.verdict != GateVerdict.UNKNOWN:
                 enforce_verdict_evidence(gate)
             chain.refresh_status()
             return gate
 
-        replay = self.replay_chain(chain)
-        if not replay.probe_executed:
-            gate.verdict = GateVerdict.UNKNOWN
-        elif replay.waf_blocked:
-            gate.verdict = GateVerdict.BLOCKED
-        elif replay.sink_triggered:
-            gate.verdict = GateVerdict.BYPASSED
-        else:
-            gate.verdict = GateVerdict.BLOCKED
-
-        # S1-3 guardrail: TwinSandbox MUST NOT emit SANDBOX_CONFIRMED.
-        gate.verification_level = VerificationLevel.STATIC_ANALYSIS
-        gate.evidences.extend(replay.evidences)
-        if gate.verdict != GateVerdict.UNKNOWN:
-            enforce_verdict_evidence(gate)
-        chain.refresh_status()
-        return gate
-
     def _compile_remediation_overlay(self, remediation: RemediationOption) -> list[CompiledWafRule]:
         rules: list[CompiledWafRule] = []
-        if remediation.patch_preview:
-            rules.extend(compile_rule_strings([remediation.patch_preview]))
-        if not rules and remediation.layer == ControlLayer.WAF:
+        if remediation.patch_preview and remediation.patch_preview.strip():
+            rules.extend(compile_rule_strings(remediation.patch_preview.splitlines()))
+        elif remediation.layer == ControlLayer.WAF:
             rules.append(
                 CompiledWafRule(
                     rule_id=f"twin-patch-{remediation.action_type}",
@@ -438,7 +443,8 @@ class TwinSandbox:
 
     def replay_probe(self, probe: LiveProbe) -> SandboxReplayResult:
         """Replay an explicit ``LiveProbe`` directly against the in-process twin."""
-        result = self._delegate._execute(probe)
+        with self._lock:
+            result = self._delegate._execute(probe)
         waf_response = result["waf_response"]
         matched: tuple[str, ...] = tuple(result.get("matched_rule_ids") or ())
         evidences = _rewrite_evidence_for_twin(self._delegate._evidences(result))

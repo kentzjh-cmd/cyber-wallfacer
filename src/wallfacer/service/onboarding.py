@@ -650,20 +650,34 @@ def check_workspace_readiness(
                 opt_direct_url = str(
                     ver_opts.get("direct_base_url") or ver_opts.get("target_base_url") or ""
                 ).strip()
+                for field_name, url_val in (
+                    ("waf_base_url", opt_waf_url),
+                    ("direct_base_url", opt_direct_url),
+                ):
+                    if url_val:
+                        try:
+                            validate_target_url(
+                                url_val, label=field_name, allow_remote=allow_remote
+                            )
+                        except ValueError as exc:
+                            probe_profile_note = (
+                                f"Invalid verification.options.{field_name}: {exc}"
+                            )
+                            break
                 if opt_waf_url and opt_waf_url.rstrip("/") != loaded_profile.waf_base_url.rstrip("/"):
                     probe_profile_warnings.append(
-                        "verification.options.waf_base_url differs from "
-                        "verification.probe_profile waf.base_url; build_workspace_sandbox "
-                        "uses probe_profile (update probe_profile when swapping WAFs)."
+                        "verification.options.waf_base_url overrides "
+                        "verification.probe_profile waf.base_url across sandbox and HTTP session "
+                        "builders (update probe_profile to keep them in sync when swapping WAFs)."
                     )
                 if (
                     opt_direct_url
                     and opt_direct_url.rstrip("/") != loaded_profile.direct_base_url.rstrip("/")
                 ):
                     probe_profile_warnings.append(
-                        "verification.options.direct_base_url/target_base_url differs from "
-                        "verification.probe_profile direct.base_url; build_workspace_sandbox "
-                        "uses probe_profile."
+                        "verification.options.direct_base_url/target_base_url overrides "
+                        "verification.probe_profile direct.base_url across sandbox and HTTP "
+                        "session builders."
                     )
     elif ws.verification.sandbox == "live":
         declared_urls = {

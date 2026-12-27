@@ -19,6 +19,7 @@ import hashlib
 import http.cookies
 import json
 import threading
+import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
@@ -202,6 +203,31 @@ def _extract_set_cookies(headers: Mapping[str, str]) -> list[tuple[str, str, boo
     return updates
 
 
+_MIN_LITERAL_SECRET_LEN = 8
+
+
+def _expand_secret_variants(
+    values: Sequence[str],
+    *,
+    min_length: int = _MIN_LITERAL_SECRET_LEN,
+) -> list[str]:
+    """Return literal secrets >= ``min_length`` plus URL-encoded variants."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        text = str(raw or "")
+        if len(text) < min_length:
+            continue
+        if text not in seen:
+            seen.add(text)
+            out.append(text)
+        quoted = urllib.parse.quote(text, safe="")
+        if quoted != text and len(quoted) >= min_length and quoted not in seen:
+            seen.add(quoted)
+            out.append(quoted)
+    return out
+
+
 class SandboxHttpSession:
     """Thread-safe, sandbox-confined stateful HTTP session for Agent exploration."""
 
@@ -259,13 +285,14 @@ class SandboxHttpSession:
         initial_secrets.extend(self._auth_headers.values())
         if auth_provider is not None:
             initial_secrets.extend(auth_provider.secret_values())
+        expanded_secrets = _expand_secret_variants(initial_secrets)
         self._redactor = (
             redactor
             if redactor is not None
-            else LiteralSecretRedactor(initial_secrets)
+            else LiteralSecretRedactor(expanded_secrets, min_length=_MIN_LITERAL_SECRET_LEN)
         )
-        if redactor is not None and initial_secrets:
-            self._redactor.add_secrets(initial_secrets)
+        if redactor is not None and expanded_secrets:
+            self._redactor.add_secrets(expanded_secrets)
 
         self._receipt_store = receipt_store if receipt_store is not None else HttpReceiptStore()
         self._requester: SessionRequester = (
@@ -426,8 +453,29 @@ class SandboxHttpSession:
             raise ValueError(f"Header {bad_header!r} contains illegal CR/LF characters.")
 
         fragments: list[str] = [path]
+        fragments.extend(params.keys())
         fragments.extend(params.values())
+        fragments.extend(headers.keys())
         fragments.extend(headers.values())
+        # Mirror live_transport.py path-template substitution + query encoding so
+        # split payloads across path templates and params cannot evade guardrails.
+        assembled_path = path.strip()
+        if assembled_path and not assembled_path.startswith("/"):
+            assembled_path = f"/{assembled_path}"
+        remaining_params = dict(params)
+        for name in list(params):
+            token = "{" + name + "}"
+            if token not in assembled_path:
+                continue
+            assembled_path = assembled_path.replace(
+                token, urllib.parse.quote(str(params[name]), safe="")
+            )
+            remaining_params.pop(name, None)
+        if remaining_params:
+            sep = "&" if "?" in assembled_path else "?"
+            assembled_path = f"{assembled_path}{sep}{urllib.parse.urlencode(remaining_params)}"
+        fragments.append(assembled_path)
+        fragments.append(urllib.parse.unquote_plus(assembled_path))
         if body:
             fragments.append(body)
         for fragment in fragments:
@@ -441,16 +489,26 @@ class SandboxHttpSession:
         self,
         headers: dict[str, str],
         jar: Mapping[str, str],
+        *,
+        caller_cookies: Mapping[str, str] | None = None,
+        jar_precedence: bool = True,
     ) -> dict[str, str]:
-        if not jar:
+        if not jar and not caller_cookies:
             return headers
         merged = dict(headers)
-        existing_key = next((k for k in merged if k.lower() == "cookie"), None)
-        combined = dict(jar)
-        if existing_key is not None:
-            combined.update(_parse_cookie_header(merged[existing_key]))
-            del merged[existing_key]
-        merged["Cookie"] = "; ".join(f"{k}={v}" for k, v in combined.items())
+        header_cookies: dict[str, str] = {}
+        for k in [k for k in merged if k.lower() == "cookie"]:
+            header_cookies.update(_parse_cookie_header(merged.pop(k)))
+        if jar_precedence:
+            combined = dict(header_cookies)
+            combined.update(jar)
+        else:
+            combined = dict(jar)
+            combined.update(header_cookies)
+        if caller_cookies:
+            combined.update(caller_cookies)
+        if combined:
+            merged["Cookie"] = "; ".join(f"{k}={v}" for k, v in combined.items())
         return merged
 
     def request(
@@ -501,6 +559,10 @@ class SandboxHttpSession:
             my_step_index = self._step_count
             jar_snapshot = dict(self._cookie_jars.get(jar_key, {}))
 
+        caller_cookies: dict[str, str] = {}
+        for k, v in clean_headers.items():
+            if k.lower() == "cookie":
+                caller_cookies.update(_parse_cookie_header(v))
         resolved_headers = resolve_request_headers(
             clean_headers,
             clean_profile,
@@ -508,7 +570,12 @@ class SandboxHttpSession:
             auth_provider=self._auth_provider,
             redactor=self._redactor,
         )
-        effective_headers = self._merge_cookies(resolved_headers, jar_snapshot)
+        effective_headers = self._merge_cookies(
+            resolved_headers,
+            jar_snapshot,
+            caller_cookies=caller_cookies,
+            jar_precedence=True,
+        )
 
         response = self._requester(
             norm_method,
@@ -534,7 +601,12 @@ class SandboxHttpSession:
                 auth_provider=self._auth_provider,
                 redactor=self._redactor,
             )
-            effective_headers = self._merge_cookies(refreshed_headers, jar_snapshot)
+            effective_headers = self._merge_cookies(
+                refreshed_headers,
+                jar_snapshot,
+                caller_cookies=caller_cookies,
+                jar_precedence=False,
+            )
             response = self._requester(
                 norm_method,
                 base_url,
@@ -547,7 +619,9 @@ class SandboxHttpSession:
             )
 
         cookie_updates = _extract_set_cookies(response.headers)
-        new_cookie_secrets = [val for _, val, deleted in cookie_updates if not deleted and val]
+        new_cookie_secrets = _expand_secret_variants(
+            [val for _, val, deleted in cookie_updates if not deleted and val]
+        )
         if new_cookie_secrets:
             self._redactor.add_secrets(new_cookie_secrets)
 
@@ -567,6 +641,11 @@ class SandboxHttpSession:
         self._receipt_store.save(receipt)
 
         safe_url = _redact_url(response.url or f"{base_url.rstrip('/')}{path}", self._redactor)
+        _placeholder_origin = "http://placeholder"
+        _path_for_redact = path if path.startswith("/") else f"/{path}"
+        safe_path = _redact_url(f"{_placeholder_origin}{_path_for_redact}", self._redactor)
+        if safe_path.startswith(_placeholder_origin):
+            safe_path = safe_path[len(_placeholder_origin) :]
         redacted_full_body = self._redactor.redact_text(response.body)
         response_length = len(redacted_full_body)
         body_sha256 = hashlib.sha256(
@@ -593,7 +672,7 @@ class SandboxHttpSession:
                 auth_profile=clean_profile or "default",
                 channel=eff_channel,
                 method=norm_method,
-                path=path,
+                path=safe_path,
                 url=safe_url,
                 status_code=response.status,
                 response_headers=receipt.response_headers,
@@ -718,6 +797,7 @@ class SandboxHttpSession:
 
         attack_sid = f"{replay_tag}-attack"
         attack_rids: list[str] = []
+        attack_records: list[SessionStepRecord] = []
         final_attack_record: SessionStepRecord | None = None
         try:
             for idx, step in enumerate(attack_plan, start=1):
@@ -733,6 +813,7 @@ class SandboxHttpSession:
                     session_id=attack_sid,
                 )
                 attack_rids.append(rec.receipt_id)
+                attack_records.append(rec)
                 final_attack_record = rec
                 evidences.append(
                     Evidence(
@@ -748,13 +829,23 @@ class SandboxHttpSession:
         if final_attack_record is None:
             raise RuntimeError("replay_closure executed zero attack steps.")
         final_receipt = self._receipt_store.load(final_attack_record.raw_ref)
-        if final_attack_record.error or final_attack_record.status_code == 0 or final_attack_record.status_code >= 500:
+        any_attack_infra_error = any(
+            r.error or r.status_code == 0 or r.status_code >= 500 for r in attack_records
+        )
+        if any_attack_infra_error:
             attack_blocked = False
         elif attack_indicator_quote.strip():
-            full_bodies = getattr(self, "_full_redacted_bodies", {})
-            full_body = full_bodies.get(final_attack_record.receipt_id)
+            with self._lock:
+                full_bodies = getattr(self, "_full_redacted_bodies", {})
+                full_body = full_bodies.get(final_attack_record.receipt_id)
             if full_body is not None:
-                attack_blocked = attack_indicator_quote not in full_body
+                header_lines = "\n".join(
+                    f"{k}: {v}" for k, v in final_attack_record.response_headers
+                )
+                searchable_corpus = (
+                    f"HTTP {final_attack_record.status_code}\n{header_lines}\n\n{full_body}"
+                )
+                attack_blocked = attack_indicator_quote not in searchable_corpus
             elif final_receipt is None:
                 attack_blocked = False
             elif final_attack_record.response_length > len(final_receipt.response_body_snippet):
