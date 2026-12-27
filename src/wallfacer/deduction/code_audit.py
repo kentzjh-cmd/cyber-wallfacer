@@ -39,10 +39,12 @@ from wallfacer.models import (
     EvidenceGrade,
     NodeType,
     RelationType,
+    ReviewStatus,
     SecurityNode,
     VulnType,
     WorkspaceConfig,
 )
+from wallfacer.observability import get_logger
 from wallfacer.paths import asset_fingerprint
 from wallfacer.playbooks import render_playbook_guidance, select_code_audit_playbooks
 
@@ -662,6 +664,23 @@ class CodeAuditAgent:
                     for p_idx, p_targets in enumerate(batches, start=1)
                     if p_idx != batch_idx
                 ]
+                scoped_inherited_hints = (
+                    [
+                        hint
+                        for hint in inherited_hints
+                        if not (
+                            isinstance(hint, Mapping)
+                            and (
+                                hint.get("kind") == "config_handoff"
+                                or hint.get("source") == "config_handoff"
+                            )
+                            and str(hint.get("node_id") or hint.get("target_id") or "")
+                            not in batch_handoff_ids
+                        )
+                    ]
+                    if len(batches) > 1
+                    else inherited_hints
+                )
                 context_payload: dict[str, Any] = {
                     "project_id": project_id,
                     "batch_index": batch_idx,
@@ -678,7 +697,7 @@ class CodeAuditAgent:
                     "existing_sinks": scoped_sinks,
                     "omitted_existing_sinks_count": omitted_sinks,
                     "config_recon_audit_requests": batch_config_requests,
-                    "inherited_hints": inherited_hints,
+                    "inherited_hints": scoped_inherited_hints,
                 }
                 if recon_context_summary:
                     context_payload["recon_context_summary"] = recon_context_summary
@@ -759,7 +778,7 @@ class CodeAuditAgent:
                 }
                 batch_reqs = (
                     [req for req in config_audit_requests if str(req.get("node_id") or "") in batch_handoff_ids]
-                    if len(batches) > 1 and batch_handoff_ids
+                    if len(batches) > 1
                     else config_audit_requests
                 )
                 batch_fp = _compute_audit_batch_fingerprint(audit_roots, batch_targets, batch_reqs)
@@ -1029,7 +1048,7 @@ class CodeAuditAgent:
         )
         sink_dir_rels: set[str] = set()
         for node in active_sinks:
-            if node.attributes.get("review_status"):
+            if node.attributes.get("review_status") or node.review_status != ReviewStatus.UNREVIEWED:
                 # Already adjudicated by a previous review layer; re-auditing burns tokens.
                 continue
             file_attr = str(node.attributes.get("file") or "")
@@ -1297,13 +1316,22 @@ class CodeAuditAgent:
                 },
                 ensure_ascii=False,
             )
-            harness.run(
-                system_prompt=(
-                    "You are a blue-team code auditor anchoring runtime observations to verified "
-                    "source code lines. Always read files with read_code_context before citing."
-                ),
-                user_prompt=prompt,
-            )
+            try:
+                harness.run(
+                    system_prompt=(
+                        "You are a blue-team code auditor anchoring runtime observations to verified "
+                        "source code lines. Always read files with read_code_context before citing."
+                    ),
+                    user_prompt=prompt,
+                    raise_on_budget=False,
+                )
+            except Exception as exc:  # noqa: BLE001
+                get_logger(__name__).debug(
+                    "Skipping runtime observation %s after error: %s",
+                    obs.node_id,
+                    type(exc).__name__,
+                )
+                continue
             refreshed = store.get_node(obs.node_id, project_id=project_id)
             grade = (
                 str(refreshed.attributes.get("evidence_grade") or EvidenceGrade.OBSERVED.value)

@@ -268,7 +268,7 @@ def _verify_file_quote(
         raise ToolInputError(
             f"anchor quote mismatch for {ref}: the quote does not appear in lines {start}-{end}."
         )
-    rel = str(candidate.relative_to(matched_root)).replace("\\", "/")
+    rel = candidate.relative_to(matched_root).as_posix()
     fingerprint = content_fingerprint(rel, content)
     return LayeredAnchor(
         layer=layer,
@@ -299,17 +299,16 @@ def _verify_cloud_receipt(
         )
     raw_verb = call_text.split()[0].strip(":/")
     verb = raw_verb.lower()
-    if any(m in call_text.lower() for m in _MUTATING_VERBS):
-        if not all(m not in re.split(r"[^a-z]+", call_text.lower()) for m in _MUTATING_VERBS) or any(
-            verb.startswith(m) for m in _MUTATING_VERBS
-        ):
-            raise ToolInputError(
-                f"cloud_receipt anchor rejected: {call_text!r} contains a mutating verb, "
-                "but only read-only Describe*/Get*/List* receipts may anchor evidence."
-            )
-    if re.search(r"(?:Or|_|-)(?:Create|Update|Delete|Patch|Put|Post|Apply|Set|Remove|Attach|Detach|Replace|Scale)", raw_verb, re.IGNORECASE):
+    tokens = [
+        tok.lower()
+        for tok in re.findall(r"[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+", call_text)
+    ]
+    if any(tok in _MUTATING_VERBS for tok in tokens) or any(
+        verb.startswith(m) for m in _MUTATING_VERBS
+    ):
         raise ToolInputError(
-            f"cloud_receipt anchor rejected: {call_text!r} is a compound mutating verb."
+            f"cloud_receipt anchor rejected: {call_text!r} contains a mutating verb, "
+            "but only read-only Describe*/Get*/List* receipts may anchor evidence."
         )
     if not _READ_ONLY_CALL_RE.match(raw_verb) and not _READ_ONLY_CALL_RE.match(verb):
         raise ToolInputError(
