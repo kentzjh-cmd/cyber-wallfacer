@@ -100,9 +100,13 @@ def _find_persisted_run_dir(
     base_runs = _resolve_runs_base(workspace_root, runs_dir=runs_dir)
     if not base_runs.is_dir():
         return None
+    base_str = str(base_runs)
     for entry in base_runs.iterdir():
         if entry.name == safe_id and entry.is_dir():
-            return entry
+            resolved = os.path.realpath(str(entry))
+            if not resolved.startswith(base_str + os.sep):
+                return None
+            return Path(resolved)
     return None
 
 

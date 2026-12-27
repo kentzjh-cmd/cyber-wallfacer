@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from wallfacer.agentcore import RegexRedactor
 from wallfacer.cli.commands.common import _build_store
 from wallfacer.cli.render import _serialize_status
 from wallfacer.collectors import default_connector_registry
@@ -214,7 +215,10 @@ def handle_source(manager: LocalWorkspaceManager, args: Any) -> int:
             try:
                 files, message = _pull_live_source(ws, src, env)
             except Exception as exc:  # noqa: BLE001 - surfaced to the operator
-                report[src.source_id] = {"ok": False, "error": str(exc)}
+                report[src.source_id] = {
+                    "ok": False,
+                    "error": RegexRedactor().redact_text(str(exc)),
+                }
                 failures += 1
                 continue
             report[src.source_id] = {"ok": bool(files), "message": message, "files": files}

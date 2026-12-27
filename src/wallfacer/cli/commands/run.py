@@ -405,7 +405,12 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 and isinstance(store, SecurityGraph)
                 and workspace_snap_path.is_file()
             ):
-                load_graph_snapshot(workspace_snap_path, store=store, project_id=ws.project_id)
+                load_graph_snapshot(
+                    workspace_snap_path,
+                    store=store,
+                    project_id=ws.project_id,
+                    agent_overlay_only=(runs_dir is None),
+                )
                 review_roots = resolve_workspace_review_roots(ws.root_dir, ws)
                 invalidate_stale_reviews(store, review_roots, project_id=ws.project_id)
             if tracker is not None:

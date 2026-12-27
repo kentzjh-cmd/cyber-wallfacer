@@ -211,7 +211,7 @@ def _load_gate_baseline_keys(path: str) -> list[str]:
     """Read a gate baseline JSON document and return its suppressed finding keys."""
     candidate = Path(path)
     if not candidate.is_file():
-        return []
+        raise FileNotFoundError(f"--baseline file not found: {candidate}")
     data = json.loads(candidate.read_text(encoding="utf-8"))
     if isinstance(data, dict):
         keys = data.get("keys") or data.get("baseline") or []

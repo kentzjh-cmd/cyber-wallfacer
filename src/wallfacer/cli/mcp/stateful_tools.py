@@ -428,10 +428,11 @@ def handle_refute_runtime_observation(server: Any, arguments: dict[str, Any]) ->
 
 
 def handle_replay_stateful_closure(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    from wallfacer.cli.mcp.converge import _load_workspace_graph_with_chains
+
     ws_dir = server._resolve_workspace_path(str(arguments.get("workspace") or ""))
-    ws = server._manager.load_workspace(str(ws_dir))
+    ws, store, _snap_path = _load_workspace_graph_with_chains(server, arguments)
     session = server._get_or_create_http_session(ws_dir, ws)
-    store = SecurityGraph()
     server._overlay_stateful_findings(ws, store)
     tool = ReplayStatefulClosureTool(session, store=store, project_id=ws.project_id)
     out = tool.execute(arguments)

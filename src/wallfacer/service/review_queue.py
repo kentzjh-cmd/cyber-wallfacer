@@ -54,14 +54,14 @@ def resolve_workspace_review_roots(ws_dir: Path | str, ws: Any | None = None) ->
         if not repo_s:
             continue
         candidate = (root / repo_s).resolve()
-        if candidate.is_dir() and candidate not in roots:
+        if candidate.is_relative_to(root) and candidate.is_dir() and candidate not in roots:
             roots.append(candidate)
     for src in getattr(ws, "sources", ()):
         loc = getattr(src, "location", "") or ""
         if not loc or "://" in loc:
             continue
         candidate = (root / loc).resolve()
-        if candidate.is_dir() and candidate not in roots:
+        if candidate.is_relative_to(root) and candidate.is_dir() and candidate not in roots:
             roots.append(candidate)
     return roots
 
