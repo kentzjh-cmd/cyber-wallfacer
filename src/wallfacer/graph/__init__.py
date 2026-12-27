@@ -269,17 +269,11 @@ class SecurityGraph:
                 attributes=attributes,
                 project_id=existing.project_id,
                 attr_owners=owners,
-                evidence=(
-                    merge_evidence(existing.evidence, evidence)
-                    if evidence is not None
-                    else existing.evidence
-                ),
+                evidence=evidence if evidence is not None else existing.evidence,
                 provenance=provenance if provenance is not None else existing.provenance,
                 review_status=review_status,
                 layered_anchors=(
-                    merge_layered_anchors(existing.layered_anchors, layered_anchors)
-                    if layered_anchors is not None
-                    else existing.layered_anchors
+                    layered_anchors if layered_anchors is not None else existing.layered_anchors
                 ),
             )
             project_nodes[node_id] = updated
@@ -368,11 +362,7 @@ class SecurityGraph:
                 source_id=existing.source_id,
                 target_id=existing.target_id,
                 relation=existing.relation,
-                evidence=(
-                    merge_evidence(existing.evidence, evidence)
-                    if evidence is not None
-                    else existing.evidence
-                ),
+                evidence=evidence if evidence is not None else existing.evidence,
                 origin=origin if origin is not None else existing.origin,
                 confidence=existing.confidence,
                 project_id=existing.project_id,
@@ -380,9 +370,7 @@ class SecurityGraph:
                 provenance=provenance if provenance is not None else existing.provenance,
                 review_status=review_status,
                 layered_anchors=(
-                    merge_layered_anchors(existing.layered_anchors, layered_anchors)
-                    if layered_anchors is not None
-                    else existing.layered_anchors
+                    layered_anchors if layered_anchors is not None else existing.layered_anchors
                 ),
             )
             project_edges[key] = updated
