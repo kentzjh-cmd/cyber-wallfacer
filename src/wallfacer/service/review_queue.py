@@ -138,58 +138,64 @@ def invalidate_stale_reviews(
     Accepts a single root or a sequence of confined roots and validates every
     anchor against the full root set at once.
     """
-    if not isinstance(store, SecurityGraph):
+    set_node_fn = getattr(store, "set_node_review_status", None)
+    set_edge_fn = getattr(store, "set_edge_review_status", None)
+    if not callable(set_node_fn) and not callable(set_edge_fn):
         return {
             "project_id": project_id,
             "reverted_node_count": 0,
             "reverted_edge_count": 0,
             "reverted_nodes": [],
             "reverted_edges": [],
+            "revalidation_skipped": True,
         }
     roots = _normalize_roots(workspace_roots)
     reverted_nodes: list[dict[str, str]] = []
     reverted_edges: list[dict[str, str]] = []
 
-    for node in store.list_nodes(project_id=project_id):
-        if node.review_status is ReviewStatus.UNREVIEWED or not node.layered_anchors:
-            continue
-        for anchor in node.layered_anchors:
-            ok, reason = _verify_anchor_still_valid(anchor, roots)
-            if not ok:
-                store.set_node_review_status(
-                    node.node_id,
-                    ReviewStatus.UNREVIEWED,
-                    project_id=project_id,
-                    extra_attributes={"stale_review_reason": reason},
-                )
-                reverted_nodes.append({"node_id": node.node_id, "reason": reason})
-                break
+    if callable(set_node_fn):
+        for node in store.list_nodes(project_id=project_id):
+            if node.review_status is ReviewStatus.UNREVIEWED or not node.layered_anchors:
+                continue
+            for anchor in node.layered_anchors:
+                ok, reason = _verify_anchor_still_valid(anchor, roots)
+                if not ok:
+                    set_node_fn(
+                        node.node_id,
+                        ReviewStatus.UNREVIEWED,
+                        project_id=project_id,
+                        extra_attributes={"stale_review_reason": reason},
+                    )
+                    reverted_nodes.append({"node_id": node.node_id, "reason": reason})
+                    break
 
-    for edge in store.list_edges(project_id=project_id):
-        if edge.review_status is ReviewStatus.UNREVIEWED or not edge.layered_anchors:
-            continue
-        for anchor in edge.layered_anchors:
-            ok, reason = _verify_anchor_still_valid(anchor, roots)
-            if not ok:
-                rel_value = (
-                    edge.relation.value if hasattr(edge.relation, "value") else str(edge.relation)
-                )
-                store.set_edge_review_status(
-                    edge.source_id,
-                    edge.target_id,
-                    edge.relation,
-                    ReviewStatus.UNREVIEWED,
-                    project_id=project_id,
-                )
-                reverted_edges.append(
-                    {
-                        "source_id": edge.source_id,
-                        "target_id": edge.target_id,
-                        "relation": rel_value,
-                        "reason": reason,
-                    }
-                )
-                break
+    list_edges_fn = getattr(store, "list_edges", None)
+    if callable(set_edge_fn) and callable(list_edges_fn):
+        for edge in list_edges_fn(project_id=project_id):
+            if edge.review_status is ReviewStatus.UNREVIEWED or not edge.layered_anchors:
+                continue
+            for anchor in edge.layered_anchors:
+                ok, reason = _verify_anchor_still_valid(anchor, roots)
+                if not ok:
+                    rel_value = (
+                        edge.relation.value if hasattr(edge.relation, "value") else str(edge.relation)
+                    )
+                    set_edge_fn(
+                        edge.source_id,
+                        edge.target_id,
+                        edge.relation,
+                        ReviewStatus.UNREVIEWED,
+                        project_id=project_id,
+                    )
+                    reverted_edges.append(
+                        {
+                            "source_id": edge.source_id,
+                            "target_id": edge.target_id,
+                            "relation": rel_value,
+                            "reason": reason,
+                        }
+                    )
+                    break
 
     return {
         "project_id": project_id,
