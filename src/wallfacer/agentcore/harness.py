@@ -599,6 +599,7 @@ class AgentHarness:
         nudge_sent = False
         convergence_warn_sent = False
         convergence_urgent_sent = False
+        convergence_final_sent = False
         recent_readonly_sigs: dict[str, int] = {}
         live_llm = is_live_network_llm_client(self.llm_client)
 
@@ -686,11 +687,16 @@ class AgentHarness:
                         request_messages = checkpointed
                         last_prompt_tokens = 0
 
+            active_tools = (
+                None
+                if (not effective_raise and tool_calls_used >= self.budget.max_tool_calls)
+                else schemas
+            )
             response: dict[str, Any] | None = None
             overflow_attempts = 0
             while True:
                 try:
-                    response = self.llm_client.complete(request_messages, tools=schemas)
+                    response = self.llm_client.complete(request_messages, tools=active_tools)
                     break
                 except Exception as exc:
                     is_overflow = bool(getattr(exc, "is_context_overflow", False)) or (
@@ -985,6 +991,11 @@ class AgentHarness:
             if self.convergence_warning_steps > 0:
                 steps_remaining = self.budget.max_steps - step
                 calls_remaining = self.budget.max_tool_calls - tool_calls_used
+                call_warn_threshold = max(
+                    self.convergence_warning_steps, int(self.budget.max_tool_calls * 0.25)
+                )
+                call_urgent_threshold = max(10, int(self.budget.max_tool_calls * 0.12))
+                call_final_threshold = max(5, int(self.budget.max_tool_calls * 0.04))
                 token_ratio = (
                     tokens_used / self.budget.max_tokens
                     if (self.budget.max_tokens is not None and self.budget.max_tokens > 0)
@@ -996,13 +1007,19 @@ class AgentHarness:
                 )
                 near_call_limit = (
                     self.budget.max_tool_calls > self.convergence_warning_steps
-                    and 0 < calls_remaining <= self.convergence_warning_steps
+                    and 0 <= calls_remaining <= call_warn_threshold
                 )
                 near_token_limit = token_ratio >= 0.80 and steps_remaining > 0
                 if near_step_limit or near_call_limit or near_token_limit:
+                    final_tier = (
+                        (near_step_limit and steps_remaining <= 3)
+                        or (near_call_limit and calls_remaining <= call_final_threshold)
+                        or (calls_remaining <= 0 and steps_remaining > 0)
+                        or token_ratio >= 0.96
+                    )
                     urgent = (
                         (near_step_limit and steps_remaining <= 10)
-                        or (near_call_limit and calls_remaining <= 10)
+                        or (near_call_limit and calls_remaining <= call_urgent_threshold)
                         or token_ratio >= 0.90
                     )
                     token_note = (
@@ -1015,7 +1032,25 @@ class AgentHarness:
                         if write_tools_available
                         else "your persistence tools"
                     )
-                    if urgent and not convergence_urgent_sent:
+                    if final_tier and not convergence_final_sent:
+                        convergence_final_sent = True
+                        convergence_urgent_sent = True
+                        convergence_warn_sent = True
+                        if calls_remaining <= 0:
+                            notice = (
+                                f"[Budget convergence FINAL] {steps_remaining} step(s) / "
+                                f"0 tool calls remain{token_note}: do NOT invoke any tools; "
+                                "emit your concise final summary now."
+                            )
+                        else:
+                            notice = (
+                                f"[Budget convergence FINAL] Only {steps_remaining} step(s) / "
+                                f"{calls_remaining} tool call(s) remain{token_note}. "
+                                "Stop all read-only calls immediately, persist any final confirmed "
+                                f"findings via {write_hint}, then emit your concise final summary."
+                            )
+                        messages.append({"role": "user", "content": notice})
+                    elif urgent and not convergence_urgent_sent:
                         convergence_urgent_sent = True
                         convergence_warn_sent = True
                         notice = (

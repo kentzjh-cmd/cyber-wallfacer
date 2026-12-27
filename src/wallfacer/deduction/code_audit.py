@@ -395,7 +395,7 @@ def _build_recon_context_summary(
 
 DEFAULT_CODE_AUDIT_BUDGET = AgentBudget(
     max_steps=100,
-    max_tool_calls=200,
+    max_tool_calls=300,
     max_tokens=None,
 )
 
