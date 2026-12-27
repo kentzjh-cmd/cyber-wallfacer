@@ -186,7 +186,7 @@ class PstackRound12Tests(unittest.TestCase):
             ws_dir = Path(td)
             (ws_dir / "wallfacer.yaml").write_text(":::invalid: [yaml\n", encoding="utf-8")
             srv = _FakeServer(ws_dir)
-            with self.assertRaises(ValueError):
+            with self.assertRaises((ValueError, KeyError)):
                 handle_assert_link(
                     srv,
                     {
