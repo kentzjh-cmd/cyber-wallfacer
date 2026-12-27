@@ -520,7 +520,8 @@ class WorkbenchState:
                     secrets.extend(
                         str(v) for v in secret_fn() if isinstance(v, str) and len(v) >= 8
                     )
-                except Exception:
+                except Exception as exc:
+                    _logger.debug("Skipping sandbox auth secret collection: %s", type(exc).__name__)
                     continue
         return LiteralSecretRedactor(secrets, min_length=8)
 
