@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from wallfacer import __version__
-from wallfacer.agentcore import RegexRedactor
+from wallfacer.agentcore import Redactor, RegexRedactor
 from wallfacer.models import AttackChain, ChainStatus, EvidenceGrade, NodeType, SecurityNode
 
 if TYPE_CHECKING:
@@ -40,12 +40,25 @@ _NON_FILE_PREFIXES = (
 )
 
 
+_HTTP_ENTRY_RE = re.compile(r"^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ANY)\s+", re.IGNORECASE)
+
+
 def _safe_rule_name(vuln_type: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "", vuln_type.replace(" ", "_"))
     return cleaned or "KillChainRisk"
 
 
-def _extract_physical_location(chain: AttackChain, entry_point: str) -> dict[str, Any]:
+def _is_non_file_entry(entry_point: str) -> bool:
+    ep = entry_point.strip()
+    return (
+        not ep
+        or ep.startswith(_NON_FILE_PREFIXES)
+        or "://" in ep
+        or bool(_HTTP_ENTRY_RE.match(ep))
+    )
+
+
+def _extract_physical_location(chain: AttackChain, entry_point: str) -> dict[str, Any] | None:
     for gate in chain.ordered_gates():
         for ev in gate.evidences:
             loc = ev.location.strip()
@@ -59,8 +72,10 @@ def _extract_physical_location(chain: AttackChain, entry_point: str) -> dict[str
                     },
                     "region": {"startLine": max(1, int(m.group("line")))},
                 }
-    fallback_uri = urllib.parse.quote(entry_point.lstrip("/"), safe="/._-") or "endpoint"
-    return {"artifactLocation": {"uri": fallback_uri}}
+    if _is_non_file_entry(entry_point):
+        return None
+    fallback_uri = urllib.parse.quote(entry_point.lstrip("/"), safe="/._-")
+    return {"artifactLocation": {"uri": fallback_uri}} if fallback_uri else None
 
 
 def chains_to_sarif(
@@ -69,9 +84,10 @@ def chains_to_sarif(
     *,
     termination_reason: str | None = None,
     runtime_observations: Sequence[SecurityNode] | None = None,
+    redactor: Redactor | None = None,
 ) -> dict[str, Any]:
     """Convert ``AttackChain`` objects into a valid SARIF 2.1.0 report mapping."""
-    redactor = RegexRedactor()
+    active_redactor = redactor or RegexRedactor()
     rules_by_id: dict[str, dict[str, Any]] = {}
     results: list[dict[str, Any]] = []
 
@@ -133,6 +149,19 @@ def chains_to_sarif(
             for ev in chain.closure_evidences
         ]
 
+        physical_loc = _extract_physical_location(chain, entry_point)
+        location_entry: dict[str, Any] = {
+            "logicalLocations": [
+                {
+                    "name": entry_point,
+                    "fullyQualifiedName": chain.target_node_id,
+                    "kind": "endpoint",
+                }
+            ],
+        }
+        if physical_loc is not None:
+            location_entry = {"physicalLocation": physical_loc, **location_entry}
+
         results.append(
             {
                 "ruleId": rule_id,
@@ -145,18 +174,7 @@ def chains_to_sarif(
                         f"blast_radius={chain.blast_radius_node_ids})."
                     )
                 },
-                "locations": [
-                    {
-                        "physicalLocation": _extract_physical_location(chain, entry_point),
-                        "logicalLocations": [
-                            {
-                                "name": entry_point,
-                                "fullyQualifiedName": chain.target_node_id,
-                                "kind": "endpoint",
-                            }
-                        ],
-                    }
-                ],
+                "locations": [location_entry],
                 "properties": {
                     "project_id": status.project_id,
                     "chain_id": chain.chain_id,
@@ -207,6 +225,22 @@ def chains_to_sarif(
             }
             for ev in obs.evidence
         ]
+        obs_location_entry: dict[str, Any] = {
+            "logicalLocations": [
+                {
+                    "name": entry_point,
+                    "fullyQualifiedName": obs.node_id,
+                    "kind": "endpoint",
+                }
+            ],
+        }
+        if not _is_non_file_entry(entry_point):
+            obs_uri = urllib.parse.quote(entry_point.lstrip("/"), safe="/._-")
+            if obs_uri:
+                obs_location_entry = {
+                    "physicalLocation": {"artifactLocation": {"uri": obs_uri}},
+                    **obs_location_entry,
+                }
         results.append(
             {
                 "ruleId": obs_rule_id,
@@ -217,23 +251,7 @@ def chains_to_sarif(
                         f"sandbox receipts and pending code anchoring at '{entry_point}'."
                     )
                 },
-                "locations": [
-                    {
-                        "physicalLocation": {
-                            "artifactLocation": {
-                                "uri": urllib.parse.quote(entry_point.lstrip("/"), safe="/._-")
-                                or "endpoint"
-                            }
-                        },
-                        "logicalLocations": [
-                            {
-                                "name": entry_point,
-                                "fullyQualifiedName": obs.node_id,
-                                "kind": "endpoint",
-                            }
-                        ],
-                    }
-                ],
+                "locations": [obs_location_entry],
                 "properties": {
                     "project_id": status.project_id,
                     "observation_id": obs.node_id,
@@ -259,7 +277,7 @@ def chains_to_sarif(
     if termination_reason is not None:
         run_obj["properties"] = {"termination_reason": termination_reason}
 
-    return redactor.redact_mapping(
+    return active_redactor.redact_mapping(
         {
             "$schema": _SARIF_SCHEMA,
             "version": "2.1.0",

@@ -149,6 +149,15 @@ STATEFUL_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 "code_quotes": {"type": "object", "additionalProperties": {"type": "string"}},
                 "remediation_title": {"type": "string"},
                 "remediation_patch_preview": {"type": "string"},
+                "verdict": {
+                    "type": "string",
+                    "enum": ["confirmed", "refuted"],
+                    "default": "confirmed",
+                    "description": (
+                        "Use 'refuted' when recording a runtime refutation or correction note "
+                        "so it does not pollute confirmed findings."
+                    ),
+                },
             },
             "required": ["workspace", "title", "vuln_type", "summary", "receipt_ids"],
         },

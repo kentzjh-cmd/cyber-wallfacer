@@ -516,6 +516,7 @@ def rank_choke_points(
 
     node_meta: dict[str, tuple[NodeType, ControlLayer, str]] = {}
     node_to_chains: dict[str, set[str]] = {}
+    node_project_id: dict[str, str] = {}
 
     for chain in active_chains:
         for nid, meta in _collect_chain_choke_candidates(chain, store).items():
@@ -524,6 +525,7 @@ def rank_choke_points(
             if not _chain_step_cut_eligible(chain, nid):
                 continue
             node_meta.setdefault(nid, meta)
+            node_project_id.setdefault(nid, chain.project_id)
             node_to_chains.setdefault(nid, set()).add(chain.chain_id)
 
     if not node_to_chains:
@@ -532,7 +534,7 @@ def rank_choke_points(
     node_objects: dict[str, SecurityNode | None] = {}
     for nid in node_to_chains:
         node_objects[nid] = (
-            store.get_node(nid, project_id=active_chains[0].project_id)
+            store.get_node(nid, project_id=node_project_id[nid])
             if store is not None
             else None
         )

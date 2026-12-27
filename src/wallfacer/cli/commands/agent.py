@@ -60,9 +60,14 @@ def handle_gaps(manager: LocalWorkspaceManager, args: Any) -> int:
 
 def handle_discover(manager: LocalWorkspaceManager, args: Any) -> int:
     """Execute ``wallfacer discover`` (dry-run preview by default; ``--write`` to persist)."""
-    write_manifest = bool(getattr(args, "write", False)) and not bool(
-        getattr(args, "dry_run", False)
-    )
+    raw_write = bool(getattr(args, "write", False))
+    raw_dry_run = bool(getattr(args, "dry_run", False))
+    if raw_write and raw_dry_run:
+        print(
+            "Warning: --dry-run overrides --write; wallfacer.yaml will not be modified.",
+            file=sys.stderr,
+        )
+    write_manifest = raw_write and not raw_dry_run
     if write_manifest:
         ws = manager.init_auto_workspace(
             args.dir,
@@ -363,4 +368,12 @@ def handle_doctor(args: Any) -> int:
     return 0 if report["ok"] else 1
 
 
-__all__ = ["handle_discover", "handle_doctor", "handle_gaps", "handle_mcp", "handle_skill"]
+__all__ = [
+    "handle_discover",
+    "handle_doctor",
+    "handle_gaps",
+    "handle_gate",
+    "handle_mcp",
+    "handle_onboard",
+    "handle_skill",
+]

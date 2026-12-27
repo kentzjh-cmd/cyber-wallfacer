@@ -156,13 +156,11 @@ _PHRASE_HINTS: tuple[tuple[tuple[str, ...], VulnType], ...] = (
     (("formatted", "sql"), VulnType.SQLI),
     (("sql", "query"), VulnType.SQLI),
     (("sequelize", "injection"), VulnType.SQLI),
-    (("sql",), VulnType.SQLI),
     (("command", "injection"), VulnType.CMD_INJECTION),
     (("cmd", "injection"), VulnType.CMD_INJECTION),
     (("shell", "true"), VulnType.CMD_INJECTION),
     (("child", "process"), VulnType.CMD_INJECTION),
     (("os", "command"), VulnType.CMD_INJECTION),
-    (("command",), VulnType.CMD_INJECTION),
     (("subprocess",), VulnType.CMD_INJECTION),
     (("insecure", "deserialization"), VulnType.DESERIALIZATION),
     (("unsafe", "deserialization"), VulnType.DESERIALIZATION),
@@ -205,6 +203,8 @@ _PHRASE_HINTS: tuple[tuple[tuple[str, ...], VulnType], ...] = (
     (("insecure", "trust", "manager"), VulnType.WEAK_CRYPTO),
     (("insecure", "hostname", "verifier"), VulnType.WEAK_CRYPTO),
     (("use", "of", "md5"), VulnType.WEAK_CRYPTO),
+    (("sql",), VulnType.SQLI),
+    (("command",), VulnType.CMD_INJECTION),
     (("path",), VulnType.PATH_TRAVERSAL),
 )
 """Rule id / message word-sequence to vulnerability-class mapping, most specific first.
