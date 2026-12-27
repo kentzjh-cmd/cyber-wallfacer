@@ -934,9 +934,11 @@ class LiveHttpSandbox:
         profile = self._profile
         if profile is None:
             return None, ()
-        executed_probe, _synthesized, _fail_reason, _details = self._resolve_probe(
-            chain, chain.exploit_hypothesis, {}
-        )
+        executed_probe = self._recorded_probes.get(chain.chain_id)
+        if executed_probe is None:
+            executed_probe, _synthesized, _fail_reason, _details = self._resolve_probe(
+                chain, chain.exploit_hypothesis, {}
+            )
         if executed_probe is None or executed_probe.control is None:
             return None, ()
 

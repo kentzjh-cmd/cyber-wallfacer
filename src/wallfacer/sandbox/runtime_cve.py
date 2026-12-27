@@ -431,7 +431,13 @@ class CveRuntimeVerifier:
             if obs.enforced:
                 edr_blocked_action = True
             for rec in obs.alerts:
-                if "block" in (rec.description or "").lower() or "kill" in (rec.description or "").lower():
+                # Only treat EDR alerts as a block when execution actually failed/terminated
+                # (exit_code != 0) or obs.enforced was explicitly set; avoid false positives
+                # from prose like "failed to block" / "kill switch disabled" when exit==0.
+                if res.exit_code != 0 and (
+                    "block" in (rec.description or "").lower()
+                    or "kill" in (rec.description or "").lower()
+                ):
                     edr_blocked_action = True
 
         # Determine P1 verdict:
@@ -642,6 +648,7 @@ class CveRuntimeVerifier:
             )
 
         last_res: CommandResult | None = None
+        explicit_pkg_type = bool(pkg_type.strip())
         for argv in candidates:
             res = self._runner.run(argv, timeout=self._timeout)
             last_res = res
@@ -653,7 +660,7 @@ class CveRuntimeVerifier:
                 if argv[0] == "apk" and first_line.startswith(f"{cleaned_pkg}-"):
                     first_line = first_line[len(cleaned_pkg) + 1 :]
                 return first_line, False, res
-            if any(
+            if explicit_pkg_type and any(
                 marker in err
                 for marker in (
                     "packagenotfounderror",

@@ -322,7 +322,15 @@ def execute_probe(
                 sink_reason = f"invalid sink predicate: {sink_err}"
             else:
                 sink_triggered, sink_reason = evaluate_sink(probe.sink, direct_response)
-                sink_evaluated = True
+                if direct_response.status >= 500 and not sink_triggered:
+                    # Generic target 5xx without a matched sink indicator (e.g. SQL error)
+                    # is an inconclusive server crash, never empirical proof of a block.
+                    sink_evaluated = False
+                    sink_reason = (
+                        f"target server error (HTTP {direct_response.status}); inconclusive"
+                    )
+                else:
+                    sink_evaluated = True
 
     return {
         "probe": probe,

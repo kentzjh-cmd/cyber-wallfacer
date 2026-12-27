@@ -173,17 +173,19 @@ def attach_receipt_refs(
     updated: list[Evidence] = []
     for ev in evidences:
         ref = ev.raw_ref
-        if ref is None:
-            if ev.source.endswith(":waf") and waf_ref is not None:
-                ref = waf_ref
-            elif ev.source.endswith(":direct") and direct_ref is not None:
-                ref = direct_ref
-        if ref != ev.raw_ref:
+        summary = ev.summary
+        if ev.source.endswith(":waf") and waf_ref is not None:
+            if ref is not None and not ref.startswith("receipt:") and ref not in summary:
+                summary = f"{summary} (event_id={ref})"
+            ref = waf_ref
+        elif ev.source.endswith(":direct") and direct_ref is not None and ref is None:
+            ref = direct_ref
+        if ref != ev.raw_ref or summary != ev.summary:
             updated.append(
                 Evidence(
                     source=ev.source,
                     location=ev.location,
-                    summary=ev.summary,
+                    summary=summary,
                     raw_ref=ref,
                 )
             )
