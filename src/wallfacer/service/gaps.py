@@ -429,18 +429,16 @@ def analyze_workspace_gaps(
             )
         )
 
-    from wallfacer.service.review_queue import build_review_queue
+    from wallfacer.service.review_queue import build_review_queue, resolve_workspace_review_roots
 
     ws_root_path = Path(workspace.root_dir)
-    review_roots = [ws_root_path]
-    for src in getattr(workspace, "sources", ()):
-        loc = getattr(src, "location", "") or ""
-        if not loc or "://" in loc:
-            continue
-        candidate = (ws_root_path / loc).resolve()
-        if candidate.is_dir() and candidate not in review_roots:
-            review_roots.append(candidate)
-    unconsumed_list = list(signal_summary.get("items", ())) if isinstance(signal_summary, dict) else []
+    review_roots = resolve_workspace_review_roots(ws_root_path, workspace)
+    unconsumed_ids = (
+        signal_summary.get("unconsumed_signal_ids", ())
+        if isinstance(signal_summary, dict)
+        else ()
+    )
+    unconsumed_list = [{"signal_id": str(sid), "layer": ""} for sid in unconsumed_ids]
     stale_layers = list(freshness_report.get("skewed_layers", ())) if isinstance(freshness_report, dict) else []
     review_queue = build_review_queue(
         ws_root_path,
