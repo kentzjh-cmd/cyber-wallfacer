@@ -279,6 +279,9 @@ class WafCollector:
             if _declares_include(path):
                 includers.append(path)
 
+        if not rule_nodes and not directives:
+            return [], [], []
+
         effective_mode = "block"
         if directives:
             preferred = [item for item in directives if item[0] in includers]

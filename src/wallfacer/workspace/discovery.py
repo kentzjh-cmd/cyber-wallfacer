@@ -310,6 +310,7 @@ def discover_workspace(
         )
 
     # 2. WAF / Nginx perimeter rules
+    waf_files: list[Path] = []
     waf_dirs: list[Path] = []
     nginx_files: list[Path] = []
     for p in files:
@@ -319,6 +320,7 @@ def discover_workspace(
             except OSError:
                 head = ""
             if "SecRule" in head:
+                waf_files.append(p)
                 if p.parent not in waf_dirs:
                     waf_dirs.append(p.parent)
             elif "server_name" in head or "proxy_pass" in head or "location " in head:
@@ -327,7 +329,13 @@ def discover_workspace(
             nginx_files.append(p)
 
     if waf_dirs:
-        rel_waf = waf_dirs[0].relative_to(root).as_posix() or "."
+        first_waf_dir = waf_dirs[0]
+        dir_waf_files = [wf for wf in waf_files if wf.parent == first_waf_dir]
+        shares_dir_with_nginx = any(nf.parent == first_waf_dir for nf in nginx_files)
+        if shares_dir_with_nginx and len(dir_waf_files) == 1:
+            rel_waf = dir_waf_files[0].relative_to(root).as_posix()
+        else:
+            rel_waf = first_waf_dir.relative_to(root).as_posix() or "."
         sources.append(
             DataSourceConfig(
                 source_id="src-waf",
@@ -339,11 +347,11 @@ def discover_workspace(
                 options={"service": effective_project_id, "scope_path": "/"},
             )
         )
-    elif nginx_files:
+    if nginx_files:
         sources.append(
             DataSourceConfig(
-                source_id="src-waf",
-                layer=ControlLayer.WAF,
+                source_id="src-proxy",
+                layer=ControlLayer.CLOUD,
                 provider="nginx",
                 mode=ConnectorMode.OFFLINE_SNAPSHOT,
                 location=nginx_files[0].relative_to(root).as_posix(),
