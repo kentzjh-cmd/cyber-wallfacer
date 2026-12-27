@@ -25,6 +25,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from wallfacer.collectors.live._http import (
+    build_ssl_context,
+    read_bounded,
+    validate_origin_url,
+)
 from wallfacer.observability import get_logger
 
 _logger = get_logger(__name__)
@@ -47,13 +52,7 @@ def _is_read_only_verb(verb: str) -> bool:
 
 
 def _read_bounded(response: Any, max_bytes: int) -> bytes:
-    try:
-        raw = response.read(max_bytes + 1)
-    except TypeError:
-        raw = response.read()
-    if len(raw) > max_bytes:
-        raise ValueError(f"AWS API response exceeded {max_bytes} byte limit")
-    return bytes(raw)
+    return read_bounded(response, max_bytes, label="AWS")
 
 
 @dataclass
@@ -73,17 +72,7 @@ class AwsIamApiClient:
     signer: Callable[[urllib.request.Request, str], None] | None = None
 
     def _ssl_context(self) -> ssl.SSLContext:
-        if self.ca_bundle:
-            ca_path = Path(self.ca_bundle)
-            if not ca_path.is_file():
-                raise FileNotFoundError(f"CA bundle not found: {ca_path}")
-            return ssl.create_default_context(cafile=str(ca_path))
-        if self.verify_tls:
-            return ssl.create_default_context()
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        return ctx
+        return build_ssl_context(verify_tls=self.verify_tls, ca_bundle=self.ca_bundle)
 
     def credential_present(self) -> bool:
         return all(os.environ.get(key, "") for key in self.credential_env_keys)
@@ -94,19 +83,7 @@ class AwsIamApiClient:
             raise PermissionError(
                 f"AwsIamApiClient is strictly read-only; refused verb {verb!r}"
             )
-        parsed_base = urllib.parse.urlsplit(self.base_url.strip())
-        if (
-            parsed_base.scheme.lower() not in ("http", "https")
-            or not parsed_base.hostname
-            or parsed_base.query
-            or parsed_base.fragment
-            or parsed_base.username is not None
-            or parsed_base.password is not None
-        ):
-            raise ValueError(
-                "AWS base_url must be a clean http/https origin without query, "
-                f"fragment or userinfo, got {self.base_url!r}"
-            )
+        validate_origin_url(self.base_url, label="AWS")
         action = verb.strip()
         if "_" in action:
             action = "".join(part[:1].upper() + part[1:] for part in action.split("_") if part)
