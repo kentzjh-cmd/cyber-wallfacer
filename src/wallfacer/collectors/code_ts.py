@@ -125,6 +125,7 @@ def _find_block_end(lines: list[str], start_index: int) -> int:
     paren_depth = 0
     seen_param_open = False
     params_closed = False
+    angle_depth = 0
     depth = 0
     opened = False
     in_quote = ""
@@ -173,6 +174,19 @@ def _find_block_end(lines: list[str], start_index: int) -> int:
                         params_closed = True
                 i += 1
                 continue
+
+            if not opened:
+                if ch == "<":
+                    angle_depth += 1
+                    i += 1
+                    continue
+                if ch == ">" and angle_depth > 0:
+                    angle_depth -= 1
+                    i += 1
+                    continue
+                if angle_depth > 0:
+                    i += 1
+                    continue
 
             if ch == "{":
                 depth += 1

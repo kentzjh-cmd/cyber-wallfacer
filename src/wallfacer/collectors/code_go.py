@@ -320,9 +320,21 @@ def _unwrap_handler_chain(expr: str) -> tuple[str, list[str]]:
             wrappers.append(outer)
         if not inner:
             return outer, wrappers
-        # If multiple arguments, unwrap the last argument (typical middleware(cfg, handler))
+        # If multiple arguments, unwrap the last non-literal argument
+        # (handles both middleware(cfg, handler) and wrapper(handler, "/prefix") / wrapper(handler, "")).
         inner_args = _split_top_level_args(inner)
-        current = inner_args[-1].strip() if inner_args else inner
+        if inner_args:
+            non_literals = [
+                a.strip()
+                for a in inner_args
+                if a.strip()
+                and a.strip()[0] not in ('"', "'", "`")
+                and a.strip() not in ("nil", "true", "false")
+                and not a.strip().lstrip("-").isdigit()
+            ]
+            current = non_literals[-1] if non_literals else inner_args[-1].strip()
+        else:
+            current = inner
 
 
 def _detect_go_framework(text: str) -> str:

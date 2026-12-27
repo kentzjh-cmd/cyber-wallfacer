@@ -54,6 +54,7 @@ from wallfacer.web.insights import (
     build_choke_points_payload,
     build_coverage_payload,
     build_exploration_lineage_payload,
+    chain_from_persisted_dict,
     parse_query_bool,
     parse_query_top_n,
 )
@@ -869,7 +870,21 @@ class WorkbenchState:
             job = self._runs.get(run_id)
             if job is not None and job.get("project_id") == project_id:
                 return self._snapshot_run(job)
-        return load_persisted_run(ws.root_dir, run_id)
+        record = load_persisted_run(ws.root_dir, run_id)
+        result = record.get("result")
+        if isinstance(result, dict) and result.get("decision_report") is None:
+            raw_chains = result.get("chains") or ()
+            parsed_chains = [
+                chain_from_persisted_dict(c, project_id)
+                for c in raw_chains
+                if isinstance(c, dict)
+            ]
+            choke_points = self.get_choke_points(project_id, run_id=run_id).get("choke_points", [])
+            result["decision_report"] = build_decision_report(
+                parsed_chains,
+                choke_points=choke_points,
+            )
+        return record
 
     def list_runs(self, project_id: str) -> list[dict[str, Any]]:
         """List merged live in-memory runs and persisted historical runs (newest first)."""
