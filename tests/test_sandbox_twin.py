@@ -567,15 +567,27 @@ class TwinSandboxBehaviorTests(unittest.TestCase):
                 GateVerdict.UNKNOWN,
             ),
         ]
+        edr_store = SecurityGraph()
+        edr_store.upsert_node(
+            SecurityNode(
+                node_id="edr-agent-twin",
+                node_type=NodeType.EDR_AGENT,
+                layer=ControlLayer.EDR,
+                name="twin-agent",
+                attributes={"agent_id": "edr-agent-twin", "host": "127.0.0.1"},
+                project_id="demo",
+            )
+        )
         for obs, expected_verdict in scenarios:
             with TwinSandbox(
-                SecurityGraph(),
+                edr_store,
                 project_id="demo",
                 contract=contract,
                 profile=profile,
                 edr_observer=_StubObserver(obs),
             ) as twin:
                 chain = _sample_chain(entry_point="/api/search", payload="' OR 1=1--")
+                chain.blast_radius_node_ids = ["edr-agent-twin"]
                 edr_gate = ControlGate(
                     gate_id="gate-p1-edr",
                     layer=ControlLayer.EDR,

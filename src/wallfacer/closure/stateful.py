@@ -58,9 +58,19 @@ def step_receipt_map(chain: AttackChain) -> dict[str, list[str]]:
 def _step_blocked(
     step: ChainStep,
     *,
-    blocked_rcpt: frozenset[str],
-    blocked_nodes: frozenset[str],
+    blocked_receipt_ids: Sequence[str] | frozenset[str],
+    blocked_node_ids: Sequence[str] | frozenset[str],
 ) -> tuple[bool, str]:
+    blocked_rcpt = (
+        blocked_receipt_ids
+        if isinstance(blocked_receipt_ids, frozenset)
+        else frozenset(str(r).strip() for r in blocked_receipt_ids if str(r).strip())
+    )
+    blocked_nodes = (
+        blocked_node_ids
+        if isinstance(blocked_node_ids, frozenset)
+        else frozenset(str(n).strip() for n in blocked_node_ids if str(n).strip())
+    )
     if step.node_id and step.node_id in blocked_nodes:
         return True, "node_blocked"
     step_receipts = {str(r).strip() for r in step.receipt_ids if str(r).strip()}
@@ -102,8 +112,8 @@ def evaluate_stateful_closure(
     for step in steps:
         blocked, reason = _step_blocked(
             step,
-            blocked_rcpt=blocked_rcpt,
-            blocked_nodes=blocked_nodes,
+            blocked_receipt_ids=blocked_rcpt,
+            blocked_node_ids=blocked_nodes,
         )
         step_results.append(
             StepClosureResult(
