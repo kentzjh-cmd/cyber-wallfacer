@@ -325,13 +325,11 @@ class WallbreakerDeductionEngine:
             "auth",
         }
         # Anchors whose intrinsic node type is an exposure/defect primitive.
-        # Control-context modifiers and ranked entry/identity anchors only
-        # provide reachability context for the ranked defect signals, so they
-        # never become standalone single-node chain origins.
+        # CODE_ENDPOINT is intentionally excluded here so it matches
+        # ``resolve_anchor_role()``; corridor deduction owns endpoint exposure.
         direct_origin_types = (
             NodeType.CODE_SINK,
             NodeType.VULNERABILITY,
-            NodeType.CODE_ENDPOINT,
         )
         for signal in ranking.ranked:
             anchor = store.get_node(signal.subject_node_id, project_id=project_id)

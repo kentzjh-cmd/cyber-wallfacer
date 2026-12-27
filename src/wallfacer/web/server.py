@@ -67,6 +67,9 @@ from wallfacer.workspace import (
     load_persisted_run_sarif,
     runs_directory_signature,
 )
+from wallfacer.workspace import (
+    serialize_workspace_status as _serialize_status,
+)
 
 _logger = get_logger(__name__)
 _REDACTOR = RegexRedactor()
@@ -214,18 +217,6 @@ def _is_allowed_origin(raw_url: str, allowed_hosts: frozenset[str], server_port:
         return False
     effective_port = port if port is not None else (80 if scheme == "http" else 443)
     return effective_port == server_port
-
-def _serialize_status(status: WorkspaceStatus) -> dict[str, Any]:
-    return {
-        "project_id": status.project_id,
-        "workspace_name": status.workspace_name,
-        "source_statuses": {k: v.value for k, v in status.source_statuses.items()},
-        "node_count": status.node_count,
-        "edge_count": status.edge_count,
-        "unaligned_node_ids": list(status.unaligned_node_ids),
-        "chain_counts_by_status": {k.value: v for k, v in status.chain_counts_by_status.items()},
-    }
-
 
 def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
     return {

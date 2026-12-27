@@ -146,7 +146,8 @@ def _compute_progress_pct(stages: Sequence[dict[str, Any]], status: str) -> int:
     return max(0, min(99, pct))
 
 
-def _serialize_status(status: WorkspaceStatus) -> dict[str, Any]:
+def serialize_workspace_status(status: WorkspaceStatus) -> dict[str, Any]:
+    """Serialize a :class:`WorkspaceStatus` into a JSON-compatible dictionary."""
     return {
         "project_id": status.project_id,
         "workspace_name": status.workspace_name,
@@ -156,6 +157,9 @@ def _serialize_status(status: WorkspaceStatus) -> dict[str, Any]:
         "unaligned_node_ids": list(status.unaligned_node_ids),
         "chain_counts_by_status": {k.value: v for k, v in status.chain_counts_by_status.items()},
     }
+
+
+_serialize_status = serialize_workspace_status
 
 
 def _serialize_chain(chain: AttackChain) -> dict[str, Any]:
