@@ -158,7 +158,7 @@ class Round28OnboardingReadinessTests(unittest.TestCase):
             res = check_workspace_readiness(mgr, ws_dir, check_sources=False, test_auth_profiles=False)
             self.assertTrue(res["ready"])
             self.assertTrue(
-                any("uses probe_profile" in s for s in res["next_steps"]),
+                any("overrides" in s for s in res["next_steps"]),
                 res["next_steps"],
             )
 

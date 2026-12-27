@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections
 import json
 import re
 import threading
@@ -118,11 +119,13 @@ class TwinHttpServer:
         self._host = host
         self._lock = threading.RLock()
         self._patched_routes: set[str] = set()
-        self._request_log: list[dict[str, Any]] = []
+        self._request_log: collections.deque[dict[str, Any]] = collections.deque(maxlen=1000)
+        self._stopped = False
 
         outer = self
 
         class _Handler(BaseHTTPRequestHandler):
+            timeout = 10.0
             def do_GET(self) -> None:
                 self._dispatch("GET")
 
@@ -173,6 +176,7 @@ class TwinHttpServer:
                 return
 
         self._server = ThreadingHTTPServer((self._host, 0), _Handler)
+        self._server.daemon_threads = True
         self._port = int(self._server.server_address[1])
         self._thread: threading.Thread | None = None
 
@@ -209,11 +213,16 @@ class TwinHttpServer:
         return self
 
     def stop(self) -> None:
-        self._server.shutdown()
-        self._server.server_close()
-        if self._thread is not None:
-            self._thread.join(timeout=2.0)
+        with self._lock:
+            if self._stopped:
+                return
+            self._stopped = True
+            thread = self._thread
             self._thread = None
+        if thread is not None:
+            self._server.shutdown()
+            thread.join(timeout=2.0)
+        self._server.server_close()
 
     def __enter__(self) -> TwinHttpServer:
         return self.start()
