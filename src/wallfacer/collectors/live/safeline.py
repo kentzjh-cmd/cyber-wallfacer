@@ -39,6 +39,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from wallfacer.collectors.live._http import (
+    NoRedirectHandler as _NoRedirectHandler,
+)
+from wallfacer.collectors.live._http import (
+    build_ssl_context,
+    read_bounded,
+    validate_origin_url,
+)
+from wallfacer.collectors.live._http import (
+    safe_host_label as _safe_host_label,
+)
 from wallfacer.observability import get_logger
 
 _logger = get_logger(__name__)
@@ -49,33 +60,7 @@ _MAX_ERROR_BYTES = 65536
 
 def _read_bounded(response: Any, max_bytes: int) -> bytes:
     """Read up to ``max_bytes`` from an HTTP response, supporting no-arg test doubles."""
-    try:
-        raw = response.read(max_bytes + 1)
-    except TypeError:
-        raw = response.read()
-    if len(raw) > max_bytes:
-        raise ValueError(f"SafeLine API response exceeded {max_bytes} byte limit")
-    return bytes(raw)
-
-
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> None:
-        return None
-
-
-def _safe_host_label(parsed: urllib.parse.SplitResult) -> str:
-    host = parsed.hostname or ""
-    if parsed.port is not None:
-        return f"{host}:{parsed.port}"
-    return host
+    return read_bounded(response, max_bytes, label="SafeLine")
 
 # SafeLine protection modes as exposed by the console API.
 # 0 = 防护 (defense, attacks are blocked), 1 = 观察 (audit, detect only).
@@ -260,17 +245,7 @@ class SafeLineClient:
     token: str | None = field(default=None, init=False, repr=False)
 
     def _ssl_context(self) -> ssl.SSLContext:
-        if self.ca_bundle:
-            ca_path = Path(self.ca_bundle)
-            if not ca_path.is_file():
-                raise FileNotFoundError(f"CA bundle not found: {ca_path}")
-            return ssl.create_default_context(cafile=str(ca_path))
-        if self.verify_tls:
-            return ssl.create_default_context()
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        return ctx
+        return build_ssl_context(verify_tls=self.verify_tls, ca_bundle=self.ca_bundle)
 
     def request(
         self,
@@ -286,18 +261,7 @@ class SafeLineClient:
             raise PermissionError(
                 f"SafeLineClient is strictly read-only; refused {upper_method} {norm_path!r}"
             )
-        parsed_base = urllib.parse.urlsplit(self.base_url.strip())
-        if (
-            parsed_base.scheme.lower() not in ("http", "https")
-            or not parsed_base.hostname
-            or parsed_base.query
-            or parsed_base.fragment
-            or parsed_base.username is not None
-            or parsed_base.password is not None
-        ):
-            raise ValueError(
-                f"SafeLine base_url must be a clean http/https origin without query, fragment, or userinfo, got {self.base_url!r}"
-            )
+        validate_origin_url(self.base_url, label="SafeLine")
         url = f"{self.base_url.rstrip('/')}/api/open/{path.lstrip('/')}"
         parsed_url = urllib.parse.urlsplit(url)
         if parsed_url.scheme.lower() not in ("http", "https") or not parsed_url.hostname:
