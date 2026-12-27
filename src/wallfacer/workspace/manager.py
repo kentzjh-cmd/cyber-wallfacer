@@ -135,7 +135,10 @@ def _load_manifest(raw_text: str) -> dict[str, Any]:
     try:
         import yaml
 
-        loaded = yaml.safe_load(raw_text)
+        try:
+            loaded = yaml.safe_load(raw_text)
+        except yaml.YAMLError as exc:
+            raise ValueError(f"Invalid YAML in workspace manifest 'wallfacer.yaml': {exc}") from exc
     except ImportError:
         loaded = load_yaml_or_json(raw_text)
     if not isinstance(loaded, dict):
