@@ -5,13 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import ToolInputError
 from wallfacer.agentcore.layered_anchors import (
     LAYERED_ANCHOR_SCHEMA_VERSION,
     layered_anchor_summary,
     verify_layered_anchors,
 )
-from wallfacer.deduction import WallbreakerDeductionEngine
+from wallfacer.deduction import WallbreakerDeductionEngine, resolve_workspace_code_roots
 from wallfacer.deduction.engine import resolve_anchor_role
 from wallfacer.deduction.signals import (
     enumerate_risk_signals,
@@ -21,8 +20,6 @@ from wallfacer.deduction.signals import (
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import AnchorRole, NodeType
 from wallfacer.service import WorkspacePipelineService
-from wallfacer.service.gaps import analyze_workspace_gaps
-from wallfacer.service.review_queue import resolve_workspace_review_roots
 
 GRAPH_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
@@ -233,26 +230,7 @@ def handle_context_query(server: Any, arguments: dict[str, Any]) -> dict[str, An
     layer_filter = str(arguments.get("layer") or "").strip().lower()
     signals = enumerate_risk_signals(store, ws.project_id)
     ranking = rank_signals(signals)
-    corridors = WallbreakerDeductionEngine().deduce_exposure_corridors(
-        store, project_id=ws.project_id, crown_jewel_ids=ws.crown_jewel_ids
-    )
-    confluent_count = sum(1 for c in corridors if c.is_confluent)
-    chains = store.list_chains(project_id=ws.project_id)
-    gaps_payload = analyze_workspace_gaps(server._manager, store, ws, chains=chains)
     exploration = WorkspacePipelineService(server._manager).create_exploration(ws, store)
-    coverage = dict(server._asset_coverage_summary(store, ws.project_id, exploration))
-    if not coverage.get("covered_assets"):
-        nodes = store.list_nodes(project_id=ws.project_id)
-        reviewed = sum(
-            1
-            for n in nodes
-            if getattr(getattr(n, "review_status", None), "value", "") in ("confirmed", "refuted")
-        )
-        total = len(nodes)
-        coverage["reviewed_assets"] = reviewed
-        if total and reviewed:
-            coverage["covered_assets"] = reviewed
-            coverage["coverage_ratio"] = round(reviewed / total, 4)
     by_layer_signals: dict[str, int] = {}
     for signal in signals:
         by_layer_signals[signal.layer.value] = by_layer_signals.get(signal.layer.value, 0) + 1
@@ -269,12 +247,8 @@ def handle_context_query(server: Any, arguments: dict[str, Any]) -> dict[str, An
             }
             for layer in sorted(set(layer_sources) | set(by_layer_signals) | set(ranking.caps))
         },
-        "corridor_count": len(corridors),
-        "confluent_corridor_count": confluent_count,
-        "gaps_count": len(gaps_payload.get("gaps") or ()),
-        "gaps": list(gaps_payload.get("gaps") or ())[:10],
         "unconsumed_signals": len(ranking.unconsumed),
-        "coverage": coverage,
+        "coverage": server._asset_coverage_summary(store, ws.project_id, exploration),
     }
     if layer_filter:
         payload["layer_filter"] = layer_filter
@@ -284,15 +258,15 @@ def handle_context_query(server: Any, arguments: dict[str, Any]) -> dict[str, An
 
 def handle_verify_layered_anchor(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     raw_anchors = arguments.get("anchors")
-    if not isinstance(raw_anchors, list) or not raw_anchors:
-        raise ToolInputError("'anchors' must be a non-empty JSON array of anchor objects.")
     roots: tuple[Path, ...] = ()
     ws_dir_raw = str(arguments.get("workspace") or "").strip()
     if ws_dir_raw:
         ws_dir = server._resolve_workspace_path(ws_dir_raw)
         ws = server._manager.load_workspace(str(ws_dir))
-        roots = tuple(resolve_workspace_review_roots(ws_dir, ws))
-    anchors = verify_layered_anchors(raw_anchors, roots=roots)
+        roots = resolve_workspace_code_roots(ws)
+        if not roots:
+            roots = (ws_dir,)
+    anchors = verify_layered_anchors(list(raw_anchors or []), roots=roots)
     summary = layered_anchor_summary(anchors)
     summary["schema_version"] = LAYERED_ANCHOR_SCHEMA_VERSION
     return summary

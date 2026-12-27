@@ -24,7 +24,6 @@ from wallfacer.agentcore.layer_freshness import (
     resolve_freshness_policy,
 )
 from wallfacer.closure import MinimalCostClosurePlanner
-from wallfacer.closure.brief import select_remediation_option
 from wallfacer.deduction import (
     CodeAuditAgent,
     CodeAuditReport,
@@ -450,6 +449,7 @@ class WorkspacePipelineService:
         current_node_ids = {node.node_id for node in store.list_nodes(project_id=ws.project_id)}
         current_content = self._current_content_fingerprints(ws, store)
         current_semantic = self._current_semantic_fingerprints(store, ws.project_id)
+        current_node_ids = {n.node_id for n in store.list_nodes(project_id=ws.project_id)}
         recorded = self._recorded_asset_fingerprints(graph)
 
         unchanged: list[str] = []
@@ -1142,11 +1142,9 @@ class WorkspacePipelineService:
                         self.record_gate_verification_lineage(
                             ws, store, exploration, chain, target_gate
                         )
-                if was_closed and target_gate.verdict != GateVerdict.BYPASSED:
-                    # Preserve CLOSED when the gate did not regress; reopen when BYPASSED.
+                if was_closed:
+                    # Closure evidence stays authoritative; only gate evidence is upgraded.
                     chain.status = ChainStatus.CLOSED
-                elif was_closed and target_gate.verdict == GateVerdict.BYPASSED:
-                    chain.refresh_status()
                 store.save_chain(chain)
                 replay_results.append(
                     {
@@ -1215,9 +1213,7 @@ class WorkspacePipelineService:
                             )
                             owns_closer = True
                     if isinstance(closer, LiveHttpSandbox):
-                        selected_opt = select_remediation_option(options)
-                        if selected_opt is not None:
-                            proofs.append(self.planner.close_chain(chain, selected_opt, closer))
+                        proofs.append(self.planner.close_chain(chain, options[0], closer))
                     else:
                         last_proof: ProofOfClosureResult | None = None
                         for opt in options:

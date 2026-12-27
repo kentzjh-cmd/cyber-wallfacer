@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import LiteralSecretRedactor, LLMClient, RegexRedactor
+from wallfacer.agentcore import LLMClient, RegexRedactor
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.collectors import default_connector_registry
@@ -53,7 +53,6 @@ from wallfacer.web.insights import (
     build_choke_points_payload,
     build_coverage_payload,
     build_exploration_lineage_payload,
-    chain_from_persisted_dict,
     parse_query_bool,
     parse_query_top_n,
 )
@@ -61,16 +60,15 @@ from wallfacer.workspace import (
     LocalWorkspaceManager,
     WorkspaceStatus,
     list_persisted_runs,
-    load_env_local,
     load_persisted_run,
     load_persisted_run_sarif,
     runs_directory_signature,
 )
 from wallfacer.workspace import (
-    serialize_workspace_status as _serialize_status,
-)
-from wallfacer.workspace.runs import (
     serialize_chain as _serialize_chain,
+)
+from wallfacer.workspace import (
+    serialize_workspace_status as _serialize_status,
 )
 
 _logger = get_logger(__name__)
@@ -220,9 +218,6 @@ def _is_allowed_origin(raw_url: str, allowed_hosts: frozenset[str], server_port:
     effective_port = port if port is not None else (80 if scheme == "http" else 443)
     return effective_port == server_port
 
-
-
-
 def _require_str_tuple(payload: dict[str, Any], field_name: str) -> tuple[str, ...]:
     raw = payload.get(field_name)
     if raw is None:
@@ -310,7 +305,6 @@ class WorkbenchState:
     ) -> None:
         self._lock = threading.RLock()
         self._runs_lock = threading.RLock()
-        self._project_locks: dict[str, threading.Lock] = {}
         self._runs: dict[str, dict[str, Any]] = {}
         self._run_seq = 0
         self._max_stored_runs = max(1, int(max_stored_runs))
@@ -418,55 +412,6 @@ class WorkbenchState:
             if callable(close_fn):
                 close_fn()
         self._executor.shutdown(wait=False)
-
-    def _get_project_lock(self, project_id: str) -> threading.Lock:
-        with self._lock:
-            lock = self._project_locks.get(project_id)
-            if lock is None:
-                lock = threading.Lock()
-                self._project_locks[project_id] = lock
-            return lock
-
-    def _build_redactor(self, project_id: str | None = None) -> LiteralSecretRedactor:
-        secrets: list[str] = []
-        with self._lock:
-            targets = (
-                [self.workspaces[project_id]]
-                if project_id and project_id in self.workspaces
-                else list(self.workspaces.values())
-            )
-            sandboxes = (
-                [self.sandboxes[project_id]]
-                if project_id and project_id in self.sandboxes
-                else list(self.sandboxes.values())
-            )
-        for ws in targets:
-            try:
-                env_vals = load_env_local(ws.root_dir)
-                secrets.extend(v for v in env_vals.values() if isinstance(v, str) and len(v) >= 8)
-            except OSError:
-                continue
-        for sb in sandboxes:
-            auth_provider = getattr(sb, "auth_provider", None)
-            secret_fn = getattr(auth_provider, "secret_values", None)
-            if callable(secret_fn):
-                try:
-                    secrets.extend(
-                        str(v) for v in secret_fn() if isinstance(v, str) and len(v) >= 8
-                    )
-                except Exception as exc:
-                    _logger.debug("Skipping sandbox auth secret collection: %s", type(exc).__name__)
-                    continue
-        return LiteralSecretRedactor(secrets, min_length=8)
-
-    def redact_payload(
-        self,
-        payload: dict[str, Any],
-        *,
-        project_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Redact dynamic workspace/sandbox secrets and generic secret patterns."""
-        return self._build_redactor(project_id).redact_mapping(payload)
 
     def _require_ws(self, project_id: str) -> WorkspaceConfig:
         ws = self.workspaces.get(project_id)
@@ -745,20 +690,19 @@ class WorkbenchState:
             ws = self._require_ws(project_id)
             sandbox = self._get_sandbox(ws)
 
-        with self._get_project_lock(project_id):
-            report = self.service.collaborate(
-                ws,
-                self.store,
-                sandbox=sandbox,
-                target_node_id=target_node_id,
-                llm_client=llm_client,
-                budget=budget,
-                auto_close=auto_close,
-            )
+        report = self.service.collaborate(
+            ws,
+            self.store,
+            sandbox=sandbox,
+            target_node_id=target_node_id,
+            llm_client=llm_client,
+            budget=budget,
+            auto_close=auto_close,
+        )
         with self._lock:
             ws_latest = self._require_ws(project_id)
             status = self.manager.get_status(ws_latest, store=self.store)
-        return self.redact_payload(_serialize_collab_payload(status, report), project_id=project_id)
+        return _serialize_collab_payload(status, report)
 
     def start_collaborate_job(
         self,
@@ -790,7 +734,7 @@ class WorkbenchState:
             self._evict_old_runs_locked()
 
         def _on_progress(progress: dict[str, Any]) -> None:
-            safe_progress = self.redact_payload(dict(progress), project_id=project_id)
+            safe_progress = _REDACTOR.redact_mapping(dict(progress))
             with self._runs_lock:
                 if run_id in self._runs:
                     self._runs[run_id]["progress"] = safe_progress
@@ -798,34 +742,29 @@ class WorkbenchState:
         def _worker() -> None:
             with log_context(run_id=run_id, project_id=project_id):
                 try:
-                    with self._get_project_lock(project_id):
-                        report = self.service.collaborate(
-                            ws,
-                            self.store,
-                            sandbox=sandbox,
-                            target_node_id=target_node_id,
-                            llm_client=llm_client,
-                            budget=budget,
-                            auto_close=auto_close,
-                            on_progress=_on_progress,
-                        )
+                    report = self.service.collaborate(
+                        ws,
+                        self.store,
+                        sandbox=sandbox,
+                        target_node_id=target_node_id,
+                        llm_client=llm_client,
+                        budget=budget,
+                        auto_close=auto_close,
+                        on_progress=_on_progress,
+                    )
                     with self._lock:
                         ws_latest = self._require_ws(project_id)
                         status = self.manager.get_status(ws_latest, store=self.store)
-                    payload = self.redact_payload(
-                        _serialize_collab_payload(status, report),
-                        project_id=project_id,
-                    )
+                    payload = _REDACTOR.redact_mapping(_serialize_collab_payload(status, report))
                     with self._runs_lock:
                         if run_id in self._runs:
                             self._runs[run_id]["status"] = "completed"
                             self._runs[run_id]["result"] = payload
                 except Exception as exc:  # pragma: no cover - defensive job failure path
-                    safe_err = self._build_redactor(project_id).redact_text(str(exc))
                     with self._runs_lock:
                         if run_id in self._runs:
                             self._runs[run_id]["status"] = "failed"
-                            self._runs[run_id]["error"] = safe_err
+                            self._runs[run_id]["error"] = _REDACTOR.redact_text(str(exc))
 
         self._executor.submit(_worker)
         return self.get_run(project_id, run_id)
@@ -861,32 +800,7 @@ class WorkbenchState:
             job = self._runs.get(run_id)
             if job is not None and job.get("project_id") == project_id:
                 return self._snapshot_run(job)
-        record = load_persisted_run(ws.root_dir, run_id)
-        result = record.get("result")
-        if isinstance(result, dict) and result.get("decision_report") is None:
-            raw_chains = result.get("chains") or ()
-            parsed_chains = [
-                chain_from_persisted_dict(c, project_id)
-                for c in raw_chains
-                if isinstance(c, dict)
-            ]
-            with self._lock:
-                store_nodes = self.store.list_nodes(project_id=project_id)
-                live_chains = self.store.list_chains(project_id=project_id)
-            choke_payload = build_choke_points_payload(
-                ws,
-                self.store,
-                store_nodes,
-                live_chains,
-                run_id=run_id,
-                get_run_fn=lambda _pid, _rid: record,
-            )
-            result["decision_report"] = build_decision_report(
-                parsed_chains,
-                choke_points=choke_payload.get("choke_points", []),
-                nodes=store_nodes,
-            )
-        return record
+        return load_persisted_run(ws.root_dir, run_id)
 
     def list_runs(self, project_id: str) -> list[dict[str, Any]]:
         """List merged live in-memory runs and persisted historical runs (newest first)."""
@@ -944,8 +858,6 @@ class WorkbenchState:
             ws = self._require_ws(project_id)
             sandbox = self._get_sandbox(ws)
             chains = self.store.list_chains(project_id=project_id)
-        project_lock = self._get_project_lock(project_id)
-        with project_lock:
             _, replay_results = self.service.verify_chains(
                 ws,
                 self.store,
@@ -956,14 +868,13 @@ class WorkbenchState:
                 skip_sandbox_confirmed=False,
                 raise_if_missing=True,
             )
-        with self._lock:
+
             status = self.manager.get_status(ws, store=self.store)
-            final_chains = self.store.list_chains(project_id=project_id)
-        return {
-            "workspace": _serialize_status(status),
-            "verified": replay_results,
-            "chains": [_serialize_chain(c) for c in final_chains],
-        }
+            return {
+                "workspace": _serialize_status(status),
+                "verified": replay_results,
+                "chains": [_serialize_chain(c) for c in self.store.list_chains(project_id=project_id)],
+            }
 
     def close(self, project_id: str, chain_id: str | None = None) -> dict[str, Any]:
         """Plan minimal-cost remediations and run sandbox proof-of-closure."""
@@ -971,8 +882,6 @@ class WorkbenchState:
             ws = self._require_ws(project_id)
             sandbox = self._get_sandbox(ws)
             chains = self.store.list_chains(project_id=project_id)
-        project_lock = self._get_project_lock(project_id)
-        with project_lock:
             _, proof_objs = self.service.close_chains(
                 ws,
                 self.store,
@@ -983,26 +892,25 @@ class WorkbenchState:
                 only_exploitable=False,
                 raise_if_missing=True,
             )
-        proofs = [
-            {
-                "chain_id": proof.chain_id,
-                "closed": proof.closed,
-                "remediation": proof.remediation.action_type,
-                "evidences": [
-                    {"source": e.source, "location": e.location, "summary": e.summary}
-                    for e in proof.evidences
-                ],
-            }
-            for proof in proof_objs
-        ]
-        with self._lock:
+            proofs = [
+                {
+                    "chain_id": proof.chain_id,
+                    "closed": proof.closed,
+                    "remediation": proof.remediation.action_type,
+                    "evidences": [
+                        {"source": e.source, "location": e.location, "summary": e.summary}
+                        for e in proof.evidences
+                    ],
+                }
+                for proof in proof_objs
+            ]
+
             status = self.manager.get_status(ws, store=self.store)
-            final_chains = self.store.list_chains(project_id=project_id)
-        return {
-            "workspace": _serialize_status(status),
-            "proofs": proofs,
-            "chains": [_serialize_chain(c) for c in final_chains],
-        }
+            return {
+                "workspace": _serialize_status(status),
+                "proofs": proofs,
+                "chains": [_serialize_chain(c) for c in self.store.list_chains(project_id=project_id)],
+            }
 
     def override_edge(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Persist an authoritative manual edge override and return updated workspace status."""
@@ -1172,7 +1080,7 @@ def create_workbench_server(
             return None
 
         def _send_json(self, code: int, payload: dict[str, Any]) -> None:
-            redacted = state.redact_payload(payload)
+            redacted = _REDACTOR.redact_mapping(payload)
             body = json.dumps(redacted, indent=2, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1495,7 +1403,7 @@ def create_workbench_server(
                 self.close_connection = True
 
             def _emit_snapshot(runs_payload: list[dict[str, Any]]) -> None:
-                safe_payload = state.redact_payload({"runs": runs_payload}, project_id=project_id)
+                safe_payload = _REDACTOR.redact_mapping({"runs": runs_payload})
                 body = json.dumps(safe_payload, ensure_ascii=False)
                 chunk = f"event: snapshot\ndata: {body}\n\n".encode()
                 self.wfile.write(chunk)

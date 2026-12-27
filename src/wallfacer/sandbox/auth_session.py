@@ -15,7 +15,6 @@ Supports:
 from __future__ import annotations
 
 import contextlib
-import http.client
 import json
 import os
 import re
@@ -133,14 +132,13 @@ def _extract_json_path(payload: Any, dotted_path: str) -> str:
     return str(cur).strip()
 
 
-def _parse_set_cookie_headers_with_deletions(
+def _parse_set_cookie_headers(
     raw_headers: list[str],
     cookie_names: tuple[str, ...] = (),
-) -> tuple[dict[str, str], set[str]]:
-    """Parse ``Set-Cookie`` headers into ``(set_cookies, deleted_cookie_names)``."""
+) -> dict[str, str]:
+    """Parse one or more ``Set-Cookie`` header lines into ``{name: value}``."""
     allowed = {c.strip() for c in cookie_names if c.strip()}
     parsed: dict[str, str] = {}
-    deleted: set[str] = set()
     for line in raw_headers:
         jar = SimpleCookie()
         try:
@@ -149,49 +147,12 @@ def _parse_set_cookie_headers_with_deletions(
             continue
         for name, morsel in jar.items():
             val = morsel.value.strip()
-            max_age_raw = str(morsel.get("max-age") or "").strip()
-            is_expired = False
-            if max_age_raw:
-                try:
-                    is_expired = int(max_age_raw) <= 0
-                except ValueError:
-                    is_expired = False
-            if is_expired or not val:
-                parsed.pop(name, None)
-                deleted.add(name)
+            if not val:
                 continue
             if allowed and name not in allowed:
                 continue
-            deleted.discard(name)
             parsed[name] = val
-    return parsed, deleted
-
-
-def _parse_set_cookie_headers(
-    raw_headers: list[str],
-    cookie_names: tuple[str, ...] = (),
-) -> dict[str, str]:
-    """Parse one or more ``Set-Cookie`` header lines into ``{name: value}``."""
-    parsed, _deleted = _parse_set_cookie_headers_with_deletions(raw_headers, cookie_names)
     return parsed
-
-
-_MAX_AUTH_RESPONSE_BYTES: int = 2 * 1024 * 1024
-
-
-def _sanitize_redirect_location(location: str) -> str:
-    """Strip query, fragment, and userinfo from a redirect ``Location`` URL."""
-    raw = location.strip()
-    if not raw:
-        return ""
-    try:
-        parts = urllib.parse.urlsplit(raw)
-    except ValueError:
-        return raw.split("?", 1)[0].split("#", 1)[0]
-    if not parts.scheme and not parts.netloc:
-        return parts.path or raw.split("?", 1)[0].split("#", 1)[0]
-    netloc = parts.netloc.rsplit("@", 1)[-1]
-    return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, "", ""))
 
 
 @dataclass(frozen=True)
@@ -255,32 +216,11 @@ class AuthSessionProvider:
         self._allow_remote = allow_remote
         self._verify_tls = verify_tls
         self._timeout = max(1, int(timeout))
-        self._meta_lock = threading.RLock()
-        self._lock = self._meta_lock
-        self._profile_locks: dict[str, threading.Lock] = {}
+        self._lock = threading.RLock()
         self._cached_headers: dict[str, dict[str, str]] = {}
         self._refresh_counts: dict[str, int] = {}
-        self._refresh_epochs: dict[str, int] = {}
         self._last_errors: dict[str, str] = {}
         self._secrets: list[str] = [s for s in initial_secrets if len(s) >= 4]
-
-    def _get_profile_lock(self, key: str) -> threading.Lock:
-        with self._meta_lock:
-            lock = self._profile_locks.get(key)
-            if lock is None:
-                lock = threading.Lock()
-                self._profile_locks[key] = lock
-            return lock
-
-    def _record_secret(self, value: str) -> None:
-        if len(value) >= 4:
-            with self._meta_lock:
-                self._secrets.append(value)
-
-    def has_profile(self, profile_name: str | None = None) -> bool:
-        """Return True if ``profile_name`` is an anonymous alias or configured profile."""
-        key = self._resolve_profile_key(profile_name)
-        return key.lower() in _ANONYMOUS_PROFILES or key in self._profiles
 
     def _resolve_profile_key(self, profile_name: str | None) -> str:
         key = (profile_name or "").strip()
@@ -290,13 +230,13 @@ class AuthSessionProvider:
 
     def secret_values(self) -> tuple[str, ...]:
         """Return all resolved credentials and dynamically acquired tokens/cookies."""
-        with self._meta_lock:
+        with self._lock:
             return tuple(dict.fromkeys(self._secrets))
 
     def last_error(self, profile_name: str | None = None) -> str:
         """Return the last login error recorded for ``profile_name``, if any."""
         key = self._resolve_profile_key(profile_name)
-        with self._meta_lock:
+        with self._lock:
             return self._last_errors.get(key, "")
 
     def can_refresh(self, profile_name: str | None = None) -> bool:
@@ -307,7 +247,7 @@ class AuthSessionProvider:
         profile = self._profiles.get(key)
         if profile is None or profile.login is None:
             return False
-        with self._meta_lock:
+        with self._lock:
             return self._refresh_counts.get(key, 0) < max(0, profile.max_refreshes)
 
     def get_headers(
@@ -315,7 +255,6 @@ class AuthSessionProvider:
         profile_name: str | None = None,
         *,
         force_refresh: bool = False,
-        stale_headers: Mapping[str, str] | None = None,
     ) -> dict[str, str]:
         """Return active HTTP headers for ``profile_name``, authenticating on demand."""
         key = self._resolve_profile_key(profile_name)
@@ -323,46 +262,29 @@ class AuthSessionProvider:
             return {}
         profile = self._profiles.get(key)
         if profile is None:
-            with self._meta_lock:
-                self._last_errors[key] = f"Unknown auth_profile '{key}'"
             return {}
 
-        profile_lock = self._get_profile_lock(key)
-        with profile_lock:
-            with self._meta_lock:
-                cached = self._cached_headers.get(key)
-                if not force_refresh and cached is not None:
-                    return dict(cached)
-                if force_refresh:
-                    if (
-                        stale_headers is not None
-                        and cached is not None
-                        and cached != dict(stale_headers)
-                    ):
-                        # Another concurrent worker already refreshed the token; reuse it.
-                        return dict(cached)
-                    used = self._refresh_counts.get(key, 0)
-                    if used >= max(0, profile.max_refreshes):
-                        return dict(cached if cached is not None else profile.static_headers)
-                    self._refresh_counts[key] = used + 1
+        with self._lock:
+            if not force_refresh and key in self._cached_headers:
+                return dict(self._cached_headers[key])
+            if force_refresh:
+                used = self._refresh_counts.get(key, 0)
+                if used >= max(0, profile.max_refreshes):
+                    return dict(self._cached_headers.get(key, profile.static_headers))
+                self._refresh_counts[key] = used + 1
 
             headers = dict(profile.static_headers)
             login_failed = False
             if profile.login is not None:
                 dynamic_headers, err = self._perform_login(profile.login)
-                with self._meta_lock:
-                    if err:
-                        self._last_errors[key] = err
-                        login_failed = True
-                        if force_refresh:
-                            self._cached_headers.pop(key, None)
-                    else:
-                        self._last_errors.pop(key, None)
-                        headers.update(dynamic_headers)
+                if err:
+                    self._last_errors[key] = err
+                    login_failed = True
+                else:
+                    self._last_errors.pop(key, None)
+                    headers.update(dynamic_headers)
             if not login_failed:
-                with self._meta_lock:
-                    self._cached_headers[key] = dict(headers)
-                    self._refresh_epochs[key] = self._refresh_epochs.get(key, 0) + 1
+                self._cached_headers[key] = dict(headers)
             return dict(headers)
 
     def _build_opener(self) -> urllib.request.OpenerDirector:
@@ -408,13 +330,13 @@ class AuthSessionProvider:
         opener = self._build_opener()
         try:
             with opener.open(req, timeout=self._timeout) as resp:  # noqa: S310
-                text = resp.read(_MAX_AUTH_RESPONSE_BYTES).decode("utf-8", "replace")
+                text = resp.read().decode("utf-8", "replace")
                 set_cookies = list(resp.headers.get_all("Set-Cookie") or [])
                 hdrs = {k.lower(): v for k, v in resp.headers.items()}
                 return int(resp.status), text, set_cookies, hdrs, ""
         except urllib.error.HTTPError as exc:
             try:
-                text = exc.read(_MAX_AUTH_RESPONSE_BYTES).decode("utf-8", "replace")
+                text = exc.read().decode("utf-8", "replace")
                 set_cookies = (
                     list(exc.headers.get_all("Set-Cookie") or []) if exc.headers else []
                 )
@@ -423,27 +345,15 @@ class AuthSessionProvider:
             finally:
                 with contextlib.suppress(Exception):
                     exc.close()
-        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
+        except (urllib.error.URLError, OSError, ValueError) as exc:
             return 0, "", [], {}, str(exc)
 
     def _perform_login(self, spec: AuthLoginSpec) -> tuple[dict[str, str], str]:
         target_base = spec.base_url.strip() or self._base_url
         if not target_base:
             return {}, "auth login requires a base_url"
-        if self._base_url and spec.base_url.strip():
-            base_parts = urllib.parse.urlsplit(self._base_url)
-            target_parts = urllib.parse.urlsplit(target_base)
-            if (target_parts.scheme.lower(), target_parts.netloc.lower()) != (
-                base_parts.scheme.lower(),
-                base_parts.netloc.lower(),
-            ):
-                return (
-                    {},
-                    f"auth login base_url {target_base!r} does not match sandbox origin {self._base_url!r}",
-                )
 
         req_headers: dict[str, str] = dict(spec.headers)
-        pre_cookies: dict[str, str] = {}
         collected_cookies: dict[str, str] = {}
         form_payload: dict[str, str] | None = dict(spec.form_body) if spec.form_body is not None else None
 
@@ -457,8 +367,6 @@ class AuthSessionProvider:
             if pre_err or pre_status <= 0:
                 return {}, f"csrf preflight failed: {pre_err or pre_status}"
             pre_cookies = _parse_set_cookie_headers(pre_set_cookies)
-            for pre_val in pre_cookies.values():
-                self._record_secret(pre_val)
             collected_cookies.update(pre_cookies)
             csrf_val = ""
             if spec.csrf_cookie_name and spec.csrf_cookie_name in pre_cookies:
@@ -467,14 +375,16 @@ class AuthSessionProvider:
                 csrf_val = pre_hdrs[spec.csrf_header.lower()].strip()
             if csrf_val:
                 req_headers[spec.csrf_header] = csrf_val
-                self._record_secret(csrf_val)
+                if len(csrf_val) >= 4:
+                    self._secrets.append(csrf_val)
             if form_payload is not None and pre_body:
                 target_field = spec.csrf_form_field.strip()
                 matched_field, html_token = _extract_html_csrf_token(pre_body, target_field)
                 inject_key = target_field or matched_field
                 if html_token and inject_key and inject_key not in form_payload:
                     form_payload[inject_key] = html_token
-                    self._record_secret(html_token)
+                    if len(html_token) >= 4:
+                        self._secrets.append(html_token)
             if collected_cookies:
                 req_headers["Cookie"] = "; ".join(
                     f"{k}={v}" for k, v in collected_cookies.items()
@@ -488,7 +398,7 @@ class AuthSessionProvider:
             body_bytes = urllib.parse.urlencode(form_payload).encode("utf-8")
             req_headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
 
-        status, body_text, set_cookies, resp_hdrs, err = self._http_call(
+        status, body_text, set_cookies, _, err = self._http_call(
             spec.method,
             target_base,
             spec.path,
@@ -501,26 +411,16 @@ class AuthSessionProvider:
             return {}, f"login rejected with HTTP {status}"
 
         result_headers: dict[str, str] = {}
-        login_cookies: dict[str, str] = {}
-        got_token = False
 
         if spec.extract_cookies:
-            login_cookies, deleted_cookies = _parse_set_cookie_headers_with_deletions(
-                set_cookies, spec.cookie_names
-            )
-            if login_cookies:
-                allowed = {c.strip() for c in spec.cookie_names if c.strip()}
-                merged_cookies = {
-                    k: v for k, v in pre_cookies.items() if k not in deleted_cookies
-                }
-                merged_cookies.update(login_cookies)
-                if allowed:
-                    merged_cookies = {k: v for k, v in merged_cookies.items() if k in allowed}
-                if merged_cookies:
-                    cookie_header = "; ".join(f"{k}={v}" for k, v in merged_cookies.items())
-                    result_headers["Cookie"] = cookie_header
-                    for val in merged_cookies.values():
-                        self._record_secret(val)
+            login_cookies = _parse_set_cookie_headers(set_cookies, spec.cookie_names)
+            collected_cookies.update(login_cookies)
+            if collected_cookies:
+                cookie_header = "; ".join(f"{k}={v}" for k, v in collected_cookies.items())
+                result_headers["Cookie"] = cookie_header
+                for val in collected_cookies.values():
+                    if len(val) >= 4:
+                        self._secrets.append(val)
 
         if spec.extract_json_token_path.strip():
             try:
@@ -533,23 +433,15 @@ class AuthSessionProvider:
                     f"login response missing token at JSON path "
                     f"'{spec.extract_json_token_path}'"
                 )
-            self._record_secret(token)
+            if len(token) >= 4:
+                self._secrets.append(token)
             result_headers[spec.token_header] = f"{spec.token_prefix}{token}"
-            got_token = True
-
-        if 300 <= status < 400 and not login_cookies and not got_token:
-            location = _sanitize_redirect_location(str(resp_hdrs.get("location") or ""))
-            return {}, (
-                f"login redirected (HTTP {status}"
-                + (f" -> {location}" if location else "")
-                + ") without issuing a session cookie or token"
-            )
-
-        if not result_headers:
-            return {}, "login succeeded but yielded neither session cookies nor a token"
 
         if spec.csrf_preflight_path.strip() and spec.csrf_header in req_headers:
             result_headers[spec.csrf_header] = req_headers[spec.csrf_header]
+
+        if not result_headers:
+            return {}, "login succeeded but yielded neither session cookies nor a token"
         return result_headers, ""
 
 

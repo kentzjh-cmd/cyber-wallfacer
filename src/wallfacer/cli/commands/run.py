@@ -405,12 +405,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 and isinstance(store, SecurityGraph)
                 and workspace_snap_path.is_file()
             ):
-                load_graph_snapshot(
-                    workspace_snap_path,
-                    store=store,
-                    project_id=ws.project_id,
-                    agent_overlay_only=(runs_dir is None),
-                )
+                load_graph_snapshot(workspace_snap_path, store=store, project_id=ws.project_id)
                 review_roots = resolve_workspace_review_roots(ws.root_dir, ws)
                 invalidate_stale_reviews(store, review_roots, project_id=ws.project_id)
             if tracker is not None:
@@ -718,14 +713,9 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     checkpoint_store.invalidate_stage("recon")
                 _flush_checkpoint("recon")
             if tracker is not None:
-                err_suffix = (
-                    f", {len(recon_report.batch_errors)} batch error(s)"
-                    if recon_report.batch_errors
-                    else ""
-                )
                 tracker.complete_stage(
                     "recon",
-                    f"Config recon added {len(recon_edges)} edge(s){err_suffix}",
+                    f"Config recon added {len(recon_edges)} edge(s)",
                 )
                 tracker.complete_stage("align", f"Aligned {len(aligned_edges)} cross-layer edge(s)")
 
@@ -816,14 +806,9 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                         if recon_report.skipped_batches
                         else ""
                     )
-                    err_suffix = (
-                        f", {len(recon_report.batch_errors)} batch error(s)"
-                        if recon_report.batch_errors
-                        else ""
-                    )
                     tracker.complete_stage(
                         "recon",
-                        f"Config recon added {len(recon_edges)} edge(s){err_suffix}{skip_suffix}",
+                        f"Config recon added {len(recon_edges)} edge(s){skip_suffix}",
                     )
                     tracker.complete_stage(
                         "align", f"Aligned {len(aligned_edges)} cross-layer edge(s)"
@@ -894,15 +879,10 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                         if audit_report.skipped_batches
                         else ""
                     )
-                    err_suffix = (
-                        f", {len(audit_report.batch_errors)} batch error(s)"
-                        if audit_report.batch_errors
-                        else ""
-                    )
                     tracker.complete_stage(
                         "audit",
                         f"Code audit found {len(audit_report.discovered_sink_ids)} sink(s), "
-                        f"added {added_edges} edge(s){err_suffix}{skip_suffix}",
+                        f"added {added_edges} edge(s){skip_suffix}",
                     )
 
         target_arg = getattr(args, "target", None)
@@ -1217,11 +1197,6 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         )
         composed_chains = service.compose_chains(chains)
         graph_nodes = store.list_nodes(project_id=ws.project_id)
-        if record_run and runs_dir is None and isinstance(store, SecurityGraph):
-            try:
-                save_graph_snapshot(store, workspace_snap_path, project_id=ws.project_id)
-            except OSError:
-                pass
         _finalize_run(
             status,
             chains,

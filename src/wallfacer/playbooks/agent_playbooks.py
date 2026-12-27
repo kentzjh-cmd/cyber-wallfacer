@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import Any
 
-from wallfacer.playbooks.contracts import PlaybookContract, parse_playbook_contract
+from wallfacer.playbooks.contracts import PlaybookContract
 
 PLAYBOOK_ENV_VAR = "WALLFACER_PLAYBOOKS"
 
@@ -53,7 +53,15 @@ def load_agent_playbooks() -> tuple[AgentPlaybook, ...]:
         guidance_raw = raw.get("guidance")
         if not role or not isinstance(guidance_raw, list) or not guidance_raw:
             continue
-        contract = parse_playbook_contract(raw["contract"], source=entry.name)
+        c = raw["contract"]
+        contract = PlaybookContract(
+            name=str(c["name"]),
+            covers_vuln_types=tuple(str(v) for v in c.get("covers_vuln_types", [])),
+            touches_gates=tuple(str(g) for g in c.get("touches_gates", [])),
+            verification_ceiling=str(c["verification_ceiling"]),
+            mcp_tools=tuple(str(t) for t in c.get("mcp_tools", [])),
+            non_destructive_only=bool(c.get("non_destructive_only", True)),
+        )
         playbooks.append(
             AgentPlaybook(
                 contract=contract,

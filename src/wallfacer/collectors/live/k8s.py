@@ -40,18 +40,18 @@ _logger = get_logger(__name__)
 _STDLIB_URLOPEN = urllib.request.urlopen
 _MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
-#: Read-only resources the adapter knows how to list (group_version, plural).
+#: Read-only resources the adapter knows how to list (group, plural).
 DEFAULT_K8S_RESOURCES: tuple[tuple[str, str], ...] = (
     ("", "namespaces"),
-    ("apps/v1", "deployments"),
+    ("apps", "deployments"),
     ("", "pods"),
     ("", "serviceaccounts"),
-    ("rbac.authorization.k8s.io/v1", "clusterroles"),
-    ("rbac.authorization.k8s.io/v1", "clusterrolebindings"),
-    ("rbac.authorization.k8s.io/v1", "roles"),
-    ("rbac.authorization.k8s.io/v1", "rolebindings"),
-    ("networking.k8s.io/v1", "networkpolicies"),
-    ("networking.k8s.io/v1", "ingresses"),
+    ("rbac.authorization.k8s.io", "clusterroles"),
+    ("rbac.authorization.k8s.io", "clusterrolebindings"),
+    ("rbac.authorization.k8s.io", "roles"),
+    ("rbac.authorization.k8s.io", "rolebindings"),
+    ("networking.k8s.io", "networkpolicies"),
+    ("networking.k8s.io", "ingresses"),
 )
 
 
@@ -134,13 +134,8 @@ class K8sApiClient:
 
     def list_objects(self, resource: tuple[str, str]) -> list[dict[str, Any]]:
         """List one resource type from the API server (read-only GET)."""
-        group_version, plural = resource
-        if not group_version or group_version == "v1":
-            path = f"/api/v1/{plural}"
-        elif "/" in group_version:
-            path = f"/apis/{group_version}/{plural}"
-        else:
-            path = f"/apis/{group_version}/v1/{plural}"
+        group, plural = resource
+        path = f"/apis/{group}/{plural}" if group else f"/api/v1/{plural}"
         payload = self.get(path)
         items = payload.get("items")
         return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
@@ -164,12 +159,11 @@ def _to_manifest(resource: tuple[str, str], item: dict[str, Any]) -> dict[str, A
         }.get(resource[1], resource[1])
     meta = dict(item.get("metadata") or {})
     doc: dict[str, Any] = {
-        "apiVersion": item.get("apiVersion") or resource[0] or "v1",
+        "apiVersion": item.get("apiVersion", "v1"),
         "kind": kind,
         "metadata": {
             "name": meta.get("name", ""),
             "namespace": meta.get("namespace", ""),
-            "labels": dict(meta.get("labels") or {}),
             "annotations": dict(meta.get("annotations") or {}),
         },
     }

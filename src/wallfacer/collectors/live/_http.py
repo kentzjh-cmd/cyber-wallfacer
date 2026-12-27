@@ -24,23 +24,6 @@ def build_ssl_context(*, verify_tls: bool = True, ca_bundle: str = "") -> ssl.SS
     return ctx
 
 
-def sanitize_url_for_error(raw_url: str) -> str:
-    """Return a credential-free representation of ``raw_url`` safe for errors and logs."""
-    text = str(raw_url or "").strip()
-    try:
-        parsed = urllib.parse.urlsplit(text)
-    except ValueError:
-        return "<invalid-url>"
-    if parsed.scheme and parsed.hostname:
-        return f"{parsed.scheme}://{safe_host_label(parsed)}{parsed.path}"
-    if "://" in text:
-        scheme, rest = text.split("://", 1)
-        if "@" in rest.split("/", 1)[0]:
-            rest = rest.split("@", 1)[1]
-        return f"{scheme}://{rest.split('?', 1)[0].split('#', 1)[0]}"
-    return text.split("?", 1)[0].split("#", 1)[0]
-
-
 def validate_origin_url(base_url: str, *, label: str) -> urllib.parse.SplitResult:
     """Validate that ``base_url`` is a clean http/https origin without query, fragment, or userinfo."""
     parsed = urllib.parse.urlsplit(base_url.strip())
@@ -54,7 +37,7 @@ def validate_origin_url(base_url: str, *, label: str) -> urllib.parse.SplitResul
     ):
         raise ValueError(
             f"{label} base_url must be a clean http/https origin without query, fragment, "
-            f"or userinfo, got {sanitize_url_for_error(base_url)!r}"
+            f"or userinfo, got {base_url!r}"
         )
     return parsed
 

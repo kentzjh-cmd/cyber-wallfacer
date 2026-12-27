@@ -76,11 +76,6 @@ PIPELINE_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                     "type": "boolean",
                     "description": "Run bounded LLM CodeAuditAgent before deduction (requires configured LLM; default: false)",
                 },
-                "target_files": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Optional workspace-relative file paths to scope audit_code=true",
-                },
                 "collaborate": {
                     "type": "boolean",
                     "description": "[Legacy/Deprecated] Opt-in to AsyncCollaborationCoordinator dual-agent blackboard (default: false; prefer direct MCP + persistent SecurityGraph tools)",
@@ -289,18 +284,8 @@ def handle_run_pipeline(server: Any, arguments: dict[str, Any]) -> dict[str, Any
                 "audit_code=true but no LLM client is available; code audit was skipped."
             )
         else:
-            raw_target_files = arguments.get("target_files")
-            target_files: list[str] | None = None
-            if isinstance(raw_target_files, list):
-                cleaned_files = [str(f).strip() for f in raw_target_files if str(f).strip()]
-                if cleaned_files:
-                    target_files = cleaned_files
             audit_report, _ = service.audit_code(
-                ws,
-                store,
-                llm_client=llm_client,
-                target_files=target_files,
-                exploration=exploration,
+                ws, store, llm_client=llm_client, exploration=exploration
             )
             warnings.extend(
                 server._collect_stage_warnings("code_audit", audit_report.batch_errors)
@@ -348,7 +333,7 @@ def handle_run_pipeline(server: Any, arguments: dict[str, Any]) -> dict[str, Any
                 store.save_chain(chain)
 
     collaboration_summary: dict[str, Any] | None = None
-    if collaborate_flag:
+    if collaborate_flag or (use_llm and verify):
         report = service.collaborate(
             ws,
             store,
@@ -401,14 +386,7 @@ def handle_run_pipeline(server: Any, arguments: dict[str, Any]) -> dict[str, Any
 
     if save_run:
         save_graph_snapshot(store, snap_path, project_id=ws.project_id)
-    default_deduce_scope = (
-        target_node_id is None
-        and assume_breach_node_id is None
-        and not include_crown_jewels
-        and not include_cves
-    )
-    if default_deduce_scope:
-        _record_pipeline_store(server, ws_dir, store, snap_path)
+    _record_pipeline_store(server, ws_dir, store, snap_path)
 
     persisted_run_id: str | None = None
     if save_run:

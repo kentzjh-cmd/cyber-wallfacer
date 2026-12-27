@@ -26,7 +26,6 @@ _SKIP_DIRS = frozenset(
         "build",
         "__pycache__",
         "runs",
-        "proxy-profiles",
         "state",
         ".lab",
     }
@@ -311,7 +310,6 @@ def discover_workspace(
         )
 
     # 2. WAF / Nginx perimeter rules
-    waf_files: list[Path] = []
     waf_dirs: list[Path] = []
     nginx_files: list[Path] = []
     for p in files:
@@ -321,7 +319,6 @@ def discover_workspace(
             except OSError:
                 head = ""
             if "SecRule" in head:
-                waf_files.append(p)
                 if p.parent not in waf_dirs:
                     waf_dirs.append(p.parent)
             elif "server_name" in head or "proxy_pass" in head or "location " in head:
@@ -330,13 +327,7 @@ def discover_workspace(
             nginx_files.append(p)
 
     if waf_dirs:
-        first_waf_dir = waf_dirs[0]
-        dir_waf_files = [wf for wf in waf_files if wf.parent == first_waf_dir]
-        shares_dir_with_nginx = any(nf.parent == first_waf_dir for nf in nginx_files)
-        if shares_dir_with_nginx and len(dir_waf_files) == 1:
-            rel_waf = dir_waf_files[0].relative_to(root).as_posix()
-        else:
-            rel_waf = first_waf_dir.relative_to(root).as_posix() or "."
+        rel_waf = waf_dirs[0].relative_to(root).as_posix() or "."
         sources.append(
             DataSourceConfig(
                 source_id="src-waf",
@@ -348,11 +339,11 @@ def discover_workspace(
                 options={"service": effective_project_id, "scope_path": "/"},
             )
         )
-    if nginx_files:
+    elif nginx_files:
         sources.append(
             DataSourceConfig(
-                source_id="src-proxy",
-                layer=ControlLayer.CLOUD,
+                source_id="src-waf",
+                layer=ControlLayer.WAF,
                 provider="nginx",
                 mode=ConnectorMode.OFFLINE_SNAPSHOT,
                 location=nginx_files[0].relative_to(root).as_posix(),
@@ -439,19 +430,15 @@ def discover_workspace(
         elif p.suffix.lower() in _YAML_SUFFIXES and _looks_like_k8s_manifest(p):
             k8s_files.append(p)
         elif p.suffix == ".json" and "cloud" in p.parent.name.lower():
-            if _looks_like_normalized_cloud_snapshot(p):
+            try:
+                parsed = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
+            except (OSError, json.JSONDecodeError):
+                parsed = None
+            if isinstance(parsed, dict) and any(
+                k in parsed for k in ("resources", "ingresses", "iam_roles", "containers")
+            ):
                 if p.parent not in cloud_json_dirs:
                     cloud_json_dirs.append(p.parent)
-            else:
-                try:
-                    parsed = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
-                except (OSError, json.JSONDecodeError):
-                    parsed = None
-                if isinstance(parsed, dict) and any(
-                    k in parsed for k in ("resources", "ingresses", "iam_roles", "containers")
-                ):
-                    if p.parent not in cloud_json_dirs:
-                        cloud_json_dirs.append(p.parent)
         elif _looks_like_aws_iam_snapshot(p):
             iam_files.append(p)
         elif _looks_like_ci_snapshot(p):

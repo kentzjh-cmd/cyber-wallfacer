@@ -10,7 +10,6 @@ from wallfacer.agentcore import (
     AgentGuardrailError,
     Redactor,
     ToolInputError,
-    enforce_epistemic_grading,
     enforce_verdict_evidence,
 )
 from wallfacer.models import (
@@ -599,7 +598,6 @@ class RecordGateVerdictTool:
 
         try:
             enforce_verdict_evidence(gate, receipt_resolver=self._receipt_resolver)
-            enforce_epistemic_grading(gate)
         except ToolInputError:
             raise
         except AgentGuardrailError as exc:
@@ -732,24 +730,12 @@ class RecordGateVerdictTool:
                 if gate.layer == ControlLayer.WAF:
                     # Global WAF_POLICY nodes are shared across unrelated routes and payload
                     # classes, so WAF verdicts MUST NOT broadcast on same_control_node alone
-                    # or across conflicting / partially-unknown vulnerability classes.
+                    # or across conflicting normalized vulnerability classes in the same file.
                     sib_vuln = _chain_vuln(sibling, sib_target_node)
-                    same_target = sibling.target_node_id == chain.target_node_id
                     same_entry_and_vuln = bool(
                         same_entry and primary_vuln and sib_vuln == primary_vuln
                     )
-                    same_file_and_vuln = bool(
-                        same_root and primary_vuln and sib_vuln == primary_vuln
-                    )
-                    same_untyped_module = bool(
-                        same_root and same_control_node and not primary_vuln and not sib_vuln
-                    )
-                    eligible = (
-                        same_target
-                        or same_entry_and_vuln
-                        or same_file_and_vuln
-                        or same_untyped_module
-                    )
+                    eligible = same_root or same_entry_and_vuln
                     if primary_vuln and sib_vuln and primary_vuln != sib_vuln:
                         eligible = False
                 else:
@@ -797,7 +783,6 @@ class RecordGateVerdictTool:
                 enforce_verdict_evidence(
                     propagated_gate, receipt_resolver=self._receipt_resolver
                 )
-                enforce_epistemic_grading(propagated_gate)
                 sibling.gates[sib_idx] = propagated_gate
                 sibling.refresh_status()
                 self._store.save_chain(sibling)

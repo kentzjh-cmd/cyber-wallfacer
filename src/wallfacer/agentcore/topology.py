@@ -186,43 +186,17 @@ def _extract_anchor_file_and_line(node: SecurityNode) -> tuple[str, int]:
     return file_path, line_no
 
 
-_GENERIC_PATH_TOKENS: frozenset[str] = frozenset(
-    {
-        "src",
-        "app",
-        "lib",
-        "pkg",
-        "api",
-        "web",
-        "repos",
-        "repo",
-        "internal",
-        "cmd",
-        "public",
-        "static",
-        "views",
-        "routes",
-        "controllers",
-        "models",
-        "services",
-        "utils",
-    }
-)
-
-
 def _find_matching_endpoint(
     nodes: list[SecurityNode],
     method: str,
     norm_path: str,
 ) -> SecurityNode | None:
-    # Prefer deterministic/collector endpoints over previously synthesized agent endpoints,
-    # exact static routes over :param templates, and higher literal-segment specificity.
-    matches: list[tuple[tuple[int, int, int, str], SecurityNode]] = []
-    for node in nodes:
-        if node.node_type != NodeType.CODE_ENDPOINT:
-            continue
-        if node.review_status is ReviewStatus.REFUTED or bool(node.attributes.get("suppressed")):
-            continue
+    # Prefer deterministic/collector endpoints over previously synthesized agent endpoints.
+    candidates = sorted(
+        (n for n in nodes if n.node_type == NodeType.CODE_ENDPOINT),
+        key=lambda n: (1 if n.node_id.startswith("ep:agent:") else 0, n.node_id),
+    )
+    for node in candidates:
         ep_path_raw = str(
             node.attributes.get("path")
             or node.attributes.get("route")
@@ -232,8 +206,7 @@ def _find_matching_endpoint(
         )
         if not ep_path_raw:
             continue
-        prefix_match = _HTTP_METHOD_PREFIX_RE.match(ep_path_raw.strip())
-        ep_m, ep_norm = _split_method_and_path(ep_path_raw)
+        _ep_m, ep_norm = _split_method_and_path(ep_path_raw)
         if not _endpoint_path_matches(ep_norm, norm_path):
             continue
         raw_methods = node.attributes.get("methods") or node.attributes.get("method")
@@ -242,22 +215,10 @@ def _find_matching_endpoint(
                 ep_methods = {str(x).strip().upper() for x in raw_methods if str(x).strip()}
             else:
                 ep_methods = {str(raw_methods).strip().upper()}
-            if method and ep_methods and method not in ep_methods and "ANY" not in ep_methods and "*" not in ep_methods:
+            if ep_methods and method not in ep_methods and "ANY" not in ep_methods and "*" not in ep_methods:
                 continue
-        elif prefix_match is not None and method and ep_m and method != ep_m:
-            continue
-        is_exact = 0 if ep_norm == norm_path else 1
-        literal_segs = sum(
-            1
-            for seg in ep_norm.strip("/").split("/")
-            if seg and not _TEMPLATE_SEG_RE.match(seg)
-        )
-        is_agent = 1 if node.node_id.startswith("ep:agent:") else 0
-        matches.append(((is_agent, is_exact, -literal_segs, node.node_id), node))
-    if not matches:
-        return None
-    matches.sort(key=lambda item: item[0])
-    return matches[0][1]
+        return node
+    return None
 
 
 def _select_app_container(nodes: list[SecurityNode], anchor_file: str) -> SecurityNode | None:
@@ -288,31 +249,18 @@ def _select_app_container(nodes: list[SecurityNode], anchor_file: str) -> Securi
     pool = non_db if non_db else containers
     norm_anchor = anchor_file.replace("\\", "/").lower()
     if norm_anchor:
-        anchor_tokens = {
-            tok
-            for tok in re.split(r"[/:\-_.]", norm_anchor)
-            if len(tok) >= 2 and tok not in _GENERIC_PATH_TOKENS
-        }
         for c in pool:
             cid = c.node_id.lower()
-            cid_tokens = {tok for tok in re.split(r"[/:\-_.]", cid) if len(tok) >= 2}
             svc = str(c.attributes.get("service") or "").strip().lower()
-            if cid.startswith("ctr:") and (anchor_tokens & cid_tokens):
+            if cid.startswith("ctr:") and any(seg and seg in cid for seg in norm_anchor.split("/")[:2]):
                 return c
-            if (
-                svc
-                and len(svc) >= 2
-                and svc not in _GENERIC_PATH_TOKENS
-                and svc in anchor_tokens
-            ):
+            if svc and svc in norm_anchor:
                 return c
-    # Prefer repo/code-mapped containers (ctr:...) only when unambiguous.
-    repo_mapped = [c for c in pool if c.node_id.startswith("ctr:/") or "repos/" in c.node_id]
-    if len(repo_mapped) == 1:
-        return repo_mapped[0]
-    # Do not fabricate a CONFIRMED DEPLOYED_ON edge onto an arbitrary container
-    # when multiple non-DB containers exist without an explicit anchor/service match.
-    return pool[0] if len(pool) == 1 else None
+    # Prefer repo/code-mapped containers (ctr:...) over auxiliary importer containers.
+    for c in pool:
+        if c.node_id.startswith("ctr:/") or "repos/" in c.node_id:
+            return c
+    return pool[0]
 
 
 def _select_public_network_entry(nodes: list[SecurityNode]) -> SecurityNode | None:
@@ -342,8 +290,7 @@ def _select_waf_policy(nodes: list[SecurityNode]) -> SecurityNode | None:
         and n.review_status is not ReviewStatus.REFUTED
         and not bool(n.attributes.get("suppressed"))
     ]
-    # Only auto-bind when a single unambiguous WAF policy exists in the graph.
-    return policies[0] if len(policies) == 1 else None
+    return policies[0] if policies else None
 
 
 def _find_matching_ingress(
@@ -363,17 +310,13 @@ def _find_matching_ingress(
         return None
     if config_file:
         norm_cfg = config_file.replace("\\", "/").lower()
-        cfg_best: tuple[int, str, SecurityNode] | None = None
+        cfg_name = PurePosixPath(norm_cfg).name
         for ing in ingresses:
             ing_cfg = str(ing.attributes.get("config_file") or ing.attributes.get("file") or "").replace("\\", "/").lower()
-            if ing_cfg and (ing_cfg == norm_cfg or ing_cfg.endswith("/" + norm_cfg) or norm_cfg.endswith("/" + ing_cfg)):
+            if ing_cfg and (ing_cfg == norm_cfg or ing_cfg.endswith("/" + cfg_name) or PurePosixPath(ing_cfg).name == cfg_name):
                 ing_path = str(ing.attributes.get("path") or ing.attributes.get("location") or "").strip()
-                ing_norm = "/" + ing_path.strip("/") if ing_path.strip("/") else "/"
-                if not ing_path or ing_norm == "/" or norm_path == ing_norm or norm_path.startswith(ing_norm + "/"):
-                    score = len(ing_norm)
-                    if cfg_best is None or score > cfg_best[0]:
-                        cfg_best = (score, ing.node_id, ing)
-        return cfg_best[2] if cfg_best is not None else None
+                if not ing_path or ing_path == norm_path or norm_path.startswith(ing_path.rstrip("/") + "/"):
+                    return ing
     best: tuple[int, str, SecurityNode] | None = None
     for ing in ingresses:
         ing_path = str(
@@ -384,9 +327,8 @@ def _find_matching_ingress(
         ).strip()
         if not ing_path:
             continue
-        ing_norm = "/" + ing_path.strip("/") if ing_path.strip("/") else "/"
-        if ing_norm == "/" or norm_path == ing_norm or norm_path.startswith(ing_norm + "/"):
-            score = len(ing_norm)
+        if ing_path == "/" or norm_path == ing_path or norm_path.startswith(ing_path.rstrip("/") + "/"):
+            score = len(ing_path)
             if best is None or score > best[0]:
                 best = (score, ing.node_id, ing)
     return best[2] if best is not None else None
@@ -507,22 +449,10 @@ def wire_stateful_finding_topology(
         if anchor_line > 0:
             ep_attrs["line"] = anchor_line
             ep_attrs["handler_start_line"] = anchor_line
-        # Avoid negation-blind substring inference (e.g. "not anonymous" or
-        # "rejects calls without auth"); only copy explicit auth attrs from the finding.
-        if isinstance(attrs.get("auth_required"), bool):
-            ep_attrs["auth_required"] = attrs["auth_required"]
-            if not attrs["auth_required"]:
-                ep_attrs["auth_level"] = "anonymous"
-        elif str(attrs.get("auth_profile") or "").strip().lower() in (
-            "anonymous",
-            "anon",
-            "none",
-            "unauthenticated",
-        ):
-            raw_status = attrs.get("last_status_code")
-            if not (isinstance(raw_status, int) and (raw_status <= 0 or raw_status in (401, 403))):
-                ep_attrs["auth_required"] = False
-                ep_attrs["auth_level"] = "anonymous"
+        summary_lower = f"{node.name} {attrs.get('summary', '')}".lower()
+        if any(tok in summary_lower for tok in ("unauthenticated", "anonymous", "without auth", "public")):
+            ep_attrs["auth_required"] = False
+            ep_attrs["auth_level"] = "anonymous"
         ep_node = SecurityNode(
             node_id=ep_id,
             node_type=NodeType.CODE_ENDPOINT,
@@ -550,10 +480,8 @@ def wire_stateful_finding_topology(
     if is_proxy_cfg:
         ingress_node = _find_matching_ingress(nodes, norm_path, config_file=anchor_file)
         if ingress_node is None:
-            # Key by config_file + norm_path (not line number) so multiple findings
-            # in the same location block reuse one INGRESS_ROUTE node.
             cfg_digest = hashlib.sha256(
-                f"{anchor_file}:{norm_path}".encode()
+                f"{anchor_file}:{anchor_line}:{norm_path}".encode()
             ).hexdigest()[:12]
             ing_id = f"cfg:ingress_route:{cfg_digest}"
             ingress_node = SecurityNode(
@@ -592,7 +520,6 @@ def wire_stateful_finding_topology(
                 attributes=updated_ing_attrs,
                 evidence=tuple(ingress_node.evidence) + evidences,
                 project_id=ingress_node.project_id,
-                attr_owners={**ingress_node.attr_owners, "agent_defect": "agent"},
                 provenance=ingress_node.provenance,
                 review_status=ReviewStatus.CONFIRMED,
                 layered_anchors=ingress_node.layered_anchors,

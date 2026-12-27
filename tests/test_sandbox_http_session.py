@@ -399,6 +399,19 @@ class SandboxHttpSessionTests(unittest.TestCase):
         finally:
             app.stop()
 
+    def test_static_auth_headers_do_not_bleed_into_anonymous_profile(self) -> None:
+        from wallfacer.agentcore import LiteralSecretRedactor
+        from wallfacer.sandbox.live_transport import resolve_request_headers
+
+        resolved = resolve_request_headers(
+            {},
+            "anonymous",
+            auth_headers={"Authorization": "Bearer static-secret-token"},
+            auth_provider=None,
+            redactor=LiteralSecretRedactor(),
+        )
+        self.assertNotIn("Authorization", resolved)
+
 
 if __name__ == "__main__":
     unittest.main()

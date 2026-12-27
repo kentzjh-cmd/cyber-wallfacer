@@ -60,14 +60,9 @@ def handle_gaps(manager: LocalWorkspaceManager, args: Any) -> int:
 
 def handle_discover(manager: LocalWorkspaceManager, args: Any) -> int:
     """Execute ``wallfacer discover`` (dry-run preview by default; ``--write`` to persist)."""
-    raw_write = bool(getattr(args, "write", False))
-    raw_dry_run = bool(getattr(args, "dry_run", False))
-    if raw_write and raw_dry_run:
-        print(
-            "Warning: --dry-run overrides --write; wallfacer.yaml will not be modified.",
-            file=sys.stderr,
-        )
-    write_manifest = raw_write and not raw_dry_run
+    write_manifest = bool(getattr(args, "write", False)) and not bool(
+        getattr(args, "dry_run", False)
+    )
     if write_manifest:
         ws = manager.init_auto_workspace(
             args.dir,
@@ -216,7 +211,7 @@ def _load_gate_baseline_keys(path: str) -> list[str]:
     """Read a gate baseline JSON document and return its suppressed finding keys."""
     candidate = Path(path)
     if not candidate.is_file():
-        raise FileNotFoundError(f"--baseline file not found: {candidate}")
+        return []
     data = json.loads(candidate.read_text(encoding="utf-8"))
     if isinstance(data, dict):
         keys = data.get("keys") or data.get("baseline") or []
@@ -368,12 +363,4 @@ def handle_doctor(args: Any) -> int:
     return 0 if report["ok"] else 1
 
 
-__all__ = [
-    "handle_discover",
-    "handle_doctor",
-    "handle_gaps",
-    "handle_gate",
-    "handle_mcp",
-    "handle_onboard",
-    "handle_skill",
-]
+__all__ = ["handle_discover", "handle_doctor", "handle_gaps", "handle_mcp", "handle_skill"]

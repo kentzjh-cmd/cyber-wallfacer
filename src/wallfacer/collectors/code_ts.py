@@ -125,7 +125,6 @@ def _find_block_end(lines: list[str], start_index: int) -> int:
     paren_depth = 0
     seen_param_open = False
     params_closed = False
-    angle_depth = 0
     depth = 0
     opened = False
     in_quote = ""
@@ -174,19 +173,6 @@ def _find_block_end(lines: list[str], start_index: int) -> int:
                         params_closed = True
                 i += 1
                 continue
-
-            if not opened:
-                if ch == "<":
-                    angle_depth += 1
-                    i += 1
-                    continue
-                if ch == ">" and angle_depth > 0:
-                    angle_depth -= 1
-                    i += 1
-                    continue
-                if angle_depth > 0:
-                    i += 1
-                    continue
 
             if ch == "{":
                 depth += 1
@@ -369,6 +355,12 @@ def _resolve_handler_and_module(
                 ident_str = str(ident)
                 return ident_str, import_map.get(ident_str, "")
     return "", ""
+
+
+def _resolve_handler(text: str, match_end: int) -> str:
+    """Return the handler name registered after a route path."""
+    handler, _ = _resolve_handler_and_module(text, match_end)
+    return handler
 
 
 def extract_express_routes(text: str, rel_label: str) -> list[ExpressRoute]:

@@ -558,10 +558,7 @@ def build_choke_points_payload(
         and (include_mitigated or c.status != ChainStatus.MITIGATED)
     ]
     if not store_nodes and not include_mitigated and persisted_choke_points is not None:
-        serialized_cps = [
-            {**cp, "advisory": bool(cp["advisory"])} if "advisory" in cp else {**cp, "advisory": True}
-            for cp in persisted_choke_points[:clamped_top_n]
-        ]
+        serialized_cps = persisted_choke_points[:clamped_top_n]
     else:
         active_store = store if store_nodes else None
         raw_auth_profiles = getattr(getattr(ws, "verification", None), "options", {}).get(

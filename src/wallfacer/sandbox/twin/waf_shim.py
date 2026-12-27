@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import re
-import threading
 import urllib.parse
 from dataclasses import dataclass, field
 
 from wallfacer.graph import GraphStore
 from wallfacer.models import NodeType
 
-_SECRULE_RX_RE = re.compile(r'@rx\s+((?:\\.|[^"\\])+)', re.IGNORECASE)
+_SECRULE_RX_RE = re.compile(r"@rx\s+([^\"]+)", re.IGNORECASE)
 _SECRULE_ID_RE = re.compile(r"\bid\s*:\s*['\"]?(\d+)['\"]?", re.IGNORECASE)
 _SECRULE_ACTION_RE = re.compile(r"\b(deny|block|drop|pass|allow)\b", re.IGNORECASE)
 
@@ -47,7 +46,7 @@ def parse_secrule_line(line: str, fallback_id: str) -> CompiledWafRule | None:
         return None
     if stripped.lower().startswith("secrule"):
         rx_match = _SECRULE_RX_RE.search(stripped)
-        pattern = rx_match.group(1).strip().replace('\\"', '"') if rx_match else ""
+        pattern = rx_match.group(1).strip() if rx_match else ""
         if not pattern:
             return None
         id_match = _SECRULE_ID_RE.search(stripped)
@@ -58,20 +57,15 @@ def parse_secrule_line(line: str, fallback_id: str) -> CompiledWafRule | None:
     return CompiledWafRule(rule_id=fallback_id, pattern=stripped, action="deny", raw=stripped)
 
 
-def _load_rules_from_graph_with_policy(
-    store: GraphStore,
-    project_id: str,
-) -> tuple[list[CompiledWafRule], str, bool]:
-    """Extract WAF rules, effective mode, and whether a WAF_POLICY node set mode."""
+def load_rules_from_graph(store: GraphStore, project_id: str) -> tuple[list[CompiledWafRule], str]:
+    """Extract WAF rules and effective mode from the security graph's WAF_POLICY / WAF_RULE nodes."""
     rules: list[CompiledWafRule] = []
     mode = "block"
-    has_policy = False
     for node in store.list_nodes(project_id):
         if node.node_type == NodeType.WAF_POLICY:
             raw_mode = str(node.attributes.get("mode") or "").strip().lower()
             if raw_mode in ("block", "detect_only", "off", "detect"):
                 mode = "detect_only" if raw_mode == "detect" else raw_mode
-                has_policy = True
         elif node.node_type == NodeType.WAF_RULE:
             if node.attributes.get("is_enabled") is False:
                 continue
@@ -94,12 +88,6 @@ def _load_rules_from_graph_with_policy(
                         raw=str(node.attributes.get("raw_rule") or pattern),
                     )
                 )
-    return rules, mode, has_policy
-
-
-def load_rules_from_graph(store: GraphStore, project_id: str) -> tuple[list[CompiledWafRule], str]:
-    """Extract WAF rules and effective mode from the security graph's WAF_POLICY / WAF_RULE nodes."""
-    rules, mode, _has_policy = _load_rules_from_graph_with_policy(store, project_id)
     return rules, mode
 
 
@@ -150,7 +138,6 @@ class WafRuleShim:
         block_status: int = 403,
         block_marker: str = "twin-waf-blocked",
     ) -> None:
-        self._lock = threading.RLock()
         self._base_rules: list[CompiledWafRule] = list(rules or [])
         self._overlay_rules: list[CompiledWafRule] = []
         self._mode = mode if mode in ("block", "detect_only", "off") else "block"
@@ -159,30 +146,25 @@ class WafRuleShim:
 
     @property
     def mode(self) -> str:
-        with self._lock:
-            return self._mode
+        return self._mode
 
     @property
     def rules(self) -> list[CompiledWafRule]:
-        with self._lock:
-            return [*self._base_rules, *self._overlay_rules]
+        return [*self._base_rules, *self._overlay_rules]
 
     def set_rules(self, rules: list[CompiledWafRule], *, mode: str | None = None) -> None:
         """Replace base rule snapshot (used when testing rule-snapshot sensitivity)."""
-        with self._lock:
-            self._base_rules = list(rules)
-            if mode is not None:
-                self._mode = mode
+        self._base_rules = list(rules)
+        if mode is not None:
+            self._mode = mode
 
     def add_overlay_rules(self, rules: list[CompiledWafRule]) -> None:
         """Attach virtual-patch overlay rules for L1 closure verification."""
-        with self._lock:
-            self._overlay_rules.extend(rules)
+        self._overlay_rules.extend(rules)
 
     def clear_overlays(self) -> None:
         """Remove all temporary closure overlay rules."""
-        with self._lock:
-            self._overlay_rules.clear()
+        self._overlay_rules.clear()
 
     def evaluate(
         self,
@@ -194,11 +176,8 @@ class WafRuleShim:
         body: str,
     ) -> WafShimDecision:
         """Evaluate an HTTP request against the active rule snapshot."""
-        with self._lock:
-            active_mode = self._mode
-            active_rules = [*self._base_rules, *self._overlay_rules]
-        if active_mode == "off":
-            return WafShimDecision(blocked=False, status_code=200, mode=active_mode)
+        if self._mode == "off":
+            return WafShimDecision(blocked=False, status_code=200, mode=self._mode)
 
         surface = f"{method} {path}?{query}\n{body}"
         if headers:
@@ -207,7 +186,7 @@ class WafRuleShim:
 
         matched_ids: list[str] = []
         should_deny = False
-        for rule in active_rules:
+        for rule in self.rules:
             transformed = _apply_transforms(surface, rule.transforms)
             try:
                 hit = bool(re.search(rule.pattern, transformed, flags=re.IGNORECASE))
@@ -219,11 +198,11 @@ class WafRuleShim:
                     should_deny = True
 
         if not matched_ids:
-            return WafShimDecision(blocked=False, status_code=200, mode=active_mode)
+            return WafShimDecision(blocked=False, status_code=200, mode=self._mode)
 
         digest = hashlib.sha256(f"{path}|{query}|{','.join(matched_ids)}".encode()).hexdigest()[:12]
         event_id = f"twin{digest}"
-        if active_mode == "block" and should_deny:
+        if self._mode == "block" and should_deny:
             body_text = (
                 f"{self._block_marker} | matched_rules={','.join(matched_ids)} | "
                 f"event_id: {event_id}"
@@ -239,7 +218,7 @@ class WafRuleShim:
                     "X-Wallfacer-Twin-Waf": "blocked",
                     "X-Wallfacer-Event-Id": event_id,
                 },
-                mode=active_mode,
+                mode=self._mode,
             )
 
         return WafShimDecision(
@@ -248,7 +227,7 @@ class WafRuleShim:
             matched_rule_ids=tuple(dict.fromkeys(matched_ids)),
             event_id=event_id,
             headers={"X-Wallfacer-Twin-Waf": "detect_only"},
-            mode=active_mode,
+            mode=self._mode,
         )
 
 
@@ -275,9 +254,9 @@ def build_waf_shim(
     rules: list[CompiledWafRule] = []
     mode = contract_mode
     if store is not None:
-        graph_rules, graph_mode, has_policy = _load_rules_from_graph_with_policy(store, project_id)
+        graph_rules, graph_mode = load_rules_from_graph(store, project_id)
         rules.extend(graph_rules)
-        if has_policy:
+        if graph_rules:
             mode = graph_mode
     rules.extend(compile_rule_strings(contract_rules))
     return WafRuleShim(

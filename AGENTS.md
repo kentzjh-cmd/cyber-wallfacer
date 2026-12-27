@@ -368,14 +368,8 @@ To maintain clean history and leverage GitHub Actions on resource-constrained lo
 - Every PR that claims to improve detection accuracy, reliability, or convergence must cite one of: (a) a concrete live-fire/E2E failure, (b) a real user-reported bug, or (c) a reproducible regression against the latest baseline report (e.g., `docs/FRESH_LAB_AND_COMPONENT_SWAP_REPORT.md`).
 - Compare key indicators before merging after significant changes: confirmed findings vs. false positives, completion/convergence rate, token/wall-clock cost, and whether any new `fail-closed` check broke a previously working path.
 
-### 2. When `pstack` Is Allowed
-- `pstack` is an **on-demand closing pass**, never a continuous self-feeding loop.
-- **Allowed only when**: a feature milestone, major refactor, or live-fire bugfix has just landed and needs targeted boundary verification.
-- **Hard cap**: max **1–2 rounds** per milestone or live-fire run. Starting Round 3 requires explicit human approval and fresh live-fire evidence.
-- **Triage rule**: fix only defects with a concrete trigger path in real repositories/labs or security/data-loss impact. Purely theoretical edge cases go to backlog notes—do not patch them inline with speculative `if` guards.
-
-### 3. Subtraction & Refactoring Rules
+### 2. Subtraction & Refactoring Rules
 - **Fix invariants at the boundary, not at call sites**: consolidate cross-cutting logic (path confinement, bounded HTTP/I/O, secret redaction, verdict/receipt checks) into shared primitives instead of duplicating defensive branches across modules.
-- **No new round-named test files**: do **not** create `test_pstack_r*.py` or `test_round*.py`. Add regression cases directly into the corresponding module's test file (and delete redundant tests when consolidating).
+- **No round-named test files**: do **not** create `test_round*.py` or audit-batch test files. Add regression cases directly into the corresponding module's test file (and delete redundant tests when consolidating).
 - **Net-negative or neutral bias during cleanup**: when touching a file over 800 lines, prefer extracting cohesive helpers or deleting dead branches over appending logic. Never keep unreferenced modules (`legacy/`) or unreachable branches alive for compatibility without an explicit caller.
 - **PR hygiene**: every hardening PR must state in its description (1) the real failure or invariant violated, (2) lines added vs. deleted, and (3) why existing shared helpers could not cover it.

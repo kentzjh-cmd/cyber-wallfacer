@@ -77,7 +77,6 @@ _CHOKE_POINT_SPEC: dict[NodeType, tuple[float, str]] = {
     NodeType.EDR_POLICY: (1.5, "edr_policy_harden"),
     NodeType.BASELINE_CONTROL: (2.0, "baseline_harden"),
     NodeType.IAM_ROLE: (2.0, "iam_least_privilege"),
-    NodeType.CLOUD_RESOURCE: (1.5, "k8s_network_policy_deny"),
     NodeType.CONTAINER: (2.5, "base_image_or_runtime_harden"),
     NodeType.HOST: (3.0, "host_harden"),
 }
@@ -353,8 +352,6 @@ def _collect_chain_choke_candidates(
     def _register_node(node: SecurityNode) -> None:
         if node.node_type not in _CHOKE_POINT_SPEC:
             return
-        if node.node_type == NodeType.CLOUD_RESOURCE and _k8s_action_type(node) is None:
-            return
         if node.layer in blind_layers:
             return
         if not _is_endpoint_choke_eligible(chain, node, blind_layers):
@@ -516,7 +513,6 @@ def rank_choke_points(
 
     node_meta: dict[str, tuple[NodeType, ControlLayer, str]] = {}
     node_to_chains: dict[str, set[str]] = {}
-    node_project_id: dict[str, str] = {}
 
     for chain in active_chains:
         for nid, meta in _collect_chain_choke_candidates(chain, store).items():
@@ -525,7 +521,6 @@ def rank_choke_points(
             if not _chain_step_cut_eligible(chain, nid):
                 continue
             node_meta.setdefault(nid, meta)
-            node_project_id.setdefault(nid, chain.project_id)
             node_to_chains.setdefault(nid, set()).add(chain.chain_id)
 
     if not node_to_chains:
@@ -534,7 +529,7 @@ def rank_choke_points(
     node_objects: dict[str, SecurityNode | None] = {}
     for nid in node_to_chains:
         node_objects[nid] = (
-            store.get_node(nid, project_id=node_project_id[nid])
+            store.get_node(nid, project_id=active_chains[0].project_id)
             if store is not None
             else None
         )

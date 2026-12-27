@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import os
 from pathlib import Path
 
@@ -209,91 +208,6 @@ def resolve_sandbox_backend(sandbox: object | None) -> str:
     return ""
 
 
-def _resolve_live_endpoints(
-    workspace: WorkspaceConfig,
-    options: dict[str, object],
-    *,
-    allow_remote: bool,
-    require_both: bool,
-) -> tuple[LiveProbeProfile | None, str, str, str, int, tuple[str, ...]]:
-    """Resolve live WAF/direct URLs, host header, timeout, and secrets consistently.
-
-    Explicit ``verification.options`` values override ``verification.probe_profile``
-    across both ``build_workspace_sandbox`` and ``build_workspace_http_session``.
-    When ``verification.probe_profile`` is declared, it is always loaded (failing
-    fast if missing) so ``profile.secret_values`` are never silently dropped.
-    """
-    verification = getattr(workspace, "verification", None)
-    opt_waf_url = str(options.get("waf_base_url") or "").strip()
-    opt_direct_url = str(
-        options.get("direct_base_url") or options.get("target_base_url") or ""
-    ).strip()
-    opt_waf_host = str(options.get("waf_host_header") or "").strip()
-    raw_timeout = options.get("timeout")
-    opt_timeout = (
-        max(1, int(str(raw_timeout)))
-        if raw_timeout is not None and str(raw_timeout).strip() != ""
-        else None
-    )
-
-    profile_rel = str(getattr(verification, "probe_profile", "") or "").strip()
-    if profile_rel:
-        profile_path = _resolve_workspace_confined_path(
-            workspace,
-            profile_rel,
-            label="verification.probe_profile",
-        )
-        if not profile_path.is_file():
-            raise FileNotFoundError(f"Probe profile not found: {profile_path}")
-        profile = load_probe_profile(
-            profile_path,
-            allow_remote=allow_remote,
-            secrets=_resolve_secret_environment(workspace),
-        )
-        waf_url = (
-            validate_target_url(opt_waf_url, allow_remote=allow_remote, label="waf_base_url")
-            if opt_waf_url
-            else profile.waf_base_url
-        )
-        direct_url = (
-            validate_target_url(opt_direct_url, allow_remote=allow_remote, label="direct_base_url")
-            if opt_direct_url
-            else profile.direct_base_url
-        )
-        waf_host = opt_waf_host or profile.waf_host_header
-        timeout = opt_timeout if opt_timeout is not None else profile.timeout
-        profile = dataclasses.replace(
-            profile,
-            waf_base_url=waf_url,
-            direct_base_url=direct_url,
-            waf_host_header=waf_host,
-            timeout=timeout,
-        )
-        return (profile, waf_url, direct_url, waf_host, timeout, profile.secret_values)
-
-    if require_both and not (opt_waf_url and opt_direct_url):
-        raise ValueError(
-            "verification.sandbox is 'live' but verification.probe_profile is empty."
-        )
-    if not require_both and not (opt_waf_url or opt_direct_url):
-        raise ValueError(
-            "Workspace has no live HTTP target configured for SandboxHttpSession. "
-            "Set verification.options.waf_base_url / target_base_url (or verification.probe_profile)."
-        )
-    waf_url = (
-        validate_target_url(opt_waf_url, allow_remote=allow_remote, label="waf_base_url")
-        if opt_waf_url
-        else ""
-    )
-    direct_url = (
-        validate_target_url(opt_direct_url, allow_remote=allow_remote, label="direct_base_url")
-        if opt_direct_url
-        else ""
-    )
-    timeout = opt_timeout if opt_timeout is not None else 15
-    return (None, waf_url, direct_url, opt_waf_host, timeout, ())
-
-
 def build_workspace_sandbox(
     store: GraphStore,
     workspace: WorkspaceConfig,
@@ -333,13 +247,31 @@ def build_workspace_sandbox(
             if "max_synthesized_probes" in options and options["max_synthesized_probes"] is not None
             else None
         )
-        profile, waf_url, direct_url, waf_host, timeout, _secret_values = _resolve_live_endpoints(
-            workspace,
-            options,
-            allow_remote=allow_remote,
-            require_both=True,
-        )
-        if profile is None:
+        profile_rel = str(getattr(verification, "probe_profile", "") or "").strip()
+        if profile_rel:
+            profile_path = _resolve_workspace_confined_path(
+                workspace,
+                profile_rel,
+                label="verification.probe_profile",
+            )
+            if not profile_path.is_file():
+                raise FileNotFoundError(f"Probe profile not found: {profile_path}")
+            profile = load_probe_profile(
+                profile_path,
+                allow_remote=allow_remote,
+                secrets=_resolve_secret_environment(workspace),
+            )
+        else:
+            waf_url = str(options.get("waf_base_url") or "").strip()
+            direct_url = str(
+                options.get("direct_base_url") or options.get("target_base_url") or ""
+            ).strip()
+            if not (waf_url and direct_url):
+                raise ValueError(
+                    "verification.sandbox is 'live' but verification.probe_profile is empty."
+                )
+            validate_target_url(waf_url, allow_remote=allow_remote, label="waf_base_url")
+            validate_target_url(direct_url, allow_remote=allow_remote, label="direct_base_url")
             raw_markers = options.get("default_block_markers") or ()
             block_markers = (
                 tuple(str(m).strip() for m in raw_markers if str(m).strip())
@@ -350,8 +282,7 @@ def build_workspace_sandbox(
                 profile_id=f"{workspace.project_id}-dynamic",
                 waf_base_url=waf_url,
                 direct_base_url=direct_url,
-                waf_host_header=waf_host,
-                timeout=timeout,
+                waf_host_header=str(options.get("waf_host_header") or ""),
                 probes=(),
                 default_blocked_status=DEFAULT_BLOCKED_STATUS,
                 default_block_markers=block_markers,
@@ -522,14 +453,41 @@ def build_workspace_http_session(
     allow_remote = _coerce_bool(options.get("allow_remote"), default=False)
     verify_tls = _coerce_bool(options.get("verify_tls"), default=True)
 
-    _profile, waf_url, direct_url, waf_host_header, timeout, secret_values = (
-        _resolve_live_endpoints(
+    waf_url = str(options.get("waf_base_url") or "").strip()
+    direct_url = str(
+        options.get("direct_base_url") or options.get("target_base_url") or ""
+    ).strip()
+    waf_host_header = str(options.get("waf_host_header") or "").strip()
+    timeout = int(options["timeout"]) if options.get("timeout") is not None else 15
+    secret_values: list[str] = []
+
+    profile_rel = str(getattr(verification, "probe_profile", "") or "").strip()
+    if profile_rel and (not waf_url or not direct_url):
+        profile_path = _resolve_workspace_confined_path(
             workspace,
-            options,
-            allow_remote=allow_remote,
-            require_both=False,
+            profile_rel,
+            label="verification.probe_profile",
         )
-    )
+        if profile_path.is_file():
+            profile = load_probe_profile(
+                profile_path,
+                allow_remote=allow_remote,
+                secrets=_resolve_secret_environment(workspace),
+            )
+            if not waf_url:
+                waf_url = profile.waf_base_url
+            if not direct_url:
+                direct_url = profile.direct_base_url
+            if not waf_host_header:
+                waf_host_header = profile.waf_host_header
+            timeout = profile.timeout
+            secret_values.extend(profile.secret_values)
+
+    if not waf_url and not direct_url:
+        raise ValueError(
+            "Workspace has no live HTTP target configured for SandboxHttpSession. "
+            "Set verification.options.waf_base_url / target_base_url (or verification.probe_profile)."
+        )
 
     auth_headers = _resolve_auth_headers(workspace, options)
     auth_provider = build_auth_session_provider(

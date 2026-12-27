@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import json
-import logging
 from pathlib import Path
 from typing import Any
 
 from wallfacer._yaml_fallback import load_all_yaml_or_json
 from wallfacer.collectors import CollectorHealth
-from wallfacer.collectors._io import iter_confined_files, read_bounded_text
 from wallfacer.models import (
     ControlLayer,
     DataSourceConfig,
@@ -21,24 +19,12 @@ from wallfacer.models import (
     SecurityNode,
 )
 
-_log = logging.getLogger(__name__)
-
 
 def _load_structured_docs(file_path: Path) -> list[dict[str, Any]]:
-    text = read_bounded_text(file_path)
-    if text is None:
-        return []
+    text = file_path.read_text(encoding="utf-8")
     if file_path.suffix == ".json":
-        try:
-            loaded = json.loads(text)
-        except json.JSONDecodeError as exc:
-            _log.warning("Skipping invalid JSON snapshot %s: %s", file_path, exc)
-            return []
-        if isinstance(loaded, list):
-            return [doc for doc in loaded if isinstance(doc, dict)]
-        if isinstance(loaded, dict):
-            return [loaded]
-        return []
+        loaded = json.loads(text)
+        return loaded if isinstance(loaded, list) else [loaded]
     try:
         import yaml
 
@@ -76,7 +62,13 @@ class CloudCollector:
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
         """Normalize cloud network entries, ingress routes, containers, IAM roles, and crown jewels."""
         loc = Path(config.location)
-        files = iter_confined_files(loc, ("*.json", "*.yaml", "*.yml"))
+        files = (
+            [loc]
+            if loc.is_file()
+            else sorted(
+                list(loc.rglob("*.json")) + list(loc.rglob("*.yaml")) + list(loc.rglob("*.yml"))
+            )
+        )
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
         crown_jewel_ids = set(config.options.get("crown_jewel_ids", []))
@@ -649,12 +641,6 @@ class CloudCollector:
                         continue
                     if not peer:
                         return True
-                    # In K8s NetworkPolicy, an empty podSelector or namespaceSelector
-                    # matches all pods / all namespaces.
-                    if "podSelector" in peer and peer["podSelector"] == {}:
-                        return True
-                    if "namespaceSelector" in peer and peer["namespaceSelector"] == {}:
-                        return True
                     ip_block = peer.get("ipBlock")
                     if isinstance(ip_block, dict):
                         cidr = str(ip_block.get("cidr") or "").strip()
@@ -667,8 +653,9 @@ class CloudCollector:
         """Return True when an IAM Condition explicitly enforces truthy MFA."""
         if not isinstance(cond, dict):
             return False
-        # Exclude *IfExists operators: in AWS IAM they evaluate true when the key is absent.
-        truthy_ops = frozenset({"bool", "stringequals"})
+        truthy_ops = frozenset(
+            {"bool", "boolifexists", "stringequals", "stringequalsifexists"}
+        )
         for op, kv in cond.items():
             if str(op).strip().lower() not in truthy_ops or not isinstance(kv, dict):
                 continue
@@ -694,40 +681,29 @@ class CloudCollector:
         """Return True when an IAM Condition enforces a non-wildcard ``sts:ExternalId``."""
         if not isinstance(cond, dict):
             return False
-        # Exclude *IfExists operators: in AWS IAM they allow missing ExternalId.
         eq_ops = frozenset(
             {
                 "stringequals",
+                "stringequalsifexists",
                 "stringlike",
+                "stringlikeifexists",
                 "foranyvalue:stringequals",
                 "forallvalues:stringequals",
             }
         )
         for op, kv in cond.items():
-            norm_op = str(op).strip().lower()
-            if norm_op not in eq_ops or not isinstance(kv, dict):
+            if str(op).strip().lower() not in eq_ops or not isinstance(kv, dict):
                 continue
             for key, val in kv.items():
                 if str(key).strip().lower() != "sts:externalid":
                     continue
                 if isinstance(val, list):
                     cleaned = [str(item).strip() for item in val if str(item).strip()]
-                    if cleaned and all(
-                        item != "*"
-                        and not (norm_op == "stringlike" and ("*" in item or "?" in item))
-                        for item in cleaned
-                    ):
+                    if cleaned and all(item != "*" for item in cleaned):
                         return True
                 else:
                     cleaned_val = str(val or "").strip()
-                    if (
-                        cleaned_val
-                        and cleaned_val != "*"
-                        and not (
-                            norm_op == "stringlike"
-                            and ("*" in cleaned_val or "?" in cleaned_val)
-                        )
-                    ):
+                    if cleaned_val and cleaned_val != "*":
                         return True
         return False
 
@@ -740,86 +716,11 @@ class CloudCollector:
         principal = stmt.get("Principal")
         if not isinstance(principal, dict) or not principal:
             return False
-
-        def _is_concrete_principal(entry: Any) -> bool:
-            if not isinstance(entry, str):
-                return False
-            s = entry.strip()
-            return bool(s) and "*" not in s and "?" not in s
-
-        for val in principal.values():
-            if isinstance(val, list):
-                if not val or not all(_is_concrete_principal(item) for item in val):
-                    return False
-            elif not _is_concrete_principal(val):
-                return False
-
-        allowed_ops = frozenset(
-            {
-                "bool",
-                "stringequals",
-                "stringequalsignorecase",
-                "arnequals",
-                "arnlike",
-                "stringlike",
-                "ipaddress",
-            }
+        vals = list(principal.values())
+        is_wildcard_principal = any(
+            v == "*" or (isinstance(v, list) and "*" in v) for v in vals
         )
-
-        def _value_restricts(op: str, key: str, value: Any) -> bool:
-            items = value if isinstance(value, list) else [value]
-            if not items:
-                return False
-            key_lower = key.strip().lower()
-            for item in items:
-                if op == "bool":
-                    if item is True:
-                        continue
-                    if isinstance(item, str) and item.strip().lower() == "true":
-                        continue
-                    return False
-                if not isinstance(item, str):
-                    return False
-                cleaned = item.strip()
-                if not cleaned:
-                    return False
-                if op in ("stringequals", "stringequalsignorecase", "arnequals"):
-                    if cleaned == "*":
-                        return False
-                elif op in ("stringlike", "arnlike"):
-                    if cleaned.strip("*?") == "":
-                        return False
-                    if cleaned.endswith(":*") or cleaned.endswith("/*"):
-                        return False
-                    if key_lower == "sts:externalid" and ("*" in cleaned or "?" in cleaned):
-                        return False
-                elif op == "ipaddress":
-                    if cleaned in ("0.0.0.0/0", "::/0"):
-                        return False
-            return True
-
-        has_positive_constraint = False
-        for raw_op, body in cond.items():
-            if not isinstance(raw_op, str) or not isinstance(body, dict) or not body:
-                continue
-            op = raw_op.strip().lower()
-            if op.endswith("ifexists"):
-                continue
-            for prefix in ("foranyvalue:", "forallvalues:"):
-                if op.startswith(prefix):
-                    op = op[len(prefix) :]
-                    break
-            if op not in allowed_ops:
-                continue
-            for key, val in body.items():
-                if not isinstance(key, str) or not key.strip():
-                    continue
-                if _value_restricts(op, key, val):
-                    has_positive_constraint = True
-                    break
-            if has_positive_constraint:
-                break
-        return has_positive_constraint
+        return not is_wildcard_principal
 
     @staticmethod
     def _parse_policy_statements(doc_or_str: Any) -> list[dict[str, Any]]:

@@ -39,7 +39,6 @@ from wallfacer.collectors.live._http import (
 from wallfacer.collectors.live._http import (
     build_ssl_context,
     read_bounded,
-    sanitize_url_for_error,
     validate_origin_url,
 )
 from wallfacer.collectors.live._http import (
@@ -378,6 +377,16 @@ class WazuhClient:
         return [str(item.get("id")) for item in items if isinstance(item, dict) and item.get("id")]
 
 
+def _config_sections(config: dict[str, Any]) -> dict[str, Any]:
+    """Return the agent configuration keyed by section name."""
+    sections: dict[str, Any] = {}
+    for key, value in config.items():
+        name = str(key).lower()
+        if name in {"syscheck", "rootcheck", "sca", "active-response", "ruleset", "localfile"}:
+            sections[name] = value
+    return sections
+
+
 def _module_enabled(config: dict[str, Any], name: str) -> bool:
     """Return whether a monitoring module is enabled in an agent config."""
     value = config.get(name)
@@ -417,7 +426,7 @@ def _enforcing_active_response(config: dict[str, Any]) -> bool:
             continue
         raw_cmds = entry.get("command") if "command" in entry else entry.get("commands")
         if raw_cmds is None:
-            return False
+            return True
         if isinstance(raw_cmds, str):
             cmd_list = [part.strip().lower() for part in raw_cmds.split(",") if part.strip()]
         elif isinstance(raw_cmds, (list, tuple, set)):
@@ -645,9 +654,7 @@ class WazuhIndexerClient:
                 alerts_found=0,
                 enforced=False,
                 source="live-wazuh-indexer",
-                query_error=(
-                    f"Invalid Wazuh Indexer base_url {sanitize_url_for_error(self.base_url)!r}"
-                ),
+                query_error=f"Invalid Wazuh Indexer base_url {self.base_url!r}",
                 summary="Wazuh indexer query skipped: invalid base_url",
             )
         url = f"{self.base_url.rstrip('/')}/wazuh-alerts-*/_search"
@@ -663,7 +670,7 @@ class WazuhIndexerClient:
                 alerts_found=0,
                 enforced=False,
                 source="live-wazuh-indexer",
-                query_error=f"Invalid Wazuh Indexer URL {sanitize_url_for_error(url)!r}",
+                query_error=f"Invalid Wazuh Indexer URL {url!r}",
                 summary="Wazuh indexer query skipped: invalid URL",
             )
 
@@ -684,7 +691,7 @@ class WazuhIndexerClient:
                 with urllib.request.urlopen(  # noqa: S310
                     request, timeout=self.timeout, context=ssl_ctx
                 ) as response:
-                    payload = _read_bounded(response, _MAX_RESPONSE_BYTES).decode("utf-8", "replace")
+                    payload = response.read().decode("utf-8", "replace")
             else:
                 opener = urllib.request.build_opener(
                     _NoRedirectHandler(),
@@ -692,16 +699,9 @@ class WazuhIndexerClient:
                     urllib.request.HTTPSHandler(context=ssl_ctx),
                 )
                 with opener.open(request, timeout=self.timeout) as response:
-                    payload = _read_bounded(response, _MAX_RESPONSE_BYTES).decode("utf-8", "replace")
+                    payload = response.read().decode("utf-8", "replace")
             decoded = json.loads(payload)
-        except (
-            urllib.error.HTTPError,
-            urllib.error.URLError,
-            OSError,
-            http.client.HTTPException,
-            json.JSONDecodeError,
-            ValueError,
-        ) as exc:
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError, json.JSONDecodeError, ValueError) as exc:
             if isinstance(exc, urllib.error.HTTPError):
                 with contextlib.suppress(Exception):
                     exc.close()
@@ -723,8 +723,7 @@ class WazuhIndexerClient:
                 summary=f"Wazuh indexer query failed ({type(exc).__name__})",
             )
 
-        raw_hits = decoded.get("hits") if isinstance(decoded, dict) else None
-        hits = raw_hits.get("hits", []) if isinstance(raw_hits, dict) else []
+        hits = decoded.get("hits", {}).get("hits", [])
         if not isinstance(hits, list):
             hits = []
 

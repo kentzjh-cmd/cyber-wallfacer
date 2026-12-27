@@ -199,10 +199,6 @@ def _is_secret_env_file(path: Path) -> bool:
         name_lower.endswith(suffix) for suffix in (".example", ".sample", ".template")
     ):
         return True
-    if name_lower.endswith(".env") and not any(
-        name_lower.endswith(suffix) for suffix in (".example.env", ".sample.env", ".template.env")
-    ):
-        return True
     if path.suffix.lower() in _SECRET_FILE_SUFFIXES:
         return True
     parts_lower = tuple(part.lower() for part in path.parts)
@@ -248,14 +244,6 @@ def _paths_match(a: str, b: str) -> bool:
     return files_match(a, b)
 
 
-def _most_specific_root(candidate: Path, roots: Sequence[Path]) -> Path | None:
-    """Return the deepest root in ``roots`` that contains ``candidate``."""
-    matching = [r for r in roots if candidate.is_relative_to(r)]
-    if not matching:
-        return None
-    return max(matching, key=lambda r: len(r.parts))
-
-
 def resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[Path, Path]:
     """Resolve ``raw_path`` inside ``roots`` blocking path escape and secret ``.env*`` files."""
     primary_root = roots[0]
@@ -267,11 +255,11 @@ def resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[
 
     if rel.is_absolute():
         candidate = rel.resolve()
-        matched_root = _most_specific_root(candidate, roots)
-        if matched_root is not None:
-            if _is_secret_env_file(candidate):
-                raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
-            return candidate, matched_root
+        for root in roots:
+            if candidate.is_relative_to(root):
+                if _is_secret_env_file(candidate):
+                    raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
+                return candidate, root
         raise AgentGuardrailError(
             f"Path escape blocked: {raw_path!r} is outside allowed workspace roots."
         )
@@ -309,8 +297,7 @@ def resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[
             return candidate, root
 
     if primary_candidate.exists():
-        best_root = _most_specific_root(primary_candidate, roots) or primary_root
-        return primary_candidate, best_root
+        return primary_candidate, primary_root
 
     # Also allow '<workspace_root.name>/<repo_id>/<rel>' nested coordinates emitted
     # when a workspace contains repos/ or sources/ sub-roots.
@@ -344,12 +331,12 @@ def resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[
     # (e.g. an LLM passing 'home/user/workspace/sub' instead of '/home/user/workspace/sub').
     if not raw_str.startswith("/"):
         abs_candidate = Path("/" + raw_str).resolve()
-        abs_best_root = _most_specific_root(abs_candidate, roots)
-        if abs_best_root is not None:
-            if _is_secret_env_file(abs_candidate):
-                raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
-            if abs_candidate.exists():
-                return abs_candidate, abs_best_root
+        for root in roots:
+            if abs_candidate.is_relative_to(root):
+                if _is_secret_env_file(abs_candidate):
+                    raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
+                if abs_candidate.exists():
+                    return abs_candidate, root
 
     return primary_candidate, primary_root
 
@@ -626,11 +613,7 @@ def is_workspace_control_file(candidate: Path, matched_root: Path) -> bool:
     return len(rel_parts) > 1 and rel_parts[0].lower() in {"runs", ".wallfacer"}
 
 
-def _is_rejected_code_anchor(
-    candidate: Path,
-    matched_root: Path,
-    workspace_root: Path | None = None,
-) -> bool:
+def _is_rejected_code_anchor(candidate: Path, matched_root: Path) -> bool:
     """Return True for docs, logs, workspace manifests, and offline snapshots.
 
     Application-bundled configuration files inside a source repository (e.g.,
@@ -645,37 +628,25 @@ def _is_rejected_code_anchor(
         return True
     if suffix in _ALWAYS_NON_CODE_ANCHOR_SUFFIXES:
         return True
-    resolved = candidate.resolve()
-    roots_to_check: list[Path] = [matched_root.resolve()]
-    if workspace_root is not None:
-        ws_resolved = workspace_root.resolve()
-        if ws_resolved not in roots_to_check and resolved.is_relative_to(ws_resolved):
-            roots_to_check.append(ws_resolved)
-    matched_rel_parts: tuple[str, ...] | None = None
-    for check_root in roots_to_check:
+    if suffix in _CONFIG_ANCHOR_SUFFIXES:
         try:
-            rel_parts = resolved.relative_to(check_root).parts
+            rel_parts = candidate.resolve().relative_to(matched_root.resolve()).parts
         except ValueError:
-            continue
-        if matched_rel_parts is None:
-            matched_rel_parts = rel_parts
-        if len(rel_parts) > 1 and rel_parts[0].lower() in {"runs", ".wallfacer"}:
             return True
-        if suffix in _CONFIG_ANCHOR_SUFFIXES:
-            # Only reject workspace-level snapshot directories at the top level of the root,
-            # so legitimate nested repository directories (e.g., src/main/resources/sources/app.yml)
-            # remain anchorable. Real web-proxy/server configs mounted under `sources/` (e.g.,
-            # `sources/proxy/kanboard.conf`, `sources/nginx/default.conf`, `sources/proxy/Caddyfile`)
-            # are also legitimate anchorable perimeter configs, whereas collector JSON/YAML snapshots
-            # and run artifacts remain rejected.
-            if len(rel_parts) > 1 and rel_parts[0].lower() in _WORKSPACE_ARTIFACT_DIRS:
-                from wallfacer.agentcore.topology import is_proxy_or_web_config_path
+        # Only reject workspace-level snapshot directories at the top level of the matched root,
+        # so legitimate nested repository directories (e.g., src/main/resources/sources/app.yml)
+        # remain anchorable. Real web-proxy/server configs mounted under `sources/` (e.g.,
+        # `sources/proxy/kanboard.conf`, `sources/nginx/default.conf`, `sources/proxy/Caddyfile`)
+        # are also legitimate anchorable perimeter configs, whereas collector JSON/YAML snapshots
+        # and run artifacts remain rejected.
+        if len(rel_parts) > 1 and rel_parts[0].lower() in _WORKSPACE_ARTIFACT_DIRS:
+            from wallfacer.agentcore.topology import is_proxy_or_web_config_path
 
-                rel_posix = "/".join(rel_parts)
-                if rel_parts[0].lower() == "sources" and is_proxy_or_web_config_path(rel_posix):
-                    continue
-                return True
-    return matched_rel_parts is None
+            rel_posix = "/".join(rel_parts)
+            if rel_parts[0].lower() == "sources" and is_proxy_or_web_config_path(rel_posix):
+                return False
+            return True
+    return False
 
 
 def _normalize_code_ws(text: str) -> str:
@@ -727,15 +698,15 @@ def verify_code_anchor(
     primary_end = 0
 
     for raw in raw_refs:
-        ref_path, start, end = parse_evidence_ref(raw)
-        raw_str = raw.strip() if isinstance(raw, str) else f"{ref_path}:{start}-{end}"
+        raw_str = str(raw or "").strip()
+        ref_path, start, end = parse_evidence_ref(raw_str)
         try:
             candidate, matched_root = _resolve_confined_path(roots, ref_path)
         except AgentGuardrailError as exc:
             raise ToolInputError(f"evidence_refs entry rejected: {exc}") from exc
         if not candidate.is_file():
             raise ToolInputError(f"evidence_refs entry points at a missing file: {ref_path!r}.")
-        if _is_rejected_code_anchor(candidate, matched_root, workspace_root=roots[0]):
+        if _is_rejected_code_anchor(candidate, matched_root):
             raise ToolInputError(
                 f"evidence_refs entry {ref_path!r} is not a source code or application config file; "
                 "workspace manifests, documentation, and collector snapshots cannot serve as code anchors."
@@ -765,7 +736,7 @@ def verify_code_anchor(
                     quote = quotes_map[key]
                     break
             norm_quote = _normalize_code_ws(quote)
-            if len(norm_quote.replace(" ", "")) < _MIN_CODE_QUOTE_CHARS:
+            if len(norm_quote) < _MIN_CODE_QUOTE_CHARS:
                 raise ToolInputError(
                     f"code_quotes must provide a verbatim snippet (at least "
                     f"{_MIN_CODE_QUOTE_CHARS} non-whitespace characters) for {raw_str!r}."

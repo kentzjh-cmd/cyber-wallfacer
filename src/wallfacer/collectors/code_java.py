@@ -67,6 +67,10 @@ _MAPPING_ANN_RE = re.compile(
     r"(?:\s*\((?P<args>[^)]*)\))?",
 )
 
+_AUTH_ANN_RE = re.compile(
+    r"@(?P<ann>PreAuthorize|Secured|RolesAllowed)\s*\((?P<args>[^)]*)\)",
+)
+
 _QUOTED_STR_RE = re.compile(r"\"([^\"]*)\"")
 _REQUEST_METHOD_RE = re.compile(r"RequestMethod\.(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)")
 _BRACE_PATH_PARAM_RE = re.compile(r"\{([A-Za-z_]\w*)(?::[^}]+)?\}")
@@ -323,7 +327,7 @@ def _iter_auth_annotations(ann_block: str) -> list[tuple[str, str]]:
 def _extract_auth_from_annotations(ann_block: str) -> list[str]:
     guards: list[str] = []
     for ann, args in _iter_auth_annotations(ann_block):
-        if ann == "PreAuthorize" and ("permitAll" in args or "isAnonymous" in args):
+        if ann == "PreAuthorize" and "permitAll" in args:
             continue
         label = f"@{ann}"
         if label not in guards:
@@ -335,7 +339,7 @@ def _extract_permission_annotations(ann_block: str) -> list[str]:
     """Return full permission annotation expressions (e.g. ``@PreAuthorize("@ss.hasPermi('...')")``)."""
     annotations: list[str] = []
     for ann, args in _iter_auth_annotations(ann_block):
-        if ann == "PreAuthorize" and ("permitAll" in args or "isAnonymous" in args):
+        if ann == "PreAuthorize" and "permitAll" in args:
             continue
         expr = f"@{ann}({args})" if args else f"@{ann}"
         if expr not in annotations:
@@ -611,7 +615,7 @@ def _extract_spring_route_records(
         cls_name = cls_match.group("name")
         cls_end = find_brace_block_end(lines, idx, wait_for_params=False)
         cls_anns = _collect_preceding_annotations(lines, idx)
-        is_controller = bool(re.search(r"@(?:RestController|Controller)\b", cls_anns))
+        is_controller = "@RestController" in cls_anns or "@Controller" in cls_anns
         if not is_controller:
             idx += 1
             continue
@@ -672,6 +676,7 @@ def _extract_spring_route_records(
                             for rule in security_rules:
                                 if (
                                     rule.http_method is not None
+                                    and http_method != "ANY"
                                     and rule.http_method != http_method
                                 ):
                                     continue

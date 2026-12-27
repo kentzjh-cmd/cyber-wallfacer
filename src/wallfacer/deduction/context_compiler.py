@@ -6,7 +6,6 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from wallfacer.deduction.engine_graph import edge_rel_name as _edge_rel_name
 from wallfacer.deduction.policies import (
     WAF_MODE_PRECEDENCE,
     evaluate_edr_posture,
@@ -43,6 +42,10 @@ _BRACE_PARAM_RE = re.compile(r"\{([A-Za-z0-9_.-]+)\}")
 _ANGLE_PARAM_RE = re.compile(r"<(?:[A-Za-z0-9_]+:)?([A-Za-z0-9_.-]+)>")
 _COLON_PARAM_RE = re.compile(r"(?:^|/)\:([A-Za-z0-9_.-]+)(?=/|$)")
 _VECTOR_PARAM_RE = re.compile(r"param=([A-Za-z0-9_.-]+)")
+
+
+def _edge_rel_name(rel: RelationType | str) -> str:
+    return rel.value if isinstance(rel, RelationType) else str(rel)
 
 
 def _normalize_path(raw: str) -> str:
@@ -303,21 +306,11 @@ class VerificationContextCompiler:
                 source_node_ids.add(node.node_id)
 
         anchor_id = chain.anchor_node_id or chain.target_node_id
-        anchor_node = store.get_node(anchor_id, project_id=pid) if anchor_id else None
-        if anchor_node is not None and anchor_node.node_type in (
-            NodeType.CODE_SINK,
-            NodeType.VULNERABILITY,
-            NodeType.RUNTIME_OBSERVATION,
-        ):
-            sink: SecurityNode | None = anchor_node
-        else:
+        sink = store.get_node(anchor_id, project_id=pid) if anchor_id else None
+        if sink is None:
             sink = next(
-                (
-                    n
-                    for n in reversed(path_nodes)
-                    if n.node_type in (NodeType.CODE_SINK, NodeType.VULNERABILITY)
-                ),
-                anchor_node,
+                (n for n in reversed(path_nodes) if n.node_type == NodeType.CODE_SINK),
+                None,
             )
         if sink is not None:
             source_node_ids.add(sink.node_id)

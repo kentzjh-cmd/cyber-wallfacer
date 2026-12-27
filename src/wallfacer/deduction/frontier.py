@@ -16,7 +16,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from wallfacer.graph import GraphStore
-from wallfacer.graph.attributes import is_stale_snapshot, is_suppressed
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -24,13 +23,8 @@ from wallfacer.models import (
     GateVerdict,
     GraphProvenance,
     NodeType,
-    Reachability,
     RelationType,
     VerificationLevel,
-)
-
-_PERIMETER_NODE_TYPES = frozenset(
-    {NodeType.NETWORK_ENTRY, NodeType.INGRESS_ROUTE, NodeType.WAF_POLICY}
 )
 
 _HIGH_IMPACT_KEYWORDS: tuple[str, ...] = (
@@ -73,7 +67,6 @@ class FrontierFeedback:
     unlocked_node_ids: frozenset[str] = field(default_factory=frozenset)
     unlocked_profiles: frozenset[str] = field(default_factory=frozenset)
     exhausted_chain_ids: frozenset[str] = field(default_factory=frozenset)
-    blocked_root_vuln_keys: frozenset[tuple[str, str]] = field(default_factory=frozenset)
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,55 +116,9 @@ class FrontierCandidate:
         }
 
 
-def _entry_endpoint_node(
-    chain: AttackChain,
-    store: GraphStore | None,
-    project_id: str,
-) -> tuple[str, Any]:
-    """Return the first ``CODE_ENDPOINT`` along the chain path, falling back to index 0."""
-    if not chain.path_node_ids:
-        return "", None
-    if store is None:
-        return chain.path_node_ids[0], None
-    first_node = store.get_node(chain.path_node_ids[0], project_id=project_id)
-    for nid in chain.path_node_ids:
-        node = store.get_node(nid, project_id=project_id)
-        if node is not None and node.node_type == NodeType.CODE_ENDPOINT:
-            return nid, node
-    return chain.path_node_ids[0], first_node
-
-
-def _chain_vuln_key(
-    chain: AttackChain,
-    store: GraphStore | None,
-    project_id: str,
-) -> str:
-    if chain.exploit_hypothesis is not None and chain.exploit_hypothesis.vuln_type:
-        return chain.exploit_hypothesis.vuln_type.strip().lower()
-    if store is not None:
-        target = store.get_node(chain.target_node_id, project_id=project_id)
-        if target is not None:
-            raw = str(target.attributes.get("vuln_type") or "").strip().lower()
-            if raw:
-                return raw
-    return ""
-
-
 def chain_root_key(chain: AttackChain, store: GraphStore | None, project_id: str) -> str:
     """Derive a stable diversity/pruning key from entry route and target location."""
     entry_id = chain.path_node_ids[0] if chain.path_node_ids else ""
-    endpoint_part = ""
-    if len(chain.path_node_ids) >= 3 and store is not None:
-        entry_node = store.get_node(entry_id, project_id=project_id)
-        if entry_node is not None and entry_node.node_type in (
-            NodeType.NETWORK_ENTRY,
-            NodeType.INGRESS_ROUTE,
-        ):
-            ep_id, ep_node = _entry_endpoint_node(chain, store, project_id)
-            if ep_node is not None and ep_node.node_type == NodeType.CODE_ENDPOINT and ep_id != entry_id:
-                endpoint_part = f"/{ep_id}"
-            else:
-                endpoint_part = f"/{chain.path_node_ids[1]}"
     target_key = chain.target_node_id
     if store is not None:
         target_node = store.get_node(chain.target_node_id, project_id=project_id)
@@ -179,7 +126,7 @@ def chain_root_key(chain: AttackChain, store: GraphStore | None, project_id: str
             file_attr = str(target_node.attributes.get("file") or "").strip()
             if file_attr:
                 target_key = file_attr
-    return f"{entry_id}{endpoint_part}->{target_key}"
+    return f"{entry_id}->{target_key}"
 
 
 def derive_frontier_feedback(
@@ -192,7 +139,6 @@ def derive_frontier_feedback(
 ) -> FrontierFeedback:
     """Infer dynamic pruning & foothold-unlock feedback from persistent GraphStore state."""
     blocked_roots: set[str] = set()
-    blocked_root_vulns: set[tuple[str, str]] = set()
     unlocked_nodes: set[str] = set()
     unlocked_profiles: set[str] = {
         str(p).strip().lower() for p in available_auth_profiles if str(p).strip()
@@ -200,17 +146,6 @@ def derive_frontier_feedback(
     exhausted: set[str] = {str(cid).strip() for cid in exclude_chain_ids if str(cid).strip()}
 
     for chain in chains:
-        target_node = store.get_node(chain.target_node_id, project_id=project_id)
-        anchor_node = (
-            store.get_node(chain.anchor_node_id, project_id=project_id)
-            if chain.anchor_node_id and chain.anchor_node_id != chain.target_node_id
-            else None
-        )
-        if (target_node is not None and (is_suppressed(target_node) or is_stale_snapshot(target_node))) or (
-            anchor_node is not None and (is_suppressed(anchor_node) or is_stale_snapshot(anchor_node))
-        ):
-            exhausted.add(chain.chain_id)
-            continue
         if chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
             exhausted.add(chain.chain_id)
             if any(
@@ -218,25 +153,15 @@ def derive_frontier_feedback(
                 and g.verification_level == VerificationLevel.SANDBOX_CONFIRMED
                 for g in chain.gates
             ):
-                rk = chain_root_key(chain, store, project_id)
-                blocked_roots.add(rk)
-                vk = _chain_vuln_key(chain, store, project_id)
-                if vk:
-                    blocked_root_vulns.add((rk, vk))
-        elif any(
+                blocked_roots.add(chain_root_key(chain, store, project_id))
+        if any(
             g.verdict == GateVerdict.BYPASSED
             and g.verification_level == VerificationLevel.SANDBOX_CONFIRMED
             for g in chain.gates
         ):
-            for nid in chain.path_node_ids:
-                path_node = store.get_node(nid, project_id=project_id)
-                if path_node is not None and path_node.node_type in _PERIMETER_NODE_TYPES:
-                    continue
-                unlocked_nodes.add(nid)
+            unlocked_nodes.update(chain.path_node_ids)
 
     for node in store.list_nodes(project_id=project_id):
-        if is_suppressed(node):
-            continue
         if node.provenance == GraphProvenance.AGENT_ANCHORED and (
             node.node_id.startswith(("obs:stateful:", "sink:stateful:"))
             or node.attributes.get("stateful_verified") is True
@@ -259,25 +184,14 @@ def derive_frontier_feedback(
         unlocked_node_ids=frozenset(unlocked_nodes),
         unlocked_profiles=frozenset(unlocked_profiles),
         exhausted_chain_ids=frozenset(exhausted),
-        blocked_root_vuln_keys=frozenset(blocked_root_vulns),
-    )
-
-
-def _is_no_route_chain(chain: AttackChain) -> bool:
-    return (
-        chain.reachability is Reachability.NO_ROUTE
-        or ":no-route" in chain.chain_id.lower()
-        or ":no-route" in chain.target_node_id.lower()
     )
 
 
 def _score_impact(chain: AttackChain, store: GraphStore | None, project_id: str) -> tuple[float, list[str]]:
-    if _is_no_route_chain(chain):
-        return 0.45, ["no_route"]
     tags: list[str] = []
     score = 1.0
     target_lower = chain.target_node_id.lower()
-    if ":unknown" in target_lower:
+    if ":unknown" in target_lower or ":no-route" in target_lower:
         score = 0.45
         tags.append("unknown_target")
 
@@ -359,8 +273,12 @@ def _score_resistance(
     tags: list[str] = []
     resistance = 1.0
 
-    # 1. Authentication barrier from entry endpoint metadata (Tier 0 -> Tier 1 -> Tier 2 oracle-only).
-    _entry_id, entry_node = _entry_endpoint_node(chain, store, project_id)
+    # 1. Authentication barrier from entry node metadata (Tier 0 -> Tier 1 -> Tier 2 oracle-only).
+    entry_node = (
+        store.get_node(chain.path_node_ids[0], project_id=project_id)
+        if store is not None and chain.path_node_ids
+        else None
+    )
     auth_required = False
     privileged_only = False
     if entry_node is not None:
@@ -371,10 +289,7 @@ def _score_resistance(
             privileged_only = True
         elif raw_auth is True or auth_level in {"authenticated", "role"}:
             auth_required = True
-    if _is_no_route_chain(chain):
-        resistance += 3.0
-        tags.append("no_route")
-    elif not auth_required:
+    if not auth_required:
         tags.append("pre_auth_or_open")
     elif privileged_only:
         # Privileged profiles are differential oracles, not assumed external starting footholds.
@@ -412,14 +327,7 @@ def _score_resistance(
         tags.append("confirmed_block")
 
     # 3. Dynamic runtime feedback: dead-end pruning vs foothold unlocking.
-    vuln_key = _chain_vuln_key(chain, store, project_id)
-    is_blocked_sibling = False
     if root_key in feedback.blocked_root_keys:
-        if not feedback.blocked_root_vuln_keys or not vuln_key:
-            is_blocked_sibling = True
-        elif (root_key, vuln_key) in feedback.blocked_root_vuln_keys:
-            is_blocked_sibling = True
-    if is_blocked_sibling:
         resistance *= 5.0
         tags.append("pruned_sibling_dead_end")
     if feedback.unlocked_node_ids and any(nid in feedback.unlocked_node_ids for nid in chain.path_node_ids):
@@ -458,26 +366,8 @@ def rank_frontier_chains(
 
     scored: list[FrontierCandidate] = []
     for chain in chains:
-        if not include_exhausted:
-            if chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
-                continue
-            if chain.chain_id in active_feedback.exhausted_chain_ids:
-                continue
-            if store is not None:
-                target_node = store.get_node(chain.target_node_id, project_id=project_id)
-                anchor_node = (
-                    store.get_node(chain.anchor_node_id, project_id=project_id)
-                    if chain.anchor_node_id and chain.anchor_node_id != chain.target_node_id
-                    else None
-                )
-                if (
-                    target_node is not None
-                    and (is_suppressed(target_node) or is_stale_snapshot(target_node))
-                ) or (
-                    anchor_node is not None
-                    and (is_suppressed(anchor_node) or is_stale_snapshot(anchor_node))
-                ):
-                    continue
+        if not include_exhausted and chain.chain_id in active_feedback.exhausted_chain_ids:
+            continue
         root_key = chain_root_key(chain, store, project_id)
         impact, impact_tags = _score_impact(chain, store, project_id)
         evidence, ev_tags = _score_evidence(chain, store, project_id)

@@ -291,9 +291,7 @@ class WazuhReadOnlyContractTests(unittest.TestCase):
             if "/agents/001/config/syscheck/syscheck" in url:
                 return _FakeHttpResponse({"data": {"syscheck": {"disabled": "no"}}})
             if "/agents/001/config/com/active-response" in url:
-                return _FakeHttpResponse(
-                    {"data": {"active-response": {"disabled": "no", "command": "firewall-drop"}}}
-                )
+                return _FakeHttpResponse({"data": {"active-response": {"disabled": "no"}}})
             if "/agents/002/config/com/active-response" in url:
                 return _FakeHttpResponse({"data": {"active-response": {"disabled": "yes"}}})
             if "/agents/" in url and "/config/" in url:
@@ -419,6 +417,15 @@ class WazuhReadOnlyContractTests(unittest.TestCase):
                             self.assertNotIn(verb, {"PUT", "PATCH", "DELETE"}, filename)
                             if verb == "POST":
                                 self.assertEqual(node.name, "login", filename)
+
+    def test_shared_live_http_helpers_bound_reads_and_build_ssl(self) -> None:
+        from wallfacer.collectors.live._http import build_ssl_context, read_bounded
+
+        ctx = build_ssl_context(verify_tls=False)
+        self.assertFalse(ctx.check_hostname)
+        self.assertEqual(read_bounded(io.BytesIO(b"hello"), 10, label="test"), b"hello")
+        with self.assertRaises(ValueError):
+            read_bounded(io.BytesIO(b"0123456789X"), 10, label="test")
 
 
 if __name__ == "__main__":

@@ -19,31 +19,6 @@ from wallfacer.models import (
 from wallfacer.sandbox.edr_plane import EdrAlertObservation, EdrObserver
 
 
-def _find_monitored_edr_agent(
-    store: GraphStore,
-    node_id: str,
-    project_id: str,
-) -> tuple[str, str] | None:
-    monitor_edges = sorted(
-        (
-            edge
-            for edge in store.outgoing(node_id, project_id=project_id)
-            if edge.relation == RelationType.MONITORED_BY
-        ),
-        key=lambda item: item.confidence,
-        reverse=True,
-    )
-    for monitor_edge in monitor_edges:
-        node = store.get_node(monitor_edge.target_id, project_id=project_id)
-        if node is None or node.node_type != NodeType.EDR_AGENT:
-            continue
-        agent_id = str(node.attributes.get("agent_id") or node.node_id)
-        host = str(node.attributes.get("host") or node.name or "")
-        if agent_id:
-            return agent_id, host
-    return None
-
-
 def resolve_workload_edr_agent(
     store: GraphStore,
     chain: AttackChain,
@@ -52,10 +27,9 @@ def resolve_workload_edr_agent(
 
     A runtime alert store usually serves several agents (other projects,
     other workloads on the same host), so the monitoring agent must be
-    derived from the graph relation ``DEPLOYED_ON -> MONITORED_BY`` (up to
-    two ``DEPLOYED_ON`` hops for ``sink -> container -> host -> agent``)
-    instead of from the blast radius, which may list unrelated agents and
-    would attribute another workload's telemetry to this chain (or none at all).
+    derived from the graph relation ``DEPLOYED_ON -> MONITORED_BY`` instead
+    of from the blast radius, which may list unrelated agents and would
+    attribute another workload's telemetry to this chain (or none at all).
 
     Candidate nodes are checked closest-to-sink first: ``target_node_id``,
     ``anchor_node_id``, then ``path_node_ids`` in reverse order (so a
@@ -75,37 +49,33 @@ def resolve_workload_edr_agent(
             candidates.append(candidate_id)
 
     for anchor_id in candidates:
-        # 0 hops: direct MONITORED_BY on the workload node itself.
-        direct = _find_monitored_edr_agent(store, anchor_id, project_id)
-        if direct is not None:
-            return direct
-        # 1..2 DEPLOYED_ON hops (e.g. sink -> container -> host -> EDR_AGENT).
-        visited: set[str] = {anchor_id}
-        frontier = [anchor_id]
-        for _hop in range(2):
-            next_frontier: list[str] = []
-            for current_id in frontier:
-                deploy_edges = sorted(
-                    (
-                        edge
-                        for edge in store.outgoing(current_id, project_id=project_id)
-                        if edge.relation == RelationType.DEPLOYED_ON
-                    ),
-                    key=lambda item: item.confidence,
-                    reverse=True,
-                )
-                for edge in deploy_edges:
-                    target_id = edge.target_id
-                    if not target_id or target_id in visited:
-                        continue
-                    visited.add(target_id)
-                    found = _find_monitored_edr_agent(store, target_id, project_id)
-                    if found is not None:
-                        return found
-                    next_frontier.append(target_id)
-            frontier = next_frontier
-            if not frontier:
-                break
+        deploy_edges = sorted(
+            (
+                edge
+                for edge in store.outgoing(anchor_id, project_id=project_id)
+                if edge.relation == RelationType.DEPLOYED_ON
+            ),
+            key=lambda item: item.confidence,
+            reverse=True,
+        )
+        for edge in deploy_edges:
+            monitor_edges = sorted(
+                (
+                    monitor_edge
+                    for monitor_edge in store.outgoing(edge.target_id, project_id=project_id)
+                    if monitor_edge.relation == RelationType.MONITORED_BY
+                ),
+                key=lambda item: item.confidence,
+                reverse=True,
+            )
+            for monitor_edge in monitor_edges:
+                node = store.get_node(monitor_edge.target_id, project_id=project_id)
+                if node is None or node.node_type != NodeType.EDR_AGENT:
+                    continue
+                agent_id = str(node.attributes.get("agent_id") or node.node_id)
+                host = str(node.attributes.get("host") or node.name or "")
+                if agent_id:
+                    return agent_id, host
     return None
 
 
@@ -117,21 +87,19 @@ def resolve_edr_target(
     scoped = resolve_workload_edr_agent(store, chain)
     if scoped is not None:
         return scoped
-    fallback_host = ""
+    agent_id = ""
+    host = ""
     for node_id in chain.blast_radius_node_ids:
         node = store.get_node(node_id, project_id=chain.project_id)
         if node is None:
             continue
-        if node.node_type == NodeType.EDR_AGENT:
+        if node.node_type == NodeType.EDR_AGENT and not agent_id:
             agent_id = str(node.attributes.get("agent_id") or node.node_id)
-            if agent_id:
-                agent_host = str(node.attributes.get("host") or node.name or "")
-                return agent_id, agent_host
-        elif node.node_type in (NodeType.HOST, NodeType.CONTAINER) and not fallback_host:
-            fallback_host = str(
-                node.attributes.get("ip") or node.attributes.get("host") or node.name or ""
-            )
-    return "", fallback_host
+            if not host:
+                host = str(node.attributes.get("host") or node.name or "")
+        elif node.node_type in (NodeType.HOST, NodeType.CONTAINER) and not host:
+            host = str(node.attributes.get("ip") or node.attributes.get("host") or node.name or "")
+    return agent_id, host
 
 
 def observe_edr_window(
@@ -146,37 +114,6 @@ def observe_edr_window(
 ) -> tuple[Evidence | None, EdrAlertObservation]:
     """Query ``observer`` for alerts inside the replay window and build evidence."""
     agent_id, host = resolve_edr_target(store, chain)
-    if not agent_id and not host:
-        start_str = (
-            window_start.isoformat()
-            if isinstance(window_start, datetime)
-            else str(window_start)
-        )
-        end_str = (
-            window_end.isoformat()
-            if isinstance(window_end, datetime)
-            else str(window_end)
-        )
-        obs = EdrAlertObservation(
-            window_start=start_str,
-            window_end=end_str,
-            alerts_found=0,
-            enforced=False,
-            query_error="edr_target_unresolved",
-            source="edr-observer",
-            summary="edr_target_unresolved: no scoped agent_id or host resolved for chain",
-        )
-        return (
-            Evidence(
-                source="lab:live-edr-observer",
-                location=f"chain:{chain.chain_id}",
-                summary=(
-                    "edr_query_error: edr_target_unresolved "
-                    "(no scoped agent_id or host resolved for chain)"
-                ),
-            ),
-            obs,
-        )
     obs = observer.query_alerts(
         window_start,
         window_end,

@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -14,6 +13,7 @@ from typing import Any
 
 from wallfacer.agentcore import (
     AgentBudget,
+    AgentGuardrailError,
     AgentHarness,
     AgentRunResult,
     CodeAuditSessionState,
@@ -26,11 +26,7 @@ from wallfacer.agentcore import (
     is_live_network_llm_client,
     resolve_role_client,
 )
-from wallfacer.agentcore.confinement import (
-    _is_secret_env_file,
-    confined_file_fingerprint,
-    normalize_roots,
-)
+from wallfacer.agentcore.confinement import confined_file_fingerprint, normalize_roots
 from wallfacer.agentcore.scratchpad import AgentScratchpad
 from wallfacer.agentcore.tools import DEFAULT_MAX_FILE_BYTES
 from wallfacer.graph import GraphStore
@@ -39,7 +35,6 @@ from wallfacer.graph.attributes import is_stale_snapshot, is_suppressed
 from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import (
     LLM_ROLE_WORKER,
-    AttrLayer,
     DeploymentBinding,
     NodeType,
     RelationType,
@@ -182,7 +177,9 @@ def resolve_workspace_config_roots(ws: WorkspaceConfig) -> tuple[Path, ...]:
             roots.append(path)
 
     def _add_file(path: Path) -> None:
-        if path.exists() and path.is_file() and not _is_secret_env_file(path) and path not in seen:
+        name = path.name
+        is_secret_env = name == ".env" or (name.startswith(".env.") and not name.endswith(".example"))
+        if path.exists() and path.is_file() and not is_secret_env and path not in seen:
             seen.add(path)
             roots.append(path)
 
@@ -441,8 +438,6 @@ class ConfigReconAgent:
                     self.budget if self.budget is not None else DEFAULT_CONFIG_RECON_BUDGET
                 )
 
-                store_stamp_lock = threading.Lock()
-
                 def _run_recon_batch(
                     batch_idx: int,
                     batch_domain: str,
@@ -549,47 +544,37 @@ class ConfigReconAgent:
                                 tid = str(target_item.get("node_id") or "").strip()
                                 if not tid:
                                     continue
-                                with store_stamp_lock:
-                                    existing_node = store.get_node(tid, project_id=project_id)
-                                    if existing_node is None:
-                                        continue
-                                    updated_attrs = dict(existing_node.attributes)
-                                    updated_owners = dict(existing_node.attr_owners)
-                                    updated_attrs["config_recon_reviewed"] = True
-                                    updated_attrs["config_recon_batch_fp"] = batch_fp
-                                    updated_attrs["config_recon_batch_key"] = batch_key
-                                    file_attr = str(target_item.get("file") or "").strip()
-                                    updated_attrs["config_recon_file_fp"] = (
-                                        confined_file_fingerprint(recon_roots, file_attr)[1]
-                                        if file_attr
-                                        else ""
+                                existing_node = store.get_node(tid, project_id=project_id)
+                                if existing_node is None:
+                                    continue
+                                updated_attrs = dict(existing_node.attributes)
+                                updated_attrs["config_recon_reviewed"] = True
+                                updated_attrs["config_recon_batch_fp"] = batch_fp
+                                updated_attrs["config_recon_batch_key"] = batch_key
+                                file_attr = str(target_item.get("file") or "").strip()
+                                updated_attrs["config_recon_file_fp"] = (
+                                    confined_file_fingerprint(recon_roots, file_attr)[1]
+                                    if file_attr
+                                    else ""
+                                )
+                                store.upsert_node(
+                                    SecurityNode(
+                                        node_id=existing_node.node_id,
+                                        node_type=existing_node.node_type,
+                                        layer=existing_node.layer,
+                                        name=existing_node.name,
+                                        attributes=updated_attrs,
+                                        evidence=existing_node.evidence,
+                                        project_id=existing_node.project_id,
+                                        provenance=existing_node.provenance,
+                                        review_status=existing_node.review_status,
+                                        layered_anchors=existing_node.layered_anchors,
                                     )
-                                    for ck in (
-                                        "config_recon_reviewed",
-                                        "config_recon_batch_fp",
-                                        "config_recon_batch_key",
-                                        "config_recon_file_fp",
-                                    ):
-                                        updated_owners[ck] = AttrLayer.AGENT.value
-                                    store.upsert_node(
-                                        SecurityNode(
-                                            node_id=existing_node.node_id,
-                                            node_type=existing_node.node_type,
-                                            layer=existing_node.layer,
-                                            name=existing_node.name,
-                                            attributes=updated_attrs,
-                                            attr_owners=updated_owners,
-                                            evidence=existing_node.evidence,
-                                            project_id=existing_node.project_id,
-                                            provenance=existing_node.provenance,
-                                            review_status=existing_node.review_status,
-                                            layered_anchors=existing_node.layered_anchors,
-                                        )
-                                    )
+                                )
                         if on_batch_complete is not None:
                             on_batch_complete(batch_key, batch_fp, run_res, err_msg)
                         return batch_key, run_res, err_msg
-                    except Exception as exc:  # noqa: BLE001
+                    except AgentGuardrailError as exc:
                         err_text = redactor.redact_text(str(exc))
                         if on_batch_complete is not None:
                             on_batch_complete(batch_key, batch_fp, None, err_text)
@@ -994,10 +979,7 @@ class ConfigReconAgent:
             ):
                 gap_reasons.append("runtime_missing_edr_iam_or_baseline")
                 score += 30
-            elif node.node_type == NodeType.WAF_POLICY and (
-                RelationType.PROTECTED_BY.value not in out_rels
-                and RelationType.PROTECTED_BY.value not in in_rels
-            ):
+            elif node.node_type == NodeType.WAF_POLICY and RelationType.PROTECTED_BY.value not in out_rels:
                 gap_reasons.append("waf_policy_unattached_to_ingress")
                 score += 25
             elif node.node_type == NodeType.IAM_ROLE and (

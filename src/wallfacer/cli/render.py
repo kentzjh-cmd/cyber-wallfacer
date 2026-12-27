@@ -465,8 +465,8 @@ def _render_report(
                 where = " · ".join(
                     p for p in (item.get("entry_point"), item.get("location")) if p
                 )
-                title = _escape_md_cell(item.get("title") or "")
-                where_safe = _escape_md_cell(where)
+                title = (item.get("title") or "").replace("|", "\\|")
+                where_safe = where.replace("|", "\\|")
                 lines.append(
                     f"| **confirmed** | `{item['node_id']}` | `{where_safe}` | "
                     f"{item.get('receipt_count', 0)} | {title} |"
@@ -475,8 +475,8 @@ def _render_report(
                 where = " · ".join(
                     p for p in (item.get("entry_point"), item.get("location")) if p
                 )
-                title = _escape_md_cell(item.get("title") or "")
-                where_safe = _escape_md_cell(where)
+                title = (item.get("title") or "").replace("|", "\\|")
+                where_safe = where.replace("|", "\\|")
                 lines.append(
                     f"| refuted/corrected | `{item['node_id']}` | `{where_safe}` | "
                     f"{item.get('receipt_count', 0)} | {title} |"

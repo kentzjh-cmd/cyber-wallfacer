@@ -600,6 +600,62 @@ class HarnessCompactionTests(unittest.TestCase):
         self.assertEqual(ctx.exception.failure_kind, "provider_fault")
         self.assertTrue(ctx.exception.retryable)
 
+    def test_convergence_final_tier_and_no_tools_synthesis_turn(self) -> None:
+        from wallfacer.agentcore import AgentBudget, AgentHarness
+
+        class _NoopTool:
+            name = "noop"
+            description = "no-op read tool"
+            input_schema: dict[str, object] = {"type": "object", "properties": {}}
+            parameters: dict[str, object] = {"type": "object", "properties": {}}
+
+            def execute(self, arguments: dict[str, object]) -> dict[str, object]:
+                del arguments
+                return {"ok": True}
+
+        seen_tools: list[object] = []
+        seen_msgs: list[list[dict[str, object]]] = []
+
+        class _CapturingLLM:
+            def complete(
+                self,
+                messages: list[dict[str, object]],
+                tools: list[dict[str, object]] | None = None,
+            ) -> dict[str, object]:
+                seen_msgs.append(list(messages))
+                seen_tools.append(tools)
+                if len(seen_msgs) == 1:
+                    return {
+                        "content": "",
+                        "tool_calls": [
+                            {"id": "c1", "name": "noop", "arguments": {}},
+                            {"id": "c2", "name": "noop", "arguments": {}},
+                        ],
+                        "usage": {"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10},
+                    }
+                return {
+                    "content": "final synthesis",
+                    "tool_calls": [],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10},
+                }
+
+        harness = AgentHarness(
+            llm_client=_CapturingLLM(),  # type: ignore[arg-type]
+            tools=[_NoopTool()],
+            budget=AgentBudget(max_steps=5, max_tool_calls=2, max_tokens=None),
+            raise_on_budget=False,
+            convergence_warning_steps=1,
+        )
+        res = harness.run("sys", "user")
+        self.assertEqual(res.final_answer, "final synthesis")
+        self.assertIsNone(seen_tools[1])
+        self.assertTrue(
+            any(
+                "[Budget convergence FINAL]" in str(m.get("content", ""))
+                for m in seen_msgs[1]
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

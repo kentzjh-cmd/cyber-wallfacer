@@ -29,7 +29,6 @@ from wallfacer.models import (
     Evidence,
     ImpactLevel,
     NodeType,
-    RelationType,
     ReviewStatus,
     SecurityNode,
 )
@@ -333,23 +332,6 @@ def _reachable_high_value(
     return best_score, best_impact, tuple(sorted(targets))
 
 
-def _is_code_sink_companion_vuln(
-    store: GraphStore,
-    node: SecurityNode,
-    project_id: str,
-) -> bool:
-    """Return True when ``node`` is a companion ``VULNERABILITY`` owned by a ``CODE_SINK``."""
-    if node.node_type != NodeType.VULNERABILITY:
-        return False
-    for edge in store.incoming(node.node_id, project_id=project_id):
-        if edge.relation != RelationType.HAS_VULNERABILITY:
-            continue
-        parent = store.get_node(edge.source_id, project_id=project_id)
-        if parent is not None and parent.node_type == NodeType.CODE_SINK:
-            return True
-    return False
-
-
 def _signal_for_node(
     store: GraphStore,
     node: SecurityNode,
@@ -357,8 +339,6 @@ def _signal_for_node(
     *,
     min_confidence: float,
 ) -> RiskSignal | None:
-    if _is_code_sink_companion_vuln(store, node, project_id):
-        return None
     spec = _node_signal(node)
     if spec is None:
         return None
