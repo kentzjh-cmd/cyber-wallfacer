@@ -19,6 +19,7 @@ using defender transparency:
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ from pathlib import Path
 from wallfacer.agentcore import enforce_verdict_evidence
 from wallfacer.deduction.policies import PASSING_BASELINE_STATUSES, evaluate_edr_posture
 from wallfacer.graph import GraphStore
+from wallfacer.graph.attributes import is_stale_snapshot, is_suppressed
 from wallfacer.models import (
     AttackChain,
     AuditIntent,
@@ -93,6 +95,19 @@ def _is_dependency_cve(node: SecurityNode) -> bool:
     )
 
 
+_PY_DIST_IMPORT_ALIASES: dict[str, tuple[str, ...]] = {
+    "pyyaml": ("yaml",),
+    "pillow": ("PIL",),
+    "pyjwt": ("jwt",),
+    "beautifulsoup4": ("bs4",),
+    "scikit-learn": ("sklearn",),
+    "python-dateutil": ("dateutil",),
+    "python-jose": ("jose",),
+    "psycopg2-binary": ("psycopg2",),
+    "opencv-python": ("cv2",),
+}
+
+
 def _package_import_patterns(package_name: str) -> list[re.Pattern[str]]:
     cleaned = package_name.strip()
     if not cleaned:
@@ -106,32 +121,83 @@ def _package_import_patterns(package_name: str) -> list[re.Pattern[str]]:
         # Maven groupId:artifactId -> groupId or artifactId
         parts = [p for p in cleaned.split(":") if p]
         candidates.extend(parts)
+    aliases = _PY_DIST_IMPORT_ALIASES.get(cleaned.lower())
+    if aliases:
+        candidates.extend(aliases)
 
     patterns: list[re.Pattern[str]] = []
     seen: set[str] = set()
     for token in candidates:
         t = token.strip()
-        if not t or len(t) < 2 or t in seen:
+        if not t or len(t) < 2 or t.lower() in seen:
             continue
-        seen.add(t)
+        seen.add(t.lower())
         esc = re.escape(t)
-        # Matches Python import/from, JS/TS require/import, Go quoted import, Java import
+        # Matches Python import/from, JS/TS require/import/dynamic import, Go quoted import, Java import
         patterns.append(
             re.compile(
                 rf"(?:^\s*(?:from|import)\s+{esc}\b|"
                 rf"\brequire\(\s*['\"][^'\"]*{esc}[^'\"]*['\"]\s*\)|"
                 rf"\bfrom\s+['\"][^'\"]*{esc}[^'\"]*['\"]|"
-                rf"^\s*\"[^\"]*{esc}[^\"]*\"|"
+                rf"\bimport\s*(?:\(\s*)?['\"][^'\"]*{esc}[^'\"]*['\"]|"
+                rf"^\s*\"(?:[^\"/]*/)*{esc}\"|"
                 rf"^\s*import\s+[\w.]*{esc}\b)",
-                re.MULTILINE,
+                re.MULTILINE | re.IGNORECASE,
             )
         )
     return patterns
 
 
+def _iter_source_files(
+    code_roots: Sequence[str | Path],
+) -> tuple[list[tuple[Path, Path]], bool]:
+    """Collect ``(root, file_path)`` pairs using relative ``_SKIP_DIRS`` pruning and symlink confinement."""
+    collected: list[tuple[Path, Path]] = []
+    truncated = False
+    for raw_root in code_roots:
+        root = Path(raw_root)
+        if not root.exists():
+            continue
+        try:
+            root_resolved = root.resolve()
+        except OSError:
+            continue
+        if root.is_file():
+            if root.suffix.lower() in _SOURCE_EXTS:
+                collected.append((root, root))
+            continue
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
+            dp = Path(dirpath)
+            for fname in sorted(filenames):
+                if len(collected) >= _MAX_SCAN_FILES:
+                    truncated = True
+                    break
+                fpath = dp / fname
+                if fpath.suffix.lower() not in _SOURCE_EXTS:
+                    continue
+                try:
+                    resolved = fpath.resolve()
+                    if resolved != root_resolved and root_resolved not in resolved.parents:
+                        continue
+                    rel_parts = fpath.relative_to(root).parts
+                except (OSError, ValueError):
+                    continue
+                if any(part in _SKIP_DIRS for part in rel_parts):
+                    continue
+                collected.append((root, fpath))
+            if truncated:
+                break
+        if truncated:
+            break
+    return collected, truncated
+
+
 def check_package_code_reachability(
     package_name: str,
     code_roots: Sequence[str | Path],
+    *,
+    _precomputed_files: tuple[list[tuple[Path, Path]], bool] | None = None,
 ) -> tuple[bool | None, tuple[Evidence, ...]]:
     """Scan local source files to verify whether ``package_name`` is actually imported in code.
 
@@ -143,51 +209,42 @@ def check_package_code_reachability(
     if not patterns or not code_roots:
         return False, ()
 
+    files, truncated = (
+        _precomputed_files if _precomputed_files is not None else _iter_source_files(code_roots)
+    )
     evidences: list[Evidence] = []
     scanned = 0
-    truncated = False
-    for raw_root in code_roots:
-        root = Path(raw_root)
-        if not root.exists():
-            continue
-        files = [root] if root.is_file() else sorted(root.rglob("*"))
-        for fpath in files:
-            if not fpath.is_file() or fpath.suffix.lower() not in _SOURCE_EXTS:
-                continue
-            if any(part in _SKIP_DIRS for part in fpath.parts):
-                continue
-            if scanned >= _MAX_SCAN_FILES:
-                truncated = True
-                break
-            try:
-                if fpath.stat().st_size > _MAX_FILE_BYTES:
-                    continue
-                text = fpath.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
-                continue
-            scanned += 1
-            for pat in patterns:
-                match = pat.search(text)
-                if match is None:
-                    continue
-                line_no = text.count("\n", 0, match.start()) + 1
-                line_text = text.splitlines()[line_no - 1].strip()[:140]
-                rel_loc = f"{fpath.name}:{line_no}"
-                try:
-                    if root.is_dir():
-                        rel_loc = f"{fpath.relative_to(root).as_posix()}:{line_no}"
-                except ValueError:
-                    pass
-                evidences.append(
-                    Evidence(
-                        source="cve-code-reachability",
-                        location=rel_loc,
-                        summary=f"Package '{package_name}' imported/referenced: {line_text}",
-                    )
-                )
-                return True, tuple(evidences)
-        if truncated:
+    for root, fpath in files:
+        if scanned >= _MAX_SCAN_FILES:
+            truncated = True
             break
+        try:
+            if fpath.stat().st_size > _MAX_FILE_BYTES:
+                continue
+            text = fpath.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        scanned += 1
+        for pat in patterns:
+            match = pat.search(text)
+            if match is None:
+                continue
+            line_no = text.count("\n", 0, match.start()) + 1
+            line_text = text.splitlines()[line_no - 1].strip()[:140]
+            rel_loc = f"{fpath.name}:{line_no}"
+            try:
+                if root.is_dir():
+                    rel_loc = f"{fpath.relative_to(root).as_posix()}:{line_no}"
+            except ValueError:
+                pass
+            evidences.append(
+                Evidence(
+                    source="cve-code-reachability",
+                    location=rel_loc,
+                    summary=f"Package '{package_name}' imported/referenced: {line_text}",
+                )
+            )
+            return True, tuple(evidences)
     if truncated or scanned == 0:
         # Inconclusive when scan truncated or zero supported source files existed
         # (e.g. PHP/Ruby/Rust/C# repos outside _SOURCE_EXTS).
@@ -304,6 +361,7 @@ def assess_cve_node(
     project_id: str = "default",
     code_roots: Sequence[str | Path] = (),
     min_confidence: float = 0.75,
+    _precomputed_files: tuple[list[tuple[Path, Path]], bool] | None = None,
 ) -> CveAssessment:
     """Evaluate white-box code reachability and runtime preconditions for one CVE node."""
     cve_id = str(cve_node.attributes.get("cve_id") or cve_node.name)
@@ -415,7 +473,9 @@ def assess_cve_node(
             )
         )
     elif category == "dependency" and pkg and code_roots:
-        imported, code_evs = check_package_code_reachability(pkg, code_roots)
+        imported, code_evs = check_package_code_reachability(
+            pkg, code_roots, _precomputed_files=_precomputed_files
+        )
         if imported is True:
             reachability_status = "reachable_in_code"
             preconditions.append("package_imported_in_source")
@@ -506,10 +566,13 @@ def deduce_cve_chains(
             if n.node_type == NodeType.VULNERABILITY
             and bool(n.attributes.get("cve_id"))
             and not n.node_id.startswith("vuln:sink")
+            and not is_suppressed(n)
+            and not is_stale_snapshot(n)
         ),
         key=lambda n: n.node_id,
     )
 
+    precomputed_files = _iter_source_files(code_roots) if code_roots else None
     chains: list[AttackChain] = []
     for cve_node in cve_nodes:
         sev = str(cve_node.attributes.get("severity") or "UNKNOWN").strip().upper()
@@ -522,6 +585,7 @@ def deduce_cve_chains(
             project_id=project_id,
             code_roots=code_roots,
             min_confidence=min_confidence,
+            _precomputed_files=precomputed_files,
         )
         workload = _find_host_workload(store, cve_node.node_id, project_id)
         blast_nodes = (
@@ -615,14 +679,15 @@ def deduce_cve_chains(
                 else (edr_agents[0].node_id if edr_agents else assessment.workload_node_id)
             ),
             description=(
-                f"EDR enforces block policy preventing shell spawn on '{assessment.workload_node_id}'"
+                f"EDR block policy is statically configured on '{assessment.workload_node_id}'; "
+                "runtime P1 verification is required to confirm shell blocking"
                 if edr_blocked
                 else (
                     f"No blocking EDR on '{assessment.workload_node_id}' "
                     f"(mode={edr_posture.enforcement_mode}); APT shell execution is not blocked"
                 )
             ),
-            verdict=GateVerdict.BLOCKED if edr_blocked else GateVerdict.BYPASSED,
+            verdict=GateVerdict.PARTIAL if edr_blocked else GateVerdict.BYPASSED,
             verification_level=VerificationLevel.STATIC_ANALYSIS,
             evidences=[
                 Evidence(

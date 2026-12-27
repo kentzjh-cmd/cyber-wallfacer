@@ -303,11 +303,21 @@ class VerificationContextCompiler:
                 source_node_ids.add(node.node_id)
 
         anchor_id = chain.anchor_node_id or chain.target_node_id
-        sink = store.get_node(anchor_id, project_id=pid) if anchor_id else None
-        if sink is None:
+        anchor_node = store.get_node(anchor_id, project_id=pid) if anchor_id else None
+        if anchor_node is not None and anchor_node.node_type in (
+            NodeType.CODE_SINK,
+            NodeType.VULNERABILITY,
+            NodeType.RUNTIME_OBSERVATION,
+        ):
+            sink: SecurityNode | None = anchor_node
+        else:
             sink = next(
-                (n for n in reversed(path_nodes) if n.node_type == NodeType.CODE_SINK),
-                None,
+                (
+                    n
+                    for n in reversed(path_nodes)
+                    if n.node_type in (NodeType.CODE_SINK, NodeType.VULNERABILITY)
+                ),
+                anchor_node,
             )
         if sink is not None:
             source_node_ids.add(sink.node_id)
