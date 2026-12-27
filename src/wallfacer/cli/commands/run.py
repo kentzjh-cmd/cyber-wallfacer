@@ -390,7 +390,11 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         if resume_run_id:
             prior_checkpoint = load_run_checkpoint(ws.root_dir, resume_run_id, runs_dir=runs_dir)
             prior_snap = find_run_graph_snapshot(ws.root_dir, resume_run_id, runs_dir=runs_dir)
-        workspace_snap_path = default_graph_snapshot_path(ws.root_dir)
+        workspace_snap_path = (
+            Path(runs_dir) / "graph_snapshot.json"
+            if runs_dir is not None
+            else default_graph_snapshot_path(ws.root_dir)
+        )
         if args.store == "memory" or args.command == "run":
             if tracker is not None:
                 tracker.start_stage("sync", f"Syncing {len(ws.sources)} source(s)")
@@ -405,7 +409,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     workspace_snap_path,
                     store=store,
                     project_id=ws.project_id,
-                    agent_overlay_only=True,
+                    agent_overlay_only=(runs_dir is None),
                 )
                 review_roots = resolve_workspace_review_roots(ws.root_dir, ws)
                 invalidate_stale_reviews(store, review_roots, project_id=ws.project_id)
@@ -423,12 +427,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         resume_has_changed_assets = False
         if resume_run_id:
             if prior_snap is not None and isinstance(store, SecurityGraph):
-                load_graph_snapshot(
-                    prior_snap,
-                    store=store,
-                    project_id=ws.project_id,
-                    agent_overlay_only=True,
-                )
+                load_graph_snapshot(prior_snap, store=store, project_id=ws.project_id)
                 review_roots = resolve_workspace_review_roots(ws.root_dir, ws)
                 stale_info = invalidate_stale_reviews(
                     store, review_roots, project_id=ws.project_id

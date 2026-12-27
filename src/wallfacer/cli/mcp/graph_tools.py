@@ -20,6 +20,7 @@ from wallfacer.deduction.signals import (
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import AnchorRole, NodeType
 from wallfacer.service import WorkspacePipelineService
+from wallfacer.service.review_queue import resolve_workspace_review_roots
 
 GRAPH_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
@@ -261,8 +262,6 @@ def handle_verify_layered_anchor(server: Any, arguments: dict[str, Any]) -> dict
     roots: tuple[Path, ...] = ()
     ws_dir_raw = str(arguments.get("workspace") or "").strip()
     if ws_dir_raw:
-        from wallfacer.service.review_queue import resolve_workspace_review_roots
-
         ws_dir = server._resolve_workspace_path(ws_dir_raw)
         ws = server._manager.load_workspace(str(ws_dir))
         roots = tuple(resolve_workspace_review_roots(ws_dir, ws))
