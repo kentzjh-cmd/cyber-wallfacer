@@ -388,7 +388,7 @@ class FakeWazuhClient:
         self.config = {
             "client": {"disabled": "no"},
             "syscheck": {"disabled": "no"},
-            "active-response": {"disabled": "no"},
+            "active-response": {"disabled": "no", "command": "firewall-drop"},
             "rules": {"disabled": "no"},
         }
 
