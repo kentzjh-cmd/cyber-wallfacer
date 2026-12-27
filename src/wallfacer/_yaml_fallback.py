@@ -42,11 +42,28 @@ def _unescape_double_quoted(text: str) -> str:
                 continue
             if nxt == "u" and index + 6 <= length:
                 try:
-                    out.append(chr(int(text[index + 2 : index + 6], 16)))
+                    code_unit = int(text[index + 2 : index + 6], 16)
                 except ValueError:
                     out.append(char)
                     index += 1
                     continue
+                if (
+                    0xD800 <= code_unit <= 0xDBFF
+                    and index + 12 <= length
+                    and text[index + 6 : index + 8] == "\\u"
+                ):
+                    try:
+                        low_unit = int(text[index + 8 : index + 12], 16)
+                    except ValueError:
+                        low_unit = 0
+                    if 0xDC00 <= low_unit <= 0xDFFF:
+                        code_point = (
+                            0x10000 + ((code_unit - 0xD800) << 10) + (low_unit - 0xDC00)
+                        )
+                        out.append(chr(code_point))
+                        index += 12
+                        continue
+                out.append(chr(code_unit))
                 index += 6
                 continue
         out.append(char)
@@ -124,7 +141,10 @@ def _expand_block_scalars(text: str) -> str:
             elif chomp != "-":
                 value += "\n"
         seq_prefix = match.group("seq") or ""
-        out.append(f"{match.group('indent')}{seq_prefix}{match.group('key')}: {json.dumps(value)}")
+        out.append(
+            f"{match.group('indent')}{seq_prefix}{match.group('key')}: "
+            f"{json.dumps(value, ensure_ascii=False)}"
+        )
     return "\n".join(out)
 
 
@@ -155,7 +175,7 @@ def _unquote_key(raw: str) -> str:
     if len(key) >= 2 and key[0] == key[-1] and key[0] == '"':
         return _unescape_double_quoted(key[1:-1])
     if len(key) >= 2 and key[0] == key[-1] and key[0] == "'":
-        return key[1:-1]
+        return key[1:-1].replace("''", "'")
     return key
 
 
@@ -163,6 +183,7 @@ def _split_kv(text: str) -> tuple[str, str] | None:
     in_single = False
     in_double = False
     escaped = False
+    bracket_depth = 0
     for idx, ch in enumerate(text):
         if escaped:
             escaped = False
@@ -174,11 +195,16 @@ def _split_kv(text: str) -> tuple[str, str] | None:
             in_single = not in_single
         elif ch == '"' and not in_single:
             in_double = not in_double
-        elif ch == ":" and not in_single and not in_double:
-            if idx + 1 == len(text) or text[idx + 1].isspace():
-                key = _unquote_key(text[:idx])
-                val = text[idx + 1 :].strip()
-                return key, val
+        elif not in_single and not in_double:
+            if ch in ("[", "{"):
+                bracket_depth += 1
+            elif ch in ("]", "}") and bracket_depth > 0:
+                bracket_depth -= 1
+            elif ch == ":" and bracket_depth == 0:
+                if idx + 1 == len(text) or text[idx + 1].isspace():
+                    key = _unquote_key(text[:idx])
+                    val = text[idx + 1 :].strip()
+                    return key, val
     return None
 
 
@@ -240,9 +266,33 @@ def _parse_scalar(raw: str) -> Any:
     if text in ("false", "False", "FALSE"):
         return False
     if text.startswith('"') and text.endswith('"') and len(text) >= 2:
-        return _unescape_double_quoted(text[1:-1])
+        inner = text[1:-1]
+        esc = False
+        valid = True
+        for ch in inner:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                valid = False
+                break
+        if valid and not esc:
+            return _unescape_double_quoted(inner)
     if text.startswith("'") and text.endswith("'") and len(text) >= 2:
-        return text[1:-1].replace("''", "'")
+        inner = text[1:-1]
+        idx = 0
+        valid = True
+        while idx < len(inner):
+            if inner[idx] == "'":
+                if idx + 1 < len(inner) and inner[idx + 1] == "'":
+                    idx += 2
+                    continue
+                valid = False
+                break
+            idx += 1
+        if valid:
+            return inner.replace("''", "'")
     if _INT_RE.match(text):
         return int(text)
     if _FLOAT_RE.match(text):
@@ -411,7 +461,10 @@ def load_yaml_or_json(text: str) -> Any:
     if not stripped:
         return {}
     if stripped[0] in ("{", "["):
-        return json.loads(stripped)
+        try:
+            return json.loads(stripped)
+        except json.JSONDecodeError:
+            pass
     body = text.strip("\r\n")
     expanded = _expand_block_scalars(body)
     lines = _preprocess_lines(expanded)
@@ -421,6 +474,13 @@ def load_yaml_or_json(text: str) -> Any:
         lines = lines[:-1]
     if not lines:
         return {}
+    if len(lines) == 1 and (
+        (lines[0][1].startswith("{") and lines[0][1].endswith("}"))
+        or (lines[0][1].startswith("[") and lines[0][1].endswith("]"))
+    ):
+        flow_val = _parse_scalar(lines[0][1])
+        if isinstance(flow_val, (dict, list)):
+            return flow_val
     parsed, next_index = _parse_block(lines, 0, lines[0][0])
     if next_index < len(lines):
         bad_indent, bad_content = lines[next_index]
@@ -436,8 +496,11 @@ def load_all_yaml_or_json(text: str) -> list[Any]:
     if not stripped:
         return []
     if stripped[0] in ("{", "["):
-        loaded = json.loads(stripped)
-        return loaded if isinstance(loaded, list) else [loaded]
+        try:
+            loaded = json.loads(stripped)
+            return loaded if isinstance(loaded, list) else [loaded]
+        except json.JSONDecodeError:
+            pass
     expanded = _expand_block_scalars(text.strip("\r\n"))
     chunks: list[list[str]] = [[]]
     for raw_line in expanded.splitlines():
