@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.collectors import CollectorHealth
+from wallfacer.collectors._io import discover_files, safe_read_text
 from wallfacer.models import (
     ControlLayer,
     DataSourceConfig,
@@ -185,16 +186,7 @@ class NginxProxyCollector:
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
         """Parse Nginx ``upstream``/``server``/``location`` blocks into graph nodes and edges."""
         loc = Path(config.location)
-        if loc.is_file():
-            files = [loc]
-        else:
-            seen: set[Path] = set()
-            files = []
-            for p in sorted(list(loc.rglob("*.conf")) + list(loc.rglob("*.nginx"))):
-                rp = p.resolve()
-                if rp not in seen:
-                    seen.add(rp)
-                    files.append(p)
+        files = discover_files([loc], suffixes=(".conf", ".nginx"))
 
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
@@ -209,7 +201,7 @@ class NginxProxyCollector:
         parsed_files: list[tuple[list[str], str]] = []
         upstreams: dict[str, list[str]] = {}
         for file_path in files:
-            lines = file_path.read_text(encoding="utf-8").splitlines()
+            lines = safe_read_text(file_path).splitlines()
             rel_name = (
                 file_path.name
                 if loc.is_file()

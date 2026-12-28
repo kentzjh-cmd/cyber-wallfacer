@@ -25,13 +25,12 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from wallfacer.agentcore import LiteralSecretRedactor
 from wallfacer.models import Evidence
-from wallfacer.sandbox.live_transport import perform_request, resolve_request_headers
+from wallfacer.sandbox.live_transport import TransportContext
 from wallfacer.sandbox.probe_profile import (
     ProbeResponse,
     _redact_url,
     _validate_entry_path,
     _validate_headers,
-    validate_target_url,
 )
 from wallfacer.sandbox.probe_synthesis import is_destructive_payload
 from wallfacer.sandbox.receipt import (
@@ -224,48 +223,34 @@ class SandboxHttpSession:
         requester: SessionRequester | None = None,
         body_snippet_limit: int = DEFAULT_BODY_SNIPPET_LIMIT,
     ) -> None:
-        clean_waf = waf_base_url.strip()
-        clean_direct = direct_base_url.strip()
-        if not clean_waf and not clean_direct:
+        if not waf_base_url.strip() and not direct_base_url.strip():
             raise ValueError(
                 "SandboxHttpSession requires at least one of waf_base_url or direct_base_url"
             )
-        if clean_waf:
-            clean_waf = validate_target_url(
-                clean_waf,
-                allow_remote=allow_remote,
-                label="waf_base_url",
-            )
-        if clean_direct:
-            clean_direct = validate_target_url(
-                clean_direct,
-                allow_remote=allow_remote,
-                label="direct_base_url",
-            )
-
-        self._waf_base_url = clean_waf
-        self._direct_base_url = clean_direct
-        self._waf_host_header = waf_host_header.strip()
-        self._allow_remote = allow_remote
-        self._verify_tls = verify_tls
-        self._timeout = max(1, int(timeout))
+        self._transport = TransportContext.create(
+            waf_base_url=waf_base_url,
+            direct_base_url=direct_base_url,
+            waf_host_header=waf_host_header,
+            allow_remote=allow_remote,
+            verify_tls=verify_tls,
+            timeout=timeout,
+            auth_headers=auth_headers,
+            auth_provider=auth_provider,
+            secret_values=tuple(secret_values or ()),
+            redactor=redactor,
+        )
+        self._waf_base_url = self._transport.waf_base_url
+        self._direct_base_url = self._transport.direct_base_url
+        self._waf_host_header = self._transport.waf_host_header
+        self._allow_remote = self._transport.allow_remote
+        self._verify_tls = self._transport.verify_tls
+        self._timeout = self._transport.timeout
         self._max_steps = max(1, int(max_steps))
         self._allow_delete = bool(allow_delete)
-        self._auth_headers: dict[str, str] = dict(auth_headers or {})
-        self._auth_provider = auth_provider
+        self._auth_headers = self._transport.auth_headers
+        self._auth_provider = self._transport.auth_provider
         self._body_snippet_limit = max(256, int(body_snippet_limit))
-
-        initial_secrets: list[str] = list(secret_values or ())
-        initial_secrets.extend(self._auth_headers.values())
-        if auth_provider is not None:
-            initial_secrets.extend(auth_provider.secret_values())
-        self._redactor = (
-            redactor
-            if redactor is not None
-            else LiteralSecretRedactor(initial_secrets)
-        )
-        if redactor is not None and initial_secrets:
-            self._redactor.add_secrets(initial_secrets)
+        self._redactor = self._transport.redactor
 
         self._receipt_store = receipt_store if receipt_store is not None else HttpReceiptStore()
         self._requester: SessionRequester = (
@@ -295,7 +280,7 @@ class SandboxHttpSession:
         host_header: str = "",
         timeout: int = 15,
     ) -> ProbeResponse:
-        return perform_request(
+        return self._transport.send(
             method,
             base_url,
             entry_point,
@@ -304,8 +289,6 @@ class SandboxHttpSession:
             body,
             host_header=host_header,
             timeout=timeout,
-            allow_remote=self._allow_remote,
-            verify_tls=self._verify_tls,
         )
 
     @property
@@ -501,12 +484,9 @@ class SandboxHttpSession:
             my_step_index = self._step_count
             jar_snapshot = dict(self._cookie_jars.get(jar_key, {}))
 
-        resolved_headers = resolve_request_headers(
+        resolved_headers = self._transport.resolve_headers(
             clean_headers,
             clean_profile,
-            auth_headers=self._auth_headers,
-            auth_provider=self._auth_provider,
-            redactor=self._redactor,
         )
         effective_headers = self._merge_cookies(resolved_headers, jar_snapshot)
 
@@ -526,13 +506,10 @@ class SandboxHttpSession:
             and clean_profile.lower() not in _ANONYMOUS_PROFILES
             and self._auth_provider.can_refresh(clean_profile or None)
         ):
-            refreshed_headers = resolve_request_headers(
+            refreshed_headers = self._transport.resolve_headers(
                 clean_headers,
                 clean_profile,
                 force_refresh=True,
-                auth_headers=self._auth_headers,
-                auth_provider=self._auth_provider,
-                redactor=self._redactor,
             )
             effective_headers = self._merge_cookies(refreshed_headers, jar_snapshot)
             response = self._requester(

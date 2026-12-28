@@ -204,7 +204,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ded_p.add_argument(
         "--collaborate",
         action="store_true",
-        help="Use async dual-agent blackboard collaboration (ThreatStrategistAgent <-> VerificationExecutorAgent)",
+        help="[Removed] Legacy dual-agent blackboard collaboration; raises migration error. Use --use-llm instead.",
     )
     ded_p.add_argument("--max-rounds", type=int, default=3, help="Max Strategist-Verifier rounds per gate")
     ded_p.add_argument("--max-concurrency", type=int, default=4, help="Max concurrent sandbox verifications")
@@ -234,7 +234,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ver_p.add_argument(
         "--collaborate",
         action="store_true",
-        help="Use async dual-agent blackboard collaboration for sandbox verification",
+        help="[Removed] Legacy dual-agent blackboard collaboration; raises migration error. Use --use-llm instead.",
     )
     ver_p.add_argument("--max-rounds", type=int, default=3, help="Max Strategist-Verifier rounds per gate")
     ver_p.add_argument("--max-concurrency", type=int, default=4, help="Max concurrent sandbox verifications")
@@ -326,7 +326,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument(
         "--collaborate",
         action="store_true",
-        help="Use async dual-agent blackboard collaboration (ThreatStrategistAgent <-> VerificationExecutorAgent)",
+        help="[Removed] Legacy dual-agent blackboard collaboration; raises migration error. Use --use-llm instead.",
     )
     run_p.add_argument(
         "--resume-run",

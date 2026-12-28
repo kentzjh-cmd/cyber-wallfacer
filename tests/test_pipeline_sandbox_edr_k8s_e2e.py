@@ -27,6 +27,12 @@ from wallfacer.cli.app import main as cli_main
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.deduction import WallbreakerDeductionEngine
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
+from wallfacer.lab.twin import (
+    TwinContract,
+    TwinRoute,
+    TwinSandbox,
+    TwinSinkSpec,
+)
 from wallfacer.models import (
     ChainStatus,
     ControlLayer,
@@ -40,10 +46,6 @@ from wallfacer.sandbox import (
     LiveProbe,
     LiveProbeProfile,
     MockEdrControlPlane,
-    TwinContract,
-    TwinRoute,
-    TwinSandbox,
-    TwinSinkSpec,
 )
 from wallfacer.sandbox.probe_profile import BenignControlSpec
 from wallfacer.web import WebServerConfig, create_workbench_server

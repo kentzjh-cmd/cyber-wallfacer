@@ -9,6 +9,14 @@ from pathlib import Path
 from unittest import mock
 
 from wallfacer.graph import SecurityGraph
+from wallfacer.lab.twin import (
+    TwinContractError,
+    TwinHttpServer,
+    TwinSandbox,
+    WafRuleShim,
+    validate_twin_contract,
+)
+from wallfacer.lab.twin.waf_shim import compile_rule_strings
 from wallfacer.models import (
     AttackChain,
     ControlGate,
@@ -29,16 +37,10 @@ from wallfacer.models import (
 )
 from wallfacer.sandbox import (
     MockEdrControlPlane,
-    TwinContractError,
-    TwinHttpServer,
-    TwinSandbox,
-    WafRuleShim,
     build_workspace_sandbox,
     load_probe_profile,
     resolve_sandbox_backend,
-    validate_twin_contract,
 )
-from wallfacer.sandbox.twin.waf_shim import compile_rule_strings
 
 _JUICE_PROFILE_PATH = (
     Path(__file__).resolve().parent.parent
@@ -623,7 +625,7 @@ class WafShimTransformTests(unittest.TestCase):
     def test_removecomments_strips_block_comments_and_avoids_redos(self) -> None:
         import time
 
-        from wallfacer.sandbox.twin.waf_shim import CompiledWafRule, _apply_transforms
+        from wallfacer.lab.twin.waf_shim import CompiledWafRule, _apply_transforms
 
         self.assertEqual(
             _apply_transforms("SELECT/*c1*/1/*multi\nline*/FROM/*c2*/t", ("removecomments",)),

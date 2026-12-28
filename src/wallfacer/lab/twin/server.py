@@ -9,14 +9,14 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from wallfacer.sandbox.twin.contract import (
+from wallfacer.lab.twin.contract import (
     TwinAuthRequirement,
     TwinContract,
     TwinRewrite,
     TwinRoute,
     TwinSinkSpec,
 )
-from wallfacer.sandbox.twin.waf_shim import WafRuleShim
+from wallfacer.lab.twin.waf_shim import WafRuleShim
 
 
 def _apply_rewrites(path: str, rewrites: tuple[TwinRewrite, ...]) -> str:

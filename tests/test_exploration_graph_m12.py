@@ -16,20 +16,17 @@ from wallfacer.cli import main as cli_main
 from wallfacer.deduction import WallbreakerAgentEngine
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
 from wallfacer.graph.exploration import ExplorationGraph
-from wallfacer.legacy.blackboard import CollaborationBlackboard
 from wallfacer.models import (
     AttackChain,
     CollaborationBudget,
     ControlGate,
     ControlLayer,
     Evidence,
-    ExecutionObservation,
     ExplorationEdgeType,
     ExplorationNodeType,
     ExplorationStatus,
     GateVerdict,
     KillChainStage,
-    ObservationOutcome,
 )
 from wallfacer.paths import asset_fingerprint
 from wallfacer.service import WorkspacePipelineService
@@ -193,53 +190,6 @@ class DualGraphBlackboardTests(unittest.TestCase):
         )
         return chain
 
-    def test_blackboard_records_intent_fact_and_finding(self) -> None:
-        graph = SecurityGraph()
-        exploration = ExplorationGraph(project_id="demo", total_assets=1)
-        blackboard = CollaborationBlackboard(store=graph, project_id="demo", exploration=exploration)
-        chain = self._chain()
-        blackboard.register_chain(chain)
-
-        task = blackboard.enqueue_task("c1", "gate-p3-waf", KillChainStage.WAF_BYPASS)
-        intent = exploration.get_node(f"intent:{task.task_id}")
-        self.assertIsNotNone(intent)
-        self.assertEqual(intent.node_type, ExplorationNodeType.INTENT)
-
-        observation = ExecutionObservation(
-            task_id=task.task_id,
-            chain_id="c1",
-            gate_id="gate-p3-waf",
-            outcome=ObservationOutcome.BLOCKED,
-            evidences=(Evidence(source="sandbox", location="loc", summary="blocked"),),
-        )
-        self.assertTrue(blackboard.record_observation(observation))
-        fact = exploration.get_node(f"fact:{task.task_id}")
-        self.assertIsNotNone(fact)
-        self.assertEqual(fact.node_type, ExplorationNodeType.FACT)
-        self.assertEqual(exploration.anchored_assets(fact.node_id), ("waf-rule:942100",))
-        self.assertTrue(
-            any(
-                e.edge_type == ExplorationEdgeType.INVALIDATES
-                and e.source_id == fact.node_id
-                and e.target_id == intent.node_id
-                for e in exploration.edges()
-            )
-        )
-
-        gate = ControlGate(
-            gate_id="gate-p3-waf",
-            layer=ControlLayer.WAF,
-            description="WAF virtual patch",
-            verdict=GateVerdict.BLOCKED,
-            stage=KillChainStage.WAF_BYPASS,
-            node_id="waf-rule:942100",
-            evidences=(Evidence(source="sandbox", location="loc", summary="blocked"),),
-        )
-        blackboard.apply_verified_gate("c1", gate)
-        finding = exploration.get_node("finding:c1:gate-p3-waf")
-        self.assertIsNotNone(finding)
-        self.assertEqual(finding.node_type, ExplorationNodeType.FINDING)
-        self.assertEqual(exploration.get_node(intent.node_id).status, ExplorationStatus.REFUTED)
 
     def test_agent_engine_budget_is_injectable_and_not_clamped(self) -> None:
         engine = WallbreakerAgentEngine(
@@ -410,26 +360,7 @@ class BlackboardResumeFingerprintTests(unittest.TestCase):
         runs_dir: Path,
     ) -> str:
         exploration = ExplorationGraph(project_id=ws.project_id)
-        blackboard = CollaborationBlackboard(
-            store=store,
-            project_id=ws.project_id,
-            exploration=exploration,
-            workspace_root=workspace_root,
-            allowed_roots=[workspace_root / "repos" / "orders-api"],
-        )
         chain = AttackChain("c1", "sink-sqli-orders", ["sink-sqli-orders"])
-        chain.gates.append(
-            ControlGate(
-                gate_id="gate-p3-waf",
-                layer=ControlLayer.WAF,
-                description="WAF virtual patch",
-                stage=KillChainStage.WAF_BYPASS,
-                node_id="sink-sqli-orders",
-            )
-        )
-        blackboard.register_chain(chain)
-        task = blackboard.enqueue_task("c1", "gate-p3-waf", KillChainStage.WAF_BYPASS)
-
         gate = ControlGate(
             gate_id="gate-p3-waf",
             layer=ControlLayer.WAF,
@@ -439,16 +370,20 @@ class BlackboardResumeFingerprintTests(unittest.TestCase):
             node_id="sink-sqli-orders",
             evidences=(Evidence(source="sandbox", location="loc", summary="blocked"),),
         )
-        blackboard.apply_verified_gate("c1", gate)
+        chain.gates.append(gate)
 
-        intent = exploration.get_node(f"intent:{task.task_id}")
+        service = WorkspacePipelineService()
+        intent_id = service.record_gate_verification_lineage(
+            ws, store, exploration, chain, gate
+        )
+
+        intent = exploration.get_node(intent_id)
         self.assertIsNotNone(intent)
         assert intent is not None
         self.assertEqual(intent.status, ExplorationStatus.REFUTED)
         self.assertEqual(exploration.anchored_assets(intent.node_id), ("sink-sqli-orders",))
         self.assertTrue(intent.attributes.get("asset_content_fingerprint"))
 
-        service = WorkspacePipelineService()
         service.persist_exploration(ws, exploration, run_id="run-a", runs_dir=runs_dir)
         return intent.node_id
 

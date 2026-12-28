@@ -21,7 +21,6 @@ from wallfacer.cli.render import _render_report
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.deduction import CodeAuditAgent, WallbreakerDeductionEngine
 from wallfacer.graph import SecurityGraph
-from wallfacer.legacy.blackboard import CollaborationBlackboard
 from wallfacer.models import (
     ControlLayer,
     EvidenceGrade,
@@ -361,12 +360,6 @@ class EvidenceGradingM16Tests(unittest.TestCase):
             run_dir = save_run_audit(ws_dir, status, [], anchoring_metrics=anchoring)
             summary_doc = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
             self.assertEqual(summary_doc["white_box_anchoring_rate"], 0.0)
-
-            # Blackboard registers code_anchor intent and CodeAuditAgent anchors via scripted LLM.
-            bb = CollaborationBlackboard(store=store, project_id=ws.project_id)
-            intents = bb.register_code_anchor_intents(store, ws.project_id)
-            self.assertEqual(len(intents), 1)
-            self.assertEqual(intents[0].gate_id, "code_anchor")
 
             llm = ScriptedLLMClient(
                 [

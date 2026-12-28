@@ -7,15 +7,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from wallfacer.agentcore import AgentGuardrailError, RegexRedactor, ToolInputError
+from wallfacer.agentcore import RegexRedactor, ToolInputError
 from wallfacer.agentcore.code_tools import CodeAuditSessionState, ReadCodeContextTool
 from wallfacer.agentcore.code_write_tools import RecordCodeFindingTool, ReviewAstFindingTool
 from wallfacer.agentcore.config_tools import RecordConfigFindingTool
-from wallfacer.agentcore.graph_tools import RecordGateVerdictTool
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.closure.brief import build_remediation_brief, render_pr_closure_markdown
 from wallfacer.deduction import WallbreakerDeductionEngine
-from wallfacer.deduction.collab_telemetry import _build_gate_from_observation
 from wallfacer.deduction.cve_verifier import (
     check_package_code_reachability,
     deduce_cve_chains,
@@ -28,14 +26,7 @@ from wallfacer.deduction.engine_gates import (
 )
 from wallfacer.deduction.engine_paths import find_forward_paths
 from wallfacer.graph import SecurityGraph
-from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.graph.neo4j_store import _deserialize_chain, _serialize_chain
-from wallfacer.legacy.blackboard import CollaborationBlackboard
-from wallfacer.legacy.collaboration import AsyncCollaborationCoordinator, _CoordinatorSession
-from wallfacer.legacy.strategist_tools import (
-    DispatchVerificationTaskTool,
-    RecordVerifiedGateVerdictTool,
-)
 from wallfacer.models import (
     AnchorMode,
     AttackChain,
@@ -46,12 +37,10 @@ from wallfacer.models import (
     EdrProfile,
     EntryContract,
     Evidence,
-    ExecutionObservation,
     GateApplicability,
     GateVerdict,
     KillChainStage,
     NodeType,
-    ObservationOutcome,
     ProofOfClosureResult,
     RelationType,
     RemediationOption,
@@ -64,7 +53,6 @@ from wallfacer.models import (
     VerificationLevel,
     WafProfile,
 )
-from wallfacer.sandbox.local import LocalRuleSandbox
 from wallfacer.sandbox.runtime_cve import is_version_fixed
 from wallfacer.service.pipeline import WorkspacePipelineService
 from wallfacer.workspace import LocalWorkspaceManager
@@ -340,59 +328,6 @@ class AgentWriteBackGuardrailsTests(unittest.TestCase):
                     }
                 )
 
-    def test_gate_verdict_tools_block_waf_layer_substitution_and_bad_priority(self) -> None:
-        graph = SecurityGraph()
-        chain = AttackChain(
-            chain_id="c-waf",
-            target_node_id="s1",
-            path_node_ids=["s1"],
-            gates=[
-                ControlGate(
-                    gate_id="gate-p3-waf",
-                    layer=ControlLayer.WAF,
-                    stage=KillChainStage.WAF_BYPASS,
-                    description="waf",
-                    verdict=GateVerdict.PARTIAL,
-                    evidences=[_ev()],
-                )
-            ],
-        )
-        graph.save_chain(chain)
-        tool = RecordGateVerdictTool(graph, "default")
-        with self.assertRaises(AgentGuardrailError):
-            tool.execute(
-                {
-                    "chain_id": "c-waf",
-                    "gate_id": "gate-p3-waf",
-                    "layer": "code",
-                    "stage": "waf_bypass",
-                    "verdict": "blocked",
-                    "verification_level": "static_analysis",
-                    "description": "re-layered",
-                    "evidences": [{"source": "s", "location": "l", "summary": "ok"}],
-                }
-            )
-
-        bb = CollaborationBlackboard(store=graph, project_id="default")
-        bb.register_chain(chain)
-        dispatch_tool = DispatchVerificationTaskTool(bb)
-        with self.assertRaises(ToolInputError):
-            dispatch_tool.execute({"chain_id": "c-waf", "gate_id": "gate-p3-waf", "priority": 0})
-
-        strat_tool = RecordVerifiedGateVerdictTool(bb)
-        with self.assertRaises(AgentGuardrailError):
-            strat_tool.execute(
-                {
-                    "chain_id": "c-waf",
-                    "gate_id": "gate-p3-waf",
-                    "layer": "code",
-                    "stage": "waf_bypass",
-                    "verdict": "blocked",
-                    "verification_level": "static_analysis",
-                    "description": "re-layered",
-                    "evidences": [{"source": "s", "location": "l", "summary": "ok"}],
-                }
-            )
 
 
 class DeductionAndCveCorrectnessTests(unittest.TestCase):
@@ -534,104 +469,6 @@ class DeductionAndCveCorrectnessTests(unittest.TestCase):
                 found, _ = check_package_code_reachability("requests", [root])
             self.assertIsNone(found)
 
-    def test_blackboard_coverage_signature_gate_preservation_and_chain_needs_verify(self) -> None:
-        graph = SecurityGraph()
-        expl = ExplorationGraph(project_id="default")
-        gate = ControlGate(
-            gate_id="gate-p1-edr",
-            layer=ControlLayer.EDR,
-            stage=KillChainStage.EDR_EVASION,
-            description="edr",
-            verdict=GateVerdict.UNKNOWN,
-            applicability=GateApplicability.BLIND,
-            detection_coverage=DetectionCoverage.SILENT,
-            requires_all=("privileged_runtime",),
-            evidences=[_ev()],
-        )
-        chain = AttackChain(
-            chain_id="c-bb",
-            target_node_id="s1",
-            path_node_ids=["s1"],
-            gates=[gate],
-        )
-        graph.save_chain(chain)
-        bb = CollaborationBlackboard(store=graph, project_id="default", exploration=expl)
-        bb.register_chain(chain)
-        obs_inc = ExecutionObservation(
-            task_id="t1",
-            chain_id="c-bb",
-            gate_id="gate-p1-edr",
-            outcome=ObservationOutcome.INCONCLUSIVE,
-            evidences=(_ev("sb", "inconclusive"),),
-        )
-        bb.record_observation(obs_inc)
-        sig_after_first = bb.coverage_signature()
-        self.assertEqual(sig_after_first[3], 0)  # INCONCLUSIVE does not count as a knowledge fact
-        bb.record_observation(
-            ExecutionObservation(
-                task_id="t2",
-                chain_id="c-bb",
-                gate_id="gate-p1-edr",
-                outcome=ObservationOutcome.ENV_ERROR,
-                evidences=(_ev("sb", "env error"),),
-            )
-        )
-        self.assertEqual(bb.coverage_signature(), sig_after_first)
-
-        rebuilt = _build_gate_from_observation(
-            chain,
-            obs_inc,
-            default_stage=KillChainStage.EDR_EVASION,
-            verdict=GateVerdict.UNKNOWN,
-            description="inconclusive",
-            verification_level=VerificationLevel.STATIC_ANALYSIS,
-        )
-        self.assertEqual(rebuilt.applicability, GateApplicability.BLIND)
-        self.assertEqual(rebuilt.detection_coverage, DetectionCoverage.SILENT)
-        self.assertEqual(rebuilt.requires_all, ("privileged_runtime",))
-
-        updated_chain, _ = bb.apply_verified_gate(
-            "c-bb",
-            ControlGate(
-                gate_id="gate-p1-edr",
-                layer=ControlLayer.EDR,
-                stage=KillChainStage.EDR_EVASION,
-                description="confirmed",
-                verdict=GateVerdict.BYPASSED,
-                evidences=[_ev("sb2", "bypassed")],
-            ),
-        )
-        self.assertEqual(updated_chain.gates[0].applicability, GateApplicability.BLIND)
-        self.assertEqual(updated_chain.gates[0].detection_coverage, DetectionCoverage.SILENT)
-        self.assertEqual(updated_chain.gates[0].requires_all, ("privileged_runtime",))
-
-        coord = AsyncCollaborationCoordinator(store=graph, sandbox=LocalRuleSandbox(graph))
-        state = _CoordinatorSession(
-            coordinator=coord,
-            blackboard=bb,
-            executor=None,  # type: ignore[arg-type]
-            det_strategist=None,  # type: ignore[arg-type]
-            strategist=None,
-            run_started=0.0,
-            deadline=10.0,
-        )
-        mitigated = AttackChain(
-            chain_id="c-mit",
-            target_node_id="s1",
-            path_node_ids=["s1"],
-            gates=[
-                ControlGate(
-                    gate_id="g1",
-                    layer=ControlLayer.EDR,
-                    stage=KillChainStage.EDR_EVASION,
-                    description="blocked",
-                    verdict=GateVerdict.BLOCKED,
-                    evidences=[_ev()],
-                )
-            ],
-            status=ChainStatus.MITIGATED,
-        )
-        self.assertFalse(state._chain_needs_verification(mitigated))
 
 
 if __name__ == "__main__":

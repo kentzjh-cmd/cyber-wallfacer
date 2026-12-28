@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 from typing import Protocol
 
+from wallfacer.collectors.code_builder import emit_auth_guard_nodes_and_edges
 from wallfacer.collectors.code_ts import (
     ExpressRoute,
     HandlerFunction,
@@ -20,11 +21,6 @@ from wallfacer.collectors.code_ts import (
     extract_handler_functions,
 )
 from wallfacer.models import (
-    ControlLayer,
-    EdgeOrigin,
-    Evidence,
-    NodeType,
-    RelationType,
     SecurityEdge,
     SecurityNode,
 )
@@ -236,64 +232,6 @@ def find_brace_block_end(
         if opened and depth <= 0:
             return index + 1
     return len(lines)
-
-
-def emit_auth_guard_nodes_and_edges(
-    *,
-    endpoint_id: str,
-    route_path: str,
-    auth_middlewares: tuple[str, ...],
-    source_name: str,
-    file_path: str,
-    line: int,
-    project_id: str,
-    auth_nodes_by_id: dict[str, SecurityNode],
-    edges: list[SecurityEdge],
-    seen_edges: set[tuple[str, str, str]],
-) -> None:
-    """Attach ``AUTH_MIDDLEWARE`` nodes and ``GUARDED_BY_AUTH`` edges for an endpoint."""
-    for mw in auth_middlewares:
-        cleaned = mw.strip()
-        if not cleaned:
-            continue
-        auth_id = f"auth:{cleaned}"
-        if auth_id not in auth_nodes_by_id:
-            auth_nodes_by_id[auth_id] = SecurityNode(
-                node_id=auth_id,
-                node_type=NodeType.AUTH_MIDDLEWARE,
-                layer=ControlLayer.CODE,
-                name=cleaned,
-                attributes={"enforced": True, "file": file_path, "line": line},
-                project_id=project_id,
-                evidence=(
-                    Evidence(
-                        source=source_name,
-                        location=f"{file_path}:{line}",
-                        summary=f"Auth middleware {cleaned} declared",
-                    ),
-                ),
-            )
-        edge_key = (endpoint_id, auth_id, RelationType.GUARDED_BY_AUTH.value)
-        if edge_key in seen_edges:
-            continue
-        seen_edges.add(edge_key)
-        edges.append(
-            SecurityEdge(
-                source_id=endpoint_id,
-                target_id=auth_id,
-                relation=RelationType.GUARDED_BY_AUTH,
-                evidence=(
-                    Evidence(
-                        source=source_name,
-                        location=f"{file_path}:{line}",
-                        summary=f"Endpoint {route_path} guarded by {cleaned}",
-                    ),
-                ),
-                origin=EdgeOrigin.DETERMINISTIC,
-                confidence=1.0,
-                project_id=project_id,
-            )
-        )
 
 
 class ExpressEndpointExtractor:

@@ -25,7 +25,6 @@ operator and ``verify_closure`` only re-runs the probe to observe the effect.
 from __future__ import annotations
 
 import threading
-import urllib.parse
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Protocol
@@ -70,7 +69,7 @@ from wallfacer.sandbox.live_observation import (
     build_transport_error_observation,
 )
 from wallfacer.sandbox.live_probe import resolve_static_probe_overrides
-from wallfacer.sandbox.live_transport import perform_request, resolve_request_headers
+from wallfacer.sandbox.live_transport import TransportContext
 from wallfacer.sandbox.live_verdict import classify_response, evaluate_variant_probe_verdict
 from wallfacer.sandbox.probe_profile import (
     DEFAULT_MAX_SYNTHESIZED_PROBES,
@@ -80,7 +79,6 @@ from wallfacer.sandbox.probe_profile import (
     ProbeResponse,
     UnsafeTargetURLError,
     _parse_remediation_override,
-    _SecretRedactor,
     evaluate_sink,
     load_probe_profile,
     validate_target_url,
@@ -148,18 +146,21 @@ class LiveHttpSandbox:
     ) -> None:
         self._store = store
         self._project_id = project_id
-        self._allow_remote = allow_remote
-        if profile is not None:
-            validate_target_url(
-                profile.waf_base_url,
-                allow_remote=allow_remote,
-                label="waf.base_url",
-            )
-            validate_target_url(
-                profile.direct_base_url,
-                allow_remote=allow_remote,
-                label="direct.base_url",
-            )
+        self._transport = TransportContext.create(
+            waf_base_url=profile.waf_base_url if profile is not None else "",
+            direct_base_url=profile.direct_base_url if profile is not None else "",
+            waf_host_header=profile.waf_host_header if profile is not None else "",
+            allow_remote=allow_remote,
+            verify_tls=verify_tls,
+            timeout=profile.timeout if profile is not None else 15,
+            auth_headers=auth_headers,
+            auth_provider=auth_provider,
+            secret_values=secret_values or (profile.secret_values if profile is not None else ()),
+            include_url_encoded=True,
+            waf_label="waf.base_url",
+            direct_label="direct.base_url",
+        )
+        self._allow_remote = self._transport.allow_remote
         self._profile = profile
         self._allow_synthesis = (
             bool(allow_synthesis)
@@ -180,26 +181,12 @@ class LiveHttpSandbox:
         self._receipt_store = receipt_store
         self._recorded_probes: dict[str, LiveProbe] = {}
         self._recorded_probes_lock = threading.Lock()
-        self._auth_headers: dict[str, str] = {
-            str(k).strip(): str(v) for k, v in (auth_headers or {}).items() if str(k).strip()
-        }
-        self._auth_provider = auth_provider
-        self._verify_tls = bool(verify_tls)
+        self._auth_headers = self._transport.auth_headers
+        self._auth_provider = self._transport.auth_provider
+        self._verify_tls = self._transport.verify_tls
         self._lock = threading.RLock()
         self._synthesized_probes_executed = 0
-        provider_secrets = auth_provider.secret_values() if auth_provider is not None else ()
-        raw_secrets = (
-            *(secret_values or (profile.secret_values if profile is not None else ())),
-            *provider_secrets,
-            *(v for v in self._auth_headers.values() if v),
-        )
-        encoded_secrets = tuple(
-            urllib.parse.quote(val, safe="")
-            for val in raw_secrets
-            if val and urllib.parse.quote(val, safe="") != val
-        )
-        effective_secrets = tuple(dict.fromkeys((*raw_secrets, *encoded_secrets)))
-        self._redactor = _SecretRedactor(effective_secrets)
+        self._redactor = self._transport.redactor
 
     @property
     def supported_stages(self) -> frozenset[KillChainStage]:
@@ -400,7 +387,7 @@ class LiveHttpSandbox:
         timeout: int = 15,
     ) -> ProbeResponse:
         """Send one HTTP request to the validated target and return the response."""
-        return perform_request(
+        return self._transport.send(
             method,
             base_url,
             entry_point,
@@ -409,8 +396,6 @@ class LiveHttpSandbox:
             body,
             host_header,
             timeout,
-            allow_remote=self._allow_remote,
-            verify_tls=self._verify_tls,
         )
 
 
@@ -422,13 +407,10 @@ class LiveHttpSandbox:
         force_refresh: bool = False,
     ) -> dict[str, str]:
         """Merge static auth headers, dynamic session headers, and probe headers."""
-        return resolve_request_headers(
+        return self._transport.resolve_headers(
             probe_headers,
             auth_profile,
             force_refresh=force_refresh,
-            auth_headers=self._auth_headers,
-            auth_provider=self._auth_provider,
-            redactor=self._redactor,
         )
 
     # -- probe execution -------------------------------------------------------

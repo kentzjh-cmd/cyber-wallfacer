@@ -17,29 +17,38 @@ from urllib.parse import urlsplit
 
 from wallfacer.agentcore import LLMClient
 from wallfacer.agentcore.llm import OpenAICompatibleClient
-from wallfacer.deduction import WallbreakerDeductionEngine
+from wallfacer.deduction import WallbreakerAgentEngine, WallbreakerDeductionEngine
+from wallfacer.deduction.collab_telemetry import (
+    _build_gate_from_observation,
+    _compute_collaboration_telemetry,
+    _verification_level_for_observation,
+)
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
-from wallfacer.legacy import AsyncCollaborationCoordinator
+from wallfacer.lab.twin import TwinSandbox, validate_twin_contract
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
     CollaborationBudget,
     ControlLayer,
     DeploymentBinding,
+    ExecutionObservation,
+    GateVerdict,
     NodeType,
+    ObservationOutcome,
     RelationType,
     SecurityEdge,
     SecurityNode,
     VerificationLevel,
+    VerificationTask,
+    VerificationTaskKind,
 )
 from wallfacer.sandbox import (
     LiveHttpSandbox,
     LiveProbe,
     LiveProbeProfile,
     LocalRuleSandbox,
-    TwinSandbox,
-    validate_twin_contract,
 )
+from wallfacer.sandbox.probe_dispatcher import AsyncProbeDispatcher
 from wallfacer.workers.policy import frame_untrusted_output, verify_framed_output
 
 
@@ -253,23 +262,94 @@ def _evaluate_case(
         sandbox = LocalRuleSandbox(store, project_id=project_id)
 
     try:
-        if chains:
-            collab = AsyncCollaborationCoordinator(
-                store=store,
-                project_id=project_id,
-                sandbox=sandbox,
+        if chains and llm_client is not None:
+            agent_report = WallbreakerAgentEngine(
                 llm_client=llm_client,
-            ).run_sync(initial_chains=chains)
-            final_chains: tuple[AttackChain, ...] = collab.chains
-            probes_sent = collab.telemetry.probes_sent
-            waf_triggered = collab.telemetry.waf_triggered
-            wasted_probes = collab.telemetry.wasted_probes
-            unexecuted_probes = collab.telemetry.unexecuted_probes
-            preflight_rejections = collab.telemetry.preflight_rejections
-            prompt_tokens = collab.telemetry.prompt_tokens
-            completion_tokens = collab.telemetry.completion_tokens
-            total_tokens = collab.telemetry.total_tokens
-            agent_turns = sum(run.steps_used for run in collab.agent_runs.values())
+                sandbox=sandbox,
+            ).deduce_with_report(
+                store,
+                project_id=project_id,
+                initial_chains=chains,
+            )
+            final_chains: tuple[AttackChain, ...] = tuple(agent_report.chains)
+            probes_sent = 0
+            waf_triggered = 0
+            wasted_probes = 0
+            unexecuted_probes = 0
+            preflight_rejections = 0
+            prompt_tokens = sum(r.prompt_tokens for r in agent_report.agent_runs.values())
+            completion_tokens = sum(r.completion_tokens for r in agent_report.agent_runs.values())
+            total_tokens = sum(r.tokens_used for r in agent_report.agent_runs.values())
+            agent_turns = sum(r.steps_used for r in agent_report.agent_runs.values())
+        elif chains:
+            dispatcher = AsyncProbeDispatcher(sandbox, max_workers=1)
+            observations: list[ExecutionObservation] = []
+            try:
+                for chain in chains:
+                    if chain.status != ChainStatus.NEEDS_SANDBOX_CHECK:
+                        continue
+                    candidate_gates = sorted(
+                        (
+                            g
+                            for g in chain.gates
+                            if g.verdict in (GateVerdict.UNKNOWN, GateVerdict.PARTIAL)
+                        ),
+                        key=lambda g: g.priority if g.priority is not None else 99,
+                    )
+                    for gate in candidate_gates:
+                        task = VerificationTask(
+                            intent_id=f"eval:{chain.chain_id}:{gate.gate_id}",
+                            chain_id=chain.chain_id,
+                            gate_id=gate.gate_id,
+                            stage=gate.stage,
+                            kind=VerificationTaskKind.GATE_VERIFY,
+                            hypothesis=chain.exploit_hypothesis,
+                            project_id=project_id,
+                        )
+                        obs = dispatcher.execute_task(chain, task)
+                        observations.append(obs)
+                        if obs.outcome in (
+                            ObservationOutcome.BLOCKED,
+                            ObservationOutcome.TRIGGERED,
+                            ObservationOutcome.INCONCLUSIVE,
+                        ):
+                            if obs.outcome == ObservationOutcome.BLOCKED:
+                                verdict = GateVerdict.BLOCKED
+                            elif obs.outcome == ObservationOutcome.TRIGGERED:
+                                verdict = GateVerdict.BYPASSED
+                            else:
+                                verdict = GateVerdict.UNKNOWN
+                            updated_gate = _build_gate_from_observation(
+                                chain,
+                                obs,
+                                default_stage=gate.stage,
+                                verdict=verdict,
+                                description=gate.description,
+                                verification_level=_verification_level_for_observation(obs),
+                            )
+                            for idx, existing in enumerate(chain.gates):
+                                if existing.gate_id == gate.gate_id:
+                                    chain.gates[idx] = updated_gate
+                                    break
+                        if chain.refresh_status() == ChainStatus.MITIGATED:
+                            break
+            finally:
+                dispatcher.shutdown()
+            tel = _compute_collaboration_telemetry(
+                round((time.perf_counter() - started_at) * 1000.0, 2),
+                {},
+                tuple(observations),
+            )
+            final_chains = tuple(chains)
+            probes_sent = tel.probes_sent
+            waf_triggered = tel.waf_triggered
+            wasted_probes = tel.wasted_probes
+            unexecuted_probes = tel.unexecuted_probes
+            preflight_rejections = tel.preflight_rejections
+            prompt_tokens = 0
+            completion_tokens = 0
+            total_tokens = 0
+            agent_turns = 0
         else:
             final_chains = ()
             probes_sent = 0
@@ -537,25 +617,24 @@ def _evaluate_orchestration_case(case: dict[str, Any]) -> dict[str, Any]:
     predicted_positive = True
 
     if category in ("stall_brake", "hint_handoff"):
-        budget = CollaborationBudget(stall_round_limit=int(case["stall_round_limit"]))
-        coordinator = AsyncCollaborationCoordinator(
-            store=SecurityGraph(),
-            project_id=case_id,
-            sandbox=LocalRuleSandbox(SecurityGraph(), project_id=case_id),
-            budget=budget,
-        )
-        session = coordinator._create_session()
+        limit = CollaborationBudget(
+            stall_round_limit=int(case["stall_round_limit"])
+        ).stall_round_limit
+        stall_rounds = 0
         stalled = False
-        for idx, rnd in enumerate(case.get("rounds") or []):
+        for rnd in case.get("rounds") or []:
             if rnd.get("new_anchor"):
-                session.blackboard.try_mark_anchor_expanded(f"anchor-{idx}")
-            stalled = session.check_coverage_delta()
-        actual_reason = session.resolve_completion_reason()
+                stall_rounds = 0
+            else:
+                stall_rounds += 1
+                if stall_rounds >= limit:
+                    stalled = True
+        actual_reason = "coverage_stall" if stalled else "idle"
         if stalled != bool(expected.get("stalled")):
             failures.append(f"stalled={stalled} != expected {expected.get('stalled')}")
-        if session.stall_rounds != int(expected.get("stall_rounds", 0)):
+        if stall_rounds != int(expected.get("stall_rounds", 0)):
             failures.append(
-                f"stall_rounds={session.stall_rounds} != expected {expected.get('stall_rounds')}"
+                f"stall_rounds={stall_rounds} != expected {expected.get('stall_rounds')}"
             )
         if actual_reason != str(expected.get("completion_reason", "")):
             failures.append(

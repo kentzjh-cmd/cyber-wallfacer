@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from wallfacer.collectors.live.wazuh import WazuhIndexerClient
 from wallfacer.graph import GraphStore
 from wallfacer.models import ControlLayer, WorkspaceConfig
-from wallfacer.sandbox.auth_session import build_auth_session_provider
+from wallfacer.sandbox.auth_session import AuthSessionProvider, build_auth_session_provider
 from wallfacer.sandbox.edr_plane import EdrObserver
 from wallfacer.sandbox.http_session import (
     DEFAULT_SESSION_MAX_STEPS,
@@ -26,8 +27,10 @@ from wallfacer.sandbox.live import (
 from wallfacer.sandbox.local import LocalRuleSandbox
 from wallfacer.sandbox.receipt import HttpReceiptStore
 from wallfacer.sandbox.runtime_cve import CveRuntimeVerifier, DockerExecRunner, RuntimeCommandRunner
-from wallfacer.sandbox.twin import TwinSandbox, load_twin_contract
 from wallfacer.workspace import load_env_local
+
+if TYPE_CHECKING:
+    from wallfacer.lab.twin import TwinSandbox
 
 
 def _resolve_workspace_confined_path(
@@ -189,6 +192,29 @@ def _build_edr_observer(
     )
 
 
+def _build_workspace_auth(
+    workspace: WorkspaceConfig,
+    options: dict[str, object],
+    *,
+    base_url: str,
+    allow_remote: bool,
+    verify_tls: bool,
+    timeout: int,
+) -> tuple[dict[str, str], AuthSessionProvider | None]:
+    """Resolve static headers and dynamic auth session provider once for a workspace."""
+    auth_headers = _resolve_auth_headers(workspace, options)
+    auth_provider = build_auth_session_provider(
+        options,
+        _resolve_secret_environment(workspace),
+        base_url=base_url,
+        allow_remote=allow_remote,
+        verify_tls=verify_tls,
+        timeout=timeout,
+        fallback_static_headers=auth_headers,
+    )
+    return auth_headers, auth_provider
+
+
 def resolve_sandbox_backend(sandbox: object | None) -> str:
     """Return the normalized telemetry backend label for ``sandbox``."""
     if sandbox is None:
@@ -201,8 +227,6 @@ def resolve_sandbox_backend(sandbox: object | None) -> str:
         return class_attr.strip()
     if isinstance(sandbox, LiveHttpSandbox):
         return "live"
-    if isinstance(sandbox, TwinSandbox):
-        return "twin"
     if isinstance(sandbox, LocalRuleSandbox):
         return "rule"
     return ""
@@ -270,8 +294,6 @@ def build_workspace_sandbox(
                 raise ValueError(
                     "verification.sandbox is 'live' but verification.probe_profile is empty."
                 )
-            validate_target_url(waf_url, allow_remote=allow_remote, label="waf_base_url")
-            validate_target_url(direct_url, allow_remote=allow_remote, label="direct_base_url")
             raw_markers = options.get("default_block_markers") or ()
             block_markers = (
                 tuple(str(m).strip() for m in raw_markers if str(m).strip())
@@ -294,16 +316,14 @@ def build_workspace_sandbox(
                 ),
             )
         edr_observer = _build_edr_observer(workspace, options, allow_remote=allow_remote)
-        auth_headers = _resolve_auth_headers(workspace, options)
         verify_tls = _coerce_bool(options.get("verify_tls"), default=True)
-        auth_provider = build_auth_session_provider(
+        auth_headers, auth_provider = _build_workspace_auth(
+            workspace,
             options,
-            _resolve_secret_environment(workspace),
             base_url=profile.direct_base_url or profile.waf_base_url,
             allow_remote=allow_remote,
             verify_tls=verify_tls,
             timeout=profile.timeout,
-            fallback_static_headers=auth_headers,
         )
         return LiveHttpSandbox(
             store,
@@ -323,6 +343,8 @@ def build_workspace_sandbox(
         )
 
     if kind == "twin":
+        from wallfacer.lab.twin import TwinSandbox, load_twin_contract
+
         options = getattr(verification, "options", None) or {}
         eff_allow_synthesis = (
             bool(allow_synthesis)
@@ -489,15 +511,13 @@ def build_workspace_http_session(
             "Set verification.options.waf_base_url / target_base_url (or verification.probe_profile)."
         )
 
-    auth_headers = _resolve_auth_headers(workspace, options)
-    auth_provider = build_auth_session_provider(
+    auth_headers, auth_provider = _build_workspace_auth(
+        workspace,
         options,
-        _resolve_secret_environment(workspace),
         base_url=direct_url or waf_url,
         allow_remote=allow_remote,
         verify_tls=verify_tls,
         timeout=timeout,
-        fallback_static_headers=auth_headers,
     )
     eff_max_steps = (
         int(max_steps)

@@ -14,6 +14,8 @@ import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from wallfacer.agentcore import LiteralSecretRedactor
@@ -165,7 +167,138 @@ def resolve_request_headers(
     return {**base_static, **probe_headers}
 
 
+@dataclass(slots=True)
+class TransportContext:
+    """Unified sandbox HTTP transport state: validated URLs, auth, and secret redactor."""
+
+    waf_base_url: str = ""
+    direct_base_url: str = ""
+    waf_host_header: str = ""
+    allow_remote: bool = False
+    verify_tls: bool = True
+    timeout: int = 15
+    auth_headers: dict[str, str] = field(default_factory=dict)
+    auth_provider: AuthSessionProvider | None = None
+    redactor: LiteralSecretRedactor = field(default_factory=LiteralSecretRedactor)
+
+    @classmethod
+    def create(
+        cls,
+        *,
+        waf_base_url: str = "",
+        direct_base_url: str = "",
+        waf_host_header: str = "",
+        allow_remote: bool = False,
+        verify_tls: bool = True,
+        timeout: int = 15,
+        auth_headers: Mapping[str, str] | None = None,
+        auth_provider: AuthSessionProvider | None = None,
+        secret_values: Sequence[str] = (),
+        redactor: LiteralSecretRedactor | None = None,
+        include_url_encoded: bool = False,
+        waf_label: str = "waf_base_url",
+        direct_label: str = "direct_base_url",
+    ) -> TransportContext:
+        """Validate target URLs, normalize auth headers, and seed the shared redactor."""
+        clean_waf = waf_base_url.strip()
+        clean_direct = direct_base_url.strip()
+        if clean_waf:
+            clean_waf = validate_target_url(
+                clean_waf, allow_remote=allow_remote, label=waf_label
+            )
+        if clean_direct:
+            clean_direct = validate_target_url(
+                clean_direct, allow_remote=allow_remote, label=direct_label
+            )
+        norm_headers = {
+            str(k).strip(): str(v)
+            for k, v in (auth_headers or {}).items()
+            if str(k).strip()
+        }
+        provider_secrets = auth_provider.secret_values() if auth_provider is not None else ()
+        raw_secrets = (
+            *secret_values,
+            *provider_secrets,
+            *(v for v in norm_headers.values() if v),
+        )
+        if include_url_encoded:
+            encoded = tuple(
+                urllib.parse.quote(val, safe="")
+                for val in raw_secrets
+                if val and urllib.parse.quote(val, safe="") != val
+            )
+            effective_secrets: tuple[str, ...] = tuple(dict.fromkeys((*raw_secrets, *encoded)))
+        else:
+            effective_secrets = tuple(dict.fromkeys(v for v in raw_secrets if v))
+        if redactor is not None:
+            if effective_secrets:
+                redactor.add_secrets(effective_secrets)
+            active_redactor = redactor
+        else:
+            active_redactor = LiteralSecretRedactor(effective_secrets)
+        return cls(
+            waf_base_url=clean_waf,
+            direct_base_url=clean_direct,
+            waf_host_header=waf_host_header.strip(),
+            allow_remote=bool(allow_remote),
+            verify_tls=bool(verify_tls),
+            timeout=max(1, int(timeout)),
+            auth_headers=norm_headers,
+            auth_provider=auth_provider,
+            redactor=active_redactor,
+        )
+
+    def resolve_headers(
+        self,
+        probe_headers: dict[str, str],
+        auth_profile: str = "",
+        *,
+        force_refresh: bool = False,
+    ) -> dict[str, str]:
+        """Merge static/session/probe headers with profile isolation and redaction."""
+        return resolve_request_headers(
+            probe_headers,
+            auth_profile,
+            force_refresh=force_refresh,
+            auth_headers=self.auth_headers,
+            auth_provider=self.auth_provider,
+            redactor=self.redactor,
+        )
+
+    def send(
+        self,
+        method: str,
+        base_url: str,
+        entry_point: str,
+        params: dict[str, str],
+        headers: dict[str, str],
+        body: str | None,
+        host_header: str = "",
+        timeout: int | None = None,
+    ) -> ProbeResponse:
+        """Send one validated HTTP request using this context's TLS/remote policy."""
+        return perform_request(
+            method,
+            base_url,
+            entry_point,
+            params,
+            headers,
+            body,
+            host_header=host_header,
+            timeout=self.timeout if timeout is None else timeout,
+            allow_remote=self.allow_remote,
+            verify_tls=self.verify_tls,
+        )
+
+    def add_secrets(self, values: Sequence[str]) -> None:
+        self.redactor.add_secrets(values)
+
+    def redact_text(self, text: str) -> str:
+        return self.redactor.redact_text(text)
+
+
 __all__ = [
+    "TransportContext",
     "perform_request",
     "resolve_request_headers",
 ]

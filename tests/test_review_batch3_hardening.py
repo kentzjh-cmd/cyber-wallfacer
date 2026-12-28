@@ -44,7 +44,6 @@ from wallfacer.lab.render import (
 )
 from wallfacer.lab.template import apply_overrides, validate_document
 from wallfacer.lab.waf import ensure_protection_app
-from wallfacer.legacy import strategist_tools
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -69,7 +68,6 @@ from wallfacer.models import (
     VerificationConfig,
     VerificationContext,
     VerificationLevel,
-    VerificationTaskKind,
     WafProfile,
     WorkspaceConfig,
 )
@@ -744,31 +742,6 @@ class Batch3SandboxClosureAgentTests(unittest.TestCase):
             node = store.get_node("sink:ast:1", project_id="p")
             assert node is not None
             self.assertNotIn("review_status", node.attributes)
-
-        preflight = strategist_tools.validate_dispatch_preflight(
-            chain=chain,
-            gate_id="gate-p3-waf",
-            kind=VerificationTaskKind.GATE_VERIFY,
-            context=VerificationContext(
-                chain_id=chain.chain_id,
-                project_id="proj-b3",
-                entry=EntryContract(external_path="/search", backend_path="/search"),
-                waf=WafProfile(),
-                edr=EdrProfile(),
-                sink=SinkCriteria(sink_node_id=chain.target_node_id, vuln_type="XSS"),
-            ),
-            hypothesis=ExploitHypothesis(
-                vuln_type="XSS",
-                vector="query",
-                entry_point="/search",
-                minimal_payload="<script>alert(1)</script>",
-            ),
-            raw_hypothesis=None,
-            probe_overrides={"payload": "   "},
-            prior_observations=(),
-            get_task_fn=lambda _tid: None,
-        )
-        self.assertIsNone(preflight)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

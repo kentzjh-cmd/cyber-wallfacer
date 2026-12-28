@@ -18,6 +18,12 @@ from wallfacer.closure import (
     select_remediation_option,
 )
 from wallfacer.graph import SecurityGraph
+from wallfacer.lab.twin.contract import (
+    TwinContract,
+    TwinRoute,
+    TwinSinkSpec,
+)
+from wallfacer.lab.twin.sandbox import TwinSandbox
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -41,12 +47,6 @@ from wallfacer.sandbox.live import (
     LiveProbeProfile,
     load_probe_profile,
 )
-from wallfacer.sandbox.twin.contract import (
-    TwinContract,
-    TwinRoute,
-    TwinSinkSpec,
-)
-from wallfacer.sandbox.twin.sandbox import TwinSandbox
 
 _ORDERS_BENCHMARK = Path(__file__).resolve().parent.parent / "examples" / "orders-benchmark"
 

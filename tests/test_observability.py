@@ -166,8 +166,8 @@ class TestObservability(unittest.TestCase):
 
     def test_workbench_startup_configures_logging_and_pipeline_binds_run_and_chain_ids(self) -> None:
         from wallfacer.graph import SecurityGraph
-        from wallfacer.legacy.collaboration import AsyncCollaborationCoordinator
         from wallfacer.sandbox.local import LocalRuleSandbox
+        from wallfacer.sandbox.probe_dispatcher import AsyncProbeDispatcher
         from wallfacer.service import WorkspacePipelineService
         from wallfacer.web import WebServerConfig
         from wallfacer.web.server import create_workbench_server
@@ -215,26 +215,40 @@ class TestObservability(unittest.TestCase):
             project_id="proj-log",
         )
         ws = WorkspaceConfig(project_id="proj-log", name="LogTest", root_dir=".")
-        WorkspacePipelineService().collaborate(
-            ws,
-            graph,
-            sandbox=_LoggingSandbox(graph),
-            initial_chains=[chain],
-        )
-        # Direct coordinator call also binds run_id & chain_id
-        AsyncCollaborationCoordinator(
-            store=graph,
-            project_id="proj-log",
-            sandbox=_LoggingSandbox(graph),
-        ).run_sync(initial_chains=[chain])
+        with self.assertRaisesRegex(ValueError, "wallfacer\\.legacy"):
+            WorkspacePipelineService().collaborate(
+                ws,
+                graph,
+                sandbox=_LoggingSandbox(graph),
+                initial_chains=[chain],
+            )
+        # Mainstream AsyncProbeDispatcher binds run_id & chain_id around sandbox probes.
+        from wallfacer.models import VerificationTask
+        from wallfacer.observability import log_context
+
+        dispatcher = AsyncProbeDispatcher(_LoggingSandbox(graph), max_workers=1)
+        try:
+            with log_context(project_id="proj-log", run_id="run-log-1"):
+                dispatcher.execute_task(
+                    chain,
+                    VerificationTask(
+                        intent_id="t-log-1",
+                        chain_id=chain.chain_id,
+                        gate_id="g-waf",
+                        stage=KillChainStage.WAF_BYPASS,
+                        project_id="proj-log",
+                    ),
+                )
+        finally:
+            dispatcher.shutdown()
 
         records = [json.loads(line) for line in stream.getvalue().splitlines() if line.strip()]
         probe_records = [r for r in records if r.get("event") == "sandbox.probe"]
-        self.assertGreaterEqual(len(probe_records), 2)
+        self.assertGreaterEqual(len(probe_records), 1)
         for rec in probe_records:
             self.assertEqual(rec.get("project_id"), "proj-log")
-            self.assertTrue(rec.get("run_id"))
-            self.assertTrue(rec.get("chain_id"))
+            self.assertEqual(rec.get("run_id"), "run-log-1")
+            self.assertEqual(rec.get("chain_id"), "chain-log-1")
 
 
 if __name__ == "__main__":

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import json
 import re
 import warnings
 from collections import deque
@@ -13,6 +12,19 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.collectors import CollectorHealth
+from wallfacer.collectors._io import (
+    discover_files,
+    discover_labeled_files,
+    safe_read_json,
+    safe_read_text,
+)
+from wallfacer.collectors.code_builder import (
+    CodeGraphBuilder,
+    RawCall,
+    RawEndpoint,
+    RawSink,
+    sinks_in_range,
+)
 from wallfacer.collectors.code_extractors import (
     LanguageEndpointExtractor,
     default_language_extractors,
@@ -21,15 +33,10 @@ from wallfacer.models import (
     ConnectorMode,
     ControlLayer,
     DataSourceConfig,
-    EdgeOrigin,
-    Evidence,
-    NodeType,
-    RelationType,
     SecurityEdge,
     SecurityNode,
 )
 from wallfacer.paths import (
-    canonical_path,
     canonicalize_uri,
     files_match,
     finding_fingerprint,
@@ -339,15 +346,6 @@ def _collect_function_records(tree: ast.Module, rel_label: str) -> list[_Functio
     return records
 
 
-_EXCLUDED_SOURCE_DIRS = frozenset(
-    {"node_modules", ".git", "dist", "build", ".venv", "venv", "__pycache__"}
-)
-
-
-def _is_excluded_rel_path(rel_parts: tuple[str, ...]) -> bool:
-    return any(part in _EXCLUDED_SOURCE_DIRS for part in rel_parts[:-1])
-
-
 class CodeCollector:
     """Read-only collector parsing SARIF findings alongside Python/Express routes, auth guards, and call graphs."""
 
@@ -393,10 +391,8 @@ class CodeCollector:
         repo_roots: Sequence[Path] = (),
     ) -> tuple[list[SecurityNode], list[SecurityEdge], list[tuple[SecurityNode, str, int]]]:
         """Normalize an in-memory SARIF 2.1.0 payload into graph nodes, edges, and sinks."""
-        nodes: list[SecurityNode] = []
-        edges: list[SecurityEdge] = []
+        builder = CodeGraphBuilder(project_id)
         sinks: list[tuple[SecurityNode, str, int]] = []
-        clustered_sinks: dict[tuple[str, str], tuple[SecurityNode, SecurityNode, list[int]]] = {}
         for run in data.get("runs") or []:
             if not isinstance(run, dict):
                 continue
@@ -428,100 +424,38 @@ class CodeCollector:
                 region = phys.get("region") or {}
                 line = int((region.get("startLine") if isinstance(region, dict) else None) or 1)
                 end_line = int((region.get("endLine") if isinstance(region, dict) else None) or line)
-                cluster_key = (uri, rule_id)
-                if cluster_key in clustered_sinks and not props.get("node_id"):
-                    existing_sink, existing_vuln, lines = clustered_sinks[cluster_key]
-                    if line not in lines:
-                        lines.append(line)
-                    existing_sink.attributes["occurrence_count"] = len(lines)
-                    existing_sink.attributes["lines"] = sorted(lines)
-                    existing_vuln.attributes["occurrence_count"] = len(lines)
-                    existing_vuln.attributes["lines"] = sorted(lines)
-                    continue
-                finding_key = finding_fingerprint(uri, line, end_line)
-                ev = Evidence(
-                    source=f"sarif:{source_name}",
-                    location=f"{uri}:{line}",
-                    summary=msg,
-                )
-                rule_info = rules_meta.get(rule_id, {})
-                rule_props = rule_info.get("properties", {})
+                rule_props = rules_meta.get(rule_id, {}).get("properties", {})
                 cwes = extract_cwes(props, rule_props)
                 vuln_type, vuln_type_raw = _infer_vuln_type(
                     rule_id, msg, props.get("vuln_type"), cwes
                 )
+                finding_key = finding_fingerprint(uri, line, end_line)
                 sink_id = str(props.get("node_id") or sink_node_id(finding_key, vuln_type))
-                service = str(props.get("service") or default_service)
-                route_hint = _derive_sarif_route_hint(uri)
-                is_noise = _is_sarif_template_noise(uri)
-                sink_attrs: dict[str, Any] = {
-                    "rule_id": rule_id,
-                    "finding_key": finding_key,
-                    "file": uri,
-                    "line": line,
-                    "end_line": end_line,
-                    "lines": [line],
-                    "occurrence_count": 1,
-                    "vuln_type": vuln_type,
-                    "vuln_type_raw": vuln_type_raw,
-                    "service": service,
-                    "message": msg,
-                    "cwe": cwes or props.get("cwe") or rule_props.get("cwe", []),
-                    "ruleset": ruleset,
-                    "ruleset_version": ruleset_version,
-                }
-                if route_hint:
-                    sink_attrs["route_hint"] = route_hint
-                if is_noise:
-                    sink_attrs["is_template_noise"] = True
-                sink_node = SecurityNode(
-                    node_id=sink_id,
-                    node_type=NodeType.CODE_SINK,
-                    layer=ControlLayer.CODE,
-                    name=str(props.get("sink_name") or rule_id),
-                    attributes=sink_attrs,
-                    project_id=project_id,
-                    evidence=(ev,),
-                )
-                vuln_id = f"vuln:{sink_id}"
-                vuln_attrs: dict[str, Any] = {
-                    "rule_id": rule_id,
-                    "vuln_type": vuln_type,
-                    "vuln_type_raw": vuln_type_raw,
-                    "file": uri,
-                    "line": line,
-                    "lines": [line],
-                    "occurrence_count": 1,
-                    "ruleset": ruleset,
-                    "ruleset_version": ruleset_version,
-                }
-                if route_hint:
-                    vuln_attrs["route_hint"] = route_hint
-                if is_noise:
-                    vuln_attrs["is_template_noise"] = True
-                vuln_node = SecurityNode(
-                    node_id=vuln_id,
-                    node_type=NodeType.VULNERABILITY,
-                    layer=ControlLayer.CODE,
-                    name=f"{vuln_type} ({rule_id})",
-                    attributes=vuln_attrs,
-                    project_id=project_id,
-                    evidence=(ev,),
-                )
-                clustered_sinks[cluster_key] = (sink_node, vuln_node, [line])
-                nodes.extend([sink_node, vuln_node])
-                edges.append(
-                    SecurityEdge(
-                        source_id=sink_id,
-                        target_id=vuln_id,
-                        relation=RelationType.HAS_VULNERABILITY,
-                        evidence=(ev,),
-                        origin=EdgeOrigin.DETERMINISTIC,
-                        confidence=1.0,
-                        project_id=project_id,
+                added = builder.add_sink(
+                    RawSink(
+                        sink_id=sink_id,
+                        rule_id=rule_id,
+                        name=str(props.get("sink_name") or rule_id),
+                        vuln_type=vuln_type,
+                        vuln_type_raw=vuln_type_raw,
+                        file=uri,
+                        line=line,
+                        end_line=end_line,
+                        finding_key=finding_key,
+                        message=msg,
+                        source_name=f"sarif:{source_name}",
+                        service=str(props.get("service") or default_service),
+                        cwes=cwes or props.get("cwe") or rule_props.get("cwe", []),
+                        ruleset=ruleset,
+                        ruleset_version=ruleset_version,
+                        route_hint=_derive_sarif_route_hint(uri),
+                        is_template_noise=_is_sarif_template_noise(uri),
+                        explicit_node_id=bool(props.get("node_id")),
                     )
                 )
-                sinks.append((sink_node, uri, line))
+                if added is not None:
+                    sinks.append(added)
+        nodes, edges = builder.build()
         return nodes, edges, sinks
 
     def collect(
@@ -541,7 +475,7 @@ class CodeCollector:
         sinks: list[tuple[SecurityNode, str, int]] = []
 
         for sarif_file in sarif_files:
-            data = json.loads(sarif_file.read_text(encoding="utf-8"))
+            data = safe_read_json(sarif_file)
             sarif_nodes, sarif_edges, sarif_sinks = self.parse_sarif_data(
                 data,
                 source_name=sarif_file.name,
@@ -574,7 +508,7 @@ class CodeCollector:
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", SyntaxWarning)
-                    tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+                    tree = ast.parse(safe_read_text(py_file), filename=str(py_file))
             except SyntaxError as exc:
                 # Never drop a file silently: an unparsable file is an analysis blind spot.
                 self.unparsed_files.append((rel_label, f"SyntaxError: {exc.msg}"))
@@ -596,7 +530,7 @@ class CodeCollector:
         }
 
         # Bind routes to auth middleware and direct/cross-file sinks
-        seen_ep_ids: set[str] = set()
+        ep_builder = CodeGraphBuilder(project_id)
         for rel_label, tree, router_auth, _ in parsed_files:
             for stmt in ast.walk(tree):
                 if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -615,11 +549,7 @@ class CodeCollector:
                 ep_class = ep_rec.class_name if ep_rec is not None else None
                 ep_callees = ep_rec.callees if ep_rec is not None else _extract_callees(stmt)
 
-                direct_sinks = [
-                    sink
-                    for sink, sink_uri, sink_line in sinks
-                    if _path_matches(rel_label, sink_uri) and start_line <= sink_line <= end_line
-                ]
+                direct_sinks = [s[0] for s in sinks_in_range(rel_label, start_line, end_line, sinks)]
                 direct_sink_ids = {s.node_id for s in direct_sinks}
 
                 transitive_matches = self._trace_transitive_sinks(
@@ -647,109 +577,63 @@ class CodeCollector:
 
                 func_auth = _has_auth_guard(stmt)
                 for method, route_path, matched_dec in matched_routes:
-                    base_ep_id = f"ep:{method.lower()}:{route_path}"
-                    ep_id = (
-                        f"{base_ep_id}@{rel_label}:{start_line}"
-                        if base_ep_id in seen_ep_ids
-                        else base_ep_id
-                    )
-                    if ep_id in seen_ep_ids:
-                        continue
-                    seen_ep_ids.add(ep_id)
-
-                    ep_node = SecurityNode(
-                        node_id=ep_id,
-                        node_type=NodeType.CODE_ENDPOINT,
-                        layer=ControlLayer.CODE,
-                        name=f"{method} {route_path}",
-                        attributes={
-                            "method": method,
-                            "path": route_path,
-                            "function": stmt.name,
-                            "file": rel_label,
-                            "line": start_line,
-                            "end_line": end_line,
-                            "service": inferred_service,
-                        },
-                        project_id=project_id,
-                    )
-                    nodes.append(ep_node)
-
                     auth_name = func_auth
                     if auth_name is None:
                         router_var = _decorator_router_var(matched_dec)
                         if router_var is not None:
                             auth_name = router_auth.get(router_var)
-                    if auth_name is not None:
-                        auth_id = f"auth:{auth_name}"
-                        auth_node = SecurityNode(
-                            node_id=auth_id,
-                            node_type=NodeType.AUTH_MIDDLEWARE,
-                            layer=ControlLayer.CODE,
-                            name=auth_name,
-                            attributes={"enforced": True, "file": rel_label, "line": start_line},
-                            project_id=project_id,
-                        )
-                        nodes.append(auth_node)
-                        edges.append(
-                            SecurityEdge(
-                                source_id=ep_id,
-                                target_id=auth_id,
-                                relation=RelationType.GUARDED_BY_AUTH,
-                                evidence=(
-                                    Evidence(
-                                        source="python-ast",
-                                        location=f"{rel_label}:{start_line}",
-                                        summary=f"Endpoint {route_path} guarded by {auth_name}",
+                    calls = tuple(
+                        [
+                            *(
+                                RawCall(
+                                    sink_id=sink.node_id,
+                                    source_name="python-ast",
+                                    location=f"{rel_label}:{start_line}-{end_line}",
+                                    summary=f"Route {route_path} encloses sink {sink.node_id}",
+                                )
+                                for sink in direct_sinks
+                            ),
+                            *(
+                                RawCall(
+                                    sink_id=sink.node_id,
+                                    source_name="python-ast-callgraph",
+                                    location=f"{rel_label}:{start_line}->{sink_file}:{sink_line}",
+                                    summary=(
+                                        f"Route {route_path} reaches sink {sink.node_id} "
+                                        f"via {' -> '.join(call_chain)}"
                                     ),
-                                ),
-                                origin=EdgeOrigin.DETERMINISTIC,
-                                confidence=1.0,
-                                project_id=project_id,
-                            )
+                                )
+                                for sink, sink_file, sink_line, call_chain in transitive_matches
+                            ),
+                        ]
+                    )
+                    ep_builder.add_endpoint(
+                        RawEndpoint(
+                            method=method,
+                            path=route_path,
+                            file=rel_label,
+                            line=start_line,
+                            source_name="python-ast",
+                            attributes={
+                                "method": method,
+                                "path": route_path,
+                                "function": stmt.name,
+                                "file": rel_label,
+                                "line": start_line,
+                                "end_line": end_line,
+                                "service": inferred_service,
+                            },
+                            auth_middlewares=(auth_name,) if auth_name is not None else (),
+                            auth_node_evidence=False,
+                            calls=calls,
+                            prefer_override=False,
+                            skip_duplicate_ep_id=True,
                         )
+                    )
 
-                    for sink in direct_sinks:
-                        edges.append(
-                            SecurityEdge(
-                                source_id=ep_id,
-                                target_id=sink.node_id,
-                                relation=RelationType.CALLS,
-                                evidence=(
-                                    Evidence(
-                                        source="python-ast",
-                                        location=f"{rel_label}:{start_line}-{end_line}",
-                                        summary=f"Route {route_path} encloses sink {sink.node_id}",
-                                    ),
-                                ),
-                                origin=EdgeOrigin.DETERMINISTIC,
-                                confidence=1.0,
-                                project_id=project_id,
-                            )
-                        )
-
-                    for sink, sink_file, sink_line, call_chain in transitive_matches:
-                        edges.append(
-                            SecurityEdge(
-                                source_id=ep_id,
-                                target_id=sink.node_id,
-                                relation=RelationType.CALLS,
-                                evidence=(
-                                    Evidence(
-                                        source="python-ast-callgraph",
-                                        location=f"{rel_label}:{start_line}->{sink_file}:{sink_line}",
-                                        summary=(
-                                            f"Route {route_path} reaches sink {sink.node_id} "
-                                            f"via {' -> '.join(call_chain)}"
-                                        ),
-                                    ),
-                                ),
-                                origin=EdgeOrigin.DETERMINISTIC,
-                                confidence=1.0,
-                                project_id=project_id,
-                            )
-                        )
-
+        ep_nodes, ep_edges = ep_builder.build()
+        nodes.extend(ep_nodes)
+        edges.extend(ep_edges)
         return nodes, edges
 
     def _trace_transitive_sinks(
@@ -902,40 +786,14 @@ class CodeCollector:
         loc = Path(config.location)
         if loc.is_file():
             return [loc]
-        if loc.is_dir():
-            return sorted(
-                p for p in loc.rglob("*.json") if "sarif" in p.name.lower()
-            ) + sorted(loc.rglob("*.sarif"))
-        return []
-
-    def _discover_python_files(self, config: DataSourceConfig) -> list[tuple[Path, str]]:
-        search_roots: list[Path] = [Path(p) for p in config.options.get("repo_paths", [])]
-        if config.location:
-            loc = Path(config.location)
-            if loc.is_dir():
-                search_roots.append(loc)
-        seen: set[Path] = set()
-        results: list[tuple[Path, str]] = []
-        for root in search_roots:
-            if not root.exists():
-                continue
-            if root.is_file() and root.suffix == ".py":
-                resolved = root.resolve()
-                if resolved not in seen:
-                    seen.add(resolved)
-                    results.append((resolved, root.name))
-            elif root.is_dir():
-                for py_file in sorted(root.rglob("*.py")):
-                    rel_parts = py_file.relative_to(root).parts
-                    if _is_excluded_rel_path(rel_parts):
-                        continue
-                    resolved = py_file.resolve()
-                    if resolved not in seen:
-                        seen.add(resolved)
-                        rel = "/".join(rel_parts)
-                        results.append((resolved, canonical_path(root.name, rel)))
-        return results
-
+        if not loc.is_dir():
+            return []
+        files = discover_files(
+            [loc],
+            suffixes=(".json", ".sarif"),
+            predicate=lambda p: p.suffix == ".sarif" or "sarif" in p.name.lower(),
+        )
+        return sorted(files, key=lambda p: (0 if p.suffix == ".json" else 1, str(p)))
 
     def _discover_source_files(
         self,
@@ -948,30 +806,10 @@ class CodeCollector:
             loc = Path(config.location)
             if loc.is_dir():
                 search_roots.append(loc)
-        seen: set[Path] = set()
-        results: list[tuple[Path, str]] = []
-        for root in search_roots:
-            if not root.exists():
-                continue
-            if root.is_file() and root.suffix in suffixes:
-                resolved = root.resolve()
-                if resolved not in seen:
-                    seen.add(resolved)
-                    results.append((resolved, root.name))
-            elif root.is_dir():
-                matched: list[Path] = []
-                for suffix in suffixes:
-                    matched.extend(root.rglob(f"*{suffix}"))
-                for src_file in sorted(matched):
-                    rel_parts = src_file.relative_to(root).parts
-                    if _is_excluded_rel_path(rel_parts):
-                        continue
-                    resolved = src_file.resolve()
-                    if resolved not in seen:
-                        seen.add(resolved)
-                        rel = "/".join(rel_parts)
-                        results.append((resolved, canonical_path(root.name, rel)))
-        return results
+        return discover_labeled_files(search_roots, suffixes=suffixes)
+
+    def _discover_python_files(self, config: DataSourceConfig) -> list[tuple[Path, str]]:
+        return self._discover_source_files(config, (".py",))
 
     def _collect_language_endpoints(
         self,
@@ -991,7 +829,7 @@ class CodeCollector:
             source_texts: dict[str, str] = {}
             for src_file, rel_label in files:
                 try:
-                    source_texts[rel_label] = src_file.read_text(encoding="utf-8")
+                    source_texts[rel_label] = safe_read_text(src_file)
                 except (OSError, UnicodeDecodeError):
                     continue
             if not source_texts:

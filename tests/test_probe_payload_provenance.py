@@ -11,10 +11,6 @@ from __future__ import annotations
 import unittest
 
 from wallfacer.graph import SecurityGraph
-from wallfacer.legacy import (
-    AsyncCollaborationCoordinator,
-    CollaborationBlackboard,
-)
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -111,39 +107,8 @@ class PayloadEncodingTests(unittest.TestCase):
 class BlockedAttributionTests(unittest.TestCase):
     """Only canonical exploit probes may justify a blocked gate verdict."""
 
-    def test_blocked_mutation_cannot_settle_gate(self) -> None:
-        bb = CollaborationBlackboard(store=SecurityGraph())
-        bb.register_chain(_chain())
-        bb.record_observation(
-            _observation(ObservationOutcome.BLOCKED, canonical=False)
-        )
-        self.assertIsNone(
-            bb.has_matching_sandbox_observation("c-payload", "gate-p3-waf", GateVerdict.BLOCKED)
-        )
 
-    def test_blocked_canonical_probe_settles_gate(self) -> None:
-        bb = CollaborationBlackboard(store=SecurityGraph())
-        bb.register_chain(_chain())
-        bb.record_observation(
-            _observation(ObservationOutcome.BLOCKED, canonical=True)
-        )
-        match = bb.has_matching_sandbox_observation(
-            "c-payload", "gate-p3-waf", GateVerdict.BLOCKED
-        )
-        self.assertIsNotNone(match)
-        assert match is not None
-        self.assertTrue(match.evidences)
 
-    def test_blocked_mutation_leaves_gate_verdict_unchanged(self) -> None:
-        session = AsyncCollaborationCoordinator(store=SecurityGraph())._create_session()
-        chain = _chain()
-        session.blackboard.register_chain(chain)
-        session.finalize_blocked_observation(
-            _observation(ObservationOutcome.BLOCKED, canonical=False)
-        )
-        gate = next(g for g in session.blackboard.get_chain("c-payload").gates if g.gate_id == "gate-p3-waf")
-        self.assertEqual(gate.verdict, GateVerdict.PARTIAL)
-        self.assertTrue(any("mutated payload" in err for err in session.errors))
 
 
 class SandboxProvenanceTests(unittest.TestCase):

@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 from typing import Any
 
 from wallfacer.collectors import CollectorHealth
+from wallfacer.collectors._io import discover_files, safe_read_json, safe_read_text
 from wallfacer.models import (
     ControlLayer,
     DataSourceConfig,
@@ -76,7 +76,7 @@ def _rule_file_slug(path: Path) -> str:
 def _declares_include(path: Path) -> bool:
     """Return whether a rule file includes other rule files."""
     try:
-        text = path.read_text(encoding="utf-8")
+        text = safe_read_text(path)
     except OSError:
         return False
     return any(line.strip().lower().startswith("include") for line in text.splitlines())
@@ -119,15 +119,7 @@ class WafCollector:
         the number of rules the snapshot really carries.
         """
         loc = Path(config.location)
-        files = (
-            [loc]
-            if loc.is_file()
-            else sorted(
-                list(loc.rglob("*.conf"))
-                + list(loc.rglob("*.rules"))
-                + list(loc.rglob("*.json"))
-            )
-        )
+        files = discover_files([loc], suffixes=(".conf", ".rules", ".json"))
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
         secrule_files: list[Path] = []
@@ -164,7 +156,7 @@ class WafCollector:
         ``SecRuleEngine`` directive, so that the caller can tell an explicit
         directive apart from the default.
         """
-        text = path.read_text(encoding="utf-8")
+        text = safe_read_text(path)
         mode: str | None = None
 
         rule_nodes: list[SecurityNode] = []
@@ -309,7 +301,7 @@ class WafCollector:
         config: DataSourceConfig,
         project_id: str,
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
-        data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+        data: dict[str, Any] = safe_read_json(path)
         policy_id = str(data.get("policy_id") or config.options.get("policy_id") or f"waf-{path.stem}")
         raw_attrs = data.get("attributes")
         extra_attrs = dict(raw_attrs) if isinstance(raw_attrs, dict) else {}

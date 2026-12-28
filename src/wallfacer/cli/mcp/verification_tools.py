@@ -14,7 +14,7 @@ from wallfacer.closure import (
 )
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import ChainStatus, GateVerdict, ProofOfClosureResult
-from wallfacer.sandbox import TwinSandbox, build_cve_runtime_verifier
+from wallfacer.sandbox import build_cve_runtime_verifier
 from wallfacer.service import WorkspacePipelineService
 
 VERIFICATION_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
@@ -215,8 +215,9 @@ def handle_verify_gate(server: Any, arguments: dict[str, Any]) -> dict[str, Any]
                 }
             )
     finally:
-        if isinstance(sandbox, TwinSandbox):
-            sandbox.close()
+        close_fn = getattr(sandbox, "close", None)
+        if callable(close_fn):
+            close_fn()
     return {
         "chain": server._serialize_chain_summary(target_chain),
         "verified_gates": verified_gates,
@@ -262,8 +263,9 @@ def handle_get_remediation_brief(server: Any, arguments: dict[str, Any]) -> dict
                     if gate.verdict != GateVerdict.UNKNOWN:
                         enforce_verdict_evidence(gate)
         finally:
-            if isinstance(sandbox, TwinSandbox):
-                sandbox.close()
+            close_fn = getattr(sandbox, "close", None)
+            if callable(close_fn):
+                close_fn()
     planner = MinimalCostClosurePlanner()
     options = planner.plan_remediations(target_chain, store=store)
     return build_remediation_brief(
@@ -362,8 +364,9 @@ def handle_close_chain(server: Any, arguments: dict[str, Any]) -> dict[str, Any]
                 )
             target_chain.mark_closed(list(proof.evidences))
         finally:
-            if isinstance(sandbox, TwinSandbox):
-                sandbox.close()
+            close_fn = getattr(sandbox, "close", None)
+            if callable(close_fn):
+                close_fn()
     result: dict[str, Any] = {
         "chain": server._serialize_chain_summary(target_chain),
         "closed": target_chain.status == ChainStatus.CLOSED,

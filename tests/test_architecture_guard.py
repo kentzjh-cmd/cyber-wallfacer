@@ -23,7 +23,7 @@ _SRC_ROOT = Path(__file__).resolve().parent.parent / "src" / "wallfacer"
 # Root-level modules of the `wallfacer` package that are importable as
 # `wallfacer.<name>` but are not sub-packages of their own.
 _ROOT_MODULE_NAMES = frozenset(
-    {"models", "paths", "vulns", "observability", "_yaml_fallback"}
+    {"paths", "vulns", "observability", "_yaml_fallback"}
 )
 
 # Sentinel used for the package root itself (i.e. `src/wallfacer/*.py`).
@@ -144,25 +144,17 @@ _ALLOWED_EAGER_EDGES = frozenset(
         ("deduction", "playbooks"),
         ("deduction", "sandbox"),
         ("deduction", "vulns"),
-        # Quarantined legacy dual-agent blackboard (P4-D): allowed to depend on
-        # mainstream layers one-way, never imported eagerly by mainstream code.
-        ("legacy", "agentcore"),
-        ("legacy", "closure"),
-        ("legacy", "deduction"),
-        ("legacy", "graph"),
-        ("legacy", "models"),
-        ("legacy", "observability"),
-        ("legacy", "paths"),
-        ("legacy", "playbooks"),
-        ("legacy", "sandbox"),
         ("graph", "agentcore"),
         ("graph", "models"),
         # paths stays a dependency-free leaf module; config recon uses the
         # asset-identity fingerprint to invalidate stale resume decisions.
         ("graph", "paths"),
         ("lab", "_yaml_fallback"),
+        ("lab", "agentcore"),  # lab/twin/ wraps redaction and verdict evidence guards.
         ("lab", "collectors"),
+        ("lab", "graph"),  # lab/twin/waf_shim.py reads WAF rules from GraphStore.
         ("lab", "models"),
+        ("lab", "sandbox"),  # lab/twin/ replays LiveHttpSandbox & EdrObserver against its local twin.
         ("sandbox", "agentcore"),
         ("sandbox", "collectors"),
         ("sandbox", "graph"),
@@ -220,12 +212,9 @@ _ALLOWED_DEFERRED_EDGES = frozenset(
         ("closure", "graph"),
         ("collectors", "sandbox"),
         ("lab", "collectors"),
-        ("legacy", "closure"),
-        ("legacy", "deduction"),
-        ("legacy", "graph"),
         ("sandbox", "observability"),  # AsyncProbeDispatcher binds chain_id log context around sandbox probes.
         ("sandbox", "deduction"),
-        ("service", "legacy"),  # Single opt-in lazy entrypoint inside WorkspacePipelineService.collaborate().
+        ("sandbox", "lab"),  # Single lazy factory dispatch for kind == "twin" in sandbox/factory.py.
         ("service", "sandbox"),
         ("workspace", "cli"),
     }
@@ -283,7 +272,6 @@ _FORBIDDEN_EDGES = frozenset(
         ("lab", "web"),
         ("lab", "service"),
         ("lab", "deduction"),
-        ("lab", "sandbox"),
         ("lab", "closure"),
         ("workspace", "deduction"),
         ("workspace", "service"),
@@ -302,37 +290,107 @@ _FORBIDDEN_EDGES = frozenset(
         ("workers", "lab"),
         ("workers", "sandbox"),
         ("workers", "workspace"),
-        # P4-D: quarantined legacy dual-agent blackboard must never be imported
-        # by any mainstream package (only a single lazy import in service/pipeline.py).
-        ("<root>", "legacy"),
-        ("agentcore", "legacy"),
-        ("cli", "legacy"),
-        ("closure", "legacy"),
-        ("collectors", "legacy"),
-        ("deduction", "legacy"),
-        ("graph", "legacy"),
-        ("lab", "legacy"),
-        ("playbooks", "legacy"),
-        ("sandbox", "legacy"),
-        ("web", "legacy"),
-        ("workers", "legacy"),
-        ("workspace", "legacy"),
     }
 )
 
 
+_DEFAULT_MAX_SOURCE_LINES = 800
+
+# Incremental file-size ratchet: files exceeding _DEFAULT_MAX_SOURCE_LINES before
+# Bottlenecks 3 & 4 are grandfathered at their current ceiling so they can only
+# shrink, never grow. None of the Bottleneck 2 split targets may appear here.
+_GRANDFATHERED_LINE_CEILINGS: dict[str, int] = {
+    "deduction/code_audit.py": 1335,
+    "collectors/code_go.py": 1317,
+    "closure/planner.py": 1317,
+    "cli/commands/run.py": 1204,
+    "graph/aligner.py": 1189,
+    "deduction/engine.py": 1188,
+    "service/pipeline.py": 1181,
+    "workspace/runs.py": 1152,
+    "graph/neo4j_store.py": 1095,
+    "sandbox/live.py": 1061,
+    "agentcore/llm.py": 1039,
+    "graph/config_recon.py": 1033,
+    "agentcore/harness.py": 1023,
+    "collectors/code_java.py": 982,
+    "lab/builder.py": 963,
+    "agentcore/graph_tools.py": 940,
+    "collectors/cloud.py": 934,
+    "service/onboarding.py": 926,
+    "sandbox/probe_profile.py": 914,
+    "agentcore/confinement.py": 911,
+    "workspace/manager.py": 898,
+    "sandbox/probe_synthesis.py": 897,
+    "deduction/engine_gates.py": 894,
+    "lab/render.py": 866,
+    "sandbox/runtime_cve.py": 859,
+    "collectors/code.py": 847,
+    "collectors/live/wazuh.py": 801,
+}
+
+
 class ArchitectureGuardTests(unittest.TestCase):
     def test_models_is_pure_stdlib_everywhere(self) -> None:
-        models_path = _SRC_ROOT / "models.py"
-        tree = ast.parse(models_path.read_text(encoding="utf-8"), filename=str(models_path))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    root = alias.name.split(".")[0]
-                    self.assertIn(root, sys.stdlib_module_names, f"Non-stdlib import in models.py: {root}")
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                root = node.module.split(".")[0]
-                self.assertIn(root, sys.stdlib_module_names, f"Non-stdlib import in models.py: {root}")
+        models_dir = _SRC_ROOT / "models"
+        self.assertTrue(models_dir.is_dir(), "src/wallfacer/models/ package must exist.")
+        self.assertFalse(
+            (_SRC_ROOT / "models.py").exists(),
+            "Legacy monolithic src/wallfacer/models.py must stay removed.",
+        )
+        for models_path in sorted(models_dir.glob("*.py")):
+            tree = ast.parse(models_path.read_text(encoding="utf-8"), filename=str(models_path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        root = alias.name.split(".")[0]
+                        self.assertIn(
+                            root,
+                            sys.stdlib_module_names,
+                            f"Non-stdlib import in {models_path.name}: {root}",
+                        )
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    if node.module.startswith("wallfacer.models."):
+                        continue
+                    root = node.module.split(".")[0]
+                    self.assertIn(
+                        root,
+                        sys.stdlib_module_names,
+                        f"Non-stdlib import in {models_path.name}: {root}",
+                    )
+
+    def test_source_file_line_count_ratchet(self) -> None:
+        """Keep modules <= 800 lines; grandfathered files may only shrink."""
+        actual_lines: dict[str, int] = {}
+        for file_path in sorted(_SRC_ROOT.rglob("*.py")):
+            rel = file_path.relative_to(_SRC_ROOT)
+            if "__pycache__" in rel.parts:
+                continue
+            rel_posix = rel.as_posix()
+            actual_lines[rel_posix] = len(file_path.read_text(encoding="utf-8").splitlines())
+
+        violations: list[str] = []
+        for rel_posix, count in actual_lines.items():
+            ceiling = _GRANDFATHERED_LINE_CEILINGS.get(rel_posix, _DEFAULT_MAX_SOURCE_LINES)
+            if count > ceiling:
+                violations.append(f"{rel_posix}: {count} lines > ceiling {ceiling}")
+        self.assertEqual(
+            violations,
+            [],
+            f"Source files exceeded line-count ceiling: {violations}",
+        )
+
+        stale = sorted(
+            rel_posix
+            for rel_posix, ceiling in _GRANDFATHERED_LINE_CEILINGS.items()
+            if actual_lines.get(rel_posix, 0) <= _DEFAULT_MAX_SOURCE_LINES
+            or ceiling <= _DEFAULT_MAX_SOURCE_LINES
+        )
+        self.assertEqual(
+            stale,
+            [],
+            f"Remove stale entries from _GRANDFATHERED_LINE_CEILINGS: {stale}",
+        )
 
     def test_package_contracts_have_no_third_party_top_level_imports(self) -> None:
         allowed = sys.stdlib_module_names | {"wallfacer"}
@@ -393,33 +451,48 @@ class PackageDependencyLayeringTests(unittest.TestCase):
             "Remove them so the ratchet reflects the real dependency graph.",
         )
 
-    def test_legacy_package_only_lazy_imported_from_single_entrypoint(self) -> None:
-        """P4-D: only ``service/pipeline.py`` may lazily import ``wallfacer.legacy``."""
-        eager_importers: list[str] = []
-        deferred_importers: list[str] = []
-        for file_path in sorted(_SRC_ROOT.rglob("*.py")):
-            rel = file_path.relative_to(_SRC_ROOT)
-            if "__pycache__" in rel.parts or rel.parts[0] == "legacy":
+    def test_collectors_use_shared_io_primitive(self) -> None:
+        """All collector modules except _io.py must route traversal and reads through _io.py."""
+        collectors_dir = _SRC_ROOT / "collectors"
+        offenders: list[str] = []
+        for file_path in sorted(collectors_dir.rglob("*.py")):
+            rel = file_path.relative_to(collectors_dir)
+            if "__pycache__" in rel.parts or rel.as_posix() == "_io.py":
                 continue
             tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
-            for stmt in tree.body:
-                if "legacy" in _imported_wallfacer_modules(stmt):
-                    eager_importers.append(str(rel))
-                for node in ast.walk(stmt):
-                    if node is stmt:
-                        continue
-                    if isinstance(node, (ast.Import, ast.ImportFrom)):
-                        if "legacy" in _imported_wallfacer_modules(node):
-                            deferred_importers.append(str(rel))
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in {"rglob", "read_text"}
+                ):
+                    offenders.append(f"{rel.as_posix()}:{node.lineno}: .{node.func.attr}()")
         self.assertEqual(
-            eager_importers,
+            offenders,
             [],
-            f"Mainstream code must never eagerly import wallfacer.legacy: {eager_importers}",
+            f"Collectors must use wallfacer.collectors._io instead of direct rglob/read_text: {offenders}",
         )
+
+    def test_legacy_package_does_not_exist(self) -> None:
+        """wallfacer.legacy has been deleted and must not be imported anywhere."""
+        self.assertFalse(
+            (_SRC_ROOT / "legacy").exists(),
+            "src/wallfacer/legacy/ must remain deleted.",
+        )
+        importers: list[str] = []
+        for file_path in sorted(_SRC_ROOT.rglob("*.py")):
+            rel = file_path.relative_to(_SRC_ROOT)
+            if "__pycache__" in rel.parts:
+                continue
+            tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    if "legacy" in _imported_wallfacer_modules(node):
+                        importers.append(str(rel))
         self.assertEqual(
-            sorted(set(deferred_importers)),
-            ["service/pipeline.py"],
-            "Only service/pipeline.py may lazily load wallfacer.legacy.",
+            importers,
+            [],
+            f"No source module may import wallfacer.legacy: {sorted(set(importers))}",
         )
 
 

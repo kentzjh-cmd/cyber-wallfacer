@@ -12,39 +12,23 @@ from wallfacer.deduction.engine_gates import (
 )
 from wallfacer.deduction.engine_paths import collect_path_control_nodes
 from wallfacer.graph import SecurityGraph
-from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.graph.neo4j_store import Neo4jGraphStore, _deserialize_chain, _serialize_chain
-from wallfacer.legacy.blackboard import CollaborationBlackboard
-from wallfacer.legacy.collab_agents import (
-    DeterministicStrategist,
-    VerificationExecutorAgent,
-)
-from wallfacer.legacy.collaboration import (
-    AsyncCollaborationCoordinator,
-    _CoordinatorSession,
-)
 from wallfacer.models import (
     AnchorMode,
     AttackChain,
     ChainStatus,
-    CollaborationBudget,
     ControlGate,
     ControlLayer,
     DetectionCoverage,
     Evidence,
-    ExecutionObservation,
     GateApplicability,
     GateVerdict,
     KillChainStage,
     NodeType,
-    ObservationOutcome,
     RelationType,
     SecurityEdge,
     SecurityNode,
-    VerificationLevel,
-    VerificationTaskStatus,
 )
-from wallfacer.sandbox import LocalRuleSandbox
 
 
 def _make_chain(
@@ -64,244 +48,6 @@ def _make_chain(
     )
     chain.refresh_status()
     return chain
-
-
-class BlackboardAndCollaborationStateTests(unittest.TestCase):
-    def test_stall_brake_triggers_with_exploration_graph_on_repeated_inconclusive(self) -> None:
-        store = SecurityGraph()
-        store.add_node(
-            SecurityNode(
-                node_id="waf-1",
-                node_type=NodeType.WAF_POLICY,
-                layer=ControlLayer.WAF,
-                name="waf",
-                project_id="proj-b2",
-            )
-        )
-        exploration = ExplorationGraph()
-        budget = CollaborationBudget(stall_round_limit=2, max_rounds_per_gate=5)
-        blackboard = CollaborationBlackboard(
-            store,
-            project_id="proj-b2",
-            budget=budget,
-            exploration=exploration,
-        )
-        chain = _make_chain(
-            "chain-stall",
-            [
-                ControlGate(
-                    gate_id="gate-p3-waf",
-                    layer=ControlLayer.WAF,
-                    stage=KillChainStage.WAF_BYPASS,
-                    node_id="waf-1",
-                    description="WAF check",
-                    verdict=GateVerdict.UNKNOWN,
-                )
-            ],
-        )
-        blackboard.register_chain(chain)
-
-        # First inconclusive round may register the asset anchor once, but
-        # repeated inconclusive/env_error rounds must NOT advance coverage_signature.
-        t1 = blackboard.enqueue_task("chain-stall", "gate-p3-waf")
-        blackboard.record_observation(
-            ExecutionObservation(
-                task_id=t1.task_id,
-                chain_id="chain-stall",
-                gate_id="gate-p3-waf",
-                outcome=ObservationOutcome.INCONCLUSIVE,
-                round_index=1,
-                error_message="timeout 1",
-            )
-        )
-        sig1 = blackboard.coverage_signature()
-
-        t2 = blackboard.enqueue_task("chain-stall", "gate-p3-waf")
-        blackboard.record_observation(
-            ExecutionObservation(
-                task_id=t2.task_id,
-                chain_id="chain-stall",
-                gate_id="gate-p3-waf",
-                outcome=ObservationOutcome.ENV_ERROR,
-                round_index=2,
-                error_message="timeout 2",
-            )
-        )
-        sig2 = blackboard.coverage_signature()
-        self.assertEqual(sig1, sig2)
-
-        # Substantive observation DOES advance coverage_signature.
-        t3 = blackboard.enqueue_task("chain-stall", "gate-p3-waf")
-        blackboard.record_observation(
-            ExecutionObservation(
-                task_id=t3.task_id,
-                chain_id="chain-stall",
-                gate_id="gate-p3-waf",
-                outcome=ObservationOutcome.TRIGGERED,
-                round_index=3,
-                evidences=[Evidence(source="sandbox", location="waf-1", summary="bypassed")],
-            )
-        )
-        sig3 = blackboard.coverage_signature()
-        self.assertGreater(sig3[3], sig2[3])
-
-    def test_apply_verified_gate_preserves_m14_fields(self) -> None:
-        store = SecurityGraph()
-        blackboard = CollaborationBlackboard(store, project_id="proj-b2")
-        chain = _make_chain(
-            "chain-m14",
-            [
-                ControlGate(
-                    gate_id="gate-p1-edr",
-                    layer=ControlLayer.EDR,
-                    stage=KillChainStage.EDR_EVASION,
-                    node_id="edr-1",
-                    description="EDR check",
-                    verdict=GateVerdict.PARTIAL,
-                    applicability=GateApplicability.BLIND,
-                    detection_coverage=DetectionCoverage.ALERTING,
-                    requires_all=("cond-a", "cond-b"),
-                )
-            ],
-        )
-        blackboard.register_chain(chain)
-
-        updated_chain, _ = blackboard.apply_verified_gate(
-            "chain-m14",
-            ControlGate(
-                gate_id="gate-p1-edr",
-                layer=ControlLayer.EDR,
-                stage=KillChainStage.EDR_EVASION,
-                description="EDR verified bypassed",
-                verdict=GateVerdict.BYPASSED,
-                verification_level=VerificationLevel.SANDBOX_CONFIRMED,
-                evidences=[Evidence(source="sandbox", location="edr-1", summary="no alert")],
-            ),
-        )
-        gate = updated_chain.gates[0]
-        self.assertEqual(gate.applicability, GateApplicability.BLIND)
-        self.assertEqual(gate.detection_coverage, DetectionCoverage.ALERTING)
-        self.assertEqual(gate.requires_all, ("cond-a", "cond-b"))
-
-    def test_expired_lease_cancellation_bumps_version_and_sets_cancel_event(self) -> None:
-        now = [100.0]
-        store = SecurityGraph()
-        budget = CollaborationBudget(intent_lease_seconds=10.0, max_intent_attempts=1)
-        blackboard = CollaborationBlackboard(
-            store, project_id="proj-b2", budget=budget, clock=lambda: now[0]
-        )
-        chain = _make_chain(
-            "chain-lease",
-            [
-                ControlGate(
-                    gate_id="gate-p3-waf",
-                    layer=ControlLayer.WAF,
-                    stage=KillChainStage.WAF_BYPASS,
-                    description="WAF",
-                    verdict=GateVerdict.UNKNOWN,
-                )
-            ],
-        )
-        blackboard.register_chain(chain)
-        task = blackboard.enqueue_task("chain-lease", "gate-p3-waf")
-        cancel_ev = blackboard.get_task_cancel_event(task.task_id)
-        claimed = blackboard.pop_next_pending_tasks(1)
-        self.assertEqual(len(claimed), 1)
-        version_while_running = task.version
-
-        now[0] = 115.0
-        reclaimed = blackboard.reclaim_expired_leases()
-        self.assertEqual([i.intent_id for i in reclaimed], [task.intent_id])
-        self.assertEqual(task.status, VerificationTaskStatus.CANCELLED)
-        self.assertGreater(task.version, version_while_running)
-        self.assertTrue(cancel_ev.is_set())
-        self.assertIn(task.task_id, blackboard.cancelled_task_ids)
-
-    def test_pop_next_pending_tasks_cancels_orphan_chain_task(self) -> None:
-        store = SecurityGraph()
-        blackboard = CollaborationBlackboard(store, project_id="proj-b2")
-        chain = _make_chain(
-            "chain-orphan",
-            [
-                ControlGate(
-                    gate_id="gate-p3-waf",
-                    layer=ControlLayer.WAF,
-                    stage=KillChainStage.WAF_BYPASS,
-                    description="WAF",
-                    verdict=GateVerdict.UNKNOWN,
-                )
-            ],
-        )
-        blackboard.register_chain(chain)
-        task = blackboard.enqueue_task("chain-orphan", "gate-p3-waf")
-        # Remove chain before pop to simulate an orphaned task.
-        blackboard.chains.pop("chain-orphan")
-        claimed = blackboard.pop_next_pending_tasks(1)
-        self.assertEqual(claimed, [])
-        self.assertEqual(task.status, VerificationTaskStatus.CANCELLED)
-
-    def test_chain_needs_verification_returns_false_for_settled_chains(self) -> None:
-        store = SecurityGraph()
-        sandbox = LocalRuleSandbox(store)
-        coordinator = AsyncCollaborationCoordinator(
-            store=store,
-            sandbox=sandbox,
-            project_id="proj-b2",
-        )
-        blackboard = CollaborationBlackboard(store, project_id="proj-b2")
-        session = _CoordinatorSession(
-            coordinator=coordinator,
-            blackboard=blackboard,
-            executor=VerificationExecutorAgent(sandbox=sandbox),
-            strategist=None,
-            det_strategist=DeterministicStrategist(blackboard),
-            run_started=0.0,
-            deadline=999999999.0,
-            include_mitigated=False,
-        )
-        exploitable = _make_chain(
-            "chain-exp",
-            [
-                ControlGate(
-                    gate_id="gate-p3-waf",
-                    layer=ControlLayer.WAF,
-                    stage=KillChainStage.WAF_BYPASS,
-                    description="bypassed",
-                    verdict=GateVerdict.BYPASSED,
-                    evidences=[Evidence(source="test", location="waf", summary="ok")],
-                )
-            ],
-        )
-        mitigated = _make_chain(
-            "chain-mit",
-            [
-                ControlGate(
-                    gate_id="gate-p3-waf",
-                    layer=ControlLayer.WAF,
-                    stage=KillChainStage.WAF_BYPASS,
-                    description="blocked",
-                    verdict=GateVerdict.BLOCKED,
-                    evidences=[Evidence(source="test", location="waf", summary="ok")],
-                )
-            ],
-        )
-        closed = _make_chain(
-            "chain-closed",
-            [
-                ControlGate(
-                    gate_id="gate-p3-waf",
-                    layer=ControlLayer.WAF,
-                    stage=KillChainStage.WAF_BYPASS,
-                    description="unknown",
-                    verdict=GateVerdict.UNKNOWN,
-                )
-            ],
-        )
-        closed.mark_closed([Evidence(source="test", location="waf", summary="closed")])
-
-        self.assertFalse(session._chain_needs_verification(exploitable))
-        self.assertFalse(session._chain_needs_verification(mitigated))
-        self.assertFalse(session._chain_needs_verification(closed))
 
 
 class DeductionGatesAndPathsTests(unittest.TestCase):

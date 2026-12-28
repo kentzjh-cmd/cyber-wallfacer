@@ -23,12 +23,13 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from wallfacer.collectors.code_builder import (
+    CodeGraphBuilder,
+    RawCall,
+    RawEndpoint,
+    sinks_in_range,
+)
 from wallfacer.models import (
-    ControlLayer,
-    EdgeOrigin,
-    Evidence,
-    NodeType,
-    RelationType,
     SecurityEdge,
     SecurityNode,
 )
@@ -516,14 +517,7 @@ def _sinks_inside(
     sinks: list[tuple[SecurityNode, str, int]],
 ) -> list[tuple[SecurityNode, str, int]]:
     """Return the sinks that live inside the body of ``handler``."""
-    matched: list[tuple[SecurityNode, str, int]] = []
-    for sink_node, sink_file, sink_line in sinks:
-        if not _paths_match(sink_file, handler.file):
-            continue
-        if not handler.start_line <= sink_line <= handler.end_line:
-            continue
-        matched.append((sink_node, sink_file, sink_line))
-    return matched
+    return sinks_in_range(handler.file, handler.start_line, handler.end_line, sinks)
 
 
 def _select_handler(
@@ -606,9 +600,7 @@ def collect_express_endpoints(
         by_file.setdefault(_normalize_path(fn.file), []).append(fn)
 
     texts_map = source_texts or {}
-    nodes_by_id: dict[str, SecurityNode] = {}
-    edges: list[SecurityEdge] = []
-    seen_edges: set[tuple[str, str]] = set()
+    builder = CodeGraphBuilder(project_id)
 
     for route in routes:
         handler, handler_sinks = _select_handler(
@@ -621,13 +613,6 @@ def collect_express_endpoints(
             continue
 
         http_method = "get" if route.method == "use" else route.method
-        base_endpoint_id = f"ep:{http_method}:{route.path}"
-        endpoint_id = (
-            f"{base_endpoint_id}@{route.file}:{route.line}"
-            if base_endpoint_id in nodes_by_id
-            else base_endpoint_id
-        )
-
         src_text = _lookup_source_text(handler.file, texts_map) if handler else ""
         helpers: list[HandlerFunction] = []
         if handler is not None:
@@ -681,45 +666,36 @@ def collect_express_endpoints(
             "handler_end_line": handler.end_line if handler else 0,
             **param_attrs,
         }
-        # Prefer explicit app.get/post registration over app.use on duplicate ids.
-        if endpoint_id not in nodes_by_id or route.method != "use":
-            nodes_by_id[endpoint_id] = SecurityNode(
-                node_id=endpoint_id,
-                node_type=NodeType.CODE_ENDPOINT,
-                layer=ControlLayer.CODE,
-                name=f"{http_method.upper()} {route.path}",
-                attributes=attrs,
-                project_id=project_id,
-            )
-
-        if handler is None:
-            continue
-        for sink_node, _sink_file, sink_line in handler_sinks:
-            edge_key = (endpoint_id, sink_node.node_id)
-            if edge_key in seen_edges:
-                continue
-            seen_edges.add(edge_key)
-            edges.append(
-                SecurityEdge(
-                    source_id=endpoint_id,
-                    target_id=sink_node.node_id,
-                    relation=RelationType.CALLS,
-                    evidence=(
-                        Evidence(
-                            source="express-route-extractor",
-                            location=f"{handler.file}:{sink_line}",
-                            summary=(
-                                f"{http_method.upper()} {route.path} handler "
-                                f"{route.handler}() reaches sink {sink_node.node_id}"
-                            ),
-                        ),
+        calls = (
+            tuple(
+                RawCall(
+                    sink_id=sink_node.node_id,
+                    source_name="express-route-extractor",
+                    location=f"{handler.file}:{sink_line}",
+                    summary=(
+                        f"{http_method.upper()} {route.path} handler "
+                        f"{route.handler}() reaches sink {sink_node.node_id}"
                     ),
-                    origin=EdgeOrigin.DETERMINISTIC,
-                    confidence=1.0,
-                    project_id=project_id,
                 )
+                for sink_node, _sink_file, sink_line in handler_sinks
             )
-    return list(nodes_by_id.values()), edges
+            if handler is not None
+            else ()
+        )
+        builder.add_endpoint(
+            RawEndpoint(
+                method=http_method,
+                path=route.path,
+                file=route.file,
+                line=route.line,
+                source_name="express-route-extractor",
+                attributes=attrs,
+                calls=calls,
+                # Prefer explicit app.get/post registration over app.use on duplicate ids.
+                prefer_override=(route.method != "use"),
+            )
+        )
+    return builder.build()
 
 
 __all__ = [

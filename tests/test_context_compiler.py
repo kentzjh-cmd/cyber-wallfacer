@@ -7,7 +7,6 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 from wallfacer.deduction import VerificationContextCompiler, WallbreakerDeductionEngine
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
@@ -157,32 +156,13 @@ class CollaborationConfigRootTests(unittest.TestCase):
                 ],
             )
             graph = SecurityGraph()
-            captured: dict[str, Any] = {}
-
-            class _FakeCoordinator:
-                def __init__(self, **kwargs: Any) -> None:
-                    captured["allowed_roots"] = tuple(kwargs["allowed_roots"])
-
-                def run_sync(self, **kwargs: Any) -> Any:
-                    from wallfacer.legacy.collaboration import CollaborationReport
-
-                    return CollaborationReport(
-                        chains=(),
-                    )
-
-            with patch(
-                "wallfacer.legacy.collaboration.AsyncCollaborationCoordinator",
-                _FakeCoordinator,
-            ):
+            with self.assertRaisesRegex(ValueError, "wallfacer\\.legacy"):
                 WorkspacePipelineService().collaborate(
                     ws,
                     graph,
                     sandbox=LocalRuleSandbox(graph),
                     initial_chains=[],
                 )
-
-            self.assertIn(code_repo.resolve(), captured["allowed_roots"])
-            self.assertIn(cfg_dir.resolve(), captured["allowed_roots"])
 
 
 class VerificationContextCompilerTests(unittest.TestCase):
