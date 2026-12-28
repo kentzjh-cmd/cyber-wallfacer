@@ -32,8 +32,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
-from wallfacer.agentcore import Redactor, RegexRedactor, enforce_verdict_evidence
 from wallfacer.graph import GraphStore
+from wallfacer.guardrails import Redactor, RegexRedactor, enforce_verdict_evidence
 from wallfacer.models import (
     AttackChain,
     ChainStatus,

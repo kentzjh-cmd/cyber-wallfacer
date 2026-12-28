@@ -27,13 +27,13 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import AgentGuardrailError, ToolInputError
-from wallfacer.agentcore.confinement import (
+from wallfacer.guardrails.confinement import (
     DEFAULT_MAX_FILE_BYTES,
     _read_confined_text,
     _resolve_confined_path,
     parse_evidence_ref,
 )
+from wallfacer.guardrails.epistemic import AgentGuardrailError, ToolInputError
 from wallfacer.paths import content_fingerprint
 
 __all__ = [

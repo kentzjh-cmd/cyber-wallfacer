@@ -137,7 +137,8 @@ class TestP4BMcpModularAndN6Tools(unittest.TestCase):
                     "layer": "edr",
                 },
             )
-            self.assertEqual(res, {"ok": True})
+            self.assertTrue(res["ok"])
+            self.assertIn("_state", res)
             forwarded = mocked.call_args[0][1]
             self.assertEqual(forwarded["action"], "disable_layer")
             self.assertNotIn("source_action", forwarded)

@@ -18,7 +18,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from wallfacer.agentcore.layer_freshness import (
+from wallfacer.graph import SecurityGraph
+from wallfacer.guardrails.layer_freshness import (
     DEFAULT_MAX_TIME_DRIFT_SECONDS,
     LAYER_FRESHNESS_SCHEMA_VERSION,
     LayerSnapshot,
@@ -30,7 +31,6 @@ from wallfacer.agentcore.layer_freshness import (
     resolve_freshness_policy,
     stale_layers_for_path,
 )
-from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
     ControlGate,
     ControlLayer,

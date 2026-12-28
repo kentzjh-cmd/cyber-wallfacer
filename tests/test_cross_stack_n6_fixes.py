@@ -11,10 +11,10 @@ from pathlib import Path
 
 from wallfacer.agentcore import RegexRedactor, ToolInputError
 from wallfacer.agentcore.code_write_tools import RecordCodeFindingTool
-from wallfacer.agentcore.confinement import CodeAuditSessionState, verify_code_anchor
 from wallfacer.deduction.context_brief import classify_auth_profile_tier
 from wallfacer.deduction.frontier import rank_frontier_chains
 from wallfacer.graph import SecurityGraph
+from wallfacer.guardrails.confinement import CodeAuditSessionState, verify_code_anchor
 from wallfacer.models import (
     AttackChain,
     ChainStatus,

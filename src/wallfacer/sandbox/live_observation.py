@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from wallfacer.agentcore import LiteralSecretRedactor
+from wallfacer.guardrails import LiteralSecretRedactor
 from wallfacer.models import (
     AttackChain,
     Evidence,

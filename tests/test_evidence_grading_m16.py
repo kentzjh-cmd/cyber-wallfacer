@@ -8,7 +8,6 @@ import unittest
 from pathlib import Path
 
 from wallfacer.agentcore import ToolInputError
-from wallfacer.agentcore.confinement import CodeAuditSessionState, verify_code_anchor
 from wallfacer.agentcore.llm import ScriptedLLMClient
 from wallfacer.agentcore.session_tools import (
     AnchorRuntimeObservationTool,
@@ -21,6 +20,7 @@ from wallfacer.cli.render import render_report
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.deduction import CodeAuditAgent, WallbreakerDeductionEngine
 from wallfacer.graph import SecurityGraph
+from wallfacer.guardrails.confinement import CodeAuditSessionState, verify_code_anchor
 from wallfacer.models import (
     ControlLayer,
     EvidenceGrade,

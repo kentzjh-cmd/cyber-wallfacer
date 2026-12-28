@@ -1,6 +1,6 @@
 # Blind-Test Range Report: Java Teedy (`sismics/docs v1.12`) & PHP Kanboard (`v1.2.60`)
 
-> Verification window: 2026-12-25 to 2026-12-26 | Baselines: `main` @ `3ef6137` (`v0.9.0`, pre-fix) -> `62c8fd8` (PR #153) -> `efdb572` (PR #154) -> single-track closure branch (this PR)  
+> Verification window: 2026-12-25 to 2026-12-28 | Baselines: `main` @ `3ef6137` (`v0.9.0`, pre-fix) -> `62c8fd8` (PR #153) -> `efdb572` (PR #154) -> single-track closure (`20261226T150835Z-4ef1d2`) -> `refactor/shared-domain-and-guardrails-core` @ `81e4318` (PR #203)  
 > Targets: unmodified upstream [`sismics/docs`](https://github.com/sismics/docs) `v1.12` (Java JAX-RS / Jersey + Jetty 12 + H2, **not Spring MVC**) and [`kanboard/kanboard`](https://github.com/kanboard/kanboard) `v1.2.60` (PHP 8.5.4-FPM + Nginx + MariaDB)  
 > Protocol: **pure blind test** — zero preset `probes/*.probes.json`, zero hardcoded JAX-RS or PHP route parsers, credentials held strictly in local `.env.local` (`chmod 0600`) via `${ENV_VAR}` placeholders.  
 > Operational security note: host aliases, local home paths, and credentials are anonymized with placeholders (`<range-host>`, `<workspace>`). No secret or live target snapshot is committed.
@@ -31,7 +31,9 @@ After shipping `v0.9.0`, we ran a strict **blind test** on two completely unseen
 | Deterministic post-fix | PR #153 (`62c8fd8`) | Completed (`0` LLM) | `65` (`41 / 0 / 24`) | **`0.0462`** (`signal=0.9538`) | **`0`** | `0` | `0` / ~25 s |
 | Recon runaway aborted (`20261226T020617Z-f31d12`) | PR #153 (`62c8fd8`) | Aborted in `recon` (`batch-1` hit Step `164` / `12.4M` tok) | Checkpointed `batch-2` & `batch-3` | — | — | Blocked `wallfacer.yaml` node (`1` rejection); uncovered `web.xml` `TokenBasedSecurityFilter` | ~20M / `23m` |
 | Post-fix resumed (`20261226T023033Z-336416`) | PR #153 + PR #154 | Completed (`exit 0`, all 10 artifacts saved) | `185` (`134 / 9 / 42`) | `0.0216` (`4/185` noise) | `0` (`9` static candidates) | `5 confirmed`, `0 refuted` | `17.70M` / `29m19s` |
-| **Incremental live run (persisted graph, `20261226T150835Z-4ef1d2`)** | **This PR** | **Completed (`exit 0`, `completed`, all 10 artifacts saved)** | **`164` (`41 / 58 / 65`)** | **`0.0366`** (`6/164` noise) | **`6` `SANDBOX_CONFIRMED`** (`52` static candidates) | **`6 confirmed`, `3 refuted/corrected`**; `Anchoring Rate: 100.0%` | **`3.66M`** / `10m19s` |
+| **Incremental live run (persisted graph, `20261226T150835Z-4ef1d2`)** | Single-track closure | Completed (`exit 0`, `completed`, all 10 artifacts saved) | `164` (`41 / 58 / 65`) | `0.0366` (`6/164` noise) | `6` `SANDBOX_CONFIRMED` (`52` static candidates) | `6 confirmed`, `3 refuted/corrected`; `Anchoring Rate: 100.0%` | `3.66M` / `10m19s` |
+| Deterministic + live-verify (`20261228T150738Z-5df770`, non-CVE) | PR #203 (`81e4318`) | Completed (`exit 0`, `0` LLM, 7 artifacts) | `13` (`0 / 4 / 9`) | `0.6923` (`9/13` noise) | `4` `SANDBOX_CONFIRMED` | `3 confirmed`, `5 refuted/corrected`; `Anchoring Rate: 100.0%` | `0` / `3.0 s` |
+| **Live-LLM regression (`20261228T151147Z-8972fa`, full flags)** | **PR #203 (`81e4318`)** | **Completed (`exit 0`, `completed`, 10 artifacts + `15` receipts, empty stderr)** | **`507` (`221 / 132 / 154`)** | **`0.0296`** (`15/507` noise) | **`132` `SANDBOX_CONFIRMED`** (`316` source-to-sink) | **`13 confirmed`, `5 refuted/corrected`**; `Anchoring Rate: 100.0%` | **`35.68M`** / `45m51s` |
 
 ### 2.2 PHP Kanboard (`v1.2.60`)
 
@@ -91,3 +93,53 @@ Separating deterministic baseline inputs (`4` Semgrep + `217` Trivy on Teedy; `1
 
 1. **Deterministic zero-LLM value on non-Spring / vendor-PHP stacks**: without SAST/SCA coverage, deterministic output alone stays minimal (`1` `no_route` chain on Kanboard); Cyber Wallfacer's primary differentiator on unseen stacks is the **multi-layer Agent + live HTTP receipt workflow**, not standalone deterministic scanning.
 2. **Legacy `real_baseline.py` metric naming**: `benchmarks/real/per_layer_metrics.json` retains the legacy `signal / chain_count` definition for frozen baseline compatibility, while `decision_report.py` reports true `noise / total` + `signal_ratio`.
+
+---
+
+## 6. Post-Refactor Regression: Guardrails, Unified Actions & MCP `_state` Envelope (PR #203, 2026-12-28)
+
+After extracting deterministic guardrails (`guardrails/`), unifying CLI/MCP/Agent actions (`service/actions/`), and adding the server-driven MCP `_state` envelope (`81e4318`), we ran a three-part regression against the live **Java Teedy (`sismics/docs v1.12`)** range:
+
+### 6.1 Deterministic vs. Live-LLM Baseline Comparison (`20261226T150835Z-4ef1d2` -> `20261228T151147Z-8972fa`)
+
+| Metric | Prior Live Baseline (`20261226T150835Z-4ef1d2`) | Deterministic Non-CVE (`20261228T150738Z-5df770`) | PR #203 Live-LLM (`20261228T151147Z-8972fa`) |
+| --- | ---: | ---: | ---: |
+| Graph Nodes / Edges | `850 / 892` | `948 / 940` | **`987 / 1016`** |
+| Aligned Cross-Layer Edges | `36` (`unaligned: 1`) | `8` (`unaligned: 11`) | **`70`** (`unaligned: 1`) |
+| `ConfigRecon` Added Edges | `36` (`288.9 s`) | skipped | **`59`** (`1397.1 s`) |
+| `CodeAudit` New Sinks / Edges | `0 / 0` (`183.1 s`) | skipped | **`9 / 11`** (`1030.5 s`) |
+| Total Chains (`mitigated / exploitable / check`) | `164` (`41 / 58 / 65`) | `13` (`0 / 4 / 9`) | **`507`** (`221 / 132 / 154`) |
+| `SANDBOX_CONFIRMED` Chains | `6` | `4` | **`132`** |
+| Reachable Crown Jewels | `teedy-h2-db` | `none` | **`teedy-h2-db`** |
+| `Agent-Anchored` (`confirmed / refuted`) | `6 / 3` (`Anchoring: 100%`) | `3 / 5` (`Anchoring: 100%`) | **`13 / 5`** (`Anchoring: 100%`) |
+| HTTP Receipts Persisted | `9` | `0` | **`15`** |
+| Top Choke Points (Cumulative Cut) | `net-teedy-public` (`65.0%`), `web.xml:40` (`90.6%`), `iam-role-teedy-admin` (`100%`) | `ep:agent:get:9f5ab1631572` (`100%`) | `ep:agent:get:9f5ab1631572` (`62.4%`), `ingress-waf-teedy` (`79.7%`), `ctr:<workspace>/repos/docs` (`100%`) |
+| Total Tokens / Elapsed | `3.66M` / `10m19s` | `0` / `3.0 s` | `35.68M` / `45m51s` |
+
+- **New LLM incremental code-audit discoveries** (beyond deterministic `4` Semgrep + `217` Trivy baseline):
+  - `AuthenticationTokenDao.java:36`: DB primary key returned directly as bearer token.
+  - `UserDao.java:148`: `updatePassword()` does not revoke active `T_AUTHENTICATION_TOKEN` rows.
+  - `UserResource.java:352`: `NewCookie auth_token` issued with `secure=false`.
+  - `UserResource.java:283`: `login()` lacks brute-force / rate-limit control.
+  - `EMF.java:99`: embedded H2 passwordless `sa` datasource configuration.
+  - `AppContext.java:119`: admin password rotation verbatim write path.
+  - `UserResource.java:585`: re-verified unauthenticated `GET /api/user` `is_default_password` oracle with `4` fresh live HTTP receipts (`sink:stateful:rcpt-9e43f7e91aee5b71`).
+- **Parallel batch overlap telemetry (`exploration.jsonl`)**:
+  - `config-recon` (`batch-1` vs `batch-2`): file overlap `7/45` (`15.6%`, shared entrypoints/configs only), search query overlap `2/164` (`1.2%`).
+  - `code-audit` (`batch-1/2/3`): search query overlap `0.9%–6.5%`, file overlap `15.7%–33.3%` (shared resource base classes).
+
+### 6.2 Stdio MCP (10 Canonical Tools) & `_state` Envelope Regression
+
+Executed end-to-end JSON-RPC 2.0 regression against `<workspace>` using `wallfacer mcp --allow-root <workspace>`:
+- `initialize` + `tools/list`: exact **10** canonical tools returned.
+- `wallfacer_workspace` (`status`, `readiness`), `wallfacer_orient` (`review_queue`, `gaps`, `coverage`), `wallfacer_graph_query` (`context`, `priority_frontier`, `exposure_corridors`, `unconsumed_signals`, `layer_signals`), `wallfacer_plan_choke_points`: all succeeded with zero secret leakage and valid `_state` envelopes.
+- `wallfacer_verify_anchor`: positive quote on `UserResource.java:585-596` verified (`total=1`); fabricated quote mechanically rejected (`anchor quote mismatch`).
+- `wallfacer_sandbox_http`: `request` (`GET /api/user` via WAF -> `200`, receipt `rcpt-9c2d75d988ac4f15`, `is_default_password` present) and 3-role `diff` (`admin`, `alice`, `bob`) succeeded with zero secret leakage.
+- `wallfacer_closure`: `brief` returned structured remediation contract; `replay_stateful` replayed live against Teedy (`attack_blocked=False`), and `_state` accurately drove `missing_for_closure: ["attack_blocked"]` and `next_tool: "wallfacer_sandbox_http"`.
+- `wallfacer_graph_write`: fabricated unanchored `assert_finding` mechanically rejected without mutating the graph.
+
+### 6.3 Follow-Up Observations for Next Iteration
+
+1. **`_state.pending_review_count` fallback alignment**: `orient.review_queue` reported `pending_review_count: 3`, while `_snapshot_hints()` fallback on other tools reported `1863` (counting non-queue snapshot nodes).
+2. **`record_code_finding` trailing `(REFUTED)` classification**: two refutation notes with trailing `(REFUTED)` titles (`VideoFormatHandler.java:32`, `FileUtil.java:67`) were listed under `confirmed` rather than `refuted/corrected`.
+3. **Recon budget vs. runtime**: `DEFAULT_CONFIG_RECON_BUDGET` (`max_steps=200`) allowed `batch-2` to run `174` steps (`12.25M` tokens), driving total live runtime to `45m51s`; consider tuning per-batch recon convergence thresholds without truncating deep code-audit discovery.

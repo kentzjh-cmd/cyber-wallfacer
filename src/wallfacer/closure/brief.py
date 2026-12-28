@@ -10,8 +10,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from wallfacer.agentcore import Redactor, RegexRedactor
 from wallfacer.closure.planner import MinimalCostClosurePlanner
+from wallfacer.guardrails import Redactor, RegexRedactor
 from wallfacer.models import (
     AttackChain,
     ChokePointRecommendation,

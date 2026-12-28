@@ -19,10 +19,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import RegexRedactor
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.deduction.frontier import build_frontier_choke_inputs
 from wallfacer.graph import Neo4jGraphStore, SecurityGraph
+from wallfacer.guardrails import RegexRedactor
 from wallfacer.models import (
     ConnectorMode,
     ConnectorStatus,

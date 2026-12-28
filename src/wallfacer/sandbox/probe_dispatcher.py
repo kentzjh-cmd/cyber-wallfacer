@@ -17,7 +17,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, cast
 
-from wallfacer.agentcore import Redactor, RegexRedactor
+from wallfacer.guardrails import Redactor, RegexRedactor
 from wallfacer.models import (
     AttackChain,
     ControlGate,

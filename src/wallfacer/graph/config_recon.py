@@ -13,26 +13,29 @@ from typing import Any
 
 from wallfacer.agentcore import (
     AgentBudget,
-    AgentGuardrailError,
     AgentHarness,
     AgentRunResult,
-    CodeAuditSessionState,
     LLMClient,
-    RegexRedactor,
-    SharedWorkLedger,
     TerminationReason,
     build_config_recon_tools,
-    build_workspace_map,
     is_live_network_llm_client,
     resolve_role_client,
 )
-from wallfacer.agentcore.confinement import confined_file_fingerprint, normalize_roots
 from wallfacer.agentcore.scratchpad import AgentScratchpad
-from wallfacer.agentcore.tools import DEFAULT_MAX_FILE_BYTES
 from wallfacer.graph import GraphStore
 from wallfacer.graph.aligner import DeterministicEntityAligner, find_unaligned_nodes
 from wallfacer.graph.attributes import is_stale_snapshot, is_suppressed
 from wallfacer.graph.exploration import ExplorationGraph
+from wallfacer.guardrails import (
+    DEFAULT_MAX_FILE_BYTES,
+    AgentGuardrailError,
+    CodeAuditSessionState,
+    RegexRedactor,
+    SharedWorkLedger,
+    build_workspace_map,
+    confined_file_fingerprint,
+    normalize_roots,
+)
 from wallfacer.models import (
     LLM_ROLE_WORKER,
     DeploymentBinding,
@@ -1021,11 +1024,7 @@ class ConfigReconAgent:
                     matched.append(item)
             if matched:
                 return matched
-            fallback = [
-                {**item, "fallback_unaligned_context": True}
-                for item in candidates[:max_fallback]
-            ]
-            return fallback
+            return [{**item, "fallback_unaligned_context": True} for item in candidates[:max_fallback]]
 
         return candidates
 

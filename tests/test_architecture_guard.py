@@ -149,22 +149,22 @@ def _package_edges() -> tuple[frozenset[tuple[str, str]], frozenset[tuple[str, s
 _ALLOWED_EAGER_EDGES = frozenset(
     {
         ("playbooks", "models"),  # Playbook contracts bind to VulnType/KillChainStage/AuditIntent.
-        ("<root>", "agentcore"),
+        ("<root>", "guardrails"),
         ("<root>", "models"),
+        ("agentcore", "guardrails"),
         ("agentcore", "models"),
-        ("agentcore", "paths"),
-        ("agentcore", "vulns"),
         ("cli", "agentcore"),
         ("cli", "closure"),
         ("cli", "collectors"),
         ("cli", "deduction"),
         ("cli", "graph"),
+        ("cli", "guardrails"),
         ("cli", "models"),
         ("cli", "observability"),
         ("cli", "sandbox"),
         ("cli", "service"),
         ("cli", "workspace"),
-        ("closure", "agentcore"),
+        ("closure", "guardrails"),
         ("closure", "models"),
         ("closure", "sandbox"),
         ("closure", "vulns"),
@@ -175,6 +175,7 @@ _ALLOWED_EAGER_EDGES = frozenset(
         ("collectors", "vulns"),
         ("deduction", "agentcore"),
         ("deduction", "graph"),
+        ("deduction", "guardrails"),
         ("deduction", "models"),
         # paths is a dependency-free leaf module (canonical coordinates and
         # content fingerprints); the code-audit agent needs it to fingerprint
@@ -186,20 +187,23 @@ _ALLOWED_EAGER_EDGES = frozenset(
         ("deduction", "sandbox"),
         ("deduction", "vulns"),
         ("graph", "agentcore"),
+        ("graph", "guardrails"),
         ("graph", "models"),
         # paths stays a dependency-free leaf module; config recon uses the
         # asset-identity fingerprint to invalidate stale resume decisions.
         ("graph", "paths"),
-        ("sandbox", "agentcore"),
+        ("guardrails", "models"),
+        ("guardrails", "paths"),
         ("sandbox", "collectors"),
         ("sandbox", "graph"),
+        ("sandbox", "guardrails"),
         ("sandbox", "models"),
         ("sandbox", "vulns"),
         ("sandbox", "workspace"),
-        ("service", "agentcore"),
         ("service", "closure"),
         ("service", "deduction"),
         ("service", "graph"),
+        ("service", "guardrails"),
         ("service", "models"),
         ("service", "observability"),
         # paths stays a dependency-free leaf module; the pipeline service needs
@@ -207,12 +211,13 @@ _ALLOWED_EAGER_EDGES = frozenset(
         # reuse.
         ("service", "paths"),
         ("service", "sandbox"),
+        ("service", "vulns"),
         ("service", "workspace"),
         ("workspace", "_yaml_fallback"),
-        ("workspace", "agentcore"),
         ("workspace", "cli"),
         ("workspace", "collectors"),
         ("workspace", "graph"),
+        ("workspace", "guardrails"),
         ("workspace", "models"),
     }
 )
@@ -223,10 +228,13 @@ _ALLOWED_DEFERRED_EDGES = frozenset(
         ("agentcore", "graph"),
         ("agentcore", "models"),
         ("agentcore", "sandbox"),
+        ("agentcore", "service"),
         ("cli", "collectors"),
         ("cli", "workspace"),
         ("closure", "graph"),
         ("collectors", "sandbox"),
+        ("deduction", "service"),
+        ("guardrails", "models"),
         ("sandbox", "observability"),  # AsyncProbeDispatcher binds chain_id log context around sandbox probes.
         ("sandbox", "deduction"),
         ("service", "sandbox"),
@@ -267,13 +275,16 @@ _FORBIDDEN_EDGES = frozenset(
         ("collectors", "closure"),
         ("collectors", "graph"),
         ("agentcore", "cli"),
-        ("agentcore", "service"),
         ("agentcore", "workspace"),
         ("agentcore", "closure"),
         ("agentcore", "collectors"),
+        ("closure", "agentcore"),
         ("closure", "cli"),
         ("closure", "service"),
         ("closure", "deduction"),
+        ("sandbox", "agentcore"),
+        ("service", "agentcore"),
+        ("workspace", "agentcore"),
         ("workspace", "deduction"),
         ("workspace", "service"),
         ("workspace", "closure"),
@@ -311,11 +322,9 @@ _GRANDFATHERED_LINE_CEILINGS: dict[str, int] = {
     "graph/config_recon.py": 1033,
     "agentcore/harness.py": 1023,
     "collectors/code_java.py": 982,
-    "agentcore/graph_tools.py": 940,
     "collectors/cloud.py": 934,
     "service/onboarding.py": 926,
     "sandbox/probe_profile.py": 914,
-    "agentcore/confinement.py": 911,
     "workspace/manager.py": 898,
     "sandbox/probe_synthesis.py": 897,
     "deduction/engine_gates.py": 894,
@@ -600,6 +609,108 @@ class PackageDependencyLayeringTests(unittest.TestCase):
             importers,
             [],
             f"No source module may import wallfacer.legacy: {sorted(set(importers))}",
+        )
+
+    def test_guardrails_dependency_purity(self) -> None:
+        """Layer-1 guardrails/ may depend only on stdlib, models, paths, and itself."""
+        guardrails_dir = _SRC_ROOT / "guardrails"
+        self.assertTrue(guardrails_dir.is_dir(), "src/wallfacer/guardrails/ package must exist.")
+        allowed_roots = sys.stdlib_module_names | {"wallfacer"}
+        allowed_wallfacer = {"guardrails", "models", "paths"}
+        violations: list[str] = []
+        for file_path in sorted(guardrails_dir.rglob("*.py")):
+            rel = file_path.relative_to(_SRC_ROOT).as_posix()
+            if "__pycache__" in rel:
+                continue
+            tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        root = alias.name.split(".")[0]
+                        if root not in allowed_roots:
+                            violations.append(f"{rel}:{node.lineno}: {alias.name}")
+                        elif alias.name.startswith("wallfacer."):
+                            sub = alias.name.split(".")[1]
+                            if sub not in allowed_wallfacer:
+                                violations.append(f"{rel}:{node.lineno}: {alias.name}")
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    root = node.module.split(".")[0]
+                    if root not in allowed_roots:
+                        violations.append(f"{rel}:{node.lineno}: {node.module}")
+                    elif node.module.startswith("wallfacer."):
+                        sub = node.module.split(".")[1]
+                        if sub not in allowed_wallfacer:
+                            violations.append(f"{rel}:{node.lineno}: {node.module}")
+        self.assertEqual(
+            violations,
+            [],
+            f"guardrails/ must depend only on stdlib, models, paths, and guardrails: {violations}",
+        )
+
+    def test_mcp_never_imports_agentcore(self) -> None:
+        """cli/mcp/ is a thin protocol shell and must never import wallfacer.agentcore."""
+        mcp_dir = _SRC_ROOT / "cli" / "mcp"
+        offenders: list[str] = []
+        for file_path in sorted(mcp_dir.rglob("*.py")):
+            rel = file_path.relative_to(_SRC_ROOT).as_posix()
+            if "__pycache__" in rel:
+                continue
+            tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    if "agentcore" in _imported_wallfacer_modules(node):
+                        offenders.append(f"{rel}:{node.lineno}")
+        self.assertEqual(
+            offenders,
+            [],
+            f"cli/mcp/ must never import wallfacer.agentcore: {offenders}",
+        )
+
+    def test_graph_core_never_imports_agentcore(self) -> None:
+        """Only the two LLM agent modules inside graph/ may import wallfacer.agentcore."""
+        allowed = {"graph/config_recon.py", "graph/llm_aligner.py"}
+        graph_dir = _SRC_ROOT / "graph"
+        offenders: list[str] = []
+        for file_path in sorted(graph_dir.rglob("*.py")):
+            rel = file_path.relative_to(_SRC_ROOT).as_posix()
+            if "__pycache__" in rel or rel in allowed:
+                continue
+            tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    if "agentcore" in _imported_wallfacer_modules(node):
+                        offenders.append(f"{rel}:{node.lineno}")
+        self.assertEqual(
+            offenders,
+            [],
+            f"graph/ core modules must not import wallfacer.agentcore: {offenders}",
+        )
+
+    def test_mcp_thin_shell_no_direct_graph_or_persistence_logic(self) -> None:
+        """cli/mcp/ must route graph mutations and snapshot persistence through service/actions/."""
+        mcp_dir = _SRC_ROOT / "cli" / "mcp"
+        forbidden_calls = {"SecurityNode", "SecurityEdge", "save_graph_snapshot"}
+        offenders: list[str] = []
+        for file_path in sorted(mcp_dir.rglob("*.py")):
+            rel = file_path.relative_to(_SRC_ROOT).as_posix()
+            if "__pycache__" in rel:
+                continue
+            tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    func_name = (
+                        node.func.id
+                        if isinstance(node.func, ast.Name)
+                        else node.func.attr
+                        if isinstance(node.func, ast.Attribute)
+                        else ""
+                    )
+                    if func_name in forbidden_calls:
+                        offenders.append(f"{rel}:{node.lineno}: {func_name}()")
+        self.assertEqual(
+            offenders,
+            [],
+            f"cli/mcp/ must delegate graph construction/persistence to service/actions/: {offenders}",
         )
 
 

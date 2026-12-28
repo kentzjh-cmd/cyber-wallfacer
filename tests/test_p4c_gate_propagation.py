@@ -9,10 +9,10 @@ from typing import Any
 
 from wallfacer.agentcore import AgentGuardrailError, RegexRedactor, ToolInputError
 from wallfacer.agentcore.code_write_tools import RecordCodeFindingTool
-from wallfacer.agentcore.confinement import verify_code_anchor
 from wallfacer.agentcore.graph_tools import QueryGraphTool, RecordGateVerdictTool
 from wallfacer.agentcore.tools import build_wallbreaker_tools
 from wallfacer.graph import SecurityGraph
+from wallfacer.guardrails.confinement import verify_code_anchor
 from wallfacer.models import (
     AttackChain,
     ChainStatus,

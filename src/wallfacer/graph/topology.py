@@ -1,6 +1,6 @@
 """Stack-agnostic topology wiring for Agent-anchored and stateful findings.
 
-Pure-stdlib helper living in ``wallfacer.agentcore`` (depending only on
+Pure-stdlib helper living in ``wallfacer.graph`` (depending only on
 ``wallfacer.models``) so ``session_tools``, ``deduction.engine``, and
 ``deduction.agent_engine`` can all connect verified runtime/stateful findings
 into the persistent ``SecurityGraph`` without introducing cross-package cycles
@@ -15,6 +15,7 @@ import urllib.parse
 from pathlib import PurePosixPath
 from typing import Any
 
+from wallfacer.guardrails.confinement import is_proxy_or_web_config_path
 from wallfacer.models import (
     ControlLayer,
     EdgeOrigin,
@@ -28,34 +29,6 @@ from wallfacer.models import (
     SecurityNode,
 )
 
-_PROXY_CONFIG_BASENAMES: frozenset[str] = frozenset(
-    {
-        "nginx.conf",
-        "httpd.conf",
-        "apache2.conf",
-        "caddyfile",
-        "envoy.yaml",
-        "envoy.yml",
-        "haproxy.cfg",
-        "traefik.yaml",
-        "traefik.yml",
-        "web.xml",
-        ".htaccess",
-    }
-)
-_PROXY_PATH_HINTS: tuple[str, ...] = (
-    "/nginx/",
-    "/proxy/",
-    "/vhost",
-    "/sites-available/",
-    "/sites-enabled/",
-    "/apache",
-    "/httpd",
-    "/caddy",
-    "/envoy",
-    "/haproxy",
-    "/web-inf/",
-)
 _DB_CONTAINER_HINTS: tuple[str, ...] = (
     "mariadb",
     "mysql",
@@ -100,20 +73,6 @@ def _endpoint_path_matches(template_path: str, observed_path: str) -> bool:
         pos = match.end()
     parts.append(re.escape(template_path[pos:]))
     return re.match("^" + "".join(parts) + "$", observed_path) is not None
-
-
-def is_proxy_or_web_config_path(rel_path: str) -> bool:
-    """Return True when ``rel_path`` points to a web-server or reverse-proxy config."""
-    text = str(rel_path or "").strip().replace("\\", "/")
-    if not text:
-        return False
-    lower = text.lower()
-    name = PurePosixPath(lower).name
-    if name in _PROXY_CONFIG_BASENAMES:
-        return True
-    if name.endswith(".conf") and any(hint in f"/{lower}" for hint in _PROXY_PATH_HINTS):
-        return True
-    return False
 
 
 def is_confirmed_stateful_finding(node: SecurityNode) -> bool:

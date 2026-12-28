@@ -16,7 +16,6 @@ from wallfacer.agentcore.config_record_tools import (
     RecordConfigFindingTool,
     RequestCodeAuditTool,
 )
-from wallfacer.agentcore.confinement import SharedWorkLedger
 from wallfacer.agentcore.exploration_tools import (
     ExplorationTraceProvider,
     build_exploration_tools,
@@ -32,6 +31,7 @@ from wallfacer.agentcore.tools import (
     ReadCodeContextTool,
     SearchCodeTool,
 )
+from wallfacer.guardrails.confinement import SharedWorkLedger
 
 if TYPE_CHECKING:
     from wallfacer.graph import GraphStore

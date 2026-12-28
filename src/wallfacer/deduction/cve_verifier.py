@@ -24,9 +24,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from wallfacer.agentcore import enforce_verdict_evidence
 from wallfacer.deduction.policies import PASSING_BASELINE_STATUSES, evaluate_edr_posture
 from wallfacer.graph import GraphStore
+from wallfacer.guardrails import enforce_verdict_evidence
 from wallfacer.models import (
     AttackChain,
     AuditIntent,

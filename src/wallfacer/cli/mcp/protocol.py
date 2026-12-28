@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import Any, TextIO
 
 from wallfacer import __version__
-from wallfacer.agentcore import AgentGuardrailError, RegexRedactor
+from wallfacer.guardrails import AgentGuardrailError, RegexRedactor
 from wallfacer.sandbox import build_workspace_sandbox as _default_build_workspace_sandbox
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -143,13 +143,17 @@ def handle_mcp_message(
             "error": {"code": -32601, "message": f"Method not found: {method}"},
         }
     except (PermissionError, ValueError, KeyError, FileNotFoundError, AgentGuardrailError) as exc:
+        reason = server._redactor.redact_text(str(exc))
         return {
             "jsonrpc": "2.0",
             "id": req_id,
             "result": {
-                "content": [
-                    {"type": "text", "text": f"Error: {server._redactor.redact_text(str(exc))}"}
-                ],
+                "content": [{"type": "text", "text": f"Error: {reason}"}],
+                "structuredContent": {
+                    "rejected": True,
+                    "error_type": type(exc).__name__,
+                    "reason": reason,
+                },
                 "isError": True,
             },
         }

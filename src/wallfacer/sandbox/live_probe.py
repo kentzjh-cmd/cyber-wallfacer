@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from wallfacer.agentcore import LiteralSecretRedactor
+from wallfacer.guardrails import LiteralSecretRedactor
 from wallfacer.models import ExploitHypothesis
 from wallfacer.sandbox.probe_profile import (
     LiveProbe,

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from wallfacer.agentcore import LiteralSecretRedactor
+from wallfacer.guardrails import LiteralSecretRedactor
 from wallfacer.models import Evidence
 from wallfacer.sandbox.probe_profile import (
     BODY_SNIPPET_LIMIT,

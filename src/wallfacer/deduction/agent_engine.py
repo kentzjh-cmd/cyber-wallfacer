@@ -23,7 +23,6 @@ from wallfacer.agentcore import (
     TerminationReason,
     resolve_role_client,
 )
-from wallfacer.agentcore.probe_tools import apply_observation_to_store
 from wallfacer.agentcore.scratchpad import AgentScratchpad
 from wallfacer.agentcore.session_tools import HttpSessionRunner
 from wallfacer.agentcore.tools import build_wallbreaker_tools
@@ -278,6 +277,10 @@ class WallbreakerAgentEngine:
             drained = dispatcher.poll(timeout=5.0, only_completed=True)
             for job in drained:
                 if job.status == VerificationTaskStatus.COMPLETED and job.observation is not None:
+                    from wallfacer.service.actions.probe_and_verify_actions import (
+                        apply_observation_to_store,
+                    )
+
                     apply_observation_to_store(store, project_id, job.observation)
 
         final_chains: list[AttackChain] = []

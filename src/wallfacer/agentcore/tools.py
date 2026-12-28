@@ -27,7 +27,6 @@ from wallfacer.agentcore.code_tools import (
     _resolve_confined_path,
     is_secret_env_file,
 )
-from wallfacer.agentcore.confinement import SharedWorkLedger
 from wallfacer.agentcore.exploration_tools import (
     ExplorationTraceProvider,
     build_exploration_tools,
@@ -62,6 +61,7 @@ from wallfacer.agentcore.session_tools import (
     SandboxSessionResetTool,
     build_session_tools,
 )
+from wallfacer.guardrails.confinement import SharedWorkLedger
 
 if TYPE_CHECKING:
     from wallfacer.graph import GraphStore

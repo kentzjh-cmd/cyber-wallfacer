@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import Redactor, RegexRedactor
+from wallfacer.guardrails import Redactor, RegexRedactor
 
 _RECEIPT_PREFIX = "receipt:"
 _MAX_SNIPPET_CHARS = 4096

@@ -8,7 +8,6 @@ hypothesis describes the minimal payload the path would need.
 
 from __future__ import annotations
 
-from wallfacer.agentcore.topology import is_confirmed_stateful_finding
 from wallfacer.deduction.engine_graph import edge_rel_name
 from wallfacer.deduction.policies import (
     WAF_MODE_PRECEDENCE,
@@ -18,6 +17,7 @@ from wallfacer.deduction.policies import (
     waf_rule_matches_vuln,
 )
 from wallfacer.graph import GraphStore
+from wallfacer.graph.topology import is_confirmed_stateful_finding
 from wallfacer.models import (
     ControlGate,
     ControlLayer,

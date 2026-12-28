@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from wallfacer.agentcore import ToolInputError
-from wallfacer.agentcore.layered_anchors import (
+from wallfacer.guardrails.layered_anchors import (
     LAYERED_ANCHOR_SCHEMA_VERSION,
     AnchorKind,
     AnchorLayer,

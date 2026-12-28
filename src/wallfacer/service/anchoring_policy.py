@@ -21,8 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import AgentGuardrailError, ToolInputError
-from wallfacer.agentcore.layered_anchors import verify_layered_anchors
+from wallfacer.guardrails import AgentGuardrailError, ToolInputError
+from wallfacer.guardrails.layered_anchors import verify_layered_anchors
 from wallfacer.models import EvidenceGrade, NodeType, SecurityNode
 
 __all__ = [

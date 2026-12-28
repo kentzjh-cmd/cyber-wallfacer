@@ -8,15 +8,15 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import AgentBudget, AgentHarness, RegexRedactor, ScriptedLLMClient
-from wallfacer.agentcore.confinement import (
+from wallfacer.agentcore.scratchpad import AgentScratchpad, UpdatePlanTool
+from wallfacer.closure.brief import render_choke_points_markdown
+from wallfacer.guardrails.confinement import (
     CodeAuditSessionState,
     build_workspace_map,
     format_read_ranges_hint,
     resolve_confined_path,
     verify_evidence_refs,
 )
-from wallfacer.agentcore.scratchpad import AgentScratchpad, UpdatePlanTool
-from wallfacer.closure.brief import render_choke_points_markdown
 from wallfacer.models import (
     ChokePointRecommendation,
     ControlLayer,

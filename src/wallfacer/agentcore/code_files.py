@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from wallfacer.agentcore import ToolInputError
-from wallfacer.agentcore.confinement import (
+from wallfacer.guardrails.confinement import (
     DEFAULT_MAX_FILE_BYTES,
     SKIP_DIRS,
     _display_path,

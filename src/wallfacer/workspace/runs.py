@@ -13,12 +13,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import AgentRunResult, Redactor, RegexRedactor
-from wallfacer.agentcore.layer_freshness import (
+from wallfacer.cli.sarif import chains_to_sarif
+from wallfacer.guardrails import Redactor, RegexRedactor
+from wallfacer.guardrails.layer_freshness import (
     DEFAULT_MAX_TIME_DRIFT_SECONDS,
     invalidate_pruning_for_layers,
 )
-from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.models import AttackChain, ChokePointRecommendation, stage_attack_metadata
 from wallfacer.workspace import WorkspaceStatus
 
@@ -469,7 +469,7 @@ def save_run_audit(
     workspace_root: str | Path,
     status: WorkspaceStatus,
     chains: Sequence[AttackChain],
-    agent_runs: dict[str, AgentRunResult] | None = None,
+    agent_runs: dict[str, Any] | None = None,
     run_id: str | None = None,
     runs_dir: str | Path | None = None,
     telemetry: dict[str, Any] | None = None,

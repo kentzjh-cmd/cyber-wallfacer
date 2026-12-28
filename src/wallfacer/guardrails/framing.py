@@ -8,7 +8,7 @@ import secrets
 from dataclasses import dataclass
 from typing import Any
 
-from wallfacer.agentcore import Redactor, RegexRedactor
+from wallfacer.guardrails.redactor import Redactor, RegexRedactor
 
 _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (

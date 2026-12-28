@@ -6,7 +6,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from wallfacer.agentcore.layered_anchors import verify_layered_anchor
 from wallfacer.graph import (
     SecurityGraph,
     default_graph_snapshot_path,
@@ -14,6 +13,7 @@ from wallfacer.graph import (
     save_graph_snapshot,
 )
 from wallfacer.graph.attributes import is_active_sink, is_suppressed
+from wallfacer.guardrails.layered_anchors import verify_layered_anchor
 from wallfacer.models import (
     AttrLayer,
     ControlLayer,

@@ -8,8 +8,12 @@ import threading
 import urllib.parse
 from typing import Any
 
-from wallfacer.agentcore import Redactor, RegexRedactor, enforce_verdict_evidence
 from wallfacer.graph import GraphStore
+from wallfacer.guardrails import (
+    Redactor,
+    RegexRedactor,
+    enforce_verdict_evidence,
+)
 from wallfacer.models import (
     AttackChain,
     ControlGate,

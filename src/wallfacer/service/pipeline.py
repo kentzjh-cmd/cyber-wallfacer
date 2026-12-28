@@ -10,19 +10,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import (
-    AgentBudget,
-    LiteralSecretRedactor,
-    LLMClient,
-    Redactor,
-    enforce_verdict_evidence,
-)
-from wallfacer.agentcore.confinement import confined_file_fingerprint, normalize_roots
-from wallfacer.agentcore.layer_freshness import (
-    collect_layer_snapshots,
-    degrade_gates_on_skewed_layers,
-    resolve_freshness_policy,
-)
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.deduction import (
     CodeAuditAgent,
@@ -44,6 +31,17 @@ from wallfacer.graph import (
     resolve_workspace_config_roots,
 )
 from wallfacer.graph.exploration import ExplorationGraph
+from wallfacer.guardrails import (
+    LiteralSecretRedactor,
+    Redactor,
+    enforce_verdict_evidence,
+)
+from wallfacer.guardrails.confinement import confined_file_fingerprint, normalize_roots
+from wallfacer.guardrails.layer_freshness import (
+    collect_layer_snapshots,
+    degrade_gates_on_skewed_layers,
+    resolve_freshness_policy,
+)
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -723,11 +721,11 @@ class WorkspacePipelineService:
         ws: WorkspaceConfig,
         store: GraphStore,
         *,
-        llm_client: LLMClient | None = None,
+        llm_client: Any = None,
         target_files: Sequence[str] | None = None,
         run_deterministic: bool = True,
         fast_align: bool = False,
-        budget: AgentBudget | None = None,
+        budget: Any = None,
         exploration: ExplorationGraph | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
         completed_batch_fingerprints: Mapping[str, str] | None = None,
@@ -783,7 +781,7 @@ class WorkspacePipelineService:
         ws: WorkspaceConfig,
         store: GraphStore,
         *,
-        llm_client: LLMClient | None = None,
+        llm_client: Any = None,
         target_files: Sequence[str] | None = None,
         pre_align: bool = True,
         exploration: ExplorationGraph | None = None,
@@ -1000,7 +998,7 @@ class WorkspacePipelineService:
         sandbox_kind: str | None = None,
         target_node_id: str | None = None,
         initial_chains: Sequence[AttackChain] | None = None,
-        llm_client: LLMClient | None = None,
+        llm_client: Any = None,
         budget: CollaborationBudget | None = None,
         auto_close: bool = False,
         include_mitigated: bool = False,
