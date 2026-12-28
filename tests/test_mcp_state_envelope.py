@@ -11,8 +11,12 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
+from wallfacer.cli.mcp.state_envelope import attach_state_envelope
 from wallfacer.cli.mcp_server import WallfacerMcpServer
+from wallfacer.graph import SecurityGraph
+from wallfacer.models import ControlLayer, NodeType, ReviewStatus, SecurityNode
 from wallfacer.sandbox.http_session import SandboxHttpSession
 from wallfacer.sandbox.probe_profile import ProbeResponse
 
@@ -205,6 +209,99 @@ class McpStateEnvelopeTests(unittest.TestCase):
             self.assertEqual(s_close["next_tool"], "wallfacer_orient")
         finally:
             client.close()
+
+    def test_verify_anchor_fail_closed_and_loop_breaking_and_lazy_snapshot_io(self) -> None:
+        server = WallfacerMcpServer(allowed_roots=(self.tmp_root,))
+        try:
+            ws_str = str(self.ws_dir)
+            # P1: missing 'valid' / zero verified_count must stay 'configured' (never default True)
+            e1 = attach_state_envelope(server, "wallfacer_verify_anchor", {"workspace": ws_str}, {})
+            self.assertEqual(e1["_state"]["epistemic_status"], "configured")
+            e2 = attach_state_envelope(
+                server, "wallfacer_verify_anchor", {"workspace": ws_str}, {"verified_count": 0}
+            )
+            self.assertEqual(e2["_state"]["epistemic_status"], "configured")
+            e3 = attach_state_envelope(
+                server, "wallfacer_verify_anchor", {"workspace": ws_str}, {"valid": True}
+            )
+            self.assertEqual(e3["_state"]["epistemic_status"], "effective")
+
+            # P2: empty sandbox_probe poll with pending_count=0 and failed closure must break loops
+            p_empty = attach_state_envelope(
+                server,
+                "wallfacer_sandbox_probe",
+                {"action": "poll", "workspace": ws_str, "chain_id": "proj:c1"},
+                {"jobs": [], "pending_count": 0, "persisted_chains": []},
+            )
+            self.assertEqual(p_empty["_state"]["next_tool"], "wallfacer_sandbox_http")
+            p_inflight = attach_state_envelope(
+                server,
+                "wallfacer_sandbox_probe",
+                {"action": "poll", "workspace": ws_str},
+                {"jobs": [], "pending_count": 2, "persisted_chains": []},
+            )
+            self.assertEqual(p_inflight["_state"]["next_tool"], "wallfacer_sandbox_probe")
+            p_no_chain = attach_state_envelope(
+                server,
+                "wallfacer_sandbox_probe",
+                {"action": "poll", "workspace": ws_str},
+                {"jobs": [], "pending_count": 0, "persisted_chains": []},
+            )
+            self.assertIn(p_no_chain["_state"]["next_tool"], ("wallfacer_sandbox_http", "wallfacer_orient"))
+
+            c_fail_attack = attach_state_envelope(
+                server,
+                "wallfacer_closure",
+                {"action": "replay_stateful", "workspace": ws_str, "chain_id": "proj:c1"},
+                {"attack_blocked": False, "control_passed": True, "closure_eligible": False},
+            )
+            self.assertEqual(c_fail_attack["_state"]["next_tool"], "wallfacer_sandbox_http")
+            c_fail_ctrl = attach_state_envelope(
+                server,
+                "wallfacer_closure",
+                {"action": "close_chain", "workspace": ws_str, "chain_id": "proj:c1"},
+                {"closed": False, "control_passed": False},
+            )
+            self.assertEqual(c_fail_ctrl["_state"]["next_tool"], "wallfacer_sandbox_http")
+            c_brief = attach_state_envelope(
+                server,
+                "wallfacer_closure",
+                {"action": "brief", "workspace": ws_str, "chain_id": "proj:c1"},
+                {"chain_id": "proj:c1"},
+            )
+            self.assertEqual(c_brief["_state"]["next_tool"], "wallfacer_closure")
+
+            # P2: skip load_graph_snapshot when result+args already supply pending_count and chain_id
+            with patch("wallfacer.cli.mcp.state_envelope.load_graph_snapshot") as mock_load:
+                attach_state_envelope(
+                    server,
+                    "wallfacer_sandbox_probe",
+                    {"action": "poll", "workspace": ws_str, "chain_id": "proj:c1"},
+                    {"pending_count": 1, "jobs": []},
+                )
+                mock_load.assert_not_called()
+
+            # P2: reuse server._pipeline_stores in-memory store before touching disk
+            cached_store = SecurityGraph()
+            cached_store.upsert_node(
+                SecurityNode(
+                    node_id="unrev-1",
+                    node_type=NodeType.CODE_SINK,
+                    layer=ControlLayer.CODE,
+                    name="unrev",
+                    project_id="orders-benchmark",
+                    review_status=ReviewStatus.UNREVIEWED,
+                )
+            )
+            server._pipeline_stores = {str(self.ws_dir.resolve()): (cached_store, (None, None))}
+            with patch("wallfacer.cli.mcp.state_envelope.load_graph_snapshot") as mock_load:
+                cached_res = attach_state_envelope(
+                    server, "wallfacer_workspace", {"action": "status", "workspace": ws_str}, {}
+                )
+                mock_load.assert_not_called()
+                self.assertEqual(cached_res["_state"]["pending_review_count"], 1)
+        finally:
+            server.close()
 
 
 if __name__ == "__main__":
