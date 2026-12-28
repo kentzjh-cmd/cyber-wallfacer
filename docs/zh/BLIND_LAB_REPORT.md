@@ -1,6 +1,6 @@
 # 盲测靶场报告：Java Teedy（`sismics/docs v1.12`）与 PHP Kanboard（`v1.2.60`）
 
-> 验证时间：2026-12-25 至 2026-12-26 | 代码基线：`main` @ `3ef6137`（`v0.9.0`，修复前）→ `62c8fd8`（PR #153）→ `efdb572`（PR #154）→ 单轨闭环分支（本 PR）  
+> 验证时间：2026-12-25 至 2026-12-28 | 代码基线：`main` @ `3ef6137`（`v0.9.0`，修复前）→ `62c8fd8`（PR #153）→ `efdb572`（PR #154）→ 单轨闭环（`20261226T150835Z-4ef1d2`）→ `refactor/shared-domain-and-guardrails-core` @ `81e4318`（PR #203）  
 > 靶场目标：未修改上游 [`sismics/docs`](https://github.com/sismics/docs) `v1.12`（Java JAX-RS / Jersey + Jetty 12 + H2，**非 Spring MVC**）与 [`kanboard/kanboard`](https://github.com/kanboard/kanboard) `v1.2.60`（PHP 8.5.4-FPM + Nginx + MariaDB）  
 > 测试协议：**纯盲测**——零预设 `probes/*.probes.json`、零硬编码 JAX-RS 或 PHP 路由解析器，所有凭据仅存于本地 `.env.local`（`chmod 0600`），清单只写 `${ENV_VAR}` 占位符。  
 > 脱敏说明：主机别名、本地家目录与凭据均已使用占位符（`<range-host>`、`<workspace>`），仓库不提交任何明文凭据或实时靶场快照。
@@ -31,7 +31,9 @@
 | 修复后确定性基线 | PR #153 (`62c8fd8`) | 完成（`0` LLM） | `65`（`41 / 0 / 24`） | **`0.0462`**（`signal=0.9538`） | **`0`** | `0` | `0` / ~25 s |
 | `recon` 失控中止 (`20261226T020617Z-f31d12`) | PR #153 (`62c8fd8`) | 中止于 `recon`（`batch-1` 跑到 Step `164` / `12.4M` tok） | 已 checkpoint `batch-2` & `batch-3` | — | — | 拦截 `wallfacer.yaml` 节点（`1` 次）；发现 `web.xml` `TokenBasedSecurityFilter` | ~20M / `23m` |
 | 修复后续跑 (`20261226T023033Z-336416`) | PR #153 + PR #154 | 完整结束（`exit 0`，10 个产物齐全） | `185`（`134 / 9 / 42`） | `0.0216`（`4/185` 噪声） | `0`（`9` 静态候选） | `5 confirmed`、`0 refuted` | `17.70M` / `29m19s` |
-| **二轮增量实弹（继承持久化图谱，`20261226T150835Z-4ef1d2`）** | **本 PR** | **完整结束（`exit 0`，`completed`，10 个产物齐全）** | **`164`（`41 / 58 / 65`）** | **`0.0366`**（`6/164` 噪声） | **`6` 条 `SANDBOX_CONFIRMED`**（`52` 静态候选） | **`6 confirmed`、`3 refuted/corrected`**；`Anchoring Rate: 100.0%` | **`3.66M`** / `10m19s` |
+| **二轮增量实弹（继承持久化图谱，`20261226T150835Z-4ef1d2`）** | 单轨闭环 | 完整结束（`exit 0`，`completed`，10 个产物齐全） | `164`（`41 / 58 / 65`） | `0.0366`（`6/164` 噪声） | `6` 条 `SANDBOX_CONFIRMED`（`52` 静态候选） | `6 confirmed`、`3 refuted/corrected`；`Anchoring Rate: 100.0%` | `3.66M` / `10m19s` |
+| 确定性 + 实时沙箱验证（`20261228T150738Z-5df770`，非 CVE） | PR #203 (`81e4318`) | 完整结束（`exit 0`，`0` LLM，7 个产物） | `13`（`0 / 4 / 9`） | `0.6923`（`9/13` 噪声） | `4` 条 `SANDBOX_CONFIRMED` | `3 confirmed`、`5 refuted/corrected`；`Anchoring Rate: 100.0%` | `0` / `3.0 s` |
+| **LLM 实弹回归（`20261228T151147Z-8972fa`，全参数）** | **PR #203 (`81e4318`)** | **完整结束（`exit 0`，`completed`，10 个产物 + `15` 回执，stderr 为空）** | **`507`（`221 / 132 / 154`）** | **`0.0296`**（`15/507` 噪声） | **`132` 条 `SANDBOX_CONFIRMED`**（`316` 条源到汇） | **`13 confirmed`、`5 refuted/corrected`**；`Anchoring Rate: 100.0%` | **`35.68M`** / `45m51s` |
 
 ### 2.2 PHP Kanboard（`v1.2.60`）
 
@@ -91,3 +93,53 @@
 
 1. **陌生非 Spring / vendor PHP 栈上的纯确定性基线价值有限**：缺乏 SAST/SCA 覆盖时，纯确定性输出非常稀薄（Kanboard 仅 `1` 条 `no_route` 链）；Cyber Wallfacer 在陌生栈上的核心壁垒是**跨层 Agent 推理 + 实时 HTTP 回执验证**，而非独立静态扫描器。
 2. **历史 `real_baseline.py` 指标命名**：`benchmarks/real/per_layer_metrics.json` 为保持冻结基线兼容仍沿用旧 `signal / chain_count` 定义，`decision_report.py` 已全面报告真实 `noise / total` 与 `signal_ratio`。
+
+---
+
+## 6. 重构后回归：护栏抽离、统一 Action 层与 MCP `_state` 信封（PR #203，2026-12-28）
+
+在完成确定性护栏抽离（`guardrails/`）、CLI/MCP/Agent 统一 Action 层（`service/actions/`）以及服务端驱动的 MCP `_state` 信封（`81e4318`）后，我们在实时 **Java Teedy（`sismics/docs v1.12`）** 靶场上完成了三段式回归验证：
+
+### 6.1 确定性 vs LLM 实弹基线对比（`20261226T150835Z-4ef1d2` → `20261228T151147Z-8972fa`）
+
+| 指标 | 前序实弹基线（`20261226T150835Z-4ef1d2`） | 确定性非 CVE（`20261228T150738Z-5df770`） | PR #203 实弹回归（`20261228T151147Z-8972fa`） |
+| --- | ---: | ---: | ---: |
+| 图谱节点 / 边数 | `850 / 892` | `948 / 940` | **`987 / 1016`** |
+| 跨层对齐边数 | `36`（未对齐 `1`） | `8`（未对齐 `11`） | **`70`**（未对齐 `1`） |
+| `ConfigRecon` 新增边 | `36`（`288.9 s`） | 跳过 | **`59`**（`1397.1 s`） |
+| `CodeAudit` 新增 sink / 边 | `0 / 0`（`183.1 s`） | 跳过 | **`9 / 11`**（`1030.5 s`） |
+| 攻击链总数（`mitigated / exploitable / check`） | `164`（`41 / 58 / 65`） | `13`（`0 / 4 / 9`） | **`507`**（`221 / 132 / 154`） |
+| `SANDBOX_CONFIRMED` 链数 | `6` | `4` | **`132`** |
+| 可达皇冠资产 | `teedy-h2-db` | `none` | **`teedy-h2-db`** |
+| `Agent-Anchored`（`confirmed / refuted`） | `6 / 3`（`Anchoring: 100%`） | `3 / 5`（`Anchoring: 100%`） | **`13 / 5`**（`Anchoring: 100%`） |
+| 持久化 HTTP 回执数 | `9` | `0` | **`15`** |
+| Top Choke Points（累计切断） | `net-teedy-public`（`65.0%`）、`web.xml:40`（`90.6%`）、`iam-role-teedy-admin`（`100%`） | `ep:agent:get:9f5ab1631572`（`100%`） | `ep:agent:get:9f5ab1631572`（`62.4%`）、`ingress-waf-teedy`（`79.7%`）、`ctr:<workspace>/repos/docs`（`100%`） |
+| Token 消耗 / 总耗时 | `3.66M` / `10m19s` | `0` / `3.0 s` | `35.68M` / `45m51s` |
+
+- **LLM 白盒代码审计增量发现**（独立于确定性 `4` 条 Semgrep + `217` 条 Trivy 输入）：
+  - `AuthenticationTokenDao.java:36`：直接返回数据库主键作为 bearer token。
+  - `UserDao.java:148`：`updatePassword()` 未吊销活跃 `T_AUTHENTICATION_TOKEN` 记录。
+  - `UserResource.java:352`：`NewCookie auth_token` 签发时 `secure=false`。
+  - `UserResource.java:283`：`login()` 缺少暴力破解与速率限制控制。
+  - `EMF.java:99`：内嵌 H2 无密码 `sa` 数据源配置。
+  - `AppContext.java:119`：管理员密码轮换原样写入路径。
+  - `UserResource.java:585`：再次通过 `4` 条实时 HTTP 回执复验未认证 `GET /api/user` 的 `is_default_password` oracle（`sink:stateful:rcpt-9e43f7e91aee5b71`）。
+- **并发批次重叠度实测（`exploration.jsonl`）**：
+  - `config-recon`（`batch-1` vs `batch-2`）：文件重叠 `7/45`（`15.6%`，仅公共入口配置），搜索词重叠 `2/164`（`1.2%`）。
+  - `code-audit`（`batch-1/2/3`）：搜索词重叠 `0.9%–6.5%`，文件重叠 `15.7%–33.3%`（公共基类与资源入口）。
+
+### 6.2 Stdio MCP（10 规范工具）与 `_state` 信封回归
+
+通过 `wallfacer mcp --allow-root <workspace>` 对 `<workspace>` 执行端到端 JSON-RPC 2.0 回归：
+- `initialize` + `tools/list`：精确返回 **10** 个规范工具。
+- `wallfacer_workspace`（`status`、`readiness`）、`wallfacer_orient`（`review_queue`、`gaps`、`coverage`）、`wallfacer_graph_query`（`context`、`priority_frontier`、`exposure_corridors`、`unconsumed_signals`、`layer_signals`）、`wallfacer_plan_choke_points`：全部成功、零凭据泄露且 `_state` 信封结构完整。
+- `wallfacer_verify_anchor`：`UserResource.java:585-596` 真实引用校验通过（`total=1`）；伪造引用被机械拒绝（`anchor quote mismatch`）。
+- `wallfacer_sandbox_http`：`request`（经 WAF 访问 `GET /api/user` → `200`，回执 `rcpt-9c2d75d988ac4f15`，命中 `is_default_password`）与三角色 `diff`（`admin`、`alice`、`bob`）均成功且无凭据泄露。
+- `wallfacer_closure`：`brief` 返回结构化修复简报；`replay_stateful` 实时回放命中（`attack_blocked=False`），`_state` 准确推进 `missing_for_closure: ["attack_blocked"]` 与 `next_tool: "wallfacer_sandbox_http"`。
+- `wallfacer_graph_write`：伪造无锚点 `assert_finding` 被机械拦截，未污染持久化图谱。
+
+### 6.3 后续迭代待优化观察
+
+1. **`_state.pending_review_count` 回退口径对齐**：`orient.review_queue` 返回 `pending_review_count: 3`，而其他工具走 `_snapshot_hints()` 回退时返回 `1863`（计入了非审核队列的快照节点）。
+2. **`record_code_finding` 尾缀 `(REFUTED)` 分类**：两条带尾缀 `(REFUTED)` 的证伪记录（`VideoFormatHandler.java:32`、`FileUtil.java:67`）被归入 `confirmed` 而非 `refuted/corrected`。
+3. **`recon` 预算与耗时平衡**：`DEFAULT_CONFIG_RECON_BUDGET`（`max_steps=200`）使 `batch-2` 跑到 `174` 步（`12.25M` tokens），拉高整体耗时至 `45m51s`；后续可在不截断深层代码审计发现的前提下优化单批次 recon 收敛阈值。
