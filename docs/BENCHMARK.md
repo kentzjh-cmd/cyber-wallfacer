@@ -136,6 +136,14 @@ and `CODE_ENDPOINT -[:CALLS]-> CODE_SINK` edges.
   known vulnerability class), and an **idempotency** check (two consecutive runs must yield
   identical node and edge sets).
 
+> **Edge uniqueness.** `calls_edge_count` counts **unique** `(endpoint, sink)` pairs and
+> `edge_count` counts **distinct** `(source, target, relation)` edges, so both metrics measure
+> graph connectivity rather than how many times the collector emitted an edge. Repeated
+> findings of the same rule inside one file cluster into a single sink node, and the collector
+> emits at most one `CALLS` edge per `(source, target, relation)`; regression tests in
+> `tests/test_collectors.py` and `tests/test_phase0_eval.py` lock that invariant, so no metric
+> can be inflated by duplicate edges again.
+
 > **Interpreter requirement.** The corpus targets **Python 3.12+**: 472 of the 1 230 files use
 > PEP 701 f-strings (nested same-type quotes), which are a `SyntaxError` before 3.12. On
 > Python 3.10 / 3.11 the structural route/call-graph parser silently lost 38 % of the corpus.
@@ -160,11 +168,11 @@ and `CODE_ENDPOINT -[:CALLS]-> CODE_SINK` edges.
 | Overall Recall | **0.4298** |
 | Overall F1 | **0.4581** |
 | TP / FP / FN | **52 / 54 / 69** (`wrong_type_detections = 0`) |
-| Detections | 462 sinks (400 linked, 777 `CALLS` edges), 2 460 endpoints, 3 384 nodes, 1 239 edges |
+| Detections | 442 sinks (388 linked, 691 `CALLS` edges), 2 460 endpoints, 3 344 nodes, 1 079 edges |
 | Runtime | ≈ 5 s (SARIF ingestion + AST route/call-graph pass, 1 230 files) |
 | Idempotent | **true** |
 | Unparsable files | **0** (blind-spot counter, must stay 0) |
-| Vocabulary coverage | **0.6472** (`CMD_INJECTION` 18 / `CODE_EXEC` 53 / `DESERIALIZATION` 66 / `OPEN_REDIRECT` 2 / `PATH_TRAVERSAL` 4 / `SQLi` 12 / `XSS` 87 / `XXE` 57 / `UNKNOWN` 163) |
+| Vocabulary coverage | **0.724** (`CMD_INJECTION` 18 / `CODE_EXEC` 53 / `DESERIALIZATION` 66 / `OPEN_REDIRECT` 2 / `PATH_TRAVERSAL` 4 / `SQLi` 12 / `WEAK_CRYPTO` 37 / `XSS` 71 / `XXE` 57 / `UNKNOWN` 122) |
 | Out-of-scope detections | 214 (not scored) |
 
 ### Per-class Breakdown
@@ -183,10 +191,11 @@ and `CODE_ENDPOINT -[:CALLS]-> CODE_SINK` edges.
 | --- | --- | --- |
 | 1 | `PATH_TRAVERSAL` recall under `p/default` is **0.0308** (63 FN): `p/default` rarely flags dynamic `open()` / `codecs.open()` paths | `benchmarks/phase0/baseline.json`; target for custom Semgrep packs (`dev/sast/lab.rules.yaml`) & LLM audit |
 | 2 | `CODE_EXEC` (P=0.3774) and `DESERIALIZATION` (P=0.6000) still include intra-procedural sanitised/constant cases | Target for L5 LLM adjudication (`CodeAuditAgent` + `ReviewAstFindingTool`) |
-| 3 | `UNKNOWN` accounts for 163 / 462 sinks (`CWE-614` `secure-set-cookie` x124, `CWE-327` insecure hash x37, `CWE-93` x2) | Outside current `VulnType` scope; tracked via `vocabulary_coverage` |
-| 4 | Semgrep already emits `XSS` (87), `XXE` (57), and `OPEN_REDIRECT` (2) on the corpus | Currently counted under `out_of_scope_detections` until Phase 0 scoring expands |
+| 3 | `UNKNOWN` accounts for 122 / 442 sinks (`CWE-614` `secure-set-cookie` x120, `CWE-93` `request-data-write` x2) | Outside current `VulnType` scope; tracked via `vocabulary_coverage` |
+| 4 | Semgrep already emits `XSS` (71), `XXE` (57), and `OPEN_REDIRECT` (2) on the corpus | Currently counted under `out_of_scope_detections` until Phase 0 scoring expands |
 | 5 | Files that cannot be parsed were **silently skipped** before `P0-4b` | Fixed: `CodeCollector.unparsed_files` + `unparsed_file_count` ratchet |
 | 6 | Absolute SARIF URIs previously broke `CODE_ENDPOINT -[:CALLS]-> CODE_SINK` binding (`0` `CALLS` edges) | Fixed in `#20`: `canonicalize_uri(..., repo_roots=...)` + `calls_edge_count`/`linked_sink_count` ratchet |
+| 7 | The collector emitted one `CALLS` edge per duplicate finding, so `calls_edge_count` counted redundant copies (745 emitted vs. 691 unique edges) | Fixed in `#196` (sink clustering + edge de-duplication): the baseline now records **unique** edges, and `tests/test_collectors.py` locks the one-edge-per-`(source, target, relation)` invariant |
 
 ## P2.1 L2 Vocabulary — Classification Quality on a Real Semgrep Rule Set
 

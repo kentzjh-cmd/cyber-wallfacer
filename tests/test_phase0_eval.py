@@ -177,5 +177,48 @@ class Phase0ComparabilityTests(unittest.TestCase):
         self.assertIsNone(eval_phase0.detect_incomparability(report, baseline))
 
 
+class Phase0CallsEdgeMetricTests(unittest.TestCase):
+    """The CALLS-edge ratchet must count connectivity, not duplicated emission."""
+
+    def _calls_edge(self, source: str, target: str) -> Any:
+        from wallfacer.models import RelationType, SecurityEdge
+
+        return SecurityEdge(
+            source_id=source,
+            target_id=target,
+            relation=RelationType.CALLS,
+            project_id="p",
+        )
+
+    def test_unique_calls_pairs_collapse_duplicated_calls_edges(self) -> None:
+        edges = [
+            self._calls_edge("ep:get:/a", "sink-1"),
+            self._calls_edge("ep:get:/a", "sink-1"),
+            self._calls_edge("ep:get:/b", "sink-1"),
+        ]
+        pairs = eval_phase0.unique_calls_pairs(edges)
+        self.assertEqual(
+            pairs,
+            {("ep:get:/a", "sink-1"), ("ep:get:/b", "sink-1")},
+        )
+
+    def test_unique_edge_keys_collapse_duplicated_edges(self) -> None:
+        edges = [
+            self._calls_edge("ep:get:/a", "sink-1"),
+            self._calls_edge("ep:get:/a", "sink-1"),
+        ]
+        self.assertEqual(len(eval_phase0.unique_edge_keys(edges)), 1)
+
+    def test_calls_edge_count_is_measured_on_unique_pairs(self) -> None:
+        """Duplicated edges must not inflate the recorded ratchet metric."""
+        edges = [
+            self._calls_edge("ep:get:/a", "sink-1"),
+            self._calls_edge("ep:get:/a", "sink-1"),
+            self._calls_edge("ep:get:/b", "sink-1"),
+        ]
+        self.assertEqual(len(eval_phase0.unique_calls_pairs(edges)), 2)
+        self.assertEqual(len(edges), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

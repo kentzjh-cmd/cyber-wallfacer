@@ -386,5 +386,62 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(policy.attributes["rule_count"], 2)
 
 
+class CollectorEdgeUniquenessTests(unittest.TestCase):
+    """The collector must never emit the same (source, target, relation) twice."""
+
+    def test_code_collector_dedupes_repeated_findings_into_one_calls_edge(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo_dir = root / "repo"
+            repo_dir.mkdir()
+            (repo_dir / "routes.py").write_text(
+                "@app.get('/items')\n"
+                "def items(x):\n"
+                "    a = eval(x)\n"
+                "    b = eval(x)\n"
+                "    return a + b\n",
+                encoding="utf-8",
+            )
+            # Three findings of the same rule in the same file cluster into one sink
+            # node, so the route must link to it exactly once.
+            results = [
+                {
+                    "ruleId": "sqli-rule",
+                    "message": {"text": "SQLi sink"},
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {"uri": "repo/routes.py"},
+                                "region": {"startLine": line},
+                            }
+                        }
+                    ],
+                    "properties": {"vuln_type": "SQLi", "service": "demo-svc"},
+                }
+                for line in (3, 4, 5)
+            ]
+            sarif_path = root / "semgrep.sarif.json"
+            sarif_path.write_text(
+                json.dumps({"runs": [{"results": results}]}),
+                encoding="utf-8",
+            )
+            cfg = DataSourceConfig(
+                source_id="code",
+                layer=ControlLayer.CODE,
+                provider="semgrep",
+                location=str(sarif_path),
+                options={"repo_paths": [str(repo_dir)]},
+            )
+            nodes, edges = CodeCollector().collect(cfg, project_id="p1")
+            sink_nodes = [n for n in nodes if n.node_type == NodeType.CODE_SINK]
+            self.assertEqual(len(sink_nodes), 1)
+            self.assertEqual(sink_nodes[0].attributes.get("occurrence_count"), 3)
+            calls_edges = [e for e in edges if e.relation == RelationType.CALLS]
+            self.assertEqual(len(calls_edges), 1)
+            self.assertEqual(calls_edges[0].source_id, "ep:get:/items")
+            edge_keys = [(e.source_id, e.target_id, str(e.relation)) for e in edges]
+            self.assertEqual(len(edge_keys), len(set(edge_keys)))
+
+
 if __name__ == "__main__":
     unittest.main()

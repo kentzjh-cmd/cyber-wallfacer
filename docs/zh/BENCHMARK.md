@@ -134,6 +134,8 @@ PYTHONPATH=src python3 scripts/run_eval.py \
   **词表覆盖率**（`vocabulary_coverage`，即落入已知漏洞类别的检出占比），以及
   **幂等性**检查（连续两次运行必须产生完全相同的节点集与边集）。
 
+> **边唯一性。** `calls_edge_count` 统计的是**唯一**的 `(endpoint, sink)` 对，`edge_count` 统计的是**互不相同**的 `(source, target, relation)` 边，二者衡量的都是图的连通性而非采集器的边发射次数。同一文件内同一规则的重复发现会聚类为单个汇聚点节点，并且采集器对每个 `(source, target, relation)` 至多输出一条 `CALLS` 边；`tests/test_collectors.py` 与 `tests/test_phase0_eval.py` 中的回归测试锁定了该不变式，避免任何指标再次被重复边虚增。
+
 > **解释器要求。** 语料库面向 **Python 3.12+**：1 230 个文件中有 472 个使用了
 > PEP 701 f-string（同类引号嵌套），在 3.12 之前会触发 `SyntaxError`。在
 > Python 3.10 / 3.11 上，结构化的路由/调用图解析器会静默丢失 38 % 的语料。
@@ -158,11 +160,11 @@ PYTHONPATH=src python3 scripts/run_eval.py \
 | 整体召回率 | **0.4298** |
 | 整体 F1 | **0.4581** |
 | TP / FP / FN | **52 / 54 / 69**（`wrong_type_detections = 0`） |
-| 检出 | 462 个汇聚点（400 个已关联、777 条 `CALLS` 边）、2 460 个端点、3 384 个节点、1 239 条边 |
+| 检出 | 442 个汇聚点（388 个已关联、691 条 `CALLS` 边）、2 460 个端点、3 344 个节点、1 079 条边 |
 | 运行时长 | ≈ 5 s（SARIF 采集 + AST 路由/调用图扫描，1 230 个文件） |
 | 幂等 | **true** |
 | 不可解析文件 | **0**（盲区计数器，必须保持为 0） |
-| 词表覆盖率 | **0.6472**（`CMD_INJECTION` 18 / `CODE_EXEC` 53 / `DESERIALIZATION` 66 / `OPEN_REDIRECT` 2 / `PATH_TRAVERSAL` 4 / `SQLi` 12 / `XSS` 87 / `XXE` 57 / `UNKNOWN` 163） |
+| 词表覆盖率 | **0.724**（`CMD_INJECTION` 18 / `CODE_EXEC` 53 / `DESERIALIZATION` 66 / `OPEN_REDIRECT` 2 / `PATH_TRAVERSAL` 4 / `SQLi` 12 / `WEAK_CRYPTO` 37 / `XSS` 71 / `XXE` 57 / `UNKNOWN` 122） |
 | 范围外检出 | 214（不计分） |
 
 ### 分类别明细
@@ -181,10 +183,11 @@ PYTHONPATH=src python3 scripts/run_eval.py \
 | --- | --- | --- |
 | 1 | `p/default` 下 `PATH_TRAVERSAL` 的召回率为 **0.0308**（63 个 FN）：`p/default` 很少标记动态的 `open()` / `codecs.open()` 路径 | `benchmarks/phase0/baseline.json`；面向自定义 Semgrep 规则包（`dev/sast/lab.rules.yaml`）与 LLM 审计的改进目标 |
 | 2 | `CODE_EXEC`（P=0.3774）与 `DESERIALIZATION`（P=0.6000）仍包含过程内已净化的/常量用例 | 面向 L5 LLM 裁决（`CodeAuditAgent` + `ReviewAstFindingTool`）的改进目标 |
-| 3 | `UNKNOWN` 占 462 个汇聚点中的 163 个（`CWE-614` `secure-set-cookie` x124、`CWE-327` 不安全哈希 x37、`CWE-93` x2） | 超出当前 `VulnType` 范围；通过 `vocabulary_coverage` 跟踪 |
-| 4 | Semgrep 在该语料上已输出 `XSS`（87）、`XXE`（57）与 `OPEN_REDIRECT`（2） | 在 Phase 0 计分范围扩展之前，当前计入 `out_of_scope_detections` |
+| 3 | `UNKNOWN` 占 442 个汇聚点中的 122 个（`CWE-614` `secure-set-cookie` x120、`CWE-93` `request-data-write` x2） | 超出当前 `VulnType` 范围；通过 `vocabulary_coverage` 跟踪 |
+| 4 | Semgrep 在该语料上已输出 `XSS`（71）、`XXE`（57）与 `OPEN_REDIRECT`（2） | 在 Phase 0 计分范围扩展之前，当前计入 `out_of_scope_detections` |
 | 5 | 在 `P0-4b` 之前，无法解析的文件会被**静默跳过** | 已修复：`CodeCollector.unparsed_files` + `unparsed_file_count` 棘轮 |
 | 6 | 绝对路径 SARIF URI 此前会破坏 `CODE_ENDPOINT -[:CALLS]-> CODE_SINK` 的绑定（`0` 条 `CALLS` 边） | 在 `#20` 中修复：`canonicalize_uri(..., repo_roots=...)` + `calls_edge_count`/`linked_sink_count` 棘轮 |
+| 7 | 采集器会为同一条重复发现重复输出同一条 `CALLS` 边，导致 `calls_edge_count` 计入冗余副本（输出 745 条 vs. 691 条唯一边） | 在 `#196` 中修复（汇聚点聚类 + 边去重）：基线现记录**唯一**边，并由 `tests/test_collectors.py` 锁定“每个 `(source, target, relation)` 至多一条边”的不变式 |
 
 ## P2.1 L2 词表 — 在真实 Semgrep 规则集上的分类质量
 
