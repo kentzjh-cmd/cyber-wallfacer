@@ -153,8 +153,6 @@ _ALLOWED_EAGER_EDGES = frozenset(
         ("<root>", "models"),
         ("agentcore", "guardrails"),
         ("agentcore", "models"),
-        ("agentcore", "paths"),
-        ("agentcore", "vulns"),
         ("cli", "agentcore"),
         ("cli", "closure"),
         ("cli", "collectors"),
@@ -324,7 +322,6 @@ _GRANDFATHERED_LINE_CEILINGS: dict[str, int] = {
     "graph/config_recon.py": 1033,
     "agentcore/harness.py": 1023,
     "collectors/code_java.py": 982,
-    "agentcore/graph_tools.py": 940,
     "collectors/cloud.py": 934,
     "service/onboarding.py": 926,
     "sandbox/probe_profile.py": 914,
@@ -687,6 +684,33 @@ class PackageDependencyLayeringTests(unittest.TestCase):
             offenders,
             [],
             f"graph/ core modules must not import wallfacer.agentcore: {offenders}",
+        )
+
+    def test_mcp_thin_shell_no_direct_graph_or_persistence_logic(self) -> None:
+        """cli/mcp/ must route graph mutations and snapshot persistence through service/actions/."""
+        mcp_dir = _SRC_ROOT / "cli" / "mcp"
+        forbidden_calls = {"SecurityNode", "SecurityEdge", "save_graph_snapshot"}
+        offenders: list[str] = []
+        for file_path in sorted(mcp_dir.rglob("*.py")):
+            rel = file_path.relative_to(_SRC_ROOT).as_posix()
+            if "__pycache__" in rel:
+                continue
+            tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    func_name = (
+                        node.func.id
+                        if isinstance(node.func, ast.Name)
+                        else node.func.attr
+                        if isinstance(node.func, ast.Attribute)
+                        else ""
+                    )
+                    if func_name in forbidden_calls:
+                        offenders.append(f"{rel}:{node.lineno}: {func_name}()")
+        self.assertEqual(
+            offenders,
+            [],
+            f"cli/mcp/ must delegate graph construction/persistence to service/actions/: {offenders}",
         )
 
 

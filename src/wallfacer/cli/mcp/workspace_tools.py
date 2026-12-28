@@ -1,194 +1,55 @@
-"""Workspace onboarding, readiness, gaps, and coverage MCP tool definitions and handlers."""
+"""Thin MCP workspace onboarding, readiness, gaps, and coverage handlers."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from wallfacer.graph import SecurityGraph
-from wallfacer.service import (
-    WorkspacePipelineService,
-    analyze_workspace_gaps,
-    check_workspace_readiness,
-    configure_workspace_source,
-    init_guided_workspace,
+from wallfacer.service.actions.workspace_actions import (
+    action_check_readiness,
+    action_configure_source,
+    action_discover_workspace,
+    action_get_coverage,
+    action_init_workspace,
+    action_list_gaps,
+    action_workspace_status,
 )
-from wallfacer.workspace import discover_workspace, validate_workspace_manifest
 
 
 def handle_workspace_status(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    ws_dir = server._resolve_workspace_path(str(arguments.get("workspace") or ""))
-    validation = validate_workspace_manifest(ws_dir)
-    ws = server._manager.load_workspace(str(ws_dir))
-    statuses = server._manager.check_sources(ws, persist=False)
-    return {
-        "project_id": ws.project_id,
-        "name": ws.name,
-        "root_dir": ws.root_dir,
-        "disabled_layers": [layer.value for layer in ws.disabled_layers],
-        "required_env_keys": server._manager.collect_required_env_keys(ws),
-        "manifest_validation": validation.to_dict(),
-        "sources": [
-            {
-                "source_id": s.source_id,
-                "layer": s.layer.value,
-                "provider": s.provider,
-                "mode": s.mode.value,
-                "status": statuses.get(s.source_id, s.status).value,
-                "location": s.location,
-            }
-            for s in ws.sources
-        ],
-    }
+    return dict(action_workspace_status(server._manager, server._resolve_workspace_path(str(arguments.get("workspace") or ""))).data)
 
 
 def handle_init_workspace(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    target_dir = server._resolve_workspace_path(str(arguments.get("directory") or ""))
-    raw_repos = arguments.get("repo_paths")
-    raw_disabled = arguments.get("disabled_layers")
-    raw_auth_hdrs = arguments.get("auth_headers_env")
-    raw_auth_profiles = arguments.get("auth_profiles")
-    return init_guided_workspace(
-        server._manager,
-        target_dir,
-        project_id=str(arguments.get("project_id") or ""),
-        name=str(arguments.get("name") or ""),
-        repo_paths=list(raw_repos) if isinstance(raw_repos, list) else None,
-        disabled_layers=list(raw_disabled) if isinstance(raw_disabled, list) else None,
-        sandbox=str(arguments.get("sandbox") or ""),
-        waf_url=str(arguments.get("waf_url") or ""),
-        target_url=str(arguments.get("target_url") or ""),
-        waf_host_header=str(arguments.get("waf_host_header") or ""),
-        edr_url=str(arguments.get("edr_url") or ""),
-        edr_indexer_url=str(arguments.get("edr_indexer_url") or ""),
-        auth_headers_env=dict(raw_auth_hdrs) if isinstance(raw_auth_hdrs, dict) else None,
-        auth_profiles=dict(raw_auth_profiles) if isinstance(raw_auth_profiles, dict) else None,
-        overwrite=bool(arguments.get("overwrite", False)),
-    )
+    return dict(action_init_workspace(server._manager, server._resolve_workspace_path(str(arguments.get("directory") or "")), arguments).data)
 
 
 def handle_configure_source(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     ws_dir = server._resolve_workspace_path(str(arguments.get("workspace") or ""))
-    raw_keys = arguments.get("secret_env_keys")
-    raw_opts = arguments.get("options")
-    pull_requested = bool(arguments.get("pull", False))
     pull_fn = None
-    if pull_requested:
+    if bool(arguments.get("pull", False)):
         from wallfacer.cli.commands.source import pull_live_source
 
         pull_fn = pull_live_source
-    return configure_workspace_source(
-        server._manager,
-        ws_dir,
-        action=str(arguments.get("action") or "upsert"),
-        source_id=str(arguments.get("source_id") or ""),
-        layer=str(arguments.get("layer") or ""),
-        provider=str(arguments.get("provider") or ""),
-        location=str(arguments.get("location") or ""),
-        mode=str(arguments.get("mode") or "offline_snapshot"),
-        secret_env_keys=list(raw_keys) if isinstance(raw_keys, list) else None,
-        options=dict(raw_opts) if isinstance(raw_opts, dict) else None,
-        pull=pull_requested,
-        pull_fn=pull_fn,
-    )
+    return dict(action_configure_source(server._manager, ws_dir, arguments, pull_fn=pull_fn).data)
 
 
 def handle_check_readiness(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    ws_dir = server._resolve_workspace_path(str(arguments.get("workspace") or ""))
-    return check_workspace_readiness(
-        server._manager,
-        ws_dir,
-        store_mode=str(arguments.get("store") or "memory"),
-        check_sources=bool(arguments.get("check_sources", True)),
-        test_auth_profiles=bool(arguments.get("test_auth_profiles", False)),
-        redactor=server._redactor,
-    )
+    return dict(action_check_readiness(server._manager, server._resolve_workspace_path(str(arguments.get("workspace") or "")), arguments, redactor=server._redactor).data)
 
 
 def handle_discover_workspace(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    target_dir = server._resolve_workspace_path(str(arguments.get("directory") or ""))
-    ws = discover_workspace(
-        target_dir,
-        project_id=str(arguments.get("project_id") or ""),
-        name=str(arguments.get("name") or ""),
-    )
-    return {
-        "dry_run": True,
-        "project_id": ws.project_id,
-        "name": ws.name,
-        "sandbox": ws.verification.sandbox,
-        "crown_jewel_candidates": list(ws.crown_jewel_candidates),
-        "sources": [
-            {
-                "source_id": s.source_id,
-                "layer": s.layer.value,
-                "provider": s.provider,
-                "location": s.location,
-                "mode": s.mode.value,
-            }
-            for s in ws.sources
-        ],
-    }
+    return dict(action_discover_workspace(server._resolve_workspace_path(str(arguments.get("directory") or "")), arguments).data)
 
 
 def handle_list_gaps(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    ws_dir = server._resolve_workspace_path(str(arguments.get("workspace") or ""))
-    ws = server._manager.load_workspace(str(ws_dir))
-    store = SecurityGraph()
-    server._overlay_stateful_findings(ws, store)
-    chains = None
-    if bool(arguments.get("sync", True)):
-        service = WorkspacePipelineService(server._manager)
-        service.sync_and_align(ws, store)
-        chains = service.deduce(ws, store)
-    return analyze_workspace_gaps(server._manager, store, ws, chains=chains)
+    return dict(action_list_gaps(server._manager, server._resolve_workspace_path(str(arguments.get("workspace") or "")), arguments).data)
 
 
 def handle_get_coverage(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    ws_dir = server._resolve_workspace_path(str(arguments.get("workspace") or ""))
-    ws = server._manager.load_workspace(str(ws_dir))
-    store = SecurityGraph()
-    service = WorkspacePipelineService(server._manager)
-    server._overlay_stateful_findings(ws, store)
-    status, _aligned = service.sync_and_align(ws, store)
-    run_id = str(arguments.get("run_id") or "").strip() or None
-    available_runs = server._list_exploration_runs(ws.root_dir)
-
-    if run_id is not None:
-        resume = service.resume_exploration(ws, store, run_id=run_id)
-        return {
-            "project_id": ws.project_id,
-            "run_id": run_id,
-            "coverage": server._asset_coverage_summary(store, ws.project_id, resume.graph),
-            "resume": resume.summary(),
-            "unaligned_node_count": len(status.unaligned_node_ids),
-            "available_exploration_runs": available_runs,
-        }
-
-    assume_breach_node_id = str(arguments.get("assume_breach_node_id") or "").strip() or None
-    include_crown_jewels = bool(arguments.get("include_crown_jewels", False))
-    exploration = service.create_exploration(ws, store)
-    chains = service.deduce(
-        ws,
-        store,
-        assume_breach_node_id=assume_breach_node_id,
-        include_crown_jewels=include_crown_jewels,
-    )
-    service.record_chain_lineage(ws, store, exploration, chains)
-    return {
-        "project_id": ws.project_id,
-        "chain_count": len(chains),
-        "coverage": server._asset_coverage_summary(store, ws.project_id, exploration),
-        "unaligned_node_count": len(status.unaligned_node_ids),
-        "available_exploration_runs": available_runs,
-    }
+    return dict(action_get_coverage(server._manager, server._resolve_workspace_path(str(arguments.get("workspace") or "")), arguments).data)
 
 
 __all__ = [
-    "handle_check_readiness",
-    "handle_configure_source",
-    "handle_discover_workspace",
-    "handle_get_coverage",
-    "handle_init_workspace",
-    "handle_list_gaps",
-    "handle_workspace_status",
+    "handle_check_readiness", "handle_configure_source", "handle_discover_workspace",
+    "handle_get_coverage", "handle_init_workspace", "handle_list_gaps", "handle_workspace_status",
 ]

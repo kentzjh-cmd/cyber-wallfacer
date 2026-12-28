@@ -1,65 +1,20 @@
-"""Orient workflow family for MCP (N5-3 / N5-4)."""
+"""Thin MCP orient workflow adapter delegating to ``wallfacer.service.actions``."""
 
 from __future__ import annotations
 
-import logging
-from pathlib import Path
 from typing import Any
 
-from wallfacer.graph import default_graph_snapshot_path, load_graph_snapshot, save_graph_snapshot
-from wallfacer.service.review_queue import build_review_queue, resolve_workspace_review_roots
-
-LOGGER = logging.getLogger(__name__)
+from wallfacer.service.actions.workspace_actions import action_get_review_queue
 
 ORIENT_EXISTING_TOOLS: tuple[str, ...] = (
-    "wallfacer_workspace_status",
-    "wallfacer_discover_workspace",
-    "wallfacer_init_workspace",
-    "wallfacer_configure_source",
-    "wallfacer_check_readiness",
-    "wallfacer_list_gaps",
-    "wallfacer_get_coverage",
+    "wallfacer_workspace_status", "wallfacer_discover_workspace", "wallfacer_init_workspace",
+    "wallfacer_configure_source", "wallfacer_check_readiness", "wallfacer_list_gaps", "wallfacer_get_coverage",
 )
 
 
-
-def _collect_roots(ws_dir: Path, ws: Any, include_source_roots: bool) -> list[Path]:
-    if not include_source_roots or ws is None:
-        return [ws_dir.resolve()]
-    return resolve_workspace_review_roots(ws_dir, ws)
-
-
 def handle_get_review_queue(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Build and return the persistent ``review_queue`` for a workspace."""
     ws_dir = server._resolve_workspace_path(str(arguments.get("workspace", "")))
-    include_source_roots = bool(arguments.get("include_source_roots", True))
-
-    ws = None
-    project_id = "default"
-    try:
-        ws = server._manager.load_workspace(str(ws_dir))
-        project_id = ws.project_id
-    except Exception as exc:
-        LOGGER.debug("Falling back to default workspace context for %s: %s", ws_dir, exc)
-
-    roots = _collect_roots(ws_dir, ws, include_source_roots)
-    snap_path = default_graph_snapshot_path(ws_dir)
-    store = load_graph_snapshot(snap_path, project_id=project_id)
-
-    queue = build_review_queue(
-        ws_dir,
-        store=store,
-        roots=roots,
-        project_id=project_id,
-        revalidate_anchors=True,
-    )
-    stale = queue.get("stale_reversions") or {}
-    if stale.get("reverted_node_count") or stale.get("reverted_edge_count"):
-        save_graph_snapshot(store, snap_path, project_id=project_id)
-    return queue
+    return dict(action_get_review_queue(server._manager, ws_dir, arguments).data)
 
 
-__all__ = [
-    "ORIENT_EXISTING_TOOLS",
-    "handle_get_review_queue",
-]
+__all__ = ["ORIENT_EXISTING_TOOLS", "handle_get_review_queue"]
