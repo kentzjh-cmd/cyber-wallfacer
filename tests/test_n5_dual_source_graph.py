@@ -210,7 +210,7 @@ class TestN5DualSourceGraph(unittest.TestCase):
             self.assertIs(node.review_status, ReviewStatus.CONFIRMED)
 
     def test_refuted_non_sink_nodes_and_edges_excluded_from_deduction(self) -> None:
-        from wallfacer.deduction.engine import _has_exposure_defect
+        from wallfacer.deduction.engine import has_exposure_defect
         from wallfacer.deduction.engine_paths import collect_path_edges, find_forward_paths
         from wallfacer.deduction.signals import enumerate_risk_signals
 
@@ -254,8 +254,8 @@ class TestN5DualSourceGraph(unittest.TestCase):
         )
 
         # Non-sink REFUTED nodes must not produce signals or exposure defects.
-        self.assertFalse(_has_exposure_defect(entry))
-        self.assertFalse(_has_exposure_defect(vuln))
+        self.assertFalse(has_exposure_defect(entry))
+        self.assertFalse(has_exposure_defect(vuln))
         signals = enumerate_risk_signals(store, project_id="demo")
         signal_nodes = {s.node_id for s in signals}
         self.assertNotIn("entry:pub", signal_nodes)
@@ -373,6 +373,64 @@ class TestN5DualSourceGraph(unittest.TestCase):
             after_reassert = build_review_queue(ws, project_id="demo")
             self.assertEqual(after_reassert["stale_reversions"]["reverted_node_count"], 0)
             self.assertEqual(after_reassert["total_unreviewed"], 0)
+
+
+class BackwardPathTraversalTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_find_backward_paths_skips_baseline_dedupes_and_caps_shortest_first(self) -> None:
+        store = SecurityGraph()
+        for nid in ("entry", "mid", "sink", "host", "baseline"):
+            store.upsert_node(
+                SecurityNode(nid, NodeType.HOST, ControlLayer.HOST, nid, project_id="p")
+            )
+        # Parallel edges between entry -> mid must produce one deduplicated path.
+        store.upsert_edge(SecurityEdge("entry", "mid", RelationType.EXPOSES, project_id="p"))
+        store.upsert_edge(SecurityEdge("entry", "mid", RelationType.ALLOWS_TRAFFIC, project_id="p"))
+        store.upsert_edge(SecurityEdge("mid", "sink", RelationType.CALLS, project_id="p"))
+        # Passive HAS_BASELINE hop must never be walked backward.
+        store.upsert_edge(SecurityEdge("host", "baseline", RelationType.HAS_BASELINE, project_id="p"))
+        store.upsert_edge(SecurityEdge("baseline", "mid", RelationType.HAS_BASELINE, project_id="p"))
+        # Direct shorter path entry -> sink must arrive before 3-hop path.
+        store.upsert_edge(SecurityEdge("entry", "sink", RelationType.EXPOSES, project_id="p"))
+
+        paths = store.find_backward_paths("sink", project_id="p", max_paths=10)
+        self.assertEqual(paths, [["entry", "sink"], ["entry", "mid", "sink"]])
+
+    def test_find_backward_paths_bounds_bfs_expansions(self) -> None:
+        store = SecurityGraph()
+        # Wide layered DAG with branching factor 4 and depth 4 (256 terminal paths).
+        store.upsert_node(
+            SecurityNode("sink", NodeType.CODE_SINK, ControlLayer.CODE, "sink", project_id="p")
+        )
+        frontier = ["sink"]
+        for depth in range(1, 5):
+            next_frontier: list[str] = []
+            for parent in frontier:
+                for b in range(4):
+                    nid = f"n_{depth}_{parent}_{b}"
+                    store.upsert_node(
+                        SecurityNode(nid, NodeType.HOST, ControlLayer.HOST, nid, project_id="p")
+                    )
+                    store.upsert_edge(
+                        SecurityEdge(nid, parent, RelationType.CALLS, project_id="p")
+                    )
+                    next_frontier.append(nid)
+            frontier = next_frontier
+
+        # With max_expansions=5, loop pops at most 5 nodes (sink + 4 depth-1 nodes)
+        # and terminates immediately without discovering any depth-4 terminal.
+        bounded = store.find_backward_paths(
+            "sink", project_id="p", max_depth=8, max_paths=64, max_expansions=5
+        )
+        self.assertEqual(bounded, [])
+
+        # With sufficient expansions, all max_paths=10 terminals are found.
+        full = store.find_backward_paths(
+            "sink", project_id="p", max_depth=8, max_paths=10, max_expansions=1000
+        )
+        self.assertEqual(len(full), 10)
+        self.assertTrue(all(len(p) == 5 for p in full))
 
 
 if __name__ == "__main__":

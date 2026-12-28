@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -12,8 +13,11 @@ from wallfacer.agentcore import RegexRedactor
 from wallfacer.agentcore.code_tools import (
     ListWorkspaceFilesTool,
     ReadCodeContextTool,
-    _display_path,
+    SearchCodeTool,
+    iter_confined_files,
+    normalize_roots,
 )
+from wallfacer.agentcore.confinement import display_path
 from wallfacer.collectors.code import CodeCollector
 from wallfacer.models import ConnectorMode, ControlLayer, DataSourceConfig, NodeType, RelationType
 from wallfacer.paths import (
@@ -365,8 +369,8 @@ class AgentToolCoordinateTests(unittest.TestCase):
             repo.mkdir()
             target = repo / "app.py"
             target.write_text("x = 1\n", encoding="utf-8")
-            self.assertEqual(_display_path(target, repo), "orders-api/app.py")
-            self.assertEqual(_display_path(repo, repo), "orders-api")
+            self.assertEqual(display_path(target, repo), "orders-api/app.py")
+            self.assertEqual(display_path(repo, repo), "orders-api")
 
     def test_tools_list_and_read_canonical_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -381,6 +385,52 @@ class AgentToolCoordinateTests(unittest.TestCase):
             )
             self.assertEqual(read["path"], "orders-api/app.py")
             self.assertIn("VALUE", read["content"])
+
+
+class ConfinedFileSecretSymlinkTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_symlink_to_secret_env_is_blocked_in_iter_confined_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            secret = root / ".env.local"
+            secret.write_text("OPENAI_API_KEY=stub-secret-aaa\n", encoding="utf-8")
+            alias = root / "config-link.txt"
+            os.symlink(secret, alias)
+            (root / "safe.py").write_text("print('ok')\n", encoding="utf-8")
+
+            roots = normalize_roots(root)
+            listed = [rel for _p, rel in iter_confined_files(roots)]
+            self.assertNotIn("config-link.txt", " ".join(listed))
+            self.assertTrue(any(item.endswith("/safe.py") for item in listed))
+
+            list_tool = ListWorkspaceFilesTool(root)
+            files_res = list_tool.execute({})
+            self.assertFalse(any("config-link.txt" in p for p in files_res["files"]))
+
+            search_tool = SearchCodeTool(root, RegexRedactor())
+            search_res = search_tool.execute({"pattern": "stub-secret-aaa"})
+            self.assertEqual(search_res["count"], 0)
+
+
+class CanonicalPathTraversalTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_paths_reject_traversal_segments(self) -> None:
+        self.assertEqual(normalize_rel_path("../../etc/passwd"), "")
+        self.assertEqual(normalize_rel_path("%2e%2e/%2e%2e/etc/passwd"), "")
+        self.assertEqual(canonical_path("myrepo", "../../etc/passwd"), "myrepo")
+
+
+class CanonicalUriNormalizationTests(unittest.TestCase):
+    """URI canonicalization and relative path normalization primitives."""
+
+    def test_canonicalize_uri_and_normalize_rel_path(self) -> None:
+        self.assertEqual(
+            canonicalize_uri("file://localhost/repo-a/src/../app.py", ["repo-a"], []),
+            "repo-a/app.py",
+        )
+        self.assertEqual(normalize_rel_path("./src//sub/../app.py"), "src/app.py")
 
 
 if __name__ == "__main__":

@@ -51,7 +51,7 @@ class CollaborationTelemetry:
     sandbox_backend: str = ""
 
 
-def _compute_collaboration_telemetry(
+def compute_collaboration_telemetry(
     elapsed_ms: float,
     agent_runs: dict[str, AgentRunResult],
     observations: Sequence[ExecutionObservation],
@@ -177,7 +177,7 @@ def _resolve_triggered_hypothesis(
     return existing_chain.exploit_hypothesis
 
 
-def _verification_level_for_observation(obs: ExecutionObservation) -> VerificationLevel:
+def verification_level_for_observation(obs: ExecutionObservation) -> VerificationLevel:
     """Return ``SANDBOX_CONFIRMED`` only for empirical container/live sandbox tiers (S5-3)."""
     raw_tier = str(obs.runtime_artifacts.get("sandbox_tier") or "").strip().lower()
     if not raw_tier:
@@ -193,7 +193,7 @@ def _verification_level_for_observation(obs: ExecutionObservation) -> Verificati
     )
 
 
-def _build_gate_from_observation(
+def build_gate_from_observation(
     chain: AttackChain,
     obs: ExecutionObservation,
     *,
@@ -249,8 +249,8 @@ __all__ = [
     "CollaborationTelemetry",
     "_UNEXECUTED_PROBE_REASONS",
     "_WASTED_HTTP_STATUSES",
-    "_build_gate_from_observation",
-    "_compute_collaboration_telemetry",
+    "build_gate_from_observation",
+    "compute_collaboration_telemetry",
     "_resolve_triggered_hypothesis",
-    "_verification_level_for_observation",
+    "verification_level_for_observation",
 ]

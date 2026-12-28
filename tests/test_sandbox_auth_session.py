@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import json
 import threading
 import unittest
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
+from unittest import mock
 
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
@@ -32,6 +35,7 @@ from wallfacer.sandbox.live import (
     LiveProbe,
     LiveProbeProfile,
 )
+from wallfacer.sandbox.live_transport import perform_request
 
 
 class _AuthStubState:
@@ -381,11 +385,11 @@ class AuthSessionFlowTests(unittest.TestCase):
             )
 
     def test_manifest_secret_hygiene_allows_env_placeholders_and_blocks_plaintext(self) -> None:
-        from wallfacer.workspace.manager import _check_secret_mapping
+        from wallfacer.workspace.manager import check_secret_mapping
         from wallfacer.workspace.schema import validate_workspace_manifest
 
         # Exact ${UPPER_SNAKE} placeholder is allowed in both manager and schema validators.
-        _check_secret_mapping(
+        check_secret_mapping(
             {"auth": {"json_body": {"password": "${MEMOS_PILOT_PASS}"}}},
             "verification.options",
         )
@@ -409,7 +413,7 @@ class AuthSessionFlowTests(unittest.TestCase):
         # Plaintext and partially interpolated values are still rejected.
         for bad_val in ("SuperSecret123!", "${MEMOS_PILOT_PASS}extra", "${lower_case}"):
             with self.assertRaises(ValueError):
-                _check_secret_mapping({"password": bad_val}, "verification.options")
+                check_secret_mapping({"password": bad_val}, "verification.options")
             bad_manifest = {
                 "project_id": "pilot-auth",
                 "name": "Pilot Auth",
@@ -512,6 +516,8 @@ class AuthSessionFlowTests(unittest.TestCase):
                         b'<form><input type="hidden" name="token" value="csrf-html-12345" /></form>',
                         cookies=["DOLSESSID=pre123; Path=/"],
                     )
+                if str(req.full_url).endswith("/api/login"):
+                    return _FakeResp(b'{"token":"tok-12345"}')
                 captured["body"] = parse_qs((req.data or b"").decode("utf-8"))
                 return _FakeResp(b"ok", cookies=["DOLSESSID=auth999; Path=/"])
 
@@ -539,14 +545,122 @@ class AuthSessionFlowTests(unittest.TestCase):
             base_url="http://127.0.0.1:18080",
         )
         assert provider is not None
-        self.assertEqual(provider._profiles["api_user"].login.json_body, {"user": "alice", "pass": "s3cret!"})  # type: ignore[union-attr]
         from unittest.mock import patch
 
-        with patch.object(provider, "_build_opener", return_value=_FakeOpener()):
+        with patch("urllib.request.build_opener", return_value=_FakeOpener()):
             hdrs = provider.get_headers("admin")
+            admin_body = dict(captured["body"])  # type: ignore[arg-type]
+            api_hdrs = provider.get_headers("api_user")
         self.assertIn("DOLSESSID=auth999", hdrs.get("Cookie", ""))
-        self.assertEqual(captured["body"], {"username": ["alice"], "password": ["s3cret!"], "token": ["csrf-html-12345"]})
+        self.assertEqual(
+            admin_body,
+            {"username": ["alice"], "password": ["s3cret!"], "token": ["csrf-html-12345"]},
+        )
         self.assertIn("csrf-html-12345", provider.secret_values())
+        self.assertEqual(api_hdrs.get("Authorization"), "Bearer tok-12345")
+
+
+class _TrackingHttpError(urllib.error.HTTPError):
+    """HTTPError test double that tracks whether ``close()`` was called."""
+
+    def __init__(self, url: str, code: int, body: bytes = b"{}") -> None:
+        super().__init__(url, code, "err", hdrs=None, fp=io.BytesIO(body))  # type: ignore[arg-type]
+        self.closed_flag = False
+
+    def close(self) -> None:
+        self.closed_flag = True
+        super().close()
+
+
+class AuthSessionRetryContractTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_auth_session_does_not_cache_failed_login_and_retries(self) -> None:
+        profile = AuthProfileConfig(
+            profile_id="user",
+            login=AuthLoginSpec(
+                path="/login",
+                base_url="http://127.0.0.1:8000",
+                extract_json_token_path="token",
+            ),
+        )
+        provider = AuthSessionProvider(profiles={"user": profile})
+        calls = {"count": 0}
+
+        class _Headers:
+            def get_all(self, name: str) -> list[str]:
+                return []
+
+            def items(self) -> list[tuple[str, str]]:
+                return []
+
+        class _Resp:
+            def __init__(self, status: int, body: bytes) -> None:
+                self.status = status
+                self.headers = _Headers()
+                self._body = body
+
+            def read(self, _n: int = -1) -> bytes:
+                return self._body
+
+            def __enter__(self) -> _Resp:
+                return self
+
+            def __exit__(self, *_args: object) -> bool:
+                return False
+
+        class _Opener:
+            def open(self, req: urllib.request.Request, timeout: float = 0) -> _Resp:
+                del req, timeout
+                calls["count"] += 1
+                if calls["count"] == 1:
+                    return _Resp(503, b"busy")
+                return _Resp(200, b'{"token":"ok-token-12345"}')
+
+        with mock.patch("urllib.request.build_opener", return_value=_Opener()):
+            first = provider.get_headers("user")
+            self.assertEqual(first, {})
+            self.assertIn("503", provider.last_error("user"))
+            second = provider.get_headers("user")
+            self.assertEqual(second, {"Authorization": "Bearer ok-token-12345"})
+            self.assertEqual(provider.last_error("user"), "")
+            self.assertEqual(calls["count"], 2)
+
+    def test_http_error_closed_in_transport_auth_and_waf(self) -> None:
+        err1 = _TrackingHttpError("http://127.0.0.1:8080/test", 403, b"blocked")
+        fake_opener1 = mock.MagicMock()
+        fake_opener1.open.side_effect = err1
+        with mock.patch("urllib.request.build_opener", return_value=fake_opener1):
+            resp = perform_request(
+                "GET",
+                "http://127.0.0.1:8080",
+                "/test",
+                params={},
+                headers={},
+                body=None,
+                timeout=3,
+                allow_remote=False,
+                verify_tls=True,
+            )
+        self.assertEqual(resp.status, 403)
+        self.assertTrue(err1.closed_flag)
+
+        err2 = _TrackingHttpError("http://127.0.0.1:8080/login", 401, b"unauth")
+        fake_opener2 = mock.MagicMock()
+        fake_opener2.open.side_effect = err2
+        profile = AuthProfileConfig(
+            profile_id="user",
+            login=AuthLoginSpec(
+                path="/login",
+                base_url="http://127.0.0.1:8080",
+                extract_json_token_path="token",
+            ),
+        )
+        provider = AuthSessionProvider(profiles={"user": profile})
+        with mock.patch("urllib.request.build_opener", return_value=fake_opener2):
+            self.assertEqual(provider.get_headers("user"), {})
+        self.assertIn("401", provider.last_error("user"))
+        self.assertTrue(err2.closed_flag)
 
 
 if __name__ == "__main__":

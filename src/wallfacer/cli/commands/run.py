@@ -10,11 +10,11 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import AgentRunResult, LLMClient
-from wallfacer.cli.commands.common import _build_llm_client, _build_sandbox, _build_store
+from wallfacer.cli.commands.common import _build_store, build_llm_client, build_sandbox
 from wallfacer.cli.render import (
     _render_audit_report,
     _render_recon_report,
-    _render_report,
+    render_report,
 )
 from wallfacer.deduction import (
     CrossLayerAuditBrief,
@@ -78,7 +78,7 @@ def _normalize_candidate_http_path(raw: Any) -> str:
     return cleaned
 
 
-def _collect_auth_matrix_paths(
+def collect_auth_matrix_paths(
     store: GraphStore,
     project_id: str,
     verification_options: dict[str, Any],
@@ -142,7 +142,7 @@ def _collect_auth_matrix_paths(
     return paths[: max(1, int(limit))]
 
 
-def _build_wallbreaker_stateful_context(
+def build_wallbreaker_stateful_context(
     ws: Any,
     store: GraphStore,
     *,
@@ -185,7 +185,7 @@ def _build_wallbreaker_stateful_context(
 
     auth_matrix: AuthMatrixReport | None = None
     if http_session is not None and auth_profiles:
-        candidate_paths = _collect_auth_matrix_paths(
+        candidate_paths = collect_auth_matrix_paths(
             store, ws.project_id, v_opts, review_queue
         )
         if candidate_paths:
@@ -261,7 +261,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
     llm_client: LLMClient | None = None
     if getattr(args, "use_llm", False):
         try:
-            llm_client = _build_llm_client(ws.root_dir, ws.llm_pool)
+            llm_client = build_llm_client(ws.root_dir, ws.llm_pool)
         except ValueError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 2
@@ -358,7 +358,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
 
         def _select_sandbox() -> VerificationSandbox:
             nonlocal active_sandbox_backend
-            sb = _build_sandbox(
+            sb = build_sandbox(
                 store,
                 ws,
                 args.sandbox,
@@ -920,7 +920,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                             f"Skipped Wallbreaker LLM deduce (restored from checkpoint {resume_run_id})",
                         )
                 else:
-                    http_session, cross_layer_brief = _build_wallbreaker_stateful_context(
+                    http_session, cross_layer_brief = build_wallbreaker_stateful_context(
                         ws,
                         store,
                         receipt_dir=_receipt_dir(),
@@ -1143,7 +1143,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             nodes=graph_nodes,
         )
         print(
-            _render_report(
+            render_report(
                 status,
                 chains,
                 args.format,

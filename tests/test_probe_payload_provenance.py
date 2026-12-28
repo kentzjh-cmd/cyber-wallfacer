@@ -16,12 +16,10 @@ from wallfacer.models import (
     ChainStatus,
     ControlGate,
     ControlLayer,
-    Evidence,
     ExecutionObservation,
     ExploitHypothesis,
     GateVerdict,
     KillChainStage,
-    ObservationOutcome,
     VerificationTask,
 )
 from wallfacer.sandbox import LocalRuleSandbox
@@ -57,33 +55,6 @@ def _chain() -> AttackChain:
     )
 
 
-def _observation(
-    outcome: ObservationOutcome,
-    *,
-    canonical: bool | None,
-    task_id: str = "task-0001",
-) -> ExecutionObservation:
-    """Return a sandbox observation carrying optional payload provenance."""
-    artifacts: dict[str, object] = {"http_status": 403}
-    if canonical is not None:
-        artifacts["canonical_payload_match"] = canonical
-    return ExecutionObservation(
-        task_id=task_id,
-        chain_id="c-payload",
-        gate_id="gate-p3-waf",
-        outcome=outcome,
-        runtime_artifacts=artifacts,
-        evidences=(
-            Evidence(
-                source="local-rule-sandbox",
-                location="rule:942100",
-                summary="probe rejected by WAF rule 942100",
-            ),
-        ),
-        round_index=1,
-    )
-
-
 class PayloadEncodingTests(unittest.TestCase):
     """The encoding transform must stay identical to the sandbox replay pipeline."""
 
@@ -102,13 +73,6 @@ class PayloadEncodingTests(unittest.TestCase):
             )
         )
         self.assertTrue(canonical_payload_match("anything", None))
-
-
-class BlockedAttributionTests(unittest.TestCase):
-    """Only canonical exploit probes may justify a blocked gate verdict."""
-
-
-
 
 
 class SandboxProvenanceTests(unittest.TestCase):

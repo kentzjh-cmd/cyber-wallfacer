@@ -5,11 +5,13 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
-from wallfacer.agentcore import ToolInputError
-from wallfacer.agentcore.code_write_tools import _resolve_enclosing_endpoints
+from wallfacer.agentcore import AgentGuardrailError, RegexRedactor, ToolInputError
+from wallfacer.agentcore.code_write_tools import resolve_enclosing_endpoints
 from wallfacer.agentcore.confinement import verify_code_anchor
-from wallfacer.agentcore.graph_tools import RecordGateVerdictTool
+from wallfacer.agentcore.graph_tools import QueryGraphTool, RecordGateVerdictTool
+from wallfacer.agentcore.tools import build_wallbreaker_tools
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
     AttackChain,
@@ -19,8 +21,10 @@ from wallfacer.models import (
     Evidence,
     ExploitHypothesis,
     GateVerdict,
+    GraphProvenance,
     KillChainStage,
     NodeType,
+    ReviewStatus,
     SecurityNode,
     VerificationLevel,
 )
@@ -288,7 +292,7 @@ class TestP4CSiblingGatePropagation(unittest.TestCase):
                 project_id="p",
             )
         )
-        matched = _resolve_enclosing_endpoints(store, "p", "app/controller.py", 15, 20)
+        matched = resolve_enclosing_endpoints(store, "p", "app/controller.py", 15, 20)
         self.assertEqual([n.node_id for n in matched], ["ep:good-line"])
 
     def test_verify_code_anchor_allows_nested_sources_dir_but_rejects_top_level_sources(self) -> None:
@@ -316,6 +320,354 @@ class TestP4CSiblingGatePropagation(unittest.TestCase):
                     roots=(root,),
                     code_quotes={"sources/waf/rules.yml:1-2": "id: 99001"},
                 )
+
+
+def _make_chain_review_batch1_guardrails(chain_id: str = "c-1") -> AttackChain:
+    return AttackChain(
+        chain_id,
+        "sink-1",
+        ["net-1", "ing-1", "ep-1", "sink-1"],
+        gates=[
+            ControlGate(
+                gate_id="gate-p3-waf",
+                layer=ControlLayer.WAF,
+                stage=KillChainStage.WAF_BYPASS,
+                description="WAF control",
+                verdict=GateVerdict.PARTIAL,
+                verification_level=VerificationLevel.STATIC_ANALYSIS,
+            )
+        ],
+        exploit_hypothesis=ExploitHypothesis(
+            vuln_type="SQLi",
+            vector="query",
+            entry_point="/api/items",
+            minimal_payload="' OR '1'='1",
+            expected_indicator="SQLITE_ERROR",
+        ),
+    )
+
+
+class GateVerdictReplayGuardTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_wallbreaker_record_gate_verdict_requires_session_sandbox_replay(self) -> None:
+        class _BypassLocalSandbox:
+            def replay_chain(self, ch: AttackChain) -> Any:
+                from wallfacer.models import SandboxReplayResult
+
+                return SandboxReplayResult(
+                    chain_id=ch.chain_id,
+                    gate_id="gate-p3-waf",
+                    waf_blocked=False,
+                    sink_triggered=True,
+                    http_status=200,
+                    evidences=(Evidence("sandbox", "/api/items", "bypassed"),),
+                    probe_executed=True,
+                )
+
+        graph = SecurityGraph()
+        chain = _make_chain_review_batch1_guardrails()
+        graph.save_chain(chain)
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = {
+                t.name: t
+                for t in build_wallbreaker_tools(
+                    graph,
+                    "default",
+                    tmp,
+                    sandbox=_BypassLocalSandbox(),  # type: ignore[arg-type]
+                )
+            }
+            record_tool = tools["record_gate_verdict"]
+            replay_tool = tools["replay_in_sandbox"]
+
+            # Cannot mark sandbox_confirmed before replay_in_sandbox actually ran
+            with self.assertRaises(AgentGuardrailError):
+                record_tool.execute(
+                    {
+                        "chain_id": "c-1",
+                        "gate_id": "gate-p3-waf",
+                        "layer": "waf",
+                        "stage": "waf_bypass",
+                        "verdict": "bypassed",
+                        "verification_level": "sandbox_confirmed",
+                        "description": "Forged sandbox verdict",
+                        "evidences": [{"source": "sandbox", "location": "fake", "summary": "forged"}],
+                    }
+                )
+
+            replay_tool.execute({"chain_id": "c-1"})
+
+            # Contradicting verdict (BLOCKED when replay observed BYPASSED) is still rejected
+            with self.assertRaises(AgentGuardrailError):
+                record_tool.execute(
+                    {
+                        "chain_id": "c-1",
+                        "gate_id": "gate-p3-waf",
+                        "layer": "waf",
+                        "stage": "waf_bypass",
+                        "verdict": "blocked",
+                        "verification_level": "sandbox_confirmed",
+                        "description": "Contradicts replay",
+                        "evidences": [{"source": "sandbox", "location": "fake", "summary": "wrong"}],
+                    }
+                )
+
+            ok = record_tool.execute(
+                {
+                    "chain_id": "c-1",
+                    "gate_id": "gate-p3-waf",
+                    "layer": "waf",
+                    "stage": "waf_bypass",
+                    "verdict": "bypassed",
+                    "verification_level": "sandbox_confirmed",
+                    "description": "Observed bypass",
+                    "evidences": [{"source": "sandbox", "location": "/api/items", "summary": "http 200"}],
+                }
+            )
+            self.assertEqual(ok["verdict"], "bypassed")
+
+
+class GateVerdictToolSchemaTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_record_gate_verdict_schema_has_enums(self) -> None:
+        props = RecordGateVerdictTool.input_schema["properties"]
+        self.assertEqual(props["layer"]["enum"], [e.value for e in ControlLayer])
+        self.assertEqual(props["stage"]["enum"], [e.value for e in KillChainStage])
+        self.assertEqual(props["verdict"]["enum"], [e.value for e in GateVerdict])
+        self.assertEqual(
+            props["verification_level"]["enum"], [e.value for e in VerificationLevel]
+        )
+
+    def test_record_gate_verdict_unverified_raises_recoverable_tool_input_error(self) -> None:
+        store = SecurityGraph()
+        store.save_chain(
+            AttackChain(
+                chain_id="p:c1",
+                target_node_id="sink:1",
+                path_node_ids=["entry", "sink:1"],
+                project_id="p",
+            )
+        )
+        tool = RecordGateVerdictTool(store, "p", verified_sandbox_gates={})
+        with self.assertRaises(ToolInputError) as ctx:
+            tool.execute(
+                {
+                    "chain_id": "p:c1",
+                    "gate_id": "gate-p3-waf",
+                    "layer": "waf",
+                    "stage": "waf_bypass",
+                    "verdict": "blocked",
+                    "verification_level": "sandbox_confirmed",
+                    "description": "claimed without session replay",
+                    "evidences": [{"source": "s", "location": "l", "summary": "x"}],
+                }
+            )
+        self.assertIsInstance(ctx.exception, AgentGuardrailError)
+        self.assertIn("poll_sandbox_probes", str(ctx.exception))
+
+    def test_record_gate_verdict_layer_change_is_recoverable(self) -> None:
+        store = SecurityGraph()
+        store.save_chain(
+            AttackChain(
+                chain_id="p:c2",
+                target_node_id="sink:2",
+                path_node_ids=["entry", "sink:2"],
+                gates=[
+                    ControlGate(
+                        gate_id="gate-p3-waf",
+                        layer=ControlLayer.WAF,
+                        stage=KillChainStage.WAF_BYPASS,
+                        description="waf gate",
+                        verdict=GateVerdict.UNKNOWN,
+                    )
+                ],
+                project_id="p",
+            )
+        )
+        tool = RecordGateVerdictTool(store, "p")
+        with self.assertRaises(ToolInputError) as ctx:
+            tool.execute(
+                {
+                    "chain_id": "p:c2",
+                    "gate_id": "gate-p3-waf",
+                    "layer": "code",
+                    "stage": "waf_bypass",
+                    "verdict": "blocked",
+                    "verification_level": "static_analysis",
+                    "description": "wrong layer",
+                    "evidences": [{"source": "s", "location": "l", "summary": "x"}],
+                }
+            )
+        self.assertIsInstance(ctx.exception, AgentGuardrailError)
+        self.assertIn("separate gate_id", str(ctx.exception))
+
+    def test_record_gate_verdict_evidence_failures_are_recoverable(self) -> None:
+        store = SecurityGraph()
+        store.save_chain(
+            AttackChain(
+                chain_id="p:ev",
+                target_node_id="sink:ev",
+                path_node_ids=["entry", "sink:ev"],
+                project_id="p",
+            )
+        )
+        tool = RecordGateVerdictTool(
+            store,
+            "p",
+            receipt_resolver=lambda ref: "HTTP 200 OK body=ADMIN" if ref == "receipt:r1" else None,
+        )
+        # Missing evidences must raise ToolInputError (subclass of AgentGuardrailError).
+        with self.assertRaises(ToolInputError) as ctx_empty:
+            tool.execute(
+                {
+                    "chain_id": "p:ev",
+                    "gate_id": "gate-code",
+                    "layer": "code",
+                    "stage": "privilege_escalation",
+                    "verdict": "bypassed",
+                    "verification_level": "static_analysis",
+                    "description": "missing evidence",
+                    "evidences": [],
+                }
+            )
+        self.assertIsInstance(ctx_empty.exception, AgentGuardrailError)
+        self.assertIn("Evidence", str(ctx_empty.exception))
+
+        # Unknown receipt_id must raise recoverable ToolInputError.
+        with self.assertRaises(ToolInputError) as ctx_missing:
+            tool.execute(
+                {
+                    "chain_id": "p:ev",
+                    "gate_id": "gate-code",
+                    "layer": "code",
+                    "stage": "privilege_escalation",
+                    "verdict": "bypassed",
+                    "verification_level": "static_analysis",
+                    "description": "unknown receipt",
+                    "evidences": [
+                        {
+                            "source": "sandbox",
+                            "location": "GET /admin",
+                            "summary": 'quote="ADMIN"',
+                            "raw_ref": "receipt:does-not-exist",
+                        }
+                    ],
+                }
+            )
+        self.assertIn("unknown receipt", str(ctx_missing.exception))
+
+        # Mismatched verbatim quote must raise recoverable ToolInputError.
+        with self.assertRaises(ToolInputError) as ctx_quote:
+            tool.execute(
+                {
+                    "chain_id": "p:ev",
+                    "gate_id": "gate-code",
+                    "layer": "code",
+                    "stage": "privilege_escalation",
+                    "verdict": "bypassed",
+                    "verification_level": "static_analysis",
+                    "description": "bad quote",
+                    "evidences": [
+                        {
+                            "source": "sandbox",
+                            "location": "GET /admin",
+                            "summary": 'quote="WRONG_QUOTE"',
+                            "raw_ref": "receipt:r1",
+                        }
+                    ],
+                }
+            )
+        self.assertIn("WRONG_QUOTE", str(ctx_quote.exception))
+
+    def test_record_gate_verdict_evidence_schema_and_aliases(self) -> None:
+        store = SecurityGraph()
+        chain = AttackChain(
+            chain_id="p:c:1",
+            target_node_id="sink:1",
+            anchor_node_id="sink:1",
+            path_node_ids=["ep:1", "sink:1"],
+            project_id="p",
+            gates=[
+                ControlGate(
+                    gate_id="gate-p3-perimeter",
+                    layer=ControlLayer.CLOUD,
+                    stage=KillChainStage.PERIMETER_EXPOSURE,
+                    description="perimeter",
+                    verdict=GateVerdict.UNKNOWN,
+                )
+            ],
+            status=ChainStatus.NEEDS_SANDBOX_CHECK,
+        )
+        store.save_chain(chain)
+        tool = RecordGateVerdictTool(store, "p")
+
+        ev_schema = tool.input_schema["properties"]["evidences"]
+        self.assertIn("items", ev_schema)
+        self.assertIn("summary", ev_schema["items"]["properties"])
+        self.assertIn("quote=", ev_schema["items"]["properties"]["raw_ref"]["description"])
+
+        # QueryGraphTool supports provenance and node_id_prefix filtering
+        store.upsert_node(
+            SecurityNode(
+                node_id="sink:stateful:rcpt-demo",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="Stateful finding",
+                provenance=GraphProvenance.AGENT_ANCHORED,
+                review_status=ReviewStatus.CONFIRMED,
+                project_id="p",
+            )
+        )
+        store.upsert_node(
+            SecurityNode(
+                node_id="sink:sast:1",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="SAST finding",
+                provenance=GraphProvenance.COLLECTOR,
+                project_id="p",
+            )
+        )
+        qtool = QueryGraphTool(store, "p", RegexRedactor())
+        qres = qtool.execute({"provenance": "agent_anchored", "node_id_prefix": "sink:stateful:"})
+        self.assertEqual(qres["total_count"], 1)
+        self.assertEqual(qres["nodes"][0]["node_id"], "sink:stateful:rcpt-demo")
+        self.assertEqual(qres["nodes"][0]["provenance"], "agent_anchored")
+
+        # Missing summary raises descriptive message instead of raw KeyError('summary')
+        with self.assertRaises(ToolInputError) as ctx:
+            tool.execute(
+                {
+                    "chain_id": "p:c:1",
+                    "gate_id": "gate-p3-perimeter",
+                    "layer": "cloud",
+                    "stage": "perimeter_exposure",
+                    "verdict": "blocked",
+                    "verification_level": "static_analysis",
+                    "description": "blocked by lock",
+                    "evidences": [{"source": "test", "location": "/install"}],
+                }
+            )
+        self.assertIn("non-empty 'summary' string", str(ctx.exception))
+
+        # Common alias 'note' is accepted cleanly
+        res = tool.execute(
+            {
+                "chain_id": "p:c:1",
+                "gate_id": "gate-p3-perimeter",
+                "layer": "cloud",
+                "stage": "perimeter_exposure",
+                "verdict": "blocked",
+                "verification_level": "static_analysis",
+                "description": "blocked by lock",
+                "evidences": [
+                    {"source": "code-audit", "location": "inc.php:317", "note": "install.lock enforced"}
+                ],
+            }
+        )
+        self.assertEqual(res["verdict"], "blocked")
 
 
 if __name__ == "__main__":

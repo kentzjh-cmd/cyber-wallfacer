@@ -19,13 +19,13 @@ from wallfacer.agentcore.code_tools import (
     SearchCodeTool,
     _call_dotted_name,
     _display_path,
-    _is_secret_env_file,
     _iter_confined_files,
     _normalize_extensions,
     _normalize_roots,
     _paths_match,
     _read_confined_text,
     _resolve_confined_path,
+    is_secret_env_file,
 )
 from wallfacer.agentcore.confinement import SharedWorkLedger
 from wallfacer.agentcore.exploration_tools import (
@@ -311,7 +311,7 @@ __all__ = [
     "_call_dotted_name",
     "_display_path",
     "_edge_relation_name",
-    "_is_secret_env_file",
+    "is_secret_env_file",
     "_iter_confined_files",
     "_merge_preserving_authoritative_edge",
     "_normalize_extensions",

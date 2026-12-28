@@ -9,6 +9,7 @@ import unittest
 import urllib.request
 from contextlib import redirect_stdout
 from pathlib import Path
+from typing import Any
 
 from wallfacer.agentcore import (
     AgentBudget,
@@ -1372,6 +1373,133 @@ class CodeAuditAndAgentTests(unittest.TestCase):
                 ReadCodeContextTool(root, redactor, max_file_bytes=200).execute({"path": "huge.min.js"})
             with self.assertRaises(ToolInputError):
                 GetFileOutlineTool(root, redactor, max_file_bytes=200).execute({"path": "huge.min.js"})
+
+
+class _CountingLLMClient:
+    """Scripted LLM client that counts calls and can raise on demand."""
+
+    def __init__(self, responses: list[dict[str, Any] | Exception]) -> None:
+        self._responses = list(responses)
+        self.calls: int = 0
+        self.prompts: list[str] = []
+
+    def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        self.calls += 1
+        user_msgs = [str(m.get("content") or "") for m in messages if m.get("role") == "user"]
+        self.prompts.append(user_msgs[0] if user_msgs else "")
+        if not self._responses:
+            return _ok_reply("Done.")
+        nxt = self._responses.pop(0)
+        if isinstance(nxt, Exception):
+            raise nxt
+        return nxt
+
+
+def _ok_reply(content: str) -> dict[str, Any]:
+    return {
+        "content": content,
+        "tool_calls": [],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+    }
+
+
+class CodeAuditCheckpointResumeTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_code_audit_batch_checkpoint_skip_and_file_invalidation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "orders.py").write_text("def get_order():\n    return 1\n", encoding="utf-8")
+            (root / "admin.py").write_text("def export_all():\n    return 2\n", encoding="utf-8")
+
+            graph = SecurityGraph()
+            graph.upsert_node(
+                SecurityNode(
+                    node_id="ep:/orders",
+                    node_type=NodeType.CODE_ENDPOINT,
+                    layer=ControlLayer.CODE,
+                    name="/orders",
+                    attributes={"file": "orders.py", "line": 1, "path": "/orders"},
+                    project_id="p1",
+                )
+            )
+            graph.upsert_node(
+                SecurityNode(
+                    node_id="ep:/admin",
+                    node_type=NodeType.CODE_ENDPOINT,
+                    layer=ControlLayer.CODE,
+                    name="/admin",
+                    attributes={"file": "admin.py", "line": 1, "path": "/admin"},
+                    project_id="p1",
+                )
+            )
+
+            completed_fps: dict[str, str] = {}
+            failed_keys: list[str] = []
+
+            def _on_batch(b_key: str, b_fp: str, _res: Any, err: str | None) -> None:
+                if err is None:
+                    completed_fps[b_key] = b_fp
+                else:
+                    failed_keys.append(b_key)
+
+            llm_1 = _CountingLLMClient(
+                [
+                    _ok_reply("Batch 1 audited cleanly."),
+                    RuntimeError("simulated quota exceeded on batch 2"),
+                ]
+            )
+            agent_1 = CodeAuditAgent(
+                llm_client=llm_1,  # type: ignore[arg-type]
+                workspace_root=root,
+                batch_size=1,
+                max_batch_concurrency=1,
+            )
+            rep_1 = agent_1.audit(graph, project_id="p1", on_batch_complete=_on_batch)
+            self.assertEqual(len(completed_fps), 1)
+            self.assertEqual(len(failed_keys), 1)
+            self.assertEqual(len(rep_1.batch_errors), 1)
+            self.assertEqual(llm_1.calls, 2)
+
+            # Resume: skips batch-1, runs ONLY batch-2
+            llm_2 = _CountingLLMClient([_ok_reply("Batch 2 audited cleanly on backup GLM.")])
+            agent_2 = CodeAuditAgent(
+                llm_client=llm_2,  # type: ignore[arg-type]
+                workspace_root=root,
+                batch_size=1,
+                max_batch_concurrency=1,
+            )
+            rep_2 = agent_2.audit(
+                graph,
+                project_id="p1",
+                completed_batch_fingerprints=completed_fps,
+                on_batch_complete=_on_batch,
+            )
+            self.assertEqual(llm_2.calls, 1)
+            self.assertEqual(len(rep_2.skipped_batches), 1)
+            self.assertEqual(len(rep_2.batch_errors), 0)
+            self.assertEqual(len(completed_fps), 2)
+
+            # Edit orders.py -> only the edited file's batch invalidates and re-runs
+            (root / "orders.py").write_text("def get_order():\n    return 999\n", encoding="utf-8")
+            llm_3 = _CountingLLMClient([_ok_reply("Re-audited modified orders.py.")])
+            agent_3 = CodeAuditAgent(
+                llm_client=llm_3,  # type: ignore[arg-type]
+                workspace_root=root,
+                batch_size=1,
+                max_batch_concurrency=1,
+            )
+            rep_3 = agent_3.audit(
+                graph,
+                project_id="p1",
+                completed_batch_fingerprints=completed_fps,
+            )
+            self.assertEqual(llm_3.calls, 1)
+            self.assertEqual(len(rep_3.skipped_batches), 1)
 
 
 if __name__ == "__main__":

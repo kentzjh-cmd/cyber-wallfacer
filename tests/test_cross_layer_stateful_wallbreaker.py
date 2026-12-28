@@ -21,8 +21,8 @@ from wallfacer.agentcore import (
 )
 from wallfacer.agentcore.confinement import resolve_confined_path
 from wallfacer.cli.commands.run import (
-    _build_wallbreaker_stateful_context,
-    _collect_auth_matrix_paths,
+    build_wallbreaker_stateful_context,
+    collect_auth_matrix_paths,
 )
 from wallfacer.deduction import (
     CodeAuditAgent,
@@ -54,7 +54,7 @@ from wallfacer.sandbox import (
     SandboxHttpSession,
     build_auth_session_provider,
 )
-from wallfacer.sandbox.auth_session import _extract_html_csrf_token
+from wallfacer.sandbox.auth_session import extract_html_csrf_token
 
 
 class _DynamicScriptedLLM:
@@ -546,7 +546,7 @@ class StatefulMultiRoleWallbreakerTests(unittest.TestCase):
                     project_id="offline-cli",
                 )
             )
-            http_session, brief = _build_wallbreaker_stateful_context(
+            http_session, brief = build_wallbreaker_stateful_context(
                 ws,
                 store,
                 receipt_dir=Path(tmp) / "receipts",
@@ -555,7 +555,7 @@ class StatefulMultiRoleWallbreakerTests(unittest.TestCase):
             self.assertTrue(brief.has_actionable_context())
             self.assertIn(
                 "/admin",
-                _collect_auth_matrix_paths(store, "offline-cli", {}, {"items": []}),
+                collect_auth_matrix_paths(store, "offline-cli", {}, {"items": []}),
             )
 
     def test_resolve_confined_path_recovers_leading_slash_stripped_inside_root(self) -> None:
@@ -620,24 +620,24 @@ class HtmlCsrfFieldExtractionTests(unittest.TestCase):
 
     def test_extract_html_csrf_token_returns_matched_field_name(self) -> None:
         self.assertEqual(
-            _extract_html_csrf_token('<input type="hidden" name="_csrf" value="abc123">'),
+            extract_html_csrf_token('<input type="hidden" name="_csrf" value="abc123">'),
             ("_csrf", "abc123"),
         )
         self.assertEqual(
-            _extract_html_csrf_token(
+            extract_html_csrf_token(
                 '<input value="rails_tok_9" name="authenticity_token" type="hidden">'
             ),
             ("authenticity_token", "rails_tok_9"),
         )
         self.assertEqual(
-            _extract_html_csrf_token('<input name="csrf_token" value="dj_777">'),
+            extract_html_csrf_token('<input name="csrf_token" value="dj_777">'),
             ("csrf_token", "dj_777"),
         )
         self.assertEqual(
-            _extract_html_csrf_token('<input name="custom_xsrf" value="x9">', "custom_xsrf"),
+            extract_html_csrf_token('<input name="custom_xsrf" value="x9">', "custom_xsrf"),
             ("custom_xsrf", "x9"),
         )
-        self.assertEqual(_extract_html_csrf_token("<html>no input</html>"), ("", ""))
+        self.assertEqual(extract_html_csrf_token("<html>no input</html>"), ("", ""))
 
     def test_auth_session_provider_injects_matched_non_token_csrf_field(self) -> None:
         for expected_field in ("_csrf", "authenticity_token"):

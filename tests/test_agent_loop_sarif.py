@@ -7,7 +7,6 @@ import io
 import json
 import tempfile
 import unittest
-import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,19 +15,21 @@ from wallfacer.cli import main as cli_main
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.deduction import WallbreakerAgentEngine, WallbreakerDeductionEngine
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
-from wallfacer.models import ChainStatus
+from wallfacer.models import (
+    AttackChain,
+    ChainStatus,
+    ControlGate,
+    ControlLayer,
+    Evidence,
+    ExploitHypothesis,
+    GateVerdict,
+    KillChainStage,
+    VerificationLevel,
+)
 from wallfacer.sandbox import LocalRuleSandbox
 from wallfacer.workspace import LocalWorkspaceManager, save_run_audit
 
 _BENCHMARK_DIR = Path(__file__).resolve().parent.parent / "examples" / "orders-benchmark"
-
-
-def _http_json(url: str, method: str = "GET", payload: dict | None = None) -> tuple[int, dict]:
-    data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    headers = {"Content-Type": "application/json"} if payload is not None else {}
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=5.0) as resp:
-        return resp.status, json.loads(resp.read().decode("utf-8"))
 
 
 class AgentLoopSarifAndAuditTests(unittest.TestCase):
@@ -111,7 +112,7 @@ class AgentLoopSarifAndAuditTests(unittest.TestCase):
             runs_dir = Path(tmp) / "runs-out"
             with (
                 patch(
-                    "wallfacer.cli.commands.run._build_llm_client",
+                    "wallfacer.cli.commands.run.build_llm_client",
                     return_value=llm,
                 ),
                 contextlib.redirect_stdout(buf),
@@ -224,6 +225,56 @@ class AgentLoopSarifAndAuditTests(unittest.TestCase):
             run_dirs = list(Path(tmp).iterdir())
             self.assertEqual(len(run_dirs), 1)
             self.assertTrue((run_dirs[0] / "report.sarif.json").is_file())
+
+
+class SarifRedactionTests(unittest.TestCase):
+    """SARIF export must redact evidence secrets while keeping source coordinates."""
+
+    def test_sarif_output_redacts_evidence_secrets_and_keeps_source_coordinates(self) -> None:
+        mgr = LocalWorkspaceManager()
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = mgr.init_workspace(tmp, "sarif-b3", "sarif-b3")
+            status = mgr.sync_sources(cfg, persist=False)
+            gate = ControlGate(
+                gate_id="gate-p3-waf",
+                layer=ControlLayer.WAF,
+                stage=KillChainStage.WAF_BYPASS,
+                description="WAF inspection",
+                verdict=GateVerdict.PARTIAL,
+                node_id="waf:1",
+                verification_level=VerificationLevel.STATIC_ANALYSIS,
+                evidences=[
+                    Evidence(source="waf-secrule", location="waf:1", summary="Candidate rule")
+                ],
+            )
+            chain = AttackChain(
+                chain_id="chain-b3",
+                target_node_id="sink:sqli:1",
+                anchor_node_id="sink:sqli:1",
+                path_node_ids=["net:public", "ep:get:/rest/products/search", "sink:sqli:1"],
+                gates=[gate],
+                project_id="proj-b3",
+                exploit_hypothesis=ExploitHypothesis(
+                    vuln_type="SQLi",
+                    vector="HTTP GET query q",
+                    entry_point="/rest/products/search",
+                    minimal_payload="' OR 1=1--",
+                ),
+            )
+            gate.evidences.append(
+                Evidence(
+                    source="scanner",
+                    location="src/app.py:12",
+                    summary="Bearer stub-token-aaa leaked",
+                )
+            )
+            sarif = chains_to_sarif(status, [chain])
+            dumped = json.dumps(sarif)
+            self.assertNotIn("stub-token-aaa", dumped)
+            loc = sarif["runs"][0]["results"][0]["locations"][0]
+            self.assertEqual(loc["physicalLocation"]["artifactLocation"]["uri"], "src/app.py")
+            self.assertEqual(loc["physicalLocation"]["region"]["startLine"], 12)
+            self.assertEqual(loc["logicalLocations"][0]["kind"], "endpoint")
 
 
 if __name__ == "__main__":

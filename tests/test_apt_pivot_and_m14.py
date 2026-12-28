@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import unittest
 
-from wallfacer.cli.render import _serialize_chain
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.deduction import WallbreakerDeductionEngine
 from wallfacer.graph import SecurityGraph
@@ -18,7 +17,7 @@ from wallfacer.models import (
     SecurityNode,
 )
 from wallfacer.workspace import WorkspaceStatus
-from wallfacer.workspace.runs import _serialize_chain as _serialize_run_chain
+from wallfacer.workspace.runs import serialize_chain
 
 
 class IdentityPivotTests(unittest.TestCase):
@@ -265,7 +264,7 @@ class LocalEdgePreconditionsTests(unittest.TestCase):
 
         # Wire compatibility check: CLI JSON, run audit JSON, and SARIF export preserve requires_all
         # only on gates that declare preconditions (omitted when empty).
-        serialized = _serialize_chain(chain)
+        serialized = serialize_chain(chain)
         self.assertEqual(serialized["status"], "exploitable")
         cli_precond = next(
             g for g in serialized["gates"] if g["gate_id"].startswith("gate-precond-")
@@ -278,7 +277,7 @@ class LocalEdgePreconditionsTests(unittest.TestCase):
         )
         self.assertNotIn("requires_all", cli_other)
 
-        run_serialized = _serialize_run_chain(chain)
+        run_serialized = serialize_chain(chain)
         run_precond = next(
             g for g in run_serialized["gates"] if g["gate_id"].startswith("gate-precond-")
         )

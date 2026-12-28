@@ -14,7 +14,7 @@ from wallfacer.agentcore import AgentGuardrailError, ToolInputError
 from wallfacer.models import Evidence
 from wallfacer.paths import canonical_path, content_fingerprint, files_match, normalize_rel_path
 
-_SKIP_DIRS = frozenset(
+SKIP_DIRS = frozenset(
     {".git", "__pycache__", ".venv", "venv", "node_modules", ".mypy_cache", ".ruff_cache", "runs"}
 )
 
@@ -191,7 +191,7 @@ _SECRET_FILE_NAMES: frozenset[str] = frozenset(
 )
 
 
-def _is_secret_env_file(path: Path) -> bool:
+def is_secret_env_file(path: Path) -> bool:
     name_lower = path.name.lower()
     if name_lower in _SECRET_FILE_NAMES:
         return True
@@ -257,7 +257,7 @@ def resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[
         candidate = rel.resolve()
         for root in roots:
             if candidate.is_relative_to(root):
-                if _is_secret_env_file(candidate):
+                if is_secret_env_file(candidate):
                     raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
                 return candidate, root
         raise AgentGuardrailError(
@@ -270,7 +270,7 @@ def resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[
         raise AgentGuardrailError(
             f"Path escape blocked: {raw_path!r} escapes workspace root {primary_root}."
         )
-    if _is_secret_env_file(primary_candidate):
+    if is_secret_env_file(primary_candidate):
         raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
 
     # Canonical coordinates '{repo_id}/{rel_path}' (and bare '{repo_id}') resolve
@@ -279,7 +279,7 @@ def resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[
     for root in roots:
         if root.is_file():
             if normalized_posix == root.name:
-                if _is_secret_env_file(root):
+                if is_secret_env_file(root):
                     raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
                 return root, root
             continue
@@ -291,7 +291,7 @@ def resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[
         candidate = (root / normalized_posix[len(prefix) :]).resolve()
         if not candidate.is_relative_to(root):
             continue
-        if _is_secret_env_file(candidate):
+        if is_secret_env_file(candidate):
             raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
         if candidate.exists():
             return candidate, root
@@ -310,7 +310,7 @@ def resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[
     for ext_root in roots[1:]:
         if ext_root.is_file():
             if any(v == ext_root.name for v in lookup_variants):
-                if _is_secret_env_file(ext_root):
+                if is_secret_env_file(ext_root):
                     raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
                 return ext_root, ext_root
             continue
@@ -322,7 +322,7 @@ def resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[
             ext_candidate = (ext_root / sub_raw).resolve()
             if not ext_candidate.is_relative_to(ext_root):
                 continue
-            if _is_secret_env_file(ext_candidate):
+            if is_secret_env_file(ext_candidate):
                 raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
             if ext_candidate.exists():
                 return ext_candidate, ext_root
@@ -333,7 +333,7 @@ def resolve_confined_path(roots: Sequence[Path], raw_path: str | None) -> tuple[
         abs_candidate = Path("/" + raw_str).resolve()
         for root in roots:
             if abs_candidate.is_relative_to(root):
-                if _is_secret_env_file(abs_candidate):
+                if is_secret_env_file(abs_candidate):
                     raise AgentGuardrailError(f"Secret env file access blocked: {raw_path!r}.")
                 if abs_candidate.exists():
                     return abs_candidate, root
@@ -404,7 +404,7 @@ def iter_confined_files(
     for base, matched_root in targets:
         if base.is_file():
             resolved = base.resolve()
-            if resolved in seen_files or _is_secret_env_file(resolved):
+            if resolved in seen_files or is_secret_env_file(resolved):
                 continue
             if extensions and resolved.suffix.lower() not in extensions:
                 continue
@@ -413,17 +413,17 @@ def iter_confined_files(
             continue
 
         for dirpath, dirnames, filenames in os.walk(base):
-            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
+            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
             cur = Path(dirpath)
             for fname in sorted(filenames):
                 fpath = cur / fname
-                if _is_secret_env_file(fpath):
+                if is_secret_env_file(fpath):
                     continue
                 resolved = fpath.resolve()
                 if (
                     resolved in seen_files
                     or not resolved.is_relative_to(matched_root)
-                    or _is_secret_env_file(resolved)
+                    or is_secret_env_file(resolved)
                 ):
                     continue
                 if extensions and resolved.suffix.lower() not in extensions:
@@ -838,7 +838,7 @@ def build_workspace_map(
         if len(entries) >= limit:
             break
         if root.is_file():
-            if not _is_secret_env_file(root):
+            if not is_secret_env_file(root):
                 label = _display_path(root, root)
                 if label not in seen:
                     seen.add(label)
@@ -856,7 +856,7 @@ def build_workspace_map(
                 dirnames[:] = []
                 continue
             depth = len(rel_parts)
-            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
+            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
             if depth > 0:
                 dir_label = _display_path(cur_path, root).rstrip("/") + "/"
                 if dir_label not in seen:
@@ -871,7 +871,7 @@ def build_workspace_map(
                 if len(entries) >= limit:
                     break
                 fpath = cur_path / fname
-                if _is_secret_env_file(fpath) or is_workspace_control_file(fpath, root):
+                if is_secret_env_file(fpath) or is_workspace_control_file(fpath, root):
                     continue
                 flabel = _display_path(fpath, root)
                 if flabel not in seen:
@@ -886,9 +886,9 @@ __all__ = [
     "EVIDENCE_REFS_HINT",
     "CodeAuditSessionState",
     "SharedWorkLedger",
-    "_SKIP_DIRS",
+    "SKIP_DIRS",
     "_display_path",
-    "_is_secret_env_file",
+    "is_secret_env_file",
     "_iter_confined_files",
     "_line_ranges_overlap",
     "_merge_line_ranges",

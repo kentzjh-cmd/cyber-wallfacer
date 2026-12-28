@@ -16,14 +16,14 @@ from urllib.parse import parse_qs
 from wallfacer.cli.app import main as cli_main
 from wallfacer.collectors.code import (
     CodeCollector,
-    _derive_sarif_route_hint,
-    _is_sarif_template_noise,
+    derive_sarif_route_hint,
+    is_sarif_template_noise,
 )
 from wallfacer.collectors.host_posture import assess_host_posture, load_host_posture
 from wallfacer.deduction.cve_verifier import (
-    _derive_cve_entry_point,
-    _find_first_party_target,
     assess_cve_node,
+    derive_cve_entry_point,
+    find_first_party_target,
 )
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
@@ -36,7 +36,7 @@ from wallfacer.models import (
     VerificationLevel,
 )
 from wallfacer.sandbox.auth_matrix import (
-    _DEFAULT_LOGIN_MARKERS,
+    DEFAULT_LOGIN_MARKERS,
     run_auth_matrix,
     run_workspace_auth_matrix,
 )
@@ -203,7 +203,7 @@ class AuthMatrixTests(unittest.TestCase):
         cls._server.server_close()
 
     def test_default_login_markers_have_no_target_specific_hardcoding(self) -> None:
-        joined = " ".join(_DEFAULT_LOGIN_MARKERS).lower()
+        joined = " ".join(DEFAULT_LOGIN_MARKERS).lower()
         self.assertNotIn("loginfunction", joined)
         self.assertNotIn("actionlogin", joined)
 
@@ -374,10 +374,10 @@ class SarifClusteringTests(unittest.TestCase):
         self.assertTrue(xss_sink.attributes.get("is_template_noise"))
 
     def test_route_hint_and_template_noise_helpers(self) -> None:
-        self.assertEqual(_derive_sarif_route_hint("htdocs/dav/fileserver.php"), "/dav/fileserver.php")
-        self.assertEqual(_derive_sarif_route_hint("htdocs/core/foo.class.php"), "")
-        self.assertTrue(_is_sarif_template_noise("htdocs/modulebuilder/template/page.php"))
-        self.assertEqual(_derive_sarif_route_hint("htdocs/modulebuilder/template/page.php"), "")
+        self.assertEqual(derive_sarif_route_hint("htdocs/dav/fileserver.php"), "/dav/fileserver.php")
+        self.assertEqual(derive_sarif_route_hint("htdocs/core/foo.class.php"), "")
+        self.assertTrue(is_sarif_template_noise("htdocs/modulebuilder/template/page.php"))
+        self.assertEqual(derive_sarif_route_hint("htdocs/modulebuilder/template/page.php"), "")
 
 
 class CveVerifierFirstPartyTests(unittest.TestCase):
@@ -390,11 +390,11 @@ class CveVerifierFirstPartyTests(unittest.TestCase):
             lockfile = root / "composer.lock"
             lockfile.write_text("{}", encoding="utf-8")
 
-            found = _find_first_party_target("htdocs/dav/fileserver.php", [root])
+            found = find_first_party_target("htdocs/dav/fileserver.php", [root])
             self.assertEqual(found, target_file.resolve())
-            self.assertIsNone(_find_first_party_target("composer.lock", [root]))
-            self.assertIsNone(_find_first_party_target("../etc/passwd", [root]))
-            self.assertIsNone(_find_first_party_target("/etc/passwd", [root]))
+            self.assertIsNone(find_first_party_target("composer.lock", [root]))
+            self.assertIsNone(find_first_party_target("../etc/passwd", [root]))
+            self.assertIsNone(find_first_party_target("/etc/passwd", [root]))
 
         cve_web = SecurityNode(
             node_id="cve:1",
@@ -404,7 +404,7 @@ class CveVerifierFirstPartyTests(unittest.TestCase):
             attributes={"target": "htdocs/dav/fileserver.php"},
             project_id="p",
         )
-        self.assertEqual(_derive_cve_entry_point(cve_web, "fallback"), "/dav/fileserver.php")
+        self.assertEqual(derive_cve_entry_point(cve_web, "fallback"), "/dav/fileserver.php")
         cve_lock = SecurityNode(
             node_id="cve:2",
             node_type=NodeType.VULNERABILITY,
@@ -413,7 +413,7 @@ class CveVerifierFirstPartyTests(unittest.TestCase):
             attributes={"target": "composer.lock"},
             project_id="p",
         )
-        self.assertEqual(_derive_cve_entry_point(cve_lock, "fallback"), "fallback")
+        self.assertEqual(derive_cve_entry_point(cve_lock, "fallback"), "fallback")
 
     def test_assess_cve_node_marks_first_party_target_reachable_in_code(self) -> None:
         store = SecurityGraph()

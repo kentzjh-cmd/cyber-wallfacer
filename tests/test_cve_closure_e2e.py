@@ -1,16 +1,11 @@
-"""P1 E2E tests: CVE dynamic P1-P3 closure lifecycle and read-only defensive workers.
+"""P1 E2E test: the CVE dynamic P1-P3 closure lifecycle.
 
-Exercises zero-external-dependency end-to-end flows:
-1. Trivy baseline + Python repo + EDR detect-only workspace -> ``include_cves=True``
-   deduction -> ``CveRuntimeVerifier`` P1-P3 dynamic verification (vulnerable ->
-   ``EXPLOITABLE / SANDBOX_CONFIRMED``) -> ``RemediationBrief`` generation ->
-   patched runtime ``verify_closure`` + ``AttackChain.mark_closed`` -> Docker
-   runtime-unreachable guardrail (never falsely reports ``BLOCKED``).
-2. Real subprocess execution of ``TrivyWorker`` and ``SemgrepWorker`` through
-   ``WorkerRegistry`` (via confined executable shims) -> ``WorkerReceipt`` +
-   nonce framing + prompt-injection detection + secret redaction ->
-   ``SecurityGraph`` ingestion -> ``WallbreakerDeductionEngine`` attack-chain
-   deduction + confinement/policy guardrails.
+Exercises one zero-external-dependency end-to-end flow: a Trivy-style baseline
+snapshot + Python repo + EDR detect-only workspace -> ``include_cves=True``
+deduction -> ``CveRuntimeVerifier`` P1-P3 dynamic verification (vulnerable ->
+``EXPLOITABLE / SANDBOX_CONFIRMED``) -> ``RemediationBrief`` generation ->
+patched runtime ``verify_closure`` + ``AttackChain.mark_closed`` -> Docker
+runtime-unreachable guardrail (never falsely reports ``BLOCKED``).
 """
 
 from __future__ import annotations
@@ -110,7 +105,7 @@ class _SimulatedContainerRunner:
 
 
 class CveClosureAndWorkersE2ETests(unittest.TestCase):
-    """P1 E2E tests for CVE dynamic closure and read-only defensive workers."""
+    """P1 E2E test for CVE dynamic verification and patched closure."""
 
     def test_cve_dynamic_verification_remediation_brief_and_patched_closure_e2e(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -14,6 +14,7 @@ from wallfacer.collectors import (
     EdrCollector,
     WafCollector,
 )
+from wallfacer.collectors.code import is_python_auth_hint
 from wallfacer.models import ControlLayer, DataSourceConfig, NodeType, RelationType
 
 
@@ -441,6 +442,94 @@ class CollectorEdgeUniquenessTests(unittest.TestCase):
             self.assertEqual(calls_edges[0].source_id, "ep:get:/items")
             edge_keys = [(e.source_id, e.target_id, str(e.relation)) for e in edges]
             self.assertEqual(len(edge_keys), len(set(edge_keys)))
+
+
+class PythonAuthHintTests(unittest.TestCase):
+    """Authentication-hint detection for Python dependency names."""
+
+    def test_python_auth_hints_distinguish_current_user_from_optional_helpers(self) -> None:
+        self.assertFalse(is_python_auth_hint("get_optional_current_user"))
+        self.assertFalse(is_python_auth_hint("get_author"))
+        self.assertTrue(is_python_auth_hint("get_current_user"))
+        self.assertTrue(is_python_auth_hint("require_auth"))
+
+
+class PythonCollectorEdgeCaseTests(unittest.TestCase):
+    """Repository collection edge cases: ignored dirs, route methods, auth binding."""
+
+    def test_code_collector_skips_vendor_dirs_and_binds_auth_dependencies(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            (repo / "node_modules" / "pkg").mkdir(parents=True)
+            (repo / "node_modules" / "pkg" / "ignored.py").write_text(
+                "@app.get('/bad')\ndef f(): pass\n", encoding="utf-8"
+            )
+            pkg = repo / "pkg"
+            pkg.mkdir(parents=True)
+            (pkg / "auth.py").write_text("def get_current_user(): return 'u'\n", encoding="utf-8")
+            (pkg / "routes.py").write_text(
+                "from typing import Annotated\n"
+                "from .auth import get_current_user\n"
+                "@app.route('/items', methods=['GET', 'POST'])\n"
+                "@app.get('/v2/items', dependencies=[Depends(get_current_user)])\n"
+                "def items(user: Annotated[str, Depends(get_current_user)]):\n"
+                "    return 'ok'\n",
+                encoding="utf-8",
+            )
+            nodes, edges = CodeCollector().collect(
+                DataSourceConfig(
+                    source_id="code-1",
+                    layer=ControlLayer.CODE,
+                    provider="repo",
+                    location=str(repo),
+                ),
+                project_id="p",
+            )
+            ep_ids = {n.node_id for n in nodes if n.node_type == NodeType.CODE_ENDPOINT}
+            self.assertIn("ep:get:/items", ep_ids)
+            self.assertIn("ep:post:/items", ep_ids)
+            self.assertIn("ep:get:/v2/items", ep_ids)
+            self.assertNotIn("ep:get:/bad", ep_ids)
+            self.assertTrue(any(e.relation == RelationType.GUARDED_BY_AUTH for e in edges))
+
+
+class WafCollectorEdgeCaseTests(unittest.TestCase):
+    """WAF policy collection edge cases: SecRule parsing and disabled policies."""
+
+    def test_waf_collector_reads_secrule_action_and_disabled_policy_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            waf_dir = root / "waf"
+            waf_dir.mkdir()
+            (waf_dir / "crs.conf").write_text(
+                "# comment above rule\n"
+                'SecRule ARGS "@rx foo\\"bar" \\\n'
+                '"id:9001,phase:2,log,pass,msg:\'might deny later\'"\n',
+                encoding="utf-8",
+            )
+            (waf_dir / "site.json").write_text(
+                json.dumps(
+                    {
+                        "policy_id": "waf:off",
+                        "mode": "block",
+                        "attributes": {"is_enabled": False},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            waf_nodes, _ = WafCollector().collect(
+                DataSourceConfig(
+                    source_id="waf-1",
+                    layer=ControlLayer.WAF,
+                    provider="waf",
+                    location=str(waf_dir),
+                ),
+                project_id="p",
+            )
+            by_id = {n.node_id: n for n in waf_nodes}
+            self.assertEqual(by_id["waf:off"].attributes["mode"], "off")
+            self.assertEqual(by_id["waf-rule:9001"].attributes["action"], "pass")
 
 
 if __name__ == "__main__":

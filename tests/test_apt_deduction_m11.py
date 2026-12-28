@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from wallfacer.cli.render import _render_report
+from wallfacer.cli.render import render_report
 from wallfacer.closure import (
     MinimalCostClosurePlanner,
     rank_choke_points,
@@ -182,14 +182,14 @@ class ChokePointGreedySetCoverTests(unittest.TestCase):
             unaligned_node_ids=[],
             chain_counts_by_status={},
         )
-        json_out = json.loads(_render_report(status, chains, "json", choke_points=cps))
+        json_out = json.loads(render_report(status, chains, "json", choke_points=cps))
         self.assertEqual(len(json_out["choke_points"]), 2)
         self.assertEqual(json_out["choke_points"][0]["node_id"], "net-iam")
 
-        md_out = _render_report(status, chains, "markdown", choke_points=cps)
+        md_out = render_report(status, chains, "markdown", choke_points=cps)
         self.assertIn("## Global Choke Points", md_out)
 
-        txt_out = _render_report(status, chains, "text", choke_points=cps)
+        txt_out = render_report(status, chains, "text", choke_points=cps)
         self.assertIn("Top Choke Points:", txt_out)
 
         # Edge cases: empty / top_n=0

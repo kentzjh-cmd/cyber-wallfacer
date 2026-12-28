@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from typing import Any
 
 from wallfacer.agentcore import (
     AgentBudget,
@@ -567,6 +568,114 @@ class McpAsyncProbeToolsTests(unittest.TestCase):
             finally:
                 server.close()
             self.assertEqual(getattr(server, "_pipeline_stores", {}), {})
+
+
+class _DummySandbox:
+    """Minimal sandbox stub for AsyncProbeDispatcher tests."""
+
+    def replay_task(self, chain: AttackChain, task: Any, cancel_event: Any = None) -> ExecutionObservation:
+        _ = (chain, cancel_event)
+        return ExecutionObservation(
+            task_id=task.task_id,
+            chain_id=task.chain_id,
+            gate_id=task.gate_id,
+            outcome=ObservationOutcome.BLOCKED,
+            replay_result=SandboxReplayResult(
+                chain_id=task.chain_id,
+                gate_id=task.gate_id,
+                waf_blocked=True,
+                sink_triggered=False,
+                http_status=403,
+                probe_executed=True,
+                sandbox_tier=SandboxTier.LAB,
+            ),
+            evidences=(
+                Evidence(
+                    source="live-target-probe:waf",
+                    location="http://127.0.0.1:18080/test",
+                    summary="blocked 403",
+                ),
+            ),
+            project_id=task.project_id,
+        )
+
+
+class Stage3PromptBoundsTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_stage3_prompt_bounds_chain_count(self) -> None:
+        chains = [
+            AttackChain(
+                chain_id=f"p:sink:{i}",
+                target_node_id=f"sink:{i}",
+                anchor_node_id=f"sink:{i}",
+                path_node_ids=["entry", f"sink:{i}"],
+                gates=[
+                    ControlGate(
+                        gate_id="gate-p3-waf",
+                        layer=ControlLayer.WAF,
+                        stage=KillChainStage.WAF_BYPASS,
+                        description="test",
+                        verdict=GateVerdict.UNKNOWN,
+                        evidences=[Evidence(source="t", location="l", summary="s")],
+                    )
+                ],
+                project_id="p",
+            )
+            for i in range(60)
+        ]
+        prompt = WallbreakerAgentEngine._build_stage3_prompt(
+            "p", chains, max_prompt_chains=10
+        )
+        self.assertIn("showing top 10 prioritized chains; 50 additional chain(s) omitted", prompt)
+        self.assertIn("query_graph", prompt)
+
+
+class SubmitProbeStageEnumTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_submit_sandbox_probe_stage_enum(self) -> None:
+        props = SubmitSandboxProbeTool.input_schema["properties"]
+        self.assertEqual(props["stage"]["enum"], [e.value for e in KillChainStage])
+
+
+class PollProbeDedupTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_poll_sandbox_probes_deduplicates_delivered_terminal_jobs(self) -> None:
+        store = SecurityGraph()
+        chain = AttackChain(
+            chain_id="p:c:poll",
+            target_node_id="sink:1",
+            anchor_node_id="sink:1",
+            path_node_ids=["ep:1", "sink:1"],
+            project_id="p",
+            exploit_hypothesis=ExploitHypothesis("SQLi", "HTTP", "/test", "1'"),
+            status=ChainStatus.NEEDS_SANDBOX_CHECK,
+        )
+        store.save_chain(chain)
+        verified: dict[tuple[str, str], set[GateVerdict]] = {}
+        with AsyncProbeDispatcher(_DummySandbox(), max_workers=2) as dispatcher:  # type: ignore[arg-type]
+            submit_tool = SubmitSandboxProbeTool(store, "p", dispatcher)
+            poll_tool = PollSandboxProbesTool(store, "p", dispatcher, verified_sandbox_gates=verified)
+
+            self.assertIn("waf_bypass", submit_tool.input_schema["properties"]["stage"]["description"])
+            sub = submit_tool.execute({"chain_id": "p:c:poll", "gate_id": "gate-p3-waf"})
+            job_id = sub["job_id"]
+
+            first = poll_tool.execute({"timeout": 5.0})
+            self.assertEqual(len(first["jobs"]), 1)
+            self.assertEqual(first["jobs"][0]["job_id"], job_id)
+
+            # Second poll without job_ids skips already-delivered terminal job
+            second = poll_tool.execute({"timeout": 0.1})
+            self.assertEqual(second["jobs"], [])
+
+            # Explicit job_ids or include_delivered=True still retrieves it
+            explicit = poll_tool.execute({"job_ids": [job_id], "timeout": 0.1})
+            self.assertEqual(len(explicit["jobs"]), 1)
+            reinclude = poll_tool.execute({"include_delivered": True, "timeout": 0.1})
+            self.assertEqual(len(reinclude["jobs"]), 1)
 
 
 if __name__ == "__main__":

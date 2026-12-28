@@ -12,7 +12,7 @@ import argparse
 import unittest
 
 from wallfacer.cli import CLI_COMMANDS
-from wallfacer.cli.app import _build_parser
+from wallfacer.cli.app import build_parser
 
 
 def _top_level_choices(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
@@ -39,7 +39,7 @@ def _sub_choices(sub_parser: argparse.ArgumentParser) -> set[str]:
 
 class CliCommandRegistryTests(unittest.TestCase):
     def test_registry_matches_parser_top_level_commands(self) -> None:
-        registered = set(_top_level_choices(_build_parser()))
+        registered = set(_top_level_choices(build_parser()))
         registry = {spec.name for spec in CLI_COMMANDS}
         self.assertEqual(
             registry,
@@ -50,7 +50,7 @@ class CliCommandRegistryTests(unittest.TestCase):
         )
 
     def test_registry_subcommands_match_parser(self) -> None:
-        choices = _top_level_choices(_build_parser())
+        choices = _top_level_choices(build_parser())
         for spec in CLI_COMMANDS:
             with self.subTest(command=spec.name):
                 self.assertEqual(

@@ -9,6 +9,7 @@ import tempfile
 import unittest
 import urllib.request
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from wallfacer.agentcore import (
@@ -25,8 +26,8 @@ from wallfacer.agentcore import (
     ToolInputError,
     build_config_recon_tools,
 )
+from wallfacer.agentcore.code_tools import normalize_roots, resolve_confined_path
 from wallfacer.cli import main as cli_main
-from wallfacer.cli.app import _merge_unique_edges
 from wallfacer.deduction import CodeAuditAgent, WallbreakerDeductionEngine
 from wallfacer.graph import (
     ConfigReconAgent,
@@ -36,6 +37,7 @@ from wallfacer.graph import (
 )
 from wallfacer.models import (
     ChainStatus,
+    ConnectorMode,
     ControlLayer,
     DataSourceConfig,
     EdgeOrigin,
@@ -46,6 +48,7 @@ from wallfacer.models import (
     SecurityNode,
     WorkspaceConfig,
 )
+from wallfacer.service import merge_unique_edges
 
 _BENCHMARK_DIR = Path(__file__).resolve().parent.parent / "examples" / "orders-benchmark"
 
@@ -1000,7 +1003,7 @@ class ConfigReconAndAgentTests(unittest.TestCase):
         e1 = SecurityEdge("a", "b", RelationType.EXPOSES, project_id="p")
         e2 = SecurityEdge("a", "b", RelationType.EXPOSES, project_id="p")
         e3 = SecurityEdge("b", "c", RelationType.DEPLOYED_ON, project_id="p")
-        self.assertEqual(len(_merge_unique_edges([e1], [e2, e3])), 2)
+        self.assertEqual(len(merge_unique_edges([e1], [e2, e3])), 2)
 
         call_order: list[str] = []
         orig_recon = ConfigReconAgent.recon
@@ -1131,6 +1134,257 @@ class ConfigReconAndAgentTests(unittest.TestCase):
                     }
                 )
             self.assertIn("allowed alignment relations", str(ctx_lr.exception))
+
+
+class _CountingLLMClient:
+    """Scripted LLM client that counts calls and can raise on demand."""
+
+    def __init__(self, responses: list[dict[str, Any] | Exception]) -> None:
+        self._responses = list(responses)
+        self.calls: int = 0
+        self.prompts: list[str] = []
+
+    def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        self.calls += 1
+        user_msgs = [str(m.get("content") or "") for m in messages if m.get("role") == "user"]
+        self.prompts.append(user_msgs[0] if user_msgs else "")
+        if not self._responses:
+            return _ok_reply("Done.")
+        nxt = self._responses.pop(0)
+        if isinstance(nxt, Exception):
+            raise nxt
+        return nxt
+
+
+def _ok_reply(content: str) -> dict[str, Any]:
+    return {
+        "content": content,
+        "tool_calls": [],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+    }
+
+
+class ConfigReconProtectedAttrsTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_config_recon_two_call_protected_attr_bypass_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "nginx.conf"
+            cfg.write_text("server {\n  listen 80;\n}\n", encoding="utf-8")
+            graph = SecurityGraph()
+            graph.upsert_node(
+                SecurityNode(
+                    node_id="waf-1",
+                    node_type=NodeType.WAF_POLICY,
+                    layer=ControlLayer.WAF,
+                    name="waf-1",
+                    attributes={"mode": "on"},  # deterministic node without "detector"
+                )
+            )
+            tool = RecordConfigFindingTool(graph, "default", root, RegexRedactor())
+            base_args = {
+                "node_id": "waf-1",
+                "node_type": "waf_policy",
+                "layer": "waf",
+                "name": "waf-1",
+                "file_path": "nginx.conf",
+                "start_line": 1,
+                "end_line": 3,
+                "summary": "inspect waf",
+                "attributes": {"mode": "off"},
+            }
+            tool.execute(base_args)
+            tool.execute(base_args)
+            node = graph.get_node("waf-1")
+            assert node is not None
+            self.assertEqual(node.attributes["mode"], "on")
+
+
+class ExternalSourceConfinementTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_external_single_file_source_does_not_expose_parent_siblings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            ws_dir = base / "workspace"
+            ext_dir = base / "external-waf"
+            ws_dir.mkdir()
+            ext_dir.mkdir()
+            waf_file = ext_dir / "coraza.conf"
+            waf_file.write_text("SecRuleEngine On\n", encoding="utf-8")
+            sibling = ext_dir / "sibling-secret.conf"
+            sibling.write_text("secret_key=stub-sibling-secret\n", encoding="utf-8")
+
+            roots = normalize_roots(
+                ws_dir,
+                [ws_dir, waf_file],
+            )
+            _resolved, _root = resolve_confined_path(roots, str(waf_file))
+            with self.assertRaises(AgentGuardrailError):
+                resolve_confined_path(roots, str(sibling))
+
+            # InspectConfigSectionTool can inspect the declared file, not its sibling
+            tool = InspectConfigSectionTool(ws_dir, RegexRedactor(), allowed_roots=[ws_dir, waf_file])
+            res = tool.execute({"path": "coraza.conf"})
+            self.assertEqual(res["path"], "coraza.conf")
+            with self.assertRaises(AgentGuardrailError):
+                tool.execute({"path": str(sibling)})
+
+            # And WorkspaceConfig root collection agrees
+            from wallfacer.graph.config_recon import resolve_workspace_config_roots
+
+            ws = WorkspaceConfig(
+                project_id="ext-file",
+                name="ExtFile",
+                root_dir=str(ws_dir),
+                sources=[
+                    DataSourceConfig(
+                        "waf", ControlLayer.WAF, "coraza", mode=ConnectorMode.OFFLINE_SNAPSHOT, location=str(waf_file)
+                    )
+                ],
+            )
+            self.assertIn(waf_file.resolve(), resolve_workspace_config_roots(ws))
+            self.assertNotIn(ext_dir.resolve(), resolve_workspace_config_roots(ws))
+
+
+class ConfigReconCheckpointResumeTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_config_recon_batch_checkpoint_skip_and_invalidation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "nginx.conf").write_text(
+                "location /api { proxy_pass http://app; }\n", encoding="utf-8"
+            )
+            (root / "host.json").write_text('{"edr": "none"}\n', encoding="utf-8")
+
+            graph = SecurityGraph()
+            graph.upsert_node(
+                SecurityNode(
+                    node_id="proxy:nginx:/api",
+                    node_type=NodeType.INGRESS_ROUTE,
+                    layer=ControlLayer.WAF,
+                    name="/api",
+                    attributes={"file": "nginx.conf", "path": "/api"},
+                    project_id="p1",
+                )
+            )
+            graph.upsert_node(
+                SecurityNode(
+                    node_id="host:web-01",
+                    node_type=NodeType.HOST,
+                    layer=ControlLayer.HOST,
+                    name="web-01",
+                    attributes={"file": "host.json"},
+                    project_id="p1",
+                )
+            )
+
+            completed_fps: dict[str, str] = {}
+
+            def _on_batch(b_key: str, b_fp: str, _res: Any, err: str | None) -> None:
+                if err is None:
+                    completed_fps[b_key] = b_fp
+
+            llm_1 = _CountingLLMClient([_ok_reply("Batch 1 done."), _ok_reply("Batch 2 done.")])
+            agent_1 = ConfigReconAgent(
+                llm_client=llm_1,  # type: ignore[arg-type]
+                workspace_root=root,
+                batch_size=1,
+                max_batch_concurrency=1,
+                run_deterministic=False,
+            )
+            agent_1.recon(graph, project_id="p1", on_batch_complete=_on_batch)
+            self.assertEqual(len(completed_fps), 2)
+            self.assertEqual(llm_1.calls, 2)
+
+            llm_2 = _CountingLLMClient([])
+            agent_2 = ConfigReconAgent(
+                llm_client=llm_2,  # type: ignore[arg-type]
+                workspace_root=root,
+                batch_size=1,
+                max_batch_concurrency=1,
+                run_deterministic=False,
+            )
+            rep_2 = agent_2.recon(
+                graph,
+                project_id="p1",
+                completed_batch_fingerprints=completed_fps,
+            )
+            self.assertEqual(llm_2.calls, 0)
+            self.assertEqual(len(rep_2.skipped_batches), 2)
+
+            (root / "nginx.conf").write_text(
+                "location /admin { proxy_pass http://app; }\n", encoding="utf-8"
+            )
+            llm_3 = _CountingLLMClient([_ok_reply("Re-recon nginx.")])
+            agent_3 = ConfigReconAgent(
+                llm_client=llm_3,  # type: ignore[arg-type]
+                workspace_root=root,
+                batch_size=1,
+                max_batch_concurrency=1,
+                run_deterministic=False,
+            )
+            rep_3 = agent_3.recon(
+                graph,
+                project_id="p1",
+                completed_batch_fingerprints=completed_fps,
+            )
+            self.assertEqual(llm_3.calls, 1)
+            self.assertEqual(len(rep_3.skipped_batches), 1)
+
+
+class ConfigReconBudgetTests(unittest.TestCase):
+    """Config recon must stop when the cumulative agent budget is exhausted."""
+
+    def test_config_recon_agent_stops_when_cumulative_budget_is_exhausted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_file = root / "app.conf"
+            cfg_file.write_text("server { listen 80; }\n", encoding="utf-8")
+            store = SecurityGraph()
+            for idx in range(4):
+                store.upsert_node(
+                    SecurityNode(
+                        f"waf:{idx}",
+                        NodeType.WAF_POLICY,
+                        ControlLayer.WAF,
+                        f"waf-{idx}",
+                        {"file": "app.conf"},
+                        "p",
+                    )
+                )
+
+            llm = ScriptedLLMClient(
+                [
+                    {
+                        "content": "done",
+                        "tool_calls": [],
+                        "usage": {"prompt_tokens": 60, "completion_tokens": 40, "total_tokens": 100},
+                    }
+                    for _ in range(4)
+                ]
+            )
+            agent = ConfigReconAgent(
+                llm_client=llm,
+                workspace_root=root,
+                budget=AgentBudget(max_tokens=100),
+                batch_size=1,
+                max_batches=4,
+                run_deterministic=False,
+            )
+            report = agent.recon(store, project_id="p")
+            total_tokens = sum(run.tokens_used for run in report.agent_runs.values())
+            self.assertEqual(total_tokens, 100)
+            self.assertEqual(len(llm.recorded_messages), 1)
+            self.assertTrue(
+                any("Cumulative AgentBudget exhausted" in msg for msg in report.batch_errors.values())
+            )
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from wallfacer import models
 from wallfacer.collectors.code import CodeCollector
 from wallfacer.models import ControlLayer, DataSourceConfig, NodeType, VulnType
 from wallfacer.vulns import (
@@ -310,6 +311,13 @@ class CollectorVocabularyTests(unittest.TestCase):
             self.assertEqual(sinks[0].attributes["vuln_type"], VulnType.CMD_INJECTION.value)
             self.assertEqual(sinks[0].attributes["ruleset"], "Semgrep OSS")
             self.assertEqual(sinks[0].attributes["ruleset_version"], "1.188.0")
+
+
+class VulnCweMappingTests(unittest.TestCase):
+    """CWE identifier mapping into the controlled vulnerability vocabulary."""
+
+    def test_vuln_type_from_cwes_maps_cwe_89_to_sqli(self) -> None:
+        self.assertEqual(vuln_type_from_cwes(["cwe-89"]), models.VulnType.SQLI)
 
 
 if __name__ == "__main__":

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import sys
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 _SCRIPT_PATH = Path(__file__).resolve().parent.parent / "scripts" / "eval_phase0.py"
 
@@ -218,6 +220,91 @@ class Phase0CallsEdgeMetricTests(unittest.TestCase):
         ]
         self.assertEqual(len(eval_phase0.unique_calls_pairs(edges)), 2)
         self.assertEqual(len(edges), 3)
+
+
+class EvalPhase0RegressionCompareTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    @staticmethod
+    def _load_eval_phase0() -> Any:
+        script_path = Path(__file__).resolve().parent.parent / "scripts" / "eval_phase0.py"
+        spec = importlib.util.spec_from_file_location("wallfacer_eval_phase0", script_path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["wallfacer_eval_phase0"] = module
+        spec.loader.exec_module(module)
+        return module
+
+    def test_compare_to_baseline_flags_non_idempotent_regression(self) -> None:
+        mod = self._load_eval_phase0()
+        baseline = {
+            "idempotent": True,
+            "runtime": {"linked_sink_count": 1, "calls_edge_count": 1, "vocabulary_coverage": 1.0},
+            "metrics": {"overall": {"precision": 0.5, "recall": 0.5, "f1": 0.5}, "per_type": {}},
+        }
+        report = {
+            "idempotent": False,
+            "runtime": {
+                "unparsed_file_count": 0,
+                "linked_sink_count": 1,
+                "calls_edge_count": 1,
+                "vocabulary_coverage": 1.0,
+            },
+            "metrics": {"overall": {"precision": 0.5, "recall": 0.5, "f1": 0.5}, "per_type": {}},
+        }
+        regressions = mod.compare_to_baseline(report, baseline)
+        self.assertTrue(any("idempotent" in item for item in regressions), regressions)
+
+    @staticmethod
+    def _load_eval_phase0() -> Any:
+        script_path = Path(__file__).resolve().parent.parent / "scripts" / "eval_phase0.py"
+        spec = importlib.util.spec_from_file_location("wallfacer_eval_phase0", script_path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["wallfacer_eval_phase0"] = module
+        spec.loader.exec_module(module)
+        return module
+
+    def test_fail_on_regression_defaults_to_default_baseline(self) -> None:
+        mod = self._load_eval_phase0()
+        fake_report = {
+            "idempotent": True,
+            "runtime": {
+                "elapsed_sec": 0.1,
+                "sink_node_count": 0,
+                "linked_sink_count": 0,
+                "calls_edge_count": 0,
+                "endpoint_node_count": 0,
+                "node_count": 0,
+                "unparsed_file_count": 0,
+                "vocabulary_coverage": 1.0,
+                "vuln_type_distribution": {},
+            },
+            "metrics": {
+                "in_scope_cases": 1,
+                "out_of_scope_files": 0,
+                "out_of_scope_detections": 0,
+                "per_type": {},
+                "overall": {
+                    "precision": 0.0,
+                    "recall": 0.0,
+                    "f1": 0.0,
+                    "true_positives": 0,
+                    "false_positives": 0,
+                    "false_negatives": 1,
+                },
+            },
+        }
+        stderr_buf = io.StringIO()
+        stdout_buf = io.StringIO()
+        with (
+            patch.object(mod, "build_report", return_value=fake_report),
+            patch("sys.stderr", stderr_buf),
+            patch("sys.stdout", stdout_buf),
+        ):
+            exit_code = mod.main(["--fail-on-regression"])
+        self.assertEqual(exit_code, 1)
+        self.assertIn("Phase 0 regression detected", stderr_buf.getvalue())
 
 
 if __name__ == "__main__":

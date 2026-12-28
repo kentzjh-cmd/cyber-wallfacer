@@ -15,9 +15,9 @@ from wallfacer.agentcore import LiteralSecretRedactor
 from wallfacer.models import ExploitHypothesis
 from wallfacer.sandbox.probe_profile import (
     LiveProbe,
-    _validate_entry_path,
     _validate_headers,
-    _validate_sink_spec,
+    validate_entry_path,
+    validate_sink_spec,
 )
 from wallfacer.sandbox.probe_synthesis import (
     SAFE_SYNTHESIS_METHODS,
@@ -47,7 +47,7 @@ def resolve_static_probe_overrides(
     entry_point: str | None = None
     if "entry_point" in overrides and overrides["entry_point"] is not None:
         entry_point = str(overrides["entry_point"]).strip()
-        entry_err = _validate_entry_path(entry_point)
+        entry_err = validate_entry_path(entry_point)
         if entry_err is not None:
             return (
                 None,
@@ -62,7 +62,7 @@ def resolve_static_probe_overrides(
     elif static_probe.is_wildcard and hypothesis is not None:
         hyp_entry = hypothesis.entry_point.strip()
         if hyp_entry:
-            entry_err = _validate_entry_path(hyp_entry)
+            entry_err = validate_entry_path(hyp_entry)
             if entry_err is not None:
                 return (
                     None,
@@ -155,7 +155,7 @@ def resolve_static_probe_overrides(
                 {"probe_id": static_probe.probe_id},
             )
         raw_sink = overrides["sink"]
-        if not isinstance(raw_sink, dict) or _validate_sink_spec(raw_sink) is not None:
+        if not isinstance(raw_sink, dict) or validate_sink_spec(raw_sink) is not None:
             return (
                 None,
                 False,

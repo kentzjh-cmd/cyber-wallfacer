@@ -31,8 +31,8 @@ from wallfacer.sandbox.live_transport import TransportContext
 from wallfacer.sandbox.probe_profile import (
     ProbeResponse,
     _redact_url,
-    _validate_entry_path,
     _validate_headers,
+    validate_entry_path,
 )
 from wallfacer.sandbox.probe_synthesis import is_destructive_payload
 from wallfacer.sandbox.receipt import (
@@ -404,7 +404,7 @@ class SandboxHttpSession:
         )
         if norm_method not in allowed_methods:
             raise ValueError(f"HTTP method {norm_method!r} is not permitted in sandbox session (allowed: {sorted(allowed_methods)}).")
-        path_err = _validate_entry_path(path)
+        path_err = validate_entry_path(path)
         if path_err is not None:
             raise ValueError(path_err)
         if (

@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -36,6 +37,7 @@ from wallfacer.models import (
 )
 from wallfacer.sandbox import LocalRuleSandbox
 from wallfacer.service import run_guided_onboarding
+from wallfacer.service.onboarding import configure_workspace_source, init_guided_workspace
 from wallfacer.workspace import LocalWorkspaceManager
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -175,6 +177,119 @@ class AdvisoryRemediationHonestyTests(unittest.TestCase):
         )
         picked = select_remediation_option([advisory, closable])
         self.assertEqual(picked.action_type, "code_patch")
+
+
+def _make_minimal_workspace(tmp: str) -> Path:
+    root = Path(tmp) / "ws"
+    (root / "app").mkdir(parents=True)
+    (root / "app" / "main.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+    return root
+
+
+class OnboardingPathConfinementTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_online_readonly_rejects_escaping_filesystem_location(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_minimal_workspace(tmp)
+            manager = LocalWorkspaceManager()
+            init_guided_workspace(manager, root)
+
+            for bad in ("/etc/passwd", "../../etc/passwd", "../outside/repo", "~/secret"):
+                with self.subTest(location=bad):
+                    with self.assertRaises(ValueError):
+                        configure_workspace_source(
+                            manager,
+                            root,
+                            action="upsert",
+                            source_id="src-escape",
+                            layer="code",
+                            provider="local_repo",
+                            location=bad,
+                            mode="online_readonly",
+                        )
+
+            ws = manager.load_workspace(str(root))
+            self.assertNotIn("src-escape", [s.source_id for s in ws.sources])
+
+    def test_online_readonly_accepts_remote_uris_and_contained_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_minimal_workspace(tmp)
+            manager = LocalWorkspaceManager()
+            init_guided_workspace(manager, root)
+
+            res_http = configure_workspace_source(
+                manager,
+                root,
+                action="upsert",
+                source_id="src-waf-http",
+                layer="waf",
+                provider="safeline",
+                location="https://waf.example.internal/api",
+                mode="online_readonly",
+            )
+            self.assertEqual(res_http["source"]["location"], "https://waf.example.internal/api")
+
+            res_arn = configure_workspace_source(
+                manager,
+                root,
+                action="upsert",
+                source_id="src-cloud-arn",
+                layer="cloud",
+                provider="aws_iam",
+                location="arn:aws:iam::123456789012:role/SecurityAudit",
+                mode="online_readonly",
+            )
+            self.assertTrue(res_arn["source"]["location"].startswith("arn:aws:"))
+
+            res_local = configure_workspace_source(
+                manager,
+                root,
+                action="upsert",
+                source_id="src-edr-local",
+                layer="edr",
+                provider="wazuh",
+                location="sources/edr",
+                mode="online_readonly",
+            )
+            self.assertEqual(res_local["source"]["location"], "sources/edr")
+
+    def test_configure_workspace_source_confines_options_repo_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_minimal_workspace(tmp)
+            manager = LocalWorkspaceManager()
+            init_guided_workspace(manager, root)
+
+            for bad_paths in (["../outside"], ["/etc"], ["~/elsewhere"], "../escape", 123):
+                with self.subTest(repo_paths=bad_paths):
+                    with self.assertRaises(ValueError):
+                        configure_workspace_source(
+                            manager,
+                            root,
+                            action="upsert",
+                            source_id="src-code-opt",
+                            layer="code",
+                            provider="local_repo",
+                            location="app",
+                            mode="offline_snapshot",
+                            options={"repo_paths": bad_paths},
+                        )
+
+            ok = configure_workspace_source(
+                manager,
+                root,
+                action="upsert",
+                source_id="src-code-opt",
+                layer="code",
+                provider="local_repo",
+                location="app",
+                mode="offline_snapshot",
+                options={"repo_paths": ["./app/"]},
+            )
+            self.assertEqual(ok["source"]["source_id"], "src-code-opt")
+            ws = manager.load_workspace(str(root))
+            saved = next(s for s in ws.sources if s.source_id == "src-code-opt")
+            self.assertEqual(saved.options["repo_paths"], ["app"])
 
 
 if __name__ == "__main__":

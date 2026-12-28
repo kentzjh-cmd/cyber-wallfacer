@@ -6,7 +6,7 @@ import json
 import tempfile
 import unittest
 
-from wallfacer.cli.render import _render_report
+from wallfacer.cli.render import render_report
 from wallfacer.deduction import CollaborationReport, CollaborationTelemetry
 from wallfacer.models import (
     AttackChain,
@@ -103,7 +103,7 @@ def _sample_report_inputs() -> tuple[WorkspaceStatus, list[AttackChain], Collabo
 class BlueTeamReportTests(unittest.TestCase):
     def test_markdown_report_contains_summary_compact_blast_radius_gate_table_and_patch_blocks(self) -> None:
         status, chains, collab = _sample_report_inputs()
-        md = _render_report(
+        md = render_report(
             status,
             chains,
             "markdown",
@@ -123,11 +123,11 @@ class BlueTeamReportTests(unittest.TestCase):
 
     def test_json_sarif_and_text_formats_remain_valid(self) -> None:
         status, chains, _ = _sample_report_inputs()
-        parsed_json = json.loads(_render_report(status, chains, "json"))
+        parsed_json = json.loads(render_report(status, chains, "json"))
         self.assertEqual(len(parsed_json["chains"]), 1)
-        parsed_sarif = json.loads(_render_report(status, chains, "sarif"))
+        parsed_sarif = json.loads(render_report(status, chains, "sarif"))
         self.assertEqual(parsed_sarif["version"], "2.1.0")
-        txt = _render_report(status, chains, "text")
+        txt = render_report(status, chains, "text")
         self.assertIn("[EXPLOITABLE] bt-proj:sink:sqli:1", txt)
 
     def test_save_run_audit_writes_redacted_report_md(self) -> None:
@@ -145,6 +145,29 @@ class BlueTeamReportTests(unittest.TestCase):
             content = md_path.read_text(encoding="utf-8")
             self.assertIn("## Executive Summary", content)
             self.assertNotIn("AKIAIOSFODNN7EXAMPLE", content)
+
+
+class CliRenderContractTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_markdown_summary_counts_needs_sandbox_check_chains(self) -> None:
+        status = WorkspaceStatus(
+            project_id="demo",
+            workspace_name="Demo",
+            source_statuses={"src1": ConnectorStatus.SYNCED},
+            node_count=1,
+            edge_count=0,
+        )
+        chain = AttackChain(
+            chain_id="demo:chain-1",
+            project_id="demo",
+            target_node_id="sink:1",
+            anchor_node_id="sink:1",
+            path_node_ids=["sink:1"],
+            status=ChainStatus.NEEDS_SANDBOX_CHECK,
+        )
+        rendered = render_report(status, [chain], "markdown")
+        self.assertIn("| Unverified / Needs Triage | 1 |", rendered)
 
 
 if __name__ == "__main__":

@@ -74,10 +74,10 @@ def handle_run_pipeline(server: Any, arguments: dict[str, Any]) -> dict[str, Any
     warnings: list[str] = []
     llm_client = None
     if use_llm or audit_code_flag:
-        from wallfacer.cli.commands.common import _build_llm_client
+        from wallfacer.cli.commands.common import build_llm_client
 
         try:
-            llm_client = _build_llm_client(str(ws_dir), llm_pool=ws.llm_pool)
+            llm_client = build_llm_client(str(ws_dir), llm_pool=ws.llm_pool)
         except ValueError as exc:
             warnings.append(
                 f"llm_client: unavailable ({server._redactor.redact_text(str(exc))})"
@@ -326,12 +326,12 @@ def handle_get_priority_frontier(server: Any, arguments: dict[str, Any]) -> dict
     include_cves = bool(arguments.get("include_cves", False))
     custom_deduce = bool(assume_breach_node_id or include_crown_jewels or include_cves)
 
-    from wallfacer.cli.mcp.converge import _get_fresh_pipeline_store
+    from wallfacer.cli.mcp.converge import get_fresh_pipeline_store
 
     cached_store = (
         None
         if custom_deduce
-        else _get_fresh_pipeline_store(server, ws_dir, ws.project_id)
+        else get_fresh_pipeline_store(server, ws_dir, ws.project_id)
     )
     store: SecurityGraph
     chains: list[Any]

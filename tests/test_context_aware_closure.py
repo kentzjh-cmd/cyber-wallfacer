@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
     AttackChain,
+    ChainStatus,
     ControlGate,
     ControlLayer,
     Evidence,
@@ -15,8 +17,14 @@ from wallfacer.models import (
     GateVerdict,
     KillChainStage,
     NodeType,
+    ProofOfClosureResult,
+    RemediationOption,
     SecurityNode,
+    VerificationConfig,
+    WorkspaceConfig,
 )
+from wallfacer.service.pipeline import WorkspacePipelineService
+from wallfacer.workspace.manager import LocalWorkspaceManager
 
 
 def _sample_graph_and_chain(*, waf_provider: str = "coraza", container: bool = True) -> tuple[SecurityGraph, AttackChain]:
@@ -165,6 +173,74 @@ class ContextAwareClosureTests(unittest.TestCase):
         waf_opt = next(o for o in options if o.action_type == "waf_virtual_patch")
         self.assertIn("safeline", waf_opt.title.lower())
         self.assertIn('"param": "to"', waf_opt.patch_preview)
+
+
+class CliCloseChainsResourceTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_close_chains_closes_owned_sandbox(self) -> None:
+        closed = {"count": 0}
+
+        class _ClosableSandbox:
+            def close(self) -> None:
+                closed["count"] += 1
+
+        stub_opt = RemediationOption(
+            layer=ControlLayer.WAF,
+            title="Block in WAF",
+            action_type="waf_rule",
+            estimated_cost=1.0,
+        )
+
+        class _StubPlanner:
+            def plan_remediations(
+                self, chain: AttackChain, store: object = None
+            ) -> list[RemediationOption]:
+                return [stub_opt]
+
+            def close_chain(
+                self, chain: AttackChain, opt: RemediationOption, sandbox: object
+            ) -> ProofOfClosureResult:
+                return ProofOfClosureResult(
+                    chain_id=chain.chain_id,
+                    remediation=opt,
+                    closed=True,
+                    evidences=(Evidence("test", "loc", "ok"),),
+                )
+
+        store = SecurityGraph()
+        chain = AttackChain(
+            chain_id="c1",
+            project_id="p1",
+            target_node_id="sink:1",
+            path_node_ids=("sink:1",),
+            status=ChainStatus.EXPLOITABLE,
+            gates=[
+                ControlGate(
+                    gate_id="g1",
+                    priority=1,
+                    stage=KillChainStage.INITIAL_ACCESS,
+                    layer=ControlLayer.WAF,
+                    verdict=GateVerdict.BYPASSED,
+                    description="WAF bypassed",
+                )
+            ],
+        )
+        ws = WorkspaceConfig(
+            project_id="p1",
+            name="p1",
+            root_dir=".",
+            verification=VerificationConfig(sandbox="twin"),
+        )
+        service = WorkspacePipelineService(LocalWorkspaceManager())
+        service.planner = _StubPlanner()  # type: ignore[assignment]
+        with patch(
+            "wallfacer.service.pipeline.build_workspace_sandbox",
+            return_value=_ClosableSandbox(),
+        ):
+            _, proofs = service.close_chains(ws, store, [chain], apply_sandbox=True)
+        self.assertEqual(len(proofs), 1)
+        self.assertEqual(closed["count"], 1)
 
 
 if __name__ == "__main__":

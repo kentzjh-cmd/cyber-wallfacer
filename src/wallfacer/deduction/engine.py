@@ -163,7 +163,7 @@ def _is_public_exposure(node: SecurityNode) -> bool:
     return cidr in _OPEN_CIDRS
 
 
-def _has_exposure_defect(node: SecurityNode) -> bool:
+def has_exposure_defect(node: SecurityNode) -> bool:
     """Return True when ``node`` carries an exposure or explicit posture defect."""
     if node.review_status is ReviewStatus.REFUTED:
         return False
@@ -871,7 +871,7 @@ class WallbreakerDeductionEngine:
         for idx, path in enumerate(backward_paths, start=1):
             path_nodes = resolve_nodes(store, path, project_id)
             defect_signal_ids = [
-                node.node_id for node in path_nodes if _has_exposure_defect(node)
+                node.node_id for node in path_nodes if has_exposure_defect(node)
             ]
             impact_level, crown_jewel_ids = assess_impact(
                 path_nodes, high_value_ids=(target.node_id,)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import http.client
 import io
 import json
 import logging
@@ -14,6 +15,7 @@ from email.message import Message
 from pathlib import Path
 from typing import Any
 from unittest import mock
+from unittest.mock import patch
 
 from wallfacer.collectors.edr import EdrCollector
 from wallfacer.collectors.live import (
@@ -22,7 +24,9 @@ from wallfacer.collectors.live import (
     WazuhClient,
     WazuhSnapshotExporter,
 )
+from wallfacer.collectors.live.wazuh import WazuhIndexerClient, enforcing_active_response
 from wallfacer.collectors.waf import WafCollector
+from wallfacer.graph.neo4j_store import Neo4jConfig
 from wallfacer.models import ConnectorMode, ControlLayer, DataSourceConfig, NodeType, RelationType
 
 
@@ -426,6 +430,218 @@ class WazuhReadOnlyContractTests(unittest.TestCase):
         self.assertEqual(read_bounded(io.BytesIO(b"hello"), 10, label="test"), b"hello")
         with self.assertRaises(ValueError):
             read_bounded(io.BytesIO(b"0123456789X"), 10, label="test")
+
+
+class _BytesResp:
+    def __init__(self, payload: bytes | dict[str, Any]) -> None:
+        raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
+        self._buf = io.BytesIO(raw)
+
+    def read(self, amt: int = -1) -> bytes:
+        return self._buf.read(amt)
+
+    def __enter__(self) -> _BytesResp:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+
+class LiveCollectorSnapshotResilienceTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_safeline_transient_error_preserves_existing_snapshots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            existing = out_dir / "safeline-site-1.json"
+            existing.write_text('{"policy_id": "waf-safeline-1"}', encoding="utf-8")
+
+            client = SafeLineClient("https://127.0.0.1:9443", password="pw")
+            client.token = "tok"
+            with mock.patch(
+                "urllib.request.urlopen",
+                side_effect=urllib.error.URLError("temporary network outage"),
+            ):
+                with self.assertRaises(RuntimeError):
+                    SafeLineSnapshotExporter(client=client, out_dir=out_dir).export()
+
+            self.assertTrue(existing.exists())
+
+    def test_wazuh_pagination_and_transient_error_preserves_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            existing = out_dir / "wazuh-edr.json"
+            existing.write_text('{"provider": "wazuh", "agents": []}', encoding="utf-8")
+
+            client = WazuhClient("https://127.0.0.1:55000", password="pw")
+            client.token = "tok"
+            with mock.patch(
+                "urllib.request.urlopen",
+                side_effect=http.client.RemoteDisconnected("connection closed"),
+            ):
+                with self.assertRaises(RuntimeError):
+                    WazuhSnapshotExporter(client=client, out_dir=out_dir).export()
+            self.assertTrue(existing.exists())
+
+            # Pagination across two pages of enabled_rules
+            def _paged_urlopen(req: Any, **kwargs: Any) -> _BytesResp:
+                url = req.full_url
+                if "offset=2" in url:
+                    return _BytesResp(
+                        {
+                            "data": {
+                                "affected_items": [{"id": "31163"}],
+                                "total_affected_items": 3,
+                            }
+                        }
+                    )
+                return _BytesResp(
+                    {
+                        "data": {
+                            "affected_items": [{"id": "5710"}, {"id": "5712"}],
+                            "total_affected_items": 3,
+                        }
+                    }
+                )
+
+            with mock.patch("urllib.request.urlopen", side_effect=_paged_urlopen):
+                rules = client.enabled_rules(limit=2)
+            self.assertEqual(rules, ["5710", "5712", "31163"])
+
+
+class WazuhGroupFilterTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_wazuh_mixed_group_and_enforcing_command_filter(self) -> None:
+        self.assertFalse(
+            enforcing_active_response({"active-response": {"disabled": "no", "command": "restart-wazuh"}})
+        )
+        self.assertTrue(
+            enforcing_active_response({"active-response": {"disabled": "no", "command": "firewall-drop"}})
+        )
+        self.assertTrue(
+            enforcing_active_response(
+                {
+                    "active-response": [
+                        {"disabled": "yes", "command": "firewall-drop"},
+                        {"disabled": "no", "command": "iptables-block"},
+                    ]
+                }
+            )
+        )
+
+        class _MixedClient:
+            def list_agents(self, limit: int = 500) -> list[dict[str, Any]]:
+                return [
+                    {"id": "001", "name": "host-a", "ip": "10.0.0.1", "status": "active", "group": ["web"]},
+                    {"id": "002", "name": "host-b", "ip": "10.0.0.2", "status": "active", "group": ["web"]},
+                ]
+
+            def enabled_rules(self, limit: int = 500) -> list[str]:
+                return ["5710"]
+
+            def agent_config_bundle(self, agent_id: str) -> dict[str, Any]:
+                if agent_id == "001":
+                    return {"active-response": {"disabled": "no", "command": "firewall-drop"}}
+                return {"active-response": {"disabled": "no", "command": "restart-wazuh"}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            written = WazuhSnapshotExporter(client=_MixedClient(), out_dir=Path(tmp)).export()  # type: ignore[arg-type]
+            nodes, edges = EdrCollector().collect(
+                DataSourceConfig(
+                    source_id="wz",
+                    layer=ControlLayer.EDR,
+                    provider="wazuh",
+                    mode=ConnectorMode.ONLINE_READONLY,
+                    location=str(written[0]),
+                ),
+                project_id="p",
+            )
+        policies = {n.node_id: n for n in nodes if n.node_type == NodeType.EDR_POLICY}
+        agents = {n.node_id: n for n in nodes if n.node_type == NodeType.EDR_AGENT}
+        self.assertEqual(policies["edr-wazuh-web"].attributes["policy_mode"], "block")
+        self.assertEqual(policies["edr-wazuh-web:detect_only"].attributes["policy_mode"], "detect_only")
+        self.assertEqual(agents["wazuh-agent-001"].attributes["policy_mode"], "block")
+        self.assertEqual(agents["wazuh-agent-002"].attributes["policy_mode"], "detect_only")
+
+        edge_map = {e.source_id: e.target_id for e in edges}
+        self.assertEqual(edge_map["wazuh-agent-001"], "edr-wazuh-web")
+        self.assertEqual(edge_map["wazuh-agent-002"], "edr-wazuh-web:detect_only")
+
+
+class LiveClientSecretRedactionTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_live_clients_and_neo4j_hide_secrets_and_enforce_read_only(self) -> None:
+        sl = SafeLineClient("https://127.0.0.1:9443", username="admin", password="stub-password-aaa")
+        sl.token = "stub-token-aaa"
+        wz = WazuhClient(
+            "https://127.0.0.1:55000", username="wazuh-wui", password="stub-password-aaa"
+        )
+        wz.token = "stub-token-aaa"
+        n4 = Neo4jConfig(
+            uri="bolt://127.0.0.1:7687", user="neo4j", password="stub-password-aaa"
+        )
+
+        for secret in ("stub-password-aaa", "stub-token-aaa"):
+            self.assertNotIn(secret, repr(sl))
+            self.assertNotIn(secret, repr(wz))
+            self.assertNotIn(secret, repr(n4))
+
+        with self.assertRaises(ValueError):
+            SafeLineClient("ftp://127.0.0.1:9443").request("GET", "/api/open/site")
+
+        with self.assertRaises(PermissionError):
+            sl.request("DELETE", "/api/open/site/1")
+
+        with self.assertRaises(PermissionError):
+            wz.request("POST", "/agents")
+
+        seen_paths: list[str] = []
+
+        def _fake_wz_request(
+            method: str, path: str, payload: Any = None, **kwargs: Any
+        ) -> dict[str, Any]:
+            seen_paths.append(path)
+            return {"data": {}}
+
+        with (
+            patch.object(wz, "ensure_token", return_value="stub-token-aaa"),
+            patch.object(wz, "request", side_effect=_fake_wz_request),
+        ):
+            wz.agent_config("001/../agents", "logcollector", "localfile")
+        self.assertEqual(seen_paths, ["agents/001%2F..%2Fagents/config/logcollector/localfile"])
+
+
+class LiveClientTraversalGuardTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_safeline_site_id_traversal_and_base_url_guard(self) -> None:
+        client = SafeLineClient("https://127.0.0.1:9443/api/open/site/delete?x=")
+        with self.assertRaises(ValueError):
+            client.request("POST", "auth/login", body={})
+
+        wz = WazuhClient("https://127.0.0.1:55000/agents/delete?x=")
+        with self.assertRaises(ValueError):
+            wz.request("POST", "security/user/authenticate")
+
+        idx = WazuhIndexerClient("https://127.0.0.1:9200/_delete?x=")
+        obs = idx.query_alerts("2026-01-01T00:00:00Z", "2026-01-01T00:05:00Z")
+        self.assertTrue(obs.query_error)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "waf"
+            fake_client = mock.MagicMock()
+            fake_client.global_modes.return_value = {}
+            fake_client.list_sites.return_value = [{"id": "../../escaped", "server_names": ["app"]}]
+            fake_client.list_rule_library.return_value = {}
+            fake_client.list_attack_events.return_value = []
+            exporter = SafeLineSnapshotExporter(client=fake_client, out_dir=out_dir)
+            written = exporter.export()
+            self.assertGreaterEqual(len(written), 1)
+            for path in written:
+                self.assertTrue(path.resolve().is_relative_to(out_dir.resolve()))
+            self.assertFalse((Path(tmp) / "escaped.json").exists())
 
 
 if __name__ == "__main__":

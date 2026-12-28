@@ -107,7 +107,7 @@ L3  lab     KVM / SafeLine / Wazuh / Neo4j 全栈靶场               重      �
 
 ## 5. 迭代计划（S0 → S5，合计 ≈ 12.5 人日）
 
-> 通用门禁（每个 PR）：`make check` 全绿；链路级 eval **零退化**；`mypy --strict` 0 error；Ruff 含 `S` 干净；核心包覆盖率棘轮不降；无新增第三方依赖；`git status` 无 `.env.local`；**不得改变 `LiveHttpSandbox` 现有行为与 `tests/test_live_lab.py` 契约**（真实实验路径零回归）。
+> 通用门禁（每个 PR）：`make check` 全绿；链路级 eval **零退化**；`mypy --strict` 0 error；Ruff 含 `S` 干净；核心包覆盖率棘轮不降；无新增第三方依赖；`git status` 无 `.env.local`；**不得改变 `LiveHttpSandbox` 现有行为与 `tests/test_live_collectors_and_sandbox.py` 契约**（真实实验路径零回归）。
 
 ### S0 — 口径统一与冻结边界（1d，先做，零新基建） — `✅ Done`
 
@@ -194,7 +194,7 @@ L3  lab     KVM / SafeLine / Wazuh / Neo4j 全栈靶场               重      �
 - ❌ **不引入新运行时第三方依赖**、不加通用 Agent Memory / Web SSE 等平台基建；
 - ❌ **不做「全阶段沙箱化」**：P1 横向/影响仍以图谱爆炸半径 + canary 可达性为主，不为每个阶段造容器；
 - ❌ **不让沙箱改外部状态**：L2 虚拟补丁只作用于沙箱自身容器；生产侧 remediation 永远由操作者执行。
-- ❌ **不改真实实验路径语义**：`LiveHttpSandbox`、实弹 profile 与 `tests/test_live_lab.py` 契约保持不变；S3-5 参数化探针仍受 loopback / RFC1918 与预定义载荷边界约束；
+- ❌ **不改真实实验路径语义**：`LiveHttpSandbox`、实弹 profile 与 `tests/test_live_collectors_and_sandbox.py` 契约保持不变；S3-5 参数化探针仍受 loopback / RFC1918 与预定义载荷边界约束；
 - ❌ **不用轻量层顶替实弹结论**：真实 EDR（Wazuh）跑通前，`gate-p1-edr` 只能出静态 / Mock 结论并显式标 tier，不得声称实弹验证。
 
 ---
@@ -277,7 +277,7 @@ L3  lab     KVM / SafeLine / Wazuh / Neo4j 全栈靶场               重      �
 | **G2** WAF 判据若硬编码 CRS，实弹（SafeLine）语义不一致 | **高** | **S2-5**：判据全部由 profile 声明；`matched_rule_ids` 归一 |
 | **G3** Mock EDR 与 Wazuh 快照字段不一致，`gate-p1-edr` 结论不可比 | 高 | **S4-4**：以 `wazuh-edr.json` 为夹具做字段级对齐 |
 | **G4** 真实 EDR 实验被外部依赖阻塞（镜像不可达） | 中 | ✅ **已解（2026-12-07）**：绕开镜像源，把 agent 预装进目标镜像 + 具名卷持久化 `client.keys` + entrypoint 自动注册；由此得到的 `wazuh-edr.json` 成为 S4-4 的真实字段级夹具 |
-| **G5** 扩层改动破坏既有真实实验路径 | 中 | **通用门禁**：`LiveHttpSandbox` 行为与 `tests/test_live_lab.py` 契约零回归 |
+| **G5** 扩层改动破坏既有真实实验路径 | 中 | **通用门禁**：`LiveHttpSandbox` 行为与 `tests/test_live_collectors_and_sandbox.py` 契约零回归 |
 | **G6** 轻量层用例与实弹判据不同构，「预演」失去意义 | 中 | **S5-4**：实弹验收清单固化，且 L1/L2 用例共用同一 profile 语义 |
 
 ### 11.4 结论

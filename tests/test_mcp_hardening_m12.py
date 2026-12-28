@@ -12,10 +12,13 @@ Covers two confirmed security defects:
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from collections.abc import Sequence
 from pathlib import Path
+from unittest import mock
+from unittest.mock import patch
 
 from wallfacer.cli.mcp_server import WallfacerMcpServer
 from wallfacer.sandbox import CommandResult
@@ -348,6 +351,171 @@ class PathConfinementHelperTests(unittest.TestCase):
                 with self.subTest(location=bad):
                     with self.assertRaises(ValueError):
                         validate_snapshot_location(bad, root)
+
+
+def _make_minimal_workspace(tmp: str) -> Path:
+    root = Path(tmp) / "ws"
+    (root / "app").mkdir(parents=True)
+    (root / "app" / "main.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+    return root
+
+
+class McpRequestValidationTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_rejects_empty_workspace_path(self) -> None:
+        server = WallfacerMcpServer()
+        with self.assertRaises(ValueError):
+            server._resolve_workspace_path("   ")
+
+    def test_is_cve_chain_id_matches_both_infix_and_suffix(self) -> None:
+        self.assertTrue(WallfacerMcpServer._is_cve_chain_id("proj:cve:CVE-2024-0001"))
+        self.assertTrue(WallfacerMcpServer._is_cve_chain_id("proj:pkg:CVE-2024-0001:cve"))
+        self.assertFalse(WallfacerMcpServer._is_cve_chain_id("proj:sink:1"))
+
+    def test_jsonrpc_notification_vs_null_id_request(self) -> None:
+        server = WallfacerMcpServer()
+        # No "id" key -> notification -> must return None.
+        self.assertIsNone(server.handle_message({"jsonrpc": "2.0", "method": "ping"}))
+        self.assertIsNone(
+            server.handle_message({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        )
+        # Explicit "id": None -> valid request -> must return response with "id": None.
+        resp = server.handle_message({"jsonrpc": "2.0", "id": None, "method": "ping"})
+        self.assertIsNotNone(resp)
+        assert resp is not None
+        self.assertIsNone(resp["id"])
+        self.assertEqual(resp["result"], {})
+
+    def test_run_pipeline_use_llm_degrades_gracefully_without_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = LocalWorkspaceManager()
+            mgr.init_workspace(tmp, name="Demo", project_id="demo")
+            server = WallfacerMcpServer(manager=mgr)
+            clean_env = {
+                k: v
+                for k, v in os.environ.items()
+                if not k.startswith("WALLFACER_LLM_")
+            }
+            with mock.patch.dict(os.environ, clean_env, clear=True):
+                result = server.call_tool(
+                    "wallfacer_run_pipeline",
+                    {"workspace": tmp, "use_llm": True},
+                )
+            self.assertEqual(result["project_id"], "demo")
+            warnings = result.get("warnings") or []
+            self.assertTrue(any("unavailable" in w.lower() for w in warnings))
+
+
+class McpCentralRedactionTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_mcp_tools_call_redacts_secrets_while_preserving_env_key_names(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_minimal_workspace(tmp)
+            manager = LocalWorkspaceManager()
+            init_guided_workspace(manager, root)
+            server = WallfacerMcpServer(manager=manager, allowed_roots=(root,))
+
+            fake_secret = "AKIAIOSFODNN7EXAMPLE"
+            fake_bearer = "Bearer super-secret-jwt-token-12345"
+
+            def _leaky_dispatch(name: str, arguments: dict[str, object]) -> dict[str, object]:
+                return {
+                    "secret_env_keys": ["WAZUH_API_PASSWORD", "SAFELINE_API_TOKEN"],
+                    "required_env_keys": ["WAZUH_API_PASSWORD"],
+                    "pull": {"ok": False, "message": f"Upstream failed with {fake_bearer} and {fake_secret}"},
+                    "collaboration": {"errors": [f"password=topsecret123 {fake_secret}"]},
+                    "nested": {"api_token": "raw-token-value"},
+                }
+
+            with patch.object(server, "_dispatch_tool", side_effect=_leaky_dispatch):
+                resp = server.handle_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 42,
+                        "method": "tools/call",
+                        "params": {"name": "wallfacer_workspace_status", "arguments": {}},
+                    }
+                )
+
+            assert resp is not None
+            structured = resp["result"]["structuredContent"]
+            raw_text = resp["result"]["content"][0]["text"]
+            self.assertNotIn(fake_secret, raw_text)
+            self.assertNotIn("super-secret-jwt-token-12345", raw_text)
+            self.assertNotIn("topsecret123", raw_text)
+            self.assertNotIn("raw-token-value", raw_text)
+            self.assertEqual(
+                structured["secret_env_keys"],
+                ["WAZUH_API_PASSWORD", "SAFELINE_API_TOKEN"],
+            )
+            self.assertEqual(structured["nested"]["api_token"], "[REDACTED_SECRET]")
+
+    def test_mcp_run_pipeline_degrades_gracefully_when_llm_unconfigured(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_minimal_workspace(tmp)
+            manager = LocalWorkspaceManager()
+            init_guided_workspace(manager, root)
+            server = WallfacerMcpServer(manager=manager, allowed_roots=(root,))
+
+            with patch(
+                "wallfacer.cli.commands.common.build_llm_client",
+                side_effect=ValueError("Missing WALLFACER_LLM_BASE_URL for Bearer secret-xyz"),
+            ):
+                payload = server.call_tool(
+                    "wallfacer_run_pipeline",
+                    {
+                        "workspace": str(root),
+                        "use_llm": True,
+                        "audit_code": True,
+                        "verify": False,
+                    },
+                )
+
+            warnings = payload.get("warnings") or []
+            joined = "\n".join(warnings)
+            self.assertIn("llm_client: unavailable", joined)
+            self.assertIn("configuration reconnaissance was skipped", joined)
+            self.assertIn("code audit was skipped", joined)
+            self.assertNotIn("secret-xyz", joined)
+            self.assertIn("[REDACTED_TOKEN]", joined)
+
+    def test_mcp_redacts_success_payload(self) -> None:
+        server = WallfacerMcpServer()
+        with mock.patch.object(
+            server,
+            "call_tool",
+            return_value={"status": "ok", "debug": "Bearer supersecrettoken123"},
+        ):
+            resp = server.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "wallfacer_workspace_status", "arguments": {}},
+                }
+            )
+        assert resp is not None
+        self.assertNotIn("supersecrettoken123", resp["result"]["content"][0]["text"])
+        self.assertNotIn("supersecrettoken123", resp["result"]["structuredContent"]["debug"])
+
+
+class McpChokePointPlanTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_mcp_plan_choke_points_active_count_respects_include_mitigated(self) -> None:
+        server = WallfacerMcpServer()
+        ws_dir = Path("examples/orders-benchmark").resolve()
+        res_default = server.call_tool(
+            "wallfacer_plan_choke_points",
+            {"workspace": str(ws_dir), "include_mitigated": False},
+        )
+        res_with_mit = server.call_tool(
+            "wallfacer_plan_choke_points",
+            {"workspace": str(ws_dir), "include_mitigated": True},
+        )
+        self.assertLessEqual(res_default["active_chain_count"], res_with_mit["active_chain_count"])
 
 
 if __name__ == "__main__":

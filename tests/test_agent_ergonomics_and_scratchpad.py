@@ -14,7 +14,7 @@ from wallfacer.agentcore.confinement import (
     resolve_confined_path,
     verify_evidence_refs,
 )
-from wallfacer.agentcore.harness import _compact_to_checkpoint
+from wallfacer.agentcore.harness import compact_to_checkpoint
 from wallfacer.agentcore.scratchpad import AgentScratchpad, UpdatePlanTool
 from wallfacer.closure.brief import render_choke_points_markdown
 from wallfacer.models import (
@@ -132,7 +132,7 @@ class TestAgentScratchpad(unittest.TestCase):
             messages.append({"role": "assistant", "content": f"step {idx}"})
             messages.append({"role": "tool", "name": "search_code", "tool_call_id": f"c{idx}", "content": "{}"})
 
-        compacted = _compact_to_checkpoint(
+        compacted = compact_to_checkpoint(
             messages,
             llm_client=ScriptedLLMClient([]),
             redactor=RegexRedactor(),

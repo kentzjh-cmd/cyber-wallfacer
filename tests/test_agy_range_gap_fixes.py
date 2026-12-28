@@ -348,10 +348,10 @@ class AgyRangeGapFixesTests(unittest.TestCase):
             self.assertNotIn("r.requires_all_json AS requires_all_json", query)
 
     def test_g8_parse_evidence_items_handles_strings_and_json(self) -> None:
-        from wallfacer.agentcore.graph_tools import _parse_evidence_items
+        from wallfacer.agentcore.graph_tools import parse_evidence_items
 
         # 1. JSON-encoded string list (common LLM tool-call quirk)
-        parsed_json = _parse_evidence_items(
+        parsed_json = parse_evidence_items(
             json.dumps([{"source": "live-probe", "location": "/o/get/image", "summary": "HTTP 403"}]),
             default_source="strategist-observation",
             default_location="chain-1",
@@ -361,7 +361,7 @@ class AgyRangeGapFixesTests(unittest.TestCase):
         self.assertEqual(parsed_json[0].summary, "HTTP 403")
 
         # 2. List of plain strings (previously raised TypeError: string indices must be integers)
-        parsed_strs = _parse_evidence_items(
+        parsed_strs = parse_evidence_items(
             ["WAF returned 403 on /o/get/image", "Direct returned 200"],
             default_source="strategist-observation",
             default_location="chain-1",
@@ -372,7 +372,7 @@ class AgyRangeGapFixesTests(unittest.TestCase):
         self.assertIn("403", parsed_strs[0].summary)
 
         # 3. Single dict with 'detail' alias instead of 'summary'
-        parsed_dict = _parse_evidence_items(
+        parsed_dict = parse_evidence_items(
             {"detail": "Differential IDOR confirmed"},
             default_source="strategist-observation",
             default_location="chain-2",

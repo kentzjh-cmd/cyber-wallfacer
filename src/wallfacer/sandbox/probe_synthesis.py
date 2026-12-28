@@ -14,9 +14,9 @@ from wallfacer.sandbox.probe_profile import (
     _VALID_SINK_TYPES,
     LiveProbe,
     LiveProbeProfile,
-    _validate_entry_path,
     _validate_headers,
-    _validate_sink_spec,
+    validate_entry_path,
+    validate_sink_spec,
 )
 from wallfacer.vulns import normalize_vuln_type
 
@@ -717,7 +717,7 @@ def synthesize_live_probe(
         or context.entry.backend_path
         or ""
     ).strip()
-    entry_err = _validate_entry_path(raw_entry)
+    entry_err = validate_entry_path(raw_entry)
     if entry_err is not None:
         return ProbeSynthesisResult(
             probe=None,
@@ -803,7 +803,7 @@ def synthesize_live_probe(
             reason="no_matching_path_placeholder",
             details={"entry_point": path_only, "param": param_name},
         )
-    final_entry_err = _validate_entry_path(final_entry_point)
+    final_entry_err = validate_entry_path(final_entry_point)
     if final_entry_err is not None:
         return ProbeSynthesisResult(
             probe=None,
@@ -840,7 +840,7 @@ def synthesize_live_probe(
         raw_override_sink = eff_overrides["sink"]
         if (
             not isinstance(raw_override_sink, dict)
-            or _validate_sink_spec(raw_override_sink) is not None
+            or validate_sink_spec(raw_override_sink) is not None
         ):
             return ProbeSynthesisResult(
                 probe=None,

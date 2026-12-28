@@ -1,4 +1,9 @@
-"""Regression tests for defects discovered in blind Java (Teedy) & PHP (Kanboard) runs."""
+"""Regression tests for reporting, stateful findings, and convergence edge cases.
+
+Each test captures a defect class first observed on a real target run: noise
+reduction and report rendering, static-CVE claims, confinement/workspace path
+handling, stateful finding wiring, and progressive convergence warnings.
+"""
 
 from __future__ import annotations
 
@@ -11,9 +16,9 @@ from unittest.mock import patch
 from wallfacer.agentcore import RegexRedactor, ToolInputError
 from wallfacer.agentcore.code_tools import ListWorkspaceFilesTool
 from wallfacer.agentcore.config_tools import RecordAlignmentEdgeTool, RecordConfigFindingTool
-from wallfacer.agentcore.confinement import _SKIP_DIRS, is_workspace_control_file
+from wallfacer.agentcore.confinement import SKIP_DIRS, is_workspace_control_file
 from wallfacer.agentcore.session_tools import RecordStatefulFindingTool
-from wallfacer.cli.render import _render_report
+from wallfacer.cli.render import render_report
 from wallfacer.deduction.cve_verifier import deduce_cve_chains
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
@@ -30,7 +35,8 @@ from wallfacer.models import (
     VerificationLevel,
 )
 from wallfacer.sandbox.live_transport import perform_request
-from wallfacer.sandbox.probe_profile import _validate_entry_path
+from wallfacer.sandbox.probe_profile import validate_entry_path
+from wallfacer.sandbox.receipt import HttpReceipt
 from wallfacer.service.decision_report import build_decision_report
 from wallfacer.workspace.runs import WorkspaceStatus, save_run_audit
 
@@ -120,7 +126,7 @@ class BlindLabRegressionTests(unittest.TestCase):
             unaligned_node_ids=(),
             chain_counts_by_status={},
         )
-        md = _render_report(status, [], fmt="markdown", nodes=[confirmed_node, refuted_node])
+        md = render_report(status, [], fmt="markdown", nodes=[confirmed_node, refuted_node])
         self.assertIn("## Agent-Anchored & Stateful Findings", md)
         self.assertIn("Nginx regex precedence bypasses /data/ deny", md)
         self.assertIn("refuted/corrected", md)
@@ -168,7 +174,7 @@ class BlindLabRegressionTests(unittest.TestCase):
             self.assertEqual(chains[0].status, ChainStatus.NEEDS_SANDBOX_CHECK)
 
     def test_live_transport_catches_invalid_url_and_validator_rejects_spaces(self) -> None:
-        err = _validate_entry_path("/CMD_INJECTION (java.lang.security.audit.foo)")
+        err = validate_entry_path("/CMD_INJECTION (java.lang.security.audit.foo)")
         self.assertIsNotNone(err)
         assert err is not None
         self.assertIn("whitespace", err)
@@ -193,7 +199,7 @@ class BlindLabRegressionTests(unittest.TestCase):
             self.assertIn("control characters", resp.error or "")
 
     def test_runs_dir_skipped_and_config_recon_rejects_wallfacer_yaml(self) -> None:
-        self.assertIn("runs", _SKIP_DIRS)
+        self.assertIn("runs", SKIP_DIRS)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             manifest = root / "wallfacer.yaml"
@@ -763,6 +769,59 @@ class BlindLabRegressionTests(unittest.TestCase):
                 for c in step15_msgs
             )
         )
+
+
+class StatefulFindingAgentAnchorTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_record_stateful_finding_sets_agent_anchored_confirmed(self) -> None:
+        rcpt = HttpReceipt(
+            receipt_id="rcpt-test-1",
+            channel="waf",
+            method="GET",
+            url="http://127.0.0.1:18080/admin/test_buttons.php",
+            status_code=200,
+            request_headers={},
+            request_body="",
+            response_headers={},
+            response_body_snippet="DEBUG_BUTTONS_EXPOSED",
+        )
+        class _FakeSession:
+            def receipt_resolver(self) -> object:
+                return lambda receipt_id: rcpt if receipt_id == rcpt.receipt_id else None
+
+            def get_receipt(self, receipt_id: str) -> HttpReceipt | None:
+                return rcpt if receipt_id == rcpt.receipt_id else None
+
+            def request(self, *args: object, **kwargs: object) -> HttpReceipt:
+                return rcpt
+
+            def reset(self) -> None:
+                pass
+
+            def list_receipts(self) -> list[HttpReceipt]:
+                return [rcpt]
+
+        store = SecurityGraph()
+        tool = RecordStatefulFindingTool(
+            session=_FakeSession(),  # type: ignore[arg-type]
+            store=store,
+            project_id="proj",
+        )
+        out = tool.execute(
+            {
+                "title": "Unauthenticated admin debug page",
+                "vuln_type": "AUTH_BYPASS",
+                "summary": "Exposed anonymously with HTTP 200.",
+                "entry_point": "/admin/test_buttons.php",
+                "receipt_ids": [rcpt.receipt_id],
+                "verbatim_quotes": {rcpt.receipt_id: "DEBUG_BUTTONS_EXPOSED"},
+            }
+        )
+        node = store.get_node(out["node_id"], project_id="proj")
+        assert node is not None
+        self.assertEqual(node.provenance, GraphProvenance.AGENT_ANCHORED)
+        self.assertEqual(node.review_status, ReviewStatus.CONFIRMED)
 
 
 if __name__ == "__main__":

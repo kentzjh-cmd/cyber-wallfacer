@@ -2,23 +2,29 @@
 
 from __future__ import annotations
 
+import json
 import random
 import unittest
 from pathlib import Path
+from typing import Any
 
 from wallfacer.graph import (
     DEFAULT_ALIGNMENT_RULES,
     AlignmentRule,
     DeterministicEntityAligner,
+    LLMEntityAligner,
     SecurityGraph,
     find_unaligned_nodes,
 )
+from wallfacer.graph.aligner import path_matches_repo
 from wallfacer.models import (
     ControlLayer,
     DeploymentBinding,
     EdgeOrigin,
+    Evidence,
     NodeType,
     RelationType,
+    SecurityEdge,
     SecurityNode,
 )
 from wallfacer.workspace import LocalWorkspaceManager
@@ -465,6 +471,273 @@ class AlignmentPropertyFuzzTests(unittest.TestCase):
 
             isolated = set(find_unaligned_nodes(g1, pid))
             self.assertEqual(isolated & connected, set())
+
+
+def _node_review_batch2_correctness(
+    node_id: str,
+    node_type: NodeType,
+    layer: ControlLayer,
+    name: str | None = None,
+    *,
+    project_id: str = "p",
+    **attributes: Any,
+) -> SecurityNode:
+    return SecurityNode(
+        node_id=node_id,
+        node_type=node_type,
+        layer=layer,
+        name=name or node_id,
+        attributes=dict(attributes),
+        project_id=project_id,
+    )
+
+
+def _node_review_batch2_correctness_2(
+    node_id: str,
+    node_type: NodeType,
+    layer: ControlLayer,
+    name: str | None = None,
+    *,
+    project_id: str = "p",
+    **attributes: Any,
+) -> SecurityNode:
+    return SecurityNode(
+        node_id=node_id,
+        node_type=node_type,
+        layer=layer,
+        name=name or node_id,
+        attributes=dict(attributes),
+        project_id=project_id,
+    )
+
+
+def _edge(
+    source_id: str,
+    target_id: str,
+    relation: RelationType,
+    *,
+    project_id: str = "p",
+    origin: EdgeOrigin = EdgeOrigin.DETERMINISTIC,
+    confidence: float = 1.0,
+) -> SecurityEdge:
+    return SecurityEdge(
+        source_id=source_id,
+        target_id=target_id,
+        relation=relation,
+        origin=origin,
+        confidence=confidence,
+        project_id=project_id,
+    )
+
+
+class AlignerOverrideAndPathTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_graph_aligner_preserves_manual_override_and_path_matches_dotfiles(self) -> None:
+        self.assertTrue(path_matches_repo(".github/workflows/ci.yml", ".github"))
+        self.assertTrue(path_matches_repo("src/app.py", "."))
+
+        store = SecurityGraph()
+        ep = SecurityNode(
+            node_id="ep-1",
+            node_type=NodeType.CODE_ENDPOINT,
+            layer=ControlLayer.CODE,
+            name="GET /orders",
+            attributes={"service": "orders"},
+            project_id="proj-a",
+        )
+        ctr = SecurityNode(
+            node_id="ctr-1",
+            node_type=NodeType.CONTAINER,
+            layer=ControlLayer.HOST,
+            name="orders",
+            attributes={"service": "orders"},
+            project_id="proj-a",
+        )
+        store.upsert_nodes_batch([ep, ctr])
+        # Refreshing a named-project node updates SecurityGraph.nodes view too
+        store.upsert_node(
+            SecurityNode(
+                node_id="ctr-1",
+                node_type=NodeType.CONTAINER,
+                layer=ControlLayer.HOST,
+                name="orders",
+                attributes={"service": "orders", "image": "orders:v2"},
+                project_id="proj-a",
+            )
+        )
+        self.assertEqual(store.nodes["ctr-1"].attributes.get("image"), "orders:v2")
+
+        manual = SecurityEdge(
+            source_id="ep-1",
+            target_id="ctr-1",
+            relation=RelationType.DEPLOYED_ON,
+            origin=EdgeOrigin.MANUAL_OVERRIDE,
+            evidence=(Evidence("manual", "override", "pinned"),),
+            project_id="proj-a",
+        )
+        store.upsert_edge(manual)
+        DeterministicEntityAligner().align(store, project_id="proj-a")
+        out_edges = [
+            e
+            for e in store.outgoing("ep-1", project_id="proj-a")
+            if e.target_id == "ctr-1" and e.relation == RelationType.DEPLOYED_ON
+        ]
+        self.assertEqual(len(out_edges), 1)
+        self.assertEqual(out_edges[0].origin, EdgeOrigin.MANUAL_OVERRIDE)
+
+
+class DeploymentBindingScopeTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_deployment_binding_enforces_network_scope_across_all_targets(self) -> None:
+        graph = SecurityGraph()
+        for n in (
+            _node_review_batch2_correctness("ep-staging", NodeType.CODE_ENDPOINT, ControlLayer.CODE, path="/orders", service="orders", network_scope="staging"),
+            _node_review_batch2_correctness("ctr-prod", NodeType.CONTAINER, ControlLayer.HOST, service="orders", network_scope="prod"),
+            _node_review_batch2_correctness("ctr-staging", NodeType.CONTAINER, ControlLayer.HOST, service="orders", network_scope="staging"),
+            _node_review_batch2_correctness("host-prod", NodeType.HOST, ControlLayer.HOST, "h-prod", network_scope="prod"),
+            _node_review_batch2_correctness("ing-prod", NodeType.INGRESS_ROUTE, ControlLayer.CLOUD, network_scope="prod"),
+            _node_review_batch2_correctness("iam-staging", NodeType.IAM_ROLE, ControlLayer.CLOUD, network_scope="staging"),
+        ):
+            graph.upsert_node(n)
+
+        binding = DeploymentBinding(
+            binding_id="b-prod",
+            service="orders",
+            container_ids=("ctr-prod", "ctr-staging"),
+            host_ids=("host-prod",),
+            ingress_ids=("ing-prod",),
+            iam_role_id="iam-staging",
+            network_scope="prod",
+        )
+        edges = DeterministicEntityAligner().align(graph, project_id="p", bindings=(binding,))
+        sigs = {(e.source_id, e.relation, e.target_id) for e in edges}
+        self.assertIn(("ctr-prod", RelationType.DEPLOYED_ON, "host-prod"), sigs)
+        self.assertNotIn(("ctr-staging", RelationType.DEPLOYED_ON, "host-prod"), sigs)
+        self.assertNotIn(("ing-prod", RelationType.EXPOSES, "ep-staging"), sigs)
+        self.assertNotIn(("ctr-prod", RelationType.ASSUMES_ROLE, "iam-staging"), sigs)
+
+
+class LlmAlignerGuardTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_llm_aligner_guards_malformed_edges_scope_unaligned_and_authoritative_edges(self) -> None:
+        class _FakeLLM:
+            def __init__(self, payload: Any) -> None:
+                self._payload = payload
+
+            def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                return {"content": json.dumps(self._payload)}
+
+        graph = SecurityGraph()
+        for n in (
+            _node_review_batch2_correctness_2("ep-aligned", NodeType.CODE_ENDPOINT, ControlLayer.CODE, network_scope="prod"),
+            _node_review_batch2_correctness_2("ctr-aligned", NodeType.CONTAINER, ControlLayer.HOST, network_scope="prod"),
+            _node_review_batch2_correctness_2("ep-unaligned", NodeType.CODE_ENDPOINT, ControlLayer.CODE, network_scope="staging"),
+            _node_review_batch2_correctness_2("host-prod", NodeType.HOST, ControlLayer.HOST, network_scope="prod"),
+        ):
+            graph.upsert_node(n)
+        # Authoritative edge keeps ep-aligned and ctr-aligned aligned
+        graph.upsert_edge(
+            _edge("ep-aligned", "ctr-aligned", RelationType.DEPLOYED_ON, origin=EdgeOrigin.DETERMINISTIC, confidence=1.0)
+        )
+
+        # Non-list edges returns cleanly
+        bad_out = LLMEntityAligner(_FakeLLM({"edges": "not-a-list"})).align(graph, project_id="p")  # type: ignore[arg-type]
+        self.assertEqual(bad_out, [])
+
+        # Mixed invalid edges:
+        # 1) ep-aligned -> ctr-aligned: neither endpoint unaligned AND authoritative edge exists
+        # 2) ep-unaligned -> host-prod: network_scope conflict (staging vs prod)
+        # 3) ep-unaligned -> ctr-aligned: staging vs prod conflict
+        # Also test valid: add host-staging and link ep-unaligned -> host-staging
+        graph.upsert_node(_node_review_batch2_correctness_2("host-staging", NodeType.HOST, ControlLayer.HOST, network_scope="staging"))
+        created = LLMEntityAligner(
+            _FakeLLM(
+                {
+                    "edges": [
+                        {
+                            "source_id": "ep-aligned",
+                            "target_id": "ctr-aligned",
+                            "relation": "DEPLOYED_ON",
+                            "confidence": 0.5,
+                            "reason": "attempt overwrite deterministic",
+                        },
+                        {
+                            "source_id": "ep-unaligned",
+                            "target_id": "host-prod",
+                            "relation": "DEPLOYED_ON",
+                            "confidence": 0.9,
+                            "reason": "cross scope",
+                        },
+                        {
+                            "source_id": "ep-unaligned",
+                            "target_id": "host-staging",
+                            "relation": "DEPLOYED_ON",
+                            "confidence": 0.85,
+                            "reason": "same scope unaligned",
+                        },
+                    ]
+                }
+            )
+        ).align(graph, project_id="p")
+
+        self.assertEqual(len(created), 1)
+        self.assertEqual((created[0].source_id, created[0].target_id), ("ep-unaligned", "host-staging"))
+        det_edges = [e for e in graph.outgoing("ep-aligned", project_id="p") if e.target_id == "ctr-aligned"]
+        self.assertEqual(det_edges[0].origin, EdgeOrigin.DETERMINISTIC)
+        self.assertEqual(det_edges[0].confidence, 1.0)
+
+
+class AlignerIpAndPathSegmentTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_aligner_private_ips_and_path_segment_boundaries(self) -> None:
+        store = SecurityGraph()
+        host = SecurityNode(
+            "host:1",
+            NodeType.HOST,
+            ControlLayer.HOST,
+            "app-1",
+            {"private_ips": ["10.20.0.5"]},
+            "p",
+        )
+        agent = SecurityNode(
+            "edr:1", NodeType.EDR_AGENT, ControlLayer.EDR, "edr-1", {"ip": "10.20.0.5"}, "p"
+        )
+        waf = SecurityNode(
+            "waf:1",
+            NodeType.WAF_POLICY,
+            ControlLayer.WAF,
+            "waf-1",
+            {"service": "orders", "scope_path": "/api", "mode": "block"},
+            "p",
+        )
+        ing_other = SecurityNode(
+            "ing:2",
+            NodeType.INGRESS_ROUTE,
+            ControlLayer.CLOUD,
+            "/api2",
+            {"service": "orders", "path": "/api2"},
+            "p",
+        )
+        ing_match = SecurityNode(
+            "ing:1",
+            NodeType.INGRESS_ROUTE,
+            ControlLayer.CLOUD,
+            "/api/orders",
+            {"service": "orders", "path": "/api/orders"},
+            "p",
+        )
+        for n in (host, agent, waf, ing_other, ing_match):
+            store.upsert_node(n)
+
+        edges = DeterministicEntityAligner().align(store, project_id="p")
+        pairs = {(e.source_id, e.target_id, e.relation) for e in edges}
+        self.assertIn(("host:1", "edr:1", RelationType.MONITORED_BY), pairs)
+        self.assertIn(("waf:1", "ing:1", RelationType.PROTECTED_BY), pairs)
+        self.assertNotIn(("waf:1", "ing:2", RelationType.PROTECTED_BY), pairs)
 
 
 if __name__ == "__main__":

@@ -12,15 +12,15 @@ from wallfacer.cli.commands.agent import (
     handle_skill,
 )
 from wallfacer.cli.commands.common import (
-    _build_llm_client,
-    _build_sandbox,
     _build_store,
-    _close_chains,
     _merged_neo4j_env,
     _verify_chains,
+    build_llm_client,
+    build_sandbox,
+    close_chains,
 )
 from wallfacer.cli.commands.run import handle_auth_matrix, handle_pipeline
-from wallfacer.cli.commands.source import _pull_live_source, _resolve_tls_options, handle_source
+from wallfacer.cli.commands.source import handle_source, pull_live_source, resolve_tls_options
 from wallfacer.cli.commands.workspace import (
     handle_binding,
     handle_graph,
@@ -28,13 +28,13 @@ from wallfacer.cli.commands.workspace import (
 )
 
 __all__ = [
-    "_build_llm_client",
-    "_build_sandbox",
+    "build_llm_client",
+    "build_sandbox",
     "_build_store",
-    "_close_chains",
+    "close_chains",
     "_merged_neo4j_env",
-    "_pull_live_source",
-    "_resolve_tls_options",
+    "pull_live_source",
+    "resolve_tls_options",
     "_verify_chains",
     "handle_auth_matrix",
     "handle_binding",

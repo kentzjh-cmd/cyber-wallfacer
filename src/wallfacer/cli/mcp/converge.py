@@ -117,7 +117,7 @@ def _invalidate_pipeline_store(server: Any, ws_dir: str | Path) -> None:
         cache.pop(str(ws_dir), None)
 
 
-def _get_fresh_pipeline_store(
+def get_fresh_pipeline_store(
     server: Any,
     ws_dir: str | Path,
     project_id: str,
@@ -150,7 +150,7 @@ def _load_workspace_graph_with_chains(
     ws_dir = server._resolve_workspace_path(raw_ws)
     ws = server._manager.load_workspace(str(ws_dir))
     snap_path = default_graph_snapshot_path(ws_dir)
-    cached_store = _get_fresh_pipeline_store(server, ws_dir, ws.project_id, snap_path=snap_path)
+    cached_store = get_fresh_pipeline_store(server, ws_dir, ws.project_id, snap_path=snap_path)
     if cached_store is not None:
         return ws, cached_store, snap_path
     if snap_path.is_file():
@@ -212,7 +212,7 @@ def handle_cancel_chain_probes(server: Any, arguments: dict[str, Any]) -> dict[s
 
 __all__ = [
     "CONVERGE_EXISTING_TOOLS",
-    "_get_fresh_pipeline_store",
+    "get_fresh_pipeline_store",
     "_invalidate_pipeline_store",
     "_record_pipeline_store",
     "_workspace_cache_signature",

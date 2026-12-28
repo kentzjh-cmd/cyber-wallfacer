@@ -17,9 +17,8 @@ from typing import Any
 from unittest.mock import patch
 
 from wallfacer.cli import main as cli_main
-from wallfacer.cli.render import _serialize_chain
 from wallfacer.models import AttackChain, ExploitHypothesis
-from wallfacer.workspace.runs import _serialize_chain as _serialize_chain_for_run
+from wallfacer.workspace.runs import serialize_chain
 
 _BENCHMARK_DIR = Path(__file__).resolve().parent.parent / "examples" / "orders-benchmark"
 
@@ -42,7 +41,7 @@ class LlmRunPipelineTests(unittest.TestCase):
     def test_run_with_llm_still_verifies_and_closes_chains(self) -> None:
         buf = io.StringIO()
         with patch(
-            "wallfacer.cli.commands.run._build_llm_client",
+            "wallfacer.cli.commands.run.build_llm_client",
             return_value=_NoopLLMClient(),
         ), contextlib.redirect_stdout(buf):
             code = cli_main(
@@ -91,21 +90,21 @@ class ChainSerializationTests(unittest.TestCase):
         )
 
     def test_render_serializer_includes_exploit_hypothesis(self) -> None:
-        payload = _serialize_chain(self._chain())
+        payload = serialize_chain(self._chain())
         hypothesis = payload["exploit_hypothesis"]
         self.assertIsNotNone(hypothesis)
         self.assertEqual(hypothesis["minimal_payload"], '{"id":"1\\u0027 OR 1=1--"}')
         self.assertEqual(hypothesis["entry_point"], "/api/orders")
 
     def test_run_artifact_serializer_includes_exploit_hypothesis(self) -> None:
-        payload = _serialize_chain_for_run(self._chain())
+        payload = serialize_chain(self._chain())
         self.assertIsNotNone(payload["exploit_hypothesis"])
         self.assertEqual(payload["exploit_hypothesis"]["vuln_type"], "SQLi")
 
     def test_chain_without_hypothesis_serializes_none(self) -> None:
         chain = AttackChain(chain_id="c-empty", target_node_id="sink-1", path_node_ids=["sink-1"])
-        self.assertIsNone(_serialize_chain(chain)["exploit_hypothesis"])
-        self.assertIsNone(_serialize_chain_for_run(chain)["exploit_hypothesis"])
+        self.assertIsNone(serialize_chain(chain)["exploit_hypothesis"])
+        self.assertIsNone(serialize_chain(chain)["exploit_hypothesis"])
 
 
 if __name__ == "__main__":

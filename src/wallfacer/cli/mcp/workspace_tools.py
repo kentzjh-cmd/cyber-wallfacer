@@ -73,9 +73,9 @@ def handle_configure_source(server: Any, arguments: dict[str, Any]) -> dict[str,
     pull_requested = bool(arguments.get("pull", False))
     pull_fn = None
     if pull_requested:
-        from wallfacer.cli.commands.source import _pull_live_source
+        from wallfacer.cli.commands.source import pull_live_source
 
-        pull_fn = _pull_live_source
+        pull_fn = pull_live_source
     return configure_workspace_source(
         server._manager,
         ws_dir,

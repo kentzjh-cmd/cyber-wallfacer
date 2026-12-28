@@ -188,7 +188,7 @@ def _deserialize_evidences(raw_json: Any) -> list[Evidence]:
     ]
 
 
-def _serialize_chain(chain: AttackChain) -> str:
+def serialize_chain(chain: AttackChain) -> str:
     payload: dict[str, Any] = {
         "chain_id": chain.chain_id,
         "project_id": chain.project_id,
@@ -258,7 +258,7 @@ def _serialize_chain(chain: AttackChain) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-def _deserialize_chain(raw_json: str) -> AttackChain:
+def deserialize_chain(raw_json: str) -> AttackChain:
     data = json.loads(raw_json)
     hyp_data = data.get("exploit_hypothesis")
     hypothesis = (
@@ -950,7 +950,7 @@ class Neo4jGraphStore:
             target_node_id=chain.target_node_id,
             anchor_node_id=chain.anchor_node_id,
             status=chain.status.value,
-            payload_json=_serialize_chain(chain),
+            payload_json=serialize_chain(chain),
             target_scoped_id=target_scoped_id,
         )
 
@@ -964,7 +964,7 @@ class Neo4jGraphStore:
         )
         if not rows:
             return None
-        return _deserialize_chain(rows[0]["payload_json"])
+        return deserialize_chain(rows[0]["payload_json"])
 
     def list_chains(self, project_id: str = "default") -> list[AttackChain]:
         """List all attack chains recorded under ``project_id``."""
@@ -972,7 +972,7 @@ class Neo4jGraphStore:
             "MATCH (c:AttackChain {project_id: $project_id}) RETURN c.payload_json AS payload_json",
             project_id=project_id,
         )
-        return [_deserialize_chain(row["payload_json"]) for row in rows]
+        return [deserialize_chain(row["payload_json"]) for row in rows]
 
     def delete_chain(self, chain_id: str, project_id: str = "default") -> bool:
         """Delete an attack chain within ``project_id``; return True if deleted."""

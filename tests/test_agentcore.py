@@ -11,12 +11,15 @@ from wallfacer.agentcore import (
     AgentBudget,
     AgentGuardrailError,
     AgentHarness,
+    LiteralSecretRedactor,
     ReadCodeContextTool,
     RecordGateVerdictTool,
     RegexRedactor,
     ScriptedLLMClient,
     build_wallbreaker_tools,
 )
+from wallfacer.agentcore.confinement import is_secret_env_file
+from wallfacer.agentcore.llm import OpenAICompatibleClient
 from wallfacer.graph import LLMEntityAligner, SecurityGraph, apply_manual_override
 from wallfacer.models import (
     AttackChain,
@@ -238,6 +241,62 @@ class AgentCoreAndAlignmentTests(unittest.TestCase):
         self.assertEqual(overridden.origin, EdgeOrigin.MANUAL_OVERRIDE)
         self.assertEqual(overridden.confidence, 1.0)
         self.assertEqual(len(graph.outgoing("ing-1")), 1)
+
+
+class RedactorSensitiveListTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_regex_redactor_masks_quoted_keys_and_sensitive_lists(self) -> None:
+        redactor = RegexRedactor()
+        raw_json = '{"api_key": "stub-apikey-aaa", "password": "stub-password-bbb"}'
+        masked = redactor.redact_text(raw_json)
+        self.assertNotIn("stub-apikey-aaa", masked)
+        self.assertNotIn("stub-password-bbb", masked)
+        self.assertIn("[REDACTED_SECRET]", masked)
+
+        mapped = redactor.redact_mapping({"api_keys": ["stub-k1-aaa", "stub-k2-bbb"]})
+        self.assertEqual(mapped["api_keys"], ["[REDACTED_SECRET]", "[REDACTED_SECRET]"])
+
+
+class RedactorConfinementHardeningTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_redactor_and_confinement_hardening(self) -> None:
+        redactor = RegexRedactor()
+        truncated_pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAsecretbody"
+        self.assertEqual(redactor.redact_text(truncated_pem), "[REDACTED_PRIVATE_KEY]")
+        self.assertNotIn("dXNlcjpwYXNz", redactor.redact_text("Authorization: Basic dXNlcjpwYXNz"))
+        self.assertNotIn("s3cr3t", redactor.redact_text("postgres://admin:s3cr3t@db.local/prod"))
+        self.assertNotIn("mysecret", redactor.redact_text("token=mysecret"))
+
+        mapped = redactor.redact_mapping(
+            {
+                "Authorization": "Basic dXNlcjpwYXNz",
+                "Cookie": "session=xyz123",
+                "api_key": "AKIA1234567890123456:tail_secret",
+            }
+        )
+        self.assertNotIn("dXNlcjpwYXNz", mapped["Authorization"])
+        self.assertEqual(mapped["Cookie"], "[REDACTED_SECRET]")
+        self.assertEqual(mapped["api_key"], "[REDACTED_SECRET]")
+
+        lit = LiteralSecretRedactor(["secret123", "secret123_prod_key"])
+        self.assertEqual(lit.redact_text("val=secret123_prod_key"), "val=[REDACTED_SECRET]")
+
+        client = OpenAICompatibleClient(
+            base_url="http://127.0.0.1:9999/v1",
+            model="test",
+            api_key="opaque-provider-key-xyz",
+        )
+        self.assertNotIn(
+            "opaque-provider-key-xyz",
+            client._redactor.redact_text("echo opaque-provider-key-xyz"),
+        )
+
+        for secret_file in (".ENV", ".envrc", "server.pem", "tls.key", "id_rsa", ".netrc", ".aws/credentials"):
+            with self.subTest(path=secret_file):
+                self.assertTrue(is_secret_env_file(Path(secret_file)))
+        self.assertFalse(is_secret_env_file(Path(".env.example")))
 
 
 if __name__ == "__main__":

@@ -9,13 +9,17 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from unittest import mock
+from unittest.mock import patch
 
 from wallfacer.agentcore import VerifyCveRuntimeTool, build_wallbreaker_tools
 from wallfacer.cli.mcp_server import WallfacerMcpServer
 from wallfacer.collectors import BaselineCollector
 from wallfacer.deduction import WallbreakerDeductionEngine
+from wallfacer.deduction.cve_verifier import check_package_code_reachability, deduce_cve_chains
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
+    ChainStatus,
     ControlLayer,
     DataSourceConfig,
     GateVerdict,
@@ -360,6 +364,80 @@ class CveRuntimeVerificationTests(unittest.TestCase):
             self.assertTrue(close_out["closed"])
             self.assertEqual(close_out["action_type"], "dependency_upgrade")
             self.assertIn("closure_proof_markdown", close_out)
+
+
+class CveRuntimeVersionComparisonTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_cve_version_comparison_readonly_rootfs_and_truncation(self) -> None:
+        self.assertFalse(is_version_fixed("3.0.11-1~deb12u1", "3.0.11-1~deb12u2"))
+        self.assertTrue(is_version_fixed("3.0.11-1~deb12u2", "3.0.11-1~deb12u2"))
+        self.assertTrue(is_version_fixed("1:1.0.0", "2.0.0"))
+        self.assertFalse(is_version_fixed("1.0.0~rc1", "1.0.0"))
+
+        graph = SecurityGraph()
+        wl = SecurityNode(
+            "wl-1",
+            NodeType.CONTAINER,
+            ControlLayer.HOST,
+            "wl-1",
+            {"readonly_rootfs": True, "privileged": False},
+        )
+        cve = SecurityNode(
+            "cve-1",
+            NodeType.VULNERABILITY,
+            ControlLayer.HOST,
+            "CVE-2024-0001",
+            {
+                "cve_id": "CVE-2024-0001",
+                "package_name": "openssl",
+                "installed_version": "3.0.11-1~deb12u1",
+                "fixed_version": "3.0.11-1~deb12u2",
+                "severity": "HIGH",
+            },
+        )
+        baseline = SecurityNode(
+            "base-1",
+            NodeType.BASELINE_CONTROL,
+            ControlLayer.HOST,
+            "cis-hardened",
+            {"status": "pass"},
+        )
+        net = SecurityNode("net-1", NodeType.NETWORK_ENTRY, ControlLayer.CLOUD, "public")
+        for n in (wl, cve, baseline, net):
+            graph.upsert_node(n)
+        graph.upsert_edge(SecurityEdge("net-1", "wl-1", RelationType.EXPOSES))
+        graph.upsert_edge(SecurityEdge("wl-1", "cve-1", RelationType.HAS_VULNERABILITY))
+        graph.upsert_edge(SecurityEdge("wl-1", "base-1", RelationType.HAS_BASELINE))
+        chains = deduce_cve_chains(graph, project_id="default")
+        self.assertEqual(len(chains), 1)
+        self.assertEqual(chains[0].status, ChainStatus.MITIGATED)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for idx in range(3):
+                (root / f"f{idx}.py").write_text("x = 1\n", encoding="utf-8")
+            with patch("wallfacer.deduction.cve_verifier.MAX_SCAN_FILES", 2):
+                found, _ = check_package_code_reachability("requests", [root])
+            self.assertIsNone(found)
+
+
+class CveRuntimeSandboxExecGuardTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_runtime_cve_blocks_option_injection_and_path_traversal(self) -> None:
+        runner = mock.MagicMock()
+        runner.run.return_value = CommandResult(command=(), exit_code=0, stdout="1.0.0", stderr="")
+        verifier = CveRuntimeVerifier(runner)
+        for bad_pkg in ("-rf", "--help", "../../etc/passwd"):
+            ver, absent, res = verifier._query_live_package_version(bad_pkg, "debian")
+            self.assertEqual((ver, absent, res), ("", False, None))
+        runner.run.assert_not_called()
+
+        verifier._query_live_package_version("openssl", "debian")
+        called_argv = runner.run.call_args[0][0]
+        self.assertIn("--", called_argv)
+        self.assertEqual(called_argv[-2:], ["--", "openssl"])
 
 
 if __name__ == "__main__":

@@ -19,12 +19,16 @@ import io
 import json
 import tempfile
 import unittest
+from argparse import Namespace
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from wallfacer.cli.app import main as cli_main
+from wallfacer.cli.commands.agent import handle_discover, handle_gaps
+from wallfacer.workspace import LocalWorkspaceManager
 
 
 @dataclass(frozen=True)
@@ -553,6 +557,53 @@ class MultiStackCliE2ETests(unittest.TestCase):
                     self.assertTrue(props["evidences"])
                     phys = result["locations"][0]["physicalLocation"]
                     self.assertTrue(phys["artifactLocation"]["uri"])
+
+
+class CliAgentHandlerTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_cli_agent_handlers_gaps_and_discover(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = LocalWorkspaceManager()
+            mgr.init_workspace(tmp, name="Demo", project_id="demo")
+
+            buf = io.StringIO()
+            with mock.patch("sys.stdout", buf):
+                rc = handle_gaps(
+                    mgr,
+                    Namespace(workspace=tmp, store="memory", no_sync=True, json=True, format="json"),
+                )
+            self.assertEqual(rc, 0)
+            parsed = json.loads(buf.getvalue())
+            self.assertEqual(parsed["project_id"], "demo")
+
+            buf_text = io.StringIO()
+            with mock.patch("sys.stdout", buf_text):
+                rc_text = handle_gaps(
+                    mgr,
+                    Namespace(workspace=tmp, store="memory", no_sync=True, json=False, format="text"),
+                )
+            self.assertEqual(rc_text, 0)
+            self.assertIn("Workspace 'demo' gaps:", buf_text.getvalue())
+
+            buf_disc = io.StringIO()
+            with mock.patch("sys.stdout", buf_disc):
+                rc_disc = handle_discover(
+                    mgr,
+                    Namespace(
+                        dir=tmp,
+                        write=False,
+                        dry_run=True,
+                        json=True,
+                        format="json",
+                        project_id="demo",
+                        name="Demo",
+                    ),
+                )
+            self.assertEqual(rc_disc, 0)
+            disc_payload = json.loads(buf_disc.getvalue())
+            self.assertTrue(disc_payload["dry_run"])
+            self.assertFalse(disc_payload["written"])
 
 
 if __name__ == "__main__":
