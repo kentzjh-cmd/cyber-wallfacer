@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from wallfacer.collectors.live.wazuh import WazuhIndexerClient
 from wallfacer.graph import GraphStore
@@ -28,9 +27,6 @@ from wallfacer.sandbox.local import LocalRuleSandbox
 from wallfacer.sandbox.receipt import HttpReceiptStore
 from wallfacer.sandbox.runtime_cve import CveRuntimeVerifier, DockerExecRunner, RuntimeCommandRunner
 from wallfacer.workspace import load_env_local
-
-if TYPE_CHECKING:
-    from wallfacer.lab.twin import TwinSandbox
 
 
 def _resolve_workspace_confined_path(
@@ -239,7 +235,7 @@ def build_workspace_sandbox(
     *,
     allow_synthesis: bool | None = None,
     receipt_dir: str | Path | None = None,
-) -> LocalRuleSandbox | LiveHttpSandbox | TwinSandbox:
+) -> LocalRuleSandbox | LiveHttpSandbox:
     """Instantiate the verification sandbox declared by ``workspace``.
 
     ``verification.sandbox == 'live'`` selects ``LiveHttpSandbox`` using the
@@ -340,56 +336,6 @@ def build_workspace_sandbox(
             receipt_store=(
                 HttpReceiptStore(receipt_dir) if receipt_dir is not None else None
             ),
-        )
-
-    if kind == "twin":
-        from wallfacer.lab.twin import TwinSandbox, load_twin_contract
-
-        options = getattr(verification, "options", None) or {}
-        eff_allow_synthesis = (
-            bool(allow_synthesis)
-            if allow_synthesis is not None
-            else _coerce_bool(options.get("allow_synthesis"), default=True)
-        )
-        max_synthesized_probes = (
-            int(options["max_synthesized_probes"])
-            if "max_synthesized_probes" in options and options["max_synthesized_probes"] is not None
-            else None
-        )
-        contract_rel = str(options.get("twin_contract") or "").strip()
-        contract = None
-        if contract_rel:
-            contract_path = _resolve_workspace_confined_path(
-                workspace,
-                contract_rel,
-                label="verification.options.twin_contract",
-            )
-            contract = load_twin_contract(contract_path)
-        profile_rel = str(getattr(verification, "probe_profile", "") or "").strip()
-        twin_profile: LiveProbeProfile | None = None
-        if profile_rel:
-            profile_path = _resolve_workspace_confined_path(
-                workspace,
-                profile_rel,
-                label="verification.probe_profile",
-            )
-            if not profile_path.is_file():
-                raise FileNotFoundError(f"Probe profile not found: {profile_path}")
-            twin_profile = load_probe_profile(
-                profile_path,
-                allow_remote=True,
-                secrets=_resolve_secret_environment(workspace),
-            )
-        auth_headers = _resolve_auth_headers(workspace, options)
-        return TwinSandbox(
-            store,
-            project_id=workspace.project_id,
-            contract=contract,
-            profile=twin_profile,
-            allow_synthesis=eff_allow_synthesis,
-            max_synthesized_probes=max_synthesized_probes,
-            auth_headers=auth_headers,
-            secret_values=twin_profile.secret_values if twin_profile is not None else (),
         )
 
     if kind in ("", "local_rule"):
@@ -519,30 +465,16 @@ def build_workspace_http_session(
         verify_tls=verify_tls,
         timeout=timeout,
     )
-    eff_max_steps = (
-        int(max_steps)
-        if max_steps is not None
-        else int(options.get("session_max_steps") or DEFAULT_SESSION_MAX_STEPS)
-    )
-    eff_allow_delete = (
-        bool(allow_delete)
-        if allow_delete is not None
-        else _coerce_bool(options.get("session_allow_delete"), default=False)
-    )
+    eff_max_steps = int(max_steps) if max_steps is not None else int(options.get("session_max_steps") or DEFAULT_SESSION_MAX_STEPS)
+    eff_allow_delete = bool(allow_delete) if allow_delete is not None else _coerce_bool(options.get("session_allow_delete"), default=False)
+    raw_wp = options.get("allow_write_prefixes")
+    eff_write_prefixes = tuple(str(p) for p in raw_wp) if isinstance(raw_wp, (list, tuple)) else None
     return SandboxHttpSession(
-        waf_base_url=waf_url,
-        direct_base_url=direct_url,
-        waf_host_header=waf_host_header,
-        allow_remote=allow_remote,
-        verify_tls=verify_tls,
-        timeout=timeout,
-        max_steps=eff_max_steps,
-        allow_delete=eff_allow_delete,
-        auth_headers=auth_headers,
-        auth_provider=auth_provider,
-        secret_values=secret_values,
-        receipt_store=(HttpReceiptStore(receipt_dir) if receipt_dir is not None else None),
-        requester=requester,
+        waf_base_url=waf_url, direct_base_url=direct_url, waf_host_header=waf_host_header,
+        allow_remote=allow_remote, verify_tls=verify_tls, timeout=timeout,
+        max_steps=eff_max_steps, allow_delete=eff_allow_delete, allow_write_prefixes=eff_write_prefixes,
+        auth_headers=auth_headers, auth_provider=auth_provider, secret_values=secret_values,
+        receipt_store=(HttpReceiptStore(receipt_dir) if receipt_dir is not None else None), requester=requester,
     )
 
 

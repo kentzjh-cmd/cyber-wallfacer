@@ -30,11 +30,6 @@ CLI_COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec("verify", "Replay exploitable candidates inside the isolated dual-container sandbox"),
     CommandSpec("close", "Rank minimal-cost patches and run sandbox proof-of-closure"),
     CommandSpec("run", "Execute end-to-end workspace sync, deduction, verification, and closure"),
-    CommandSpec(
-        "lab",
-        "Build and operate the templated sandbox verification environment",
-        ("init", "render", "build", "up", "down", "status", "destroy"),
-    ),
     CommandSpec("gaps", "Emit structured blue-team visibility, verification, and closure gaps"),
     CommandSpec(
         "discover",
@@ -55,7 +50,6 @@ CLI_COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec("mcp", "Run zero-dependency stdio JSON-RPC 2.0 MCP server for external Coding Agents"),
     CommandSpec("skill", "Show or install the packaged Coding-Agent SKILL.md playbook", ("show", "install")),
     CommandSpec("auth-matrix", "Run read-only multi-role HTTP RBAC/IDOR matrix against an isolated target"),
-    CommandSpec("serve", "Launch the local localhost Web workbench for project workspaces"),
 )
 
 

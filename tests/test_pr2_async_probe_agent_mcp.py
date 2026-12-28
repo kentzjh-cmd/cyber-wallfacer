@@ -378,10 +378,10 @@ class McpAsyncProbeToolsTests(unittest.TestCase):
                 ignore=shutil.ignore_patterns("runs", ".env*", "graph_snapshot.json"),
             )
             server = WallfacerMcpServer()
-            tool_names = {t["name"] for t in TOOL_DEFINITIONS}
-            self.assertIn("wallfacer_submit_sandbox_probe", tool_names)
-            self.assertIn("wallfacer_poll_sandbox_probes", tool_names)
-            self.assertIn("wallfacer_cancel_chain_probes", tool_names)
+            by_name = {t["name"]: t for t in TOOL_DEFINITIONS}
+            self.assertIn("wallfacer_sandbox_probe", by_name)
+            actions = set(by_name["wallfacer_sandbox_probe"]["inputSchema"]["properties"]["action"]["enum"])
+            self.assertTrue({"submit", "poll", "cancel"}.issubset(actions))
 
             # Warmup & align graph first so chains exist
             manager = LocalWorkspaceManager()

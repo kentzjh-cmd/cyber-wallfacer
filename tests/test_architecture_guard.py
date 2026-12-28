@@ -19,6 +19,46 @@ import unittest
 from pathlib import Path
 
 _SRC_ROOT = Path(__file__).resolve().parent.parent / "src" / "wallfacer"
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_TESTS_ROOT = _REPO_ROOT / "tests"
+
+# Frozen ratchet of collector modules; no new language/proxy regex parsers may be added.
+_ALLOWED_COLLECTOR_FILES = frozenset(
+    {
+        "__init__.py",
+        "_io.py",
+        "baseline.py",
+        "cloud.py",
+        "code.py",
+        "code_builder.py",
+        "code_extractors.py",
+        "code_go.py",
+        "code_java.py",
+        "code_ts.py",
+        "edr.py",
+        "host_posture.py",
+        "live/__init__.py",
+        "live/_http.py",
+        "live/aws_iam.py",
+        "live/k8s.py",
+        "live/safeline.py",
+        "live/wazuh.py",
+        "nginx.py",
+        "registry.py",
+        "waf.py",
+    }
+)
+
+# Grandfathered round-named tests; no new tests/test_round*.py files may be added.
+_GRANDFATHERED_ROUND_TESTS = frozenset(
+    {
+        "tests/test_round12_live_fixes.py",
+        "tests/test_round13_live_fixes.py",
+    }
+)
+
+# Removed source directories that must never be reintroduced.
+_FORBIDDEN_SRC_DIRS = frozenset({"legacy", "workers", "web", "lab"})
 
 # Root-level modules of the `wallfacer` package that are importable as
 # `wallfacer.<name>` but are not sub-packages of their own.
@@ -121,7 +161,6 @@ _ALLOWED_EAGER_EDGES = frozenset(
         ("cli", "observability"),
         ("cli", "sandbox"),
         ("cli", "service"),
-        ("cli", "web"),
         ("cli", "workspace"),
         ("closure", "agentcore"),
         ("closure", "models"),
@@ -149,12 +188,6 @@ _ALLOWED_EAGER_EDGES = frozenset(
         # paths stays a dependency-free leaf module; config recon uses the
         # asset-identity fingerprint to invalidate stale resume decisions.
         ("graph", "paths"),
-        ("lab", "_yaml_fallback"),
-        ("lab", "agentcore"),  # lab/twin/ wraps redaction and verdict evidence guards.
-        ("lab", "collectors"),
-        ("lab", "graph"),  # lab/twin/waf_shim.py reads WAF rules from GraphStore.
-        ("lab", "models"),
-        ("lab", "sandbox"),  # lab/twin/ replays LiveHttpSandbox & EdrObserver against its local twin.
         ("sandbox", "agentcore"),
         ("sandbox", "collectors"),
         ("sandbox", "graph"),
@@ -173,24 +206,6 @@ _ALLOWED_EAGER_EDGES = frozenset(
         ("service", "paths"),
         ("service", "sandbox"),
         ("service", "workspace"),
-        ("web", "agentcore"),
-        ("web", "cli"),
-        ("web", "closure"),
-        ("web", "collectors"),
-        ("web", "deduction"),
-        ("web", "graph"),
-        ("web", "models"),
-        ("web", "observability"),
-        ("web", "sandbox"),
-        ("web", "service"),
-        ("web", "workspace"),
-        # workers is the read-only external-scanner boundary: it reuses
-        # agentcore (redaction & confinement), collectors (schema normalization),
-        # models (AuditIntent/WorkerReceipt/graph entities), and observability.
-        ("workers", "agentcore"),
-        ("workers", "collectors"),
-        ("workers", "models"),
-        ("workers", "observability"),
         ("workspace", "_yaml_fallback"),
         ("workspace", "agentcore"),
         ("workspace", "cli"),
@@ -207,14 +222,11 @@ _ALLOWED_DEFERRED_EDGES = frozenset(
         ("agentcore", "models"),
         ("agentcore", "sandbox"),
         ("cli", "collectors"),
-        ("cli", "lab"),
         ("cli", "workspace"),
         ("closure", "graph"),
         ("collectors", "sandbox"),
-        ("lab", "collectors"),
         ("sandbox", "observability"),  # AsyncProbeDispatcher binds chain_id log context around sandbox probes.
         ("sandbox", "deduction"),
-        ("sandbox", "lab"),  # Single lazy factory dispatch for kind == "twin" in sandbox/factory.py.
         ("service", "sandbox"),
         ("workspace", "cli"),
     }
@@ -242,54 +254,30 @@ _FORBIDDEN_EDGES = frozenset(
     {
         ("graph", "deduction"),
         ("graph", "cli"),
-        ("graph", "web"),
         ("graph", "service"),
         ("graph", "collectors"),
         ("graph", "sandbox"),
         ("graph", "closure"),
-        ("graph", "lab"),
         ("graph", "workspace"),
         ("collectors", "cli"),
-        ("collectors", "web"),
         ("collectors", "service"),
         ("collectors", "deduction"),
         ("collectors", "closure"),
-        ("collectors", "lab"),
         ("collectors", "graph"),
         ("agentcore", "cli"),
-        ("agentcore", "web"),
         ("agentcore", "service"),
         ("agentcore", "workspace"),
         ("agentcore", "closure"),
-        ("agentcore", "lab"),
         ("agentcore", "collectors"),
         ("closure", "cli"),
-        ("closure", "web"),
         ("closure", "service"),
         ("closure", "deduction"),
-        ("closure", "lab"),
-        ("lab", "cli"),
-        ("lab", "web"),
-        ("lab", "service"),
-        ("lab", "deduction"),
-        ("lab", "closure"),
         ("workspace", "deduction"),
         ("workspace", "service"),
         ("workspace", "closure"),
         ("workspace", "sandbox"),
-        ("workspace", "web"),
-        ("workspace", "lab"),
         ("sandbox", "cli"),
-        ("sandbox", "web"),
         ("sandbox", "service"),
-        ("workers", "cli"),
-        ("workers", "web"),
-        ("workers", "service"),
-        ("workers", "deduction"),
-        ("workers", "closure"),
-        ("workers", "lab"),
-        ("workers", "sandbox"),
-        ("workers", "workspace"),
     }
 )
 
@@ -314,7 +302,6 @@ _GRANDFATHERED_LINE_CEILINGS: dict[str, int] = {
     "graph/config_recon.py": 1033,
     "agentcore/harness.py": 1023,
     "collectors/code_java.py": 982,
-    "lab/builder.py": 963,
     "agentcore/graph_tools.py": 940,
     "collectors/cloud.py": 934,
     "service/onboarding.py": 926,
@@ -323,7 +310,6 @@ _GRANDFATHERED_LINE_CEILINGS: dict[str, int] = {
     "workspace/manager.py": 898,
     "sandbox/probe_synthesis.py": 897,
     "deduction/engine_gates.py": 894,
-    "lab/render.py": 866,
     "sandbox/runtime_cve.py": 859,
     "collectors/code.py": 847,
     "collectors/live/wazuh.py": 801,
@@ -402,6 +388,95 @@ class ArchitectureGuardTests(unittest.TestCase):
                 set(),
                 f"Third-party top-level imports forbidden in {init_file}: {disallowed}",
             )
+
+    def test_collector_files_match_ratchet(self) -> None:
+        """Freeze collector module set so no new language/proxy regex parsers sneak in."""
+        collectors_dir = _SRC_ROOT / "collectors"
+        actual = {
+            p.relative_to(collectors_dir).as_posix()
+            for p in collectors_dir.rglob("*.py")
+            if "__pycache__" not in p.relative_to(collectors_dir).parts
+        }
+        unexpected = sorted(actual - _ALLOWED_COLLECTOR_FILES)
+        stale = sorted(_ALLOWED_COLLECTOR_FILES - actual)
+        self.assertEqual(
+            unexpected,
+            [],
+            f"New collector files are forbidden by the parser-expansion freeze: {unexpected}",
+        )
+        self.assertEqual(
+            stale,
+            [],
+            f"Remove deleted collector entries from _ALLOWED_COLLECTOR_FILES: {stale}",
+        )
+
+    def test_no_new_round_named_tests(self) -> None:
+        """Grandfather existing round-named tests; forbid adding new ones."""
+        actual = {
+            p.relative_to(_REPO_ROOT).as_posix()
+            for p in _TESTS_ROOT.rglob("test_round*.py")
+            if "__pycache__" not in p.relative_to(_TESTS_ROOT).parts
+        }
+        unexpected = sorted(actual - _GRANDFATHERED_ROUND_TESTS)
+        stale = sorted(_GRANDFATHERED_ROUND_TESTS - actual)
+        self.assertEqual(
+            unexpected,
+            [],
+            f"New round-named test files are prohibited: {unexpected}",
+        )
+        self.assertEqual(
+            stale,
+            [],
+            f"Remove deleted/renamed entries from _GRANDFATHERED_ROUND_TESTS: {stale}",
+        )
+
+    def test_removed_packages_stay_deleted(self) -> None:
+        """Ensure excised source directories under src/wallfacer/ contain no Python code."""
+        present = sorted(
+            name
+            for name in _FORBIDDEN_SRC_DIRS
+            if (_SRC_ROOT / name).exists() and any((_SRC_ROOT / name).rglob("*.py"))
+        )
+        self.assertEqual(
+            present,
+            [],
+            f"Removed source directories must stay deleted under src/wallfacer/: {present}",
+        )
+
+    def test_required_anti_bloat_guard_files_exist(self) -> None:
+        required = [
+            "scripts/budget_report.py",
+            ".githooks/pre-commit",
+            ".githooks/pre-push",
+            ".github/PULL_REQUEST_TEMPLATE.md",
+            ".github/workflows/ci.yml",
+        ]
+        missing = [rel for rel in required if not (_REPO_ROOT / rel).is_file()]
+        self.assertEqual(
+            missing,
+            [],
+            f"Missing required anti-bloat guard files: {missing}",
+        )
+
+    def test_mcp_canonical_tool_surface(self) -> None:
+        """Freeze advertised MCP surface to the exact 10 orthogonal primitives."""
+        from wallfacer.cli.mcp_server import TOOL_DEFINITIONS
+
+        expected = {
+            "wallfacer_workspace",
+            "wallfacer_orient",
+            "wallfacer_graph_query",
+            "wallfacer_verify_anchor",
+            "wallfacer_graph_write",
+            "wallfacer_run_pipeline",
+            "wallfacer_plan_choke_points",
+            "wallfacer_sandbox_http",
+            "wallfacer_sandbox_probe",
+            "wallfacer_closure",
+        }
+        actual = [str(t["name"]) for t in TOOL_DEFINITIONS]
+        self.assertEqual(len(actual), 10, f"Expected 10 canonical MCP tools, got {len(actual)}: {actual}")
+        self.assertEqual(set(actual), expected)
 
 
 class PackageDependencyLayeringTests(unittest.TestCase):

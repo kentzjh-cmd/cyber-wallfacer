@@ -18,12 +18,6 @@ from wallfacer.closure import (
     select_remediation_option,
 )
 from wallfacer.graph import SecurityGraph
-from wallfacer.lab.twin.contract import (
-    TwinContract,
-    TwinRoute,
-    TwinSinkSpec,
-)
-from wallfacer.lab.twin.sandbox import TwinSandbox
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -340,80 +334,16 @@ class BenignControlClosureGuardrailTests(unittest.TestCase):
             self.assertEqual(ctrl.params, {"q": "hello"})
             self.assertEqual(ctrl.expected_status, (200,))
 
-    def test_twin_sandbox_rejects_overly_broad_waf_rule_via_benign_control(self) -> None:
-        store, chain = _make_sqli_chain()
-        contract = TwinContract(
-            contract_id="twin-control-test",
-            routes=(
-                TwinRoute(
-                    path="/api/orders/search",
-                    methods=("GET",),
-                    param_carrier="query",
-                    param_name="q",
-                    sink=TwinSinkSpec(
-                        type="json_min_items",
-                        trigger_pattern=r"(?i)('|or\s+1=1)",
-                        json_path="data",
-                        json_item_count=3,
-                    ),
-                ),
-            ),
-        )
-        probe = LiveProbe(
-            probe_id="twin-sqli-1",
-            vuln_type="sqli",
-            entry_point="/api/orders/search",
-            method="GET",
-            params={"q": "' OR 1=1--"},
-            sink={"type": "json_min_items", "path": "data", "min_items": 2},
-            control=BenignControlSpec(
-                params={"q": "widget"},
-                expected_status=(200,),
-            ),
-        )
-        profile = LiveProbeProfile(
-            profile_id="twin-profile",
-            waf_base_url="http://127.0.0.1:1",
-            direct_base_url="http://127.0.0.1:1",
-            probes=(probe,),
-        )
-        sandbox = TwinSandbox(store, contract=contract, project_id="demo", profile=profile)
-        try:
-            # Overly broad WAF rule blocks benign traffic too -> control_passed=False -> closed=False.
-            bad_waf = RemediationOption(
-                layer=ControlLayer.WAF,
-                title="Block everything",
-                action_type="waf_virtual_patch",
-                estimated_cost="low",
-                patch_preview='SecRule ARGS "@rx .*" "id:999001,phase:2,deny,status:403"',
-            )
-            proof_bad = sandbox.verify_closure(chain, bad_waf)
-            self.assertFalse(proof_bad.closed)
-            self.assertFalse(proof_bad.control_passed)
-
-            # Proper code patch stops sink while keeping benign control 200 -> closed=True.
-            good_code = RemediationOption(
-                layer=ControlLayer.CODE,
-                title="Parameterize query",
-                action_type="code_patch",
-                estimated_cost="medium",
-            )
-            proof_good = sandbox.verify_closure(chain, good_code)
-            self.assertTrue(proof_good.closed)
-            self.assertTrue(proof_good.control_passed)
-        finally:
-            sandbox.close()
-
 
 class McpAutoRemediationLoopTests(unittest.TestCase):
     def test_mcp_brief_and_close_chain_with_action_type_and_pr_markdown(self) -> None:
         server = WallfacerMcpServer(allowed_roots=(_ORDERS_BENCHMARK,))
 
-        # 1. Tool discovery includes wallfacer_get_remediation_brief.
+        # 1. Tool discovery includes canonical wallfacer_closure.
         tools_resp = server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         assert tools_resp is not None
         tool_names = {t["name"] for t in tools_resp["result"]["tools"]}
-        self.assertIn("wallfacer_get_remediation_brief", tool_names)
+        self.assertIn("wallfacer_closure", tool_names)
 
         # 2. Run pipeline to locate an exploitable/unclosed chain.
         run_resp = server.handle_message(

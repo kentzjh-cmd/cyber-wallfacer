@@ -109,41 +109,18 @@ The LLM/Agent defines the discovery capability ceiling for external intrusion be
 
 ---
 
-## Exposed MCP Tools Reference
+## Exposed MCP Tools Reference (10 Orthogonal Primitives)
 
-- `wallfacer_discover_workspace` — read-only dry-run source discovery.
-- `wallfacer_init_workspace` — persist `wallfacer.yaml` + `.env.local.example` with optional `disabled_layers` and `auth_profiles` (rejects plaintext secrets).
-- `wallfacer_configure_source` — add/update/remove a data source, pull online read-only snapshots, or disable/enable optional layers (`waf`/`edr`/`host`/`cloud`).
-- `wallfacer_check_readiness` — check graph backend (`memory`/`neo4j`), `.env.local` key presence (no secret echo), source health, and optional `auth_profiles` login test.
-- `wallfacer_workspace_status` — validate `wallfacer.yaml` schema/secret hygiene, `disabled_layers`, `required_env_keys`, and source statuses.
-- `wallfacer_list_gaps` — emit `wallfacer.gaps.v1` action queue (respecting `disabled_layers`).
-- `wallfacer_run_pipeline` — sync, align, deduce (including `assume_breach_node_id` and `include_crown_jewels`), rank Choke Points, resume incrementally via `resume_run_id` / `save_run`, and optionally verify chains.
-- `wallfacer_plan_choke_points` — compute global cross-chain Top-N Choke Point convergence recommendations (weighted by least-resistance `frontier_risk_reduction` and `top_frontier_chains_cut`) and asset coverage (supports `assume_breach_node_id` and `include_crown_jewels`).
-- `wallfacer_get_priority_frontier` — pull the dynamically ranked N6 least-resistance greedy frontier (`Impact * Evidence / Resistance`) with Tier 0/1/2 auth-profile classification, resistance tags, dead-end pruning, and foothold-unlock counts.
-- `wallfacer_get_coverage` — return workspace asset coverage summary (`covered_assets` / `total_assets` / `coverage_ratio`, per-layer counts) and optional `run_id` incremental resume diff.
-- `wallfacer_layer_signals` — enumerate and rank all-layer `RiskSignal`s (exposure/identity/baseline/CVE/EDR/WAF/auth/code-sink) by reachability to a high-value target plus impact level, applying per-layer caps as a volume safeguard.
-- `wallfacer_exposure_corridors` — return potential exposure corridors (reverse paths from entries to terminal/high-value targets) without claiming exploitability; `confluent_only` keeps corridors carrying an exposure/defect primitive.
-- `wallfacer_unconsumed_signals` — report the `unconsumed_signals` summary (total/consumed/unconsumed counts, per-layer totals and caps, capped-out signal IDs).
-- `wallfacer_context_query` — answer a per-layer context query in one view: configured layer sources, per-layer signal totals/caps, `unconsumed_signals`, and coverage.
-- `wallfacer_get_review_queue` — return the prioritized anti-laziness review queue (`wallfacer.review_queue.v1`) of unreviewed web proxy configs (path-only enumeration), public entrypoints, `unconsumed_signals`, and stale layers, re-checking file fingerprints on load.
-- `wallfacer_assert_finding` — persist an `agent_anchored` node (`review_status='confirmed'`) into the workspace graph snapshot; mechanically runs `verify_layered_anchor()` before admission.
-- `wallfacer_assert_link` — persist an `agent_anchored` directed edge (`origin='agent_anchored'`, `review_status='confirmed'`) into the workspace graph snapshot; mechanically runs `verify_layered_anchor()` before admission.
-- `wallfacer_refute_item` — refute an existing node or edge (`review_status='refuted'`) with a verified `LayeredAnchor` and rationale; automatically reverts to `unreviewed` if the referenced file changes.
-- `wallfacer_verify_layered_anchor` — mechanically verify layer-typed evidence anchors: `code_quote`/`config_quote` (file + line range + verbatim quote + content fingerprint), `cloud_receipt` (read-only call + digest), `runtime_window` (ordered ISO-8601 timestamps); returns `wallfacer.layered_anchor.v1`.
-- `wallfacer_verify_gate` — verify a specific chain/gate in sandbox (`enforce_verdict_evidence` enforced).
-- `wallfacer_verify_cve_runtime` — run non-destructive P1 (EDR shell canary), P2 (UID/CapEff/read-only rootfs), and P3 (live package version) dynamic verification against a declared sandbox container.
-- `wallfacer_get_remediation_brief` — emit a redacted `wallfacer.remediation_brief.v1` package.
-- `wallfacer_close_chain` — verify proof-of-closure in an isolated sandbox and emit PR-ready `closure_proof_markdown`.
-- `wallfacer_sandbox_request` — execute a guarded stateful HTTP request inside an isolated sandbox session with content-addressed receipts.
-- `wallfacer_sandbox_diff_request` — execute the same HTTP request across multiple Tier 0/1/2 `auth_profiles` (`anonymous`, `low_priv`, `privileged`) in one call and return status/body/length divergence and receipt IDs.
-- `wallfacer_sandbox_session_reset` — clear cached cookies/headers for an isolated stateful sandbox session.
-- `wallfacer_record_stateful_finding` — persist a receipt-backed multi-step stateful vulnerability finding into the workspace graph.
-- `wallfacer_anchor_runtime_observation` — anchor a runtime observation to exact source coordinates (`file:start-end`) in the workspace.
-- `wallfacer_refute_runtime_observation` — record deterministic refutation evidence for a runtime observation.
-- `wallfacer_replay_stateful_closure` — replay a recorded stateful exploit + benign control sequence to prove closure.
-- `wallfacer_submit_sandbox_probe` — submit an async sandbox probe for a chain/gate via `AsyncProbeDispatcher`; returns a `job_id` (sandbox_confirmed verdicts stay gated until the probe completes).
-- `wallfacer_poll_sandbox_probes` — poll completed sandbox probe observations (optionally persisting them to the workspace graph).
-- `wallfacer_cancel_chain_probes` — cancel outstanding probes for a mitigated chain.
+- `wallfacer_workspace(action=...)` — `discover` | `init` | `configure_source` (pass `source_action`) | `readiness` | `status`.
+- `wallfacer_orient(view=...)` — `review_queue` | `gaps` | `coverage`.
+- `wallfacer_graph_query(view=...)` — `context` | `layer_signals` | `exposure_corridors` | `unconsumed_signals` | `priority_frontier`.
+- `wallfacer_verify_anchor` — mechanically verify a `LayeredAnchor` (`code_quote`/`config_quote`/`cloud_receipt`/`runtime_window`) without mutating the graph.
+- `wallfacer_graph_write(action=...)` — `assert_finding` | `assert_link` | `refute_item` | `record_stateful_finding` | `anchor_observation` | `refute_observation`.
+- `wallfacer_run_pipeline` — sync, align, deduce (incl. `assume_breach_node_id`, `include_crown_jewels`, `include_cves`), rank Choke Points, resume incrementally, and optionally verify.
+- `wallfacer_plan_choke_points` — compute global cross-chain Top-N advisory Choke-Point mitigations ranked by least-resistance frontier risk reduction.
+- `wallfacer_sandbox_http(action=...)` — `request` | `diff` | `reset` inside the isolated stateful HTTP sandbox with content-addressed receipts.
+- `wallfacer_sandbox_probe(action=...)` — `verify_gate` | `verify_cve_runtime` | `submit` | `poll` | `cancel`.
+- `wallfacer_closure(action=...)` — `brief` | `close_chain` | `replay_stateful`.
 
 ## Equivalent CLI Quick Reference
 
@@ -153,11 +130,8 @@ wallfacer skill install --target agy
 wallfacer gaps --workspace <workspace-dir> --json
 wallfacer source check --workspace <workspace-dir>
 wallfacer source catalog
-wallfacer run --workspace <workspace-dir> --sandbox twin --verify --use-llm --save-run --format markdown
 wallfacer run --workspace <workspace-dir> --verify --close --save-run --format markdown
 wallfacer run --workspace <workspace-dir> --verify --format sarif > wallfacer.sarif
-wallfacer lab status --workspace <workspace-dir>
-wallfacer serve --workspace <workspace-dir> --port 8765
 ```
 
 <!-- wallfacer-contract: {
@@ -188,39 +162,16 @@ wallfacer serve --workspace <workspace-dir> --port 8765
   ],
   "verification_ceiling": "live",
   "mcp_tools": [
-    "wallfacer_workspace_status",
-    "wallfacer_discover_workspace",
-    "wallfacer_init_workspace",
-    "wallfacer_configure_source",
-    "wallfacer_check_readiness",
-    "wallfacer_list_gaps",
+    "wallfacer_workspace",
+    "wallfacer_orient",
+    "wallfacer_graph_query",
+    "wallfacer_verify_anchor",
+    "wallfacer_graph_write",
     "wallfacer_run_pipeline",
     "wallfacer_plan_choke_points",
-    "wallfacer_get_priority_frontier",
-    "wallfacer_get_coverage",
-    "wallfacer_verify_gate",
-    "wallfacer_verify_cve_runtime",
-    "wallfacer_get_remediation_brief",
-    "wallfacer_close_chain",
-    "wallfacer_sandbox_request",
-    "wallfacer_sandbox_diff_request",
-    "wallfacer_sandbox_session_reset",
-    "wallfacer_record_stateful_finding",
-    "wallfacer_anchor_runtime_observation",
-    "wallfacer_refute_runtime_observation",
-    "wallfacer_replay_stateful_closure",
-    "wallfacer_layer_signals",
-    "wallfacer_exposure_corridors",
-    "wallfacer_unconsumed_signals",
-    "wallfacer_context_query",
-    "wallfacer_verify_layered_anchor",
-    "wallfacer_get_review_queue",
-    "wallfacer_assert_finding",
-    "wallfacer_assert_link",
-    "wallfacer_refute_item",
-    "wallfacer_submit_sandbox_probe",
-    "wallfacer_poll_sandbox_probes",
-    "wallfacer_cancel_chain_probes"
+    "wallfacer_sandbox_http",
+    "wallfacer_sandbox_probe",
+    "wallfacer_closure"
   ],
   "non_destructive_only": true
 } -->

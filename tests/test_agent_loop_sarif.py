@@ -6,7 +6,6 @@ import contextlib
 import io
 import json
 import tempfile
-import threading
 import unittest
 import urllib.request
 from pathlib import Path
@@ -19,7 +18,6 @@ from wallfacer.deduction import WallbreakerAgentEngine, WallbreakerDeductionEngi
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
 from wallfacer.models import ChainStatus
 from wallfacer.sandbox import LocalRuleSandbox
-from wallfacer.web import WebServerConfig, create_workbench_server
 from wallfacer.workspace import LocalWorkspaceManager, save_run_audit
 
 _BENCHMARK_DIR = Path(__file__).resolve().parent.parent / "examples" / "orders-benchmark"
@@ -200,44 +198,6 @@ class AgentLoopSarifAndAuditTests(unittest.TestCase):
             self.assertNotIn("AKIAIOSFODNN7EXAMPLE", audit_text)
             self.assertNotIn("raw-secret-token", audit_text)
             self.assertNotIn("SuperSecretValue", audit_text)
-
-    def test_web_workbench_override_and_sarif_endpoints(self) -> None:
-        server = create_workbench_server(
-            [str(_BENCHMARK_DIR)],
-            WebServerConfig(host="127.0.0.1", port=0, open_browser=False),
-        )
-        host_raw, port = server.server_address[:2]
-        host = host_raw.decode("utf-8") if isinstance(host_raw, bytes) else host_raw
-        base = f"http://{host}:{port}"
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            code, _ = _http_json(f"{base}/api/workspaces/orders-benchmark/sync", method="POST", payload={})
-            self.assertEqual(code, 200)
-            code, _ = _http_json(f"{base}/api/workspaces/orders-benchmark/deduce", method="POST", payload={})
-            self.assertEqual(code, 200)
-
-            code, override_resp = _http_json(
-                f"{base}/api/workspaces/orders-benchmark/edges/override",
-                method="POST",
-                payload={
-                    "source_id": "ing-orders",
-                    "target_id": "ep:get:/api/v1/orders/profile",
-                    "relation": "EXPOSES",
-                    "reason": "Confirmed via workbench review",
-                },
-            )
-            self.assertEqual(code, 200)
-            self.assertEqual(override_resp["edge"]["origin"], "manual_override")
-            self.assertEqual(override_resp["edge"]["confidence"], 1.0)
-
-            code, sarif_resp = _http_json(f"{base}/api/workspaces/orders-benchmark/sarif")
-            self.assertEqual(code, 200)
-            self.assertEqual(sarif_resp["version"], "2.1.0")
-            self.assertGreaterEqual(len(sarif_resp["runs"][0]["results"]), 3)
-        finally:
-            server.shutdown()
-            server.server_close()
 
     def test_cli_sarif_and_save_run(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

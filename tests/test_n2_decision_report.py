@@ -109,28 +109,5 @@ class DecisionReportCliTests(unittest.TestCase):
         )
 
 
-class DecisionReportWebTests(unittest.TestCase):
-    def test_web_status_payload_includes_decision_report(self) -> None:
-        from wallfacer.web.server import WorkbenchState
-
-        state = WorkbenchState([str(_BENCHMARK_DIR)])
-        try:
-            state.sync("orders-benchmark")
-            payload = state.get_status("orders-benchmark")
-            self.assertIn("decision_report", payload)
-            decision = payload["decision_report"]
-            self.assertEqual(decision["schema_version"], DECISION_REPORT_SCHEMA_VERSION)
-            for key in (
-                "noise_reduction",
-                "confirmed_chains",
-                "anchoring_rate",
-                "closure_proofs",
-                "top_choke_points",
-            ):
-                self.assertIn(key, decision)
-        finally:
-            state.shutdown()
-
-
 if __name__ == "__main__":
     unittest.main()

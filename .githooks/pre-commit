@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+staged="$(git diff --cached --name-only --diff-filter=ACMR)"
+if [[ -z "$staged" ]]; then
+  exit 0
+fi
+
+# Block secrets, runtime state, and keys (exempt tracked .wallfacer/baseline.json)
+forbidden="$(printf '%s\n' "$staged" \
+  | grep -E '(^|/)\.env\.local$|(^|/)\.wallfacer/|\.(db|sqlite|pem|key)$' \
+  | grep -v '^\.wallfacer/baseline\.json$' || true)"
+if [[ -n "$forbidden" ]]; then
+  echo "ERROR: Pre-commit hook blocked prohibited staged file(s):" >&2
+  printf '%s\n' "$forbidden" >&2
+  exit 1
+fi
+
+# Block newly added round-named test files
+added_round="$(git diff --cached --name-only --diff-filter=A | grep -E '^tests/test_round.*\.py$' || true)"
+if [[ -n "$added_round" ]]; then
+  echo "ERROR: Pre-commit hook blocked new round-named test file(s):" >&2
+  printf '%s\n' "$added_round" >&2
+  exit 1
+fi
+
+# Run ruff on staged Python files when available
+staged_py="$(printf '%s\n' "$staged" | grep -E '\.py$' || true)"
+if [[ -n "$staged_py" ]] && command -v ruff >/dev/null 2>&1; then
+  # shellcheck disable=SC2086
+  ruff check $staged_py
+fi

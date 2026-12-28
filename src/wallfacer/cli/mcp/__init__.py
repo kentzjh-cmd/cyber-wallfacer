@@ -19,14 +19,12 @@ from typing import Any
 
 from wallfacer.cli.mcp.assert_refute import (
     ASSERT_REFUTE_EXISTING_TOOLS,
-    ASSERT_REFUTE_TOOL_DEFINITIONS,
     handle_assert_finding,
     handle_assert_link,
     handle_refute_item,
 )
 from wallfacer.cli.mcp.converge import (
     CONVERGE_EXISTING_TOOLS,
-    CONVERGE_TOOL_DEFINITIONS,
     handle_cancel_chain_probes,
     handle_poll_sandbox_probes,
     handle_submit_sandbox_probe,
@@ -34,43 +32,63 @@ from wallfacer.cli.mcp.converge import (
 from wallfacer.cli.mcp.inspect import INSPECT_EXISTING_TOOLS
 from wallfacer.cli.mcp.orient import (
     ORIENT_EXISTING_TOOLS,
-    ORIENT_TOOL_DEFINITIONS,
     handle_get_review_queue,
 )
 
+# Canonical 10-tool cognitive families (Phase 4)
 TOOL_FAMILIES: dict[str, tuple[str, ...]] = {
     "orient": (
-        *ORIENT_EXISTING_TOOLS,
-        "wallfacer_get_review_queue",
+        "wallfacer_workspace",
+        "wallfacer_orient",
     ),
-    "inspect": INSPECT_EXISTING_TOOLS,
+    "inspect": (
+        "wallfacer_graph_query",
+        "wallfacer_verify_anchor",
+        "wallfacer_sandbox_http",
+    ),
     "assert_refute": (
-        *ASSERT_REFUTE_EXISTING_TOOLS,
-        "wallfacer_assert_finding",
-        "wallfacer_assert_link",
-        "wallfacer_refute_item",
+        "wallfacer_graph_write",
     ),
     "converge": (
-        *CONVERGE_EXISTING_TOOLS,
-        "wallfacer_submit_sandbox_probe",
-        "wallfacer_poll_sandbox_probes",
-        "wallfacer_cancel_chain_probes",
+        "wallfacer_run_pipeline",
+        "wallfacer_plan_choke_points",
+        "wallfacer_sandbox_probe",
+        "wallfacer_closure",
     ),
 }
 
+_LEGACY_TOOL_TO_FAMILY: dict[str, str] = {
+    **{t: "orient" for t in (*ORIENT_EXISTING_TOOLS, "wallfacer_get_review_queue")},
+    **{t: "inspect" for t in INSPECT_EXISTING_TOOLS},
+    **{
+        t: "assert_refute"
+        for t in (
+            *ASSERT_REFUTE_EXISTING_TOOLS,
+            "wallfacer_assert_finding",
+            "wallfacer_assert_link",
+            "wallfacer_refute_item",
+        )
+    },
+    **{
+        t: "converge"
+        for t in (
+            *CONVERGE_EXISTING_TOOLS,
+            "wallfacer_submit_sandbox_probe",
+            "wallfacer_poll_sandbox_probes",
+            "wallfacer_cancel_chain_probes",
+        )
+    },
+}
+
 _TOOL_TO_FAMILY: dict[str, str] = {
-    tool_name: family for family, tools in TOOL_FAMILIES.items() for tool_name in tools
+    **_LEGACY_TOOL_TO_FAMILY,
+    **{tool_name: family for family, tools in TOOL_FAMILIES.items() for tool_name in tools},
 }
 
 
 def get_tool_family(tool_name: str) -> str | None:
-    """Return the cognitive workflow family owning ``tool_name``."""
+    """Return the cognitive workflow family owning ``tool_name`` (canonical or legacy alias)."""
     return _TOOL_TO_FAMILY.get(tool_name)
-
-
-def build_n5_tool_definitions() -> list[dict[str, Any]]:
-    """Return the JSON-RPC tool schemas introduced by N5."""
-    return [*ORIENT_TOOL_DEFINITIONS, *ASSERT_REFUTE_TOOL_DEFINITIONS, *CONVERGE_TOOL_DEFINITIONS]
 
 
 def dispatch_n5_tool(
@@ -98,7 +116,6 @@ def dispatch_n5_tool(
 
 __all__ = [
     "TOOL_FAMILIES",
-    "build_n5_tool_definitions",
     "dispatch_n5_tool",
     "get_tool_family",
 ]

@@ -16,8 +16,8 @@
     ],
     "verification_ceiling": "live",
     "mcp_tools": [
-      "wallfacer_verify_cve_runtime",
-      "wallfacer_close_chain"
+      "wallfacer_sandbox_probe",
+      "wallfacer_closure"
     ],
     "non_destructive_only": true
   },

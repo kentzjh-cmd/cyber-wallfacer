@@ -47,24 +47,7 @@ where = ["src"]
 # Ship PEP 561 type marker plus built-in lab compose stacks, templates, and packaged skill/playbooks.
 # Enumerate config extensions explicitly so runtime-generated certs/keys are never packaged.
 "wallfacer" = ["py.typed"]
-"wallfacer.lab" = [
-    "assets/compose/*.yml",
-    "assets/compose/**/*.yml",
-    "assets/compose/**/*.conf",
-    "assets/templates/*.yaml",
-]
 "wallfacer.playbooks" = ["*.json", "*.yaml", "*.md"]
-"wallfacer.web" = ["assets/*.html"]
-
-[tool.setuptools.exclude-package-data]
-"wallfacer.lab" = [
-    "assets/compose/wazuh/config/wazuh_indexer_ssl_certs/*",
-    "assets/compose/wazuh/config/wazuh_indexer_ssl_certs/**",
-    "*.pem",
-    "**/*.pem",
-    "*.key",
-    "**/*.key",
-]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

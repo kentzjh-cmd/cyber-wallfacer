@@ -113,14 +113,15 @@ class PackagingContractTests(unittest.TestCase):
             "packaged SKILL.md drifted from skills/wallfacer/SKILL.md",
         )
         skill_text = _read_packaged_skill()
-        # N2-5 layer tools must be documented in the packaged skill
-        for tool in (
-            "wallfacer_layer_signals",
-            "wallfacer_exposure_corridors",
-            "wallfacer_unconsumed_signals",
-            "wallfacer_context_query",
+        # N2-5 layer query views must be documented in the packaged skill
+        self.assertIn("wallfacer_graph_query", skill_text)
+        for view in (
+            "layer_signals",
+            "exposure_corridors",
+            "unconsumed_signals",
+            "context",
         ):
-            self.assertIn(tool, skill_text)
+            self.assertIn(view, skill_text)
 
     def test_playbook_payloads_are_declared(self) -> None:
         playbooks = _REPO_ROOT / "src" / "wallfacer" / "playbooks"
@@ -128,14 +129,6 @@ class PackagingContractTests(unittest.TestCase):
         self.assertTrue(json_files, "expected packaged playbook JSON payloads")
         data = _package_data()["wallfacer.playbooks"]
         self.assertIn("*.json", data)
-
-    def test_lab_assets_are_declared(self) -> None:
-        data = _package_data()["wallfacer.lab"]
-        self.assertIn("assets/compose/*.yml", data)
-        self.assertIn("assets/templates/*.yaml", data)
-        lab_assets = _REPO_ROOT / "src" / "wallfacer" / "lab" / "assets"
-        self.assertTrue((lab_assets / "templates" / "kvm-node.yaml").is_file())
-        self.assertTrue((lab_assets / "compose" / "neo4j.compose.yml").is_file())
 
     def test_every_subpackage_has_an_init_module(self) -> None:
         src = _REPO_ROOT / "src" / "wallfacer"

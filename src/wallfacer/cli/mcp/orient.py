@@ -21,34 +21,6 @@ ORIENT_EXISTING_TOOLS: tuple[str, ...] = (
     "wallfacer_get_coverage",
 )
 
-ORIENT_TOOL_DEFINITIONS: list[dict[str, Any]] = [
-    {
-        "name": "wallfacer_get_review_queue",
-        "description": (
-            "Return the prioritized anti-laziness review queue of unreviewed web proxy "
-            "configs (path-only enumeration), public entrypoints, unconsumed signals, "
-            "and stale layers. Keep only the active proxy config under sources/ (store "
-            "inactive templates outside sources/). Re-checks file fingerprints across "
-            "all configured workspace/source roots so edited or moved items revert to "
-            "unreviewed automatically."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "workspace": {
-                    "type": "string",
-                    "description": "Path to the workspace directory.",
-                },
-                "include_source_roots": {
-                    "type": "boolean",
-                    "description": "Also scan declared source locations under the workspace.",
-                    "default": True,
-                },
-            },
-            "required": ["workspace"],
-        },
-    }
-]
 
 
 def _collect_roots(ws_dir: Path, ws: Any, include_source_roots: bool) -> list[Path]:
@@ -89,6 +61,5 @@ def handle_get_review_queue(server: Any, arguments: dict[str, Any]) -> dict[str,
 
 __all__ = [
     "ORIENT_EXISTING_TOOLS",
-    "ORIENT_TOOL_DEFINITIONS",
     "handle_get_review_queue",
 ]

@@ -147,7 +147,7 @@ class McpServerTests(unittest.TestCase):
         self.assertEqual(len(responses), 4)  # notification yields no response
         self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "cyber-wallfacer")
         tool_names = {t["name"] for t in responses[1]["result"]["tools"]}
-        self.assertIn("wallfacer_close_chain", tool_names)
+        self.assertIn("wallfacer_closure", tool_names)
         self.assertFalse(responses[2]["result"]["isError"])
         self.assertTrue(
             responses[2]["result"]["structuredContent"]["manifest_validation"]["valid"]

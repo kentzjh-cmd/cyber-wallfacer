@@ -60,78 +60,6 @@ _ANCHOR_SCHEMA: dict[str, Any] = {
     },
 }
 
-ASSERT_REFUTE_TOOL_DEFINITIONS: list[dict[str, Any]] = [
-    {
-        "name": "wallfacer_assert_finding",
-        "description": (
-            "Assert an Agent-discovered node/finding into the persistent SecurityGraph. "
-            "Requires a valid LayeredAnchor verified mechanically before persistence "
-            "(supports extensionless proxy configs like Caddyfile and httpd.conf as well "
-            "as code files across any language); tampered, out-of-workspace, or "
-            "quote-mismatched anchors are rejected."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "workspace": {"type": "string"},
-                "node_id": {"type": "string"},
-                "node_type": {"type": "string"},
-                "layer": {"type": "string"},
-                "name": {"type": "string"},
-                "summary": {"type": "string"},
-                "attributes": {"type": "object"},
-                "anchor": _ANCHOR_SCHEMA,
-                "anchors": {"type": "array", "items": _ANCHOR_SCHEMA},
-            },
-            "required": ["workspace", "node_id", "node_type", "layer", "name"],
-        },
-    },
-    {
-        "name": "wallfacer_assert_link",
-        "description": (
-            "Assert an Agent-discovered directed edge across or within layers into the "
-            "persistent SecurityGraph. Requires a mechanically verified LayeredAnchor "
-            "before persistence."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "workspace": {"type": "string"},
-                "source_id": {"type": "string"},
-                "target_id": {"type": "string"},
-                "relation": {"type": "string"},
-                "confidence": {"type": "number", "default": 1.0},
-                "summary": {"type": "string"},
-                "anchor": _ANCHOR_SCHEMA,
-                "anchors": {"type": "array", "items": _ANCHOR_SCHEMA},
-            },
-            "required": ["workspace", "source_id", "target_id", "relation"],
-        },
-    },
-    {
-        "name": "wallfacer_refute_item",
-        "description": (
-            "Explicitly refute an existing node or edge with a mechanically verified "
-            "LayeredAnchor and rationale, marking review_status='refuted' in the "
-            "persistent SecurityGraph."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "workspace": {"type": "string"},
-                "target_kind": {"type": "string", "enum": ["node", "edge"]},
-                "node_id": {"type": "string"},
-                "source_id": {"type": "string"},
-                "target_id": {"type": "string"},
-                "relation": {"type": "string"},
-                "reason": {"type": "string"},
-                "anchor": _ANCHOR_SCHEMA,
-                "anchors": {"type": "array", "items": _ANCHOR_SCHEMA},
-            },
-            "required": ["workspace", "target_kind", "reason"],
-        },
-    },
-]
 
 
 def _resolve_workspace_and_roots(server: Any, arguments: dict[str, Any]) -> tuple[Path, str, list[Path]]:
@@ -443,7 +371,6 @@ def handle_refute_item(server: Any, arguments: dict[str, Any]) -> dict[str, Any]
 
 __all__ = [
     "ASSERT_REFUTE_EXISTING_TOOLS",
-    "ASSERT_REFUTE_TOOL_DEFINITIONS",
     "handle_assert_finding",
     "handle_assert_link",
     "handle_refute_item",

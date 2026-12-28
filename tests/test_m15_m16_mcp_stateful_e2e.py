@@ -26,7 +26,6 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
-from urllib import request as urllib_request
 
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.models import (
@@ -37,7 +36,6 @@ from wallfacer.models import (
     VerificationConfig,
     WorkspaceConfig,
 )
-from wallfacer.web.server import WebServerConfig, create_workbench_server
 from wallfacer.workspace import LocalWorkspaceManager, WorkspaceStatus
 from wallfacer.workspace.runs import save_run_audit
 
@@ -312,16 +310,12 @@ class M15M16McpStatefulAndOnboardingE2ETests(unittest.TestCase):
         try:
             tool_names = client.handshake()
             for required in (
-                "wallfacer_init_workspace",
-                "wallfacer_configure_source",
-                "wallfacer_list_gaps",
-                "wallfacer_verify_cve_runtime",
-                "wallfacer_sandbox_request",
-                "wallfacer_sandbox_session_reset",
-                "wallfacer_record_stateful_finding",
-                "wallfacer_anchor_runtime_observation",
-                "wallfacer_refute_runtime_observation",
-                "wallfacer_replay_stateful_closure",
+                "wallfacer_workspace",
+                "wallfacer_orient",
+                "wallfacer_graph_write",
+                "wallfacer_sandbox_http",
+                "wallfacer_sandbox_probe",
+                "wallfacer_closure",
             ):
                 self.assertIn(required, tool_names)
 
@@ -672,29 +666,6 @@ class M15M16McpStatefulAndOnboardingE2ETests(unittest.TestCase):
                 anchoring_metrics=anchoring_metrics,
             )
             self.assertTrue((audit_run_dir / "summary.json").is_file())
-
-            web_srv = create_workbench_server(
-                [str(ws_dir)], config=WebServerConfig(host="127.0.0.1", port=0)
-            )
-            web_port = web_srv.server_address[1]
-            web_thread = threading.Thread(target=web_srv.serve_forever, daemon=True)
-            web_thread.start()
-            try:
-                with urllib_request.urlopen(
-                    f"http://127.0.0.1:{web_port}/api/workspaces/{ws.project_id}/runs/{after_run_id}",
-                    timeout=5,
-                ) as resp:
-                    run_payload = json.loads(resp.read().decode("utf-8"))
-                self.assertEqual(run_payload["white_box_anchoring_rate"], 1.0)
-                with urllib_request.urlopen(
-                    f"http://127.0.0.1:{web_port}/api/workspaces/{ws.project_id}/runs/{after_run_id}/lineage",
-                    timeout=5,
-                ) as resp:
-                    lineage_payload = json.loads(resp.read().decode("utf-8"))
-                self.assertEqual(lineage_payload.get("run_id"), after_run_id)
-            finally:
-                web_srv.shutdown()
-                web_srv.server_close()
 
             # 9. Reset stateful session, apply code fix on target, and prove stateful closure
             _, reset_res = client.call_tool(

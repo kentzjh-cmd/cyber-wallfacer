@@ -148,15 +148,16 @@ class McpStdioSubprocessE2ETests(unittest.TestCase):
             tools_resp = client.request("tools/list")
             tool_names = {t["name"] for t in tools_resp["result"]["tools"]}
             for required_tool in (
-                "wallfacer_discover_workspace",
-                "wallfacer_check_readiness",
-                "wallfacer_workspace_status",
+                "wallfacer_workspace",
+                "wallfacer_orient",
+                "wallfacer_graph_query",
+                "wallfacer_verify_anchor",
+                "wallfacer_graph_write",
                 "wallfacer_run_pipeline",
                 "wallfacer_plan_choke_points",
-                "wallfacer_get_coverage",
-                "wallfacer_get_remediation_brief",
-                "wallfacer_verify_gate",
-                "wallfacer_close_chain",
+                "wallfacer_sandbox_http",
+                "wallfacer_sandbox_probe",
+                "wallfacer_closure",
             ):
                 self.assertIn(required_tool, tool_names)
 

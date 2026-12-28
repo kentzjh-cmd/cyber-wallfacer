@@ -18,22 +18,11 @@ from wallfacer.cli.commands.run import handle_pipeline
 from wallfacer.cli.mcp_server import WallfacerMcpServer
 from wallfacer.cli.render import _render_report
 from wallfacer.graph import ExplorationGraph, SecurityGraph
-from wallfacer.lab.twin.contract import TwinContract
-from wallfacer.lab.twin.sandbox import TwinSandbox
-from wallfacer.lab.waf import _send_safeline_mutation
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
     ConnectorStatus,
-    ControlGate,
-    ControlLayer,
-    ExploitHypothesis,
     ExplorationStatus,
-    GateVerdict,
-    KillChainStage,
-    NodeType,
-    SecurityNode,
-    VerificationConfig,
     WorkspaceConfig,
 )
 from wallfacer.paths import asset_fingerprint
@@ -42,8 +31,6 @@ from wallfacer.sandbox.live_probe import resolve_static_probe_overrides
 from wallfacer.sandbox.live_transport import perform_request
 from wallfacer.sandbox.probe_profile import LiveProbe
 from wallfacer.service.pipeline import WorkspacePipelineService
-from wallfacer.web import WebServerConfig
-from wallfacer.web.server import WorkbenchState, create_workbench_server
 from wallfacer.workspace import LocalWorkspaceManager, WorkspaceStatus, load_persisted_run
 
 
@@ -107,65 +94,6 @@ class Batch4CliRenderAndResumeTests(unittest.TestCase):
             self.assertIn(deleted_asset, resumed.changed_asset_ids)
             self.assertIn("intent:gate-1", resumed.invalidated_intent_ids)
             self.assertEqual(resumed.reusable_gate_keys, ())
-
-    def test_close_chains_closes_self_created_twin_sandbox_on_error(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            ws = WorkspaceConfig(
-                project_id="demo",
-                name="Demo",
-                root_dir=tmp,
-                verification=VerificationConfig(sandbox="twin"),
-            )
-            store = SecurityGraph()
-            store.upsert_node(
-                SecurityNode(
-                    node_id="sink:1",
-                    project_id="demo",
-                    layer=ControlLayer.CODE,
-                    node_type=NodeType.CODE_SINK,
-                    name="sink",
-                )
-            )
-            chain = AttackChain(
-                chain_id="c1",
-                project_id="demo",
-                target_node_id="sink:1",
-                anchor_node_id="sink:1",
-                path_node_ids=["sink:1"],
-                status=ChainStatus.EXPLOITABLE,
-                gates=[
-                    ControlGate(
-                        gate_id="g1",
-                        stage=KillChainStage.INITIAL_ACCESS,
-                        layer=ControlLayer.CODE,
-                        node_id="sink:1",
-                        description="SQLi sink gate",
-                        verdict=GateVerdict.BYPASSED,
-                    )
-                ],
-                exploit_hypothesis=ExploitHypothesis(
-                    vuln_type="SQLI",
-                    vector="query_param",
-                    entry_point="/api/items",
-                    minimal_payload="' OR 1=1--",
-                ),
-            )
-            fake_twin = mock.MagicMock(spec=TwinSandbox)
-            fake_twin.verify_closure.side_effect = RuntimeError("boom")
-            service = WorkspacePipelineService()
-            with mock.patch(
-                "wallfacer.service.pipeline.build_workspace_sandbox",
-                return_value=fake_twin,
-            ):
-                with self.assertRaises(RuntimeError):
-                    service.close_chains(
-                        ws,
-                        store,
-                        [chain],
-                        apply_sandbox=True,
-                        sandbox=None,
-                    )
-            fake_twin.close.assert_called_once()
 
     def test_handle_pipeline_marks_run_failed_on_sandbox_system_exit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -302,27 +230,7 @@ class Batch4McpContractTests(unittest.TestCase):
 
 
 class Batch4ResourceAndWebTests(unittest.TestCase):
-    """Resource cleanup, auth retry, HTTPError close, and Web SSE tests."""
-
-    def test_twin_sandbox_stops_server_if_delegate_init_fails(self) -> None:
-        contract = TwinContract(contract_id="c1", routes=(), waf_mode="block")
-        fake_server = mock.MagicMock()
-        fake_server.waf_base_url = "http://127.0.0.1:18080"
-        fake_server.direct_base_url = "http://127.0.0.1:18081"
-        fake_server.start.return_value = fake_server
-        with (
-            mock.patch(
-                "wallfacer.lab.twin.sandbox.TwinHttpServer",
-                return_value=fake_server,
-            ),
-            mock.patch(
-                "wallfacer.lab.twin.sandbox.LiveHttpSandbox",
-                side_effect=RuntimeError("delegate init failed"),
-            ),
-        ):
-            with self.assertRaises(RuntimeError):
-                TwinSandbox(contract=contract)
-        fake_server.stop.assert_called_once()
+    """Resource cleanup, auth retry, and HTTPError close tests."""
 
     def test_auth_session_does_not_cache_failed_login_and_retries(self) -> None:
         profile = AuthProfileConfig(
@@ -378,50 +286,6 @@ class Batch4ResourceAndWebTests(unittest.TestCase):
             status, *_ = provider._http_call("POST", "http://127.0.0.1:8080", "/login")
         self.assertEqual(status, 401)
         self.assertTrue(err2.closed_flag)
-
-        err3 = _TrackingHttpError("https://127.0.0.1:9443/api/test", 400, b'{"msg":"bad"}')
-        fake_opener3 = mock.MagicMock()
-        fake_opener3.open.side_effect = err3
-        fake_client = SimpleNamespace(
-            base_url="https://127.0.0.1:9443",
-            api_token="tok",
-            timeout=3,
-            ensure_token=lambda: "tok",
-            _ssl_context=lambda: None,
-        )
-        with mock.patch("urllib.request.build_opener", return_value=fake_opener3):
-            out = _send_safeline_mutation(fake_client, "POST", "/api/test", {})  # type: ignore[arg-type]
-        self.assertEqual(out["err"], "http_400")
-        self.assertTrue(err3.closed_flag)
-
-    def test_web_runs_signature_reflects_progress_value_changes_and_closes_sandboxes(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            mgr = LocalWorkspaceManager()
-            mgr.init_workspace(tmp, name="Demo", project_id="demo")
-            state = WorkbenchState(workspace_dirs=[tmp], allowed_workspace_roots=[tmp])
-            fake_sb = mock.MagicMock()
-            state.sandboxes["demo"] = fake_sb
-            state._runs["run-0001"] = {
-                "run_id": "run-0001",
-                "project_id": "demo",
-                "status": "running",
-                "progress": {"completed": 1, "total": 4},
-            }
-            sig1 = state.get_runs_signature("demo")
-            state._runs["run-0001"]["progress"] = {"completed": 2, "total": 4}
-            sig2 = state.get_runs_signature("demo")
-            self.assertNotEqual(sig1, sig2)
-
-            state.shutdown()
-            fake_sb.close.assert_called_once()
-            self.assertEqual(state.sandboxes, {})
-
-            # Also verify server_close() invokes state.shutdown()
-            server = create_workbench_server(
-                workspace_dirs=[tmp],
-                config=WebServerConfig(host="127.0.0.1", port=0, read_only=True),
-            )
-            server.server_close()
 
 
 class Batch4LowCoverageModulesTests(unittest.TestCase):

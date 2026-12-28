@@ -391,7 +391,7 @@ Strategic baselines and Sprint 1–4 planning that led to M1–M16-A. Current pl
 1. **Freeze the basic lab form so that maintenance cost does not overtake the main objective**:
    - Keep the **container-only mode** (`templates/juice-shop-container.yaml`) and a lightweight local HTTP target stub as the reproducible baseline;
    - Mark the KVM mode (`templates/juice-shop-node.yaml`, `dev/vm/`) as `frozen / manual-only`, and **stop expanding new lab templates horizontally**;
-   - Only add security-boundary unit tests for the control plane's single write path [src/wallfacer/lab/waf.py](../src/wallfacer/lab/waf.py) and for config rendering [src/wallfacer/lab/render.py](../src/wallfacer/lab/render.py); **drop the originally planned low-ROI lifecycle tests for `lab/builder.py` / `lab/target.py`**.
+   - Only add security-boundary unit tests for the control plane's single write path src/wallfacer/lab/waf.py and for config rendering src/wallfacer/lab/render.py; **drop the originally planned low-ROI lifecycle tests for `lab/builder.py` / `lab/target.py`**.
 2. **Clarify the return-on-investment (ROI) boundary of Neo4j 5**:
    - Keep the existing `GraphStore` Protocol isolation and the CI baseline, and **make no incremental feature investment**;
    - For day-to-day development, evaluation benchmarks and single-project runs, always treat the pure-stdlib `SecurityGraph` (+ lightweight JSON snapshot) as the first-class path;

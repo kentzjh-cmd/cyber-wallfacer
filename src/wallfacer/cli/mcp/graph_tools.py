@@ -21,127 +21,6 @@ from wallfacer.graph import SecurityGraph
 from wallfacer.models import AnchorRole, NodeType
 from wallfacer.service import WorkspacePipelineService
 
-GRAPH_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
-    {
-        "name": "wallfacer_layer_signals",
-        "description": (
-            "Enumerate and rank all-layer RiskSignal objects (exposure/identity/baseline/CVE/"
-            "EDR/WAF/auth/code-sink) by reachability to a high-value target plus impact level, "
-            "applying per-layer caps as a volume safeguard. Read-only."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "workspace": {"type": "string", "description": "Path to workspace directory"},
-                "min_confidence": {"type": "number", "description": "Minimum signal confidence (default 0.75)"},
-                "caps": {
-                    "type": "object",
-                    "description": 'Optional per-layer cap overrides (e.g. {"code": 50})',
-                    "additionalProperties": {"type": "integer"},
-                },
-                "layer": {
-                    "type": "string",
-                    "description": "Optional layer filter: code/cloud/identity/baseline/edr/waf/host",
-                },
-                "limit": {"type": "integer", "description": "Maximum ranked signals to return (default 50)"},
-            },
-            "required": ["workspace"],
-        },
-    },
-    {
-        "name": "wallfacer_exposure_corridors",
-        "description": (
-            "Return potential exposure corridors (reverse paths from entries to terminal/"
-            "high-value targets) without claiming exploitability; a corridor is confluent only "
-            "when an exposure/defect primitive sits on the path. Read-only."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "workspace": {"type": "string", "description": "Path to workspace directory"},
-                "target_node_ids": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Optional terminal/high-value target node IDs (default: declared crown jewels)",
-                },
-                "confluent_only": {
-                    "type": "boolean",
-                    "description": "Only return corridors that carry an exposure/defect primitive (default false)",
-                },
-                "limit": {"type": "integer", "description": "Maximum corridors to return (default 100)"},
-            },
-            "required": ["workspace"],
-        },
-    },
-    {
-        "name": "wallfacer_unconsumed_signals",
-        "description": (
-            "Report the unconsumed_signals summary: total/consumed/unconsumed counts, "
-            "per-layer totals and caps, and the signal IDs capped out of chain instantiation. "
-            "Read-only."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "workspace": {"type": "string", "description": "Path to workspace directory"},
-                "caps": {
-                    "type": "object",
-                    "description": "Optional per-layer cap overrides",
-                    "additionalProperties": {"type": "integer"},
-                },
-            },
-            "required": ["workspace"],
-        },
-    },
-    {
-        "name": "wallfacer_context_query",
-        "description": (
-            "Answer a per-layer context query for a workspace in one view: configured layer "
-            "sources, per-layer signal totals/caps, potential corridor counts, coverage summary, "
-            "and gaps. Read-only."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "workspace": {"type": "string", "description": "Path to workspace directory"},
-                "layer": {
-                    "type": "string",
-                    "description": "Optional layer filter: code/cloud/identity/baseline/edr/waf/host",
-                },
-            },
-            "required": ["workspace"],
-        },
-    },
-    {
-        "name": "wallfacer_verify_layered_anchor",
-        "description": (
-            "Mechanically verify layer-typed evidence anchors (PRD §6.6): code_quote and "
-            "config_quote (file + line range + verbatim quote + content fingerprint), "
-            "cloud_receipt (read-only call + digest), and runtime_window (ordered ISO-8601 "
-            "timestamps). Returns wallfacer.layered_anchor.v1 with per-anchor fingerprints. Read-only."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "workspace": {
-                    "type": "string",
-                    "description": "Path to workspace directory (confined roots for file anchors)",
-                },
-                "anchors": {
-                    "type": "array",
-                    "items": {"type": "object"},
-                    "description": (
-                        "Layer-typed anchor payloads: {layer|kind, ref, quote} for code/config, "
-                        "{layer: cloud_k8s, call, digest} for cloud receipts, "
-                        "{layer: runtime, window_start, window_end} for runtime windows"
-                    ),
-                },
-            },
-            "required": ["anchors"],
-        },
-    },
-)
-
 
 def _signal_store(server: Any, workspace_dir: Path) -> tuple[Any, SecurityGraph]:
     ws = server._manager.load_workspace(str(workspace_dir))
@@ -273,7 +152,6 @@ def handle_verify_layered_anchor(server: Any, arguments: dict[str, Any]) -> dict
 
 
 __all__ = [
-    "GRAPH_TOOL_DEFINITIONS",
     "handle_context_query",
     "handle_exposure_corridors",
     "handle_layer_signals",

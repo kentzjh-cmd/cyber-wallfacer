@@ -13,7 +13,7 @@ from wallfacer.models import LLM_ROLES, ConnectorMode, ControlLayer
 
 _VALID_LAYERS: frozenset[str] = frozenset(layer.value for layer in ControlLayer)
 _VALID_MODES: frozenset[str] = frozenset(mode.value for mode in ConnectorMode)
-_VALID_SANDBOXES: frozenset[str] = frozenset({"", "local_rule", "twin", "live"})
+_VALID_SANDBOXES: frozenset[str] = frozenset({"", "local_rule", "live"})
 _ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _SECRET_KEY_FRAGMENTS: tuple[str, ...] = (
     "password",

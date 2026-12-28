@@ -40,7 +40,6 @@ from wallfacer.models import (
     SecurityNode,
 )
 from wallfacer.playbooks.contracts import parse_skill_contracts, validate_skill_contract
-from wallfacer.workers.semgrep import _normalize_sarif_workspace_uris
 from wallfacer.workspace.manager import LocalWorkspaceManager
 
 
@@ -119,34 +118,6 @@ class Batch3CollectorsStorageResilienceTests(unittest.TestCase):
             with mock.patch("urllib.request.urlopen", side_effect=_paged_urlopen):
                 rules = client.enabled_rules(limit=2)
             self.assertEqual(rules, ["5710", "5712", "31163"])
-
-    def test_semgrep_multi_root_uri_canonicalization(self) -> None:
-        sarif = {
-            "runs": [
-                {
-                    "results": [
-                        {
-                            "locations": [
-                                {
-                                    "physicalLocation": {
-                                        "artifactLocation": {"uri": "src/orders.py"}
-                                    }
-                                }
-                            ]
-                        }
-                    ]
-                }
-            ]
-        }
-        normalized = _normalize_sarif_workspace_uris(
-            sarif,
-            matched_root=Path("/tmp/repos/backend"),
-            repo_ids=("backend", "frontend"),
-        )
-        uri = normalized["runs"][0]["results"][0]["locations"][0]["physicalLocation"][
-            "artifactLocation"
-        ]["uri"]
-        self.assertEqual(uri, "backend/src/orders.py")
 
     def test_cloud_k8s_netpol_and_aws_iam_hardening(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

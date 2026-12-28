@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import tempfile
-import threading
 import unittest
-import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,7 +12,6 @@ from wallfacer.service.onboarding import (
     configure_workspace_source,
     init_guided_workspace,
 )
-from wallfacer.web.server import WebServerConfig, create_workbench_server
 from wallfacer.workspace import LocalWorkspaceManager
 
 
@@ -205,63 +201,6 @@ class McpCentralRedactionAndFallbackTests(unittest.TestCase):
             self.assertIn("code audit was skipped", joined)
             self.assertNotIn("secret-xyz", joined)
             self.assertIn("[REDACTED_TOKEN]", joined)
-
-
-class WebSseRedactionTests(unittest.TestCase):
-    """Ensure Web SSE snapshots redact secrets in run progress payloads."""
-
-    def test_sse_snapshot_redacts_secrets_in_progress(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = _make_minimal_workspace(tmp)
-            manager = LocalWorkspaceManager()
-            ws = init_guided_workspace(manager, root)
-            project_id = ws["project_id"]
-
-            # Seed a persisted run bundle containing secrets in progress/error fields.
-            run_dir = root / "runs" / "run-sse-secret"
-            run_dir.mkdir(parents=True, exist_ok=True)
-            (run_dir / "progress.json").write_text(
-                json.dumps(
-                    {
-                        "run_id": "run-sse-secret",
-                        "project_id": project_id,
-                        "status": "running",
-                        "progress": {
-                            "message": "Authorization: Bearer live-sse-token-99999",
-                            "api_key": "plaintext-api-key-value",
-                        },
-                        "error": "AKIAIOSFODNN7EXAMPLE",
-                    }
-                ),
-                encoding="utf-8",
-            )
-
-            httpd = create_workbench_server(
-                workspace_dirs=(str(root),),
-                config=WebServerConfig(host="127.0.0.1", port=0),
-            )
-            port = httpd.server_address[1]
-            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-            thread.start()
-            try:
-                url = f"http://127.0.0.1:{port}/api/workspaces/{project_id}/events?once=1"
-                with urllib.request.urlopen(url, timeout=5) as resp:
-                    body = resp.read().decode("utf-8")
-            finally:
-                httpd.shutdown()
-                httpd.server_close()
-                thread.join(timeout=2)
-
-            self.assertIn("event: snapshot", body)
-            self.assertNotIn("live-sse-token-99999", body)
-            self.assertNotIn("plaintext-api-key-value", body)
-            self.assertNotIn("AKIAIOSFODNN7EXAMPLE", body)
-            data_line = next(line for line in body.splitlines() if line.startswith("data: "))
-            parsed = json.loads(data_line[len("data: ") :])
-            run_item = parsed["runs"][0]
-            self.assertIn("[REDACTED_TOKEN]", run_item["progress"]["message"])
-            self.assertEqual(run_item["progress"]["api_key"], "[REDACTED_SECRET]")
-            self.assertEqual(run_item["error"], "[REDACTED_AWS_ACCESS_KEY]")
 
 
 if __name__ == "__main__":

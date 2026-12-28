@@ -19,7 +19,7 @@
     "verification_ceiling": "live",
     "mcp_tools": [
       "wallfacer_run_pipeline",
-      "wallfacer_verify_gate"
+      "wallfacer_sandbox_probe"
     ],
     "non_destructive_only": true
   },

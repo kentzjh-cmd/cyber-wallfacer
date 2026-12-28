@@ -117,9 +117,44 @@ class TestP4BMcpModularAndN6Tools(unittest.TestCase):
                 )
 
     def test_n6_tools_registered_in_tool_definitions(self) -> None:
-        names = {str(tool["name"]) for tool in TOOL_DEFINITIONS}
-        self.assertIn("wallfacer_get_priority_frontier", names)
-        self.assertIn("wallfacer_sandbox_diff_request", names)
+        by_name = {str(tool["name"]): tool for tool in TOOL_DEFINITIONS}
+        self.assertIn("wallfacer_graph_query", by_name)
+        self.assertIn(
+            "priority_frontier",
+            by_name["wallfacer_graph_query"]["inputSchema"]["properties"]["view"]["enum"],
+        )
+        self.assertIn("wallfacer_sandbox_http", by_name)
+        self.assertIn(
+            "diff",
+            by_name["wallfacer_sandbox_http"]["inputSchema"]["properties"]["action"]["enum"],
+        )
+
+    def test_canonical_tool_dispatch_and_selector_validation(self) -> None:
+        from unittest import mock
+
+        server = WallfacerMcpServer()
+        with mock.patch(
+            "wallfacer.cli.mcp.canonical.handle_configure_source",
+            return_value={"ok": True},
+        ) as mocked:
+            res = server.call_tool(
+                "wallfacer_workspace",
+                {
+                    "action": "configure_source",
+                    "source_action": "disable_layer",
+                    "workspace": "examples/orders-benchmark",
+                    "layer": "edr",
+                },
+            )
+            self.assertEqual(res, {"ok": True})
+            forwarded = mocked.call_args[0][1]
+            self.assertEqual(forwarded["action"], "disable_layer")
+            self.assertNotIn("source_action", forwarded)
+
+        with self.assertRaises(ValueError):
+            server.call_tool("wallfacer_orient", {"view": "bogus", "workspace": "."})
+        with self.assertRaises(ValueError):
+            server.call_tool("wallfacer_closure", {"action": "invalid", "workspace": "."})
 
     def test_external_mcp_end_to_end_frontier_choke_brief_diff_close(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

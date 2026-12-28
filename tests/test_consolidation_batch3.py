@@ -39,8 +39,6 @@ from wallfacer.models import (
 from wallfacer.paths import asset_fingerprint
 from wallfacer.sandbox.live_transport import perform_request
 from wallfacer.service.pipeline import WorkspacePipelineService
-from wallfacer.web.dashboard import DASHBOARD_HTML
-from wallfacer.web.insights import list_exploration_run_summaries
 from wallfacer.workspace.manager import LocalWorkspaceManager
 
 
@@ -496,13 +494,6 @@ class TestCliMcpWebContracts(unittest.TestCase):
         )
         self.assertLessEqual(res_default["active_chain_count"], res_with_mit["active_chain_count"])
 
-    def test_dashboard_sse_snapshot_preserves_empty_workspace_insights(self) -> None:
-        # Ensure SSE empty-workspace branch passes coverageData and chokeData to renderEmptyWorkspace
-        idx = DASHBOARD_HTML.index("eventSource.addEventListener('snapshot'")
-        snippet = DASHBOARD_HTML[idx : idx + 1200]
-        self.assertIn("renderEmptyWorkspace(statusData, coverageData, chokeData, matrixData)", snippet)
-        self.assertIn("context-matrix", snippet)
-
     def test_resume_invalidates_removed_identity_asset(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             ws = WorkspaceConfig(project_id="p1", name="p1", root_dir=td)
@@ -530,17 +521,6 @@ class TestCliMcpWebContracts(unittest.TestCase):
             self.assertIn("host:removed", resume.changed_asset_ids)
             self.assertIn("intent:1", resume.invalidated_intent_ids)
             self.assertEqual(resume.reused_intent_ids, ())
-
-    def test_list_exploration_run_summaries_respects_limit(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            ws = WorkspaceConfig(project_id="p1", name="p1", root_dir=td)
-            service = WorkspacePipelineService(LocalWorkspaceManager())
-            for i in range(5):
-                g = ExplorationGraph(project_id="p1")
-                g.record_node(ExplorationNodeType.GOAL, f"goal-{i}", node_id=f"g:{i}")
-                service.persist_exploration(ws, g, run_id=f"run-{i:02d}")
-            limited = list_exploration_run_summaries(ws, total_assets_hint=1, limit=2)
-            self.assertEqual(len(limited), 2)
 
 
 if __name__ == "__main__":

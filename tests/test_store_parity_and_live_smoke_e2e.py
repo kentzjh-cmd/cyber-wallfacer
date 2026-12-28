@@ -18,7 +18,6 @@ import os
 import shutil
 import ssl
 import tempfile
-import threading
 import unittest
 import urllib.request
 import uuid
@@ -37,7 +36,6 @@ from wallfacer.models import (
     KillChainStage,
 )
 from wallfacer.sandbox import build_workspace_sandbox, load_probe_profile
-from wallfacer.web import WebServerConfig, create_workbench_server
 from wallfacer.workspace import LocalWorkspaceManager, list_persisted_runs
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -157,42 +155,8 @@ class MemoryVsNeo4jParityE2ETests(unittest.TestCase):
                 _canonical_chain_signatures(mem_report.get("chains") or []),
                 _canonical_chain_signatures(neo_report.get("chains") or []),
             )
-
-            # 3. Read-only Dashboard API parity on persisted runs from both backends
-            mem_run_id = str(list_persisted_runs(mem_dir)[0]["run_id"])
-            neo_run_id = str(list_persisted_runs(neo_dir)[0]["run_id"])
-            for ws_path, rid, expected_chains in (
-                (mem_dir, mem_run_id, mem_report.get("chains") or []),
-                (neo_dir, neo_run_id, neo_report.get("chains") or []),
-            ):
-                server = create_workbench_server(
-                    [str(ws_path)],
-                    config=WebServerConfig(host="127.0.0.1", port=0, open_browser=False, read_only=True),
-                )
-                port = server.server_address[1]
-                thread = threading.Thread(target=server.serve_forever, daemon=True)
-                thread.start()
-                try:
-                    base = f"http://127.0.0.1:{port}"
-                    headers = {"Origin": base}
-                    code, detail = _http_get_json(
-                        f"{base}/api/workspaces/{project_id}/runs/{rid}",
-                        headers=headers,
-                    )
-                    self.assertEqual(code, 200)
-                    self.assertEqual(
-                        _canonical_chain_signatures(detail.get("chains") or []),
-                        _canonical_chain_signatures(expected_chains),
-                    )
-                    code, cp = _http_get_json(
-                        f"{base}/api/workspaces/{project_id}/choke-points?run_id={rid}&top_n=5",
-                        headers=headers,
-                    )
-                    self.assertEqual(code, 200)
-                    self.assertEqual(cp["total_chains"], len(expected_chains))
-                finally:
-                    server.shutdown()
-                    server.server_close()
+            self.assertEqual(len(list_persisted_runs(mem_dir)), 1)
+            self.assertEqual(len(list_persisted_runs(neo_dir)), 1)
         finally:
             try:
                 neo_store.clear_project(project_id)
