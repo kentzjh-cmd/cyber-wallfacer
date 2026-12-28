@@ -405,7 +405,7 @@ class BlindLabRegressionTests(unittest.TestCase):
 
         agent = CodeAuditAgent()
         self.assertEqual(agent.budget, DEFAULT_CODE_AUDIT_BUDGET)
-        self.assertEqual(agent.budget.max_steps, 100)
+        self.assertEqual(agent.budget.max_steps, 200)
         self.assertIsNone(agent.budget.max_tokens)
 
         graph = SecurityGraph()

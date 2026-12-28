@@ -52,10 +52,7 @@ class SkillContractTests(unittest.TestCase):
     def test_skill_md_documents_valid_cli_subcommands(self) -> None:
         text = SKILL_MD.read_text(encoding="utf-8")
         for token in (
-            "twin",
-            "wallfacer lab",
             "wallfacer source",
-            "wallfacer serve",
         ):
             self.assertIn(token, text)
         parser = _build_parser()

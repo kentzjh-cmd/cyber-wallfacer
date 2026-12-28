@@ -5,7 +5,6 @@ from __future__ import annotations
 import io
 import json
 import tempfile
-import threading
 import unittest
 import urllib.request
 from contextlib import redirect_stdout
@@ -49,7 +48,6 @@ from wallfacer.models import (
     WorkspaceConfig,
 )
 from wallfacer.paths import canonical_path
-from wallfacer.web import WebServerConfig, create_workbench_server
 
 _BENCHMARK_DIR = Path(__file__).resolve().parent.parent / "examples" / "orders-benchmark"
 
@@ -617,40 +615,6 @@ class CodeAuditAndAgentTests(unittest.TestCase):
         sarif = json.loads(run_buf.getvalue())
         self.assertEqual(sarif["version"], "2.1.0")
         self.assertGreaterEqual(len(sarif["runs"][0]["results"]), 3)
-
-        server = create_workbench_server(
-            [str(_BENCHMARK_DIR)],
-            WebServerConfig(host="127.0.0.1", port=0, open_browser=False),
-        )
-        host, port = server.server_address[:2]
-        base = f"http://{host}:{port}"
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            code_html, html = _http_request(f"{base}/")
-            self.assertEqual(code_html, 200)
-            self.assertIn("Cyber Wallfacer", html)
-            self.assertIn("Run History", html)
-
-            code_sync, _ = _http_request(
-                f"{base}/api/workspaces/orders-benchmark/sync",
-                method="POST",
-                payload={},
-            )
-            self.assertEqual(code_sync, 200)
-
-            code_aud, raw_aud = _http_request(
-                f"{base}/api/workspaces/orders-benchmark/audit",
-                method="POST",
-                payload={},
-            )
-            self.assertEqual(code_aud, 200)
-            web_aud = json.loads(raw_aud)
-            self.assertEqual(web_aud["audit"]["total_sink_count"], 2)
-            self.assertIn("ep:get:/api/v1/orders/export", web_aud["audit"]["audited_endpoints"])
-        finally:
-            server.shutdown()
-            server.server_close()
 
     def test_harness_recoverable_tool_input_error_vs_hard_guardrail(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

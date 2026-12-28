@@ -15,7 +15,7 @@ Cyber Wallfacer 站在完全知情的防御方 / 蓝队视角。它的目标是*
 ### 1.1 不可妥协的不变量
 
 1. **蓝队上下文，而非黑盒探测。** 系统先基于已声明的防御上下文进行推理；主动重放只发生在隔离沙箱或明确声明的授权靶场目标中。
-2. **生产采集只读。** 采集器只做只读读取，必要时加一次登录握手。唯一允许修改控制平面的模块是 [lab/waf.py](../../src/wallfacer/lab/waf.py)，且范围限于项目自己声明的防护应用。
+2. **生产采集只读。** 采集器只做只读读取，必要时加一次登录握手。唯一允许修改控制平面的模块是 lab/waf.py，且范围限于项目自己声明的防护应用。
 3. **无证据不下结论。** `enforce_verdict_evidence` 与 `AttackChain.mark_closed` 是代码路径上的硬门控。gate verdict、`EXPLOITABLE` 与 `CLOSED` 状态都需要可验证证据。
 4. **确定性核心、零三方运行时依赖。** 确定性路径（同步、对齐、P1→P3 推演、本地验证、闭合规划、20/20 评测）在零 LLM 调用、纯 stdlib 下运行。LLM 与 Neo4j 驱动是可选适配器。
 5. **项目隔离。** 所有图读写、runs、exploration 谱系与 receipt 都按 `project_id` 隔离。
@@ -67,7 +67,7 @@ flowchart TD
 | `agentcore/` | Harness、脱敏、预算、路径约束、工具组合、LLM 池、会话工具 | `harness.py`、`__init__.py`、`confinement.py`、`tools.py`、`session_tools.py`、`llm.py` |
 | `service/` | CLI/MCP/Web 共享工作流 | `pipeline.py`、`onboarding.py`、`gaps.py` |
 | `cli/` / `web/` | 轻量交互面 | `cli/app.py`、`cli/mcp_server.py`、`cli/render.py`、`cli/sarif.py`、`web/server.py`、`web/dashboard.py` |
-| `workers/` / `playbooks/` | 只读防御 worker 与机器校验剧本 | `workers/policy.py`、`trivy.py`、`semgrep.py`、`playbooks/contracts.py` |
+| `playbooks/` | 机器校验防御剧本与非受信输出框定 | `playbooks/contracts.py`、`agentcore/framing.py` |
 
 ---
 
@@ -353,7 +353,7 @@ ChainStep {
 
 **[已实现——N3-5]** [closure/stateful.py](../../src/wallfacer/closure/stateful.py)（`evaluate_stateful_closure()`、`step_receipt_map()`，schema `wallfacer.stateful_closure.v1`）以步骤粒度评估多步链：闭合要求 M15 重放报告 `attack_blocked` 与 `control_passed`，且每个携带 receipt 的 `ChainStep` 都被中和；MCP `wallfacer_replay_stateful_closure` 接受可选 `chain_id` 并返回步骤级 `stateful_closure` 结果。新增零 token 套件（[benchmarks/eval/n3_stateful_closure_cases.json](../../benchmarks/eval/n3_stateful_closure_cases.json)、[tests/test_n3_stateful_closure.py](../../tests/test_n3_stateful_closure.py)）覆盖泄露 → 凭证 → 特权操作。
 
-**[已实现]** `rank_choke_points` 是跨链贪心加权集合覆盖（`weighted_cut_risk / cost`，每轮挑选新增覆盖最大者）——而不是逐链排序。默认流水线会计算 Choke Point，[render.py](../../src/wallfacer/cli/render.py) 把它们打印在原始链列表之上；Web 工作台提供 Choke Point 面板。`plan_remediations` 已产出 `sg_tighten`、`iam_least_privilege`、`baseline_harden` 与 `edr_policy_harden`。良性对照验证在所有沙箱层级都是基于 HTTP 探针的（[live.py](../../src/wallfacer/sandbox/live.py)、[local.py](../../src/wallfacer/sandbox/local.py)、[twin/sandbox.py](../../src/wallfacer/lab/twin/sandbox.py)），修复简报的 `regression_contract` 也是围绕 HTTP 重放写的。
+**[已实现]** `rank_choke_points` 是跨链贪心加权集合覆盖（`weighted_cut_risk / cost`，每轮挑选新增覆盖最大者）——而不是逐链排序。默认流水线会计算 Choke Point，[render.py](../../src/wallfacer/cli/render.py) 把它们打印在原始链列表之上；Web 工作台提供 Choke Point 面板。`plan_remediations` 已产出 `sg_tighten`、`iam_least_privilege`、`baseline_harden` 与 `edr_policy_harden`。良性对照验证在所有沙箱层级都是基于 HTTP 探针的（[live.py](../../src/wallfacer/sandbox/live.py)、[local.py](../../src/wallfacer/sandbox/local.py)、twin/sandbox.py），修复简报的 `regression_contract` 也是围绕 HTTP 重放写的。
 
 **[目标]——Choke Point 健全性。** 当前排序与可信的"最小成本截断"结论之间存在三个正确性问题：
 
@@ -393,7 +393,7 @@ ChainStep {
 
 ### 7.4 Worker 与 Playbook
 
-[workers/](../../src/wallfacer/workers/policy.py) 在 `DefensiveScanIntent`/`WorkerReceipt` 之后实现只读 `Trivy` 与限定范围 `Semgrep` worker：精确简单命令 argv 前缀 + flag 允许表、净化环境变量、攻击性二进制拒绝表，以及 nonce 分隔的 prompt-injection 框定。[playbooks/](../../src/wallfacer/playbooks/contracts.py) 提供打包的防御性剧本与机器校验技能契约，由 `tests/test_skill_contract.py` 强制。
+[agentcore/framing.py](../../src/wallfacer/agentcore/framing.py) 为非受信外部扫描输出提供 nonce 分隔的 prompt-injection 框定。[playbooks/](../../src/wallfacer/playbooks/contracts.py) 提供打包的防御性剧本与机器校验技能契约，由 `tests/test_skill_contract.py` 强制。
 
 ---
 
@@ -401,7 +401,7 @@ ChainStep {
 
 - **CLI**：`workspace`、`graph`、`source`、`binding`、`align`、`audit`、`deduce`、`verify`、`close`、`run`、`lab`、`gaps`、`discover`、`onboard`、`mcp`、`skill`、`serve`。`wallfacer onboard <dir>` 是 N2-1 的免 Docker 引导路径：一条命令即可从未修改仓库或纯 IaC/K8s/Trivy 目录生成带显式覆盖缺口的排序报告。`wallfacer gate` 是 N2-2 的 diff 感知 PR 门禁：只有新引入的可达风险才让门禁失败（通过 `.wallfacer/baseline.json` 做基线抑制、`--diff-paths` 做 diff 感知收窄、`--format sarif` 用于 GitHub 代码扫描）。
 - **共享服务**：[service/pipeline.py](../../src/wallfacer/service/pipeline.py) 统一 CLI/Web/MCP 工作流；[service/gaps.py](../../src/wallfacer/service/gaps.py) 输出 `wallfacer.gaps.v1`；[service/onboarding.py](../../src/wallfacer/service/onboarding.py) 负责引导式就绪检查。
-- **本地 Web 工作台**：[web/server.py](../../src/wallfacer/web/server.py) 只绑定 `127.0.0.1`，校验 Host/Origin/Sec-Fetch-Site，设置 CSP/frame/content-type 响应头，未传 `--allow-mutations` 时拒绝写操作，并提供只读仪表盘的覆盖/谱系/Choke Point 视图（[web/dashboard.py](../../src/wallfacer/web/dashboard.py)）。**层优先上下文矩阵（N2-4）**：[service/layer_context.py](../../src/wallfacer/service/layer_context.py)（`build_layer_context_matrix()`，schema `wallfacer.layer_context.v1`）按层汇总信号来源、信号数量与上限、资产数、控制姿态、缺口以及 `unconsumed_signals`；`GET /api/workspaces/<pid>/context-matrix` 提供该数据，仪表盘将 Context Matrix 卡片置于首位。
+- **本地 Web 工作台**：web/server.py 只绑定 `127.0.0.1`，校验 Host/Origin/Sec-Fetch-Site，设置 CSP/frame/content-type 响应头，未传 `--allow-mutations` 时拒绝写操作，并提供只读仪表盘的覆盖/谱系/Choke Point 视图（web/dashboard.py）。**层优先上下文矩阵（N2-4）**：[service/layer_context.py](../../src/wallfacer/service/layer_context.py)（`build_layer_context_matrix()`，schema `wallfacer.layer_context.v1`）按层汇总信号来源、信号数量与上限、资产数、控制姿态、缺口以及 `unconsumed_signals`；`GET /api/workspaces/<pid>/context-matrix` 提供该数据，仪表盘将 Context Matrix 卡片置于首位。
 - **报告与格式**：Markdown、JSON、SARIF 2.1.0（[cli/sarif.py](../../src/wallfacer/cli/sarif.py)）、含 receipt/谱系的脱敏 runs 产物包；经纯 stdlib `observability` 提供结构化日志。**决策优先报告（N2-3）**：[service/decision_report.py](../../src/wallfacer/service/decision_report.py) 在 CLI JSON/Markdown/文本以及 Web 仪表盘载荷中，于原始链列表之前输出五个决策视图（噪声削减、已确认链、锚定率、闭合证明、含切断占比的 Top Choke Points）。
 - **PR 门禁**：[service/diff_gate.py](../../src/wallfacer/service/diff_gate.py)（`evaluate_pr_gate`/`build_baseline`）只有新引入的可达风险才让门禁失败（`no_route`/`mitigated`/`closed` 被排除，基线键被抑制，可选 diff 路径收窄）；[.github/workflows/pr-gate.yml](../../.github/workflows/pr-gate.yml) 在 `pull_request` 上运行 `scripts/run_pr_gate.py`，把失败发现作为 SARIF 上传到 GitHub 代码扫描，并在门禁失败时让 job 失败。
 - **评测**：`scripts/run_eval.py` 汇总 Recall/FPR/Gate/WAF/Token/延迟；确定性套件位于 `benchmarks/eval/`（`cases.json`、`apt_m11_cases.json`、`twin_cases.json`、`m13_orchestration_cases.json`、`m16_evidence_grade_cases.json`）。

@@ -6,7 +6,6 @@ import contextlib
 import io
 import json
 import tempfile
-import threading
 import unittest
 import urllib.error
 import urllib.request
@@ -32,7 +31,6 @@ from wallfacer.models import (
     SecurityEdge,
     SecurityNode,
 )
-from wallfacer.web import WebServerConfig, create_workbench_server
 from wallfacer.workspace import LocalWorkspaceManager
 
 
@@ -294,50 +292,6 @@ class MultiProviderCollectorsAndBindingsTests(unittest.TestCase):
             listed = json.loads(list_buf.getvalue())
             self.assertEqual(listed["deployment_bindings"][0]["binding_id"], "b-1")
             self.assertEqual(listed["deployment_bindings"][0]["host_ids"], ["host:ecs-1"])
-
-            server = create_workbench_server(
-                [str(root)],
-                WebServerConfig(host="127.0.0.1", port=0, open_browser=False),
-            )
-            host, port = server.server_address[:2]
-            base = f"http://{host}:{port}"
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            try:
-                c_code, c_raw = _http_request(f"{base}/api/connectors/catalog?layer=cloud")
-                self.assertEqual(c_code, 200)
-                c_data = json.loads(c_raw)
-                self.assertTrue(any(item["provider"] == "nginx" for item in c_data["connectors"]))
-
-                b_code, b_raw = _http_request(
-                    f"{base}/api/workspaces/wb/bindings",
-                    method="POST",
-                    payload={
-                        "binding_id": "b-web",
-                        "service": "payments",
-                        "host_ids": ["host:ecs-2"],
-                    },
-                )
-                self.assertEqual(b_code, 200)
-                b_data = json.loads(b_raw)
-                self.assertEqual(b_data["binding"]["binding_id"], "b-web")
-                self.assertEqual(b_data["binding"]["host_ids"], ["host:ecs-2"])
-
-                # String instead of list must be rejected with HTTP 400 rather than char-splitting
-                with self.assertRaises(urllib.error.HTTPError) as err_ctx:
-                    _http_request(
-                        f"{base}/api/workspaces/wb/bindings",
-                        method="POST",
-                        payload={
-                            "binding_id": "b-bad",
-                            "service": "payments",
-                            "host_ids": "host-1",
-                        },
-                    )
-                self.assertEqual(err_ctx.exception.code, 400)
-            finally:
-                server.shutdown()
-                server.server_close()
 
     def test_waf_nginx_fallback_and_nginx_waf_enabled_default_alignment(self) -> None:
         reg = default_connector_registry()

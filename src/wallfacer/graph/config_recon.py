@@ -247,8 +247,8 @@ def _compute_recon_batch_fingerprint(
 
 
 DEFAULT_CONFIG_RECON_BUDGET = AgentBudget(
-    max_steps=40,
-    max_tool_calls=80,
+    max_steps=200,
+    max_tool_calls=400,
     max_tokens=None,
 )
 

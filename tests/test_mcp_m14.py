@@ -38,7 +38,8 @@ class McpM14Tests(unittest.TestCase):
         assert resp is not None
         tools = {t["name"]: t for t in resp["result"]["tools"]}
         self.assertIn("wallfacer_plan_choke_points", tools)
-        self.assertIn("wallfacer_get_coverage", tools)
+        self.assertIn("wallfacer_orient", tools)
+        self.assertIn("coverage", tools["wallfacer_orient"]["inputSchema"]["properties"]["view"]["enum"])
         run_props = tools["wallfacer_run_pipeline"]["inputSchema"]["properties"]
         for expected in (
             "assume_breach_node_id",

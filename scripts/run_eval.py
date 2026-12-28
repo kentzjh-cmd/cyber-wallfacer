@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from wallfacer.agentcore import LLMClient
+from wallfacer.agentcore.framing import frame_untrusted_output, verify_framed_output
 from wallfacer.agentcore.llm import OpenAICompatibleClient
 from wallfacer.deduction import WallbreakerAgentEngine, WallbreakerDeductionEngine
 from wallfacer.deduction.collab_telemetry import (
@@ -24,7 +25,6 @@ from wallfacer.deduction.collab_telemetry import (
     _verification_level_for_observation,
 )
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
-from wallfacer.lab.twin import TwinSandbox, validate_twin_contract
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -49,7 +49,6 @@ from wallfacer.sandbox import (
     LocalRuleSandbox,
 )
 from wallfacer.sandbox.probe_dispatcher import AsyncProbeDispatcher
-from wallfacer.workers.policy import frame_untrusted_output, verify_framed_output
 
 
 @dataclass
@@ -240,130 +239,113 @@ def _evaluate_case(
     chains = WallbreakerDeductionEngine().deduce_all_sinks(store, project_id=project_id)
 
     sandbox_mode = str(case.get("sandbox_mode") or "local_rule")
-    sandbox: LocalRuleSandbox | LiveHttpSandbox | TwinSandbox
+    sandbox: LocalRuleSandbox | LiveHttpSandbox
     if sandbox_mode == "live_http":
         sandbox = _build_live_sandbox(
             store, project_id, stub_server, dict(case.get("live_http_spec") or {})
         )
-    elif sandbox_mode == "twin":
-        twin_spec = dict(case.get("twin_spec") or {})
-        contract = validate_twin_contract(dict(twin_spec.get("contract") or {}))
-        auth_headers = {
-            str(k): str(v) for k, v in dict(twin_spec.get("auth_headers") or {}).items()
-        }
-        sandbox = TwinSandbox(
-            store,
-            project_id=project_id,
-            contract=contract,
-            allow_synthesis=bool(twin_spec.get("allow_synthesis", True)),
-            auth_headers=auth_headers,
-        )
     else:
         sandbox = LocalRuleSandbox(store, project_id=project_id)
 
-    try:
-        if chains and llm_client is not None:
-            agent_report = WallbreakerAgentEngine(
-                llm_client=llm_client,
-                sandbox=sandbox,
-            ).deduce_with_report(
-                store,
-                project_id=project_id,
-                initial_chains=chains,
-            )
-            final_chains: tuple[AttackChain, ...] = tuple(agent_report.chains)
-            probes_sent = 0
-            waf_triggered = 0
-            wasted_probes = 0
-            unexecuted_probes = 0
-            preflight_rejections = 0
-            prompt_tokens = sum(r.prompt_tokens for r in agent_report.agent_runs.values())
-            completion_tokens = sum(r.completion_tokens for r in agent_report.agent_runs.values())
-            total_tokens = sum(r.tokens_used for r in agent_report.agent_runs.values())
-            agent_turns = sum(r.steps_used for r in agent_report.agent_runs.values())
-        elif chains:
-            dispatcher = AsyncProbeDispatcher(sandbox, max_workers=1)
-            observations: list[ExecutionObservation] = []
-            try:
-                for chain in chains:
-                    if chain.status != ChainStatus.NEEDS_SANDBOX_CHECK:
-                        continue
-                    candidate_gates = sorted(
-                        (
-                            g
-                            for g in chain.gates
-                            if g.verdict in (GateVerdict.UNKNOWN, GateVerdict.PARTIAL)
-                        ),
-                        key=lambda g: g.priority if g.priority is not None else 99,
+    if chains and llm_client is not None:
+        agent_report = WallbreakerAgentEngine(
+            llm_client=llm_client,
+            sandbox=sandbox,
+        ).deduce_with_report(
+            store,
+            project_id=project_id,
+            initial_chains=chains,
+        )
+        final_chains: tuple[AttackChain, ...] = tuple(agent_report.chains)
+        probes_sent = 0
+        waf_triggered = 0
+        wasted_probes = 0
+        unexecuted_probes = 0
+        preflight_rejections = 0
+        prompt_tokens = sum(r.prompt_tokens for r in agent_report.agent_runs.values())
+        completion_tokens = sum(r.completion_tokens for r in agent_report.agent_runs.values())
+        total_tokens = sum(r.tokens_used for r in agent_report.agent_runs.values())
+        agent_turns = sum(r.steps_used for r in agent_report.agent_runs.values())
+    elif chains:
+        dispatcher = AsyncProbeDispatcher(sandbox, max_workers=1)
+        observations: list[ExecutionObservation] = []
+        try:
+            for chain in chains:
+                if chain.status != ChainStatus.NEEDS_SANDBOX_CHECK:
+                    continue
+                candidate_gates = sorted(
+                    (
+                        g
+                        for g in chain.gates
+                        if g.verdict in (GateVerdict.UNKNOWN, GateVerdict.PARTIAL)
+                    ),
+                    key=lambda g: g.priority if g.priority is not None else 99,
+                )
+                for gate in candidate_gates:
+                    task = VerificationTask(
+                        intent_id=f"eval:{chain.chain_id}:{gate.gate_id}",
+                        chain_id=chain.chain_id,
+                        gate_id=gate.gate_id,
+                        stage=gate.stage,
+                        kind=VerificationTaskKind.GATE_VERIFY,
+                        hypothesis=chain.exploit_hypothesis,
+                        project_id=project_id,
                     )
-                    for gate in candidate_gates:
-                        task = VerificationTask(
-                            intent_id=f"eval:{chain.chain_id}:{gate.gate_id}",
-                            chain_id=chain.chain_id,
-                            gate_id=gate.gate_id,
-                            stage=gate.stage,
-                            kind=VerificationTaskKind.GATE_VERIFY,
-                            hypothesis=chain.exploit_hypothesis,
-                            project_id=project_id,
+                    obs = dispatcher.execute_task(chain, task)
+                    observations.append(obs)
+                    if obs.outcome in (
+                        ObservationOutcome.BLOCKED,
+                        ObservationOutcome.TRIGGERED,
+                        ObservationOutcome.INCONCLUSIVE,
+                    ):
+                        if obs.outcome == ObservationOutcome.BLOCKED:
+                            verdict = GateVerdict.BLOCKED
+                        elif obs.outcome == ObservationOutcome.TRIGGERED:
+                            verdict = GateVerdict.BYPASSED
+                        else:
+                            verdict = GateVerdict.UNKNOWN
+                        updated_gate = _build_gate_from_observation(
+                            chain,
+                            obs,
+                            default_stage=gate.stage,
+                            verdict=verdict,
+                            description=gate.description,
+                            verification_level=_verification_level_for_observation(obs),
                         )
-                        obs = dispatcher.execute_task(chain, task)
-                        observations.append(obs)
-                        if obs.outcome in (
-                            ObservationOutcome.BLOCKED,
-                            ObservationOutcome.TRIGGERED,
-                            ObservationOutcome.INCONCLUSIVE,
-                        ):
-                            if obs.outcome == ObservationOutcome.BLOCKED:
-                                verdict = GateVerdict.BLOCKED
-                            elif obs.outcome == ObservationOutcome.TRIGGERED:
-                                verdict = GateVerdict.BYPASSED
-                            else:
-                                verdict = GateVerdict.UNKNOWN
-                            updated_gate = _build_gate_from_observation(
-                                chain,
-                                obs,
-                                default_stage=gate.stage,
-                                verdict=verdict,
-                                description=gate.description,
-                                verification_level=_verification_level_for_observation(obs),
-                            )
-                            for idx, existing in enumerate(chain.gates):
-                                if existing.gate_id == gate.gate_id:
-                                    chain.gates[idx] = updated_gate
-                                    break
-                        if chain.refresh_status() == ChainStatus.MITIGATED:
-                            break
-            finally:
-                dispatcher.shutdown()
-            tel = _compute_collaboration_telemetry(
-                round((time.perf_counter() - started_at) * 1000.0, 2),
-                {},
-                tuple(observations),
-            )
-            final_chains = tuple(chains)
-            probes_sent = tel.probes_sent
-            waf_triggered = tel.waf_triggered
-            wasted_probes = tel.wasted_probes
-            unexecuted_probes = tel.unexecuted_probes
-            preflight_rejections = tel.preflight_rejections
-            prompt_tokens = 0
-            completion_tokens = 0
-            total_tokens = 0
-            agent_turns = 0
-        else:
-            final_chains = ()
-            probes_sent = 0
-            waf_triggered = 0
-            wasted_probes = 0
-            unexecuted_probes = 0
-            preflight_rejections = 0
-            prompt_tokens = 0
-            completion_tokens = 0
-            total_tokens = 0
-            agent_turns = 0
-    finally:
-        if isinstance(sandbox, TwinSandbox):
-            sandbox.close()
+                        for idx, existing in enumerate(chain.gates):
+                            if existing.gate_id == gate.gate_id:
+                                chain.gates[idx] = updated_gate
+                                break
+                    if chain.refresh_status() == ChainStatus.MITIGATED:
+                        break
+        finally:
+            dispatcher.shutdown()
+        tel = _compute_collaboration_telemetry(
+            round((time.perf_counter() - started_at) * 1000.0, 2),
+            {},
+            tuple(observations),
+        )
+        final_chains = tuple(chains)
+        probes_sent = tel.probes_sent
+        waf_triggered = tel.waf_triggered
+        wasted_probes = tel.wasted_probes
+        unexecuted_probes = tel.unexecuted_probes
+        preflight_rejections = tel.preflight_rejections
+        prompt_tokens = 0
+        completion_tokens = 0
+        total_tokens = 0
+        agent_turns = 0
+    else:
+        final_chains = ()
+        probes_sent = 0
+        waf_triggered = 0
+        wasted_probes = 0
+        unexecuted_probes = 0
+        preflight_rejections = 0
+        prompt_tokens = 0
+        completion_tokens = 0
+        total_tokens = 0
+        agent_turns = 0
 
     elapsed_ms = round((time.perf_counter() - started_at) * 1000.0, 2)
 

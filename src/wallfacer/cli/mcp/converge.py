@@ -29,65 +29,6 @@ CONVERGE_EXISTING_TOOLS: tuple[str, ...] = (
     "wallfacer_verify_cve_runtime",
 )
 
-CONVERGE_TOOL_DEFINITIONS: list[dict[str, Any]] = [
-    {
-        "name": "wallfacer_submit_sandbox_probe",
-        "description": (
-            "Submit an asynchronous sandbox verification probe for an AttackChain gate "
-            "via AsyncProbeDispatcher without blocking external Agent reasoning. "
-            "Returns a job_id for wallfacer_poll_sandbox_probes / wallfacer_cancel_chain_probes."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "workspace": {"type": "string"},
-                "chain_id": {"type": "string"},
-                "gate_id": {"type": "string"},
-                "stage": {"type": "string"},
-                "hypothesis": {"type": "object"},
-                "probe_overrides": {"type": "object"},
-                "rationale": {"type": "string"},
-            },
-            "required": ["workspace", "chain_id", "gate_id"],
-        },
-    },
-    {
-        "name": "wallfacer_poll_sandbox_probes",
-        "description": (
-            "Poll submitted asynchronous sandbox probe jobs for a workspace. "
-            "When persist_to_graph is true (default), completed observations are "
-            "persisted directly onto the workspace SecurityGraph snapshot."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "workspace": {"type": "string"},
-                "job_ids": {"type": "array", "items": {"type": "string"}},
-                "chain_id": {"type": "string"},
-                "timeout": {"type": "number", "default": 0.5},
-                "only_completed": {"type": "boolean", "default": False},
-                "persist_to_graph": {"type": "boolean", "default": True},
-            },
-            "required": ["workspace"],
-        },
-    },
-    {
-        "name": "wallfacer_cancel_chain_probes",
-        "description": (
-            "Cooperatively cancel all pending or in-flight sandbox probes for a "
-            "chain once a gate has already mitigated or refuted it."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "workspace": {"type": "string"},
-                "chain_id": {"type": "string"},
-                "reason": {"type": "string", "default": "gate_mitigated"},
-            },
-            "required": ["workspace", "chain_id"],
-        },
-    },
-]
 
 
 def _snapshot_signature(snap_path: Path | None) -> tuple[int, int] | None:
@@ -271,7 +212,6 @@ def handle_cancel_chain_probes(server: Any, arguments: dict[str, Any]) -> dict[s
 
 __all__ = [
     "CONVERGE_EXISTING_TOOLS",
-    "CONVERGE_TOOL_DEFINITIONS",
     "_get_fresh_pipeline_store",
     "_invalidate_pipeline_store",
     "_record_pipeline_store",

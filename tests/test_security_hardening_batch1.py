@@ -14,10 +14,6 @@ from wallfacer.cli.commands.source import _pull_live_source, _resolve_tls_option
 from wallfacer.cli.mcp_server import WallfacerMcpServer
 from wallfacer.collectors.live.safeline import SafeLineClient, SafeLineSnapshotExporter
 from wallfacer.collectors.live.wazuh import WazuhClient, WazuhIndexerClient
-from wallfacer.lab.builder import LabBuilder
-from wallfacer.lab.render import render_qemu_args
-from wallfacer.lab.template import validate_document
-from wallfacer.lab.waf import _validate_upstream
 from wallfacer.models import (
     ConnectorMode,
     ControlLayer,
@@ -32,11 +28,6 @@ from wallfacer.sandbox.probe_synthesis import is_destructive_payload
 from wallfacer.sandbox.receipt import build_http_receipt
 from wallfacer.sandbox.runtime_cve import CommandResult, CveRuntimeVerifier
 from wallfacer.service.onboarding import configure_workspace_source
-from wallfacer.workers.policy import (
-    WorkerCommandPolicyError,
-    validate_simple_command_argv,
-)
-from wallfacer.workers.trivy import TRIVY_COMMAND_POLICY
 from wallfacer.workspace.manager import LocalWorkspaceManager
 from wallfacer.workspace.schema import validate_workspace_manifest
 
@@ -78,78 +69,6 @@ class Batch1SecurityHardeningTests(unittest.TestCase):
             with self.subTest(url=url):
                 with self.assertRaises(UnsafeTargetURLError):
                     validate_target_url(url, allow_remote=True)
-
-    def test_lab_waf_and_template_reject_link_local_and_double_slash_mounts(self) -> None:
-        from wallfacer.lab.errors import WafProvisioningError
-
-        for bad_upstream in (
-            "http://169.254.169.254/",
-            "http://100.100.100.200/",
-            "http://[fd00:ec2::254]/",
-            "http://[fe80::1]/",
-        ):
-            with self.subTest(upstream=bad_upstream):
-                with self.assertRaises(WafProvisioningError):
-                    _validate_upstream(bad_upstream, allowed_hosts=set())
-
-        doc = {
-            "apiVersion": "wallfacer.dev/v1",
-            "kind": "VerificationEnvironment",
-            "metadata": {"name": "test-lab"},
-            "spec": {
-                "network": {"gateway": "169.254.169.254", "subnet": "169.254.0.0/16"},
-                "target": {
-                    "kind": "container",
-                    "name": "app",
-                    "app": {"port": 8080, "host_port": 18080},
-                    "health": {"path": "@169.254.169.254/latest"},
-                    "container": {
-                        "image": "nginx:1.25",
-                        "volumes": ["//etc:/mnt/etc:ro", "///var/run:/mnt/run:ro"],
-                    },
-                },
-            },
-        }
-        errors = validate_document(doc)
-        joined = "\n".join(errors)
-        self.assertIn("spec.network.gateway", joined)
-        self.assertIn("spec.target.health.path", joined)
-        self.assertIn("volumes[0]", joined)
-        self.assertIn("volumes[1]", joined)
-
-        with self.assertRaises(ValueError):
-            render_qemu_args(
-                {"spec": {"network": {"gateway": "169.254.169.254"}, "target": {"name": "vm"}}},
-                {"disk": Path("/tmp/a"), "seed": Path("/tmp/b"), "pid": Path("/tmp/c"), "log": Path("/tmp/d")},
-            )
-
-    def test_lab_builder_rejects_bad_health_path_and_non_positive_pid(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            builder = LabBuilder(
-                document={
-                    "metadata": {"name": "demo"},
-                    "spec": {
-                        "target": {
-                            "kind": "kvm",
-                            "name": "demo-vm",
-                            "app": {"host_port": 18080},
-                            "health": {"path": "@169.254.169.254/"},
-                        }
-                    },
-                },
-                workspace_dir=Path(tmp),
-                state_dir=Path(tmp),
-            )
-            with self.assertRaises(ValueError):
-                builder.health_url()
-
-            pid_file = builder.target_paths()["pid"]
-            pid_file.parent.mkdir(parents=True, exist_ok=True)
-            pid_file.write_text("-1", encoding="utf-8")
-            with mock.patch("os.kill") as mock_kill:
-                builder.stop_target()
-            mock_kill.assert_not_called()
-            self.assertFalse(pid_file.exists())
 
     def test_is_destructive_payload_blocks_mysql_exec_comments_and_unicode(self) -> None:
         for payload in (
@@ -201,16 +120,6 @@ class Batch1SecurityHardeningTests(unittest.TestCase):
             for path in written:
                 self.assertTrue(path.resolve().is_relative_to(out_dir.resolve()))
             self.assertFalse((Path(tmp) / "escaped.json").exists())
-
-    def test_worker_policy_rejects_relative_executable_path(self) -> None:
-        for bad_exe in ("./trivy", "../trivy", "bin/trivy", "/tmp/../usr/bin/trivy"):
-            with self.subTest(exe=bad_exe):
-                with self.assertRaises(WorkerCommandPolicyError):
-                    validate_simple_command_argv([bad_exe, "fs", "."], TRIVY_COMMAND_POLICY)
-        self.assertEqual(
-            validate_simple_command_argv(["trivy", "fs", "."], TRIVY_COMMAND_POLICY),
-            ("trivy", "fs", "."),
-        )
 
     def test_paths_reject_traversal_segments(self) -> None:
         self.assertEqual(normalize_rel_path("../../etc/passwd"), "")

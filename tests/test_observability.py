@@ -164,22 +164,13 @@ class TestObservability(unittest.TestCase):
         self.assertNotIn(secret_key, text_line)
         self.assertNotIn("topsecret123", text_line)
 
-    def test_workbench_startup_configures_logging_and_pipeline_binds_run_and_chain_ids(self) -> None:
+    def test_pipeline_binds_run_and_chain_ids(self) -> None:
         from wallfacer.graph import SecurityGraph
         from wallfacer.sandbox.local import LocalRuleSandbox
         from wallfacer.sandbox.probe_dispatcher import AsyncProbeDispatcher
         from wallfacer.service import WorkspacePipelineService
-        from wallfacer.web import WebServerConfig
-        from wallfacer.web.server import create_workbench_server
 
         stream = io.StringIO()
-        with patch.dict(os.environ, {"WALLFACER_LOG_LEVEL": "INFO"}, clear=False):
-            with patch("sys.stderr", io.StringIO()):
-                srv = create_workbench_server((), config=WebServerConfig(port=0))
-                srv.server_close()
-            root = logging.getLogger("wallfacer")
-            self.assertEqual(root.level, logging.INFO)
-
         configure_logging(level="INFO", stream=stream, json_format=True)
 
         class _LoggingSandbox(LocalRuleSandbox):

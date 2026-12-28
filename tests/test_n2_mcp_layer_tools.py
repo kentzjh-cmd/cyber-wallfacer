@@ -22,24 +22,20 @@ def _tool_names() -> set[str]:
 class N2McpLayerToolDefinitionsTests(unittest.TestCase):
     def test_new_tools_are_registered(self) -> None:
         names = _tool_names()
-        for tool in (
-            "wallfacer_layer_signals",
-            "wallfacer_exposure_corridors",
-            "wallfacer_unconsumed_signals",
-            "wallfacer_context_query",
-        ):
-            self.assertIn(tool, names)
+        self.assertIn("wallfacer_graph_query", names)
 
     def test_new_tools_require_workspace(self) -> None:
         by_name = {str(t["name"]): t for t in TOOL_DEFINITIONS}
-        for tool in (
-            "wallfacer_layer_signals",
-            "wallfacer_exposure_corridors",
-            "wallfacer_unconsumed_signals",
-            "wallfacer_context_query",
+        schema = by_name["wallfacer_graph_query"]["inputSchema"]
+        self.assertIn("workspace", schema.get("required", []))
+        views = set(schema["properties"]["view"]["enum"])
+        for view in (
+            "layer_signals",
+            "exposure_corridors",
+            "unconsumed_signals",
+            "context",
         ):
-            schema = by_name[tool]["inputSchema"]
-            self.assertIn("workspace", schema.get("required", []), tool)
+            self.assertIn(view, views)
 
 
 class N2McpLayerToolDispatchTests(unittest.TestCase):

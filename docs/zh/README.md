@@ -139,9 +139,6 @@ PYTHONPATH=src python3 -m wallfacer.cli onboard examples/k8s-iam-ci-lab
 
 # 4. diff 感知 PR 门禁：只有新引入的可达风险才失败（基线抑制）
 PYTHONPATH=src python3 -m wallfacer.cli gate --workspace examples/orders-benchmark --format json
-
-# 5. 启动本地只读 Web 工作台（仅绑定 127.0.0.1）
-PYTHONPATH=src python3 -m wallfacer.cli serve --workspace examples/orders-benchmark
 ```
 
 ### 运行输出摘录（`orders-benchmark`）
@@ -175,7 +172,7 @@ PYTHONPATH=src python3 -m wallfacer.cli serve --workspace examples/orders-benchm
 
 ### 原生零依赖 MCP Server（Antigravity `agy` / Claude Code / Cursor / Codex）
 
-项目内置零第三方依赖的 stdio JSON-RPC 2.0 MCP Server（`wallfacer mcp`，暴露 **33 个工具**）与随包分发的配套工作流技能（[skills/wallfacer/SKILL.md](../../skills/wallfacer/SKILL.md)）。外部 Coding Agent 可跨四大工具族编排完整发现、实证与修复闭环：
+项目内置零第三方依赖的 stdio JSON-RPC 2.0 MCP Server（`wallfacer mcp`，暴露 **10 个正交工具**）与随包分发的配套工作流技能（[skills/wallfacer/SKILL.md](../../skills/wallfacer/SKILL.md)）。外部 Coding Agent 可跨四大工具族编排完整发现、实证与修复闭环：
 
 * **定向与就绪（Orient）**：`wallfacer_discover_workspace`、`wallfacer_init_workspace`、`wallfacer_configure_source`、`wallfacer_check_readiness`、`wallfacer_workspace_status`、`wallfacer_list_gaps`、`wallfacer_get_coverage`
 * **全景巡检（Inspect）**：`wallfacer_get_priority_frontier`、`wallfacer_context_query`、`wallfacer_layer_signals`、`wallfacer_exposure_corridors`、`wallfacer_unconsumed_signals`、`wallfacer_get_review_queue`
@@ -253,14 +250,6 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[neo4j,yaml,dev]"
 ### 真实靶场与声明式验证环境
 
 * **完整本地靶场（`dev/`）**：雷池 SafeLine CE（WAF）+ Wazuh OSS（EDR）+ KVM OWASP Juice Shop + Neo4j 5，全部仅绑定 `127.0.0.1` 或 Docker bridge 网关（`cd dev && make up && make verify && make close`）。详见 [dev/README.md](dev/README.md)。
-* **声明式验证环境（`src/wallfacer/lab/`、`templates/`）**：通过一份 `wallfacer.dev/v1` YAML 定义靶机形态（`kind: kvm` 或秒级启动的 `kind: container`）与防线组件，零明文密钥（从 `.env.local` 渲染至 `0600` 环境文件）：
-
-```bash
-PYTHONPATH=src python3 -m wallfacer.cli lab init   --workspace <project>
-PYTHONPATH=src python3 -m wallfacer.cli lab up     --workspace <project>
-PYTHONPATH=src python3 -m wallfacer.cli lab status --workspace <project>
-PYTHONPATH=src python3 -m wallfacer.cli lab down   --workspace <project>
-```
 
 ---
 

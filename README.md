@@ -139,9 +139,6 @@ PYTHONPATH=src python3 -m wallfacer.cli onboard examples/k8s-iam-ci-lab
 
 # 4. Diff-aware PR gate: only newly introduced reachable risks fail (baseline-suppressed)
 PYTHONPATH=src python3 -m wallfacer.cli gate --workspace examples/orders-benchmark --format json
-
-# 5. Launch the local read-only Web workbench (binds 127.0.0.1 only)
-PYTHONPATH=src python3 -m wallfacer.cli serve --workspace examples/orders-benchmark
 ```
 
 ### Example Output (`orders-benchmark`)
@@ -175,7 +172,7 @@ PYTHONPATH=src python3 -m wallfacer.cli serve --workspace examples/orders-benchm
 
 ### Native Zero-Dependency MCP Server (Antigravity `agy` / Claude Code / Cursor / Codex)
 
-Cyber Wallfacer ships a **zero-dependency stdio JSON-RPC 2.0 MCP server** (`wallfacer mcp`, **33 tools**) and a packaged agent workflow skill ([skills/wallfacer/SKILL.md](skills/wallfacer/SKILL.md)). External coding agents drive the complete discovery, verification, and closure loop across four tool families:
+Cyber Wallfacer ships a **zero-dependency stdio JSON-RPC 2.0 MCP server** (`wallfacer mcp`, **10 canonical tools**) and a packaged agent workflow skill ([skills/wallfacer/SKILL.md](skills/wallfacer/SKILL.md)). External coding agents drive the complete discovery, verification, and closure loop across four tool families:
 
 * **Orient**: `wallfacer_discover_workspace`, `wallfacer_init_workspace`, `wallfacer_configure_source`, `wallfacer_check_readiness`, `wallfacer_workspace_status`, `wallfacer_list_gaps`, `wallfacer_get_coverage`
 * **Inspect**: `wallfacer_get_priority_frontier`, `wallfacer_context_query`, `wallfacer_layer_signals`, `wallfacer_exposure_corridors`, `wallfacer_unconsumed_signals`, `wallfacer_get_review_queue`
@@ -253,14 +250,6 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[neo4j,yaml,dev]"
 ### Live Target Labs & Declarative Verification Environments
 
 * **Full Live Lab (`dev/`)**: SafeLine CE (WAF) + Wazuh OSS (EDR) + OWASP Juice Shop (KVM guest) + Neo4j 5, bound strictly to `127.0.0.1` or the Docker bridge gateway (`cd dev && make up && make verify && make close`). Full topology: [dev/README.md](dev/README.md).
-* **Declarative Verification Environments (`src/wallfacer/lab/`, `templates/`)**: Define a project's sandbox (`kind: kvm` or fast `kind: container`, plus Neo4j/Wazuh/SafeLine) as one `wallfacer.dev/v1` YAML with zero plaintext secrets (resolved from `.env.local` into `0600` env files):
-
-```bash
-PYTHONPATH=src python3 -m wallfacer.cli lab init   --workspace <project>
-PYTHONPATH=src python3 -m wallfacer.cli lab up     --workspace <project>
-PYTHONPATH=src python3 -m wallfacer.cli lab status --workspace <project>
-PYTHONPATH=src python3 -m wallfacer.cli lab down   --workspace <project>
-```
 
 ---
 

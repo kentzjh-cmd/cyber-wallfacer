@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PYTHONPATH=src python3 -m unittest tests/test_architecture_guard.py -q
+python3 scripts/budget_report.py --strict

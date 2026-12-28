@@ -1,4 +1,4 @@
-"""CLI handlers for ``serve``, ``graph``, ``workspace``, and ``binding`` commands."""
+"""CLI handlers for ``graph``, ``workspace``, and ``binding`` commands."""
 
 from __future__ import annotations
 
@@ -10,48 +10,7 @@ from wallfacer.cli.commands.common import _build_store, _merged_neo4j_env
 from wallfacer.cli.render import _serialize_status
 from wallfacer.graph import resolve_neo4j_config
 from wallfacer.models import DeploymentBinding
-from wallfacer.web import WebServerConfig, create_workbench_server
 from wallfacer.workspace import LocalWorkspaceManager
-
-
-def handle_serve(args: Any) -> int:
-    """Launch the localhost Project Workspace Web workbench."""
-    ws_dir = args.workspace[0] if args.workspace else None
-    try:
-        store, should_close = _build_store(args.store, ws_dir)
-    except RuntimeError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        return 2
-    try:
-        read_only = not bool(getattr(args, "allow_mutations", False))
-        server = create_workbench_server(
-            workspace_dirs=args.workspace,
-            config=WebServerConfig(
-                host=args.host,
-                port=args.port,
-                open_browser=False,
-                read_only=read_only,
-            ),
-            store=store,
-        )
-        host_raw, port = server.server_address[:2]
-        host = host_raw.decode("utf-8") if isinstance(host_raw, bytes) else host_raw
-        mode_label = "read-only" if read_only else "read-write"
-        print(
-            f"Cyber Wallfacer dashboard listening on http://{host}:{port} "
-            f"(store={args.store}, mode={mode_label})"
-        )
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
-        finally:
-            server.server_close()
-        return 0
-    finally:
-        close_fn = getattr(store, "close", None)
-        if should_close and callable(close_fn):
-            close_fn()
 
 
 def handle_graph(manager: LocalWorkspaceManager, args: Any) -> int:
@@ -208,4 +167,4 @@ def handle_binding(manager: LocalWorkspaceManager, args: Any) -> int:
     return 2
 
 
-__all__ = ["handle_binding", "handle_graph", "handle_serve", "handle_workspace"]
+__all__ = ["handle_binding", "handle_graph", "handle_workspace"]

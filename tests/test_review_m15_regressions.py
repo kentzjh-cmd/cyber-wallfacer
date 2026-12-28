@@ -13,7 +13,6 @@ from wallfacer.cli.mcp_server import WallfacerMcpServer
 from wallfacer.collectors.code_extractors import find_brace_block_end
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
-    ChainStatus,
     ConnectorMode,
     ControlLayer,
     DataSourceConfig,
@@ -28,7 +27,6 @@ from wallfacer.sandbox import (
     build_workspace_sandbox,
 )
 from wallfacer.sandbox.probe_profile import ProbeResponse
-from wallfacer.web.insights import chain_from_persisted_dict
 from wallfacer.workspace import LocalWorkspaceManager, validate_workspace_manifest
 
 
@@ -399,32 +397,6 @@ class BraceBlockScanRegressionTests(unittest.TestCase):
             "}",
         ]
         self.assertEqual(find_brace_block_end(function_return, 0, wait_for_params=True), 3)
-
-
-class PersistedClosureEvidenceTests(unittest.TestCase):
-    def test_closed_chain_restores_closure_evidences(self) -> None:
-        chain = chain_from_persisted_dict(
-            {
-                "chain_id": "chain:closed",
-                "project_id": "demo",
-                "target_node_id": "sink:1",
-                "anchor_node_id": "sink:1",
-                "path_node_ids": ["sink:1"],
-                "status": "closed",
-                "closure_evidences": [
-                    {
-                        "source": "sandbox:stateful-closure-replay",
-                        "location": "POST /orders/1/approve#attack-1",
-                        "summary": "Attack neutralized",
-                        "raw_ref": "receipt:rcpt-1234",
-                    }
-                ],
-            },
-            project_id="demo",
-        )
-        self.assertEqual(chain.status, ChainStatus.CLOSED)
-        self.assertEqual(len(chain.closure_evidences), 1)
-        self.assertEqual(chain.closure_evidences[0].raw_ref, "receipt:rcpt-1234")
 
 
 class ReviewQueueUnknownAuthTests(unittest.TestCase):

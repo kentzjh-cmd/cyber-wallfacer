@@ -50,6 +50,60 @@ jobs:
       - name: Dependency-layering guard
         run: PYTHONPATH=src python -m unittest tests/test_architecture_guard.py -v
 
+      - name: Repository hygiene & LOC budget ratchet
+        run: |
+          bad="$(git ls-files | grep -E '(^|/)\.env\.local$|(^|/)\.wallfacer/|\.(db|sqlite|pem|key)$' | grep -v '^\.wallfacer/baseline\.json$' || true)"
+          if [[ -n "$bad" ]]; then
+            echo "ERROR: Secret or runtime state file is tracked in git:" >&2
+            printf '%s\n' "$bad" >&2
+            exit 1
+          fi
+          python3 scripts/budget_report.py --strict
+
+  pr-guard:
+    name: PR Title & Anti-Bloat Diff Guard
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Validate Conventional Commit PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          PATTERN='^(feat|fix|refactor|test|docs|ci|chore|perf|build)(\([a-z0-9._-]+\))?!?: .+'
+          if [[ ! "$PR_TITLE" =~ $PATTERN ]]; then
+            echo "ERROR: PR title must follow Conventional Commits: $PR_TITLE" >&2
+            exit 1
+          fi
+
+      - name: Anti-bloat diff summary for src/wallfacer
+        run: |
+          git fetch --no-tags --depth=1 origin "${{ github.base_ref }}" || true
+          NUMSTAT="$(git diff --numstat "origin/${{ github.base_ref }}...HEAD" -- src/wallfacer || true)"
+          ADDED=0
+          DELETED=0
+          if [[ -n "$NUMSTAT" ]]; then
+            while read -r add del _; do
+              [[ "$add" =~ ^[0-9]+$ ]] && ADDED=$((ADDED + add))
+              [[ "$del" =~ ^[0-9]+$ ]] && DELETED=$((DELETED + del))
+            done <<< "$NUMSTAT"
+          fi
+          NET=$((ADDED - DELETED))
+          {
+            echo "### src/wallfacer/ Diff Budget"
+            echo "- Added: \`+${ADDED}\` / Deleted: \`-${DELETED}\` / Net: \`${NET}\`"
+            if [[ "$NET" -gt 300 ]]; then
+              echo ""
+              echo "> **Anti-bloat warning**: Net growth exceeds 300 LOC in \`src/wallfacer/\`. Please confirm the change cannot be split, simplified, or offset by deleting dead code."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$NET" -gt 300 ]]; then
+            echo "::warning title=Anti-bloat warning::Net growth in src/wallfacer/ is +${NET} LOC (>300)."
+          fi
+
   test-matrix:
     name: Test Matrix (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest

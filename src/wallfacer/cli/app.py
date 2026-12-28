@@ -17,11 +17,9 @@ from wallfacer.cli.commands import (
     handle_gaps,
     handle_gate,
     handle_graph,
-    handle_lab,
     handle_mcp,
     handle_onboard,
     handle_pipeline,
-    handle_serve,
     handle_skill,
     handle_source,
     handle_workspace,
@@ -215,7 +213,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ded_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
     ded_p.add_argument(
         "--sandbox",
-        choices=("local_rule", "twin", "live"),
+        choices=("local_rule", "live"),
         default=None,
         help="Verification backend; defaults to the workspace manifest setting",
     )
@@ -245,7 +243,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ver_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
     ver_p.add_argument(
         "--sandbox",
-        choices=("local_rule", "twin", "live"),
+        choices=("local_rule", "live"),
         default=None,
         help="Verification backend; defaults to the workspace manifest setting",
     )
@@ -268,7 +266,7 @@ def _build_parser() -> argparse.ArgumentParser:
     cls_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
     cls_p.add_argument(
         "--sandbox",
-        choices=("local_rule", "twin", "live"),
+        choices=("local_rule", "live"),
         default=None,
         help="Verification backend; defaults to the workspace manifest setting",
     )
@@ -343,7 +341,7 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
     run_p.add_argument(
         "--sandbox",
-        choices=("local_rule", "twin", "live"),
+        choices=("local_rule", "live"),
         default=None,
         help="Verification backend; defaults to the workspace manifest setting",
     )
@@ -353,49 +351,6 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Allow dynamic probe synthesis when no static probe profile entry matches",
     )
-
-    # lab
-    lab_p = sub.add_parser(
-        "lab",
-        help="Build and operate the templated sandbox verification environment",
-    )
-    lab_sub = lab_p.add_subparsers(dest="subcommand", required=True)
-    lab_init = lab_sub.add_parser(
-        "init",
-        help="Scaffold a project-local verification environment document",
-    )
-    lab_init.add_argument("--workspace", required=True, help="Workspace directory")
-    lab_init.add_argument(
-        "--template",
-        default="",
-        help="Template to seed from (defaults to the built-in KVM/Node template)",
-    )
-    lab_init.add_argument("--force", action="store_true", help="Overwrite an existing document")
-    for name, help_text in (
-        ("render", "Render the build artifacts of the environment"),
-        ("build", "Materialise the target disk, seed image and source CD"),
-        ("up", "Start the components and boot the verification target"),
-        ("down", "Stop the verification target and the components"),
-        ("status", "Show the state of the verification environment"),
-        ("destroy", "Stop everything and remove the generated state"),
-    ):
-        lab_cmd = lab_sub.add_parser(name, help=help_text)
-        lab_cmd.add_argument("--workspace", required=True, help="Workspace directory")
-        lab_cmd.add_argument(
-            "--state-dir",
-            default="",
-            help="Directory holding the generated state (default <workspace>/.lab)",
-        )
-        if name == "up":
-            lab_cmd.add_argument(
-                "--no-wait",
-                action="store_true",
-                help="Do not wait for SSH and the target health endpoint",
-            )
-        if name in ("render", "build"):
-            lab_cmd.add_argument(
-                "--json", action="store_true", help="Emit machine readable output"
-            )
 
     # gaps
     gaps_p = sub.add_parser(
@@ -554,18 +509,6 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     am_p.add_argument("--format", choices=("json", "text"), default="json")
 
-    # serve
-    srv_p = sub.add_parser("serve", help="Launch local localhost read-only progress dashboard")
-    srv_p.add_argument("--workspace", action="append", default=[], help="Workspace directory to preload")
-    srv_p.add_argument("--host", default="127.0.0.1")
-    srv_p.add_argument("--port", type=int, default=8765)
-    srv_p.add_argument("--store", choices=("memory", "neo4j"), default="memory")
-    srv_p.add_argument(
-        "--allow-mutations",
-        action="store_true",
-        help="Allow mutating POST API endpoints (disabled by default; Web runs in read-only display mode)",
-    )
-
     return parser
 
 
@@ -591,10 +534,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             return handle_mcp(manager, args)
         if args.command == "skill":
             return handle_skill(args)
-        if args.command == "lab":
-            return handle_lab(manager, args)
-        if args.command == "serve":
-            return handle_serve(args)
         if args.command == "graph":
             return handle_graph(manager, args)
         if args.command == "workspace":

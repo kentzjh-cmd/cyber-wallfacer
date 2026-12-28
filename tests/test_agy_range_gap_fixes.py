@@ -45,7 +45,6 @@ from wallfacer.models import (
 )
 from wallfacer.service.onboarding import check_workspace_readiness
 from wallfacer.service.pipeline import WorkspacePipelineService
-from wallfacer.web.dashboard import DASHBOARD_HTML
 from wallfacer.workspace import LocalWorkspaceManager
 
 
@@ -175,7 +174,7 @@ class AgyRangeGapFixesTests(unittest.TestCase):
 
     def test_g3_mcp_schema_and_cve_remediation_brief_autodetect(self) -> None:
         tools_by_name = {tool["name"]: tool for tool in TOOL_DEFINITIONS}
-        for tool_name in ("wallfacer_get_remediation_brief", "wallfacer_verify_gate"):
+        for tool_name in ("wallfacer_closure", "wallfacer_sandbox_probe"):
             props = tools_by_name[tool_name]["inputSchema"]["properties"]
             self.assertIn("include_cves", props)
             self.assertIn("min_cve_severity", props)
@@ -347,12 +346,6 @@ class AgyRangeGapFixesTests(unittest.TestCase):
         for query in captured_queries:
             self.assertIn("properties(r)['requires_all_json'] AS requires_all_json", query)
             self.assertNotIn("r.requires_all_json AS requires_all_json", query)
-
-    def test_g7_dashboard_computes_kpi_counts_from_run_chains(self) -> None:
-        html = DASHBOARD_HTML
-        self.assertIn("if (chains.length > 0)", html)
-        self.assertIn("chains.forEach((c) =>", html)
-        self.assertIn("const totalChains = chains.length || (exploitable + needsCheck + mitigated + closed);", html)
 
     def test_g8_parse_evidence_items_handles_strings_and_json(self) -> None:
         from wallfacer.agentcore.graph_tools import _parse_evidence_items

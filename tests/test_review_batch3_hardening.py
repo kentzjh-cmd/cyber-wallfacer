@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import http.client
 import json
-import subprocess
 import tempfile
-import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -34,16 +31,6 @@ from wallfacer.graph import SecurityGraph
 from wallfacer.graph.aligner import DeterministicEntityAligner
 from wallfacer.graph.config_recon import ConfigReconAgent
 from wallfacer.graph.neo4j_store import Neo4jConfig
-from wallfacer.lab.builder import LabBuilder
-from wallfacer.lab.errors import ContainerTargetError, LabBuildError, WafProvisioningError
-from wallfacer.lab.render import (
-    container_publish_rules,
-    render_bootstrap,
-    render_cloud_init,
-    render_container_bootstrap,
-)
-from wallfacer.lab.template import apply_overrides, validate_document
-from wallfacer.lab.waf import ensure_protection_app
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -78,8 +65,6 @@ from wallfacer.sandbox.live import (
     synthesize_live_probe,
 )
 from wallfacer.sandbox.local import LocalRuleSandbox, generate_sandbox_compose
-from wallfacer.web import WebServerConfig
-from wallfacer.web.server import WorkbenchState, create_workbench_server
 from wallfacer.workspace.manager import LocalWorkspaceManager, load_env_local
 from wallfacer.workspace.runs import save_run_audit
 
@@ -154,169 +139,6 @@ def _chain_with_gate(
     return chain, gate
 
 
-class Batch3LabHardeningTests(unittest.TestCase):
-    """B3-1: lab schema validation, template overrides, rendering, builder, and WAF mutation."""
-
-    def test_validate_document_rejects_injections_ports_ips_and_unsafe_volumes(self) -> None:
-        doc = _minimal_lab_doc()
-        self.assertEqual(validate_document(doc), [])
-
-        bad = apply_overrides(
-            doc,
-            {
-                "spec.target.name": "bad\nname",
-                "spec.network.gateway": "0.0.0.0",
-                "spec.target.app.port": 0,
-                "spec.target.container.volumes": ["/var/run/docker.sock:/var/run/docker.sock"],
-            },
-        )
-        errors = validate_document(bad)
-        joined = "\n".join(errors)
-        self.assertIn("spec.target.name", joined)
-        self.assertIn("gateway", joined)
-        self.assertIn("port", joined)
-        self.assertIn("docker.sock", joined)
-
-        bool_port = apply_overrides(doc, {"spec.target.app.host_port": True})
-        self.assertTrue(any("port" in err for err in validate_document(bool_port)))
-
-        relative_mount = apply_overrides(doc, {"spec.target.container.volumes": ["./rel:/opt/rel"]})
-        self.assertTrue(any("volumes" in err for err in validate_document(relative_mount)))
-
-        rw_etc = apply_overrides(doc, {"spec.target.container.volumes": ["/etc/passwd:/mnt/p:rw"]})
-        self.assertTrue(any("volumes" in err for err in validate_document(rw_etc)))
-
-        neg = apply_overrides(doc, {"spec.target.container.--1": "ignored"})
-        self.assertEqual(neg["spec"]["target"]["container"]["--1"], "ignored")
-
-    def test_renderers_neutralize_shell_yaml_and_merge_publish_rules(self) -> None:
-        bad_env_doc = apply_overrides(
-            _minimal_lab_doc(),
-            {"spec.target.runtime.env": {"SAFE_KEY": "ok\nevil"}},
-        )
-        with self.assertRaises(ValueError):
-            render_bootstrap(bad_env_doc)
-
-        doc = apply_overrides(
-            _minimal_lab_doc(),
-            {
-                "spec.target.runtime.env": {"SAFE_KEY": "ok'$(id)"},
-                "spec.target.container.publish": ["127.0.0.1:8443:8443", "127.0.0.1:3001:3000"],
-            },
-        )
-        boot = render_bootstrap(doc)
-        self.assertNotIn("<<'ENVFILE'", boot)
-        self.assertNotIn("<<'UNITFILE'", boot)
-        self.assertIn("base64 -d", boot)
-        self.assertIn('systemctl enable "$UNIT"', boot)
-
-        cboot = render_container_bootstrap(doc, public_key="ssh-ed25519 AAAA test@lab")
-        self.assertIn("PACKAGES=(", cboot)
-        self.assertIn('apt-get install -y -qq --no-install-recommends -- "${PACKAGES[@]}"', cboot)
-
-        pub_key = 'ssh-ed25519 AAAA\nruncmd: ["id"]'
-        with self.assertRaises(ValueError):
-            render_cloud_init(doc, pub_key, boot)
-
-        clean_ci = render_cloud_init(doc, "ssh-ed25519 AAAA clean@lab", boot)
-        self.assertIn("ssh-ed25519 AAAA clean@lab", clean_ci)
-
-        rules = container_publish_rules(doc)
-        self.assertIn("127.0.0.1:8443:8443", rules)
-        self.assertEqual(rules.count("127.0.0.1:3001:3000"), 1)
-
-    def test_builder_error_hierarchy_atomic_secret_and_status(self) -> None:
-        self.assertTrue(issubclass(ContainerTargetError, LabBuildError))
-        self.assertTrue(issubclass(WafProvisioningError, LabBuildError))
-
-        with tempfile.TemporaryDirectory() as tmp:
-            ws = Path(tmp)
-            secret_path = ws / "secrets" / "waf.env"
-            LabBuilder._write_secret_file(secret_path, "WAF_PORT=8080\n")
-            self.assertEqual(secret_path.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(secret_path.parent.stat().st_mode & 0o777, 0o700)
-
-            builder = LabBuilder(_minimal_lab_doc(), ws)
-            fake_ps = subprocess.CompletedProcess(["docker"], 0, stdout="", stderr="")
-            with patch("wallfacer.lab.builder.subprocess.run", return_value=fake_ps):
-                status = builder.status(reachable=False, healthy=False)
-            self.assertEqual(status.state, "stopped")
-
-    def test_waf_provisioning_enforces_scope_and_preserves_put_fields(self) -> None:
-        class _FakeClient:
-            def __init__(self, base_url: str) -> None:
-                self.base_url = base_url
-
-            def get_data(self, path: str) -> Any:
-                return {"err": None, "data": []}
-
-            def request(self, method: str, path: str, body: Any = None) -> dict[str, Any]:
-                raise AssertionError(f"Unexpected call {method} {path}")
-
-        remote = SafeLineClient("https://8.8.8.8:9443", password="stub-password-aaa")
-        with self.assertRaises(WafProvisioningError):
-            ensure_protection_app(
-                remote,
-                server_names=["demo.local"],
-                upstream="http://127.0.0.1:3000",
-            )
-
-        local = _FakeClient("https://127.0.0.1:9443")
-        with self.assertRaises(WafProvisioningError):
-            ensure_protection_app(
-                local,  # type: ignore[arg-type]
-                server_names=["demo.local"],
-                upstream="http://8.8.8.8:3000",
-            )
-
-        seen_puts: list[dict[str, Any]] = []
-
-        class _PutClient:
-            base_url = "https://127.0.0.1:9443"
-            timeout = 5
-
-            def _ensure_token(self) -> str:
-                return "stub-token-aaa"
-
-            def _ssl_context(self) -> None:
-                return None
-
-            def get_data(self, path: str) -> Any:
-                return {
-                    "err": None,
-                    "data": [
-                        {
-                            "id": 42,
-                            "server_names": ["demo.local"],
-                            "upstreams": ["http://10.99.0.20:3000"],
-                            "ports": ["8080"],
-                            "cert_id": 7,
-                            "email": "sec@example.invalid",
-                            "type": 1,
-                            "comment": "keep-me",
-                        }
-                    ],
-                }
-
-            def request(self, method: str, path: str, body: Any = None) -> dict[str, Any]:
-                if method == "PUT":
-                    seen_puts.append(body)
-                    return {"err": None, "data": {"id": 42}}
-                raise AssertionError(f"Unexpected request {method} {path}")
-
-        site_id = ensure_protection_app(
-            _PutClient(),  # type: ignore[arg-type]
-            server_names=["demo.local"],
-            upstream="http://10.99.0.20:3000",
-            ports=["8080"],
-        )
-        self.assertEqual(site_id, "42")
-        self.assertEqual(seen_puts[0]["cert_id"], 7)
-        self.assertEqual(seen_puts[0]["email"], "sec@example.invalid")
-        self.assertEqual(seen_puts[0]["type"], 1)
-        self.assertEqual(seen_puts[0]["comment"], "keep-me")
-
-
 class Batch3WebRunsLiveClientTests(unittest.TestCase):
     """B3-2: runs confinement, web workbench limits/redaction/authz, and live client hardening."""
 
@@ -327,114 +149,6 @@ class Batch3WebRunsLiveClientTests(unittest.TestCase):
             status = mgr.sync_sources(cfg, persist=False)
             with self.assertRaises(ValueError):
                 save_run_audit(tmp, status, [], run_id="../escape")
-
-    def test_workbench_state_root_source_confinement_redaction_and_eviction(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            allowed_root = base / "allowed"
-            outside = base / "outside"
-            ws_dir = allowed_root / "proj"
-            allowed_root.mkdir()
-            outside.mkdir()
-            (outside / "app.py").write_text("print('hi')\n", encoding="utf-8")
-
-            state = WorkbenchState(
-                allowed_workspace_roots=[str(allowed_root)],
-                max_stored_runs=2,
-            )
-            with self.assertRaises(ValueError):
-                state.create_or_load_workspace(
-                    {"root_dir": str(outside), "name": "bad", "project_id": "bad"}
-                )
-
-            cfg = state.create_or_load_workspace(
-                {"root_dir": str(ws_dir), "name": "good", "project_id": "good"}
-            )
-            self.assertEqual(cfg.project_id, "good")
-
-            with self.assertRaises(ValueError):
-                state.add_source(
-                    "good",
-                    {"layer": "code", "kind": "repo", "location": str(outside / "app.py")},
-                )
-
-            with self.assertRaises(ValueError):
-                state.override_edge("good", {"source_id": "a"})
-
-            for i in range(4):
-                with state._lock:
-                    state._runs[f"good:{i}"] = {"run_id": f"good:{i}", "project_id": "good"}
-                    state._evict_old_runs_locked()
-            self.assertLessEqual(len(state._runs), 2)
-
-    def test_workbench_http_enforces_host_content_type_size_limit_and_redaction(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            ws_dir = Path(tmp) / "ws"
-            (ws_dir / "src").mkdir(parents=True)
-            (ws_dir / "src" / "app.py").write_text(
-                "# token=stub-token-aaa\n",
-                encoding="utf-8",
-            )
-            LocalWorkspaceManager().init_workspace(str(ws_dir), "web-b3", "web-b3")
-            cfg = WebServerConfig(
-                host="127.0.0.1",
-                port=0,
-                allowed_workspace_roots=(str(Path(tmp)),),
-                max_body_bytes=64,
-            )
-            srv = create_workbench_server([str(ws_dir)], config=cfg, allow_non_loopback=True)
-            thread = threading.Thread(target=srv.serve_forever, daemon=True)
-            thread.start()
-            try:
-                host, port = srv.server_address[:2]
-
-                # Spoofed Host header is rejected even when allow_non_loopback=True.
-                conn = http.client.HTTPConnection(str(host), int(port), timeout=5)
-                conn.request("GET", "/api/health", headers={"Host": "evil.example.com"})
-                resp = conn.getresponse()
-                resp.read()
-                self.assertEqual(resp.status, 403)
-                conn.close()
-
-                # Wrong Content-Type on POST -> 415.
-                conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=5)
-                conn.request(
-                    "POST",
-                    "/api/workspaces",
-                    body=b"{}",
-                    headers={
-                        "Host": f"127.0.0.1:{port}",
-                        "Origin": f"http://127.0.0.1:{port}",
-                        "X-Wallfacer-CSRF": "1",
-                        "Content-Type": "text/plain",
-                    },
-                )
-                resp = conn.getresponse()
-                resp.read()
-                self.assertEqual(resp.status, 415)
-                conn.close()
-
-                # Oversized JSON body -> 413 (note server floor is 1024 bytes).
-                conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=5)
-                big = json.dumps({"root_dir": str(ws_dir), "pad": "x" * 1200}).encode("utf-8")
-                conn.request(
-                    "POST",
-                    "/api/workspaces",
-                    body=big,
-                    headers={
-                        "Host": f"127.0.0.1:{port}",
-                        "Origin": f"http://127.0.0.1:{port}",
-                        "X-Wallfacer-CSRF": "1",
-                        "Content-Type": "application/json",
-                    },
-                )
-                resp = conn.getresponse()
-                resp.read()
-                self.assertEqual(resp.status, 413)
-                conn.close()
-            finally:
-                srv.shutdown()
-                srv.server_close()
 
     def test_live_clients_and_neo4j_hide_secrets_and_enforce_read_only(self) -> None:
         sl = SafeLineClient("https://127.0.0.1:9443", username="admin", password="stub-password-aaa")

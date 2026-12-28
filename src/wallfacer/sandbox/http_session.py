@@ -46,6 +46,7 @@ if TYPE_CHECKING:
 DEFAULT_SESSION_MAX_STEPS = 200
 DEFAULT_BODY_SNIPPET_LIMIT = 4096
 _ALLOWED_SESSION_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH"})
+_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _ANONYMOUS_PROFILES = frozenset({"anonymous", "none", "unauthenticated"})
 
 
@@ -215,6 +216,7 @@ class SandboxHttpSession:
         timeout: int = 15,
         max_steps: int = DEFAULT_SESSION_MAX_STEPS,
         allow_delete: bool = False,
+        allow_write_prefixes: Sequence[str] | None = None,
         auth_headers: Mapping[str, str] | None = None,
         auth_provider: AuthSessionProvider | None = None,
         secret_values: Sequence[str] | None = None,
@@ -247,6 +249,9 @@ class SandboxHttpSession:
         self._timeout = self._transport.timeout
         self._max_steps = max(1, int(max_steps))
         self._allow_delete = bool(allow_delete)
+        self._allow_write_prefixes: tuple[str, ...] | None = (
+            None if allow_write_prefixes is None else tuple(p for p in allow_write_prefixes if p)
+        )
         self._auth_headers = self._transport.auth_headers
         self._auth_provider = self._transport.auth_provider
         self._body_snippet_limit = max(256, int(body_snippet_limit))
@@ -397,10 +402,9 @@ class SandboxHttpSession:
             else _ALLOWED_SESSION_METHODS
         )
         if norm_method not in allowed_methods:
-            raise ValueError(
-                f"HTTP method {norm_method!r} is not permitted in sandbox session "
-                f"(allowed: {sorted(allowed_methods)})."
-            )
+            raise ValueError(f"HTTP method {norm_method!r} is not permitted in sandbox session (allowed: {sorted(allowed_methods)}).")
+        if self._allow_write_prefixes is not None and norm_method in _WRITE_METHODS and not any(path.startswith(p) for p in self._allow_write_prefixes):
+            raise ValueError(f"Write method {norm_method!r} on {path!r} is outside allow_write_prefixes {self._allow_write_prefixes}.")
         path_err = _validate_entry_path(path)
         if path_err is not None:
             raise ValueError(path_err)
@@ -749,24 +753,20 @@ class SandboxHttpSession:
                 attack_blocked = not still_vulnerable
         else:
             blocked_set = {int(s) for s in attack_blocked_statuses}
-            attack_blocked = final_attack_record.status_code in blocked_set
+            if final_attack_record.status_code == 404 and not benign_steps:
+                attack_blocked = False
+            else:
+                attack_blocked = final_attack_record.status_code in blocked_set
 
         closed = bool(attack_blocked and control_passed)
         if closed:
-            summary = (
-                f"Closure verified: multi-step attack neutralized across {len(attack_rids)} step(s) "
-                f"and {len(benign_rids)} benign control step(s) passed."
-            )
+            summary = f"Closure verified: multi-step attack neutralized across {len(attack_rids)} step(s) and {len(benign_rids)} benign control step(s) passed."
         elif not control_passed:
-            summary = (
-                "Closure rejected: benign control regression failed after fix "
-                f"(attack_blocked={attack_blocked})."
-            )
+            summary = f"Closure rejected: benign control regression failed after fix (attack_blocked={attack_blocked})."
+        elif final_attack_record.status_code == 404 and not benign_steps and not attack_indicator_quote.strip():
+            summary = "Closure rejected: HTTP 404 without a passing benign control cannot prove closure (possible route drift or typo)."
         else:
-            summary = (
-                f"Closure failed: multi-step attack still succeeded on final step "
-                f"(HTTP {final_attack_record.status_code})."
-            )
+            summary = f"Closure failed: multi-step attack still succeeded on final step (HTTP {final_attack_record.status_code})."
         return StatefulClosureReplayResult(
             closed=closed,
             attack_blocked=attack_blocked,

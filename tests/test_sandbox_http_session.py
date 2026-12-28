@@ -412,6 +412,104 @@ class SandboxHttpSessionTests(unittest.TestCase):
         )
         self.assertNotIn("Authorization", resolved)
 
+    def test_allow_write_prefixes_restricts_write_methods(self) -> None:
+        from wallfacer.sandbox.probe_profile import ProbeResponse
+
+        def _fake_req(
+            method: str,
+            base_url: str,
+            entry_point: str,
+            params: dict[str, str],
+            headers: dict[str, str],
+            body: str | None,
+            host_header: str = "",
+            timeout: int = 15,
+        ) -> ProbeResponse:
+            return ProbeResponse(url=f"{base_url}{entry_point}", status=200, body="ok", headers={})
+
+        ro_session = SandboxHttpSession(
+            direct_base_url="http://127.0.0.1:8080",
+            allow_write_prefixes=(),
+            requester=_fake_req,
+        )
+        self.assertEqual(ro_session.request(method="GET", path="/api/items").status_code, 200)
+        for method in ("POST", "PUT", "PATCH"):
+            with self.subTest(method=method):
+                with self.assertRaises(ValueError):
+                    ro_session.request(method=method, path="/api/items")
+
+        login_session = SandboxHttpSession(
+            direct_base_url="http://127.0.0.1:8080",
+            allow_write_prefixes=("/api/login",),
+            requester=_fake_req,
+        )
+        self.assertEqual(login_session.request(method="POST", path="/api/login").status_code, 200)
+        with self.assertRaises(ValueError):
+            login_session.request(method="POST", path="/api/BasketItems/")
+
+    def test_replay_closure_rejects_404_without_benign_control(self) -> None:
+        from wallfacer.sandbox.probe_profile import ProbeResponse
+
+        def _req(
+            method: str,
+            base_url: str,
+            entry_point: str,
+            params: dict[str, str],
+            headers: dict[str, str],
+            body: str | None,
+            host_header: str = "",
+            timeout: int = 15,
+        ) -> ProbeResponse:
+            status = 404 if entry_point == "/api/target" else 200
+            return ProbeResponse(url=f"{base_url}{entry_point}", status=status, body="{}", headers={})
+
+        session = SandboxHttpSession(direct_base_url="http://127.0.0.1:8080", requester=_req)
+        no_control = session.replay_closure(attack_steps=[{"method": "GET", "path": "/api/target"}])
+        self.assertFalse(no_control.closed)
+        self.assertFalse(no_control.attack_blocked)
+        self.assertIn("404", no_control.summary)
+
+        with_control = session.replay_closure(
+            attack_steps=[{"method": "GET", "path": "/api/target"}],
+            benign_steps=[{"method": "GET", "path": "/api/health"}],
+        )
+        self.assertTrue(with_control.closed)
+        self.assertTrue(with_control.attack_blocked)
+        self.assertTrue(with_control.control_passed)
+
+    def test_factory_forwards_allow_write_prefixes_option(self) -> None:
+        from types import SimpleNamespace
+
+        from wallfacer.sandbox.factory import build_workspace_http_session
+        from wallfacer.sandbox.probe_profile import ProbeResponse
+
+        def _fake_req(
+            method: str,
+            base_url: str,
+            entry_point: str,
+            params: dict[str, str],
+            headers: dict[str, str],
+            body: str | None,
+            host_header: str = "",
+            timeout: int = 15,
+        ) -> ProbeResponse:
+            return ProbeResponse(url=f"{base_url}{entry_point}", status=200, body="ok", headers={})
+
+        ws = SimpleNamespace(
+            root_dir=None,
+            verification=SimpleNamespace(
+                probe_profile="",
+                options={
+                    "direct_base_url": "http://127.0.0.1:8080",
+                    "allow_write_prefixes": [],
+                },
+            ),
+        )
+        session = build_workspace_http_session(ws, requester=_fake_req)  # type: ignore[arg-type]
+        self.assertEqual(session.request(method="GET", path="/api/items").status_code, 200)
+        with self.assertRaises(ValueError):
+            session.request(method="POST", path="/api/BasketItems/")
+
 
 if __name__ == "__main__":
     unittest.main()

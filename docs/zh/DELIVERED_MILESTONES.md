@@ -392,7 +392,7 @@ radon cc src/wallfacer/graph/aligner.py src/wallfacer/legacy/collaboration.py -s
 1. **冻结靶场基础形态，避免维护成本反客为主**：
    - 保留**容器单模式**（`templates/juice-shop-container.yaml`）与轻量本地 HTTP 靶桩作为可复现基线；
    - KVM 模式（`templates/juice-shop-node.yaml`、`dev/vm/`）标记为 `frozen / manual-only`，**停止横向扩充新靶场模板**；
-   - 仅补齐控制面唯一写路径 [src/wallfacer/lab/waf.py](../../src/wallfacer/lab/waf.py) 与配置渲染 [src/wallfacer/lab/render.py](../../src/wallfacer/lab/render.py) 的安全边界单测；**砍掉原计划中 `lab/builder.py` / `lab/target.py` 的低 ROI 生命周期补测**。
+   - 仅补齐控制面唯一写路径 src/wallfacer/lab/waf.py 与配置渲染 src/wallfacer/lab/render.py 的安全边界单测；**砍掉原计划中 `lab/builder.py` / `lab/target.py` 的低 ROI 生命周期补测**。
 2. **明确 Neo4j 5 的投入产出比（ROI）边界**：
    - 保留现有的 `GraphStore` Protocol 隔离与 CI 基线，**不做增量特性投入**；
    - 日常开发、评测基准与单项目运行一律以纯 stdlib 的 `SecurityGraph`（+ 轻量 JSON 快照）为一等路径；

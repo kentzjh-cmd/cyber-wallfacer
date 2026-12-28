@@ -1,6 +1,22 @@
-.PHONY: lint security-lint typecheck arch-guard docs-guard test coverage eval phase0-fetch phase0-eval smoke check
+.PHONY: hygiene budget install-hooks lint security-lint typecheck arch-guard docs-guard test coverage eval phase0-fetch phase0-eval smoke check
 
 PHASE0_CACHE ?= .cache/owasp-benchmark
+
+hygiene:
+	@bad="$$(git ls-files | grep -E '(^|/)\.env\.local$$|(^|/)\.wallfacer/|\.(db|sqlite|pem|key)$$' | grep -v '^\.wallfacer/baseline\.json$$' || true)"; \
+	if [ -n "$$bad" ]; then \
+		echo "ERROR: Secret or runtime state file is tracked in git:" >&2; \
+		printf '%s\n' "$$bad" >&2; \
+		exit 1; \
+	fi
+
+budget:
+	python3 scripts/budget_report.py --strict
+
+install-hooks:
+	chmod +x .githooks/pre-commit .githooks/pre-push
+	git config core.hooksPath .githooks
+	@echo "Git hooks installed (core.hooksPath = .githooks)."
 
 lint:
 	ruff check src tests scripts
@@ -50,4 +66,4 @@ phase0-eval:
 smoke:
 	PYTHONPATH=src python3 -m wallfacer.cli run --workspace examples/orders-benchmark --verify --close --format json > /dev/null && git diff --exit-code examples/orders-benchmark/wallfacer.yaml
 
-check: lint security-lint typecheck arch-guard docs-guard test coverage eval phase0-eval smoke
+check: hygiene budget lint security-lint typecheck arch-guard docs-guard test coverage eval phase0-eval smoke

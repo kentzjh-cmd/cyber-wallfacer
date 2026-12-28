@@ -6,7 +6,6 @@ import contextlib
 import io
 import json
 import tempfile
-import threading
 import unittest
 import urllib.request
 from pathlib import Path
@@ -47,7 +46,6 @@ from wallfacer.models import (
     SecurityNode,
     WorkspaceConfig,
 )
-from wallfacer.web import WebServerConfig, create_workbench_server
 
 _BENCHMARK_DIR = Path(__file__).resolve().parent.parent / "examples" / "orders-benchmark"
 
@@ -716,40 +714,6 @@ class ConfigReconAndAgentTests(unittest.TestCase):
         self.assertIn("orders-benchmark:sink-sqli-orders:1", run_chain_ids)
         self.assertIn("orders-benchmark:sink-sqli-orders:2", run_chain_ids)
         self.assertGreater(len(run_payload["chains"]), 3)
-
-        server = create_workbench_server(
-            [str(_BENCHMARK_DIR)],
-            WebServerConfig(host="127.0.0.1", port=0, open_browser=False),
-        )
-        host, port = server.server_address[:2]
-        base = f"http://{host}:{port}"
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            code_html, html = _http_request(f"{base}/")
-            self.assertEqual(code_html, 200)
-            self.assertIn("Cyber Wallfacer", html)
-            self.assertIn("Run History", html)
-
-            code_sync, _ = _http_request(
-                f"{base}/api/workspaces/orders-benchmark/sync",
-                method="POST",
-                payload={},
-            )
-            self.assertEqual(code_sync, 200)
-
-            code_align, raw_align = _http_request(
-                f"{base}/api/workspaces/orders-benchmark/align",
-                method="POST",
-                payload={},
-            )
-            self.assertEqual(code_align, 200)
-            web_align = json.loads(raw_align)
-            self.assertEqual(web_align["recon"]["project_id"], "orders-benchmark")
-            self.assertEqual(web_align["recon"]["unaligned_after"], [])
-        finally:
-            server.shutdown()
-            server.server_close()
 
     def test_per_batch_top_k_refreshed_candidate_catalog_and_target_file_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

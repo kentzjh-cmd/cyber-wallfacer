@@ -133,8 +133,8 @@ def run_verification(wallfacer_bin: str) -> None:
         if not installed_skill.is_file():
             raise RuntimeError(f"Expected packaged SKILL.md at {installed_skill}")
         skill_text = installed_skill.read_text(encoding="utf-8")
-        if "wallfacer_close_chain" not in skill_text:
-            raise RuntimeError("Installed SKILL.md is missing wallfacer_close_chain")
+        if "wallfacer_closure" not in skill_text:
+            raise RuntimeError("Installed SKILL.md is missing wallfacer_closure")
 
         # 2. Run pure-MCP stdio 5-step onboarding & closure loop
         proc = subprocess.Popen(
@@ -153,10 +153,12 @@ def run_verification(wallfacer_bin: str) -> None:
 
             tools_resp = _rpc_call(proc, 2, "tools/list", {})
             tools = tools_resp.get("tools") or []
-            if len(tools) < 19:
-                raise RuntimeError(f"Expected >= 19 MCP tools, got {len(tools)}")
+            if len(tools) != 10:
+                raise RuntimeError(f"Expected 10 canonical MCP tools, got {len(tools)}")
 
-            disc = _tool_call(proc, 3, "wallfacer_discover_workspace", {"directory": str(project_dir)})
+            disc = _tool_call(
+                proc, 3, "wallfacer_workspace", {"action": "discover", "directory": str(project_dir)}
+            )
             discovered_layers = {str(s.get("layer")) for s in (disc.get("sources") or [])}
             if not {"code", "waf"}.issubset(discovered_layers):
                 raise RuntimeError(f"Expected code & waf layers discovered, got {discovered_layers}")
@@ -164,13 +166,19 @@ def run_verification(wallfacer_bin: str) -> None:
             init_ws = _tool_call(
                 proc,
                 4,
-                "wallfacer_init_workspace",
-                {"directory": str(project_dir), "disabled_layers": ["edr", "host", "cloud"]},
+                "wallfacer_workspace",
+                {
+                    "action": "init",
+                    "directory": str(project_dir),
+                    "disabled_layers": ["edr", "host", "cloud"],
+                },
             )
             if not init_ws.get("written"):
-                raise RuntimeError(f"wallfacer_init_workspace failed: {init_ws}")
+                raise RuntimeError(f"wallfacer_workspace(init) failed: {init_ws}")
 
-            readiness = _tool_call(proc, 5, "wallfacer_check_readiness", {"workspace": str(project_dir)})
+            readiness = _tool_call(
+                proc, 5, "wallfacer_workspace", {"action": "readiness", "workspace": str(project_dir)}
+            )
             if not readiness.get("ready"):
                 raise RuntimeError(f"Workspace not ready after init: {readiness}")
 
@@ -188,8 +196,8 @@ def run_verification(wallfacer_bin: str) -> None:
             brief = _tool_call(
                 proc,
                 7,
-                "wallfacer_get_remediation_brief",
-                {"workspace": str(project_dir), "chain_id": chain_id},
+                "wallfacer_closure",
+                {"action": "brief", "workspace": str(project_dir), "chain_id": chain_id},
             )
             route = (brief.get("entry") or {}).get("route")
             if route != "/api/orders/search":
@@ -198,8 +206,9 @@ def run_verification(wallfacer_bin: str) -> None:
             closed = _tool_call(
                 proc,
                 8,
-                "wallfacer_close_chain",
+                "wallfacer_closure",
                 {
+                    "action": "close_chain",
                     "workspace": str(project_dir),
                     "chain_id": chain_id,
                     "action_type": "code_patch",

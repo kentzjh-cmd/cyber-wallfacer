@@ -8,9 +8,12 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from wallfacer.agentcore import RegexRedactor
-from wallfacer.cli.mcp import build_n5_tool_definitions, dispatch_n5_tool
+from wallfacer.cli.mcp import dispatch_n5_tool
+from wallfacer.cli.mcp.canonical import (
+    CANONICAL_TOOL_DEFINITIONS,
+    dispatch_canonical_tool,
+)
 from wallfacer.cli.mcp.graph_tools import (
-    GRAPH_TOOL_DEFINITIONS,
     handle_context_query,
     handle_exposure_corridors,
     handle_layer_signals,
@@ -18,7 +21,6 @@ from wallfacer.cli.mcp.graph_tools import (
     handle_verify_layered_anchor,
 )
 from wallfacer.cli.mcp.pipeline_tools import (
-    PIPELINE_TOOL_DEFINITIONS,
     handle_get_priority_frontier,
     handle_plan_choke_points,
     handle_run_pipeline,
@@ -50,7 +52,6 @@ from wallfacer.cli.mcp.stateful_store import (
     stateful_findings_path,
 )
 from wallfacer.cli.mcp.stateful_tools import (
-    STATEFUL_TOOL_DEFINITIONS,
     handle_anchor_runtime_observation,
     handle_record_stateful_finding,
     handle_refute_runtime_observation,
@@ -60,14 +61,12 @@ from wallfacer.cli.mcp.stateful_tools import (
     handle_sandbox_session_reset,
 )
 from wallfacer.cli.mcp.verification_tools import (
-    VERIFICATION_TOOL_DEFINITIONS,
     handle_close_chain,
     handle_get_remediation_brief,
     handle_verify_cve_runtime,
     handle_verify_gate,
 )
 from wallfacer.cli.mcp.workspace_tools import (
-    WORKSPACE_TOOL_DEFINITIONS,
     handle_check_readiness,
     handle_configure_source,
     handle_discover_workspace,
@@ -85,14 +84,7 @@ from wallfacer.sandbox import (
 )
 from wallfacer.workspace import LocalWorkspaceManager
 
-TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
-    *WORKSPACE_TOOL_DEFINITIONS,
-    *PIPELINE_TOOL_DEFINITIONS,
-    *GRAPH_TOOL_DEFINITIONS,
-    *VERIFICATION_TOOL_DEFINITIONS,
-    *STATEFUL_TOOL_DEFINITIONS,
-    *build_n5_tool_definitions(),
-)
+TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = CANONICAL_TOOL_DEFINITIONS
 
 
 class WallfacerMcpServer:
@@ -272,6 +264,9 @@ class WallfacerMcpServer:
         return self._redact_mapping_payload(result)
 
     def _dispatch_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        canonical_result = dispatch_canonical_tool(self, name, arguments)
+        if canonical_result is not None:
+            return canonical_result
         dispatch_table: dict[str, Callable[[Any, dict[str, Any]], dict[str, Any]]] = {
             "wallfacer_workspace_status": handle_workspace_status,
             "wallfacer_init_workspace": handle_init_workspace,
