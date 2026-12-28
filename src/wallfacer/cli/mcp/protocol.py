@@ -143,13 +143,17 @@ def handle_mcp_message(
             "error": {"code": -32601, "message": f"Method not found: {method}"},
         }
     except (PermissionError, ValueError, KeyError, FileNotFoundError, AgentGuardrailError) as exc:
+        reason = server._redactor.redact_text(str(exc))
         return {
             "jsonrpc": "2.0",
             "id": req_id,
             "result": {
-                "content": [
-                    {"type": "text", "text": f"Error: {server._redactor.redact_text(str(exc))}"}
-                ],
+                "content": [{"type": "text", "text": f"Error: {reason}"}],
+                "structuredContent": {
+                    "rejected": True,
+                    "error_type": type(exc).__name__,
+                    "reason": reason,
+                },
                 "isError": True,
             },
         }

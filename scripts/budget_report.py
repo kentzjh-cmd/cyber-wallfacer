@@ -11,7 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src" / "wallfacer"
 TESTS_ROOT = REPO_ROOT / "tests"
 
-TOTAL_LOC_BUDGET = 67463
+TOTAL_LOC_BUDGET = 67652
 PACKAGE_WARN_BUFFER = 150
 SOFT_FILE_LOC = 500
 
@@ -22,7 +22,7 @@ PACKAGE_LOC_BUDGETS: dict[str, int] = {
     "sandbox": 10122,
     "collectors": 9936,
     "deduction": 8755,
-    "cli": 5362,
+    "cli": 5551,
     "graph": 6003,
     "service": 9314,
     "workspace": 3360,

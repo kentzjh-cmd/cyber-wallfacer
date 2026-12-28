@@ -32,6 +32,7 @@ from wallfacer.cli.mcp.pipeline_tools import (
     handle_plan_choke_points,
     handle_run_pipeline,
 )
+from wallfacer.cli.mcp.state_envelope import attach_state_envelope
 from wallfacer.cli.mcp.stateful_tools import (
     handle_anchor_runtime_observation,
     handle_record_stateful_finding,
@@ -434,31 +435,34 @@ def dispatch_canonical_tool(
     arguments: dict[str, Any],
 ) -> dict[str, Any] | None:
     """Dispatch a canonical Phase 4 MCP tool call, or return ``None`` if not canonical."""
+    def _wrap(res: dict[str, Any]) -> dict[str, Any]:
+        return attach_state_envelope(server, name, arguments, res)
+
     if name == "wallfacer_workspace":
         action = _pick_selector(
             name, arguments, "action", ("discover", "init", "configure_source", "readiness", "status")
         )
         if action == "discover":
-            return handle_discover_workspace(server, _without(arguments, "action"))
+            return _wrap(handle_discover_workspace(server, _without(arguments, "action")))
         if action == "init":
-            return handle_init_workspace(server, _without(arguments, "action"))
+            return _wrap(handle_init_workspace(server, _without(arguments, "action")))
         if action == "configure_source":
             forwarded = _without(arguments, "action", "source_action", "operation")
             src_action = arguments.get("source_action") or arguments.get("operation") or "upsert"
             forwarded["action"] = str(src_action)
-            return handle_configure_source(server, forwarded)
+            return _wrap(handle_configure_source(server, forwarded))
         if action == "readiness":
-            return handle_check_readiness(server, _without(arguments, "action"))
-        return handle_workspace_status(server, _without(arguments, "action"))
+            return _wrap(handle_check_readiness(server, _without(arguments, "action")))
+        return _wrap(handle_workspace_status(server, _without(arguments, "action")))
 
     if name == "wallfacer_orient":
         view = _pick_selector(name, arguments, "view", ("review_queue", "gaps", "coverage"))
         forwarded = _without(arguments, "view")
         if view == "review_queue":
-            return handle_get_review_queue(server, forwarded)
+            return _wrap(handle_get_review_queue(server, forwarded))
         if view == "gaps":
-            return handle_list_gaps(server, forwarded)
-        return handle_get_coverage(server, forwarded)
+            return _wrap(handle_list_gaps(server, forwarded))
+        return _wrap(handle_get_coverage(server, forwarded))
 
     if name == "wallfacer_graph_query":
         view = _pick_selector(
@@ -469,17 +473,17 @@ def dispatch_canonical_tool(
         )
         forwarded = _without(arguments, "view")
         if view == "context":
-            return handle_context_query(server, forwarded)
+            return _wrap(handle_context_query(server, forwarded))
         if view == "layer_signals":
-            return handle_layer_signals(server, forwarded)
+            return _wrap(handle_layer_signals(server, forwarded))
         if view == "exposure_corridors":
-            return handle_exposure_corridors(server, forwarded)
+            return _wrap(handle_exposure_corridors(server, forwarded))
         if view == "unconsumed_signals":
-            return handle_unconsumed_signals(server, forwarded)
-        return handle_get_priority_frontier(server, forwarded)
+            return _wrap(handle_unconsumed_signals(server, forwarded))
+        return _wrap(handle_get_priority_frontier(server, forwarded))
 
     if name == "wallfacer_verify_anchor":
-        return handle_verify_layered_anchor(server, arguments)
+        return _wrap(handle_verify_layered_anchor(server, arguments))
 
     if name == "wallfacer_graph_write":
         action = _pick_selector(
@@ -497,31 +501,31 @@ def dispatch_canonical_tool(
         )
         forwarded = _without(arguments, "action")
         if action == "assert_finding":
-            return handle_assert_finding(server, forwarded)
+            return _wrap(handle_assert_finding(server, forwarded))
         if action == "assert_link":
-            return handle_assert_link(server, forwarded)
+            return _wrap(handle_assert_link(server, forwarded))
         if action == "refute_item":
-            return handle_refute_item(server, forwarded)
+            return _wrap(handle_refute_item(server, forwarded))
         if action == "record_stateful_finding":
-            return handle_record_stateful_finding(server, forwarded)
+            return _wrap(handle_record_stateful_finding(server, forwarded))
         if action == "anchor_observation":
-            return handle_anchor_runtime_observation(server, forwarded)
-        return handle_refute_runtime_observation(server, forwarded)
+            return _wrap(handle_anchor_runtime_observation(server, forwarded))
+        return _wrap(handle_refute_runtime_observation(server, forwarded))
 
     if name == "wallfacer_run_pipeline":
-        return handle_run_pipeline(server, arguments)
+        return _wrap(handle_run_pipeline(server, arguments))
 
     if name == "wallfacer_plan_choke_points":
-        return handle_plan_choke_points(server, arguments)
+        return _wrap(handle_plan_choke_points(server, arguments))
 
     if name == "wallfacer_sandbox_http":
         action = _pick_selector(name, arguments, "action", ("request", "diff", "reset"))
         forwarded = _without(arguments, "action")
         if action == "request":
-            return handle_sandbox_request(server, forwarded)
+            return _wrap(handle_sandbox_request(server, forwarded))
         if action == "diff":
-            return handle_sandbox_diff_request(server, forwarded)
-        return handle_sandbox_session_reset(server, forwarded)
+            return _wrap(handle_sandbox_diff_request(server, forwarded))
+        return _wrap(handle_sandbox_session_reset(server, forwarded))
 
     if name == "wallfacer_sandbox_probe":
         action = _pick_selector(
@@ -529,23 +533,23 @@ def dispatch_canonical_tool(
         )
         forwarded = _without(arguments, "action")
         if action == "verify_gate":
-            return handle_verify_gate(server, forwarded)
+            return _wrap(handle_verify_gate(server, forwarded))
         if action == "verify_cve_runtime":
-            return handle_verify_cve_runtime(server, forwarded)
+            return _wrap(handle_verify_cve_runtime(server, forwarded))
         if action == "submit":
-            return handle_submit_sandbox_probe(server, forwarded)
+            return _wrap(handle_submit_sandbox_probe(server, forwarded))
         if action == "poll":
-            return handle_poll_sandbox_probes(server, forwarded)
-        return handle_cancel_chain_probes(server, forwarded)
+            return _wrap(handle_poll_sandbox_probes(server, forwarded))
+        return _wrap(handle_cancel_chain_probes(server, forwarded))
 
     if name == "wallfacer_closure":
         action = _pick_selector(name, arguments, "action", ("brief", "close_chain", "replay_stateful"))
         forwarded = _without(arguments, "action")
         if action == "brief":
-            return handle_get_remediation_brief(server, forwarded)
+            return _wrap(handle_get_remediation_brief(server, forwarded))
         if action == "close_chain":
-            return handle_close_chain(server, forwarded)
-        return handle_replay_stateful_closure(server, forwarded)
+            return _wrap(handle_close_chain(server, forwarded))
+        return _wrap(handle_replay_stateful_closure(server, forwarded))
 
     return None
 

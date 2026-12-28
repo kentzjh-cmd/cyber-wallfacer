@@ -55,7 +55,8 @@ class BlankClientOnboardingTests(unittest.TestCase):
             rc = cli_main(["skill", "show"])
         self.assertEqual(rc, 0)
         self.assertIn("Cyber Wallfacer", buf.getvalue())
-        self.assertIn("wallfacer_discover_workspace", buf.getvalue())
+        self.assertIn("wallfacer_workspace", buf.getvalue())
+        self.assertIn("_state", buf.getvalue())
 
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "custom-skill"
@@ -63,7 +64,7 @@ class BlankClientOnboardingTests(unittest.TestCase):
             self.assertEqual(rc_install, 0)
             installed = dest / "SKILL.md"
             self.assertTrue(installed.is_file())
-            self.assertIn("wallfacer_close_chain", installed.read_text(encoding="utf-8"))
+            self.assertIn("wallfacer_closure", installed.read_text(encoding="utf-8"))
 
             # Refuses to overwrite without --force
             rc_dup = cli_main(["skill", "install", "--dir", str(dest)])
