@@ -511,7 +511,7 @@ def _ant_match_segments(pattern_segments: tuple[str, ...], path_segments: tuple[
     return _ant_match_segments(pattern_segments[1:], path_segments[1:])
 
 
-def ant_pattern_matches(pattern: str, route_path: str) -> bool:
+def _ant_pattern_matches(pattern: str, route_path: str) -> bool:
     """Match a Spring Ant-style route pattern against ``route_path``.
 
     Supported Spring ``AntPathMatcher`` semantics:
@@ -591,7 +591,7 @@ def extract_java_methods(text: str, file_path: str) -> list[JavaMethod]:
     return methods
 
 
-def extract_spring_route_records(
+def _extract_spring_route_records(
     text: str,
     file_path: str,
     security_rules: list[SecurityMatcherRule],
@@ -679,7 +679,7 @@ def extract_spring_route_records(
                                     and rule.http_method != http_method
                                 ):
                                     continue
-                                if ant_pattern_matches(rule.pattern, full_path):
+                                if _ant_pattern_matches(rule.pattern, full_path):
                                     if rule.auth_required:
                                         label = f"SecurityFilterChain:{rule.action}({rule.pattern})"
                                         if label not in route_auth:
@@ -727,7 +727,7 @@ def extract_spring_routes(
     """Public helper returning extracted Spring MVC routes from a single Java file."""
     return [
         rec.route
-        for rec in extract_spring_route_records(text, file_path, security_rules or [])
+        for rec in _extract_spring_route_records(text, file_path, security_rules or [])
     ]
 
 
@@ -874,7 +874,7 @@ class JavaSpringEndpointExtractor:
 
         records: list[_JavaRouteRecord] = []
         for rel_label, text in source_texts.items():
-            records.extend(extract_spring_route_records(text, rel_label, security_rules))
+            records.extend(_extract_spring_route_records(text, rel_label, security_rules))
 
         if not records:
             return [], []

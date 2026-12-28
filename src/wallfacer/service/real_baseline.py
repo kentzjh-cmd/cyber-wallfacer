@@ -133,7 +133,7 @@ def _chain_matches(chain: AttackChain, needle: str) -> bool:
     return needle.lower() in _chain_text(chain)
 
 
-def is_git_ignored(path: Path, repo_root: Path) -> bool:
+def _is_git_ignored(path: Path, repo_root: Path) -> bool:
     """Return True when *path* is ignored by git (or falls under a git-ignored repos/ checkout)."""
     try:
         rel = path.resolve().relative_to(repo_root.resolve())
@@ -177,7 +177,7 @@ def evaluate_fixture(
     ws.repo_paths = [
         rp
         for rp in ws.repo_paths
-        if not is_git_ignored((workspace_dir / rp), repo_root)
+        if not _is_git_ignored((workspace_dir / rp), repo_root)
     ]
     store = SecurityGraph()
     svc = service or WorkspacePipelineService(manager)

@@ -38,7 +38,7 @@ _SAFE_LOGIN_METHODS = frozenset({"GET", "POST", "PUT"})
 _ANONYMOUS_PROFILES = frozenset({"anonymous", "none", "unauthenticated"})
 
 
-def extract_html_csrf_token(html: str, field_name: str = "") -> tuple[str, str]:
+def _extract_html_csrf_token(html: str, field_name: str = "") -> tuple[str, str]:
     """Extract ``(matched_field_name, token_value)`` matching ``field_name`` (or common names)."""
     names = (
         (field_name.strip(),)
@@ -379,7 +379,7 @@ class AuthSessionProvider:
                     self._secrets.append(csrf_val)
             if form_payload is not None and pre_body:
                 target_field = spec.csrf_form_field.strip()
-                matched_field, html_token = extract_html_csrf_token(pre_body, target_field)
+                matched_field, html_token = _extract_html_csrf_token(pre_body, target_field)
                 inject_key = target_field or matched_field
                 if html_token and inject_key and inject_key not in form_payload:
                     form_payload[inject_key] = html_token

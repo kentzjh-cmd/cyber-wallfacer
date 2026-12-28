@@ -26,7 +26,7 @@ from wallfacer.sandbox.probe_profile import (
     validate_target_url,
 )
 
-DEFAULT_LOGIN_MARKERS = (
+_DEFAULT_LOGIN_MARKERS = (
     'type="password"',
     "type='password'",
     'name="password"',
@@ -150,7 +150,7 @@ def run_auth_matrix(
     timeout: float = 10.0,
     allow_remote: bool = False,
     verify_tls: bool = True,
-    login_markers: Sequence[str] = DEFAULT_LOGIN_MARKERS,
+    login_markers: Sequence[str] = _DEFAULT_LOGIN_MARKERS,
     denied_markers: Sequence[str] = _DEFAULT_DENIED_MARKERS,
 ) -> AuthMatrixReport:
     """Execute a safe, read-only multi-role HTTP access matrix against an isolated lab target."""
@@ -349,7 +349,7 @@ def run_workspace_auth_matrix(
     matrix_opts = matrix_cfg if isinstance(matrix_cfg, Mapping) else {}
     login_markers = tuple(
         str(m)
-        for m in (matrix_opts.get("login_markers") or DEFAULT_LOGIN_MARKERS)
+        for m in (matrix_opts.get("login_markers") or _DEFAULT_LOGIN_MARKERS)
         if str(m)
     )
     denied_markers = tuple(

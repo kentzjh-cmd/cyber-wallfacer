@@ -446,7 +446,7 @@ def configure_workspace_source(
     }
 
 
-def resolve_workspace_probe_profile(
+def _resolve_workspace_probe_profile(
     ws: WorkspaceConfig,
     workspace_dir: Path,
 ) -> tuple[Path | None, str]:
@@ -596,7 +596,7 @@ def check_workspace_readiness(
             or ""
         ).strip()
         if not base_url and ws.verification.probe_profile:
-            profile_path, probe_profile_note = resolve_workspace_probe_profile(ws, workspace_dir)
+            profile_path, probe_profile_note = _resolve_workspace_probe_profile(ws, workspace_dir)
             if profile_path is not None:
                 try:
                     raw_profile = json.loads(profile_path.read_text(encoding="utf-8"))

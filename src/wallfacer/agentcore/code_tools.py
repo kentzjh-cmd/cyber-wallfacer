@@ -84,8 +84,8 @@ _OUTLINE_FALLBACK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
 )
-RG_EXECUTABLE: str | None = shutil.which("rg")
-GREP_EXECUTABLE: str | None = shutil.which("grep")
+_RG_EXECUTABLE: str | None = shutil.which("rg")
+_GREP_EXECUTABLE: str | None = shutil.which("grep")
 
 
 def _call_dotted_name(node: ast.AST) -> str:
@@ -397,7 +397,7 @@ class ListWorkspaceFilesTool:
         )
         max_results = parse_bounded_int(args, "max_results", 150, minimum=1, maximum=300)
         all_files = _fast_list_confined_files(
-            self._roots, subdir=subdir, extensions=extensions, rg_executable=RG_EXECUTABLE
+            self._roots, subdir=subdir, extensions=extensions, rg_executable=_RG_EXECUTABLE
         )
         if pattern:
             all_files = [(fp, rel) for fp, rel in all_files if _matches_glob_pattern(rel, pattern)]
@@ -538,8 +538,8 @@ class SearchCodeTool:
             self._redactor,
             session=self._session,
             max_file_bytes=self._max_file_bytes,
-            rg_executable=RG_EXECUTABLE,
-            grep_executable=GREP_EXECUTABLE,
+            rg_executable=_RG_EXECUTABLE,
+            grep_executable=_GREP_EXECUTABLE,
         )
         return engine.execute(args)
 
@@ -616,8 +616,8 @@ class FindCallersTool:
             glob_pat=glob_pat,
             exclude_globs=exclude_globs,
             max_file_bytes=self._max_file_bytes,
-            rg_executable=RG_EXECUTABLE,
-            grep_executable=GREP_EXECUTABLE,
+            rg_executable=_RG_EXECUTABLE,
+            grep_executable=_GREP_EXECUTABLE,
         )
         if fast_hits is not None:
             candidate_files = fast_hits[0]

@@ -21,8 +21,8 @@ from wallfacer.agentcore.confinement import (
 )
 
 _MAX_SEARCH_LINE_CHARS = 500
-RG_EXECUTABLE: str | None = shutil.which("rg")
-GREP_EXECUTABLE: str | None = shutil.which("grep")
+_RG_EXECUTABLE: str | None = shutil.which("rg")
+_GREP_EXECUTABLE: str | None = shutil.which("grep")
 _PCRE_ONLY_RE = re.compile(r"\\(?:[dDwWsSbBAZ]|x[0-9a-fA-F]{2})|\(\?")
 _UNSET: Any = object()
 
@@ -96,7 +96,7 @@ def _fast_list_confined_files(
     rg_executable: str | None = _UNSET,
 ) -> list[tuple[Path, str]]:
     """List confined workspace files using ``rg --files`` when available, falling back to Python."""
-    active_rg = RG_EXECUTABLE if rg_executable is _UNSET else rg_executable
+    active_rg = _RG_EXECUTABLE if rg_executable is _UNSET else rg_executable
     if not active_rg:
         return _iter_confined_files(roots, subdir=subdir, extensions=extensions)
     targets = _resolve_root_targets(roots, subdir)
@@ -177,8 +177,8 @@ def fast_candidate_files(
     Returns ``(candidates, skipped_large_files)`` or ``None`` when neither CLI backend
     is available/usable so callers can transparently fall back to Python scanning.
     """
-    active_rg = RG_EXECUTABLE if rg_executable is _UNSET else rg_executable
-    active_grep = GREP_EXECUTABLE if grep_executable is _UNSET else grep_executable
+    active_rg = _RG_EXECUTABLE if rg_executable is _UNSET else rg_executable
+    active_grep = _GREP_EXECUTABLE if grep_executable is _UNSET else grep_executable
     targets = _resolve_root_targets(roots, subdir)
     if not targets:
         return [], 0

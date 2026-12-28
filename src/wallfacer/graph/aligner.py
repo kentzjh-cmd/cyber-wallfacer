@@ -163,7 +163,7 @@ def _strip_dot_slash(path_str: str) -> str:
     return cleaned
 
 
-def path_matches_repo(node_file: str, repo_path: str) -> bool:
+def _path_matches_repo(node_file: str, repo_path: str) -> bool:
     raw_rp = repo_path.strip().replace("\\", "/")
     nf = _strip_dot_slash(node_file.strip()).lstrip("/")
     if not nf:
@@ -563,7 +563,7 @@ def _binding_matches_code(
         if node_svc != binding.service:
             return False
     if binding.repo_path:
-        return path_matches_repo(str(node.attributes.get("file") or ""), binding.repo_path)
+        return _path_matches_repo(str(node.attributes.get("file") or ""), binding.repo_path)
     return True
 
 
