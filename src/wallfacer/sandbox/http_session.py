@@ -18,7 +18,9 @@ from __future__ import annotations
 import hashlib
 import http.cookies
 import json
+import posixpath
 import threading
+import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
@@ -48,6 +50,18 @@ DEFAULT_BODY_SNIPPET_LIMIT = 4096
 _ALLOWED_SESSION_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH"})
 _WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _ANONYMOUS_PROFILES = frozenset({"anonymous", "none", "unauthenticated"})
+
+
+def _norm_url_path(value: str) -> str:
+    raw = urllib.parse.urlsplit(value.strip()).path or "/"
+    norm = posixpath.normpath(raw)
+    return norm if norm.startswith("/") else "/" + norm
+
+
+def _path_matches_write_prefix(path: str, prefix: str) -> bool:
+    """Return True when the normalized request path falls on/under ``prefix``."""
+    norm_path, norm_prefix = _norm_url_path(path), _norm_url_path(prefix)
+    return norm_path.startswith("/") if norm_prefix == "/" else (norm_path == norm_prefix or norm_path.startswith(norm_prefix + "/"))
 
 
 class SessionBudgetError(RuntimeError):
@@ -258,11 +272,7 @@ class SandboxHttpSession:
         self._redactor = self._transport.redactor
 
         self._receipt_store = receipt_store if receipt_store is not None else HttpReceiptStore()
-        self._requester: SessionRequester = (
-            requester
-            if requester is not None
-            else self._default_request
-        )
+        self._requester: SessionRequester = requester if requester is not None else self._default_request
         self._lock = threading.RLock()
         self._cookie_jars: dict[tuple[str, str], dict[str, str]] = {}
         self._steps: list[SessionStepRecord] = []
@@ -285,16 +295,7 @@ class SandboxHttpSession:
         host_header: str = "",
         timeout: int = 15,
     ) -> ProbeResponse:
-        return self._transport.send(
-            method,
-            base_url,
-            entry_point,
-            params,
-            headers,
-            body,
-            host_header=host_header,
-            timeout=timeout,
-        )
+        return self._transport.send(method, base_url, entry_point, params, headers, body, host_header=host_header, timeout=timeout)
 
     @property
     def direct_base_url(self) -> str:
@@ -403,11 +404,15 @@ class SandboxHttpSession:
         )
         if norm_method not in allowed_methods:
             raise ValueError(f"HTTP method {norm_method!r} is not permitted in sandbox session (allowed: {sorted(allowed_methods)}).")
-        if self._allow_write_prefixes is not None and norm_method in _WRITE_METHODS and not any(path.startswith(p) for p in self._allow_write_prefixes):
-            raise ValueError(f"Write method {norm_method!r} on {path!r} is outside allow_write_prefixes {self._allow_write_prefixes}.")
         path_err = _validate_entry_path(path)
         if path_err is not None:
             raise ValueError(path_err)
+        if (
+            self._allow_write_prefixes is not None
+            and norm_method in _WRITE_METHODS
+            and not any(_path_matches_write_prefix(path, p) for p in self._allow_write_prefixes)
+        ):
+            raise ValueError(f"Write method {norm_method!r} on {path!r} is outside allow_write_prefixes {self._allow_write_prefixes}.")
         bad_header = _validate_headers(headers)
         if bad_header is not None:
             raise ValueError(f"Header {bad_header!r} contains illegal CR/LF characters.")
@@ -494,16 +499,7 @@ class SandboxHttpSession:
         )
         effective_headers = self._merge_cookies(resolved_headers, jar_snapshot)
 
-        response = self._requester(
-            norm_method,
-            base_url,
-            path,
-            clean_params,
-            effective_headers,
-            effective_body,
-            host_header=host_header,
-            timeout=self._timeout,
-        )
+        response = self._requester(norm_method, base_url, path, clean_params, effective_headers, effective_body, host_header=host_header, timeout=self._timeout)
         if (
             self._auth_provider is not None
             and response.status == 401
@@ -735,6 +731,8 @@ class SandboxHttpSession:
             or final_attack_record.status_code >= 500
         ):
             attack_blocked = False
+        elif final_attack_record.status_code == 404 and not benign_steps:
+            attack_blocked = False
         elif attack_indicator_quote.strip():
             full_bodies = getattr(self, "_full_redacted_bodies", {})
             full_body = full_bodies.get(final_attack_record.receipt_id)
@@ -753,17 +751,14 @@ class SandboxHttpSession:
                 attack_blocked = not still_vulnerable
         else:
             blocked_set = {int(s) for s in attack_blocked_statuses}
-            if final_attack_record.status_code == 404 and not benign_steps:
-                attack_blocked = False
-            else:
-                attack_blocked = final_attack_record.status_code in blocked_set
+            attack_blocked = final_attack_record.status_code in blocked_set
 
         closed = bool(attack_blocked and control_passed)
         if closed:
             summary = f"Closure verified: multi-step attack neutralized across {len(attack_rids)} step(s) and {len(benign_rids)} benign control step(s) passed."
         elif not control_passed:
             summary = f"Closure rejected: benign control regression failed after fix (attack_blocked={attack_blocked})."
-        elif final_attack_record.status_code == 404 and not benign_steps and not attack_indicator_quote.strip():
+        elif final_attack_record.status_code == 404 and not benign_steps:
             summary = "Closure rejected: HTTP 404 without a passing benign control cannot prove closure (possible route drift or typo)."
         else:
             summary = f"Closure failed: multi-step attack still succeeded on final step (HTTP {final_attack_record.status_code})."

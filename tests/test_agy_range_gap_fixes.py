@@ -383,8 +383,93 @@ class AgyRangeGapFixesTests(unittest.TestCase):
     def test_g10_mcp_run_pipeline_exposes_llm_and_collaborate_schema(self) -> None:
         tools_by_name = {tool["name"]: tool for tool in TOOL_DEFINITIONS}
         props = tools_by_name["wallfacer_run_pipeline"]["inputSchema"]["properties"]
-        for key in ("target", "use_llm", "audit_code", "collaborate"):
+        for key in ("target", "use_llm", "audit_code"):
             self.assertIn(key, props)
+        self.assertNotIn("collaborate", props)
+
+    def test_canonical_tools_expose_core_sub_action_schemas(self) -> None:
+        tools_by_name = {tool["name"]: tool for tool in TOOL_DEFINITIONS}
+        expected_keys = {
+            "wallfacer_graph_write": (
+                "anchor",
+                "anchors",
+                "node_id",
+                "name",
+                "node_type",
+                "layer",
+                "source_id",
+                "target_id",
+                "relation",
+                "target_kind",
+                "reason",
+                "rationale",
+                "title",
+                "vuln_type",
+                "summary",
+                "receipt_ids",
+                "verbatim_quotes",
+                "entry_point",
+                "evidence_refs",
+                "code_quotes",
+                "observation_id",
+                "verdict",
+                "attributes",
+            ),
+            "wallfacer_sandbox_http": (
+                "method",
+                "path",
+                "params",
+                "headers",
+                "body",
+                "json_body",
+                "auth_profile",
+                "profiles",
+                "channel",
+                "session_id",
+                "clear_history",
+                "chain_id",
+                "gate_id",
+            ),
+            "wallfacer_sandbox_probe": (
+                "include_cves",
+                "min_cve_severity",
+                "sandbox",
+                "chain_id",
+                "gate_id",
+                "stage",
+                "hypothesis",
+                "probe_overrides",
+                "job_ids",
+                "timeout",
+                "only_completed",
+                "persist_to_graph",
+                "reason",
+                "container",
+            ),
+            "wallfacer_closure": (
+                "include_cves",
+                "min_cve_severity",
+                "sandbox",
+                "chain_id",
+                "preferred_action",
+                "verify",
+                "apply_sandbox",
+                "action_type",
+                "require_control_check",
+                "include_pr_evidence",
+                "container",
+                "finding_id",
+                "attack_receipt_ids",
+                "attack_steps",
+                "attack_indicator_quote",
+                "benign_steps",
+            ),
+        }
+        for tool_name, keys in expected_keys.items():
+            with self.subTest(tool=tool_name):
+                props = tools_by_name[tool_name]["inputSchema"]["properties"]
+                for key in keys:
+                    self.assertIn(key, props)
 
 
 if __name__ == "__main__":
