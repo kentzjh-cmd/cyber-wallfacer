@@ -7,9 +7,12 @@ everything the quickstart and the MCP/agent skill need is actually declared in
 
 from __future__ import annotations
 
+import contextlib
+import io
 import re
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 try:  # Python 3.11+
     import tomllib
@@ -20,7 +23,7 @@ import wallfacer
 import wallfacer.cli
 from wallfacer.cli import CLI_COMMANDS
 from wallfacer.cli.app import build_parser
-from wallfacer.cli.commands.agent import read_packaged_skill
+from wallfacer.cli.commands.agent import handle_skill
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _PYPROJECT = _REPO_ROOT / "pyproject.toml"
@@ -112,7 +115,11 @@ class PackagingContractTests(unittest.TestCase):
             repo_skill.read_text(encoding="utf-8"),
             "packaged SKILL.md drifted from skills/wallfacer/SKILL.md",
         )
-        skill_text = read_packaged_skill()
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            exit_code = handle_skill(SimpleNamespace(skill_action="show"))
+        self.assertEqual(exit_code, 0)
+        skill_text = buffer.getvalue()
         # N2-5 layer query views must be documented in the packaged skill
         self.assertIn("wallfacer_graph_query", skill_text)
         for view in (

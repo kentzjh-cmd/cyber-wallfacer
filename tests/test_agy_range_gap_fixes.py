@@ -25,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
+from wallfacer.agentcore.graph_tools import RecordGateVerdictTool
 from wallfacer.cli.mcp_server import TOOL_DEFINITIONS, WallfacerMcpServer
 from wallfacer.graph import SecurityGraph
 from wallfacer.graph.neo4j_store import Neo4jGraphStore
@@ -347,36 +348,64 @@ class AgyRangeGapFixesTests(unittest.TestCase):
             self.assertIn("properties(r)['requires_all_json'] AS requires_all_json", query)
             self.assertNotIn("r.requires_all_json AS requires_all_json", query)
 
-    def test_g8_parse_evidence_items_handles_strings_and_json(self) -> None:
-        from wallfacer.agentcore.graph_tools import parse_evidence_items
+    def test_g8_record_gate_verdict_normalizes_string_and_json_evidence(self) -> None:
+        store = SecurityGraph()
+        pid = "g8-evidence"
+        store.save_chain(
+            AttackChain(
+                chain_id="chain-1",
+                project_id=pid,
+                target_node_id="sink-1",
+                path_node_ids=["net-1", "sink-1"],
+            )
+        )
+        tool = RecordGateVerdictTool(store, pid)
+
+        def _record(gate_id: str, evidences: Any) -> tuple[dict[str, Any], list[Evidence]]:
+            """Record one gate verdict and return the tool output plus persisted evidences."""
+            out = tool.execute(
+                {
+                    "chain_id": "chain-1",
+                    "gate_id": gate_id,
+                    "layer": "code",
+                    "stage": "initial_access",
+                    "verdict": "blocked",
+                    "description": "recorded through the public gate-verdict tool",
+                    "evidences": evidences,
+                }
+            )
+            saved = store.get_chain("chain-1", project_id=pid)
+            assert saved is not None
+            gate = next(g for g in saved.gates if g.gate_id == gate_id)
+            return out, list(gate.evidences)
 
         # 1. JSON-encoded string list (common LLM tool-call quirk)
-        parsed_json = parse_evidence_items(
-            json.dumps([{"source": "live-probe", "location": "/o/get/image", "summary": "HTTP 403"}]),
-            default_source="strategist-observation",
-            default_location="chain-1",
+        out_json, parsed_json = _record(
+            "gate-json",
+            json.dumps(
+                [{"source": "live-probe", "location": "/o/get/image", "summary": "HTTP 403"}]
+            ),
         )
+        self.assertEqual(out_json["evidence_count"], 1)
         self.assertEqual(len(parsed_json), 1)
         self.assertEqual(parsed_json[0].source, "live-probe")
+        self.assertEqual(parsed_json[0].location, "/o/get/image")
         self.assertEqual(parsed_json[0].summary, "HTTP 403")
 
         # 2. List of plain strings (previously raised TypeError: string indices must be integers)
-        parsed_strs = parse_evidence_items(
+        out_strs, parsed_strs = _record(
+            "gate-strings",
             ["WAF returned 403 on /o/get/image", "Direct returned 200"],
-            default_source="strategist-observation",
-            default_location="chain-1",
         )
+        self.assertEqual(out_strs["evidence_count"], 2)
         self.assertEqual(len(parsed_strs), 2)
-        self.assertEqual(parsed_strs[0].source, "strategist-observation")
+        self.assertEqual(parsed_strs[0].source, "agent-observation")
         self.assertEqual(parsed_strs[0].location, "chain-1")
         self.assertIn("403", parsed_strs[0].summary)
 
         # 3. Single dict with 'detail' alias instead of 'summary'
-        parsed_dict = parse_evidence_items(
-            {"detail": "Differential IDOR confirmed"},
-            default_source="strategist-observation",
-            default_location="chain-2",
-        )
+        out_dict, parsed_dict = _record("gate-detail", {"detail": "Differential IDOR confirmed"})
+        self.assertEqual(out_dict["evidence_count"], 1)
         self.assertEqual(len(parsed_dict), 1)
         self.assertEqual(parsed_dict[0].summary, "Differential IDOR confirmed")
 

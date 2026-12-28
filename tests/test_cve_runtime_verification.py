@@ -10,7 +10,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from unittest import mock
-from unittest.mock import patch
 
 from wallfacer.agentcore import VerifyCveRuntimeTool, build_wallbreaker_tools
 from wallfacer.cli.mcp_server import WallfacerMcpServer
@@ -19,6 +18,7 @@ from wallfacer.deduction import WallbreakerDeductionEngine
 from wallfacer.deduction.cve_verifier import check_package_code_reachability, deduce_cve_chains
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
+    AttackChain,
     ChainStatus,
     ControlLayer,
     DataSourceConfig,
@@ -415,27 +415,76 @@ class CveRuntimeVersionComparisonTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for idx in range(3):
-                (root / f"f{idx}.py").write_text("x = 1\n", encoding="utf-8")
-            with patch("wallfacer.deduction.cve_verifier.MAX_SCAN_FILES", 2):
-                found, _ = check_package_code_reachability("requests", [root])
+            # The reachability scan is capped: an import that only appears after
+            # the cap stays inconclusive instead of being reported as reachable.
+            for idx in range(2000):
+                (root / f"f{idx:04d}.py").write_text("x = 1\n", encoding="utf-8")
+            (root / "z_import.py").write_text("import requests\n", encoding="utf-8")
+            found, evidences = check_package_code_reachability("requests", [root])
             self.assertIsNone(found)
+            self.assertEqual(evidences, ())
+            # A reference inside the scanned window is still reported as reachable.
+            (root / "a_import.py").write_text("import requests\n", encoding="utf-8")
+            found, evidences = check_package_code_reachability("requests", [root])
+            self.assertTrue(found)
+            self.assertTrue(evidences)
 
 
 class CveRuntimeSandboxExecGuardTests(unittest.TestCase):
     """Regression tests for this domain."""
 
     def test_runtime_cve_blocks_option_injection_and_path_traversal(self) -> None:
-        runner = mock.MagicMock()
-        runner.run.return_value = CommandResult(command=(), exit_code=0, stdout="1.0.0", stderr="")
-        verifier = CveRuntimeVerifier(runner)
-        for bad_pkg in ("-rf", "--help", "../../etc/passwd"):
-            ver, absent, res = verifier._query_live_package_version(bad_pkg, "debian")
-            self.assertEqual((ver, absent, res), ("", False, None))
-        runner.run.assert_not_called()
+        def _verify(pkg: str) -> tuple[Any, list[list[str]]]:
+            """Run the public P1-P3 verification for a CVE node carrying the package.
 
-        verifier._query_live_package_version("openssl", "debian")
-        called_argv = runner.run.call_args[0][0]
+            Returns the verification result and every argv the sandbox runner saw.
+            """
+            runner = mock.MagicMock()
+            runner.target_label = "docker:sandbox-app"
+            runner.run.return_value = CommandResult(
+                command=(), exit_code=0, stdout="1.0.0", stderr=""
+            )
+            verifier = CveRuntimeVerifier(runner)
+            store = SecurityGraph()
+            store.upsert_node(
+                SecurityNode(
+                    node_id="cve:pkg",
+                    node_type=NodeType.VULNERABILITY,
+                    layer=ControlLayer.HOST,
+                    name="CVE-2024-0002",
+                    attributes={
+                        "cve_id": "CVE-2024-0002",
+                        "pkg": pkg,
+                        "pkg_type": "debian",
+                        "installed_version": "1.0.0",
+                        "fixed_version": "1.0.1",
+                    },
+                    project_id="demo",
+                )
+            )
+            chain = AttackChain(
+                chain_id="demo:chain:cve:pkg",
+                target_node_id="cve:pkg",
+                path_node_ids=["cve:pkg"],
+                project_id="demo",
+            )
+            result = verifier.verify_chain(store, chain)
+            argvs = [list(call.args[0]) for call in runner.run.call_args_list]
+            return result, argvs
+
+        # Malicious package names are rejected before any sandbox command runs.
+        for bad_pkg in ("-rf", "--help", "../../etc/passwd"):
+            result, argvs = _verify(bad_pkg)
+            self.assertEqual(result.live_installed_version, "")
+            self.assertFalse(any(bad_pkg in " ".join(argv) for argv in argvs))
+
+        # A legitimate package name is queried with the "--" separator so it can
+        # never be interpreted as an option.
+        result, argvs = _verify("openssl")
+        self.assertEqual(result.live_installed_version, "1.0.0")
+        pkg_argvs = [argv for argv in argvs if argv and argv[0] == "dpkg-query"]
+        self.assertEqual(len(pkg_argvs), 1)
+        called_argv = pkg_argvs[0]
         self.assertIn("--", called_argv)
         self.assertEqual(called_argv[-2:], ["--", "openssl"])
 

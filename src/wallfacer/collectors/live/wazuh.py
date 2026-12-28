@@ -405,7 +405,7 @@ def _module_enabled(config: dict[str, Any], name: str) -> bool:
     return True
 
 
-def enforcing_active_response(config: dict[str, Any]) -> bool:
+def _enforcing_active_response(config: dict[str, Any]) -> bool:
     """Return whether the agent is allowed to enforce an active-response block.
 
     The agent side (``com`` component) exposes execd ``<active-response>``
@@ -493,7 +493,7 @@ class WazuhSnapshotExporter:
             group = str(group or "default")
             config = self.client.agent_config_bundle(agent_id)
             tactics = _covered_tactics(config, enabled_rules)
-            enforcing = enforcing_active_response(config)
+            enforcing = _enforcing_active_response(config)
 
             group_modes.setdefault(group, set()).add(enforcing)
             agent_record: dict[str, Any] = {

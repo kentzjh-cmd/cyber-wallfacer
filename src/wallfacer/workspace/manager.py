@@ -164,7 +164,7 @@ _AUTH_META_FIELD_NAMES: frozenset[str] = frozenset(
 )
 
 
-def check_secret_mapping(mapping: Any, context: str) -> None:
+def _check_secret_mapping(mapping: Any, context: str) -> None:
     if isinstance(mapping, dict):
         for k, v in mapping.items():
             key_str = str(k)
@@ -198,10 +198,10 @@ def check_secret_mapping(mapping: Any, context: str) -> None:
                         f"Plaintext credential option '{context}.{key_str}' is forbidden in wallfacer.yaml; "
                         "reference it via secret_env_keys and store the value in .env.local."
                     )
-            check_secret_mapping(v, f"{context}.{key_str}")
+            _check_secret_mapping(v, f"{context}.{key_str}")
     elif isinstance(mapping, (list, tuple)):
         for idx, item in enumerate(mapping):
-            check_secret_mapping(item, f"{context}[{idx}]")
+            _check_secret_mapping(item, f"{context}[{idx}]")
     elif isinstance(mapping, str):
         text = mapping.strip()
         if "://" in text and "@" in text.split("://", 1)[1].split("/", 1)[0]:
@@ -219,8 +219,8 @@ def _validate_source_security(source: DataSourceConfig) -> None:
                 "must be an environment variable name, never a plaintext secret."
             )
     if source.location:
-        check_secret_mapping(source.location, f"{source.source_id}.location")
-    check_secret_mapping(source.options, f"{source.source_id}.options")
+        _check_secret_mapping(source.location, f"{source.source_id}.location")
+    _check_secret_mapping(source.options, f"{source.source_id}.options")
 
 
 def load_env_local(root_dir: str | Path) -> dict[str, str]:
@@ -398,8 +398,8 @@ class LocalWorkspaceManager:
                 state_dir=str(raw_environment.get("state_dir") or ""),
             ),
         )
-        check_secret_mapping(verification.options, "verification.options")
-        check_secret_mapping(verification.environment.overrides, "verification.environment.overrides")
+        _check_secret_mapping(verification.options, "verification.options")
+        _check_secret_mapping(verification.environment.overrides, "verification.environment.overrides")
 
         raw_llm = raw.get("llm") or {}
         _validate_llm_pool_section(raw_llm)
@@ -753,7 +753,7 @@ class LocalWorkspaceManager:
             payload["crown_jewel_candidates"] = list(workspace.crown_jewel_candidates)
         if workspace.disabled_layers:
             payload["disabled_layers"] = [layer.value for layer in workspace.disabled_layers]
-        check_secret_mapping(workspace.verification.options, "verification.options")
+        _check_secret_mapping(workspace.verification.options, "verification.options")
         if (
             workspace.verification.sandbox != "local_rule"
             or workspace.verification.probe_profile
@@ -765,7 +765,7 @@ class LocalWorkspaceManager:
                 "options": dict(workspace.verification.options),
             }
         environment = workspace.verification.environment
-        check_secret_mapping(environment.overrides, "verification.environment.overrides")
+        _check_secret_mapping(environment.overrides, "verification.environment.overrides")
         if environment.template or environment.file or environment.overrides or environment.state_dir:
             payload.setdefault("verification", {})
             payload["verification"]["environment"] = {

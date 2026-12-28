@@ -16,7 +16,6 @@ from wallfacer.graph import (
     SecurityGraph,
     find_unaligned_nodes,
 )
-from wallfacer.graph.aligner import path_matches_repo
 from wallfacer.models import (
     ControlLayer,
     DeploymentBinding,
@@ -534,8 +533,44 @@ class AlignerOverrideAndPathTests(unittest.TestCase):
     """Regression tests for this domain."""
 
     def test_graph_aligner_preserves_manual_override_and_path_matches_dotfiles(self) -> None:
-        self.assertTrue(path_matches_repo(".github/workflows/ci.yml", ".github"))
-        self.assertTrue(path_matches_repo("src/app.py", "."))
+        # Repository scoping is driven through DeploymentBinding.repo_path: only the
+        # code node whose file belongs to the bound repository is aligned.
+        gh_graph = _align_with_rule(
+            "deployment_binding_stitching",
+            _node(
+                "ep-gh",
+                NodeType.CODE_ENDPOINT,
+                ControlLayer.CODE,
+                file=".github/workflows/ci.yml",
+            ),
+            _node("ep-src", NodeType.CODE_ENDPOINT, ControlLayer.CODE, file="src/app.py"),
+            _node("ctr-gh", NodeType.CONTAINER, ControlLayer.HOST, service="orders"),
+            bindings=(
+                DeploymentBinding(
+                    binding_id="b-github",
+                    repo_path=".github",
+                    container_ids=("ctr-gh",),
+                ),
+            ),
+        )
+        self.assertEqual({e.target_id for e in gh_graph.outgoing("ep-gh", "p")}, {"ctr-gh"})
+        self.assertEqual(gh_graph.outgoing("ep-src", "p"), [])
+        self.assertIn("ep-src", find_unaligned_nodes(gh_graph, "p"))
+
+        # A repository path of "." matches every repository checkout.
+        root_graph = _align_with_rule(
+            "deployment_binding_stitching",
+            _node("ep-src", NodeType.CODE_ENDPOINT, ControlLayer.CODE, file="src/app.py"),
+            _node("ctr-root", NodeType.CONTAINER, ControlLayer.HOST, service="orders"),
+            bindings=(
+                DeploymentBinding(
+                    binding_id="b-root",
+                    repo_path=".",
+                    container_ids=("ctr-root",),
+                ),
+            ),
+        )
+        self.assertEqual({e.target_id for e in root_graph.outgoing("ep-src", "p")}, {"ctr-root"})
 
         store = SecurityGraph()
         ep = SecurityNode(

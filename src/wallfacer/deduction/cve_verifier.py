@@ -58,7 +58,7 @@ _SOURCE_EXTS: frozenset[str] = frozenset({".py", ".go", ".js", ".jsx", ".ts", ".
 _SKIP_DIRS: frozenset[str] = frozenset(
     {".git", "node_modules", "vendor", "__pycache__", ".venv", "venv", "dist", "build", "runs"}
 )
-MAX_SCAN_FILES = 2000
+_MAX_SCAN_FILES = 2000
 _MAX_FILE_BYTES = 256 * 1024
 
 
@@ -137,7 +137,7 @@ def check_package_code_reachability(
 
     Returns ``(True, evidences)`` when an import/reference is found, ``(False, ())`` when all
     files were scanned with no match, and ``(None, ())`` when scanning stopped at
-    ``MAX_SCAN_FILES`` without finding a match (inconclusive / truncated).
+    ``_MAX_SCAN_FILES`` without finding a match (inconclusive / truncated).
     """
     patterns = _package_import_patterns(package_name)
     if not patterns or not code_roots:
@@ -156,7 +156,7 @@ def check_package_code_reachability(
                 continue
             if any(part in _SKIP_DIRS for part in fpath.parts):
                 continue
-            if scanned >= MAX_SCAN_FILES:
+            if scanned >= _MAX_SCAN_FILES:
                 truncated = True
                 break
             try:
@@ -255,7 +255,7 @@ _LOCKFILE_BASENAMES = frozenset(
 )
 
 
-def find_first_party_target(
+def _find_first_party_target(
     target: str,
     code_roots: Sequence[str | Path],
 ) -> Path | None:
@@ -279,7 +279,7 @@ def find_first_party_target(
 _WEBROOT_PREFIXES = ("htdocs/", "www/", "public/", "webroot/")
 
 
-def derive_cve_entry_point(cve_node: SecurityNode, fallback: str) -> str:
+def _derive_cve_entry_point(cve_node: SecurityNode, fallback: str) -> str:
     """Derive a concrete HTTP entry path from a CVE node's ``target`` when available."""
     raw = str(cve_node.attributes.get("target") or "").strip().replace("\\", "/")
     if not raw or raw.startswith("/") or ".." in Path(raw).parts:
@@ -399,7 +399,7 @@ def assess_cve_node(
     reachability_status = "unverified"
     raw_target = str(cve_node.attributes.get("target") or "").strip()
     first_party_target = (
-        find_first_party_target(raw_target, code_roots) if raw_target and code_roots else None
+        _find_first_party_target(raw_target, code_roots) if raw_target and code_roots else None
     )
     if first_party_target is not None:
         reachability_status = "reachable_in_code"
@@ -441,7 +441,7 @@ def assess_cve_node(
                     location=cve_node.node_id,
                     summary=(
                         f"Source scan for package '{pkg}' ({cve_id}) reached the "
-                        f"{MAX_SCAN_FILES}-file limit without a match; reachability unverified."
+                        f"{_MAX_SCAN_FILES}-file limit without a match; reachability unverified."
                     ),
                 )
             )
@@ -720,7 +720,7 @@ def deduce_cve_chains(
                     f"Reachable {assessment.category} package '{assessment.package_name}' "
                     f"({assessment.installed_version or 'unknown'}) on '{assessment.workload_node_id}'"
                 ),
-                entry_point=derive_cve_entry_point(cve_node, path_ids[0]),
+                entry_point=_derive_cve_entry_point(cve_node, path_ids[0]),
                 expected_indicator=assessment.cve_id,
             ),
             gates=gates,

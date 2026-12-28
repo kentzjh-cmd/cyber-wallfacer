@@ -87,11 +87,11 @@ _NON_AUDIT_SOURCE_RE = re.compile(
 )
 
 
-def is_non_audit_source_path(path_str: str) -> bool:
+def _is_non_audit_source_path(path_str: str) -> bool:
     return bool(_NON_AUDIT_SOURCE_RE.search(_normalize_target(path_str)))
 
 
-def filter_batch_existing_sinks(
+def _filter_batch_existing_sinks(
     batch_targets: Sequence[dict[str, Any]],
     existing_sinks: Sequence[dict[str, Any]],
     *,
@@ -255,7 +255,7 @@ def _compute_audit_batch_fingerprint(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
-def resource_group_key(target: dict[str, Any]) -> str:
+def _resource_group_key(target: dict[str, Any]) -> str:
     """Group related workflow targets by shared state/resource key, API segment, or source file."""
     for shared_key in ("shared_state", "resource_key", "model"):
         shared_val = str(target.get(shared_key) or "").strip().lower()
@@ -299,10 +299,10 @@ def _audit_domain_key(target: dict[str, Any]) -> str:
                 return f"mod:{'/'.join(parts[:2]).lower()}"
             if parts:
                 return f"mod:{parts[0].lower()}"
-    return resource_group_key(target)
+    return _resource_group_key(target)
 
 
-def partition_audit_batches(
+def _partition_audit_batches(
     targets: list[dict[str, Any]],
     *,
     batch_size: int | None,
@@ -347,7 +347,7 @@ def partition_audit_batches(
         ][:max_batches]
     grouped: dict[str, list[dict[str, Any]]] = {}
     for target in targets:
-        grouped.setdefault(resource_group_key(target), []).append(target)
+        grouped.setdefault(_resource_group_key(target), []).append(target)
     batches: list[list[dict[str, Any]]] = []
     for items in grouped.values():
         for idx in range(0, len(items), batch_size):
@@ -475,7 +475,7 @@ class CodeAuditAgent:
             matched_eps = [
                 ep
                 for ep in endpoint_nodes
-                if not is_non_audit_source_path(str(ep.attributes.get("file") or ""))
+                if not _is_non_audit_source_path(str(ep.attributes.get("file") or ""))
             ]
 
         scored_eps = sorted(
@@ -594,7 +594,7 @@ class CodeAuditAgent:
             )
 
             concurrency = self._effective_batch_concurrency()
-            batches = partition_audit_batches(
+            batches = _partition_audit_batches(
                 targets,
                 batch_size=self.batch_size,
                 max_batches=self.max_batches,
@@ -623,7 +623,7 @@ class CodeAuditAgent:
                     max_consecutive_tool_errors=8,
                     scratchpad=batch_scratchpad,
                 )
-                scoped_sinks, omitted_sinks = filter_batch_existing_sinks(
+                scoped_sinks, omitted_sinks = _filter_batch_existing_sinks(
                     batch_targets, existing_sinks_summary
                 )
                 batch_target_files = [

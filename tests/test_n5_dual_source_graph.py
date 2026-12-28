@@ -210,7 +210,7 @@ class TestN5DualSourceGraph(unittest.TestCase):
             self.assertIs(node.review_status, ReviewStatus.CONFIRMED)
 
     def test_refuted_non_sink_nodes_and_edges_excluded_from_deduction(self) -> None:
-        from wallfacer.deduction.engine import has_exposure_defect
+        from wallfacer.deduction.engine import WallbreakerDeductionEngine
         from wallfacer.deduction.engine_paths import collect_path_edges, find_forward_paths
         from wallfacer.deduction.signals import enumerate_risk_signals
 
@@ -254,8 +254,6 @@ class TestN5DualSourceGraph(unittest.TestCase):
         )
 
         # Non-sink REFUTED nodes must not produce signals or exposure defects.
-        self.assertFalse(has_exposure_defect(entry))
-        self.assertFalse(has_exposure_defect(vuln))
         signals = enumerate_risk_signals(store, project_id="demo")
         signal_nodes = {s.node_id for s in signals}
         self.assertNotIn("entry:pub", signal_nodes)
@@ -270,6 +268,120 @@ class TestN5DualSourceGraph(unittest.TestCase):
         self.assertEqual(
             collect_path_edges(store, ["entry:pub", "cj:db"], "demo", min_confidence=0.0), []
         )
+
+        # The exposure-vs-defect distinction stays observable through the public
+        # deduction engine: only unreviewed primitives become defect signals and
+        # therefore only they make a corridor confluent.
+        engine = WallbreakerDeductionEngine()
+        live_store = SecurityGraph()
+        live_store.upsert_node(
+            SecurityNode(
+                node_id="entry:live",
+                node_type=NodeType.INGRESS_ROUTE,
+                layer=ControlLayer.WAF,
+                name="/public",
+                attributes={"public": True, "public_exposed": True},
+                project_id="demo",
+            )
+        )
+        live_store.upsert_node(
+            SecurityNode(
+                node_id="vuln:live",
+                node_type=NodeType.VULNERABILITY,
+                layer=ControlLayer.HOST,
+                name="CVE-FAKE-1",
+                attributes={"severity": "HIGH"},
+                project_id="demo",
+            )
+        )
+        for target_id, target_name in (("cj:live", "prod-db"), ("cj:live-vuln", "prod-db-vuln")):
+            live_store.upsert_node(
+                SecurityNode(
+                    node_id=target_id,
+                    node_type=NodeType.CROWN_JEWEL,
+                    layer=ControlLayer.CLOUD,
+                    name=target_name,
+                    project_id="demo",
+                )
+            )
+        live_store.upsert_edge(
+            SecurityEdge(
+                source_id="entry:live",
+                target_id="cj:live",
+                relation=RelationType.CAN_ACCESS,
+                project_id="demo",
+            )
+        )
+        live_store.upsert_edge(
+            SecurityEdge(
+                source_id="vuln:live",
+                target_id="cj:live-vuln",
+                relation=RelationType.CAN_ACCESS,
+                project_id="demo",
+            )
+        )
+        corridors = engine.deduce_exposure_corridors(live_store, project_id="demo")
+        by_target = {corridor.target_node_id: corridor for corridor in corridors}
+        self.assertEqual(by_target["cj:live"].defect_signal_ids, ["entry:live"])
+        self.assertEqual(by_target["cj:live-vuln"].defect_signal_ids, ["vuln:live"])
+        self.assertTrue(by_target["cj:live"].is_confluent)
+        self.assertTrue(by_target["cj:live-vuln"].is_confluent)
+        chains = engine.deduce_from_crown_jewels(live_store, project_id="demo")
+        self.assertEqual([chain.target_node_id for chain in chains], ["cj:live", "cj:live-vuln"])
+
+        # The REFUTED counterparts are dismissed: they contribute neither a
+        # corridor nor a defect signal, hence no attack chain either.
+        refuted_store = SecurityGraph()
+        refuted_store.upsert_node(
+            SecurityNode(
+                node_id="entry:pub",
+                node_type=NodeType.INGRESS_ROUTE,
+                layer=ControlLayer.WAF,
+                name="/public",
+                attributes={"public": True, "public_exposed": True},
+                project_id="demo",
+                review_status=ReviewStatus.REFUTED,
+            )
+        )
+        refuted_store.upsert_node(
+            SecurityNode(
+                node_id="vuln:fp",
+                node_type=NodeType.VULNERABILITY,
+                layer=ControlLayer.HOST,
+                name="CVE-FAKE-1",
+                attributes={"severity": "HIGH"},
+                project_id="demo",
+                review_status=ReviewStatus.REFUTED,
+            )
+        )
+        for target_id, target_name in (("cj:db", "prod-db"), ("cj:db-vuln", "prod-db-vuln")):
+            refuted_store.upsert_node(
+                SecurityNode(
+                    node_id=target_id,
+                    node_type=NodeType.CROWN_JEWEL,
+                    layer=ControlLayer.CLOUD,
+                    name=target_name,
+                    project_id="demo",
+                )
+            )
+        refuted_store.upsert_edge(
+            SecurityEdge(
+                source_id="entry:pub",
+                target_id="cj:db",
+                relation=RelationType.CAN_ACCESS,
+                project_id="demo",
+            )
+        )
+        refuted_store.upsert_edge(
+            SecurityEdge(
+                source_id="vuln:fp",
+                target_id="cj:db-vuln",
+                relation=RelationType.CAN_ACCESS,
+                project_id="demo",
+            )
+        )
+        self.assertEqual(engine.deduce_exposure_corridors(refuted_store, project_id="demo"), [])
+        self.assertEqual(engine.deduce_from_crown_jewels(refuted_store, project_id="demo"), [])
 
     def test_refute_and_assert_replace_stale_anchors_without_loop(self) -> None:
         from wallfacer.cli.mcp.assert_refute import (

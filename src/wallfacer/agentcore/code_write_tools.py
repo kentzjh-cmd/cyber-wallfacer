@@ -82,7 +82,7 @@ def _safe_line_int(value: Any, default: int = 0) -> int:
         return default
 
 
-def resolve_enclosing_endpoints(
+def _resolve_enclosing_endpoints(
     store: GraphStore,
     project_id: str,
     rel_path: str,
@@ -262,7 +262,7 @@ class RecordCodeFindingTool:
         if ep_node is not None:
             linked_endpoints = [ep_node]
         else:
-            linked_endpoints = resolve_enclosing_endpoints(
+            linked_endpoints = _resolve_enclosing_endpoints(
                 self._store, self._project_id, rel_path, start_line, end_line
             )
             if linked_endpoints:

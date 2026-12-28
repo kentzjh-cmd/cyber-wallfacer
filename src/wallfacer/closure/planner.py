@@ -68,7 +68,7 @@ _IMPACT_RISK_WEIGHT: dict[ImpactLevel, float] = {
 }
 
 # Controllable choke-point node types mapped to (remediation_cost, recommended_action).
-CHOKE_POINT_SPEC: dict[NodeType, tuple[float, str]] = {
+_CHOKE_POINT_SPEC: dict[NodeType, tuple[float, str]] = {
     NodeType.WAF_POLICY: (1.0, "waf_virtual_patch"),
     NodeType.NETWORK_ENTRY: (1.2, "sg_tighten"),
     NodeType.CODE_ENDPOINT: (1.2, "enforce_auth_middleware"),
@@ -87,7 +87,7 @@ CHOKE_POINT_SPEC: dict[NodeType, tuple[float, str]] = {
 #: instance* has to touch: rule count for a WAF policy, the blast surface for
 #: a NetworkPolicy, the number of covered chains for a shared role/control.
 _ACTION_INSTANCE_BASE_COST: dict[NodeType, float] = {
-    node: cost for node, (cost, _a) in CHOKE_POINT_SPEC.items()
+    node: cost for node, (cost, _a) in _CHOKE_POINT_SPEC.items()
 }
 
 #: Action type used for Kubernetes NetworkPolicy / RBAC action instances.
@@ -103,10 +103,10 @@ _K8S_ACTION_TYPE: dict[str, str] = {
 }
 
 
-def action_instance_cost(node: SecurityNode | None, node_type: NodeType) -> float:
+def _action_instance_cost(node: SecurityNode | None, node_type: NodeType) -> float:
     """Return the action-instance cost for acting on *node* (N3-6).
 
-    The static CHOKE_POINT_SPEC cost is the baseline; extra cost is added
+    The static _CHOKE_POINT_SPEC cost is the baseline; extra cost is added
     for what the action instance must actually touch:
 
     * a WAF policy with many rules costs more than one with few;
@@ -141,7 +141,7 @@ def action_instance_cost(node: SecurityNode | None, node_type: NodeType) -> floa
     return base
 
 
-def k8s_action_type(node: SecurityNode | None) -> str | None:
+def _k8s_action_type(node: SecurityNode | None) -> str | None:
     """Return the Kubernetes advisory action type for a K8s control node, if any."""
     if node is None:
         return None
@@ -149,7 +149,7 @@ def k8s_action_type(node: SecurityNode | None) -> str | None:
     return _K8S_ACTION_TYPE.get(kind)
 
 
-def chain_step_cut_eligible(chain: AttackChain, node_id: str) -> bool:
+def _chain_step_cut_eligible(chain: AttackChain, node_id: str) -> bool:
     """AND/OR cut leverage: is cutting *node_id* enough to cut *chain*? (N3-6)
 
     Set cover assumes any node on the path cuts the chain.  That over-approximates
@@ -350,7 +350,7 @@ def _collect_chain_choke_candidates(
     candidates: dict[str, tuple[NodeType, ControlLayer, str]] = {}
 
     def _register_node(node: SecurityNode) -> None:
-        if node.node_type not in CHOKE_POINT_SPEC:
+        if node.node_type not in _CHOKE_POINT_SPEC:
             return
         if node.layer in blind_layers:
             return
@@ -518,7 +518,7 @@ def rank_choke_points(
         for nid, meta in _collect_chain_choke_candidates(chain, store).items():
             # N3-6: AND/OR cut leverage — a node behind an unmet ChainStep
             # precondition is not a single-point cut for this chain.
-            if not chain_step_cut_eligible(chain, nid):
+            if not _chain_step_cut_eligible(chain, nid):
                 continue
             node_meta.setdefault(nid, meta)
             node_to_chains.setdefault(nid, set()).add(chain.chain_id)
@@ -547,7 +547,7 @@ def rank_choke_points(
             if not newly_cut:
                 continue
             node_type, _layer, _name = node_meta[nid]
-            cost = action_instance_cost(node_objects.get(nid), node_type)
+            cost = _action_instance_cost(node_objects.get(nid), node_type)
             weighted_risk = sum(chain_effective_weight[cid] for cid in newly_cut)
             frontier_cut = sum(chain_frontier_risk[cid] for cid in newly_cut)
             leverage = weighted_risk / cost
@@ -564,9 +564,9 @@ def rank_choke_points(
         uncovered -= newly_cut
 
         node_type, layer, name = node_meta[best_id]
-        _cost, action = CHOKE_POINT_SPEC[node_type]
+        _cost, action = _CHOKE_POINT_SPEC[node_type]
         node_obj = node_objects.get(best_id)
-        k8s_action = k8s_action_type(node_obj)
+        k8s_action = _k8s_action_type(node_obj)
         if k8s_action is not None:
             action = k8s_action
         elif node_type == NodeType.CODE_ENDPOINT:
@@ -844,7 +844,7 @@ def _k8s_advisory_options(
         node = store.get_node(node_id, project_id=chain.project_id)
         if node is None:
             continue
-        action = k8s_action_type(node)
+        action = _k8s_action_type(node)
         if action is None or action in seen:
             continue
         seen.add(action)

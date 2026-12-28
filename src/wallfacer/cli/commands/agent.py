@@ -302,7 +302,7 @@ def handle_mcp(manager: LocalWorkspaceManager, args: Any) -> int:
     return server.serve_stdio()
 
 
-def read_packaged_skill() -> str:
+def _read_packaged_skill() -> str:
     """Load the packaged ``SKILL.md`` playbook bundled inside ``wallfacer.playbooks``."""
     skill_res = importlib_resources.files("wallfacer.playbooks").joinpath("SKILL.md")
     if not skill_res.is_file():
@@ -315,7 +315,7 @@ def read_packaged_skill() -> str:
 def handle_skill(args: Any) -> int:
     """Execute ``wallfacer skill show|install`` for blank-client agent onboarding."""
     action = str(getattr(args, "skill_action", "") or "").strip()
-    content = read_packaged_skill()
+    content = _read_packaged_skill()
 
     if action == "show":
         sys.stdout.write(content)

@@ -1,4 +1,4 @@
-"""Tests for grep search fallback, model-aware compaction, disjoint batching, and SharedWorkLedger."""
+"""Tests for model-aware compaction, disjoint batching, handoff, and SharedWorkLedger."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from wallfacer.agentcore import (
@@ -18,7 +19,6 @@ from wallfacer.agentcore import (
     ModelPool,
     ModelProvider,
     OpenAICompatibleClient,
-    RegexRedactor,
     ScriptedLLMClient,
     SharedWorkLedger,
     build_code_audit_tools,
@@ -27,71 +27,107 @@ from wallfacer.agentcore import (
     infer_model_context_window,
     resolve_client_context_window,
 )
-from wallfacer.agentcore import code_tools as code_tools_mod
-from wallfacer.agentcore.harness import compact_tool_messages
-from wallfacer.deduction.code_audit import CodeAuditAgent, partition_audit_batches
+from wallfacer.deduction.code_audit import CodeAuditAgent, CodeAuditReport
 from wallfacer.graph import SecurityGraph
-from wallfacer.graph.config_recon import ConfigReconAgent, partition_recon_batches
+from wallfacer.graph.config_recon import ConfigReconAgent, ConfigReconReport
 from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import ControlLayer, NodeType, SecurityNode
 
 
-class SearchCodeGrepFallbackTests(unittest.TestCase):
-    """Verify GNU grep fallback matches pure-Python search semantics and confinement."""
+class _ScriptedPayloadTool:
+    """Tool that returns a scripted sequence of payload mappings under a fixed name."""
 
-    def test_grep_fallback_parity_hidden_files_secret_exclusion_and_boundaries(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            (root / ".git").mkdir()
-            (root / ".git" / "config").write_text("GETPOST inside git\n", encoding="utf-8")
-            (root / ".env").write_text("API_KEY=GETPOST_SECRET\n", encoding="utf-8")
-            (root / ".htaccess").write_text("RewriteRule GETPOST_HIDDEN /index.php\n", encoding="utf-8")
-            (root / "app").mkdir()
-            (root / "app" / "one.php").write_text(
-                "<?php\n$a = GETPOST('id', 123);\n$b = GETPOST('name', 456);\n",
-                encoding="utf-8",
-            )
-            (root / "app" / "two.php").write_text(
-                "<?php\n// GETPOST match 3\n",
-                encoding="utf-8",
-            )
+    def __init__(self, name: str, payloads: list[dict[str, Any]]) -> None:
+        self.name = name
+        self.description = f"scripted {name}"
+        self.input_schema: dict[str, Any] = {"type": "object", "properties": {}}
+        self._payloads = list(payloads)
+        self._index = 0
 
-            tool = code_tools_mod.SearchCodeTool(root, RegexRedactor())
-            with mock.patch.object(code_tools_mod, "RG_EXECUTABLE", None):
-                grep_content = tool.execute({"pattern": "GETPOST", "max_matches": 4})
-                grep_files = tool.execute(
-                    {"pattern": "GETPOST", "output_mode": "files_with_matches", "max_matches": 10}
-                )
-                grep_pcre = tool.execute(
-                    {"pattern": r"GETPOST\('[^']+',\s*\d+\)", "is_regex": True, "max_matches": 10}
-                )
-                grep_exact = tool.execute({"pattern": "GETPOST", "max_matches": 4})
-                grep_trunc = tool.execute({"pattern": "GETPOST", "max_matches": 2})
+    def execute(self, _args: dict[str, Any]) -> dict[str, Any]:
+        payload = self._payloads[min(self._index, len(self._payloads) - 1)]
+        self._index += 1
+        return dict(payload)
 
-            with (
-                mock.patch.object(code_tools_mod, "RG_EXECUTABLE", None),
-                mock.patch.object(code_tools_mod, "GREP_EXECUTABLE", None),
-            ):
-                py_content = tool.execute({"pattern": "GETPOST", "max_matches": 4})
-                py_files = tool.execute(
-                    {"pattern": "GETPOST", "output_mode": "files_with_matches", "max_matches": 10}
-                )
 
-            grep_paths = {m["path"] for m in grep_content["matches"]}
-            py_paths = {m["path"] for m in py_content["matches"]}
-            self.assertEqual(grep_paths, py_paths)
-            self.assertTrue(any(p.endswith("/.htaccess") for p in grep_paths))
-            self.assertFalse(any(p.endswith("/.env") for p in grep_paths))
-            self.assertFalse(any(".git" in p for p in grep_paths))
-            self.assertEqual(grep_files["file_count"], py_files["file_count"])
-            self.assertEqual(grep_files["total_matches"], py_files["total_matches"])
-            self.assertEqual(grep_pcre["count"], 2)
-            # Exact max_matches (4 hits == max_matches 4) must not report truncated=True.
-            self.assertEqual(grep_exact["count"], 4)
-            self.assertFalse(grep_exact["truncated"])
-            # 2 < 4 must report truncated=True.
-            self.assertEqual(grep_trunc["count"], 2)
-            self.assertTrue(grep_trunc["truncated"])
+def _tool_messages(request: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """Return the (tool_name, content) pairs carried by one model request."""
+    return [
+        (str(msg.get("name") or ""), str(msg.get("content") or ""))
+        for msg in request
+        if msg.get("role") == "tool"
+    ]
+
+
+def _run_recon_batches(
+    store: SecurityGraph,
+    root: Path,
+    *,
+    batch_size: int,
+    max_batches: int,
+    concurrency: int,
+) -> tuple[ConfigReconReport, list[dict[str, Any]]]:
+    """Drive ConfigReconAgent.recon and return its report plus the batch payloads sent."""
+    payloads: list[dict[str, Any]] = []
+    lock = threading.Lock()
+
+    class _CapturingClient:
+        def complete(
+            self,
+            messages: list[dict[str, Any]],
+            tools: list[dict[str, Any]] | None = None,
+        ) -> dict[str, Any]:
+            del tools
+            user_msg = str(messages[1]["content"])
+            payload = json.loads(user_msg.split(":\n", 1)[1])
+            with lock:
+                payloads.append(payload)
+            return {"content": "recon done", "usage": {"prompt_tokens": 100, "completion_tokens": 10}}
+
+    agent = ConfigReconAgent(
+        llm_client=_CapturingClient(),
+        workspace_root=root,
+        batch_size=batch_size,
+        max_batches=max_batches,
+        run_deterministic=False,
+        max_batch_concurrency=concurrency,
+    )
+    report = agent.recon(store, project_id="p")
+    return report, sorted(payloads, key=lambda item: int(item["batch_index"]))
+
+
+def _run_code_audit_batches(
+    store: SecurityGraph,
+    root: Path,
+    exploration: ExplorationGraph,
+    *,
+    concurrency: int,
+) -> tuple[CodeAuditReport, list[dict[str, Any]]]:
+    """Drive CodeAuditAgent.audit and return its report plus the batch payloads sent."""
+    payloads: list[dict[str, Any]] = []
+    lock = threading.Lock()
+
+    class _CapturingClient:
+        def complete(
+            self,
+            messages: list[dict[str, Any]],
+            tools: list[dict[str, Any]] | None = None,
+        ) -> dict[str, Any]:
+            del tools
+            user_msg = str(messages[1]["content"])
+            payload = json.loads(user_msg.split(":\n", 1)[1])
+            with lock:
+                payloads.append(payload)
+            return {"content": "audited", "usage": {"prompt_tokens": 100, "completion_tokens": 10}}
+
+    agent = CodeAuditAgent(
+        llm_client=_CapturingClient(),
+        workspace_root=root,
+        exploration=exploration,
+        max_batch_concurrency=concurrency,
+    )
+    report = agent.audit(store, project_id="p")
+    return report, sorted(payloads, key=lambda item: int(item["batch_index"]))
 
 
 class ContextWindowAndSmartCompactionTests(unittest.TestCase):
@@ -131,60 +167,140 @@ class ContextWindowAndSmartCompactionTests(unittest.TestCase):
             self.assertEqual(resolve_client_context_window(c_env), (512_000, True))
 
     def test_structured_head_tail_compaction_and_idempotence(self) -> None:
-        read_payload = json.dumps(
-            {
-                "path": "htdocs/admin/user.php",
-                "start_line": 10,
-                "end_line": 210,
-                "snippet": "HEAD_MARKER " + ("x" * 600) + " TAIL_MARKER",
-            }
+        """The harness folds stale tool output into a head/tail summary and stays idempotent."""
+        read_payload = {
+            "path": "htdocs/admin/user.php",
+            "start_line": 10,
+            "end_line": 210,
+            "snippet": "HEAD_MARKER " + ("x" * 600) + " TAIL_MARKER",
+        }
+        search_payload = {
+            "pattern": "restrictedArea",
+            "output_mode": "files_with_matches",
+            "files": [
+                {"path": "htdocs/admin/user.php", "matches": 3},
+                {"path": "htdocs/api/index.php", "matches": 1},
+            ],
+            "padding": "y" * 500,
+        }
+        later_payload = {
+            "path": "htdocs/other.php",
+            "start_line": 1,
+            "end_line": 9,
+            "snippet": "z" * 400,
+        }
+        newest_payload = {
+            "path": "htdocs/newest.php",
+            "start_line": 2,
+            "end_line": 3,
+            "snippet": "q" * 400,
+        }
+        client = ScriptedLLMClient(
+            [
+                {
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "c1", "function": {"name": "read_code_context", "arguments": "{}"}}
+                    ],
+                    "usage": {"prompt_tokens": 0, "completion_tokens": 1},
+                },
+                {
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "c2", "function": {"name": "search_code", "arguments": "{}"}}
+                    ],
+                    "usage": {"prompt_tokens": 0, "completion_tokens": 1},
+                },
+                {
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "c3", "function": {"name": "read_code_context", "arguments": "{}"}}
+                    ],
+                    # The model reports a prompt above the trigger, so the next request
+                    # is compacted.
+                    "usage": {"prompt_tokens": 5000, "completion_tokens": 1},
+                },
+                {
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "c4", "function": {"name": "read_code_context", "arguments": "{}"}}
+                    ],
+                    "usage": {"prompt_tokens": 5000, "completion_tokens": 1},
+                },
+                {
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "c5", "function": {"name": "read_code_context", "arguments": "{}"}}
+                    ],
+                    "usage": {"prompt_tokens": 5000, "completion_tokens": 1},
+                },
+                {
+                    "content": "done",
+                    "tool_calls": [],
+                    "usage": {"prompt_tokens": 0, "completion_tokens": 1},
+                },
+            ]
         )
-        search_payload = json.dumps(
-            {
-                "pattern": "restrictedArea",
-                "output_mode": "files_with_matches",
-                "files": [
-                    {"path": "htdocs/admin/user.php", "matches": 3},
-                    {"path": "htdocs/api/index.php", "matches": 1},
-                ],
-                "padding": "y" * 500,
-            }
+        harness = AgentHarness(
+            client,
+            [
+                _ScriptedPayloadTool(
+                    "read_code_context",
+                    [
+                        read_payload,
+                        {"content": "recent intact output"},
+                        later_payload,
+                        newest_payload,
+                    ],
+                ),
+                _ScriptedPayloadTool("search_code", [search_payload]),
+            ],
+            budget=AgentBudget(
+                max_steps=8,
+                max_tool_calls=8,
+                max_tokens=None,
+                max_context_tokens=4000,
+                compact_trigger_ratio=0.5,
+            ),
+            compact_keep_recent_tools=1,
+            loop_detection_threshold=0,
         )
-        msgs = [
-            {"role": "system", "content": "sys"},
-            {"role": "user", "content": "go"},
-            {"role": "tool", "name": "read_code_context", "content": read_payload},
-            {"role": "tool", "name": "search_code", "content": search_payload},
-            {"role": "tool", "name": "read_code_context", "content": "recent intact output"},
-        ]
-        compacted = compact_tool_messages(
-            msgs,
-            keep_recent=1,
-            max_context_tokens=500,
-            compact_trigger_ratio=0.5,
-        )
-        self.assertIsNot(compacted, msgs)
-        self.assertIn("[compacted earlier tool result: read_code_context", compacted[2]["content"])
-        self.assertIn("loc=htdocs/admin/user.php:10-210", compacted[2]["content"])
-        self.assertIn("HEAD_MARKER", compacted[2]["content"])
-        self.assertIn("TAIL_MARKER", compacted[2]["content"])
-        self.assertIn("pattern='restrictedArea'", compacted[3]["content"])
-        self.assertIn("htdocs/admin/user.php", compacted[3]["content"])
-        self.assertEqual(compacted[4]["content"], "recent intact output")
+        result = harness.run("sys", "usr")
+        self.assertEqual(result.final_answer, "done")
 
-        # Calling compaction again on already-compacted history returns the exact same object.
-        second_pass = compact_tool_messages(
-            compacted,
-            keep_recent=1,
-            max_context_tokens=500,
-            compact_trigger_ratio=0.5,
+        compacted = _tool_messages(client.recorded_messages[3])
+        self.assertEqual(
+            [name for name, _ in compacted],
+            ["read_code_context", "search_code", "read_code_context"],
         )
-        self.assertIs(second_pass, compacted)
+        self.assertIn("[compacted earlier tool result: read_code_context", compacted[0][1])
+        self.assertIn("loc=htdocs/admin/user.php:10-210", compacted[0][1])
+        self.assertIn("HEAD_MARKER", compacted[0][1])
+        self.assertIn("TAIL_MARKER", compacted[0][1])
+        self.assertIn("[compacted earlier tool result: search_code", compacted[1][1])
+        self.assertIn("pattern='restrictedArea'", compacted[1][1])
+        self.assertIn("htdocs/admin/user.php", compacted[1][1])
+        # The most recent tool output is still delivered verbatim.
+        self.assertIn("recent intact output", compacted[2][1])
+        self.assertNotIn("[compacted earlier tool result", compacted[2][1])
+
+        # Compacting an already-compacted history again changes nothing.
+        compacted_again = _tool_messages(client.recorded_messages[4])
+        self.assertEqual(compacted_again[:3], compacted)
+        # The newest tool output is still delivered verbatim on the next turn.
+        self.assertIn("htdocs/other.php", compacted_again[3][1])
+        self.assertNotIn("[compacted earlier tool result", compacted_again[3][1])
+
+        # Once that output ages out it is folded, while the folded history stays put.
+        final = _tool_messages(client.recorded_messages[5])
+        self.assertEqual(final[:3], compacted)
+        self.assertIn("[compacted earlier tool result: read_code_context", final[3][1])
+        self.assertIn("loc=htdocs/other.php:1-9", final[3][1])
+        self.assertIn("htdocs/newest.php", final[4][1])
 
     def test_harness_respects_smaller_client_context_window(self) -> None:
         class _WindowedScriptedClient(ScriptedLLMClient):
             context_window = 1000
-            _explicit_context_window = False
 
         class _BigTool:
             name = "echo"
@@ -401,46 +517,77 @@ class SharedWorkLedgerAndWorkspaceMapTests(unittest.TestCase):
 class DisjointBatchPartitionAndHandoffTests(unittest.TestCase):
     """Verify disjoint domain batching in ConfigReconAgent and CodeAuditAgent."""
 
-    def test_recon_disjoint_domain_partitioning(self) -> None:
-        targets = [
-            {"node_id": f"ingress:{i}", "node_type": "ingress_route", "layer": "waf", "file": "Caddyfile"}
-            for i in range(6)
-        ] + [
-            {"node_id": f"host:{i}", "node_type": "host", "layer": "host", "file": "host.json"}
-            for i in range(6)
-        ] + [
-            {"node_id": f"iam:{i}", "node_type": "iam_role", "layer": "identity", "file": "iam.json"}
-            for i in range(6)
-        ]
-        # Concurrent mode splits cleanly into 3 disjoint domain batches instead of 4 straggler chunks.
-        conc_batches = partition_recon_batches(targets, batch_size=5, max_batches=6, concurrency=3)
-        self.assertEqual(len(conc_batches), 3)
-        self.assertEqual([d for d, _ in conc_batches], ["perimeter_waf", "host_runtime_edr", "app_iam_infra"])
-        self.assertEqual([len(items) for _, items in conc_batches], [6, 6, 6])
+    @staticmethod
+    def _recon_store() -> SecurityGraph:
+        """Build a graph whose gap nodes span the three disjoint recon domains."""
+        store = SecurityGraph()
+        for i in range(6):
+            store.upsert_node(
+                SecurityNode(
+                    f"ingress:{i}",
+                    NodeType.INGRESS_ROUTE,
+                    ControlLayer.WAF,
+                    f"/route{i}",
+                    attributes={"file": "Caddyfile"},
+                    project_id="p",
+                )
+            )
+        for i in range(6):
+            store.upsert_node(
+                SecurityNode(
+                    f"host:{i}",
+                    NodeType.HOST,
+                    ControlLayer.HOST,
+                    f"host-{i}",
+                    attributes={"file": "host.json"},
+                    project_id="p",
+                )
+            )
+        for i in range(6):
+            store.upsert_node(
+                SecurityNode(
+                    f"iam:{i}",
+                    NodeType.IAM_ROLE,
+                    ControlLayer.IDENTITY,
+                    f"role-{i}",
+                    attributes={"file": "iam.json"},
+                    project_id="p",
+                )
+            )
+        return store
 
-        # Serial mode preserves deterministic fixed batch_size slicing.
-        serial_batches = partition_recon_batches(targets, batch_size=5, max_batches=6, concurrency=1)
-        self.assertEqual([len(items) for _, items in serial_batches], [5, 5, 5, 3])
+    def test_recon_disjoint_domain_partitioning(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # Concurrent mode splits cleanly into 3 disjoint domain batches
+            # instead of 4 straggler chunks.
+            report, payloads = _run_recon_batches(
+                self._recon_store(),
+                root,
+                batch_size=5,
+                max_batches=6,
+                concurrency=3,
+            )
+            self.assertEqual(len(report.agent_runs), 3)
+            self.assertEqual(
+                [p["owned_domain"] for p in payloads],
+                ["perimeter_waf", "host_runtime_edr", "app_iam_infra"],
+            )
+            self.assertEqual([len(p["prioritized_targets"]) for p in payloads], [6, 6, 6])
+
+            # Serial mode preserves deterministic fixed batch_size slicing.
+            serial_report, serial_payloads = _run_recon_batches(
+                self._recon_store(),
+                root,
+                batch_size=5,
+                max_batches=6,
+                concurrency=1,
+            )
+            self.assertEqual(len(serial_report.agent_runs), 4)
+            self.assertEqual([len(p["prioritized_targets"]) for p in serial_payloads], [5, 5, 5, 3])
 
     def test_code_audit_concurrent_sharding_and_recon_context_brief(self) -> None:
-        targets = [
-            {"kind": "config_handoff", "target_id": f"h:{i}", "route_or_path": f"/mod{i}/index.php", "risk_score": 85}
-            for i in range(6)
-        ] + [
-            {"kind": "high_risk_dir", "target_id": "dir:api", "directory": "htdocs/api", "risk_score": 60},
-            {"kind": "high_risk_dir", "target_id": "dir:user", "directory": "htdocs/user", "risk_score": 60},
-        ]
-        # Serial mode keeps adaptive single batch when batch_size=None.
-        serial = partition_audit_batches(targets, batch_size=None, max_batches=6, group_by_resource=False, concurrency=1)
-        self.assertEqual(len(serial), 1)
-
-        # Concurrent mode shards PHP/non-AST targets across 3 balanced batches.
-        parallel = partition_audit_batches(targets, batch_size=None, max_batches=6, group_by_resource=False, concurrency=3)
-        self.assertEqual(len(parallel), 3)
-        self.assertEqual(sum(len(b) for b in parallel), len(targets))
-
-        # End-to-end CodeAuditAgent injects workspace_map, recon_context_summary, peer_batch_scopes,
-        # and batch-scoped config_recon_audit_requests.
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "htdocs").mkdir()
@@ -463,42 +610,46 @@ class DisjointBatchPartitionAndHandoffTests(unittest.TestCase):
                     project_id="p",
                 )
             )
-            exp = ExplorationGraph()
-            for i in range(6):
-                exp.record_hint(
-                    f"Audit mod{i}",
-                    node_id=f"hint:p:code-audit-req:{i}",
-                    summary=f"Exposed route /mod{i}",
-                    attributes={
-                        "handoff_target": "code_audit",
-                        "target_area": f"mod{i}",
-                        "route_or_path": f"/mod{i}/index.php",
-                        "priority": "high",
-                    },
-                )
 
-            prompts_seen: list[dict[str, object]] = []
-            lock = threading.Lock()
+            def _handoff_exploration() -> ExplorationGraph:
+                exp = ExplorationGraph()
+                for i in range(6):
+                    exp.record_hint(
+                        f"Audit mod{i}",
+                        node_id=f"hint:p:code-audit-req:{i}",
+                        summary=f"Exposed route /mod{i}",
+                        attributes={
+                            "handoff_target": "code_audit",
+                            "target_area": f"mod{i}",
+                            "route_or_path": f"/mod{i}/index.php",
+                            "priority": "high",
+                        },
+                    )
+                return exp
 
-            class _CapturingClient:
-                def complete(self, messages: list[dict[str, object]], tools: object = None) -> dict[str, object]:
-                    user_msg = str(messages[1]["content"])
-                    payload = json.loads(user_msg.split(":\n", 1)[1])
-                    with lock:
-                        prompts_seen.append(payload)
-                    return {"content": "audited", "usage": {"prompt_tokens": 100, "completion_tokens": 10}}
-
-            agent = CodeAuditAgent(
-                llm_client=_CapturingClient(),  # type: ignore[arg-type]
-                workspace_root=root,
-                exploration=exp,
-                max_batch_concurrency=3,
+            # Serial mode keeps the adaptive single batch.
+            serial_report, serial_payloads = _run_code_audit_batches(
+                store,
+                root,
+                _handoff_exploration(),
+                concurrency=1,
             )
-            report = agent.audit(store, project_id="p")
+            self.assertEqual(len(serial_report.agent_runs), 1)
+            self.assertEqual(len(serial_payloads), 1)
+
+            # Concurrent mode shards PHP/non-AST targets across 3 balanced batches.
+            report, payloads = _run_code_audit_batches(
+                store,
+                root,
+                _handoff_exploration(),
+                concurrency=3,
+            )
             self.assertEqual(len(report.agent_runs), 3)
-            self.assertEqual(len(prompts_seen), 3)
+            self.assertEqual(len(payloads), 3)
+
             all_handoff_ids: list[str] = []
-            for p in prompts_seen:
+            all_target_ids: list[str] = []
+            for p in payloads:
                 self.assertIn("workspace_map", p)
                 self.assertIn("recon_context_summary", p)
                 self.assertIn("peer_batch_scopes", p)
@@ -506,9 +657,15 @@ class DisjointBatchPartitionAndHandoffTests(unittest.TestCase):
                 self.assertIsInstance(reqs, list)
                 assert isinstance(reqs, list)
                 all_handoff_ids.extend(str(r["node_id"]) for r in reqs)
+                targets = p["audit_targets"]
+                self.assertIsInstance(targets, list)
+                assert isinstance(targets, list)
+                all_target_ids.extend(str(t["target_id"]) for t in targets)
             # Every handoff was assigned to exactly one batch (zero duplication across batches).
             self.assertEqual(len(all_handoff_ids), 6)
             self.assertEqual(len(set(all_handoff_ids)), 6)
+            # The batches stay disjoint: no audit target is handed to two workers.
+            self.assertEqual(len(all_target_ids), len(set(all_target_ids)))
 
     def test_config_recon_injects_owned_domain_peer_domains_and_workspace_map(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -547,69 +704,80 @@ class DisjointBatchPartitionAndHandoffTests(unittest.TestCase):
                 self.assertEqual(len(p["peer_domains"]), 1)  # type: ignore[arg-type]
 
     def test_l1_preserves_write_tools_folds_assistant_prose_and_l2_l3_recover_overflow(self) -> None:
-        from wallfacer.agentcore.harness import compact_to_checkpoint
         from wallfacer.agentcore.llm import LLMProviderError
 
-        write_payload = json.dumps(
-            {
-                "source_id": "proxy:caddy:/admin",
-                "target_id": "host:app-1",
-                "relation": "DEPLOYED_ON",
-                "note": "W" * 400,
-            }
-        )
-        read_payload = json.dumps(
-            {"path": "htdocs/a.php", "start_line": 1, "end_line": 50, "snippet": "R" * 600}
-        )
+        write_payload = {
+            "source_id": "proxy:caddy:/admin",
+            "target_id": "host:app-1",
+            "relation": "DEPLOYED_ON",
+            "note": "W" * 400,
+        }
+        read_payload = {
+            "path": "htdocs/a.php",
+            "start_line": 1,
+            "end_line": 50,
+            "snippet": "R" * 600,
+        }
         verbose_asst = "LONG_REASONING_HEAD " + ("T" * 500) + " LONG_REASONING_TAIL"
-        msgs = [
-            {"role": "system", "content": "sys"},
-            {"role": "user", "content": "start"},
-            {"role": "assistant", "content": verbose_asst, "tool_calls": []},
-            {"role": "tool", "name": "read_code_context", "content": read_payload},
-            {"role": "tool", "name": "record_alignment_edge", "content": write_payload},
-            {"role": "assistant", "content": "recent1", "tool_calls": []},
-            {"role": "tool", "name": "read_code_context", "content": "latest"},
-        ]
-        compacted = compact_tool_messages(
-            msgs,
-            keep_recent=1,
-            max_context_tokens=500,
-            compact_trigger_ratio=0.5,
-            keep_recent_assistants=1,
+
+        def _turn(tool_name: str, content: str = "") -> dict[str, Any]:
+            return {
+                "content": content,
+                "tool_calls": [
+                    {"id": f"c-{tool_name}", "function": {"name": tool_name, "arguments": "{}"}}
+                ],
+                "usage": {"prompt_tokens": 5000, "completion_tokens": 20},
+            }
+
+        client = ScriptedLLMClient(
+            [
+                _turn("read_code_context", verbose_asst),
+                _turn("record_alignment_edge"),
+                _turn("read_code_context"),
+                _turn("read_code_context"),
+                _turn("read_code_context"),
+                {"content": "done", "tool_calls": [], "usage": {"prompt_tokens": 0, "completion_tokens": 1}},
+            ]
         )
-        # Older assistant prose folded; read_code_context folded; write tool preserved verbatim!
-        self.assertIn("[compacted earlier reasoning", compacted[2]["content"])
-        self.assertIn("[compacted earlier tool result: read_code_context", compacted[3]["content"])
-        self.assertEqual(compacted[4]["content"], write_payload)
+        harness = AgentHarness(
+            client,
+            [
+                _ScriptedPayloadTool("read_code_context", [read_payload] * 4),
+                _ScriptedPayloadTool("record_alignment_edge", [write_payload] * 4),
+            ],
+            budget=AgentBudget(
+                max_steps=8,
+                max_tool_calls=8,
+                max_tokens=None,
+                max_context_tokens=4000,
+                compact_trigger_ratio=0.5,
+            ),
+            compact_keep_recent_tools=1,
+            loop_detection_threshold=0,
+        )
+        res = harness.run("sys", "usr")
+        self.assertEqual(res.final_answer, "done")
+
+        final_request = client.recorded_messages[-1]
+        assistant_msgs = [m for m in final_request if m.get("role") == "assistant"]
+        tools = _tool_messages(final_request)
+        names = [name for name, _ in tools]
+        # Older assistant prose folded.
+        self.assertIn("[compacted earlier reasoning", str(assistant_msgs[0].get("content")))
+        self.assertIn("LONG_REASONING_HEAD", str(assistant_msgs[0].get("content")))
+        self.assertIn("LONG_REASONING_TAIL", str(assistant_msgs[0].get("content")))
+        # read_code_context folded.
+        self.assertIn("read_code_context", names)
+        read_contents = [c for n, c in tools if n == "read_code_context"]
+        self.assertTrue(any("[compacted earlier tool result: read_code_context" in c for c in read_contents))
+        # Write tool preserved verbatim!
+        write_contents = [c for n, c in tools if n == "record_alignment_edge"]
+        self.assertTrue(write_contents)
+        for content in write_contents:
+            self.assertNotIn("[compacted earlier tool result", content)
+            self.assertIn("W" * 400, content)
 
         # L2 checkpoint replaces older turns while rehydrating inspected files and persisted writes.
-        long_msgs: list[dict[str, object]] = [
-            {"role": "system", "content": "sys"},
-            {"role": "user", "content": "goal"},
-        ]
-        for i in range(6):
-            long_msgs.append({"role": "assistant", "content": f"step {i} analysis", "tool_calls": []})
-            long_msgs.append(
-                {
-                    "role": "tool",
-                    "name": "record_alignment_edge" if i == 1 else "read_code_context",
-                    "content": write_payload if i == 1 else read_payload,
-                }
-            )
-        checkpointed = compact_to_checkpoint(
-            long_msgs,  # type: ignore[arg-type]
-            llm_client=ScriptedLLMClient([]),
-            redactor=RegexRedactor(),
-            keep_recent_turns=2,
-            allow_llm_summary=False,
-        )
-        self.assertLess(len(checkpointed), len(long_msgs))
-        self.assertIn("[Working-Memory Checkpoint", str(checkpointed[2]["content"]))
-        self.assertIn("record_alignment_edge", str(checkpointed[2]["content"]))
-        self.assertIn("htdocs/a.php:1-50", str(checkpointed[2]["content"]))
-
-        # L3 reactive overflow recovery: API raises context_length_exceeded once, harness compacts & retries.
         class _OverflowOnceClient:
             def __init__(self) -> None:
                 self.calls = 0
@@ -623,12 +791,13 @@ class DisjointBatchPartitionAndHandoffTests(unittest.TestCase):
                 self.calls += 1
                 self.recorded.append([dict(m) for m in messages])
                 if self.calls <= 5:
+                    tool_name = "record_alignment_edge" if self.calls == 1 else "read_code_context"
                     return {
                         "content": f"turn {self.calls} " + ("Z" * 400),
                         "tool_calls": [
                             {
                                 "id": f"c{self.calls}",
-                                "function": {"name": "read_code_context", "arguments": json.dumps({"n": self.calls})},
+                                "function": {"name": tool_name, "arguments": json.dumps({"n": self.calls})},
                             }
                         ],
                         "usage": {"prompt_tokens": 500, "completion_tokens": 20},
@@ -646,41 +815,86 @@ class DisjointBatchPartitionAndHandoffTests(unittest.TestCase):
                     "usage": {"prompt_tokens": 200, "completion_tokens": 10},
                 }
 
-        class _DummyReadTool:
-            name = "read_code_context"
-            description = "read"
-            input_schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
-
-            def execute(self, args: dict[str, object]) -> dict[str, object]:
-                return {"path": f"file_{args.get('n')}.php", "snippet": "X" * 800}
-
         overflow_client = _OverflowOnceClient()
-        harness = AgentHarness(
+        overflow_harness = AgentHarness(
             llm_client=overflow_client,  # type: ignore[arg-type]
-            tools=[_DummyReadTool()],
+            tools=[
+                _ScriptedPayloadTool("read_code_context", [read_payload] * 6),
+                _ScriptedPayloadTool("record_alignment_edge", [write_payload] * 6),
+            ],
             budget=AgentBudget(max_steps=10, max_tool_calls=10),
+            loop_detection_threshold=0,
         )
-        res = harness.run("sys", "usr")
-        self.assertEqual(res.final_answer, "recovered after overflow")
+        overflow_res = overflow_harness.run("sys", "usr")
+        self.assertEqual(overflow_res.final_answer, "recovered after overflow")
         self.assertEqual(overflow_client.calls, 7)
         # Retry turn (#7) must contain the rehydrated Working-Memory Checkpoint.
-        self.assertTrue(
-            any("[Working-Memory Checkpoint" in str(m.get("content") or "") for m in overflow_client.recorded[6])
-        )
+        retry_request = overflow_client.recorded[6]
+        checkpoints = [
+            str(m.get("content") or "")
+            for m in retry_request
+            if "[Working-Memory Checkpoint" in str(m.get("content") or "")
+        ]
+        self.assertTrue(checkpoints)
+        checkpoint = checkpoints[0]
+        self.assertIn("record_alignment_edge", checkpoint)
+        self.assertIn("htdocs/a.php:1-50", checkpoint)
+        # The checkpoint replaced the older turns instead of extending the history.
+        self.assertLess(len(retry_request), len(overflow_client.recorded[5]))
 
     def test_loop_detection_gentle_nudge_and_recon_three_domain_cap(self) -> None:
-        from wallfacer.graph.config_recon import partition_recon_batches
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            store = SecurityGraph()
+            for i in range(3):
+                store.upsert_node(
+                    SecurityNode(
+                        f"waf-{i}",
+                        NodeType.WAF_POLICY,
+                        ControlLayer.WAF,
+                        f"waf-{i}",
+                        attributes={"file": "waf.conf"},
+                        project_id="p",
+                    )
+                )
+            for i in range(10):
+                store.upsert_node(
+                    SecurityNode(
+                        f"host-{i}",
+                        NodeType.HOST,
+                        ControlLayer.HOST,
+                        f"host-{i}",
+                        attributes={"file": "host.json"},
+                        project_id="p",
+                    )
+                )
+            for i in range(5):
+                store.upsert_node(
+                    SecurityNode(
+                        f"app-{i}",
+                        NodeType.CODE_ENDPOINT,
+                        ControlLayer.CODE,
+                        f"/app/{i}",
+                        attributes={"file": f"app{i}.php"},
+                        project_id="p",
+                    )
+                )
 
-        # 1) Recon concurrent partitioning never spawns a 4th straggler batch when 3 domains exist.
-        targets = (
-            [{"node_id": f"waf-{i}", "node_type": "waf_policy", "layer": "waf"} for i in range(3)]
-            + [{"node_id": f"host-{i}", "node_type": "host", "layer": "host"} for i in range(10)]
-            + [{"node_id": f"app-{i}", "node_type": "code_endpoint", "layer": "code"} for i in range(5)]
-        )
-        batches = partition_recon_batches(targets, batch_size=4, max_batches=8, concurrency=3)
-        self.assertEqual(len(batches), 3)
-        self.assertEqual([dom for dom, _ in batches], ["perimeter_waf", "host_runtime_edr", "app_iam_infra"])
-        self.assertEqual(sum(len(items) for _, items in batches), 18)
+            # 1) Recon concurrent partitioning never spawns a 4th straggler batch
+            # when 3 domains exist.
+            report, payloads = _run_recon_batches(
+                store,
+                root,
+                batch_size=4,
+                max_batches=8,
+                concurrency=3,
+            )
+            self.assertEqual(len(report.agent_runs), 3)
+            self.assertEqual(
+                [p["owned_domain"] for p in payloads],
+                ["perimeter_waf", "host_runtime_edr", "app_iam_infra"],
+            )
+            self.assertEqual(sum(len(p["prioritized_targets"]) for p in payloads), 18)
 
         # 2) Loop detection hint on 3rd identical read-only call + gentle checkpoint nudge.
         class _ReadTool:
@@ -703,20 +917,30 @@ class DisjointBatchPartitionAndHandoffTests(unittest.TestCase):
             [
                 {
                     "content": "",
-                    "tool_calls": [{"id": "c1", "function": {"name": "search_code", "arguments": '{"pattern":"foo"}'}}],
+                    "tool_calls": [
+                        {"id": "c1", "function": {"name": "search_code", "arguments": '{"pattern":"foo"}'}}
+                    ],
                     "usage": {"prompt_tokens": 50, "completion_tokens": 5},
                 },
                 {
                     "content": "",
-                    "tool_calls": [{"id": "c2", "function": {"name": "search_code", "arguments": '{"pattern":"foo"}'}}],
+                    "tool_calls": [
+                        {"id": "c2", "function": {"name": "search_code", "arguments": '{"pattern":"foo"}'}}
+                    ],
                     "usage": {"prompt_tokens": 60, "completion_tokens": 5},
                 },
                 {
                     "content": "",
-                    "tool_calls": [{"id": "c3", "function": {"name": "search_code", "arguments": '{"pattern":"foo"}'}}],
+                    "tool_calls": [
+                        {"id": "c3", "function": {"name": "search_code", "arguments": '{"pattern":"foo"}'}}
+                    ],
                     "usage": {"prompt_tokens": 70, "completion_tokens": 5},
                 },
-                {"content": "finished", "tool_calls": [], "usage": {"prompt_tokens": 80, "completion_tokens": 5}},
+                {
+                    "content": "finished",
+                    "tool_calls": [],
+                    "usage": {"prompt_tokens": 80, "completion_tokens": 5},
+                },
             ]
         )
         harness = AgentHarness(
@@ -734,7 +958,11 @@ class DisjointBatchPartitionAndHandoffTests(unittest.TestCase):
         self.assertNotIn("loop_hint", str(tool_msgs[1]["content"]))
         self.assertIn("loop_hint", str(tool_msgs[2]["content"]))
         self.assertTrue(
-            any("[Checkpoint reminder]" in str(m.get("content") or "") for m in last_msgs if m.get("role") == "user")
+            any(
+                "[Checkpoint reminder]" in str(m.get("content") or "")
+                for m in last_msgs
+                if m.get("role") == "user"
+            )
         )
 
 

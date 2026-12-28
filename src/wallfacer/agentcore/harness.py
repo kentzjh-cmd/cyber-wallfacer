@@ -104,7 +104,7 @@ def _tool_schema(tool: AgentTool) -> dict[str, Any]:
     }
 
 
-def estimate_messages_tokens(messages: list[dict[str, Any]]) -> int:
+def _estimate_messages_tokens(messages: list[dict[str, Any]]) -> int:
     """Zero-dependency conservative estimate of single-turn prompt token count (~4 chars/token)."""
     total_chars = 0
     for msg in messages:
@@ -213,7 +213,7 @@ def _summarize_assistant_text(raw_content: str, *, max_chars: int = 320) -> str:
     return f"[compacted earlier reasoning ({len(raw_content)} chars): {head} ... {tail}]"
 
 
-def compact_tool_messages(
+def _compact_tool_messages(
     messages: list[dict[str, Any]],
     *,
     keep_recent: int,
@@ -233,7 +233,7 @@ def compact_tool_messages(
     if keep_recent < 0:
         return messages
     trigger_tokens = int(max(1, max_context_tokens) * min(max(compact_trigger_ratio, 0.1), 1.0))
-    estimated = max(last_prompt_tokens, estimate_messages_tokens(messages))
+    estimated = max(last_prompt_tokens, _estimate_messages_tokens(messages))
     if not force and estimated < trigger_tokens:
         return messages
     tool_indices = [idx for idx, msg in enumerate(messages) if msg.get("role") == "tool"]
@@ -378,7 +378,7 @@ def _build_deterministic_checkpoint(
     return "\n".join(lines)
 
 
-def compact_to_checkpoint(
+def _compact_to_checkpoint(
     messages: list[dict[str, Any]],
     *,
     llm_client: LLMClient,
@@ -597,7 +597,7 @@ class AgentHarness:
             if runtime_context_cap is not None:
                 effective_context_tokens = min(effective_context_tokens, runtime_context_cap)
 
-            request_messages = compact_tool_messages(
+            request_messages = _compact_tool_messages(
                 messages,
                 keep_recent=self.compact_keep_recent_tools,
                 max_context_tokens=effective_context_tokens,
@@ -611,8 +611,8 @@ class AgentHarness:
                 last_prompt_tokens = 0
                 # If L1 tool/prose clearing still leaves context above 65%, escalate
                 # to L2 persistent checkpoint compaction to prevent sawtooth thrashing.
-                if estimate_messages_tokens(messages) >= int(effective_context_tokens * 0.65):
-                    checkpointed = compact_to_checkpoint(
+                if _estimate_messages_tokens(messages) >= int(effective_context_tokens * 0.65):
+                    checkpointed = _compact_to_checkpoint(
                         messages,
                         llm_client=self.llm_client,
                         redactor=self.redactor,
@@ -642,9 +642,9 @@ class AgentHarness:
                     )
                     if is_overflow and overflow_attempts < 2:
                         overflow_attempts += 1
-                        observed_est = max(last_prompt_tokens, estimate_messages_tokens(messages))
+                        observed_est = max(last_prompt_tokens, _estimate_messages_tokens(messages))
                         runtime_context_cap = max(8_192, int(observed_est * 0.7))
-                        forced_l1 = compact_tool_messages(
+                        forced_l1 = _compact_tool_messages(
                             messages,
                             keep_recent=max(2, self.compact_keep_recent_tools // 2),
                             max_context_tokens=runtime_context_cap,
@@ -653,7 +653,7 @@ class AgentHarness:
                             keep_recent_assistants=2,
                             force=True,
                         )
-                        forced_l2 = compact_to_checkpoint(
+                        forced_l2 = _compact_to_checkpoint(
                             forced_l1,
                             llm_client=self.llm_client,
                             redactor=self.redactor,

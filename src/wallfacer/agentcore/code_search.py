@@ -28,8 +28,8 @@ from wallfacer.agentcore.confinement import (
     is_secret_env_file,
 )
 
-RG_EXECUTABLE: str | None = shutil.which("rg")
-GREP_EXECUTABLE: str | None = shutil.which("grep")
+_RG_EXECUTABLE: str | None = shutil.which("rg")
+_GREP_EXECUTABLE: str | None = shutil.which("grep")
 _PCRE_ONLY_RE = re.compile(r"\\(?:[dDwWsSbBAZ]|x[0-9a-fA-F]{2})|\(\?")
 _UNSET: Any = object()
 
@@ -86,8 +86,8 @@ class CodeSearchEngine:
         self._redactor = redactor
         self._session = session
         self._max_file_bytes = max(1, max_file_bytes)
-        self._rg_executable = RG_EXECUTABLE if rg_executable is _UNSET else rg_executable
-        self._grep_executable = GREP_EXECUTABLE if grep_executable is _UNSET else grep_executable
+        self._rg_executable = _RG_EXECUTABLE if rg_executable is _UNSET else rg_executable
+        self._grep_executable = _GREP_EXECUTABLE if grep_executable is _UNSET else grep_executable
 
     def _run_null_delimited_backend(
         self,

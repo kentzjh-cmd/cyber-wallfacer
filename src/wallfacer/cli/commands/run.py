@@ -78,7 +78,7 @@ def _normalize_candidate_http_path(raw: Any) -> str:
     return cleaned
 
 
-def collect_auth_matrix_paths(
+def _collect_auth_matrix_paths(
     store: GraphStore,
     project_id: str,
     verification_options: dict[str, Any],
@@ -142,7 +142,7 @@ def collect_auth_matrix_paths(
     return paths[: max(1, int(limit))]
 
 
-def build_wallbreaker_stateful_context(
+def _build_wallbreaker_stateful_context(
     ws: Any,
     store: GraphStore,
     *,
@@ -185,7 +185,7 @@ def build_wallbreaker_stateful_context(
 
     auth_matrix: AuthMatrixReport | None = None
     if http_session is not None and auth_profiles:
-        candidate_paths = collect_auth_matrix_paths(
+        candidate_paths = _collect_auth_matrix_paths(
             store, ws.project_id, v_opts, review_queue
         )
         if candidate_paths:
@@ -920,7 +920,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                             f"Skipped Wallbreaker LLM deduce (restored from checkpoint {resume_run_id})",
                         )
                 else:
-                    http_session, cross_layer_brief = build_wallbreaker_stateful_context(
+                    http_session, cross_layer_brief = _build_wallbreaker_stateful_context(
                         ws,
                         store,
                         receipt_dir=_receipt_dir(),

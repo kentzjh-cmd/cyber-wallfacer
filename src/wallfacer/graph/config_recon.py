@@ -106,7 +106,7 @@ def _recon_domain(item: dict[str, Any]) -> str:
     return "app_iam_infra"
 
 
-def partition_recon_batches(
+def _partition_recon_batches(
     scored_targets: list[dict[str, Any]],
     *,
     batch_size: int,
@@ -399,7 +399,7 @@ class ConfigReconAgent:
                 active_targets = remaining_targets
             batch_specs: list[tuple[str, list[dict[str, Any]]]] = []
             if active_targets:
-                batch_specs = partition_recon_batches(
+                batch_specs = _partition_recon_batches(
                     active_targets,
                     batch_size=self.batch_size,
                     max_batches=self.max_batches,
