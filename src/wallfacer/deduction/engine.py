@@ -6,10 +6,6 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from wallfacer.agentcore.topology import (
-    is_confirmed_stateful_finding,
-    wire_stateful_finding_topology,
-)
 from wallfacer.deduction.chain_steps import derive_chain_steps
 from wallfacer.deduction.cve_verifier import deduce_cve_chains
 from wallfacer.deduction.engine_gates import (
@@ -38,6 +34,10 @@ from wallfacer.deduction.engine_paths import (
 from wallfacer.deduction.policies import infer_anchor_primitive
 from wallfacer.graph import GraphStore
 from wallfacer.graph.attributes import is_active_sink
+from wallfacer.graph.topology import (
+    is_confirmed_stateful_finding,
+    wire_stateful_finding_topology,
+)
 from wallfacer.guardrails import enforce_verdict_evidence
 from wallfacer.guardrails.layer_freshness import (
     DEFAULT_MAX_TIME_DRIFT_SECONDS,

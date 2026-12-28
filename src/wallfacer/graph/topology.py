@@ -1,6 +1,6 @@
 """Stack-agnostic topology wiring for Agent-anchored and stateful findings.
 
-Pure-stdlib helper living in ``wallfacer.agentcore`` (depending only on
+Pure-stdlib helper living in ``wallfacer.graph`` (depending only on
 ``wallfacer.models``) so ``session_tools``, ``deduction.engine``, and
 ``deduction.agent_engine`` can all connect verified runtime/stateful findings
 into the persistent ``SecurityGraph`` without introducing cross-package cycles

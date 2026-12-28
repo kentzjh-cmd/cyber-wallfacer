@@ -213,6 +213,7 @@ _ALLOWED_EAGER_EDGES = frozenset(
         # reuse.
         ("service", "paths"),
         ("service", "sandbox"),
+        ("service", "vulns"),
         ("service", "workspace"),
         ("workspace", "_yaml_fallback"),
         ("workspace", "cli"),
@@ -229,10 +230,12 @@ _ALLOWED_DEFERRED_EDGES = frozenset(
         ("agentcore", "graph"),
         ("agentcore", "models"),
         ("agentcore", "sandbox"),
+        ("agentcore", "service"),
         ("cli", "collectors"),
         ("cli", "workspace"),
         ("closure", "graph"),
         ("collectors", "sandbox"),
+        ("deduction", "service"),
         ("guardrails", "models"),
         ("sandbox", "observability"),  # AsyncProbeDispatcher binds chain_id log context around sandbox probes.
         ("sandbox", "deduction"),
@@ -274,13 +277,16 @@ _FORBIDDEN_EDGES = frozenset(
         ("collectors", "closure"),
         ("collectors", "graph"),
         ("agentcore", "cli"),
-        ("agentcore", "service"),
         ("agentcore", "workspace"),
         ("agentcore", "closure"),
         ("agentcore", "collectors"),
+        ("closure", "agentcore"),
         ("closure", "cli"),
         ("closure", "service"),
         ("closure", "deduction"),
+        ("sandbox", "agentcore"),
+        ("service", "agentcore"),
+        ("workspace", "agentcore"),
         ("workspace", "deduction"),
         ("workspace", "service"),
         ("workspace", "closure"),
@@ -642,6 +648,45 @@ class PackageDependencyLayeringTests(unittest.TestCase):
             violations,
             [],
             f"guardrails/ must depend only on stdlib, models, paths, and guardrails: {violations}",
+        )
+
+    def test_mcp_never_imports_agentcore(self) -> None:
+        """cli/mcp/ is a thin protocol shell and must never import wallfacer.agentcore."""
+        mcp_dir = _SRC_ROOT / "cli" / "mcp"
+        offenders: list[str] = []
+        for file_path in sorted(mcp_dir.rglob("*.py")):
+            rel = file_path.relative_to(_SRC_ROOT).as_posix()
+            if "__pycache__" in rel:
+                continue
+            tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    if "agentcore" in _imported_wallfacer_modules(node):
+                        offenders.append(f"{rel}:{node.lineno}")
+        self.assertEqual(
+            offenders,
+            [],
+            f"cli/mcp/ must never import wallfacer.agentcore: {offenders}",
+        )
+
+    def test_graph_core_never_imports_agentcore(self) -> None:
+        """Only the two LLM agent modules inside graph/ may import wallfacer.agentcore."""
+        allowed = {"graph/config_recon.py", "graph/llm_aligner.py"}
+        graph_dir = _SRC_ROOT / "graph"
+        offenders: list[str] = []
+        for file_path in sorted(graph_dir.rglob("*.py")):
+            rel = file_path.relative_to(_SRC_ROOT).as_posix()
+            if "__pycache__" in rel or rel in allowed:
+                continue
+            tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    if "agentcore" in _imported_wallfacer_modules(node):
+                        offenders.append(f"{rel}:{node.lineno}")
+        self.assertEqual(
+            offenders,
+            [],
+            f"graph/ core modules must not import wallfacer.agentcore: {offenders}",
         )
 
 

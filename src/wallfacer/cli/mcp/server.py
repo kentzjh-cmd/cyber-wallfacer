@@ -34,22 +34,6 @@ from wallfacer.cli.mcp.protocol import (
     redact_payload,
     serve_mcp_stdio,
 )
-from wallfacer.cli.mcp.stateful_store import (
-    asset_coverage_summary,
-    clamped_top_n,
-    deserialize_stateful_edge,
-    deserialize_stateful_node,
-    list_exploration_runs,
-    load_stateful_state,
-    overlay_stateful_findings,
-    persist_stateful_state,
-    relation_str,
-    serialize_chain_summary,
-    serialize_choke_point,
-    serialize_stateful_edge,
-    serialize_stateful_node,
-    stateful_findings_path,
-)
 from wallfacer.cli.mcp.stateful_tools import (
     handle_anchor_runtime_observation,
     handle_record_stateful_finding,
@@ -81,6 +65,22 @@ from wallfacer.sandbox import (
     RuntimeCommandRunner,
     SandboxHttpSession,
     build_workspace_http_session,
+)
+from wallfacer.service.actions.stateful_store import (
+    asset_coverage_summary,
+    clamped_top_n,
+    deserialize_stateful_edge,
+    deserialize_stateful_node,
+    list_exploration_runs,
+    load_stateful_state,
+    overlay_stateful_findings,
+    persist_stateful_state,
+    relation_str,
+    serialize_chain_summary,
+    serialize_choke_point,
+    serialize_stateful_edge,
+    serialize_stateful_node,
+    stateful_findings_path,
 )
 from wallfacer.workspace import LocalWorkspaceManager
 
