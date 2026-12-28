@@ -8,12 +8,12 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import (
-    LiteralSecretRedactor,
     LLMClient,
     OpenAICompatibleClient,
     build_model_pool,
 )
 from wallfacer.graph import GraphStore, Neo4jGraphStore, SecurityGraph
+from wallfacer.guardrails import LiteralSecretRedactor
 from wallfacer.models import AttackChain, LLMPoolConfig, WorkspaceConfig
 from wallfacer.sandbox import LocalRuleSandbox, VerificationSandbox, build_workspace_sandbox
 from wallfacer.service import WorkspacePipelineService

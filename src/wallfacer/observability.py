@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 from typing import Any, TextIO
 
-from wallfacer.agentcore import Redactor, RegexRedactor
+from wallfacer.guardrails import Redactor, RegexRedactor
 
 _ROOT_LOGGER_NAME = "wallfacer"
 _HANDLER_TAG = "_wallfacer_managed"

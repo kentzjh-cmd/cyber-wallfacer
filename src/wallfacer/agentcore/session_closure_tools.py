@@ -7,13 +7,13 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import AgentTool, Redactor, RegexRedactor, ToolInputError
-from wallfacer.agentcore.confinement import (
+from wallfacer.agentcore.session_http_tools import HttpSessionRunner
+from wallfacer.guardrails.confinement import (
     DEFAULT_MAX_FILE_BYTES,
     CodeAuditSessionState,
     normalize_roots,
     verify_code_anchor,
 )
-from wallfacer.agentcore.session_http_tools import HttpSessionRunner
 from wallfacer.models import (
     Evidence,
     EvidenceGrade,

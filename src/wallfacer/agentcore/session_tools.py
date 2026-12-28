@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import AgentTool, Redactor
-from wallfacer.agentcore.confinement import DEFAULT_MAX_FILE_BYTES, CodeAuditSessionState
 from wallfacer.agentcore.session_closure_tools import (
     RefuteRuntimeObservationTool,
     ReplayStatefulClosureTool,
@@ -41,6 +40,7 @@ from wallfacer.agentcore.session_http_tools import (
 from wallfacer.agentcore.session_http_tools import (
     _find_first_diff_offset as _find_first_diff_offset,
 )
+from wallfacer.guardrails.confinement import DEFAULT_MAX_FILE_BYTES, CodeAuditSessionState
 
 
 def build_session_tools(

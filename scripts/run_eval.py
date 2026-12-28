@@ -16,7 +16,6 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from wallfacer.agentcore import LLMClient
-from wallfacer.agentcore.framing import frame_untrusted_output, verify_framed_output
 from wallfacer.agentcore.llm import OpenAICompatibleClient
 from wallfacer.deduction import WallbreakerAgentEngine, WallbreakerDeductionEngine
 from wallfacer.deduction.collab_telemetry import (
@@ -25,6 +24,7 @@ from wallfacer.deduction.collab_telemetry import (
     verification_level_for_observation,
 )
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
+from wallfacer.guardrails.framing import frame_untrusted_output, verify_framed_output
 from wallfacer.models import (
     AttackChain,
     ChainStatus,

@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from wallfacer import __version__
-from wallfacer.agentcore import RegexRedactor
+from wallfacer.guardrails import RegexRedactor
 from wallfacer.models import AttackChain, ChainStatus, EvidenceGrade, NodeType, SecurityNode
 
 if TYPE_CHECKING:

@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import ToolInputError
 from wallfacer.agentcore.probe_tools import (
     CancelChainProbesTool,
     PollSandboxProbesTool,
@@ -18,6 +17,7 @@ from wallfacer.graph import (
     load_graph_snapshot,
     save_graph_snapshot,
 )
+from wallfacer.guardrails import ToolInputError
 from wallfacer.sandbox import AsyncProbeDispatcher, build_workspace_sandbox
 
 CONVERGE_EXISTING_TOOLS: tuple[str, ...] = (

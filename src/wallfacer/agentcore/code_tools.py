@@ -26,7 +26,12 @@ from wallfacer.agentcore.code_write_tools import (
     RecordCodeFindingTool,
     ReviewAstFindingTool,
 )
-from wallfacer.agentcore.confinement import (
+from wallfacer.agentcore.tool_context import (
+    ToolContext,
+    parse_bounded_int,
+    require_non_empty_str,
+)
+from wallfacer.guardrails.confinement import (
     DEFAULT_MAX_FILE_BYTES,
     EVIDENCE_REFS_HINT,
     CodeAuditSessionState,
@@ -45,11 +50,6 @@ from wallfacer.agentcore.confinement import (
     parse_evidence_ref,
     resolve_confined_path,
     verify_evidence_refs,
-)
-from wallfacer.agentcore.tool_context import (
-    ToolContext,
-    parse_bounded_int,
-    require_non_empty_str,
 )
 
 _MAX_READ_LINE_CHARS = 2_000

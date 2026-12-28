@@ -16,11 +16,11 @@ from unittest.mock import patch
 from wallfacer.agentcore import RegexRedactor, ToolInputError
 from wallfacer.agentcore.code_tools import ListWorkspaceFilesTool
 from wallfacer.agentcore.config_tools import RecordAlignmentEdgeTool, RecordConfigFindingTool
-from wallfacer.agentcore.confinement import SKIP_DIRS, is_workspace_control_file
 from wallfacer.agentcore.session_tools import RecordStatefulFindingTool
 from wallfacer.cli.render import render_report
 from wallfacer.deduction.cve_verifier import deduce_cve_chains
 from wallfacer.graph import SecurityGraph
+from wallfacer.guardrails.confinement import SKIP_DIRS, is_workspace_control_file
 from wallfacer.models import (
     AttackChain,
     ChainStatus,

@@ -29,8 +29,8 @@ from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Protocol
 
-from wallfacer.agentcore import enforce_verdict_evidence
 from wallfacer.graph import GraphStore
+from wallfacer.guardrails import enforce_verdict_evidence
 from wallfacer.models import (
     AttackChain,
     ControlGate,

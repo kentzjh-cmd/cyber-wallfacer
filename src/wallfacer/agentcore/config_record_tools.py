@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from wallfacer.agentcore import AgentTool, Redactor, RegexRedactor, ToolInputError
-from wallfacer.agentcore.confinement import SharedWorkLedger, is_workspace_control_file
 from wallfacer.agentcore.tool_context import ToolContext, require_non_empty_str
 from wallfacer.agentcore.tools import (
     DEFAULT_MAX_FILE_BYTES,
@@ -19,6 +18,7 @@ from wallfacer.agentcore.tools import (
     _read_confined_text,
     _resolve_confined_path,
 )
+from wallfacer.guardrails.confinement import SharedWorkLedger, is_workspace_control_file
 from wallfacer.models import (
     ControlLayer,
     EdgeOrigin,

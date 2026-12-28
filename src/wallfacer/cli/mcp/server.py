@@ -7,7 +7,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
 
-from wallfacer.agentcore import RegexRedactor
 from wallfacer.cli.mcp import dispatch_n5_tool
 from wallfacer.cli.mcp.canonical import (
     CANONICAL_TOOL_DEFINITIONS,
@@ -76,6 +75,7 @@ from wallfacer.cli.mcp.workspace_tools import (
     handle_workspace_status,
 )
 from wallfacer.graph import SecurityGraph
+from wallfacer.guardrails import RegexRedactor
 from wallfacer.models import ChokePointRecommendation, RelationType, SecurityEdge, SecurityNode
 from wallfacer.sandbox import (
     RuntimeCommandRunner,

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import Redactor, RegexRedactor, ToolInputError
-from wallfacer.agentcore.confinement import (
+from wallfacer.guardrails.confinement import (
     DEFAULT_MAX_FILE_BYTES,
     CodeAuditSessionState,
     _display_path,

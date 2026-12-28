@@ -5,11 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore.layered_anchors import (
-    LAYERED_ANCHOR_SCHEMA_VERSION,
-    layered_anchor_summary,
-    verify_layered_anchors,
-)
 from wallfacer.deduction import WallbreakerDeductionEngine, resolve_workspace_code_roots
 from wallfacer.deduction.engine import resolve_anchor_role
 from wallfacer.deduction.signals import (
@@ -18,6 +13,11 @@ from wallfacer.deduction.signals import (
     unconsumed_signal_summary,
 )
 from wallfacer.graph import SecurityGraph
+from wallfacer.guardrails.layered_anchors import (
+    LAYERED_ANCHOR_SCHEMA_VERSION,
+    layered_anchor_summary,
+    verify_layered_anchors,
+)
 from wallfacer.models import AnchorRole, NodeType
 from wallfacer.service import WorkspacePipelineService
 

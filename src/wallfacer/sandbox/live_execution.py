@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Protocol
 
-from wallfacer.agentcore import LiteralSecretRedactor
+from wallfacer.guardrails import LiteralSecretRedactor
 from wallfacer.sandbox.live_verdict import classify_response, extract_matched_rule_ids
 from wallfacer.sandbox.probe_profile import (
     LiveProbe,

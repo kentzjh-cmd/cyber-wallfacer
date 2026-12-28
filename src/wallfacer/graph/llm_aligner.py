@@ -6,9 +6,10 @@ import json
 import re
 from typing import Any
 
-from wallfacer.agentcore import LLMClient, Redactor, RegexRedactor, resolve_role_client
+from wallfacer.agentcore import LLMClient, resolve_role_client
 from wallfacer.graph import GraphStore
 from wallfacer.graph.aligner import _network_scopes_compatible, find_unaligned_nodes
+from wallfacer.guardrails import Redactor, RegexRedactor
 from wallfacer.models import (
     LLM_ROLE_WORKER,
     EdgeOrigin,

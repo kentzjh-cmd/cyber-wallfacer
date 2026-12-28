@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import LiteralSecretRedactor, Redactor
+from wallfacer.guardrails import LiteralSecretRedactor, Redactor
 from wallfacer.models import (
     ControlLayer,
     ExploitHypothesis,

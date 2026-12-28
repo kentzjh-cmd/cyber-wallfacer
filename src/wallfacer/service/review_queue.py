@@ -24,19 +24,19 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore.confinement import (
-    DEFAULT_MAX_FILE_BYTES,
-    _read_confined_text,
-    _resolve_confined_path,
-    parse_evidence_ref,
-)
-from wallfacer.agentcore.layered_anchors import verify_layered_anchor
 from wallfacer.graph import (
     GraphStore,
     SecurityGraph,
     default_graph_snapshot_path,
     load_graph_snapshot,
 )
+from wallfacer.guardrails.confinement import (
+    DEFAULT_MAX_FILE_BYTES,
+    _read_confined_text,
+    _resolve_confined_path,
+    parse_evidence_ref,
+)
+from wallfacer.guardrails.layered_anchors import verify_layered_anchor
 from wallfacer.models import NodeType, ReviewStatus
 from wallfacer.paths import content_fingerprint
 

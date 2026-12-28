@@ -11,7 +11,6 @@ from typing import Any
 
 from wallfacer.agentcore import RegexRedactor, ScriptedLLMClient, ToolInputError
 from wallfacer.agentcore.code_tools import ReadCodeContextTool
-from wallfacer.agentcore.confinement import CodeAuditSessionState
 from wallfacer.agentcore.graph_tools import GetPriorityFrontierTool
 from wallfacer.agentcore.session_tools import (
     AnchorRuntimeObservationTool,
@@ -32,6 +31,7 @@ from wallfacer.deduction.frontier import (
     rank_frontier_chains,
 )
 from wallfacer.graph import SecurityGraph
+from wallfacer.guardrails.confinement import CodeAuditSessionState
 from wallfacer.models import (
     AttackChain,
     ChainStatus,

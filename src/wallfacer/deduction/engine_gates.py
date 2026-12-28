@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from wallfacer.agentcore import enforce_verdict_evidence
 from wallfacer.deduction.engine_graph import edge_rel_name
 from wallfacer.deduction.engine_impact import is_privileged_iam
 from wallfacer.deduction.engine_paths import detect_identity_pivots
@@ -20,6 +19,7 @@ from wallfacer.deduction.policies import (
     infer_edr_detection_coverage,
 )
 from wallfacer.graph import GraphStore
+from wallfacer.guardrails import enforce_verdict_evidence
 from wallfacer.models import (
     ControlGate,
     ControlLayer,

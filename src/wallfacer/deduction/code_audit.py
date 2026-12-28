@@ -13,26 +13,29 @@ from typing import Any
 
 from wallfacer.agentcore import (
     AgentBudget,
-    AgentGuardrailError,
     AgentHarness,
     AgentRunResult,
-    CodeAuditSessionState,
     LLMClient,
-    RegexRedactor,
-    SharedWorkLedger,
     TerminationReason,
     build_code_audit_tools,
-    build_workspace_map,
     is_live_network_llm_client,
     resolve_role_client,
 )
 from wallfacer.agentcore import code_tools as code_tool_helpers
-from wallfacer.agentcore.confinement import confined_file_fingerprint, normalize_roots
 from wallfacer.agentcore.scratchpad import AgentScratchpad
 from wallfacer.deduction.policies import evaluate_edr_posture, is_blocking_edr_policy
 from wallfacer.graph import GraphStore
 from wallfacer.graph.attributes import is_active_sink, is_stale_snapshot, is_suppressed
 from wallfacer.graph.exploration import ExplorationGraph
+from wallfacer.guardrails import (
+    AgentGuardrailError,
+    CodeAuditSessionState,
+    RegexRedactor,
+    SharedWorkLedger,
+    build_workspace_map,
+    confined_file_fingerprint,
+    normalize_roots,
+)
 from wallfacer.models import (
     LLM_ROLE_WORKER,
     ControlLayer,
@@ -1316,20 +1319,12 @@ class CodeAuditAgent:
                 refuted += 1
 
         remaining = sum(
-            1
-            for n in store.list_nodes(project_id)
+            1 for n in store.list_nodes(project_id)
             if n.node_type == NodeType.RUNTIME_OBSERVATION
-            and str(n.attributes.get("evidence_grade") or EvidenceGrade.OBSERVED.value)
-            == EvidenceGrade.OBSERVED.value
+            and str(n.attributes.get("evidence_grade") or EvidenceGrade.OBSERVED.value) == EvidenceGrade.OBSERVED.value
             and not bool(n.attributes.get("suppressed"))
         )
-        return {
-            "processed": len(pending),
-            "anchored": anchored,
-            "refuted": refuted,
-            "remaining_observed": remaining,
-            "llm_skipped": False,
-        }
+        return {"processed": len(pending), "anchored": anchored, "refuted": refuted, "remaining_observed": remaining, "llm_skipped": False}
 
 
 __all__ = ["CodeAuditAgent", "CodeAuditReport", "resolve_workspace_code_roots"]

@@ -6,13 +6,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore.layer_freshness import (
+from wallfacer.deduction.signals import unconsumed_signal_summary
+from wallfacer.graph import GraphStore
+from wallfacer.guardrails.layer_freshness import (
     collect_layer_snapshots,
     evaluate_layer_freshness,
     resolve_freshness_policy,
 )
-from wallfacer.deduction.signals import unconsumed_signal_summary
-from wallfacer.graph import GraphStore
 from wallfacer.models import (
     AttackChain,
     ChainStatus,

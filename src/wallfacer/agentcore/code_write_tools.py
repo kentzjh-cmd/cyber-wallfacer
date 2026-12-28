@@ -7,7 +7,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from wallfacer.agentcore import Redactor, ToolInputError
-from wallfacer.agentcore.confinement import (
+from wallfacer.agentcore.graph_tools import (
+    _edge_relation_name,
+    _merge_preserving_authoritative_edge,
+)
+from wallfacer.guardrails.confinement import (
     DEFAULT_MAX_FILE_BYTES,
     CodeAuditSessionState,
     SharedWorkLedger,
@@ -19,10 +23,6 @@ from wallfacer.agentcore.confinement import (
     _resolve_confined_path,
     format_read_ranges_hint,
     verify_evidence_refs,
-)
-from wallfacer.agentcore.graph_tools import (
-    _edge_relation_name,
-    _merge_preserving_authoritative_edge,
 )
 from wallfacer.models import (
     ControlLayer,

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from wallfacer.agentcore import enforce_verdict_evidence
 from wallfacer.cli.mcp.protocol import is_cve_chain_id, resolve_build_workspace_sandbox
 from wallfacer.closure import (
     MinimalCostClosurePlanner,
@@ -13,6 +12,7 @@ from wallfacer.closure import (
     select_remediation_option,
 )
 from wallfacer.graph import SecurityGraph
+from wallfacer.guardrails import enforce_verdict_evidence
 from wallfacer.models import ChainStatus, GateVerdict, ProofOfClosureResult
 from wallfacer.sandbox import build_cve_runtime_verifier
 from wallfacer.service import WorkspacePipelineService

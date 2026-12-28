@@ -17,8 +17,8 @@ from wallfacer.agentcore.code_tools import (
     iter_confined_files,
     normalize_roots,
 )
-from wallfacer.agentcore.confinement import display_path
 from wallfacer.collectors.code import CodeCollector
+from wallfacer.guardrails.confinement import display_path
 from wallfacer.models import ConnectorMode, ControlLayer, DataSourceConfig, NodeType, RelationType
 from wallfacer.paths import (
     SourceCoord,

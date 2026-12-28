@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from wallfacer.agentcore import enforce_verdict_evidence
 from wallfacer.cli.mcp.protocol import resolve_build_workspace_sandbox
 from wallfacer.deduction.context_brief import classify_auth_profile_tier
 from wallfacer.deduction.frontier import (
@@ -17,6 +16,7 @@ from wallfacer.graph import (
     default_graph_snapshot_path,
     save_graph_snapshot,
 )
+from wallfacer.guardrails import enforce_verdict_evidence
 from wallfacer.models import ChainStatus, Evidence, EvidenceGrade, GateVerdict, NodeType
 from wallfacer.service import WorkspacePipelineService
 from wallfacer.service.gaps import compute_observation_anchoring_metrics

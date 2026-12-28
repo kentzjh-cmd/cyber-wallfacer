@@ -25,7 +25,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
-from wallfacer.agentcore import LiteralSecretRedactor
+from wallfacer.guardrails import LiteralSecretRedactor
 from wallfacer.models import Evidence
 from wallfacer.sandbox.live_transport import TransportContext
 from wallfacer.sandbox.probe_profile import (

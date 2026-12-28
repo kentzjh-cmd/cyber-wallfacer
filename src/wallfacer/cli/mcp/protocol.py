@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import Any, TextIO
 
 from wallfacer import __version__
-from wallfacer.agentcore import AgentGuardrailError, RegexRedactor
+from wallfacer.guardrails import AgentGuardrailError, RegexRedactor
 from wallfacer.sandbox import build_workspace_sandbox as _default_build_workspace_sandbox
 
 MCP_PROTOCOL_VERSION = "2024-11-05"

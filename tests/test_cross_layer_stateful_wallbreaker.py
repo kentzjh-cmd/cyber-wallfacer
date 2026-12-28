@@ -23,7 +23,6 @@ from wallfacer.agentcore import (
     ToolInputError,
     build_config_recon_tools,
 )
-from wallfacer.agentcore.confinement import resolve_confined_path
 from wallfacer.cli.commands.run import handle_pipeline
 from wallfacer.deduction import (
     CodeAuditAgent,
@@ -39,6 +38,7 @@ from wallfacer.graph import (
     save_graph_snapshot,
 )
 from wallfacer.graph.exploration import ExplorationGraph
+from wallfacer.guardrails.confinement import resolve_confined_path
 from wallfacer.models import (
     ControlLayer,
     Evidence,

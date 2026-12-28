@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 
-from wallfacer.agentcore import enforce_verdict_evidence
 from wallfacer.graph import GraphStore
+from wallfacer.guardrails import enforce_verdict_evidence
 from wallfacer.models import (
     AttackChain,
     ControlGate,

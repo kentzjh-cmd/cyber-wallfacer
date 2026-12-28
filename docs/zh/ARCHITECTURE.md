@@ -120,7 +120,7 @@ Workspace 声明**五类数据源**——`code`、`cloud`、`baseline`、`edr`�
 
 **[已实现]** `SecurityNode` 不携带采集时间戳，因此图没有"每一层是何时被观测到的"这一按层概念。时间元数据只存在于各个证据载荷内部（例如查询窗口中使用的 Wazuh `@timestamp`），run/resume 指纹（[exploration.py](../../src/wallfacer/graph/exploration.py)）是 run 级的。
 
-**[已实现——N4-0]** [agentcore/layer_freshness.py](../../src/wallfacer/agentcore/layer_freshness.py) 实现了按层新鲜度契约（`wallfacer.layer_freshness.v1`）：`LayerSnapshot` / `collect_layer_snapshots()` / `evaluate_layer_freshness()` 读取由 `sync_sources()` 打上的 `collected_at` 与 `collection_mode`（`online_readonly` vs `offline_snapshot`），来源也可以自行声明 `options.collected_at`。当各层时间戳的跨度超过 `verification.options.freshness.max_time_drift_seconds`（默认 3600）时，运行报告**跨层时间漂移缺口**（`analyze_workspace_gaps()` 中的 `gap-cross-layer-time-drift`，同时返回 `layer_freshness` 报告）。`degrade_gates_on_skewed_layers()` 把偏斜层上的 `effective` 门控声称降级为 `configured`，使其不再能剪枝、缓解或闭合；`PruningDecision.layers`/`layer_timestamps` + `invalidate_stale_pruning_decisions(layer_timestamps=…)` 只失效时间真的移动了的层上的决策。由 [tests/test_n4_layer_freshness.py](../../tests/test_n4_layer_freshness.py) 覆盖。
+**[已实现——N4-0]** [agentcore/layer_freshness.py](../../src/wallfacer/guardrails/layer_freshness.py) 实现了按层新鲜度契约（`wallfacer.layer_freshness.v1`）：`LayerSnapshot` / `collect_layer_snapshots()` / `evaluate_layer_freshness()` 读取由 `sync_sources()` 打上的 `collected_at` 与 `collection_mode`（`online_readonly` vs `offline_snapshot`），来源也可以自行声明 `options.collected_at`。当各层时间戳的跨度超过 `verification.options.freshness.max_time_drift_seconds`（默认 3600）时，运行报告**跨层时间漂移缺口**（`analyze_workspace_gaps()` 中的 `gap-cross-layer-time-drift`，同时返回 `layer_freshness` 报告）。`degrade_gates_on_skewed_layers()` 把偏斜层上的 `effective` 门控声称降级为 `configured`，使其不再能剪枝、缓解或闭合；`PruningDecision.layers`/`layer_timestamps` + `invalidate_stale_pruning_decisions(layer_timestamps=…)` 只失效时间真的移动了的层上的决策。由 [tests/test_n4_layer_freshness.py](../../tests/test_n4_layer_freshness.py) 覆盖。
 
 **[目标——N4]——按层新鲜度。** 排期在 N4 作为在线云/K8s 连接器（N4-1）的前置条件，因为只有在线层与离线层混跑时时间偏斜才会成为实际痛点（N1–N3 基于同批次离线快照与 run 级指纹运行）。每个来源记录快照时间戳与其采集模式（离线快照还是在线只读拉取）。由不同时间采集的层拼装出的图是显式时间偏斜的图。当各层时间戳的跨度超过可配置阈值时，运行发出**跨层时间漂移缺口**，跨越偏斜层的结论随之降级：控制层与可达性层采集时间落在阈值之外的路径上，门控不得报告为 `effective`，建立在该路径上的剪枝决策随之失效。剪枝失效（§5.7）以按层时间戳为键，使重新采集某一层只失效依赖它的结论。
 
@@ -314,7 +314,7 @@ ChainStep {
 - `compute_observation_anchoring_metrics()` 报告 `white_box_anchoring_rate` 与 `observations_by_grade`；`unanchored_runtime_observation` 作为缺口暴露在 render/SARIF/run summary 中。
 - 仅含 receipt 的发现不再直接提升为 `CODE_SINK`；未锚定观测在锚定之前不进入推演、Choke Point 排序与 `CLOSED` 资格。
 
-**[已实现——N3-1]** [agentcore/layered_anchors.py](../../src/wallfacer/agentcore/layered_anchors.py) 的 `AnchorLayer`（`code`/`config`/`cloud_k8s`/`runtime`）、`AnchorKind`（`code_quote`/`config_quote`/`cloud_receipt`/`runtime_window`）与 `verify_layered_anchor(s)` 机械校验按层分型锚点并输出 `wallfacer.layered_anchor.v1`（含每锚点 `fingerprint`）：`code_quote`/`config_quote` 校验受限文件行号区间 + 逐字引用 + 内容指纹，`cloud_receipt` 要求只读调用加摘要，`runtime_window` 要求有序 ISO-8601 时间戳；`layered_anchor_summary()` 按层/按类型汇总；MCP 工具 `wallfacer_verify_layered_anchor` 暴露该能力；`tests/test_n3_layered_anchors.py`。
+**[已实现——N3-1]** [agentcore/layered_anchors.py](../../src/wallfacer/guardrails/layered_anchors.py) 的 `AnchorLayer`（`code`/`config`/`cloud_k8s`/`runtime`）、`AnchorKind`（`code_quote`/`config_quote`/`cloud_receipt`/`runtime_window`）与 `verify_layered_anchor(s)` 机械校验按层分型锚点并输出 `wallfacer.layered_anchor.v1`（含每锚点 `fingerprint`）：`code_quote`/`config_quote` 校验受限文件行号区间 + 逐字引用 + 内容指纹，`cloud_receipt` 要求只读调用加摘要，`runtime_window` 要求有序 ISO-8601 时间戳；`layered_anchor_summary()` 按层/按类型汇总；MCP 工具 `wallfacer_verify_layered_anchor` 暴露该能力；`tests/test_n3_layered_anchors.py`。
 
 **[已实现——N3-4]** [service/anchoring_policy.py](../../src/wallfacer/service/anchoring_policy.py) 把锚定率变成可配置策略门控（`wallfacer.anchoring_policy.v1`）：`min_anchoring_rate`（默认 `0.5`）、`layers` 与 `require_layered_anchor` 阈值读取自 `verification.options.anchoring_policy`；`analyze_workspace_gaps()` 报告 `anchoring_policy` 结果，并在阈值违规时产出 `gap-anchoring-<rule>` 缺口。
 
@@ -375,7 +375,7 @@ ChainStep {
 
 ### 7.1 `agentcore` 护栏
 
-`AgentHarness` 强制脱敏（`Redactor`）、token/探针预算（`AgentBudget`）、工具调用审计、workspace 路径约束、密钥文件过滤与证据引用校验（[confinement.py](../../src/wallfacer/agentcore/confinement.py)）。`llm.py` 提供零依赖 OpenAI 兼容客户端、脚本化 mock，以及带优先级故障转移、冷却与角色路由的 `ModelPool`。运行输出在持久化前脱敏。
+`AgentHarness` 强制脱敏（`Redactor`）、token/探针预算（`AgentBudget`）、工具调用审计、workspace 路径约束、密钥文件过滤与证据引用校验（[confinement.py](../../src/wallfacer/guardrails/confinement.py)）。`llm.py` 提供零依赖 OpenAI 兼容客户端、脚本化 mock，以及带优先级故障转移、冷却与角色路由的 `ModelPool`。运行输出在持久化前脱敏。
 
 ### 7.2 工具与 MCP 界面
 
@@ -393,7 +393,7 @@ ChainStep {
 
 ### 7.4 Worker 与 Playbook
 
-[agentcore/framing.py](../../src/wallfacer/agentcore/framing.py) 为非受信外部扫描输出提供 nonce 分隔的 prompt-injection 框定。[playbooks/](../../src/wallfacer/playbooks/contracts.py) 提供打包的防御性剧本与机器校验技能契约，由 `tests/test_skill_contract.py` 强制。
+[agentcore/framing.py](../../src/wallfacer/guardrails/framing.py) 为非受信外部扫描输出提供 nonce 分隔的 prompt-injection 框定。[playbooks/](../../src/wallfacer/playbooks/contracts.py) 提供打包的防御性剧本与机器校验技能契约，由 `tests/test_skill_contract.py` 强制。
 
 ---
 

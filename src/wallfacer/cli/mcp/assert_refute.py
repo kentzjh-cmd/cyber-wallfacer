@@ -11,14 +11,14 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import ToolInputError
-from wallfacer.agentcore.layered_anchors import verify_layered_anchor
 from wallfacer.graph import (
     SecurityGraph,
     default_graph_snapshot_path,
     load_graph_snapshot,
     save_graph_snapshot,
 )
+from wallfacer.guardrails import ToolInputError
+from wallfacer.guardrails.layered_anchors import verify_layered_anchor
 from wallfacer.models import (
     ControlLayer,
     EdgeOrigin,

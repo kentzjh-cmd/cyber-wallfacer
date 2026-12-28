@@ -18,9 +18,9 @@ from wallfacer.agentcore import (
     ScriptedLLMClient,
     build_wallbreaker_tools,
 )
-from wallfacer.agentcore.confinement import is_secret_env_file
 from wallfacer.agentcore.llm import OpenAICompatibleClient
 from wallfacer.graph import LLMEntityAligner, SecurityGraph, apply_manual_override
+from wallfacer.guardrails.confinement import is_secret_env_file
 from wallfacer.models import (
     AttackChain,
     ChainStatus,

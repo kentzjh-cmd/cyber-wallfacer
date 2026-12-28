@@ -18,7 +18,7 @@ from wallfacer.agentcore.code_files import (
     _resolve_root_targets,
     _split_glob_list,
 )
-from wallfacer.agentcore.confinement import (
+from wallfacer.guardrails.confinement import (
     DEFAULT_MAX_FILE_BYTES,
     SKIP_DIRS,
     CodeAuditSessionState,

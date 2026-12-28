@@ -18,14 +18,15 @@ SOFT_FILE_LOC = 500
 # Downward-only per-subpackage LOC ratchet. Lower values after each slimming PR;
 # never raise without explicit architectural review.
 PACKAGE_LOC_BUDGETS: dict[str, int] = {
-    "agentcore": 12672,
+    "agentcore": 10565,
     "sandbox": 10122,
     "collectors": 9936,
-    "deduction": 8769,
+    "deduction": 8755,
     "cli": 7261,
-    "graph": 5462,
-    "service": 4658,
+    "graph": 5448,
+    "service": 4656,
     "workspace": 3360,
+    "guardrails": 2275,
     "models": 1967,
     "closure": 1957,
     "(root)": 1332,
