@@ -22,15 +22,12 @@ from wallfacer.closure.planner import MinimalCostClosurePlanner
 from wallfacer.deduction.code_audit import CodeAuditAgent
 from wallfacer.deduction.policies import evaluate_gate_applicability, infer_anchor_primitive
 from wallfacer.graph import SecurityGraph
-from wallfacer.legacy.strategist_tools import validate_dispatch_preflight
 from wallfacer.models import (
     LLM_ROLE_PLANNER,
     LLM_ROLE_WORKER,
     AttackChain,
     ControlGate,
     ControlLayer,
-    EdrProfile,
-    EntryContract,
     ExploitHypothesis,
     GateApplicability,
     GateVerdict,
@@ -39,11 +36,7 @@ from wallfacer.models import (
     PrimitiveType,
     RemediationOption,
     SecurityNode,
-    SinkCriteria,
     VerificationConfig,
-    VerificationContext,
-    VerificationTaskKind,
-    WafProfile,
     WorkspaceConfig,
 )
 from wallfacer.sandbox import SandboxHttpSession
@@ -319,60 +312,6 @@ class M15AgentStatefulChainingTests(unittest.TestCase):
         self.assertEqual(ranked[0].title, agent_opt.title)
         self.assertFalse(any(opt.action_type == "waf_virtual_patch" for opt in ranked))
 
-    def test_advisory_preflight_relaxes_route_and_method_blocks(self) -> None:
-        chain = AttackChain(
-            chain_id="chain:1",
-            target_node_id="sink:1",
-            path_node_ids=["sink:1"],
-            exploit_hypothesis=ExploitHypothesis(
-                vuln_type="workflow_bypass",
-                entry_point="/orders/1/approve",
-                vector="POST /orders/1/approve",
-            ),
-        )
-        ctx = VerificationContext(
-            chain_id="chain:1",
-            project_id="p1",
-            entry=EntryContract(
-                endpoint_node_id="ep:orders",
-                external_path="/orders",
-                backend_path="/orders",
-                allowed_methods=("GET",),
-            ),
-            waf=WafProfile(),
-            edr=EdrProfile(),
-            sink=SinkCriteria(sink_node_id="sink:1", vuln_type="workflow_bypass"),
-        )
-        # Strict mode (default) rejects route mismatch.
-        strict_res = validate_dispatch_preflight(
-            chain,
-            "gate-p3-waf",
-            VerificationTaskKind.GATE_VERIFY,
-            ctx,
-            chain.exploit_hypothesis,
-            None,
-            {"entry_point": "/orders/1/approve", "method": "POST"},
-            (),
-            lambda _: None,
-        )
-        self.assertIsNotNone(strict_res)
-        assert strict_res is not None
-        self.assertEqual(strict_res["reason_code"], "route_mismatch")
-
-        # Advisory mode allows cross-endpoint / verb exploration.
-        advisory_res = validate_dispatch_preflight(
-            chain,
-            "gate-p3-waf",
-            VerificationTaskKind.GATE_VERIFY,
-            ctx,
-            chain.exploit_hypothesis,
-            None,
-            {"entry_point": "/orders/1/approve", "method": "POST"},
-            (),
-            lambda _: None,
-            advisory_preflight=True,
-        )
-        self.assertIsNone(advisory_res)
 
     def test_code_audit_resource_grouping_planner_routing_and_agent_harness_trajectory(self) -> None:
         app = _PatchableWorkflowApp()

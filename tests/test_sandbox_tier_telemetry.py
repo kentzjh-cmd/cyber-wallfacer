@@ -10,10 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from wallfacer.cli.app import main as cli_main
-from wallfacer.cli.render import _serialize_collaboration_report
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.graph import SecurityGraph
-from wallfacer.legacy.collaboration import AsyncCollaborationCoordinator
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -38,7 +36,6 @@ from wallfacer.sandbox import (
 )
 from wallfacer.sandbox.live import ProbeResponse
 from wallfacer.workspace import WorkspaceStatus
-from wallfacer.workspace.runs import save_run_audit
 
 
 def _sample_chain() -> AttackChain:
@@ -372,43 +369,6 @@ class SandboxBackendTelemetryTests(unittest.TestCase):
 
         self.assertEqual(resolve_sandbox_backend(_DowngradedStub()), "downgraded")
 
-    def test_collaboration_and_save_run_persist_sandbox_backend(self) -> None:
-        store = SecurityGraph()
-        sandbox = LocalRuleSandbox(store, project_id="proj-s0")
-        chain = _sample_chain()
-        coordinator = AsyncCollaborationCoordinator(
-            store,
-            project_id="proj-s0",
-            sandbox=sandbox,
-        )
-        report = coordinator.run_sync(initial_chains=[chain])
-        self.assertEqual(report.telemetry.sandbox_backend, "rule")
-
-        serialized = _serialize_collaboration_report(report)
-        self.assertEqual(serialized["telemetry"]["sandbox_backend"], "rule")
-
-        with tempfile.TemporaryDirectory() as tmp:
-            run_dir = save_run_audit(
-                tmp,
-                status=_sample_status(),
-                chains=list(report.chains),
-                run_id="s0-collab",
-                telemetry=serialized["telemetry"],
-            )
-            summary = json.loads((Path(run_dir) / "summary.json").read_text(encoding="utf-8"))
-            self.assertEqual(summary["telemetry"]["sandbox_backend"], "rule")
-
-            run_dir_det = save_run_audit(
-                tmp,
-                status=_sample_status(),
-                chains=[chain],
-                run_id="s0-det",
-                sandbox_backend="downgraded",
-            )
-            summary_det = json.loads(
-                (Path(run_dir_det) / "summary.json").read_text(encoding="utf-8")
-            )
-            self.assertEqual(summary_det["telemetry"]["sandbox_backend"], "downgraded")
 
     def test_cli_run_save_run_persists_sandbox_backend(self) -> None:
         repo_root = Path(__file__).resolve().parent.parent

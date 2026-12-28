@@ -18,7 +18,6 @@ from wallfacer.graph import (
     save_graph_snapshot,
 )
 from wallfacer.models import ChainStatus, Evidence, EvidenceGrade, GateVerdict, NodeType
-from wallfacer.sandbox import TwinSandbox
 from wallfacer.service import WorkspacePipelineService
 from wallfacer.service.gaps import compute_observation_anchoring_metrics
 from wallfacer.workspace import EXPLORATION_FILENAME, generate_run_id
@@ -78,7 +77,7 @@ PIPELINE_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 },
                 "collaborate": {
                     "type": "boolean",
-                    "description": "[Legacy/Deprecated] Opt-in to AsyncCollaborationCoordinator dual-agent blackboard (default: false; prefer direct MCP + persistent SecurityGraph tools)",
+                    "description": "[Removed] Legacy dual-agent blackboard collaboration; passing true raises a migration error. Use use_llm=true or direct MCP tools instead.",
                 },
                 "resume_run_id": {
                     "type": "string",
@@ -224,6 +223,11 @@ def handle_run_pipeline(server: Any, arguments: dict[str, Any]) -> dict[str, Any
     use_llm = bool(arguments.get("use_llm", False))
     audit_code_flag = bool(arguments.get("audit_code", False))
     collaborate_flag = bool(arguments.get("collaborate", False))
+    if collaborate_flag:
+        raise ValueError(
+            "Legacy 'collaborate=true' mode has been removed. Migrate to 'use_llm=true' "
+            "or direct MCP + persistent SecurityGraph tools."
+        )
     verify = bool(arguments.get("verify", False))
     target_node_id = str(arguments.get("target") or "").strip() or None
     include_cves = bool(arguments.get("include_cves", False))
@@ -332,39 +336,10 @@ def handle_run_pipeline(server: Any, arguments: dict[str, Any]) -> dict[str, Any
                 chain.refresh_status()
                 store.save_chain(chain)
 
-    collaboration_summary: dict[str, Any] | None = None
-    if collaborate_flag or (use_llm and verify):
-        report = service.collaborate(
-            ws,
-            store,
-            target_node_id=target_node_id,
-            initial_chains=initial_chains,
-            sandbox_kind=sandbox_kind_str,
-            llm_client=llm_client if use_llm else None,
-            include_cves=False,
-            min_cve_severity=min_cve_severity,
-            exploration=exploration,
-            reusable_gate_keys=sorted(reusable_gate_keys),
-        )
-        chains = list(report.chains)
-        collaboration_summary = {
-            "tasks_count": len(report.tasks),
-            "observations_count": len(report.observations),
-            "completion_reason": report.completion_reason,
-            "errors": list(report.errors),
-            "telemetry": {
-                "elapsed_ms": report.telemetry.elapsed_ms,
-                "total_tokens": report.telemetry.total_tokens,
-                "probes_sent": report.telemetry.probes_sent,
-                "unexecuted_probes": report.telemetry.unexecuted_probes,
-                "sandbox_backend": report.telemetry.sandbox_backend,
-            },
-        }
-    else:
-        chains = initial_chains
+    chains = initial_chains
     service.record_chain_lineage(ws, store, exploration, chains)
 
-    if verify and collaboration_summary is None:
+    if verify:
         build_sandbox = resolve_build_workspace_sandbox()
         sandbox = build_sandbox(store, ws, sandbox_kind=sandbox_kind_str)
         try:
@@ -379,8 +354,9 @@ def handle_run_pipeline(server: Any, arguments: dict[str, Any]) -> dict[str, Any
                 skip_gate_keys=reusable_gate_keys,
             )
         finally:
-            if isinstance(sandbox, TwinSandbox):
-                sandbox.close()
+            close_fn = getattr(sandbox, "close", None)
+            if callable(close_fn):
+                close_fn()
 
     from wallfacer.cli.mcp.converge import _record_pipeline_store
 
@@ -419,8 +395,6 @@ def handle_run_pipeline(server: Any, arguments: dict[str, Any]) -> dict[str, Any
         payload["runtime_observations"] = pending_obs
     if assume_breach_node_id is not None:
         payload["assume_breach_node_id"] = assume_breach_node_id
-    if collaboration_summary is not None:
-        payload["collaboration"] = collaboration_summary
     if include_choke_points:
         avail_profiles, prof_tiers = _extract_workspace_profile_tiers(ws)
         f_scores, f_tags = build_frontier_choke_inputs(

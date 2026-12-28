@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from wallfacer.sandbox.twin.contract import (
+from wallfacer.lab.twin.contract import (
     TwinAuthRequirement,
     TwinContract,
     TwinContractError,
@@ -13,9 +13,9 @@ from wallfacer.sandbox.twin.contract import (
     load_twin_contract,
     validate_twin_contract,
 )
-from wallfacer.sandbox.twin.sandbox import TwinSandbox
-from wallfacer.sandbox.twin.server import TwinHttpServer
-from wallfacer.sandbox.twin.waf_shim import (
+from wallfacer.lab.twin.sandbox import TwinSandbox
+from wallfacer.lab.twin.server import TwinHttpServer
+from wallfacer.lab.twin.waf_shim import (
     CompiledWafRule,
     WafRuleShim,
     WafShimDecision,

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 from wallfacer.collectors import CollectorHealth
+from wallfacer.collectors._io import discover_files, safe_read_json
 from wallfacer.models import (
     ControlLayer,
     DataSourceConfig,
@@ -87,12 +87,12 @@ class EdrCollector:
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
         """Normalize EDR agents and policies into ``EDR_AGENT`` and ``EDR_POLICY`` nodes."""
         loc = Path(config.location)
-        files = [loc] if loc.is_file() else sorted(loc.rglob("*.json"))
+        files = discover_files([loc], suffixes=(".json",))
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
 
         for file_path in files:
-            data: dict[str, Any] = json.loads(file_path.read_text(encoding="utf-8"))
+            data: dict[str, Any] = safe_read_json(file_path)
             provider = str(data.get("provider", config.provider))
 
             policies_by_id: dict[str, SecurityNode] = {}

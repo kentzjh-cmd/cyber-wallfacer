@@ -35,7 +35,6 @@ from wallfacer.models import (
     KillChainStage,
     VerificationLevel,
 )
-from wallfacer.sandbox.twin import TwinSandbox
 from wallfacer.service.pipeline import WorkspacePipelineService
 from wallfacer.workspace import LocalWorkspaceManager
 
@@ -150,21 +149,16 @@ class MergedRunPipelineTests(unittest.TestCase):
             )
             self.assertIn("coverage", res)
 
-    def test_include_cves_is_forwarded_in_the_collaborate_branch(self) -> None:
+    def test_collaborate_raises_migration_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _seed_workspace(root)
             server = self._server(root)
-            res = server.call_tool(
-                "wallfacer_run_pipeline",
-                {"workspace": str(root), "collaborate": True, "include_cves": True},
-            )
-            chain_ids = [str(c["chain_id"]) for c in res["chains"]]
-            self.assertTrue(
-                any("CVE-2023-32681" in cid for cid in chain_ids),
-                f"expected a CVE chain in the collaborate branch, got {chain_ids}",
-            )
-            self.assertIn("collaboration", res)
+            with self.assertRaisesRegex(ValueError, "collaborate=true"):
+                server.call_tool(
+                    "wallfacer_run_pipeline",
+                    {"workspace": str(root), "collaborate": True, "include_cves": True},
+                )
 
     def test_verify_upgrades_statically_bypassed_orders_chain_and_idor_gates(self) -> None:
         # 1. Static BYPASSED chain on orders-benchmark must be dynamically verified
@@ -257,23 +251,7 @@ class MergedRunPipelineTests(unittest.TestCase):
         self.assertEqual(verified_gates, [("orders-benchmark:idor:1", "gate-p3-auth")])
         self.assertEqual(idor_res["chains"][0]["verification_level"], "sandbox_confirmed")
 
-    def test_collaborate_preserves_assume_breach_and_crown_jewels(self) -> None:
-        server = WallfacerMcpServer(allowed_roots=(K8S_IAM_CI_FIXTURE,))
-        res = server.call_tool(
-            "wallfacer_run_pipeline",
-            {
-                "workspace": str(K8S_IAM_CI_FIXTURE),
-                "assume_breach_node_id": "ci:github-deploy-runner",
-                "collaborate": True,
-            },
-        )
-        self.assertEqual(res["assume_breach_node_id"], "ci:github-deploy-runner")
-        self.assertGreaterEqual(res["chain_count"], 1)
-        self.assertIn("collaboration", res)
-        self.assertEqual(res["chains"][0]["anchor_mode"], "assume_breach")
-        self.assertEqual(res["chains"][0]["anchor_node_id"], "ci:github-deploy-runner")
-
-    def test_resume_backfills_reusable_gates_for_collaborate_and_verify_false(self) -> None:
+    def test_resume_backfills_reusable_gates_for_verify_false(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ws_dir = Path(tmp) / "orders-copy"
             shutil.copytree(ORDERS_FIXTURE, ws_dir)
@@ -299,30 +277,11 @@ class MergedRunPipelineTests(unittest.TestCase):
             )
             first_statuses = {c["chain_id"]: c["status"] for c in first["chains"]}
             self.assertIn("mitigated", first_statuses.values())
-
-            # 1. Resume with collaborate=True must backfill BLOCKED & populate skipped_reusable_gates.
-            collab_resumed = server.call_tool(
-                "wallfacer_run_pipeline",
-                {
-                    "workspace": str(ws_dir),
-                    "collaborate": True,
-                    "resume_run_id": "resume-check-1",
-                },
-            )
-            self.assertIn("collaboration", collab_resumed)
-            self.assertGreaterEqual(len(collab_resumed["resume"]["skipped_reusable_gates"]), 1)
-            collab_statuses = {c["chain_id"]: c["status"] for c in collab_resumed["chains"]}
-            self.assertEqual(collab_statuses, first_statuses)
             mitigated_ids = {
-                cid for cid, status in collab_statuses.items() if status == "mitigated"
+                cid for cid, status in first_statuses.items() if status == "mitigated"
             }
-            for cp in collab_resumed["choke_points"]:
-                self.assertTrue(
-                    mitigated_ids.isdisjoint(cp["covered_chain_ids"]),
-                    f"mitigated chain leaked into choke_points: {cp}",
-                )
 
-            # 2. Resume with verify=False must also backfill BLOCKED & populate skipped_reusable_gates.
+            # Resume with verify=False must backfill BLOCKED & populate skipped_reusable_gates.
             no_verify_resumed = server.call_tool(
                 "wallfacer_run_pipeline",
                 {
@@ -393,38 +352,13 @@ class MergedRunPipelineTests(unittest.TestCase):
         self.assertIsInstance(seen_explorations.get("audit"), ExplorationGraph)
         self.assertIs(seen_explorations["recon"], seen_explorations["audit"])
 
-    def test_collaborate_closes_self_created_twin_sandbox(self) -> None:
+    def test_service_collaborate_raises_migration_error(self) -> None:
         manager = LocalWorkspaceManager()
         ws = manager.load_workspace(str(ORDERS_FIXTURE))
         store = SecurityGraph()
         service = WorkspacePipelineService(manager)
-        service.sync_and_align(ws, store)
-
-        closed_flags: list[bool] = []
-
-        class _FakeTwinSandbox(TwinSandbox):
-            def __init__(self) -> None:
-                pass
-
-            @property
-            def supported_stages(self) -> frozenset[KillChainStage]:
-                return frozenset({KillChainStage.WAF_BYPASS})
-
-            def close(self) -> None:
-                closed_flags.append(True)
-
-        fake_twin = _FakeTwinSandbox()
-        with patch(
-            "wallfacer.service.pipeline.build_workspace_sandbox",
-            return_value=fake_twin,
-        ):
+        with self.assertRaisesRegex(ValueError, "wallfacer\\.legacy"):
             service.collaborate(ws, store, sandbox_kind="twin", initial_chains=[])
-        self.assertEqual(closed_flags, [True])
-
-        # Caller-provided TwinSandbox must NOT be closed by service.collaborate().
-        closed_flags.clear()
-        service.collaborate(ws, store, sandbox=fake_twin, initial_chains=[])
-        self.assertEqual(closed_flags, [])
 
 
 if __name__ == "__main__":  # pragma: no cover - manual execution helper

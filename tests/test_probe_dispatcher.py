@@ -2,18 +2,12 @@
 
 from __future__ import annotations
 
-import contextlib
-import io
-import json
 import threading
 import time
 import unittest
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
-from wallfacer.cli import main as cli_main
-from wallfacer.legacy.collab_agents import VerificationExecutorAgent
 from wallfacer.models import (
     AttackChain,
     ControlGate,
@@ -198,40 +192,7 @@ class AsyncProbeDispatcherTests(unittest.TestCase):
             self.assertEqual(polled[0].status, VerificationTaskStatus.CANCELLED)
             self.assertEqual(polled[0].cancelled_reason, "gate_mitigated")
 
-    def test_verification_executor_agent_delegates_to_probe_dispatcher(self) -> None:
-        sandbox = _StubSandbox(waf_blocked=False, sink_triggered=True)
-        executor = VerificationExecutorAgent(sandbox)
-        receipt = executor.execute_intent(_sample_chain(), _sample_task(), leased_version=3)
-        self.assertEqual(receipt.status, VerificationTaskStatus.COMPLETED)
-        self.assertEqual(receipt.intent_version, 3)
-        self.assertIsNotNone(receipt.observation)
-        assert receipt.observation is not None
-        self.assertEqual(receipt.observation.outcome, ObservationOutcome.TRIGGERED)
 
-    def test_cli_run_use_llm_without_collaborate_skips_legacy_blackboard(self) -> None:
-        buf = io.StringIO()
-        with (
-            patch(
-                "wallfacer.cli.commands.run._build_llm_client",
-                return_value=_NoopLLMClient(),
-            ),
-            contextlib.redirect_stdout(buf),
-        ):
-            code = cli_main(
-                [
-                    "run",
-                    "--workspace",
-                    str(_BENCHMARK_DIR),
-                    "--use-llm",
-                    "--verify",
-                    "--format",
-                    "json",
-                ]
-            )
-        self.assertEqual(code, 0)
-        payload = json.loads(buf.getvalue())
-        self.assertNotIn("collaboration", payload)
-        self.assertGreaterEqual(len(payload["chains"]), 1)
 
 
 if __name__ == "__main__":

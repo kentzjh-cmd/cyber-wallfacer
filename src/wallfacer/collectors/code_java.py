@@ -22,22 +22,21 @@ import functools
 import re
 from dataclasses import dataclass
 
+from wallfacer.collectors.code_builder import (
+    CodeGraphBuilder,
+    RawCall,
+    RawEndpoint,
+    sinks_in_range,
+)
 from wallfacer.collectors.code_extractors import (
     ExtractedRoute,
-    emit_auth_guard_nodes_and_edges,
     find_brace_block_end,
     join_route_paths,
 )
 from wallfacer.models import (
-    ControlLayer,
-    EdgeOrigin,
-    Evidence,
-    NodeType,
-    RelationType,
     SecurityEdge,
     SecurityNode,
 )
-from wallfacer.paths import files_match
 
 _CLASS_DECL_RE = re.compile(
     r"^\s*(?:public|protected|private)?\s*(?:abstract\s+|final\s+)?"
@@ -732,19 +731,6 @@ def extract_spring_routes(
     ]
 
 
-def _sinks_in_range(
-    file_path: str,
-    start_line: int,
-    end_line: int,
-    sinks: list[tuple[SecurityNode, str, int]],
-) -> list[tuple[SecurityNode, str, int]]:
-    return [
-        sink
-        for sink in sinks
-        if files_match(file_path, sink[1]) and start_line <= sink[2] <= end_line
-    ]
-
-
 def _candidate_java_impl_classes(
     target_type: str,
     methods_by_class: dict[str, list[JavaMethod]],
@@ -893,22 +879,11 @@ class JavaSpringEndpointExtractor:
         if not records:
             return [], []
 
-        nodes_by_id: dict[str, SecurityNode] = {}
-        auth_nodes_by_id: dict[str, SecurityNode] = {}
-        edges: list[SecurityEdge] = []
-        seen_edges: set[tuple[str, str, str]] = set()
+        builder = CodeGraphBuilder(project_id)
 
         for rec in records:
             route = rec.route
-            http_method = route.method.lower()
-            base_endpoint_id = f"ep:{http_method}:{route.path}"
-            endpoint_id = (
-                f"{base_endpoint_id}@{route.file}:{route.line}"
-                if base_endpoint_id in nodes_by_id
-                else base_endpoint_id
-            )
-
-            handler_sinks = _sinks_in_range(route.file, rec.start_line, rec.end_line, sinks)
+            handler_sinks = sinks_in_range(route.file, rec.start_line, rec.end_line, sinks)
             seen_sink_ids = {s[0].node_id for s in handler_sinks}
 
             src_lines = source_lines_by_file.get(route.file, [])
@@ -923,7 +898,7 @@ class JavaSpringEndpointExtractor:
                 source_lines_by_file,
             )
             for callee in callees:
-                for sink_tuple in _sinks_in_range(callee.file, callee.start_line, callee.end_line, sinks):
+                for sink_tuple in sinks_in_range(callee.file, callee.start_line, callee.end_line, sinks):
                     if sink_tuple[0].node_id not in seen_sink_ids:
                         seen_sink_ids.add(sink_tuple[0].node_id)
                         handler_sinks.append(sink_tuple)
@@ -960,69 +935,41 @@ class JavaSpringEndpointExtractor:
                 **param_attrs,
             }
 
-            nodes_by_id[endpoint_id] = SecurityNode(
-                node_id=endpoint_id,
-                node_type=NodeType.CODE_ENDPOINT,
-                layer=ControlLayer.CODE,
-                name=f"{route.method} {route.path}",
-                attributes=attrs,
-                project_id=project_id,
-                evidence=(
-                    Evidence(
-                        source="java-spring-extractor",
-                        location=f"{route.file}:{route.line}",
-                        summary=f"Spring MVC route {route.method} {route.path} -> {route.handler}",
+            ev_file, ev_line_str = (
+                rec.auth_evidence_location.rsplit(":", 1)
+                if ":" in rec.auth_evidence_location
+                else (route.file, str(route.line))
+            )
+            ev_line = int(ev_line_str) if ev_line_str.isdigit() else route.line
+
+            builder.add_endpoint(
+                RawEndpoint(
+                    method=route.method,
+                    path=route.path,
+                    file=route.file,
+                    line=route.line,
+                    source_name="java-spring-extractor",
+                    attributes=attrs,
+                    evidence_summary=f"Spring MVC route {route.method} {route.path} -> {route.handler}",
+                    auth_middlewares=route.auth_middlewares,
+                    auth_evidence_file=ev_file,
+                    auth_evidence_line=ev_line,
+                    calls=tuple(
+                        RawCall(
+                            sink_id=sink_node.node_id,
+                            source_name="java-spring-extractor",
+                            location=f"{sink_file}:{sink_line}",
+                            summary=(
+                                f"{route.method} {route.path} handler "
+                                f"{route.handler} reaches sink {sink_node.node_id}"
+                            ),
+                        )
+                        for sink_node, sink_file, sink_line in handler_sinks
                     ),
-                ),
+                )
             )
 
-            if route.auth_middlewares:
-                ev_file, ev_line_str = (
-                    rec.auth_evidence_location.rsplit(":", 1)
-                    if ":" in rec.auth_evidence_location
-                    else (route.file, str(route.line))
-                )
-                ev_line = int(ev_line_str) if ev_line_str.isdigit() else route.line
-                emit_auth_guard_nodes_and_edges(
-                    endpoint_id=endpoint_id,
-                    route_path=route.path,
-                    auth_middlewares=route.auth_middlewares,
-                    source_name="java-spring-extractor",
-                    file_path=ev_file,
-                    line=ev_line,
-                    project_id=project_id,
-                    auth_nodes_by_id=auth_nodes_by_id,
-                    edges=edges,
-                    seen_edges=seen_edges,
-                )
-
-            for sink_node, sink_file, sink_line in handler_sinks:
-                edge_key = (endpoint_id, sink_node.node_id, RelationType.CALLS.value)
-                if edge_key in seen_edges:
-                    continue
-                seen_edges.add(edge_key)
-                edges.append(
-                    SecurityEdge(
-                        source_id=endpoint_id,
-                        target_id=sink_node.node_id,
-                        relation=RelationType.CALLS,
-                        evidence=(
-                            Evidence(
-                                source="java-spring-extractor",
-                                location=f"{sink_file}:{sink_line}",
-                                summary=(
-                                    f"{route.method} {route.path} handler "
-                                    f"{route.handler} reaches sink {sink_node.node_id}"
-                                ),
-                            ),
-                        ),
-                        origin=EdgeOrigin.DETERMINISTIC,
-                        confidence=1.0,
-                        project_id=project_id,
-                    )
-                )
-
-        return [*nodes_by_id.values(), *auth_nodes_by_id.values()], edges
+        return builder.build()
 
 
 __all__ = [

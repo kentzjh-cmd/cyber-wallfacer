@@ -8,6 +8,7 @@ from typing import Any
 
 from wallfacer._yaml_fallback import load_all_yaml_or_json
 from wallfacer.collectors import CollectorHealth
+from wallfacer.collectors._io import discover_files, safe_read_text
 from wallfacer.models import (
     ControlLayer,
     DataSourceConfig,
@@ -21,7 +22,7 @@ from wallfacer.models import (
 
 
 def _load_structured_docs(file_path: Path) -> list[dict[str, Any]]:
-    text = file_path.read_text(encoding="utf-8")
+    text = safe_read_text(file_path)
     if file_path.suffix == ".json":
         loaded = json.loads(text)
         return loaded if isinstance(loaded, list) else [loaded]
@@ -62,13 +63,7 @@ class CloudCollector:
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
         """Normalize cloud network entries, ingress routes, containers, IAM roles, and crown jewels."""
         loc = Path(config.location)
-        files = (
-            [loc]
-            if loc.is_file()
-            else sorted(
-                list(loc.rglob("*.json")) + list(loc.rglob("*.yaml")) + list(loc.rglob("*.yml"))
-            )
-        )
+        files = discover_files([loc], suffixes=(".json", ".yaml", ".yml"))
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
         crown_jewel_ids = set(config.options.get("crown_jewel_ids", []))

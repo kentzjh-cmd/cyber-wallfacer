@@ -78,21 +78,17 @@ def _init_workspace(server: WallfacerMcpServer, root: Path) -> None:
 class McpRunPipelineRegressionTests(unittest.TestCase):
     """The MCP pipeline tool must honor its CVE options and surface stage failures."""
 
-    def test_collaborate_branch_honors_include_cves(self) -> None:
+    def test_collaborate_option_raises_migration_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _seed_cve_workspace(root)
             server = WallfacerMcpServer(allowed_roots=(root,))
             _init_workspace(server, root)
-            res = server.call_tool(
-                "wallfacer_run_pipeline",
-                {"workspace": str(root), "collaborate": True, "include_cves": True},
-            )
-            chain_ids = [str(c["chain_id"]) for c in res["chains"]]
-            self.assertTrue(
-                any("CVE-2023-32681" in cid for cid in chain_ids),
-                f"expected a CVE chain in the collaborate branch, got {chain_ids}",
-            )
+            with self.assertRaisesRegex(ValueError, "collaborate=true"):
+                server.call_tool(
+                    "wallfacer_run_pipeline",
+                    {"workspace": str(root), "collaborate": True, "include_cves": True},
+                )
 
     def test_deduce_branch_keeps_cves_when_a_target_is_set(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

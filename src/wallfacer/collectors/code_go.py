@@ -18,23 +18,22 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from wallfacer.collectors.code_builder import (
+    CodeGraphBuilder,
+    RawCall,
+    RawEndpoint,
+    sinks_in_range,
+)
 from wallfacer.collectors.code_extractors import (
     ExtractedRoute,
-    emit_auth_guard_nodes_and_edges,
     find_brace_block_end,
     is_auth_middleware_name,
     join_route_paths,
 )
 from wallfacer.models import (
-    ControlLayer,
-    EdgeOrigin,
-    Evidence,
-    NodeType,
-    RelationType,
     SecurityEdge,
     SecurityNode,
 )
-from wallfacer.paths import files_match
 
 _PACKAGE_RE = re.compile(r"^\s*package\s+(?P<pkg>[A-Za-z_]\w*)\b", re.MULTILINE)
 
@@ -1060,19 +1059,6 @@ def extract_go_routes(text: str, file_path: str) -> list[ExtractedRoute]:
     return [rec.route for rec in _extract_go_route_records(text, file_path)]
 
 
-def _sinks_in_range(
-    file_path: str,
-    start_line: int,
-    end_line: int,
-    sinks: list[tuple[SecurityNode, str, int]],
-) -> list[tuple[SecurityNode, str, int]]:
-    return [
-        sink
-        for sink in sinks
-        if files_match(file_path, sink[1]) and start_line <= sink[2] <= end_line
-    ]
-
-
 def _resolve_handler_function(
     handler_name: str,
     route_file: str,
@@ -1209,21 +1195,10 @@ class GoEndpointExtractor:
         if not records:
             return [], []
 
-        nodes_by_id: dict[str, SecurityNode] = {}
-        auth_nodes_by_id: dict[str, SecurityNode] = {}
-        edges: list[SecurityEdge] = []
-        seen_edges: set[tuple[str, str, str]] = set()
+        builder = CodeGraphBuilder(project_id)
 
         for rec in records:
             route = rec.route
-            http_method = route.method.lower()
-            base_endpoint_id = f"ep:{http_method}:{route.path}"
-            endpoint_id = (
-                f"{base_endpoint_id}@{route.file}:{route.line}"
-                if base_endpoint_id in nodes_by_id
-                else base_endpoint_id
-            )
-
             handler_file = ""
             handler_start = 0
             handler_end = 0
@@ -1235,7 +1210,7 @@ class GoEndpointExtractor:
                 handler_file = route.file
                 handler_start = rec.inline_start_line
                 handler_end = rec.inline_end_line
-                handler_sinks.extend(_sinks_in_range(handler_file, handler_start, handler_end, sinks))
+                handler_sinks.extend(sinks_in_range(handler_file, handler_start, handler_end, sinks))
                 src_lines = source_texts.get(handler_file, "").splitlines()
                 body_snippets.append("\n".join(src_lines[handler_start - 1 : handler_end]))
                 local_aliases, ext_qualifiers = parsed_imports.get(handler_file, ({}, frozenset()))
@@ -1255,7 +1230,7 @@ class GoEndpointExtractor:
                     handler_start = fn.start_line
                     handler_end = fn.end_line
                     handler_pkg = fn.package
-                    handler_sinks.extend(_sinks_in_range(fn.file, fn.start_line, fn.end_line, sinks))
+                    handler_sinks.extend(sinks_in_range(fn.file, fn.start_line, fn.end_line, sinks))
                     src_lines = source_texts.get(fn.file, "").splitlines()
                     snippet = "\n".join(src_lines[fn.start_line - 1 : fn.end_line])
                     body_snippets.append(snippet)
@@ -1273,7 +1248,7 @@ class GoEndpointExtractor:
             for helper in helpers:
                 helper_lines = source_texts.get(helper.file, "").splitlines()
                 body_snippets.append("\n".join(helper_lines[helper.start_line - 1 : helper.end_line]))
-                for sink_tuple in _sinks_in_range(helper.file, helper.start_line, helper.end_line, sinks):
+                for sink_tuple in sinks_in_range(helper.file, helper.start_line, helper.end_line, sinks):
                     if sink_tuple[0].node_id not in seen_sink_ids:
                         seen_sink_ids.add(sink_tuple[0].node_id)
                         handler_sinks.append(sink_tuple)
@@ -1306,63 +1281,32 @@ class GoEndpointExtractor:
                 **param_attrs,
             }
 
-            nodes_by_id[endpoint_id] = SecurityNode(
-                node_id=endpoint_id,
-                node_type=NodeType.CODE_ENDPOINT,
-                layer=ControlLayer.CODE,
-                name=f"{route.method} {route.path}",
-                attributes=attrs,
-                project_id=project_id,
-                evidence=(
-                    Evidence(
-                        source="go-route-extractor",
-                        location=f"{route.file}:{route.line}",
-                        summary=f"{route.framework} route {route.method} {route.path} -> {route.handler}",
+            builder.add_endpoint(
+                RawEndpoint(
+                    method=route.method,
+                    path=route.path,
+                    file=route.file,
+                    line=route.line,
+                    source_name="go-route-extractor",
+                    attributes=attrs,
+                    evidence_summary=f"{route.framework} route {route.method} {route.path} -> {route.handler}",
+                    auth_middlewares=all_auth_middlewares,
+                    calls=tuple(
+                        RawCall(
+                            sink_id=sink_node.node_id,
+                            source_name="go-route-extractor",
+                            location=f"{sink_file}:{sink_line}",
+                            summary=(
+                                f"{route.method} {route.path} handler "
+                                f"{route.handler} reaches sink {sink_node.node_id}"
+                            ),
+                        )
+                        for sink_node, sink_file, sink_line in handler_sinks
                     ),
-                ),
+                )
             )
 
-            if all_auth_middlewares:
-                emit_auth_guard_nodes_and_edges(
-                    endpoint_id=endpoint_id,
-                    route_path=route.path,
-                    auth_middlewares=all_auth_middlewares,
-                    source_name="go-route-extractor",
-                    file_path=route.file,
-                    line=route.line,
-                    project_id=project_id,
-                    auth_nodes_by_id=auth_nodes_by_id,
-                    edges=edges,
-                    seen_edges=seen_edges,
-                )
-
-            for sink_node, sink_file, sink_line in handler_sinks:
-                edge_key = (endpoint_id, sink_node.node_id, RelationType.CALLS.value)
-                if edge_key in seen_edges:
-                    continue
-                seen_edges.add(edge_key)
-                edges.append(
-                    SecurityEdge(
-                        source_id=endpoint_id,
-                        target_id=sink_node.node_id,
-                        relation=RelationType.CALLS,
-                        evidence=(
-                            Evidence(
-                                source="go-route-extractor",
-                                location=f"{sink_file}:{sink_line}",
-                                summary=(
-                                    f"{route.method} {route.path} handler "
-                                    f"{route.handler} reaches sink {sink_node.node_id}"
-                                ),
-                            ),
-                        ),
-                        origin=EdgeOrigin.DETERMINISTIC,
-                        confidence=1.0,
-                        project_id=project_id,
-                    )
-                )
-
-        return [*nodes_by_id.values(), *auth_nodes_by_id.values()], edges
+        return builder.build()
 
 
 __all__ = [

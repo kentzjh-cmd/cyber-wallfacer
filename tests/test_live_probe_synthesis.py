@@ -12,7 +12,6 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from wallfacer.graph import SecurityGraph
-from wallfacer.legacy.strategist_tools import validate_dispatch_preflight
 from wallfacer.models import (
     AttackChain,
     ControlGate,
@@ -1075,7 +1074,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
 
         sandbox._request = fake_waf_block  # type: ignore[method-assign]
 
-        # JSON carrier populates payload_tested and integrates cleanly with validate_dispatch_preflight
+        # JSON carrier populates payload_tested
         ep = graph.get_node("ep:search", project_id="proj-synth")
         assert ep is not None
         ep.attributes["body_params"] = []
@@ -1099,23 +1098,7 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
         self.assertEqual(obs_json.outcome, ObservationOutcome.BLOCKED)
         self.assertEqual(obs_json.runtime_artifacts["payload_tested"], "' OR '1'='1")
 
-        # Pre-flight sees prior blocked observation + event rule and rejects duplicate JSON dispatch
-        rejection = validate_dispatch_preflight(
-            chain=chain,
-            gate_id="gate-p3-waf",
-            kind=VerificationTaskKind.GATE_VERIFY,
-            context=sandbox._compile_context(chain),
-            hypothesis=json_task.hypothesis,
-            raw_hypothesis={"entry_point": "/edge/orders/search", "vector": "POST", "vuln_type": "SQLi"},
-            probe_overrides=json_overrides,
-            prior_observations=[obs_json],
-            get_task_fn=lambda tid: json_task if tid == json_task.task_id else None,
-        )
-        self.assertIsNotNone(rejection)
-        assert rejection is not None
-        self.assertEqual(rejection["reason_code"], "duplicate_blocked_payload")
-
-        # Header carrier populates redacted payload_tested and supports dedup too
+        # Header carrier populates redacted payload_tested too
         hdr_overrides = {
             "carrier": "header",
             "param": "X-Probe",

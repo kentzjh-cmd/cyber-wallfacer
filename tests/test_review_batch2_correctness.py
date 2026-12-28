@@ -31,27 +31,19 @@ from wallfacer.graph import (
     Neo4jGraphStore,
     SecurityGraph,
 )
-from wallfacer.legacy import AsyncCollaborationCoordinator
 from wallfacer.models import (
-    AttackChain,
     AttrLayer,
     ChainStatus,
     ConnectorMode,
-    ControlGate,
     ControlLayer,
     DataSourceConfig,
     DeploymentBinding,
     EdgeOrigin,
-    Evidence,
-    ExecutionObservation,
     GateVerdict,
-    KillChainStage,
     NodeType,
-    ObservationOutcome,
     RelationType,
     SecurityEdge,
     SecurityNode,
-    VerificationLevel,
     WorkspaceConfig,
 )
 from wallfacer.workspace import LocalWorkspaceManager
@@ -235,110 +227,7 @@ class Batch2DeductionPolicyTests(unittest.TestCase):
 class Batch2CollaborationAndLLMClientTests(unittest.TestCase):
     """B2-2: Async race/out-of-order guards, OpenAICompatibleClient resilience, future cleanup."""
 
-    def test_active_reaction_tasks_does_not_finalize_newer_round_early(self) -> None:
-        graph = SecurityGraph()
-        chain = AttackChain(
-            chain_id="c-race",
-            target_node_id="sink-1",
-            anchor_node_id="sink-1",
-            path_node_ids=["ep-1", "sink-1"],
-            gates=[
-                ControlGate(
-                    gate_id="gate-p3-waf",
-                    layer=ControlLayer.WAF,
-                    stage=KillChainStage.WAF_BYPASS,
-                    description="pending",
-                    verdict=GateVerdict.UNKNOWN,
-                )
-            ],
-            project_id="p",
-        )
-        graph.save_chain(chain)
-        session = AsyncCollaborationCoordinator(store=graph, project_id="p")._create_session()
-        session.blackboard.register_chain(chain)
 
-        t1 = session.blackboard.enqueue_task("c-race", "gate-p3-waf")
-        t2 = session.blackboard.enqueue_task("c-race", "gate-p3-waf")
-        obs1 = ExecutionObservation(
-            task_id=t1.task_id,
-            chain_id="c-race",
-            gate_id="gate-p3-waf",
-            outcome=ObservationOutcome.BLOCKED,
-            evidences=(Evidence("sb", "r1", "blocked r1"),),
-            round_index=1,
-        )
-        obs2 = ExecutionObservation(
-            task_id=t2.task_id,
-            chain_id="c-race",
-            gate_id="gate-p3-waf",
-            outcome=ObservationOutcome.BLOCKED,
-            evidences=(Evidence("sb", "r2", "blocked r2"),),
-            round_index=2,
-        )
-        session.blackboard.record_observation(obs1)
-        session.blackboard.record_observation(obs2)
-
-        # Round 1 reaction was dispatched for t1, while t2 subsequently completed BLOCKED
-        session.active_reaction_tasks[("c-race", "gate-p3-waf")] = t1.task_id
-        session.deferred_blocked_obs[("c-race", "gate-p3-waf")] = (obs2, 0)
-        session.pending_observations.append(obs2)
-
-        session.reconcile_reacted_deferred_blocks()
-        self.assertIn(("c-race", "gate-p3-waf"), session.deferred_blocked_obs)
-        cur = session.blackboard.get_chain("c-race")
-        assert cur is not None
-        self.assertEqual(cur.gates[0].verdict, GateVerdict.UNKNOWN)
-
-    def test_blocked_and_inconclusive_never_clobber_sandbox_confirmed_bypass(self) -> None:
-        graph = SecurityGraph()
-        chain = AttackChain(
-            chain_id="c-oo",
-            target_node_id="sink-1",
-            anchor_node_id="sink-1",
-            path_node_ids=["ep-1", "sink-1"],
-            gates=[
-                ControlGate(
-                    gate_id="gate-p3-waf",
-                    layer=ControlLayer.WAF,
-                    stage=KillChainStage.WAF_BYPASS,
-                    description="confirmed bypass",
-                    verdict=GateVerdict.BYPASSED,
-                    verification_level=VerificationLevel.SANDBOX_CONFIRMED,
-                    evidences=[Evidence("sb", "app:/x", "sink triggered")],
-                )
-            ],
-            project_id="p",
-        )
-        graph.save_chain(chain)
-        session = AsyncCollaborationCoordinator(store=graph, project_id="p")._create_session()
-        session.blackboard.register_chain(chain)
-
-        obs_block = ExecutionObservation(
-            task_id="t-old",
-            chain_id="c-oo",
-            gate_id="gate-p3-waf",
-            outcome=ObservationOutcome.BLOCKED,
-            evidences=(Evidence("sb", "waf", "403"),),
-            round_index=1,
-        )
-        obs_inc = ExecutionObservation(
-            task_id="t-inc",
-            chain_id="c-oo",
-            gate_id="gate-p3-waf",
-            outcome=ObservationOutcome.INCONCLUSIVE,
-            evidences=(Evidence("sb", "waf", "timeout"),),
-            round_index=2,
-        )
-        session.blackboard.record_observation(obs_block)
-        session.blackboard.record_observation(obs_inc)
-
-        session.finalize_blocked_observation(obs_block)
-        session.finalize_inconclusive_observation(obs_inc)
-
-        cur = session.blackboard.get_chain("c-oo")
-        assert cur is not None
-        self.assertEqual(cur.gates[0].verdict, GateVerdict.BYPASSED)
-        self.assertEqual(cur.gates[0].verification_level, VerificationLevel.SANDBOX_CONFIRMED)
 
     def test_openai_client_retries_caps_body_and_wraps_redacted_errors(self) -> None:
         class _FakeResp:
@@ -414,37 +303,6 @@ class Batch2CollaborationAndLLMClientTests(unittest.TestCase):
             with self.assertRaises(LLMClientError):
                 client.complete([{"role": "user", "content": "hi"}])
 
-    def test_coordinator_catches_and_redacts_verifier_exception_without_leaking_futures(self) -> None:
-        graph = SecurityGraph()
-        chain = AttackChain(
-            chain_id="c-boom",
-            target_node_id="sink-1",
-            anchor_node_id="sink-1",
-            path_node_ids=["ep-1", "sink-1"],
-            gates=[
-                ControlGate(
-                    gate_id="gate-p3-waf",
-                    layer=ControlLayer.WAF,
-                    stage=KillChainStage.WAF_BYPASS,
-                    description="partial",
-                    verdict=GateVerdict.PARTIAL,
-                    evidences=[Evidence("waf", "w1", "candidate")],
-                )
-            ],
-            status=ChainStatus.NEEDS_SANDBOX_CHECK,
-            project_id="p",
-        )
-        with patch(
-            "wallfacer.legacy.collaboration.VerificationExecutorAgent.execute_task",
-            side_effect=RuntimeError("boom access_token=stub-token-aaa"),
-        ):
-            report = AsyncCollaborationCoordinator(
-                store=graph,
-                project_id="p",
-            ).run_sync(initial_chains=[chain])
-        self.assertEqual(len(report.errors), 1)
-        self.assertIn("[REDACTED_SECRET]", report.errors[0])
-        self.assertNotIn("stub-token-aaa", report.errors[0])
 
 
 class Batch2GraphAndSyncTests(unittest.TestCase):

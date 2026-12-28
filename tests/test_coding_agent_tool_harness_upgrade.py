@@ -175,7 +175,7 @@ class CodingAgentCodeToolsTests(unittest.TestCase):
             tool = SearchCodeTool(root, RegexRedactor())
             with (
                 patch.object(code_tools_mod, "_RG_EXECUTABLE", "/usr/bin/rg"),
-                patch.object(code_tools_mod.subprocess, "run", side_effect=_fake_run),
+                patch.object(subprocess, "run", side_effect=_fake_run),
             ):
                 exact = tool.execute({"pattern": "RewriteRule", "max_matches": 2})
                 capped = tool.execute({"pattern": "RewriteRule", "max_matches": 1})

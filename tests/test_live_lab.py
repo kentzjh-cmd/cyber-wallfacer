@@ -1134,66 +1134,6 @@ class LiveSandboxClosureRegressionTests(unittest.TestCase):
         self.assertEqual(obs_missing.outcome, ObservationOutcome.INCONCLUSIVE)
         self.assertEqual(obs_missing.runtime_artifacts["reason"], "missing_remediation_override")
 
-    def test_async_collaboration_auto_close_with_live_http_sandbox(self) -> None:
-        from wallfacer.legacy import AsyncCollaborationCoordinator
-
-        graph = SecurityGraph()
-        # N2-1: the only closable remediation for a WAF bypass gate is a
-        # waf_virtual_patch, which needs a WAF_POLICY node on the path; a
-        # gate without a node falls back to an advisory sg_tighten that the
-        # HTTP-only contract may not close.
-        graph.upsert_node(
-            SecurityNode("waf:lab", NodeType.WAF_POLICY, ControlLayer.WAF, "lab-waf", project_id="test")
-        )
-        chain = AttackChain(
-            chain_id="test:chain:1",
-            target_node_id="sink:sqli",
-            anchor_node_id="sink:sqli",
-            path_node_ids=["net", "waf:lab", "ep", "sink:sqli"],
-            gates=[
-                ControlGate(
-                    gate_id="gate-p3-waf",
-                    layer=ControlLayer.WAF,
-                    stage=KillChainStage.WAF_BYPASS,
-                    description="WAF rules need live replay",
-                    verdict=GateVerdict.UNKNOWN,
-                    node_id="waf:lab",
-                )
-            ],
-            project_id="test",
-            exploit_hypothesis=ExploitHypothesis(
-                entry_point="/rest/products/search",
-                vector="HTTP probe",
-                vuln_type="SQLi",
-            ),
-        )
-        graph.save_chain(chain)
-
-        # First call passes through (stage 3 discovers exploitable), second call blocks (stage 4 closure proof)
-        call_counter = {"waf": 0}
-        sandbox = self._sandbox(200, "", 200, json.dumps({"data": [1, 2, 3, 4, 5, 6]}), graph=graph)
-
-        def staged_request(method, base_url, entry_point, params, headers, body, **kwargs):
-            url = f"{base_url}{entry_point}"
-            if base_url.endswith(":8080"):
-                call_counter["waf"] += 1
-                if call_counter["waf"] == 1:
-                    return ProbeResponse(url=url, status=200, body=json.dumps({"data": [1, 2, 3, 4, 5, 6]}))
-                return ProbeResponse(url=url, status=403, body="<title id='slg-title'></title>")
-            return ProbeResponse(url=url, status=200, body=json.dumps({"data": [1, 2, 3, 4, 5, 6]}))
-
-        sandbox._request = staged_request  # type: ignore[method-assign]
-
-        report = AsyncCollaborationCoordinator(
-            store=graph,
-            project_id="test",
-            sandbox=sandbox,
-            auto_close=True,
-        ).run_sync(initial_chains=[chain])
-
-        self.assertEqual(len(report.closure_proofs), 1)
-        self.assertTrue(report.closure_proofs[0].closed)
-        self.assertEqual(report.chains[0].status, ChainStatus.CLOSED)
 
 
 class LiveAdapterTlsTests(unittest.TestCase):

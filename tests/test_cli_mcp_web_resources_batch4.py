@@ -18,6 +18,8 @@ from wallfacer.cli.commands.run import handle_pipeline
 from wallfacer.cli.mcp_server import WallfacerMcpServer
 from wallfacer.cli.render import _render_report
 from wallfacer.graph import ExplorationGraph, SecurityGraph
+from wallfacer.lab.twin.contract import TwinContract
+from wallfacer.lab.twin.sandbox import TwinSandbox
 from wallfacer.lab.waf import _send_safeline_mutation
 from wallfacer.models import (
     AttackChain,
@@ -39,8 +41,6 @@ from wallfacer.sandbox.auth_session import AuthLoginSpec, AuthProfileConfig, Aut
 from wallfacer.sandbox.live_probe import resolve_static_probe_overrides
 from wallfacer.sandbox.live_transport import perform_request
 from wallfacer.sandbox.probe_profile import LiveProbe
-from wallfacer.sandbox.twin.contract import TwinContract
-from wallfacer.sandbox.twin.sandbox import TwinSandbox
 from wallfacer.service.pipeline import WorkspacePipelineService
 from wallfacer.web import WebServerConfig
 from wallfacer.web.server import WorkbenchState, create_workbench_server
@@ -312,11 +312,11 @@ class Batch4ResourceAndWebTests(unittest.TestCase):
         fake_server.start.return_value = fake_server
         with (
             mock.patch(
-                "wallfacer.sandbox.twin.sandbox.TwinHttpServer",
+                "wallfacer.lab.twin.sandbox.TwinHttpServer",
                 return_value=fake_server,
             ),
             mock.patch(
-                "wallfacer.sandbox.twin.sandbox.LiveHttpSandbox",
+                "wallfacer.lab.twin.sandbox.LiveHttpSandbox",
                 side_effect=RuntimeError("delegate init failed"),
             ),
         ):

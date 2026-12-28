@@ -54,6 +54,7 @@ where = ["src"]
     "assets/templates/*.yaml",
 ]
 "wallfacer.playbooks" = ["*.json", "*.yaml", "*.md"]
+"wallfacer.web" = ["assets/*.html"]
 
 [tool.setuptools.exclude-package-data]
 "wallfacer.lab" = [

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
-import tempfile
 import unittest
 import uuid
 from pathlib import Path
@@ -12,7 +10,6 @@ from pathlib import Path
 from wallfacer.closure import MinimalCostClosurePlanner
 from wallfacer.deduction import WallbreakerDeductionEngine
 from wallfacer.graph import DeterministicEntityAligner, Neo4jGraphStore, SecurityGraph
-from wallfacer.legacy import AsyncCollaborationCoordinator
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -28,7 +25,6 @@ from wallfacer.models import (
     WorkspaceConfig,
 )
 from wallfacer.sandbox import LocalRuleSandbox
-from wallfacer.web import WorkbenchState
 from wallfacer.workspace import LocalWorkspaceManager
 
 _BENCHMARK_DIR = Path(__file__).resolve().parent.parent / "examples" / "orders-benchmark"
@@ -210,68 +206,6 @@ class Neo4jLiveIntegrationTests(unittest.TestCase):
             store.clear_project(proj_b)
             store.close()
 
-    def test_live_neo4j_web_workbench_and_collaboration(self) -> None:
-        project_id = f"ci-web-{uuid.uuid4().hex[:8]}"
-        store = self._open_store()
-        try:
-            store.ensure_constraints()
-            with tempfile.TemporaryDirectory() as tmpdir:
-                ws_dir = Path(tmpdir) / "ws"
-                shutil.copytree(_BENCHMARK_DIR, ws_dir)
-                manifest = ws_dir / "wallfacer.yaml"
-                manifest.write_text(
-                    manifest.read_text(encoding="utf-8").replace(
-                        "project_id: orders-benchmark",
-                        f"project_id: {project_id}",
-                        1,
-                    ),
-                    encoding="utf-8",
-                )
-
-                state = WorkbenchState([str(ws_dir)], store=store)
-                self.assertEqual(state.store_backend, "neo4j")
-
-                sync_res = state.sync(project_id)
-                self.assertEqual(sync_res["workspace"]["node_count"], 25)
-                self.assertEqual(sync_res["workspace"]["unaligned_node_ids"], [])
-
-                ded_res = state.deduce(project_id)
-                # Signal-first default (N1-1b): code-sink chains stay intact and
-                # confluent high-value corridors are instantiated alongside them.
-                deduce_ids = {c["chain_id"] for c in ded_res["chains"]}
-                self.assertIn(f"{project_id}:sink-sqli-orders:1", deduce_ids)
-                self.assertIn(f"{project_id}:sink-sqli-orders:2", deduce_ids)
-                self.assertIn(f"{project_id}:sink-diag-cmd:pruned-p1", deduce_ids)
-                self.assertGreater(len(deduce_ids), 3)
-
-                ver_res = state.verify(project_id)
-                self.assertGreaterEqual(len(ver_res["verified"]), 2)
-
-                close_res = state.close(project_id)
-                self.assertGreaterEqual(len(close_res["proofs"]), 2)
-                close_statuses = {c["chain_id"]: c["status"] for c in close_res["chains"]}
-                self.assertEqual(
-                    close_statuses[f"{project_id}:sink-diag-cmd:pruned-p1"], "mitigated"
-                )
-                self.assertEqual(
-                    close_statuses[f"{project_id}:sink-sqli-orders:1"], "closed"
-                )
-                self.assertEqual(
-                    close_statuses[f"{project_id}:sink-sqli-orders:2"], "closed"
-                )
-
-                collab_report = AsyncCollaborationCoordinator(
-                    store=store,
-                    project_id=project_id,
-                    sandbox=LocalRuleSandbox(store, project_id=project_id),
-                ).run_sync()
-                self.assertGreaterEqual(len(collab_report.chains), 3)
-                self.assertGreaterEqual(
-                    len(store.list_chains(project_id=project_id)), len(deduce_ids)
-                )
-        finally:
-            store.clear_project(project_id)
-            store.close()
 
 
 if __name__ == "__main__":

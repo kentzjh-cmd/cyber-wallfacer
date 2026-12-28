@@ -8,21 +8,12 @@ from unittest.mock import patch
 from wallfacer.agentcore import RegexRedactor
 from wallfacer.agentcore.graph_tools import InspectWafRulesTool, QueryGraphTool
 from wallfacer.graph import SecurityGraph
-from wallfacer.legacy.collaboration import (
-    AsyncCollaborationCoordinator,
-    ThreatStrategistAgent,
-)
 from wallfacer.models import (
     AttackChain,
-    ChainStatus,
-    ControlGate,
     ControlLayer,
     EdrProfile,
     EntryContract,
-    Evidence,
     ExploitHypothesis,
-    GateVerdict,
-    KillChainStage,
     NodeType,
     ObservationOutcome,
     RelationType,
@@ -30,12 +21,11 @@ from wallfacer.models import (
     SecurityNode,
     SinkCriteria,
     VerificationContext,
-    VerificationLevel,
     VerificationTask,
     WafProfile,
     WafRuleSummary,
 )
-from wallfacer.sandbox import LiveHttpSandbox, LiveProbe, LiveProbeProfile, LocalRuleSandbox
+from wallfacer.sandbox import LiveHttpSandbox, LiveProbe, LiveProbeProfile
 from wallfacer.sandbox.live import ProbeResponse
 
 
@@ -236,27 +226,6 @@ class QueryGraphToolBoundedOutputTests(unittest.TestCase):
 
 
 class StrategistPromptAndWafInspectCompactionTests(unittest.TestCase):
-    def test_summarize_chain_bounds_blast_radius_and_prioritizes_non_cve_nodes(self) -> None:
-        blast_ids = [f"vuln:cve-{i:04d}" for i in range(120)] + [
-            "juice-shop-db",
-            "host-wallfacer-target",
-            "edr-agent-004",
-        ]
-        chain = AttackChain(
-            chain_id="chain:l3:blast",
-            target_node_id="sink:sqli",
-            path_node_ids=["sink:sqli"],
-            blast_radius_node_ids=blast_ids,
-            project_id="proj-l3",
-        )
-        summary = ThreatStrategistAgent._summarize_chain(chain)
-        self.assertEqual(summary["blast_radius_count"], 123)
-        self.assertEqual(len(summary["blast_radius_node_ids"]), 25)
-        self.assertEqual(summary["omitted_blast_radius_count"], 98)
-        self.assertEqual(
-            summary["blast_radius_node_ids"][:3],
-            ["juice-shop-db", "host-wallfacer-target", "edr-agent-004"],
-        )
 
     def test_inspect_waf_rules_bounds_rule_count_and_compacts_attributes(self) -> None:
         store = SecurityGraph()
@@ -304,78 +273,6 @@ class StrategistPromptAndWafInspectCompactionTests(unittest.TestCase):
         self.assertEqual(pol_limited["total_rules_count"], 40)
         self.assertEqual(len(pol_limited["rules"]), 5)
         self.assertTrue(pol_limited["truncated"])
-
-
-class IncludeMitigatedCollaborationTests(unittest.TestCase):
-    def test_include_mitigated_verifies_open_waf_gate_on_mitigated_chain(self) -> None:
-        store = SecurityGraph()
-        sandbox = LocalRuleSandbox(store, project_id="proj-l3")
-
-        def _make_mitigated_chain() -> AttackChain:
-            chain = AttackChain(
-                chain_id="chain:l3:mitigated",
-                target_node_id="sink:sqli",
-                path_node_ids=["sink:sqli"],
-                project_id="proj-l3",
-                exploit_hypothesis=ExploitHypothesis(
-                    vuln_type="SQLi",
-                    vector="HTTP probe",
-                    entry_point="/rest/products/search",
-                    minimal_payload="1' OR 1=1--",
-                ),
-                gates=[
-                    ControlGate(
-                        gate_id="gate-p1-edr",
-                        layer=ControlLayer.EDR,
-                        stage=KillChainStage.EDR_EVASION,
-                        description="Wazuh block",
-                        verdict=GateVerdict.BLOCKED,
-                        evidences=[
-                            Evidence(
-                                source="edr-snapshot",
-                                location="wazuh-agent-004",
-                                summary="policy_mode=block",
-                            )
-                        ],
-                    ),
-                    ControlGate(
-                        gate_id="gate-p3-waf",
-                        layer=ControlLayer.WAF,
-                        stage=KillChainStage.WAF_BYPASS,
-                        description="Static candidate rules",
-                        verdict=GateVerdict.PARTIAL,
-                        evidences=[
-                            Evidence(
-                                source="waf-secrule",
-                                location="waf-crs",
-                                summary="Candidate rules",
-                            )
-                        ],
-                    ),
-                ],
-            )
-            chain.refresh_status()
-            self.assertEqual(chain.status, ChainStatus.MITIGATED)
-            return chain
-
-        # Default behavior preserves P1 pruning (0 tasks).
-        coord_default = AsyncCollaborationCoordinator(store, project_id="proj-l3", sandbox=sandbox)
-        report_default = coord_default.run_sync(initial_chains=[_make_mitigated_chain()])
-        self.assertEqual(len(report_default.tasks), 0)
-
-        # Explicit include_mitigated=True verifies the open PARTIAL WAF gate.
-        coord_verify = AsyncCollaborationCoordinator(store, project_id="proj-l3", sandbox=sandbox)
-        report_verify = coord_verify.run_sync(
-            initial_chains=[_make_mitigated_chain()],
-            include_mitigated=True,
-        )
-        self.assertGreater(len(report_verify.tasks), 0)
-        waf_gate = next(
-            g for g in report_verify.chains[0].gates if g.gate_id == "gate-p3-waf"
-        )
-        # S5-3: LocalRuleSandbox (L0) MUST NOT emit SANDBOX_CONFIRMED.
-        self.assertEqual(waf_gate.verification_level, VerificationLevel.STATIC_ANALYSIS)
-        self.assertEqual(waf_gate.verdict, GateVerdict.BYPASSED)
 
 
 if __name__ == "__main__":

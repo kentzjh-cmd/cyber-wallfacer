@@ -11,11 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from wallfacer.agentcore import AgentGuardrailError, LiteralSecretRedactor
-from wallfacer.graph import SecurityGraph
-from wallfacer.graph.exploration import ExplorationGraph
-from wallfacer.legacy.blackboard import CollaborationBlackboard
 from wallfacer.models import (
-    AuditIntent,
     NodeType,
     RelationType,
     VerificationTaskStatus,
@@ -521,57 +517,6 @@ class RegistryAndBlackboardIntegrationTests(unittest.TestCase):
         with self.assertRaises(WorkerCommandPolicyError):
             registry.register(_FakeOffensiveWorker())  # type: ignore[arg-type]
 
-    def test_blackboard_ingests_accepted_worker_artifacts_and_rejects_stale_receipt(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            store = SecurityGraph()
-            exploration = ExplorationGraph()
-            blackboard = CollaborationBlackboard(
-                store,
-                project_id="proj-m13",
-                exploration=exploration,
-                workspace_root=root,
-            )
-            intent = DefensiveScanIntent(
-                intent_id="scan-trivy-01",
-                worker_type="trivy",
-                target_path=".",
-                scan_mode="fs",
-                project_id="proj-m13",
-            )
-            self.assertIsInstance(intent, AuditIntent)
-            blackboard.register_intent(intent)
-            leased = blackboard.lease_intent(intent.intent_id)
-            self.assertIsNotNone(leased)
-            assert leased is not None
-            self.assertEqual(leased.version, 2)
-
-            registry = default_worker_registry(runner=_RecordingRunner(stdout=_sample_trivy_report()))
-            result = registry.execute_intent(intent, workspace_root=root)
-
-            accepted = blackboard.record_worker_artifacts(
-                result.receipt,
-                nodes=result.nodes,
-                edges=result.edges,
-                evidences=result.evidences,
-            )
-            self.assertTrue(accepted)
-            self.assertEqual(blackboard.graph_change_count(), 1)
-            self.assertEqual(intent.status, VerificationTaskStatus.COMPLETED)
-            self.assertGreaterEqual(len(store.list_nodes(project_id="proj-m13")), 3)
-            self.assertIsNotNone(exploration.get_node("fact:worker:scan-trivy-01"))
-            self.assertGreaterEqual(len(exploration.anchored_assets("fact:worker:scan-trivy-01")), 3)
-
-            # A second (stale/duplicate) delivery must be rejected without mutating the graph
-            before_changes = blackboard.graph_change_count()
-            rejected = blackboard.record_worker_artifacts(
-                result.receipt,
-                nodes=result.nodes,
-                edges=result.edges,
-            )
-            self.assertFalse(rejected)
-            self.assertEqual(blackboard.graph_change_count(), before_changes)
-            self.assertEqual(blackboard.rejected_receipts(), 1)
 
 
 if __name__ == "__main__":

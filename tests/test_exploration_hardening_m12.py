@@ -23,11 +23,9 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from wallfacer.agentcore import AgentGuardrailError, ToolInputError, enforce_verdict_evidence
+from wallfacer.agentcore import AgentGuardrailError, enforce_verdict_evidence
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
 from wallfacer.graph.exploration import ExplorationGraph
-from wallfacer.legacy.blackboard import CollaborationBlackboard
-from wallfacer.legacy.collab_agents import DeterministicStrategist
 from wallfacer.models import (
     AttackChain,
     ControlGate,
@@ -144,34 +142,26 @@ class ResumeClosureTests(unittest.TestCase):
     ) -> str:
         """Record and persist one refuted verification intent for the WAF asset."""
         exploration = ExplorationGraph(project_id=ws.project_id)
-        blackboard = CollaborationBlackboard(
-            store=store,
-            project_id=ws.project_id,
-            exploration=exploration,
-            workspace_root=ws.root_dir,
-        )
-        blackboard.register_chain(_chain())
-        task = blackboard.enqueue_task("c1", "gate-p3-waf", KillChainStage.WAF_BYPASS)
-        blackboard.apply_verified_gate(
-            "c1",
-            ControlGate(
-                gate_id="gate-p3-waf",
-                layer=ControlLayer.WAF,
-                description="WAF virtual patch",
-                verdict=GateVerdict.BLOCKED,
-                stage=KillChainStage.WAF_BYPASS,
-                node_id=_ASSET_NODE_ID,
-                evidences=(
-                    Evidence(source="sandbox", location="loc", summary="blocked"),
-                ),
+        chain = _chain()
+        gate = ControlGate(
+            gate_id="gate-p3-waf",
+            layer=ControlLayer.WAF,
+            description="WAF virtual patch",
+            verdict=GateVerdict.BLOCKED,
+            stage=KillChainStage.WAF_BYPASS,
+            node_id=_ASSET_NODE_ID,
+            evidences=(
+                Evidence(source="sandbox", location="loc", summary="blocked"),
             ),
         )
-        intent_id = f"intent:{task.task_id}"
+        service = WorkspacePipelineService()
+        intent_id = service.record_gate_verification_lineage(
+            ws, store, exploration, chain, gate
+        )
         self.assertEqual(
             exploration.get_node(intent_id).status,
             ExplorationStatus.REFUTED,
         )
-        service = WorkspacePipelineService()
         service.persist_exploration(ws, exploration, run_id="run-a", runs_dir=runs_dir)
         return intent_id
 
@@ -247,36 +237,6 @@ class ResumeClosureTests(unittest.TestCase):
             self.assertEqual(node.status, ExplorationStatus.OPEN)
             self.assertTrue(node.attributes.get("invalidated_by_fingerprint_change"))
 
-    def test_reused_gate_is_not_verified_again(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            runs_dir = Path(tmp) / "runs"
-            workspace_root, store = self._workspace(tmp)
-            manager = LocalWorkspaceManager()
-            ws = manager.load_workspace(str(workspace_root))
-            store.add_node(_waf_node("block", ws.project_id))
-            self._seed_refuted_intent(ws, store, runs_dir)
-            service = WorkspacePipelineService()
-            resume = service.resume_exploration(
-                ws, store, run_id="run-a", runs_dir=runs_dir
-            )
-
-            plain = CollaborationBlackboard(store=store, project_id=ws.project_id)
-            plain.register_chain(_chain())
-            DeterministicStrategist(plain).plan_initial([_chain()])
-            self.assertEqual(len(plain.snapshot_tasks()), 1)
-
-            reused = CollaborationBlackboard(
-                store=store,
-                project_id=ws.project_id,
-                exploration=resume.graph,
-                reusable_gate_keys=resume.reusable_gate_keys,
-            )
-            reused.register_chain(_chain())
-            DeterministicStrategist(reused).plan_initial([_chain()])
-            self.assertEqual(len(reused.snapshot_tasks()), 0)
-
-            with self.assertRaises(ToolInputError):
-                reused.enqueue_task("c1", "gate-p3-waf", KillChainStage.WAF_BYPASS)
 
     def test_persisting_twice_does_not_duplicate_records(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -364,60 +324,7 @@ class ReceiptEvidenceTests(unittest.TestCase):
         gate = self._gate('HTTP 403 quote="HTTP 403"', "receipt:rcpt-1")
         enforce_verdict_evidence(gate, receipt_resolver=lambda ref: "HTTP 403" + chr(10))
 
-    def test_blackboard_verifies_receipt_backed_gate_evidence(self) -> None:
-        graph = SecurityGraph()
-        blackboard = CollaborationBlackboard(
-            store=graph,
-            project_id="demo",
-            receipt_resolver=lambda ref: "HTTP 403" + chr(10),
-        )
-        blackboard.register_chain(_chain())
-        forged = ControlGate(
-            gate_id="gate-p3-waf",
-            layer=ControlLayer.WAF,
-            description="WAF probe",
-            verdict=GateVerdict.BLOCKED,
-            stage=KillChainStage.WAF_BYPASS,
-            node_id=_ASSET_NODE_ID,
-            verification_level=VerificationLevel.SANDBOX_CONFIRMED,
-            evidences=(
-                Evidence(
-                    source="live-target-probe:direct",
-                    location="loc",
-                    summary="Direct target answered 403",
-                    raw_ref="receipt:rcpt-1",
-                ),
-            ),
-        )
-        with self.assertRaises(AgentGuardrailError):
-            blackboard.apply_verified_gate("c1", forged)
 
-    def test_blackboard_accepts_a_quoted_receipt_backed_gate(self) -> None:
-        graph = SecurityGraph()
-        blackboard = CollaborationBlackboard(
-            store=graph,
-            project_id="demo",
-            receipt_resolver=lambda ref: "HTTP 403" + chr(10),
-        )
-        blackboard.register_chain(_chain())
-        quoted = ControlGate(
-            gate_id="gate-p3-waf",
-            layer=ControlLayer.WAF,
-            description="WAF probe",
-            verdict=GateVerdict.BLOCKED,
-            stage=KillChainStage.WAF_BYPASS,
-            node_id=_ASSET_NODE_ID,
-            verification_level=VerificationLevel.SANDBOX_CONFIRMED,
-            evidences=(
-                Evidence(
-                    source="live-target-probe:direct",
-                    location="loc",
-                    summary='HTTP 403 quote="HTTP 403"',
-                    raw_ref="receipt:rcpt-1",
-                ),
-            ),
-        )
-        blackboard.apply_verified_gate("c1", quoted)
 
 
 class SandboxContainmentTests(unittest.TestCase):

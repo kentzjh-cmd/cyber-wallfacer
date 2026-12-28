@@ -75,7 +75,7 @@ flowchart TD
 
 ### 3.1 层、节点与关系
 
-Workspace 声明**五类数据源**——`code`、`cloud`、`baseline`、`edr`、`waf`——而领域模型提供**六个控制平面**（[models.py](../../src/wallfacer/models.py)）：
+Workspace 声明**五类数据源**——`code`、`cloud`、`baseline`、`edr`、`waf`——而领域模型提供**六个控制平面**（[models.py](../../src/wallfacer/models/__init__.py)）：
 
 - `ControlLayer`：`code`、`waf`、`host`、`edr`、`cloud`、`identity`。
 - `NodeType`（17 种）：`CODE_ENDPOINT`、`CODE_SINK`、`RUNTIME_OBSERVATION`、`AUTH_MIDDLEWARE`、`INGRESS_ROUTE`、`NETWORK_ENTRY`、`VULNERABILITY`、`HOST`、`CONTAINER`、`BASELINE_CONTROL`、`EDR_AGENT`、`EDR_POLICY`、`CLOUD_RESOURCE`、`IAM_ROLE`、`WAF_POLICY`、`WAF_RULE`、`CROWN_JEWEL`。
@@ -206,9 +206,9 @@ RiskSignal {
 
 ### 5.1 链表示
 
-**[已实现]** `AttackChain`（[models.py](../../src/wallfacer/models.py)）包含 `chain_id`、`target_node_id`、`anchor_node_id`、`anchor_mode`、`path_node_ids`、`gates`、`blast_radius_node_ids`、`crown_jewel_ids`、`impact_level`、`exploit_hypothesis`（单个 `vuln_type`、`vector`、`entry_point`、`minimal_payload`、`expected_indicator`）、`verification_level`、`remediations` 与闭合证据。没有攻击者状态字段。
+**[已实现]** `AttackChain`（[models.py](../../src/wallfacer/models/__init__.py)）包含 `chain_id`、`target_node_id`、`anchor_node_id`、`anchor_mode`、`path_node_ids`、`gates`、`blast_radius_node_ids`、`crown_jewel_ids`、`impact_level`、`exploit_hypothesis`（单个 `vuln_type`、`vector`、`entry_point`、`minimal_payload`、`expected_indicator`）、`verification_level`、`remediations` 与闭合证据。没有攻击者状态字段。
 
-**[已实现——N3-2]** `CapabilityKind`（`credential`/`token`/`execution`/`identity`/`file_write`）与 `ChainStep`（[models.py](../../src/wallfacer/models.py)）建模有序步骤：`step_id`、`node_id`、`stage`、`primitive`、`precondition`、`controls`、`postcondition`、`capability_delta`。[deduction/chain_steps.py](../../src/wallfacer/deduction/chain_steps.py) 由链路径 + 门控确定性派生步骤（`derive_chain_steps()`），推演引擎为每条链挂接（`AttackChain.steps`，增量式），`step_capability_handoff()` 汇总能力交接。`AttackChain.steps` 默认空列表，序列化器只在有步骤时输出 `steps`，因此无步骤的旧链仍可加载与渲染。
+**[已实现——N3-2]** `CapabilityKind`（`credential`/`token`/`execution`/`identity`/`file_write`）与 `ChainStep`（[models.py](../../src/wallfacer/models/__init__.py)）建模有序步骤：`step_id`、`node_id`、`stage`、`primitive`、`precondition`、`controls`、`postcondition`、`capability_delta`。[deduction/chain_steps.py](../../src/wallfacer/deduction/chain_steps.py) 由链路径 + 门控确定性派生步骤（`derive_chain_steps()`），推演引擎为每条链挂接（`AttackChain.steps`，增量式），`step_capability_handoff()` 汇总能力交接。`AttackChain.steps` 默认空列表，序列化器只在有步骤时输出 `steps`，因此无步骤的旧链仍可加载与渲染。
 
 **[目标]** 将每条链建模为有序步骤：
 
@@ -292,7 +292,7 @@ ChainStep {
 - [engine_p3.py](../../src/wallfacer/deduction/engine_p3.py)：P3 鉴权、WAF、边界门控与 `ExploitHypothesis`。
 - [policies.py](../../src/wallfacer/deduction/policies.py)：原语适用性矩阵、WAF 策略收集、EDR 姿态。
 - [context_compiler.py](../../src/wallfacer/deduction/context_compiler.py)：面向 agent/探针的确定性 `VerificationContext` 编译。
-- [collaboration.py](../../src/wallfacer/legacy/collaboration.py) + [blackboard.py](../../src/wallfacer/legacy/blackboard.py)：异步双 agent 协作、意图租约、黑板、覆盖增量刹车。
+- collaboration.py + blackboard.py：异步双 agent 协作、意图租约、黑板、覆盖增量刹车。
 - [code_audit.py](../../src/wallfacer/deduction/code_audit.py)、[cve_verifier.py](../../src/wallfacer/deduction/cve_verifier.py)：有界代码审计与 CVE 可达性/运行时前置条件检查。
 
 默认流程 **[已实现]**：同步 → 对齐 → `deduce_all_sinks` → 验证不确定门控 → 闭合。可选流程：显式 `--target` 锚点、`assume_breach`（从失守节点正向推演）、`deduce_from_crown_jewels`（无 sink 的配置/身份路径）、`--include-cves`（组件 CVE 链）。
@@ -353,7 +353,7 @@ ChainStep {
 
 **[已实现——N3-5]** [closure/stateful.py](../../src/wallfacer/closure/stateful.py)（`evaluate_stateful_closure()`、`step_receipt_map()`，schema `wallfacer.stateful_closure.v1`）以步骤粒度评估多步链：闭合要求 M15 重放报告 `attack_blocked` 与 `control_passed`，且每个携带 receipt 的 `ChainStep` 都被中和；MCP `wallfacer_replay_stateful_closure` 接受可选 `chain_id` 并返回步骤级 `stateful_closure` 结果。新增零 token 套件（[benchmarks/eval/n3_stateful_closure_cases.json](../../benchmarks/eval/n3_stateful_closure_cases.json)、[tests/test_n3_stateful_closure.py](../../tests/test_n3_stateful_closure.py)）覆盖泄露 → 凭证 → 特权操作。
 
-**[已实现]** `rank_choke_points` 是跨链贪心加权集合覆盖（`weighted_cut_risk / cost`，每轮挑选新增覆盖最大者）——而不是逐链排序。默认流水线会计算 Choke Point，[render.py](../../src/wallfacer/cli/render.py) 把它们打印在原始链列表之上；Web 工作台提供 Choke Point 面板。`plan_remediations` 已产出 `sg_tighten`、`iam_least_privilege`、`baseline_harden` 与 `edr_policy_harden`。良性对照验证在所有沙箱层级都是基于 HTTP 探针的（[live.py](../../src/wallfacer/sandbox/live.py)、[local.py](../../src/wallfacer/sandbox/local.py)、[twin/sandbox.py](../../src/wallfacer/sandbox/twin/sandbox.py)），修复简报的 `regression_contract` 也是围绕 HTTP 重放写的。
+**[已实现]** `rank_choke_points` 是跨链贪心加权集合覆盖（`weighted_cut_risk / cost`，每轮挑选新增覆盖最大者）——而不是逐链排序。默认流水线会计算 Choke Point，[render.py](../../src/wallfacer/cli/render.py) 把它们打印在原始链列表之上；Web 工作台提供 Choke Point 面板。`plan_remediations` 已产出 `sg_tighten`、`iam_least_privilege`、`baseline_harden` 与 `edr_policy_harden`。良性对照验证在所有沙箱层级都是基于 HTTP 探针的（[live.py](../../src/wallfacer/sandbox/live.py)、[local.py](../../src/wallfacer/sandbox/local.py)、[twin/sandbox.py](../../src/wallfacer/lab/twin/sandbox.py)），修复简报的 `regression_contract` 也是围绕 HTTP 重放写的。
 
 **[目标]——Choke Point 健全性。** 当前排序与可信的"最小成本截断"结论之间存在三个正确性问题：
 
@@ -428,7 +428,7 @@ ChainStep {
 
 | # | 局限 | 代码证据 | 对真实攻击链的后果 | 目标解决方案 |
 | --- | --- | --- | --- | --- |
-| L1 | 链缺少攻击者状态/能力传递 | `AttackChain` = 路径 + 门控 + 单个 `ExploitHypothesis`（[models.py](../../src/wallfacer/models.py)）；M15 会话在验证侧 | 不手工建模传递边就无法组合多漏洞级联 | **[已实现——N3-2/N3-3/N3-5/N4-3]** `ChainStep` 前置/后置条件 + `CapabilityKind`；M15 receipt 绑定到步骤；状态化步骤级闭合；`compose_chains()` 通过能力传递组合链（被阻断或 `no_route` 的前缀永不交接），`evaluate_composed_closure()` 仅在每个组合步骤都被阻断时判定闭合 |
+| L1 | 链缺少攻击者状态/能力传递 | `AttackChain` = 路径 + 门控 + 单个 `ExploitHypothesis`（[models.py](../../src/wallfacer/models/__init__.py)）；M15 会话在验证侧 | 不手工建模传递边就无法组合多漏洞级联 | **[已实现——N3-2/N3-3/N3-5/N4-3]** `ChainStep` 前置/后置条件 + `CapabilityKind`；M15 receipt 绑定到步骤；状态化步骤级闭合；`compose_chains()` 通过能力传递组合链（被阻断或 `no_route` 的前缀永不交接），`evaluate_composed_closure()` 仅在每个组合步骤都被阻断时判定闭合 |
 | L2 | 静态姿态可产生乐观的 `blocked` | 鉴权中间件对非 IDOR 为 `blocked`（[engine_p3.py](../../src/wallfacer/deduction/engine_p3.py)）；EDR 快照 block 为 `blocked` 且可剪枝（[engine_gates.py](../../src/wallfacer/deduction/engine_gates.py)、[engine.py](../../src/wallfacer/deduction/engine.py)） | 单个乐观静态门控即可把链标成 `mitigated`；WAF 比鉴权/EDR 更严格（`partial`） | 三态 `configured`/`effective`/`verified`；纯 `configured` 不能缓解/剪枝；带记录 `scope` 的 `effective` 可剪枝或映射为旧 `MITIGATED`；只有 `verified` 可闭合或经验确认（**[已实现——N1-2]** `EpistemicState`、`ControlGate.epistemic_state`/`scope`/`resolved_epistemic_state`、`AttackChain.is_blocked`/`blocking_gate`、`enforce_epistemic_grading()`；纯 `configured` 门控不再剪枝） |
 | L3 | 环境边界与控制有效性混为一谈 | 靶场 loopback 使所有链的边界门控为 `blocked`（[GOGS_LAB_REPORT.md](GOGS_LAB_REPORT.md) §5） | 隔离靶场系统性地把结论推向 mitigated | **[已实现——N1-2]** verdict/证据携带显式 `scope`（`ControlGate.scope`，持久化进 `chains.json`，在 JSON/SARIF 中渲染）；把不可达与已阻断分开 |
 | L4 | 可达性与可利用性混用 | 无反向路径仍生成 `path=[anchor]` 链（[engine.py](../../src/wallfacer/deduction/engine.py)）；仅报告加注（[render.py](../../src/wallfacer/cli/render.py)） | 不可达静态发现可能计为 `exploitable` 并进入 Choke Point 权重 | **[已实现——N1-3]** 正交 `reachability` × `exploitability` 轴（`Reachability`、`Exploitability`、`AttackChain.reachability`/`exploitability`）；无路径锚点产出空路径的 `no_route` 标记链加 `gap-no-route-*` 覆盖缺口；`rank_choke_points` 排除 `no_route`；`deduce_chains(allow_single_node_fallback)` 仅为 `deduce_all_sinks()`（评测）保留旧单节点路径 |

@@ -3,38 +3,23 @@
 from __future__ import annotations
 
 import json
-import tempfile
 import unittest
-from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 from wallfacer.agentcore import AgentBudget, AgentHarness, AgentRunResult, AgentTool
 from wallfacer.agentcore.llm import OpenAICompatibleClient, ScriptedLLMClient
-from wallfacer.cli.render import _serialize_collaboration_report
-from wallfacer.graph import SecurityGraph
-from wallfacer.legacy.collaboration import (
-    AsyncCollaborationCoordinator,
-    CollaborationReport,
-    _compute_collaboration_telemetry,
-)
+from wallfacer.deduction.collab_telemetry import _compute_collaboration_telemetry
 from wallfacer.models import (
     AttackChain,
-    ChainStatus,
     ControlGate,
-    ControlLayer,
     Evidence,
     ExecutionObservation,
-    ExploitHypothesis,
-    GateVerdict,
-    KillChainStage,
     ObservationOutcome,
     ProofOfClosureResult,
     RemediationOption,
     SandboxReplayResult,
 )
-from wallfacer.workspace import WorkspaceStatus
-from wallfacer.workspace.runs import save_run_audit
 
 
 class _EchoTool:
@@ -268,97 +253,6 @@ class TestTelemetry(unittest.TestCase):
         self.assertEqual(telemetry.unexecuted_probes, 2)  # t4 (no_probe_match), t6 (probe_executed=False)
         self.assertLessEqual(telemetry.wasted_probes, telemetry.probes_sent)
 
-    def test_coordinator_populates_report_telemetry_and_save_run_persists_it(self) -> None:
-        store = SecurityGraph()
-        chain = AttackChain(
-            chain_id="chain-1",
-            target_node_id="sink-1",
-            path_node_ids=["entry-1", "waf-1", "sink-1"],
-            gates=[
-                ControlGate(
-                    gate_id="gate-p3-waf",
-                    layer=ControlLayer.WAF,
-                    description="WAF check",
-                    verdict=GateVerdict.PARTIAL,
-                    stage=KillChainStage.WAF_BYPASS,
-                    priority=3,
-                )
-            ],
-            status=ChainStatus.NEEDS_SANDBOX_CHECK,
-            exploit_hypothesis=ExploitHypothesis(
-                vuln_type="SQLi",
-                vector="query",
-                entry_point="/search",
-                minimal_payload="' OR 1=1--",
-            ),
-        )
-        coordinator = AsyncCollaborationCoordinator(
-            store=store,
-            sandbox=_MultiOutcomeSandbox(),
-            llm_client=None,
-        )
-        report: CollaborationReport = coordinator.run_sync(initial_chains=[chain])
-
-        self.assertEqual(report.telemetry.probes_sent, 1)
-        self.assertEqual(report.telemetry.waf_triggered, 1)
-        self.assertEqual(report.telemetry.wasted_probes, 0)
-        self.assertGreaterEqual(report.telemetry.elapsed_ms, 0.0)
-
-        serialized = _serialize_collaboration_report(report)
-        self.assertEqual(serialized["telemetry"]["probes_sent"], 1)
-        self.assertEqual(serialized["telemetry"]["waf_triggered"], 1)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            status = WorkspaceStatus(
-                project_id="proj",
-                workspace_name="demo",
-                source_statuses={},
-                node_count=3,
-                edge_count=2,
-                unaligned_node_ids=[],
-                chain_counts_by_status={ChainStatus.MITIGATED: 1},
-            )
-            runs = {
-                "batch-1": AgentRunResult(
-                    final_answer="ok",
-                    steps_used=1,
-                    tool_calls_used=0,
-                    tokens_used=90,
-                    audit_log=(),
-                    prompt_tokens=70,
-                    completion_tokens=20,
-                    elapsed_ms=8.5,
-                )
-            }
-            run_dir = save_run_audit(
-                tmp,
-                status=status,
-                chains=list(report.chains),
-                agent_runs=runs,
-                run_id="r1",
-                telemetry=serialized["telemetry"],
-            )
-            summary = json.loads((Path(run_dir) / "summary.json").read_text(encoding="utf-8"))
-            audit_log = json.loads((Path(run_dir) / "audit_log.json").read_text(encoding="utf-8"))
-            self.assertEqual(summary["telemetry"]["probes_sent"], 1)
-            self.assertEqual(audit_log["agent_runs"]["batch-1"]["prompt_tokens"], 70)
-            self.assertEqual(audit_log["agent_runs"]["batch-1"]["completion_tokens"], 20)
-            self.assertEqual(audit_log["agent_runs"]["batch-1"]["elapsed_ms"], 8.5)
-
-            run_dir_fallback = save_run_audit(
-                tmp,
-                status=status,
-                chains=list(report.chains),
-                agent_runs=runs,
-                run_id="r2",
-            )
-            summary_fallback = json.loads(
-                (Path(run_dir_fallback) / "summary.json").read_text(encoding="utf-8")
-            )
-            self.assertEqual(summary_fallback["telemetry"]["prompt_tokens"], 70)
-            self.assertEqual(summary_fallback["telemetry"]["completion_tokens"], 20)
-            self.assertEqual(summary_fallback["telemetry"]["total_tokens"], 90)
-            self.assertEqual(summary_fallback["telemetry"]["elapsed_ms"], 8.5)
 
 
 if __name__ == "__main__":

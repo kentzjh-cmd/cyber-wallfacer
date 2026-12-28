@@ -23,8 +23,6 @@ from wallfacer.agentcore.config_tools import InspectConfigSectionTool
 from wallfacer.agentcore.harness import AgentHarness
 from wallfacer.agentcore.tools import build_wallbreaker_tools
 from wallfacer.graph import SecurityGraph
-from wallfacer.legacy.collaboration import CollaborationBlackboard
-from wallfacer.legacy.strategist_tools import RecordVerifiedGateVerdictTool
 from wallfacer.models import (
     AttackChain,
     ConnectorMode,
@@ -96,40 +94,6 @@ class _ScriptedLLM:
 
 
 class Batch1VerdictGuardrailTests(unittest.TestCase):
-    def test_strategist_tool_rejects_unverified_waf_static_analysis_claim(self) -> None:
-        graph = SecurityGraph()
-        chain = _make_chain()
-        graph.save_chain(chain)
-        bb = CollaborationBlackboard(store=graph)
-        bb.register_chain(chain)
-        tool = RecordVerifiedGateVerdictTool(bb)
-
-        with self.assertRaises(AgentGuardrailError):
-            tool.execute(
-                {
-                    "chain_id": "c-1",
-                    "gate_id": "gate-p3-waf",
-                    "layer": "waf",
-                    "stage": "waf_bypass",
-                    "verdict": "bypassed",
-                    "verification_level": "static_analysis",
-                    "description": "Claimed bypass without sandbox execution",
-                    "evidences": [{"source": "llm", "location": "prompt", "summary": "self-authored"}],
-                }
-            )
-
-        with self.assertRaises(AgentGuardrailError):
-            tool.execute(
-                {
-                    "chain_id": "c-1",
-                    "gate_id": "gate-p3-waf",
-                    "layer": "waf",
-                    "stage": "waf_bypass",
-                    "verdict": "blocked",
-                    "description": "Omitted verification_level defaults to static_analysis",
-                    "evidences": [{"source": "llm", "location": "prompt", "summary": "self-authored"}],
-                }
-            )
 
     def test_wallbreaker_record_gate_verdict_requires_session_sandbox_replay(self) -> None:
         class _BypassLocalSandbox:
@@ -208,63 +172,6 @@ class Batch1VerdictGuardrailTests(unittest.TestCase):
             )
             self.assertEqual(ok["verdict"], "bypassed")
 
-    def test_blackboard_prevents_downgrade_of_sandbox_confirmed_or_closed_chain(self) -> None:
-        graph = SecurityGraph()
-        chain = _make_chain()
-        graph.save_chain(chain)
-        bb = CollaborationBlackboard(store=graph)
-        bb.register_chain(chain)
-
-        bypassed = ControlGate(
-            gate_id="gate-p3-waf",
-            layer=ControlLayer.WAF,
-            stage=KillChainStage.WAF_BYPASS,
-            description="Sandbox proven bypass",
-            verdict=GateVerdict.BYPASSED,
-            verification_level=VerificationLevel.SANDBOX_CONFIRMED,
-            evidences=[Evidence("sandbox", "/api/items", "bypass")],
-        )
-        bb.apply_verified_gate("c-1", bypassed)
-
-        # Downgrading to STATIC_ANALYSIS fails
-        with self.assertRaises(AgentGuardrailError):
-            bb.apply_verified_gate(
-                "c-1",
-                ControlGate(
-                    gate_id="gate-p3-waf",
-                    layer=ControlLayer.WAF,
-                    stage=KillChainStage.WAF_BYPASS,
-                    description="Downgrade attempt",
-                    verdict=GateVerdict.BLOCKED,
-                    verification_level=VerificationLevel.STATIC_ANALYSIS,
-                    evidences=[Evidence("topology", "static", "block")],
-                ),
-            )
-
-        # Flipping SANDBOX_CONFIRMED BYPASSED back to BLOCKED fails
-        with self.assertRaises(AgentGuardrailError):
-            bb.apply_verified_gate(
-                "c-1",
-                ControlGate(
-                    gate_id="gate-p3-waf",
-                    layer=ControlLayer.WAF,
-                    stage=KillChainStage.WAF_BYPASS,
-                    description="Overwrite bypass with blocked",
-                    verdict=GateVerdict.BLOCKED,
-                    verification_level=VerificationLevel.SANDBOX_CONFIRMED,
-                    evidences=[Evidence("sandbox", "/api/items", "blocked")],
-                ),
-            )
-
-        rem = RemediationOption(
-            layer=ControlLayer.WAF,
-            title="Enable virtual patch",
-            action_type="waf_virtual_patch",
-            estimated_cost="low",
-        )
-        bb.mark_chain_closed("c-1", rem, [Evidence("closure", "waf", "verified closed")])
-        with self.assertRaises(AgentGuardrailError):
-            bb.apply_verified_gate("c-1", bypassed)
 
 
 class Batch1RedactionTests(unittest.TestCase):

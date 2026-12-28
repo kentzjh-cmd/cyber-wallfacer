@@ -8,6 +8,17 @@ from typing import Any
 
 from wallfacer.agentcore import Redactor, RegexRedactor, enforce_verdict_evidence
 from wallfacer.graph import GraphStore, SecurityGraph
+from wallfacer.lab.twin.contract import (
+    TwinContract,
+    contract_from_probe_profile,
+)
+from wallfacer.lab.twin.server import TwinHttpServer
+from wallfacer.lab.twin.waf_shim import (
+    CompiledWafRule,
+    WafRuleShim,
+    build_waf_shim,
+    compile_rule_strings,
+)
 from wallfacer.models import (
     AttackChain,
     ControlGate,
@@ -31,17 +42,6 @@ from wallfacer.sandbox.live import (
     LiveHttpSandbox,
     LiveProbe,
     LiveProbeProfile,
-)
-from wallfacer.sandbox.twin.contract import (
-    TwinContract,
-    contract_from_probe_profile,
-)
-from wallfacer.sandbox.twin.server import TwinHttpServer
-from wallfacer.sandbox.twin.waf_shim import (
-    CompiledWafRule,
-    WafRuleShim,
-    build_waf_shim,
-    compile_rule_strings,
 )
 
 

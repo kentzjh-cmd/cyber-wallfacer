@@ -511,8 +511,7 @@ class LayerFreshnessSyncStampingTests(unittest.TestCase):
         self.assertEqual(edr_gates[0].resolved_epistemic_state, EpistemicState.CONFIGURED)
         self.assertFalse(edr_gates[0].resolved_epistemic_state.allows_prune)
 
-    def test_runs_snapshot_and_blackboard_clone_preserve_freshness_degraded_and_scope(self) -> None:
-        from wallfacer.legacy.blackboard import _clone_gate
+    def test_runs_snapshot_preserves_freshness_degraded_and_scope(self) -> None:
         from wallfacer.models import AttackChain, Evidence, GateApplicability, KillChainStage
         from wallfacer.workspace.runs import _serialize_chain
 
@@ -527,10 +526,9 @@ class LayerFreshnessSyncStampingTests(unittest.TestCase):
             freshness_degraded=True,
             evidences=[Evidence("edr", "edr-policy", "mode=block")],
         )
-        cloned = _clone_gate(gate)
-        self.assertTrue(cloned.freshness_degraded)
-        self.assertEqual(cloned.scope, "prod-cluster")
-        self.assertEqual(cloned.resolved_epistemic_state, EpistemicState.CONFIGURED)
+        self.assertTrue(gate.freshness_degraded)
+        self.assertEqual(gate.scope, "prod-cluster")
+        self.assertEqual(gate.resolved_epistemic_state, EpistemicState.CONFIGURED)
 
         chain = AttackChain(
             chain_id="p:chain-1",

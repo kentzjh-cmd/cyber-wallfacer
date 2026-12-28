@@ -15,10 +15,8 @@ from wallfacer.cli.render import (
     _render_audit_report,
     _render_recon_report,
     _render_report,
-    _serialize_collaboration_report,
 )
 from wallfacer.deduction import (
-    CollaborationReport,
     CrossLayerAuditBrief,
     WallbreakerAgentEngine,
     build_cross_layer_brief,
@@ -370,18 +368,6 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             created_sandboxes.append(sb)
             active_sandbox_backend = resolve_sandbox_backend(sb)
             return sb
-
-        def _on_collab_progress(progress: dict[str, Any]) -> None:
-            if tracker is None:
-                return
-            stage_key = "verify" if args.command == "verify" else "deduce"
-            summary = str(
-                progress.get("message")
-                or progress.get("phase")
-                or progress.get("status")
-                or "Collaboration progress update"
-            )
-            tracker.record_event(stage_key, summary, progress=progress)
 
         collector_fingerprint = ""
         resume_run_id = str(getattr(args, "resume_run", "") or "")
@@ -891,10 +877,11 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         include_cves_arg = bool(getattr(args, "include_cves", False))
         min_cve_severity_arg = str(getattr(args, "min_cve_severity", "HIGH") or "HIGH")
         use_collaborate = bool(getattr(args, "collaborate", False))
-        # Legacy dual-agent blackboard collaboration is strictly opt-in via --collaborate;
-        # standard `--use-llm` runs stay on the persistent SecurityGraph main path.
-        use_unified_stage3 = use_collaborate
-        collab_report: CollaborationReport | None = None
+        if use_collaborate:
+            raise ValueError(
+                "Legacy '--collaborate' mode has been removed. Migrate to '--use-llm' "
+                "(WallbreakerAgentEngine) or direct MCP + persistent SecurityGraph tools."
+            )
         agent_completion_reason: str | None = None
         collab_budget = CollaborationBudget(
             max_rounds_per_gate=max(1, int(getattr(args, "max_rounds", 3))),
@@ -904,36 +891,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         if args.command in ("deduce", "run") or args.store == "memory":
             if tracker is not None:
                 tracker.start_stage("deduce", "Running P1->P2->P3 reverse deduction")
-            if use_unified_stage3 and args.command in ("deduce", "run"):
-                seed_chains = (
-                    service.deduce(
-                        ws,
-                        store,
-                        target_node_id=target_arg,
-                        assume_breach_node_id=assume_breach_arg,
-                        include_crown_jewels=include_crown_jewels_arg,
-                        include_cves=include_cves_arg,
-                        min_cve_severity=min_cve_severity_arg,
-                    )
-                    if (assume_breach_arg or include_crown_jewels_arg or include_cves_arg)
-                    else None
-                )
-                collab_report = service.collaborate(
-                    ws,
-                    store,
-                    sandbox=_select_sandbox(),
-                    target_node_id=None if seed_chains is not None else target_arg,
-                    initial_chains=seed_chains,
-                    llm_client=llm_client,
-                    budget=collab_budget,
-                    auto_close=(args.command == "run" and bool(getattr(args, "close", False))),
-                    on_progress=_on_collab_progress,
-                    exploration=exploration,
-                    reusable_gate_keys=reusable_gate_keys,
-                )
-                chains = list(collab_report.chains)
-                agent_runs.update(collab_report.agent_runs)
-            elif llm_client is not None and args.command in ("deduce", "run"):
+            if llm_client is not None and args.command in ("deduce", "run"):
                 # Default --use-llm path: deterministic seeds plus the single-agent
                 # WallbreakerAgentEngine (AgentHarness + AsyncProbeDispatcher +
                 # optional stateful multi-role SandboxHttpSession & CrossLayerAuditBrief).
@@ -1053,31 +1011,12 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         if args.command == "verify":
             if tracker is not None:
                 tracker.start_stage("verify", "Verifying attack chains in isolated sandbox")
-            if use_collaborate:
-                selected_chains = [
-                    c for c in chains if args.chain is None or c.chain_id == args.chain
-                ]
-                collab_report = service.collaborate(
-                    ws,
-                    store,
-                    sandbox=_select_sandbox(),
-                    initial_chains=selected_chains,
-                    llm_client=llm_client,
-                    budget=collab_budget,
-                    include_mitigated=bool(args.chain),
-                    on_progress=_on_collab_progress,
-                    exploration=exploration,
-                    reusable_gate_keys=reusable_gate_keys,
-                )
-                chains = list(collab_report.chains)
-                agent_runs.update(collab_report.agent_runs)
-            else:
-                chains, _ = service.verify_chains(
-                    ws,
-                    store,
-                    chains,
-                    chain_id=args.chain,
-                    sandbox=_select_sandbox(),
+            chains, _ = service.verify_chains(
+                ws,
+                store,
+                chains,
+                chain_id=args.chain,
+                sandbox=_select_sandbox(),
                     skip_mitigated=False,
                     skip_sandbox_confirmed=True,
                     raise_if_missing=bool(args.chain),
@@ -1167,11 +1106,6 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                         )
 
         status = manager.get_status(ws, store=store)
-        telemetry_payload = (
-            _serialize_collaboration_report(collab_report)["telemetry"]
-            if collab_report is not None
-            else None
-        )
         raw_auth_profiles = ws.verification.options.get("auth_profiles")
         available_profiles: list[str] = []
         profile_tiers: dict[str, str] = {}
@@ -1201,13 +1135,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             status,
             chains,
             agent_runs,
-            telemetry=telemetry_payload,
             sandbox_backend=active_sandbox_backend or None,
-            completion_reason=(
-                collab_report.completion_reason
-                if collab_report is not None
-                else agent_completion_reason
-            ),
+            completion_reason=agent_completion_reason,
             aligned_edges_count=len(aligned_edges),
             choke_points=choke_points,
             composed_chains=composed_chains,
@@ -1219,7 +1148,6 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 chains,
                 args.format,
                 aligned_edges_count=len(aligned_edges),
-                collaboration_report=collab_report,
                 choke_points=choke_points,
                 nodes=graph_nodes,
             )

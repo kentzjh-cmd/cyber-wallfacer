@@ -63,7 +63,7 @@ from wallfacer.models import (
 )
 from wallfacer.observability import current_log_context, get_logger, log_context
 from wallfacer.paths import asset_fingerprint, semantic_asset_fingerprint
-from wallfacer.sandbox import TwinSandbox, VerificationSandbox, build_workspace_sandbox
+from wallfacer.sandbox import VerificationSandbox, build_workspace_sandbox
 from wallfacer.service.review_queue import (
     invalidate_stale_reviews,
     resolve_workspace_review_roots,
@@ -1010,69 +1010,12 @@ class WorkspacePipelineService:
         exploration: ExplorationGraph | None = None,
         reusable_gate_keys: Sequence[tuple[str, str]] = (),
     ) -> CollaborationReport:
-        """Run unified Stage 3+4 verification and optional closure via AsyncCollaborationCoordinator."""
-        effective_run_id = current_log_context().get("run_id") or f"run-{uuid.uuid4().hex[:12]}"
-        with log_context(project_id=ws.project_id, run_id=effective_run_id):
-            active_sandbox = sandbox or build_workspace_sandbox(
-                store, ws, sandbox_kind=sandbox_kind
-            )
-            try:
-                additional_chains: list[AttackChain] = []
-                if include_cves:
-                    additional_chains = list(
-                        self.engine.deduce_component_cves(
-                            store,
-                            project_id=ws.project_id,
-                            code_roots=resolve_workspace_code_roots(ws),
-                            min_severity=min_cve_severity,
-                        )
-                    )
-                    for chain in additional_chains:
-                        store.save_chain(chain)
-                from wallfacer.legacy.collaboration import AsyncCollaborationCoordinator
-
-                coordinator = AsyncCollaborationCoordinator(
-                    store=store,
-                    project_id=ws.project_id,
-                    sandbox=active_sandbox,
-                    llm_client=llm_client,
-                    workspace_root=ws.root_dir,
-                    allowed_roots=resolve_workspace_collaboration_roots(ws),
-                    budget=budget,
-                    deduction_engine=self.engine,
-                    auto_close=auto_close,
-                    closure_planner=self.planner,
-                    on_progress=on_progress,
-                    exploration=exploration,
-                    reusable_gate_keys=tuple(reusable_gate_keys),
-                )
-                report = coordinator.run_sync(
-                    anchor_node_id=target_node_id,
-                    initial_chains=initial_chains,
-                    include_mitigated=include_mitigated,
-                    additional_chains=additional_chains or None,
-                )
-            finally:
-                if sandbox is None and isinstance(active_sandbox, TwinSandbox):
-                    active_sandbox.close()
-            _logger.info(
-                "Collaboration pipeline finished",
-                extra={
-                    "event": "pipeline.collaborate",
-                    "fields": {
-                        "chains": len(report.chains),
-                        "probes_sent": report.telemetry.probes_sent,
-                        "waf_triggered": report.telemetry.waf_triggered,
-                        "wasted_probes": report.telemetry.wasted_probes,
-                        "unexecuted_probes": report.telemetry.unexecuted_probes,
-                        "preflight_rejections": report.telemetry.preflight_rejections,
-                        "sandbox_backend": report.telemetry.sandbox_backend,
-                        "total_tokens": report.telemetry.total_tokens,
-                        "elapsed_ms": report.telemetry.elapsed_ms,
-                    },
-                },
-            )
-            return report
+        """Removed legacy dual-agent blackboard collaboration entrypoint."""
+        raise ValueError(
+            "Legacy dual-agent blackboard collaboration (collaborate / wallfacer.legacy) has been removed. "
+            "Migrate to the mainstream single-agent deduction engine (WallbreakerAgentEngine via --use-llm) "
+            "or direct MCP + persistent SecurityGraph tools."
+        )
 
     def verify_chains(
         self,
@@ -1155,8 +1098,8 @@ class WorkspacePipelineService:
                     }
                 )
         finally:
-            if sandbox is None and isinstance(verifier, TwinSandbox):
-                verifier.close()
+            if sandbox is None:
+                getattr(verifier, "close", lambda: None)()
         return selected, replay_results
 
     def close_chains(

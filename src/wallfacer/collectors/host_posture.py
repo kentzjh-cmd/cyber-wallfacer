@@ -7,12 +7,12 @@ it MUST NOT be used to prune or close attack chains without runtime/sandbox proo
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from wallfacer.collectors._io import safe_read_json
 from wallfacer.models import Evidence, VerificationLevel
 
 _DANGEROUS_CAPS = frozenset(
@@ -360,7 +360,7 @@ def assess_host_posture(
 def load_host_posture(path: str | Path) -> HostPostureAssessment:
     """Load and evaluate a host posture JSON snapshot from disk."""
     target = Path(path)
-    data = json.loads(target.read_text(encoding="utf-8"))
+    data = safe_read_json(target)
     if not isinstance(data, dict):
         raise ValueError(f"Host posture snapshot must be a JSON object: {target}")
     return assess_host_posture(data, source_ref=str(target.name))
