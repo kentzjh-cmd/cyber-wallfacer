@@ -10,8 +10,11 @@ from pathlib import Path
 from wallfacer.collectors.code import CodeCollector
 from wallfacer.collectors.code_java import (
     JavaSpringEndpointExtractor,
+    ant_pattern_matches,
+    extract_java_class_fields,
     extract_java_methods,
     extract_security_matcher_rules,
+    extract_spring_route_records,
     extract_spring_routes,
 )
 from wallfacer.models import (
@@ -357,6 +360,66 @@ public class HttpUtils {
             and e.target_id == "sink:java:ssrf:http-utils"
         ]
         self.assertEqual(len(calls), 1)
+
+
+class JavaFieldExtractorPrecisionTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_ignores_local_variables_and_return_throw_keywords(self) -> None:
+        source = """\
+package com.example;
+
+@RestController
+public class OrderController {
+    @Autowired
+    private OrderService orderService;
+    private final AuditHelper auditHelper;
+
+    public OrderDto getOrder(String id) {
+        OrderDto localDto = orderService.find(id);
+        if (localDto == null) {
+            throw notFoundException;
+        }
+        return localDto;
+    }
+}
+"""
+        fields = extract_java_class_fields(source)
+        self.assertEqual(
+            fields["OrderController"],
+            {"orderService": "OrderService", "auditHelper": "AuditHelper"},
+        )
+
+
+class JavaHttpMethodAnyRequestTests(unittest.TestCase):
+    """Per-HTTP-method authorization inherited from Spring Security matchers."""
+
+    def test_any_request_auth_applies_per_http_method(self) -> None:
+        sec_java = """
+        http.authorizeHttpRequests(auth -> auth
+            .requestMatchers(HttpMethod.GET, "/api/items/**").permitAll()
+            .anyRequest().authenticated()
+        );
+        """
+        rules = extract_security_matcher_rules(sec_java, "SecurityConfig.java")
+        ctrl_java = """
+        @RestController
+        @RequestMapping("/api/items")
+        public class ItemController {
+            @GetMapping("/{id}")
+            public String getItem() { return "ok"; }
+
+            @DeleteMapping("/{id}")
+            public String deleteItem() { return "del"; }
+        }
+        """
+        records = extract_spring_route_records(ctrl_java, "ItemController.java", rules)
+        by_method = {r.route.method: r.route for r in records}
+        self.assertFalse(by_method["GET"].auth_required)
+        self.assertTrue(by_method["DELETE"].auth_required)
+
+        # Repeated ** segments do not explode
+        self.assertFalse(ant_pattern_matches("/**/**/**/**/**/**/tail", "/a/b/c/d/e/f/g/h/i/j/k"))
 
 
 if __name__ == "__main__":

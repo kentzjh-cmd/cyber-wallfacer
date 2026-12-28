@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from wallfacer.agentcore.graph_tools import ReplayInSandboxTool
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
     AttackChain,
@@ -48,6 +49,8 @@ from wallfacer.sandbox.live import (
     load_probe_profile,
     synthesize_live_probe,
 )
+from wallfacer.sandbox.live_probe import resolve_static_probe_overrides
+from wallfacer.sandbox.probe_profile import evaluate_sink, validate_sink_spec
 
 
 def _profile(
@@ -1219,6 +1222,174 @@ class LiveSandboxSynthesisIntegrationTests(unittest.TestCase):
             ),
         )
         self.assertEqual(static_obs.runtime_artifacts["payload_tested"], '{"q":"Bearer [REDACTED_TOKEN]"}')
+
+
+class StaticProbeOverrideValidationTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_resolve_static_probe_overrides_rejects_unsafe_inputs(self) -> None:
+        probe = LiveProbe(
+            probe_id="p1",
+            vuln_type="SQLI",
+            entry_point="/api/orders",
+            method="GET",
+            params={"id": "1' OR 1=1--"},
+        )
+        # Destructive payload rejected
+        res, _, reason, _ = resolve_static_probe_overrides(probe, None, {}, "DROP TABLE")
+        self.assertIsNone(res)
+        self.assertEqual(reason, "destructive_payload_rejected")
+
+        # Invalid entry point rejected
+        res, _, reason, _ = resolve_static_probe_overrides(
+            probe, None, {"entry_point": "http://evil.example/ssrf"}, None
+        )
+        self.assertIsNone(res)
+        self.assertEqual(reason, "invalid_entry_point")
+
+        # Unsafe HTTP method rejected
+        res, _, reason, _ = resolve_static_probe_overrides(
+            probe, None, {"method": "DELETE"}, None
+        )
+        self.assertIsNone(res)
+        self.assertEqual(reason, "unsafe_method_for_synthesis")
+
+        # Invalid header value (CRLF) rejected
+        res, _, reason, _ = resolve_static_probe_overrides(
+            probe, None, {"headers": {"X-Test": "ok\r\nInjected: 1"}}, None
+        )
+        self.assertIsNone(res)
+        self.assertEqual(reason, "invalid_header_value")
+
+
+class DestructivePayloadGuardTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_is_destructive_payload_blocks_mysql_exec_comments_and_unicode(self) -> None:
+        for payload in (
+            "/*!50000DROP*/ TABLE users",
+            "DR/**/OP TABLE users",
+            r"\u0044ROP TABLE users",
+            r"dr\u006fp table users",
+        ):
+            with self.subTest(payload=payload):
+                self.assertIsNotNone(is_destructive_payload(payload))
+
+    def test_destructive_payload_blocks_plus_spaces_comments_and_entry_point_query(self) -> None:
+        self.assertIsNotNone(is_destructive_payload("q=DROP+TABLE+users"))
+        self.assertIsNotNone(is_destructive_payload("DROP/**/TABLE/**/users"))
+
+        graph = SecurityGraph()
+        chain = AttackChain(
+            "c-1",
+            "sink-1",
+            ["net-1", "ing-1", "ep-1", "sink-1"],
+            gates=[
+                ControlGate(
+                    gate_id="gate-p3-waf",
+                    layer=ControlLayer.WAF,
+                    stage=KillChainStage.WAF_BYPASS,
+                    description="WAF control",
+                    verdict=GateVerdict.PARTIAL,
+                    verification_level=VerificationLevel.STATIC_ANALYSIS,
+                )
+            ],
+            exploit_hypothesis=ExploitHypothesis(
+                vuln_type="SQLi",
+                vector="query",
+                entry_point="/api/items",
+                minimal_payload="' OR '1'='1",
+                expected_indicator="SQLITE_ERROR",
+            ),
+        )
+        graph.save_chain(chain)
+        profile = LiveProbeProfile(
+            profile_id="p1",
+            waf_base_url="http://127.0.0.1:8080",
+            direct_base_url="http://127.0.0.1:18080",
+            probes=(
+                LiveProbe(
+                    probe_id="sql-1",
+                    vuln_type="SQLi",
+                    entry_point="/api/items",
+                    sink={"type": "body_regex", "value": "SQLITE_ERROR"},
+                ),
+            ),
+        )
+        sb = LiveHttpSandbox(profile=profile, store=graph, allow_synthesis=True)
+        task = VerificationTask(
+            intent_id="t-destr",
+            chain_id="c-1",
+            gate_id="gate-p3-waf",
+            kind=VerificationTaskKind.GATE_VERIFY,
+            probe_overrides={"entry_point": "/api/items?q=DROP%20TABLE%20users"},
+        )
+        obs = sb.replay_task(chain, task)
+        self.assertEqual(obs.outcome, ObservationOutcome.INCONCLUSIVE)
+        self.assertEqual(obs.runtime_artifacts["reason"], "destructive_payload_rejected")
+
+
+class ReplayProbeExecutedHintTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_replay_in_sandbox_exposes_probe_executed_false_hint(self) -> None:
+        from types import SimpleNamespace
+
+        store = SecurityGraph()
+        store.save_chain(
+            AttackChain(
+                chain_id="p:noprobe",
+                target_node_id="sink:np",
+                path_node_ids=["entry", "sink:np"],
+                project_id="p",
+            )
+        )
+
+        class _NoProbeSandbox:
+            def replay_chain(self, chain: AttackChain) -> object:
+                return SimpleNamespace(
+                    chain_id=chain.chain_id,
+                    gate_id="gate-p3-waf",
+                    probe_executed=False,
+                    waf_blocked=False,
+                    sink_triggered=False,
+                    http_status=None,
+                    matched_rule_ids=(),
+                    evidences=(),
+                )
+
+        res = ReplayInSandboxTool(store, "p", _NoProbeSandbox()).execute(  # type: ignore[arg-type]
+            {"chain_id": "p:noprobe"}
+        )
+        self.assertFalse(res["probe_executed"])
+        self.assertIn("verdict='unknown'", res["note"])
+
+
+class SinkBodyRegexAliasTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_body_regex_accepts_pattern_alias_and_value(self) -> None:
+        resp = ProbeResponse(
+            status=200,
+            headers={},
+            body="<h1>Documentation and examples for theme</h1>",
+            url="http://127.0.0.1:18080/admin/tools/ui/components/test_buttons.php",
+        )
+        spec_pattern = {
+            "type": "body_regex",
+            "pattern": "Documentation and examples for theme|test_buttons",
+        }
+        self.assertIsNone(validate_sink_spec(spec_pattern))
+        matched, detail = evaluate_sink(spec_pattern, resp)
+        self.assertTrue(matched, detail)
+
+        spec_value = {"type": "body_regex", "value": "Documentation and examples"}
+        self.assertIsNone(validate_sink_spec(spec_value))
+        matched_val, _ = evaluate_sink(spec_value, resp)
+        self.assertTrue(matched_val)
+
+        spec_empty = {"type": "body_regex", "pattern": ""}
+        self.assertIsNotNone(validate_sink_spec(spec_empty))
 
 
 if __name__ == "__main__":

@@ -42,7 +42,7 @@ def _build_store(store_mode: str, workspace_dir: str | None = None) -> tuple[Gra
     return SecurityGraph(), False
 
 
-def _build_llm_client(
+def build_llm_client(
     workspace_dir: str,
     llm_pool: LLMPoolConfig | None = None,
 ) -> LLMClient:
@@ -84,7 +84,7 @@ def _build_llm_client(
     )
 
 
-def _build_sandbox(
+def build_sandbox(
     store: GraphStore,
     workspace: Any,
     sandbox_kind: str | None = None,
@@ -131,7 +131,7 @@ def _verify_chains(
     return selected
 
 
-def _close_chains(
+def close_chains(
     store: GraphStore,
     project_id: str,
     chains: list[AttackChain],
@@ -155,10 +155,10 @@ def _close_chains(
 
 
 __all__ = [
-    "_build_llm_client",
-    "_build_sandbox",
+    "build_llm_client",
+    "build_sandbox",
     "_build_store",
-    "_close_chains",
+    "close_chains",
     "_merged_neo4j_env",
     "_verify_chains",
 ]

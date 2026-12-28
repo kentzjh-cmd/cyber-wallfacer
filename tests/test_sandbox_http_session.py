@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import http.server
 import json
 import tempfile
 import threading
@@ -9,9 +11,11 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from wallfacer.agentcore import ToolInputError
 from wallfacer.agentcore.session_tools import (
+    SandboxDiffRequestTool,
     SandboxHttpRequestTool,
     SandboxSessionResetTool,
     build_session_tools,
@@ -19,13 +23,29 @@ from wallfacer.agentcore.session_tools import (
 from wallfacer.agentcore.tools import build_wallbreaker_tools
 from wallfacer.cli.mcp_server import WallfacerMcpServer
 from wallfacer.graph import SecurityGraph
-from wallfacer.models import VerificationConfig, WorkspaceConfig
+from wallfacer.models import (
+    AttackChain,
+    ControlGate,
+    ControlLayer,
+    ExploitHypothesis,
+    GateVerdict,
+    KillChainStage,
+    ObservationOutcome,
+    VerificationConfig,
+    VerificationLevel,
+    VerificationTask,
+    VerificationTaskKind,
+    WorkspaceConfig,
+)
 from wallfacer.sandbox import (
     SandboxHttpSession,
     SessionBudgetError,
     build_workspace_http_session,
     verify_verbatim_quote,
 )
+from wallfacer.sandbox.factory import build_workspace_sandbox
+from wallfacer.sandbox.http_session import DEFAULT_SESSION_MAX_STEPS
+from wallfacer.sandbox.live import LiveHttpSandbox, LiveProbe, LiveProbeProfile
 from wallfacer.sandbox.probe_profile import ProbeResponse, UnsafeTargetURLError
 from wallfacer.workspace import LocalWorkspaceManager
 
@@ -547,6 +567,210 @@ class SandboxHttpSessionTests(unittest.TestCase):
         self.assertEqual(session.request(method="GET", path="/api/items").status_code, 200)
         with self.assertRaises(ValueError):
             session.request(method="POST", path="/api/BasketItems/")
+
+
+def _make_chain(chain_id: str = "c-1") -> AttackChain:
+    return AttackChain(
+        chain_id,
+        "sink-1",
+        ["net-1", "ing-1", "ep-1", "sink-1"],
+        gates=[
+            ControlGate(
+                gate_id="gate-p3-waf",
+                layer=ControlLayer.WAF,
+                stage=KillChainStage.WAF_BYPASS,
+                description="WAF control",
+                verdict=GateVerdict.PARTIAL,
+                verification_level=VerificationLevel.STATIC_ANALYSIS,
+            )
+        ],
+        exploit_hypothesis=ExploitHypothesis(
+            vuln_type="SQLi",
+            vector="query",
+            entry_point="/api/items",
+            minimal_payload="' OR '1'='1",
+            expected_indicator="SQLITE_ERROR",
+        ),
+    )
+
+
+class HttpRedirectAndSecretTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_redirects_are_not_followed_and_url_secrets_are_redacted(self) -> None:
+        secondary_hits: list[str] = []
+
+        class _SecondaryHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                secondary_hits.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"internal secret")
+
+            def log_message(self, format: str, *args: Any) -> None:
+                _ = (format, args)
+
+        secondary = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SecondaryHandler)
+        sec_port = secondary.server_address[1]
+        sec_thread = threading.Thread(target=secondary.serve_forever, daemon=True)
+        sec_thread.start()
+
+        class _TargetHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                # Always respond with 302 redirect targeting the internal secondary port
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{sec_port}/internal")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: Any) -> None:
+                _ = (format, args)
+
+        primary = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _TargetHandler)
+        pri_port = primary.server_address[1]
+        pri_thread = threading.Thread(target=primary.serve_forever, daemon=True)
+        pri_thread.start()
+
+        try:
+            graph = SecurityGraph()
+            chain = _make_chain()
+            graph.save_chain(chain)
+            profile = LiveProbeProfile(
+                profile_id="redir",
+                waf_base_url=f"http://127.0.0.1:{pri_port}",
+                direct_base_url=f"http://127.0.0.1:{pri_port}",
+                probes=(
+                    LiveProbe(
+                        probe_id="redir-1",
+                        vuln_type="SQLi",
+                        entry_point="/api/items",
+                        params={"api_key": "stub-query-secret-aaa", "q": "'"},
+                        sink={"type": "status_in", "value": [302]},
+                    ),
+                ),
+            )
+            sb = LiveHttpSandbox(profile=profile, store=graph)
+            task = VerificationTask(
+                intent_id="t-redir",
+                chain_id="c-1",
+                gate_id="gate-p3-waf",
+                kind=VerificationTaskKind.GATE_VERIFY,
+            )
+            obs = sb.replay_task(chain, task)
+            self.assertEqual(secondary_hits, [])
+            self.assertEqual(obs.runtime_artifacts["http_status"], 302)
+            self.assertEqual(obs.outcome, ObservationOutcome.BLOCKED)
+            # Redacted in payload_tested and Evidence.location
+            self.assertNotIn("stub-query-secret-aaa", json.dumps(obs.runtime_artifacts["payload_tested"]))
+            for ev in obs.evidences:
+                self.assertNotIn("stub-query-secret-aaa", ev.location)
+        finally:
+            primary.shutdown()
+            primary.server_close()
+            secondary.shutdown()
+            secondary.server_close()
+
+
+class SandboxFactoryOptionCoercionTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_factory_coerces_allow_remote_false_string(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            profile_path = Path(tmp) / "probes.json"
+            profile_path.write_text(
+                '{"waf_entry_url": "https://example.com", "direct_target_url": "http://127.0.0.1:8080", "probes": []}',
+                encoding="utf-8",
+            )
+            ws = WorkspaceConfig(
+                project_id="p1",
+                name="P1",
+                root_dir=tmp,
+                verification=VerificationConfig(
+                    sandbox="live",
+                    probe_profile="probes.json",
+                    options={"allow_remote": "false"},
+                ),
+            )
+            with self.assertRaises(UnsafeTargetURLError):
+                build_workspace_sandbox(mock.MagicMock(), ws)
+
+
+class HttpSessionBudgetTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_default_session_max_steps_aligned_with_agent_budget(self) -> None:
+        self.assertGreaterEqual(DEFAULT_SESSION_MAX_STEPS, 200)
+
+    def test_session_record_captures_true_length_and_hash_for_large_html(self) -> None:
+        prefix = "<html><head>" + ("x" * 5000) + "</head><body>"
+        bodies = {
+            "anonymous": prefix + "<form>Login Form</form></body></html>",
+            "admin": prefix + "<section>Admin Security Controls " + ("y" * 4000) + "</section></body></html>",
+        }
+
+        def fake_requester(
+            method: str,
+            base_url: str,
+            entry_point: str,
+            params: dict[str, str],
+            headers: dict[str, str],
+            body: str | None,
+            host_header: str = "",
+            timeout: int = 15,
+        ) -> ProbeResponse:
+            _ = (method, params, body, host_header, timeout)
+            role = "admin" if "X-Role" in headers and headers["X-Role"] == "admin" else "anonymous"
+            return ProbeResponse(
+                status=200,
+                headers={"Content-Type": "text/html"},
+                body=bodies[role],
+                url=f"{base_url}{entry_point}",
+            )
+
+        class _RoleHeaderProvider:
+            def get_headers(self, profile: str | None = None, *, force_refresh: bool = False) -> dict[str, str]:
+                _ = force_refresh
+                return {"X-Role": str(profile or "anonymous")}
+
+            def can_refresh(self, profile: str | None = None) -> bool:
+                _ = profile
+                return False
+
+            def secret_values(self) -> tuple[str, ...]:
+                return ()
+
+        session = SandboxHttpSession(
+            waf_base_url="http://127.0.0.1:18080",
+            auth_provider=_RoleHeaderProvider(),  # type: ignore[arg-type]
+            requester=fake_requester,
+        )
+        diff_tool = SandboxDiffRequestTool(session)
+        out = diff_tool.execute(
+            {"path": "/admin/security.php", "profiles": ["anonymous", "admin"]}
+        )
+        self.assertEqual(out["status_codes"], {"anonymous": 200, "admin": 200})
+        self.assertFalse(out["status_diverged"])
+        self.assertTrue(out["body_diverged"])
+        self.assertEqual(out["content_lengths"]["anonymous"], len(bodies["anonymous"]))
+        self.assertEqual(out["content_lengths"]["admin"], len(bodies["admin"]))
+        self.assertGreater(out["length_spread"], 3000)
+        self.assertTrue(out["diff_beyond_snippet"])
+        self.assertIsNone(out["first_diff_offset"])
+
+        # Also test divergence past 400 chars but inside 4096-byte snippet.
+        short_prefix = "<html><head>" + ("a" * 600) + "</head><body>"
+        bodies["anonymous"] = short_prefix + "LOGIN_REQUIRED</body></html>"
+        bodies["admin"] = short_prefix + "ADMIN_DASHBOARD_OK</body></html>"
+        out2 = diff_tool.execute(
+            {"path": "/admin/panel.php", "profiles": ["anonymous", "admin"]}
+        )
+        self.assertTrue(out2["body_diverged"])
+        self.assertFalse(out2["diff_beyond_snippet"])
+        self.assertIsNotNone(out2["first_diff_offset"])
+        self.assertGreaterEqual(out2["first_diff_offset"], 600)
+        self.assertIn("LOGIN_REQUIRED", out2["diff_excerpts"]["anonymous"])
+        self.assertIn("ADMIN_DASHBOARD_OK", out2["diff_excerpts"]["admin"])
+        expected_hash = hashlib.sha256(bodies["admin"].encode("utf-8")).hexdigest()[:16]
+        self.assertEqual(out2["per_profile"]["admin"]["body_sha256"], expected_hash)
 
 
 if __name__ == "__main__":

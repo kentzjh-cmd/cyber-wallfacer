@@ -165,7 +165,7 @@ class StagePreconditionTests(unittest.TestCase):
 
 class GateSerializationTests(unittest.TestCase):
     def test_cli_chain_serialization_carries_stage_attack_metadata(self) -> None:
-        from wallfacer.cli.render import _serialize_chain
+        from wallfacer.workspace.runs import serialize_chain
 
         gate = ControlGate(
             gate_id="gate-1",
@@ -180,13 +180,13 @@ class GateSerializationTests(unittest.TestCase):
             path_node_ids=["svc"],
             gates=[gate],
         )
-        payload = _serialize_chain(chain)
+        payload = serialize_chain(chain)
         stage_attack = payload["gates"][0]["stage_attack"]
         self.assertEqual(stage_attack["tactic"], "defense-evasion")
         self.assertEqual(stage_attack["precondition"], ["exposure_reachable"])
 
     def test_serialization_uses_the_gate_stage(self) -> None:
-        from wallfacer.cli.render import _serialize_chain
+        from wallfacer.workspace.runs import serialize_chain
 
         gate = ControlGate(
             gate_id="gate-2",
@@ -201,7 +201,7 @@ class GateSerializationTests(unittest.TestCase):
             path_node_ids=["svc"],
             gates=[gate],
         )
-        payload = _serialize_chain(chain)
+        payload = serialize_chain(chain)
         self.assertEqual(payload["gates"][0]["stage"], "edr_evasion")
         self.assertEqual(
             payload["gates"][0]["stage_attack"],

@@ -3,20 +3,26 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import ToolInputError
+from wallfacer.agentcore import RegexRedactor, ToolInputError
+from wallfacer.agentcore.code_tools import ReadCodeContextTool
+from wallfacer.agentcore.confinement import CodeAuditSessionState
 from wallfacer.agentcore.graph_tools import GetPriorityFrontierTool
 from wallfacer.agentcore.session_tools import (
+    AnchorRuntimeObservationTool,
+    RecordStatefulFindingTool,
     SandboxDiffRequestTool,
     SandboxHttpRequestTool,
     build_session_tools,
 )
 from wallfacer.agentcore.tools import build_wallbreaker_tools
 from wallfacer.deduction.agent_engine import WallbreakerAgentEngine
-from wallfacer.deduction.code_audit import _resource_group_key
+from wallfacer.deduction.code_audit import resource_group_key
 from wallfacer.deduction.context_brief import (
     build_cross_layer_brief,
     classify_auth_profile_tier,
@@ -36,9 +42,14 @@ from wallfacer.models import (
     GraphProvenance,
     KillChainStage,
     NodeType,
+    RelationType,
+    ReviewStatus,
+    SecurityEdge,
     SecurityNode,
     VerificationLevel,
 )
+from wallfacer.sandbox.http_session import SandboxHttpSession
+from wallfacer.sandbox.probe_profile import ProbeResponse
 
 
 def _make_chain(
@@ -373,11 +384,11 @@ class TestPhase2ToolsAndWiring(unittest.TestCase):
 
     def test_resource_group_key_honors_shared_state(self) -> None:
         self.assertEqual(
-            _resource_group_key({"shared_state": "SessionStore", "file": "a.py"}),
+            resource_group_key({"shared_state": "SessionStore", "file": "a.py"}),
             "state:sessionstore",
         )
         self.assertEqual(
-            _resource_group_key({"path": "/api/v1/orders/{id}"}),
+            resource_group_key({"path": "/api/v1/orders/{id}"}),
             "resource:orders",
         )
 
@@ -481,6 +492,120 @@ class TestPhase2ToolsAndWiring(unittest.TestCase):
         self.assertIn("pre_auth_or_open", ranked[0].resistance_tags)
         self.assertIn("low_priv_foothold", ranked[1].resistance_tags)
         self.assertIn("privileged_oracle_only", ranked[2].resistance_tags)
+
+
+class StatefulFootholdFrontierFeedbackTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_stateful_finding_unlocks_linked_endpoint_in_frontier_feedback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "app.py"
+            src.write_text("def handle():\n    return 'UNAUTH_OK'\n", encoding="utf-8")
+
+            store = SecurityGraph()
+            store.upsert_node(
+                SecurityNode(
+                    node_id="ep:test",
+                    node_type=NodeType.CODE_ENDPOINT,
+                    layer=ControlLayer.CODE,
+                    name="GET /test",
+                    attributes={"path": "/test", "method": "GET"},
+                    project_id="p",
+                )
+            )
+
+            def fake_req(
+                method: str,
+                base_url: str,
+                entry_point: str,
+                params: dict[str, str],
+                headers: dict[str, str],
+                body: str | None,
+                host_header: str = "",
+                timeout: int = 15,
+            ) -> ProbeResponse:
+                _ = (method, params, headers, body, host_header, timeout)
+                return ProbeResponse(
+                    status=200,
+                    headers={},
+                    body="UNAUTH_OK",
+                    url=f"{base_url}{entry_point}",
+                )
+
+            session = SandboxHttpSession(waf_base_url="http://127.0.0.1:18080", requester=fake_req)
+            step = session.request(method="GET", path="/test", auth_profile="anonymous")
+            code_session = CodeAuditSessionState()
+            ReadCodeContextTool(root, RegexRedactor(), session=code_session).execute(
+                {"path": f"{root.name}/app.py", "start_line": 1, "end_line": 2}
+            )
+
+            tool = RecordStatefulFindingTool(
+                session,
+                store=store,
+                project_id="p",
+                code_roots=[root],
+                code_session=code_session,
+            )
+            self.assertIn("OMIT", tool.input_schema["properties"]["code_quotes"]["description"])
+            anchor_tool = AnchorRuntimeObservationTool(
+                store=store, project_id="p", code_roots=[root], code_session=code_session
+            )
+            self.assertIn("OMIT", anchor_tool.input_schema["properties"]["code_quotes"]["description"])
+
+            res = tool.execute(
+                {
+                    "title": "Unauth test route",
+                    "vuln_type": "AUTH_BYPASS",
+                    "summary": "Reachable anonymously",
+                    "receipt_ids": [step.receipt_id],
+                    "entry_point": "/test",
+                    "evidence_refs": [f"{root.name}/app.py:1-2"],
+                }
+            )
+            self.assertEqual(res["endpoint_node_id"], "ep:test")
+            node = store.get_node(res["node_id"], project_id="p")
+            self.assertIsNotNone(node)
+            assert node is not None
+            self.assertEqual(node.attributes.get("endpoint_node_id"), "ep:test")
+
+            feedback = derive_frontier_feedback(store, "p", [])
+            self.assertIn(res["node_id"], feedback.unlocked_node_ids)
+            self.assertIn("ep:test", feedback.unlocked_node_ids)
+
+            # Also verify incoming CALLS edge unlocks endpoint even without attribute
+            store.upsert_node(
+                SecurityNode(
+                    node_id="ep:edge-only",
+                    node_type=NodeType.CODE_ENDPOINT,
+                    layer=ControlLayer.CODE,
+                    name="GET /edge-only",
+                    project_id="p",
+                )
+            )
+            store.upsert_node(
+                SecurityNode(
+                    node_id="sink:custom:1",
+                    node_type=NodeType.CODE_SINK,
+                    layer=ControlLayer.CODE,
+                    name="Custom stateful sink",
+                    attributes={"verified_by_stateful_session": True},
+                    provenance=GraphProvenance.AGENT_ANCHORED,
+                    review_status=ReviewStatus.CONFIRMED,
+                    project_id="p",
+                )
+            )
+            store.upsert_edge(
+                SecurityEdge(
+                    source_id="ep:edge-only",
+                    target_id="sink:custom:1",
+                    relation=RelationType.CALLS,
+                    project_id="p",
+                )
+            )
+            feedback2 = derive_frontier_feedback(store, "p", [])
+            self.assertIn("sink:custom:1", feedback2.unlocked_node_ids)
+            self.assertIn("ep:edge-only", feedback2.unlocked_node_ids)
 
 
 if __name__ == "__main__":

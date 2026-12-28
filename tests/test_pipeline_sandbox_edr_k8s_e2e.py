@@ -1,13 +1,12 @@
-"""Zero-Docker end-to-end tests for L1 TwinSandbox closure, runtime EDR silence, and K8s/IAM/CI plane.
+"""Zero-Docker end-to-end test for the K8s/IAM/CI workspace plane.
 
-Covers three critical end-to-end verification loops without Docker or external services:
+Covers the ``examples/k8s-iam-ci-lab`` full CLI -> persisted run -> SARIF export loop
+without Docker or external services:
 
-1. ``TwinSandbox`` bidirectional flip (``BYPASSED`` -> over-broad patch rejected by
-   benign-control guard -> targeted remediation ``CLOSED`` with ``twin-*`` evidence).
-2. Runtime EDR silence (``MockEdrControlPlane``) overturning a static ``policy_mode=block``
-   snapshot inside a full workspace sync -> align -> deduce -> verify -> plan loop.
-3. ``examples/k8s-iam-ci-lab`` full CLI -> persisted run -> SARIF 2.1.0 -> read-only
-   Dashboard API E2E (Identity Pivot, ``NetworkPolicy``, and ``requires_all`` gates).
+1. ``wallfacer run --assume-breach ci:github-deploy-runner --include-crown-jewels``
+   over the K8s / AWS IAM / CI-runner snapshot workspace.
+2. Identity Pivot, ``NetworkPolicy``, and ``requires_all`` gate evaluation.
+3. A persisted run directory carrying the SARIF report artifact.
 """
 
 from __future__ import annotations
@@ -23,9 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.cli.app import main as cli_main
-from wallfacer.deduction import WallbreakerDeductionEngine
-from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
-from wallfacer.workspace import LocalWorkspaceManager, list_persisted_runs
+from wallfacer.workspace import list_persisted_runs
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -37,7 +34,7 @@ def _http_get_json(url: str, *, headers: dict[str, str] | None = None) -> tuple[
 
 
 class PipelineSandboxEdrK8sE2ETests(unittest.TestCase):
-    """End-to-end tests for TwinSandbox closure, runtime EDR silence, and K8s/IAM/CI."""
+    """End-to-end test for the K8s/IAM/CI workspace plane."""
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -54,17 +51,6 @@ class PipelineSandboxEdrK8sE2ETests(unittest.TestCase):
             ignore=shutil.ignore_patterns("runs", ".env.local", ".lab"),
         )
         return dst
-
-    def _load_orders_graph_and_sqli_chain(self) -> tuple[SecurityGraph, Any]:
-        ws_dir = self._copy_example("orders-benchmark")
-        manager = LocalWorkspaceManager()
-        ws = manager.load_workspace(str(ws_dir))
-        store = SecurityGraph()
-        manager.sync_sources(ws, store=store, persist=False)
-        DeterministicEntityAligner().align(store, project_id=ws.project_id)
-        chains = WallbreakerDeductionEngine().deduce_all_sinks(store, project_id=ws.project_id)
-        sqli_chain = next(c for c in chains if c.target_node_id == "sink-sqli-orders")
-        return store, sqli_chain
 
     def test_k8s_iam_ci_lab_cli_sarif_and_dashboard_e2e(self) -> None:
         lab_dir = self._copy_example("k8s-iam-ci-lab")

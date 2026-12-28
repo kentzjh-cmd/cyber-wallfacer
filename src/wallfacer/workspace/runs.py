@@ -260,7 +260,6 @@ def serialize_chain(chain: AttackChain) -> dict[str, Any]:
     }
 
 
-_serialize_chain = serialize_chain
 
 
 class RunProgressTracker:
@@ -483,7 +482,7 @@ def save_run_audit(
     nodes: Sequence[Any] | None = None,
 ) -> Path:
     """Persist redacted ``summary.json``, ``chains.json``, ``audit_log.json``, ``report.sarif.json``, and ``report.md``."""
-    from wallfacer.cli.render import _render_report
+    from wallfacer.cli.render import render_report
 
     redactor = RegexRedactor()
     effective_run_id = _validate_run_id(run_id or generate_run_id())
@@ -563,7 +562,7 @@ def save_run_audit(
     summary_payload = redactor.redact_mapping(summary_raw)
     chains_raw: dict[str, Any] = {
         "run_id": effective_run_id,
-        "chains": [_serialize_chain(c) for c in chains],
+        "chains": [serialize_chain(c) for c in chains],
     }
     if serialized_compositions:
         chains_raw["composed_chains"] = serialized_compositions
@@ -608,7 +607,7 @@ def save_run_audit(
     _atomic_write_json(run_dir / "audit_log.json", audit_payload)
     _atomic_write_json(run_dir / "report.sarif.json", sarif_payload)
     markdown_report = redactor.redact_text(
-        _render_report(
+        render_report(
             status,
             list(chains),
             fmt="markdown",

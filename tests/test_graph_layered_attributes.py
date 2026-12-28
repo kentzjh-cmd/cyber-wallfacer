@@ -6,6 +6,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 from wallfacer.agentcore import (
     ReadCodeContextTool,
@@ -13,7 +14,7 @@ from wallfacer.agentcore import (
     RegexRedactor,
     ReviewAstFindingTool,
 )
-from wallfacer.collectors import CodeCollector
+from wallfacer.collectors import BaseCollector, CodeCollector, CollectorHealth
 from wallfacer.deduction import CodeAuditAgent, WallbreakerDeductionEngine
 from wallfacer.graph import SecurityGraph
 from wallfacer.graph.attributes import (
@@ -24,10 +25,15 @@ from wallfacer.graph.attributes import (
     merge_evidence,
 )
 from wallfacer.models import (
+    AttrLayer,
+    ConnectorMode,
     ControlLayer,
     DataSourceConfig,
+    EdgeOrigin,
     Evidence,
     NodeType,
+    RelationType,
+    SecurityEdge,
     SecurityNode,
     WorkspaceConfig,
 )
@@ -438,6 +444,207 @@ class SnapshotFingerprintTests(unittest.TestCase):
             assert agent_sink is not None
             self.assertFalse(is_stale_snapshot(agent_sink))
             self.assertTrue(is_active_sink(agent_sink))
+
+
+def _node(
+    node_id: str,
+    node_type: NodeType,
+    layer: ControlLayer,
+    name: str | None = None,
+    *,
+    project_id: str = "p",
+    **attributes: Any,
+) -> SecurityNode:
+    return SecurityNode(
+        node_id=node_id,
+        node_type=node_type,
+        layer=layer,
+        name=name or node_id,
+        attributes=dict(attributes),
+        project_id=project_id,
+    )
+
+
+def _edge(
+    source_id: str,
+    target_id: str,
+    relation: RelationType,
+    *,
+    project_id: str = "p",
+    origin: EdgeOrigin = EdgeOrigin.DETERMINISTIC,
+    confidence: float = 1.0,
+) -> SecurityEdge:
+    return SecurityEdge(
+        source_id=source_id,
+        target_id=target_id,
+        relation=relation,
+        origin=origin,
+        confidence=confidence,
+        project_id=project_id,
+    )
+
+
+class AttributeOwnerPrecedenceTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_first_insert_attr_owners_and_manual_override_precedence(self) -> None:
+        graph = SecurityGraph()
+        graph.upsert_node(
+            SecurityNode(
+                node_id="sink-1",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="cursor.execute",
+                attributes={"vuln_type": "SQLi", "message": "semgrep msg"},
+                project_id="p",
+            )
+        )
+        first = graph.get_node("sink-1", project_id="p")
+        assert first is not None
+        self.assertEqual(
+            first.attr_owners,
+            {"vuln_type": "deterministic", "message": "deterministic"},
+        )
+
+        # Agent write cannot overwrite existing deterministic attributes, may add agent fields
+        graph.upsert_node(
+            SecurityNode(
+                node_id="sink-1",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="cursor.execute",
+                attributes={"vuln_type": "XSS", "review_status": "confirmed"},
+                attr_owners={"vuln_type": AttrLayer.AGENT.value, "review_status": AttrLayer.AGENT.value},
+                project_id="p",
+            )
+        )
+        after_agent = graph.get_node("sink-1", project_id="p")
+        assert after_agent is not None
+        self.assertEqual(after_agent.attributes["vuln_type"], "SQLi")
+        self.assertEqual(after_agent.attributes["review_status"], "confirmed")
+
+        # Manual override CAN replace agent-owned attribute and retains manual ownership
+        graph.upsert_node(
+            SecurityNode(
+                node_id="sink-1",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="cursor.execute",
+                attributes={"review_status": "false_positive"},
+                attr_owners={"review_status": AttrLayer.MANUAL.value},
+                project_id="p",
+            )
+        )
+        after_manual = graph.get_node("sink-1", project_id="p")
+        assert after_manual is not None
+        self.assertEqual(after_manual.attributes["review_status"], "false_positive")
+        self.assertEqual(after_manual.attr_owners["review_status"], "manual")
+
+        # Subsequent agent write cannot revert manual verdict
+        graph.upsert_node(
+            SecurityNode(
+                node_id="sink-1",
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="cursor.execute",
+                attributes={"review_status": "confirmed"},
+                attr_owners={"review_status": AttrLayer.AGENT.value},
+                project_id="p",
+            )
+        )
+        final = graph.get_node("sink-1", project_id="p")
+        assert final is not None
+        self.assertEqual(final.attributes["review_status"], "false_positive")
+
+
+class SyncSourcesUpsertOrderTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_sync_sources_two_pass_upserts_nodes_before_cross_source_edges(self) -> None:
+        class _StrictEndpointStore(SecurityGraph):
+            def upsert_edge(self, edge: SecurityEdge) -> None:
+                if (
+                    self.get_node(edge.source_id, project_id=edge.project_id) is None
+                    or self.get_node(edge.target_id, project_id=edge.project_id) is None
+                ):
+                    return
+                super().upsert_edge(edge)
+
+            def upsert_edges_batch(self, edges: list[SecurityEdge]) -> int:  # type: ignore[override]
+                kept = 0
+                for edge in edges:
+                    if (
+                        self.get_node(edge.source_id, project_id=edge.project_id) is not None
+                        and self.get_node(edge.target_id, project_id=edge.project_id) is not None
+                    ):
+                        super().upsert_edge(edge)
+                        kept += 1
+                return kept
+
+        class _StaticCollector(BaseCollector):
+            def __init__(
+                self,
+                layer: ControlLayer,
+                nodes: list[SecurityNode],
+                edges: list[SecurityEdge],
+            ) -> None:
+                self.layer = layer
+                self._nodes = nodes
+                self._edges = edges
+
+            def health_check(self, config: DataSourceConfig) -> CollectorHealth:
+                return CollectorHealth(source_id=config.source_id, ok=True, message="ok", mode=config.mode)
+
+            def collect(
+                self,
+                config: DataSourceConfig,
+                project_id: str = "default",
+            ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
+                return list(self._nodes), list(self._edges)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = LocalWorkspaceManager(
+                collectors={
+                    ControlLayer.CODE: _StaticCollector(
+                        ControlLayer.CODE,
+                        [_node("ep-1", NodeType.CODE_ENDPOINT, ControlLayer.CODE, project_id="two-pass")],
+                        # Cross-source edge targeting node produced by src-2
+                        [_edge("ep-1", "ctr-2", RelationType.DEPLOYED_ON, project_id="two-pass")],
+                    ),
+                    ControlLayer.CLOUD: _StaticCollector(
+                        ControlLayer.CLOUD,
+                        [_node("ctr-2", NodeType.CONTAINER, ControlLayer.CLOUD, project_id="two-pass")],
+                        [],
+                    ),
+                }
+            )
+            ws = WorkspaceConfig(
+                project_id="two-pass",
+                name="Two Pass",
+                root_dir=tmp,
+                sources=[
+                    DataSourceConfig(
+                        source_id="src-1",
+                        layer=ControlLayer.CODE,
+                        provider="prov-1",
+                        mode=ConnectorMode.OFFLINE_SNAPSHOT,
+                        location=tmp,
+                    ),
+                    DataSourceConfig(
+                        source_id="src-2",
+                        layer=ControlLayer.CLOUD,
+                        provider="prov-2",
+                        mode=ConnectorMode.OFFLINE_SNAPSHOT,
+                        location=tmp,
+                    ),
+                ],
+            )
+
+            strict_store = _StrictEndpointStore()
+            mgr.sync_sources(ws, store=strict_store, persist=False)
+            edges = strict_store.outgoing("ep-1", project_id="two-pass")
+            self.assertEqual(len(edges), 1)
+            self.assertEqual(edges[0].target_id, "ctr-2")
 
 
 if __name__ == "__main__":

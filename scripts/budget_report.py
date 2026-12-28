@@ -19,13 +19,13 @@ SOFT_FILE_LOC = 500
 # never raise without explicit architectural review.
 PACKAGE_LOC_BUDGETS: dict[str, int] = {
     "agentcore": 12672,
-    "sandbox": 10127,
+    "sandbox": 10122,
     "collectors": 9936,
     "deduction": 8769,
     "cli": 7261,
     "graph": 5462,
     "service": 4658,
-    "workspace": 3361,
+    "workspace": 3360,
     "models": 1967,
     "closure": 1957,
     "(root)": 1332,

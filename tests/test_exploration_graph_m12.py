@@ -27,6 +27,7 @@ from wallfacer.models import (
     ExplorationStatus,
     GateVerdict,
     KillChainStage,
+    WorkspaceConfig,
 )
 from wallfacer.paths import asset_fingerprint
 from wallfacer.service import WorkspacePipelineService
@@ -177,20 +178,6 @@ class ExplorationGraphVocabularyTests(unittest.TestCase):
 
 
 class DualGraphBlackboardTests(unittest.TestCase):
-    def _chain(self) -> AttackChain:
-        chain = AttackChain("c1", "sink-1", ["waf-1", "sink-1"])
-        chain.gates.append(
-            ControlGate(
-                gate_id="gate-p3-waf",
-                layer=ControlLayer.WAF,
-                description="WAF virtual patch",
-                stage=KillChainStage.WAF_BYPASS,
-                node_id="waf-rule:942100",
-            )
-        )
-        return chain
-
-
     def test_agent_engine_budget_is_injectable_and_not_clamped(self) -> None:
         engine = WallbreakerAgentEngine(
             collaboration_budget=CollaborationBudget(
@@ -483,6 +470,60 @@ class ExplorationResumeCliTests(unittest.TestCase):
                 rec["node_id"] for rec in second_records if rec.get("kind") == "node"
             }
             self.assertTrue(first_nodes.issubset(second_nodes))
+
+
+class ExplorationResumeContractTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_resume_exploration_invalidates_deleted_identity_asset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = WorkspaceConfig(project_id="demo", name="Demo", root_dir=tmp)
+            service = WorkspacePipelineService()
+            store = SecurityGraph()
+            # Asset is NOT present in current store (deleted since previous run).
+            deleted_asset = "host:deleted-node"
+
+            prev_graph = ExplorationGraph(project_id="demo")
+            prev_graph.record_intent(
+                "verify gate",
+                node_id="intent:gate-1",
+                status=ExplorationStatus.REFUTED,
+                attributes={
+                    "chain_id": "c1",
+                    "gate_id": "g1",
+                    "asset_fingerprint": asset_fingerprint(deleted_asset),
+                },
+            )
+            prev_graph.record_anchor("intent:gate-1", deleted_asset)
+            service.persist_exploration(ws, prev_graph, run_id="run-prev")
+
+            resumed = service.resume_exploration(ws, store, run_id="run-prev")
+            self.assertIn(deleted_asset, resumed.changed_asset_ids)
+            self.assertIn("intent:gate-1", resumed.invalidated_intent_ids)
+            self.assertEqual(resumed.reused_intent_ids, ())
+            self.assertEqual(resumed.reusable_gate_keys, ())
+
+
+class ExplorationRecordSanitizationTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_exploration_from_records_sanitizes_invalid_status_and_empty_ids(self) -> None:
+        graph = ExplorationGraph.from_records(
+            [
+                {
+                    "kind": "node",
+                    "node_type": "fact",
+                    "title": "bad status",
+                    "node_id": "",
+                    "status": "not_a_real_status",
+                },
+                {"kind": "edge", "edge_type": "supports", "source_id": "", "target_id": "x"},
+                {"kind": "anchor", "exploration_node_id": "", "asset_node_id": "a"},
+            ],
+            project_id="p-exp",
+        )
+        records = graph.to_records()
+        self.assertTrue(any(r.get("kind") == "node" and r.get("status") == "open" for r in records))
 
 
 if __name__ == "__main__":

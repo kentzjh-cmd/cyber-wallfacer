@@ -7,7 +7,7 @@ import re
 import unittest
 from urllib.parse import parse_qs
 
-from wallfacer.cli.app import _build_parser
+from wallfacer.cli.app import build_parser
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
     EdrProfile,
@@ -123,7 +123,7 @@ class DynamicProbeSynthesisTests(unittest.TestCase):
             build_workspace_sandbox(SecurityGraph(), ws)
 
     def test_cli_allow_synthesis_flag_defaults_none_and_accepts_true(self) -> None:
-        parser = _build_parser()
+        parser = build_parser()
         args_default = parser.parse_args(["run", "--workspace", "examples/juice-shop-lab"])
         self.assertIsNone(args_default.allow_synthesis)
         args_set = parser.parse_args(

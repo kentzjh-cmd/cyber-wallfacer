@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import shutil
 import tempfile
@@ -15,6 +16,7 @@ from typing import Any
 from unittest.mock import patch
 
 from wallfacer.agentcore import (
+    AgentGuardrailError,
     LiteralSecretRedactor,
     LLMClientError,
     LLMProviderError,
@@ -1353,6 +1355,114 @@ class ModelPoolWorkspaceLoadTests(unittest.TestCase):
         manager.save_workspace(workspace)
         reloaded = manager.load_workspace(str(root))
         self.assertEqual(reloaded.llm_pool.providers[0].roles, (LLM_ROLE_PLANNER,))
+
+
+class OpenAiClientErrorHandlingTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_openai_client_retries_caps_body_and_wraps_redacted_errors(self) -> None:
+        class _FakeResp:
+            def __init__(self, body: bytes) -> None:
+                self._buf = io.BytesIO(body)
+
+            def read(self, size: int = -1) -> bytes:
+                return self._buf.read(size)
+
+            def __enter__(self) -> _FakeResp:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        # 1. Transient 503 then 200 success
+        client = OpenAICompatibleClient(
+            base_url="http://127.0.0.1:8000",
+            model="m",
+            max_retries=2,
+            retry_backoff_seconds=0.0,
+        )
+        good_payload = json.dumps(
+            {
+                "choices": [{"message": {"content": "ok", "tool_calls": []}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 2},
+            }
+        ).encode("utf-8")
+        err_503 = urllib.error.HTTPError(
+            "http://127.0.0.1:8000/v1/chat/completions",
+            503,
+            "Service Unavailable",
+            Message(),
+            io.BytesIO(b"busy"),
+        )
+        with patch(
+            "urllib.request.urlopen",
+            side_effect=[err_503, _FakeResp(good_payload)],
+        ) as mock_open:
+            out = client.complete([{"role": "user", "content": "hi"}])
+        self.assertEqual(out["content"], "ok")
+        self.assertEqual(mock_open.call_count, 2)
+
+        # 2. Oversized body -> LLMClientError (subclass of AgentGuardrailError)
+        small_cap_client = OpenAICompatibleClient(
+            base_url="http://127.0.0.1:8000",
+            model="m",
+            max_response_bytes=16,
+            max_retries=1,
+            retry_backoff_seconds=0.0,
+        )
+        with patch("urllib.request.urlopen", return_value=_FakeResp(b"x" * 100)):
+            with self.assertRaises(LLMClientError) as exc_ctx:
+                small_cap_client.complete([{"role": "user", "content": "hi"}])
+        self.assertIsInstance(exc_ctx.exception, AgentGuardrailError)
+
+        # 3. Non-retryable 400 HTTP error wraps & redacts secret tokens
+        err_400 = urllib.error.HTTPError(
+            "http://127.0.0.1:8000/v1/chat/completions",
+            400,
+            "Bad Request",
+            Message(),
+            io.BytesIO(b'{"error": "invalid api_key=stub-secret-aaa"}'),
+        )
+        with patch("urllib.request.urlopen", side_effect=err_400):
+            with self.assertRaises(LLMClientError) as exc_ctx_400:
+                client.complete([{"role": "user", "content": "hi"}])
+        self.assertNotIn("stub-secret-aaa", str(exc_ctx_400.exception))
+        self.assertIn("[REDACTED_SECRET]", str(exc_ctx_400.exception))
+
+        # 4. Invalid JSON -> LLMClientError
+        with patch("urllib.request.urlopen", return_value=_FakeResp(b"{not-json")):
+            with self.assertRaises(LLMClientError):
+                client.complete([{"role": "user", "content": "hi"}])
+
+
+class LlmHttp200ErrorPayloadTests(unittest.TestCase):
+    """HTTP 200 responses that carry an error payload must still raise."""
+
+    def test_openai_client_raises_on_http_200_error_payload(self) -> None:
+        class _FakeResp:
+            def __init__(self, body: bytes) -> None:
+                self._buf = io.BytesIO(body)
+
+            def read(self, size: int = -1) -> bytes:
+                return self._buf.read(size)
+
+            def __enter__(self) -> _FakeResp:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        client = OpenAICompatibleClient(
+            base_url="https://api.example.com/v1",
+            api_key="sk-secret-1234567890",
+            model="gpt-4o-mini",
+            max_retries=0,
+        )
+        payload = json.dumps({"error": {"message": "rate limit exceeded"}}).encode("utf-8")
+        with patch("urllib.request.urlopen", return_value=_FakeResp(payload)):
+            with self.assertRaises(LLMProviderError) as ctx:
+                client.complete([{"role": "user", "content": "hi"}])
+        self.assertIn("rate limit exceeded", str(ctx.exception))
 
 
 if __name__ == "__main__":

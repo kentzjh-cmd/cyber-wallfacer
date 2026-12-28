@@ -145,5 +145,21 @@ class WhiteBoxTypeScriptExtractionTests(unittest.TestCase):
         self.assertEqual(set(params["header_params"]), {"x-csrf", "X-Custom"})
 
 
+class TypeScriptRouteExtractionEdgeCaseTests(unittest.TestCase):
+    """Route extraction must not be confused by braces inside string literals."""
+
+    def test_express_route_extraction_handles_braces_inside_string_literals(self) -> None:
+        ts_src = (
+            "function handler(req, res) {\n"
+            "  const txt = '} }';\n"
+            "  return db.query(req.query.q);\n"
+            "}\n"
+            "app.get('/ts', authMiddleware, asyncHandler(handler));\n"
+        )
+        routes = extract_express_routes(ts_src, "repo/routes.ts")
+        self.assertEqual(len(routes), 1)
+        self.assertEqual(routes[0].handler, "handler")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -335,7 +335,7 @@ class MergedRunPipelineTests(unittest.TestCase):
             return _FakeReport(), []
 
         with (
-            patch("wallfacer.cli.commands.common._build_llm_client", return_value=object()),
+            patch("wallfacer.cli.commands.common.build_llm_client", return_value=object()),
             patch.object(WorkspacePipelineService, "recon_config", _fake_recon),
             patch.object(WorkspacePipelineService, "audit_code", _fake_audit),
         ):

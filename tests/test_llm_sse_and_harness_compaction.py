@@ -9,11 +9,11 @@ import urllib.error
 from typing import Any
 from unittest import mock
 
-from wallfacer.agentcore import AgentBudget
+from wallfacer.agentcore import AgentBudget, AgentGuardrailError
 from wallfacer.agentcore.harness import (
     AgentHarness,
-    _compact_tool_messages,
-    _estimate_messages_tokens,
+    compact_tool_messages,
+    estimate_messages_tokens,
 )
 from wallfacer.agentcore.llm import LLMProviderError, OpenAICompatibleClient, ScriptedLLMClient
 
@@ -320,7 +320,7 @@ class HarnessCompactionTests(unittest.TestCase):
                 "tool_calls": [{"id": "1", "function": {"name": "t", "arguments": "b" * 400}}],
             },
         ]
-        est = _estimate_messages_tokens(msgs)
+        est = estimate_messages_tokens(msgs)
         self.assertGreaterEqual(est, 200)
 
     def test_compact_tool_messages_skips_below_trigger_and_compacts_above(self) -> None:
@@ -334,11 +334,11 @@ class HarnessCompactionTests(unittest.TestCase):
             {"role": "tool", "name": "t4", "content": long_payload},
         ]
         # Below 400K trigger: unchanged
-        unchanged = _compact_tool_messages(msgs, keep_recent=2, max_context_tokens=400_000)
+        unchanged = compact_tool_messages(msgs, keep_recent=2, max_context_tokens=400_000)
         self.assertIs(unchanged, msgs)
 
         # Above trigger via last_prompt_tokens: compacts t1 (long, older), keeps t2 (short), keeps t3/t4 (recent)
-        compacted = _compact_tool_messages(
+        compacted = compact_tool_messages(
             msgs,
             keep_recent=2,
             preview_chars=40,
@@ -655,6 +655,90 @@ class HarnessCompactionTests(unittest.TestCase):
                 for m in seen_msgs[1]
             )
         )
+
+
+class _ScriptedLLM:
+    def __init__(self, responses: list[dict[str, Any]]) -> None:
+        self._responses = list(responses)
+        self.recorded_messages: list[list[dict[str, Any]]] = []
+
+    def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        _ = tools
+        self.recorded_messages.append([dict(m) for m in messages])
+        return self._responses.pop(0)
+
+
+class HarnessToolCallRedactionTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_harness_redacts_tool_calls_in_llm_history(self) -> None:
+        llm = _ScriptedLLM(
+            [
+                {
+                    "content": "Calling tool",
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": "echo",
+                                "arguments": json.dumps({"api_key": "stub-secret-value-aaa", "q": "ok"}),
+                            },
+                        }
+                    ],
+                },
+                {"content": "Done", "tool_calls": []},
+            ]
+        )
+
+        class _EchoTool:
+            name = "echo"
+            description = "Echo"
+            input_schema = {"type": "object", "properties": {}}
+
+            def execute(self, args: dict[str, Any]) -> dict[str, Any]:
+                return {"seen": args}
+
+        AgentHarness(llm, [_EchoTool()], budget=AgentBudget(max_steps=4)).run("sys", "user")
+        second_turn_messages = llm.recorded_messages[1]
+        assistant_msg = next(m for m in second_turn_messages if m["role"] == "assistant")
+        serialized = json.dumps(assistant_msg["tool_calls"])
+        self.assertNotIn("stub-secret-value-aaa", serialized)
+        self.assertIn("[REDACTED_SECRET]", serialized)
+
+
+class HarnessGuardrailTelemetryTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_harness_preserves_telemetry_when_non_recoverable_guardrail_fires(self) -> None:
+        class _GuardrailTool:
+            name = "trip_guardrail"
+            description = "always raises AgentGuardrailError"
+            input_schema: dict[str, object] = {"type": "object", "properties": {}}
+
+            def execute(self, args: dict[str, object]) -> dict[str, object]:
+                raise AgentGuardrailError("hard block")
+
+        llm = ScriptedLLMClient(
+            [
+                {
+                    "content": "",
+                    "tool_calls": [{"id": "1", "name": "trip_guardrail", "arguments": {}}],
+                    "usage": {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15},
+                }
+            ]
+        )
+        res = AgentHarness(llm, [_GuardrailTool()], budget=AgentBudget(max_steps=5)).run(
+            "sys", "usr", raise_on_budget=False
+        )
+        self.assertEqual(res.termination_reason.value, "error")
+        self.assertEqual(res.steps_used, 1)
+        self.assertEqual(res.tokens_used, 15)
+        self.assertIn("hard block", res.termination_detail)
 
 
 if __name__ == "__main__":

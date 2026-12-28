@@ -7,9 +7,8 @@ import sys
 from collections.abc import Sequence
 
 from wallfacer.cli.commands import (
-    _close_chains,
-    _pull_live_source,
     _verify_chains,
+    close_chains,
     handle_auth_matrix,
     handle_binding,
     handle_discover,
@@ -23,16 +22,14 @@ from wallfacer.cli.commands import (
     handle_skill,
     handle_source,
     handle_workspace,
+    pull_live_source,
 )
 from wallfacer.models import ConnectorMode, ControlLayer
 from wallfacer.observability import configure_logging_from_env
-from wallfacer.service import merge_unique_edges
 from wallfacer.workspace import LocalWorkspaceManager
 
-_merge_unique_edges = merge_unique_edges
 
-
-def _build_parser() -> argparse.ArgumentParser:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="wallfacer",
         description="Cyber Wallfacer (面壁者) blue-team Kill Chain reverse-deduction CLI.",
@@ -515,7 +512,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     """Execute a modular Cyber Wallfacer CLI command."""
     configure_logging_from_env()
-    parser = _build_parser()
+    parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     manager = LocalWorkspaceManager()
 
@@ -554,4 +551,4 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 2
 
 
-__all__ = ["_close_chains", "_merge_unique_edges", "_pull_live_source", "_verify_chains", "main"]
+__all__ = ["close_chains", "pull_live_source", "_verify_chains", "main"]

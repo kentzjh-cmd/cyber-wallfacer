@@ -22,10 +22,10 @@ from pathlib import Path
 
 from wallfacer.closure import MinimalCostClosurePlanner, rank_choke_points
 from wallfacer.closure.planner import (
-    _CHOKE_POINT_SPEC,
-    _action_instance_cost,
-    _chain_step_cut_eligible,
-    _k8s_action_type,
+    CHOKE_POINT_SPEC,
+    action_instance_cost,
+    chain_step_cut_eligible,
+    k8s_action_type,
 )
 from wallfacer.deduction import WallbreakerDeductionEngine
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
@@ -64,11 +64,11 @@ class ActionInstanceCostTests(unittest.TestCase):
     def test_waf_policy_cost_scales_with_rule_count(self) -> None:
         small = _node("waf-small", NodeType.WAF_POLICY, ControlLayer.WAF, rule_count=2)
         large = _node("waf-large", NodeType.WAF_POLICY, ControlLayer.WAF, rule_count=60)
-        small_cost = _action_instance_cost(small, NodeType.WAF_POLICY)
-        large_cost = _action_instance_cost(large, NodeType.WAF_POLICY)
+        small_cost = action_instance_cost(small, NodeType.WAF_POLICY)
+        large_cost = action_instance_cost(large, NodeType.WAF_POLICY)
         self.assertGreater(large_cost, small_cost)
         # Baseline is the node-type constant; the extra is capped at 2.0.
-        self.assertEqual(_CHOKE_POINT_SPEC[NodeType.WAF_POLICY][0], 1.0)
+        self.assertEqual(CHOKE_POINT_SPEC[NodeType.WAF_POLICY][0], 1.0)
         self.assertLessEqual(large_cost, 1.0 + 2.0)
 
     def test_network_policy_selecting_all_pods_costs_more(self) -> None:
@@ -81,14 +81,14 @@ class ActionInstanceCostTests(unittest.TestCase):
             pod_selector_selects_all=True,
         )
         self.assertGreater(
-            _action_instance_cost(wide, NodeType.CLOUD_RESOURCE),
-            _action_instance_cost(narrow, NodeType.CLOUD_RESOURCE),
+            action_instance_cost(wide, NodeType.CLOUD_RESOURCE),
+            action_instance_cost(narrow, NodeType.CLOUD_RESOURCE),
         )
 
     def test_cost_without_node_falls_back_to_node_type_constant(self) -> None:
         self.assertEqual(
-            _action_instance_cost(None, NodeType.IAM_ROLE),
-            _CHOKE_POINT_SPEC[NodeType.IAM_ROLE][0],
+            action_instance_cost(None, NodeType.IAM_ROLE),
+            CHOKE_POINT_SPEC[NodeType.IAM_ROLE][0],
         )
 
 
@@ -109,16 +109,16 @@ class KubernetesAdvisoryActionTypeTests(unittest.TestCase):
 
     def test_k8s_action_type_mapping(self) -> None:
         self.assertEqual(
-            _k8s_action_type(_node("n1", NodeType.CLOUD_RESOURCE, ControlLayer.CLOUD, kind="NetworkPolicy")),
+            k8s_action_type(_node("n1", NodeType.CLOUD_RESOURCE, ControlLayer.CLOUD, kind="NetworkPolicy")),
             "k8s_network_policy_deny",
         )
         for kind in ("RoleBinding", "ClusterRoleBinding", "Role", "ClusterRole"):
             self.assertEqual(
-                _k8s_action_type(_node("r1", NodeType.IAM_ROLE, ControlLayer.IDENTITY, kind=kind)),
+                k8s_action_type(_node("r1", NodeType.IAM_ROLE, ControlLayer.IDENTITY, kind=kind)),
                 "k8s_rbac_least_privilege",
                 kind,
             )
-        self.assertIsNone(_k8s_action_type(_node("x", NodeType.IAM_ROLE, ControlLayer.IDENTITY, kind="AWS::IAM::Role")))
+        self.assertIsNone(k8s_action_type(_node("x", NodeType.IAM_ROLE, ControlLayer.IDENTITY, kind="AWS::IAM::Role")))
 
     def test_k8s_lab_plan_emits_k8s_rbac_action_and_choke_point(self) -> None:
         manager = LocalWorkspaceManager()
@@ -154,7 +154,7 @@ class KubernetesAdvisoryActionTypeTests(unittest.TestCase):
 class AndOrCutLeverageTests(unittest.TestCase):
     def test_legacy_chain_without_steps_is_always_eligible(self) -> None:
         chain = AttackChain(chain_id="c", target_node_id="t", path_node_ids=["a", "b"], project_id="p")
-        self.assertTrue(_chain_step_cut_eligible(chain, "a"))
+        self.assertTrue(chain_step_cut_eligible(chain, "a"))
 
     def test_step_behind_unmet_precondition_is_not_cut_leverage(self) -> None:
         chain = AttackChain(
@@ -178,8 +178,8 @@ class AndOrCutLeverageTests(unittest.TestCase):
         ]
         # "token" is never produced by an earlier step, so step s0 is unreachable
         # and so is every step after it.
-        self.assertFalse(_chain_step_cut_eligible(chain, "a"))
-        self.assertFalse(_chain_step_cut_eligible(chain, "b"))
+        self.assertFalse(chain_step_cut_eligible(chain, "a"))
+        self.assertFalse(chain_step_cut_eligible(chain, "b"))
 
     def test_step_with_met_precondition_stays_eligible(self) -> None:
         chain = AttackChain(
@@ -201,8 +201,8 @@ class AndOrCutLeverageTests(unittest.TestCase):
                 capability_delta=("execution",),
             ),
         ]
-        self.assertTrue(_chain_step_cut_eligible(chain, "a"))
-        self.assertTrue(_chain_step_cut_eligible(chain, "b"))
+        self.assertTrue(chain_step_cut_eligible(chain, "a"))
+        self.assertTrue(chain_step_cut_eligible(chain, "b"))
 
     def test_unreachable_node_is_excluded_from_choke_point_candidates(self) -> None:
         store = SecurityGraph()

@@ -23,6 +23,8 @@ from wallfacer.models import (
     ChainStatus,
     ControlGate,
     ControlLayer,
+    EdrProfile,
+    EntryContract,
     Evidence,
     ExploitHypothesis,
     GateVerdict,
@@ -33,6 +35,9 @@ from wallfacer.models import (
     SandboxReplayResult,
     SandboxTier,
     SecurityNode,
+    SinkCriteria,
+    VerificationContext,
+    WafProfile,
 )
 from wallfacer.sandbox.live import (
     BenignControlSpec,
@@ -433,6 +438,63 @@ class McpAutoRemediationLoopTests(unittest.TestCase):
         )
         assert bad_action_resp is not None
         self.assertTrue(bad_action_resp["result"]["isError"])
+
+
+def _ev(loc: str = "test:1", summary: str = "evidence") -> Evidence:
+    return Evidence(source="unit-test", location=loc, summary=summary)
+
+
+class RemediationBriefPartialGateTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_brief_preserves_external_path_and_includes_partial_gates(self) -> None:
+        graph = SecurityGraph()
+        graph.upsert_node(
+            SecurityNode(
+                node_id="ep-1",
+                node_type=NodeType.CODE_ENDPOINT,
+                layer=ControlLayer.CODE,
+                name="GET /internal/orders",
+                attributes={"route": "/internal/orders", "method": "GET"},
+            )
+        )
+        chain = AttackChain(
+            chain_id="c-brief",
+            target_node_id="sink-1",
+            path_node_ids=["ep-1", "sink-1"],
+            gates=[
+                ControlGate(
+                    gate_id="gate-p3-waf",
+                    layer=ControlLayer.WAF,
+                    stage=KillChainStage.WAF_BYPASS,
+                    description="partial waf",
+                    verdict=GateVerdict.PARTIAL,
+                    evidences=[_ev()],
+                )
+            ],
+        )
+        ctx = VerificationContext(
+            chain_id="c-brief",
+            project_id="default",
+            entry=EntryContract(
+                external_path="/api/v1/orders",
+                backend_path="/internal/orders",
+                allowed_methods=("GET",),
+            ),
+            waf=WafProfile(),
+            edr=EdrProfile(),
+            sink=SinkCriteria(
+                sink_node_id="sink-1",
+                name="execute",
+                file="app.py",
+                line=10,
+                end_line=12,
+                vuln_type="SQLi",
+            ),
+        )
+        brief = build_remediation_brief(chain, store=graph, context=ctx)
+        self.assertEqual(brief["entry"]["route"], "/api/v1/orders")
+        self.assertEqual([g["gate_id"] for g in brief["failed_gates"]], ["gate-p3-waf"])
 
 
 if __name__ == "__main__":

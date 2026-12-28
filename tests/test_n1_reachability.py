@@ -16,6 +16,7 @@ import unittest
 
 from wallfacer.closure import rank_choke_points
 from wallfacer.deduction import WallbreakerDeductionEngine
+from wallfacer.deduction.engine_paths import find_forward_paths
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
     AttackChain,
@@ -150,6 +151,20 @@ class NoSingleNodeChainTests(unittest.TestCase):
         report = analyze_workspace_gaps(LocalWorkspaceManager(), store, ws, chains=chains)
         gap_ids = [g["gap_id"] for g in report["gaps"]]
         self.assertTrue(any(gid.startswith("gap-no-route-") for gid in gap_ids))
+
+
+class ForwardPathDedupTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_find_forward_paths_deduplicates_parallel_edges_and_caps_paths(self) -> None:
+        graph = SecurityGraph()
+        for nid in ("a", "b", "c"):
+            graph.upsert_node(SecurityNode(nid, NodeType.HOST, ControlLayer.HOST, nid))
+        graph.upsert_edge(SecurityEdge("a", "b", RelationType.CAN_ACCESS))
+        graph.upsert_edge(SecurityEdge("a", "b", RelationType.ALLOWS_TRAFFIC))
+        graph.upsert_edge(SecurityEdge("b", "c", RelationType.CAN_ACCESS))
+        paths = find_forward_paths(graph, "a", "default", min_confidence=0.75, max_paths=10)
+        self.assertEqual(paths, [["a", "b", "c"]])
 
 
 if __name__ == "__main__":

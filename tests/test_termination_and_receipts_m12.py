@@ -314,5 +314,18 @@ class HttpReceiptAndRawRefTests(unittest.TestCase):
             self.assertIn("`truncated_budget`", md_text)
 
 
+class HttpReceiptUrlRedactionTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_receipt_redacts_url_userinfo(self) -> None:
+        rcpt = build_http_receipt(
+            method="GET",
+            url="http://admin:superpass@127.0.0.1:8080/api?token=abc123",
+            status_code=200,
+        )
+        self.assertNotIn("superpass", rcpt.url)
+        self.assertNotIn("abc123", rcpt.url)
+
+
 if __name__ == "__main__":
     unittest.main()

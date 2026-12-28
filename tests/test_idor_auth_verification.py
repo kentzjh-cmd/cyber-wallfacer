@@ -9,6 +9,7 @@ import unittest
 from typing import Any
 
 from wallfacer.closure import MinimalCostClosurePlanner
+from wallfacer.deduction import WallbreakerDeductionEngine
 from wallfacer.deduction.code_audit import CodeAuditAgent
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
@@ -439,6 +440,34 @@ class IdorAndAuthBypassTests(unittest.TestCase):
             self.assertEqual(selected.method.upper(), "GET")
             self.assertEqual(selected.baseline_auth_profile, "admin-console")
             self.assertEqual(selected.auth_profile, "operator-console")
+
+
+class IdorGenericAuthMiddlewareTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_idor_with_generic_auth_middleware_is_partial_not_blocked(self) -> None:
+        graph = SecurityGraph()
+        graph.upsert_node(
+            SecurityNode("ep-idor", NodeType.CODE_ENDPOINT, ControlLayer.CODE, "/orders/{id}", {"path": "/orders/{id}"})
+        )
+        graph.upsert_node(
+            SecurityNode("auth-jwt", NodeType.AUTH_MIDDLEWARE, ControlLayer.CODE, "jwt", {"enforced": True})
+        )
+        graph.upsert_node(
+            SecurityNode(
+                "sink-idor",
+                NodeType.CODE_SINK,
+                ControlLayer.CODE,
+                "get_order",
+                {"vuln_type": "IDOR", "file": "app.py", "line": 12},
+            )
+        )
+        graph.upsert_edge(SecurityEdge("ep-idor", "auth-jwt", RelationType.GUARDED_BY_AUTH))
+        graph.upsert_edge(SecurityEdge("ep-idor", "sink-idor", RelationType.CALLS))
+        chains = WallbreakerDeductionEngine().deduce_chains(graph, "sink-idor")
+        self.assertEqual(len(chains), 1)
+        auth_gate = next(g for g in chains[0].gates if g.gate_id == "gate-p3-auth")
+        self.assertEqual(auth_gate.verdict, GateVerdict.PARTIAL)
 
 
 if __name__ == "__main__":

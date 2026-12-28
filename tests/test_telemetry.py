@@ -9,15 +9,11 @@ from unittest.mock import patch
 
 from wallfacer.agentcore import AgentBudget, AgentHarness, AgentRunResult, AgentTool
 from wallfacer.agentcore.llm import OpenAICompatibleClient, ScriptedLLMClient
-from wallfacer.deduction.collab_telemetry import _compute_collaboration_telemetry
+from wallfacer.deduction.collab_telemetry import compute_collaboration_telemetry
 from wallfacer.models import (
-    AttackChain,
-    ControlGate,
     Evidence,
     ExecutionObservation,
     ObservationOutcome,
-    ProofOfClosureResult,
-    RemediationOption,
     SandboxReplayResult,
 )
 
@@ -47,53 +43,6 @@ class _FakeHTTPResponse:
 
     def __exit__(self, *args: Any) -> None:
         return None
-
-
-class _MultiOutcomeSandbox:
-    """Minimal VerificationSandbox returning deterministic probe outcomes."""
-
-    def __init__(self) -> None:
-        self._calls = 0
-
-    def verify_gate(self, chain: AttackChain, gate: ControlGate) -> ControlGate:
-        return gate
-
-    def replay_chain(self, chain: AttackChain) -> SandboxReplayResult:
-        self._calls += 1
-        return SandboxReplayResult(
-            chain_id=chain.chain_id,
-            gate_id="gate-p3-waf",
-            waf_blocked=True,
-            sink_triggered=False,
-            http_status=403,
-            matched_rule_ids=("942100",),
-            evidences=(
-                Evidence(
-                    source="test-sandbox",
-                    location="coraza:942100",
-                    summary="Blocked by rule 942100",
-                ),
-            ),
-            probe_executed=True,
-        )
-
-    def verify_closure(
-        self,
-        chain: AttackChain,
-        remediation: RemediationOption,
-    ) -> ProofOfClosureResult:
-        return ProofOfClosureResult(
-            chain_id=chain.chain_id,
-            remediation=remediation,
-            closed=True,
-            evidences=(
-                Evidence(
-                    source="test-sandbox",
-                    location="closure",
-                    summary="Closed",
-                ),
-            ),
-        )
 
 
 class TestTelemetry(unittest.TestCase):
@@ -242,7 +191,7 @@ class TestTelemetry(unittest.TestCase):
             ),
         )
 
-        telemetry = _compute_collaboration_telemetry(45.678, agent_runs, observations)
+        telemetry = compute_collaboration_telemetry(45.678, agent_runs, observations)
         self.assertEqual(telemetry.elapsed_ms, 45.68)
         self.assertEqual(telemetry.prompt_tokens, 150)
         self.assertEqual(telemetry.completion_tokens, 50)

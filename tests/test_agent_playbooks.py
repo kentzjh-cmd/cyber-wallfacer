@@ -8,8 +8,8 @@ from unittest.mock import patch
 
 from wallfacer.agentcore import AgentBudget
 from wallfacer.deduction.code_audit import (
-    _filter_batch_existing_sinks,
-    _is_non_audit_source_path,
+    filter_batch_existing_sinks,
+    is_non_audit_source_path,
 )
 from wallfacer.playbooks import (
     PLAYBOOK_ENV_VAR,
@@ -20,6 +20,7 @@ from wallfacer.playbooks import (
     select_code_audit_playbooks,
     select_strategist_playbooks,
 )
+from wallfacer.playbooks.contracts import parse_skill_contracts, validate_skill_contract
 
 
 class AgentPlaybookAndContextHygieneTests(unittest.TestCase):
@@ -92,7 +93,7 @@ class AgentPlaybookAndContextHygieneTests(unittest.TestCase):
             "tests/test_auth.py",
             "web/src/login.spec.ts",
         ):
-            self.assertTrue(_is_non_audit_source_path(skipped), f"Expected skip: {skipped}")
+            self.assertTrue(is_non_audit_source_path(skipped), f"Expected skip: {skipped}")
 
         for kept in (
             "memos/api/v1/memo_relation.go",
@@ -100,7 +101,7 @@ class AgentPlaybookAndContextHygieneTests(unittest.TestCase):
             "ruoyi-admin/src/main/java/com/ruoyi/web/controller/tool/TestController.java",
             "app/views.py",
         ):
-            self.assertFalse(_is_non_audit_source_path(kept), f"Expected keep: {kept}")
+            self.assertFalse(is_non_audit_source_path(kept), f"Expected keep: {kept}")
 
     def test_filter_batch_existing_sinks_scopes_to_batch_files_and_dirs(self) -> None:
         existing = [
@@ -110,10 +111,33 @@ class AgentPlaybookAndContextHygieneTests(unittest.TestCase):
             {"node_id": "sink:same-dir", "file": "memos/api/v1/user.go"},
         ]
         batch_targets = [{"kind": "endpoint", "file": "memos/api/v1/memo.go"}]
-        scoped, omitted = _filter_batch_existing_sinks(batch_targets, existing, limit=15)
+        scoped, omitted = filter_batch_existing_sinks(batch_targets, existing, limit=15)
         scoped_ids = [s["node_id"] for s in scoped]
         self.assertEqual(scoped_ids, ["sink:same-file", "sink:same-dir"])
         self.assertEqual(omitted, 25)
+
+
+class PlaybookBoolContractTests(unittest.TestCase):
+    """Skill contract boolean fields must be real JSON booleans."""
+
+    def test_playbook_contract_rejects_non_boolean_flags(self) -> None:
+        md = """
+<!-- wallfacer-contract: {
+  "name": "bad-bool",
+  "covers_vuln_types": ["sqli"],
+  "touches_gates": ["p3_initial_access"],
+  "verification_ceiling": "live",
+  "mcp_tools": [],
+  "non_destructive_only": "false"
+} -->
+"""
+        with self.assertRaises(ValueError):
+            parse_skill_contracts(md)
+
+        md_ok = md.replace('"false"', "true")
+        contract = parse_skill_contracts(md_ok)[0]
+        errs = validate_skill_contract(contract, max_sandbox_tier="nonexistent_tier")
+        self.assertTrue(any("unknown max_sandbox_tier" in e for e in errs))
 
 
 if __name__ == "__main__":

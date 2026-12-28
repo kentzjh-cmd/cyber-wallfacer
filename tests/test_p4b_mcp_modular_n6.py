@@ -100,21 +100,12 @@ class _FakeDiffHttpSession:
 
 
 class TestP4BMcpModularAndN6Tools(unittest.TestCase):
-    """Verify P4-B file-size budget (<700 LOC) and N6 external MCP closure loop."""
+    """Verify the N6 external MCP closure loop.
 
-    def test_every_mcp_module_is_under_700_loc(self) -> None:
-        mcp_dir = _REPO_ROOT / "src" / "wallfacer" / "cli" / "mcp"
-        shim = _REPO_ROOT / "src" / "wallfacer" / "cli" / "mcp_server.py"
-        files = [shim, *sorted(mcp_dir.glob("*.py"))]
-        self.assertGreaterEqual(len(files), 8)
-        for path in files:
-            line_count = len(path.read_text(encoding="utf-8").splitlines())
-            with self.subTest(module=str(path.relative_to(_REPO_ROOT)), loc=line_count):
-                self.assertLess(
-                    line_count,
-                    700,
-                    f"{path.relative_to(_REPO_ROOT)} has {line_count} LOC (must be < 700)",
-                )
+    The former hand-rolled MCP <700 LOC scan now lives in
+    `tests/test_architecture_guard.py` (`_TIGHTER_PATH_CEILINGS`), which is the
+    single LOC ratchet and enforces the stricter 700 ceiling for `cli/mcp/`.
+    """
 
     def test_n6_tools_registered_in_tool_definitions(self) -> None:
         by_name = {str(tool["name"]): tool for tool in TOOL_DEFINITIONS}
@@ -299,14 +290,14 @@ class TestP4BMcpModularAndN6Tools(unittest.TestCase):
                     "wallfacer_run_pipeline",
                     {"workspace": str(ws_copy), "verify": False},
                 )
-                from wallfacer.cli.mcp.converge import _get_fresh_pipeline_store
+                from wallfacer.cli.mcp.converge import get_fresh_pipeline_store
 
                 self.assertIsNotNone(
-                    _get_fresh_pipeline_store(server, ws_copy, "orders-benchmark")
+                    get_fresh_pipeline_store(server, ws_copy, "orders-benchmark")
                 )
                 snap_path.write_text('{"project_id":"orders-benchmark","nodes":[],"edges":[]}\n', encoding="utf-8")
                 self.assertIsNone(
-                    _get_fresh_pipeline_store(server, ws_copy, "orders-benchmark")
+                    get_fresh_pipeline_store(server, ws_copy, "orders-benchmark")
                 )
             finally:
                 server.close()

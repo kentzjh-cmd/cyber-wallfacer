@@ -40,7 +40,7 @@ _RFC1918_NETWORKS: tuple[ipaddress.IPv4Network, ...] = (
 _SECRET_PLACEHOLDER_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
-def _validate_entry_path(entry_point: str) -> str | None:
+def validate_entry_path(entry_point: str) -> str | None:
     """Validate that an entry path starts with ``/`` and does not inject scheme/authority."""
     cleaned = entry_point.strip()
     if not cleaned or not cleaned.startswith("/"):
@@ -755,7 +755,7 @@ def _walk_path(payload: Any, path: str) -> Any:
     return current
 
 
-def _validate_sink_spec(spec: Any) -> str | None:
+def validate_sink_spec(spec: Any) -> str | None:
     """Validate a probe sink predicate dictionary; return an error reason or ``None``."""
     if not isinstance(spec, dict) or not spec:
         return "sink predicate must be a non-empty dict"

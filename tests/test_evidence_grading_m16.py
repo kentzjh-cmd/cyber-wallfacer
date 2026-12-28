@@ -17,7 +17,7 @@ from wallfacer.agentcore.session_tools import (
     ReplayStatefulClosureTool,
 )
 from wallfacer.cli.mcp_server import WallfacerMcpServer
-from wallfacer.cli.render import _render_report
+from wallfacer.cli.render import render_report
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.deduction import CodeAuditAgent, WallbreakerDeductionEngine
 from wallfacer.graph import SecurityGraph
@@ -353,7 +353,7 @@ class EvidenceGradingM16Tests(unittest.TestCase):
             self.assertEqual(
                 sarif["runs"][0]["results"][0]["properties"]["evidence_grade"], "observed"
             )
-            md = _render_report(status, [], fmt="markdown", runtime_observations=obs_nodes)
+            md = render_report(status, [], fmt="markdown", runtime_observations=obs_nodes)
             self.assertIn("Runtime Observations (Pending Code Anchor)", md)
 
             anchoring = compute_observation_anchoring_metrics(store.list_nodes(ws.project_id))

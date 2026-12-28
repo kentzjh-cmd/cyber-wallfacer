@@ -14,7 +14,7 @@ from wallfacer.models import AttackChain, ChokePointRecommendation
 from wallfacer.service.decision_report import build_decision_report
 from wallfacer.workspace import WorkspaceStatus
 from wallfacer.workspace import serialize_workspace_status as _serialize_status
-from wallfacer.workspace.runs import serialize_chain as _serialize_chain
+from wallfacer.workspace.runs import serialize_chain
 
 
 def _serialize_audit_report(report: CodeAuditReport) -> dict[str, Any]:
@@ -265,7 +265,7 @@ def _serialize_runtime_observation(node: Any) -> dict[str, Any]:
     }
 
 
-def _render_report(
+def render_report(
     status: WorkspaceStatus,
     chains: list[AttackChain],
     fmt: str,
@@ -307,7 +307,7 @@ def _render_report(
             "workspace": _serialize_status(status),
             "aligned_edges_count": aligned_edges_count,
             "decision_report": decision_report,
-            "chains": [_serialize_chain(c) for c in chains],
+            "chains": [serialize_chain(c) for c in chains],
         }
         if effective_termination is not None:
             payload["termination_reason"] = effective_termination
@@ -655,9 +655,8 @@ def _render_report(
 __all__ = [
     "_render_audit_report",
     "_render_recon_report",
-    "_render_report",
+    "render_report",
     "_serialize_audit_report",
-    "_serialize_chain",
     "_serialize_collaboration_report",
     "_serialize_recon_report",
     "_serialize_status",

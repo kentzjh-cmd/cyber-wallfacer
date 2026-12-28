@@ -19,17 +19,17 @@ from wallfacer.agentcore.code_files import (
     _split_glob_list,
 )
 from wallfacer.agentcore.confinement import (
-    _SKIP_DIRS,
     DEFAULT_MAX_FILE_BYTES,
+    SKIP_DIRS,
     CodeAuditSessionState,
     _display_path,
-    _is_secret_env_file,
     _iter_confined_files,
     _normalize_extensions,
+    is_secret_env_file,
 )
 
-_RG_EXECUTABLE: str | None = shutil.which("rg")
-_GREP_EXECUTABLE: str | None = shutil.which("grep")
+RG_EXECUTABLE: str | None = shutil.which("rg")
+GREP_EXECUTABLE: str | None = shutil.which("grep")
 _PCRE_ONLY_RE = re.compile(r"\\(?:[dDwWsSbBAZ]|x[0-9a-fA-F]{2})|\(\?")
 _UNSET: Any = object()
 
@@ -60,12 +60,12 @@ def _parse_rg_null_line(raw_line: str, *, count_mode: bool) -> tuple[str, int, s
 
 
 def _has_skipped_dir(fpath: Path, matched_root: Path) -> bool:
-    """Return True if any parent directory of ``fpath`` under ``matched_root`` is in ``_SKIP_DIRS``."""
+    """Return True if any parent directory of ``fpath`` under ``matched_root`` is in ``SKIP_DIRS``."""
     try:
         rel_parts = fpath.relative_to(matched_root).parts[:-1]
     except ValueError:
         return True
-    return any(part in _SKIP_DIRS for part in rel_parts)
+    return any(part in SKIP_DIRS for part in rel_parts)
 
 
 
@@ -86,8 +86,8 @@ class CodeSearchEngine:
         self._redactor = redactor
         self._session = session
         self._max_file_bytes = max(1, max_file_bytes)
-        self._rg_executable = _RG_EXECUTABLE if rg_executable is _UNSET else rg_executable
-        self._grep_executable = _GREP_EXECUTABLE if grep_executable is _UNSET else grep_executable
+        self._rg_executable = RG_EXECUTABLE if rg_executable is _UNSET else rg_executable
+        self._grep_executable = GREP_EXECUTABLE if grep_executable is _UNSET else grep_executable
 
     def _run_null_delimited_backend(
         self,
@@ -150,7 +150,7 @@ class CodeSearchEngine:
                         fpath in seen_files
                         or not fpath.is_relative_to(matched_root)
                         or _has_skipped_dir(fpath, matched_root)
-                        or _is_secret_env_file(fpath)
+                        or is_secret_env_file(fpath)
                     ):
                         continue
                     if extensions and fpath.suffix.lower() not in extensions:
@@ -182,7 +182,7 @@ class CodeSearchEngine:
                 if (
                     not fpath.is_relative_to(matched_root)
                     or _has_skipped_dir(fpath, matched_root)
-                    or _is_secret_env_file(fpath)
+                    or is_secret_env_file(fpath)
                 ):
                     continue
                 if extensions and fpath.suffix.lower() not in extensions:
@@ -308,7 +308,7 @@ class CodeSearchEngine:
             "--max-filesize",
             str(max(self._max_file_bytes, DEFAULT_MAX_FILE_BYTES)),
         ]
-        for skip_dir in sorted(_SKIP_DIRS):
+        for skip_dir in sorted(SKIP_DIRS):
             argv.extend(["--glob", f"!{skip_dir}/**", "--glob", f"!**/{skip_dir}/**"])
         if not is_regex:
             argv.append("--fixed-strings")
@@ -374,7 +374,7 @@ class CodeSearchEngine:
             "--color=never",
             "--binary-files=without-match",
         ]
-        for skip_dir in sorted(_SKIP_DIRS):
+        for skip_dir in sorted(SKIP_DIRS):
             argv.extend(["--exclude-dir", skip_dir])
         if not is_regex:
             argv.append("-F")

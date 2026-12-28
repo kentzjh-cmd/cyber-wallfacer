@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import unittest
 
-from wallfacer.cli.render import _serialize_chain
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.deduction import WallbreakerDeductionEngine
 from wallfacer.deduction.policies import (
@@ -24,7 +23,7 @@ from wallfacer.models import (
     SecurityNode,
 )
 from wallfacer.workspace import WorkspaceStatus
-from wallfacer.workspace.runs import _serialize_chain as _serialize_run_chain
+from wallfacer.workspace.runs import serialize_chain
 
 
 def _build_workload_graph(
@@ -298,12 +297,12 @@ class GateApplicabilityAndDetectionTests(unittest.TestCase):
     def test_serialization_and_sarif_expose_applicability_and_detection_coverage(self) -> None:
         store = _build_workload_graph(vuln_type="IDOR", edr_mode="block")
         chains = WallbreakerDeductionEngine().deduce_all_sinks(store)
-        serialized = _serialize_chain(chains[0])
+        serialized = serialize_chain(chains[0])
         edr_json = next(g for g in serialized["gates"] if g["gate_id"] == "gate-p1-edr")
         self.assertEqual(edr_json["applicability"], "blind")
         self.assertEqual(edr_json["detection_coverage"], "silent")
 
-        run_serialized = _serialize_run_chain(chains[0])
+        run_serialized = serialize_chain(chains[0])
         run_edr = next(g for g in run_serialized["gates"] if g["gate_id"] == "gate-p1-edr")
         self.assertEqual(run_edr["applicability"], "blind")
         self.assertEqual(run_edr["detection_coverage"], "silent")

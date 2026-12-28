@@ -31,8 +31,8 @@ from wallfacer.models import (
     WorkspaceConfig,
 )
 from wallfacer.service.onboarding import (
-    _resolve_workspace_probe_profile,
     check_workspace_readiness,
+    resolve_workspace_probe_profile,
 )
 from wallfacer.service.pipeline import WorkspacePipelineService
 from wallfacer.workspace import LocalWorkspaceManager
@@ -143,7 +143,7 @@ class McpRunPipelineRegressionTests(unittest.TestCase):
             )
             with (
                 mock.patch(
-                    "wallfacer.cli.commands.common._build_llm_client",
+                    "wallfacer.cli.commands.common.build_llm_client",
                     return_value=mock.Mock(),
                 ),
                 mock.patch.object(
@@ -204,7 +204,7 @@ class ProbeProfileConfinementTests(unittest.TestCase):
                 encoding="utf-8",
             )
             ws = self._workspace(root, "../profile.json")
-            path, note = _resolve_workspace_probe_profile(ws, root)
+            path, note = resolve_workspace_probe_profile(ws, root)
             self.assertIsNone(path)
             self.assertIn("outside the workspace root", note)
 
@@ -219,7 +219,7 @@ class ProbeProfileConfinementTests(unittest.TestCase):
                 encoding="utf-8",
             )
             ws = self._workspace(root, str(outside))
-            path, note = _resolve_workspace_probe_profile(ws, root)
+            path, note = resolve_workspace_probe_profile(ws, root)
             self.assertIsNone(path)
             self.assertIn("outside the workspace root", note)
 
@@ -231,7 +231,7 @@ class ProbeProfileConfinementTests(unittest.TestCase):
                 encoding="utf-8",
             )
             ws = self._workspace(root, "profile.json")
-            path, note = _resolve_workspace_probe_profile(ws, root)
+            path, note = resolve_workspace_probe_profile(ws, root)
             self.assertEqual(note, "")
             self.assertIsNotNone(path)
             assert path is not None

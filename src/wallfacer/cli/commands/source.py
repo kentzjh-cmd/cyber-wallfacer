@@ -24,7 +24,7 @@ def _resolve_secret(env: dict[str, str], source: DataSourceConfig) -> str:
     return ""
 
 
-def _resolve_tls_options(ws: Any, options: dict[str, Any]) -> tuple[bool, str]:
+def resolve_tls_options(ws: Any, options: dict[str, Any]) -> tuple[bool, str]:
     """Resolve ``(verify_tls, ca_bundle)`` from data-source ``options``."""
     ca_bundle = str(options.get("ca_bundle") or "").strip()
     if ca_bundle:
@@ -49,7 +49,7 @@ def _resolve_tls_options(ws: Any, options: dict[str, Any]) -> tuple[bool, str]:
     return verify_tls, ca_bundle
 
 
-def _pull_live_source(
+def pull_live_source(
     ws: Any,
     source: DataSourceConfig,
     env: dict[str, str],
@@ -74,7 +74,7 @@ def _pull_live_source(
     target = resolved_target
     options = dict(source.options)
     password = _resolve_secret(env, source)
-    verify_tls, ca_bundle = _resolve_tls_options(ws, options)
+    verify_tls, ca_bundle = resolve_tls_options(ws, options)
 
     if provider in ("safeline", "safeline-ce", "chaitin"):
         from wallfacer.collectors.live import SafeLineClient, SafeLineSnapshotExporter
@@ -212,7 +212,7 @@ def handle_source(manager: LocalWorkspaceManager, args: Any) -> int:
                 }
                 continue
             try:
-                files, message = _pull_live_source(ws, src, env)
+                files, message = pull_live_source(ws, src, env)
             except Exception as exc:  # noqa: BLE001 - surfaced to the operator
                 report[src.source_id] = {"ok": False, "error": str(exc)}
                 failures += 1
@@ -239,4 +239,4 @@ def handle_source(manager: LocalWorkspaceManager, args: Any) -> int:
     return 2
 
 
-__all__ = ["_pull_live_source", "_resolve_secret", "_resolve_tls_options", "handle_source"]
+__all__ = ["pull_live_source", "_resolve_secret", "resolve_tls_options", "handle_source"]

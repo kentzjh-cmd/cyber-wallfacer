@@ -513,7 +513,7 @@ class LayerFreshnessSyncStampingTests(unittest.TestCase):
 
     def test_runs_snapshot_preserves_freshness_degraded_and_scope(self) -> None:
         from wallfacer.models import AttackChain, Evidence, GateApplicability, KillChainStage
-        from wallfacer.workspace.runs import _serialize_chain
+        from wallfacer.workspace.runs import serialize_chain
 
         gate = ControlGate(
             gate_id="gate-edr-1",
@@ -538,7 +538,7 @@ class LayerFreshnessSyncStampingTests(unittest.TestCase):
             gates=[gate],
             project_id="p",
         )
-        serialized = _serialize_chain(chain)
+        serialized = serialize_chain(chain)
         gate_payload = serialized["gates"][0]
         self.assertTrue(gate_payload["freshness_degraded"])
         self.assertEqual(gate_payload["scope"], "prod-cluster")

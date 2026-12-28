@@ -17,8 +17,8 @@ from wallfacer.sandbox.probe_profile import (
     LiveProbeProfile,
     ProbeResponse,
     _redact_url,
-    _validate_sink_spec,
     evaluate_sink,
+    validate_sink_spec,
 )
 
 if TYPE_CHECKING:
@@ -188,7 +188,7 @@ def execute_probe(
             baseline_ok = 200 <= baseline_response.status < 300
             baseline_sink_detail = f"HTTP {baseline_response.status}"
             if baseline_ok and probe.sink:
-                sink_err = _validate_sink_spec(probe.sink)
+                sink_err = validate_sink_spec(probe.sink)
                 if sink_err is not None:
                     baseline_ok = False
                     baseline_sink_detail = f"invalid sink predicate: {sink_err}"
@@ -228,7 +228,7 @@ def execute_probe(
                 )
             elif 200 <= direct_response.status < 300:
                 if probe.sink:
-                    sink_err = _validate_sink_spec(probe.sink)
+                    sink_err = validate_sink_spec(probe.sink)
                     if sink_err is not None:
                         sink_triggered = False
                         sink_reason = f"invalid sink predicate: {sink_err}"
@@ -317,7 +317,7 @@ def execute_probe(
         sink_triggered = False
         sink_reason = "no sink predicate configured"
         if probe.sink:
-            sink_err = _validate_sink_spec(probe.sink)
+            sink_err = validate_sink_spec(probe.sink)
             if sink_err is not None:
                 sink_reason = f"invalid sink predicate: {sink_err}"
             else:

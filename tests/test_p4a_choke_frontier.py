@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from wallfacer.cli.render import _render_report
+from wallfacer.cli.render import render_report
 from wallfacer.closure import (
     MinimalCostClosurePlanner,
     rank_choke_points,
@@ -456,9 +456,9 @@ class TestP4AChokePointFrontierBinding(unittest.TestCase):
             unaligned_node_ids=[],
             chain_counts_by_status={},
         )
-        report_md = _render_report(status, chains, "markdown", choke_points=cps)
+        report_md = render_report(status, chains, "markdown", choke_points=cps)
         self.assertIn("Top Priority Fixes", report_md)
-        report_txt = _render_report(status, chains, "text", choke_points=cps)
+        report_txt = render_report(status, chains, "text", choke_points=cps)
         self.assertIn("frontier_cut=-", report_txt)
 
 

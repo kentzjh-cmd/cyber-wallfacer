@@ -10,7 +10,7 @@ from wallfacer.agentcore.session_tools import (
     AnchorRuntimeObservationTool,
     RecordStatefulFindingTool,
 )
-from wallfacer.cli.render import _render_report
+from wallfacer.cli.render import render_report
 from wallfacer.deduction import WallbreakerDeductionEngine
 from wallfacer.deduction.chain_steps import derive_chain_steps
 from wallfacer.graph import SecurityGraph
@@ -140,7 +140,7 @@ class ChainStepReceiptTests(unittest.TestCase):
             self.assertIn(step.receipt_id, steps_with_receipts[0].receipt_ids)
 
             # Step-level evidence appears in the markdown report.
-            rendered = _render_report(
+            rendered = render_report(
                 WorkspaceStatus(project_id="p1", workspace_name="p1"),
                 chains,
                 fmt="markdown",
@@ -151,14 +151,14 @@ class ChainStepReceiptTests(unittest.TestCase):
     def test_report_renders_steps_only_when_present(self) -> None:
         chain = AttackChain(chain_id="p:1", target_node_id="sink", path_node_ids=["sink"])
         chain.steps = [ChainStep(step_id="p:1:step0", node_id="sink", receipt_ids=("r9",))]
-        rendered = _render_report(
+        rendered = render_report(
             WorkspaceStatus(project_id="p1", workspace_name="p1"),
             [chain],
             fmt="markdown",
         )
         self.assertIn("r9", rendered)
         chain.steps = []
-        rendered_plain = _render_report(
+        rendered_plain = render_report(
             WorkspaceStatus(project_id="p1", workspace_name="p1"),
             [chain],
             fmt="markdown",

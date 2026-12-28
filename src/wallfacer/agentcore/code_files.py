@@ -12,17 +12,17 @@ from typing import Any
 
 from wallfacer.agentcore import ToolInputError
 from wallfacer.agentcore.confinement import (
-    _SKIP_DIRS,
     DEFAULT_MAX_FILE_BYTES,
+    SKIP_DIRS,
     _display_path,
-    _is_secret_env_file,
     _iter_confined_files,
     _resolve_confined_path,
+    is_secret_env_file,
 )
 
 _MAX_SEARCH_LINE_CHARS = 500
-_RG_EXECUTABLE: str | None = shutil.which("rg")
-_GREP_EXECUTABLE: str | None = shutil.which("grep")
+RG_EXECUTABLE: str | None = shutil.which("rg")
+GREP_EXECUTABLE: str | None = shutil.which("grep")
 _PCRE_ONLY_RE = re.compile(r"\\(?:[dDwWsSbBAZ]|x[0-9a-fA-F]{2})|\(\?")
 _UNSET: Any = object()
 
@@ -32,7 +32,7 @@ def _has_skipped_dir(path: Path, root: Path) -> bool:
         rel_parts = path.relative_to(root).parts
     except ValueError:
         return True
-    return any(part in _SKIP_DIRS for part in rel_parts)
+    return any(part in SKIP_DIRS for part in rel_parts)
 
 
 def _clip_line(text: str, limit: int) -> str:
@@ -96,7 +96,7 @@ def _fast_list_confined_files(
     rg_executable: str | None = _UNSET,
 ) -> list[tuple[Path, str]]:
     """List confined workspace files using ``rg --files`` when available, falling back to Python."""
-    active_rg = _RG_EXECUTABLE if rg_executable is _UNSET else rg_executable
+    active_rg = RG_EXECUTABLE if rg_executable is _UNSET else rg_executable
     if not active_rg:
         return _iter_confined_files(roots, subdir=subdir, extensions=extensions)
     targets = _resolve_root_targets(roots, subdir)
@@ -113,7 +113,7 @@ def _fast_list_confined_files(
         "--null",
         "--color=never",
     ]
-    for skip_dir in sorted(_SKIP_DIRS):
+    for skip_dir in sorted(SKIP_DIRS):
         argv_base.extend(["--glob", f"!{skip_dir}/**", "--glob", f"!**/{skip_dir}/**"])
     if extensions:
         for ext in sorted(extensions):
@@ -147,7 +147,7 @@ def _fast_list_confined_files(
                 or not fpath.is_file()
                 or not fpath.is_relative_to(matched_root)
                 or _has_skipped_dir(fpath, matched_root)
-                or _is_secret_env_file(fpath)
+                or is_secret_env_file(fpath)
             ):
                 continue
             if extensions and fpath.suffix.lower() not in extensions:
@@ -177,8 +177,8 @@ def fast_candidate_files(
     Returns ``(candidates, skipped_large_files)`` or ``None`` when neither CLI backend
     is available/usable so callers can transparently fall back to Python scanning.
     """
-    active_rg = _RG_EXECUTABLE if rg_executable is _UNSET else rg_executable
-    active_grep = _GREP_EXECUTABLE if grep_executable is _UNSET else grep_executable
+    active_rg = RG_EXECUTABLE if rg_executable is _UNSET else rg_executable
+    active_grep = GREP_EXECUTABLE if grep_executable is _UNSET else grep_executable
     targets = _resolve_root_targets(roots, subdir)
     if not targets:
         return [], 0
@@ -197,7 +197,7 @@ def fast_candidate_files(
             "--max-filesize",
             str(max(max_file_bytes, DEFAULT_MAX_FILE_BYTES)),
         ]
-        for skip_dir in sorted(_SKIP_DIRS):
+        for skip_dir in sorted(SKIP_DIRS):
             argv_prefix.extend(["--glob", f"!{skip_dir}/**", "--glob", f"!**/{skip_dir}/**"])
         if fixed_strings:
             argv_prefix.append("--fixed-strings")
@@ -222,7 +222,7 @@ def fast_candidate_files(
             "--color=never",
             "--binary-files=without-match",
         ]
-        for skip_dir in sorted(_SKIP_DIRS):
+        for skip_dir in sorted(SKIP_DIRS):
             argv_prefix.extend(["--exclude-dir", skip_dir])
         if fixed_strings:
             argv_prefix.append("-F")
@@ -268,7 +268,7 @@ def fast_candidate_files(
                 or not fpath.is_file()
                 or not fpath.is_relative_to(matched_root)
                 or _has_skipped_dir(fpath, matched_root)
-                or _is_secret_env_file(fpath)
+                or is_secret_env_file(fpath)
             ):
                 continue
             if extensions and fpath.suffix.lower() not in extensions:

@@ -20,9 +20,9 @@ from wallfacer.agentcore.framing import frame_untrusted_output, verify_framed_ou
 from wallfacer.agentcore.llm import OpenAICompatibleClient
 from wallfacer.deduction import WallbreakerAgentEngine, WallbreakerDeductionEngine
 from wallfacer.deduction.collab_telemetry import (
-    _build_gate_from_observation,
-    _compute_collaboration_telemetry,
-    _verification_level_for_observation,
+    build_gate_from_observation,
+    compute_collaboration_telemetry,
+    verification_level_for_observation,
 )
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
 from wallfacer.models import (
@@ -304,13 +304,13 @@ def _evaluate_case(
                             verdict = GateVerdict.BYPASSED
                         else:
                             verdict = GateVerdict.UNKNOWN
-                        updated_gate = _build_gate_from_observation(
+                        updated_gate = build_gate_from_observation(
                             chain,
                             obs,
                             default_stage=gate.stage,
                             verdict=verdict,
                             description=gate.description,
-                            verification_level=_verification_level_for_observation(obs),
+                            verification_level=verification_level_for_observation(obs),
                         )
                         for idx, existing in enumerate(chain.gates):
                             if existing.gate_id == gate.gate_id:
@@ -320,7 +320,7 @@ def _evaluate_case(
                         break
         finally:
             dispatcher.shutdown()
-        tel = _compute_collaboration_telemetry(
+        tel = compute_collaboration_telemetry(
             round((time.perf_counter() - started_at) * 1000.0, 2),
             {},
             tuple(observations),
@@ -543,7 +543,7 @@ def _load_env_file(path: Path) -> dict[str, str]:
     return values
 
 
-def _build_llm_client(
+def build_llm_client(
     *,
     model: str = "",
     base_url: str = "",
@@ -835,7 +835,7 @@ def main(argv: list[str] | None = None) -> int:
     llm_model = ""
     if args.use_llm:
         try:
-            llm_client, llm_model = _build_llm_client(
+            llm_client, llm_model = build_llm_client(
                 model=args.llm_model,
                 base_url=args.llm_base_url,
                 env_file=args.env_file,

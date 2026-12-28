@@ -1,4 +1,4 @@
-"""Tests for PR B: wallfacer doctor, Python AST noise/SyntaxWarning fixes, and review-queue dedup."""
+"""Tests for `wallfacer doctor`, Python AST route extraction, and review-queue dedup."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import unittest
 import warnings
 from pathlib import Path
 
-from wallfacer.collectors.code import _extract_routes_from_decorator
+from wallfacer.collectors.code import extract_routes_from_decorator
 from wallfacer.models import ControlLayer, DataSourceConfig, WorkspaceConfig
 from wallfacer.service.doctor import render_doctor_text, run_doctor
 from wallfacer.service.review_queue import (
@@ -33,7 +33,7 @@ class TestFreshLabCollectorFixes(unittest.TestCase):
         assert isinstance(fn, ast.FunctionDef)
         routes = []
         for dec in fn.decorator_list:
-            routes.extend(_extract_routes_from_decorator(dec))
+            routes.extend(extract_routes_from_decorator(dec))
         self.assertEqual(routes, [("GET", "/api/v1/watches")])
 
     def test_syntax_warning_suppressed_on_third_party_python_parse(self) -> None:

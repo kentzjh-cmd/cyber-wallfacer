@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 
+from wallfacer import models
 from wallfacer.agentcore import AgentGuardrailError, RegexRedactor, enforce_verdict_evidence
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
@@ -17,6 +18,7 @@ from wallfacer.models import (
     KillChainStage,
     NodeType,
     RelationType,
+    SandboxTier,
     SecurityEdge,
     SecurityNode,
     VerificationLevel,
@@ -344,7 +346,7 @@ class ImpactDecouplingTests(unittest.TestCase):
     def test_neo4j_chain_serialization_roundtrip_and_legacy_defaults(self) -> None:
         import json
 
-        from wallfacer.graph.neo4j_store import _deserialize_chain, _serialize_chain
+        from wallfacer.graph.neo4j_store import deserialize_chain, serialize_chain
         from wallfacer.models import ImpactLevel
 
         chain = AttackChain(
@@ -355,15 +357,15 @@ class ImpactDecouplingTests(unittest.TestCase):
             crown_jewel_ids=["rds-1"],
             impact_level=ImpactLevel.CRITICAL,
         )
-        raw = _serialize_chain(chain)
-        restored = _deserialize_chain(raw)
+        raw = serialize_chain(chain)
+        restored = deserialize_chain(raw)
         self.assertEqual(restored.impact_level, ImpactLevel.CRITICAL)
         self.assertEqual(restored.crown_jewel_ids, ["rds-1"])
 
         legacy_payload = json.loads(raw)
         legacy_payload.pop("impact_level", None)
         legacy_payload.pop("crown_jewel_ids", None)
-        legacy_restored = _deserialize_chain(json.dumps(legacy_payload))
+        legacy_restored = deserialize_chain(json.dumps(legacy_payload))
         self.assertEqual(legacy_restored.impact_level, ImpactLevel.LOW)
         self.assertEqual(legacy_restored.crown_jewel_ids, [])
 
@@ -431,6 +433,44 @@ class ImpactDecouplingTests(unittest.TestCase):
         _, proofs = service.close_chains(ws, store, chains, apply_sandbox=True)
         self.assertGreaterEqual(len(proofs), 2)
         self.assertTrue(all(p.closed for p in proofs))
+
+
+def _ev(loc: str = "test:1", summary: str = "evidence") -> Evidence:
+    return Evidence(source="unit-test", location=loc, summary=summary)
+
+
+class AttackChainClosureInvariantTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_attack_chain_closed_invariants_and_sandbox_tier_level(self) -> None:
+        with self.assertRaises(ValueError):
+            AttackChain(
+                chain_id="c-empty",
+                target_node_id="s1",
+                path_node_ids=["s1"],
+                status=ChainStatus.CLOSED,
+                closure_evidences=[],
+            )
+
+        chain = AttackChain(chain_id="c-1", target_node_id="s1", path_node_ids=["s1"])
+        with self.assertRaises(ValueError):
+            chain.mark_closed([Evidence(source=" ", location="x", summary="y")])
+
+        chain.mark_closed([_ev()], sandbox_tier=SandboxTier.RULE)
+        self.assertEqual(chain.status, ChainStatus.CLOSED)
+        self.assertEqual(chain.verification_level, VerificationLevel.STATIC_ANALYSIS)
+
+        chain2 = AttackChain(chain_id="c-2", target_node_id="s1", path_node_ids=["s1"])
+        chain2.mark_closed([_ev()], sandbox_tier=SandboxTier.LAB)
+        self.assertEqual(chain2.verification_level, VerificationLevel.SANDBOX_CONFIRMED)
+
+
+class ModelsPublicApiTests(unittest.TestCase):
+    """The public model vocabulary must stay exported."""
+
+    def test_models_exports_core_vocabulary(self) -> None:
+        for name in ("AttrLayer", "LabEnvironmentRef", "VerificationConfig", "VulnType"):
+            self.assertIn(name, models.__all__)
 
 
 if __name__ == "__main__":

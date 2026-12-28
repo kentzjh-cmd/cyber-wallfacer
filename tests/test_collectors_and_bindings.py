@@ -18,10 +18,12 @@ from wallfacer.collectors import (
     WafCollector,
     default_connector_registry,
 )
+from wallfacer.collectors.code_extractors import find_brace_block_end
 from wallfacer.deduction import WallbreakerDeductionEngine
 from wallfacer.graph import DeterministicEntityAligner, SecurityGraph
 from wallfacer.models import (
     ChainStatus,
+    ConnectorMode,
     ControlLayer,
     DataSourceConfig,
     DeploymentBinding,
@@ -556,6 +558,521 @@ class MultiProviderCollectorsAndBindingsTests(unittest.TestCase):
         self.assertIn("trivy", by_key[("host", "*")]["aliases"])
         self.assertIn("terraform", by_key[("cloud", "*")]["aliases"])
         self.assertIn("nginx-proxy", by_key[("cloud", "nginx")]["aliases"])
+
+
+class CloudCollectorHardeningTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_cloud_k8s_netpol_and_aws_iam_hardening(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. K8s NetworkPolicy with 0.0.0.0/0 egress and matchExpressions + null securityContext
+            k8s_path = root / "k8s.json"
+            k8s_docs = [
+                {
+                    "apiVersion": "networking.k8s.io/v1",
+                    "kind": "NetworkPolicy",
+                    "metadata": {"name": "open-egress", "namespace": "prod"},
+                    "spec": {
+                        "podSelector": {
+                            "matchExpressions": [
+                                {"key": "tier", "operator": "In", "values": ["api"]}
+                            ]
+                        },
+                        "policyTypes": ["Egress"],
+                        "egress": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}]}],
+                    },
+                },
+                {
+                    "apiVersion": "v1",
+                    "kind": "Pod",
+                    "metadata": {"name": "worker", "namespace": "prod", "labels": {"tier": "batch"}},
+                    "spec": {
+                        "containers": [
+                            {"name": "app", "image": "app:1", "securityContext": None}
+                        ]
+                    },
+                },
+            ]
+            k8s_path.write_text(json.dumps(k8s_docs), encoding="utf-8")
+
+            # 2. AWS IAM role with MultiFactorAuthPresent: "false" and wildcard principal
+            iam_path = root / "iam.json"
+            iam_doc = {
+                "Roles": [
+                    {
+                        "RoleName": "weak-role",
+                        "Arn": "arn:aws:iam::123456789012:role/weak-role",
+                        "AssumeRolePolicyDocument": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Allow",
+                                    "Principal": "*",
+                                    "Action": "sts:AssumeRole",
+                                    "Condition": {
+                                        "Bool": {"aws:MultiFactorAuthPresent": "false"}
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ]
+            }
+            iam_path.write_text(json.dumps(iam_doc), encoding="utf-8")
+
+            collector = CloudCollector()
+            nodes, _ = collector.collect(
+                DataSourceConfig(
+                    source_id="cloud-1",
+                    layer=ControlLayer.CLOUD,
+                    provider="k8s",
+                    mode=ConnectorMode.OFFLINE_SNAPSHOT,
+                    location=str(root),
+                ),
+                project_id="p-cloud",
+            )
+            by_id = {n.node_id: n for n in nodes}
+            netpol = by_id["netpol:prod:open-egress"]
+            self.assertFalse(netpol.attributes["egress_restricted"])
+            self.assertFalse(netpol.attributes["pod_selector_selects_all"])
+            self.assertIn("ctr:worker:app", by_id)
+
+            role = by_id["iam:weak-role"]
+            self.assertFalse(role.attributes["mfa_required"])
+            self.assertFalse(role.attributes["trust_policy_restricted"])
+
+            # Verify aligner respects matchExpressions and does NOT attach netpol to tier=batch pod
+            store = SecurityGraph()
+            store.upsert_nodes_batch(nodes)
+            edges = DeterministicEntityAligner().align(store, project_id="p-cloud")
+            self.assertFalse(
+                any(
+                    e.source_id == "ctr:worker:app" and e.target_id == "netpol:prod:open-egress"
+                    for e in edges
+                )
+            )
+
+    def test_network_policy_open_egress_and_match_expressions_not_collapsed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            k8s_path = Path(td) / "netpol.yaml"
+            k8s_path.write_text(
+                """\
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: open-cidr-egress
+  namespace: prod
+spec:
+  podSelector:
+    matchExpressions:
+      - key: tier
+        operator: In
+        values:
+          - payments
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: missing-to-egress
+  namespace: prod
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - protocol: TCP
+          port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: strict-egress
+  namespace: prod
+spec:
+  podSelector:
+    matchExpressions:
+      - key: tier
+        operator: In
+        values:
+          - payments
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 10.0.0.0/8
+""",
+                encoding="utf-8",
+            )
+            collector = CloudCollector()
+            cfg = DataSourceConfig(
+                source_id="k8s",
+                layer=ControlLayer.CLOUD,
+                provider="k8s",
+                mode=ConnectorMode.OFFLINE_SNAPSHOT,
+                location=str(k8s_path),
+            )
+            collected_nodes, _ = collector.collect(cfg, project_id="p1")
+            nodes = {n.node_id: n for n in collected_nodes}
+
+            self.assertFalse(nodes["netpol:prod:open-cidr-egress"].attributes["egress_restricted"])
+            self.assertFalse(nodes["netpol:prod:missing-to-egress"].attributes["egress_restricted"])
+            self.assertTrue(nodes["netpol:prod:strict-egress"].attributes["egress_restricted"])
+            self.assertEqual(
+                len(nodes["netpol:prod:strict-egress"].attributes["pod_selector_match_expressions"]),
+                1,
+            )
+
+            # Verify alignment:
+            # 1) CI runner with no namespace must NOT match K8s NetworkPolicy
+            # 2) Pod in prod without tier=payments must NOT match strict-egress
+            # 3) Pod in prod with tier=payments MUST match strict-egress
+            store = SecurityGraph()
+            for n in collected_nodes:
+                store.upsert_node(n)
+            for n in (
+                SecurityNode(
+                    node_id="ci:runner-1",
+                    node_type=NodeType.CONTAINER,
+                    layer=ControlLayer.HOST,
+                    name="ci-runner",
+                    attributes={"plane": "ci_runner"},
+                    project_id="p1",
+                ),
+                SecurityNode(
+                    node_id="ctr:frontend",
+                    node_type=NodeType.CONTAINER,
+                    layer=ControlLayer.HOST,
+                    name="frontend",
+                    attributes={"namespace": "prod", "labels": {"tier": "web"}},
+                    project_id="p1",
+                ),
+                SecurityNode(
+                    node_id="ctr:payments",
+                    node_type=NodeType.CONTAINER,
+                    layer=ControlLayer.HOST,
+                    name="payments",
+                    attributes={"namespace": "prod", "labels": {"tier": "payments"}},
+                    project_id="p1",
+                ),
+            ):
+                store.upsert_node(n)
+            edges = DeterministicEntityAligner().align(store, project_id="p1")
+            strict_targets = {
+                e.source_id
+                for e in edges
+                if e.relation == RelationType.PROTECTED_BY
+                and e.target_id == "netpol:prod:strict-egress"
+            }
+            self.assertEqual(strict_targets, {"ctr:payments"})
+            ci_netpol_edges = [
+                e
+                for e in edges
+                if e.source_id == "ci:runner-1" and e.relation == RelationType.PROTECTED_BY
+            ]
+            self.assertEqual(ci_netpol_edges, [])
+
+    def test_aws_iam_trust_policy_requires_all_allow_statements_and_truthy_mfa(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            iam_path = Path(td) / "iam.json"
+            iam_path.write_text(
+                json.dumps(
+                    {
+                        "Roles": [
+                            {
+                                "RoleName": "mixed-statements",
+                                "Arn": "arn:aws:iam::111122223333:role/mixed-statements",
+                                "AssumeRolePolicyDocument": {
+                                    "Version": "2012-10-17",
+                                    "Statement": [
+                                        {
+                                            "Effect": "Allow",
+                                            "Principal": {"AWS": "arn:aws:iam::111122223333:root"},
+                                            "Action": "sts:AssumeRole",
+                                            "Condition": {
+                                                "Bool": {"aws:MultiFactorAuthPresent": "true"},
+                                                "StringEquals": {"sts:ExternalId": "ext-123"},
+                                            },
+                                        },
+                                        {
+                                            "Effect": "Allow",
+                                            "Principal": {"AWS": "*"},
+                                            "Action": "sts:AssumeRole",
+                                        },
+                                    ],
+                                },
+                            },
+                            {
+                                "RoleName": "mfa-false-role",
+                                "Arn": "arn:aws:iam::111122223333:role/mfa-false-role",
+                                "AssumeRolePolicyDocument": {
+                                    "Version": "2012-10-17",
+                                    "Statement": [
+                                        {
+                                            "Effect": "Allow",
+                                            "Principal": {"AWS": "arn:aws:iam::111122223333:root"},
+                                            "Action": "sts:AssumeRole",
+                                            "Condition": {
+                                                "Bool": {"aws:MultiFactorAuthPresent": "false"}
+                                            },
+                                        }
+                                    ],
+                                },
+                            },
+                            {
+                                "RoleName": "strict-mfa-role",
+                                "Arn": "arn:aws:iam::111122223333:role/strict-mfa-role",
+                                "AssumeRolePolicyDocument": {
+                                    "Version": "2012-10-17",
+                                    "Statement": [
+                                        {
+                                            "Effect": "Allow",
+                                            "Principal": {"AWS": "arn:aws:iam::111122223333:root"},
+                                            "Action": "sts:AssumeRole",
+                                            "Condition": {
+                                                "Bool": {"aws:MultiFactorAuthPresent": True},
+                                                "StringEquals": {"sts:ExternalId": "ext-999"},
+                                            },
+                                        }
+                                    ],
+                                },
+                            },
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            collected_nodes, _ = CloudCollector().collect(
+                DataSourceConfig(
+                    source_id="aws-iam",
+                    layer=ControlLayer.IDENTITY,
+                    provider="aws",
+                    mode=ConnectorMode.OFFLINE_SNAPSHOT,
+                    location=str(iam_path),
+                ),
+                project_id="p1",
+            )
+            nodes = {n.node_id: n for n in collected_nodes}
+            self.assertFalse(nodes["iam:mixed-statements"].attributes["mfa_required"])
+            self.assertFalse(nodes["iam:mixed-statements"].attributes["external_id_required"])
+            self.assertFalse(nodes["iam:mixed-statements"].attributes["trust_policy_restricted"])
+
+            self.assertFalse(nodes["iam:mfa-false-role"].attributes["mfa_required"])
+
+            self.assertTrue(nodes["iam:strict-mfa-role"].attributes["mfa_required"])
+            self.assertTrue(nodes["iam:strict-mfa-role"].attributes["external_id_required"])
+            self.assertTrue(nodes["iam:strict-mfa-role"].attributes["trust_policy_restricted"])
+
+    def test_ci_runner_assumes_roles_arn_alignment_and_namespace_disambiguation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ci_path = Path(td) / "ci.json"
+            ci_path.write_text(
+                json.dumps(
+                    {
+                        "ci_runners": [
+                            {
+                                "node_id": "ci:deploy",
+                                "name": "deploy-runner",
+                                "assumes_roles": ["arn:aws:iam::111122223333:role/deploy-prod"],
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ci_nodes, _ = CloudCollector().collect(
+                DataSourceConfig(
+                    source_id="ci",
+                    layer=ControlLayer.CLOUD,
+                    provider="ci",
+                    mode=ConnectorMode.OFFLINE_SNAPSHOT,
+                    location=str(ci_path),
+                ),
+                project_id="p1",
+            )
+            store = SecurityGraph()
+            for n in ci_nodes:
+                store.upsert_node(n)
+            for n in (
+                SecurityNode(
+                    node_id="iam:deploy-prod",
+                    node_type=NodeType.IAM_ROLE,
+                    layer=ControlLayer.IDENTITY,
+                    name="deploy-prod",
+                    attributes={"arn": "arn:aws:iam::111122223333:role/deploy-prod"},
+                    project_id="p1",
+                ),
+                # Two roles sharing short name "app-role" in different namespaces
+                SecurityNode(
+                    node_id="iam:dev-app-role",
+                    node_type=NodeType.IAM_ROLE,
+                    layer=ControlLayer.IDENTITY,
+                    name="app-role",
+                    attributes={"role_name": "app-role", "namespace": "dev"},
+                    project_id="p1",
+                ),
+                SecurityNode(
+                    node_id="iam:prod-app-role",
+                    node_type=NodeType.IAM_ROLE,
+                    layer=ControlLayer.IDENTITY,
+                    name="app-role",
+                    attributes={"role_name": "app-role", "namespace": "prod"},
+                    project_id="p1",
+                ),
+                SecurityNode(
+                    node_id="ctr:prod-worker",
+                    node_type=NodeType.CONTAINER,
+                    layer=ControlLayer.HOST,
+                    name="prod-worker",
+                    attributes={"namespace": "prod", "assumes_role": "app-role"},
+                    project_id="p1",
+                ),
+            ):
+                store.upsert_node(n)
+            edges = DeterministicEntityAligner().align(store, project_id="p1")
+            assumed_by_ci = {
+                e.target_id
+                for e in edges
+                if e.source_id == "ci:deploy" and e.relation == RelationType.ASSUMES_ROLE
+            }
+            self.assertIn("iam:deploy-prod", assumed_by_ci)
+
+            assumed_by_prod = {
+                e.target_id
+                for e in edges
+                if e.source_id == "ctr:prod-worker" and e.relation == RelationType.ASSUMES_ROLE
+            }
+            self.assertEqual(assumed_by_prod, {"iam:prod-app-role"})
+
+
+class NginxCollectorEdgeCaseTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_nginx_single_line_location_and_brace_block_return_type(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "site.conf"
+            conf.write_text(
+                "server {\n"
+                "  listen 80;\n"
+                "  location /api { proxy_pass http://orders-svc:8080; }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            nodes, _ = NginxProxyCollector().collect(
+                DataSourceConfig(
+                    source_id="ngx",
+                    layer=ControlLayer.CLOUD,
+                    provider="nginx",
+                    mode=ConnectorMode.OFFLINE_SNAPSHOT,
+                    location=str(conf),
+                ),
+                project_id="p-ngx",
+            )
+            ingresses = [n for n in nodes if n.node_type == NodeType.INGRESS_ROUTE]
+            self.assertEqual(len(ingresses), 1)
+            self.assertIn("orders-svc:8080", ingresses[0].attributes.get("upstream_targets", []))
+
+        ts_lines = [
+            "async function getOrder(req: Request): Promise<{ id: string }> {",
+            "  return { id: req.params.id };",
+            "}",
+        ]
+        self.assertEqual(find_brace_block_end(ts_lines, 0, wait_for_params=True), 3)
+
+        go_lines = [
+            "func getOrder(r *http.Request) struct{ ID string } {",
+            "  return struct{ ID string }{ID: \"1\"}",
+            "}",
+        ]
+        self.assertEqual(find_brace_block_end(go_lines, 0, wait_for_params=True), 3)
+
+
+class CloudCollectorTerraformEdgeCaseTests(unittest.TestCase):
+    """Terraform snapshots must expose publicly reachable ingress."""
+
+    def test_cloud_collector_flags_ipv6_open_security_group_ingress(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tf.json").write_text(
+                json.dumps(
+                    {
+                        "values": {
+                            "root_module": {
+                                "child_modules": [
+                                    {
+                                        "resources": [
+                                            {
+                                                "type": "aws_security_group",
+                                                "name": "web",
+                                                "values": {
+                                                    "id": "sg-1",
+                                                    "ingress": [
+                                                        {
+                                                            "from_port": 443,
+                                                            "to_port": 443,
+                                                            "ipv6_cidr_blocks": ["::/0"],
+                                                        }
+                                                    ],
+                                                },
+                                            }
+                                        ]
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cloud_nodes, _ = CloudCollector().collect(
+                DataSourceConfig(
+                    source_id="cloud-1",
+                    layer=ControlLayer.CLOUD,
+                    provider="terraform",
+                    location=str(root / "tf.json"),
+                ),
+                project_id="p",
+            )
+            self.assertTrue(any(n.attributes.get("public_exposed") for n in cloud_nodes))
+
+
+class NginxCollectorUpstreamEdgeCaseTests(unittest.TestCase):
+    """Nginx upstreams must resolve across separate configuration files."""
+
+    def test_nginx_collector_resolves_upstream_blocks_across_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nx = root / "nginx"
+            nx.mkdir()
+            (nx / "00-upstreams.conf").write_text(
+                "upstream app_backend {\n  server 10.0.0.9:3000;\n}\n", encoding="utf-8"
+            )
+            (nx / "10-site.conf").write_text(
+                "server {\n  listen 80;\n  location /api {\n"
+                "    location /api/admin {\n      proxy_pass http://app_backend;\n    }\n"
+                "  }\n}\n",
+                encoding="utf-8",
+            )
+            nx_nodes, _ = NginxProxyCollector().collect(
+                DataSourceConfig(
+                    source_id="nx-1",
+                    layer=ControlLayer.CLOUD,
+                    provider="nginx",
+                    location=str(nx),
+                ),
+                project_id="p",
+            )
+            self.assertTrue(
+                any(n.attributes.get("upstream_targets") == ["10.0.0.9:3000"] for n in nx_nodes)
+            )
 
 
 if __name__ == "__main__":

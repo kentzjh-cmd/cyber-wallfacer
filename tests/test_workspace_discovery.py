@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from wallfacer.cli.app import main as cli_main
-from wallfacer.models import ControlLayer
+from wallfacer.models import ConnectorMode, ControlLayer, DataSourceConfig
 from wallfacer.workspace import LocalWorkspaceManager, discover_workspace
 
 
@@ -93,6 +93,24 @@ class WorkspaceDiscoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             rc = cli_main(["workspace", "init", str(Path(tmpdir) / "x")])
             self.assertEqual(rc, 2)
+
+
+class WorkspaceSourceLocationTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_workspace_manager_preserves_url_source_locations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = LocalWorkspaceManager()
+            ws = mgr.init_workspace(tmp, "url-test", project_id="p-url")
+            src = DataSourceConfig(
+                source_id="sl-live",
+                layer=ControlLayer.WAF,
+                provider="safeline",
+                mode=ConnectorMode.ONLINE_READONLY,
+                location="https://waf.internal:9443",
+            )
+            resolved = mgr._resolve_source_config(ws, src)
+            self.assertEqual(resolved.location, "https://waf.internal:9443")
 
 
 if __name__ == "__main__":

@@ -49,13 +49,9 @@ _ALLOWED_COLLECTOR_FILES = frozenset(
     }
 )
 
-# Grandfathered round-named tests; no new tests/test_round*.py files may be added.
-_GRANDFATHERED_ROUND_TESTS = frozenset(
-    {
-        "tests/test_round12_live_fixes.py",
-        "tests/test_round13_live_fixes.py",
-    }
-)
+# Round-named test files are prohibited; the last two grandfathered
+# tests/test_round*.py files were dissolved into the module-domain test files.
+_GRANDFATHERED_ROUND_TESTS = frozenset()
 
 # Removed source directories that must never be reintroduced.
 _FORBIDDEN_SRC_DIRS = frozenset({"legacy", "workers", "web", "lab"})
@@ -284,6 +280,13 @@ _FORBIDDEN_EDGES = frozenset(
 
 _DEFAULT_MAX_SOURCE_LINES = 800
 
+# Stricter ceilings for architectural hotspots that must stay small regardless of
+# the generic default (kept here so the LOC ratchet stays single-track).
+_TIGHTER_PATH_CEILINGS: dict[str, int] = {
+    "cli/mcp/": 700,
+    "cli/mcp_server.py": 700,
+}
+
 # Incremental file-size ratchet: files exceeding _DEFAULT_MAX_SOURCE_LINES before
 # Bottlenecks 3 & 4 are grandfathered at their current ceiling so they can only
 # shrink, never grow. None of the Bottleneck 2 split targets may appear here.
@@ -358,6 +361,9 @@ class ArchitectureGuardTests(unittest.TestCase):
         violations: list[str] = []
         for rel_posix, count in actual_lines.items():
             ceiling = _GRANDFATHERED_LINE_CEILINGS.get(rel_posix, _DEFAULT_MAX_SOURCE_LINES)
+            for prefix, tighter in _TIGHTER_PATH_CEILINGS.items():
+                if rel_posix == prefix or rel_posix.startswith(prefix):
+                    ceiling = min(ceiling, tighter)
             if count > ceiling:
                 violations.append(f"{rel_posix}: {count} lines > ceiling {ceiling}")
         self.assertEqual(

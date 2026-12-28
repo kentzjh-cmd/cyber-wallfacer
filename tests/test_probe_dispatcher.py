@@ -1,4 +1,8 @@
-"""Unit tests for stateless AsyncProbeDispatcher and PR 1 blackboard decoupling."""
+"""Unit tests for the stateless AsyncProbeDispatcher.
+
+The legacy in-memory blackboard is frozen and opt-in only (see AGENTS.md), so this
+module covers the stateless dispatcher that the persistent SecurityGraph path uses.
+"""
 
 from __future__ import annotations
 

@@ -28,10 +28,10 @@ from wallfacer.agentcore import (
     resolve_client_context_window,
 )
 from wallfacer.agentcore import code_tools as code_tools_mod
-from wallfacer.agentcore.harness import _compact_tool_messages
-from wallfacer.deduction.code_audit import CodeAuditAgent, _partition_audit_batches
+from wallfacer.agentcore.harness import compact_tool_messages
+from wallfacer.deduction.code_audit import CodeAuditAgent, partition_audit_batches
 from wallfacer.graph import SecurityGraph
-from wallfacer.graph.config_recon import ConfigReconAgent, _partition_recon_batches
+from wallfacer.graph.config_recon import ConfigReconAgent, partition_recon_batches
 from wallfacer.graph.exploration import ExplorationGraph
 from wallfacer.models import ControlLayer, NodeType, SecurityNode
 
@@ -57,7 +57,7 @@ class SearchCodeGrepFallbackTests(unittest.TestCase):
             )
 
             tool = code_tools_mod.SearchCodeTool(root, RegexRedactor())
-            with mock.patch.object(code_tools_mod, "_RG_EXECUTABLE", None):
+            with mock.patch.object(code_tools_mod, "RG_EXECUTABLE", None):
                 grep_content = tool.execute({"pattern": "GETPOST", "max_matches": 4})
                 grep_files = tool.execute(
                     {"pattern": "GETPOST", "output_mode": "files_with_matches", "max_matches": 10}
@@ -69,8 +69,8 @@ class SearchCodeGrepFallbackTests(unittest.TestCase):
                 grep_trunc = tool.execute({"pattern": "GETPOST", "max_matches": 2})
 
             with (
-                mock.patch.object(code_tools_mod, "_RG_EXECUTABLE", None),
-                mock.patch.object(code_tools_mod, "_GREP_EXECUTABLE", None),
+                mock.patch.object(code_tools_mod, "RG_EXECUTABLE", None),
+                mock.patch.object(code_tools_mod, "GREP_EXECUTABLE", None),
             ):
                 py_content = tool.execute({"pattern": "GETPOST", "max_matches": 4})
                 py_files = tool.execute(
@@ -157,7 +157,7 @@ class ContextWindowAndSmartCompactionTests(unittest.TestCase):
             {"role": "tool", "name": "search_code", "content": search_payload},
             {"role": "tool", "name": "read_code_context", "content": "recent intact output"},
         ]
-        compacted = _compact_tool_messages(
+        compacted = compact_tool_messages(
             msgs,
             keep_recent=1,
             max_context_tokens=500,
@@ -173,7 +173,7 @@ class ContextWindowAndSmartCompactionTests(unittest.TestCase):
         self.assertEqual(compacted[4]["content"], "recent intact output")
 
         # Calling compaction again on already-compacted history returns the exact same object.
-        second_pass = _compact_tool_messages(
+        second_pass = compact_tool_messages(
             compacted,
             keep_recent=1,
             max_context_tokens=500,
@@ -413,13 +413,13 @@ class DisjointBatchPartitionAndHandoffTests(unittest.TestCase):
             for i in range(6)
         ]
         # Concurrent mode splits cleanly into 3 disjoint domain batches instead of 4 straggler chunks.
-        conc_batches = _partition_recon_batches(targets, batch_size=5, max_batches=6, concurrency=3)
+        conc_batches = partition_recon_batches(targets, batch_size=5, max_batches=6, concurrency=3)
         self.assertEqual(len(conc_batches), 3)
         self.assertEqual([d for d, _ in conc_batches], ["perimeter_waf", "host_runtime_edr", "app_iam_infra"])
         self.assertEqual([len(items) for _, items in conc_batches], [6, 6, 6])
 
         # Serial mode preserves deterministic fixed batch_size slicing.
-        serial_batches = _partition_recon_batches(targets, batch_size=5, max_batches=6, concurrency=1)
+        serial_batches = partition_recon_batches(targets, batch_size=5, max_batches=6, concurrency=1)
         self.assertEqual([len(items) for _, items in serial_batches], [5, 5, 5, 3])
 
     def test_code_audit_concurrent_sharding_and_recon_context_brief(self) -> None:
@@ -431,11 +431,11 @@ class DisjointBatchPartitionAndHandoffTests(unittest.TestCase):
             {"kind": "high_risk_dir", "target_id": "dir:user", "directory": "htdocs/user", "risk_score": 60},
         ]
         # Serial mode keeps adaptive single batch when batch_size=None.
-        serial = _partition_audit_batches(targets, batch_size=None, max_batches=6, group_by_resource=False, concurrency=1)
+        serial = partition_audit_batches(targets, batch_size=None, max_batches=6, group_by_resource=False, concurrency=1)
         self.assertEqual(len(serial), 1)
 
         # Concurrent mode shards PHP/non-AST targets across 3 balanced batches.
-        parallel = _partition_audit_batches(targets, batch_size=None, max_batches=6, group_by_resource=False, concurrency=3)
+        parallel = partition_audit_batches(targets, batch_size=None, max_batches=6, group_by_resource=False, concurrency=3)
         self.assertEqual(len(parallel), 3)
         self.assertEqual(sum(len(b) for b in parallel), len(targets))
 
@@ -547,7 +547,7 @@ class DisjointBatchPartitionAndHandoffTests(unittest.TestCase):
                 self.assertEqual(len(p["peer_domains"]), 1)  # type: ignore[arg-type]
 
     def test_l1_preserves_write_tools_folds_assistant_prose_and_l2_l3_recover_overflow(self) -> None:
-        from wallfacer.agentcore.harness import _compact_to_checkpoint
+        from wallfacer.agentcore.harness import compact_to_checkpoint
         from wallfacer.agentcore.llm import LLMProviderError
 
         write_payload = json.dumps(
@@ -571,7 +571,7 @@ class DisjointBatchPartitionAndHandoffTests(unittest.TestCase):
             {"role": "assistant", "content": "recent1", "tool_calls": []},
             {"role": "tool", "name": "read_code_context", "content": "latest"},
         ]
-        compacted = _compact_tool_messages(
+        compacted = compact_tool_messages(
             msgs,
             keep_recent=1,
             max_context_tokens=500,
@@ -597,7 +597,7 @@ class DisjointBatchPartitionAndHandoffTests(unittest.TestCase):
                     "content": write_payload if i == 1 else read_payload,
                 }
             )
-        checkpointed = _compact_to_checkpoint(
+        checkpointed = compact_to_checkpoint(
             long_msgs,  # type: ignore[arg-type]
             llm_client=ScriptedLLMClient([]),
             redactor=RegexRedactor(),
@@ -669,7 +669,7 @@ class DisjointBatchPartitionAndHandoffTests(unittest.TestCase):
         )
 
     def test_loop_detection_gentle_nudge_and_recon_three_domain_cap(self) -> None:
-        from wallfacer.graph.config_recon import _partition_recon_batches
+        from wallfacer.graph.config_recon import partition_recon_batches
 
         # 1) Recon concurrent partitioning never spawns a 4th straggler batch when 3 domains exist.
         targets = (
@@ -677,7 +677,7 @@ class DisjointBatchPartitionAndHandoffTests(unittest.TestCase):
             + [{"node_id": f"host-{i}", "node_type": "host", "layer": "host"} for i in range(10)]
             + [{"node_id": f"app-{i}", "node_type": "code_endpoint", "layer": "code"} for i in range(5)]
         )
-        batches = _partition_recon_batches(targets, batch_size=4, max_batches=8, concurrency=3)
+        batches = partition_recon_batches(targets, batch_size=4, max_batches=8, concurrency=3)
         self.assertEqual(len(batches), 3)
         self.assertEqual([dom for dom, _ in batches], ["perimeter_waf", "host_runtime_edr", "app_iam_infra"])
         self.assertEqual(sum(len(items) for _, items in batches), 18)

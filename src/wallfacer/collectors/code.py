@@ -58,7 +58,7 @@ _OPTIONAL_AUTH_RE = re.compile(
 )
 
 
-def _is_python_auth_hint(raw_name: str) -> bool:
+def is_python_auth_hint(raw_name: str) -> bool:
     """Return True when ``raw_name`` looks like a mandatory auth guard (not optional/author)."""
     cleaned = raw_name.strip()
     if not cleaned:
@@ -96,15 +96,15 @@ _SARIF_WEBROOT_PREFIXES = ("htdocs/", "www/", "public/", "webroot/")
 _SARIF_NOISE_SEGMENTS = ("/template/", "/templates/", "/modulebuilder/template/", "/fixtures/", "/examples/")
 
 
-def _is_sarif_template_noise(uri: str) -> bool:
+def is_sarif_template_noise(uri: str) -> bool:
     norm = "/" + uri.strip().replace("\\", "/").lstrip("/").lower()
     return any(seg in norm for seg in _SARIF_NOISE_SEGMENTS)
 
 
-def _derive_sarif_route_hint(uri: str) -> str:
+def derive_sarif_route_hint(uri: str) -> str:
     """Derive a best-effort web route hint from a relative SARIF URI without language parsing."""
     norm = uri.strip().replace("\\", "/")
-    if not norm or _is_sarif_template_noise(norm):
+    if not norm or is_sarif_template_noise(norm):
         return ""
     lower = norm.lower()
     # Skip obvious library/class-only files that are not direct HTTP routes.
@@ -160,7 +160,7 @@ def _decorator_router_var(dec: ast.AST) -> str | None:
 _MOCK_PATCH_NAMES = frozenset({"patch", "mock.patch", "unittest.mock.patch"})
 
 
-def _extract_routes_from_decorator(dec: ast.AST) -> list[tuple[str, str]]:
+def extract_routes_from_decorator(dec: ast.AST) -> list[tuple[str, str]]:
     if not isinstance(dec, ast.Call):
         return []
     full_name = _decorator_name(dec.func)
@@ -190,7 +190,7 @@ def _extract_routes_from_decorator(dec: ast.AST) -> list[tuple[str, str]]:
 
 
 def _extract_route_from_decorator(dec: ast.AST) -> tuple[str, str] | None:
-    routes = _extract_routes_from_decorator(dec)
+    routes = extract_routes_from_decorator(dec)
     return routes[0] if routes else None
 
 
@@ -198,9 +198,9 @@ def _extract_auth_from_expr(expr: ast.AST) -> str | None:
     name = _decorator_name(expr)
     if "depends" in name.lower() and isinstance(expr, ast.Call) and expr.args:
         dep_name = _decorator_name(expr.args[0])
-        if _is_python_auth_hint(dep_name):
+        if is_python_auth_hint(dep_name):
             return dep_name
-    elif _is_python_auth_hint(name):
+    elif is_python_auth_hint(name):
         return name
     return None
 
@@ -234,7 +234,7 @@ def _extract_router_auth_guards(tree: ast.Module) -> dict[str, str]:
 def _has_auth_guard(func: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
     for dec in func.decorator_list:
         name = _decorator_name(dec)
-        if _is_python_auth_hint(name):
+        if is_python_auth_hint(name):
             return name
         if isinstance(dec, ast.Call):
             for kw in dec.keywords:
@@ -448,8 +448,8 @@ class CodeCollector:
                         cwes=cwes or props.get("cwe") or rule_props.get("cwe", []),
                         ruleset=ruleset,
                         ruleset_version=ruleset_version,
-                        route_hint=_derive_sarif_route_hint(uri),
-                        is_template_noise=_is_sarif_template_noise(uri),
+                        route_hint=derive_sarif_route_hint(uri),
+                        is_template_noise=is_sarif_template_noise(uri),
                         explicit_node_id=bool(props.get("node_id")),
                     )
                 )
@@ -537,7 +537,7 @@ class CodeCollector:
                     continue
                 matched_routes: list[tuple[str, str, ast.AST]] = []
                 for dec in stmt.decorator_list:
-                    for method, route_path in _extract_routes_from_decorator(dec):
+                    for method, route_path in extract_routes_from_decorator(dec):
                         matched_routes.append((method, route_path, dec))
                 if not matched_routes:
                     continue

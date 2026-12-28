@@ -31,8 +31,9 @@ from wallfacer.agentcore import (
     ToolInputError,
 )
 from wallfacer.deduction import CodeAuditAgent
+from wallfacer.deduction.context_brief import build_cross_layer_brief
 from wallfacer.graph import SecurityGraph
-from wallfacer.models import ControlLayer, NodeType, SecurityNode
+from wallfacer.models import ControlLayer, GraphProvenance, NodeType, ReviewStatus, SecurityNode
 
 
 class _CountingLLMClient:
@@ -306,6 +307,88 @@ class LlmBlockContractTests(unittest.TestCase):
 
             self.assertEqual(report.target_counts["sink"], 0)
             self.assertEqual(report.audited_targets, ())
+
+
+class CodeFindingAgentAnchorTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_record_code_finding_sets_agent_anchored_and_surfaces_in_brief(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "app.php"
+            target.write_text("<?php\n$x = $_GET['id'];\neval($x);\n", encoding="utf-8")
+
+            store = SecurityGraph()
+            tool = RecordCodeFindingTool(
+                store=store,
+                project_id="proj",
+                workspace_root=root,
+                redactor=RegexRedactor(),
+            )
+            res = tool.execute(
+                {
+                    "file_path": "app.php",
+                    "start_line": 2,
+                    "end_line": 3,
+                    "vuln_type": "CODE_EXEC",
+                    "sink_name": "eval($x)",
+                    "summary": "Unsanitized GET parameter passed to eval().",
+                    "evidence_refs": ["app.php:2-3"],
+                }
+            )
+            sink = store.get_node(res["sink_id"], project_id="proj")
+            assert sink is not None
+            self.assertEqual(sink.provenance, GraphProvenance.AGENT_ANCHORED)
+            self.assertEqual(sink.review_status, ReviewStatus.CONFIRMED)
+
+            brief = build_cross_layer_brief(store, "proj")
+            self.assertTrue(
+                any(item["node_id"] == res["sink_id"] for item in brief.code_audit_highlights)
+            )
+
+
+class ReviewAstFindingContractTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_review_ast_finding_updates_node_review_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "safe.php"
+            target.write_text("<?php\n$id = (int)$_GET['id'];\n", encoding="utf-8")
+
+            store = SecurityGraph()
+            store.upsert_node(
+                SecurityNode(
+                    node_id="sink:ast:1",
+                    node_type=NodeType.CODE_SINK,
+                    layer=ControlLayer.CODE,
+                    name="casted sqli",
+                    attributes={"file": f"{root.name}/safe.php", "line": 2, "end_line": 2},
+                    project_id="proj",
+                    provenance=GraphProvenance.COLLECTOR,
+                    review_status=ReviewStatus.UNREVIEWED,
+                )
+            )
+            tool = ReviewAstFindingTool(
+                store=store,
+                project_id="proj",
+                workspace_root=root,
+                redactor=RegexRedactor(),
+            )
+            tool.execute(
+                {
+                    "sink_id": "sink:ast:1",
+                    "verdict": "false_positive",
+                    "file_path": "safe.php",
+                    "start_line": 2,
+                    "reason": "Explicit (int) cast prevents SQL injection.",
+                    "evidence_refs": ["safe.php:2-2"],
+                }
+            )
+            updated = store.get_node("sink:ast:1", project_id="proj")
+            assert updated is not None
+            self.assertEqual(updated.provenance, GraphProvenance.COLLECTOR)
+            self.assertEqual(updated.review_status, ReviewStatus.REFUTED)
 
 
 if __name__ == "__main__":

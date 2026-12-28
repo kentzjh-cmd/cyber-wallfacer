@@ -9,11 +9,14 @@ import unittest
 from typing import Any
 
 from wallfacer.graph import Neo4jConfig, Neo4jGraphStore, resolve_neo4j_config
+from wallfacer.graph.neo4j_store import deserialize_chain, serialize_chain
 from wallfacer.models import (
+    AnchorMode,
     AttackChain,
     ChainStatus,
     ControlGate,
     ControlLayer,
+    DetectionCoverage,
     EdgeOrigin,
     EpistemicState,
     Evidence,
@@ -671,6 +674,197 @@ class Neo4jGraphStoreTests(unittest.TestCase):
         loaded.refresh_status()
         self.assertNotEqual(loaded.status, ChainStatus.MITIGATED)
         self.assertFalse(loaded.is_blocked)
+
+
+def _ev(loc: str = "test:1", summary: str = "evidence") -> Evidence:
+    return Evidence(source="unit-test", location=loc, summary=summary)
+
+
+class Neo4jBackwardPathOrderTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_neo4j_find_backward_paths_is_deterministically_ordered(self) -> None:
+        recorded_queries: list[str] = []
+
+        class _FakeResult:
+            def __init__(self, rows: list[dict[str, object]]) -> None:
+                self._rows = rows
+
+            def data(self) -> list[dict[str, object]]:
+                return list(self._rows)
+
+        class _FakeSession:
+            def __enter__(self) -> _FakeSession:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def run(self, query: str, **params: object) -> _FakeResult:
+                recorded_queries.append(query)
+                return _FakeResult(
+                    [
+                        {"path_node_ids": ["ep-b", "sink-1"]},
+                        {"path_node_ids": ["ep-a", "sink-1"]},
+                    ]
+                )
+
+        class _FakeDriver:
+            def session(self, database: str = "neo4j") -> _FakeSession:
+                return _FakeSession()
+
+        store = Neo4jGraphStore(_FakeDriver())
+        paths = store.find_backward_paths("sink-1", project_id="proj-b2")
+        self.assertEqual(paths, [["ep-a", "sink-1"], ["ep-b", "sink-1"]])
+        self.assertTrue(any("ORDER BY plen, path_node_ids" in q for q in recorded_queries))
+
+
+class Neo4jChainRoundTripTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_chain_roundtrip_preserves_m14_fields_and_legacy_defaults(self) -> None:
+        chain = AttackChain(
+            chain_id="proj-b2:cj:db:1",
+            target_node_id="db-1",
+            anchor_node_id="db-1",
+            path_node_ids=["ep-1", "db-1"],
+            gates=[
+                ControlGate(
+                    gate_id="gate-p1-edr",
+                    layer=ControlLayer.EDR,
+                    stage=KillChainStage.EDR_EVASION,
+                    description="blind",
+                    verdict=GateVerdict.BYPASSED,
+                    applicability=GateApplicability.BLIND,
+                    detection_coverage=DetectionCoverage.SILENT,
+                    requires_all=("cond-1",),
+                    evidences=[Evidence(source="matrix", location="db-1", summary="blind")],
+                )
+            ],
+            project_id="proj-b2",
+            anchor_mode=AnchorMode.CROWN_JEWEL,
+        )
+        chain.refresh_status()
+
+        raw = serialize_chain(chain)
+        restored = deserialize_chain(raw)
+        self.assertEqual(restored.anchor_mode, AnchorMode.CROWN_JEWEL)
+        self.assertEqual(restored.gates[0].applicability, GateApplicability.BLIND)
+        self.assertEqual(restored.gates[0].detection_coverage, DetectionCoverage.SILENT)
+        self.assertEqual(restored.gates[0].requires_all, ("cond-1",))
+
+        # Legacy payloads missing M14 keys still deserialize with safe defaults.
+        legacy_dict = json.loads(raw)
+        legacy_dict.pop("anchor_mode", None)
+        legacy_dict["gates"][0].pop("applicability", None)
+        legacy_dict["gates"][0].pop("detection_coverage", None)
+        legacy_restored = deserialize_chain(json.dumps(legacy_dict))
+        self.assertEqual(legacy_restored.anchor_mode, AnchorMode.CODE_SINK)
+        self.assertEqual(legacy_restored.gates[0].applicability, GateApplicability.APPLICABLE)
+        self.assertEqual(legacy_restored.gates[0].detection_coverage, DetectionCoverage.UNKNOWN)
+
+    def test_neo4j_chain_serialization_round_trip_preserves_anchor_and_gate_fields(self) -> None:
+        gate = ControlGate(
+            gate_id="gate-p1-edr",
+            layer=ControlLayer.EDR,
+            stage=KillChainStage.EDR_EVASION,
+            description="EDR blind to identity abuse",
+            verdict=GateVerdict.BYPASSED,
+            applicability=GateApplicability.BLIND,
+            detection_coverage=DetectionCoverage.SILENT,
+            requires_all=("credential_exposed",),
+            evidences=[_ev("edr:1", "blind")],
+        )
+        chain = AttackChain(
+            chain_id="p:c1",
+            project_id="p",
+            target_node_id="role-admin",
+            path_node_ids=["role-admin"],
+            gates=[gate],
+            status=ChainStatus.EXPLOITABLE,
+            anchor_mode=AnchorMode.IDENTITY,
+        )
+        raw = serialize_chain(chain)
+        restored = deserialize_chain(raw)
+        self.assertEqual(restored.anchor_mode, AnchorMode.IDENTITY)
+        self.assertEqual(restored.gates[0].applicability, GateApplicability.BLIND)
+        self.assertEqual(restored.gates[0].detection_coverage, DetectionCoverage.SILENT)
+        self.assertEqual(restored.gates[0].requires_all, ("credential_exposed",))
+
+
+class Neo4jScopedIdTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_neo4j_scoped_id_prevents_colon_tenant_collision_and_uses_execute_write(self) -> None:
+        write_calls = 0
+        stored_nodes: dict[str, dict[str, Any]] = {}
+
+        class _FakeResult:
+            def __init__(self, rows: list[dict[str, Any]]) -> None:
+                self._rows = rows
+
+            def data(self) -> list[dict[str, Any]]:
+                return list(self._rows)
+
+        class _CountingSession:
+            def __enter__(self) -> _CountingSession:
+                return self
+
+            def __exit__(self, *args: Any) -> None:
+                return None
+
+            def execute_write(self, fn: Any) -> Any:
+                nonlocal write_calls
+                write_calls += 1
+                return fn(self)
+
+            def run(self, query: str, parameters: dict[str, Any] | None = None) -> _FakeResult:
+                params = dict(parameters or {})
+                if "UNWIND $scoped_ids AS sid MATCH (n:SecurityNode {scoped_id: sid})" in query:
+                    rows = []
+                    for sid in params["scoped_ids"]:
+                        row = stored_nodes.get(sid)
+                        if row is not None:
+                            rows.append(
+                                {
+                                    "scoped_id": sid,
+                                    "attributes_json": row["attributes_json"],
+                                    "attr_owners_json": row["attr_owners_json"],
+                                    "evidence_json": row["evidence_json"],
+                                }
+                            )
+                    return _FakeResult(rows)
+                if "MERGE (n:SecurityNode {scoped_id: $scoped_id})" in query:
+                    stored_nodes[params["scoped_id"]] = dict(params)
+                    return _FakeResult([])
+                if "MATCH (n:SecurityNode {project_id: $project_id, node_id: $node_id})" in query:
+                    matches = [
+                        row
+                        for row in stored_nodes.values()
+                        if row["project_id"] == params["project_id"]
+                        and row["node_id"] == params["node_id"]
+                    ]
+                    return _FakeResult(matches)
+                return _FakeResult([])
+
+        class _Driver:
+            def session(self, database: str = "neo4j") -> _CountingSession:
+                return _CountingSession()
+
+        store = Neo4jGraphStore(_Driver())
+        store.upsert_node(
+            SecurityNode("c", NodeType.CODE_SINK, ControlLayer.CODE, "sink-ab", project_id="a:b", attributes={"k": 1})
+        )
+        store.upsert_node(
+            SecurityNode("b:c", NodeType.CODE_SINK, ControlLayer.CODE, "sink-a", project_id="a", attributes={"k": 2})
+        )
+        self.assertEqual(write_calls, 2)
+        self.assertEqual(len(stored_nodes), 2)
+        n1 = store.get_node("c", project_id="a:b")
+        n2 = store.get_node("b:c", project_id="a")
+        assert n1 is not None and n2 is not None
+        self.assertEqual(n1.name, "sink-ab")
+        self.assertEqual(n2.name, "sink-a")
 
 
 if __name__ == "__main__":

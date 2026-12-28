@@ -7,7 +7,7 @@ import shlex
 import unittest
 from pathlib import Path
 
-from wallfacer.cli.app import _build_parser
+from wallfacer.cli.app import build_parser
 from wallfacer.cli.mcp_server import TOOL_DEFINITIONS as MCP_TOOLS
 from wallfacer.deduction.cve_verifier import CveAssessment, build_cve_verification_intents
 from wallfacer.playbooks import (
@@ -55,7 +55,7 @@ class SkillContractTests(unittest.TestCase):
             "wallfacer source",
         ):
             self.assertIn(token, text)
-        parser = _build_parser()
+        parser = build_parser()
         cli_lines = re.findall(r"^\s*wallfacer\s+(.+)$", text, flags=re.MULTILINE)
         self.assertGreaterEqual(len(cli_lines), 6)
         for line in cli_lines:

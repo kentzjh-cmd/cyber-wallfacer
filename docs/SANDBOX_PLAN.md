@@ -108,7 +108,7 @@ The **conclusion strength allowed** per tier (written into `Evidence.source` and
 
 ## 5. Iteration plan (S0 → S5, total ≈ 12.5 person-days)
 
-> Universal gates (every PR): `make check` fully green; chain-level eval with **zero regression**; `mypy --strict` 0 errors; Ruff including `S` clean; the core-package coverage ratchet must not drop; no new third-party dependencies; `git status` shows no `.env.local`; **the existing behaviour of `LiveHttpSandbox` and the `tests/test_live_lab.py` contract must not change** (zero regression on the live-experiment path).
+> Universal gates (every PR): `make check` fully green; chain-level eval with **zero regression**; `mypy --strict` 0 errors; Ruff including `S` clean; the core-package coverage ratchet must not drop; no new third-party dependencies; `git status` shows no `.env.local`; **the existing behaviour of `LiveHttpSandbox` and the `tests/test_live_collectors_and_sandbox.py` contract must not change** (zero regression on the live-experiment path).
 
 ### S0 — Unify the statement convention and freeze the boundary (1d, do this first, zero new infrastructure) — `✅ Done`
 
@@ -195,7 +195,7 @@ Ordering principle: **L1 before L2**. L1 has zero containers, zero dependencies 
 - ❌ **No new runtime third-party dependencies**, no general platform infrastructure such as Agent Memory / Web SSE;
 - ❌ **No "sandboxing every stage"**: P1 lateral movement/impact still relies mainly on the graph blast radius + canary reachability; no container is built for every stage;
 - ❌ **The sandbox must not change external state**: the L2 virtual patch only affects the sandbox's own containers; production-side remediation is always performed by the operator.
-- ❌ **The semantics of the live-experiment path are not changed**: `LiveHttpSandbox`, the live-fire profile and the `tests/test_live_lab.py` contract stay unchanged; the S3-5 parameterised probes remain bound by the loopback / RFC1918 and predefined-payload boundaries;
+- ❌ **The semantics of the live-experiment path are not changed**: `LiveHttpSandbox`, the live-fire profile and the `tests/test_live_collectors_and_sandbox.py` contract stay unchanged; the S3-5 parameterised probes remain bound by the loopback / RFC1918 and predefined-payload boundaries;
 - ❌ **The lightweight tier must not stand in for live-fire conclusions**: until the real EDR (Wazuh) has run through, `gate-p1-edr` may only emit static / Mock conclusions with an explicit tier tag, and must not claim live-fire verification.
 
 ---
@@ -278,7 +278,7 @@ Ordering principle: **L1 before L2**. L1 has zero containers, zero dependencies 
 | **G2** if the WAF criteria hardcode CRS, the live fire (SafeLine) semantics are inconsistent | **High** | **S2-5**: all criteria are declared by the profile; `matched_rule_ids` normalised |
 | **G3** the Mock EDR and Wazuh snapshots differ in fields, so `gate-p1-edr` conclusions are not comparable | High | **S4-4**: field-level alignment using `wazuh-edr.json` as the fixture |
 | **G4** the real EDR experiment is blocked by an external dependency (image unreachable) | Medium | ✅ **resolved (2026-12-07)**: bypass the image source, preinstall the agent into the target image + persist `client.keys` in a named volume + auto-register via the entrypoint; the resulting `wazuh-edr.json` becomes the real field-level fixture for S4-4 |
-| **G5** the tier-expansion changes break the existing live-experiment path | Medium | **universal gates**: zero regression in the `LiveHttpSandbox` behaviour and the `tests/test_live_lab.py` contract |
+| **G5** the tier-expansion changes break the existing live-experiment path | Medium | **universal gates**: zero regression in the `LiveHttpSandbox` behaviour and the `tests/test_live_collectors_and_sandbox.py` contract |
 | **G6** the lightweight-tier cases are not isomorphic with the live-fire criteria, so the "rehearsal" loses its meaning | Medium | **S5-4**: the live-fire acceptance checklist is frozen, and the L1/L2 cases share the same profile semantics |
 
 ### 11.4 Conclusion

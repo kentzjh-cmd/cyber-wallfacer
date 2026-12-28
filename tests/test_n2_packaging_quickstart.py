@@ -19,8 +19,8 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback below
 import wallfacer
 import wallfacer.cli
 from wallfacer.cli import CLI_COMMANDS
-from wallfacer.cli.app import _build_parser
-from wallfacer.cli.commands.agent import _read_packaged_skill
+from wallfacer.cli.app import build_parser
+from wallfacer.cli.commands.agent import read_packaged_skill
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _PYPROJECT = _REPO_ROOT / "pyproject.toml"
@@ -112,7 +112,7 @@ class PackagingContractTests(unittest.TestCase):
             repo_skill.read_text(encoding="utf-8"),
             "packaged SKILL.md drifted from skills/wallfacer/SKILL.md",
         )
-        skill_text = _read_packaged_skill()
+        skill_text = read_packaged_skill()
         # N2-5 layer query views must be documented in the packaged skill
         self.assertIn("wallfacer_graph_query", skill_text)
         for view in (
@@ -183,7 +183,7 @@ class QuickstartContractTests(unittest.TestCase):
                 )
 
     def test_top_level_choices_match_the_command_registry(self) -> None:
-        parser = _build_parser()
+        parser = build_parser()
         choices = set(parser._subparsers._group_actions[0].choices)  # noqa: SLF001
         self.assertEqual(choices, {spec.name for spec in CLI_COMMANDS})
 

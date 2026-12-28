@@ -31,6 +31,7 @@ from wallfacer.agentcore import (
 )
 from wallfacer.agentcore import code_tools as code_tools_mod
 from wallfacer.agentcore import harness as harness_mod
+from wallfacer.agentcore.code_write_tools import RecordCodeFindingTool, ReviewAstFindingTool
 from wallfacer.deduction import CodeAuditAgent
 from wallfacer.graph import ConfigReconAgent, SecurityGraph
 from wallfacer.models import ControlLayer, NodeType, SecurityNode
@@ -100,7 +101,7 @@ class CodingAgentCodeToolsTests(unittest.TestCase):
             tool = SearchCodeTool(root, RegexRedactor(), session=session)
 
             # Test pure-Python backend explicitly (works identically whether rg is installed or not)
-            with patch.object(code_tools_mod, "_RG_EXECUTABLE", None):
+            with patch.object(code_tools_mod, "RG_EXECUTABLE", None):
                 files_res = tool.execute(
                     {"pattern": "NEEDLE_TOKEN", "output_mode": "files_with_matches"}
                 )
@@ -174,7 +175,7 @@ class CodingAgentCodeToolsTests(unittest.TestCase):
 
             tool = SearchCodeTool(root, RegexRedactor())
             with (
-                patch.object(code_tools_mod, "_RG_EXECUTABLE", "/usr/bin/rg"),
+                patch.object(code_tools_mod, "RG_EXECUTABLE", "/usr/bin/rg"),
                 patch.object(subprocess, "run", side_effect=_fake_run),
             ):
                 exact = tool.execute({"pattern": "RewriteRule", "max_matches": 2})
@@ -657,13 +658,13 @@ class ParallelBatchExecutionTests(unittest.TestCase):
             searcher = SearchCodeTool(root, redactor)
             for force_py in (False, True):
                 ctx_patch = (
-                    patch("wallfacer.agentcore.code_tools._RG_EXECUTABLE", None)
+                    patch("wallfacer.agentcore.code_tools.RG_EXECUTABLE", None)
                     if force_py
-                    else patch("wallfacer.agentcore.code_tools._RG_EXECUTABLE", None)
+                    else patch("wallfacer.agentcore.code_tools.RG_EXECUTABLE", None)
                 )
                 with ctx_patch:
                     if force_py:
-                        with patch("wallfacer.agentcore.code_tools._GREP_EXECUTABLE", None):
+                        with patch("wallfacer.agentcore.code_tools.GREP_EXECUTABLE", None):
                             s1 = searcher.execute(
                                 {
                                     "pattern": "SELECT",
@@ -730,6 +731,109 @@ class ParallelBatchExecutionTests(unittest.TestCase):
             self.assertEqual(ref_res["count"], 1)
             self.assertTrue(ref_res["matches"][0]["path"].endswith("Caddyfile"))
             self.assertEqual(len(ref_res["matches"][0]["context"]), 3)
+
+
+class CodeToolSpanCapGuardrailTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_code_tools_span_cap_and_write_guardrails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = root / "app.py"
+            app.write_text("\n".join(f"line_{i} = {i}" for i in range(1, 701)), encoding="utf-8")
+            session = CodeAuditSessionState()
+            redactor = RegexRedactor()
+            reader = ReadCodeContextTool(root, redactor, session=session)
+            res = reader.execute({"path": "app.py", "start_line": 1, "end_line": 700})
+            self.assertTrue(res["truncated"])
+            self.assertLessEqual(res["end_line"], 600)
+            self.assertTrue(session.has_read_range(app, 1, res["end_line"]))
+            self.assertFalse(session.has_read_range(app, 650, 650))
+
+            graph = SecurityGraph()
+            graph.upsert_node(
+                SecurityNode("waf-node", NodeType.WAF_POLICY, ControlLayer.WAF, "waf")
+            )
+            graph.upsert_node(
+                SecurityNode(
+                    "sink-1",
+                    NodeType.CODE_SINK,
+                    ControlLayer.CODE,
+                    "sink",
+                    {"file": "app.py", "line": 50, "end_line": 52, "vuln_type": "SQLi"},
+                )
+            )
+            writer = RecordCodeFindingTool(graph, "default", root, redactor, session=session)
+            with self.assertRaises(ToolInputError):
+                writer.execute(
+                    {
+                        "file_path": "app.py",
+                        "start_line": 5,
+                        "end_line": None,
+                        "vuln_type": "SQLi",
+                        "sink_name": "exec",
+                        "summary": "bad",
+                        "sink_id": "waf-node",
+                        "evidence_refs": ["app.py:5-5"],
+                    }
+                )
+
+            reviewer = ReviewAstFindingTool(graph, "default", root, redactor, session=session)
+            with self.assertRaises(ToolInputError):
+                reviewer.execute(
+                    {
+                        "sink_id": "sink-1",
+                        "verdict": "false_positive",
+                        "file_path": "app.py",
+                        "start_line": 5,
+                        "reason": "wrong line cited",
+                        "evidence_refs": ["app.py:5-5"],
+                    }
+                )
+
+
+class ReviewAstFindingContractTests(unittest.TestCase):
+    """AST review verdicts must be validated before touching the graph."""
+
+    def test_review_ast_finding_rejects_invalid_confidence_without_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app.py").write_text("eval(x)\n", encoding="utf-8")
+            store = SecurityGraph()
+            store.upsert_node(
+                SecurityNode(
+                    "sink:ast:1",
+                    NodeType.CODE_SINK,
+                    ControlLayer.CODE,
+                    "eval",
+                    {"file": "app.py", "line": 1},
+                    "p",
+                )
+            )
+            session = CodeAuditSessionState()
+            session.mark_read(root / "app.py", 1, 1)
+            tool = ReviewAstFindingTool(
+                store=store,
+                project_id="p",
+                workspace_root=root,
+                redactor=RegexRedactor(),
+                session=session,
+            )
+            with self.assertRaises(ToolInputError):
+                tool.execute(
+                    {
+                        "sink_id": "sink:ast:1",
+                        "verdict": "confirmed",
+                        "confidence": "not-a-float",
+                        "reason": "test",
+                        "file_path": "app.py",
+                        "start_line": 1,
+                        "evidence_refs": ["app.py:1"],
+                    }
+                )
+            node = store.get_node("sink:ast:1", project_id="p")
+            assert node is not None
+            self.assertNotIn("review_status", node.attributes)
 
 
 if __name__ == "__main__":

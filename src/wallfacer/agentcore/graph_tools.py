@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from wallfacer.sandbox import CveRuntimeVerifier, VerificationSandbox
 
 
-def _parse_evidence_items(
+def parse_evidence_items(
     raw_evidences: Any,
     *,
     default_source: str,
@@ -531,7 +531,7 @@ class RecordGateVerdictTool:
             )
 
         try:
-            evidences = _parse_evidence_items(
+            evidences = parse_evidence_items(
                 args.get("evidences"),
                 default_source="agent-observation",
                 default_location=chain_id,

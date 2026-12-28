@@ -9,6 +9,8 @@ from wallfacer.deduction.chain_steps import (
     derive_chain_steps,
     step_capability_handoff,
 )
+from wallfacer.deduction.engine_paths import collect_path_control_nodes
+from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
     AttackChain,
     CapabilityKind,
@@ -18,6 +20,8 @@ from wallfacer.models import (
     GateVerdict,
     KillChainStage,
     NodeType,
+    RelationType,
+    SecurityEdge,
     SecurityNode,
 )
 
@@ -102,6 +106,57 @@ class ChainStepModelTests(unittest.TestCase):
         self.assertEqual(summary["step_count"], 3)
         self.assertEqual(summary["handoffs"], [{"step_id": "s1", "capability": "token"}])
         self.assertEqual(summary["unresolved_preconditions"], ["s2:identity"])
+
+
+class PathControlNodeTests(unittest.TestCase):
+    """Regression tests for this domain."""
+
+    def test_collect_path_control_nodes_follows_deployed_on_to_host_edr(self) -> None:
+        store = SecurityGraph()
+        ctr = SecurityNode(
+            node_id="ctr-1",
+            node_type=NodeType.CONTAINER,
+            layer=ControlLayer.HOST,
+            name="ctr-1",
+            project_id="proj-b2",
+        )
+        host = SecurityNode(
+            node_id="host-1",
+            node_type=NodeType.HOST,
+            layer=ControlLayer.HOST,
+            name="host-1",
+            project_id="proj-b2",
+        )
+        edr = SecurityNode(
+            node_id="edr-1",
+            node_type=NodeType.EDR_AGENT,
+            layer=ControlLayer.EDR,
+            name="wazuh",
+            project_id="proj-b2",
+            attributes={"enforcement_mode": "block", "agent_status": "online"},
+        )
+        for n in (ctr, host, edr):
+            store.add_node(n)
+        store.add_edge(
+            SecurityEdge(
+                source_id="ctr-1",
+                target_id="host-1",
+                relation=RelationType.DEPLOYED_ON,
+                project_id="proj-b2",
+            )
+        )
+        store.add_edge(
+            SecurityEdge(
+                source_id="host-1",
+                target_id="edr-1",
+                relation=RelationType.MONITORED_BY,
+                project_id="proj-b2",
+            )
+        )
+        collected = collect_path_control_nodes(
+            store, [ctr], "proj-b2", min_confidence=0.5
+        )
+        self.assertEqual({n.node_id for n in collected}, {"ctr-1", "host-1", "edr-1"})
 
 
 if __name__ == "__main__":  # pragma: no cover
