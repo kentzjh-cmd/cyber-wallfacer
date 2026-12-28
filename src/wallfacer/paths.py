@@ -195,6 +195,8 @@ def canonicalize_uri(
                 continue
             rest = "/".join(parts[index + 1 :])
             return canonical_path(repo_id, rest)
+    if head in candidates:
+        return normalized
     return normalized
 
 

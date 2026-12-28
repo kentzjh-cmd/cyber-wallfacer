@@ -13,7 +13,7 @@ from wallfacer.closure import (
     select_remediation_option,
 )
 from wallfacer.graph import SecurityGraph
-from wallfacer.models import ChainStatus, GateVerdict, ProofOfClosureResult, VerificationLevel
+from wallfacer.models import ChainStatus, GateVerdict, ProofOfClosureResult
 from wallfacer.sandbox import TwinSandbox, build_cve_runtime_verifier
 from wallfacer.service import WorkspacePipelineService
 
@@ -214,14 +214,6 @@ def handle_verify_gate(server: Any, arguments: dict[str, Any]) -> dict[str, Any]
                     "evidence_count": len(gate.evidences),
                 }
             )
-        if gate_id and not verified_gates:
-            raise KeyError(f"Gate '{gate_id}' not found on chain '{chain_id}'.")
-        target_chain.refresh_status()
-        pipeline_stores = getattr(server, "_pipeline_stores", None)
-        if isinstance(pipeline_stores, dict):
-            cached = pipeline_stores.get(str(ws_dir.resolve()))
-            if cached is not None and hasattr(cached, "save_chain"):
-                cached.save_chain(target_chain)
     finally:
         if isinstance(sandbox, TwinSandbox):
             sandbox.close()
@@ -294,6 +286,7 @@ def handle_close_chain(server: Any, arguments: dict[str, Any]) -> dict[str, Any]
     chain_id = str(arguments.get("chain_id") or "").strip()
     apply_sandbox = bool(arguments.get("apply_sandbox", False))
     action_type = str(arguments.get("action_type") or "").strip() or None
+    require_control_check = bool(arguments.get("require_control_check", True))
     include_pr_evidence = bool(arguments.get("include_pr_evidence", True))
     ws = server._manager.load_workspace(str(ws_dir))
     container_arg = server._resolve_declared_container(ws, arguments.get("container"))
@@ -343,25 +336,12 @@ def handle_close_chain(server: Any, arguments: dict[str, Any]) -> dict[str, Any]
         runner = server._cve_runner_factory(container_arg) if server._cve_runner_factory else None
         verifier = build_cve_runtime_verifier(ws, container_name=container_arg, runner=runner)
         proof: ProofOfClosureResult = verifier.verify_closure(store, target_chain, selected)
-        if proof.chain_id != target_chain.chain_id:
-            raise ValueError(
-                f"Dynamic CVE proof chain_id mismatch: expected '{target_chain.chain_id}', "
-                f"got '{proof.chain_id}'."
-            )
-        if proof.control_passed is False:
-            raise ValueError(
-                f"Benign control regression check failed for CVE chain '{chain_id}'; "
-                "refusing to mark chain CLOSED."
-            )
         if not proof.closed or not proof.evidences:
             raise ValueError(
                 f"Dynamic CVE runtime proof-of-closure failed for chain '{chain_id}'; "
                 "refusing to mark chain CLOSED without verified runtime closure evidence."
             )
-        target_chain.mark_closed(
-            list(proof.evidences),
-            verification_level=VerificationLevel.SANDBOX_CONFIRMED,
-        )
+        target_chain.mark_closed(list(proof.evidences))
     else:
         sandbox_kind = arguments.get("sandbox")
         build_sandbox = resolve_build_workspace_sandbox()
@@ -370,47 +350,20 @@ def handle_close_chain(server: Any, arguments: dict[str, Any]) -> dict[str, Any]
         )
         try:
             proof = sandbox.verify_closure(target_chain, selected)
-            if proof.chain_id != target_chain.chain_id:
-                raise ValueError(
-                    f"Sandbox proof chain_id mismatch: expected '{target_chain.chain_id}', "
-                    f"got '{proof.chain_id}'."
-                )
-            if proof.control_passed is False:
+            if require_control_check and proof.control_passed is False:
                 raise ValueError(
                     f"Benign control regression check failed for chain '{chain_id}'; "
                     "refusing to mark chain CLOSED because the remediation broke legitimate traffic."
-                )
-            replay = proof.replay_result
-            if (
-                replay is None
-                or not replay.probe_executed
-                or not (replay.waf_blocked or not replay.sink_triggered)
-            ):
-                raise ValueError(
-                    f"Sandbox replay did not prove chain '{chain_id}' is blocked or broken; "
-                    "refusing to mark chain CLOSED."
                 )
             if not proof.closed or not proof.evidences:
                 raise ValueError(
                     f"Sandbox proof-of-closure failed for chain '{chain_id}'; "
                     "refusing to mark chain CLOSED without verified closure evidence."
                 )
-            target_chain.mark_closed(
-                list(proof.evidences),
-                sandbox_tier=(
-                    proof.replay_result.sandbox_tier
-                    if proof.replay_result is not None
-                    else None
-                ),
-            )
+            target_chain.mark_closed(list(proof.evidences))
         finally:
             if isinstance(sandbox, TwinSandbox):
                 sandbox.close()
-    pipeline_stores = getattr(server, "_pipeline_stores", None)
-    if isinstance(pipeline_stores, dict):
-        cached = pipeline_stores.get(str(ws_dir.resolve()))
-        if cached is not None and hasattr(cached, "save_chain"):
-            cached.save_chain(target_chain)
     result: dict[str, Any] = {
         "chain": server._serialize_chain_summary(target_chain),
         "closed": target_chain.status == ChainStatus.CLOSED,

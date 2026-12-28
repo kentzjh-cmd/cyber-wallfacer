@@ -156,11 +156,13 @@ _PHRASE_HINTS: tuple[tuple[tuple[str, ...], VulnType], ...] = (
     (("formatted", "sql"), VulnType.SQLI),
     (("sql", "query"), VulnType.SQLI),
     (("sequelize", "injection"), VulnType.SQLI),
+    (("sql",), VulnType.SQLI),
     (("command", "injection"), VulnType.CMD_INJECTION),
     (("cmd", "injection"), VulnType.CMD_INJECTION),
     (("shell", "true"), VulnType.CMD_INJECTION),
     (("child", "process"), VulnType.CMD_INJECTION),
     (("os", "command"), VulnType.CMD_INJECTION),
+    (("command",), VulnType.CMD_INJECTION),
     (("subprocess",), VulnType.CMD_INJECTION),
     (("insecure", "deserialization"), VulnType.DESERIALIZATION),
     (("unsafe", "deserialization"), VulnType.DESERIALIZATION),
@@ -203,8 +205,6 @@ _PHRASE_HINTS: tuple[tuple[tuple[str, ...], VulnType], ...] = (
     (("insecure", "trust", "manager"), VulnType.WEAK_CRYPTO),
     (("insecure", "hostname", "verifier"), VulnType.WEAK_CRYPTO),
     (("use", "of", "md5"), VulnType.WEAK_CRYPTO),
-    (("sql",), VulnType.SQLI),
-    (("command",), VulnType.CMD_INJECTION),
     (("path",), VulnType.PATH_TRAVERSAL),
 )
 """Rule id / message word-sequence to vulnerability-class mapping, most specific first.
@@ -284,9 +284,9 @@ def _cwe_identifiers(value: Any, numeric_ok: bool) -> Iterable[str]:
         yield f"CWE-{int(match.group(1))}"
 
 
-def vuln_type_from_cwes(cwes: Iterable[str | int]) -> VulnType | None:
+def vuln_type_from_cwes(cwes: Iterable[str]) -> VulnType | None:
     """Return the vulnerability class implied by the given CWE identifiers."""
-    for cwe in extract_cwes({"cwes": list(cwes)}):
+    for cwe in extract_cwes(list(cwes)):
         mapped = CWE_TO_VULN_TYPE.get(cwe)
         if mapped is not None:
             return mapped
@@ -333,7 +333,8 @@ def classify_vuln_type(
     label is the unnormalised input, preserved for auditing.
     """
     raw_label = str(explicit or rule_id or "").strip()
-    from_cwe = vuln_type_from_cwes(cwes)
+    cwe_list = [str(c).upper() for c in cwes]
+    from_cwe = vuln_type_from_cwes(cwe_list)
     if from_cwe is not None:
         return from_cwe.value, raw_label
     if explicit:

@@ -55,12 +55,11 @@ def _is_noise_chain(chain: AttackChain) -> bool:
     return len(chain.path_node_ids) <= 1
 
 
-def is_refuted_or_correction_node(node: SecurityNode) -> bool:
-    """Return True when *node* is refuted, suppressed, false_positive, or a correction."""
+def _is_refuted_or_correction_node(node: SecurityNode) -> bool:
     if node.review_status == ReviewStatus.REFUTED:
         return True
     attrs = node.attributes or {}
-    if bool(attrs.get("suppressed")) or bool(attrs.get("false_positive")):
+    if attrs.get("suppressed") is True or attrs.get("false_positive") is True:
         return True
     if str(attrs.get("review_status") or "").strip().lower() in ("false_positive", "refuted"):
         return True
@@ -72,15 +71,10 @@ def is_refuted_or_correction_node(node: SecurityNode) -> bool:
     return title.startswith(_REFUTED_TITLE_PREFIXES)
 
 
-_is_refuted_or_correction_node = is_refuted_or_correction_node
-
-
 def _collect_agent_discoveries(nodes: Sequence[SecurityNode]) -> dict[str, Any]:
     """Summarize agent-anchored and stateful session findings separately from static chains."""
     confirmed: list[dict[str, Any]] = []
     refuted: list[dict[str, Any]] = []
-    unreviewed: list[dict[str, Any]] = []
-    present_ids = {str(n.node_id or "") for n in nodes}
     for node in nodes:
         nid = str(node.node_id or "")
         is_stateful = nid.startswith(("sink:stateful:", "obs:stateful:"))
@@ -91,10 +85,6 @@ def _collect_agent_discoveries(nodes: Sequence[SecurityNode]) -> dict[str, Any]:
         if not (is_stateful or is_agent_sink):
             continue
         attrs = node.attributes or {}
-        if node.node_type == NodeType.RUNTIME_OBSERVATION:
-            promoted_id = str(attrs.get("promoted_node_id") or "").strip()
-            if promoted_id and promoted_id in present_ids:
-                continue
         raw_receipts = attrs.get("receipt_ids")
         receipt_ids = (
             [str(r) for r in raw_receipts if r]
@@ -119,21 +109,13 @@ def _collect_agent_discoveries(nodes: Sequence[SecurityNode]) -> dict[str, Any]:
         }
         if _is_refuted_or_correction_node(node):
             refuted.append(entry)
-        elif bool(attrs.get("stale_review_reason")) or (
-            node.review_status == ReviewStatus.UNREVIEWED
-            and str(attrs.get("review_status") or "").strip().lower() != "confirmed"
-            and not bool(attrs.get("verified_by_stateful_session"))
-        ):
-            unreviewed.append(entry)
         else:
             confirmed.append(entry)
     return {
         "confirmed_count": len(confirmed),
         "refuted_count": len(refuted),
-        "unreviewed_count": len(unreviewed),
         "confirmed": confirmed,
         "refuted": refuted,
-        "unreviewed": unreviewed,
     }
 
 
@@ -153,14 +135,10 @@ def build_decision_report(
     confirmed = [
         c
         for c in chains
-        if c.status not in (ChainStatus.CLOSED, ChainStatus.MITIGATED)
-        and c.reachability != Reachability.NO_ROUTE
-        and (
-            c.verification_level == VerificationLevel.SANDBOX_CONFIRMED
-            or (
-                c.exploitability == Exploitability.CONFIRMED
-                and c.verification_level != VerificationLevel.STATIC_ANALYSIS
-            )
+        if c.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+        or (
+            c.exploitability == Exploitability.CONFIRMED
+            and c.verification_level != VerificationLevel.STATIC_ANALYSIS
         )
     ]
     static_candidates = [

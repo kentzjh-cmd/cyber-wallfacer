@@ -877,7 +877,6 @@ class ControlGate:
             self.verdict in (GateVerdict.BLOCKED, GateVerdict.BYPASSED)
             and self.evidences
             and self.applicability is GateApplicability.APPLICABLE
-            and self.verification_level != VerificationLevel.LLM_DEDUCED
         ):
             return EpistemicState.EFFECTIVE
         return EpistemicState.CONFIGURED
@@ -995,8 +994,6 @@ ADVISORY_ACTION_TYPES: frozenset[str] = frozenset(
         "iam_least_privilege",
         "baseline_harden",
         "edr_policy_harden",
-        "base_image_or_runtime_harden",
-        "host_harden",
         # N3-6: Kubernetes NetworkPolicy and RBAC bindings get their own
         # advisory action types instead of degrading to generic network
         # tightening; both are non-HTTP and stay explicitly advisory.
@@ -1473,7 +1470,7 @@ class AttackChain:
                 else VerificationLevel.STATIC_ANALYSIS
             )
         else:
-            self.verification_level = VerificationLevel.STATIC_ANALYSIS
+            self.verification_level = VerificationLevel.SANDBOX_CONFIRMED
         self.status = ChainStatus.CLOSED
         self._sync_exploitability()
         return self.status

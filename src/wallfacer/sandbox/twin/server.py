@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import collections
 import json
 import re
 import threading
@@ -119,13 +118,11 @@ class TwinHttpServer:
         self._host = host
         self._lock = threading.RLock()
         self._patched_routes: set[str] = set()
-        self._request_log: collections.deque[dict[str, Any]] = collections.deque(maxlen=1000)
-        self._stopped = False
+        self._request_log: list[dict[str, Any]] = []
 
         outer = self
 
         class _Handler(BaseHTTPRequestHandler):
-            timeout = 10.0
             def do_GET(self) -> None:
                 self._dispatch("GET")
 
@@ -176,7 +173,6 @@ class TwinHttpServer:
                 return
 
         self._server = ThreadingHTTPServer((self._host, 0), _Handler)
-        self._server.daemon_threads = True
         self._port = int(self._server.server_address[1])
         self._thread: threading.Thread | None = None
 
@@ -213,16 +209,11 @@ class TwinHttpServer:
         return self
 
     def stop(self) -> None:
-        with self._lock:
-            if self._stopped:
-                return
-            self._stopped = True
-            thread = self._thread
-            self._thread = None
-        if thread is not None:
-            self._server.shutdown()
-            thread.join(timeout=2.0)
+        self._server.shutdown()
         self._server.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
 
     def __enter__(self) -> TwinHttpServer:
         return self.start()
@@ -251,10 +242,10 @@ class TwinHttpServer:
         headers: dict[str, str],
         body: str,
     ) -> tuple[int, str, dict[str, str]]:
-        if raw_path == "/waf" or raw_path.startswith("/waf/"):
+        if raw_path.startswith("/waf"):
             via = "waf"
             inner_path = raw_path[len("/waf") :] or "/"
-        elif raw_path == "/direct" or raw_path.startswith("/direct/"):
+        elif raw_path.startswith("/direct"):
             via = "direct"
             inner_path = raw_path[len("/direct") :] or "/"
         else:

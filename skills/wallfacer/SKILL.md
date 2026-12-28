@@ -76,7 +76,7 @@ Once ready, run the standard blue-team verification and closure loop:
 Select the lightest mode that answers the current blue-team question:
 
 - **Fast deterministic verification (default, zero LLM tokens)**: `wallfacer_run_pipeline(workspace=..., verify=true)` — syncs all layers, aligns routes/WAF/EDR, deduces P1->P3 chains, and replays declared probes in the isolated sandbox.
-- **Targeted LLM deduction (low cost, ~1–2 min)**: pass `target="<sink-id>"`, `use_llm=true`, `verify=true` to `wallfacer_run_pipeline` for `ConfigReconAgent` + deterministic sandbox verification over MCP; for full single-agent `WallbreakerAgentEngine` (`AgentHarness`) deduction, run CLI `wallfacer run --use-llm --target <sink-id>` (or drive MCP stateful/verification tools directly; legacy `collaborate=true` dual-agent blackboard is frozen/deprecated and opt-in only).
+- **Targeted LLM collaboration (low cost, ~1–2 min)**: pass `target="<sink-id>"`, `use_llm=true`, `collaborate=true`, `verify=true` when you need `ThreatStrategistAgent` to inspect WAF rules and confirm or refine a specific chain.
 - **Full white-box semantic audit (deep, higher cost)**: add `audit_code=true` (and optionally `target_files`) when static SARIF/AST misses business-logic flaws such as IDOR/BOLA or `AUTH_BYPASS`.
 
 ## Authoring Non-Destructive Live Probes (`probes/*.probes.json`)
@@ -105,7 +105,7 @@ The LLM/Agent defines the discovery capability ceiling for external intrusion be
 - **Manifest hygiene (do not ask users to hand-edit YAML)**: Always run `wallfacer_discover_workspace` → `wallfacer_init_workspace`. Every source entry requires `source_id` (not `id`). Keep `secret_env_keys` on the source entry itself (never inside `verification.options`), and use `${ENV_VAR}` placeholders inside `auth_profiles`.
 - **Pluggable / multiple proxy configs**: Keep **only the currently active** proxy config under `sources/waf/proxy/` (store inactive templates outside `sources/`, e.g. `proxy-profiles/`). Moving or editing a previously anchored config automatically reverts its `confirmed`/`refuted` items to `unreviewed` in `wallfacer_get_review_queue`.
 - **HTTP 200 authz traps & CSRF tokens**: Enterprise 2B apps (e.g., Dolibarr, ERP/CRM systems) frequently return **HTTP 200** with a refusal banner on unauthorized pages and require a CSRF `token` field on login. Verify login state and IDOR/RBAC outcomes using **body markers** (positive canary + denied phrases), never HTTP status codes alone.
-- **Multi-root workspaces**: Register nested repo/config sub-roots **inside** the workspace root in `wallfacer.yaml` so `wallfacer_get_review_queue` and `invalidate_stale_reviews` validate anchors against the full confined root set without false reversion; paths outside the workspace root are rejected by workspace confinement.
+- **Multi-root workspaces**: When source repos live outside the workspace root, register them in `wallfacer.yaml` so `wallfacer_get_review_queue` and `invalidate_stale_reviews` validate anchors against the full root set without false reversion.
 
 ---
 
@@ -148,13 +148,12 @@ The LLM/Agent defines the discovery capability ceiling for external intrusion be
 ## Equivalent CLI Quick Reference
 
 ```bash
-wallfacer doctor --workspace <workspace-dir> --json
 wallfacer discover <target-dir> --dry-run --json
 wallfacer skill install --target agy
 wallfacer gaps --workspace <workspace-dir> --json
 wallfacer source check --workspace <workspace-dir>
 wallfacer source catalog
-wallfacer run --workspace <workspace-dir> --sandbox twin --verify --save-run --format markdown
+wallfacer run --workspace <workspace-dir> --sandbox twin --verify --collaborate --save-run --format markdown
 wallfacer run --workspace <workspace-dir> --verify --close --save-run --format markdown
 wallfacer run --workspace <workspace-dir> --verify --format sarif > wallfacer.sarif
 wallfacer lab status --workspace <workspace-dir>

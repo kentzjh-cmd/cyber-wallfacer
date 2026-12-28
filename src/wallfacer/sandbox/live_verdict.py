@@ -76,44 +76,10 @@ def classify_response(
     return False, f"http status {response.status} without WAF block marker"
 
 
-def has_explicit_waf_block_signal(
-    probe: LiveProbe,
-    response: ProbeResponse,
-    profile: LiveProbeProfile | None,
-    *,
-    event_id: str = "",
-) -> bool:
-    """Return True when ``response`` carries an explicit WAF block marker, header, or event ID."""
-    if event_id:
-        return True
-    criteria = effective_waf_criteria(profile)
-    block_markers = probe.block_markers
-    block_headers: dict[str, str] = {}
-    if criteria is not None:
-        if not block_markers and criteria.block_markers:
-            block_markers = criteria.block_markers
-        block_headers = criteria.block_headers
-    for hdr_name, expected_val in block_headers.items():
-        actual_val = response.headers.get(hdr_name.lower())
-        if actual_val is None:
-            continue
-        if not expected_val or expected_val.lower() in actual_val.lower():
-            return True
-    lowered = response.body.lower()
-    return any(marker.lower() in lowered for marker in block_markers)
-
-
 def extract_event_id(probe: LiveProbe, response: ProbeResponse) -> str:
     """Extract the backend event identifier from the response body."""
-    if not probe.event_id_pattern:
-        return ""
-    try:
-        match = re.search(probe.event_id_pattern, response.body)
-    except re.error:
-        return ""
-    if not match:
-        return ""
-    return match.group(1) if match.lastindex else match.group(0)
+    match = re.search(probe.event_id_pattern, response.body)
+    return match.group(1) if match else ""
 
 
 def extract_matched_rule_ids(

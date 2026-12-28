@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any
 
 from wallfacer.models import AttackChain, ChainStatus, Reachability
@@ -126,19 +126,12 @@ def chain_touched_files(chain: AttackChain) -> tuple[str, ...]:
     return tuple(paths)
 
 
-def _norm_rel_path(raw: str) -> str:
-    norm = raw.replace("\\", "/").strip().lstrip("/")
-    while norm.startswith("./"):
-        norm = norm[2:]
-    return norm
-
-
 def _paths_intersect(touched: Sequence[str], changed: Sequence[str]) -> bool:
-    changed_set = {_norm_rel_path(c) for c in changed if c and c.strip()}
+    changed_set = {c.strip().lstrip("./") for c in changed if c and c.strip()}
     if not changed_set:
         return False
     for path in touched:
-        norm = _norm_rel_path(path)
+        norm = path.strip().lstrip("./")
         if norm in changed_set:
             return True
         if any(norm.endswith("/" + c) or c.endswith("/" + norm) for c in changed_set):
@@ -147,13 +140,9 @@ def _paths_intersect(touched: Sequence[str], changed: Sequence[str]) -> bool:
 
 
 def build_baseline(chains: Iterable[AttackChain], *, reason: str = "pre-existing") -> dict[str, Any]:
-    """Build a baseline document from active, reachable chains (excluding mitigated/closed/no_route)."""
+    """Build a baseline document from the current chains (all findings are suppressed)."""
     keys: list[str] = []
     for chain in chains:
-        if chain.reachability == Reachability.NO_ROUTE:
-            continue
-        if chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
-            continue
         key = finding_key(chain)
         if key not in keys:
             keys.append(key)
@@ -206,22 +195,22 @@ def evaluate_pr_gate(
         )
         if chain.reachability == Reachability.NO_ROUTE:
             report.excluded_findings.append(
-                replace(finding, reasons=("no_route",))
-            )
-            continue
-        if chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
-            report.excluded_findings.append(
-                replace(finding, reasons=("not_exploitable",))
+                GateFinding(**{**finding.to_dict(), "reasons": ("no_route",)})
             )
             continue
         if key in suppressed:
             report.baselined_findings.append(
-                replace(finding, reasons=("baselined",))
+                GateFinding(**{**finding.to_dict(), "reasons": ("baselined",)})
             )
             continue
-        if has_diff and touched and not _paths_intersect(touched, changed):
+        if chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
             report.excluded_findings.append(
-                replace(finding, reasons=("outside_diff",))
+                GateFinding(**{**finding.to_dict(), "reasons": ("not_exploitable",)})
+            )
+            continue
+        if has_diff and not _paths_intersect(touched, changed):
+            report.excluded_findings.append(
+                GateFinding(**{**finding.to_dict(), "reasons": ("outside_diff",)})
             )
             continue
         report.new_findings.append(finding)

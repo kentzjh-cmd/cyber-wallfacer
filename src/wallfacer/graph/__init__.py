@@ -16,7 +16,6 @@ from wallfacer.graph.attributes import (
 )
 from wallfacer.models import (
     AttackChain,
-    AttrLayer,
     EdgeOrigin,
     Evidence,
     GraphProvenance,
@@ -26,13 +25,6 @@ from wallfacer.models import (
     SecurityEdge,
     SecurityNode,
 )
-
-_EDGE_ORIGIN_RANK: dict[EdgeOrigin, int] = {
-    EdgeOrigin.LLM_INFERRED: 0,
-    EdgeOrigin.DETERMINISTIC: 1,
-    EdgeOrigin.AGENT_ANCHORED: 2,
-    EdgeOrigin.MANUAL_OVERRIDE: 3,
-}
 
 
 class GraphStore(Protocol):
@@ -251,16 +243,8 @@ class SecurityGraph:
                 return None
             existing = project_nodes[node_id]
             attributes = dict(existing.attributes)
-            owners = dict(existing.attr_owners)
             if extra_attributes:
-                owner_layer = (
-                    provenance.to_attr_layer().value
-                    if provenance is not None
-                    else AttrLayer.MANUAL.value
-                )
-                for key, val in extra_attributes.items():
-                    attributes[key] = val
-                    owners[key] = owner_layer
+                attributes.update(extra_attributes)
             updated = SecurityNode(
                 node_id=existing.node_id,
                 node_type=existing.node_type,
@@ -268,7 +252,7 @@ class SecurityGraph:
                 name=existing.name,
                 attributes=attributes,
                 project_id=existing.project_id,
-                attr_owners=owners,
+                attr_owners=dict(existing.attr_owners),
                 evidence=evidence if evidence is not None else existing.evidence,
                 provenance=provenance if provenance is not None else existing.provenance,
                 review_status=review_status,
@@ -307,21 +291,13 @@ class SecurityGraph:
                     merged_review = existing.review_status
                 else:
                     merged_review = edge.review_status
-                existing_rank = _EDGE_ORIGIN_RANK.get(existing.origin, 1)
-                new_rank = _EDGE_ORIGIN_RANK.get(edge.origin, 1)
-                if new_rank < existing_rank:
-                    resolved_origin = existing.origin
-                    resolved_confidence = existing.confidence
-                else:
-                    resolved_origin = edge.origin
-                    resolved_confidence = edge.confidence
                 edge = SecurityEdge(
                     source_id=edge.source_id,
                     target_id=edge.target_id,
                     relation=edge.relation,
                     evidence=merge_evidence(existing.evidence, edge.evidence),
-                    origin=resolved_origin,
-                    confidence=resolved_confidence,
+                    origin=edge.origin,
+                    confidence=edge.confidence,
                     project_id=edge.project_id,
                     requires_all=edge.requires_all or existing.requires_all,
                     provenance=merged_provenance,

@@ -383,16 +383,6 @@ def _extract_auth_matrix_context(
         if path:
             by_path.setdefault(path, []).append(row)
 
-    profile_cfg_map = auth_profiles if isinstance(auth_profiles, Mapping) else {}
-
-    def _role_is_privileged(role: str) -> bool:
-        raw_cfg = profile_cfg_map.get(role)
-        tier, _ = classify_auth_profile_tier(
-            role,
-            raw_cfg if isinstance(raw_cfg, Mapping) else None,
-        )
-        return tier == "privileged"
-
     anomalies: list[tuple[int, str, dict[str, Any]]] = []
     for path, rows in by_path.items():
         statuses = {
@@ -411,8 +401,8 @@ def _extract_auth_matrix_context(
             if str(r.get("role") or "").strip().lower() not in _ANON_ROLE_NAMES
             and str(r.get("verdict") or "").upper() == "ALLOWED"
         ]
-        admin_roles = sorted({r for r in allowed_auth_roles if _role_is_privileged(r)})
-        non_admin_roles = sorted({r for r in allowed_auth_roles if not _role_is_privileged(r)})
+        admin_roles = sorted({r for r in allowed_auth_roles if _is_privileged_role(r)})
+        non_admin_roles = sorted({r for r in allowed_auth_roles if not _is_privileged_role(r)})
         sens_rank = 0 if _is_sensitive_path(path) else 1
 
         if anon_allowed:

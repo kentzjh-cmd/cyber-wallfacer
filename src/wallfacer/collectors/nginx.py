@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.collectors import CollectorHealth
-from wallfacer.collectors._io import iter_confined_files, read_bounded_text
 from wallfacer.models import (
     ControlLayer,
     DataSourceConfig,
@@ -186,8 +185,16 @@ class NginxProxyCollector:
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
         """Parse Nginx ``upstream``/``server``/``location`` blocks into graph nodes and edges."""
         loc = Path(config.location)
-        files = iter_confined_files(loc, ("*.conf", "*.nginx"))
-        root_resolved = loc.resolve() if loc.is_dir() else loc
+        if loc.is_file():
+            files = [loc]
+        else:
+            seen: set[Path] = set()
+            files = []
+            for p in sorted(list(loc.rglob("*.conf")) + list(loc.rglob("*.nginx"))):
+                rp = p.resolve()
+                if rp not in seen:
+                    seen.add(rp)
+                    files.append(p)
 
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
@@ -202,14 +209,11 @@ class NginxProxyCollector:
         parsed_files: list[tuple[list[str], str]] = []
         upstreams: dict[str, list[str]] = {}
         for file_path in files:
-            raw_text = read_bounded_text(file_path)
-            if raw_text is None:
-                continue
-            lines = raw_text.splitlines()
+            lines = file_path.read_text(encoding="utf-8").splitlines()
             rel_name = (
                 file_path.name
                 if loc.is_file()
-                else file_path.relative_to(root_resolved).as_posix()
+                else file_path.relative_to(loc).as_posix()
             )
             for pool_name, targets in self._parse_upstreams(lines).items():
                 upstreams[pool_name] = targets

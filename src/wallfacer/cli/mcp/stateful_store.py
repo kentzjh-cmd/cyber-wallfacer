@@ -12,7 +12,6 @@ from wallfacer.graph import SecurityGraph, default_graph_snapshot_path, load_gra
 from wallfacer.models import (
     ChokePointRecommendation,
     ControlLayer,
-    EdgeOrigin,
     Evidence,
     EvidenceGrade,
     GraphProvenance,
@@ -38,7 +37,6 @@ def relation_str(relation: RelationType | str) -> str:
 
 
 def serialize_stateful_node(node: SecurityNode) -> dict[str, Any]:
-    """Serialize a stateful node preserving provenance, review status, and anchors."""
     return {
         "node_id": node.node_id,
         "node_type": node.node_type.value,
@@ -48,7 +46,6 @@ def serialize_stateful_node(node: SecurityNode) -> dict[str, Any]:
         "project_id": node.project_id,
         "provenance": node.provenance.value,
         "review_status": node.review_status.value,
-        "layered_anchors": [dict(a) for a in node.layered_anchors],
         "evidence": [
             {
                 "source": ev.source,
@@ -128,12 +125,6 @@ def deserialize_stateful_node(raw: Any) -> SecurityNode | None:
     except ValueError:
         review_status = ReviewStatus.UNREVIEWED
 
-    raw_anchors = raw.get("layered_anchors")
-    layered_anchors = (
-        tuple(dict(a) for a in raw_anchors if isinstance(a, dict))
-        if isinstance(raw_anchors, list)
-        else ()
-    )
     return SecurityNode(
         node_id=node_id,
         node_type=node_type,
@@ -144,7 +135,6 @@ def deserialize_stateful_node(raw: Any) -> SecurityNode | None:
         evidence=tuple(evidences),
         provenance=provenance,
         review_status=review_status,
-        layered_anchors=layered_anchors,
     )
 
 
@@ -153,12 +143,8 @@ def serialize_stateful_edge(edge: SecurityEdge) -> dict[str, Any]:
         "source_id": edge.source_id,
         "target_id": edge.target_id,
         "relation": relation_str(edge.relation),
-        "origin": edge.origin.value,
         "confidence": edge.confidence,
         "project_id": edge.project_id,
-        "provenance": edge.provenance.value,
-        "review_status": edge.review_status.value,
-        "layered_anchors": [dict(a) for a in edge.layered_anchors],
         "evidence": [
             {
                 "source": ev.source,
@@ -202,70 +188,33 @@ def deserialize_stateful_edge(raw: Any) -> SecurityEdge | None:
                         raw_ref=str(raw_ref) if raw_ref else None,
                     )
                 )
-    raw_origin = str(raw.get("origin") or "").strip()
-    try:
-        origin = EdgeOrigin(raw_origin) if raw_origin else EdgeOrigin.AGENT_ANCHORED
-    except ValueError:
-        origin = EdgeOrigin.AGENT_ANCHORED
-    raw_prov = str(raw.get("provenance") or "").strip()
-    try:
-        provenance = GraphProvenance(raw_prov) if raw_prov else GraphProvenance.AGENT_ANCHORED
-    except ValueError:
-        provenance = GraphProvenance.AGENT_ANCHORED
-    raw_review = str(raw.get("review_status") or "").strip()
-    try:
-        review_status = ReviewStatus(raw_review) if raw_review else ReviewStatus.UNREVIEWED
-    except ValueError:
-        review_status = ReviewStatus.UNREVIEWED
-    raw_anchors = raw.get("layered_anchors")
-    layered_anchors = (
-        tuple(dict(a) for a in raw_anchors if isinstance(a, dict))
-        if isinstance(raw_anchors, list)
-        else ()
-    )
     return SecurityEdge(
         source_id=source_id,
         target_id=target_id,
         relation=relation,
-        origin=origin,
         confidence=float(raw.get("confidence", 1.0) or 1.0),
         evidence=tuple(evidences),
         project_id=project_id,
-        provenance=provenance,
-        review_status=review_status,
-        layered_anchors=layered_anchors,
     )
 
 
-def load_stateful_state(ws: Any, *, strict: bool = False) -> tuple[list[SecurityNode], list[SecurityEdge]]:
+def load_stateful_state(ws: Any) -> tuple[list[SecurityNode], list[SecurityEdge]]:
     path = stateful_findings_path(ws)
     if not path.is_file():
         return [], []
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        if strict:
-            raise ValueError(
-                f"Refusing to overwrite unreadable stateful findings store {path}: {exc}"
-            ) from exc
+    except (OSError, ValueError):
         return [], []
     raw_edges: Any = []
     if isinstance(raw, dict):
-        stored_pid = str(raw.get("project_id") or ws.project_id)
-        if stored_pid != str(ws.project_id):
-            if strict:
-                raise ValueError(
-                    f"Stateful findings project_id mismatch in {path}: "
-                    f"expected {ws.project_id!r}, got {stored_pid!r}"
-                )
+        if str(raw.get("project_id") or ws.project_id) != str(ws.project_id):
             return [], []
         entries = raw.get("findings")
         raw_edges = raw.get("edges") or []
     else:
         entries = raw
     if not isinstance(entries, list):
-        if strict:
-            raise ValueError(f"Stateful findings store {path} has invalid 'findings' structure.")
         return [], []
     nodes: list[SecurityNode] = []
     for entry in entries:
@@ -289,7 +238,7 @@ def persist_stateful_state(
 ) -> Path:
     path = stateful_findings_path(ws)
     with lock:
-        existing_nodes_list, existing_edges_list = load_stateful_state(ws, strict=True)
+        existing_nodes_list, existing_edges_list = load_stateful_state(ws)
         existing_nodes = {item.node_id: item for item in existing_nodes_list}
         for node in nodes:
             existing_nodes[node.node_id] = node

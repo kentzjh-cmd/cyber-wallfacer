@@ -7,7 +7,6 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from wallfacer.deduction.engine_graph import edge_rel_name as _edge_rel_name
 from wallfacer.graph import GraphStore
 from wallfacer.models import (
     ControlLayer,
@@ -74,6 +73,10 @@ class EdrPosture:
     covered_tactics: tuple[str, ...] = ()
     blocking_agent: SecurityNode | None = None
     blocking_policy: SecurityNode | None = None
+
+
+def _edge_rel_name(rel: RelationType | str) -> str:
+    return rel.value if isinstance(rel, RelationType) else str(rel)
 
 
 def _as_str_tuple(raw: Any) -> tuple[str, ...]:

@@ -32,7 +32,6 @@ from wallfacer.agentcore.confinement import (
     DEFAULT_MAX_FILE_BYTES,
     _read_confined_text,
     _resolve_confined_path,
-    is_workspace_control_file,
     parse_evidence_ref,
 )
 from wallfacer.paths import content_fingerprint
@@ -49,10 +48,7 @@ __all__ = [
 
 LAYERED_ANCHOR_SCHEMA_VERSION = "wallfacer.layered_anchor.v1"
 
-_READ_ONLY_CALL_RE = re.compile(
-    r"^(?:Get|List|Describe|Show|Read|Query|Search|Head|get|list|describe|show|read|query|search|head)(?:$|[_\-:/]|[A-Z])"
-)
-_DIGEST_RE = re.compile(r"^(?:sha(?:1|256|384|512)|md5):[0-9a-fA-F]{8,}$|^[0-9a-zA-Z+/=_-]{8,}$")
+_READ_ONLY_VERBS = ("get", "list", "describe", "show", "read", "query", "search", "head")
 _MUTATING_VERBS = (
     "create",
     "update",
@@ -109,6 +105,7 @@ _CONFIG_SUFFIXES = (
 _ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}")
 _CONFIG_BASENAMES = frozenset(
     {
+        "wallfacer.yaml",
         "caddyfile",
         "httpd.conf",
         "apache2.conf",
@@ -190,7 +187,7 @@ def _normalize_layer(raw: Any) -> AnchorLayer:
     text = str(raw or "").strip().lower()
     if text in ("code", "code_quote", "source"):
         return AnchorLayer.CODE
-    if text in ("config", "config_quote", "policy", "iac", "waf", "edr", "baseline"):
+    if text in ("config", "config_quote", "policy", "iac", "k8s", "waf", "edr", "baseline"):
         return AnchorLayer.CONFIG
     if text in ("cloud_k8s", "cloud", "k8s", "cloud_receipt", "identity", "iam"):
         return AnchorLayer.CLOUD_K8S
@@ -228,15 +225,6 @@ def _verify_file_quote(
         raise ToolInputError(f"anchor rejected: {exc}") from exc
     if not candidate.is_file():
         raise ToolInputError(f"anchor points at a missing file: {ref_path!r}.")
-    if is_workspace_control_file(candidate, matched_root):
-        raise ToolInputError(
-            f"anchor rejected: {ref_path!r} is a workspace control/artifact file and cannot anchor findings."
-        )
-    low_name = candidate.name.lower()
-    if low_name.endswith((".sarif", ".sarif.json", ".probes.json")):
-        raise ToolInputError(
-            f"anchor rejected: {ref_path!r} is a generated scan artifact and cannot anchor findings."
-        )
     suffix = candidate.suffix.lower()
     if layer is AnchorLayer.CODE and suffix not in _CODE_SUFFIXES:
         raise ToolInputError(
@@ -268,7 +256,7 @@ def _verify_file_quote(
         raise ToolInputError(
             f"anchor quote mismatch for {ref}: the quote does not appear in lines {start}-{end}."
         )
-    rel = candidate.relative_to(matched_root).as_posix()
+    rel = str(candidate.relative_to(matched_root)).replace("\\", "/")
     fingerprint = content_fingerprint(rel, content)
     return LayeredAnchor(
         layer=layer,
@@ -293,35 +281,19 @@ def _verify_cloud_receipt(
     call_text = str(call or ref or "").strip()
     if not call_text:
         raise ToolInputError("cloud_receipt anchor requires a read-only API call description.")
-    if any(ch in call_text for ch in (";", "|", "&", "`", "$", "\n", "\r")):
+    verb = call_text.split()[0].lower().strip(":/")
+    if any(verb.startswith(m) for m in _MUTATING_VERBS):
         raise ToolInputError(
-            f"cloud_receipt anchor rejected: {call_text!r} contains disallowed shell/command metacharacters."
-        )
-    raw_verb = call_text.split()[0].strip(":/")
-    verb = raw_verb.lower()
-    tokens = [
-        tok.lower()
-        for tok in re.findall(r"[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+", call_text)
-    ]
-    if any(tok in _MUTATING_VERBS for tok in tokens) or any(
-        verb.startswith(m) for m in _MUTATING_VERBS
-    ):
-        raise ToolInputError(
-            f"cloud_receipt anchor rejected: {call_text!r} contains a mutating verb, "
+            f"cloud_receipt anchor rejected: {call_text!r} is a mutating call, "
             "but only read-only Describe*/Get*/List* receipts may anchor evidence."
         )
-    if not _READ_ONLY_CALL_RE.match(raw_verb) and not _READ_ONLY_CALL_RE.match(verb):
+    if not any(verb.startswith(v) or verb == v for v in _READ_ONLY_VERBS):
         raise ToolInputError(
             f"cloud_receipt anchor rejected: {call_text!r} is not a recognized read-only call."
         )
     digest_text = str(digest or "").strip()
     if not digest_text:
         raise ToolInputError("cloud_receipt anchor requires a receipt digest (hash of the API response).")
-    if not _DIGEST_RE.match(digest_text):
-        raise ToolInputError(
-            f"cloud_receipt anchor rejected: digest {digest_text!r} is malformed; "
-            "expected sha256:<hex> or an 8+ character receipt digest."
-        )
     fingerprint = _anchor_fingerprint(
         {"kind": AnchorKind.CLOUD_RECEIPT.value, "call": call_text, "digest": digest_text}
     )

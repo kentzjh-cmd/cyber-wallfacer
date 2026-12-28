@@ -12,7 +12,6 @@ stays read-only; the distinction is deliberate and documented.
 from __future__ import annotations
 
 import contextlib
-import http.client
 import ipaddress
 import json
 import urllib.error
@@ -20,18 +19,24 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from wallfacer.collectors.live._http import (
-    NoRedirectHandler,
-    read_bounded,
-    sanitize_url_for_error,
-    validate_origin_url,
-)
 from wallfacer.collectors.live.safeline import SafeLineClient
 from wallfacer.lab.errors import WafProvisioningError
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _STDLIB_URLOPEN = urllib.request.urlopen
-_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
+        return None
 
 
 def _is_lab_host(host: str, allowed_hosts: set[str]) -> bool:
@@ -73,18 +78,10 @@ def _send_safeline_mutation(
     path: str,
     body: dict[str, Any],
 ) -> dict[str, Any]:
-    try:
-        validate_origin_url(client.base_url, label="SafeLine")
-    except ValueError as exc:
-        raise WafProvisioningError(
-            f"invalid SafeLine console URL: {sanitize_url_for_error(client.base_url)!r}"
-        ) from exc
     url = f"{client.base_url.rstrip('/')}/api/open/{path.lstrip('/')}"
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
-        raise WafProvisioningError(
-            f"invalid SafeLine console URL: {sanitize_url_for_error(url)!r}"
-        )
+        raise WafProvisioningError(f"invalid SafeLine console URL: {url!r}")
     token = client.ensure_token()
     data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(url, data=data, method=method.upper())  # noqa: S310
@@ -98,24 +95,18 @@ def _send_safeline_mutation(
             with urllib.request.urlopen(  # noqa: S310
                 req, timeout=client.timeout, context=ssl_ctx
             ) as resp:
-                raw_text = read_bounded(
-                    resp, _MAX_RESPONSE_BYTES, label="SafeLine"
-                ).decode("utf-8", "replace")
+                raw_text = resp.read().decode("utf-8", "replace")
         else:
             opener = urllib.request.build_opener(
-                NoRedirectHandler(),
+                _NoRedirectHandler(),
                 urllib.request.ProxyHandler({}),
                 urllib.request.HTTPSHandler(context=ssl_ctx),
             )
             with opener.open(req, timeout=client.timeout) as resp:
-                raw_text = read_bounded(
-                    resp, _MAX_RESPONSE_BYTES, label="SafeLine"
-                ).decode("utf-8", "replace")
+                raw_text = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         try:
-            err_text = read_bounded(
-                exc, _MAX_RESPONSE_BYTES, label="SafeLine"
-            ).decode("utf-8", "replace")
+            err_text = exc.read().decode("utf-8", "replace")
             try:
                 decoded = json.loads(err_text)
             except json.JSONDecodeError:
@@ -124,14 +115,11 @@ def _send_safeline_mutation(
                 decoded.setdefault("err", f"http_{exc.code}")
                 return dict(decoded)
             return {"err": f"http_{exc.code}", "msg": err_text[:400]}
-        except ValueError as read_exc:
-            return {"err": f"http_{exc.code}", "msg": str(read_exc)[:400]}
         finally:
             with contextlib.suppress(Exception):
                 exc.close()
-    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException, ValueError) as exc:
-        msg = str(exc.reason) if isinstance(exc, urllib.error.URLError) else str(exc)
-        return {"err": "unreachable", "msg": msg[:400]}
+    except urllib.error.URLError as exc:
+        return {"err": "unreachable", "msg": str(exc.reason)}
     try:
         decoded = json.loads(raw_text)
     except json.JSONDecodeError:

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -105,14 +104,6 @@ class RegexRedactor:
             r"\1[REDACTED_TOKEN]",
         ),
         (
-            re.compile(r"(?im)^((?:Authorization|Proxy-Authorization)\s*:[ \t]*)(?!\[REDACTED_|(?:Bearer|Basic)\s)\S[^\r\n]*"),
-            r"\1[REDACTED_SECRET]",
-        ),
-        (
-            re.compile(r"(?im)^((?:Cookie|Set-Cookie)\s*:\s*)([^\r\n]+)"),
-            r"\1[REDACTED_SECRET]",
-        ),
-        (
             re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+:[^/\s@]+)@"),
             r"\1[REDACTED_SECRET]@",
         ),
@@ -130,13 +121,7 @@ class RegexRedactor:
         ),
         (
             re.compile(
-                r"(?i)(?<![a-z0-9_:])([a-z0-9_]*?(?:aws_secret_access_key|private[_-]?key|api[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|secret[_-]?key|token))([\"']?\s*[:=]\s*)([\"'])[^\r\n\"']*\3"
-            ),
-            r"\1\2\3[REDACTED_SECRET]\3",
-        ),
-        (
-            re.compile(
-                r"(?i)(?<![a-z0-9_:])([a-z0-9_]*?(?:aws_secret_access_key|private[_-]?key|api[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|secret[_-]?key|token))([\"']?\s*[:=]\s*)([^\s\"',;}{]+)"
+                r"(?i)(?<![a-z0-9_:])([a-z0-9_]*?(?:api[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|secret[_-]?key|token))([\"']?\s*[:=]\s*[\"']?)([^\s\"',;}{]+)"
             ),
             r"\1\2[REDACTED_SECRET]",
         ),
@@ -202,7 +187,6 @@ class LiteralSecretRedactor(RegexRedactor):
 
     def __init__(self, secret_values: Sequence[str] = (), *, min_length: int = 1) -> None:
         """Store the literal secret values that must never appear in output."""
-        self._lock = threading.Lock()
         self._min_length = max(1, int(min_length))
         unique = dict.fromkeys(
             str(value)
@@ -219,15 +203,13 @@ class LiteralSecretRedactor(RegexRedactor):
             if str(value) and len(str(value)) >= self._min_length
         ]
         if additions:
-            with self._lock:
-                merged = dict.fromkeys((*self._literals, *additions))
-                self._literals = tuple(sorted(merged, key=len, reverse=True))
+            merged = dict.fromkeys((*self._literals, *additions))
+            self._literals = tuple(sorted(merged, key=len, reverse=True))
 
     def redact_text(self, text: str) -> str:
         """Mask the known credential patterns and every literal secret value."""
         redacted = super().redact_text(text)
-        literals = self._literals
-        for literal in literals:
+        for literal in self._literals:
             if literal in redacted:
                 redacted = redacted.replace(literal, "[REDACTED_SECRET]")
         return redacted

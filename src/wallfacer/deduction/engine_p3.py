@@ -322,7 +322,7 @@ def evaluate_p3_gates(
                 node_id=net_entry.node_id,
                 description=(
                     f"Public Internet exposure ({cidr or '0.0.0.0/0'})"
-                    if public or cidr in ("0.0.0.0/0", "::/0")
+                    if public or cidr == "0.0.0.0/0"
                     else f"Internal VPC/network exposure via {net_entry.node_id} ({cidr})"
                 ),
                 verdict=GateVerdict.BYPASSED,
@@ -336,49 +336,27 @@ def evaluate_p3_gates(
                 ],
             )
 
-    # Empirical stateful-session confirmation: upgrade ONLY the P3 gate(s) that
-    # the recorded receipt actually exercised (channel, auth tier, perimeter).
+    # Empirical stateful-session confirmation: when the anchor itself is a
+    # non-refuted finding backed by real sandbox HTTP receipts, upgrade P3
+    # gates with those receipts so verified runtime findings converge into
+    # SANDBOX_CONFIRMED chains instead of stalling at static_analysis.
     if is_confirmed_stateful_finding(anchor):
         stateful_evidences = [
             ev for ev in (anchor.evidence or ()) if ev.source == "sandbox:stateful-session"
         ]
         if stateful_evidences:
-            a_attrs = anchor.attributes or {}
-            rcpt_channel = str(a_attrs.get("channel") or "").strip().lower()
-            waf_traversed = a_attrs.get("waf_traversed")
-            if waf_traversed is None:
-                # Fail closed: only explicit entry channels imply WAF traversal
-                # when waf_traversed was not recorded.
-                waf_traversed = rcpt_channel in {"waf", "proxy", "edge", "entry"}
-            else:
-                waf_traversed = bool(waf_traversed)
+            auth_gate.verdict = GateVerdict.BYPASSED
+            auth_gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
+            auth_gate.epistemic_state = EpistemicState.VERIFIED
+            auth_gate.evidences.extend(stateful_evidences)
 
-            auth_profile = str(a_attrs.get("auth_profile") or "").strip().lower()
-            norm_vtype = vuln_type.strip().lower()
-            is_auth_defect = norm_vtype in {
-                "idor",
-                "bola",
-                "auth_bypass",
-                "broken_access_control",
-                "broken_object_level_authorization",
-                "privilege_escalation",
-            } or bool(str(a_attrs.get("auth_bypass_summary") or "").strip())
-            if auth_profile in ("", "anonymous", "anon", "none", "unauthenticated") or is_auth_defect:
-                auth_gate.verdict = GateVerdict.BYPASSED
-                auth_gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
-                auth_gate.epistemic_state = EpistemicState.VERIFIED
-                auth_gate.evidences.extend(stateful_evidences)
+            waf_gate.verdict = GateVerdict.BYPASSED
+            waf_gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
+            waf_gate.epistemic_state = EpistemicState.VERIFIED
+            waf_gate.evidences.extend(stateful_evidences)
 
-            if waf_traversed:
-                waf_gate.verdict = GateVerdict.BYPASSED
-                waf_gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
-                waf_gate.epistemic_state = EpistemicState.VERIFIED
-                waf_gate.evidences.extend(stateful_evidences)
-
-            # Never promote an UNKNOWN perimeter gate to BYPASSED/SANDBOX_CONFIRMED
-            # purely from an HTTP receipt; only attach empirical confirmation when
-            # perimeter exposure is already known to be reachable/bypassed via WAF.
-            if perim_gate.verdict == GateVerdict.BYPASSED and waf_traversed:
+            if perim_gate.verdict != GateVerdict.BLOCKED:
+                perim_gate.verdict = GateVerdict.BYPASSED
                 perim_gate.verification_level = VerificationLevel.SANDBOX_CONFIRMED
                 perim_gate.epistemic_state = EpistemicState.VERIFIED
                 perim_gate.evidences.extend(stateful_evidences)

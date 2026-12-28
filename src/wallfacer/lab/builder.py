@@ -208,9 +208,8 @@ class LabBuilder:
         roots.extend([self.workspace_dir, repository_root()])
         roots.append(Path(__file__).resolve().parent / "assets")
         for root in roots:
-            resolved_root = root.resolve()
-            candidate = (resolved_root / path).resolve()
-            if candidate.is_relative_to(resolved_root) and candidate.is_file():
+            candidate = root / path
+            if candidate.is_file():
                 return candidate
         raise LabBuildError(f"compose file {raw!r} not found")
 
@@ -624,10 +623,8 @@ class LabBuilder:
             try:
                 cmdline_text = proc_cmdline.read_bytes().decode("utf-8", errors="ignore").lower()
             except OSError:
-                # Fail closed on unreadable /proc/<pid>/cmdline so PID reuse never kills another user's process.
-                paths["pid"].unlink(missing_ok=True)
-                return
-            if "qemu" not in cmdline_text:
+                cmdline_text = ""
+            if cmdline_text and "qemu" not in cmdline_text:
                 paths["pid"].unlink(missing_ok=True)
                 return
         try:

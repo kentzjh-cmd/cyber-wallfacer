@@ -427,5 +427,29 @@ class PersistedClosureEvidenceTests(unittest.TestCase):
         self.assertEqual(chain.closure_evidences[0].raw_ref, "receipt:rcpt-1234")
 
 
+class ReviewQueueUnknownAuthTests(unittest.TestCase):
+    def test_code_endpoint_with_unknown_auth_posture_is_unreviewed(self) -> None:
+        from wallfacer.models import ControlLayer, NodeType, ReviewStatus, SecurityNode
+        from wallfacer.service.review_queue import build_review_queue
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            graph = SecurityGraph()
+            graph.upsert_node(
+                SecurityNode(
+                    node_id="ep:get:/ghost/api/admin/site/",
+                    project_id="ghost-check",
+                    layer=ControlLayer.CODE,
+                    node_type=NodeType.CODE_ENDPOINT,
+                    name="GET /ghost/api/admin/site/",
+                    attributes={"auth_required": None},
+                    review_status=ReviewStatus.UNREVIEWED,
+                )
+            )
+            queue = build_review_queue(root, store=graph, project_id="ghost-check")
+            self.assertFalse(queue["review_complete"])
+            self.assertEqual(queue["counts_by_kind"].get("public_entrypoint"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

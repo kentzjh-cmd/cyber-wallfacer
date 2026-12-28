@@ -28,7 +28,6 @@ from typing import Any
 from wallfacer.collectors.live._http import (
     build_ssl_context,
     read_bounded,
-    validate_origin_url,
 )
 from wallfacer.observability import get_logger
 
@@ -52,7 +51,7 @@ def _is_read_only_verb(verb: str) -> bool:
 
 
 def _read_bounded(response: Any, max_bytes: int) -> bytes:
-    return read_bounded(response, max_bytes, label="AWS")
+    return read_bounded(response, max_bytes, label="AWS API response")
 
 
 @dataclass
@@ -83,11 +82,20 @@ class AwsIamApiClient:
             raise PermissionError(
                 f"AwsIamApiClient is strictly read-only; refused verb {verb!r}"
             )
-        validate_origin_url(self.base_url, label="AWS")
-        action = verb.strip()
-        if "_" in action:
-            action = "".join(part[:1].upper() + part[1:] for part in action.split("_") if part)
-        query = {"Action": action, "Version": "2010-05-08"}
+        parsed_base = urllib.parse.urlsplit(self.base_url.strip())
+        if (
+            parsed_base.scheme.lower() not in ("http", "https")
+            or not parsed_base.hostname
+            or parsed_base.query
+            or parsed_base.fragment
+            or parsed_base.username is not None
+            or parsed_base.password is not None
+        ):
+            raise ValueError(
+                "AWS base_url must be a clean http/https origin without query, "
+                f"fragment or userinfo, got {self.base_url!r}"
+            )
+        query = {"Action": verb.title().replace("_", ""), "Version": "2010-05-08"}
         if params:
             query.update({str(k): str(v) for k, v in params.items()})
         url = f"{self.base_url.rstrip('/')}/?{urllib.parse.urlencode(query)}"
@@ -118,12 +126,6 @@ class AwsIamApiClient:
     def list_roles(self) -> list[dict[str, Any]]:
         payload = self.call("ListRoles")
         roles = payload.get("Roles")
-        if roles is None:
-            resp = payload.get("ListRolesResponse")
-            if isinstance(resp, dict):
-                result = resp.get("ListRolesResult")
-                if isinstance(result, dict):
-                    roles = result.get("Roles")
         return [role for role in roles if isinstance(role, dict)] if isinstance(roles, list) else []
 
 

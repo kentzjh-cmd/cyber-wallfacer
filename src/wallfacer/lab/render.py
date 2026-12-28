@@ -57,22 +57,6 @@ def _require_http_url(value: str, field: str) -> str:
         raise ValueError(f"{field} must be an http/https URL, got {value!r}")
     return value
 
-
-def _systemd_shell_arg(value: str) -> str:
-    """Quote a command for systemd ``ExecStart=/bin/sh -c ...`` without specifier expansion."""
-    escaped = (
-        value.replace("\\", "\\\\")
-        .replace("'", "\\'")
-        .replace("%", "%%")
-        .replace("$", "$$")
-    )
-    return f"'{escaped}'"
-
-
-def _qemu_opt_value(path: Any, field: str) -> str:
-    """Escape a filesystem path for comma-delimited QEMU option strings."""
-    return _require_no_newlines(str(path), field).replace(",", ",,")
-
 #: Default packages installed inside the target before the workload is built.
 DEFAULT_PACKAGES: tuple[str, ...] = (
     "ca-certificates",
@@ -252,7 +236,7 @@ def render_systemd_unit(
         f"Group={clean_user}\n"
         f"WorkingDirectory={clean_workdir}\n"
         "EnvironmentFile=-/etc/wallfacer/target.env\n"
-        f"ExecStart=/bin/sh -c {_systemd_shell_arg(clean_start)}\n"
+        f"ExecStart=/bin/sh -c {_shell_single(clean_start)}\n"
         "Restart=always\n"
         "RestartSec=5\n"
         "StandardOutput=append:/var/log/wallfacer-target.log\n"
@@ -282,13 +266,11 @@ def render_bootstrap(document: dict[str, Any]) -> str:
     version = str(runtime.get("version", ""))
     mirror = str(runtime.get("mirror", ""))
     registry = str(runtime.get("registry", ""))
-    if registry:
-        registry = _require_http_url(registry, "runtime.registry")
     install_command = str(runtime.get("install", ""))
     start_command = str(runtime.get("start", ""))
-    app_port = str(int(app.get("port", 3000)))
-    health_path = _require_no_newlines(str(health.get("path", "/")), "health.path")
-    health_status = str(int(health.get("expect_status", 200)))
+    app_port = str(app.get("port", "3000"))
+    health_path = str(health.get("path", "/"))
+    health_status = str(health.get("expect_status", "200"))
     health_timeout = int(health.get("timeout_seconds", 300))
     unit = _require_safe_name(str(service.get("unit", "wallfacer-target")), "service.unit")
     service_user = _require_safe_name(str(service.get("user", "wallfacer")), "service.user")
@@ -576,8 +558,6 @@ def render_container_bootstrap(document: dict[str, Any], public_key: str = "") -
     version = str(runtime.get("version", ""))
     mirror = str(runtime.get("mirror", ""))
     registry = str(runtime.get("registry", ""))
-    if registry:
-        registry = _require_http_url(registry, "runtime.registry")
     install_command = str(runtime.get("install", ""))
     start_command = str(runtime.get("start", ""))
     app_port = str(int(app.get("port", 3000)))
@@ -752,11 +732,11 @@ def render_qemu_args(document: dict[str, Any], paths: dict[str, Path]) -> list[s
         "-m",
         str(target.get("memory_mb", 6144)),
         "-drive",
-        f"file={_qemu_opt_value(paths['disk'], 'disk')},if=virtio,format=qcow2,cache=writeback",
+        f"file={paths['disk']},if=virtio,format=qcow2,cache=writeback",
         "-drive",
-        f"file={_qemu_opt_value(paths['seed'], 'seed')},media=cdrom,readonly=on",
+        f"file={paths['seed']},media=cdrom,readonly=on",
         "-drive",
-        f"file={_qemu_opt_value(paths['source'], 'source')},media=cdrom,readonly=on",
+        f"file={paths['source']},media=cdrom,readonly=on",
         "-netdev",
         f"user,id=net0,net={subnet},host={gateway},dhcpstart={ip},{hostfwd}",
         "-device",
@@ -768,7 +748,7 @@ def render_qemu_args(document: dict[str, Any], paths: dict[str, Path]) -> list[s
         "-vga",
         "none",
         "-serial",
-        f"unix:{_qemu_opt_value(paths['serial'], 'serial')},server=on,wait=off",
+        f"unix:{paths['serial']},server=on,wait=off",
         "-monitor",
         "none",
         "-pidfile",
@@ -817,68 +797,36 @@ def render_container_run(
     target = spec.get("target", {})
     container = target.get("container") or {}
     runtime = target.get("runtime") or {}
-    image = _require_no_newlines(str((target.get("image") or {}).get("url", "")), "target.image.url")
-    if not image or image.startswith("-"):
-        raise ValueError(f"invalid target.image.url: {image!r}")
+    image = str((target.get("image") or {}).get("url", ""))
 
-    safe_name = _require_safe_name(name, "container.name")
-    hostname = str(target.get("hostname") or safe_name)
-    if not _SAFE_HOSTNAME_RE.match(hostname) or hostname.startswith("-"):
-        raise ValueError(f"invalid target.hostname: {hostname!r}")
-
-    env: dict[str, str] = {}
-    for raw_k, raw_v in (
-        *(runtime.get("env") or {}).items(),
-        *(container.get("env") or {}).items(),
-    ):
-        key = str(raw_k)
-        if not _SAFE_ENV_KEY_RE.match(key):
-            raise ValueError(f"invalid container env key: {key!r}")
-        env[key] = _require_no_newlines("" if raw_v is None else str(raw_v), f"env[{key}]")
-
-    network = _require_safe_name(
-        str(container.get("network") or (spec.get("network") or {}).get("name") or "lab-shared"),
-        "container.network",
+    env = {
+        **{str(key): str(value) for key, value in (runtime.get("env") or {}).items()},
+        **{str(key): str(value) for key, value in (container.get("env") or {}).items()},
+    }
+    network = str(
+        container.get("network") or (spec.get("network") or {}).get("name") or "lab-shared"
     )
-    restart = _require_no_newlines(
-        str(container.get("restart") or "unless-stopped"), "container.restart"
-    )
-    if restart.startswith("-") or any(ch.isspace() for ch in restart):
-        raise ValueError(f"invalid container.restart policy: {restart!r}")
-    workdir = _require_no_newlines(str(container.get("workdir") or "/srv/app"), "container.workdir")
-    if workdir.startswith("-"):
-        raise ValueError(f"invalid container.workdir: {workdir!r}")
-
-    from wallfacer.lab.template import _validate_container_volume
-
-    validated_volumes: list[str] = []
-    vol_errors: list[str] = []
-    for idx, volume in enumerate(container.get("volumes") or []):
-        _validate_container_volume(volume, idx, vol_errors)
-        validated_volumes.append(str(volume))
-    if vol_errors:
-        raise ValueError("; ".join(vol_errors))
 
     arguments = [
         "docker",
         "run",
         "-d",
         "--name",
-        safe_name,
+        name,
         "--hostname",
-        hostname,
+        str(target.get("hostname") or name),
         "--network",
         network,
         "--restart",
-        restart,
+        str(container.get("restart") or "unless-stopped"),
     ]
     for rule in publish:
         arguments += ["-p", str(rule)]
     for key, value in sorted(env.items()):
         arguments += ["-e", f"{key}={value}"]
-    arguments += ["-w", workdir]
-    for volume in validated_volumes:
-        arguments += ["-v", volume]
+    arguments += ["-w", str(container.get("workdir") or "/srv/app")]
+    for volume in container.get("volumes") or []:
+        arguments += ["-v", str(volume)]
     arguments += ["-v", f"{bootstrap_path}:{CONTAINER_BOOTSTRAP_PATH}:ro"]
     arguments += ["-v", f"{source_tar}:{CONTAINER_SOURCE_PATH}:ro"]
     if env_file is not None:

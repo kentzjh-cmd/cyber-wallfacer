@@ -67,8 +67,8 @@ def handle_get_review_queue(server: Any, arguments: dict[str, Any]) -> dict[str,
     try:
         ws = server._manager.load_workspace(str(ws_dir))
         project_id = ws.project_id
-    except FileNotFoundError as exc:
-        LOGGER.debug("No manifest yet at %s; using default review queue context: %s", ws_dir, exc)
+    except Exception as exc:
+        LOGGER.debug("Falling back to default workspace context for %s: %s", ws_dir, exc)
 
     roots = _collect_roots(ws_dir, ws, include_source_roots)
     snap_path = default_graph_snapshot_path(ws_dir)

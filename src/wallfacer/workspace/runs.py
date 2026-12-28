@@ -100,13 +100,9 @@ def _find_persisted_run_dir(
     base_runs = _resolve_runs_base(workspace_root, runs_dir=runs_dir)
     if not base_runs.is_dir():
         return None
-    base_str = str(base_runs)
     for entry in base_runs.iterdir():
         if entry.name == safe_id and entry.is_dir():
-            resolved = os.path.realpath(str(entry))
-            if not resolved.startswith(base_str + os.sep):
-                return None
-            return Path(resolved)
+            return entry
     return None
 
 
@@ -280,9 +276,8 @@ class RunProgressTracker:
         run_id: str | None = None,
         runs_dir: str | Path | None = None,
         enabled_stages: Sequence[str] | None = None,
-        redactor: Redactor | None = None,
     ) -> None:
-        self._redactor: Redactor = redactor or RegexRedactor()
+        self._redactor = RegexRedactor()
         self._lock = threading.Lock()
         self.run_id = _validate_run_id(run_id or generate_run_id())
         self.project_id = project_id
@@ -486,12 +481,11 @@ def save_run_audit(
     choke_points: Sequence[ChokePointRecommendation] | None = None,
     composed_chains: Sequence[Any] | None = None,
     nodes: Sequence[Any] | None = None,
-    redactor: Redactor | None = None,
 ) -> Path:
     """Persist redacted ``summary.json``, ``chains.json``, ``audit_log.json``, ``report.sarif.json``, and ``report.md``."""
     from wallfacer.cli.render import _render_report
 
-    active_redactor: Redactor = redactor or RegexRedactor()
+    redactor = RegexRedactor()
     effective_run_id = _validate_run_id(run_id or generate_run_id())
     run_dir = _resolve_run_dir(workspace_root, effective_run_id, runs_dir=runs_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -544,10 +538,6 @@ def save_run_audit(
                 "leverage_score": rec.leverage_score,
                 "recommended_action": rec.recommended_action,
                 "rationale": rec.rationale,
-                "advisory": rec.advisory,
-                "frontier_risk_reduction": rec.frontier_risk_reduction,
-                "top_frontier_chains_cut": rec.top_frontier_chains_cut,
-                "target_summary": rec.target_summary,
             }
             for idx, rec in enumerate(choke_points, start=1)
         ]
@@ -570,15 +560,15 @@ def save_run_audit(
     ]
     if serialized_compositions:
         summary_raw["composed_chains_count"] = len(serialized_compositions)
-    summary_payload = active_redactor.redact_mapping(summary_raw)
+    summary_payload = redactor.redact_mapping(summary_raw)
     chains_raw: dict[str, Any] = {
         "run_id": effective_run_id,
         "chains": [_serialize_chain(c) for c in chains],
     }
     if serialized_compositions:
         chains_raw["composed_chains"] = serialized_compositions
-    chains_payload = active_redactor.redact_mapping(chains_raw)
-    audit_payload = active_redactor.redact_mapping(
+    chains_payload = redactor.redact_mapping(chains_raw)
+    audit_payload = redactor.redact_mapping(
         {
             "run_id": effective_run_id,
             "termination_reason": overall_termination,
@@ -609,20 +599,15 @@ def save_run_audit(
             },
         }
     )
-    sarif_payload = active_redactor.redact_mapping(
-        chains_to_sarif(
-            status,
-            chains,
-            termination_reason=overall_termination,
-            redactor=active_redactor,
-        )
+    sarif_payload = redactor.redact_mapping(
+        chains_to_sarif(status, chains, termination_reason=overall_termination)
     )
 
     _atomic_write_json(run_dir / "summary.json", summary_payload)
     _atomic_write_json(run_dir / "chains.json", chains_payload)
     _atomic_write_json(run_dir / "audit_log.json", audit_payload)
     _atomic_write_json(run_dir / "report.sarif.json", sarif_payload)
-    markdown_report = active_redactor.redact_text(
+    markdown_report = redactor.redact_text(
         _render_report(
             status,
             list(chains),
@@ -707,10 +692,9 @@ class RunCheckpointStore:
         resumed_from_run_id: str | None = None,
         inherited: dict[str, Any] | None = None,
         collector_fingerprint: str = "",
-        redactor: Redactor | None = None,
     ) -> None:
         self._lock = threading.Lock()
-        self._redactor: Redactor = redactor or RegexRedactor()
+        self._redactor = RegexRedactor()
         self.run_id = _validate_run_id(run_id)
         self.project_id = project_id
         self.run_dir = _resolve_run_dir(workspace_root, self.run_id, runs_dir=runs_dir)
@@ -1133,13 +1117,7 @@ def runs_directory_signature(
     for entry in entries:
         if not entry.is_dir() or not _SAFE_RUN_ID_RE.match(entry.name):
             continue
-        for fname in (
-            "progress.json",
-            "summary.json",
-            "chains.json",
-            EXPLORATION_FILENAME,
-            CHECKPOINT_FILENAME,
-        ):
+        for fname in ("progress.json", "summary.json", "chains.json"):
             fpath = entry / fname
             try:
                 st = fpath.stat()
@@ -1171,5 +1149,4 @@ __all__ = [
     "load_persisted_run_sarif",
     "runs_directory_signature",
     "save_run_audit",
-    "serialize_chain",
 ]

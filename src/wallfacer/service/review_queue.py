@@ -54,14 +54,14 @@ def resolve_workspace_review_roots(ws_dir: Path | str, ws: Any | None = None) ->
         if not repo_s:
             continue
         candidate = (root / repo_s).resolve()
-        if candidate.is_relative_to(root) and candidate.is_dir() and candidate not in roots:
+        if candidate.is_dir() and candidate not in roots:
             roots.append(candidate)
     for src in getattr(ws, "sources", ()):
         loc = getattr(src, "location", "") or ""
         if not loc or "://" in loc:
             continue
         candidate = (root / loc).resolve()
-        if candidate.is_relative_to(root) and candidate.is_dir() and candidate not in roots:
+        if candidate.is_dir() and candidate not in roots:
             roots.append(candidate)
     return roots
 
@@ -138,64 +138,58 @@ def invalidate_stale_reviews(
     Accepts a single root or a sequence of confined roots and validates every
     anchor against the full root set at once.
     """
-    set_node_fn = getattr(store, "set_node_review_status", None)
-    set_edge_fn = getattr(store, "set_edge_review_status", None)
-    if not callable(set_node_fn) and not callable(set_edge_fn):
+    if not isinstance(store, SecurityGraph):
         return {
             "project_id": project_id,
             "reverted_node_count": 0,
             "reverted_edge_count": 0,
             "reverted_nodes": [],
             "reverted_edges": [],
-            "revalidation_skipped": True,
         }
     roots = _normalize_roots(workspace_roots)
     reverted_nodes: list[dict[str, str]] = []
     reverted_edges: list[dict[str, str]] = []
 
-    if callable(set_node_fn):
-        for node in store.list_nodes(project_id=project_id):
-            if node.review_status is ReviewStatus.UNREVIEWED or not node.layered_anchors:
-                continue
-            for anchor in node.layered_anchors:
-                ok, reason = _verify_anchor_still_valid(anchor, roots)
-                if not ok:
-                    set_node_fn(
-                        node.node_id,
-                        ReviewStatus.UNREVIEWED,
-                        project_id=project_id,
-                        extra_attributes={"stale_review_reason": reason},
-                    )
-                    reverted_nodes.append({"node_id": node.node_id, "reason": reason})
-                    break
+    for node in store.list_nodes(project_id=project_id):
+        if node.review_status is ReviewStatus.UNREVIEWED or not node.layered_anchors:
+            continue
+        for anchor in node.layered_anchors:
+            ok, reason = _verify_anchor_still_valid(anchor, roots)
+            if not ok:
+                store.set_node_review_status(
+                    node.node_id,
+                    ReviewStatus.UNREVIEWED,
+                    project_id=project_id,
+                    extra_attributes={"stale_review_reason": reason},
+                )
+                reverted_nodes.append({"node_id": node.node_id, "reason": reason})
+                break
 
-    list_edges_fn = getattr(store, "list_edges", None)
-    if callable(set_edge_fn) and callable(list_edges_fn):
-        for edge in list_edges_fn(project_id=project_id):
-            if edge.review_status is ReviewStatus.UNREVIEWED or not edge.layered_anchors:
-                continue
-            for anchor in edge.layered_anchors:
-                ok, reason = _verify_anchor_still_valid(anchor, roots)
-                if not ok:
-                    rel_value = (
-                        edge.relation.value if hasattr(edge.relation, "value") else str(edge.relation)
-                    )
-                    set_edge_fn(
-                        edge.source_id,
-                        edge.target_id,
-                        edge.relation,
-                        ReviewStatus.UNREVIEWED,
-                        project_id=project_id,
-                    )
-                    reverted_edges.append(
-                        {
-                            "source_id": edge.source_id,
-                            "target_id": edge.target_id,
-                            "relation": rel_value,
-                            "reason": reason,
-                        }
-                    )
-                    break
+    for edge in store.list_edges(project_id=project_id):
+        if edge.review_status is ReviewStatus.UNREVIEWED or not edge.layered_anchors:
+            continue
+        for anchor in edge.layered_anchors:
+            ok, reason = _verify_anchor_still_valid(anchor, roots)
+            if not ok:
+                rel_value = (
+                    edge.relation.value if hasattr(edge.relation, "value") else str(edge.relation)
+                )
+                store.set_edge_review_status(
+                    edge.source_id,
+                    edge.target_id,
+                    edge.relation,
+                    ReviewStatus.UNREVIEWED,
+                    project_id=project_id,
+                )
+                reverted_edges.append(
+                    {
+                        "source_id": edge.source_id,
+                        "target_id": edge.target_id,
+                        "relation": rel_value,
+                        "reason": reason,
+                    }
+                )
+                break
 
     return {
         "project_id": project_id,
@@ -270,8 +264,6 @@ def discover_proxy_config_files(roots: Sequence[Path]) -> list[tuple[Path, str]]
                     continue
                 full = cur / fname
                 resolved = full.resolve()
-                if not resolved.is_relative_to(root):
-                    continue
                 if resolved in seen_abs:
                     continue
                 seen_abs.add(resolved)
@@ -280,46 +272,29 @@ def discover_proxy_config_files(roots: Sequence[Path]) -> list[tuple[Path, str]]
     return found
 
 
-def _anchored_locations(
-    store: GraphStore,
-    project_id: str,
-    *,
-    roots: Sequence[Path] = (),
-) -> tuple[set[str], set[str], set[Path], set[str]]:
-    """Return ``(confirmed_or_refuted_locs, any_reviewed_locs, resolved_paths, unresolved_locs)``."""
+def _anchored_locations(store: GraphStore, project_id: str) -> tuple[set[str], set[str]]:
+    """Return ``(confirmed_or_refuted_locs, any_reviewed_locs)`` from graph anchors."""
     reviewed_locs: set[str] = set()
     all_locs: set[str] = set()
-    resolved_paths: set[Path] = set()
-    unresolved_locs: set[str] = set()
-
-    def _record_anchor(anchor: dict[str, Any], is_reviewed: bool) -> None:
-        loc = str(anchor.get("location") or anchor.get("ref", "").split(":")[0]).strip()
-        if not loc:
-            return
-        all_locs.add(loc)
-        if not is_reviewed:
-            return
-        reviewed_locs.add(loc)
-        if roots:
-            try:
-                resolved, _ = _resolve_confined_path(roots, loc)
-                resolved_paths.add(resolved.resolve())
-                return
-            except (ValueError, OSError):
-                pass
-        unresolved_locs.add(loc)
-
     for node in store.list_nodes(project_id=project_id):
-        is_rev = node.review_status in (ReviewStatus.CONFIRMED, ReviewStatus.REFUTED)
         for anchor in node.layered_anchors:
-            _record_anchor(anchor, is_rev)
+            loc = str(anchor.get("location") or anchor.get("ref", "").split(":")[0]).strip()
+            if not loc:
+                continue
+            all_locs.add(loc)
+            if node.review_status in (ReviewStatus.CONFIRMED, ReviewStatus.REFUTED):
+                reviewed_locs.add(loc)
     list_edges = getattr(store, "list_edges", None)
     if callable(list_edges):
         for edge in list_edges(project_id=project_id):
-            is_rev = edge.review_status in (ReviewStatus.CONFIRMED, ReviewStatus.REFUTED)
             for anchor in edge.layered_anchors:
-                _record_anchor(anchor, is_rev)
-    return reviewed_locs, all_locs, resolved_paths, unresolved_locs
+                loc = str(anchor.get("location") or anchor.get("ref", "").split(":")[0]).strip()
+                if not loc:
+                    continue
+                all_locs.add(loc)
+                if edge.review_status in (ReviewStatus.CONFIRMED, ReviewStatus.REFUTED):
+                    reviewed_locs.add(loc)
+    return reviewed_locs, all_locs
 
 
 def _is_public_entrypoint(node: Any) -> bool:
@@ -374,14 +349,12 @@ def build_review_queue(
             graph, search_roots, project_id=project_id
         )
 
-    _reviewed_locs, _, reviewed_paths, unresolved_reviewed_locs = _anchored_locations(
-        graph, project_id, roots=search_roots
-    )
+    reviewed_locs, _ = _anchored_locations(graph, project_id)
     items: list[dict[str, Any]] = []
 
     # 1. Unreviewed web proxy configuration files (path-only enumeration).
-    for abs_path, rel_path in discover_proxy_config_files(search_roots):
-        if abs_path.resolve() in reviewed_paths or rel_path in unresolved_reviewed_locs:
+    for _abs_path, rel_path in discover_proxy_config_files(search_roots):
+        if rel_path in reviewed_locs:
             continue
         items.append(
             {
@@ -403,26 +376,18 @@ def build_review_queue(
             continue
         if node.review_status in (ReviewStatus.CONFIRMED, ReviewStatus.REFUTED):
             continue
-        ep_attrs = node.attributes or {}
-        ep_item: dict[str, Any] = {
-            "item_id": f"entrypoint:{node.node_id}",
-            "kind": "public_entrypoint",
-            "priority": "high",
-            "review_status": node.review_status.value,
-            "node_id": node.node_id,
-            "name": node.name,
-            "layer": node.layer.value,
-            "reason": "Public entrypoint remains unreviewed.",
-        }
-        loc = str(ep_attrs.get("file") or ep_attrs.get("source_file") or "").strip()
-        if loc:
-            ep_item["location"] = loc
-        if ep_attrs.get("line"):
-            ep_item["line"] = ep_attrs["line"]
-        handler = str(ep_attrs.get("handler") or "").strip()
-        if handler:
-            ep_item["handler"] = handler
-        items.append(ep_item)
+        items.append(
+            {
+                "item_id": f"entrypoint:{node.node_id}",
+                "kind": "public_entrypoint",
+                "priority": "high",
+                "review_status": node.review_status.value,
+                "node_id": node.node_id,
+                "name": node.name,
+                "layer": node.layer.value,
+                "reason": "Public entrypoint remains unreviewed.",
+            }
+        )
 
     # 2b. Unreviewed CODE_SINK hotspots (high-risk non-template findings first).
     high_risk_types = frozenset(

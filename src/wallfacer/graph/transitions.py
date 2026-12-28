@@ -208,9 +208,8 @@ def typed_path_node_ids(
                 if is_forward_traversable(edge.relation):
                     traversable = True
                     break
-        if not traversable:
-            break
-        kept.append(nxt)
+        if traversable:
+            kept.append(nxt)
     return kept
 
 

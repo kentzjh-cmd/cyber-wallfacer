@@ -320,21 +320,9 @@ def _unwrap_handler_chain(expr: str) -> tuple[str, list[str]]:
             wrappers.append(outer)
         if not inner:
             return outer, wrappers
-        # If multiple arguments, unwrap the last non-literal argument
-        # (handles both middleware(cfg, handler) and wrapper(handler, "/prefix") / wrapper(handler, "")).
+        # If multiple arguments, unwrap the last argument (typical middleware(cfg, handler))
         inner_args = _split_top_level_args(inner)
-        if inner_args:
-            non_literals = [
-                a.strip()
-                for a in inner_args
-                if a.strip()
-                and a.strip()[0] not in ('"', "'", "`")
-                and a.strip() not in ("nil", "true", "false")
-                and not a.strip().lstrip("-").isdigit()
-            ]
-            current = non_literals[-1] if non_literals else inner_args[-1].strip()
-        else:
-            current = inner
+        current = inner_args[-1].strip() if inner_args else inner
 
 
 def _detect_go_framework(text: str) -> str:
@@ -457,6 +445,12 @@ def _parse_file_imports(
             if qualifier:
                 external_qualifiers.add(qualifier)
     return local_aliases, frozenset(external_qualifiers)
+
+
+def _import_alias_map(text: str, package_dirs: Mapping[str, str]) -> dict[str, str]:
+    """Map every project-local import qualifier of a Go file to its package."""
+    local_aliases, _ = _parse_file_imports(text, package_dirs)
+    return local_aliases
 
 
 def extract_go_functions(text: str, file_path: str) -> list[GoFunction]:
@@ -626,7 +620,6 @@ def _collect_group_delegate_bindings(
     """Scan all Go files for route-group definitions passed into helper registration functions."""
     bindings: dict[tuple[str, str], _GroupScope] = {}
     for rel_label, text in source_texts.items():
-        file_pkg = _extract_package_name(text)
         lines = text.splitlines()
         local_aliases = (parsed_imports or {}).get(rel_label, ({}, frozenset()))[0]
         scopes: dict[str, list[_GroupScope]] = {}
@@ -743,7 +736,7 @@ def _collect_group_delegate_bindings(
                 if not scope.prefix and not scope.middlewares and "." in arg:
                     scope = _active_scope(scopes, arg.split(".", 1)[0], line_no)
                 if scope.prefix or scope.middlewares:
-                    target_pkg = local_aliases.get(qual, file_pkg) if qual else file_pkg
+                    target_pkg = local_aliases.get(qual, "") if qual else ""
                     bindings[(target_pkg, callee)] = _GroupScope(
                         prefix=scope.prefix,
                         middlewares=scope.middlewares,
@@ -771,9 +764,7 @@ def _seed_delegate_scopes(
         if not fn_match:
             continue
         fn_name = fn_match.group("name")
-        inherited = delegate_bindings.get((pkg, fn_name))
-        if inherited is None and not pkg:
-            inherited = delegate_bindings.get(("", fn_name))
+        inherited = delegate_bindings.get((pkg, fn_name)) or delegate_bindings.get(("", fn_name))
         if inherited is None:
             continue
         param_match = _GROUP_PARAM_TYPE_RE.search(fn_match.group("params"))
@@ -859,7 +850,6 @@ def _extract_go_route_records(
             new_scope = _GroupScope(
                 prefix=join_route_paths(parent_scope.prefix, prefix),
                 middlewares=parent_scope.middlewares,
-                start_line=line_no,
                 end_line=block_end,
             )
             _push_scope(scopes, subvar, new_scope)

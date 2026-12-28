@@ -217,8 +217,6 @@ def _check_overrides_destructive(overrides: dict[str, Any]) -> str | None:
         "entry_point",
         "payload",
         "body",
-        "param",
-        "parameter",
         "params",
         "json",
         "headers",
@@ -876,13 +874,6 @@ def synthesize_live_probe(
             f"(carrier={carrier}, param={param_name}, vuln={vuln_label})"
         ),
     )
-    post_destructive = _check_probe_destructive(probe)
-    if post_destructive is not None:
-        return ProbeSynthesisResult(
-            probe=None,
-            reason="destructive_payload_rejected",
-            details={"detail": post_destructive},
-        )
     return ProbeSynthesisResult(
         probe=probe,
         details={

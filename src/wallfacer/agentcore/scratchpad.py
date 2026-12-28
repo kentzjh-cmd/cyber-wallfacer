@@ -70,17 +70,15 @@ class AgentScratchpad:
             return existing.title if existing is not None else ""
 
     def replace(self, items: list[PlanItem]) -> list[PlanItem]:
-        """Upsert items by ID (bounded to ``max_items``, dropping oldest confirmed then dead_end first)."""
+        """Upsert items by ID (bounded to ``max_items``, dropping oldest closed items first)."""
         with self._lock:
             for item in items:
-                self._items.pop(item.item_id, None)
                 self._items[item.item_id] = item
             if len(self._items) > self._max_items:
-                # Preserve active items and dead_end memories longer than confirmed ones.
-                priority = {"confirmed": 0, "dead_end": 1}
+                # Preserve active items; drop oldest confirmed/dead_end entries first.
                 ordered = sorted(
                     self._items.values(),
-                    key=lambda it: priority.get(it.status, 2),
+                    key=lambda it: 0 if it.status in ("confirmed", "dead_end") else 1,
                 )
                 drop_count = len(self._items) - self._max_items
                 for victim in ordered[:drop_count]:

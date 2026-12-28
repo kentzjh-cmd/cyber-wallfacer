@@ -437,9 +437,6 @@ class CodeCollector:
                     existing_sink.attributes["lines"] = sorted(lines)
                     existing_vuln.attributes["occurrence_count"] = len(lines)
                     existing_vuln.attributes["lines"] = sorted(lines)
-                    # Preserve every occurrence's (uri, line) so distinct enclosing handlers
-                    # still receive CALLS edges onto the clustered sink node.
-                    sinks.append((existing_sink, uri, line))
                     continue
                 finding_key = finding_fingerprint(uri, line, end_line)
                 ev = Evidence(

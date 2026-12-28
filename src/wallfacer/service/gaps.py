@@ -22,6 +22,7 @@ from wallfacer.models import (
     GateVerdict,
     NodeType,
     Reachability,
+    ReviewStatus,
     SecurityNode,
     WorkspaceConfig,
 )
@@ -91,18 +92,16 @@ def compute_observation_anchoring_metrics(
     nodes: list[SecurityNode] | tuple[SecurityNode, ...],
 ) -> dict[str, Any]:
     """Summarize runtime-observation grades and the white-box anchoring rate."""
-    from wallfacer.service.decision_report import is_refuted_or_correction_node
-
     observed = 0
     code_anchored = 0
     refuted = 0
     for node in nodes:
         if node.node_type == NodeType.RUNTIME_OBSERVATION:
             grade = str(node.attributes.get("evidence_grade") or EvidenceGrade.OBSERVED.value)
-            if is_refuted_or_correction_node(node) or grade == EvidenceGrade.REFUTED.value:
-                refuted += 1
-            elif grade == EvidenceGrade.CODE_ANCHORED.value:
+            if grade == EvidenceGrade.CODE_ANCHORED.value:
                 code_anchored += 1
+            elif grade == EvidenceGrade.REFUTED.value:
+                refuted += 1
             else:
                 observed += 1
         elif (
@@ -111,7 +110,7 @@ def compute_observation_anchoring_metrics(
             and not str(node.attributes.get("observation_id") or "").strip()
         ):
             grade = str(node.attributes.get("evidence_grade") or "")
-            if is_refuted_or_correction_node(node) or grade == EvidenceGrade.REFUTED.value:
+            if grade == EvidenceGrade.REFUTED.value or node.review_status == ReviewStatus.REFUTED:
                 refuted += 1
             elif grade == EvidenceGrade.CODE_ANCHORED.value:
                 # Directly anchored on first record without a separate RUNTIME_OBSERVATION node.
@@ -429,16 +428,18 @@ def analyze_workspace_gaps(
             )
         )
 
-    from wallfacer.service.review_queue import build_review_queue, resolve_workspace_review_roots
+    from wallfacer.service.review_queue import build_review_queue
 
     ws_root_path = Path(workspace.root_dir)
-    review_roots = resolve_workspace_review_roots(ws_root_path, workspace)
-    unconsumed_ids = (
-        signal_summary.get("unconsumed_signal_ids", ())
-        if isinstance(signal_summary, dict)
-        else ()
-    )
-    unconsumed_list = [{"signal_id": str(sid), "layer": ""} for sid in unconsumed_ids]
+    review_roots = [ws_root_path]
+    for src in getattr(workspace, "sources", ()):
+        loc = getattr(src, "location", "") or ""
+        if not loc or "://" in loc:
+            continue
+        candidate = (ws_root_path / loc).resolve()
+        if candidate.is_dir() and candidate not in review_roots:
+            review_roots.append(candidate)
+    unconsumed_list = list(signal_summary.get("items", ())) if isinstance(signal_summary, dict) else []
     stale_layers = list(freshness_report.get("skewed_layers", ())) if isinstance(freshness_report, dict) else []
     review_queue = build_review_queue(
         ws_root_path,

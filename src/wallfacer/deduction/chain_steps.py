@@ -71,16 +71,9 @@ _NODE_STAGE: dict[NodeType, KillChainStage] = {
 }
 
 
-_AUTH_REQUIRED_LEVELS: frozenset[str] = frozenset(
-    {"user", "authenticated", "admin", "privileged", "staff"}
-)
-
-
-def _gate_stage_for(
-    gates: Sequence[ControlGate], node_id: str, stage: KillChainStage | None
-) -> KillChainStage | None:
+def _gate_stage_for(gates: Sequence[ControlGate], node_id: str, stage: KillChainStage | None) -> KillChainStage | None:
     for gate in gates:
-        if gate.node_id == node_id:
+        if gate.node_id == node_id and stage is not None:
             return gate.stage
     return stage
 
@@ -100,47 +93,18 @@ def derive_chain_steps(
     index: dict[str, SecurityNode] = dict(nodes_by_id or {})
     steps: list[ChainStep] = []
     carried: list[str] = []
-    endpoint_requires_auth = False
     for position, node_id in enumerate(path):
         node = index.get(node_id)
         node_type = node.node_type if node is not None else None
         stage = _NODE_STAGE.get(node_type) if node_type is not None else None
-        stage = _gate_stage_for(chain.gates, node_id, stage)
-        if node is not None and node_type == NodeType.CODE_ENDPOINT:
-            auth_level = str(node.attributes.get("auth_level") or "").strip().lower()
-            if node.attributes.get("auth_required") is True or auth_level in _AUTH_REQUIRED_LEVELS:
-                endpoint_requires_auth = True
-        preconditions: list[str] = []
+        if node_type is not None:
+            stage = _gate_stage_for(chain.gates, node_id, stage)
+        precondition: tuple[str, ...] = ()
         if node_type is not None and node_type in _NODE_PRECONDITION:
-            needed = _NODE_PRECONDITION[node_type].value
-            attrs = node.attributes if node is not None else {}
-            need_from_carried = needed in carried
-            need_auth_for_sink = node_type == NodeType.CODE_SINK and endpoint_requires_auth
-            need_identity_for_resource = node_type in (
-                NodeType.CROWN_JEWEL,
-                NodeType.CLOUD_RESOURCE,
-            ) and (
-                position == 0
-                or bool(attrs.get("requires_identity"))
-                or bool(attrs.get("auth_required"))
-            )
-            if need_from_carried or need_auth_for_sink or need_identity_for_resource:
-                preconditions.append(needed)
-        if node is not None:
-            for attr_key in ("requires_capability", "required_capabilities"):
-                raw_req = node.attributes.get(attr_key)
-                items = (
-                    [raw_req]
-                    if isinstance(raw_req, str)
-                    else list(raw_req)
-                    if isinstance(raw_req, (list, tuple, set))
-                    else []
-                )
-                for item in items:
-                    cap = str(item or "").strip()
-                    if cap and cap not in preconditions:
-                        preconditions.append(cap)
-        precondition = tuple(preconditions)
+            needed = _NODE_PRECONDITION[node_type]
+            # Only require the capability when an earlier step could produce it.
+            if needed.value in carried:
+                precondition = (needed.value,)
         controls = tuple(
             gate.gate_id
             for gate in chain.gates

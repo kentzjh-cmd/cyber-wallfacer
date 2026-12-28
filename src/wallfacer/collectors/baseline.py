@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import json
-import logging
 from pathlib import Path
 from typing import Any
 
 from wallfacer.collectors import CollectorHealth
-from wallfacer.collectors._io import iter_confined_files, read_bounded_text
 from wallfacer.models import (
     ControlLayer,
     DataSourceConfig,
@@ -50,23 +48,12 @@ class BaselineCollector:
     ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
         """Parse Trivy or Defender/Qualys baseline snapshots into graph nodes and edges."""
         loc = Path(config.location)
-        files = iter_confined_files(loc, ("*.json",))
+        files = [loc] if loc.is_file() else sorted(loc.rglob("*.json"))
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
 
         for file_path in files:
-            raw_text = read_bounded_text(file_path)
-            if raw_text is None:
-                continue
-            try:
-                data = json.loads(raw_text)
-            except json.JSONDecodeError as exc:
-                logging.getLogger(__name__).warning(
-                    "Skipping invalid baseline JSON snapshot %s: %s", file_path, exc
-                )
-                continue
-            if not isinstance(data, dict):
-                continue
+            data = json.loads(file_path.read_text(encoding="utf-8"))
             if "Results" in data and "ArtifactName" in data:
                 n, e = self._parse_trivy(data, file_path.name, project_id, config=config)
             elif (
@@ -124,24 +111,22 @@ class BaselineCollector:
         ]
         edges: list[SecurityEdge] = []
         for hyp in assessment.hypotheses:
-            b_attrs: dict[str, Any] = {
-                "control_id": hyp.hypothesis_id,
-                "category": hyp.category,
-                "status": "failed",
-                "severity": hyp.severity.upper(),
-                "remediation": hyp.remediation,
-                "epistemic_grade": hyp.epistemic_grade,
-                "verification_level": hyp.verification_level.value,
-                "scanner": "host-posture-offline",
-            }
-            self._apply_common_options(b_attrs, config)
             nodes.append(
                 SecurityNode(
                     node_id=hyp.hypothesis_id,
                     node_type=NodeType.BASELINE_CONTROL,
                     layer=ControlLayer.HOST,
                     name=hyp.summary,
-                    attributes=b_attrs,
+                    attributes={
+                        "control_id": hyp.hypothesis_id,
+                        "category": hyp.category,
+                        "status": "failed",
+                        "severity": hyp.severity.upper(),
+                        "remediation": hyp.remediation,
+                        "epistemic_grade": hyp.epistemic_grade,
+                        "verification_level": hyp.verification_level.value,
+                        "scanner": "host-posture-offline",
+                    },
                     project_id=project_id,
                     evidence=hyp.evidence,
                 )
@@ -248,9 +233,6 @@ class BaselineCollector:
         ]
         edges: list[SecurityEdge] = []
 
-        seen_cve_ids: set[str] = set()
-        seen_misconfig_ids: set[str] = set()
-
         for res in data.get("Results") or []:
             if not isinstance(res, dict):
                 continue
@@ -261,36 +243,24 @@ class BaselineCollector:
                 if not isinstance(vuln, dict):
                     continue
                 cve_id = str(vuln.get("VulnerabilityID", "CVE-UNKNOWN"))
-                pkg = str(vuln.get("PkgName", "") or "")
                 v_node_id = f"cve:{image}:{cve_id}"
-                if v_node_id in seen_cve_ids:
-                    suffix = pkg or target or "dup"
-                    candidate = f"cve:{image}:{cve_id}:{suffix}"
-                    counter = 2
-                    while candidate in seen_cve_ids:
-                        candidate = f"cve:{image}:{cve_id}:{suffix}:{counter}"
-                        counter += 1
-                    v_node_id = candidate
-                seen_cve_ids.add(v_node_id)
-                v_attrs: dict[str, Any] = {
-                    "cve_id": cve_id,
-                    "pkg": vuln.get("PkgName", ""),
-                    "installed_version": vuln.get("InstalledVersion", ""),
-                    "fixed_version": vuln.get("FixedVersion", ""),
-                    "severity": vuln.get("Severity", "UNKNOWN"),
-                    "title": vuln.get("Title", ""),
-                    "pkg_class": result_class,
-                    "pkg_type": result_type,
-                    "target": target,
-                }
-                self._apply_common_options(v_attrs, config)
                 nodes.append(
                     SecurityNode(
                         node_id=v_node_id,
                         node_type=NodeType.VULNERABILITY,
                         layer=ControlLayer.HOST,
                         name=cve_id,
-                        attributes=v_attrs,
+                        attributes={
+                            "cve_id": cve_id,
+                            "pkg": vuln.get("PkgName", ""),
+                            "installed_version": vuln.get("InstalledVersion", ""),
+                            "fixed_version": vuln.get("FixedVersion", ""),
+                            "severity": vuln.get("Severity", "UNKNOWN"),
+                            "title": vuln.get("Title", ""),
+                            "pkg_class": result_class,
+                            "pkg_type": result_type,
+                            "target": target,
+                        },
                         project_id=project_id,
                     )
                 )
@@ -316,32 +286,20 @@ class BaselineCollector:
                     continue
                 ctrl_id = str(mis.get("ID", "MISCONFIG"))
                 b_node_id = f"baseline:{image}:{ctrl_id}"
-                if b_node_id in seen_misconfig_ids:
-                    suffix = target or "dup"
-                    candidate = f"baseline:{image}:{ctrl_id}:{suffix}"
-                    counter = 2
-                    while candidate in seen_misconfig_ids:
-                        candidate = f"baseline:{image}:{ctrl_id}:{suffix}:{counter}"
-                        counter += 1
-                    b_node_id = candidate
-                seen_misconfig_ids.add(b_node_id)
                 status = "passed" if str(mis.get("Status", "")).upper() == "PASS" else "failed"
-                b_attrs_trivy: dict[str, Any] = {
-                    "control_id": ctrl_id,
-                    "status": status,
-                    "severity": mis.get("Severity", "MEDIUM"),
-                    "image": image,
-                    "scanner": "trivy",
-                    "target": target,
-                }
-                self._apply_common_options(b_attrs_trivy, config)
                 nodes.append(
                     SecurityNode(
                         node_id=b_node_id,
                         node_type=NodeType.BASELINE_CONTROL,
                         layer=ControlLayer.HOST,
                         name=str(mis.get("Title") or ctrl_id),
-                        attributes=b_attrs_trivy,
+                        attributes={
+                            "control_id": ctrl_id,
+                            "status": status,
+                            "severity": mis.get("Severity", "MEDIUM"),
+                            "image": image,
+                            "scanner": "trivy",
+                        },
                         project_id=project_id,
                     )
                 )

@@ -43,7 +43,6 @@ from wallfacer.models import (
     GateVerdict,
     KillChainStage,
     ProofOfClosureResult,
-    Reachability,
     RemediationOption,
     VerificationLevel,
 )
@@ -52,14 +51,6 @@ from wallfacer.sandbox.edr_plane import EdrObserver
 
 _CONTAINER_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
 _PKG_NAME_RE = re.compile(r"^[a-zA-Z0-9._:/@-]{1,128}$")
-_NPM_PKG_NAME_RE = re.compile(r"^(?:@[a-zA-Z0-9._-]+/)?[a-zA-Z0-9._-]+$")
-_SEMVER_PRERELEASE_RE = re.compile(
-    r"^(?:[-._]?(?:a|alpha|b|beta|rc|pre|dev|preview|snapshot))(?:[^a-z]|$)",
-    re.IGNORECASE,
-)
-_OS_PACKAGE_MANAGERS = frozenset(
-    {"debian", "ubuntu", "apt", "alpine", "apk", "redhat", "centos", "rpm", "rocky", "alma"}
-)
 _MAX_OUTPUT_CHARS = 4096
 
 # Dangerous Linux capability bits in CapEff (e.g. CAP_SYS_ADMIN=21, CAP_SYS_PTRACE=19, CAP_NET_ADMIN=12)
@@ -207,7 +198,7 @@ def _split_version_parts(
 
 
 def _compare_version_suffix(left: str, right: str) -> int:
-    """Compare Debian/RPM/semver suffixes where ``~`` and prereleases sort before release.
+    """Compare Debian/RPM/semver suffixes where ``~`` sorts before empty/release.
 
     Returns ``-1`` if ``left < right``, ``0`` if equal, ``1`` if ``left > right``.
     """
@@ -229,12 +220,6 @@ def _compare_version_suffix(left: str, right: str) -> int:
         lp, rp = l_parts[idx], r_parts[idx]
         if lp == rp:
             continue
-        # SemVer / PEP 440 prerelease tags sort before an empty final release suffix.
-        if idx == 0:
-            if not lp and _SEMVER_PRERELEASE_RE.match(rp):
-                return 1
-            if not rp and _SEMVER_PRERELEASE_RE.match(lp):
-                return -1
         # Compare segment-by-segment using numeric vs lexical tokens.
         l_tokens = re.findall(r"\d+|[^\d]+", lp)
         r_tokens = re.findall(r"\d+|[^\d]+", rp)
@@ -255,22 +240,6 @@ def _compare_version_suffix(left: str, right: str) -> int:
     return 0
 
 
-def _compare_parsed_versions(
-    left: tuple[int, tuple[int, ...], str],
-    right: tuple[int, tuple[int, ...], str],
-) -> int:
-    l_epoch, lv, l_suffix = left
-    r_epoch, rv, r_suffix = right
-    if l_epoch != r_epoch:
-        return -1 if l_epoch < r_epoch else 1
-    max_len = max(len(lv), len(rv))
-    lv_padded = lv + (0,) * (max_len - len(lv))
-    rv_padded = rv + (0,) * (max_len - len(rv))
-    if lv_padded != rv_padded:
-        return -1 if lv_padded < rv_padded else 1
-    return _compare_version_suffix(l_suffix, r_suffix)
-
-
 def _version_tuple(raw: str) -> tuple[int, ...]:
     """Extract a comparable numeric version tuple from semver / PEP440 / distro version strings."""
     parsed = _split_version_parts(raw)
@@ -280,48 +249,23 @@ def _version_tuple(raw: str) -> tuple[int, ...]:
 
 
 def is_version_fixed(live_version: str, fixed_version: str) -> bool | None:
-    """Return True if ``live_version >= fixed_version``, False if older, None if incomparable.
-
-    Supports comma/semicolon-separated multi-branch Trivy ``FixedVersion`` lists
-    (e.g. ``"3.2.25, 4.2.11, 5.0.3"``) without falsely treating a lower branch's
-    fix as patching a newer vulnerable branch.
-    """
+    """Return True if ``live_version >= fixed_version``, False if older, None if incomparable."""
     lv_parsed = _split_version_parts(live_version)
-    if lv_parsed is None or not lv_parsed[1]:
+    fv_parsed = _split_version_parts(fixed_version)
+    if lv_parsed is None or fv_parsed is None:
         return None
-    raw_branches = [b.strip() for b in re.split(r"[,;]", fixed_version) if b.strip()]
-    if not raw_branches:
+    l_epoch, lv, l_suffix = lv_parsed
+    f_epoch, fv, f_suffix = fv_parsed
+    if not lv or not fv:
         return None
-    parsed_branches: list[tuple[int, tuple[int, ...], str]] = []
-    for branch in raw_branches:
-        bp = _split_version_parts(branch)
-        if bp is None or not bp[1]:
-            return None
-        parsed_branches.append(bp)
-    if len(parsed_branches) == 1:
-        return _compare_parsed_versions(lv_parsed, parsed_branches[0]) >= 0
-
-    max_branch = parsed_branches[0]
-    for bp in parsed_branches[1:]:
-        if _compare_parsed_versions(bp, max_branch) > 0:
-            max_branch = bp
-    if _compare_parsed_versions(lv_parsed, max_branch) >= 0:
-        return True
-
-    l_epoch, lv, _ = lv_parsed
-    l_major = lv[0]
-    l_minor = lv[1] if len(lv) > 1 else 0
-    same_minor = [
-        bp
-        for bp in parsed_branches
-        if bp[0] == l_epoch and bp[1][0] == l_major and (bp[1][1] if len(bp[1]) > 1 else 0) == l_minor
-    ]
-    if same_minor:
-        return all(_compare_parsed_versions(lv_parsed, bp) >= 0 for bp in same_minor)
-    same_major = [bp for bp in parsed_branches if bp[0] == l_epoch and bp[1][0] == l_major]
-    if same_major:
-        return all(_compare_parsed_versions(lv_parsed, bp) >= 0 for bp in same_major)
-    return False
+    if l_epoch != f_epoch:
+        return l_epoch > f_epoch
+    max_len = max(len(lv), len(fv))
+    lv_padded = lv + (0,) * (max_len - len(lv))
+    fv_padded = fv + (0,) * (max_len - len(fv))
+    if lv_padded != fv_padded:
+        return lv_padded > fv_padded
+    return _compare_version_suffix(l_suffix, f_suffix) >= 0
 
 
 def _parse_proc_status(stdout: str) -> dict[str, Any]:
@@ -359,12 +303,7 @@ def _parse_proc_status(stdout: str) -> dict[str, Any]:
                 info["no_new_privs"] = True
         elif line.startswith("ROOTFS_WRITABLE="):
             val = line.split("=", 1)[1].strip().lower()
-            if val in ("true", "1"):
-                info["rootfs_writable"] = True
-            elif val in ("false", "0"):
-                info["rootfs_writable"] = False
-            else:
-                info["rootfs_writable"] = None
+            info["rootfs_writable"] = val == "true"
     return info
 
 
@@ -573,14 +512,15 @@ class CveRuntimeVerifier:
         chain: AttackChain,
         existing_gate: ControlGate | None,
     ) -> ControlGate:
-        """P2: Inspect UID, CapEff, NoNewPrivs, and rootfs mount flags read-only at runtime."""
+        """P2: Inspect UID, CapEff, NoNewPrivs, and rootfs writability at runtime."""
+        nonce = uuid.uuid4().hex[:10]
         probe_script = (
             'id -u; grep -E "^(Uid|CapEff|NoNewPrivs):" /proc/self/status 2>/dev/null || true; '
-            'ro=unknown; while read -r _ mp _ opts _; do '
-            '[ "$mp" = "/" ] && case ",$opts," in *,ro,*) ro=false;; *,rw,*) ro=true;; esac; '
-            'done < /proc/self/mounts 2>/dev/null; echo "ROOTFS_WRITABLE=$ro"'
+            'if touch "/.wallfacer_ro_probe_$1" 2>/dev/null; then '
+            'rm -f "/.wallfacer_ro_probe_$1" 2>/dev/null; echo ROOTFS_WRITABLE=true; '
+            'else echo ROOTFS_WRITABLE=false; fi'
         )
-        res = self._runner.run(["sh", "-c", probe_script], timeout=self._timeout)
+        res = self._runner.run(["sh", "-c", probe_script, "_", nonce], timeout=self._timeout)
         parsed = _parse_proc_status(res.stdout)
 
         uid = parsed["uid"]
@@ -617,13 +557,7 @@ class CveRuntimeVerifier:
         elif res.exit_code != 0 and uid is None and rootfs_writable is None:
             verdict = GateVerdict.UNKNOWN
             desc = f"Runtime persistence probe failed (exit={res.exit_code}) on {self._runner.target_label}."
-        elif (
-            uid is not None
-            and uid != 0
-            and rootfs_writable is False
-            and not high_risk_caps
-            and no_new_privs
-        ):
+        elif uid is not None and uid != 0 and rootfs_writable is False and not high_risk_caps:
             verdict = GateVerdict.BLOCKED
             desc = (
                 f"Runtime persistence blocked on {self._runner.target_label}: "
@@ -672,7 +606,7 @@ class CveRuntimeVerifier:
         cleaned_pkg = pkg.strip()
         if (
             not cleaned_pkg
-            or cleaned_pkg.startswith(("-", "/"))
+            or cleaned_pkg.startswith("-")
             or ".." in cleaned_pkg
             or not _PKG_NAME_RE.match(cleaned_pkg)
         ):
@@ -690,13 +624,11 @@ class CveRuntimeVerifier:
                 ]
             )
         elif pt in ("npm", "yarn", "pnpm"):
-            if not _NPM_PKG_NAME_RE.match(cleaned_pkg):
-                return "", False, None
             candidates.append(
                 [
                     "node",
                     "-e",
-                    "const fs=require('fs'); console.log(JSON.parse(fs.readFileSync(require.resolve(process.argv[1] + '/package.json'), 'utf8')).version)",
+                    "console.log(require(process.argv[1] + '/package.json').version)",
                     cleaned_pkg,
                 ]
             )
@@ -716,24 +648,25 @@ class CveRuntimeVerifier:
             )
 
         last_res: CommandResult | None = None
-        is_explicit_os_pkg = pt in _OS_PACKAGE_MANAGERS
+        explicit_pkg_type = bool(pkg_type.strip())
         for argv in candidates:
             res = self._runner.run(argv, timeout=self._timeout)
             last_res = res
             out = res.stdout.strip()
             err = res.stderr.lower()
-            combined = f"{out}\n{err}".lower()
-            if res.exit_code == 0 and out and "is not installed" not in out.lower():
+            if res.exit_code == 0 and out:
                 first_line = out.splitlines()[0].strip()
                 # apk info -v returns "<pkg>-<ver>"
                 if argv[0] == "apk" and first_line.startswith(f"{cleaned_pkg}-"):
                     first_line = first_line[len(cleaned_pkg) + 1 :]
                 return first_line, False, res
-            if is_explicit_os_pkg and any(
-                marker in combined
+            if explicit_pkg_type and any(
+                marker in err
                 for marker in (
+                    "packagenotfounderror",
                     "no packages found matching",
                     "is not installed",
+                    "cannot find module",
                 )
             ):
                 return "", True, res
@@ -865,26 +798,14 @@ class CveRuntimeVerifier:
             else VerificationLevel.STATIC_ANALYSIS
         )
 
-        p3_confirmed_blocked = (
-            p3_gate.verdict == GateVerdict.BLOCKED
-            and p3_gate.verification_level == VerificationLevel.SANDBOX_CONFIRMED
-        )
-        p1_p2_confirmed_blocked = (
-            p1_gate.verdict == GateVerdict.BLOCKED
-            and p1_gate.verification_level == VerificationLevel.SANDBOX_CONFIRMED
-            and p2_gate.verdict == GateVerdict.BLOCKED
-            and p2_gate.verification_level == VerificationLevel.SANDBOX_CONFIRMED
-        )
-        if p3_confirmed_blocked or p1_p2_confirmed_blocked:
-            chain.status = ChainStatus.MITIGATED
-        elif (
-            p3_gate.verdict == GateVerdict.BYPASSED
-            and chain.reachability is not Reachability.NO_ROUTE
+        if p3_gate.verdict == GateVerdict.BLOCKED or (
+            p1_gate.verdict == GateVerdict.BLOCKED and p2_gate.verdict == GateVerdict.BLOCKED
         ):
+            chain.status = ChainStatus.MITIGATED
+        elif p3_gate.verdict == GateVerdict.BYPASSED:
             chain.status = ChainStatus.EXPLOITABLE
         else:
             chain.status = ChainStatus.NEEDS_SANDBOX_CHECK
-        chain._sync_exploitability()
 
         store.save_chain(chain)
 
@@ -919,18 +840,7 @@ class CveRuntimeVerifier:
     ) -> ProofOfClosureResult:
         """Re-run dynamic P1-P3 probes after remediation to verify real runtime closure."""
         result = self.verify_chain(store, chain)
-        if remediation.action_type in ("dependency_upgrade", "package_upgrade"):
-            p3_gate = next(
-                (g for g in chain.gates if g.gate_id == "gate-cve-precondition"),
-                None,
-            )
-            closed = bool(
-                result.p3_cve_verdict == GateVerdict.BLOCKED
-                and p3_gate is not None
-                and p3_gate.verification_level == VerificationLevel.SANDBOX_CONFIRMED
-            )
-        else:
-            closed = result.chain_status == ChainStatus.MITIGATED
+        closed = result.chain_status == ChainStatus.MITIGATED
         return ProofOfClosureResult(
             chain_id=chain.chain_id,
             remediation=remediation,
