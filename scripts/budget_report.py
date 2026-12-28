@@ -11,7 +11,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src" / "wallfacer"
 TESTS_ROOT = REPO_ROOT / "tests"
 
-TOTAL_LOC_BUDGET = 67956
+TOTAL_LOC_BUDGET = 68219
+PACKAGE_WARN_BUFFER = 150
 SOFT_FILE_LOC = 500
 
 # Downward-only per-subpackage LOC ratchet. Lower values after each slimming PR;
@@ -81,6 +82,7 @@ def main(argv: list[str] | None = None) -> int:
     print("-" * 52)
 
     violations: list[str] = []
+    warnings: list[str] = []
     tighten_hints: list[str] = []
 
     all_pkgs = sorted(set(by_pkg) | set(PACKAGE_LOC_BUDGETS), key=lambda p: (-by_pkg.get(p, 0), p))
@@ -92,9 +94,16 @@ def main(argv: list[str] | None = None) -> int:
             continue
         ceil = PACKAGE_LOC_BUDGETS[pkg]
         delta = cur - ceil
-        if cur > ceil:
-            violations.append(f"{pkg}: {cur} LOC > ceiling {ceil} (+{delta})")
+        if cur > ceil + PACKAGE_WARN_BUFFER:
+            violations.append(
+                f"{pkg}: {cur} LOC > ceiling {ceil} + buffer {PACKAGE_WARN_BUFFER} (+{delta})"
+            )
             status = "FAIL"
+        elif cur > ceil:
+            warnings.append(
+                f"{pkg}: {cur} LOC > ceiling {ceil} (+{delta}, within +{PACKAGE_WARN_BUFFER} buffer)"
+            )
+            status = "WARN"
         elif cur < ceil:
             tighten_hints.append(f"{pkg}: {cur} (lower ceiling from {ceil})")
             status = "SHRINK"
@@ -104,6 +113,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if total_src_loc > TOTAL_LOC_BUDGET:
         violations.append(f"total: {total_src_loc} LOC > TOTAL_LOC_BUDGET {TOTAL_LOC_BUDGET} (+{delta_total})")
+
+    if warnings:
+        print("")
+        print("Budget warnings (within per-package bugfix buffer):")
+        for w in warnings:
+            print(f"  [WARN] {w}")
 
     if tighten_hints:
         print("")

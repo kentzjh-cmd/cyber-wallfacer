@@ -443,9 +443,30 @@ class SandboxHttpSessionTests(unittest.TestCase):
             allow_write_prefixes=("/api/login",),
             requester=_fake_req,
         )
-        self.assertEqual(login_session.request(method="POST", path="/api/login").status_code, 200)
-        with self.assertRaises(ValueError):
-            login_session.request(method="POST", path="/api/BasketItems/")
+        for allowed_path in ("/api/login", "/api/login/", "/api/login/step2", "/api/login?next=1"):
+            with self.subTest(allowed_path=allowed_path):
+                self.assertEqual(
+                    login_session.request(method="POST", path=allowed_path).status_code, 200
+                )
+        for blocked_path in (
+            "/api/BasketItems/",
+            "/api/login_admin_reset",
+            "/api/login-delete",
+            "/api/login/../admin",
+        ):
+            with self.subTest(blocked_path=blocked_path):
+                with self.assertRaises(ValueError):
+                    login_session.request(method="POST", path=blocked_path)
+
+        with self.assertRaisesRegex(ValueError, "must not override scheme or authority"):
+            login_session.request(method="POST", path="//evil.com/api/login")
+
+        root_session = SandboxHttpSession(
+            direct_base_url="http://127.0.0.1:8080",
+            allow_write_prefixes=("/",),
+            requester=_fake_req,
+        )
+        self.assertEqual(root_session.request(method="POST", path="/api/anything").status_code, 200)
 
     def test_replay_closure_rejects_404_without_benign_control(self) -> None:
         from wallfacer.sandbox.probe_profile import ProbeResponse
@@ -469,6 +490,14 @@ class SandboxHttpSessionTests(unittest.TestCase):
         self.assertFalse(no_control.attack_blocked)
         self.assertIn("404", no_control.summary)
 
+        no_control_quote = session.replay_closure(
+            attack_steps=[{"method": "GET", "path": "/api/target"}],
+            attack_indicator_quote="secret_leak",
+        )
+        self.assertFalse(no_control_quote.closed)
+        self.assertFalse(no_control_quote.attack_blocked)
+        self.assertIn("404", no_control_quote.summary)
+
         with_control = session.replay_closure(
             attack_steps=[{"method": "GET", "path": "/api/target"}],
             benign_steps=[{"method": "GET", "path": "/api/health"}],
@@ -476,6 +505,15 @@ class SandboxHttpSessionTests(unittest.TestCase):
         self.assertTrue(with_control.closed)
         self.assertTrue(with_control.attack_blocked)
         self.assertTrue(with_control.control_passed)
+
+        with_control_quote = session.replay_closure(
+            attack_steps=[{"method": "GET", "path": "/api/target"}],
+            attack_indicator_quote="secret_leak",
+            benign_steps=[{"method": "GET", "path": "/api/health"}],
+        )
+        self.assertTrue(with_control_quote.closed)
+        self.assertTrue(with_control_quote.attack_blocked)
+        self.assertTrue(with_control_quote.control_passed)
 
     def test_factory_forwards_allow_write_prefixes_option(self) -> None:
         from types import SimpleNamespace

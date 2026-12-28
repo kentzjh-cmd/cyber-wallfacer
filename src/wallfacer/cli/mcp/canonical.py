@@ -176,7 +176,14 @@ CANONICAL_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
         "description": (
             "Perform evidence-gated writes into the persistent SecurityGraph: assert findings "
             "or cross-layer links, refute items, record stateful findings, or anchor/refute "
-            "runtime observations. Unanchored writes are mechanically rejected."
+            "runtime observations. Unanchored writes are mechanically rejected. "
+            "Required keys by action: "
+            "assert_finding(node_id, name, node_type, layer, anchor|anchors); "
+            "assert_link(source_id, target_id, relation, anchor|anchors); "
+            "refute_item(target_kind, reason, anchor|anchors, node_id|source_id+target_id+relation); "
+            "record_stateful_finding(title, vuln_type, summary, receipt_ids); "
+            "anchor_observation(observation_id, evidence_refs); "
+            "refute_observation(observation_id, rationale, evidence_refs|receipt_ids)."
         ),
         "inputSchema": {
             "type": "object",
@@ -194,6 +201,33 @@ CANONICAL_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                     "description": "Anchored graph mutation to perform.",
                 },
                 "workspace": {"type": "string", "description": "Workspace directory path."},
+                "anchor": {"type": "object", "description": "Single LayeredAnchor payload to verify."},
+                "anchors": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "List of LayeredAnchor payloads to verify.",
+                },
+                "node_id": {"type": "string"},
+                "name": {"type": "string"},
+                "node_type": {"type": "string"},
+                "layer": {"type": "string"},
+                "source_id": {"type": "string"},
+                "target_id": {"type": "string"},
+                "relation": {"type": "string"},
+                "target_kind": {"type": "string", "enum": ["node", "edge"]},
+                "reason": {"type": "string"},
+                "rationale": {"type": "string"},
+                "title": {"type": "string"},
+                "vuln_type": {"type": "string"},
+                "summary": {"type": "string"},
+                "receipt_ids": {"type": "array", "items": {"type": "string"}},
+                "verbatim_quotes": {"type": "object", "additionalProperties": {"type": "string"}},
+                "entry_point": {"type": "string"},
+                "evidence_refs": {"type": "array", "items": {"type": "string"}},
+                "code_quotes": {"type": "object", "additionalProperties": {"type": "string"}},
+                "observation_id": {"type": "string"},
+                "verdict": {"type": "string", "enum": ["confirmed", "refuted"]},
+                "attributes": {"type": "object"},
             },
             "required": ["action", "workspace"],
             "additionalProperties": True,
@@ -219,7 +253,6 @@ CANONICAL_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 "include_crown_jewels": {"type": "boolean"},
                 "use_llm": {"type": "boolean"},
                 "audit_code": {"type": "boolean"},
-                "collaborate": {"type": "boolean"},
                 "save_run": {"type": "boolean"},
                 "run_id": {"type": "string"},
                 "resume_run_id": {"type": "string"},
@@ -254,7 +287,11 @@ CANONICAL_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
         "name": "wallfacer_sandbox_http",
         "description": (
             "Execute guarded stateful HTTP requests, multi-role differential checks, or "
-            "session resets strictly inside the isolated sandbox with content-addressed receipts."
+            "session resets strictly inside the isolated sandbox with content-addressed receipts. "
+            "Required keys by action: "
+            "request(path; optional method/params/headers/body/json_body/auth_profile/channel/session_id); "
+            "diff(path; optional profiles/method/params/headers/body/json_body/channel/session_id); "
+            "reset(optional session_id/clear_history)."
         ),
         "inputSchema": {
             "type": "object",
@@ -265,6 +302,26 @@ CANONICAL_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                     "description": "Stateful HTTP sandbox operation.",
                 },
                 "workspace": {"type": "string", "description": "Workspace directory path."},
+                "method": {
+                    "type": "string",
+                    "enum": ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"],
+                },
+                "path": {"type": "string", "description": "Relative request path starting with '/'."},
+                "params": {"type": "object", "additionalProperties": {"type": "string"}},
+                "headers": {"type": "object", "additionalProperties": {"type": "string"}},
+                "body": {"type": "string"},
+                "json_body": {},
+                "auth_profile": {"type": "string"},
+                "profiles": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Auth profile names for diff action.",
+                },
+                "channel": {"type": "string", "enum": ["waf", "direct"]},
+                "session_id": {"type": "string"},
+                "clear_history": {"type": "boolean"},
+                "chain_id": {"type": "string"},
+                "gate_id": {"type": "string"},
             },
             "required": ["action", "workspace"],
             "additionalProperties": True,
@@ -274,7 +331,13 @@ CANONICAL_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
         "name": "wallfacer_sandbox_probe",
         "description": (
             "Execute or manage isolated sandbox verification probes: single-gate replay, "
-            "non-destructive CVE runtime checks, or async probe submit/poll/cancel."
+            "non-destructive CVE runtime checks, or async probe submit/poll/cancel. "
+            "Required keys by action: "
+            "verify_gate(chain_id; optional gate_id/sandbox); "
+            "verify_cve_runtime(optional chain_id/min_cve_severity/container); "
+            "submit(chain_id, gate_id; optional stage/hypothesis/probe_overrides/rationale); "
+            "poll(optional job_ids/chain_id/timeout/only_completed/persist_to_graph); "
+            "cancel(chain_id; optional reason)."
         ),
         "inputSchema": {
             "type": "object",
@@ -288,6 +351,17 @@ CANONICAL_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 "include_cves": {"type": "boolean"},
                 "min_cve_severity": {"type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"]},
                 "sandbox": {"type": "string", "enum": ["local_rule", "live"]},
+                "chain_id": {"type": "string"},
+                "gate_id": {"type": "string"},
+                "stage": {"type": "string"},
+                "hypothesis": {"type": "object"},
+                "probe_overrides": {"type": "object"},
+                "job_ids": {"type": "array", "items": {"type": "string"}},
+                "timeout": {"type": "number"},
+                "only_completed": {"type": "boolean"},
+                "persist_to_graph": {"type": "boolean"},
+                "reason": {"type": "string"},
+                "container": {"type": "string"},
             },
             "required": ["action", "workspace"],
             "additionalProperties": True,
@@ -297,7 +371,11 @@ CANONICAL_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
         "name": "wallfacer_closure",
         "description": (
             "Generate a Coding-Agent remediation brief, verify proof-of-closure for an attack "
-            "chain, or replay a multi-step stateful closure sequence with benign control checks."
+            "chain, or replay a multi-step stateful closure sequence with benign control checks. "
+            "Required keys by action: "
+            "brief(chain_id; optional preferred_action/verify/sandbox); "
+            "close_chain(chain_id; optional apply_sandbox/action_type/require_control_check/include_pr_evidence/container/sandbox); "
+            "replay_stateful(attack_receipt_ids|attack_steps; optional finding_id/attack_indicator_quote/benign_steps)."
         ),
         "inputSchema": {
             "type": "object",
@@ -311,6 +389,19 @@ CANONICAL_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 "include_cves": {"type": "boolean"},
                 "min_cve_severity": {"type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"]},
                 "sandbox": {"type": "string", "enum": ["local_rule", "live"]},
+                "chain_id": {"type": "string"},
+                "preferred_action": {"type": "string"},
+                "verify": {"type": "boolean"},
+                "apply_sandbox": {"type": "boolean"},
+                "action_type": {"type": "string"},
+                "require_control_check": {"type": "boolean"},
+                "include_pr_evidence": {"type": "boolean"},
+                "container": {"type": "string"},
+                "finding_id": {"type": "string"},
+                "attack_receipt_ids": {"type": "array", "items": {"type": "string"}},
+                "attack_steps": {"type": "array", "items": {"type": "object"}},
+                "attack_indicator_quote": {"type": "string"},
+                "benign_steps": {"type": "array", "items": {"type": "object"}},
             },
             "required": ["action", "workspace"],
             "additionalProperties": True,
