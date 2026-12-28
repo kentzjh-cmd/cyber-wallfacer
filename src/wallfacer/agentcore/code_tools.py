@@ -86,6 +86,7 @@ _OUTLINE_FALLBACK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 _RG_EXECUTABLE: str | None = shutil.which("rg")
 _GREP_EXECUTABLE: str | None = shutil.which("grep")
+_UNSET: Any = object()
 
 
 def _call_dotted_name(node: ast.AST) -> str:
@@ -380,9 +381,11 @@ class ListWorkspaceFilesTool:
         self,
         workspace_root: str | Path,
         allowed_roots: Sequence[str | Path] | None = None,
+        rg_executable: str | None = _UNSET,
     ) -> None:
         self._ctx = ToolContext.create(workspace_root, allowed_roots=allowed_roots)
         self._roots = self._ctx.roots
+        self._rg_executable = _RG_EXECUTABLE if rg_executable is _UNSET else rg_executable
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         subdir = str(args["subdir"]) if args.get("subdir") is not None else None
@@ -397,7 +400,7 @@ class ListWorkspaceFilesTool:
         )
         max_results = parse_bounded_int(args, "max_results", 150, minimum=1, maximum=300)
         all_files = _fast_list_confined_files(
-            self._roots, subdir=subdir, extensions=extensions, rg_executable=_RG_EXECUTABLE
+            self._roots, subdir=subdir, extensions=extensions, rg_executable=self._rg_executable
         )
         if pattern:
             all_files = [(fp, rel) for fp, rel in all_files if _matches_glob_pattern(rel, pattern)]
@@ -526,11 +529,15 @@ class SearchCodeTool:
         allowed_roots: Sequence[str | Path] | None = None,
         session: CodeAuditSessionState | None = None,
         max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+        rg_executable: str | None = _UNSET,
+        grep_executable: str | None = _UNSET,
     ) -> None:
         self._roots = _normalize_roots(workspace_root, allowed_roots)
         self._redactor = redactor
         self._session = session
         self._max_file_bytes = max(1, max_file_bytes)
+        self._rg_executable = _RG_EXECUTABLE if rg_executable is _UNSET else rg_executable
+        self._grep_executable = _GREP_EXECUTABLE if grep_executable is _UNSET else grep_executable
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
         engine = CodeSearchEngine(
@@ -538,8 +545,8 @@ class SearchCodeTool:
             self._redactor,
             session=self._session,
             max_file_bytes=self._max_file_bytes,
-            rg_executable=_RG_EXECUTABLE,
-            grep_executable=_GREP_EXECUTABLE,
+            rg_executable=self._rg_executable,
+            grep_executable=self._grep_executable,
         )
         return engine.execute(args)
 
@@ -577,7 +584,11 @@ class FindCallersTool:
         allowed_roots: Sequence[str | Path] | None = None,
         session: CodeAuditSessionState | None = None,
         max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+        rg_executable: str | None = _UNSET,
+        grep_executable: str | None = _UNSET,
     ) -> None:
+        self._rg_executable = _RG_EXECUTABLE if rg_executable is _UNSET else rg_executable
+        self._grep_executable = _GREP_EXECUTABLE if grep_executable is _UNSET else grep_executable
         self._ctx = ToolContext.create(
             workspace_root,
             redactor=redactor,
@@ -616,8 +627,8 @@ class FindCallersTool:
             glob_pat=glob_pat,
             exclude_globs=exclude_globs,
             max_file_bytes=self._max_file_bytes,
-            rg_executable=_RG_EXECUTABLE,
-            grep_executable=_GREP_EXECUTABLE,
+            rg_executable=self._rg_executable,
+            grep_executable=self._grep_executable,
         )
         if fast_hits is not None:
             candidate_files = fast_hits[0]
