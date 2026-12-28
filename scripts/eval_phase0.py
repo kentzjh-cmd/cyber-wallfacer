@@ -208,6 +208,25 @@ def _ensure_sarif(cache_dir: Path, benchmark_root: Path, rescan: bool = False) -
     return sarif
 
 
+def unique_calls_pairs(edges: Sequence[Any]) -> set[tuple[str, str]]:
+    """Return the unique (source_id, target_id) pairs behind CALLS edges.
+
+    Duplicate CALLS edges are redundant copies of the same endpoint-to-sink
+    wiring, so the Phase 0 ratchet must measure **connectivity**, not how many
+    times the collector emitted an edge. Counting unique pairs keeps the metric
+    stable no matter how the upstream sink clustering groups repeated findings.
+    """
+    return {
+        (edge.source_id, edge.target_id)
+        for edge in edges
+        if _relation_name(edge.relation) == RelationType.CALLS.value
+    }
+
+
+def unique_edge_keys(edges: Sequence[Any]) -> set[tuple[str, str, str]]:
+    """Return the distinct (source_id, target_id, relation) edges."""
+    return {(edge.source_id, edge.target_id, _relation_name(edge.relation)) for edge in edges}
+
 def run_static_audit(
     cache_dir: Path,
     benchmark_root: Path,
@@ -241,8 +260,8 @@ def run_static_audit(
         detections.setdefault(Path(file_attr).stem, set()).add(vuln_type)
 
     sink_nodes = [n for n in nodes if n.node_type == NodeType.CODE_SINK]
-    calls_edges = [e for e in edges if _relation_name(e.relation) == RelationType.CALLS.value]
-    linked_sink_ids = {e.target_id for e in calls_edges}
+    calls_pairs = unique_calls_pairs(edges)
+    linked_sink_ids = {target_id for _, target_id in calls_pairs}
     engine_name = (
         str(sink_nodes[0].attributes.get("ruleset") or "semgrep")
         if sink_nodes
@@ -262,8 +281,8 @@ def run_static_audit(
     facts = {
         "elapsed_sec": round(elapsed, 3),
         "node_count": len(nodes),
-        "edge_count": len(edges),
-        "calls_edge_count": len(calls_edges),
+        "edge_count": len(unique_edge_keys(edges)),
+        "calls_edge_count": len(calls_pairs),
         "linked_sink_count": len(linked_sink_ids),
         "sink_node_count": len(sink_nodes),
         "endpoint_node_count": sum(1 for n in nodes if n.node_type == NodeType.CODE_ENDPOINT),
@@ -280,7 +299,8 @@ def run_static_audit(
         "engine_name": engine_name,
         "engine_version": engine_version,
         "edge_signatures": sorted(
-            f"{e.source_id}|{_relation_name(e.relation)}|{e.target_id}" for e in edges
+            f"{source}|{relation}|{target}"
+            for source, target, relation in unique_edge_keys(edges)
         ),
         "node_signatures": sorted(f"{n.node_id}|{n.node_type.value}" for n in nodes),
     }
@@ -472,7 +492,13 @@ def detect_incomparability(
 
 
 def compare_to_baseline(report: dict[str, Any], baseline: dict[str, Any]) -> list[str]:
-    """Return human-readable regression descriptions (empty when no regression)."""
+    """Return human-readable regression descriptions (empty when no regression).
+
+    ``runtime.calls_edge_count`` and ``runtime.linked_sink_count`` are compared on
+    **unique** endpoint-to-sink pairs (see :func:`unique_calls_pairs`): a duplicated
+    edge can never masquerade as added connectivity, and a deduplicated graph can
+    never look like a coverage regression.
+    """
     regressions: list[str] = []
     if baseline.get("idempotent") is True and report.get("idempotent") is not True:
         regressions.append(
