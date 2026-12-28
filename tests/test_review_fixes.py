@@ -13,8 +13,11 @@ from __future__ import annotations
 
 import json
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from wallfacer.agentcore import RecordGateVerdictTool, RegexRedactor
@@ -30,10 +33,7 @@ from wallfacer.models import (
     VerificationConfig,
     WorkspaceConfig,
 )
-from wallfacer.service.onboarding import (
-    check_workspace_readiness,
-    resolve_workspace_probe_profile,
-)
+from wallfacer.service.onboarding import check_workspace_readiness
 from wallfacer.service.pipeline import WorkspacePipelineService
 from wallfacer.workspace import LocalWorkspaceManager
 
@@ -169,8 +169,53 @@ class McpRunPipelineRegressionTests(unittest.TestCase):
             self.assertIn("code_audit: LLM stage skipped (no audit targets).", warnings)
 
 
+class _ProfileStubServer:
+    """Loopback stub that records the login requests a readiness check triggers."""
+
+    def __init__(self) -> None:
+        self.requests: list[str] = []
+        self._server = HTTPServer(("127.0.0.1", 0), self._make_handler())
+        self.port = int(self._server.server_address[1])
+        self.base_url = f"http://127.0.0.1:{self.port}/"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def _make_handler(self) -> type[BaseHTTPRequestHandler]:
+        requests = self.requests
+
+        class _Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: Any) -> None:
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                self.rfile.read(length)
+                requests.append(self.path)
+                body = b'{"error":"unauthorized"}'
+                self.send_response(401)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        return _Handler
+
+    def __enter__(self) -> _ProfileStubServer:
+        return self
+
+    def __exit__(self, *_args: object) -> bool:
+        self._server.shutdown()
+        self._server.server_close()
+        return False
+
+
 class ProbeProfileConfinementTests(unittest.TestCase):
-    """``verification.probe_profile`` must stay inside the workspace root."""
+    """``verification.probe_profile`` must stay inside the workspace root.
+
+    The public entry point is ``check_workspace_readiness``: it resolves the
+    declared probe profile, reports a rejection note in ``next_steps`` when
+    the profile escapes the workspace root, and only then derives the live
+    target base URL from the resolved profile.
+    """
 
     def _workspace(self, root: Path, probe_profile: str) -> WorkspaceConfig:
         return WorkspaceConfig(
@@ -189,66 +234,96 @@ class ProbeProfileConfinementTests(unittest.TestCase):
             verification=VerificationConfig(
                 sandbox="local_rule",
                 probe_profile=probe_profile,
-                options={"auth_profiles": {"default": {}}},
+                options={
+                    "auth_profiles": {
+                        "default": {
+                            "login": {"path": "/login", "json_body": {"username": "probe"}}
+                        }
+                    }
+                },
             ),
             disabled_layers=[ControlLayer.WAF, ControlLayer.EDR, ControlLayer.CLOUD],
         )
+
+    def _readiness(self, root: Path, probe_profile: str) -> dict[str, Any]:
+        """Persist the workspace manifest and run the public readiness check."""
+        manager = LocalWorkspaceManager()
+        manager.save_workspace(self._workspace(root, probe_profile))
+        return check_workspace_readiness(manager, root, test_auth_profiles=True)
 
     def test_relative_escape_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             outer = Path(tmp)
             root = outer / "ws"
-            root.mkdir()
+            (root / "sources" / "code").mkdir(parents=True)
             (outer / "profile.json").write_text(
                 json.dumps({"waf": {"base_url": "http://127.0.0.1:1/"}}),
                 encoding="utf-8",
             )
-            ws = self._workspace(root, "../profile.json")
-            path, note = resolve_workspace_probe_profile(ws, root)
-            self.assertIsNone(path)
-            self.assertIn("outside the workspace root", note)
+            result = self._readiness(root, "../profile.json")
+            next_steps = [str(step) for step in result["next_steps"]]
+            self.assertTrue(
+                any("outside the workspace root" in step for step in next_steps),
+                f"expected a rejection note in next_steps, got {next_steps}",
+            )
+            # The escaped profile is never read, so no base URL was derived from it.
+            self.assertEqual(
+                result["auth_profiles"][0]["error"],
+                "auth login requires a base_url",
+            )
 
     def test_absolute_escape_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             outer = Path(tmp)
             root = outer / "ws"
-            root.mkdir()
+            (root / "sources" / "code").mkdir(parents=True)
             outside = outer / "profile.json"
             outside.write_text(
                 json.dumps({"waf": {"base_url": "http://127.0.0.1:1/"}}),
                 encoding="utf-8",
             )
-            ws = self._workspace(root, str(outside))
-            path, note = resolve_workspace_probe_profile(ws, root)
-            self.assertIsNone(path)
-            self.assertIn("outside the workspace root", note)
+            result = self._readiness(root, str(outside))
+            next_steps = [str(step) for step in result["next_steps"]]
+            self.assertTrue(
+                any("outside the workspace root" in step for step in next_steps),
+                f"expected a rejection note in next_steps, got {next_steps}",
+            )
+            self.assertEqual(
+                result["auth_profiles"][0]["error"],
+                "auth login requires a base_url",
+            )
 
     def test_profile_inside_the_workspace_is_accepted(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, _ProfileStubServer() as stub:
             root = Path(tmp)
+            (root / "sources" / "code").mkdir(parents=True)
             (root / "profile.json").write_text(
-                json.dumps({"waf": {"base_url": "http://127.0.0.1:1/"}}),
+                json.dumps({"waf": {"base_url": stub.base_url}}),
                 encoding="utf-8",
             )
-            ws = self._workspace(root, "profile.json")
-            path, note = resolve_workspace_probe_profile(ws, root)
-            self.assertEqual(note, "")
-            self.assertIsNotNone(path)
-            assert path is not None
-            self.assertEqual(path, (root / "profile.json").resolve())
+            result = self._readiness(root, "profile.json")
+            next_steps = [str(step) for step in result["next_steps"]]
+            self.assertFalse(
+                any("outside the workspace root" in step for step in next_steps),
+                f"expected no rejection note in next_steps, got {next_steps}",
+            )
+            # The in-root profile was resolved and used as the live target base URL.
+            self.assertEqual(stub.requests, ["/login"])
+            self.assertEqual(
+                result["auth_profiles"][0]["error"],
+                "login rejected with HTTP 401",
+            )
 
     def test_readiness_reports_a_rejected_probe_profile(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             outer = Path(tmp)
             root = outer / "ws"
-            root.mkdir()
+            (root / "sources" / "code").mkdir(parents=True)
             (outer / "profile.json").write_text(
                 json.dumps({"waf": {"base_url": "http://127.0.0.1:1/"}}),
                 encoding="utf-8",
             )
-            manager = LocalWorkspaceManager()
-            manager.save_workspace(self._workspace(root, "../profile.json"))
-            result = check_workspace_readiness(manager, root, test_auth_profiles=True)
+            result = self._readiness(root, "../profile.json")
             next_steps = [str(step) for step in result["next_steps"]]
             self.assertTrue(
                 any("outside the workspace root" in step for step in next_steps),

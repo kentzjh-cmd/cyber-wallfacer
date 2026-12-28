@@ -1,13 +1,16 @@
-"""Unit tests for declarative HTTP login flows, 401 refresh, multi-role auth, and redaction."""
+"""Unit tests for declarative HTTP login flows, 401 refresh, multi-role auth, CSRF."""
 
 from __future__ import annotations
 
 import io
 import json
+import tempfile
 import threading
 import unittest
+import urllib.parse
 import urllib.request
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
@@ -21,7 +24,9 @@ from wallfacer.models import (
     KillChainStage,
     NodeType,
     SecurityNode,
+    VerificationConfig,
     VerificationLevel,
+    WorkspaceConfig,
 )
 from wallfacer.sandbox.auth_session import (
     AuthLoginSpec,
@@ -36,6 +41,16 @@ from wallfacer.sandbox.live import (
     LiveProbeProfile,
 )
 from wallfacer.sandbox.live_transport import perform_request
+
+
+def _secret_workspace(root: Path, options: dict[str, Any]) -> WorkspaceConfig:
+    """Build a minimal workspace whose verification options carry the given secrets."""
+    return WorkspaceConfig(
+        project_id="pilot-auth",
+        name="Pilot Auth",
+        root_dir=str(root),
+        verification=VerificationConfig(sandbox="live", options=options),
+    )
 
 
 class _AuthStubState:
@@ -150,6 +165,17 @@ def _make_handler(state: _AuthStubState) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
 
     return _Handler
+
+
+def _start_stub_server(
+    handler_cls: type[BaseHTTPRequestHandler],
+) -> tuple[ThreadingHTTPServer, str]:
+    """Start a threaded stub HTTP server and return it with its base URL."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{port}"
 
 
 class AuthSessionFlowTests(unittest.TestCase):
@@ -385,43 +411,53 @@ class AuthSessionFlowTests(unittest.TestCase):
             )
 
     def test_manifest_secret_hygiene_allows_env_placeholders_and_blocks_plaintext(self) -> None:
-        from wallfacer.workspace.manager import check_secret_mapping
+        from wallfacer.workspace import LocalWorkspaceManager
         from wallfacer.workspace.schema import validate_workspace_manifest
 
-        # Exact ${UPPER_SNAKE} placeholder is allowed in both manager and schema validators.
-        check_secret_mapping(
-            {"auth": {"json_body": {"password": "${MEMOS_PILOT_PASS}"}}},
-            "verification.options",
-        )
-        valid_manifest = {
-            "project_id": "pilot-auth",
-            "name": "Pilot Auth",
-            "sources": [],
-            "verification": {
-                "sandbox": "live",
-                "options": {
-                    "auth": {
-                        "path": "/api/v1/auth/signin",
-                        "json_body": {"password": "${MEMOS_PILOT_PASS}"},
-                    }
-                },
-            },
-        }
-        result = validate_workspace_manifest(valid_manifest)
-        self.assertTrue(result.valid, result.issues)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manager = LocalWorkspaceManager()
 
-        # Plaintext and partially interpolated values are still rejected.
-        for bad_val in ("SuperSecret123!", "${MEMOS_PILOT_PASS}extra", "${lower_case}"):
-            with self.assertRaises(ValueError):
-                check_secret_mapping({"password": bad_val}, "verification.options")
-            bad_manifest = {
+            # Exact ${UPPER_SNAKE} placeholder is allowed by the manager write path.
+            manager.save_workspace(
+                _secret_workspace(root, {"auth": {"json_body": {"password": "${MEMOS_PILOT_PASS}"}}})
+            )
+            reloaded = manager.load_workspace(str(root))
+            self.assertEqual(
+                reloaded.verification.options["auth"]["json_body"]["password"],
+                "${MEMOS_PILOT_PASS}",
+            )
+            valid_manifest = {
                 "project_id": "pilot-auth",
                 "name": "Pilot Auth",
                 "sources": [],
-                "verification": {"sandbox": "live", "options": {"password": bad_val}},
+                "verification": {
+                    "sandbox": "live",
+                    "options": {
+                        "auth": {
+                            "path": "/api/v1/auth/signin",
+                            "json_body": {"password": "${MEMOS_PILOT_PASS}"},
+                        }
+                    },
+                },
             }
-            bad_res = validate_workspace_manifest(bad_manifest)
-            self.assertFalse(bad_res.valid)
+            result = validate_workspace_manifest(valid_manifest)
+            self.assertTrue(result.valid, result.issues)
+
+            # Plaintext and partially interpolated values are still rejected.
+            for bad_val in ("SuperSecret123!", "${MEMOS_PILOT_PASS}extra", "${lower_case}"):
+                with self.assertRaises(ValueError) as ctx:
+                    manager.save_workspace(_secret_workspace(root, {"password": bad_val}))
+                self.assertIn("Plaintext credential option", str(ctx.exception))
+                self.assertIn("verification.options.password", str(ctx.exception))
+                bad_manifest = {
+                    "project_id": "pilot-auth",
+                    "name": "Pilot Auth",
+                    "sources": [],
+                    "verification": {"sandbox": "live", "options": {"password": bad_val}},
+                }
+                bad_res = validate_workspace_manifest(bad_manifest)
+                self.assertFalse(bad_res.valid)
 
     def test_self_hosted_nginx_host_remediation_avoids_aws_hcl(self) -> None:
         from wallfacer.closure.planner import MinimalCostClosurePlanner
@@ -662,6 +698,170 @@ class AuthSessionRetryContractTests(unittest.TestCase):
         self.assertIn("401", provider.last_error("user"))
         self.assertTrue(err2.closed_flag)
 
+
+class HtmlCsrfFieldExtractionTests(unittest.TestCase):
+    """Acceptance criterion 4: Non-'token' HTML CSRF field extraction & form injection."""
+
+    def test_html_csrf_field_extraction_drives_login_form_injection(self) -> None:
+        cases = (
+            (
+                '<input type="hidden" name="_csrf" value="abc123">',
+                "",
+                ("_csrf", "abc123"),
+            ),
+            (
+                '<input value="rails_tok_9" name="authenticity_token" type="hidden">',
+                "",
+                ("authenticity_token", "rails_tok_9"),
+            ),
+            (
+                '<input name="csrf_token" value="dj_777">',
+                "",
+                ("csrf_token", "dj_777"),
+            ),
+            (
+                '<input name="custom_xsrf" value="x9">',
+                "custom_xsrf",
+                ("custom_xsrf", "x9"),
+            ),
+            (
+                "<html>no input</html>",
+                "",
+                ("", ""),
+            ),
+        )
+        for html, configured_field, expected in cases:
+            with self.subTest(expected=expected):
+                received_forms: list[dict[str, list[str]]] = []
+
+                def _make_handler(
+                    field_html: str,
+                    sink: list[dict[str, list[str]]],
+                ) -> type[BaseHTTPRequestHandler]:
+                    class _CsrfLoginHandler(BaseHTTPRequestHandler):
+                        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                            del format, args
+
+                        def do_GET(self) -> None:
+                            body = field_html.encode()
+                            self.send_response(200)
+                            self.send_header("Content-Type", "text/html")
+                            self.send_header("Content-Length", str(len(body)))
+                            self.end_headers()
+                            self.wfile.write(body)
+
+                        def do_POST(self) -> None:
+                            length = int(self.headers.get("Content-Length", "0"))
+                            raw = self.rfile.read(length).decode("utf-8", "replace")
+                            sink.append(urllib.parse.parse_qs(raw))
+                            self.send_response(200)
+                            self.send_header("Set-Cookie", "sess=ok; Path=/")
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+
+                    return _CsrfLoginHandler
+
+                server, base_url = _start_stub_server(_make_handler(html, received_forms))
+                try:
+                    profile: dict[str, Any] = {
+                        "login_url": "/login",
+                        "body": {"username": "alice", "password": "${PASS}"},
+                    }
+                    if configured_field:
+                        profile["csrf_form_field"] = configured_field
+                    provider = build_auth_session_provider(
+                        {"auth_profiles": {"viewer": profile}},
+                        {"PASS": "s3cr3t_pass"},
+                        base_url=base_url,
+                    )
+                    self.assertIsNotNone(provider)
+                    assert provider is not None
+                    headers = provider.get_headers("viewer")
+                    self.assertEqual(provider.last_error("viewer"), "")
+                    self.assertIn("sess=ok", headers.get("Cookie", ""))
+                    self.assertEqual(len(received_forms), 1)
+                    submitted = received_forms[0]
+                    # The token is never submitted under a generic "token" field name.
+                    self.assertNotIn("token", submitted)
+                    if expected[0]:
+                        self.assertEqual(submitted.get(expected[0]), [expected[1]])
+                    else:
+                        self.assertEqual(
+                            sorted(k for k in submitted if "csrf" in k or "token" in k),
+                            [],
+                        )
+                finally:
+                    server.shutdown()
+                    server.server_close()
+
+    def test_auth_session_provider_injects_matched_non_token_csrf_field(self) -> None:
+        for expected_field in ("_csrf", "authenticity_token"):
+            received_forms: list[dict[str, list[str]]] = []
+
+            def _make_handler(
+                field_name: str,
+                sink: list[dict[str, list[str]]],
+            ) -> type[BaseHTTPRequestHandler]:
+                class _CsrfLoginHandler(BaseHTTPRequestHandler):
+                    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                        del format, args
+
+                    def do_GET(self) -> None:
+                        html = (
+                            f'<form><input type="hidden" name="{field_name}" '
+                            f'value="tok_for_{field_name}"></form>'
+                        ).encode()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/html")
+                        self.send_header("Content-Length", str(len(html)))
+                        self.end_headers()
+                        self.wfile.write(html)
+
+                    def do_POST(self) -> None:
+                        length = int(self.headers.get("Content-Length", "0"))
+                        raw = self.rfile.read(length).decode("utf-8", "replace")
+                        parsed = urllib.parse.parse_qs(raw)
+                        sink.append(parsed)
+                        if (
+                            "token" in parsed
+                            or parsed.get(field_name, [""])[0] != f"tok_for_{field_name}"
+                        ):
+                            self.send_response(403)
+                            self.end_headers()
+                            self.wfile.write(b"Invalid CSRF field")
+                            return
+                        self.send_response(200)
+                        self.send_header("Set-Cookie", f"sess=ok_{field_name}; Path=/")
+                        self.end_headers()
+                        self.wfile.write(b"OK")
+
+                return _CsrfLoginHandler
+
+            server, base_url = _start_stub_server(_make_handler(expected_field, received_forms))
+            try:
+                provider = build_auth_session_provider(
+                    {
+                        "auth_profiles": {
+                            "viewer": {
+                                "login_url": "/login",
+                                "body": {"username": "alice", "password": "${PASS}"},
+                            }
+                        }
+                    },
+                    {"PASS": "s3cr3t_pass"},
+                    base_url=base_url,
+                )
+                self.assertIsNotNone(provider)
+                assert provider is not None
+                headers = provider.get_headers("viewer")
+                self.assertEqual(provider.last_error("viewer"), "")
+                self.assertIn(f"sess=ok_{expected_field}", headers.get("Cookie", ""))
+                self.assertEqual(len(received_forms), 1)
+                self.assertIn(expected_field, received_forms[0])
+                self.assertNotIn("token", received_forms[0])
+            finally:
+                server.shutdown()
+                server.server_close()
 
 if __name__ == "__main__":
     unittest.main()

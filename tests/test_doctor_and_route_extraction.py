@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import tempfile
 import unittest
 import warnings
 from pathlib import Path
 
-from wallfacer.collectors.code import extract_routes_from_decorator
-from wallfacer.models import ControlLayer, DataSourceConfig, WorkspaceConfig
+from wallfacer.collectors.code import CodeCollector
+from wallfacer.models import ControlLayer, DataSourceConfig, NodeType, WorkspaceConfig
 from wallfacer.service.doctor import render_doctor_text, run_doctor
 from wallfacer.service.review_queue import (
     discover_proxy_config_files,
@@ -21,24 +20,44 @@ from wallfacer.workspace.discovery import diagnose_unrecognized_sources
 
 class TestFreshLabCollectorFixes(unittest.TestCase):
     def test_mock_patch_decorators_are_not_extracted_as_http_routes(self) -> None:
-        src = (
-            '@patch("requests.request")\n'
-            '@mock.patch("litellm.get_model_info")\n'
-            '@custom_alias.patch("pkg.mod.func")\n'
-            '@app.get("/api/v1/watches")\n'
-            'def handler(): pass\n'
-        )
-        tree = ast.parse(src)
-        fn = tree.body[0]
-        assert isinstance(fn, ast.FunctionDef)
-        routes = []
-        for dec in fn.decorator_list:
-            routes.extend(extract_routes_from_decorator(dec))
-        self.assertEqual(routes, [("GET", "/api/v1/watches")])
+        # The decorator scanner is private, so the exclusion is observed through
+        # the public collector: mock.patch-style decorators must not become
+        # endpoints, while the real route decorator still does.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            (repo / "handlers.py").write_text(
+                '@patch("requests.request")\n'
+                '@mock.patch("litellm.get_model_info")\n'
+                '@custom_alias.patch("pkg.mod.func")\n'
+                '@app.get("/api/v1/watches")\n'
+                "def handler(): pass\n"
+                '@patch("requests.request")\n'
+                '@mock.patch("litellm.get_model_info")\n'
+                '@custom_alias.patch("pkg.mod.func")\n'
+                "def only_patches(): pass\n",
+                encoding="utf-8",
+            )
+            nodes, _ = CodeCollector().collect(
+                DataSourceConfig(
+                    source_id="src-code",
+                    layer=ControlLayer.CODE,
+                    provider="python-ast",
+                    location=str(repo),
+                ),
+                project_id="p",
+            )
+            endpoints = {
+                n.node_id for n in nodes if n.node_type == NodeType.CODE_ENDPOINT
+            }
+            self.assertEqual(endpoints, {"ep:get:/api/v1/watches"})
+            endpoint = next(
+                n for n in nodes if n.node_id == "ep:get:/api/v1/watches"
+            )
+            self.assertEqual(endpoint.attributes["method"], "GET")
+            self.assertEqual(endpoint.attributes["path"], "/api/v1/watches")
 
     def test_syntax_warning_suppressed_on_third_party_python_parse(self) -> None:
-        from wallfacer.collectors.code import CodeCollector
-
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
             repo.mkdir()

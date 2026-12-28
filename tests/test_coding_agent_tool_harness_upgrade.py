@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -29,8 +30,6 @@ from wallfacer.agentcore import (
     ToolInputError,
     is_live_network_llm_client,
 )
-from wallfacer.agentcore import code_tools as code_tools_mod
-from wallfacer.agentcore import harness as harness_mod
 from wallfacer.agentcore.code_write_tools import RecordCodeFindingTool, ReviewAstFindingTool
 from wallfacer.deduction import CodeAuditAgent
 from wallfacer.graph import ConfigReconAgent, SecurityGraph
@@ -98,55 +97,49 @@ class CodingAgentCodeToolsTests(unittest.TestCase):
             (root / "b.txt").write_text("NEEDLE_TOKEN in txt\n", encoding="utf-8")
 
             session = CodeAuditSessionState()
-            tool = SearchCodeTool(root, RegexRedactor(), session=session)
+            # The pure-Python backend is selected through the public constructor, so the
+            # assertions hold identically whether ripgrep or grep is installed.
+            tool = SearchCodeTool(
+                root,
+                RegexRedactor(),
+                session=session,
+                rg_executable=None,
+                grep_executable=None,
+            )
 
-            # Test pure-Python backend explicitly (works identically whether rg is installed or not)
-            with patch.object(code_tools_mod, "RG_EXECUTABLE", None):
-                files_res = tool.execute(
-                    {"pattern": "NEEDLE_TOKEN", "output_mode": "files_with_matches"}
-                )
-                self.assertEqual(files_res["output_mode"], "files_with_matches")
-                self.assertEqual(files_res["file_count"], 2)
-                self.assertEqual(files_res["total_matches"], 3)
-                # .env must never appear
-                self.assertFalse(any(".env" in f["path"] for f in files_res["files"]))
-                self.assertNotIn("evidences", files_res)
+            files_res = tool.execute(
+                {"pattern": "NEEDLE_TOKEN", "output_mode": "files_with_matches"}
+            )
+            self.assertEqual(files_res["output_mode"], "files_with_matches")
+            self.assertEqual(files_res["file_count"], 2)
+            self.assertEqual(files_res["total_matches"], 3)
+            # .env must never appear
+            self.assertFalse(any(".env" in f["path"] for f in files_res["files"]))
+            self.assertNotIn("evidences", files_res)
 
-                ctx_res = tool.execute(
-                    {
-                        "pattern": "NEEDLE_TOKEN",
-                        "glob": "*.php",
-                        "context_lines": 1,
-                    }
-                )
-                self.assertEqual(ctx_res["count"], 2)
-                self.assertIn("context", ctx_res["matches"][0])
-                self.assertTrue(any("$x = 1;" in ln for ln in ctx_res["matches"][0]["context"]))
-                self.assertNotIn("evidences", ctx_res)
+            ctx_res = tool.execute(
+                {
+                    "pattern": "NEEDLE_TOKEN",
+                    "glob": "*.php",
+                    "context_lines": 1,
+                }
+            )
+            self.assertEqual(ctx_res["count"], 2)
+            self.assertIn("context", ctx_res["matches"][0])
+            self.assertTrue(any("$x = 1;" in ln for ln in ctx_res["matches"][0]["context"]))
+            self.assertNotIn("evidences", ctx_res)
 
-                # Exact max_matches boundary must NOT falsely report truncated=True
-                exact_res = tool.execute({"pattern": "NEEDLE_TOKEN", "glob": "*.php", "max_matches": 2})
-                self.assertEqual(exact_res["count"], 2)
-                self.assertFalse(exact_res["truncated"])
+            # Exact max_matches boundary must NOT falsely report truncated=True
+            exact_res = tool.execute({"pattern": "NEEDLE_TOKEN", "glob": "*.php", "max_matches": 2})
+            self.assertEqual(exact_res["count"], 2)
+            self.assertFalse(exact_res["truncated"])
 
-                capped_res = tool.execute({"pattern": "NEEDLE_TOKEN", "glob": "*.php", "max_matches": 1})
-                self.assertEqual(capped_res["count"], 1)
-                self.assertTrue(capped_res["truncated"])
+            capped_res = tool.execute({"pattern": "NEEDLE_TOKEN", "glob": "*.php", "max_matches": 1})
+            self.assertEqual(capped_res["count"], 1)
+            self.assertTrue(capped_res["truncated"])
 
     def test_search_code_rg_null_parsing_flags_windows_paths_and_truncation_boundary(self) -> None:
-        # Windows drive letter & colons in code must parse cleanly with --null
-        self.assertEqual(
-            code_tools_mod._parse_rg_null_line(
-                r"C:\repo\app.py" + "\x0042:url = 'http://example.com:8080'",
-                count_mode=False,
-            ),
-            (r"C:\repo\app.py", 42, "url = 'http://example.com:8080'"),
-        )
-        self.assertEqual(
-            code_tools_mod._parse_rg_null_line(r"C:\repo\app.py" + "\x007", count_mode=True),
-            (r"C:\repo\app.py", 7, ""),
-        )
-
+        """The ripgrep backend parses NUL-delimited output with drive letters and colons."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             htaccess = root / ".htaccess"
@@ -158,35 +151,47 @@ class CodingAgentCodeToolsTests(unittest.TestCase):
             env_file.write_text("RewriteRule secret\n", encoding="utf-8")
             app_file = root / "app.conf"
             app_file.write_text("RewriteRule ^api - [L]\n", encoding="utf-8")
+            # A file whose name carries a Windows drive letter and separators.
+            win_file = root / "C:\\repo\\app.py"
+            win_file.write_text("url = 'http://example.com:8080'\n", encoding="utf-8")
 
             captured_cmds: list[list[str]] = []
 
             def _fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
                 captured_cmds.append(list(cmd))
-                stdout = "\n".join(
-                    [
-                        f"{htaccess}\x001:RewriteRule ^admin - [L]",
-                        f"{git_cfg}\x001:RewriteRule leaked",
-                        f"{env_file}\x001:RewriteRule secret",
-                        f"{app_file}\x001:RewriteRule ^api - [L]",
-                    ]
-                )
+                if "--count" in cmd:
+                    stdout = "\n".join(
+                        [
+                            f"{htaccess}\x003",
+                            f"{app_file}\x002",
+                        ]
+                    )
+                else:
+                    stdout = "\n".join(
+                        [
+                            f"{htaccess}\x001:RewriteRule ^admin - [L]",
+                            f"{git_cfg}\x001:RewriteRule leaked",
+                            f"{env_file}\x001:RewriteRule secret",
+                            f"{app_file}\x001:RewriteRule ^api - [L]",
+                        ]
+                    )
                 return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
 
-            tool = SearchCodeTool(root, RegexRedactor())
-            with (
-                patch.object(code_tools_mod, "RG_EXECUTABLE", "/usr/bin/rg"),
-                patch.object(subprocess, "run", side_effect=_fake_run),
-            ):
+            tool = SearchCodeTool(root, RegexRedactor(), rg_executable="/usr/bin/rg")
+            with patch.object(subprocess, "run", side_effect=_fake_run):
                 exact = tool.execute({"pattern": "RewriteRule", "max_matches": 2})
                 capped = tool.execute({"pattern": "RewriteRule", "max_matches": 1})
+                counted = tool.execute(
+                    {"pattern": "RewriteRule", "output_mode": "files_with_matches"}
+                )
 
             self.assertTrue(captured_cmds)
             self.assertIn("--no-ignore", captured_cmds[0])
             self.assertIn("--hidden", captured_cmds[0])
             self.assertIn("--null", captured_cmds[0])
 
-            # .htaccess and app.conf matched; .git/config and .env.local excluded; exact limit -> truncated=False
+            # .htaccess and app.conf matched; .git/config and .env.local excluded;
+            # exact limit -> truncated=False
             self.assertEqual(exact["count"], 2)
             self.assertFalse(exact["truncated"])
             matched_paths = [m["path"] for m in exact["matches"]]
@@ -195,6 +200,29 @@ class CodingAgentCodeToolsTests(unittest.TestCase):
 
             self.assertEqual(capped["count"], 1)
             self.assertTrue(capped["truncated"])
+
+            # Count mode parses the NUL-delimited "<path>\0<count>" form.
+            self.assertEqual(counted["file_count"], 2)
+            self.assertEqual(counted["total_matches"], 5)
+            self.assertFalse(
+                any(".git" in f["path"] or ".env" in f["path"] for f in counted["files"])
+            )
+
+            # Windows drive letters and colons survive the NUL-delimited parsing.
+            def _fake_win_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+                stdout = f"{win_file}\x0042:url = 'http://example.com:8080'"
+                return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+            with patch.object(subprocess, "run", side_effect=_fake_win_run):
+                windows = tool.execute({"pattern": "url", "max_matches": 5})
+            win_matches = [
+                m
+                for m in windows["matches"]
+                if m["path"].replace("\\", "/").endswith("C:/repo/app.py")
+            ]
+            self.assertEqual(len(win_matches), 1)
+            self.assertEqual(win_matches[0]["line"], 42)
+            self.assertEqual(win_matches[0]["snippet"], "url = 'http://example.com:8080'")
 
 
 class HarnessPrefixCacheAndParallelTests(unittest.TestCase):
@@ -295,9 +323,7 @@ class HarnessPrefixCacheAndParallelTests(unittest.TestCase):
         self.assertEqual([r.args_summary for r in res.audit_log], ['{"n": 1}', '{"n": 2}', '{"n": 3}'])
 
     def test_stateful_http_and_probe_poll_tools_are_never_parallelized(self) -> None:
-        self.assertNotIn("sandbox_http_request", harness_mod._PARALLEL_SAFE_TOOLS)
-        self.assertNotIn("poll_sandbox_probes", harness_mod._PARALLEL_SAFE_TOOLS)
-
+        """Stateful tools must never be executed concurrently, whatever the allow-list says."""
         active = {"cur": 0, "peak": 0}
         order: list[int] = []
         lock = threading.Lock()
@@ -560,26 +586,92 @@ class ParallelBatchExecutionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            self.assertEqual(
-                CodeAuditAgent(llm_client=scripted_pool, workspace_root=root)._effective_batch_concurrency(),
-                1,
+            for idx in (1, 2):
+                (root / f"mod_{idx}.py").write_text(
+                    f"def fn_{idx}():\n    return {idx}\n",
+                    encoding="utf-8",
+                )
+            graph = SecurityGraph()
+            for idx in (1, 2):
+                graph.upsert_node(
+                    SecurityNode(
+                        node_id=f"ep:{idx}",
+                        node_type=NodeType.CODE_ENDPOINT,
+                        layer=ControlLayer.CODE,
+                        name=f"/ep/{idx}",
+                        attributes={"file": f"mod_{idx}.py"},
+                        project_id="par",
+                    )
+                )
+
+            class _CountingClient:
+                """Non-live client recording how many batch sessions overlap."""
+
+                def __init__(self) -> None:
+                    self.active = {"cur": 0, "peak": 0}
+                    self._lock = threading.Lock()
+
+                def complete(
+                    self,
+                    messages: list[dict[str, Any]],
+                    tools: list[dict[str, Any]] | None = None,
+                ) -> dict[str, Any]:
+                    del messages, tools
+                    with self._lock:
+                        self.active["cur"] += 1
+                        self.active["peak"] = max(self.active["peak"], self.active["cur"])
+                    time.sleep(0.05)
+                    with self._lock:
+                        self.active["cur"] -= 1
+                    return {
+                        "content": "done",
+                        "tool_calls": [],
+                        "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                    }
+
+            class _LiveNetworkClient(OpenAICompatibleClient):
+                """Live-network client that never issues HTTP calls but keeps live semantics."""
+
+                def __init__(self) -> None:
+                    super().__init__("http://127.0.0.1:9999/v1", "test-model")
+                    self.active = {"cur": 0, "peak": 0}
+                    self._lock = threading.Lock()
+
+                def complete(
+                    self,
+                    messages: list[dict[str, Any]],
+                    tools: list[dict[str, Any]] | None = None,
+                ) -> dict[str, Any]:
+                    del messages, tools
+                    with self._lock:
+                        self.active["cur"] += 1
+                        self.active["peak"] = max(self.active["peak"], self.active["cur"])
+                    time.sleep(0.05)
+                    with self._lock:
+                        self.active["cur"] -= 1
+                    return {
+                        "content": "done",
+                        "tool_calls": [],
+                        "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                    }
+
+            # A non-live provider keeps the audit batches serial.
+            scripted_client = _CountingClient()
+            CodeAuditAgent(
+                llm_client=scripted_client,  # type: ignore[arg-type]
+                workspace_root=root,
+                batch_size=1,
+            ).audit(graph, project_id="par")
+            self.assertEqual(scripted_client.active["peak"], 1)
+
+            # A live-network provider parallelizes the audit batches.
+            live_client = _LiveNetworkClient()
+            CodeAuditAgent(llm_client=live_client, workspace_root=root, batch_size=1).audit(
+                graph, project_id="par"
             )
-            self.assertEqual(
-                CodeAuditAgent(llm_client=live_pool, workspace_root=root)._effective_batch_concurrency(),
-                3,
-            )
-            self.assertEqual(
-                ConfigReconAgent(llm_client=scripted_pool, workspace_root=root)._effective_batch_concurrency(),
-                1,
-            )
-            self.assertEqual(
-                ConfigReconAgent(llm_client=live_pool, workspace_root=root)._effective_batch_concurrency(),
-                3,
-            )
+            self.assertGreaterEqual(live_client.active["peak"], 2)
 
     def test_modernized_code_and_config_tools(self) -> None:
-        from unittest.mock import patch
-
         from wallfacer.agentcore import RegexRedactor
         from wallfacer.agentcore.code_tools import (
             FindCallersTool,
@@ -654,58 +746,43 @@ class ParallelBatchExecutionTests(unittest.TestCase):
             ts_syms = [s["name"] for s in outliner.execute({"path": "handler.ts"})["symbols"]]
             self.assertEqual(ts_syms, ["AuthCtx", "checkAuth"])
 
-            # 4) SearchCodeTool: case_sensitive=False, exclude_glob, max_matches_per_file, offset, line clip
-            searcher = SearchCodeTool(root, redactor)
-            for force_py in (False, True):
-                ctx_patch = (
-                    patch("wallfacer.agentcore.code_tools.RG_EXECUTABLE", None)
-                    if force_py
-                    else patch("wallfacer.agentcore.code_tools.RG_EXECUTABLE", None)
+            # 4) SearchCodeTool: case_sensitive=False, exclude_glob, max_matches_per_file,
+            # offset, line clip. The GNU grep backend and the pure-Python backend must
+            # expose the same behaviour, so both are exercised through the public
+            # constructor.
+            python_searcher = SearchCodeTool(
+                root,
+                redactor,
+                rg_executable=None,
+                grep_executable=None,
+            )
+            grep_searcher = SearchCodeTool(
+                root,
+                redactor,
+                rg_executable=None,
+                grep_executable=shutil.which("grep") or "grep",
+            )
+            for searcher in (grep_searcher, python_searcher):
+                s1 = searcher.execute(
+                    {
+                        "pattern": "SELECT",
+                        "case_sensitive": False,
+                        "exclude_glob": "**/includes/**",
+                        "max_matches_per_file": 2,
+                        "max_matches": 3,
+                        "offset": 0,
+                    }
                 )
-                with ctx_patch:
-                    if force_py:
-                        with patch("wallfacer.agentcore.code_tools.GREP_EXECUTABLE", None):
-                            s1 = searcher.execute(
-                                {
-                                    "pattern": "SELECT",
-                                    "case_sensitive": False,
-                                    "exclude_glob": "**/includes/**",
-                                    "max_matches_per_file": 2,
-                                    "max_matches": 3,
-                                    "offset": 0,
-                                }
-                            )
-                            s2 = searcher.execute(
-                                {
-                                    "pattern": "SELECT",
-                                    "case_sensitive": False,
-                                    "exclude_glob": "**/includes/**",
-                                    "max_matches_per_file": 2,
-                                    "max_matches": 3,
-                                    "offset": 3,
-                                }
-                            )
-                    else:
-                        s1 = searcher.execute(
-                            {
-                                "pattern": "SELECT",
-                                "case_sensitive": False,
-                                "exclude_glob": "**/includes/**",
-                                "max_matches_per_file": 2,
-                                "max_matches": 3,
-                                "offset": 0,
-                            }
-                        )
-                        s2 = searcher.execute(
-                            {
-                                "pattern": "SELECT",
-                                "case_sensitive": False,
-                                "exclude_glob": "**/includes/**",
-                                "max_matches_per_file": 2,
-                                "max_matches": 3,
-                                "offset": 3,
-                            }
-                        )
+                s2 = searcher.execute(
+                    {
+                        "pattern": "SELECT",
+                        "case_sensitive": False,
+                        "exclude_glob": "**/includes/**",
+                        "max_matches_per_file": 2,
+                        "max_matches": 3,
+                        "offset": 3,
+                    }
+                )
                 self.assertEqual(s1["count"], 3)
                 self.assertTrue(s1["truncated"])
                 self.assertEqual(s1["next_offset"], 3)
@@ -714,10 +791,10 @@ class ParallelBatchExecutionTests(unittest.TestCase):
                 self.assertEqual(s2["count"], 1)
                 self.assertFalse(s2["truncated"])
 
-            # Verify minified match line clipping in search_code
-            clipped_search = searcher.execute({"pattern": "select_min"})
-            self.assertEqual(clipped_search["count"], 1)
-            self.assertIn("[+", clipped_search["matches"][0]["snippet"])
+                # Verify minified match line clipping in search_code
+                clipped_search = searcher.execute({"pattern": "select_min"})
+                self.assertEqual(clipped_search["count"], 1)
+                self.assertIn("[+", clipped_search["matches"][0]["snippet"])
 
             # 5) FindCallersTool with fast pre-filter + exclude_glob
             callers_tool = FindCallersTool(root, redactor)

@@ -14,16 +14,11 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from wallfacer.cli.app import main as cli_main
-from wallfacer.collectors.code import (
-    CodeCollector,
-    derive_sarif_route_hint,
-    is_sarif_template_noise,
-)
+from wallfacer.collectors.code import CodeCollector
 from wallfacer.collectors.host_posture import assess_host_posture, load_host_posture
 from wallfacer.deduction.cve_verifier import (
     assess_cve_node,
-    derive_cve_entry_point,
-    find_first_party_target,
+    deduce_cve_chains,
 )
 from wallfacer.graph import SecurityGraph
 from wallfacer.models import (
@@ -36,7 +31,6 @@ from wallfacer.models import (
     VerificationLevel,
 )
 from wallfacer.sandbox.auth_matrix import (
-    DEFAULT_LOGIN_MARKERS,
     run_auth_matrix,
     run_workspace_auth_matrix,
 )
@@ -141,6 +135,12 @@ class _MatrixHandler(http.server.BaseHTTPRequestHandler):
         if self.path == "/public/health":
             self._send(200, '{"status":"ok"}')
             return
+        if self.path == "/generic/login.php":
+            self._send(200, '<form><input type="password" name="password"></form>')
+            return
+        if self.path == "/vendor/app.php":
+            self._send(200, "<script>function loginFunction(){return true;}</script>")
+            return
         if self.path == "/admin/settings":
             if role == "anon":
                 self._send(200, '<form><input type="password" name="password">Please sign in</form>')
@@ -202,10 +202,25 @@ class AuthMatrixTests(unittest.TestCase):
         cls._server.shutdown()
         cls._server.server_close()
 
-    def test_default_login_markers_have_no_target_specific_hardcoding(self) -> None:
-        joined = " ".join(DEFAULT_LOGIN_MARKERS).lower()
-        self.assertNotIn("loginfunction", joined)
-        self.assertNotIn("actionlogin", joined)
+    def test_default_login_markers_are_generic_not_target_specific(self) -> None:
+        base_url = f"http://127.0.0.1:{self._port}"
+        report = run_auth_matrix(
+            base_url,
+            ["/generic/login.php", "/vendor/app.php"],
+            {},
+            {},
+        )
+        rows = {(r.role, r.path): r for r in report.results}
+        generic = rows[("anon", "/generic/login.php")]
+        self.assertEqual(generic.verdict, "LOGIN")
+        marker = generic.matched_marker.lower()
+        self.assertIn("password", marker)
+        self.assertTrue(marker.startswith("type=") or marker.startswith("name="))
+        self.assertNotIn("loginfunction", marker)
+        self.assertNotIn("actionlogin", marker)
+        vendor = rows[("anon", "/vendor/app.php")]
+        self.assertEqual(vendor.verdict, "ALLOWED")
+        self.assertEqual(vendor.matched_marker, "")
 
     def test_run_auth_matrix_classifies_http_200_login_denied_and_allowed(self) -> None:
         base_url = f"http://127.0.0.1:{self._port}"
@@ -373,15 +388,76 @@ class SarifClusteringTests(unittest.TestCase):
         xss_sink = next(s for s in sinks if s.attributes["rule_id"] == "php.lang.security.xss")
         self.assertTrue(xss_sink.attributes.get("is_template_noise"))
 
-    def test_route_hint_and_template_noise_helpers(self) -> None:
-        self.assertEqual(derive_sarif_route_hint("htdocs/dav/fileserver.php"), "/dav/fileserver.php")
-        self.assertEqual(derive_sarif_route_hint("htdocs/core/foo.class.php"), "")
-        self.assertTrue(is_sarif_template_noise("htdocs/modulebuilder/template/page.php"))
-        self.assertEqual(derive_sarif_route_hint("htdocs/modulebuilder/template/page.php"), "")
+    def test_sarif_route_hints_and_template_noise_via_collector(self) -> None:
+        def _result(uri: str, rule_id: str, line: int) -> dict[str, Any]:
+            return {
+                "ruleId": rule_id,
+                "message": {"text": rule_id},
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": uri},
+                            "region": {"startLine": line},
+                        }
+                    }
+                ],
+            }
+
+        sarif = {
+            "version": "2.1.0",
+            "runs": [
+                {
+                    "tool": {"driver": {"name": "semgrep", "rules": []}},
+                    "results": [
+                        _result(
+                            "htdocs/dav/fileserver.php",
+                            "php.lang.security.injection.sql",
+                            11,
+                        ),
+                        _result(
+                            "htdocs/core/foo.class.php",
+                            "php.lang.security.injection.sql",
+                            12,
+                        ),
+                        _result(
+                            "htdocs/modulebuilder/template/page.php",
+                            "php.lang.security.xss",
+                            13,
+                        ),
+                    ],
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            sarif_path = Path(tmp) / "route-hints.sarif.json"
+            sarif_path.write_text(json.dumps(sarif), encoding="utf-8")
+            src = DataSourceConfig(
+                source_id="src-sarif-routes",
+                layer=ControlLayer.CODE,
+                provider="semgrep-sarif",
+                location=str(sarif_path),
+            )
+            nodes, _edges = CodeCollector().collect(src, "proj-sarif-routes")
+
+        sinks = [n for n in nodes if n.node_type == NodeType.CODE_SINK]
+        by_file = {str(n.attributes.get("file")): n for n in sinks}
+        self.assertEqual(len(by_file), 3)
+
+        route_sink = by_file["htdocs/dav/fileserver.php"]
+        self.assertEqual(route_sink.attributes["route_hint"], "/dav/fileserver.php")
+        self.assertNotIn("is_template_noise", route_sink.attributes)
+
+        class_sink = by_file["htdocs/core/foo.class.php"]
+        self.assertNotIn("route_hint", class_sink.attributes)
+        self.assertNotIn("is_template_noise", class_sink.attributes)
+
+        template_sink = by_file["htdocs/modulebuilder/template/page.php"]
+        self.assertNotIn("route_hint", template_sink.attributes)
+        self.assertTrue(template_sink.attributes["is_template_noise"])
 
 
 class CveVerifierFirstPartyTests(unittest.TestCase):
-    def test_find_first_party_target_and_entry_point_helpers(self) -> None:
+    def test_first_party_target_and_entry_point_via_public_api(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             target_file = root / "htdocs" / "dav" / "fileserver.php"
@@ -390,30 +466,75 @@ class CveVerifierFirstPartyTests(unittest.TestCase):
             lockfile = root / "composer.lock"
             lockfile.write_text("{}", encoding="utf-8")
 
-            found = find_first_party_target("htdocs/dav/fileserver.php", [root])
-            self.assertEqual(found, target_file.resolve())
-            self.assertIsNone(find_first_party_target("composer.lock", [root]))
-            self.assertIsNone(find_first_party_target("../etc/passwd", [root]))
-            self.assertIsNone(find_first_party_target("/etc/passwd", [root]))
+            store = SecurityGraph()
+            store.upsert_node(
+                SecurityNode(
+                    node_id="ctr:app",
+                    node_type=NodeType.CONTAINER,
+                    layer=ControlLayer.HOST,
+                    name="app",
+                    attributes={"service": "app"},
+                    project_id="p",
+                )
+            )
 
-        cve_web = SecurityNode(
-            node_id="cve:1",
-            node_type=NodeType.VULNERABILITY,
-            layer=ControlLayer.HOST,
-            name="CVE-1",
-            attributes={"target": "htdocs/dav/fileserver.php"},
-            project_id="p",
-        )
-        self.assertEqual(derive_cve_entry_point(cve_web, "fallback"), "/dav/fileserver.php")
-        cve_lock = SecurityNode(
-            node_id="cve:2",
-            node_type=NodeType.VULNERABILITY,
-            layer=ControlLayer.HOST,
-            name="CVE-2",
-            attributes={"target": "composer.lock"},
-            project_id="p",
-        )
-        self.assertEqual(derive_cve_entry_point(cve_lock, "fallback"), "fallback")
+            def _cve_node(node_id: str, target: str) -> SecurityNode:
+                node = SecurityNode(
+                    node_id=node_id,
+                    node_type=NodeType.VULNERABILITY,
+                    layer=ControlLayer.HOST,
+                    name=node_id,
+                    attributes={
+                        "cve_id": node_id,
+                        "severity": "HIGH",
+                        "target": target,
+                    },
+                    project_id="p",
+                )
+                store.upsert_node(node)
+                store.upsert_edge(
+                    SecurityEdge(
+                        source_id="ctr:app",
+                        target_id=node_id,
+                        relation=RelationType.HAS_VULNERABILITY,
+                        project_id="p",
+                    )
+                )
+                return node
+
+            web = _cve_node("cve:web", "htdocs/dav/fileserver.php")
+            lock = _cve_node("cve:lock", "composer.lock")
+            traversal = _cve_node("cve:traversal", "../etc/passwd")
+            absolute = _cve_node("cve:absolute", "/etc/passwd")
+
+            web_assessment = assess_cve_node(store, web, project_id="p", code_roots=[root])
+            self.assertEqual(web_assessment.reachability_status, "reachable_in_code")
+            self.assertIn("target_file_present_in_source", web_assessment.preconditions_met)
+            self.assertTrue(
+                any(
+                    ev.location == "htdocs/dav/fileserver.php"
+                    for ev in web_assessment.evidences
+                )
+            )
+
+            for rejected in (lock, traversal, absolute):
+                assessment = assess_cve_node(store, rejected, project_id="p", code_roots=[root])
+                self.assertNotEqual(assessment.reachability_status, "reachable_in_code")
+                self.assertNotIn("target_file_present_in_source", assessment.preconditions_met)
+
+            chains = {
+                chain.chain_id: chain
+                for chain in deduce_cve_chains(store, project_id="p", code_roots=[root])
+            }
+            web_chain = chains["p:cve:web:cve"]
+            self.assertIsNotNone(web_chain.exploit_hypothesis)
+            assert web_chain.exploit_hypothesis is not None
+            self.assertEqual(web_chain.exploit_hypothesis.entry_point, "/dav/fileserver.php")
+
+            lock_chain = chains["p:cve:lock:cve"]
+            self.assertIsNotNone(lock_chain.exploit_hypothesis)
+            assert lock_chain.exploit_hypothesis is not None
+            self.assertEqual(lock_chain.exploit_hypothesis.entry_point, "ctr:app")
 
     def test_assess_cve_node_marks_first_party_target_reachable_in_code(self) -> None:
         store = SecurityGraph()

@@ -10,11 +10,9 @@ from pathlib import Path
 from wallfacer.collectors.code import CodeCollector
 from wallfacer.collectors.code_java import (
     JavaSpringEndpointExtractor,
-    ant_pattern_matches,
     extract_java_class_fields,
     extract_java_methods,
     extract_security_matcher_rules,
-    extract_spring_route_records,
     extract_spring_routes,
 )
 from wallfacer.models import (
@@ -413,13 +411,31 @@ class JavaHttpMethodAnyRequestTests(unittest.TestCase):
             public String deleteItem() { return "del"; }
         }
         """
-        records = extract_spring_route_records(ctrl_java, "ItemController.java", rules)
-        by_method = {r.route.method: r.route for r in records}
+        routes = extract_spring_routes(ctrl_java, "ItemController.java", security_rules=rules)
+        by_method = {r.method: r for r in routes}
         self.assertFalse(by_method["GET"].auth_required)
         self.assertTrue(by_method["DELETE"].auth_required)
 
-        # Repeated ** segments do not explode
-        self.assertFalse(ant_pattern_matches("/**/**/**/**/**/**/tail", "/a/b/c/d/e/f/g/h/i/j/k"))
+        # Repeated ** segments do not explode: the Ant pattern still fails to match a
+        # path whose last segment differs, so the rule never marks the route.
+        deep_rules = extract_security_matcher_rules(
+            "http.authorizeHttpRequests(auth -> auth"
+            '.requestMatchers("/**/**/**/**/**/**/tail").authenticated());',
+            "SecurityConfig.java",
+        )
+        deep_ctrl_java = """
+        @RestController
+        public class DeepController {
+            @GetMapping("/a/b/c/d/e/f/g/h/i/j/k")
+            public String deep() { return "ok"; }
+        }
+        """
+        deep_routes = extract_spring_routes(
+            deep_ctrl_java, "DeepController.java", security_rules=deep_rules
+        )
+        self.assertEqual(len(deep_routes), 1)
+        self.assertEqual(deep_routes[0].path, "/a/b/c/d/e/f/g/h/i/j/k")
+        self.assertFalse(deep_routes[0].auth_required)
 
 
 if __name__ == "__main__":

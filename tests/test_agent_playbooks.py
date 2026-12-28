@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import os
+import tempfile
 import unittest
+from typing import Any
 from unittest.mock import patch
 
-from wallfacer.agentcore import AgentBudget
-from wallfacer.deduction.code_audit import (
-    filter_batch_existing_sinks,
-    is_non_audit_source_path,
-)
+from wallfacer.agentcore import AgentBudget, ScriptedLLMClient
+from wallfacer.deduction.code_audit import CodeAuditAgent
+from wallfacer.graph import SecurityGraph
+from wallfacer.models import ControlLayer, NodeType, SecurityNode
 from wallfacer.playbooks import (
     PLAYBOOK_ENV_VAR,
     detect_target_languages,
@@ -21,6 +23,38 @@ from wallfacer.playbooks import (
     select_strategist_playbooks,
 )
 from wallfacer.playbooks.contracts import parse_skill_contracts, validate_skill_contract
+
+
+def _audit_payload(llm: ScriptedLLMClient, index: int) -> dict[str, Any]:
+    """Return the audit context payload the agent sent to the model in batch *index*."""
+    content = str(llm.recorded_messages[index][-1]["content"])
+    start = content.index('{"project_id"')
+    payload, _ = json.JSONDecoder().raw_decode(content[start:])
+    return dict(payload)
+
+
+def _endpoint(node_id: str, file: str, project_id: str = "p") -> SecurityNode:
+    return SecurityNode(
+        node_id=node_id,
+        node_type=NodeType.CODE_ENDPOINT,
+        layer=ControlLayer.CODE,
+        name=node_id,
+        project_id=project_id,
+        attributes={"file": file},
+    )
+
+
+def _sink(node_id: str, file: str, project_id: str = "p") -> SecurityNode:
+    return SecurityNode(
+        node_id=node_id,
+        node_type=NodeType.CODE_SINK,
+        layer=ControlLayer.CODE,
+        name=node_id,
+        project_id=project_id,
+        # "review_status" marks the sink as already adjudicated, so it stays an
+        # active known sink without becoming an audit target of its own.
+        attributes={"file": file, "review_status": "confirmed"},
+    )
 
 
 class AgentPlaybookAndContextHygieneTests(unittest.TestCase):
@@ -84,7 +118,7 @@ class AgentPlaybookAndContextHygieneTests(unittest.TestCase):
         )
 
     def test_non_audit_source_path_filters_tests_and_generated_stubs(self) -> None:
-        for skipped in (
+        skipped = (
             "memos/plugin/idp/oauth2/oauth2_test.go",
             "memos/proto/gen/api/v2/webhook_service.pb.gw.go",
             "memos/proto/gen/api/v2/memo_service.pb.go",
@@ -92,29 +126,50 @@ class AgentPlaybookAndContextHygieneTests(unittest.TestCase):
             "src/test/java/com/acme/UserServiceTest.java",
             "tests/test_auth.py",
             "web/src/login.spec.ts",
-        ):
-            self.assertTrue(is_non_audit_source_path(skipped), f"Expected skip: {skipped}")
-
-        for kept in (
+        )
+        kept = (
             "memos/api/v1/memo_relation.go",
             "memos/server/getter.go",
             "ruoyi-admin/src/main/java/com/ruoyi/web/controller/tool/TestController.java",
             "app/views.py",
-        ):
-            self.assertFalse(is_non_audit_source_path(kept), f"Expected keep: {kept}")
+        )
+
+        store = SecurityGraph()
+        for path in skipped:
+            store.upsert_node(_endpoint(f"ep:skip:{path}", path))
+        for path in kept:
+            store.upsert_node(_endpoint(f"ep:keep:{path}", path))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report = CodeAuditAgent(workspace_root=tmp).audit(store, project_id="p")
+
+        audited = set(report.audited_endpoints)
+        for path in skipped:
+            self.assertNotIn(f"ep:skip:{path}", audited, f"Expected skip: {path}")
+        for path in kept:
+            self.assertIn(f"ep:keep:{path}", audited, f"Expected keep: {path}")
 
     def test_filter_batch_existing_sinks_scopes_to_batch_files_and_dirs(self) -> None:
-        existing = [
-            {"node_id": f"sink:{i}", "file": f"other/dir{i}/file{i}.go"} for i in range(25)
-        ] + [
-            {"node_id": "sink:same-file", "file": "memos/api/v1/memo.go"},
-            {"node_id": "sink:same-dir", "file": "memos/api/v1/user.go"},
-        ]
-        batch_targets = [{"kind": "endpoint", "file": "memos/api/v1/memo.go"}]
-        scoped, omitted = filter_batch_existing_sinks(batch_targets, existing, limit=15)
-        scoped_ids = [s["node_id"] for s in scoped]
-        self.assertEqual(scoped_ids, ["sink:same-file", "sink:same-dir"])
-        self.assertEqual(omitted, 25)
+        store = SecurityGraph()
+        store.upsert_node(_endpoint("ep:memo", "memos/api/v1/memo.go"))
+        for index in range(25):
+            store.upsert_node(_sink(f"sink:{index}", f"other/dir{index}/file{index}.go"))
+        store.upsert_node(_sink("sink:same-file", "memos/api/v1/memo.go"))
+        store.upsert_node(_sink("sink:same-dir", "memos/api/v1/user.go"))
+
+        llm = ScriptedLLMClient(
+            [{"content": "Audit batch done.", "tool_calls": [], "usage": {"total_tokens": 10}}]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            report = CodeAuditAgent(llm_client=llm, workspace_root=tmp).audit(store, project_id="p")
+
+        self.assertEqual(len(report.agent_runs), 1)
+        payload = _audit_payload(llm, 0)
+        self.assertEqual(
+            [sink["node_id"] for sink in payload["existing_sinks"]],
+            ["sink:same-file", "sink:same-dir"],
+        )
+        self.assertEqual(payload["omitted_existing_sinks_count"], 25)
 
 
 class PlaybookBoolContractTests(unittest.TestCase):

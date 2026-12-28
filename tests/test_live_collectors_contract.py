@@ -7,6 +7,7 @@ import http.client
 import io
 import json
 import logging
+import ssl
 import tempfile
 import unittest
 import urllib.error
@@ -24,7 +25,7 @@ from wallfacer.collectors.live import (
     WazuhClient,
     WazuhSnapshotExporter,
 )
-from wallfacer.collectors.live.wazuh import WazuhIndexerClient, enforcing_active_response
+from wallfacer.collectors.live.wazuh import WazuhIndexerClient
 from wallfacer.collectors.waf import WafCollector
 from wallfacer.graph.neo4j_store import Neo4jConfig
 from wallfacer.models import ConnectorMode, ControlLayer, DataSourceConfig, NodeType, RelationType
@@ -55,6 +56,40 @@ def _http_error(url: str, code: int, body: str) -> urllib.error.HTTPError:
         hdrs=Message(),
         fp=io.BytesIO(body.encode("utf-8")),
     )
+
+
+class _StubWazuhClient:
+    """Read-only client double exposing the public Wazuh exporter surface."""
+
+    def __init__(self, bundles: dict[str, dict[str, Any]]) -> None:
+        self._bundles = bundles
+
+    def list_agents(self, limit: int = 500) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": agent_id,
+                "name": f"host-{agent_id}",
+                "ip": "10.0.0.1",
+                "status": "active",
+                "group": ["web"],
+            }
+            for agent_id in self._bundles
+        ]
+
+    def enabled_rules(self, limit: int = 500) -> list[str]:
+        return ["5710"]
+
+    def agent_config_bundle(self, agent_id: str) -> dict[str, Any]:
+        return self._bundles.get(agent_id, {})
+
+
+def _export_wazuh_snapshot(active_response: dict[str, Any]) -> dict[str, Any]:
+    """Export a Wazuh EDR snapshot for one agent and return the written JSON."""
+    client = _StubWazuhClient({"001": {"active-response": active_response}})
+    with tempfile.TemporaryDirectory() as tmp:
+        exporter = WazuhSnapshotExporter(client=client, out_dir=Path(tmp))  # type: ignore[arg-type]
+        written = exporter.export()
+        return json.loads(written[0].read_text(encoding="utf-8"))
 
 
 class SafeLineReadOnlyContractTests(unittest.TestCase):
@@ -422,14 +457,66 @@ class WazuhReadOnlyContractTests(unittest.TestCase):
                             if verb == "POST":
                                 self.assertEqual(node.name, "login", filename)
 
-    def test_shared_live_http_helpers_bound_reads_and_build_ssl(self) -> None:
-        from wallfacer.collectors.live._http import build_ssl_context, read_bounded
+    def test_wazuh_client_tls_context_and_bounded_response_reads(self) -> None:
+        captured_contexts: list[Any] = []
 
-        ctx = build_ssl_context(verify_tls=False)
-        self.assertFalse(ctx.check_hostname)
-        self.assertEqual(read_bounded(io.BytesIO(b"hello"), 10, label="test"), b"hello")
-        with self.assertRaises(ValueError):
-            read_bounded(io.BytesIO(b"0123456789X"), 10, label="test")
+        def _capture_context(
+            request: urllib.request.Request, **kwargs: Any
+        ) -> _FakeHttpResponse:
+            captured_contexts.append(kwargs.get("context"))
+            return _FakeHttpResponse({"data": {"affected_items": []}})
+
+        insecure = WazuhClient(
+            base_url="https://127.0.0.1:55000", password="pw", verify_tls=False
+        )
+        insecure.token = "tok"
+        with mock.patch("urllib.request.urlopen", side_effect=_capture_context):
+            insecure.request("GET", "agents")
+        self.assertEqual(len(captured_contexts), 1)
+        context = captured_contexts[0]
+        self.assertIsNotNone(context)
+        self.assertFalse(context.check_hostname)
+        self.assertEqual(context.verify_mode, ssl.CERT_NONE)
+
+        # TLS verification stays enabled by default.
+        secure = WazuhClient(base_url="https://127.0.0.1:55000", password="pw")
+        secure.token = "tok"
+        captured_contexts.clear()
+        with mock.patch("urllib.request.urlopen", side_effect=_capture_context):
+            secure.request("GET", "agents")
+        self.assertTrue(captured_contexts[0].check_hostname)
+
+        # A missing CA bundle is refused before any request leaves the client.
+        missing_ca = WazuhClient(
+            base_url="https://127.0.0.1:55000",
+            password="pw",
+            ca_bundle="/nonexistent/ca.pem",
+        )
+        missing_ca.token = "tok"
+        with self.assertRaises(FileNotFoundError):
+            missing_ca.request("GET", "agents")
+
+        # Bounded reads keep a small error body verbatim ...
+        with mock.patch(
+            "urllib.request.urlopen",
+            side_effect=_http_error(
+                "https://127.0.0.1:55000/agents", 500, json.dumps({"msg": "internal"})
+            ),
+        ):
+            err_json = insecure.request("GET", "agents")
+        self.assertEqual(err_json["err"], "http_500")
+        self.assertEqual(err_json["msg"], "internal")
+
+        # ... and refuse an oversized body instead of buffering it.
+        with mock.patch(
+            "urllib.request.urlopen",
+            side_effect=_http_error(
+                "https://127.0.0.1:55000/agents", 500, "x" * (65536 + 1)
+            ),
+        ):
+            err_oversized = insecure.request("GET", "agents")
+        self.assertEqual(err_oversized["err"], "http_500")
+        self.assertEqual(err_oversized["msg"], "")
 
 
 class _BytesResp:
@@ -513,22 +600,36 @@ class WazuhGroupFilterTests(unittest.TestCase):
     """Regression tests for this domain."""
 
     def test_wazuh_mixed_group_and_enforcing_command_filter(self) -> None:
-        self.assertFalse(
-            enforcing_active_response({"active-response": {"disabled": "no", "command": "restart-wazuh"}})
+        # A non-enforcing active response command keeps the agent in detect-only mode.
+        detect_only = _export_wazuh_snapshot(
+            {"disabled": "no", "command": "restart-wazuh"}
         )
-        self.assertTrue(
-            enforcing_active_response({"active-response": {"disabled": "no", "command": "firewall-drop"}})
+        detect_agent = detect_only["agents"][0]
+        self.assertFalse(detect_agent["active_response_enforcing"])
+        self.assertEqual(detect_agent["policy_mode"], "detect_only")
+        detect_policies = {p["policy_id"]: p for p in detect_only["policies"]}
+        self.assertEqual(detect_policies["edr-wazuh-web"]["policy_mode"], "detect_only")
+
+        # An enforcing active response command promotes the agent to block mode.
+        enforcing = _export_wazuh_snapshot(
+            {"disabled": "no", "command": "firewall-drop"}
         )
-        self.assertTrue(
-            enforcing_active_response(
-                {
-                    "active-response": [
-                        {"disabled": "yes", "command": "firewall-drop"},
-                        {"disabled": "no", "command": "iptables-block"},
-                    ]
-                }
-            )
+        enforcing_agent = enforcing["agents"][0]
+        self.assertTrue(enforcing_agent["active_response_enforcing"])
+        self.assertEqual(enforcing_agent["policy_mode"], "block")
+        enforcing_policies = {p["policy_id"]: p for p in enforcing["policies"]}
+        self.assertEqual(enforcing_policies["edr-wazuh-web"]["policy_mode"], "block")
+
+        # A disabled enforcing entry is skipped while an enabled one is honoured.
+        mixed = _export_wazuh_snapshot(
+            [
+                {"disabled": "yes", "command": "firewall-drop"},
+                {"disabled": "no", "command": "iptables-block"},
+            ]
         )
+        mixed_agent = mixed["agents"][0]
+        self.assertTrue(mixed_agent["active_response_enforcing"])
+        self.assertEqual(mixed_agent["policy_mode"], "block")
 
         class _MixedClient:
             def list_agents(self, limit: int = 500) -> list[dict[str, Any]]:

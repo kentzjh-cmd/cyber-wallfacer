@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from wallfacer.agentcore import RegexRedactor, ToolInputError
+from wallfacer.agentcore import RegexRedactor, ScriptedLLMClient, ToolInputError
 from wallfacer.agentcore.code_tools import ReadCodeContextTool
 from wallfacer.agentcore.confinement import CodeAuditSessionState
 from wallfacer.agentcore.graph_tools import GetPriorityFrontierTool
@@ -22,7 +22,7 @@ from wallfacer.agentcore.session_tools import (
 )
 from wallfacer.agentcore.tools import build_wallbreaker_tools
 from wallfacer.deduction.agent_engine import WallbreakerAgentEngine
-from wallfacer.deduction.code_audit import resource_group_key
+from wallfacer.deduction.code_audit import CodeAuditAgent
 from wallfacer.deduction.context_brief import (
     build_cross_layer_brief,
     classify_auth_profile_tier,
@@ -116,6 +116,14 @@ class _StubHttpSession:
 
     def replay_closure(self, **_kwargs: Any) -> dict[str, Any]:
         return {"closed": False}
+
+
+def _audit_payload(llm: ScriptedLLMClient, index: int) -> dict[str, Any]:
+    """Return the audit context payload the agent sent to the model in batch *index*."""
+    content = str(llm.recorded_messages[index][-1]["content"])
+    start = content.index('{"project_id"')
+    payload, _ = json.JSONDecoder().raw_decode(content[start:])
+    return dict(payload)
 
 
 class TestGreedyFrontierScheduler(unittest.TestCase):
@@ -377,20 +385,83 @@ class TestPhase2ToolsAndWiring(unittest.TestCase):
         )
         self.assertIn("get_priority_frontier", {t.name for t in tools})
 
-        c1 = _make_chain("c:1", "ep:1", "sink:1")
-        prompt = WallbreakerAgentEngine._build_stage3_prompt("proj-p2", [c1], store=store)
+        gate = ControlGate(
+            gate_id="gate:waf",
+            layer=ControlLayer.WAF,
+            stage=KillChainStage.WAF_BYPASS,
+            verdict=GateVerdict.BYPASSED,
+            verification_level=VerificationLevel.SANDBOX_CONFIRMED,
+            description="WAF bypassed in sandbox",
+        )
+        chain = _make_chain("c:1", "ep:1", "sink:1", gates=(gate,))
+        llm = ScriptedLLMClient(
+            [{"content": "stage3 done", "tool_calls": [], "usage": {"total_tokens": 5}}]
+        )
+        engine = WallbreakerAgentEngine(llm_client=llm, workspace_root=".")
+        engine.deduce_with_report(store, project_id="proj-p2", initial_chains=[chain])
+        prompt = str(llm.recorded_messages[0][-1]["content"])
         self.assertIn("frontier_score", prompt)
         self.assertIn("resistance_tags", prompt)
 
-    def test_resource_group_key_honors_shared_state(self) -> None:
-        self.assertEqual(
-            resource_group_key({"shared_state": "SessionStore", "file": "a.py"}),
-            "state:sessionstore",
-        )
-        self.assertEqual(
-            resource_group_key({"path": "/api/v1/orders/{id}"}),
-            "resource:orders",
-        )
+    def test_code_audit_batches_group_targets_by_shared_resource(self) -> None:
+        project_id = "proj-p2"
+        store = SecurityGraph()
+        for node_id, file in (
+            ("ep:a1", "svc/orders.py"),
+            ("ep:a2", "svc/orders.py"),
+            ("ep:b1", "svc/users.py"),
+        ):
+            store.upsert_node(
+                SecurityNode(
+                    node_id=node_id,
+                    node_type=NodeType.CODE_ENDPOINT,
+                    layer=ControlLayer.CODE,
+                    name=node_id,
+                    project_id=project_id,
+                    attributes={"file": file},
+                )
+            )
+
+        def _run(group_by_resource: bool) -> tuple[list[dict[str, Any]], int]:
+            llm = ScriptedLLMClient(
+                [
+                    {"content": "done", "tool_calls": [], "usage": {"total_tokens": 5}},
+                    {"content": "done", "tool_calls": [], "usage": {"total_tokens": 5}},
+                    {"content": "done", "tool_calls": [], "usage": {"total_tokens": 5}},
+                ]
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                report = CodeAuditAgent(
+                    llm_client=llm,
+                    workspace_root=tmp,
+                    batch_size=4,
+                    group_by_resource=group_by_resource,
+                ).audit(store, project_id=project_id)
+            batches = [_audit_payload(llm, index) for index in range(len(report.agent_runs))]
+            return batches, len(report.agent_runs)
+
+        grouped, group_count = _run(True)
+        # Targets that share one source resource are audited in the same batch,
+        # and a different resource gets its own batch.
+        self.assertEqual(group_count, 2)
+        batch_of: dict[str, int] = {}
+        files_of: dict[str, str] = {}
+        for index, payload in enumerate(grouped):
+            batch_files = set()
+            for target in payload["audit_targets"]:
+                batch_of[str(target["target_id"])] = index
+                files_of[str(target["target_id"])] = str(target.get("file") or "")
+                batch_files.add(str(target.get("file") or ""))
+            self.assertEqual(len(batch_files), 1, f"batch {index} mixes resources")
+        self.assertEqual(files_of["ep:a1"], "svc/orders.py")
+        self.assertEqual(files_of["ep:a2"], "svc/orders.py")
+        self.assertEqual(files_of["ep:b1"], "svc/users.py")
+        self.assertEqual(batch_of["ep:a1"], batch_of["ep:a2"])
+        self.assertNotEqual(batch_of["ep:a1"], batch_of["ep:b1"])
+
+        # Without resource grouping the same targets fit into a single batch.
+        _ungrouped, ungrouped_count = _run(False)
+        self.assertEqual(ungrouped_count, 1)
 
 
     def test_role_tier_classification_and_frontier_ordering(self) -> None:

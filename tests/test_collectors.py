@@ -14,7 +14,6 @@ from wallfacer.collectors import (
     EdrCollector,
     WafCollector,
 )
-from wallfacer.collectors.code import is_python_auth_hint
 from wallfacer.models import ControlLayer, DataSourceConfig, NodeType, RelationType
 
 
@@ -448,10 +447,49 @@ class PythonAuthHintTests(unittest.TestCase):
     """Authentication-hint detection for Python dependency names."""
 
     def test_python_auth_hints_distinguish_current_user_from_optional_helpers(self) -> None:
-        self.assertFalse(is_python_auth_hint("get_optional_current_user"))
-        self.assertFalse(is_python_auth_hint("get_author"))
-        self.assertTrue(is_python_auth_hint("get_current_user"))
-        self.assertTrue(is_python_auth_hint("require_auth"))
+        # The hint rule is private, so it is exercised through the public
+        # collector: only handlers whose dependency names look like mandatory
+        # auth guards get an AUTH_MIDDLEWARE node and a GUARDED_BY_AUTH edge.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            (repo / "routes.py").write_text(
+                "from typing import Annotated\n"
+                "from fastapi import Depends\n"
+                "@app.get('/optional')\n"
+                "def optional_ep(user: Annotated[str, Depends(get_optional_current_user)]):\n"
+                "    return user\n"
+                "@app.get('/author')\n"
+                "def author_ep(user: Annotated[str, Depends(get_author)]):\n"
+                "    return user\n"
+                "@app.get('/current')\n"
+                "def current_ep(user: Annotated[str, Depends(get_current_user)]):\n"
+                "    return user\n"
+                "@app.get('/required')\n"
+                "def required_ep(user: Annotated[str, Depends(require_auth)]):\n"
+                "    return user\n",
+                encoding="utf-8",
+            )
+            nodes, edges = CodeCollector().collect(
+                DataSourceConfig(
+                    source_id="code-1",
+                    layer=ControlLayer.CODE,
+                    provider="python-ast",
+                    location=str(repo),
+                ),
+                project_id="p",
+            )
+            guarded = {
+                e.source_id for e in edges if e.relation == RelationType.GUARDED_BY_AUTH
+            }
+            self.assertIn("ep:get:/current", guarded)
+            self.assertIn("ep:get:/required", guarded)
+            self.assertNotIn("ep:get:/optional", guarded)
+            self.assertNotIn("ep:get:/author", guarded)
+            auth_names = {
+                n.name for n in nodes if n.node_type == NodeType.AUTH_MIDDLEWARE
+            }
+            self.assertEqual(auth_names, {"get_current_user", "require_auth"})
 
 
 class PythonCollectorEdgeCaseTests(unittest.TestCase):

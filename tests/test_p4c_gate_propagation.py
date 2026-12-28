@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.agentcore import AgentGuardrailError, RegexRedactor, ToolInputError
-from wallfacer.agentcore.code_write_tools import resolve_enclosing_endpoints
+from wallfacer.agentcore.code_write_tools import RecordCodeFindingTool
 from wallfacer.agentcore.confinement import verify_code_anchor
 from wallfacer.agentcore.graph_tools import QueryGraphTool, RecordGateVerdictTool
 from wallfacer.agentcore.tools import build_wallbreaker_tools
@@ -24,6 +24,7 @@ from wallfacer.models import (
     GraphProvenance,
     KillChainStage,
     NodeType,
+    RelationType,
     ReviewStatus,
     SecurityNode,
     VerificationLevel,
@@ -270,30 +271,84 @@ class TestP4CSiblingGatePropagation(unittest.TestCase):
         self.assertEqual(a_sqli2.status, ChainStatus.MITIGATED)
         self.assertEqual(a_sqli2.gates[0].verdict, GateVerdict.BLOCKED)
 
-    def test_resolve_enclosing_endpoints_ignores_malformed_non_numeric_line_attrs(self) -> None:
-        store = SecurityGraph()
-        store.upsert_node(
-            SecurityNode(
-                node_id="ep:bad-line",
-                node_type=NodeType.CODE_ENDPOINT,
-                layer=ControlLayer.CODE,
-                name="GET /bad",
-                attributes={"file": "app/controller.py", "line": "unknown", "end_line": "n/a"},
-                project_id="p",
+    def test_record_code_finding_ignores_malformed_non_numeric_endpoint_line_attrs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            (root / "app").mkdir(parents=True)
+            source = root / "app" / "controller.py"
+            source.write_text(
+                "\n".join(f"line {idx}" for idx in range(1, 31)) + "\n", encoding="utf-8"
             )
-        )
-        store.upsert_node(
-            SecurityNode(
-                node_id="ep:good-line",
-                node_type=NodeType.CODE_ENDPOINT,
-                layer=ControlLayer.CODE,
-                name="GET /good",
-                attributes={"file": "app/controller.py", "handler_start_line": 10, "handler_end_line": 30},
-                project_id="p",
+            canonical = "repo/app/controller.py"
+
+            def _bad_endpoint() -> SecurityNode:
+                return SecurityNode(
+                    node_id="ep:bad-line",
+                    node_type=NodeType.CODE_ENDPOINT,
+                    layer=ControlLayer.CODE,
+                    name="GET /bad",
+                    attributes={"file": canonical, "line": "unknown", "end_line": "n/a"},
+                    project_id="p",
+                )
+
+            def _good_endpoint() -> SecurityNode:
+                return SecurityNode(
+                    node_id="ep:good-line",
+                    node_type=NodeType.CODE_ENDPOINT,
+                    layer=ControlLayer.CODE,
+                    name="GET /good",
+                    attributes={
+                        "file": canonical,
+                        "handler_start_line": 10,
+                        "handler_end_line": 30,
+                    },
+                    project_id="p",
+                )
+
+            def _record(store: SecurityGraph) -> dict[str, Any]:
+                tool = RecordCodeFindingTool(store, "p", root, RegexRedactor())
+                return tool.execute(
+                    {
+                        "file_path": "app/controller.py",
+                        "start_line": 15,
+                        "end_line": 20,
+                        "vuln_type": "SQLi",
+                        "sink_name": "cursor.execute",
+                        "summary": "Unparameterized SQL built from request data",
+                        "evidence_refs": ["app/controller.py:15-20"],
+                    }
+                )
+
+            # 1. Only a malformed endpoint exists: it must not be linked to the finding.
+            malformed_only = SecurityGraph()
+            malformed_only.upsert_node(_bad_endpoint())
+            out_bad = _record(malformed_only)
+            self.assertIsNone(out_bad["endpoint_node_id"])
+            self.assertNotIn("linked_endpoint_ids", out_bad)
+            self.assertEqual(
+                [
+                    edge
+                    for edge in malformed_only.list_edges(project_id="p")
+                    if edge.relation == RelationType.CALLS
+                ],
+                [],
             )
-        )
-        matched = resolve_enclosing_endpoints(store, "p", "app/controller.py", 15, 20)
-        self.assertEqual([n.node_id for n in matched], ["ep:good-line"])
+
+            # 2. With a well-formed endpoint present, the finding links to it and the
+            #    malformed endpoint stays unlinked.
+            mixed = SecurityGraph()
+            mixed.upsert_node(_bad_endpoint())
+            mixed.upsert_node(_good_endpoint())
+            out_mixed = _record(mixed)
+            self.assertEqual(out_mixed["endpoint_node_id"], "ep:good-line")
+            calls = [
+                edge
+                for edge in mixed.list_edges(project_id="p")
+                if edge.relation == RelationType.CALLS
+            ]
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0].source_id, "ep:good-line")
+            self.assertEqual(calls[0].target_id, out_mixed["sink_id"])
 
     def test_verify_code_anchor_allows_nested_sources_dir_but_rejects_top_level_sources(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

@@ -10,11 +10,7 @@ from typing import Any
 from unittest import mock
 
 from wallfacer.agentcore import AgentBudget, AgentGuardrailError
-from wallfacer.agentcore.harness import (
-    AgentHarness,
-    compact_tool_messages,
-    estimate_messages_tokens,
-)
+from wallfacer.agentcore.harness import AgentHarness
 from wallfacer.agentcore.llm import LLMProviderError, OpenAICompatibleClient, ScriptedLLMClient
 
 
@@ -48,6 +44,23 @@ class _FakeHttpResponse:
 
 def _sse_chunk(obj: dict[str, Any]) -> bytes:
     return f"data: {json.dumps(obj)}\n\n".encode()
+
+
+class _SequencedReadTool:
+    """Read-only tool returning a scripted sequence of payloads."""
+
+    name = "read_file"
+    description = "Return a scripted payload"
+    input_schema = {"type": "object", "properties": {}}
+
+    def __init__(self, payloads: list[str]) -> None:
+        self._payloads = payloads
+        self._index = 0
+
+    def execute(self, _args: dict[str, Any]) -> dict[str, Any]:
+        payload = self._payloads[min(self._index, len(self._payloads) - 1)]
+        self._index += 1
+        return {"data": payload}
 
 
 class OpenAICompatibleSSETests(unittest.TestCase):
@@ -312,47 +325,138 @@ class OpenAICompatibleSSETests(unittest.TestCase):
 
 class HarnessCompactionTests(unittest.TestCase):
     def test_estimate_messages_tokens_counts_content_and_tool_calls(self) -> None:
-        msgs = [
-            {"role": "user", "content": "a" * 400},
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [{"id": "1", "function": {"name": "t", "arguments": "b" * 400}}],
-            },
-        ]
-        est = estimate_messages_tokens(msgs)
-        self.assertGreaterEqual(est, 200)
+        """The context estimate driving compaction must count tool output and tool calls."""
+
+        def run_history(tool_payload: str, arg_padding: int) -> list[dict[str, Any]]:
+            responses: list[dict[str, Any]] = []
+            for idx in range(2):
+                responses.append(
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": f"c{idx}",
+                                "type": "function",
+                                "function": {
+                                    "name": "read_file",
+                                    "arguments": '{"path": "' + ("p" * arg_padding) + '"}',
+                                },
+                            }
+                        ],
+                        "usage": {"prompt_tokens": 0, "completion_tokens": 1},
+                    }
+                )
+            responses.append(
+                {
+                    "content": "done",
+                    "tool_calls": [],
+                    "usage": {"prompt_tokens": 0, "completion_tokens": 1},
+                }
+            )
+            client = ScriptedLLMClient(responses)
+            harness = AgentHarness(
+                client,
+                [_SequencedReadTool([tool_payload, "ok"])],
+                budget=AgentBudget(
+                    max_steps=6,
+                    max_tool_calls=6,
+                    max_tokens=None,
+                    max_context_tokens=2_000,
+                ),
+                compact_keep_recent_tools=1,
+            )
+            result = harness.run("sys", "usr")
+            self.assertEqual(result.final_answer, "done")
+            return client.recorded_messages[-1]
+
+        def tool_results(request: list[dict[str, Any]]) -> list[str]:
+            return [str(m.get("content")) for m in request if m.get("role") == "tool"]
+
+        # Below the compaction trigger the history reaches the model untouched.
+        below = tool_results(run_history("x" * 4_000, 0))
+        self.assertEqual(len(below), 2)
+        self.assertIn("x" * 4_000, below[0])
+        self.assertNotIn("[compacted earlier tool result", below[0])
+
+        # Same tool output but a fat tool call: the estimate now crosses the trigger
+        # and the older tool result is folded away.
+        fat_calls = tool_results(run_history("x" * 4_000, 3_800))
+        self.assertEqual(len(fat_calls), 2)
+        self.assertIn("[compacted earlier tool result: read_file", fat_calls[0])
+        self.assertNotIn("x" * 4_000, fat_calls[0])
+
+        # Same thin tool call but a fat tool output: the content alone also pushes
+        # the estimate over the trigger.
+        fat_output = tool_results(run_history("y" * 8_000, 0))
+        self.assertEqual(len(fat_output), 2)
+        self.assertIn("[compacted earlier tool result: read_file", fat_output[0])
+        self.assertNotIn("y" * 8_000, fat_output[0])
 
     def test_compact_tool_messages_skips_below_trigger_and_compacts_above(self) -> None:
-        long_payload = "x" * 1000
-        msgs = [
-            {"role": "system", "content": "sys"},
-            {"role": "user", "content": "go"},
-            {"role": "tool", "name": "t1", "content": long_payload},
-            {"role": "tool", "name": "t2", "content": "short"},
-            {"role": "tool", "name": "t3", "content": long_payload},
-            {"role": "tool", "name": "t4", "content": long_payload},
-        ]
-        # Below 400K trigger: unchanged
-        unchanged = compact_tool_messages(msgs, keep_recent=2, max_context_tokens=400_000)
-        self.assertIs(unchanged, msgs)
+        """Compaction must stay off below the trigger and fold the oldest output above it."""
 
-        # Above trigger via last_prompt_tokens: compacts t1 (long, older), keeps t2 (short), keeps t3/t4 (recent)
-        compacted = compact_tool_messages(
-            msgs,
-            keep_recent=2,
-            preview_chars=40,
-            max_context_tokens=1000,
-            compact_trigger_ratio=0.7,
-            last_prompt_tokens=800,
-        )
-        self.assertIsNot(compacted, msgs)
-        # Original list is not mutated
-        self.assertEqual(msgs[2]["content"], long_payload)
-        self.assertIn("[compacted earlier tool result: t1 (1000 chars)", compacted[2]["content"])
-        self.assertEqual(compacted[3]["content"], "short")
-        self.assertEqual(compacted[4]["content"], long_payload)
-        self.assertEqual(compacted[5]["content"], long_payload)
+        def run_history(prompt_tokens: int) -> list[list[dict[str, Any]]]:
+            responses: list[dict[str, Any]] = []
+            for idx in range(4):
+                responses.append(
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": f"c{idx}",
+                                "type": "function",
+                                "function": {"name": "read_file", "arguments": "{}"},
+                            }
+                        ],
+                        "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": 1},
+                    }
+                )
+            responses.append(
+                {
+                    "content": "done",
+                    "tool_calls": [],
+                    "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": 1},
+                }
+            )
+            client = ScriptedLLMClient(responses)
+            harness = AgentHarness(
+                client,
+                [_SequencedReadTool(["x" * 1_000, "short", "y" * 1_000, "z" * 1_000])],
+                budget=AgentBudget(
+                    max_steps=8,
+                    max_tool_calls=8,
+                    max_tokens=500_000,
+                    max_context_tokens=100_000,
+                ),
+                compact_keep_recent_tools=2,
+            )
+            result = harness.run("sys", "usr")
+            self.assertEqual(result.final_answer, "done")
+            return client.recorded_messages
+
+        # Below the trigger every tool result reaches the model verbatim.
+        below = run_history(1_000)
+        below_tools = [str(m.get("content")) for m in below[-1] if m.get("role") == "tool"]
+        self.assertEqual(len(below_tools), 4)
+        self.assertIn("x" * 1_000, below_tools[0])
+        for content in below_tools:
+            self.assertNotIn("[compacted earlier tool result", content)
+
+        # Above the trigger (the model reports a prompt close to the context budget)
+        # the oldest long output is folded, while the short and the recent ones stay.
+        above = run_history(90_000)
+        above_tools = [str(m.get("content")) for m in above[-1] if m.get("role") == "tool"]
+        self.assertEqual(len(above_tools), 4)
+        self.assertIn("[compacted earlier tool result: read_file", above_tools[0])
+        self.assertNotIn("x" * 1_000, above_tools[0])
+        self.assertIn("short", above_tools[1])
+        self.assertNotIn("[compacted earlier tool result", above_tools[1])
+        self.assertIn("y" * 1_000, above_tools[2])
+        self.assertIn("z" * 1_000, above_tools[3])
+        # Earlier turns are never rewritten in place: the second request still carried
+        # the untouched tool output.
+        earlier_tool = next(m for m in above[1] if m.get("role") == "tool")
+        self.assertIn("x" * 1_000, str(earlier_tool.get("content")))
 
     def test_agent_harness_runs_compaction_and_on_step_callback(self) -> None:
         tool_result = "Z" * 1200

@@ -53,6 +53,12 @@ _ALLOWED_COLLECTOR_FILES = frozenset(
 # tests/test_round*.py files were dissolved into the module-domain test files.
 _GRANDFATHERED_ROUND_TESTS = frozenset()
 
+# Audit-batch test files (test_*_batch*.py) are prohibited for the same reason:
+# review patches must land regressions in the module-domain file that owns the
+# behaviour instead of stacking horizontal batch suites. The 13 batch/round
+# files were dissolved into the module-domain test files.
+_GRANDFATHERED_BATCH_TESTS = frozenset()
+
 # Removed source directories that must never be reintroduced.
 _FORBIDDEN_SRC_DIRS = frozenset({"legacy", "workers", "web", "lab"})
 
@@ -434,6 +440,26 @@ class ArchitectureGuardTests(unittest.TestCase):
             stale,
             [],
             f"Remove deleted/renamed entries from _GRANDFATHERED_ROUND_TESTS: {stale}",
+        )
+
+    def test_no_new_batch_named_tests(self) -> None:
+        """Forbid new audit-batch test files; regressions belong in module-domain files."""
+        actual = {
+            p.relative_to(_TESTS_ROOT).as_posix()
+            for p in _TESTS_ROOT.rglob("test_*_batch*.py")
+            if "__pycache__" not in p.relative_to(_TESTS_ROOT).parts
+        }
+        unexpected = sorted(actual - _GRANDFATHERED_BATCH_TESTS)
+        stale = sorted(_GRANDFATHERED_BATCH_TESTS - actual)
+        self.assertEqual(
+            unexpected,
+            [],
+            f"New audit-batch test files are prohibited: {unexpected}",
+        )
+        self.assertEqual(
+            stale,
+            [],
+            f"Remove deleted/renamed entries from _GRANDFATHERED_BATCH_TESTS: {stale}",
         )
 
     def test_removed_packages_stay_deleted(self) -> None:

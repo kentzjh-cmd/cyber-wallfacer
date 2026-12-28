@@ -1,15 +1,19 @@
-"""Tests for CrossLayerAuditBrief, stateful multi-role WallbreakerAgentEngine, and CSRF field fix."""
+"""Tests for CrossLayerAuditBrief, stateful multi-role WallbreakerAgentEngine, and handoff."""
 
 from __future__ import annotations
 
+import argparse
+import io
 import json
 import tempfile
 import threading
 import unittest
 import urllib.parse
+from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from wallfacer.agentcore import (
     AgentHarness,
@@ -20,10 +24,7 @@ from wallfacer.agentcore import (
     build_config_recon_tools,
 )
 from wallfacer.agentcore.confinement import resolve_confined_path
-from wallfacer.cli.commands.run import (
-    build_wallbreaker_stateful_context,
-    collect_auth_matrix_paths,
-)
+from wallfacer.cli.commands.run import handle_pipeline
 from wallfacer.deduction import (
     CodeAuditAgent,
     CrossLayerAuditBrief,
@@ -33,6 +34,7 @@ from wallfacer.deduction import (
 from wallfacer.graph import (
     ConfigReconAgent,
     SecurityGraph,
+    default_graph_snapshot_path,
     load_graph_snapshot,
     save_graph_snapshot,
 )
@@ -44,8 +46,6 @@ from wallfacer.models import (
     NodeType,
     ReviewStatus,
     SecurityNode,
-    VerificationConfig,
-    WorkspaceConfig,
 )
 from wallfacer.sandbox import (
     AuthMatrixReport,
@@ -54,7 +54,8 @@ from wallfacer.sandbox import (
     SandboxHttpSession,
     build_auth_session_provider,
 )
-from wallfacer.sandbox.auth_session import extract_html_csrf_token
+from wallfacer.service.review_queue import build_review_queue
+from wallfacer.workspace import LocalWorkspaceManager
 
 
 class _DynamicScriptedLLM:
@@ -158,12 +159,92 @@ class _FailIfCalledLLM:
         raise AssertionError("LLM should not be called when offline with zero uncertain chains")
 
 
+class _PromptCapturingLLM:
+    """LLM stub that records every prompt it receives and returns a plain reply."""
+
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
+    def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        del tools
+        self.prompts.extend(str(m.get("content") or "") for m in messages)
+        return {"content": "Acknowledged."}
+
+
 def _start_stub_server(handler_cls: type[BaseHTTPRequestHandler]) -> tuple[ThreadingHTTPServer, str]:
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server, f"http://127.0.0.1:{port}"
+
+
+def _make_auth_matrix_target(probed: list[str]) -> type[BaseHTTPRequestHandler]:
+    """Build a stub live target that records every probed path."""
+
+    class _AuthMatrixTargetHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            del format, args
+
+        def do_GET(self) -> None:
+            probed.append(self.path)
+            if self.path == "/login":
+                body = b'<form><input type="password" name="password"></form>'
+                content_type = "text/html"
+            else:
+                body = b'{"export":"ok"}'
+                content_type = "application/json"
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            self.send_response(200)
+            self.send_header("Set-Cookie", "sid=admin_tok_1111; Path=/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    return _AuthMatrixTargetHandler
+
+
+def _cli_pipeline_args(workspace: str) -> argparse.Namespace:
+    """Build the argparse namespace of a ``wallfacer run --use-llm`` invocation."""
+    return argparse.Namespace(
+        command="run",
+        workspace=workspace,
+        store="memory",
+        use_llm=True,
+        recon_config=False,
+        fast_align=False,
+        audit_code=False,
+        verify=False,
+        close=False,
+        collaborate=False,
+        save_run=False,
+        no_record_run=True,
+        runs_dir=None,
+        resume_run=None,
+        format="json",
+        target=None,
+        assume_breach=None,
+        include_crown_jewels=False,
+        include_cves=False,
+        min_cve_severity="HIGH",
+        max_rounds=1,
+        max_concurrency=1,
+        sandbox=None,
+        allow_synthesis=None,
+        chain=None,
+        apply_sandbox=False,
+    )
 
 
 class CrossLayerAuditBriefTests(unittest.TestCase):
@@ -527,14 +608,78 @@ class StatefulMultiRoleWallbreakerTests(unittest.TestCase):
         self.assertEqual(report.agent_runs, {})
         self.assertEqual(report.chains, ())
 
-    def test_cli_stateful_context_helper_offline_and_uncapped_recon(self) -> None:
+    def test_cli_pipeline_probes_graph_entrypoints_with_live_stateful_context(self) -> None:
+        probed: list[str] = []
+        server, base_url = _start_stub_server(_make_auth_matrix_target(probed))
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                mgr = LocalWorkspaceManager()
+                ws = mgr.init_workspace(str(root), "CLI live workspace", "offline-cli")
+                ws.verification.options.update(
+                    {
+                        "direct_base_url": base_url,
+                        "auth_profiles": {
+                            "admin": {
+                                "login_url": "/login",
+                                "body": {"username": "wf_admin", "password": "${ADMIN_PASS}"},
+                            }
+                        },
+                    }
+                )
+                mgr.save_workspace(ws)
+                (root / ".env.local").write_text(
+                    "ADMIN_PASS=admin_secret_123\n", encoding="utf-8"
+                )
+
+                store = SecurityGraph()
+                store.upsert_node(
+                    SecurityNode(
+                        node_id="proxy:caddy:/admin",
+                        node_type=NodeType.INGRESS_ROUTE,
+                        layer=ControlLayer.WAF,
+                        name="/admin",
+                        attributes={"path": "/admin"},
+                        project_id="offline-cli",
+                    )
+                )
+                save_graph_snapshot(
+                    store, default_graph_snapshot_path(root), project_id="offline-cli"
+                )
+
+                llm = _PromptCapturingLLM()
+                with (
+                    patch("wallfacer.cli.commands.run.build_llm_client", return_value=llm),
+                    redirect_stdout(io.StringIO()),
+                    redirect_stderr(io.StringIO()),
+                ):
+                    rc = handle_pipeline(mgr, _cli_pipeline_args(str(root)))
+                self.assertEqual(rc, 0)
+
+                # No explicit auth-matrix path is configured, so the probe below proves
+                # the pipeline collected the ingress route path from the workspace graph.
+                self.assertIn("/admin", probed)
+
+                # The stateful context (live HTTP session + cross-layer brief) reached
+                # the Stage 3/4 Wallbreaker agent prompt.
+                stage3 = [p for p in llm.prompts if "Uncertain AttackChains" in p]
+                self.assertTrue(stage3, "expected the stateful Wallbreaker stage to run")
+                prompt = stage3[-1]
+                self.assertIn("Cross-Layer Audit Brief", prompt)
+                self.assertIn("entrypoint:proxy:caddy:/admin", prompt)
+                self.assertIn("auth_matrix_anomalies", prompt)
+                self.assertIn("/admin", prompt)
+                self.assertIn("Interactive multi-role sandbox HTTP session is active", prompt)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_cli_pipeline_offline_workspace_creates_no_live_stateful_session(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            ws = WorkspaceConfig(
-                project_id="offline-cli",
-                name="Offline CLI workspace",
-                root_dir=tmp,
-                verification=VerificationConfig(options={}),
-            )
+            root = Path(tmp)
+            mgr = LocalWorkspaceManager()
+            mgr.init_workspace(str(root), "CLI offline workspace", "offline-cli")
+
             store = SecurityGraph()
             store.upsert_node(
                 SecurityNode(
@@ -546,16 +691,34 @@ class StatefulMultiRoleWallbreakerTests(unittest.TestCase):
                     project_id="offline-cli",
                 )
             )
-            http_session, brief = build_wallbreaker_stateful_context(
-                ws,
-                store,
-                receipt_dir=Path(tmp) / "receipts",
+            save_graph_snapshot(
+                store, default_graph_snapshot_path(root), project_id="offline-cli"
             )
-            self.assertIsNone(http_session)
+
+            llm = _PromptCapturingLLM()
+            with (
+                patch("wallfacer.cli.commands.run.build_llm_client", return_value=llm),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                rc = handle_pipeline(mgr, _cli_pipeline_args(str(root)))
+            self.assertEqual(rc, 0)
+
+            # Without a live target the pipeline builds no HTTP session, so no
+            # stateful multi-role verification stage is started at all.
+            self.assertFalse(any("Stage 3/4 Wallbreaker" in p for p in llm.prompts))
+
+            # The offline cross-layer context stays actionable: the unreviewed public
+            # entrypoint of the workspace graph surfaces in the review queue and hence
+            # in the cross-layer audit brief built from it.
+            review_queue = build_review_queue(root, store=store, project_id="offline-cli")
+            brief = build_cross_layer_brief(store, "offline-cli", review_queue=review_queue)
             self.assertTrue(brief.has_actionable_context())
-            self.assertIn(
-                "/admin",
-                collect_auth_matrix_paths(store, "offline-cli", {}, {"items": []}),
+            self.assertTrue(
+                any(
+                    item.get("node_id") == "proxy:caddy:/admin"
+                    for item in brief.perimeter_review_items
+                )
             )
 
     def test_resolve_confined_path_recovers_leading_slash_stripped_inside_root(self) -> None:
@@ -615,98 +778,6 @@ class StatefulMultiRoleWallbreakerTests(unittest.TestCase):
         self.assertEqual(len(res.audit_log), 1)
 
 
-class HtmlCsrfFieldExtractionTests(unittest.TestCase):
-    """Acceptance criterion 4: Non-'token' HTML CSRF field extraction & form injection."""
-
-    def test_extract_html_csrf_token_returns_matched_field_name(self) -> None:
-        self.assertEqual(
-            extract_html_csrf_token('<input type="hidden" name="_csrf" value="abc123">'),
-            ("_csrf", "abc123"),
-        )
-        self.assertEqual(
-            extract_html_csrf_token(
-                '<input value="rails_tok_9" name="authenticity_token" type="hidden">'
-            ),
-            ("authenticity_token", "rails_tok_9"),
-        )
-        self.assertEqual(
-            extract_html_csrf_token('<input name="csrf_token" value="dj_777">'),
-            ("csrf_token", "dj_777"),
-        )
-        self.assertEqual(
-            extract_html_csrf_token('<input name="custom_xsrf" value="x9">', "custom_xsrf"),
-            ("custom_xsrf", "x9"),
-        )
-        self.assertEqual(extract_html_csrf_token("<html>no input</html>"), ("", ""))
-
-    def test_auth_session_provider_injects_matched_non_token_csrf_field(self) -> None:
-        for expected_field in ("_csrf", "authenticity_token"):
-            received_forms: list[dict[str, list[str]]] = []
-
-            def _make_handler(
-                field_name: str,
-                sink: list[dict[str, list[str]]],
-            ) -> type[BaseHTTPRequestHandler]:
-                class _CsrfLoginHandler(BaseHTTPRequestHandler):
-                    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-                        del format, args
-
-                    def do_GET(self) -> None:
-                        html = (
-                            f'<form><input type="hidden" name="{field_name}" '
-                            f'value="tok_for_{field_name}"></form>'
-                        ).encode()
-                        self.send_response(200)
-                        self.send_header("Content-Type", "text/html")
-                        self.send_header("Content-Length", str(len(html)))
-                        self.end_headers()
-                        self.wfile.write(html)
-
-                    def do_POST(self) -> None:
-                        length = int(self.headers.get("Content-Length", "0"))
-                        raw = self.rfile.read(length).decode("utf-8", "replace")
-                        parsed = urllib.parse.parse_qs(raw)
-                        sink.append(parsed)
-                        if (
-                            "token" in parsed
-                            or parsed.get(field_name, [""])[0] != f"tok_for_{field_name}"
-                        ):
-                            self.send_response(403)
-                            self.end_headers()
-                            self.wfile.write(b"Invalid CSRF field")
-                            return
-                        self.send_response(200)
-                        self.send_header("Set-Cookie", f"sess=ok_{field_name}; Path=/")
-                        self.end_headers()
-                        self.wfile.write(b"OK")
-
-                return _CsrfLoginHandler
-
-            server, base_url = _start_stub_server(_make_handler(expected_field, received_forms))
-            try:
-                provider = build_auth_session_provider(
-                    {
-                        "auth_profiles": {
-                            "viewer": {
-                                "login_url": "/login",
-                                "body": {"username": "alice", "password": "${PASS}"},
-                            }
-                        }
-                    },
-                    {"PASS": "s3cr3t_pass"},
-                    base_url=base_url,
-                )
-                self.assertIsNotNone(provider)
-                assert provider is not None
-                headers = provider.get_headers("viewer")
-                self.assertEqual(provider.last_error("viewer"), "")
-                self.assertIn(f"sess=ok_{expected_field}", headers.get("Cookie", ""))
-                self.assertEqual(len(received_forms), 1)
-                self.assertIn(expected_field, received_forms[0])
-                self.assertNotIn("token", received_forms[0])
-            finally:
-                server.shutdown()
-                server.server_close()
 
 
 class ConfigReconToCodeAuditHandoffTests(unittest.TestCase):

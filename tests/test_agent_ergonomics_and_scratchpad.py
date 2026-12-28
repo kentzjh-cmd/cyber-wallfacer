@@ -5,6 +5,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 from wallfacer.agentcore import AgentBudget, AgentHarness, RegexRedactor, ScriptedLLMClient
 from wallfacer.agentcore.confinement import (
@@ -14,7 +15,6 @@ from wallfacer.agentcore.confinement import (
     resolve_confined_path,
     verify_evidence_refs,
 )
-from wallfacer.agentcore.harness import compact_to_checkpoint
 from wallfacer.agentcore.scratchpad import AgentScratchpad, UpdatePlanTool
 from wallfacer.closure.brief import render_choke_points_markdown
 from wallfacer.models import (
@@ -26,6 +26,23 @@ from wallfacer.models import (
     SecurityNode,
 )
 from wallfacer.service.decision_report import build_decision_report
+
+
+class _SequencedReadTool:
+    """Read-only tool returning a scripted sequence of payloads."""
+
+    name = "read_file"
+    description = "Return a scripted payload"
+    input_schema = {"type": "object", "properties": {}}
+
+    def __init__(self, payloads: list[str]) -> None:
+        self._payloads = payloads
+        self._index = 0
+
+    def execute(self, _args: dict[str, Any]) -> dict[str, Any]:
+        payload = self._payloads[min(self._index, len(self._payloads) - 1)]
+        self._index += 1
+        return {"data": payload}
 
 
 class TestConfinementErgonomics(unittest.TestCase):
@@ -124,26 +141,56 @@ class TestAgentScratchpad(unittest.TestCase):
             "Check /api/export ownership guard",
         )
 
-        messages = [
-            {"role": "system", "content": "sys"},
-            {"role": "user", "content": "usr"},
-        ]
-        for idx in range(6):
-            messages.append({"role": "assistant", "content": f"step {idx}"})
-            messages.append({"role": "tool", "name": "search_code", "tool_call_id": f"c{idx}", "content": "{}"})
-
-        compacted = compact_to_checkpoint(
-            messages,
-            llm_client=ScriptedLLMClient([]),
-            redactor=RegexRedactor(),
-            keep_recent_turns=2,
-            allow_llm_summary=False,
+        # A long harness run over an oversized context replaces the compacted-away
+        # history with a working-memory checkpoint that rehydrates the tracked plan.
+        responses: list[dict[str, Any]] = []
+        for idx in range(7):
+            responses.append(
+                {
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": f"c{idx}",
+                            "type": "function",
+                            "function": {"name": "read_file", "arguments": "{}"},
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 0, "completion_tokens": 1},
+                }
+            )
+        responses.append(
+            {
+                "content": "done",
+                "tool_calls": [],
+                "usage": {"prompt_tokens": 0, "completion_tokens": 1},
+            }
+        )
+        client = ScriptedLLMClient(responses)
+        harness = AgentHarness(
+            client,
+            [_SequencedReadTool([f"call{idx}-" + ("z" * 4_000) for idx in range(7)])],
+            budget=AgentBudget(
+                max_steps=12,
+                max_tool_calls=12,
+                max_tokens=None,
+                max_context_tokens=1_000,
+            ),
+            compact_keep_recent_tools=1,
             scratchpad=pad,
         )
-        checkpoint_msg = compacted[2]["content"]
+        result = harness.run("sys", "usr")
+        self.assertEqual(result.final_answer, "done")
+
+        final_request = client.recorded_messages[-1]
+        self.assertEqual(final_request[2]["role"], "user")
+        checkpoint_msg = str(final_request[2].get("content"))
+        self.assertIn("[Working-Memory Checkpoint", checkpoint_msg)
         self.assertIn("Active investigation plan", checkpoint_msg)
         self.assertIn("lead-1", checkpoint_msg)
         self.assertIn("dead_end", checkpoint_msg)
+        # The checkpoint replaced the oldest turns while the recent tail is kept.
+        self.assertFalse(any("call0-" in str(m.get("content")) for m in final_request))
+        self.assertTrue(any("call6-" in str(m.get("content")) for m in final_request))
 
     def test_harness_accepts_scratchpad_and_marks_update_plan_persistent(self) -> None:
         pad = AgentScratchpad()
