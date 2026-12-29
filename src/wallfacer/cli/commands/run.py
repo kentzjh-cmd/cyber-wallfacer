@@ -379,6 +379,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             collector_fingerprint = service.collector_state_fingerprint(ws, store)
             if (
                 prior_snap is None
+                and not (getattr(args, "incremental", False) or getattr(args, "base_run", None))
                 and isinstance(store, SecurityGraph)
                 and workspace_snap_path.is_file()
             ):
