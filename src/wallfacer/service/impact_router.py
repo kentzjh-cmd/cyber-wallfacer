@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -10,7 +11,26 @@ from typing import Any
 
 from wallfacer.deduction.cve_verifier import _package_import_patterns
 from wallfacer.graph import GraphStore, SecurityGraph, load_graph_snapshot
-from wallfacer.models import AttackChain, RelationType, WorkspaceConfig
+from wallfacer.models import (
+    AnchorMode,
+    AttackChain,
+    ChainStatus,
+    ControlGate,
+    ControlLayer,
+    DetectionCoverage,
+    EpistemicState,
+    Evidence,
+    Exploitability,
+    ExploitHypothesis,
+    GateApplicability,
+    GateVerdict,
+    ImpactLevel,
+    KillChainStage,
+    Reachability,
+    RelationType,
+    VerificationLevel,
+    WorkspaceConfig,
+)
 from wallfacer.workspace.manifest import (
     RUN_GRAPH_SNAPSHOT_NAME,
     AssetManifest,
@@ -92,6 +112,7 @@ class IncrementalContext:
     pruned_count: int = 0
     base_run_dir: Path | None = None
     skipped_summary: dict[str, int] = field(default_factory=dict)
+    preserved_cve_chains: tuple[AttackChain, ...] = ()
 
 
 def is_global_config_path(rel_path: str) -> bool:
@@ -370,6 +391,133 @@ def expand_audit_targets_from_reachable_cves(
     return tuple(sorted(merged))
 
 
+def _safe_enum(enum_cls: Any, value: Any, default: Any) -> Any:
+    try:
+        return enum_cls(value) if value is not None else default
+    except ValueError:
+        return default
+
+
+def _deserialize_evidences(raw: Any) -> list[Evidence]:
+    out: list[Evidence] = []
+    for item in raw if isinstance(raw, list) else ():
+        if not isinstance(item, Mapping):
+            continue
+        out.append(
+            Evidence(
+                source=str(item.get("source") or ""),
+                location=str(item.get("location") or ""),
+                summary=str(item.get("summary") or ""),
+                raw_ref=str(item["raw_ref"]) if item.get("raw_ref") is not None else None,
+            )
+        )
+    return out
+
+
+def _deserialize_chain(raw: Mapping[str, Any], default_project_id: str) -> AttackChain | None:
+    chain_id = str(raw.get("chain_id") or "").strip()
+    target_node_id = str(raw.get("target_node_id") or "").strip()
+    if not chain_id or not target_node_id:
+        return None
+    status = _safe_enum(ChainStatus, raw.get("status"), ChainStatus.NEEDS_SANDBOX_CHECK)
+    closure_evs = _deserialize_evidences(raw.get("closure_evidences"))
+    if status == ChainStatus.CLOSED and not closure_evs:
+        status = ChainStatus.MITIGATED
+    hyp_raw = raw.get("exploit_hypothesis")
+    exploit_hypothesis = (
+        ExploitHypothesis(
+            vuln_type=str(hyp_raw.get("vuln_type") or ""),
+            vector=str(hyp_raw.get("vector") or ""),
+            entry_point=str(hyp_raw.get("entry_point") or ""),
+            minimal_payload=str(hyp_raw.get("minimal_payload") or ""),
+            expected_indicator=str(hyp_raw.get("expected_indicator") or ""),
+        )
+        if isinstance(hyp_raw, Mapping)
+        else None
+    )
+    gates: list[ControlGate] = []
+    raw_gates = raw.get("gates")
+    for g in raw_gates if isinstance(raw_gates, list) else ():
+        if not isinstance(g, Mapping):
+            continue
+        gates.append(
+            ControlGate(
+                gate_id=str(g.get("gate_id") or ""),
+                layer=_safe_enum(ControlLayer, g.get("layer"), ControlLayer.HOST),
+                description=str(g.get("description") or ""),
+                verdict=_safe_enum(GateVerdict, g.get("verdict"), GateVerdict.UNKNOWN),
+                evidences=_deserialize_evidences(g.get("evidences")),
+                stage=_safe_enum(KillChainStage, g.get("stage"), KillChainStage.INITIAL_ACCESS),
+                priority=int(g["priority"]) if isinstance(g.get("priority"), int) else None,
+                node_id=str(g["node_id"]) if g.get("node_id") else None,
+                verification_level=_safe_enum(
+                    VerificationLevel, g.get("verification_level"), VerificationLevel.STATIC_ANALYSIS
+                ),
+                applicability=_safe_enum(
+                    GateApplicability, g.get("applicability"), GateApplicability.APPLICABLE
+                ),
+                detection_coverage=_safe_enum(
+                    DetectionCoverage, g.get("detection_coverage"), DetectionCoverage.UNKNOWN
+                ),
+                requires_all=tuple(str(x) for x in (g.get("requires_all") or ())),
+                epistemic_state=_safe_enum(
+                    EpistemicState, g.get("epistemic_state"), EpistemicState.CONFIGURED
+                ),
+                scope=str(g.get("scope") or ""),
+                freshness_degraded=bool(g.get("freshness_degraded", False)),
+            )
+        )
+    exp_raw = raw.get("exploitability")
+    return AttackChain(
+        chain_id=chain_id,
+        project_id=str(raw.get("project_id") or default_project_id),
+        target_node_id=target_node_id,
+        anchor_node_id=str(raw.get("anchor_node_id") or target_node_id),
+        anchor_mode=_safe_enum(AnchorMode, raw.get("anchor_mode"), AnchorMode.CODE_SINK),
+        path_node_ids=[str(x) for x in (raw.get("path_node_ids") or ())],
+        blast_radius_node_ids=[str(x) for x in (raw.get("blast_radius_node_ids") or ())],
+        crown_jewel_ids=[str(x) for x in (raw.get("crown_jewel_ids") or ())],
+        gates=gates,
+        status=status,
+        reachability=_safe_enum(Reachability, raw.get("reachability"), Reachability.UNKNOWN),
+        exploitability=_safe_enum(Exploitability, exp_raw, None) if exp_raw is not None else None,
+        verification_level=_safe_enum(
+            VerificationLevel, raw.get("verification_level"), VerificationLevel.STATIC_ANALYSIS
+        ),
+        impact_level=_safe_enum(ImpactLevel, raw.get("impact_level"), ImpactLevel.LOW),
+        exploit_hypothesis=exploit_hypothesis,
+        closure_evidences=closure_evs,
+    )
+
+
+def _load_preserved_cve_chains(
+    base_dir: Path, project_id: str, store: GraphStore, excluded_cves: set[str],
+) -> tuple[AttackChain, ...]:
+    chains_path = base_dir / "chains.json"
+    if not chains_path.is_file():
+        return ()
+    try:
+        doc = json.loads(chains_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ()
+    if not isinstance(doc, Mapping):
+        return ()
+    preserved: list[AttackChain] = []
+    for item in doc.get("chains") or ():
+        if not isinstance(item, Mapping):
+            continue
+        cid = str(item.get("chain_id") or "")
+        tid = str(item.get("target_node_id") or "")
+        if not cid.endswith(":cve") or tid in excluded_cves:
+            continue
+        if store.get_node(tid, project_id=project_id) is None:
+            continue
+        chain = _deserialize_chain(item, project_id)
+        if chain is not None:
+            preserved.append(chain)
+    return tuple(preserved)
+
+
 def prepare_incremental_context(
     ws: WorkspaceConfig, store: GraphStore, *,
     runs_dir: str | Path | None = None, base_run_id: str | None = None,
@@ -406,16 +554,21 @@ def prepare_incremental_context(
         project_id=ws.project_id, max_code_change_ratio=max_code_change_ratio, code_roots=code_roots,
     )
     pruned = 0
+    preserved_cve_chains: tuple[AttackChain, ...] = ()
     if plan.mode == "incremental" and isinstance(store, SecurityGraph):
         load_graph_snapshot(snap_path, store=store, project_id=ws.project_id, agent_overlay_only=not plan.is_noop)
         pruned = prune_removed_assets(store, ws.project_id, plan.prune_node_ids)
+        excluded_cves = set(plan.target_cve_node_ids) | set(plan.prune_node_ids)
+        preserved_cve_chains = _load_preserved_cve_chains(base_dir, ws.project_id, store, excluded_cves)
     skipped = {
         "config_recon_skipped": int(plan.mode == "incremental" and not plan.run_config_recon),
         "code_audit_skipped": int(plan.mode == "incremental" and not plan.run_code_audit),
         "deduce_skipped": int(plan.mode == "incremental" and not plan.run_deduce),
         "pruned_nodes": pruned,
     }
-    return IncrementalContext(resolved_base, prev_manifest, curr_manifest, change_set, plan, pruned, base_dir, skipped)
+    return IncrementalContext(
+        resolved_base, prev_manifest, curr_manifest, change_set, plan, pruned, base_dir, skipped, preserved_cve_chains,
+    )
 
 
 __all__ = [

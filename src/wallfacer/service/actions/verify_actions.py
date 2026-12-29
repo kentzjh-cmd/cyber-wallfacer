@@ -433,6 +433,13 @@ def action_run_pipeline(
                 store.save_chain(cc)
                 if cc.chain_id not in known_cids:
                     chains.append(cc)
+        if inc_mode and include_cves and inc_ctx is not None and inc_ctx.preserved_cve_chains:
+            known_cids = {c.chain_id for c in chains}
+            for cc in inc_ctx.preserved_cve_chains:
+                if cc.chain_id not in known_cids:
+                    store.save_chain(cc)
+                    chains.append(cc)
+                    known_cids.add(cc.chain_id)
     skipped_reusable_gates: list[list[str]] = []
     if resume_run_id is not None and reusable_gate_keys:
         for chain in chains:

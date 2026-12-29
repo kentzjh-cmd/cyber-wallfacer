@@ -49,9 +49,9 @@ def _make_workspace(tmp_path: Path) -> tuple[WorkspaceConfig, SecurityGraph]:
                 location=str(repo),
             ),
             DataSourceConfig(
-                source_id="src-waf",
-                layer=ControlLayer.WAF,
-                provider="coraza",
+                source_id="src-cfg",
+                layer=ControlLayer.CLOUD,
+                provider="nginx",
                 location=str(cfg_dir),
             ),
         ],
@@ -309,3 +309,25 @@ def test_find_latest_baseline_run_filters_incomplete_and_wrong_project(tmp_path:
 
     assert find_latest_baseline_run(tmp_path, ws.project_id) == "r-good"
     assert find_latest_baseline_run(tmp_path, ws.project_id, exclude_run_id="r-good") == "r-old"
+
+
+def test_waf_and_edr_sources_excluded_from_config_axis(tmp_path: Path) -> None:
+    ws, store = _make_workspace(tmp_path)
+    waf_dir = tmp_path / "waf-crs"
+    waf_dir.mkdir(parents=True)
+    (waf_dir / "REQUEST-901.conf").write_text("SecRule ARGS '@rx test' 'id:901001,deny'\n", encoding="utf-8")
+    edr_dir = tmp_path / "edr-rules"
+    edr_dir.mkdir(parents=True)
+    (edr_dir / "policy.yaml").write_text("mode: block\n", encoding="utf-8")
+
+    ws.sources.extend(
+        [
+            DataSourceConfig(source_id="src-waf-crs", layer=ControlLayer.WAF, provider="coraza", location=str(waf_dir)),
+            DataSourceConfig(source_id="src-edr", layer=ControlLayer.EDR, provider="wazuh", location=str(edr_dir)),
+        ]
+    )
+    manifest = build_asset_manifest(ws, store, run_id="r-excl")
+    assert all("REQUEST-901.conf" not in p for p in manifest.config)
+    assert all("policy.yaml" not in p for p in manifest.config)
+    assert any("nginx.conf" in p for p in manifest.config)
+    assert "waf:rule:1001" in manifest.rules
