@@ -8,6 +8,7 @@ from wallfacer.collectors.cloud import CloudCollector
 from wallfacer.collectors.code import CodeCollector
 from wallfacer.collectors.edr import EdrCollector
 from wallfacer.collectors.nginx import NginxProxyCollector
+from wallfacer.collectors.standards.cyclonedx import CycloneDxCollector
 from wallfacer.collectors.standards.sarif import SarifCollector
 from wallfacer.collectors.waf import WafCollector
 from wallfacer.models import ConnectorMode, ControlLayer
@@ -66,6 +67,7 @@ def default_connector_registry() -> CollectorRegistry:
 
     code_col = CodeCollector()
     sarif_col = SarifCollector()
+    cyclonedx_col = CycloneDxCollector()
     waf_col = WafCollector()
     base_col = BaselineCollector()
     edr_col = EdrCollector()
@@ -168,6 +170,23 @@ def default_connector_registry() -> CollectorRegistry:
     )
     for alias in host_aliases:
         registry.register(ControlLayer.HOST, alias, base_col)
+
+    cdx_desc = "CycloneDX 1.5+ SBOM and VEX ingestion (components[].purl + vulnerabilities[].analysis)"
+    for cdx_layer in (ControlLayer.HOST, ControlLayer.CODE):
+        registry.register(
+            cdx_layer,
+            "cyclonedx",
+            cyclonedx_col,
+            ConnectorSpec(
+                layer=cdx_layer,
+                provider="cyclonedx",
+                description=cdx_desc,
+                supported_modes=(ConnectorMode.OFFLINE_SNAPSHOT,),
+                expected_inputs=("CycloneDX 1.5+ JSON SBOM/VEX export",),
+                recommended_options=("service", "host", "image", "network_scope"),
+                produces_node_types=("container", "host", "vulnerability"),
+            ),
+        )
 
     edr_aliases = ("crowdstrike", "defender-edr", "aliyun-sas", "falco")
     registry.register(

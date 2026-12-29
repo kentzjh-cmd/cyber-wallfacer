@@ -46,6 +46,7 @@ _ALLOWED_COLLECTOR_FILES = frozenset(
         "nginx.py",
         "registry.py",
         "standards/__init__.py",
+        "standards/cyclonedx.py",
         "standards/sarif.py",
         "waf.py",
     }
