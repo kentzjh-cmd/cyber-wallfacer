@@ -43,6 +43,7 @@ from wallfacer.models import (
     EvidenceGrade,
     NodeType,
     RelationType,
+    ReviewStatus,
     SecurityNode,
     VulnType,
     WorkspaceConfig,
@@ -161,7 +162,9 @@ _CODE_AUDIT_SYSTEM_PROMPT = (
     "(verified file_path, line range, optional call_chain and exploit_hypothesis) and "
     "review_ast_finding to confirm or suppress noisy static AST/SARIF candidates. If a target "
     "cannot be verified from source you actually read, report it in your final answer instead of "
-    "writing a finding."
+    "writing a finding. "
+    "PLAN PROTOCOL: Before reading files, call update_plan to declare active_id + intent_type. "
+    "Mark confirmed/dead_end only with a non-empty evidence_ref."
 )
 
 
@@ -619,11 +622,9 @@ class CodeAuditAgent:
                     if len(batches) == 1
                     else f"{project_id}:code-audit:batch-{batch_idx}"
                 )
-                harness = AgentHarness(
-                    llm_client=self.llm_client, tools=batch_tools, redactor=redactor,  # type: ignore[arg-type]
-                    budget=self.budget, max_consecutive_tool_errors=8, scratchpad=batch_scratchpad,
-                    exploration_fsm=ExplorationFSM(batch_scratchpad) if batch_scratchpad else None,
-                )
+                batch_sink_ids = tuple(str(it["node_id"]) for it in batch_targets if it.get("kind") == "sink" and it.get("node_id"))
+                fsm = ExplorationFSM(batch_scratchpad, has_pending_review_queue=lambda: any((n := store.get_node(sid, project_id=project_id)) is not None and n.review_status == ReviewStatus.UNREVIEWED and not is_suppressed(n) for sid in batch_sink_ids)) if batch_scratchpad else None
+                harness = AgentHarness(llm_client=self.llm_client, tools=batch_tools, redactor=redactor, budget=self.budget, max_consecutive_tool_errors=8, scratchpad=batch_scratchpad, exploration_fsm=fsm)  # type: ignore[arg-type]
                 scoped_sinks, omitted_sinks = _filter_batch_existing_sinks(
                     batch_targets, existing_sinks_summary
                 )

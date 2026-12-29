@@ -71,7 +71,8 @@ _CONFIG_RECON_SYSTEM_PROMPT = (
     "off a structured audit request to CodeAuditAgent, then move on. When running in parallel "
     "batches, stay focused on your assigned owned_domain and do not duplicate peer_domains. "
     "Always keep offline host-posture conclusions labeled as configured/static_analysis hypotheses "
-    "rather than verified runtime proof."
+    "rather than verified runtime proof. PLAN PROTOCOL: Before reading files, call update_plan to "
+    "declare active_id + intent_type; mark confirmed/dead_end only with a non-empty evidence_ref."
 )
 
 _PERIMETER_CONFIG_HINTS = (

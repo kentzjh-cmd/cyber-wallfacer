@@ -74,8 +74,10 @@ _WALLBREAKER_STAGE3_SYSTEM_PROMPT = (
     "discovered authorization bypass, IDOR/BOLA, or cross-layer finding MUST be persisted back "
     "to the SecurityGraph via record_stateful_finding with real HttpReceipt IDs and exact "
     "verbatim_quotes from recorded responses—never assert unverified findings.\n"
-    "5. Working Memory: Use update_plan to track active leads, confirmed footholds, and dead ends "
-    "so your investigation plan survives context compaction."
+    "5. Working Memory & Plan Protocol: Before reading or probing, call update_plan to declare "
+    "active_id + intent_type for your current hypothesis. Track active leads, confirmed footholds, "
+    "and dead ends so your plan survives compaction; confirmed/dead_end require a non-empty "
+    "evidence_ref."
 )
 
 

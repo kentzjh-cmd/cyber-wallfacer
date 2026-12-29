@@ -117,21 +117,20 @@ class AgentScratchpad:
                 self._items[item.item_id] = item
             if active_id is not None:
                 self._active_id = active_id.strip()[:48]
-            else:
-                current_active = self._items.get(self._active_id) if self._active_id else None
-                active_terminal = (
-                    current_active is not None
-                    and current_active.status in TERMINAL_PLAN_STATUSES
+            current_active = self._items.get(self._active_id) if self._active_id else None
+            active_terminal = (
+                current_active is not None
+                and current_active.status in TERMINAL_PLAN_STATUSES
+            )
+            if not self._active_id or active_terminal:
+                next_in_progress = next(
+                    (it.item_id for it in items if it.status == "in_progress"),
+                    None,
                 )
-                if not self._active_id or active_terminal:
-                    next_in_progress = next(
-                        (it.item_id for it in items if it.status == "in_progress"),
-                        None,
-                    )
-                    if next_in_progress is not None:
-                        self._active_id = next_in_progress
-                    elif active_terminal:
-                        self._active_id = ""
+                if next_in_progress is not None:
+                    self._active_id = next_in_progress
+                elif active_terminal:
+                    self._active_id = ""
             if len(self._items) > self._max_items:
                 # Preserve active items; drop oldest confirmed/dead_end entries first.
                 ordered = sorted(

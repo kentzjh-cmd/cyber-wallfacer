@@ -281,6 +281,114 @@ class TestExplorationFSM(unittest.TestCase):
         self.assertTrue(d2.should_stop)
         self.assertEqual(d2.stop_reason, "fsm_converged")
 
+    def test_force_switch_does_not_reset_idle_counter(self) -> None:
+        pad = AgentScratchpad()
+        pad.replace(
+            [
+                PlanItem("C1", "Stalled config", "in_progress", intent_type="config_alignment"),
+                PlanItem("H2", "Next hypothesis", "pending", intent_type="auth_bypass"),
+            ],
+            active_id="C1",
+        )
+        cfg = ExplorationFSMConfig(
+            intent_step_budgets=(("config_alignment", 1), ("auth_bypass", 10)),
+            wind_down_idle_steps=4,
+            wind_down_window_steps=2,
+        )
+        fsm = ExplorationFSM(pad, config=cfg)
+
+        # Step 1 hits config_alignment budget (1) -> soft stall (idle=1).
+        d1 = fsm.observe_step(1, [("inspect_config_section", {"i": 1})], [{"ok": True}])
+        self.assertIn("[FSM:STALLED]", d1.injection_text)
+        # Step 2 triggers FORCE_SWITCH auto-blocking C1 -> idle=2.
+        d2 = fsm.observe_step(2, [("inspect_config_section", {"i": 2})], [{"ok": True}])
+        self.assertIn("[FSM:FORCE_SWITCH]", d2.injection_text)
+        # Step 3 idle must continue incrementing (3), NOT reset to 0 from auto-block.
+        d3 = fsm.observe_step(3, [("read_code_context", {"p": 1})], [{"ok": True}])
+        self.assertEqual(d3.state, ExplorationState.EXPLORING)
+        # Step 4 hits wind_down_idle_steps=4 -> WIND_DOWN without "output final summary".
+        d4 = fsm.observe_step(4, [("read_code_context", {"p": 2})], [{"ok": True}])
+        self.assertEqual(d4.state, ExplorationState.WIND_DOWN)
+        self.assertIn("[FSM:WIND_DOWN]", d4.injection_text)
+        self.assertNotIn("output final summary", d4.injection_text)
+
+    def test_explicit_terminal_active_id_does_not_bypass_unfocused(self) -> None:
+        pad = AgentScratchpad()
+        tool = UpdatePlanTool(pad, RegexRedactor())
+        out = tool.execute(
+            {
+                "active_id": "H1",
+                "items": [
+                    {
+                        "id": "H1",
+                        "intent_type": "auth_bypass",
+                        "title": "Done item",
+                        "status": "confirmed",
+                        "evidence_ref": "a.py:1",
+                    }
+                ],
+            }
+        )
+        self.assertEqual(out["active_id"], "")
+        self.assertEqual(pad.active_id, "")
+
+        # Defense-in-depth: even if active_id is forced directly onto a terminal item,
+        # ExplorationFSM treats it as unfocused and triggers UNFOCUSED.
+        pad.set_active_id("H1")
+        pad.replace([PlanItem("H2", "Open lead", "pending", intent_type="other")], active_id="H1")
+        fsm = ExplorationFSM(pad, config=ExplorationFSMConfig(unfocused_step_threshold=2))
+        fsm.observe_step(1, [("read_code_context", {"p": 1})], [{"ok": True}])
+        d2 = fsm.observe_step(2, [("read_code_context", {"p": 2})], [{"ok": True}])
+        self.assertEqual(d2.state, ExplorationState.UNFOCUSED)
+        self.assertIn("[FSM:UNFOCUSED]", d2.injection_text)
+
+    def test_code_audit_review_queue_defers_convergence(self) -> None:
+        from wallfacer.graph import SecurityGraph
+        from wallfacer.models import ControlLayer, NodeType, ReviewStatus, SecurityNode
+
+        store = SecurityGraph()
+        sink_id = "sink:ast:1"
+        store.upsert_node(
+            SecurityNode(
+                node_id=sink_id,
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="ast_candidate",
+                project_id="p",
+                review_status=ReviewStatus.UNREVIEWED,
+            )
+        )
+        pad = AgentScratchpad()
+        pad.replace(
+            [PlanItem("H1", "First lead", "confirmed", evidence_ref="a.py:10-12")]
+        )
+        batch_sink_ids = (sink_id,)
+        fsm = ExplorationFSM(
+            pad,
+            has_pending_review_queue=lambda: any(
+                (n := store.get_node(sid, project_id="p")) is not None
+                and n.review_status == ReviewStatus.UNREVIEWED
+                for sid in batch_sink_ids
+            ),
+        )
+        d1 = fsm.observe_step(1, [("update_plan", {})], [{"ok": True}])
+        self.assertFalse(d1.should_stop)
+        self.assertEqual(d1.state, ExplorationState.EXPLORING)
+
+        store.upsert_node(
+            SecurityNode(
+                node_id=sink_id,
+                node_type=NodeType.CODE_SINK,
+                layer=ControlLayer.CODE,
+                name="ast_candidate",
+                project_id="p",
+                review_status=ReviewStatus.CONFIRMED,
+            )
+        )
+        d2 = fsm.observe_step(2, [("review_ast_finding", {})], [{"ok": True}])
+        self.assertTrue(d2.should_stop)
+        self.assertEqual(d2.state, ExplorationState.CONVERGED)
+
 
 class TestHarnessFSMIntegration(unittest.TestCase):
     def test_harness_wind_down_narrows_tools_and_converges_gracefully(self) -> None:

@@ -11,7 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src" / "wallfacer"
 TESTS_ROOT = REPO_ROOT / "tests"
 
-TOTAL_LOC_BUDGET = 68281
+TOTAL_LOC_BUDGET = 68290
 PACKAGE_WARN_BUFFER = 150
 SOFT_FILE_LOC = 500
 

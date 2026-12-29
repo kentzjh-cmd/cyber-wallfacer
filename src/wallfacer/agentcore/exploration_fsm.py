@@ -224,6 +224,12 @@ class ExplorationFSM:
     ) -> FSMDirective:
         """Update deterministic signals for one executed step and return any directive."""
         active_id = self._scratchpad.active_id
+        active_item = self._scratchpad.get_item(active_id) if active_id else None
+        focused_id = (
+            active_id
+            if active_item is not None and active_item.status not in TERMINAL_PLAN_STATUSES
+            else ""
+        )
         if active_id != self._last_active_id:
             self._item_call_sigs.clear()
             self._same_item_dup_reads = 0
@@ -264,12 +270,12 @@ class ExplorationFSM:
             self._steps_since_last_transition += 1
 
         if had_exploration_call:
-            if active_id:
-                self._item_steps[active_id] = self._item_steps.get(active_id, 0) + 1
+            if focused_id:
+                self._item_steps[focused_id] = self._item_steps.get(focused_id, 0) + 1
                 self._unfocused_steps = 0
             else:
                 self._unfocused_steps += 1
-        elif active_id:
+        elif focused_id:
             self._unfocused_steps = 0
 
         review_pending = self._review_queue_pending()
@@ -293,7 +299,7 @@ class ExplorationFSM:
             note = (
                 f"[FSM:WIND_DOWN] Exploration budget converged (read tools paused for final "
                 f"{self._wind_down_steps_remaining} steps). Persist any verified "
-                f"findings/dead_ends via record_* / update_plan now and output final summary."
+                f"findings/dead_ends via record_* / update_plan now."
                 if self._wind_down_steps_remaining == 1
                 else ""
             )
@@ -328,12 +334,12 @@ class ExplorationFSM:
                 injection_text=(
                     f"[FSM:WIND_DOWN] Exploration budget converged (read tools paused for final "
                     f"{self._wind_down_steps_remaining} steps). Persist any verified "
-                    f"findings/dead_ends via record_* / update_plan now and output final summary."
+                    f"findings/dead_ends via record_* / update_plan now."
                 ),
             )
 
-        # 4. UNFOCUSED: wandering without declaring active_id.
-        if not active_id and self._unfocused_steps >= cfg.unfocused_step_threshold:
+        # 4. UNFOCUSED: wandering without declaring a non-terminal active_id.
+        if not focused_id and self._unfocused_steps >= cfg.unfocused_step_threshold:
             self._transition(step, ExplorationState.UNFOCUSED, "no_active_id")
             note = (
                 "[FSM:UNFOCUSED] Declare your current investigation goal via update_plan "
@@ -344,57 +350,57 @@ class ExplorationFSM:
             return FSMDirective(state=ExplorationState.UNFOCUSED, injection_text=note)
 
         # 5. HYPOTHESIS_STALLED: too many steps or duplicate reads on one hypothesis.
-        if active_id:
-            active_item = self._scratchpad.get_item(active_id)
-            if active_item is not None and active_item.status not in TERMINAL_PLAN_STATUSES:
-                steps_on_item = self._item_steps.get(active_id, 0)
-                budget = cfg.budget_for(active_item.intent_type)
-                dup_hit = self._same_item_dup_reads >= cfg.same_item_dup_read_threshold
-                if steps_on_item >= budget or dup_hit:
-                    nudges = self._stalled_nudges.get(active_id, 0)
-                    reason = "dup_reads" if dup_hit else "item_step_budget"
-                    if nudges == 0:
-                        self._stalled_nudges[active_id] = 1
-                        self._total_stalled_events += 1
+        if focused_id and active_item is not None:
+            steps_on_item = self._item_steps.get(focused_id, 0)
+            budget = cfg.budget_for(active_item.intent_type)
+            dup_hit = self._same_item_dup_reads >= cfg.same_item_dup_read_threshold
+            if steps_on_item >= budget or dup_hit:
+                nudges = self._stalled_nudges.get(focused_id, 0)
+                reason = "dup_reads" if dup_hit else "item_step_budget"
+                if nudges == 0:
+                    self._stalled_nudges[focused_id] = 1
+                    self._total_stalled_events += 1
+                    self._transition(
+                        step, ExplorationState.HYPOTHESIS_STALLED, reason, focused_id
+                    )
+                    return FSMDirective(
+                        state=ExplorationState.HYPOTHESIS_STALLED,
+                        injection_text=(
+                            f'[FSM:STALLED] {focused_id} ("{active_item.title}") has used '
+                            f"{steps_on_item} steps without verdict. Next step: either record "
+                            f"anchored evidence (confirmed), mark dead_end with reason, or "
+                            f"mark blocked and switch active_id."
+                        ),
+                    )
+                if nudges < cfg.max_stalled_nudges_per_item:
+                    self._stalled_nudges[focused_id] = nudges + 1
+                    self._total_stalled_events += 1
+                    self._scratchpad.mark_blocked(
+                        focused_id, note=f"auto-blocked after {steps_on_item} steps"
+                    )
+                    # Keep snapshot in sync so next step does not reset idle counter.
+                    self._prev_statuses[focused_id] = "blocked"
+                    next_id = self._scratchpad.next_open_item_id(exclude_id=focused_id)
+                    if next_id:
+                        self._scratchpad.set_active_id(next_id)
+                        self._last_active_id = next_id
+                        self._item_call_sigs.clear()
+                        self._same_item_dup_reads = 0
+                    note = (
+                        f"[FSM:FORCE_SWITCH] {focused_id} auto-marked blocked after "
+                        f"{steps_on_item} steps. Switch to next pending item "
+                        f"({next_id or 'none'}) or conclude."
+                    )
+                    if next_id is None and self._total_stalled_events >= cfg.wind_down_stalled_count:
+                        self._wind_down_steps_remaining = max(1, cfg.wind_down_window_steps)
                         self._transition(
-                            step, ExplorationState.HYPOTHESIS_STALLED, reason, active_id
+                            step, ExplorationState.WIND_DOWN, "force_switch_exhausted", focused_id
                         )
-                        return FSMDirective(
-                            state=ExplorationState.HYPOTHESIS_STALLED,
-                            injection_text=(
-                                f'[FSM:STALLED] {active_id} ("{active_item.title}") has used '
-                                f"{steps_on_item} steps without verdict. Next step: either record "
-                                f"anchored evidence (confirmed), mark dead_end with reason, or "
-                                f"mark blocked and switch active_id."
-                            ),
+                    else:
+                        self._transition(
+                            step, ExplorationState.HYPOTHESIS_STALLED, "force_switch", focused_id
                         )
-                    if nudges < cfg.max_stalled_nudges_per_item:
-                        self._stalled_nudges[active_id] = nudges + 1
-                        self._total_stalled_events += 1
-                        self._scratchpad.mark_blocked(
-                            active_id, note=f"auto-blocked after {steps_on_item} steps"
-                        )
-                        next_id = self._scratchpad.next_open_item_id(exclude_id=active_id)
-                        if next_id:
-                            self._scratchpad.set_active_id(next_id)
-                            self._last_active_id = next_id
-                            self._item_call_sigs.clear()
-                            self._same_item_dup_reads = 0
-                        note = (
-                            f"[FSM:FORCE_SWITCH] {active_id} auto-marked blocked after "
-                            f"{steps_on_item} steps. Switch to next pending item "
-                            f"({next_id or 'none'}) or conclude."
-                        )
-                        if next_id is None and self._total_stalled_events >= cfg.wind_down_stalled_count:
-                            self._wind_down_steps_remaining = max(1, cfg.wind_down_window_steps)
-                            self._transition(
-                                step, ExplorationState.WIND_DOWN, "force_switch_exhausted", active_id
-                            )
-                        else:
-                            self._transition(
-                                step, ExplorationState.HYPOTHESIS_STALLED, "force_switch", active_id
-                            )
-                        return FSMDirective(state=self._state, injection_text=note)
+                    return FSMDirective(state=self._state, injection_text=note)
 
         # 6. SCOPE_DRIFT: opening too many hypotheses without resolving.
         if (
