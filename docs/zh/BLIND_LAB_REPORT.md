@@ -143,3 +143,25 @@
 1. **`_state.pending_review_count` 回退口径对齐**：`orient.review_queue` 返回 `pending_review_count: 3`，而其他工具走 `_snapshot_hints()` 回退时返回 `1863`（计入了非审核队列的快照节点）。
 2. **`record_code_finding` 尾缀 `(REFUTED)` 分类**：两条带尾缀 `(REFUTED)` 的证伪记录（`VideoFormatHandler.java:32`、`FileUtil.java:67`）被归入 `confirmed` 而非 `refuted/corrected`。
 3. **`recon` 预算与耗时平衡**：`DEFAULT_CONFIG_RECON_BUDGET`（`max_steps=200`）使 `batch-2` 跑到 `174` 步（`12.25M` tokens），拉高整体耗时至 `45m51s`；后续可在不截断深层代码审计发现的前提下优化单批次 recon 收敛阈值。
+
+---
+
+## 7. 探索状态机（Exploration FSM）实弹回归（PR #204，2026-12-29）
+
+为在相同的实时 **Java Teedy（`sismics/docs v1.12`）** 靶场上验证确定性 `ExplorationFSM` 与升级版 `update_plan` 协议（`active_id`、`intent_type`、终态必填 `evidence_ref`），我们执行了两轮完整盲测回归（`--recon-config --audit-code --verify --use-llm --include-crown-jewels --include-cves --save-run`），并与 PR #203 基线进行三方对比：
+
+| 指标 | PR #203（无 FSM，`20261228T151147Z-8972fa`） | PR #204 v1（严格 FSM，`20261229T010405Z-d897f3`） | PR #204 v2（精调 FSM，`20261229T012243Z-b5a326`） |
+| --- | ---: | ---: | ---: |
+| 总步数 / 工具调用 | `535 / 990` | `137 / 300` | **`309 / 608`**（步数 `-42%`） |
+| 总 Token / 总耗时 | `35.68M` / `45m51s` | `4.99M` / `18m09s` | **`19.25M`（`-46%`）** / `46m18s` |
+| 图谱节点 / 边数 | `987 / 1016` | `994 / 1032` | **`999 / 1082`** |
+| 跨层对齐边数 | `70` | `29` | **`73`** |
+| `CodeAudit` 写回（`record_code_finding` / `review_ast_finding`） | `9` sinks | `3 / 2` | **`12 / 2`** |
+| `Agent-Anchored`（`confirmed / refuted`） | `13 / 5`（`100%`） | `14 / 7`（`100%`） | **`15 / 7`**（`100%`） |
+| `SANDBOX_CONFIRMED` / 攻击链总数 | `132 / 507` | `192 / 678` | **`201 / 751`** |
+| 持久化 HTTP 回执数 | `15` | `11` | **`22`** |
+| 自然 `all_terminal` 收敛 | `—` | `0 / 7` 批次 | **`4 / 6` 批次** |
+
+- **v1 教训（单向不可逆 `WIND_DOWN` 过于激进）**：固定 `15` 步空闲红线叠加单向 `WIND_DOWN` 虽将 Token 压降 `86%`（`4.99M`），但使 `6/7` 个批次齐刷刷卡死在第 `18` 步，跨层对齐边数腰斩（`70 -> 29`）。
+- **v2 精调实弹验证（`1167e25`）**：引入非阻塞 `[FSM:CHECKPOINT]`、可凭真实写回解除的 `WIND_DOWN`、信息增益空转检测（`no_new_info`）、`STALLED -> FORCE_SWITCH` 缓冲步数、分阶段预设与增量落盘提示词节奏后，发现深度全面反超 PR #203（对齐边 `73` vs `70`、确认发现 `15` vs `13`、HTTP 回执 `22` vs `15`），同时总步数下降 `42%`、Token 消耗下降 `46%`。
+- **关键实弹状态机轨迹**：`config-recon:batch-1` 在第 `22` 步触发 `WIND_DOWN@22(idle_limit)`，于第 `23` 步凭真实写回恢复探索（`wind_down_recovered_via_write`）并在第 `34` 步自然收敛（`all_terminal`）；`config-recon:batch-2` 将 PR #203 的 `175` 步失控压缩至 `91` 步并产出 `31` 条对齐边后自然收敛；v1 与 v2 均以 `exit 0` 结束且 `stderr` 为空。

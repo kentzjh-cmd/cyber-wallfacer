@@ -23,6 +23,7 @@ class TerminationReason(str, Enum):
     """Programmatic outcome explaining why an agent or collaboration run terminated."""
 
     COMPLETED = "completed"
+    FSM_CONVERGED = "fsm_converged"
     TRUNCATED_BUDGET = "truncated_budget"
     TRUNCATED_WALL_CLOCK = "truncated_wall_clock"
     ERROR = "error"
@@ -90,6 +91,13 @@ from wallfacer.agentcore.config_tools import (  # noqa: E402
     RequestCodeAuditTool,
     build_config_recon_tools,
 )
+from wallfacer.agentcore.exploration_fsm import (  # noqa: E402
+    ExplorationFSM,
+    ExplorationFSMConfig,
+    ExplorationState,
+    FSMDirective,
+    FSMTransition,
+)
 from wallfacer.agentcore.exploration_tools import (  # noqa: E402
     ExplorationTraceProvider,
     GetWorkerTraceTool,
@@ -132,7 +140,9 @@ from wallfacer.agentcore.tools import (  # noqa: E402
 
 __all__ = [
     "AgentBudget", "AgentGuardrailError", "AgentHarness", "AgentRunResult", "AgentTool",
-    "CodeAuditSessionState", "ExplorationTraceProvider", "GetWorkerTraceTool", "FindCallersTool",
+    "CodeAuditSessionState", "ExplorationFSM", "ExplorationFSMConfig", "ExplorationState",
+    "ExplorationTraceProvider", "FSMDirective", "FSMTransition", "GetWorkerTraceTool",
+    "FindCallersTool",
     "FindConfigReferencesTool", "GetBackwardPathsTool", "GetBlastRadiusTool",
     "GetFileOutlineTool", "InspectConfigSectionTool", "InspectWafRulesTool", "LLMClient",
     "LLMClientError", "LLMProviderError", "ListWorkspaceFilesTool", "LiteralSecretRedactor",

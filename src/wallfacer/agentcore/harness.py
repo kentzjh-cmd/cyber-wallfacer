@@ -22,6 +22,12 @@ from wallfacer.agentcore import (
     ToolCallRecord,
     ToolInputError,
 )
+from wallfacer.agentcore.exploration_fsm import (
+    ExplorationFSM,
+    append_note_to_last_tool_message,
+    is_persistent_write_tool,
+    strip_fsm_notes,
+)
 from wallfacer.agentcore.llm import (
     is_context_overflow_error,
     is_live_network_llm_client,
@@ -44,6 +50,7 @@ class AgentRunResult:
     elapsed_ms: float = 0.0
     termination_reason: TerminationReason = TerminationReason.COMPLETED
     termination_detail: str = ""
+    fsm_transitions: tuple[dict[str, Any], ...] = ()
 
 
 def _redact_tool_calls(
@@ -186,30 +193,11 @@ def _summarize_compacted_tool_content(
     )
 
 
-# Write/persistence/handoff tools whose compact results serve as durable working
-# memory and should not be stripped by L1 tool-result clearing (aligned with
-# Anthropic's ``clear_tool_uses.exclude_tools`` pattern).
-_PERSISTENT_WRITE_TOOL_PREFIXES: tuple[str, ...] = (
-    "record_",
-    "request_code_audit",
-    "assert_",
-    "anchor_",
-    "refute_",
-    "review_ast_",
-    "update_plan",
-)
-
-
-def _is_persistent_write_tool(tool_name: str) -> bool:
-    return tool_name.startswith(_PERSISTENT_WRITE_TOOL_PREFIXES)
-
-
 def _summarize_assistant_text(raw_content: str, *, max_chars: int = 320) -> str:
     """Fold verbose older assistant reasoning into a compact head/tail excerpt."""
     if len(raw_content) <= max_chars + 60 or raw_content.startswith("[compacted earlier reasoning:"):
         return raw_content
-    head = raw_content[:200].replace("\n", " ").strip()
-    tail = raw_content[-100:].replace("\n", " ").strip()
+    head, tail = raw_content[:200].replace("\n", " ").strip(), raw_content[-100:].replace("\n", " ").strip()
     return f"[compacted earlier reasoning ({len(raw_content)} chars): {head} ... {tail}]"
 
 
@@ -250,18 +238,19 @@ def _compact_tool_messages(
         if idx in to_compact_tools:
             name = str(msg.get("name") or "tool")
             raw_content = str(msg.get("content") or "")
+            stripped = strip_fsm_notes(raw_content)
+            if stripped != raw_content:
+                changed = True
+                msg = {**msg, "content": stripped}
+                raw_content = stripped
             if (
-                _is_persistent_write_tool(name)
+                is_persistent_write_tool(name)
                 or len(raw_content) <= preview_chars + 80
                 or raw_content.startswith("[compacted earlier tool result:")
             ):
                 compacted.append(msg)
                 continue
-            stub = _summarize_compacted_tool_content(
-                name,
-                raw_content,
-                preview_chars=preview_chars,
-            )
+            stub = _summarize_compacted_tool_content(name, raw_content, preview_chars=preview_chars)
             compacted.append({**msg, "content": stub})
             changed = True
             continue
@@ -310,7 +299,7 @@ def _build_deterministic_checkpoint(
         if role == "tool":
             tname = str(msg.get("name") or "tool")
             tool_counts[tname] = tool_counts.get(tname, 0) + 1
-            raw = str(msg.get("content") or "")
+            raw = strip_fsm_notes(str(msg.get("content") or ""))
             parsed: dict[str, Any] | None = None
             if raw.lstrip().startswith("{"):
                 try:
@@ -331,7 +320,7 @@ def _build_deterministic_checkpoint(
                         else fpath
                     )
                     inspected_files.append(loc)
-                if _is_persistent_write_tool(tname) and not parsed.get("error"):
+                if is_persistent_write_tool(tname) and not parsed.get("error"):
                     summary_bits = []
                     for key in (
                         "node_id",
@@ -409,7 +398,7 @@ def _compact_to_checkpoint(
         for msg in older:
             role = str(msg.get("role") or "")
             name = str(msg.get("name") or "")
-            content = str(msg.get("content") or "").strip()
+            content = strip_fsm_notes(str(msg.get("content") or "")).strip()
             if not content:
                 continue
             clipped = content[:800].replace("\n", " ")
@@ -503,6 +492,7 @@ class AgentHarness:
         loop_detection_threshold: int = 3,
         convergence_warning_steps: int = 20,
         scratchpad: AgentScratchpad | None = None,
+        exploration_fsm: ExplorationFSM | None = None,
     ) -> None:
         self.llm_client = llm_client
         self._tools: dict[str, AgentTool] = {tool.name: tool for tool in tools}
@@ -517,6 +507,7 @@ class AgentHarness:
         self.loop_detection_threshold = max(0, int(loop_detection_threshold))
         self.convergence_warning_steps = max(0, int(convergence_warning_steps))
         self.scratchpad = scratchpad
+        self.exploration_fsm = exploration_fsm
 
     def run_bounded(self, system_prompt: str, user_prompt: str) -> AgentRunResult:
         """Execute multi-turn tool calling and return structured truncated results on budget exhaustion."""
@@ -548,7 +539,7 @@ class AgentHarness:
         steps_used = 0
         runtime_context_cap: int | None = None
         write_tools_available = sorted(
-            tname for tname in self._tools if _is_persistent_write_tool(tname)
+            tname for tname in self._tools if is_persistent_write_tool(tname)
         )
         readonly_steps_without_write = 0
         nudge_sent = False
@@ -558,19 +549,17 @@ class AgentHarness:
         recent_readonly_sigs: dict[str, int] = {}
         live_llm = is_live_network_llm_client(self.llm_client)
 
+        def _fsm_log() -> tuple[dict[str, Any], ...]:
+            return self.exploration_fsm.transitions_as_dicts() if self.exploration_fsm else ()
+
         def _truncated_result(reason: TerminationReason, detail: str) -> AgentRunResult:
-            safe_detail = self.redactor.redact_text(detail)
             return AgentRunResult(
-                final_answer="",
-                steps_used=steps_used,
-                tool_calls_used=tool_calls_used,
-                tokens_used=tokens_used,
-                audit_log=tuple(audit_log),
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
+                final_answer="", steps_used=steps_used, tool_calls_used=tool_calls_used,
+                tokens_used=tokens_used, audit_log=tuple(audit_log),
+                prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
                 elapsed_ms=round((time.perf_counter() - started_at) * 1000.0, 2),
-                termination_reason=reason,
-                termination_detail=safe_detail,
+                termination_reason=reason, termination_detail=self.redactor.redact_text(detail),
+                fsm_transitions=_fsm_log(),
             )
 
         for step in range(1, self.budget.max_steps + 1):
@@ -625,10 +614,11 @@ class AgentHarness:
                         request_messages = checkpointed
                         last_prompt_tokens = 0
 
+            eff_schemas = self.exploration_fsm.filter_tools(schemas) if self.exploration_fsm else schemas
             active_tools = (
                 None
-                if (not effective_raise and tool_calls_used >= self.budget.max_tool_calls)
-                else schemas
+                if (not effective_raise and tool_calls_used >= self.budget.max_tool_calls) or not eff_schemas
+                else eff_schemas
             )
             response: dict[str, Any] | None = None
             overflow_attempts = 0
@@ -703,15 +693,12 @@ class AgentHarness:
             content = str(response.get("content") or "")
             if not raw_calls:
                 return AgentRunResult(
-                    final_answer=self.redactor.redact_text(content),
-                    steps_used=step,
-                    tool_calls_used=tool_calls_used,
-                    tokens_used=tokens_used,
-                    audit_log=tuple(audit_log),
-                    prompt_tokens=prompt_tokens,
+                    final_answer=self.redactor.redact_text(content), steps_used=step,
+                    tool_calls_used=tool_calls_used, tokens_used=tokens_used,
+                    audit_log=tuple(audit_log), prompt_tokens=prompt_tokens,
                     completion_tokens=completion_tokens,
                     elapsed_ms=round((time.perf_counter() - started_at) * 1000.0, 2),
-                    termination_reason=TerminationReason.COMPLETED,
+                    termination_reason=TerminationReason.COMPLETED, fsm_transitions=_fsm_log(),
                 )
 
             messages.append(
@@ -760,6 +747,8 @@ class AgentHarness:
                     with ThreadPoolExecutor(max_workers=workers) as pool:
                         prefetched = list(pool.map(_run_one, parsed_headers))
 
+            step_calls: list[tuple[str, dict[str, Any]]] = []
+            step_results: list[dict[str, Any]] = []
             for idx, raw_call in enumerate(raw_calls):
                 if (
                     self.budget.max_wall_clock_seconds is not None
@@ -882,18 +871,29 @@ class AgentHarness:
                     tool_content = (
                         tool_content[:keep] + "... [truncated for token budget]"
                     )
+                step_calls.append((tool_name, sanitized_args))
+                step_results.append(redacted_output)
                 messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call_id,
-                        "name": tool_name,
-                        "content": tool_content,
-                    }
+                    {"role": "tool", "tool_call_id": call_id, "name": tool_name, "content": tool_content}
                 )
 
             step_tool_names = [rec.tool_name for rec in audit_log if rec.step == step]
+            if self.exploration_fsm is not None:
+                directive = self.exploration_fsm.observe_step(step, step_calls, step_results)
+                if directive.injection_text:
+                    append_note_to_last_tool_message(messages, directive.injection_text)
+                if directive.should_stop:
+                    return AgentRunResult(
+                        final_answer=self.redactor.redact_text(content), steps_used=step,
+                        tool_calls_used=tool_calls_used, tokens_used=tokens_used,
+                        audit_log=tuple(audit_log), prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                        elapsed_ms=round((time.perf_counter() - started_at) * 1000.0, 2),
+                        termination_reason=TerminationReason.FSM_CONVERGED,
+                        termination_detail=directive.stop_reason, fsm_transitions=_fsm_log(),
+                    )
             if write_tools_available and self.readonly_nudge_steps > 0:
-                if any(_is_persistent_write_tool(tn) for tn in step_tool_names):
+                if any(is_persistent_write_tool(tn) for tn in step_tool_names):
                     readonly_steps_without_write = 0
                 else:
                     readonly_steps_without_write += 1

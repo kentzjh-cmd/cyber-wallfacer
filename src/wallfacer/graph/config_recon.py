@@ -21,6 +21,7 @@ from wallfacer.agentcore import (
     is_live_network_llm_client,
     resolve_role_client,
 )
+from wallfacer.agentcore.exploration_fsm import RECON_FSM_CONFIG, ExplorationFSM
 from wallfacer.agentcore.scratchpad import AgentScratchpad
 from wallfacer.graph import GraphStore
 from wallfacer.graph.aligner import DeterministicEntityAligner, find_unaligned_nodes
@@ -70,7 +71,8 @@ _CONFIG_RECON_SYSTEM_PROMPT = (
     "off a structured audit request to CodeAuditAgent, then move on. When running in parallel "
     "batches, stay focused on your assigned owned_domain and do not duplicate peer_domains. "
     "Always keep offline host-posture conclusions labeled as configured/static_analysis hypotheses "
-    "rather than verified runtime proof."
+    "rather than verified runtime proof. PLAN PROTOCOL: Before reading files, call update_plan to "
+    "declare active_id + intent_type; mark confirmed/dead_end only with a non-empty evidence_ref. Every 6-8 read steps, persist confirmed edges/findings via record_* instead of batching all writes at the end."
 )
 
 _PERIMETER_CONFIG_HINTS = (
@@ -457,12 +459,9 @@ class ConfigReconAgent:
                         else f"{project_id}:config-recon:batch-{batch_idx}"
                     )
                     harness = AgentHarness(
-                        llm_client=self.llm_client,  # type: ignore[arg-type]
-                        tools=batch_tools,
-                        redactor=redactor,
-                        budget=batch_budget,
-                        max_consecutive_tool_errors=8,
-                        scratchpad=batch_scratchpad,
+                        llm_client=self.llm_client, tools=batch_tools, redactor=redactor,  # type: ignore[arg-type]
+                        budget=batch_budget, max_consecutive_tool_errors=8, scratchpad=batch_scratchpad,
+                        exploration_fsm=ExplorationFSM(batch_scratchpad, config=RECON_FSM_CONFIG) if batch_scratchpad else None,
                     )
                     candidate_catalog, candidate_total = self._build_batch_candidate_catalog(
                         store=store,
@@ -539,7 +538,7 @@ class ConfigReconAgent:
                             redactor.redact_text(
                                 run_res.termination_detail or run_res.termination_reason.value
                             )
-                            if run_res.termination_reason != TerminationReason.COMPLETED
+                            if run_res.termination_reason not in (TerminationReason.COMPLETED, TerminationReason.FSM_CONVERGED)
                             else None
                         )
                         if err_msg is None:
@@ -684,7 +683,9 @@ class ConfigReconAgent:
                         )
                         if run_res is not None:
                             agent_runs[b_key] = run_res
-                            if run_res.termination_reason == TerminationReason.COMPLETED:
+                            if run_res.termination_reason in (
+                                TerminationReason.COMPLETED, TerminationReason.FSM_CONVERGED
+                            ):
                                 used_steps += run_res.steps_used
                                 used_tool_calls += run_res.tool_calls_used
                                 used_tokens += run_res.tokens_used

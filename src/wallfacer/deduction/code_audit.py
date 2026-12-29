@@ -22,6 +22,7 @@ from wallfacer.agentcore import (
     resolve_role_client,
 )
 from wallfacer.agentcore import code_tools as code_tool_helpers
+from wallfacer.agentcore.exploration_fsm import CODE_AUDIT_FSM_CONFIG, ExplorationFSM
 from wallfacer.agentcore.scratchpad import AgentScratchpad
 from wallfacer.deduction.policies import evaluate_edr_posture, is_blocking_edr_policy
 from wallfacer.graph import GraphStore
@@ -42,6 +43,7 @@ from wallfacer.models import (
     EvidenceGrade,
     NodeType,
     RelationType,
+    ReviewStatus,
     SecurityNode,
     VulnType,
     WorkspaceConfig,
@@ -160,7 +162,10 @@ _CODE_AUDIT_SYSTEM_PROMPT = (
     "(verified file_path, line range, optional call_chain and exploit_hypothesis) and "
     "review_ast_finding to confirm or suppress noisy static AST/SARIF candidates. If a target "
     "cannot be verified from source you actually read, report it in your final answer instead of "
-    "writing a finding."
+    "writing a finding. "
+    "PLAN PROTOCOL: Before reading files, call update_plan to declare active_id + intent_type. "
+    "Mark confirmed/dead_end only with a non-empty evidence_ref. Every 6-8 read steps, persist "
+    "confirmed findings via record_* instead of batching all writes at the end."
 )
 
 
@@ -618,14 +623,9 @@ class CodeAuditAgent:
                     if len(batches) == 1
                     else f"{project_id}:code-audit:batch-{batch_idx}"
                 )
-                harness = AgentHarness(
-                    llm_client=self.llm_client,  # type: ignore[arg-type]
-                    tools=batch_tools,
-                    redactor=redactor,
-                    budget=self.budget,
-                    max_consecutive_tool_errors=8,
-                    scratchpad=batch_scratchpad,
-                )
+                batch_sink_ids = tuple(str(it["node_id"]) for it in batch_targets if it.get("kind") == "sink" and it.get("node_id"))
+                fsm = ExplorationFSM(batch_scratchpad, config=CODE_AUDIT_FSM_CONFIG, has_pending_review_queue=lambda: any((n := store.get_node(sid, project_id=project_id)) is not None and n.review_status == ReviewStatus.UNREVIEWED and not is_suppressed(n) for sid in batch_sink_ids)) if batch_scratchpad else None
+                harness = AgentHarness(llm_client=self.llm_client, tools=batch_tools, redactor=redactor, budget=self.budget, max_consecutive_tool_errors=8, scratchpad=batch_scratchpad, exploration_fsm=fsm)  # type: ignore[arg-type]
                 scoped_sinks, omitted_sinks = _filter_batch_existing_sinks(
                     batch_targets, existing_sinks_summary
                 )
@@ -736,7 +736,10 @@ class CodeAuditAgent:
                         redactor.redact_text(
                             run_res.termination_detail or run_res.termination_reason.value
                         )
-                        if run_res.termination_reason != TerminationReason.COMPLETED
+                        if run_res.termination_reason not in (
+                            TerminationReason.COMPLETED,
+                            TerminationReason.FSM_CONVERGED,
+                        )
                         else None
                     )
                     if on_batch_complete is not None:

@@ -122,8 +122,10 @@ class TestAgentScratchpad(unittest.TestCase):
                     },
                     {
                         "id": "lead-2",
+                        "intent_type": "input_sink",
                         "title": "Check /healthz SSTI hypothesis",
                         "status": "dead_end",
+                        "evidence_ref": "app.py:12-18",
                         "note": "static response",
                     },
                 ]
@@ -204,7 +206,7 @@ class TestAgentScratchpad(unittest.TestCase):
                             "id": "call_1",
                             "function": {
                                 "name": "update_plan",
-                                "arguments": '{"items":[{"id":"h1","title":"Check auth","status":"confirmed"}]}',
+                                "arguments": '{"active_id":"h1","items":[{"id":"h1","intent_type":"auth_bypass","title":"Check auth","status":"confirmed","evidence_ref":"auth.py:10-20","target_hint":"auth.py"}]}',
                             },
                         }
                     ],
