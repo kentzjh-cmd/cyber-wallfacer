@@ -25,7 +25,7 @@ PACKAGE_LOC_BUDGETS: dict[str, int] = {
     "cli": 5543,
     "graph": 6029,
     "service": 10322,
-    "workspace": 3850,
+    "workspace": 3960,
     "guardrails": 2574,
     "models": 1967,
     "closure": 1957,

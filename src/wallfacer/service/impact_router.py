@@ -95,14 +95,9 @@ def is_global_config_path(rel_path: str) -> bool:
 def _surviving_node_ids(curr: AssetManifest | None) -> set[str]:
     if curr is None:
         return set()
-    kept: set[str] = set()
-    for fentry in (*curr.code.values(), *curr.config.values()):
-        kept.update(fentry.node_ids)
-    for rentry in curr.rules.values():
-        kept.update(rentry.node_ids)
-    for ventry in curr.vulnerabilities.values():
-        if ventry.node_id:
-            kept.add(ventry.node_id)
+    kept = {nid for e in (*curr.code.values(), *curr.config.values()) for nid in e.node_ids}
+    kept.update(nid for r in curr.rules.values() for nid in r.node_ids)
+    kept.update(v.node_id for v in curr.vulnerabilities.values() if v.node_id)
     return kept
 
 
@@ -164,21 +159,24 @@ def _expand_code_neighbors(
 
 
 def _system_cve_ids(manifest: AssetManifest) -> set[str]:
-    return {
-        v.node_id for v in manifest.vulnerabilities.values()
-        if v.category == "system" and v.node_id
-    }
+    return {v.node_id for v in manifest.vulnerabilities.values() if v.category == "system" and v.node_id}
 
 
 def _resolve_source_file(rel: str, code_roots: Sequence[Path]) -> Path | None:
-    parts = Path(rel).parts
+    rel_p = Path(rel)
     for root in code_roots:
-        cands = [Path(rel) if Path(rel).is_absolute() else root / rel]
-        if len(parts) > 1:
-            cands.append(root / Path(*parts[1:]) if parts[0] == root.name else root / parts[-1])
-            cands.extend(anc / rel for anc in root.parents)
-        if (hit := next((p for p in cands if p.is_file()), None)) is not None:
-            return hit
+        base = root.resolve()
+        cands = [rel_p if rel_p.is_absolute() else base / rel_p]
+        if len(rel_p.parts) > 1 and not rel_p.is_absolute():
+            cands.append(base / Path(*rel_p.parts[1:]) if rel_p.parts[0] == base.name else base / rel_p.parts[-1])
+            cands.extend(anc / rel_p for anc in base.parents[:2])
+        for cand in cands:
+            try:
+                resolved = cand.resolve()
+            except OSError:
+                continue
+            if resolved.is_relative_to(base) and resolved.is_file():
+                return resolved
     return None
 
 
