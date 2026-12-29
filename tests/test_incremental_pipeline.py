@@ -29,6 +29,7 @@ from wallfacer.models import (
     WorkspaceConfig,
 )
 from wallfacer.service.impact_router import (
+    _resolve_source_file,
     compute_impact_plan,
     execute_incremental_deduce,
     is_global_config_path,
@@ -635,3 +636,26 @@ def test_execute_incremental_deduce_cli_and_mcp_parity(tmp_path: Path) -> None:
         cli_ctx.change_set,
     )
     assert delta.resolved_items == ()
+
+
+def test_resolve_source_file_confined_to_code_roots(tmp_path: Path) -> None:
+    repo = tmp_path / "repos" / "app"
+    nested = repo / "sub" / "a.py"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("import log4j\n", encoding="utf-8")
+
+    outside = tmp_path / "outside" / "secret.py"
+    outside.parent.mkdir(parents=True)
+    outside.write_text("secret = 1\n", encoding="utf-8")
+
+    # Legitimate nested workspace-relative path resolves inside code root.
+    assert _resolve_source_file("repos/app/sub/a.py", [repo]) == nested.resolve()
+    assert _resolve_source_file("sub/a.py", [repo]) == nested.resolve()
+
+    # Escaping relative paths, parent traversal, host-like paths, and outside absolute paths are rejected.
+    assert _resolve_source_file("outside/secret.py", [repo]) is None
+    assert _resolve_source_file("../../outside/secret.py", [repo]) is None
+    assert _resolve_source_file("etc/passwd", [repo]) is None
+    assert _resolve_source_file(str(outside), [repo]) is None
+    assert _resolve_source_file("/etc/passwd", [repo]) is None
+

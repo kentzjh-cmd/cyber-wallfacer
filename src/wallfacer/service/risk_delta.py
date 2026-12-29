@@ -94,6 +94,7 @@ def _load_run_bundle(run_input: Path | str | Mapping[str, Any]) -> tuple[str, li
                     if item.get("touched_files"):
                         summary["touched_files"] = [str(p) for p in item["touched_files"]]
                 else:
+                    # Fallback for partial summary dicts without target_node_id (must supply touched_files directly).
                     summary = _chain_to_summary(item)
                 chains.append(summary)
         except (OSError, ValueError):
