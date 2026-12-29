@@ -167,8 +167,8 @@ def _normalize_k8s_route(
     config: DataSourceConfig,
 ) -> list[IngressRouteIR]:
     kind = str(doc.get("kind") or "").strip()
-    meta = doc.get("metadata") if isinstance(doc.get("metadata"), Mapping) else {}
-    spec = doc.get("spec") if isinstance(doc.get("spec"), Mapping) else {}
+    meta = _m if isinstance(_m := doc.get("metadata"), Mapping) else {}
+    spec = _s if isinstance(_s := doc.get("spec"), Mapping) else {}
     name = str(meta.get("name") or "route").strip()
     ns = str(meta.get("namespace") or "default").strip()
     net_scope = str(config.options.get("network_scope") or "").strip()
@@ -206,7 +206,7 @@ def _normalize_k8s_route(
             if not isinstance(rule, Mapping):
                 continue
             host = str(rule.get("host") or "").strip()
-            http = rule.get("http") if isinstance(rule.get("http"), Mapping) else {}
+            http = _h if isinstance(_h := rule.get("http"), Mapping) else {}
             for p_idx, p_obj in enumerate(http.get("paths") or (), start=1):
                 if not isinstance(p_obj, Mapping):
                     continue

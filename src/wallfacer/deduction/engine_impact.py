@@ -94,22 +94,15 @@ def collect_blast_radius(
     *,
     min_confidence: float,
 ) -> list[SecurityNode]:
-    merged: dict[str, SecurityNode] = {}
-    for node in store.find_blast_radius(
-        anchor_node_id,
-        project_id=project_id,
-        min_confidence=min_confidence,
-    ):
-        merged[node.node_id] = node
+    merged = {
+        node.node_id: node
+        for node in store.find_blast_radius(anchor_node_id, project_id=project_id, min_confidence=min_confidence)
+    }
 
     # Include blast radius attached to calling endpoints (DEPLOYED_ON on endpoint)
     for edge in store.incoming(anchor_node_id, project_id=project_id):
         if edge.confidence >= min_confidence and edge_rel_name(edge.relation) == RelationType.CALLS.value:
-            for node in store.find_blast_radius(
-                edge.source_id,
-                project_id=project_id,
-                min_confidence=min_confidence,
-            ):
+            for node in store.find_blast_radius(edge.source_id, project_id=project_id, min_confidence=min_confidence):
                 if node.node_id != anchor_node_id:
                     merged.setdefault(node.node_id, node)
     return sorted(merged.values(), key=lambda n: n.node_id)

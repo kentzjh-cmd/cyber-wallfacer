@@ -217,8 +217,8 @@ def _handle_k8s_doc(
     config: DataSourceConfig,
 ) -> tuple[list[SecurityNode], list[SecurityEdge]]:
     kind = str(doc.get("kind") or "").strip()
-    meta = doc.get("metadata") if isinstance(doc.get("metadata"), Mapping) else {}
-    spec = doc.get("spec") if isinstance(doc.get("spec"), Mapping) else {}
+    meta = _m if isinstance(_m := doc.get("metadata"), Mapping) else {}
+    spec = _s if isinstance(_s := doc.get("spec"), Mapping) else {}
     name = str(meta.get("name") or "unnamed").strip()
     ns = str(meta.get("namespace") or "default").strip()
     scope = str(config.options.get("network_scope") or "").strip()
@@ -239,7 +239,7 @@ def _handle_k8s_doc(
             if not isinstance(rule, Mapping):
                 continue
             host = str(rule.get("host") or "").strip()
-            http = rule.get("http") if isinstance(rule.get("http"), Mapping) else {}
+            http = _h if isinstance(_h := rule.get("http"), Mapping) else {}
             for path_obj in http.get("paths") or ():
                 if not isinstance(path_obj, Mapping):
                     continue
@@ -252,7 +252,7 @@ def _handle_k8s_doc(
         svc = str(pod_labels.get("app") or pod_labels.get("service") or name).strip()
         nodes.append(SecurityNode(node_id=f"k8s-np:{ns}:{name}", node_type=NodeType.CLOUD_RESOURCE, layer=ControlLayer.CLOUD, name=name, attributes={**base_attrs, "resource_type": "network_policy", "service": svc, "ingress": list(spec.get("ingress") or ()), "egress": list(spec.get("egress") or ())}, project_id=project_id))
     elif kind in ("ClusterRoleBinding", "RoleBinding"):
-        role_ref = doc.get("roleRef") if isinstance(doc.get("roleRef"), Mapping) else {}
+        role_ref = _r if isinstance(_r := doc.get("roleRef"), Mapping) else {}
         role_name = str(role_ref.get("name") or name).strip()
         is_admin = role_name.lower() in ("cluster-admin", "admin")
         subjects = [str(s.get("name") or "") for s in (doc.get("subjects") or ()) if isinstance(s, Mapping) and s.get("name")]

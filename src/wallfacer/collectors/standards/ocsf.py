@@ -40,7 +40,7 @@ def _extract_cloud_context(event: Mapping[str, Any]) -> dict[str, str]:
     cloud = event.get("cloud")
     if not isinstance(cloud, Mapping):
         return {}
-    account = cloud.get("account") if isinstance(cloud.get("account"), Mapping) else {}
+    account = _acc if isinstance(_acc := cloud.get("account"), Mapping) else {}
     pairs = (
         ("cloud_provider", cloud.get("provider")),
         ("account_id", account.get("uid")),
@@ -51,7 +51,7 @@ def _extract_cloud_context(event: Mapping[str, Any]) -> dict[str, str]:
 
 def _classify_resource_node(res: Mapping[str, Any], rid: str) -> tuple[NodeType, ControlLayer, str]:
     raw_type = str(res.get("type") or "").strip().lower()
-    data = res.get("data") if isinstance(res.get("data"), Mapping) else {}
+    data = _d if isinstance(_d := res.get("data"), Mapping) else {}
     if any(tok in raw_type for tok in ("container", "image", "pod", "ecr")) or data.get("image"):
         return NodeType.CONTAINER, ControlLayer.HOST, f"ctr:{rid}"
     if any(tok in raw_type for tok in ("ec2", "host", "vm", "instance", "machine", "endpoint", "server")):
@@ -71,7 +71,7 @@ def _build_asset_node(
     if not rid:
         return None
     node_type, layer, node_id = _classify_resource_node(res, rid)
-    data = res.get("data") if isinstance(res.get("data"), Mapping) else {}
+    data = _d if isinstance(_d := res.get("data"), Mapping) else {}
     name = str(res.get("name") or rid).strip()
     attrs: dict[str, Any] = {
         "resource_id": rid,
@@ -178,21 +178,21 @@ def _handle_vuln_event(
     nodes_by_id: dict[str, SecurityNode],
     edges: list[SecurityEdge],
 ) -> None:
-    finding_info = event.get("finding_info") if isinstance(event.get("finding_info"), Mapping) else {}
+    finding_info = _fi if isinstance(_fi := event.get("finding_info"), Mapping) else {}
     base_sev = str(event.get("severity") or "UNKNOWN").strip().upper()
     assets = _collect_event_assets(event, cloud_ctx, config, project_id, nodes_by_id)
     vulns = [v for v in (event.get("vulnerabilities") or ()) if isinstance(v, Mapping)] or [{}]
     default_service = str(config.options.get("service") or "").strip()
 
     for vuln in vulns:
-        cve_obj = vuln.get("cve") if isinstance(vuln.get("cve"), Mapping) else {}
+        cve_obj = _c if isinstance(_c := vuln.get("cve"), Mapping) else {}
         cve_id = str(cve_obj.get("uid") or vuln.get("title") or finding_info.get("uid") or "").strip().upper()
         if not cve_id:
             continue
         pkgs = vuln.get("affected_packages")
         first_pkg = pkgs[0] if isinstance(pkgs, list) and pkgs and isinstance(pkgs[0], Mapping) else {}
         vuln_sev = str(cve_obj.get("severity") or vuln.get("severity") or base_sev).strip().upper()
-        for asset in assets or [None]:
+        for asset in (assets if assets else (None,)):
             scope = asset.node_id if asset is not None else "ocsf"
             attrs: dict[str, Any] = {
                 "cve_id": cve_id,
@@ -230,8 +230,8 @@ def _handle_compliance_event(
     nodes_by_id: dict[str, SecurityNode],
     edges: list[SecurityEdge],
 ) -> None:
-    finding_info = event.get("finding_info") if isinstance(event.get("finding_info"), Mapping) else {}
-    compliance = event.get("compliance") if isinstance(event.get("compliance"), Mapping) else {}
+    finding_info = _fi if isinstance(_fi := event.get("finding_info"), Mapping) else {}
+    compliance = _cp if isinstance(_cp := event.get("compliance"), Mapping) else {}
     status = _normalize_compliance_status(str(compliance.get("status") or event.get("status") or ""))
     standards = [str(s) for s in (compliance.get("standards") or ()) if str(s).strip()]
     ctrl_id = str(
@@ -241,7 +241,7 @@ def _handle_compliance_event(
     default_service = str(config.options.get("service") or "").strip()
     assets = _collect_event_assets(event, cloud_ctx, config, project_id, nodes_by_id)
 
-    for asset in assets or [None]:
+    for asset in (assets if assets else (None,)):
         scope = asset.node_id if asset is not None else "ocsf"
         attrs: dict[str, Any] = {
             "control_id": ctrl_id,
