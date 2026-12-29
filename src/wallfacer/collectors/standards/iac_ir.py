@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from wallfacer._yaml_fallback import load_all_yaml_or_json
 from wallfacer.collectors import CollectorHealth
-from wallfacer.collectors._io import discover_files, safe_read_text
+from wallfacer.collectors._io import discover_files, safe_load_docs
 from wallfacer.models import (
     ConnectorMode,
     ControlLayer,
@@ -22,24 +22,12 @@ from wallfacer.models import (
     SecurityNode,
 )
 
+_LOGGER = logging.getLogger(__name__)
 _SG_TYPES = frozenset({"aws_security_group", "azurerm_network_security_group", "google_compute_firewall"})
 _IAM_TYPES = frozenset({"aws_iam_role", "aws_iam_role_policy", "aws_iam_policy"})
 _LB_TYPES = frozenset({"aws_lb", "aws_alb"})
 _BUCKET_TYPES = frozenset({"aws_s3_bucket", "aws_s3_bucket_policy"})
 _PUBLIC_CIDRS = frozenset({"0.0.0.0/0", "::/0"})
-
-
-def _load_docs(file_path: Path) -> list[dict[str, Any]]:
-    text = safe_read_text(file_path)
-    if file_path.suffix.lower() in (".json", ".tfstate"):
-        loaded = json.loads(text)
-        return loaded if isinstance(loaded, list) else ([loaded] if isinstance(loaded, dict) else [])
-    try:
-        import yaml
-
-        return [d for d in yaml.safe_load_all(text) if isinstance(d, dict)]
-    except ImportError:
-        return [d for d in load_all_yaml_or_json(text) if isinstance(d, dict)]
 
 
 def _edge(src: str, dst: str, rel: RelationType, location: str, summary: str, project_id: str) -> SecurityEdge:
@@ -295,7 +283,7 @@ class EvaluatedIacCollector:
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
         for file_path in discover_files([Path(config.location)], suffixes=(".json", ".yaml", ".yml", ".tfstate")):
-            for doc in _load_docs(file_path):
+            for doc in safe_load_docs(file_path, _LOGGER, "IaC IR", json_suffixes=(".json", ".tfstate")):
                 if isinstance(doc.get("planned_values"), Mapping) and "root_module" in doc["planned_values"]:
                     n, e = _handle_tf_resources(_walk_tf_modules(doc["planned_values"]["root_module"]), file_path.name, crown_jewel_ids, project_id, config)
                 elif isinstance(doc.get("values"), Mapping) and "root_module" in doc["values"]:

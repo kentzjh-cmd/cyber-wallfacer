@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from wallfacer.collectors import CollectorHealth
-from wallfacer.collectors._io import discover_files, safe_read_text
+from wallfacer.collectors._io import discover_files, safe_load_docs, safe_read_text
 from wallfacer.models import (
     ConnectorMode,
     ControlLayer,
@@ -21,6 +22,7 @@ from wallfacer.models import (
     SecurityNode,
 )
 
+_LOGGER = logging.getLogger(__name__)
 OCSF_CLASS_VULNERABILITY = 2002
 OCSF_CLASS_COMPLIANCE = 2003
 
@@ -125,22 +127,31 @@ def _normalize_compliance_status(raw: str) -> str:
         return "passed"
     if low in ("fail", "failed", "non_compliant", "non-compliant", "warning"):
         return "failed"
-    return low or "unknown"
+    if low in ("manual", "not_applicable", "other", "unknown", ""):
+        return "unknown"
+    return low
 
 
 def _load_ocsf_events(file_path: Path) -> list[dict[str, Any]]:
-    text = safe_read_text(file_path).strip()
-    if not text:
+    if file_path.suffix.lower() not in (".jsonl", ".ndjson"):
+        return safe_load_docs(file_path, _LOGGER, "OCSF", json_suffixes=(".json",))
+    try:
+        text = safe_read_text(file_path)
+    except (OSError, UnicodeDecodeError) as exc:
+        _LOGGER.warning("Skipping unreadable OCSF file %s: %s", file_path, exc)
         return []
-    if file_path.suffix.lower() in (".jsonl", ".ndjson"):
-        return [
-            obj for line in text.splitlines() if line.strip()
-            and isinstance((obj := json.loads(line.strip())), dict)
-        ]
-    loaded = json.loads(text)
-    if isinstance(loaded, list):
-        return [item for item in loaded if isinstance(item, dict)]
-    return [loaded] if isinstance(loaded, dict) else []
+    events: list[dict[str, Any]] = []
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        if not (stripped := line.strip()):
+            continue
+        try:
+            obj = json.loads(stripped)
+        except ValueError as exc:
+            _LOGGER.warning("Skipping malformed OCSF line %s:%d: %s", file_path, line_no, exc)
+            continue
+        if isinstance(obj, dict):
+            events.append(obj)
+    return events
 
 
 def _link_finding(
@@ -232,7 +243,9 @@ def _handle_compliance_event(
 ) -> None:
     finding_info = _fi if isinstance(_fi := event.get("finding_info"), Mapping) else {}
     compliance = _cp if isinstance(_cp := event.get("compliance"), Mapping) else {}
-    status = _normalize_compliance_status(str(compliance.get("status") or event.get("status") or ""))
+    status = _normalize_compliance_status(str(
+        compliance.get("status") or event.get("status_code") or compliance.get("status_code") or event.get("status") or ""
+    ))
     standards = [str(s) for s in (compliance.get("standards") or ()) if str(s).strip()]
     ctrl_id = str(
         compliance.get("control") or finding_info.get("uid") or finding_info.get("title") or "OCSF-CTRL"

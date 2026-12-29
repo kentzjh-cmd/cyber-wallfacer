@@ -8,11 +8,13 @@ ordering, and file-size limits are enforced in one place.
 from __future__ import annotations
 
 import json
+import logging
 import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from wallfacer._yaml_fallback import load_all_yaml_or_json
 from wallfacer.paths import canonical_path
 
 DEFAULT_EXCLUDED_DIRS: frozenset[str] = frozenset(
@@ -185,13 +187,51 @@ def safe_read_json(
     return json.loads(safe_read_text(path, max_bytes=max_bytes, root=root))
 
 
+def safe_read_json_optional(path: Path, logger: logging.Logger, label: str) -> Any:
+    """Read JSON from ``path``, warning and returning ``None`` on corrupt input."""
+    try:
+        return safe_read_json(path)
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        logger.warning("Skipping invalid %s file %s: %s", label, path, exc)
+        return None
+
+
+def safe_load_docs(
+    file_path: Path, logger: logging.Logger, label: str, *, json_suffixes: tuple[str, ...] = (".json",),
+) -> list[dict[str, Any]]:
+    """Load dict documents from JSON or (multi-doc) YAML, skipping corrupt files with a warning."""
+    try:
+        text = safe_read_text(file_path)
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.warning("Skipping unreadable %s file %s: %s", label, file_path, exc)
+        return []
+    if not text.strip():
+        return []
+    if file_path.suffix.lower() in json_suffixes:
+        try:
+            loaded = json.loads(text)
+        except ValueError as exc:
+            logger.warning("Skipping malformed %s JSON file %s: %s", label, file_path, exc)
+            return []
+        return loaded if isinstance(loaded, list) else ([loaded] if isinstance(loaded, dict) else [])
+    try:
+        import yaml
+
+        docs: Any = list(yaml.safe_load_all(text))
+    except ImportError:
+        try:
+            docs = load_all_yaml_or_json(text)
+        except ValueError as exc:
+            logger.warning("Skipping malformed %s YAML file %s: %s", label, file_path, exc)
+            return []
+    except Exception as exc:  # noqa: BLE001 — PyYAML YAMLError
+        logger.warning("Skipping malformed %s YAML file %s: %s", label, file_path, exc)
+        return []
+    return [d for d in docs if isinstance(d, dict)]
+
+
 __all__ = [
-    "DEFAULT_EXCLUDED_DIRS",
-    "DEFAULT_MAX_FILE_BYTES",
-    "FileTooLargeError",
-    "discover_files",
-    "discover_labeled_files",
-    "is_excluded_rel_path",
-    "safe_read_json",
-    "safe_read_text",
+    "DEFAULT_EXCLUDED_DIRS", "DEFAULT_MAX_FILE_BYTES", "FileTooLargeError",
+    "discover_files", "discover_labeled_files", "is_excluded_rel_path",
+    "safe_load_docs", "safe_read_json", "safe_read_json_optional", "safe_read_text",
 ]

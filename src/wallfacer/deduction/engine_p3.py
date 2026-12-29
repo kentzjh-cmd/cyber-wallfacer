@@ -37,6 +37,16 @@ from wallfacer.models import (
 from wallfacer.vulns import normalize_vuln_type
 
 
+def _is_active_blocking_rule(rule: SecurityNode) -> bool:
+    raw_mode = rule.attributes.get("mode") or rule.attributes.get("enforcement_mode")
+    action = str(rule.attributes.get("action") or "").strip().lower()
+    return (
+        rule.attributes.get("enabled") is not False
+        and (not raw_mode or not str(raw_mode).strip() or normalize_waf_mode(raw_mode) == "block")
+        and action not in ("log", "pass", "allow", "detect", "detect_only")
+    )
+
+
 def evaluate_p3_gates(
     store: GraphStore,
     path: list[str],
@@ -230,7 +240,7 @@ def evaluate_p3_gates(
             matching_rules = [
                 rule
                 for rule in (rules_by_id[nid] for nid in sorted(rules_by_id))
-                if waf_rule_matches_vuln(rule, vuln_type)
+                if _is_active_blocking_rule(rule) and waf_rule_matches_vuln(rule, vuln_type)
             ]
             primary_policy = blocking_policies[0]
             matched_ids = [str(r.attributes.get("rule_id", r.node_id)) for r in matching_rules]
