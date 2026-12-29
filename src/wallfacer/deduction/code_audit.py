@@ -459,6 +459,7 @@ class CodeAuditAgent:
         *,
         completed_batch_fingerprints: Mapping[str, str] | None = None,
         on_batch_complete: Callable[[str, str, AgentRunResult | None, str | None], None] | None = None,
+        strict_target_scope: bool = False,
     ) -> CodeAuditReport:
         """Prioritize endpoints using security graph context and optionally run batched AgentHarness audits."""
         nodes = store.list_nodes(project_id=project_id)
@@ -558,10 +559,8 @@ class CodeAuditAgent:
         ]
 
         targets = self._build_audit_targets(
-            nodes=nodes,
-            scored_endpoints=scored_eps,
-            normalized_targets=normalized_targets,
-            config_audit_requests=config_audit_requests,
+            nodes=nodes, scored_endpoints=scored_eps, normalized_targets=normalized_targets,
+            config_audit_requests=config_audit_requests, strict_target_scope=strict_target_scope,
         )
         target_counts = {
             kind: sum(1 for item in targets if item["kind"] == kind)
@@ -950,6 +949,7 @@ class CodeAuditAgent:
         scored_endpoints: Sequence[dict[str, Any]],
         normalized_targets: Sequence[str],
         config_audit_requests: Sequence[dict[str, Any]] = (),
+        strict_target_scope: bool = False,
     ) -> list[dict[str, Any]]:
         """Build the prioritized audit entries from every supported entry kind.
 
@@ -1077,8 +1077,8 @@ class CodeAuditAgent:
                 covered_rel.add(rel)
                 sink_dir_rels.add(_parent_rel(rel))
 
-        targets.extend(self._build_high_risk_dir_targets(roots, sink_dir_rels, covered_rel))
-
+        if not strict_target_scope:
+            targets.extend(self._build_high_risk_dir_targets(roots, sink_dir_rels, covered_rel))
         return sorted(
             targets,
             key=lambda item: (-int(item["risk_score"]), str(item["target_id"])),

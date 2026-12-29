@@ -543,6 +543,31 @@ class SecurityGraph:
             del project_chains[chain_id]
             return True
 
+    def delete_node(self, node_id: str, project_id: str = "default") -> bool:
+        """Delete a node and all incident edges within ``project_id``; return True if deleted."""
+        with self._lock:
+            proj_nodes = self._nodes_by_project.get(project_id)
+            if not proj_nodes or node_id not in proj_nodes:
+                return False
+            del proj_nodes[node_id]
+            if project_id == "default":
+                self.nodes.pop(node_id, None)
+            elif (existing := self.nodes.get(node_id)) is not None and existing.project_id == project_id:
+                self.nodes.pop(node_id, None)
+            proj_edges = self._edge_map_by_project.get(project_id, {})
+            out_map = self._outgoing_by_project.get(project_id, {})
+            in_map = self._incoming_by_project.get(project_id, {})
+            incident = list(out_map.pop(node_id, {}).keys()) + list(in_map.pop(node_id, {}).keys())
+            for key in set(incident):
+                proj_edges.pop(key, None)
+                src, dst, _ = key
+                if src in out_map:
+                    out_map[src].pop(key, None)
+                if dst in in_map:
+                    in_map[dst].pop(key, None)
+            self._flat_edges_cache = None
+            return True
+
     def clear_project(self, project_id: str = "default") -> int:
         """Delete all nodes, edges, and chains belonging to ``project_id``."""
         with self._lock:
