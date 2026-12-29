@@ -51,18 +51,14 @@
 | 模块 | 行数 | 说明 |
 | --- | --- | --- |
 | `models.py` | 1758 | 核心领域模型（`N1`–`N6`、`P4-A` 前沿咽喉点字段） |
-| `web/server.py` | 1648 | 回环工作台（`M14-4` 覆盖率/谱系/咽喉点接口）；只读仪表盘已拆出（`#54`） |
 | `agentcore/config_tools.py` | 1562 | 受控配置侦察；拆分候选 |
 | `agentcore/code_tools.py` | 1480 | 受限工作区代码导航、检索与上下文窗口切片 |
-| `legacy/blackboard.py` | 1410 | **已冻结/隔离（`P4-D`）** — 仅作 `--collaborate` 显式回退黑板；由架构守卫锁定零主干新依赖 |
-| `web/dashboard.py` | 1409 | 只读进度、覆盖率、Choke Point 与 SVG/Mermaid 谱系仪表盘（`M14-4`） |
 | `collectors/code_go.py` | 1373 | Go 提取器（`M8`，跨包调用解析、Macaron 路由组与处理器内鉴权守卫） |
 | `agentcore/session_tools.py` | 1350 | 交互式有状态沙箱、多角色差分请求与运行时观测代码锚定工具（`M15`、`M16-A`、`N6`） |
-| `legacy/collaboration.py` | 1320 | **已冻结/隔离（`P4-D`）** — 仅作 `--collaborate` 双 Agent 协作回退；仅在 `service/pipeline.py` 保留单一懒加载入口 |
 | `deduction/code_audit.py` | 1315 | 按图风险排序的有界本地源码审计智能体（`N6` 对称性违背提示） |
 | `cli/commands/run.py` | 1272 | CLI `run` 入口，编排流水线、前沿咽喉点、验证与审计归档 |
 | `closure/planner.py` | 1271 | 最小代价修复与前沿加权咽喉点规划器（`P4-A`） |
-| `service/pipeline.py` | 1233 | 共享工作区流水线服务（`M14-3` 探索谱系与增量恢复；`legacy/` 唯一懒加载入口） |
+| `service/pipeline.py` | 1233 | 共享工作区流水线服务（`M14-3` 探索谱系与增量恢复） |
 | `graph/aligner.py` | 1189 | 确定性对齐规则表（`S2-4`、`M14-2`） |
 | `workspace/runs.py` | 1137 | 脱敏审计包、检查点与实时进度持久化（`runs/<run_id>/`） |
 | `deduction/engine.py` | 1104 | `WallbreakerDeductionEngine` 门面：确定性 P1->P2->P3 逆向推导 |
@@ -71,7 +67,6 @@
 | `agentcore/llm.py` | 1039 | 纯标准库 OpenAI 兼容 HTTP 客户端、SSE 流式解析、`ModelPool` 与故障切换 |
 | `collectors/code_java.py` | 1035 | Java Spring 提取器（`M8`，`JAVA-8` 多跳 BFS 与权限注解保留） |
 | `collectors/code.py` | 1001 | Python / SARIF 采集器 |
-| `legacy/strategist_tools.py` | 987 | **已冻结/隔离（`P4-D`）** — 仅作旧黑板策略师工具回退 |
 | `lab/builder.py` | 963 | 实验环境生命周期；测试扩充被刻意冻结 |
 | `agentcore/graph_tools.py` | 940 | 图查询、WAF 检查、沙箱回放与受控同源门禁批量传播（`P4-C`） |
 | `collectors/cloud.py` | 939 | 只读云配置、IAM、Terraform 与 K8s IaC 采集器（`M14-2`） |
@@ -89,7 +84,7 @@
 
 > `P4-B` 退场说明：原 `cli/mcp_server.py`（2,525 行）已缩减为 28 行薄兼容壳并委托至 `cli/mcp/` 子包，全部子模块均保持 `< 700` 行（由 `tests/test_p4b_mcp_modular_n6.py` 强制门禁锁定）。
 
-`src/wallfacer/` 总体积：**80 152 行**（不含 `__pycache__`；其中 `4 185` 行位于已隔离的 `legacy/` 包内）。
+`src/wallfacer/` 总体积：在 `main@f9011ef`（移除 `legacy/` 与 `web/` 后）按 `scripts/budget_report.py` 实测为 **70 478 行**（不含 `__pycache__`）。
 
 ## 3. 偿还规则
 
@@ -97,8 +92,9 @@
 2. **接触即偿还。** 当某次改动修改了表中登记的函数时，保持改动聚焦；只有在拆分之后改动更容易评审时才拆分。
 3. **不得回退评测基线。** 每次偿还都必须让 `make eval` 保持 20/20 且指标零漂移，
    并且不得削弱 `enforce_verdict_evidence`。
-4. **冻结范围保持冻结。** `lab/builder.py`、`lab/target.py` 与 `legacy/` 已被明确冻结
-   （见 [docs/TASKS.md](TASKS.md) 第 8 节）；它们在此登记仅为可见性考虑，且 `tests/test_architecture_guard.py` 强制锁定 `service/pipeline.py::collaborate()` 之外对 `wallfacer.legacy` 的零新依赖。
+4. **冻结范围保持冻结。** `lab/builder.py` 与 `lab/target.py` 已被明确冻结
+   （见 [docs/TASKS.md](TASKS.md) 第 8 节）；`legacy/` 已被移除，并由
+   `tests/test_architecture_guard.py::test_legacy_package_does_not_exist` 锁定不存在。
 5. **更新实测值，而不是政策。** 当某个函数被拆分后，重新运行上面的 `radon` 命令并刷新本表，
    使登记册始终描述当前的代码树。
 
