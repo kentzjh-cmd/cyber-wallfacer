@@ -9,7 +9,15 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.graph.topology import wire_stateful_finding_topology
-from wallfacer.guardrails import Redactor, RegexRedactor, ToolInputError
+from wallfacer.guardrails import (
+    Redactor,
+    RegexRedactor,
+    ToolInputError,
+    canonical_finding_key,
+    canonical_finding_key_from_parts,
+    is_refuted_finding_node,
+    is_refuted_text,
+)
 from wallfacer.guardrails.confinement import (
     DEFAULT_MAX_FILE_BYTES,
     CodeAuditSessionState,
@@ -177,10 +185,7 @@ def action_record_stateful_finding(
 
     is_anchored = bool(canonical_code_refs)
     raw_verdict = str(args.get("verdict") or "").strip().lower()
-    title_lower = title.lower()
-    inferred_refuted = title_lower.startswith(
-        ("refuted:", "refuted -", "refuted —", "corrected:", "correction:", "not exploitable:")
-    )
+    inferred_refuted = is_refuted_text(title)
     is_refuted = raw_verdict == "refuted" or (not raw_verdict and inferred_refuted)
     if is_refuted:
         grade = EvidenceGrade.REFUTED
@@ -219,26 +224,89 @@ def action_record_stateful_finding(
         if is_anchored
         else f"obs:stateful:{last_rcpt.receipt_id}"
     )
+    deduplicated = False
+    existing_target: SecurityNode | None = None
+    cand_key = canonical_finding_key_from_parts(
+        file_path=anchored_rel,
+        line=anchored_start,
+        vuln_type=canonical_vuln,
+        entry_point=entry_point,
+        fallback_id=node_id,
+    )
+    if (
+        is_anchored
+        and not is_refuted
+        and store is not None
+        and hasattr(store, "list_nodes")
+    ):
+        cand_bucket, cand_vuln = cand_key.rsplit(":", 1) if ":" in cand_key else (cand_key, "generic")
+        for existing in store.list_nodes(project_id=project_id):
+            if existing.node_type != NodeType.CODE_SINK or is_refuted_finding_node(existing):
+                continue
+            ekey = canonical_finding_key(existing)
+            if ekey == cand_key:
+                existing_target = existing
+                break
+            if ":" in ekey and not ekey.startswith("entry:"):
+                ebucket, evuln = ekey.rsplit(":", 1)
+                if ebucket == cand_bucket and (cand_vuln == "generic" or evuln == "generic"):
+                    existing_target = existing
+                    break
+        if existing_target is not None:
+            node_id = existing_target.node_id
+            deduplicated = True
+
     matched_endpoint: str | None = None
     mutated = False
     if store is not None and hasattr(store, "upsert_node"):
+        base_attrs = dict(existing_target.attributes or {}) if existing_target is not None else {}
+        existing_receipts = base_attrs.get("receipt_ids")
+        merged_receipts: list[str] = []
+        for rid in (
+            *(existing_receipts if isinstance(existing_receipts, (list, tuple)) else ()),
+            *(r.receipt_id for r in resolved_receipts),
+        ):
+            s = str(rid or "").strip()
+            if s and s not in merged_receipts:
+                merged_receipts.append(s)
+        existing_refs = base_attrs.get("evidence_refs")
+        merged_refs: list[str] = []
+        for ref in (
+            *(existing_refs if isinstance(existing_refs, (list, tuple)) else ()),
+            *canonical_code_refs,
+        ):
+            s = str(ref or "").strip()
+            if s and s not in merged_refs:
+                merged_refs.append(s)
+        base_vuln = str(base_attrs.get("vuln_type") or "")
+        merged_vuln = canonical_vuln if base_vuln.lower() in ("", "unknown", "generic") else base_vuln
+        merged_file = str(base_attrs.get("file") or anchored_rel) if is_anchored else anchored_rel
+        merged_line = int(base_attrs.get("line") or anchored_start) if is_anchored else anchored_start
+        merged_key = canonical_finding_key_from_parts(
+            file_path=merged_file, line=merged_line, vuln_type=merged_vuln,
+            entry_point=entry_point, fallback_id=node_id,
+        )
         attrs: dict[str, Any] = {
-            "vuln_type": canonical_vuln,
-            "vuln_type_raw": vuln_raw,
+            **base_attrs,
+            "vuln_type": merged_vuln,
+            "vuln_type_raw": vuln_raw if not base_attrs.get("vuln_type_raw") else base_attrs["vuln_type_raw"],
             "summary": summary,
             "entry_point": entry_point,
             "method": str(getattr(last_rcpt, "method", "") or "").upper(),
-            "receipt_ids": [r.receipt_id for r in resolved_receipts],
+            "receipt_ids": merged_receipts,
             "verified_by_stateful_session": True,
             "evidence_grade": grade.value,
+            "canonical_key": merged_key,
+            "evidence_tier": "refuted" if is_refuted else "runtime_proven",
+            "calibrated_confidence": 0.0 if is_refuted else 0.95,
         }
         if primitive:
             attrs["primitive_type"] = primitive
         if is_anchored:
-            attrs["evidence_refs"] = list(canonical_code_refs)
-            attrs["file"] = anchored_rel
-            attrs["line"] = anchored_start
-            attrs["end_line"] = anchored_end
+            attrs["evidence_refs"] = merged_refs
+            attrs["file"] = base_attrs.get("file") or anchored_rel
+            attrs["line"] = base_attrs.get("line") or anchored_start
+            attrs["end_line"] = base_attrs.get("end_line") or anchored_end
         else:
             if hint_file:
                 attrs["hint_file"] = hint_file
@@ -254,13 +322,18 @@ def action_record_stateful_finding(
             )
             if matched_endpoint is not None:
                 attrs["endpoint_node_id"] = matched_endpoint
+        merged_evidences = (
+            (*(existing_target.evidence if existing_target is not None else ()), *evidences)
+            if deduplicated
+            else tuple(evidences)
+        )
         node = SecurityNode(
             node_id=node_id,
             node_type=node_type,
             layer=ControlLayer.CODE,
-            name=title,
+            name=(existing_target.name if deduplicated and existing_target is not None else title),
             attributes=attrs,
-            evidence=tuple(evidences),
+            evidence=merged_evidences,
             project_id=project_id,
             provenance=GraphProvenance.AGENT_ANCHORED,
             review_status=review_status,
@@ -273,7 +346,7 @@ def action_record_stateful_finding(
                     source_id=matched_endpoint,
                     target_id=node_id,
                     relation=RelationType.CALLS,
-                    confidence=0.9,
+                    confidence=0.95,
                     evidence=code_evidences,
                     project_id=project_id,
                 )
@@ -285,9 +358,12 @@ def action_record_stateful_finding(
 
     out: dict[str, Any] = {
         "recorded": True,
+        "deduplicated": deduplicated,
         "node_id": node_id,
         "node_type": node_type.value,
         "evidence_grade": grade.value,
+        "evidence_tier": "refuted" if is_refuted else "runtime_proven",
+        "calibrated_confidence": 0.0 if is_refuted else 0.95,
         "title": title,
         "vuln_type": canonical_vuln,
         "vuln_type_raw": vuln_raw,
