@@ -219,6 +219,9 @@ _ALLOWED_EAGER_EDGES = frozenset(
         ("workspace", "graph"),
         ("workspace", "guardrails"),
         ("workspace", "models"),
+        # paths is a dependency-free leaf module; manifest.py reuses
+        # semantic_asset_fingerprint for deterministic 4-axis change detection.
+        ("workspace", "paths"),
     }
 )
 
