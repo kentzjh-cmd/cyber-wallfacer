@@ -154,6 +154,7 @@ class RawSink:
     route_hint: str = ""
     is_template_noise: bool = False
     explicit_node_id: bool = False
+    partial_fingerprints: dict[str, str] | None = None
 
 
 class CodeGraphBuilder:
@@ -220,6 +221,9 @@ class CodeGraphBuilder:
         if raw.is_template_noise:
             sink_attrs["is_template_noise"] = True
             vuln_attrs["is_template_noise"] = True
+        if raw.partial_fingerprints:
+            sink_attrs["partial_fingerprints"] = dict(raw.partial_fingerprints)
+            vuln_attrs["partial_fingerprints"] = dict(raw.partial_fingerprints)
 
         sink_node = SecurityNode(
             node_id=raw.sink_id,

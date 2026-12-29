@@ -13,7 +13,6 @@ from typing import Any
 
 from wallfacer.collectors import CollectorHealth
 from wallfacer.collectors._io import (
-    discover_files,
     discover_labeled_files,
     safe_read_json,
     safe_read_text,
@@ -22,12 +21,17 @@ from wallfacer.collectors.code_builder import (
     CodeGraphBuilder,
     RawCall,
     RawEndpoint,
-    RawSink,
     sinks_in_range,
 )
 from wallfacer.collectors.code_extractors import (
     LanguageEndpointExtractor,
     default_language_extractors,
+)
+from wallfacer.collectors.standards.sarif import (
+    discover_sarif_files,
+)
+from wallfacer.collectors.standards.sarif import (
+    parse_sarif_data as _parse_sarif_data,
 )
 from wallfacer.models import (
     ConnectorMode,
@@ -36,16 +40,7 @@ from wallfacer.models import (
     SecurityEdge,
     SecurityNode,
 )
-from wallfacer.paths import (
-    canonicalize_uri,
-    files_match,
-    finding_fingerprint,
-    sink_node_id,
-)
-from wallfacer.vulns import (
-    classify_vuln_type,
-    extract_cwes,
-)
+from wallfacer.paths import files_match
 
 _ROUTE_METHODS = frozenset({"get", "post", "put", "delete", "patch", "route", "options", "head"})
 _AUTH_HINT_RE = re.compile(
@@ -90,49 +85,6 @@ class _FileImports:
 
     module_aliases: dict[str, str]
     symbol_aliases: dict[str, tuple[str, str]]
-
-
-_SARIF_WEBROOT_PREFIXES = ("htdocs/", "www/", "public/", "webroot/")
-_SARIF_NOISE_SEGMENTS = ("/template/", "/templates/", "/modulebuilder/template/", "/fixtures/", "/examples/")
-
-
-def _is_sarif_template_noise(uri: str) -> bool:
-    norm = "/" + uri.strip().replace("\\", "/").lstrip("/").lower()
-    return any(seg in norm for seg in _SARIF_NOISE_SEGMENTS)
-
-
-def _derive_sarif_route_hint(uri: str) -> str:
-    """Derive a best-effort web route hint from a relative SARIF URI without language parsing."""
-    norm = uri.strip().replace("\\", "/")
-    if not norm or _is_sarif_template_noise(norm):
-        return ""
-    lower = norm.lower()
-    # Skip obvious library/class-only files that are not direct HTTP routes.
-    if ".class." in lower or ".lib." in lower or ".inc." in lower:
-        return ""
-    for prefix in _SARIF_WEBROOT_PREFIXES:
-        idx = lower.find(prefix)
-        if idx >= 0:
-            rel = norm[idx + len(prefix) :].lstrip("/")
-            if rel:
-                return "/" + rel
-    return ""
-
-
-def _infer_vuln_type(
-    rule_id: str,
-    message: str,
-    explicit: str | None = None,
-    cwes: Sequence[str] = (),
-) -> tuple[str, str]:
-    """Classify a finding into ``(canonical_vuln_type, raw_label)``.
-
-    The canonical value comes from the controlled vocabulary (see
-    :mod:`wallfacer.vulns`); CWE identifiers take precedence over the
-    producer-supplied label, which takes precedence over rule id / message
-    token heuristics.
-    """
-    return classify_vuln_type(rule_id, message, cwes, explicit)
 
 
 def _path_matches(candidate: str, target: str) -> bool:
@@ -390,73 +342,15 @@ class CodeCollector:
         repo_ids: Sequence[str] = (),
         repo_roots: Sequence[Path] = (),
     ) -> tuple[list[SecurityNode], list[SecurityEdge], list[tuple[SecurityNode, str, int]]]:
-        """Normalize an in-memory SARIF 2.1.0 payload into graph nodes, edges, and sinks."""
-        builder = CodeGraphBuilder(project_id)
-        sinks: list[tuple[SecurityNode, str, int]] = []
-        for run in data.get("runs") or []:
-            if not isinstance(run, dict):
-                continue
-            rules_meta: dict[str, dict[str, Any]] = {
-                str(rule.get("id")): rule
-                for rule in run.get("tool", {}).get("driver", {}).get("rules", [])
-                if isinstance(rule, dict) and rule.get("id")
-            }
-            driver = run.get("tool", {}).get("driver", {})
-            ruleset = str(driver.get("name") or "sarif")
-            ruleset_version = str(
-                driver.get("semanticVersion") or driver.get("version") or "unknown"
-            )
-            for idx, res in enumerate(run.get("results") or [], start=1):
-                if not isinstance(res, dict):
-                    continue
-                rule_id = str(res.get("ruleId") or f"rule-{idx}")
-                msg_obj = res.get("message") or {}
-                msg = str((msg_obj.get("text") if isinstance(msg_obj, dict) else None) or rule_id)
-                props = dict(res.get("properties") or {})
-                locs = res.get("locations") or []
-                first_loc = locs[0] if locs and isinstance(locs[0], dict) else {}
-                phys = first_loc.get("physicalLocation") or {}
-                art_loc = phys.get("artifactLocation") or {}
-                raw_uri = str(
-                    (art_loc.get("uri") if isinstance(art_loc, dict) else None) or "unknown.py"
-                )
-                uri = canonicalize_uri(raw_uri, repo_ids, repo_roots=repo_roots)
-                region = phys.get("region") or {}
-                line = int((region.get("startLine") if isinstance(region, dict) else None) or 1)
-                end_line = int((region.get("endLine") if isinstance(region, dict) else None) or line)
-                rule_props = rules_meta.get(rule_id, {}).get("properties", {})
-                cwes = extract_cwes(props, rule_props)
-                vuln_type, vuln_type_raw = _infer_vuln_type(
-                    rule_id, msg, props.get("vuln_type"), cwes
-                )
-                finding_key = finding_fingerprint(uri, line, end_line)
-                sink_id = str(props.get("node_id") or sink_node_id(finding_key, vuln_type))
-                added = builder.add_sink(
-                    RawSink(
-                        sink_id=sink_id,
-                        rule_id=rule_id,
-                        name=str(props.get("sink_name") or rule_id),
-                        vuln_type=vuln_type,
-                        vuln_type_raw=vuln_type_raw,
-                        file=uri,
-                        line=line,
-                        end_line=end_line,
-                        finding_key=finding_key,
-                        message=msg,
-                        source_name=f"sarif:{source_name}",
-                        service=str(props.get("service") or default_service),
-                        cwes=cwes or props.get("cwe") or rule_props.get("cwe", []),
-                        ruleset=ruleset,
-                        ruleset_version=ruleset_version,
-                        route_hint=_derive_sarif_route_hint(uri),
-                        is_template_noise=_is_sarif_template_noise(uri),
-                        explicit_node_id=bool(props.get("node_id")),
-                    )
-                )
-                if added is not None:
-                    sinks.append(added)
-        nodes, edges = builder.build()
-        return nodes, edges, sinks
+        """Delegate SARIF 2.1.0 normalization to ``collectors.standards.sarif``."""
+        return _parse_sarif_data(
+            data,
+            source_name=source_name,
+            project_id=project_id,
+            default_service=default_service,
+            repo_ids=repo_ids,
+            repo_roots=repo_roots,
+        )
 
     def collect(
         self,
@@ -781,19 +675,7 @@ class CodeCollector:
         return repo_ids
 
     def _discover_sarif_files(self, config: DataSourceConfig) -> list[Path]:
-        if not config.location:
-            return []
-        loc = Path(config.location)
-        if loc.is_file():
-            return [loc]
-        if not loc.is_dir():
-            return []
-        files = discover_files(
-            [loc],
-            suffixes=(".json", ".sarif"),
-            predicate=lambda p: p.suffix == ".sarif" or "sarif" in p.name.lower(),
-        )
-        return sorted(files, key=lambda p: (0 if p.suffix == ".json" else 1, str(p)))
+        return discover_sarif_files(config)
 
     def _discover_source_files(
         self,

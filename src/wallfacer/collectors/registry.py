@@ -8,6 +8,7 @@ from wallfacer.collectors.cloud import CloudCollector
 from wallfacer.collectors.code import CodeCollector
 from wallfacer.collectors.edr import EdrCollector
 from wallfacer.collectors.nginx import NginxProxyCollector
+from wallfacer.collectors.standards.sarif import SarifCollector
 from wallfacer.collectors.waf import WafCollector
 from wallfacer.models import ConnectorMode, ControlLayer
 
@@ -64,6 +65,7 @@ def default_connector_registry() -> CollectorRegistry:
     registry = CollectorRegistry()
 
     code_col = CodeCollector()
+    sarif_col = SarifCollector()
     waf_col = WafCollector()
     base_col = BaselineCollector()
     edr_col = EdrCollector()
@@ -88,6 +90,21 @@ def default_connector_registry() -> CollectorRegistry:
     )
     for alias in code_aliases:
         registry.register(ControlLayer.CODE, alias, code_col)
+
+    registry.register(
+        ControlLayer.CODE,
+        "sarif",
+        sarif_col,
+        ConnectorSpec(
+            layer=ControlLayer.CODE,
+            provider="sarif",
+            description="Multi-vendor SARIF 2.1.0 ingestion (CodeQL, Semgrep, Snyk Code, Defender DevOps)",
+            supported_modes=(ConnectorMode.OFFLINE_SNAPSHOT,),
+            expected_inputs=("SARIF 2.1.0 .sarif/.json report files",),
+            recommended_options=("service", "repo_paths"),
+            produces_node_types=("code_sink", "vulnerability"),
+        ),
+    )
 
     waf_aliases = ("coraza", "modsecurity", "aws-waf", "aliyun-waf")
     registry.register(

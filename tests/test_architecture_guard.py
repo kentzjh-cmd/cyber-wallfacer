@@ -45,6 +45,8 @@ _ALLOWED_COLLECTOR_FILES = frozenset(
         "live/wazuh.py",
         "nginx.py",
         "registry.py",
+        "standards/__init__.py",
+        "standards/sarif.py",
         "waf.py",
     }
 )
@@ -332,7 +334,6 @@ _GRANDFATHERED_LINE_CEILINGS: dict[str, int] = {
     "sandbox/probe_synthesis.py": 897,
     "deduction/engine_gates.py": 894,
     "sandbox/runtime_cve.py": 859,
-    "collectors/code.py": 847,
     "collectors/live/wazuh.py": 801,
 }
 
