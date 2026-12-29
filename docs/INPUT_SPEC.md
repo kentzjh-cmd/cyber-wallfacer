@@ -476,6 +476,8 @@ Commercial blue-team products (Microsoft Defender, Qualys, CrowdStrike, Tenable,
 | **`vex.openvex.json`** (OpenVEX) | `wallfacer export --format openvex` | SBOM/VEX triage & compliance pipelines | Emits `not_affected` (`vulnerable_code_not_in_execute_path` / `inline_mitigations_already_exist`) or `affected` statements citing `HttpReceipt` / `FindingCritic` evidence |
 | **`risk_delta.json` + Markdown** | `wallfacer run --incremental` / GitHub Action | PR diff gate & blue-team triage | Reports `newly_reachable_cves`, `revived_chains`, `resolved_chains`, and `preserved_cve_chains` without re-auditing unaffected assets |
 
+> **Implementation note (`N7-3`):** The repository already includes [`src/wallfacer/cli/sarif.py`](../src/wallfacer/cli/sarif.py) (backing `wallfacer run --format sarif`). `wallfacer export --format sarif|openvex` reuses and extends that existing serializer with `EvidenceTier` and `codeFlows` rather than introducing a duplicate SARIF writer.
+
 ### 6.4 Commercial Tool & Community Plugin Onboarding Policy (`N7-4`)
 
 1. **Standard offline export first**: Any commercial scanner, CSPM, or EDR that exports SARIF 2.1.0, CycloneDX 1.5+, or OCSF `2002`/`2003` works out of the box with zero custom code.

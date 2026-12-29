@@ -476,6 +476,8 @@ PYTHONPATH=src python3 -m wallfacer.cli run --workspace <workspace> --verify --c
 | **`vex.openvex.json`**（OpenVEX） | `wallfacer export --format openvex` | SBOM/VEX 分诊与合规管线 | 输出引用 `HttpReceipt` / `FindingCritic` 实证依据的 `not_affected`（`vulnerable_code_not_in_execute_path` / `inline_mitigations_already_exist`）或 `affected` 声明 |
 | **`risk_delta.json` + Markdown** | `wallfacer run --incremental` / GitHub Action | PR 差异门禁与蓝队分诊 | 报告 `newly_reachable_cves`、`revived_chains`、`resolved_chains` 与 `preserved_cve_chains`，不重审未受影响资产 |
 
+> **实现说明（`N7-3`）：** 仓库已内置 [`src/wallfacer/cli/sarif.py`](../../src/wallfacer/cli/sarif.py)（支撑 `wallfacer run --format sarif`）。`wallfacer export --format sarif|openvex` 在复用并增强该序列化器（补齐 `EvidenceTier` 与 `codeFlows`）的基础上统一出口，不重复编写第二套 SARIF 写入器。
+
 ### 6.4 商业工具与社区插件接入策略（`N7-4`）
 
 1. **标准离线导出优先**：任何支持导出 SARIF 2.1.0、CycloneDX 1.5+ 或 OCSF `2002`/`2003` 的商业扫描器、CSPM 或 EDR 均可零定制代码开箱接入。

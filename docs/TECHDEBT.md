@@ -59,18 +59,14 @@
 | Module | Lines | Note |
 | --- | --- | --- |
 | `models.py` | 1758 | Core domain models (`N1`–`N6`, `P4-A` frontier choke-point fields) |
-| `web/server.py` | 1648 | Loopback workbench (`M14-4` coverage/lineage/choke-point API); read-only dashboard extracted (`#54`) |
 | `agentcore/config_tools.py` | 1562 | Controlled config recon; decomposition candidate |
 | `agentcore/code_tools.py` | 1480 | Confined workspace code navigation, search & context-window slicing |
-| `legacy/blackboard.py` | 1410 | **Frozen / Quarantined (`P4-D`)** — opt-in `--collaborate` blackboard only; locked against new mainstream imports |
-| `web/dashboard.py` | 1409 | Read-only progress, coverage, Choke-Point & SVG/Mermaid lineage dashboard (`M14-4`) |
 | `collectors/code_go.py` | 1373 | Go extractor (`M8`, cross-package call resolution, Macaron groups & in-handler guards) |
 | `agentcore/session_tools.py` | 1350 | Interactive stateful sandbox, multi-role diff & runtime observation anchoring tools (`M15`, `M16-A`, `N6`) |
-| `legacy/collaboration.py` | 1320 | **Frozen / Quarantined (`P4-D`)** — opt-in `--collaborate` dual-agent engine only; single lazy entrypoint in `service/pipeline.py` |
 | `deduction/code_audit.py` | 1315 | Bounded local source-code audit agent prioritized by graph risk (`N6` symmetry-violation hints) |
 | `cli/commands/run.py` | 1272 | CLI `run` entrypoint wiring pipeline, frontier choke-points, verification & audit bundles |
 | `closure/planner.py` | 1271 | Minimal-cost remediation & frontier-weighted Choke-Point planner (`P4-A`) |
-| `service/pipeline.py` | 1233 | Shared workspace pipeline service (`M14-3` lineage & resume; single lazy entrypoint to `legacy/`) |
+| `service/pipeline.py` | 1233 | Shared workspace pipeline service (`M14-3` lineage & resume) |
 | `graph/aligner.py` | 1189 | Deterministic alignment rule table (`S2-4`, `M14-2`) |
 | `workspace/runs.py` | 1137 | Redacted audit bundle, checkpoint & live progress persistence under `runs/<run_id>/` |
 | `deduction/engine.py` | 1104 | `WallbreakerDeductionEngine` facade for deterministic P1->P2->P3 reverse deduction |
@@ -79,7 +75,6 @@
 | `agentcore/llm.py` | 1039 | Pure-stdlib OpenAI-compatible HTTP client, SSE streaming, `ModelPool` & failover |
 | `collectors/code_java.py` | 1035 | Java Spring extractor (`M8`, `JAVA-8` multi-hop BFS & permission annotations) |
 | `collectors/code.py` | 1001 | Python / SARIF collector |
-| `legacy/strategist_tools.py` | 987 | **Frozen / Quarantined (`P4-D`)** — legacy blackboard strategist tools only |
 | `lab/builder.py` | 963 | Lab lifecycle; deliberately frozen for test expansion |
 | `agentcore/graph_tools.py` | 940 | Graph query, WAF inspection, sandbox replay & controlled sibling-gate propagation (`P4-C`) |
 | `collectors/cloud.py` | 939 | Read-only Cloud, IAM, Terraform & K8s IaC collector (`M14-2`) |
@@ -97,7 +92,7 @@
 
 > Retired in `P4-B`: `cli/mcp_server.py` (previously 2,525 lines) is now a 28-line compatibility shim delegating to `cli/mcp/` modules, every one of which stays under 700 lines (enforced by `tests/test_p4b_mcp_modular_n6.py`).
 
-Total `src/wallfacer/` size: **80 152 lines** (excluding `__pycache__`; `4 185` lines live inside the quarantined `legacy/` package).
+Total `src/wallfacer/` size: **70 478 lines** on `main@f9011ef` per `scripts/budget_report.py` (after removal of `legacy/` and `web/`, excluding `__pycache__`).
 
 ## 3. Repayment Rules
 
@@ -107,10 +102,9 @@ Total `src/wallfacer/` size: **80 152 lines** (excluding `__pycache__`; `4 185` 
    focused; split only if the change is easier to review after the split.
 3. **Do not regress the evaluation baseline.** Every repayment must keep `make eval` at
    20/20 with zero metric delta, and must not weaken `enforce_verdict_evidence`.
-4. **Frozen scope stays frozen.** `lab/builder.py`, `lab/target.py`, and `legacy/` are
-   explicitly frozen (see [docs/TASKS.md](TASKS.md) section 8); they appear here for
-   visibility only, and `tests/test_architecture_guard.py` enforces zero new imports of
-   `wallfacer.legacy` outside `service/pipeline.py::collaborate()`.
+4. **Frozen scope stays frozen.** `lab/builder.py` and `lab/target.py` are explicitly
+   frozen (see [docs/TASKS.md](TASKS.md) section 8); `legacy/` has been removed and
+   `tests/test_architecture_guard.py::test_legacy_package_does_not_exist` locks it absent.
 5. **Update the measurement, not the policy.** When a function is split, re-run the
    `radon` command above and refresh the table so the register keeps describing the
    current tree.

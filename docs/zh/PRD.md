@@ -276,7 +276,7 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 3. **密钥卫生。** Manifest 只引用环境变量名；`.env.local` 隔离且不被 agent 读取；所有 prompt、遥测与 runs 都经过脱敏器。
 4. **核心零三方运行时依赖。** 核心包保持纯 stdlib；LLM 与 Neo4j 驱动是可选适配器；`make check` 与 `wallfacer-core-eval-v1` 必须在零 LLM 调用下运行。
 5. **本地工作台仅回环**、来源/Host 校验、CSP 安全响应头、写操作需显式开启。
-6. **冻结边界。** Neo4j 增量开发保持冻结（stdlib `SecurityGraph` 为一等公民）；L2 `compose-lite` 执行器保持冻结；不新增靶场模板；Phase 0 沿用 Semgrep OSS 规则集；防御性 worker 不包含攻击性二进制。
+6. **冻结边界。** Neo4j 增量开发保持冻结（stdlib `SecurityGraph` 为一等公民）；L2 `compose-lite` 执行器保持冻结；不新增靶场模板；Phase 0 沿用 Semgrep OSS 规则集；防御性 worker 不包含攻击性二进制；`collectors/live/` 商业专有在线 API 连接器与原始 HCL/Helm/Kustomize 求值引擎保持冻结（开放标准适配器统一收口至 `collectors/standards/`）。
 7. **质量门禁。** Ruff（含安全规则）、`mypy --strict`、核心包覆盖率棘轮、架构守卫、文档守卫、SARIF/链接检查，以及 Gogs 回归 harness。
 
 ---

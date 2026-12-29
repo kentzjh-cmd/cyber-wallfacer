@@ -275,7 +275,7 @@ This section is the product-level contract agreed after the design evaluation ag
 3. **Secret hygiene.** Manifest references env-var names only; `.env.local` is isolated and never read by agents; all prompts, telemetry, and runs pass through the redactor.
 4. **Zero third-party runtime dependencies for the core.** Core packages stay pure stdlib; LLM and Neo4j drivers are optional adapters; `make check` and `wallfacer-core-eval-v1` must run with zero LLM calls.
 5. **Loopback-only local workbench**, origin/host validation, CSP security headers, mutation opt-in.
-6. **Frozen boundaries.** Neo4j incremental development stays frozen (the stdlib `SecurityGraph` is first-class); the L2 `compose-lite` executor stays frozen; no new lab templates; Phase 0 keeps the Semgrep OSS rule set; no offensive binaries in defensive workers.
+6. **Frozen boundaries.** Neo4j incremental development stays frozen (the stdlib `SecurityGraph` is first-class); the L2 `compose-lite` executor stays frozen; no new lab templates; Phase 0 keeps the Semgrep OSS rule set; no offensive binaries in defensive workers; proprietary commercial live API connectors in `collectors/live/` and raw HCL/Helm/Kustomize evaluation engines stay frozen (open-standard ingestion adapters live under `collectors/standards/`).
 7. **Quality gates.** Ruff (including security rules), `mypy --strict`, core-package coverage ratchet, architecture guard, documentation guard, SARIF/link checks, and Gogs regression harness.
 
 ---
