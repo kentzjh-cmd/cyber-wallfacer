@@ -143,3 +143,25 @@ Executed end-to-end JSON-RPC 2.0 regression against `<workspace>` using `wallfac
 1. **`_state.pending_review_count` fallback alignment**: `orient.review_queue` reported `pending_review_count: 3`, while `_snapshot_hints()` fallback on other tools reported `1863` (counting non-queue snapshot nodes).
 2. **`record_code_finding` trailing `(REFUTED)` classification**: two refutation notes with trailing `(REFUTED)` titles (`VideoFormatHandler.java:32`, `FileUtil.java:67`) were listed under `confirmed` rather than `refuted/corrected`.
 3. **Recon budget vs. runtime**: `DEFAULT_CONFIG_RECON_BUDGET` (`max_steps=200`) allowed `batch-2` to run `174` steps (`12.25M` tokens), driving total live runtime to `45m51s`; consider tuning per-batch recon convergence thresholds without truncating deep code-audit discovery.
+
+---
+
+## 7. Exploration FSM Live-LLM Regression (PR #204, 2026-12-29)
+
+To validate the deterministic `ExplorationFSM` and upgraded `update_plan` protocol (`active_id`, `intent_type`, mandatory `evidence_ref` on terminal verdicts) against the exact same live **Java Teedy (`sismics/docs v1.12`)** target, we ran two full blind-test iterations (`--recon-config --audit-code --verify --use-llm --include-crown-jewels --include-cves --save-run`) and compared them against the PR #203 baseline:
+
+| Metric | PR #203 (No FSM, `20261228T151147Z-8972fa`) | PR #204 v1 (Strict FSM, `20261229T010405Z-d897f3`) | PR #204 v2 (Tuned FSM, `20261229T012243Z-b5a326`) |
+| --- | ---: | ---: | ---: |
+| Total Steps / Tool Calls | `535 / 990` | `137 / 300` | **`309 / 608`** (`-42%` steps) |
+| Total Tokens / Elapsed | `35.68M` / `45m51s` | `4.99M` / `18m09s` | **`19.25M` (`-46%`)** / `46m18s` |
+| Graph Nodes / Edges | `987 / 1016` | `994 / 1032` | **`999 / 1082`** |
+| Aligned Cross-Layer Edges | `70` | `29` | **`73`** |
+| `CodeAudit` Writes (`record_code_finding` / `review_ast_finding`) | `9` sinks | `3 / 2` | **`12 / 2`** |
+| `Agent-Anchored` (`confirmed / refuted`) | `13 / 5` (`100%`) | `14 / 7` (`100%`) | **`15 / 7`** (`100%`) |
+| `SANDBOX_CONFIRMED` / Total Chains | `132 / 507` | `192 / 678` | **`201 / 751`** |
+| HTTP Receipts Persisted | `15` | `11` | **`22`** |
+| Natural `all_terminal` Convergence | `—` | `0 / 7` batches | **`4 / 6` batches** |
+
+- **v1 lesson (over-aggressive irreversible `WIND_DOWN`)**: a fixed 15-step idle limit with one-way `WIND_DOWN` cut tokens by `86%` (`4.99M`), but stalled `6/7` batches at exactly step `18` and halved aligned cross-layer edges (`70 -> 29`).
+- **v2 fine-tuning verified live (`1167e25`)**: adding non-blocking `[FSM:CHECKPOINT]`, write-recoverable `WIND_DOWN`, information-gain spinning detection (`no_new_info`), `STALLED -> FORCE_SWITCH` grace buffer, per-stage presets, and incremental write-back prompt cadence restored and surpassed PR #203 discovery depth (`73` vs `70` aligned edges, `15` vs `13` confirmed findings, `22` vs `15` HTTP receipts) while cutting steps by `42%` and tokens by `46%`.
+- **Key live FSM traces**: `config-recon:batch-1` triggered `WIND_DOWN@22(idle_limit)`, recovered on real write-back at step `23` (`wind_down_recovered_via_write`), and converged naturally at `34(all_terminal)`; `config-recon:batch-2` trimmed PR #203's `175`-step runaway down to `91` steps with `31` alignment edges and `all_terminal` convergence; both v1 and v2 completed with `exit 0` and empty `stderr`.
