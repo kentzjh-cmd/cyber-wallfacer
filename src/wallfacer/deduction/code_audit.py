@@ -22,6 +22,7 @@ from wallfacer.agentcore import (
     resolve_role_client,
 )
 from wallfacer.agentcore import code_tools as code_tool_helpers
+from wallfacer.agentcore.exploration_fsm import ExplorationFSM
 from wallfacer.agentcore.scratchpad import AgentScratchpad
 from wallfacer.deduction.policies import evaluate_edr_posture, is_blocking_edr_policy
 from wallfacer.graph import GraphStore
@@ -619,12 +620,9 @@ class CodeAuditAgent:
                     else f"{project_id}:code-audit:batch-{batch_idx}"
                 )
                 harness = AgentHarness(
-                    llm_client=self.llm_client,  # type: ignore[arg-type]
-                    tools=batch_tools,
-                    redactor=redactor,
-                    budget=self.budget,
-                    max_consecutive_tool_errors=8,
-                    scratchpad=batch_scratchpad,
+                    llm_client=self.llm_client, tools=batch_tools, redactor=redactor,  # type: ignore[arg-type]
+                    budget=self.budget, max_consecutive_tool_errors=8, scratchpad=batch_scratchpad,
+                    exploration_fsm=ExplorationFSM(batch_scratchpad) if batch_scratchpad else None,
                 )
                 scoped_sinks, omitted_sinks = _filter_batch_existing_sinks(
                     batch_targets, existing_sinks_summary
@@ -736,7 +734,10 @@ class CodeAuditAgent:
                         redactor.redact_text(
                             run_res.termination_detail or run_res.termination_reason.value
                         )
-                        if run_res.termination_reason != TerminationReason.COMPLETED
+                        if run_res.termination_reason not in (
+                            TerminationReason.COMPLETED,
+                            TerminationReason.FSM_CONVERGED,
+                        )
                         else None
                     )
                     if on_batch_complete is not None:

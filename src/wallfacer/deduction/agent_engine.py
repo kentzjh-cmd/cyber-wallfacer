@@ -23,6 +23,7 @@ from wallfacer.agentcore import (
     TerminationReason,
     resolve_role_client,
 )
+from wallfacer.agentcore.exploration_fsm import ExplorationFSM
 from wallfacer.agentcore.scratchpad import AgentScratchpad
 from wallfacer.agentcore.session_tools import HttpSessionRunner
 from wallfacer.agentcore.tools import build_wallbreaker_tools
@@ -254,6 +255,7 @@ class WallbreakerAgentEngine:
                 budget=self.budget or AgentBudget(),
                 max_consecutive_tool_errors=8,
                 scratchpad=scratchpad,
+                exploration_fsm=ExplorationFSM(scratchpad),
             )
             user_prompt = self._build_stage3_prompt(
                 project_id,

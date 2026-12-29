@@ -503,12 +503,10 @@ def save_run_audit(
             "sandbox_backend": str(sandbox_backend or ""),
         }
 
-    termination_reasons = [
-        res.termination_reason.value for res in runs_map.values()
-    ]
+    termination_reasons = [res.termination_reason.value for res in runs_map.values()]
     overall_termination = next(
-        (r for r in termination_reasons if r != "completed"),
-        "completed",
+        (r for r in termination_reasons if r not in ("completed", "fsm_converged")),
+        "fsm_converged" if "fsm_converged" in termination_reasons else "completed",
     )
     summary_raw: dict[str, Any] = {
         "run_id": effective_run_id,
@@ -559,36 +557,34 @@ def save_run_audit(
     ]
     if serialized_compositions:
         summary_raw["composed_chains_count"] = len(serialized_compositions)
-    summary_payload = redactor.redact_mapping(summary_raw)
-    chains_raw: dict[str, Any] = {
-        "run_id": effective_run_id,
-        "chains": [serialize_chain(c) for c in chains],
+    fsm_map = {
+        cid: list(res.fsm_transitions)
+        for cid, res in runs_map.items()
+        if getattr(res, "fsm_transitions", ())
     }
+    if fsm_map:
+        summary_raw["fsm_transitions"] = fsm_map
+    summary_payload = redactor.redact_mapping(summary_raw)
+    chains_raw: dict[str, Any] = {"run_id": effective_run_id, "chains": [serialize_chain(c) for c in chains]}
     if serialized_compositions:
         chains_raw["composed_chains"] = serialized_compositions
     chains_payload = redactor.redact_mapping(chains_raw)
     audit_payload = redactor.redact_mapping(
         {
-            "run_id": effective_run_id,
-            "termination_reason": overall_termination,
+            "run_id": effective_run_id, "termination_reason": overall_termination,
             "completion_reason": completion_reason or "",
             "agent_runs": {
                 cid: {
-                    "final_answer": res.final_answer,
-                    "steps_used": res.steps_used,
-                    "tool_calls_used": res.tool_calls_used,
-                    "prompt_tokens": res.prompt_tokens,
-                    "completion_tokens": res.completion_tokens,
-                    "tokens_used": res.tokens_used,
-                    "elapsed_ms": res.elapsed_ms,
-                    "termination_reason": res.termination_reason.value,
+                    "final_answer": res.final_answer, "steps_used": res.steps_used,
+                    "tool_calls_used": res.tool_calls_used, "prompt_tokens": res.prompt_tokens,
+                    "completion_tokens": res.completion_tokens, "tokens_used": res.tokens_used,
+                    "elapsed_ms": res.elapsed_ms, "termination_reason": res.termination_reason.value,
                     "termination_detail": res.termination_detail,
+                    **({"fsm_transitions": list(res.fsm_transitions)} if getattr(res, "fsm_transitions", ()) else {}),
                     "audit_log": [
                         {
-                            "step": rec.step,
-                            "tool_name": rec.tool_name,
-                            "args_summary": rec.args_summary,
-                            "result_summary": rec.result_summary,
+                            "step": rec.step, "tool_name": rec.tool_name,
+                            "args_summary": rec.args_summary, "result_summary": rec.result_summary,
                             "evidence_count": rec.evidence_count,
                         }
                         for rec in res.audit_log
