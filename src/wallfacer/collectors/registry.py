@@ -9,6 +9,7 @@ from wallfacer.collectors.code import CodeCollector
 from wallfacer.collectors.edr import EdrCollector
 from wallfacer.collectors.nginx import NginxProxyCollector
 from wallfacer.collectors.standards.cyclonedx import CycloneDxCollector
+from wallfacer.collectors.standards.iac_ir import EvaluatedIacCollector
 from wallfacer.collectors.standards.ocsf import OcsfCollector
 from wallfacer.collectors.standards.sarif import SarifCollector
 from wallfacer.collectors.waf import WafCollector
@@ -74,6 +75,7 @@ def default_connector_registry() -> CollectorRegistry:
     base_col = BaselineCollector()
     edr_col = EdrCollector()
     cloud_col = CloudCollector()
+    iac_ir_col = EvaluatedIacCollector()
     nginx_col = NginxProxyCollector()
 
     code_aliases = ("semgrep", "python-ast", "codeql")
@@ -280,6 +282,21 @@ def default_connector_registry() -> CollectorRegistry:
     )
     for alias in cloud_aliases:
         registry.register(ControlLayer.CLOUD, alias, cloud_col)
+
+    registry.register(
+        ControlLayer.CLOUD,
+        "iac_ir",
+        iac_ir_col,
+        ConnectorSpec(
+            layer=ControlLayer.CLOUD,
+            provider="iac_ir",
+            description="Evaluated IaC IR (terraform show -json, terraform.tfstate v4+, rendered K8s YAML)",
+            supported_modes=(ConnectorMode.OFFLINE_SNAPSHOT,),
+            expected_inputs=("terraform show -json, terraform.tfstate (>=v4), or helm/kustomize rendered K8s YAML",),
+            recommended_options=("network_scope", "crown_jewel_ids"),
+            produces_node_types=("network_entry", "ingress_route", "container", "cloud_resource", "iam_role", "crown_jewel"),
+        ),
+    )
 
     # N4-1: online read-only cloud/K8s connectors.  The same CloudCollector
     # consumes the snapshot the live adapter writes, so the online and offline
