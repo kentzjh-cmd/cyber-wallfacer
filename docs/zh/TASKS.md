@@ -1,7 +1,7 @@
 # 执行任务看板（Live Task Board）
 
-> **基线**：@ `4e011e2` / `v0.11.0`（N1–N4 已交付；v0.12 Agent 优先定位已在 `1d36fda` 对齐）。
-> **文档状态**：v0.12——N5 阶段的实时看板（N1–N4 已交付）。已交付里程碑 M1–M16-A 归档于 [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md)。
+> **基线**：@ `d84d666` / `v0.13.0`（N1–N6、Phase 4 及 ExplorationFSM / FindingCritic / 4 轴增量引擎 `PR #204–#212` 已交付）。
+> **文档状态**：v0.13.0——N7 阶段的实时看板（N1–N6 与增量引擎已交付）。已交付里程碑 M1–M16-A 归档于 [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md)。
 > **配套文档**：[PRD](PRD.md) · [系统架构](ARCHITECTURE.md) · [迭代计划](ITERATION_PLAN.md) · [已交付里程碑](DELIVERED_MILESTONES.md) · [技术债登记](TECHDEBT.md) · [仓库约定](../../AGENTS.md)
 
 ---
@@ -25,6 +25,8 @@
 | **N3** | P1 | 证据与状态连续性 — **✅ 完成（`N3-1`..`N3-6`）** | `v0.10.x` | §4 N3 看板 | PRD §7.2 第 5–6 条；状态化闭合重放；动作实例截断成本与 K8s 建议性动作类型 — 全部达成 |
 | **N4** | P2 | 层间对等与阶段深度 — **✅ 完成（`N4-0`..`N4-4`）** | `v0.11.0` | §5 N4 看板 | PRD §7.2 第 12 条（`L13`）；真实产品按层指标；在线只读云/K8s 层 — 全部达成 |
 | **N5** | P0 | Agent 优先的有机融合、防幻觉与防模型偷懒 — **✅ 完成（`N5-1`..`N5-5`）** | `v0.12.0` | §6 N5 看板 | 零新增硬编码单品类/单语言解析器；伪造锚点 100% 拦截；未审查外部侵入面全程追踪闭环 — 全部达成 |
+| **N6 与 Phase 4** | P0 | 对抗性最小阻力前沿、ExplorationFSM、FindingCritic 与 4 轴增量引擎 — **✅ 完成（`PR #150–#151`、`#204–#212`）** | `v0.12.x` | §6b N6 看板 | Teedy `6/6` 批次 `fsm_converged`、`FindingCritic` 客观分层落地、Exp-A/B/C/D 增量矩阵实测通过 — 全部达成 |
+| **N7** | P0 | 开放标准漏斗、GitHub 原生 CI 与蓝队运营 — **🔜 进行中（`N7-0`..`N7-4`）** | `v0.13.0` | §6c 当前阶段看板 | `impact_router.py <= 500 LOC`；SARIF/CycloneDX/OCSF 与求值 IaC/网关 IR 零 Token 夹具全绿；SARIF/OpenVEX 导出与 GitHub Action 闭环验证通过 |
 
 ---
 
@@ -104,6 +106,18 @@
 
 ---
 
+## 6c. 当前阶段看板 — N7（开放标准漏斗与蓝队运营）
+
+| ID | 状态 | 依赖 | 任务与目标文件 | 验收标准 |
+| --- | --- | --- | --- | --- |
+| **N7-0** | 🔜 Next | — | **架构卫生与模块化门禁**：将 `src/wallfacer/incremental/impact_router.py` 从 `667` 行瘦身至 `<= 500 LOC`，抽出 `src/wallfacer/incremental/chain_codec.py`，统一 CLI（`cli/commands.py`）与 MCP（`cli/mcp/`）增量推演入口，并将 `_package_import_patterns` 提升为公共辅助函数 | `scripts/budget_report.py` 报告 `incremental/` 下零文件超过 `500 LOC`；CLI 与 MCP 增量执行共享单一 service 入口；全部单测与 `wallfacer-core-eval-v1` 保持全绿 |
+| **N7-1** | 📋 Planned | N7-0 | **开放标准漏洞与 SBOM 接入**：在 `src/wallfacer/collectors/standards/` 新增 stdlib 适配器（`sarif.py`、`cyclonedx.py`、`ocsf.py`），接入 `wallfacer.yaml` 的 `(layer, provider)` 路由与 `AssetManifest` | 零新增核心依赖解析 SARIF 2.1.0、CycloneDX 1.5+（SBOM + VEX）与 OCSF `2002`/`2003`；脱敏零 Token 夹具断言节点/边对齐精度与增量 `RiskDelta` 确定性 |
+| **N7-2** | 📋 Planned | N7-0 | **通用求值 IaC 与网关/策略 IR**：新增 `src/wallfacer/collectors/standards/iac_ir.py`（`terraform show -json`、`terraform.tfstate`、渲染后的 K8s YAML）与 `gateway_ir.py`（`IngressRoute` / `PolicyRule`，统一归一 Nginx、K8s Ingress/Gateway API、Envoy/Caddy 与 WAF 导出） | 无需自研 HCL 或 Helm 模板求值器即可将云/K8s 资源与代理/WAF 规则映射为 `CloudResource` / `Exposure` / `PolicyRule`；零 Token 夹具验证跨层对齐与代理/WAF 规则差分 |
+| **N7-3** | 📋 Planned | N7-1 | **标准输出契约与 GitHub 原生 CI 闭环**：实现 `wallfacer export --format sarif\|openvex`（`src/wallfacer/reporting/sarif_export.py`、`openvex_export.py`）、`RiskDelta` PR 评论渲染器，以及可复用的 `.github/workflows/wallfacer-pr-gate.yml` | 导出的 SARIF 2.1.0 通过 Schema 校验并携带 `EvidenceTier` 与 `codeFlows`；OpenVEX 输出带实证依据的 `not_affected`/`affected` 声明；GitHub Action 在样例 PR 上成功回写 `RiskDelta` 摘要 |
+| **N7-4** | 📋 Planned | N7-1, N7-2 | **社区采集器插件边界**：在 `src/wallfacer/collectors/registry.py` 中实现 `wallfacer.collectors` Python `entry_points` 发现机制，在 `docs/INPUT_SPEC.md` 固化插件契约，并在 `examples/plugins/` 提供 1 个离线导出适配器模板 | 外部插件可通过 `pyproject.toml` `entry_points` 注册而无需修改核心代码；`wallfacer source catalog` 可自省发现插件规格并强制执行只读与凭证隔离规则 |
+
+---
+
 ## 7. 跨任务护栏
 
 | 护栏 | 执行方式 |
@@ -129,6 +143,8 @@
 | 非核心平台基础设施 | 跨 run 记忆存储、Web SSE/OpenAPI/UI 美化、worker 并发重写、独立 ADR、新增运行时依赖 | ❌ Dropped | 保持零依赖确定性内核与最短产品路径 |
 | 旧双 Agent 协作黑板 | `src/wallfacer/legacy/{blackboard,collaboration,collab_agents,strategist_tools}.py`（仅 `--collaborate` 显式回退） | ❄️ 已冻结并隔离（`P4-D`） | 由 AST 架构守卫与主干彻底解耦；仅保留 `service/pipeline.py::collaborate()` 单一懒加载入口以兼容 `wallfacer-core-eval-v1` 20/20 |
 | 沙箱形态扩展 | 原始 SB-1..SB-6、新靶场模板、独立探针契约 | ❄️ Converged-Superseded | 通过 [SANDBOX_PLAN.md](SANDBOX_PLAN.md) 的 L0/L1/L2/L3 执行；L2 `compose-lite` 执行器保持冻结 |
+| 商业安全产品专有在线 API 连接器 | 在 `collectors/live/` 中为商业厂商编写专有在线拉取器（Microsoft Defender、Qualys、CrowdStrike、Tenable、Wiz 等） | ❄️ Frozen | 个人维护缺乏商业租户与测试环境且不可持续；统一通过开放标准（SARIF、CycloneDX/VEX、OCSF）或社区 `wallfacer.collectors` 插件接入 |
+| 原始 IaC 与模板求值引擎 | 自研 HCL 表达式求值器、Terraform 远程状态解析器、Helm/Kustomize Go 模板渲染器 | ❄️ Frozen | 直接解析求值后的机读产物（`terraform show -json`、`terraform.tfstate`、渲染后的 K8s YAML）与通用 Gateway/Policy IR，不重复造上游编译器 |
 
 ---
 
@@ -150,6 +166,8 @@
 | N4 交付 | N4-2 保持增量式：原有八个 `KillChainStage` 取值不变、P1→P2→P3 顺序不变，只新增 ATT&CK 对齐阶段与 `precondition` 元数据；N4-3 组合对已阻断或 `no_route` 的前缀降级（永不交接能力）且不修改输入；N4-4 只为真实上游产品发布按层指标，并让可选经验层级始终排在 `compose`/`lab` 之下（`EMPIRICAL_TIER_ORDER`） | 新契约不得破坏旧阶段加载，也不得夸大组合或经验结论强度；隐藏层级或夸大组合会让守卫变成负担 |
 | v0.12 Agent 优先对齐 | 冻结新增单品类/单语言硬编码正则解析器；采用与 `EdgeOrigin`/`AttrLayer` 对齐的双源持久化融合（`N5-1`）、防幻觉 `verify_layered_anchor()` 闸门（`N5-2`）、带纯路径代理发现的防偷懒 `review_queue`（`N5-3`）及哈希过期回退；将 `cli/mcp_server.py` 拆为 `cli/mcp/` 并与 N5-2/N5-3 协同推进 | 由模型决定发现能力上限，框架负责持久化融合、防幻觉与防偷懒；并移除 N5-1 中不存在的 SQLite GraphStore 表述 |
 | Phase 4 交付（`PR #150`、`PR #151`） | 通过调用方注入 `build_frontier_choke_inputs()` 将咽喉点与 N6 前沿强绑定（恪守 `closure -> deduction` 禁止边），完成 `cli/mcp/` 模块化（全员 `<700` 行、33 工具），将 `ControlLayer.WAF` 同源传播收紧至 `same_root` 或 `(same_entry + 同 vuln_type)` 并阻断冲突漏洞类型，将 4 个旧黑板文件隔离至 `src/wallfacer/legacy/` | 在不放松防幻觉底线、不破坏 20/20 评测基线的前提下，交付最小阻力防守收敛与产品化 N6 MCP 能力 |
+| v0.13 收口交付（`PR #204–#212`） | 交付结构化 `ExplorationFSM` + `update_plan`、客观 `FindingCritic` / `EvidenceTier` 分级、4 轴 `AssetManifest` + `ImpactRouter` + `RiskDelta`、Stage-3 增量隔离（`preserved_cve_chains` 与 `_RULE_SEMANTIC_ATTRS`），并将 `harness.py` 瘦身至 907 行 | 经 Live-LLM Teedy 收口基准验证（`6/6` 批次 `fsm_converged`，单 Controller 变更总 Token `-89.44%`，WAF/CVE/空变更增量差分均 `0` Token） |
+| N7 开放标准漏斗再校准 | 冻结个人维护的商业产品专有在线 API 连接器与原始 HCL/Helm 求值器；采用 5 进 3 出开放标准沙漏架构（SARIF 2.1.0、CycloneDX 1.5+、OCSF `2002`/`2003`、求值后 IaC IR、Gateway/Policy IR → SARIF、OpenVEX、`risk_delta.json`）与 GitHub 原生 CI 闭环 | 让使用商业扫描器/CSPM/EDR 的蓝队零厂商 API 债接入，同时让零依赖内核持续聚焦攻击链推演与增量实证 |
 
 ---
 

@@ -445,3 +445,39 @@ PYTHONPATH=src python3 -m wallfacer.cli status --workspace <workspace> --format 
 # 6. Trigger reverse deduction and sandbox/closure evaluation (local safe sandbox by default, never touches production)
 PYTHONPATH=src python3 -m wallfacer.cli run --workspace <workspace> --verify --close --format json
 ```
+
+
+---
+
+## 6. Open-Standards Funnel & Universal Abstraction Contracts (N7 Roadmap)
+
+### 6.1 Design Principle: Hourglass Ingestion (No Vendor-Specific Live API Sprawl)
+
+Commercial blue-team products (Microsoft Defender, Qualys, CrowdStrike, Tenable, Wiz, Snyk, GitHub Advanced Security, AWS Security Hub) are **not** integrated through core-maintained proprietary live API pullers. Instead, Cyber Wallfacer adopts an **Open-Standards Funnel**:
+
+- **Inputs** normalize into **5 open-standard / evaluated-IR contracts** mapped directly onto the 5 layers (`code`, `host`, `cloud`, `waf`, `edr`) and the 4 incremental `AssetManifest` axes (`code`, `config`, `rules`, `vulnerabilities`).
+- **Outputs** emit **3 standard blue-team artifacts** (`report.sarif.json`, `vex.openvex.json`, `risk_delta.json`) that plug directly into GitHub Code Scanning, VEX consumers, and PR CI gates.
+
+### 6.2 Five Open-Standard Input Contracts (`N7-1` / `N7-2`)
+
+| Standard / IR | Target `(layer, provider)` | `AssetManifest` Axis | Canonical Upstream Producers | Core Graph Mapping |
+| --- | --- | --- | --- | --- |
+| **SARIF 2.1.0** | `(code, sarif)` | `vulnerabilities` | CodeQL, Semgrep, Snyk Code, Checkmarx, Defender DevOps | `runs[].results[]` (`ruleId`, `locations[].physicalLocation`, `partialFingerprints`) → `CodeVuln` / defect anchors |
+| **CycloneDX 1.5+ (SBOM & VEX)** | `(host, cyclonedx)` or `(code, cyclonedx)` | `vulnerabilities` | Trivy, Syft/Grype, Dependency-Track, Qualys, GitHub SBOM | `components[].purl` + `vulnerabilities[].{id, affects, analysis}` → `SoftwarePackage`, `CVE`, and prior VEX assertions |
+| **OCSF (`2002` Vulnerability / `2003` Compliance)** | `(host\|cloud\|edr, ocsf)` | `vulnerabilities` / `config` | AWS Security Hub, Wazuh OCSF export, CrowdStrike/Defender SIEM exports | `finding_info`, `vulnerabilities[]`, `resources[]`, `cloud` → `HostVuln` / `CloudMisconfig` / runtime alert context |
+| **Evaluated IaC IR** (`terraform show -json`, `terraform.tfstate`, rendered K8s YAML) | `(cloud, iac_ir)` | `config` | `terraform plan` + `terraform show -json`, `helm template`, `kustomize build` | `planned_values` / `resources[]` / rendered K8s objects → `CloudResource`, `Exposure`, `IAMRole`, `PolicyRule` (no raw HCL/Helm evaluation) |
+| **Gateway & Policy IR** (`IngressRoute` / `PolicyRule`) | `(cloud\|waf, gateway_ir)` | `config` / `rules` | Nginx, Envoy, Traefik, Caddy, K8s Ingress/Gateway API, WAF rule exports | Normalized `{match_host, match_path, upstream_target, action, semantic_attrs}` → `ProxyRoute` / `WafRule` compatible with `_RULE_SEMANTIC_ATTRS` diffing |
+
+### 6.3 Three Standard Output Contracts (`N7-3`)
+
+| Output Artifact | CLI / CI Entry | Consumer | Required Semantics |
+| --- | --- | --- | --- |
+| **`report.sarif.json`** (SARIF 2.1.0) | `wallfacer export --format sarif` | GitHub Code Scanning / Security tab | Maps verified attack chains to `results[]` with `codeFlows` (entry → pivot → sink) and `properties.evidence_tier` (`runtime_proven`, `code_confirmed`, `hardening_hypothesis`) |
+| **`vex.openvex.json`** (OpenVEX) | `wallfacer export --format openvex` | SBOM/VEX triage & compliance pipelines | Emits `not_affected` (`vulnerable_code_not_in_execute_path` / `inline_mitigations_already_exist`) or `affected` statements citing `HttpReceipt` / `FindingCritic` evidence |
+| **`risk_delta.json` + Markdown** | `wallfacer run --incremental` / GitHub Action | PR diff gate & blue-team triage | Reports `newly_reachable_cves`, `revived_chains`, `resolved_chains`, and `preserved_cve_chains` without re-auditing unaffected assets |
+
+### 6.4 Commercial Tool & Community Plugin Onboarding Policy (`N7-4`)
+
+1. **Standard offline export first**: Any commercial scanner, CSPM, or EDR that exports SARIF 2.1.0, CycloneDX 1.5+, or OCSF `2002`/`2003` works out of the box with zero custom code.
+2. **Evaluated IaC before ingestion**: CI pipelines must run `terraform show -json` or `helm template` / `kustomize build` prior to invoking Wallfacer so Wallfacer consumes deterministic evaluated state.
+3. **External plugins via `entry_points`**: Proprietary API pullers belong in external packages registering under the `wallfacer.collectors` Python `entry_points` group, inheriting the credential-isolation rules in §1.3 without expanding core dependencies.

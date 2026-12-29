@@ -1,7 +1,7 @@
 # Execution Task Board (Live Task Board)
 
-> **Baseline**: @ `4e011e2` / `v0.11.0` (N1–N4 delivered; v0.12 Agent-first positioning aligned in `1d36fda`).
-> **Document status**: v0.12 — live board for stage N5 (N1–N4 delivered). Delivered milestones M1–M16-A are archived in [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md).
+> **Baseline**: @ `d84d666` / `v0.13.0` (N1–N6, Phase 4, and the ExplorationFSM / FindingCritic / 4-axis incremental pipeline `PR #204–#212` delivered).
+> **Document status**: v0.13.0 — live board for stage N7 (N1–N6 & incremental pipeline delivered). Delivered milestones M1–M16-A are archived in [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md).
 > **Companion documents**: [PRD](PRD.md) · [Architecture](ARCHITECTURE.md) · [Iteration plan](ITERATION_PLAN.md) · [Delivered milestones](DELIVERED_MILESTONES.md) · [Technical-debt register](TECHDEBT.md) · [Repository conventions](../AGENTS.md)
 
 ---
@@ -25,6 +25,8 @@
 | **N3** | P1 | Evidence and state continuity — **✅ complete (`N3-1`..`N3-6`)** | `v0.10.x` | §4 N3 board | PRD §7.2 items 5–6; stateful closure replay; action-instance cut cost and K8s advisory action types — all met |
 | **N4** | P2 | Layer parity and stage depth — **✅ complete (`N4-0`..`N4-4`)** | `v0.11.0` | §5 N4 board | PRD §7.2 item 12 (`L13`); per-layer metrics on real products; online read-only cloud/K8s layer — all met |
 | **N5** | P0 | Agent-first organic fusion, anti-hallucination & anti-laziness — **✅ complete (`N5-1`..`N5-5`)** | `v0.12.0` | §6 N5 board | Zero new hardcoded per-server/per-language collectors; fabricated anchors 100% rejected; unreviewed external breach points tracked to closure — all met |
+| **N6 & Phase 4** | P0 | Adversarial least-resistance frontier, ExplorationFSM, FindingCritic & 4-axis incremental engine — **✅ complete (`PR #150–#151`, `#204–#212`)** | `v0.12.x` | §6b N6 board | `6/6` Teedy batches `fsm_converged`, `FindingCritic` objective tiers enforced, Exp-A/B/C/D incremental matrix verified — all met |
+| **N7** | P0 | Open-Standards Funnel, GitHub Native CI & Blue-Team Operations — **🔜 active (`N7-0`..`N7-4`)** | `v0.13.0` | §6c Current stage board | `impact_router.py <= 500 LOC`; SARIF/CycloneDX/OCSF + Evaluated IaC & Gateway/Policy IR green on zero-token fixtures; SARIF/OpenVEX export + GitHub Action loop verified |
 
 ---
 
@@ -104,6 +106,18 @@
 
 ---
 
+## 6c. Current Stage Board — N7 (Open-Standards Funnel & Blue-Team Operations)
+
+| ID | Status | Deps | Task & target files | Acceptance criteria |
+| --- | --- | --- | --- | --- |
+| **N7-0** | 🔜 Next | — | **Hygiene & Modularity Gate**: slim `src/wallfacer/incremental/impact_router.py` (`667 -> <= 500 LOC`), extract `src/wallfacer/incremental/chain_codec.py`, unify CLI (`cli/commands.py`) & MCP (`cli/mcp/`) incremental deduce entrypoints, and promote `_package_import_patterns` to a shared helper | `scripts/budget_report.py` reports zero files `> 500 LOC` in `incremental/`; CLI and MCP incremental runs share one service entrypoint; full unit + `wallfacer-core-eval-v1` suite stays green |
+| **N7-1** | 📋 Planned | N7-0 | **Open-Standard Finding & SBOM Ingestion**: add stdlib adapters in `src/wallfacer/collectors/standards/` (`sarif.py`, `cyclonedx.py`, `ocsf.py`) wired into `wallfacer.yaml` `(layer, provider)` routing and `AssetManifest` | Ingests SARIF 2.1.0, CycloneDX 1.5+ (SBOM + VEX), and OCSF `2002`/`2003` with zero new core deps; anonymized zero-token fixtures assert node/edge alignment and incremental `RiskDelta` determinism |
+| **N7-2** | 📋 Planned | N7-0 | **Universal Evaluated IaC & Gateway/Policy IR**: add `src/wallfacer/collectors/standards/iac_ir.py` (`terraform show -json`, `terraform.tfstate`, rendered K8s YAML) and `gateway_ir.py` (`IngressRoute` / `PolicyRule` normalizing Nginx, K8s Ingress/Gateway API, Envoy/Caddy, WAF exports) | Maps evaluated cloud/K8s resources and proxy/WAF routes into `CloudResource` / `Exposure` / `PolicyRule` without raw HCL or Helm template evaluation; zero-token fixture verifies cross-layer alignment and WAF/proxy rule diffing |
+| **N7-3** | 📋 Planned | N7-1 | **Standard Outputs & GitHub Native CI Loop**: implement `wallfacer export --format sarif\|openvex` (`src/wallfacer/reporting/sarif_export.py`, `openvex_export.py`), `RiskDelta` PR comment renderer, and reusable `.github/workflows/wallfacer-pr-gate.yml` | Generated SARIF 2.1.0 validates against schema with `EvidenceTier` + `codeFlows`; OpenVEX emits evidence-backed `not_affected`/`affected` statements; GitHub Action posts `RiskDelta` summary on sample PR |
+| **N7-4** | 📋 Planned | N7-1, N7-2 | **Community Collector Plugin Boundary**: define `wallfacer.collectors` Python `entry_points` discovery in `src/wallfacer/collectors/registry.py`, document plugin contract in `docs/INPUT_SPEC.md`, and ship one reference offline-export adapter example under `examples/plugins/` | External plugin registers via `pyproject.toml` `entry_points` without editing core code; `wallfacer source catalog` lists discovered plugin specs and enforces read-only / credential-isolation rules |
+
+---
+
 ## 7. Cross-Task Guardrails
 
 | Guardrail | Enforcement |
@@ -129,6 +143,8 @@
 | Non-core platform infrastructure | Cross-run memory store, Web SSE/OpenAPI/UI beautification, worker concurrency rewrite, standalone ADR, new runtime dependencies | ❌ Dropped | Keeps the zero-dependency deterministic core and the shortest product path |
 | Legacy dual-agent blackboard | `src/wallfacer/legacy/{blackboard,collaboration,collab_agents,strategist_tools}.py` (`--collaborate` opt-in only) | ❄️ Frozen & Quarantined (`P4-D`) | Isolated from mainstream packages via AST architecture guard; single lazy entrypoint in `service/pipeline.py::collaborate()` preserves `wallfacer-core-eval-v1` 20/20 |
 | Sandbox form expansion | Original SB-1..SB-6, new lab templates, separate probe contract | ❄️ Converged-Superseded | Executed through L0/L1/L2/L3 of [SANDBOX_PLAN.md](SANDBOX_PLAN.md); the L2 `compose-lite` executor stays frozen |
+| Proprietary commercial live API connectors | Vendor-specific live pullers in `collectors/live/` (Microsoft Defender, Qualys, CrowdStrike, Tenable, Wiz, etc.) | ❄️ Frozen | Solo maintenance without commercial lab tenants is unsustainable; ingest via open standards (SARIF, CycloneDX/VEX, OCSF) or community `wallfacer.collectors` plugins |
+| Raw IaC & template evaluation engines | Custom HCL expression evaluator, Terraform remote-state resolver, Helm/Kustomize Go-template renderer | ❄️ Frozen | Parse evaluated machine-readable artifacts (`terraform show -json`, `terraform.tfstate`, rendered K8s YAML) and universal Gateway/Policy IR instead of reimplementing upstream compilers |
 
 ---
 
@@ -150,6 +166,8 @@
 | N4 delivery | N4-2 stays additive: the original eight `KillChainStage` values are unchanged and P1→P2→P3 order is preserved while new ATT&CK-aligned stages and `precondition` metadata are added; N4-3 composition degrades a blocked or `no_route` prefix (never hands a capability over) and leaves inputs unmutated; N4-4 publishes per-layer metrics only for real upstream products and keeps optional empirical tiers ranked below `compose`/`lab` (`EMPIRICAL_TIER_ORDER`) | New contracts must not break legacy stage loading or over-claim composition/empirical strength; hiding the tier or inflating a composition would turn a guard into a liability |
 | v0.12 Agent-first alignment | Freeze new per-server/per-language regex parsers; adopt dual-source persistent fusion (`N5-1`) reconciled with `EdgeOrigin`/`AttrLayer`, anti-hallucination `verify_layered_anchor()` gates (`N5-2`), anti-laziness `review_queue` with path-only proxy discovery (`N5-3`), and stale-hash reversion; modularize `cli/mcp_server.py` into `cli/mcp/` in parallel with N5-2/N5-3 | The model defines the discovery ceiling while the framework enforces persistent fusion, anti-hallucination, and anti-laziness; removes the nonexistent SQLite GraphStore reference from N5-1 |
 | Phase 4 delivery (`PR #150`, `PR #151`) | Bind Choke Points to the N6 frontier via caller-injected `build_frontier_choke_inputs()` (preserving forbidden `closure -> deduction` boundary), complete `cli/mcp/` decomposition (`<700` LOC per file, 33 tools), tighten `ControlLayer.WAF` sibling propagation to `same_root` or `(same_entry + matching vuln_type)` with conflicting `vuln_type` blocked, and quarantine the 4 legacy blackboard modules under `src/wallfacer/legacy/` | Delivers actionable least-resistance defense convergence and productized N6 MCP tooling without weakening anti-hallucination guardrails or breaking the 20/20 eval harness |
+| v0.13 convergence (`PR #204–#212`) | Deliver `ExplorationFSM` with structured `update_plan`, objective `FindingCritic` / `EvidenceTier` grading, 4-axis `AssetManifest` + `ImpactRouter` + `RiskDelta`, Stage-3 incremental isolation with `preserved_cve_chains` & `_RULE_SEMANTIC_ATTRS`, and slim `harness.py` to 907 LOC | Verified on live-LLM Teedy closing benchmark (`6/6` batches `fsm_converged`, `-89.44%` total tokens on single-controller edit, `0` tokens on WAF/CVE/no-op incremental diffs) |
+| N7 Open-Standards Funnel recalibration | Freeze solo-maintained proprietary commercial live API connectors and raw HCL/Helm evaluators; adopt a 5-in / 3-out open-standards hourglass (SARIF 2.1.0, CycloneDX 1.5+, OCSF `2002`/`2003`, Evaluated IaC IR, Gateway/Policy IR → SARIF, OpenVEX, `risk_delta.json`) and GitHub-native CI loop | Enables blue teams using commercial scanners/CSPM/EDR to integrate without vendor-specific API debt while keeping the zero-dependency core focused on attack-chain reasoning and incremental verification |
 
 ---
 

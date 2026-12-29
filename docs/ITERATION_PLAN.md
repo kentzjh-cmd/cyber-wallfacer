@@ -1,7 +1,7 @@
-# Next Iteration Plan (N1–N5 Roadmap — Multi-Layer Context & Agent-First Edition)
+# Next Iteration Plan (N1–N7 Roadmap — Open-Standards Funnel & Blue-Team Operations Edition)
 
-> **Baseline**: @ `4e011e2` / `v0.11.0` (N1–N4 delivered; v0.12 Agent-first positioning aligned in `1d36fda`).
-> **Document status**: v0.12 — live plan for N5 on top of delivered N1–N4. Delivered milestones M1–M16-A are archived in [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md).
+> **Baseline**: @ `d84d666` / `v0.13.0` (N1–N6, Phase 4, ExplorationFSM, FindingCritic, and the 4-axis incremental pipeline `PR #204–#212` delivered; live-LLM Teedy regression & incremental matrix verified).
+> **Document status**: v0.13.0 — live plan for N7 on top of delivered N1–N6 and the incremental verification engine. Delivered milestones M1–M16-A are archived in [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md).
 > **Companion documents**: [PRD](PRD.md) · [Architecture](ARCHITECTURE.md) · [Live task board](TASKS.md) · [Delivered milestones](DELIVERED_MILESTONES.md) · [Technical-debt register](TECHDEBT.md) · [Sandbox plan](SANDBOX_PLAN.md) · [Repository conventions](../AGENTS.md)
 
 ---
@@ -206,6 +206,8 @@ The critical path runs N1 → N2 → N3 → N4 (with N2 and N3 able to overlap o
 | Graph database expansion | Extending heavyweight Neo4j Cypher queries for single-project analysis | Frozen | stdlib `SecurityGraph` covers single-project traversal; interface and CI baseline stay unchanged |
 | Non-core platform infrastructure | Cross-run memory store, Web SSE/OpenAPI/UI beautification, worker concurrency rewrite, standalone ADR, new runtime dependencies | Dropped | Keeps the zero-dependency deterministic core and the shortest product path |
 | Sandbox form expansion | Original SB-1..SB-6 (paper compose + full CRS rule set + Trivy in CI), new lab templates, separate probe contract | Converged-Superseded | Executed through L0/L1/L2/L3 of [SANDBOX_PLAN.md](SANDBOX_PLAN.md); the L2 `compose-lite` executor stays frozen |
+| Proprietary commercial live API connectors | Vendor-specific live pullers in `collectors/live/` for Microsoft Defender, Qualys, CrowdStrike, Tenable, Wiz, etc. | Frozen | Solo maintenance without commercial lab tenants is unsustainable; ingest commercial products via open-standard exports (SARIF, CycloneDX/VEX, OCSF) or community-contributed `wallfacer.collectors` plugins |
+| Raw IaC & template evaluation engines | Custom HCL expression evaluator, Terraform remote-state/module resolver, Helm/Kustomize Go-template renderer | Frozen | Consume evaluated machine-readable artifacts (`terraform show -json`, `terraform.tfstate`, rendered K8s YAML) and normalize proxies/gateways into a universal Gateway/Policy IR instead of reimplementing upstream compilers |
 
 Additional standing boundaries: read-only collectors, no offensive binaries in defensive workers, Phase 0 keeps the Semgrep OSS rule set, and only `compose`/`lab` sandbox tiers can emit `SANDBOX_CONFIRMED`.
 
@@ -231,3 +233,44 @@ Building on N5's persistent single-agent architecture (`main@2f2394b`, PR #145),
 - **N6-2 Dynamic Frontier Refresh & Source-Pivot Loop (`get_priority_frontier`)**: Expose live re-ranking to Stage 3 and guide `WallbreakerAgentEngine` to inspect read-only source context (`read_code_context` / `search_code`) whenever runtime probes reveal unexpected responses or guard errors.
 - **N6-3 Multi-Profile Differential Verification (`sandbox_diff_request`) & Field Extraction**: Execute one request template across 2–5 `auth_profiles` with independent verifiable `HttpReceipt`s and structured status/length/JSON-key diffs, plus optional `extract_fields` (`json:` / `regex:`) for multi-step stateful chaining.
 - **N6-4 Symmetry-Violation Code Audit (`code_audit.py`)**: Guide `CodeAuditAgent` to infer each target's own security conventions first, group targets sharing the same `shared_state` / `resource_key`, and audit sibling entrypoints for missing or short-circuited guards.
+
+
+---
+
+## 12. N7 — Open-Standards Funnel, GitHub Native CI & Blue-Team Operations (P0)
+
+### 12.1 Delivered v0.13 Convergence Baseline (`PR #204–#212`, `main@d84d666`)
+
+Before N7 begins, the core reasoning, anti-hallucination, and incremental verification engine has converged on `main@d84d666`:
+
+- **Structured Exploration FSM (`PR #204`)**: `ExplorationFSM` with structured `update_plan` (`active_id`, `intent_type`, mandatory `evidence_ref`) cut live-LLM Teedy exploration steps by `-42%` (`535 -> 309`) and tokens by `-46%` (`35.68M -> 19.25M`) while increasing aligned edges (`70 -> 73`) and HTTP receipts (`15 -> 22`).
+- **Objective Finding Critic & Evidence Tiers (`PR #206`)**: `FindingCritic` enforces objective `EvidenceTier` grading (`runtime_proven` `0.95` / `code_confirmed` `0.85` / `hardening_hypothesis` `0.65|0.50` / `refuted` `0.00`) and `canonical_finding_key` deduplication.
+- **4-Axis Incremental Engine (`PR #207–#212`)**: `AssetManifest` (`code` / `config` / `rules` / `vulnerabilities`), `ImpactRouter`, `RiskDelta`, `preserved_cve_chains`, `_RULE_SEMANTIC_ATTRS`, Stage-3 incremental isolation, and `harness.py` slimming (`907 LOC`).
+- **Verified Live-LLM Teedy Incremental Matrix (`docs/BLIND_LAB_REPORT.md` §7–§8)**:
+  - Unified baseline (`20261229T044353Z-0ef536`): `6/6` batches `fsm_converged`, `370` steps, `23,244,737` tokens.
+  - **Exp-A (no-op)**: `4.979 s` (`>820x`), `0` tokens (`-100%`), `is_empty=True`.
+  - **Exp-B (1 WAF rule `deny -> pass`)**: `40.645 s` (`>100x`), `0` tokens (`-100%`), `revived_chains=79`, `0` false CVE resolutions.
+  - **Exp-C (2 injected CVEs)**: `42.918 s` (`>95x`), `0` tokens (`-100%`), `CVE-2026-99001` in `newly_reachable_cves`, `CVE-2026-99002` `mitigated`.
+  - **Exp-D (1 Java Controller edit, live LLM)**: `682.964 s` (`6.0x`), `2,454,440` tokens (`-89.44%` total), `62/62` CVE chains preserved.
+
+### 12.2 Hourglass Architecture — Open-Standards Funnel
+
+N7 shifts integration strategy from per-vendor connectors to an **Open-Standards Funnel** around the converged deterministic/Agent waist:
+
+- **Wide Top (5 Open-Standard Inputs)**: **SARIF 2.1.0** (SAST/DAST/CodeQL/Semgrep/Defender), **CycloneDX 1.5+ SBOM & VEX** (Trivy/Syft/Grype/Qualys/GitHub Dependency Graph), **OCSF `2002`/`2003`** (AWS Security Hub/Wazuh/EDR/CSPM findings), **Evaluated IaC IR** (`terraform show -json`, `terraform.tfstate`, rendered K8s YAML), and **Gateway/Policy IR** (`IngressRoute` / `PolicyRule` covering Nginx, Envoy, Traefik, Caddy, K8s Ingress/Gateway API, and WAF rule exports).
+- **Narrow Waist (Core Engine)**: `SecurityGraph` + `AssetManifest` + `ImpactRouter` + `ExplorationFSM` + `FindingCritic` + L0–L3 sandbox verification.
+- **Wide Bottom (3 Standard Outputs)**: **SARIF 2.1.0** (`report.sarif.json` for GitHub Code Scanning), **OpenVEX** (`vex.openvex.json` with evidence-backed `not_affected` / `affected` verdicts), and **`risk_delta.json`** + Markdown PR diff gate.
+
+### 12.3 N7 Stage Milestones (`N7-0`..`N7-4`)
+
+- **N7-0 Hygiene & Modularity Gate**: Slim `impact_router.py` (`667 -> <= 500 LOC`), extract `chain_codec.py`, unify CLI/MCP incremental deduce entrypoints, and promote `_package_import_patterns` to a shared utility.
+- **N7-1 Open-Standard Finding & SBOM Ingestion**: Implement stdlib adapters for **SARIF 2.1.0**, **CycloneDX 1.5+ (SBOM/VEX)**, and **OCSF (`2002`/`2003`)** with vendor-neutral zero-token fixtures (see [INPUT_SPEC.md](INPUT_SPEC.md) §6).
+- **N7-2 Universal Evaluated IaC & Gateway/Policy IR**: Parse `terraform show -json` / `terraform.tfstate` and rendered K8s manifests into `CloudResource` / `Exposure` / `PolicyRule`, and normalize reverse-proxy/gateway configs into `IngressRoute` / `PolicyRule`.
+- **N7-3 Standard Outputs & GitHub Native CI Loop**: Ship `wallfacer export --format sarif|openvex`, `RiskDelta` PR comment renderer, and a reusable GitHub Action workflow closing the PR security feedback loop.
+- **N7-4 Community Collector Plugin Boundary**: Define the `wallfacer.collectors` Python `entry_points` contract and one reference offline-export adapter template so commercial tool users can contribute connectors without bloating core.
+
+### 12.4 Standing Engineering Discipline
+
+- Enforce `scripts/budget_report.py` on every PR (`SOFT_FILE_LOC = 500`, `TOTAL_LOC_BUDGET = 70593`); never re-introduce heavyweight core runtime dependencies.
+- Maintain 1:1 EN/ZH documentation parity (`make docs-guard`) in the same PR as any contract or roadmap change.
+- Every new open-standard adapter must ship with an anonymized zero-token CI fixture asserting exact node/edge alignment and incremental `RiskDelta` stability.
