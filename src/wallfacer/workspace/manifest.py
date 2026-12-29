@@ -35,7 +35,7 @@ _RULE_NODE_KIND = {
     NodeType.CLOUD_RESOURCE: "sg",
 }
 _DEP_TARGET_HINTS = ("requirements.txt", "pyproject.toml", "go.mod", "package-lock.json", "pom.xml", "yarn.lock")
-_REPORT_PROVIDERS = frozenset({"trivy", "grype", "qualys", "defender", "sarif", "semgrep-sarif", "cyclonedx"})
+_REPORT_PROVIDERS = frozenset({"trivy", "grype", "qualys", "defender", "sarif", "semgrep-sarif", "cyclonedx", "ocsf"})
 _RULE_SEMANTIC_ATTRS: frozenset[str] = frozenset({
     "policy_id", "rule_id", "action", "mode", "enforcement_mode", "enabled",
     "service", "scope_path", "rule_count", "phase", "pattern", "regex",

@@ -6,11 +6,14 @@ from wallfacer.collectors.standards.cyclonedx import (
     CycloneDxCollector,
     parse_cyclonedx_data,
 )
+from wallfacer.collectors.standards.ocsf import OcsfCollector, parse_ocsf_events
 from wallfacer.collectors.standards.sarif import SarifCollector, parse_sarif_data
 
 __all__ = [
     "CycloneDxCollector",
+    "OcsfCollector",
     "SarifCollector",
     "parse_cyclonedx_data",
+    "parse_ocsf_events",
     "parse_sarif_data",
 ]

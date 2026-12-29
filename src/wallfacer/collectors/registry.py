@@ -9,6 +9,7 @@ from wallfacer.collectors.code import CodeCollector
 from wallfacer.collectors.edr import EdrCollector
 from wallfacer.collectors.nginx import NginxProxyCollector
 from wallfacer.collectors.standards.cyclonedx import CycloneDxCollector
+from wallfacer.collectors.standards.ocsf import OcsfCollector
 from wallfacer.collectors.standards.sarif import SarifCollector
 from wallfacer.collectors.waf import WafCollector
 from wallfacer.models import ConnectorMode, ControlLayer
@@ -68,6 +69,7 @@ def default_connector_registry() -> CollectorRegistry:
     code_col = CodeCollector()
     sarif_col = SarifCollector()
     cyclonedx_col = CycloneDxCollector()
+    ocsf_col = OcsfCollector()
     waf_col = WafCollector()
     base_col = BaselineCollector()
     edr_col = EdrCollector()
@@ -185,6 +187,23 @@ def default_connector_registry() -> CollectorRegistry:
                 expected_inputs=("CycloneDX 1.5+ JSON SBOM/VEX export",),
                 recommended_options=("service", "host", "image", "network_scope"),
                 produces_node_types=("container", "host", "vulnerability"),
+            ),
+        )
+
+    ocsf_desc = "OCSF 2002 (Vulnerability) and 2003 (Compliance) JSON/JSONL ingestion"
+    for ocsf_layer in (ControlLayer.HOST, ControlLayer.CLOUD, ControlLayer.EDR):
+        registry.register(
+            ocsf_layer,
+            "ocsf",
+            ocsf_col,
+            ConnectorSpec(
+                layer=ocsf_layer,
+                provider="ocsf",
+                description=ocsf_desc,
+                supported_modes=(ConnectorMode.OFFLINE_SNAPSHOT,),
+                expected_inputs=("OCSF 2002/2003 JSON, JSON array, or JSONL event exports",),
+                recommended_options=("service", "host", "image", "network_scope"),
+                produces_node_types=("host", "container", "cloud_resource", "vulnerability", "baseline_control"),
             ),
         )
 
