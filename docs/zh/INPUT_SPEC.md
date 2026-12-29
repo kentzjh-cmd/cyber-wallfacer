@@ -445,3 +445,39 @@ PYTHONPATH=src python3 -m wallfacer.cli status --workspace <workspace> --format 
 # 6. 触发逆推推导与沙箱/闭环评估（默认本地安全沙箱，不碰生产）
 PYTHONPATH=src python3 -m wallfacer.cli run --workspace <workspace> --verify --close --format json
 ```
+
+
+---
+
+## 6. 开放标准漏斗与通用抽象契约（N7 路线图）
+
+### 6.1 设计原则：沙漏式接入（拒绝厂商专有在线 API 蔓延）
+
+商业蓝队产品（Microsoft Defender、Qualys、CrowdStrike、Tenable、Wiz、Snyk、GitHub Advanced Security、AWS Security Hub）**不通过**核心仓库维护的专有在线 API 拉取器接入。Cyber Wallfacer 采用**开放标准漏斗（Open-Standards Funnel）**：
+
+- **输入侧**收敛为 **5 个开放标准 / 求值后 IR 契约**，直接映射至 5 个数据层（`code`、`host`、`cloud`、`waf`、`edr`）与增量引擎的 4 轴 `AssetManifest`（`code`、`config`、`rules`、`vulnerabilities`）。
+- **输出侧**固化为 **3 个标准蓝队产物**（`report.sarif.json`、`vex.openvex.json`、`risk_delta.json`），直接接入 GitHub Code Scanning、VEX 消费管线与 PR CI 门禁。
+
+### 6.2 五大开放标准输入契约（`N7-1` / `N7-2`）
+
+| 标准 / 通用 IR | 目标 `(layer, provider)` | `AssetManifest` 轴 | 典型上游产出方 | 核心图谱映射 |
+| --- | --- | --- | --- | --- |
+| **SARIF 2.1.0** | `(code, sarif)` | `vulnerabilities` | CodeQL、Semgrep、Snyk Code、Checkmarx、Defender DevOps | `runs[].results[]`（`ruleId`、`locations[].physicalLocation`、`partialFingerprints`）→ `CodeVuln` / 缺陷锚点 |
+| **CycloneDX 1.5+（SBOM 与 VEX）** | `(host, cyclonedx)` 或 `(code, cyclonedx)` | `vulnerabilities` | Trivy、Syft/Grype、Dependency-Track、Qualys、GitHub SBOM | `components[].purl` + `vulnerabilities[].{id, affects, analysis}` → `SoftwarePackage`、`CVE` 及既有 VEX 声明 |
+| **OCSF（`2002` 漏洞 / `2003` 合规）** | `(host\|cloud\|edr, ocsf)` | `vulnerabilities` / `config` | AWS Security Hub、Wazuh OCSF 导出、CrowdStrike/Defender SIEM 导出 | `finding_info`、`vulnerabilities[]`、`resources[]`、`cloud` → `HostVuln` / `CloudMisconfig` / 运行时告警上下文 |
+| **求值后 IaC IR**（`terraform show -json`、`terraform.tfstate`、渲染后的 K8s YAML） | `(cloud, iac_ir)` | `config` | `terraform plan` + `terraform show -json`、`helm template`、`kustomize build` | `planned_values` / `resources[]` / 渲染后 K8s 对象 → `CloudResource`、`Exposure`、`IAMRole`、`PolicyRule`（不做原始 HCL/Helm 求值） |
+| **网关与策略 IR**（`IngressRoute` / `PolicyRule`） | `(cloud\|waf, gateway_ir)` | `config` / `rules` | Nginx、Envoy、Traefik、Caddy、K8s Ingress/Gateway API、WAF 规则导出 | 归一化 `{match_host, match_path, upstream_target, action, semantic_attrs}` → 兼容 `_RULE_SEMANTIC_ATTRS` 差分的 `ProxyRoute` / `WafRule` |
+
+### 6.3 三大标准输出契约（`N7-3`）
+
+| 输出产物 | CLI / CI 入口 | 下游消费方 | 必备语义 |
+| --- | --- | --- | --- |
+| **`report.sarif.json`**（SARIF 2.1.0） | `wallfacer export --format sarif` | GitHub Code Scanning / Security 面板 | 将实证攻击链映射为 `results[]`，附带 `codeFlows`（入口 → 跳板 → 汇点）及 `properties.evidence_tier`（`runtime_proven`、`code_confirmed`、`hardening_hypothesis`） |
+| **`vex.openvex.json`**（OpenVEX） | `wallfacer export --format openvex` | SBOM/VEX 分诊与合规管线 | 输出引用 `HttpReceipt` / `FindingCritic` 实证依据的 `not_affected`（`vulnerable_code_not_in_execute_path` / `inline_mitigations_already_exist`）或 `affected` 声明 |
+| **`risk_delta.json` + Markdown** | `wallfacer run --incremental` / GitHub Action | PR 差异门禁与蓝队分诊 | 报告 `newly_reachable_cves`、`revived_chains`、`resolved_chains` 与 `preserved_cve_chains`，不重审未受影响资产 |
+
+### 6.4 商业工具与社区插件接入策略（`N7-4`）
+
+1. **标准离线导出优先**：任何支持导出 SARIF 2.1.0、CycloneDX 1.5+ 或 OCSF `2002`/`2003` 的商业扫描器、CSPM 或 EDR 均可零定制代码开箱接入。
+2. **先求值再入图**：CI 流水线应在调用 Wallfacer 前先执行 `terraform show -json` 或 `helm template` / `kustomize build`，确保 Wallfacer 消费确定性的求值结果。
+3. **通过 `entry_points` 挂载外部插件**：专有在线 API 拉取器应作为独立外部包通过 `wallfacer.collectors` Python `entry_points` 组注册，继承 §1.3 的凭证隔离硬规则，不膨胀核心依赖。

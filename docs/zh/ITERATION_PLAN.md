@@ -1,7 +1,7 @@
-# 下一步迭代规划（N1–N5 路线图 — 多层上下文与 Agent 优先版）
+# 下一步迭代规划（N1–N7 路线图 — 开放标准漏斗与蓝队运营版）
 
-> **基线**：@ `4e011e2` / `v0.11.0`（N1–N4 已交付；v0.12 Agent 优先定位已在 `1d36fda` 对齐）。
-> **文档状态**：v0.12——在已交付 N1–N4 基线上的 N5 实施规划。已交付里程碑 M1–M16-A 归档于 [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md)。
+> **基线**：@ `d84d666` / `v0.13.0`（N1–N6、Phase 4、ExplorationFSM、FindingCritic 与 4 轴增量引擎 `PR #204–#212` 已交付；Live-LLM Teedy 回归与增量矩阵已验证）。
+> **文档状态**：v0.13.0——在已交付 N1–N6 与增量验证引擎之上的 N7 实施规划。已交付里程碑 M1–M16-A 归档于 [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md)。
 > **配套文档**：[PRD](PRD.md) · [系统架构](ARCHITECTURE.md) · [实时任务看板](TASKS.md) · [已交付里程碑](DELIVERED_MILESTONES.md) · [技术债登记](TECHDEBT.md) · [沙箱计划](SANDBOX_PLAN.md) · [仓库约定](../../AGENTS.md)
 
 ---
@@ -206,6 +206,8 @@ N5 将架构全面对齐到核心哲学：**由大模型/Agent 决定发现能�
 | 图数据库扩展 | 为单项目分析扩展重量级 Neo4j Cypher 查询 | Frozen | stdlib `SecurityGraph` 已覆盖单项目遍历；接口与 CI 基线保持不变 |
 | 非核心平台基础设施 | 跨 run 记忆存储、Web SSE/OpenAPI/UI 美化、worker 并发重写、独立 ADR、新增运行时依赖 | Dropped | 保持零依赖确定性内核与最短产品路径 |
 | 沙箱形态扩展 | 原始 SB-1..SB-6（纸面 compose + 全量 CRS 规则集 + CI 内 Trivy）、新靶场模板、独立探针契约 | Converged-Superseded | 通过 [SANDBOX_PLAN.md](SANDBOX_PLAN.md) 的 L0/L1/L2/L3 执行；L2 `compose-lite` 执行器保持冻结 |
+| 商业安全产品专有在线 API 连接器 | 在 `collectors/live/` 中为 Microsoft Defender、Qualys、CrowdStrike、Tenable、Wiz 等编写厂商专属在线拉取器 | Frozen | 个人维护缺乏商业租户与测试环境且不可持续；商业工具统一通过开放标准导出（SARIF、CycloneDX/VEX、OCSF）或社区维护的 `wallfacer.collectors` 插件接入 |
+| 原始 IaC 与模板求值引擎 | 自研 HCL 表达式求值器、Terraform 远程状态/模块解析器、Helm/Kustomize Go 模板渲染器 | Frozen | 直接消费上游求值后的机读产物（`terraform show -json`、`terraform.tfstate`、渲染后的 K8s YAML），并将代理/网关归一到通用 Gateway/Policy IR，不重复造上游编译器 |
 
 其余长期边界：只读采集器、防御性 worker 不含攻击性二进制、Phase 0 沿用 Semgrep OSS 规则集、只有 `compose`/`lab` 沙箱层级可产出 `SANDBOX_CONFIRMED`。
 
@@ -231,3 +233,44 @@ M1–M16-A、Sprint 1–4 规划期与 Gogs D1–D4 修复记录保留在 [DELIV
 - **N6-2 动态前沿刷新与源码回查闭环（`get_priority_frontier`）**：向 Stage 3 暴露实时重排工具，并引导 `WallbreakerAgentEngine` 在运行时探测遇到意外响应或拦截提示时回查只读源码（`read_code_context` / `search_code`）修正下一跳假设。
 - **N6-3 多身份差分验证（`sandbox_diff_request`）与响应字段提取**：单次调用跨 2–5 个 `auth_profiles` 执行同一请求模板，各自签发独立可验证的 `HttpReceipt` 并返回状态码/长度/JSON 键差异矩阵，同时为 `sandbox_http_request` 提供 `extract_fields`（`json:` / `regex:`）支撑多步串链。
 - **N6-4 横向一致性代码审计（`code_audit.py`）**：引导 `CodeAuditAgent` 先从目标代码归纳本项目自身的安全约定，优先按 `shared_state` / `resource_key` 聚合兄弟入口，专门排查缺失或短路防线的例外路径。
+
+
+---
+
+## 12. N7 — 开放标准漏斗、GitHub 原生 CI 与蓝队运营（P0）
+
+### 12.1 已交付 v0.13 收口基线（`PR #204–#212`，`main@d84d666`）
+
+在 N7 启动前，核心推理、防幻觉与增量验证引擎已在 `main@d84d666` 完成收口并经实测验证：
+
+- **结构化探索状态机（`PR #204`）**：`ExplorationFSM` 配合结构化 `update_plan`（`active_id`、`intent_type`、强制 `evidence_ref`），在 Live-LLM Teedy 回归中将步数压降 `-42%`（`535 -> 309`）、Token 压降 `-46%`（`35.68M -> 19.25M`），同时对齐边数提升（`70 -> 73`）、HTTP 实证回执提升（`15 -> 22`）。
+- **客观发现评审器与证据分层（`PR #206`）**：`FindingCritic` 强制执行客观 `EvidenceTier` 分级（`runtime_proven` `0.95` / `code_confirmed` `0.85` / `hardening_hypothesis` `0.65|0.50` / `refuted` `0.00`）与 `canonical_finding_key` 去重。
+- **4 轴增量推演引擎（`PR #207–#212`）**：交付 `AssetManifest`（`code` / `config` / `rules` / `vulnerabilities`）、`ImpactRouter`、`RiskDelta`、`preserved_cve_chains`、`_RULE_SEMANTIC_ATTRS`、Stage-3 增量隔离，并将 `harness.py` 瘦身至 `907 LOC`。
+- **Live-LLM Teedy 增量矩阵实测（`docs/zh/BLIND_LAB_REPORT.md` §7–§8）**：
+  - 统一基线（`20261229T044353Z-0ef536`）：`6/6` 批次 `fsm_converged`，`370` 步，`23,244,737` tokens。
+  - **Exp-A（空变更）**：`4.979 s`（`>820x`），`0` tokens（`-100%`），`is_empty=True`。
+  - **Exp-B（单条 WAF 规则 `deny -> pass`）**：`40.645 s`（`>100x`），`0` tokens（`-100%`），`revived_chains=79`，`0` 条 CVE 误消除。
+  - **Exp-C（注入 2 条 CVE）**：`42.918 s`（`>95x`），`0` tokens（`-100%`），`CVE-2026-99001` 进入 `newly_reachable_cves`，`CVE-2026-99002` 判为 `mitigated`。
+  - **Exp-D（修改 1 个 Java Controller，Live LLM）**：`682.964 s`（`6.0x`），`2,454,440` tokens（总计 `-89.44%`），`62/62` 条 CVE 攻击链完整保留。
+
+### 12.2 沙漏架构 — 开放标准漏斗
+
+N7 将生态集成策略从“逐个厂商写连接器”转向围绕已收口内核构建的**开放标准漏斗（Open-Standards Funnel）**：
+
+- **宽入口（5 大开放标准输入）**：**SARIF 2.1.0**（SAST/DAST/CodeQL/Semgrep/Defender）、**CycloneDX 1.5+ SBOM 与 VEX**（Trivy/Syft/Grype/Qualys/GitHub Dependency Graph）、**OCSF `2002`/`2003`**（AWS Security Hub/Wazuh/EDR/CSPM 发现）、**求值后 IaC IR**（`terraform show -json`、`terraform.tfstate`、渲染后的 K8s YAML），以及 **Gateway/Policy IR**（`IngressRoute` / `PolicyRule`，统一覆盖 Nginx、Envoy、Traefik、Caddy、K8s Ingress/Gateway API 与 WAF 规则导出）。
+- **窄腰（核心引擎）**：`SecurityGraph` + `AssetManifest` + `ImpactRouter` + `ExplorationFSM` + `FindingCritic` + L0–L3 沙箱实证。
+- **宽出口（3 大标准输出）**：**SARIF 2.1.0**（`report.sarif.json` 直连 GitHub Code Scanning）、**OpenVEX**（`vex.openvex.json`，输出带实证依据的 `not_affected` / `affected` 结论），以及 **`risk_delta.json`** + Markdown PR 差异门禁。
+
+### 12.3 N7 阶段里程碑（`N7-0`..`N7-4`）
+
+- **N7-0 架构卫生与模块化门禁**：将 `impact_router.py` 从 `667` 行瘦身至 `<= 500 LOC`，抽出 `chain_codec.py`，统一 CLI/MCP 增量推演入口，并将 `_package_import_patterns` 提升为公共工具函数。
+- **N7-1 开放标准漏洞与 SBOM 接入**：基于 stdlib 实现 **SARIF 2.1.0**、**CycloneDX 1.5+（SBOM/VEX）** 与 **OCSF（`2002`/`2003`）** 适配器，并配套厂商无关的零 Token 夹具（详见 [INPUT_SPEC.md](INPUT_SPEC.md) §6）。
+- **N7-2 通用求值 IaC 与网关/策略 IR**：将 `terraform show -json` / `terraform.tfstate` 及渲染后的 K8s 清单解析为 `CloudResource` / `Exposure` / `PolicyRule`，并将反向代理/网关配置归一为 `IngressRoute` / `PolicyRule`。
+- **N7-3 标准输出契约与 GitHub 原生 CI 闭环**：交付 `wallfacer export --format sarif|openvex`、`RiskDelta` PR 评论渲染器，以及可复用的 GitHub Action 工作流以打通 PR 安全反馈闭环。
+- **N7-4 社区采集器插件边界**：定义 `wallfacer.collectors` Python `entry_points` 契约与 1 个标准离线导出适配器模板，允许商业工具用户在不膨胀核心仓库的前提下贡献连接器。
+
+### 12.4 长期工程纪律
+
+- 每次 PR 强制执行 `scripts/budget_report.py` 预算检查（`SOFT_FILE_LOC = 500`、`TOTAL_LOC_BUDGET = 70593`）；严禁为核心引擎引入重型运行时依赖。
+- 任何契约或路线图变更须在同一 PR 内保持中英文文档 1:1 同步（通过 `make docs-guard`）。
+- 每个新增开放标准适配器必须附带脱敏零 Token CI 夹具，断言节点/边对齐精度与增量 `RiskDelta` 稳定性。
