@@ -480,6 +480,7 @@ def save_run_audit(
     choke_points: Sequence[ChokePointRecommendation] | None = None,
     composed_chains: Sequence[Any] | None = None,
     nodes: Sequence[Any] | None = None,
+    asset_manifest: Any | None = None,
 ) -> Path:
     """Persist redacted ``summary.json``, ``chains.json``, ``audit_log.json``, ``report.sarif.json``, and ``report.md``."""
     from wallfacer.cli.render import render_report
@@ -614,6 +615,9 @@ def save_run_audit(
         )
     )
     _atomic_write_text(run_dir / "report.md", markdown_report + "\n")
+    if asset_manifest is not None:
+        from wallfacer.workspace.manifest import save_asset_manifest
+        save_asset_manifest(asset_manifest, run_dir)
     return run_dir
 
 
