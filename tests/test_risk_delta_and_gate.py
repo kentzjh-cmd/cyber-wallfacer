@@ -22,9 +22,15 @@ from wallfacer.models import (
     ReviewStatus,
     SecurityNode,
 )
+from wallfacer.service.actions.verify_actions import action_run_pipeline
 from wallfacer.service.diff_gate import evaluate_pr_gate
-from wallfacer.service.risk_delta import compute_risk_delta, load_risk_delta, save_risk_delta
-from wallfacer.workspace import ASSET_MANIFEST_FILENAME, WorkspaceStatus
+from wallfacer.service.risk_delta import (
+    compute_risk_delta,
+    finalize_incremental_run,
+    load_risk_delta,
+    save_risk_delta,
+)
+from wallfacer.workspace import ASSET_MANIFEST_FILENAME, LocalWorkspaceManager, WorkspaceStatus
 from wallfacer.workspace.manifest import AxisDiff, ChangeSet
 
 
@@ -194,3 +200,44 @@ def test_cli_full_then_noop_incremental_run(tmp_path: Path, capsys) -> None:
     out = json.loads(capsys.readouterr().out)
     assert out["risk_delta"]["is_empty"] is True
     assert out["risk_delta"]["base_run_id"] == base_id
+
+
+def test_finalize_incremental_run_does_not_write_when_run_dir_is_none(tmp_path: Path) -> None:
+    custom_runs = tmp_path / "custom-runs"
+    ws = SimpleNamespace(project_id="proj-rd", root_dir=str(tmp_path), repo_paths=[], sources=[])
+    store = SimpleNamespace(list_nodes=lambda project_id="": [], list_edges=lambda project_id="": [])
+    finalize_incremental_run(ws, store, run_id="r-nowrite", run_dir=None, chains=[], runs_dir=custom_runs)
+    assert not custom_runs.exists()
+
+
+def test_mcp_incremental_code_only_change_does_not_run_full_cve_scan(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text("def index():\n    return 'v1'\n", encoding="utf-8")
+    (repo / "b.py").write_text("def helper_b():\n    return 1\n", encoding="utf-8")
+    (repo / "c.py").write_text("def helper_c():\n    return 2\n", encoding="utf-8")
+    (tmp_path / "wallfacer.yaml").write_text(
+        "name: inc-mcp\nproject_id: inc-mcp\nrepo_paths:\n  - repo\nsources:\n  - source_id: code1\n    layer: code\n    provider: local_code\n    location: repo\n",
+        encoding="utf-8",
+    )
+    assert cli_main(["run", "--workspace", str(tmp_path), "--save-run", "--format", "json"]) == 0
+    base_id = next(p.name for p in (tmp_path / "runs").iterdir() if p.is_dir() and (p / ASSET_MANIFEST_FILENAME).is_file())
+
+    # Modify 1 code file only -> target_cve_node_ids is empty
+    (repo / "app.py").write_text("def index():\n    return 'v2'\n", encoding="utf-8")
+    cve_calls: list[object] = []
+
+    def _spy_deduce_cves(*args, **kwargs):
+        cve_calls.append(kwargs.get("target_cve_node_ids"))
+        return []
+
+    monkeypatch.setattr("wallfacer.service.actions.verify_actions.deduce_cve_chains", _spy_deduce_cves)
+    res = action_run_pipeline(
+        SimpleNamespace(_pipeline_stores={}),
+        LocalWorkspaceManager(),
+        tmp_path,
+        {"incremental": True, "base_run_id": base_id, "include_cves": True},
+    )
+    assert res.data["impact_plan"]["mode"] == "incremental"
+    assert res.data["impact_plan"]["target_cve_node_ids"] == []
+    assert cve_calls == []

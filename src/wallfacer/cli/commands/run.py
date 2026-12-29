@@ -787,6 +787,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     on_progress=_on_audit_progress if tracker is not None else None,
                     completed_batch_fingerprints=(checkpoint_store.completed_batch_fingerprints("audit") if (checkpoint_store is not None and resume_run_id) else None),
                     on_batch_complete=_make_batch_checkpoint_cb("audit"),
+                    strict_target_scope=inc_mode,
                 )
                 before_edges = len(aligned_edges)
                 aligned_edges = merge_unique_edges(aligned_edges, audit_edges)
@@ -951,7 +952,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 chains = service.deduce(
                     ws, store, target_node_id=target_arg, assume_breach_node_id=assume_breach_arg,
                     include_crown_jewels=include_crown_jewels_arg,
-                    include_cves=include_cves_arg and not use_targeted_cve,
+                    include_cves=False if inc_mode else include_cves_arg,
                     min_cve_severity=min_cve_severity_arg,
                 )
                 if use_targeted_cve:

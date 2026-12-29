@@ -332,7 +332,7 @@ def finalize_incremental_run(
     target_dir = Path(run_dir) if run_dir is not None else (
         Path(runs_dir) / run_id if runs_dir is not None else Path(ws.root_dir) / "runs" / run_id
     )
-    if run_dir is not None or runs_dir is not None:
+    if run_dir is not None:
         save_asset_manifest(manifest, target_dir)
         if isinstance(store, SecurityGraph):
             save_graph_snapshot(store, target_dir / RUN_GRAPH_SNAPSHOT_NAME, project_id=ws.project_id)
@@ -351,7 +351,7 @@ def finalize_incremental_run(
                 change_set=inc_ctx.change_set,
                 skipped_summary=inc_ctx.skipped_summary,
             )
-        if run_dir is not None or runs_dir is not None:
+        if run_dir is not None:
             save_risk_delta(delta, target_dir)
     return manifest, delta
 

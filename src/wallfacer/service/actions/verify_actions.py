@@ -13,6 +13,8 @@ from wallfacer.closure import (
     render_pr_closure_markdown,
     select_remediation_option,
 )
+from wallfacer.deduction.code_audit import resolve_workspace_code_roots
+from wallfacer.deduction.cve_verifier import deduce_cve_chains
 from wallfacer.deduction.frontier import build_frontier_choke_inputs
 from wallfacer.graph import (
     GraphStore,
@@ -390,13 +392,14 @@ def action_run_pipeline(
     else:
         exploration = service.create_exploration(ws, store)
 
-    skip_recon = inc_ctx is not None and inc_ctx.plan.mode == "incremental" and not inc_ctx.plan.run_config_recon
-    skip_audit = inc_ctx is not None and inc_ctx.plan.mode == "incremental" and not inc_ctx.plan.run_code_audit
+    inc_mode = inc_ctx is not None and inc_ctx.plan.mode == "incremental"
+    skip_recon = inc_mode and inc_ctx is not None and not inc_ctx.plan.run_config_recon
+    skip_audit = inc_mode and inc_ctx is not None and not inc_ctx.plan.run_code_audit
     if use_llm and not skip_recon:
         if llm_client is None:
             warnings.append("use_llm=true but no LLM client is available; configuration reconnaissance was skipped.")
         else:
-            recon_targets = inc_ctx.plan.recon_config_files if (inc_ctx and inc_ctx.plan.mode == "incremental" and not inc_ctx.plan.full_recon) else None
+            recon_targets = inc_ctx.plan.recon_config_files if (inc_mode and inc_ctx is not None and not inc_ctx.plan.full_recon) else None
             recon_report, _ = service.recon_config(ws, store, llm_client=llm_client, target_files=recon_targets, exploration=exploration)
             warnings.extend(_stage_warnings(redactor, "config_recon", recon_report.batch_errors))
             exploration.total_assets = len(store.list_nodes(project_id=ws.project_id))
@@ -404,20 +407,32 @@ def action_run_pipeline(
         if llm_client is None:
             warnings.append("audit_code=true but no LLM client is available; code audit was skipped.")
         else:
-            audit_targets = inc_ctx.plan.audit_target_files if (inc_ctx and inc_ctx.plan.mode == "incremental") else None
-            audit_report, _ = service.audit_code(ws, store, llm_client=llm_client, target_files=audit_targets, exploration=exploration)
+            audit_targets = inc_ctx.plan.audit_target_files if (inc_mode and inc_ctx is not None) else None
+            audit_report, _ = service.audit_code(ws, store, llm_client=llm_client, target_files=audit_targets, exploration=exploration, strict_target_scope=inc_mode)
             warnings.extend(_stage_warnings(redactor, "code_audit", audit_report.batch_errors))
             if audit_report.llm_skipped:
                 warnings.append(f"code_audit: LLM stage skipped ({audit_report.skip_reason or 'unknown reason'}).")
             exploration.total_assets = len(store.list_nodes(project_id=ws.project_id))
 
-    if inc_ctx is not None and inc_ctx.plan.mode == "incremental" and not inc_ctx.plan.run_deduce:
+    if inc_mode and inc_ctx is not None and not inc_ctx.plan.run_deduce:
         chains = list(store.list_chains(project_id=ws.project_id))
     else:
         chains = service.deduce(
             ws, store, target_node_id=target_node_id, assume_breach_node_id=assume_breach_node_id,
-            include_crown_jewels=include_crown_jewels, include_cves=include_cves, min_cve_severity=min_cve_severity,
+            include_crown_jewels=include_crown_jewels,
+            include_cves=False if inc_mode else include_cves,
+            min_cve_severity=min_cve_severity,
         )
+        if inc_mode and include_cves and inc_ctx is not None and inc_ctx.plan.target_cve_node_ids:
+            cve_chains = deduce_cve_chains(
+                store, project_id=ws.project_id, code_roots=resolve_workspace_code_roots(ws),
+                min_severity=min_cve_severity, target_cve_node_ids=inc_ctx.plan.target_cve_node_ids,
+            )
+            known_cids = {c.chain_id for c in chains}
+            for cc in cve_chains:
+                store.save_chain(cc)
+                if cc.chain_id not in known_cids:
+                    chains.append(cc)
     skipped_reusable_gates: list[list[str]] = []
     if resume_run_id is not None and reusable_gate_keys:
         for chain in chains:
