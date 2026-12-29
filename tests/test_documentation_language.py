@@ -45,6 +45,7 @@ _ENGLISH_DOCUMENTS = (
     "docs/JAVA_LAB_REPORT.md",
     "docs/LAB_ENV_REPRODUCTION.md",
     "docs/MEMOS_CLOUD_PILOT_REPORT.md",
+    "docs/N7_LIVEFIRE_REPORT.md",
     "docs/PRD.md",
     "docs/RETROSPECTIVE.md",
     "docs/SANDBOX_PLAN.md",
