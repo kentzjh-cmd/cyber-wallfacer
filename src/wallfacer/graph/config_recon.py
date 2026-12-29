@@ -21,7 +21,7 @@ from wallfacer.agentcore import (
     is_live_network_llm_client,
     resolve_role_client,
 )
-from wallfacer.agentcore.exploration_fsm import ExplorationFSM
+from wallfacer.agentcore.exploration_fsm import RECON_FSM_CONFIG, ExplorationFSM
 from wallfacer.agentcore.scratchpad import AgentScratchpad
 from wallfacer.graph import GraphStore
 from wallfacer.graph.aligner import DeterministicEntityAligner, find_unaligned_nodes
@@ -72,7 +72,7 @@ _CONFIG_RECON_SYSTEM_PROMPT = (
     "batches, stay focused on your assigned owned_domain and do not duplicate peer_domains. "
     "Always keep offline host-posture conclusions labeled as configured/static_analysis hypotheses "
     "rather than verified runtime proof. PLAN PROTOCOL: Before reading files, call update_plan to "
-    "declare active_id + intent_type; mark confirmed/dead_end only with a non-empty evidence_ref."
+    "declare active_id + intent_type; mark confirmed/dead_end only with a non-empty evidence_ref. Every 6-8 read steps, persist confirmed edges/findings via record_* instead of batching all writes at the end."
 )
 
 _PERIMETER_CONFIG_HINTS = (
@@ -461,7 +461,7 @@ class ConfigReconAgent:
                     harness = AgentHarness(
                         llm_client=self.llm_client, tools=batch_tools, redactor=redactor,  # type: ignore[arg-type]
                         budget=batch_budget, max_consecutive_tool_errors=8, scratchpad=batch_scratchpad,
-                        exploration_fsm=ExplorationFSM(batch_scratchpad) if batch_scratchpad else None,
+                        exploration_fsm=ExplorationFSM(batch_scratchpad, config=RECON_FSM_CONFIG) if batch_scratchpad else None,
                     )
                     candidate_catalog, candidate_total = self._build_batch_candidate_catalog(
                         store=store,

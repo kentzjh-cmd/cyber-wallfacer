@@ -188,6 +188,8 @@ class TestExplorationFSM(unittest.TestCase):
         cfg = ExplorationFSMConfig(
             intent_step_budgets=(("config_alignment", 2), ("auth_bypass", 5)),
             wind_down_idle_steps=20,
+            no_new_info_wind_down_steps=20,
+            stalled_force_switch_grace_steps=2,
         )
         fsm = ExplorationFSM(pad, config=cfg)
 
@@ -201,10 +203,16 @@ class TestExplorationFSM(unittest.TestCase):
         self.assertIn("[FSM:STALLED]", d2.injection_text)
         self.assertIn("C1", d2.injection_text)
 
-        # Step 3 still on C1: 2nd nudge auto-blocks C1 and switches focus to H2.
-        d3 = fsm.observe_step(3, [("inspect_config_section", {"i": 3})], [{"ok": True}])
-        self.assertIn("[FSM:FORCE_SWITCH]", d3.injection_text)
-        self.assertIn("H2", d3.injection_text)
+        # Step 3 is within the 2-step grace buffer: silent HYPOTHESIS_STALLED, no force-switch yet.
+        d_grace = fsm.observe_step(3, [("inspect_config_section", {"i": 3})], [{"ok": True}])
+        self.assertEqual(d_grace.state, ExplorationState.HYPOTHESIS_STALLED)
+        self.assertEqual(d_grace.injection_text, "")
+        self.assertEqual(pad.get_item("C1").status, "in_progress")  # type: ignore[union-attr]
+
+        # Step 4 exits grace buffer still on C1: auto-blocks C1 and switches focus to H2.
+        d4 = fsm.observe_step(4, [("inspect_config_section", {"i": 4})], [{"ok": True}])
+        self.assertIn("[FSM:FORCE_SWITCH]", d4.injection_text)
+        self.assertIn("H2", d4.injection_text)
         c1 = pad.get_item("C1")
         assert c1 is not None
         self.assertEqual(c1.status, "blocked")
@@ -292,7 +300,10 @@ class TestExplorationFSM(unittest.TestCase):
         )
         cfg = ExplorationFSMConfig(
             intent_step_budgets=(("config_alignment", 1), ("auth_bypass", 10)),
+            checkpoint_idle_steps=0,
             wind_down_idle_steps=4,
+            no_new_info_wind_down_steps=20,
+            stalled_force_switch_grace_steps=1,
             wind_down_window_steps=2,
         )
         fsm = ExplorationFSM(pad, config=cfg)
@@ -388,6 +399,74 @@ class TestExplorationFSM(unittest.TestCase):
         d2 = fsm.observe_step(2, [("review_ast_finding", {})], [{"ok": True}])
         self.assertTrue(d2.should_stop)
         self.assertEqual(d2.state, ExplorationState.CONVERGED)
+
+    def test_soft_checkpoint_and_recoverable_wind_down_and_no_new_info(self) -> None:
+        pad = AgentScratchpad()
+        pad.replace(
+            [PlanItem("H1", "Open lead", "in_progress", intent_type="auth_bypass")],
+            active_id="H1",
+        )
+        cfg = ExplorationFSMConfig(
+            checkpoint_idle_steps=2,
+            wind_down_idle_steps=4,
+            no_new_info_wind_down_steps=10,
+            max_wind_down_recoveries=1,
+            wind_down_window_steps=2,
+            default_stalled_steps=20,
+            intent_step_budgets=(("auth_bypass", 20),),
+        )
+        fsm = ExplorationFSM(pad, config=cfg)
+        self.assertEqual(
+            fsm.observe_step(1, [("read_code_context", {"p": 1})], [{"ok": True}]).injection_text,
+            "",
+        )
+        # Step 2 triggers non-blocking soft [FSM:CHECKPOINT] while staying in EXPLORING.
+        d2 = fsm.observe_step(2, [("read_code_context", {"p": 2})], [{"ok": True}])
+        self.assertEqual(d2.state, ExplorationState.EXPLORING)
+        self.assertIn("[FSM:CHECKPOINT]", d2.injection_text)
+        schemas = [
+            {"type": "function", "function": {"name": "read_code_context"}},
+            {"type": "function", "function": {"name": "record_code_finding"}},
+        ]
+        self.assertEqual(len(fsm.filter_tools(schemas)), 2)
+
+        fsm.observe_step(3, [("read_code_context", {"p": 3})], [{"ok": True}])
+        d4 = fsm.observe_step(4, [("read_code_context", {"p": 4})], [{"ok": True}])
+        self.assertEqual(d4.state, ExplorationState.WIND_DOWN)
+        self.assertEqual(len(fsm.filter_tools(schemas)), 1)
+
+        # Real write-back with open items recovers from WIND_DOWN back to EXPLORING (1st recovery).
+        d5 = fsm.observe_step(5, [("record_code_finding", {})], [{"ok": True}])
+        self.assertEqual(d5.state, ExplorationState.EXPLORING)
+        self.assertEqual(len(fsm.filter_tools(schemas)), 2)
+
+        # Repeat idle reads -> second WIND_DOWN; recovery cap (1) is exhausted so write does not recover.
+        for s in range(6, 10):
+            d_idle = fsm.observe_step(s, [("read_code_context", {"p": s})], [{"ok": True}])
+        self.assertEqual(d_idle.state, ExplorationState.WIND_DOWN)
+        d10 = fsm.observe_step(10, [("record_code_finding", {})], [{"ok": True}])
+        self.assertEqual(d10.state, ExplorationState.WIND_DOWN)
+        d11 = fsm.observe_step(11, [("update_plan", {})], [{"ok": True}])
+        self.assertTrue(d11.should_stop)
+        self.assertEqual(d11.state, ExplorationState.CONVERGED)
+
+        # Pure spinning (repeated identical read with zero new info) triggers fast WIND_DOWN.
+        pad2 = AgentScratchpad()
+        pad2.replace([PlanItem("S1", "Spin", "in_progress")], active_id="S1")
+        fsm2 = ExplorationFSM(
+            pad2,
+            config=ExplorationFSMConfig(
+                no_new_info_wind_down_steps=2,
+                wind_down_idle_steps=30,
+                checkpoint_idle_steps=0,
+                same_item_dup_read_threshold=99,
+            ),
+        )
+        fsm2.observe_step(1, [("read_code_context", {"p": "same"})], [{"ok": True}])
+        fsm2.observe_step(2, [("read_code_context", {"p": "same"})], [{"ok": True}])
+        d_spin = fsm2.observe_step(3, [("read_code_context", {"p": "same"})], [{"ok": True}])
+        self.assertEqual(d_spin.state, ExplorationState.WIND_DOWN)
+        self.assertEqual(fsm2.transitions[-1].reason, "no_new_info")
 
 
 class TestHarnessFSMIntegration(unittest.TestCase):

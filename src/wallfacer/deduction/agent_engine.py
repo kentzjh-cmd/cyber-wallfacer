@@ -23,7 +23,7 @@ from wallfacer.agentcore import (
     TerminationReason,
     resolve_role_client,
 )
-from wallfacer.agentcore.exploration_fsm import ExplorationFSM
+from wallfacer.agentcore.exploration_fsm import STAGE3_FSM_CONFIG, ExplorationFSM
 from wallfacer.agentcore.scratchpad import AgentScratchpad
 from wallfacer.agentcore.session_tools import HttpSessionRunner
 from wallfacer.agentcore.tools import build_wallbreaker_tools
@@ -77,7 +77,8 @@ _WALLBREAKER_STAGE3_SYSTEM_PROMPT = (
     "5. Working Memory & Plan Protocol: Before reading or probing, call update_plan to declare "
     "active_id + intent_type for your current hypothesis. Track active leads, confirmed footholds, "
     "and dead ends so your plan survives compaction; confirmed/dead_end require a non-empty "
-    "evidence_ref."
+    "evidence_ref. Every 6-8 read/probe steps, persist confirmed verdicts/findings via record_* "
+    "instead of batching all writes at the end."
 )
 
 
@@ -257,7 +258,7 @@ class WallbreakerAgentEngine:
                 budget=self.budget or AgentBudget(),
                 max_consecutive_tool_errors=8,
                 scratchpad=scratchpad,
-                exploration_fsm=ExplorationFSM(scratchpad),
+                exploration_fsm=ExplorationFSM(scratchpad, config=STAGE3_FSM_CONFIG),
             )
             user_prompt = self._build_stage3_prompt(
                 project_id,

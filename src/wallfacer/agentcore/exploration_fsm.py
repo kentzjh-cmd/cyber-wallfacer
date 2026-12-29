@@ -90,19 +90,23 @@ class ExplorationFSMConfig:
     """Thresholds governing the deterministic exploration state machine."""
 
     unfocused_step_threshold: int = 3
-    default_stalled_steps: int = 8
+    default_stalled_steps: int = 12
     intent_step_budgets: tuple[tuple[str, int], ...] = (
-        ("config_alignment", 6),
-        ("auth_bypass", 10),
-        ("input_sink", 10),
-        ("token_lifecycle", 8),
-        ("privilege_boundary", 10),
-        ("other", 8),
+        ("config_alignment", 10),
+        ("auth_bypass", 14),
+        ("input_sink", 14),
+        ("token_lifecycle", 12),
+        ("privilege_boundary", 14),
+        ("other", 12),
     )
     same_item_dup_read_threshold: int = 2
     scope_drift_open_limit: int = 5
     scope_drift_idle_steps: int = 6
-    wind_down_idle_steps: int = 15
+    checkpoint_idle_steps: int = 12
+    wind_down_idle_steps: int = 24
+    no_new_info_wind_down_steps: int = 8
+    max_wind_down_recoveries: int = 2
+    stalled_force_switch_grace_steps: int = 2
     wind_down_stalled_count: int = 2
     wind_down_window_steps: int = 3
     max_stalled_nudges_per_item: int = 2
@@ -160,6 +164,10 @@ class ExplorationFSM:
             it.item_id: it.status for it in scratchpad.snapshot()
         }
         self._stalled_nudges: dict[str, int] = {}
+        self._stalled_first_step: dict[str, int] = {}
+        self._seen_exploration_sigs: set[str] = set()
+        self._no_new_info_steps: int = 0
+        self._wind_down_recoveries: int = 0
         self._total_stalled_events: int = 0
         self._wind_down_steps_remaining: int = 0
 
@@ -247,6 +255,7 @@ class ExplorationFSM:
 
         successful_write = False
         had_exploration_call = False
+        had_new_info = False
         for idx, (tool_name, args) in enumerate(step_calls):
             result = step_results[idx] if idx < len(step_results) else {}
             errored = bool(isinstance(result, dict) and result.get("error"))
@@ -259,6 +268,9 @@ class ExplorationFSM:
                     f"{tool_name}:"
                     f"{json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)}"
                 )
+                if sig not in self._seen_exploration_sigs:
+                    self._seen_exploration_sigs.add(sig)
+                    had_new_info = True
                 count = self._item_call_sigs.get(sig, 0) + 1
                 self._item_call_sigs[sig] = count
                 if count >= 2:
@@ -268,6 +280,11 @@ class ExplorationFSM:
             self._steps_since_last_transition = 0
         else:
             self._steps_since_last_transition += 1
+
+        if new_terminal or successful_write or had_new_info:
+            self._no_new_info_steps = 0
+        else:
+            self._no_new_info_steps += 1
 
         if had_exploration_call:
             if focused_id:
@@ -285,12 +302,30 @@ class ExplorationFSM:
             and not review_pending
         )
 
-        # 1. Existing WIND_DOWN countdown.
+        cfg = self._config
+        # 1. Existing WIND_DOWN countdown (recoverable on real write-back while open items remain).
         if self._state == ExplorationState.WIND_DOWN:
+            if all_done:
+                self._transition(step, ExplorationState.CONVERGED, "all_terminal", active_id)
+                return FSMDirective(
+                    state=ExplorationState.CONVERGED,
+                    should_stop=True,
+                    stop_reason="fsm_converged",
+                )
+            if (
+                (successful_write or new_terminal)
+                and self._scratchpad.open_item_count() > 0
+                and self._wind_down_recoveries < cfg.max_wind_down_recoveries
+            ):
+                self._wind_down_recoveries += 1
+                self._wind_down_steps_remaining = 0
+                self._transition(
+                    step, ExplorationState.EXPLORING, "wind_down_recovered_via_write", active_id
+                )
+                return FSMDirective(state=ExplorationState.EXPLORING)
             self._wind_down_steps_remaining -= 1
-            if all_done or self._wind_down_steps_remaining <= 0:
-                reason = "all_terminal" if all_done else "wind_down_exhausted"
-                self._transition(step, ExplorationState.CONVERGED, reason, active_id)
+            if self._wind_down_steps_remaining <= 0:
+                self._transition(step, ExplorationState.CONVERGED, "wind_down_exhausted", active_id)
                 return FSMDirective(
                     state=ExplorationState.CONVERGED,
                     should_stop=True,
@@ -314,17 +349,21 @@ class ExplorationFSM:
                 stop_reason="fsm_converged",
             )
 
-        # 3. Enter WIND_DOWN on idle budget exhaustion or repeated stalls with no open items.
-        cfg = self._config
+        # 3. Enter WIND_DOWN on idle limit, zero new information, or repeated stalls with no open items.
         open_count = self._scratchpad.open_item_count()
-        if self._steps_since_last_transition >= cfg.wind_down_idle_steps or (
+        idle_hit = self._steps_since_last_transition >= cfg.wind_down_idle_steps
+        no_info_hit = self._no_new_info_steps >= cfg.no_new_info_wind_down_steps
+        stalled_hit = (
             self._total_stalled_events >= cfg.wind_down_stalled_count
             and self._scratchpad.has_items()
             and open_count == 0
-        ):
+        )
+        if idle_hit or no_info_hit or stalled_hit:
             reason = (
                 "idle_limit"
-                if self._steps_since_last_transition >= cfg.wind_down_idle_steps
+                if idle_hit
+                else "no_new_info"
+                if no_info_hit
                 else "stalled_no_open_items"
             )
             self._wind_down_steps_remaining = max(1, cfg.wind_down_window_steps)
@@ -359,6 +398,7 @@ class ExplorationFSM:
                 reason = "dup_reads" if dup_hit else "item_step_budget"
                 if nudges == 0:
                     self._stalled_nudges[focused_id] = 1
+                    self._stalled_first_step[focused_id] = step
                     self._total_stalled_events += 1
                     self._transition(
                         step, ExplorationState.HYPOTHESIS_STALLED, reason, focused_id
@@ -373,6 +413,11 @@ class ExplorationFSM:
                         ),
                     )
                 if nudges < cfg.max_stalled_nudges_per_item:
+                    if step - self._stalled_first_step.get(focused_id, step) < max(
+                        1, cfg.stalled_force_switch_grace_steps
+                    ):
+                        return FSMDirective(state=ExplorationState.HYPOTHESIS_STALLED)
+                    self._stalled_nudges[focused_id] = nudges + 1
                     self._stalled_nudges[focused_id] = nudges + 1
                     self._total_stalled_events += 1
                     self._scratchpad.mark_blocked(
@@ -416,13 +461,52 @@ class ExplorationFSM:
             )
             return FSMDirective(state=ExplorationState.SCOPE_DRIFT, injection_text=note)
 
-        # 7. Default silent EXPLORING state.
+        # 7. Default EXPLORING state (emit soft non-blocking CHECKPOINT reminder on cadence).
         self._transition(step, ExplorationState.EXPLORING, "active", active_id)
+        if (
+            cfg.checkpoint_idle_steps > 0
+            and self._steps_since_last_transition >= cfg.checkpoint_idle_steps
+            and self._steps_since_last_transition % cfg.checkpoint_idle_steps == 0
+        ):
+            return FSMDirective(
+                state=ExplorationState.EXPLORING,
+                injection_text=(
+                    f"[FSM:CHECKPOINT] {self._steps_since_last_transition} steps since last write. "
+                    "Persist any confirmed edges/findings via record_* (or close ruled-out leads "
+                    "via update_plan) now, then continue."
+                ),
+            )
         return FSMDirective(state=ExplorationState.EXPLORING)
 
 
+RECON_FSM_CONFIG = ExplorationFSMConfig(
+    checkpoint_idle_steps=12,
+    wind_down_idle_steps=22,
+    no_new_info_wind_down_steps=8,
+    max_wind_down_recoveries=2,
+    default_stalled_steps=10,
+)
+CODE_AUDIT_FSM_CONFIG = ExplorationFSMConfig(
+    checkpoint_idle_steps=14,
+    wind_down_idle_steps=28,
+    no_new_info_wind_down_steps=8,
+    max_wind_down_recoveries=2,
+    default_stalled_steps=14,
+)
+STAGE3_FSM_CONFIG = ExplorationFSMConfig(
+    checkpoint_idle_steps=10,
+    wind_down_idle_steps=18,
+    no_new_info_wind_down_steps=6,
+    max_wind_down_recoveries=1,
+    default_stalled_steps=10,
+)
+
+
 __all__ = [
+    "CODE_AUDIT_FSM_CONFIG",
     "PERSISTENT_WRITE_TOOL_PREFIXES",
+    "RECON_FSM_CONFIG",
+    "STAGE3_FSM_CONFIG",
     "ExplorationFSM",
     "ExplorationFSMConfig",
     "ExplorationState",
