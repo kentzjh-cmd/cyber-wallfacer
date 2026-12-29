@@ -6,6 +6,11 @@ from wallfacer.collectors.standards.cyclonedx import (
     CycloneDxCollector,
     parse_cyclonedx_data,
 )
+from wallfacer.collectors.standards.gateway_ir import (
+    GatewayIrCollector,
+    IngressRouteIR,
+    PolicyRuleIR,
+)
 from wallfacer.collectors.standards.iac_ir import EvaluatedIacCollector
 from wallfacer.collectors.standards.ocsf import OcsfCollector, parse_ocsf_events
 from wallfacer.collectors.standards.sarif import SarifCollector, parse_sarif_data
@@ -13,7 +18,10 @@ from wallfacer.collectors.standards.sarif import SarifCollector, parse_sarif_dat
 __all__ = [
     "CycloneDxCollector",
     "EvaluatedIacCollector",
+    "GatewayIrCollector",
+    "IngressRouteIR",
     "OcsfCollector",
+    "PolicyRuleIR",
     "SarifCollector",
     "parse_cyclonedx_data",
     "parse_ocsf_events",

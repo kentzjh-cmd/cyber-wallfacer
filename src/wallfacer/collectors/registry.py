@@ -9,6 +9,7 @@ from wallfacer.collectors.code import CodeCollector
 from wallfacer.collectors.edr import EdrCollector
 from wallfacer.collectors.nginx import NginxProxyCollector
 from wallfacer.collectors.standards.cyclonedx import CycloneDxCollector
+from wallfacer.collectors.standards.gateway_ir import GatewayIrCollector
 from wallfacer.collectors.standards.iac_ir import EvaluatedIacCollector
 from wallfacer.collectors.standards.ocsf import OcsfCollector
 from wallfacer.collectors.standards.sarif import SarifCollector
@@ -72,6 +73,7 @@ def default_connector_registry() -> CollectorRegistry:
     cyclonedx_col = CycloneDxCollector()
     ocsf_col = OcsfCollector()
     waf_col = WafCollector()
+    gateway_ir_col = GatewayIrCollector()
     base_col = BaselineCollector()
     edr_col = EdrCollector()
     cloud_col = CloudCollector()
@@ -130,6 +132,23 @@ def default_connector_registry() -> CollectorRegistry:
     )
     for alias in waf_aliases:
         registry.register(ControlLayer.WAF, alias, waf_col)
+
+    gw_desc = "Universal Gateway and Policy IR (IngressRoute / HTTPRoute / WAF rule exports)"
+    for gw_layer in (ControlLayer.CLOUD, ControlLayer.WAF):
+        registry.register(
+            gw_layer,
+            "gateway_ir",
+            gateway_ir_col,
+            ConnectorSpec(
+                layer=gw_layer,
+                provider="gateway_ir",
+                description=gw_desc,
+                supported_modes=(ConnectorMode.OFFLINE_SNAPSHOT,),
+                expected_inputs=("gateway_ir JSON/YAML, K8s Ingress/HTTPRoute, or WAF rule export JSON",),
+                recommended_options=("service", "scope_path", "policy_id", "network_scope"),
+                produces_node_types=("ingress_route", "waf_policy", "waf_rule"),
+            ),
+        )
 
     registry.register(
         ControlLayer.WAF,

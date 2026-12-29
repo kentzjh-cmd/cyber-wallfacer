@@ -47,6 +47,7 @@ _ALLOWED_COLLECTOR_FILES = frozenset(
         "registry.py",
         "standards/__init__.py",
         "standards/cyclonedx.py",
+        "standards/gateway_ir.py",
         "standards/iac_ir.py",
         "standards/ocsf.py",
         "standards/sarif.py",
