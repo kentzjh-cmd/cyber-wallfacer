@@ -113,6 +113,7 @@ class IncrementalContext:
     base_run_dir: Path | None = None
     skipped_summary: dict[str, int] = field(default_factory=dict)
     preserved_cve_chains: tuple[AttackChain, ...] = ()
+    preserved_stage3_chains: tuple[AttackChain, ...] = ()
 
 
 def is_global_config_path(rel_path: str) -> bool:
@@ -490,32 +491,101 @@ def _deserialize_chain(raw: Mapping[str, Any], default_project_id: str) -> Attac
     )
 
 
-def _load_preserved_cve_chains(
-    base_dir: Path, project_id: str, store: GraphStore, excluded_cves: set[str],
-) -> tuple[AttackChain, ...]:
+def _affected_node_ids(
+    change_set: ChangeSet,
+    prev_manifest: AssetManifest,
+    curr_manifest: AssetManifest | None,
+    plan: ImpactPlan,
+) -> set[str]:
+    affected: set[str] = set(plan.prune_node_ids)
+    manifests = (prev_manifest,) if curr_manifest is None else (prev_manifest, curr_manifest)
+    code_paths = set(change_set.code.added) | set(change_set.code.modified) | set(change_set.code.removed) | set(plan.audit_target_files)
+    cfg_paths = set(change_set.config.added) | set(change_set.config.modified) | set(change_set.config.removed) | set(plan.recon_config_files)
+    rule_ids = set(change_set.rules.added) | set(change_set.rules.modified) | set(change_set.rules.removed)
+    for manifest in manifests:
+        for p in code_paths:
+            if (entry := manifest.code.get(p)) is not None:
+                affected.update(entry.node_ids)
+        for p in cfg_paths:
+            if (entry := manifest.config.get(p)) is not None:
+                affected.update(entry.node_ids)
+        for rid in rule_ids:
+            affected.add(rid)
+            if (rentry := manifest.rules.get(rid)) is not None:
+                affected.update(rentry.node_ids)
+    return affected
+
+
+def _load_preserved_chains(
+    base_dir: Path,
+    project_id: str,
+    store: GraphStore,
+    excluded_cves: set[str],
+    affected_node_ids: set[str],
+    *,
+    full_recon: bool,
+) -> tuple[tuple[AttackChain, ...], tuple[AttackChain, ...]]:
     chains_path = base_dir / "chains.json"
     if not chains_path.is_file():
-        return ()
+        return (), ()
     try:
         doc = json.loads(chains_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return ()
+        return (), ()
     if not isinstance(doc, Mapping):
-        return ()
-    preserved: list[AttackChain] = []
+        return (), ()
+    preserved_cve: list[AttackChain] = []
+    preserved_s3: list[AttackChain] = []
     for item in doc.get("chains") or ():
         if not isinstance(item, Mapping):
             continue
         cid = str(item.get("chain_id") or "")
         tid = str(item.get("target_node_id") or "")
-        if not cid.endswith(":cve") or tid in excluded_cves:
+        if cid.endswith(":cve"):
+            if tid in excluded_cves or store.get_node(tid, project_id=project_id) is None:
+                continue
+            if (chain := _deserialize_chain(item, project_id)) is not None:
+                preserved_cve.append(chain)
             continue
-        if store.get_node(tid, project_id=project_id) is None:
+        if full_recon:
             continue
         chain = _deserialize_chain(item, project_id)
-        if chain is not None:
-            preserved.append(chain)
-    return tuple(preserved)
+        if chain is None or chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
+            continue
+        if store.get_node(chain.target_node_id, project_id=project_id) is None:
+            continue
+        refs = {chain.target_node_id, chain.anchor_node_id, *chain.path_node_ids, *(g.node_id for g in chain.gates if g.node_id)}
+        if not (refs & affected_node_ids):
+            preserved_s3.append(chain)
+    return tuple(preserved_cve), tuple(preserved_s3)
+
+
+def merge_preserved_chains(
+    store: GraphStore,
+    chains: list[AttackChain],
+    inc_ctx: IncrementalContext,
+    *,
+    include_cves: bool = True,
+) -> None:
+    """Restore unaffected baseline CVE and Stage-3 chains after incremental deduce."""
+    by_id = {c.chain_id: idx for idx, c in enumerate(chains)}
+    if include_cves:
+        for cc in inc_ctx.preserved_cve_chains:
+            if cc.chain_id not in by_id:
+                store.save_chain(cc)
+                by_id[cc.chain_id] = len(chains)
+                chains.append(cc)
+    for sc in inc_ctx.preserved_stage3_chains:
+        idx = by_id.get(sc.chain_id)
+        if idx is None:
+            store.save_chain(sc)
+            by_id[sc.chain_id] = len(chains)
+            chains.append(sc)
+        else:
+            cur = chains[idx]
+            if cur.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED) and cur.verification_level == VerificationLevel.STATIC_ANALYSIS:
+                chains[idx] = sc
+                store.save_chain(sc)
 
 
 def prepare_incremental_context(
@@ -555,11 +625,15 @@ def prepare_incremental_context(
     )
     pruned = 0
     preserved_cve_chains: tuple[AttackChain, ...] = ()
+    preserved_stage3_chains: tuple[AttackChain, ...] = ()
     if plan.mode == "incremental" and isinstance(store, SecurityGraph):
         load_graph_snapshot(snap_path, store=store, project_id=ws.project_id, agent_overlay_only=not plan.is_noop)
         pruned = prune_removed_assets(store, ws.project_id, plan.prune_node_ids)
         excluded_cves = set(plan.target_cve_node_ids) | set(plan.prune_node_ids)
-        preserved_cve_chains = _load_preserved_cve_chains(base_dir, ws.project_id, store, excluded_cves)
+        affected_nodes = _affected_node_ids(change_set, prev_manifest, curr_manifest, plan)
+        preserved_cve_chains, preserved_stage3_chains = _load_preserved_chains(
+            base_dir, ws.project_id, store, excluded_cves, affected_nodes, full_recon=plan.full_recon,
+        )
     skipped = {
         "config_recon_skipped": int(plan.mode == "incremental" and not plan.run_config_recon),
         "code_audit_skipped": int(plan.mode == "incremental" and not plan.run_code_audit),
@@ -567,7 +641,16 @@ def prepare_incremental_context(
         "pruned_nodes": pruned,
     }
     return IncrementalContext(
-        resolved_base, prev_manifest, curr_manifest, change_set, plan, pruned, base_dir, skipped, preserved_cve_chains,
+        resolved_base,
+        prev_manifest,
+        curr_manifest,
+        change_set,
+        plan,
+        pruned,
+        base_dir,
+        skipped,
+        preserved_cve_chains,
+        preserved_stage3_chains,
     )
 
 
@@ -578,6 +661,7 @@ __all__ = [
     "compute_impact_plan",
     "expand_audit_targets_from_reachable_cves",
     "is_global_config_path",
+    "merge_preserved_chains",
     "prepare_incremental_context",
     "prune_removed_assets",
 ]

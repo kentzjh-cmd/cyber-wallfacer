@@ -11,18 +11,18 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src" / "wallfacer"
 TESTS_ROOT = REPO_ROOT / "tests"
 
-TOTAL_LOC_BUDGET = 70633
+TOTAL_LOC_BUDGET = 70593
 PACKAGE_WARN_BUFFER = 150
 SOFT_FILE_LOC = 500
 
 # Downward-only per-subpackage LOC ratchet. Lower values after each slimming PR;
 # never raise without explicit architectural review.
 PACKAGE_LOC_BUDGETS: dict[str, int] = {
-    "agentcore": 7241,
+    "agentcore": 7214,
     "sandbox": 10122,
     "collectors": 9936,
     "deduction": 9060,
-    "cli": 5561,
+    "cli": 5556,
     "graph": 6029,
     "service": 10457,
     "workspace": 3850,

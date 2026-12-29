@@ -10,6 +10,7 @@ from wallfacer.deduction.cve_verifier import deduce_cve_chains
 from wallfacer.graph import SecurityGraph, save_graph_snapshot
 from wallfacer.models import (
     AttackChain,
+    ChainStatus,
     ControlGate,
     ControlLayer,
     DataSourceConfig,
@@ -20,12 +21,14 @@ from wallfacer.models import (
     RelationType,
     SecurityEdge,
     SecurityNode,
+    VerificationLevel,
     WorkspaceConfig,
 )
 from wallfacer.service.impact_router import (
     compute_impact_plan,
     expand_audit_targets_from_reachable_cves,
     is_global_config_path,
+    merge_preserved_chains,
     prepare_incremental_context,
     prune_removed_assets,
 )
@@ -401,3 +404,140 @@ def test_prepare_incremental_context_preserves_unchanged_cve_chains(tmp_path: Pa
     ctx2 = prepare_incremental_context(ws, curr_store2, runs_dir=tmp_path / "runs", base_run_id="base-run")
     preserved_ids2 = {c.chain_id for c in ctx2.preserved_cve_chains}
     assert f"{ws.project_id}:vuln:sys-os:cve" not in preserved_ids2
+
+
+def test_preserved_stage3_chains_and_zero_noise_delta(tmp_path: Path) -> None:
+    import json
+
+    from wallfacer.service.risk_delta import compute_risk_delta
+    from wallfacer.workspace.runs import serialize_chain
+
+    ws, prev_store = _setup_project(tmp_path)
+    unaffected_active = AttackChain(
+        chain_id=f"{ws.project_id}:ep:d:stage3",
+        project_id=ws.project_id,
+        target_node_id="ep:d",
+        anchor_node_id="ep:d",
+        path_node_ids=["ep:d"],
+        status=ChainStatus.EXPLOITABLE,
+        verification_level=VerificationLevel.SANDBOX_CONFIRMED,
+    )
+    affected_by_code = AttackChain(
+        chain_id=f"{ws.project_id}:ep:a:stage3",
+        project_id=ws.project_id,
+        target_node_id="ep:a",
+        anchor_node_id="ep:a",
+        path_node_ids=["ep:a", "fn:b"],
+        status=ChainStatus.EXPLOITABLE,
+        verification_level=VerificationLevel.SANDBOX_CONFIRMED,
+    )
+    affected_by_rule = AttackChain(
+        chain_id=f"{ws.project_id}:ctr:web:rule-stage3",
+        project_id=ws.project_id,
+        target_node_id="ctr:web",
+        anchor_node_id="ctr:web",
+        path_node_ids=["ctr:web"],
+        status=ChainStatus.NEEDS_SANDBOX_CHECK,
+        gates=[
+            ControlGate(
+                gate_id="g-waf",
+                layer=ControlLayer.WAF,
+                description="waf gate",
+                verdict=GateVerdict.BYPASSED,
+                node_id="waf:rule:10",
+            )
+        ],
+    )
+    baseline_mitigated = AttackChain(
+        chain_id=f"{ws.project_id}:ctr:web:mitigated-stage3",
+        project_id=ws.project_id,
+        target_node_id="ctr:web",
+        anchor_node_id="ctr:web",
+        path_node_ids=["ctr:web"],
+        status=ChainStatus.MITIGATED,
+        verification_level=VerificationLevel.STATIC_ANALYSIS,
+    )
+    all_base_chains = [unaffected_active, affected_by_code, affected_by_rule, baseline_mitigated]
+    for ch in all_base_chains:
+        prev_store.save_chain(ch)
+
+    base_dir = tmp_path / "runs" / "base-s3"
+    base_dir.mkdir(parents=True)
+    save_asset_manifest(build_asset_manifest(ws, prev_store, run_id="base-s3"), base_dir)
+    save_graph_snapshot(prev_store, base_dir / "graph_snapshot.json", project_id=ws.project_id)
+    (base_dir / "chains.json").write_text(
+        json.dumps({"run_id": "base-s3", "chains": [serialize_chain(c) for c in all_base_chains]}),
+        encoding="utf-8",
+    )
+
+    # Modify a.py and waf:rule:10 (so unaffected_active is untouched, affected_by_code and affected_by_rule are touched).
+    curr_store = SecurityGraph()
+    for n in prev_store.list_nodes(project_id=ws.project_id):
+        if n.node_id == "waf:rule:10":
+            curr_store.upsert_node(
+                SecurityNode(
+                    node_id=n.node_id,
+                    node_type=n.node_type,
+                    layer=n.layer,
+                    name=n.name,
+                    project_id=n.project_id,
+                    attributes={"action": "detect_only"},
+                )
+            )
+        else:
+            curr_store.upsert_node(n)
+    for e in prev_store.list_edges(project_id=ws.project_id):
+        curr_store.upsert_edge(e)
+    (tmp_path / "repos" / "app" / "a.py").write_text("def handle_a():\n    return 'changed'\n", encoding="utf-8")
+
+    ctx = prepare_incremental_context(ws, curr_store, runs_dir=tmp_path / "runs", base_run_id="base-s3")
+    preserved_ids = {c.chain_id for c in ctx.preserved_stage3_chains}
+    assert unaffected_active.chain_id in preserved_ids
+    assert affected_by_code.chain_id not in preserved_ids
+    assert affected_by_rule.chain_id not in preserved_ids
+    assert baseline_mitigated.chain_id not in preserved_ids
+
+    # Case 1: unaffected_active omitted by deterministic deduce -> restored into chains; RiskDelta has 0 resolved.
+    curr_chains_omitted: list[AttackChain] = []
+    merge_preserved_chains(curr_store, curr_chains_omitted, ctx, include_cves=False)
+    assert [c.chain_id for c in curr_chains_omitted] == [unaffected_active.chain_id]
+    delta_omitted = compute_risk_delta(
+        {"run_id": "base-s3", "chains": [unaffected_active]},
+        {"run_id": "curr-s3", "chains": curr_chains_omitted},
+        ctx.change_set,
+    )
+    assert delta_omitted.resolved_items == ()
+
+    # Case 2: unaffected_active downgraded to static MITIGATED -> baseline sandbox-confirmed chain restored.
+    downgraded = AttackChain(
+        chain_id=unaffected_active.chain_id,
+        project_id=ws.project_id,
+        target_node_id="ep:d",
+        anchor_node_id="ep:d",
+        path_node_ids=["ep:d"],
+        status=ChainStatus.MITIGATED,
+        verification_level=VerificationLevel.STATIC_ANALYSIS,
+    )
+    curr_chains_downgraded = [downgraded]
+    merge_preserved_chains(curr_store, curr_chains_downgraded, ctx, include_cves=False)
+    assert curr_chains_downgraded[0].status == ChainStatus.EXPLOITABLE
+    assert curr_chains_downgraded[0].verification_level == VerificationLevel.SANDBOX_CONFIRMED
+
+    # Case 3: full_recon=True clears preserved_stage3_chains.
+    (tmp_path / "configs" / "nginx.conf").write_text("http { server { listen 8080; } }\n", encoding="utf-8")
+    ctx_full = prepare_incremental_context(ws, curr_store, runs_dir=tmp_path / "runs", base_run_id="base-s3")
+    assert ctx_full.plan.full_recon is True
+    assert ctx_full.preserved_stage3_chains == ()
+
+    # Case 4: baseline MITIGATED chain is never overwritten when newly revived.
+    revived = AttackChain(
+        chain_id=baseline_mitigated.chain_id,
+        project_id=ws.project_id,
+        target_node_id="ctr:web",
+        anchor_node_id="ctr:web",
+        path_node_ids=["ctr:web"],
+        status=ChainStatus.NEEDS_SANDBOX_CHECK,
+    )
+    curr_chains_revived = [revived]
+    merge_preserved_chains(curr_store, curr_chains_revived, ctx, include_cves=False)
+    assert curr_chains_revived[0].status == ChainStatus.NEEDS_SANDBOX_CHECK
