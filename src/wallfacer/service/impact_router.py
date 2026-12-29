@@ -365,7 +365,7 @@ def expand_audit_targets_from_reachable_cves(
             loc = str(getattr(ev, "location", "") or "").strip()
             if ":" in loc and not loc.startswith(("vuln:", "cve:", "http")):
                 file_part = loc.rsplit(":", 1)[0].strip().replace("\\", "/").removeprefix("./")
-                if file_part and "/" in file_part or file_part.endswith((".py", ".java", ".js", ".ts", ".go")):
+                if file_part and ("/" in file_part or file_part.endswith((".py", ".java", ".js", ".ts", ".go"))):
                     merged.add(file_part)
     return tuple(sorted(merged))
 

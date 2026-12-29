@@ -241,12 +241,28 @@ def test_cve_verifier_target_filter_and_reachable_expansion(tmp_path: Path) -> N
             SimpleNamespace(
                 category="dependency",
                 reachability_status="reachable_in_code",
-                evidences=(SimpleNamespace(location="src/Main.java:12"),),
+                evidences=(
+                    SimpleNamespace(location="src/Main.java:12"),
+                    SimpleNamespace(location="Helper.java:5"),
+                    SimpleNamespace(location=":12"),
+                ),
             )
         ],
         ["src/Other.java"],
     )
-    assert expanded == ("src/Main.java", "src/Other.java")
+    assert expanded == ("Helper.java", "src/Main.java", "src/Other.java")
+
+
+def test_strict_target_scope_suppresses_high_risk_dir_expansion(tmp_path: Path) -> None:
+    ws, store = _setup_project(tmp_path)
+    repo = tmp_path / "repos" / "app"
+    # Add an uninstrumented file in the same directory as sink b.py.
+    (repo / "sibling.py").write_text("def uninstrumented():\n    return 42\n", encoding="utf-8")
+    agent = CodeAuditAgent(llm_client=None, workspace_root=tmp_path)
+    default_rep = agent.audit(store, project_id=ws.project_id, target_files=["repos/app/b.py"], strict_target_scope=False)
+    strict_rep = agent.audit(store, project_id=ws.project_id, target_files=["repos/app/b.py"], strict_target_scope=True)
+    assert default_rep.target_counts["high_risk_dir"] == 1
+    assert strict_rep.target_counts["high_risk_dir"] == 0
 
 
 def test_high_change_ratio_and_missing_baseline_trigger_full_fallback(tmp_path: Path) -> None:
