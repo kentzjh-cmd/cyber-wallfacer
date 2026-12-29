@@ -13,6 +13,7 @@ from wallfacer.cli.commands import (
     handle_binding,
     handle_discover,
     handle_doctor,
+    handle_export,
     handle_gaps,
     handle_gate,
     handle_graph,
@@ -517,6 +518,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     am_p.add_argument("--format", choices=("json", "text"), default="json")
 
+    # export
+    exp_p = sub.add_parser(
+        "export",
+        help="Export a persisted run directory as SARIF 2.1.0, OpenVEX, or RiskDelta Markdown",
+    )
+    exp_p.add_argument("--run-dir", required=True, dest="run_dir", help="Path to saved run directory")
+    exp_p.add_argument(
+        "--format",
+        choices=("sarif", "openvex", "risk-delta-md"),
+        default="sarif",
+        help="Output standard artifact format",
+    )
+    exp_p.add_argument("--output", default="", help="Optional output file path (defaults to stdout)")
+
     return parser
 
 
@@ -552,6 +567,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return handle_binding(manager, args)
         if args.command == "auth-matrix":
             return handle_auth_matrix(manager, args)
+        if args.command == "export":
+            return handle_export(args)
         if args.command in ("align", "audit", "deduce", "verify", "close", "run"):
             return handle_pipeline(manager, args)
     except (FileNotFoundError, ValueError, KeyError, OSError) as exc:

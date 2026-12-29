@@ -1,0 +1,93 @@
+name: Wallfacer PR Gate
+
+on:
+  workflow_call:
+    inputs:
+      workspace:
+        description: Path to the Cyber Wallfacer workspace directory
+        required: true
+        type: string
+      base_run_artifact:
+        description: Optional artifact name containing a baseline run directory
+        required: false
+        default: ""
+        type: string
+      python_version:
+        description: Python version used to run Cyber Wallfacer
+        required: false
+        default: "3.11"
+        type: string
+
+permissions:
+  contents: read
+  security-events: write
+  pull-requests: write
+
+jobs:
+  wallfacer-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python_version }}
+
+      - name: Install Cyber Wallfacer
+        run: pip install -e .
+
+      - name: Download optional baseline run artifact
+        if: inputs.base_run_artifact != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.base_run_artifact }}
+          path: .wallfacer-runs/base
+
+      - name: Run Wallfacer deduction & save bundle
+        run: |
+          wallfacer run \
+            --workspace "${{ inputs.workspace }}" \
+            --verify --close --save-run \
+            --runs-dir .wallfacer-runs \
+            --format json > .wallfacer-runs/summary.out.json
+          LATEST_RUN=$(ls -1dt .wallfacer-runs/*/ | grep -v '/base/$' | head -n 1)
+          echo "run_dir=${LATEST_RUN}" >> "$GITHUB_OUTPUT"
+        id: run
+
+      - name: Export SARIF, OpenVEX, and RiskDelta Markdown
+        run: |
+          wallfacer export --run-dir "${{ steps.run.outputs.run_dir }}" --format sarif --output report.sarif.json
+          wallfacer export --run-dir "${{ steps.run.outputs.run_dir }}" --format openvex --output vex.openvex.json
+          wallfacer export --run-dir "${{ steps.run.outputs.run_dir }}" --format risk-delta-md --output risk_delta.md
+
+      - name: Upload SARIF to GitHub Code Scanning
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: report.sarif.json
+
+      - name: Upload run & VEX artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wallfacer-run-artifacts
+          path: |
+            report.sarif.json
+            vex.openvex.json
+            risk_delta.md
+            ${{ steps.run.outputs.run_dir }}
+
+      - name: Comment RiskDelta on pull request
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const body = fs.readFileSync('risk_delta.md', 'utf8');
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });

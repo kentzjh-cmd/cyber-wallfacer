@@ -19,6 +19,7 @@ from wallfacer.cli.commands.common import (
     build_sandbox,
     close_chains,
 )
+from wallfacer.cli.commands.export import handle_export
 from wallfacer.cli.commands.run import handle_auth_matrix, handle_pipeline
 from wallfacer.cli.commands.source import handle_source, pull_live_source, resolve_tls_options
 from wallfacer.cli.commands.workspace import (
@@ -40,6 +41,7 @@ __all__ = [
     "handle_binding",
     "handle_discover",
     "handle_doctor",
+    "handle_export",
     "handle_gaps",
     "handle_gate",
     "handle_graph",
