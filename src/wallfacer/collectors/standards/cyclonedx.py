@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
 from wallfacer.collectors import CollectorHealth
-from wallfacer.collectors._io import discover_files, safe_read_json
+from wallfacer.collectors._io import discover_files, safe_read_json_optional
 from wallfacer.models import (
     ConnectorMode,
     ControlLayer,
@@ -21,6 +22,7 @@ from wallfacer.models import (
     SecurityNode,
 )
 
+_LOGGER = logging.getLogger(__name__)
 _ECOSYSTEM_TO_PKG_META: dict[str, tuple[str, str]] = {
     "pypi": ("lang-pkgs", "pip"),
     "npm": ("lang-pkgs", "npm"),
@@ -327,7 +329,7 @@ class CycloneDxCollector:
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
         for file_path in files:
-            data = safe_read_json(file_path)
+            data = safe_read_json_optional(file_path, _LOGGER, "CycloneDX")
             if not isinstance(data, Mapping):
                 continue
             n, e = parse_cyclonedx_data(

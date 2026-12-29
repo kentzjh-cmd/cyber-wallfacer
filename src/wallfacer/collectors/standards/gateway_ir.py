@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from wallfacer._yaml_fallback import load_all_yaml_or_json
 from wallfacer.collectors import CollectorHealth
-from wallfacer.collectors._io import discover_files, safe_read_text
+from wallfacer.collectors._io import discover_files, safe_load_docs
 from wallfacer.models import (
     ConnectorMode,
     ControlLayer,
@@ -23,6 +23,7 @@ from wallfacer.models import (
     SecurityNode,
 )
 
+_LOGGER = logging.getLogger(__name__)
 # Strictly aligned with workspace/manifest.py::_RULE_SEMANTIC_ATTRS
 _RULE_ATTR_KEYS = (
     "policy_id", "rule_id", "action", "mode", "enforcement_mode", "enabled",
@@ -57,19 +58,6 @@ class PolicyRuleIR:
     scope: str = "/"
     semantic_attrs: dict[str, Any] = field(default_factory=dict)
     source_file: str = ""
-
-
-def _load_docs(file_path: Path) -> list[dict[str, Any]]:
-    text = safe_read_text(file_path)
-    if file_path.suffix.lower() == ".json":
-        loaded = json.loads(text)
-        return loaded if isinstance(loaded, list) else ([loaded] if isinstance(loaded, dict) else [])
-    try:
-        import yaml
-
-        return [d for d in yaml.safe_load_all(text) if isinstance(d, dict)]
-    except ImportError:
-        return [d for d in load_all_yaml_or_json(text) if isinstance(d, dict)]
 
 
 def _normalize_waf_rule(
@@ -257,13 +245,10 @@ def _emit_ir(
             attrs["network_scope"] = r.network_scope
         if waf_policy_id:
             attrs["waf_policy_id"] = waf_policy_id
-        nodes.append(
-            SecurityNode(
-                node_id=r.route_id, node_type=NodeType.INGRESS_ROUTE,
-                layer=ControlLayer.CLOUD, name=f"{r.match_host or '*'} {r.match_path}".strip(),
-                attributes=attrs, project_id=project_id,
-            )
-        )
+        nodes.append(SecurityNode(
+            node_id=r.route_id, node_type=NodeType.INGRESS_ROUTE, layer=ControlLayer.CLOUD,
+            name=f"{r.match_host or '*'} {r.match_path}".strip(), attributes=attrs, project_id=project_id,
+        ))
 
     if rules:
         policy_attrs: dict[str, Any] = {
@@ -274,31 +259,22 @@ def _emit_ir(
             "service": default_service,
             "file": filename,
         }
-        nodes.append(
-            SecurityNode(
-                node_id=policy_id, node_type=NodeType.WAF_POLICY,
-                layer=ControlLayer.WAF, name=policy_id,
-                attributes=policy_attrs, project_id=project_id,
-            )
-        )
+        nodes.append(SecurityNode(
+            node_id=policy_id, node_type=NodeType.WAF_POLICY, layer=ControlLayer.WAF,
+            name=policy_id, attributes=policy_attrs, project_id=project_id,
+        ))
         for rule in rules:
             r_node_id = f"waf-rule:{policy_id}:{rule.rule_id}"
-            nodes.append(
-                SecurityNode(
-                    node_id=r_node_id, node_type=NodeType.WAF_RULE,
-                    layer=ControlLayer.WAF, name=rule.rule_id,
-                    attributes={**rule.semantic_attrs, "file": rule.source_file or filename},
-                    project_id=project_id,
-                )
-            )
-            edges.append(
-                SecurityEdge(
-                    source_id=policy_id, target_id=r_node_id,
-                    relation=RelationType.HAS_RULE,
-                    evidence=(Evidence(source="gateway_ir", location=f"{filename}:{rule.rule_id}", summary=f"Policy {policy_id} rule {rule.rule_id} action={rule.action}"),),
-                    origin=EdgeOrigin.DETERMINISTIC, confidence=1.0, project_id=project_id,
-                )
-            )
+            nodes.append(SecurityNode(
+                node_id=r_node_id, node_type=NodeType.WAF_RULE, layer=ControlLayer.WAF,
+                name=rule.rule_id, attributes={**rule.semantic_attrs, "file": rule.source_file or filename},
+                project_id=project_id,
+            ))
+            edges.append(SecurityEdge(
+                source_id=policy_id, target_id=r_node_id, relation=RelationType.HAS_RULE,
+                evidence=(Evidence(source="gateway_ir", location=f"{filename}:{rule.rule_id}", summary=f"Policy {policy_id} rule {rule.rule_id} action={rule.action}"),),
+                origin=EdgeOrigin.DETERMINISTIC, confidence=1.0, project_id=project_id,
+            ))
     return nodes, edges
 
 
@@ -321,7 +297,7 @@ class GatewayIrCollector:
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
         for file_path in discover_files([Path(config.location)], suffixes=(".json", ".yaml", ".yml")):
-            for doc in _load_docs(file_path):
+            for doc in safe_load_docs(file_path, _LOGGER, "Gateway IR", json_suffixes=(".json",)):
                 if doc.get("kind") in ("HTTPRoute", "Ingress"):
                     routes = _normalize_k8s_route(doc, file_path.name, config)
                     n, e = _emit_ir(routes, [], "", "", file_path.name, config, project_id)

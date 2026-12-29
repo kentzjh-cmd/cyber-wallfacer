@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from wallfacer.collectors import CollectorHealth
-from wallfacer.collectors._io import discover_files, safe_read_json
+from wallfacer.collectors._io import discover_files, safe_read_json_optional
 from wallfacer.collectors.code_builder import CodeGraphBuilder, RawSink
 from wallfacer.models import (
     ConnectorMode,
@@ -19,6 +20,7 @@ from wallfacer.models import (
 from wallfacer.paths import canonicalize_uri, finding_fingerprint, sink_node_id
 from wallfacer.vulns import classify_vuln_type, extract_cwes
 
+_LOGGER = logging.getLogger(__name__)
 _SARIF_WEBROOT_PREFIXES = ("htdocs/", "www/", "public/", "webroot/")
 _SARIF_NOISE_SEGMENTS = (
     "/template/",
@@ -222,19 +224,9 @@ class SarifCollector:
 
     def health_check(self, config: DataSourceConfig) -> CollectorHealth:
         loc = Path(config.location) if config.location else None
-        if loc is not None and loc.exists():
-            return CollectorHealth(
-                source_id=config.source_id,
-                ok=True,
-                message=f"SARIF report readable at {loc}",
-                mode=ConnectorMode(config.mode),
-            )
-        return CollectorHealth(
-            source_id=config.source_id,
-            ok=False,
-            message=f"SARIF source location not found: {config.location!r}",
-            mode=ConnectorMode(config.mode),
-        )
+        ok = loc is not None and loc.exists()
+        msg = f"SARIF report readable at {loc}" if ok else f"SARIF source location not found: {config.location!r}"
+        return CollectorHealth(source_id=config.source_id, ok=ok, message=msg, mode=ConnectorMode(config.mode))
 
     def collect(
         self,
@@ -254,7 +246,7 @@ class SarifCollector:
         nodes: list[SecurityNode] = []
         edges: list[SecurityEdge] = []
         for sarif_file in discover_sarif_files(config):
-            data = safe_read_json(sarif_file)
+            data = safe_read_json_optional(sarif_file, _LOGGER, "SARIF")
             if not isinstance(data, Mapping):
                 continue
             sarif_nodes, sarif_edges, _ = parse_sarif_data(

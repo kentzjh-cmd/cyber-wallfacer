@@ -72,7 +72,7 @@ jobs:
             fi
           fi
           wallfacer run "${RUN_ARGS[@]}" > .wallfacer-runs/summary.out.json
-          LATEST_RUN=$(ls -1dt .wallfacer-runs/*/ | grep -v '/base/$' | { if [ -n "$BASE_ID" ]; then grep -v "/${BASE_ID}/$"; else cat; fi; } | head -n 1)
+          LATEST_RUN=$(ls -1dt .wallfacer-runs/*/ | grep -v '/base/$' | { if [ -n "$BASE_ID" ]; then grep -Fv "/${BASE_ID}/"; else cat; fi; } | head -n 1)
           echo "run_dir=${LATEST_RUN}" >> "$GITHUB_OUTPUT"
 
       - name: Export SARIF, OpenVEX, and RiskDelta Markdown
