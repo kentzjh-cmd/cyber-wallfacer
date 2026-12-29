@@ -947,7 +947,6 @@ class DisjointBatchPartitionAndHandoffTests(unittest.TestCase):
             llm_client=client,
             tools=[_ReadTool(), _WriteTool()],
             budget=AgentBudget(max_steps=10, max_tool_calls=10),
-            readonly_nudge_steps=3,
             loop_detection_threshold=3,
         )
         res = harness.run("sys", "usr")
@@ -957,13 +956,6 @@ class DisjointBatchPartitionAndHandoffTests(unittest.TestCase):
         self.assertNotIn("loop_hint", str(tool_msgs[0]["content"]))
         self.assertNotIn("loop_hint", str(tool_msgs[1]["content"]))
         self.assertIn("loop_hint", str(tool_msgs[2]["content"]))
-        self.assertTrue(
-            any(
-                "[Checkpoint reminder]" in str(m.get("content") or "")
-                for m in last_msgs
-                if m.get("role") == "user"
-            )
-        )
 
 
 if __name__ == "__main__":

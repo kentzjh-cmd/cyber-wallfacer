@@ -748,17 +748,10 @@ class HarnessCompactionTests(unittest.TestCase):
             tools=[_NoopTool()],
             budget=AgentBudget(max_steps=5, max_tool_calls=2, max_tokens=None),
             raise_on_budget=False,
-            convergence_warning_steps=1,
         )
         res = harness.run("sys", "user")
         self.assertEqual(res.final_answer, "final synthesis")
         self.assertIsNone(seen_tools[1])
-        self.assertTrue(
-            any(
-                "[Budget convergence FINAL]" in str(m.get("content", ""))
-                for m in seen_msgs[1]
-            )
-        )
 
 
 class _ScriptedLLM:

@@ -488,9 +488,7 @@ class AgentHarness:
         raise_on_budget: bool = True,
         compact_keep_recent_tools: int = 8,
         max_parallel_tool_calls: int = 6,
-        readonly_nudge_steps: int = 25,
         loop_detection_threshold: int = 3,
-        convergence_warning_steps: int = 20,
         scratchpad: AgentScratchpad | None = None,
         exploration_fsm: ExplorationFSM | None = None,
     ) -> None:
@@ -503,9 +501,7 @@ class AgentHarness:
         self.raise_on_budget = raise_on_budget
         self.compact_keep_recent_tools = compact_keep_recent_tools
         self.max_parallel_tool_calls = max(1, int(max_parallel_tool_calls))
-        self.readonly_nudge_steps = max(0, int(readonly_nudge_steps))
         self.loop_detection_threshold = max(0, int(loop_detection_threshold))
-        self.convergence_warning_steps = max(0, int(convergence_warning_steps))
         self.scratchpad = scratchpad
         self.exploration_fsm = exploration_fsm
 
@@ -538,14 +534,6 @@ class AgentHarness:
         consecutive_tool_errors = 0
         steps_used = 0
         runtime_context_cap: int | None = None
-        write_tools_available = sorted(
-            tname for tname in self._tools if is_persistent_write_tool(tname)
-        )
-        readonly_steps_without_write = 0
-        nudge_sent = False
-        convergence_warn_sent = False
-        convergence_urgent_sent = False
-        convergence_final_sent = False
         recent_readonly_sigs: dict[str, int] = {}
         live_llm = is_live_network_llm_client(self.llm_client)
 
@@ -892,110 +880,6 @@ class AgentHarness:
                         termination_reason=TerminationReason.FSM_CONVERGED,
                         termination_detail=directive.stop_reason, fsm_transitions=_fsm_log(),
                     )
-            if write_tools_available and self.readonly_nudge_steps > 0:
-                if any(is_persistent_write_tool(tn) for tn in step_tool_names):
-                    readonly_steps_without_write = 0
-                else:
-                    readonly_steps_without_write += 1
-                    if not nudge_sent and readonly_steps_without_write >= self.readonly_nudge_steps:
-                        nudge_sent = True
-                        messages.append(
-                            {
-                                "role": "user",
-                                "content": (
-                                    f"[Checkpoint reminder] You have completed "
-                                    f"{readonly_steps_without_write} consecutive read-only steps "
-                                    "without persisting any findings or handoffs. Please record "
-                                    f"confirmed items now using {', '.join(write_tools_available)} "
-                                    "(or finish if no further findings remain) before continuing."
-                                ),
-                            }
-                        )
-
-            if self.convergence_warning_steps > 0:
-                steps_remaining = self.budget.max_steps - step
-                calls_remaining = self.budget.max_tool_calls - tool_calls_used
-                call_warn_threshold = max(
-                    self.convergence_warning_steps, int(self.budget.max_tool_calls * 0.25)
-                )
-                call_urgent_threshold = max(10, int(self.budget.max_tool_calls * 0.12))
-                call_final_threshold = max(5, int(self.budget.max_tool_calls * 0.04))
-                token_ratio = (
-                    tokens_used / self.budget.max_tokens
-                    if (self.budget.max_tokens is not None and self.budget.max_tokens > 0)
-                    else 0.0
-                )
-                near_step_limit = (
-                    self.budget.max_steps > self.convergence_warning_steps
-                    and 0 < steps_remaining <= self.convergence_warning_steps
-                )
-                near_call_limit = (
-                    self.budget.max_tool_calls > self.convergence_warning_steps
-                    and 0 <= calls_remaining <= call_warn_threshold
-                )
-                near_token_limit = token_ratio >= 0.80 and steps_remaining > 0
-                if near_step_limit or near_call_limit or near_token_limit:
-                    final_tier = (
-                        (near_step_limit and steps_remaining <= 3)
-                        or (near_call_limit and calls_remaining <= call_final_threshold)
-                        or (calls_remaining <= 0 and steps_remaining > 0)
-                        or token_ratio >= 0.96
-                    )
-                    urgent = (
-                        (near_step_limit and steps_remaining <= 10)
-                        or (near_call_limit and calls_remaining <= call_urgent_threshold)
-                        or token_ratio >= 0.90
-                    )
-                    token_note = (
-                        f" ({int(token_ratio * 100)}% of token budget used)"
-                        if token_ratio >= 0.80
-                        else ""
-                    )
-                    write_hint = (
-                        ", ".join(write_tools_available)
-                        if write_tools_available
-                        else "your persistence tools"
-                    )
-                    if final_tier and not convergence_final_sent:
-                        convergence_final_sent = True
-                        convergence_urgent_sent = True
-                        convergence_warn_sent = True
-                        if calls_remaining <= 0:
-                            notice = (
-                                f"[Budget convergence FINAL] {steps_remaining} step(s) / "
-                                f"0 tool calls remain{token_note}: do NOT invoke any tools; "
-                                "emit your concise final summary now."
-                            )
-                        else:
-                            notice = (
-                                f"[Budget convergence FINAL] Only {steps_remaining} step(s) / "
-                                f"{calls_remaining} tool call(s) remain{token_note}. "
-                                "Stop all read-only calls immediately, persist any final confirmed "
-                                f"findings via {write_hint}, then emit your concise final summary."
-                            )
-                        messages.append({"role": "user", "content": notice})
-                    elif urgent and not convergence_urgent_sent:
-                        convergence_urgent_sent = True
-                        convergence_warn_sent = True
-                        notice = (
-                            f"[Budget convergence URGENT] Only {steps_remaining} step(s) / "
-                            f"{max(0, calls_remaining)} tool call(s) remain{token_note}. "
-                            "STOP opening new exploration branches immediately. Persist every "
-                            f"confirmed finding, edge, verdict, or refutation now via {write_hint}, "
-                            "then emit your concise final summary."
-                        )
-                        messages.append({"role": "user", "content": notice})
-                    elif not convergence_warn_sent:
-                        convergence_warn_sent = True
-                        notice = (
-                            f"[Budget convergence] {steps_remaining} step(s) / "
-                            f"{max(0, calls_remaining)} tool call(s) remain{token_note}. "
-                            "Begin converging: avoid low-priority detours, finish verifying your "
-                            f"highest-value leads, and persist confirmed items via {write_hint} "
-                            "before the budget ends."
-                        )
-                        messages.append({"role": "user", "content": notice})
-
             if on_step is not None:
                 try:
                     on_step(

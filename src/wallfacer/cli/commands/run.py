@@ -47,7 +47,7 @@ from wallfacer.service import (
     merge_unique_edges,
     resolve_workspace_collaboration_roots,
 )
-from wallfacer.service.impact_router import prepare_incremental_context
+from wallfacer.service.impact_router import merge_preserved_chains, prepare_incremental_context
 from wallfacer.service.review_queue import (
     build_review_queue,
     invalidate_stale_reviews,
@@ -965,13 +965,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                         store.save_chain(cc)
                         if cc.chain_id not in known_cids:
                             chains.append(cc)
-                if inc_mode and include_cves_arg and inc_ctx is not None and inc_ctx.preserved_cve_chains:
-                    known_cids = {c.chain_id for c in chains}
-                    for cc in inc_ctx.preserved_cve_chains:
-                        if cc.chain_id not in known_cids:
-                            store.save_chain(cc)
-                            chains.append(cc)
-                            known_cids.add(cc.chain_id)
+                if inc_mode and inc_ctx is not None:
+                    merge_preserved_chains(store, chains, inc_ctx, include_cves=include_cves_arg)
             if tracker is not None:
                 tracker.complete_stage("deduce", f"Deduced {len(chains)} attack chain(s)")
         else:
