@@ -482,4 +482,7 @@ PYTHONPATH=src python3 -m wallfacer.cli run --workspace <workspace> --verify --c
 
 1. **标准离线导出优先**：任何支持导出 SARIF 2.1.0、CycloneDX 1.5+ 或 OCSF `2002`/`2003` 的商业扫描器、CSPM 或 EDR 均可零定制代码开箱接入。
 2. **先求值再入图**：CI 流水线应在调用 Wallfacer 前先执行 `terraform show -json` 或 `helm template` / `kustomize build`，确保 Wallfacer 消费确定性的求值结果。
-3. **通过 `entry_points` 挂载外部插件**：专有在线 API 拉取器应作为独立外部包通过 `wallfacer.collectors` Python `entry_points` 组注册，继承 §1.3 的凭证隔离硬规则，不膨胀核心依赖。
+3. **通过 `entry_points` 挂载外部插件**：专有在线 API 拉取器应作为独立外部包通过 `wallfacer.collectors` Python `entry_points` 组注册（返回 `(collector, ConnectorSpec)`）。`default_connector_registry()` 在加载时强制执行两道安全校验：
+   - 只读 `ConnectorSpec` 与凭证卫生校验（`secret_env_keys` 必须为大写环境变量名，且规格元数据不得包含明文令牌或凭据）。
+   - 内置保护：禁止注册通配 `(layer, "*")` 或覆盖既有内置 provider 名称与别名。
+   - 最小离线插件模板见 [`examples/plugins/sample-offline-adapter/`](../../examples/plugins/sample-offline-adapter/)。

@@ -482,4 +482,7 @@ Commercial blue-team products (Microsoft Defender, Qualys, CrowdStrike, Tenable,
 
 1. **Standard offline export first**: Any commercial scanner, CSPM, or EDR that exports SARIF 2.1.0, CycloneDX 1.5+, or OCSF `2002`/`2003` works out of the box with zero custom code.
 2. **Evaluated IaC before ingestion**: CI pipelines must run `terraform show -json` or `helm template` / `kustomize build` prior to invoking Wallfacer so Wallfacer consumes deterministic evaluated state.
-3. **External plugins via `entry_points`**: Proprietary API pullers belong in external packages registering under the `wallfacer.collectors` Python `entry_points` group, inheriting the credential-isolation rules in §1.3 without expanding core dependencies.
+3. **External plugins via `entry_points`**: Proprietary API pullers belong in external packages registering under the `wallfacer.collectors` Python `entry_points` group (returning `(collector, ConnectorSpec)`). At load time `default_connector_registry()` enforces two mandatory guardrails:
+   - Read-only `ConnectorSpec` and credential hygiene validation (`secret_env_keys` must be uppercase environment-variable names and spec metadata must contain no plaintext tokens/credentials).
+   - Built-in protection: plugins may not register wildcard `(layer, "*")` providers or override existing built-in provider names/aliases.
+   - See the minimal template at [`examples/plugins/sample-offline-adapter/`](../examples/plugins/sample-offline-adapter/).

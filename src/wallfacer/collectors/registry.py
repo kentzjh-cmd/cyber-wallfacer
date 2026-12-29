@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import importlib.metadata
+import logging
+import re
+from typing import Any
+
 from wallfacer.collectors import BaseCollector, ConnectorSpec
 from wallfacer.collectors.baseline import BaselineCollector
 from wallfacer.collectors.cloud import CloudCollector
@@ -15,6 +20,16 @@ from wallfacer.collectors.standards.ocsf import OcsfCollector
 from wallfacer.collectors.standards.sarif import SarifCollector
 from wallfacer.collectors.waf import WafCollector
 from wallfacer.models import ConnectorMode, ControlLayer
+
+PLUGIN_ENTRY_POINT_GROUP = "wallfacer.collectors"
+_LOGGER = logging.getLogger(__name__)
+_ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+_PLAINTEXT_SECRET_RE = re.compile(
+    r"(?i)(?:\bbearer\s+\S+|\bbasic\s+\S+|\bsk-[a-z0-9_-]{8,}|\bghp_[a-z0-9]{10,}|\bakia[0-9a-z]{12,}|\b(?:password|secret|api_?key|token)\s*[:=]\s*['\"]?[^\s'\"$]{4,})"
+)
+_ALLOWED_PLUGIN_MODES: frozenset[ConnectorMode] = frozenset(
+    {ConnectorMode.OFFLINE_SNAPSHOT, ConnectorMode.ONLINE_READONLY}
+)
 
 
 class CollectorRegistry:
@@ -53,6 +68,11 @@ class CollectorRegistry:
         collector = self.resolve(layer, "*")
         return collector if collector is not None else default
 
+    def has_key(self, layer: ControlLayer, provider: str) -> bool:
+        """Return True when ``(layer, provider)`` is already explicitly registered."""
+        key = (layer, provider.strip().lower() or "*")
+        return key in self._collectors
+
     def list_specs(self, layer: ControlLayer | None = None) -> list[ConnectorSpec]:
         """Return registered connector catalog metadata sorted by layer and provider."""
         specs = [
@@ -64,7 +84,96 @@ class CollectorRegistry:
         return specs
 
 
-def default_connector_registry() -> CollectorRegistry:
+def _unpack_plugin_target(loaded: Any) -> tuple[Any, Any] | None:
+    if isinstance(loaded, tuple) and len(loaded) == 2:
+        return loaded[0], loaded[1]
+    if hasattr(loaded, "collector") and hasattr(loaded, "spec"):
+        return loaded.collector, loaded.spec
+    if hasattr(loaded, "connector_spec"):
+        return loaded, loaded.connector_spec
+    return None
+
+
+def _validate_plugin_spec(
+    registry: CollectorRegistry,
+    collector: Any,
+    spec: Any,
+    plugin_name: str,
+) -> tuple[bool, str]:
+    if not isinstance(spec, ConnectorSpec):
+        return False, f"plugin {plugin_name!r} must declare a ConnectorSpec"
+    if not isinstance(spec.layer, ControlLayer):
+        return False, f"plugin {plugin_name!r} has invalid ControlLayer: {spec.layer!r}"
+    norm_provider = spec.provider.strip().lower()
+    if not norm_provider or norm_provider == "*":
+        return False, f"plugin {plugin_name!r} cannot register wildcard or empty provider"
+    if not spec.supported_modes or not all(
+        isinstance(m, ConnectorMode) and m in _ALLOWED_PLUGIN_MODES for m in spec.supported_modes
+    ):
+        return False, f"plugin {plugin_name!r} must declare read-only ConnectorMode values"
+    if not callable(getattr(collector, "health_check", None)) or not callable(
+        getattr(collector, "collect", None)
+    ):
+        return False, f"plugin {plugin_name!r} collector must implement health_check() and collect()"
+    if registry.has_key(spec.layer, norm_provider):
+        return False, (
+            f"plugin {plugin_name!r} cannot override built-in provider "
+            f"({spec.layer.value}, {norm_provider})"
+        )
+    for alias in spec.aliases:
+        norm_alias = str(alias).strip().lower()
+        if not norm_alias or norm_alias == "*" or registry.has_key(spec.layer, norm_alias):
+            return False, (
+                f"plugin {plugin_name!r} cannot register wildcard or override built-in alias "
+                f"({spec.layer.value}, {norm_alias})"
+            )
+    env_keys = getattr(collector, "secret_env_keys", ()) or ()
+    for env_key in env_keys:
+        if not isinstance(env_key, str) or not _ENV_KEY_RE.match(env_key):
+            return False, f"plugin {plugin_name!r} has invalid secret_env_keys entry: {env_key!r}"
+    text_fields = [
+        spec.description,
+        *spec.expected_inputs,
+        *spec.required_permissions,
+        *spec.recommended_options,
+        *spec.produces_node_types,
+    ]
+    for text in text_fields:
+        if isinstance(text, str) and _PLAINTEXT_SECRET_RE.search(text):
+            return False, f"plugin {plugin_name!r} rejected: plaintext credential detected in spec"
+    return True, ""
+
+
+def _load_collector_plugins(registry: CollectorRegistry) -> None:
+    try:
+        eps = importlib.metadata.entry_points(group=PLUGIN_ENTRY_POINT_GROUP)
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.warning("Failed to query %s entry points: %s", PLUGIN_ENTRY_POINT_GROUP, exc)
+        return
+    for ep in eps:
+        try:
+            loaded = ep.load()
+            target = loaded() if callable(loaded) and not hasattr(loaded, "collect") else loaded
+            unpacked = _unpack_plugin_target(target)
+            if unpacked is None:
+                _LOGGER.warning(
+                    "Rejected collector plugin %r: expected (collector, ConnectorSpec)", ep.name
+                )
+                continue
+            collector, spec = unpacked
+            ok, reason = _validate_plugin_spec(registry, collector, spec, ep.name)
+            if not ok:
+                _LOGGER.warning("Rejected collector plugin: %s", reason)
+                continue
+            norm_provider = spec.provider.strip().lower()
+            registry.register(spec.layer, norm_provider, collector, spec)
+            for alias in spec.aliases:
+                registry.register(spec.layer, str(alias).strip().lower(), collector)
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.warning("Failed to load collector plugin %r: %s", getattr(ep, "name", ep), exc)
+
+
+def default_connector_registry(*, load_plugins: bool = True) -> CollectorRegistry:
     """Build the default multi-provider ``CollectorRegistry`` across all five security layers."""
     registry = CollectorRegistry()
 
@@ -390,12 +499,15 @@ def default_connector_registry() -> CollectorRegistry:
     for alias in nginx_aliases:
         registry.register(ControlLayer.CLOUD, alias, nginx_col)
 
+    if load_plugins:
+        _load_collector_plugins(registry)
+
     return registry
 
 
-def default_collector_registry() -> dict[ControlLayer, BaseCollector]:
+def default_collector_registry(*, load_plugins: bool = True) -> dict[ControlLayer, BaseCollector]:
     """Return the backward-compatible five-layer default collector dictionary."""
-    reg = default_connector_registry()
+    reg = default_connector_registry(load_plugins=load_plugins)
     layers = (
         ControlLayer.CODE,
         ControlLayer.WAF,
@@ -411,6 +523,7 @@ def default_collector_registry() -> dict[ControlLayer, BaseCollector]:
 
 
 __all__ = [
+    "PLUGIN_ENTRY_POINT_GROUP",
     "CollectorRegistry",
     "default_collector_registry",
     "default_connector_registry",

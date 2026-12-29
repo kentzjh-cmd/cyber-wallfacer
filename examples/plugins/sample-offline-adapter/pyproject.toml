@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wallfacer-sample-offline-adapter"
+version = "0.1.0"
+description = "Minimal read-only Cyber Wallfacer collector plugin template"
+requires-python = ">=3.10"
+
+[project.entry-points."wallfacer.collectors"]
+sample-offline = "sample_offline_adapter:register"
