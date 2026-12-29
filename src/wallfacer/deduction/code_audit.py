@@ -1077,8 +1077,8 @@ class CodeAuditAgent:
                 covered_rel.add(rel)
                 sink_dir_rels.add(_parent_rel(rel))
 
-        targets.extend(self._build_high_risk_dir_targets(roots, sink_dir_rels, covered_rel))
-
+        if not normalized_targets:
+            targets.extend(self._build_high_risk_dir_targets(roots, sink_dir_rels, covered_rel))
         return sorted(
             targets,
             key=lambda item: (-int(item["risk_score"]), str(item["target_id"])),

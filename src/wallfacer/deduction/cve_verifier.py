@@ -20,7 +20,7 @@ using defender transparency:
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -496,9 +496,11 @@ def deduce_cve_chains(
     code_roots: Sequence[str | Path] = (),
     min_severity: str = "HIGH",
     min_confidence: float = 0.75,
+    target_cve_node_ids: Collection[str] | None = None,
 ) -> list[AttackChain]:
     """Deduce evidence-backed AttackChains anchored at system/component CVE nodes."""
     min_rank = _SEVERITY_ORDER.get(min_severity.strip().upper(), 3)
+    target_set = set(target_cve_node_ids) if target_cve_node_ids is not None else None
     cve_nodes = sorted(
         (
             n
@@ -506,6 +508,7 @@ def deduce_cve_chains(
             if n.node_type == NodeType.VULNERABILITY
             and bool(n.attributes.get("cve_id"))
             and not n.node_id.startswith("vuln:sink")
+            and (target_set is None or n.node_id in target_set)
         ),
         key=lambda n: n.node_id,
     )
