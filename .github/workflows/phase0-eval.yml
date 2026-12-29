@@ -43,14 +43,14 @@ jobs:
           cache: pip
 
       - name: Cache OWASP Benchmark corpus
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .cache/owasp-benchmark
           key: owasp-benchmark-${{ hashFiles('scripts/fetch_owasp_benchmark.py') }}
 
       - name: Cache Semgrep pipx environment
         id: semgrep-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.local/share/pipx
