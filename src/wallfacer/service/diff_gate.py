@@ -159,6 +159,7 @@ def evaluate_pr_gate(
     baseline_keys: Iterable[str] | Mapping[str, Any] | None = None,
     changed_paths: Sequence[str] | None = None,
     project_id: str = "",
+    risk_delta: Any | None = None,
 ) -> GateReport:
     """Evaluate the diff-aware PR gate for ``chains``.
 
@@ -214,6 +215,47 @@ def evaluate_pr_gate(
             )
             continue
         report.new_findings.append(finding)
+
+    if risk_delta is not None:
+        rd = risk_delta.to_dict() if hasattr(risk_delta, "to_dict") else dict(risk_delta)
+        existing_keys = {f.key for f in report.new_findings}
+        for bucket, reason in (
+            ("new_chains", "new_chain"),
+            ("revived_chains", "revived_chain"),
+            ("newly_reachable_cves", "newly_reachable_cve"),
+        ):
+            for item in rd.get(bucket) or ():
+                dkey = str(item.get("key") or item.get("chain_id") or "")
+                if dkey and dkey not in existing_keys:
+                    existing_keys.add(dkey)
+                    report.new_findings.append(
+                        GateFinding(
+                            key=dkey,
+                            chain_id=str(item.get("chain_id") or dkey),
+                            status=str(item.get("status") or "exploitable"),
+                            reachability=str(item.get("reachability") or "unknown"),
+                            exploitability=item.get("exploitability"),
+                            impact_level=str(item.get("impact_level") or "high"),
+                            touched_files=tuple(str(p) for p in (item.get("touched_files") or ())),
+                            reasons=(reason,),
+                        )
+                    )
+        for item in rd.get("tier_upgraded_findings") or ():
+            to_tier = str(item.get("to_tier") or item.get("evidence_tier") or "")
+            dkey = str(item.get("canonical_key") or item.get("node_id") or "")
+            if to_tier in ("runtime_proven", "code_confirmed") and dkey and dkey not in existing_keys:
+                existing_keys.add(dkey)
+                report.new_findings.append(
+                    GateFinding(
+                        key=dkey,
+                        chain_id=str(item.get("node_id") or dkey),
+                        status="upgraded",
+                        reachability="unknown",
+                        exploitability=None,
+                        impact_level="high",
+                        reasons=("tier_upgraded", f"{item.get('from_tier', '')}->{to_tier}"),
+                    )
+                )
 
     report.passed = len(report.new_findings) == 0
     return report

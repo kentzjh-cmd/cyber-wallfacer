@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from wallfacer.guardrails.confinement import confined_file_fingerprint, normalize_roots
-from wallfacer.models import ControlLayer, NodeType, SecurityNode, WorkspaceConfig
+from wallfacer.models import ControlLayer, GraphProvenance, NodeType, SecurityNode, WorkspaceConfig
 from wallfacer.paths import semantic_asset_fingerprint
 
 MANIFEST_SCHEMA_VERSION = 1
@@ -22,7 +22,7 @@ RUN_GRAPH_SNAPSHOT_NAME = "graph_snapshot.json"
 VALID_BASELINE_TERMINATIONS: frozenset[str] = frozenset({"completed", "fsm_converged"})
 
 _SEVERITY_RANK = {"UNKNOWN": 0, "NONE": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-_SKIP_DIRS = frozenset({".git", "node_modules", "vendor", "__pycache__", ".venv", "venv", "dist", "build", "runs"})
+_SKIP_DIRS = frozenset({".git", "node_modules", "vendor", "__pycache__", ".venv", "venv", "dist", "build", "runs", "target", ".gradle", "out"})
 _CODE_EXTS = frozenset({".py", ".go", ".js", ".jsx", ".ts", ".tsx", ".java", ".kt", ".php", ".rb", ".rs", ".cs", ".c", ".cpp", ".h", ".jsp"})
 _CONFIG_EXTS = frozenset({".yml", ".yaml", ".json", ".toml", ".ini", ".cfg", ".conf", ".xml", ".properties", ".tf", ".tfvars", ".hcl"})
 _LANG_PKG_CLASSES = frozenset({"lang-pkgs", "language", "dependency", "library"})
@@ -35,6 +35,7 @@ _RULE_NODE_KIND = {
     NodeType.CLOUD_RESOURCE: "sg",
 }
 _DEP_TARGET_HINTS = ("requirements.txt", "pyproject.toml", "go.mod", "package-lock.json", "pom.xml", "yarn.lock")
+_REPORT_PROVIDERS = frozenset({"trivy", "grype", "qualys", "defender", "sarif", "semgrep-sarif"})
 _MAX_FILES_PER_ROOT = 2000
 
 
@@ -256,7 +257,7 @@ def _collect_roots(ws: WorkspaceConfig) -> tuple[tuple[Path, ...], list[Path], l
             _add(raw, code_list, seen_code)
         if src.layer == ControlLayer.CODE:
             _add(src.location, code_list, seen_code)
-        else:
+        elif str(getattr(src, "provider", "") or "").strip().lower() not in _REPORT_PROVIDERS:
             _add(src.location, cfg_list, seen_cfg)
     return normalize_roots(root_dir, (*code_list, *cfg_list)), code_list, cfg_list
 
@@ -313,7 +314,7 @@ def build_asset_manifest(
     nodes: list[SecurityNode] = list(store.list_nodes(project_id=ws.project_id)) if store is not None else []
     node_ids_by_path: dict[str, list[str]] = {}
     for node in nodes:
-        raw_file = str(node.attributes.get("file") or node.attributes.get("config_file") or "").strip()
+        raw_file = str(node.attributes.get("file") or node.attributes.get("file_path") or node.attributes.get("hint_file") or node.attributes.get("config_file") or "").strip()
         if raw_file:
             canon, _ = confined_file_fingerprint(roots, raw_file)
             node_ids_by_path.setdefault(canon or raw_file.replace("\\", "/").removeprefix("./"), []).append(node.node_id)
@@ -338,6 +339,8 @@ def build_asset_manifest(
             rk = str(node.attributes.get("resource_type") or node.attributes.get("kind") or "").lower()
             if not any(tok in rk for tok in ("security_group", "sg", "network_policy", "firewall", "ingress", "acl")):
                 rule_kind = None
+        if rule_kind is not None and node.node_id.startswith("cfg:") and node.provenance == GraphProvenance.AGENT_ANCHORED:
+            continue
         if rule_kind is not None:
             sem_fp = semantic_asset_fingerprint(node.node_type.value, node.layer.value, node.attributes)
             src = str(node.attributes.get("file") or node.attributes.get("config_file") or "").strip()
@@ -350,7 +353,7 @@ def build_asset_manifest(
             if not cve_id:
                 continue
             cat = _vuln_category(attrs)
-            pkg = str(attrs.get("package") or attrs.get("package_name") or "").strip()
+            pkg = str(attrs.get("pkg") or attrs.get("package") or attrs.get("package_name") or "").strip()
             inst = str(attrs.get("installed_version") or "").strip()
             fixed = str(attrs.get("fixed_version") or "").strip()
             sev = str(attrs.get("severity") or "UNKNOWN").strip().upper()

@@ -167,13 +167,21 @@ def attach_state_envelope(
             top_chain = fallback_chain
     epistemic = _derive_epistemic_status(tool_name, result)
     enriched = dict(result)
-    enriched["_state"] = {
+    state: dict[str, Any] = {
         "pending_review_count": pending,
         "top_frontier_chain": top_chain,
         "epistemic_status": epistemic,
         "missing_for_closure": _derive_missing_for_closure(tool_name, result, epistemic),
         "next_tool": _derive_next_tool(tool_name, arguments, result, pending, top_chain),
     }
+    raw_delta = result.get("delta_summary") or result.get("risk_delta")
+    if isinstance(raw_delta, Mapping):
+        state["delta_summary"] = {
+            k: raw_delta[k]
+            for k in ("base_run_id", "new_chains", "revived_chains", "new_findings", "tier_upgraded_findings", "newly_reachable_cves", "resolved_items", "is_empty")
+            if k in raw_delta
+        }
+    enriched["_state"] = state
     return enriched
 
 

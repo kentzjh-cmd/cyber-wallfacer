@@ -165,3 +165,28 @@ To validate the deterministic `ExplorationFSM` and upgraded `update_plan` protoc
 - **v1 lesson (over-aggressive irreversible `WIND_DOWN`)**: a fixed 15-step idle limit with one-way `WIND_DOWN` cut tokens by `86%` (`4.99M`), but stalled `6/7` batches at exactly step `18` and halved aligned cross-layer edges (`70 -> 29`).
 - **v2 fine-tuning verified live (`1167e25`)**: adding non-blocking `[FSM:CHECKPOINT]`, write-recoverable `WIND_DOWN`, information-gain spinning detection (`no_new_info`), `STALLED -> FORCE_SWITCH` grace buffer, per-stage presets, and incremental write-back prompt cadence restored and surpassed PR #203 discovery depth (`73` vs `70` aligned edges, `15` vs `13` confirmed findings, `22` vs `15` HTTP receipts) while cutting steps by `42%` and tokens by `46%`.
 - **Key live FSM traces**: `config-recon:batch-1` triggered `WIND_DOWN@22(idle_limit)`, recovered on real write-back at step `23` (`wind_down_recovered_via_write`), and converged naturally at `34(all_terminal)`; `config-recon:batch-2` trimmed PR #203's `175`-step runaway down to `91` steps with `31` alignment edges and `all_terminal` convergence; both v1 and v2 completed with `exit 0` and empty `stderr`.
+
+---
+
+## 8. Incremental Scan & Risk-Delta Regression Matrix (PR-1 / PR-2 / PR-3, 2026-12-29)
+
+Using the completed PR #204 live Teedy run (`20261229T012243Z-b5a326`, `fsm_converged`, `19.25M` tokens, `3,731.3 s`) as `baseline_run` (with its 4-axis `asset_manifest.json` seeded from fresh source sync: `code=433`, `config=28`, `rules=707`, `vulnerabilities=109`), we executed the 4 controlled incremental experiments (`--incremental --base-run 20261229T012243Z-b5a326`). Every mutated file in the Teedy workspace was backed up and restored byte-for-byte in `try/finally`.
+
+| Exp | Injected Change | Run ID | Skipped Stages (`skipped_summary`) | Key Outcome (`risk_delta.json`) | Elapsed / LLM Tokens |
+| --- | --- | --- | --- | --- | ---: |
+| **Exp-A** | None (0 changes) | `20261229T032130Z-c3fe49` | `config_recon=1, code_audit=1, deduce=1` | **`is_empty=True`** (`0` new/revived/findings/upgrades/CVEs/resolved) | **`4.318 s`** (< 5 s redline, `>860x` faster) / **`0` tokens** |
+| **Exp-B** | 1 WAF rule (`waf-rule:901001`: `deny` -> `pass`) | `20261229T032203Z-5f6c47` | `config_recon=0*, code_audit=1, deduce=0` | `revived_chains=42`, `new_chains=0`, `new_findings=0`, `newly_reachable_cves=1` | `76.075 s` / **`0` tokens** (`0` `code_audit` runs) |
+| **Exp-C** | Inject 1 used-pkg CVE (`CVE-2026-99001`, `org.jsoup:jsoup`) + 1 unused-pkg CVE (`CVE-2026-99002`, `com.example:nonexistent-unused-lib`) | `20261229T032449Z-fed42d` | `config_recon=1, code_audit=1, deduce=0` | Only 2 injected CVEs verified; **`CVE-2026-99001` in `newly_reachable_cves`** (`needs_sandbox_check`), **`CVE-2026-99002` `mitigated`** (`unused_in_code`) | `23.173 s` (`161x` faster) / **`0` tokens** |
+| **Exp-D** | Edit 1 Java Controller (`CommentResource.java`, benign comment) | `20261229T032543Z-f596ef` | `config_recon=1, code_audit=0, deduce=0` | `audit_target_files` scoped strictly to **`1 / 12` audit targets (`91.7%` reduction)** and **`1 / 433` source files (`99.77%`)**; `risk_delta.json` emitted | `82.245 s` / deterministic mode** |
+
+*\*Notes:*
+- *Exp-B*: `config_recon_skipped=0` because the mutated CRS `.conf` file resides inside the `src-waf` source directory and therefore also triggered `config.modified` alongside `rules.modified`; deterministic alignment ran with `0` LLM calls/tokens.
+- *Exp-D*: `WALLFACER_LLM_API_KEY` / `GLM_API_KEY` were unset in the non-interactive execution shell, so Exp-D verified exact single-file target scoping (`12 -> 1` targets, `91.7%` scope reduction; `config_recon` 100% skipped) deterministically rather than live LLM token billing.
+- *Baseline delta note*: Exp-B/C/D compared deterministic deduce output against the live-LLM baseline `20261229T012243Z-b5a326`, accounting for baseline live-only chains appearing in `resolved_items` (`106`).
+
+### Real-Lab Defects Caught & Fixed During Teedy Validation
+
+1. **Stale global `runs/graph_snapshot.json` preload on `--incremental` runs** (`cli/commands/run.py`): when `--base-run` was passed without `--resume-run`, `run.py` preloaded the older global workspace snapshot before `prepare_incremental_context()` ran, injecting a stale `cfg:edr_policy` node and causing Exp-A to falsely trigger `deduce`. Fixed by skipping the global snapshot preload on `--incremental`/`--base-run` invocations.
+2. **Agent-created `cfg:*` rules & collector enrichment drift** (`workspace/manifest.py`): `cfg:*` nodes with `AGENT_ANCHORED` provenance are now excluded from the `rules` axis (already tracked via `config` file SHA-256), while collector-originated WAF policies (e.g. `waf-crs-teedy`) remain tracked even after agent enrichment.
+3. **Vulnerability report files leaking into `config` axis & Trivy `pkg` field name** (`workspace/manifest.py`): excluded report providers (`trivy`, `grype`, `qualys`, `defender`, `sarif`, `semgrep-sarif`) from `cfg_list` so updating `teedy-trivy.json` never triggers `config_recon`, and read `attrs.get("pkg")` before `package`/`package_name` so canonical `vuln_key` preserves exact Maven/npm package coordinates (fixing Exp-C and reverse CVE resurrection on real Trivy snapshots).
+

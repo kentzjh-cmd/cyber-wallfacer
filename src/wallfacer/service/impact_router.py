@@ -407,7 +407,7 @@ def prepare_incremental_context(
     )
     pruned = 0
     if plan.mode == "incremental" and isinstance(store, SecurityGraph):
-        load_graph_snapshot(snap_path, store=store, project_id=ws.project_id, agent_overlay_only=True)
+        load_graph_snapshot(snap_path, store=store, project_id=ws.project_id, agent_overlay_only=not plan.is_noop)
         pruned = prune_removed_assets(store, ws.project_id, plan.prune_node_ids)
     skipped = {
         "config_recon_skipped": int(plan.mode == "incremental" and not plan.run_config_recon),

@@ -275,6 +275,7 @@ def render_report(
     termination_reason: str | None = None,
     runtime_observations: Sequence[Any] | None = None,
     nodes: Sequence[Any] | None = None,
+    risk_delta: Any | None = None,
 ) -> str:
     effective_termination = termination_reason or (
         collaboration_report.termination_reason.value
@@ -321,6 +322,8 @@ def render_report(
             ]
         if collaboration_report is not None:
             payload["collaboration"] = _serialize_collaboration_report(collaboration_report)
+        if risk_delta is not None:
+            payload["risk_delta"] = risk_delta.to_dict() if hasattr(risk_delta, "to_dict") else dict(risk_delta)
         return json.dumps(
             payload,
             indent=2,
@@ -492,6 +495,29 @@ def render_report(
                     f"| refuted/corrected | `refuted` (0.00) | `{item['node_id']}` | "
                     f"`{where_safe}` | {item.get('receipt_count', 0)} | {title} |"
                 )
+            lines.append("")
+        if risk_delta is not None:
+            rd = risk_delta.to_dict() if hasattr(risk_delta, "to_dict") else dict(risk_delta)
+            base_id = str(rd.get("base_run_id") or "baseline")
+            lines.append(f"## Risk Delta (vs `{base_id}`)")
+            lines.append(
+                f"- New Chains: **{len(rd.get('new_chains') or ())}** | "
+                f"Revived Chains: **{len(rd.get('revived_chains') or ())}** | "
+                f"New Findings: **{len(rd.get('new_findings') or ())}** | "
+                f"Tier Upgrades: **{len(rd.get('tier_upgraded_findings') or ())}** | "
+                f"Newly Reachable CVEs: **{len(rd.get('newly_reachable_cves') or ())}** | "
+                f"Resolved: **{len(rd.get('resolved_items') or ())}**"
+            )
+            for label, key in (
+                ("New Chain", "new_chains"),
+                ("Revived Chain", "revived_chains"),
+                ("Newly Reachable CVE", "newly_reachable_cves"),
+                ("Tier Upgraded", "tier_upgraded_findings"),
+            ):
+                for item in (rd.get(key) or ())[:10]:
+                    ident = item.get("chain_id") or item.get("canonical_key") or item.get("key") or ""
+                    extra = f" ({item['from_tier']} -> {item['to_tier']})" if item.get("to_tier") else ""
+                    lines.append(f"  - **{label}**: `{ident}`{extra}")
             lines.append("")
         lines.append("## Deduced Attack Chains (Kill Chain P1 -> P2 -> P3)")
     else:

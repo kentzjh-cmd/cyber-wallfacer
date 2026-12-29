@@ -13,6 +13,8 @@ from wallfacer.closure import (
     render_pr_closure_markdown,
     select_remediation_option,
 )
+from wallfacer.deduction.code_audit import resolve_workspace_code_roots
+from wallfacer.deduction.cve_verifier import deduce_cve_chains
 from wallfacer.deduction.frontier import build_frontier_choke_inputs
 from wallfacer.graph import (
     GraphStore,
@@ -355,6 +357,8 @@ def action_run_pipeline(
     assume_breach_node_id = str(arguments.get("assume_breach_node_id") or "").strip() or None
     include_crown_jewels = bool(arguments.get("include_crown_jewels", False))
     resume_run_id = str(arguments.get("resume_run_id") or "").strip() or None
+    incremental = bool(arguments.get("incremental", False))
+    base_run_id = str(arguments.get("base_run_id") or "").strip() or None
     save_run = bool(arguments.get("save_run", False))
     explicit_run_id = str(arguments.get("run_id") or "").strip() or None
     include_choke_points = bool(arguments.get("include_choke_points", True))
@@ -372,6 +376,11 @@ def action_run_pipeline(
 
     overlay_stateful_findings(ws, store)
     service.sync_and_align(ws, store)
+    inc_ctx = None
+    if incremental or base_run_id:
+        from wallfacer.service.impact_router import prepare_incremental_context
+
+        inc_ctx = prepare_incremental_context(ws, store, base_run_id=base_run_id)
 
     resume_summary: dict[str, Any] | None = None
     reusable_gate_keys: set[tuple[str, str]] = set()
@@ -383,27 +392,47 @@ def action_run_pipeline(
     else:
         exploration = service.create_exploration(ws, store)
 
-    if use_llm:
+    inc_mode = inc_ctx is not None and inc_ctx.plan.mode == "incremental"
+    skip_recon = inc_mode and inc_ctx is not None and not inc_ctx.plan.run_config_recon
+    skip_audit = inc_mode and inc_ctx is not None and not inc_ctx.plan.run_code_audit
+    if use_llm and not skip_recon:
         if llm_client is None:
             warnings.append("use_llm=true but no LLM client is available; configuration reconnaissance was skipped.")
         else:
-            recon_report, _ = service.recon_config(ws, store, llm_client=llm_client, exploration=exploration)
+            recon_targets = inc_ctx.plan.recon_config_files if (inc_mode and inc_ctx is not None and not inc_ctx.plan.full_recon) else None
+            recon_report, _ = service.recon_config(ws, store, llm_client=llm_client, target_files=recon_targets, exploration=exploration)
             warnings.extend(_stage_warnings(redactor, "config_recon", recon_report.batch_errors))
             exploration.total_assets = len(store.list_nodes(project_id=ws.project_id))
-    if audit_code_flag:
+    if audit_code_flag and not skip_audit:
         if llm_client is None:
             warnings.append("audit_code=true but no LLM client is available; code audit was skipped.")
         else:
-            audit_report, _ = service.audit_code(ws, store, llm_client=llm_client, exploration=exploration)
+            audit_targets = inc_ctx.plan.audit_target_files if (inc_mode and inc_ctx is not None) else None
+            audit_report, _ = service.audit_code(ws, store, llm_client=llm_client, target_files=audit_targets, exploration=exploration, strict_target_scope=inc_mode)
             warnings.extend(_stage_warnings(redactor, "code_audit", audit_report.batch_errors))
             if audit_report.llm_skipped:
                 warnings.append(f"code_audit: LLM stage skipped ({audit_report.skip_reason or 'unknown reason'}).")
             exploration.total_assets = len(store.list_nodes(project_id=ws.project_id))
 
-    chains = service.deduce(
-        ws, store, target_node_id=target_node_id, assume_breach_node_id=assume_breach_node_id,
-        include_crown_jewels=include_crown_jewels, include_cves=include_cves, min_cve_severity=min_cve_severity,
-    )
+    if inc_mode and inc_ctx is not None and not inc_ctx.plan.run_deduce:
+        chains = list(store.list_chains(project_id=ws.project_id))
+    else:
+        chains = service.deduce(
+            ws, store, target_node_id=target_node_id, assume_breach_node_id=assume_breach_node_id,
+            include_crown_jewels=include_crown_jewels,
+            include_cves=False if inc_mode else include_cves,
+            min_cve_severity=min_cve_severity,
+        )
+        if inc_mode and include_cves and inc_ctx is not None and inc_ctx.plan.target_cve_node_ids:
+            cve_chains = deduce_cve_chains(
+                store, project_id=ws.project_id, code_roots=resolve_workspace_code_roots(ws),
+                min_severity=min_cve_severity, target_cve_node_ids=inc_ctx.plan.target_cve_node_ids,
+            )
+            known_cids = {c.chain_id for c in chains}
+            for cc in cve_chains:
+                store.save_chain(cc)
+                if cc.chain_id not in known_cids:
+                    chains.append(cc)
     skipped_reusable_gates: list[list[str]] = []
     if resume_run_id is not None and reusable_gate_keys:
         for chain in chains:
@@ -441,6 +470,14 @@ def action_run_pipeline(
     persisted_run_id = (explicit_run_id or resume_run_id or generate_run_id()) if save_run else None
     if persisted_run_id is not None:
         service.persist_exploration(ws, exploration, run_id=persisted_run_id)
+    risk_delta_obj = None
+    if inc_ctx is not None or save_run:
+        from wallfacer.service.risk_delta import finalize_incremental_run
+
+        eff_rid = persisted_run_id or generate_run_id()
+        _manifest, risk_delta_obj = finalize_incremental_run(
+            ws, store, run_id=eff_rid, run_dir=(Path(ws_dir) / "runs" / eff_rid) if save_run else None, chains=chains, inc_ctx=inc_ctx,
+        )
 
     all_nodes = store.list_nodes(project_id=ws.project_id)
     anchoring = compute_observation_anchoring_metrics(all_nodes)
@@ -470,6 +507,11 @@ def action_run_pipeline(
     if resume_summary is not None:
         resume_summary["skipped_reusable_gates"] = skipped_reusable_gates
         payload["resume"] = resume_summary
+    if inc_ctx is not None:
+        payload["impact_plan"] = inc_ctx.plan.to_dict()
+    if risk_delta_obj is not None:
+        payload["risk_delta"] = risk_delta_obj.to_dict()
+        payload["delta_summary"] = risk_delta_obj.compact_summary()
     if persisted_run_id is not None:
         payload["run_id"] = persisted_run_id
     if warnings:

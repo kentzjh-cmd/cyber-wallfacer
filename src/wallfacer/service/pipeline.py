@@ -788,6 +788,7 @@ class WorkspacePipelineService:
         on_progress: Callable[[dict[str, Any]], None] | None = None,
         completed_batch_fingerprints: Mapping[str, str] | None = None,
         on_batch_complete: Callable[[str, str, Any, str | None], None] | None = None,
+        strict_target_scope: bool = False,
     ) -> tuple[CodeAuditReport, list[SecurityEdge]]:
         """Execute deterministic and optional CodeAuditAgent inspection on workspace code."""
         aligned_edges: list[SecurityEdge] = []
@@ -804,12 +805,9 @@ class WorkspacePipelineService:
             allowed_roots=resolve_workspace_code_roots(ws),
             exploration=exploration,
         ).audit(
-            store,
-            project_id=ws.project_id,
-            target_files=target_files,
-            on_progress=on_progress,
-            completed_batch_fingerprints=completed_batch_fingerprints,
-            on_batch_complete=on_batch_complete,
+            store, project_id=ws.project_id, target_files=target_files, on_progress=on_progress,
+            completed_batch_fingerprints=completed_batch_fingerprints, on_batch_complete=on_batch_complete,
+            strict_target_scope=strict_target_scope,
         )
         if report.discovered_sink_ids:
             aligned_edges = merge_unique_edges(
