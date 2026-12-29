@@ -9,9 +9,9 @@ from typing import Any
 _INT_RE = re.compile(r"^-?\d+$")
 _FLOAT_RE = re.compile(r"^-?\d+\.\d+$")
 
-#: A mapping key (or sequence item key) whose value is a literal (``|``) or folded (``>``) block scalar.
+#: A mapping key (or bare sequence item ``- |``) whose value is a literal (``|``) or folded (``>``) block scalar.
 _BLOCK_SCALAR_RE = re.compile(
-    r"^(?P<indent>[ ]*)(?P<seq>-\s+)?(?P<key>\"[^\"]*\"|'[^']*'|[^:#\s][^:#]*?):[ ]*(?P<style>[|>])(?P<chomp>[-+]?)(?:[ ]+#.*)?[ ]*$"
+    r"^(?P<indent>[ ]*)(?P<seq>-\s+)?(?:(?P<key>\"[^\"]*\"|'[^']*'|[^:#\s][^:#]*?):[ ]*)?(?P<style>[|>])(?P<chomp>[-+]?)(?:[ ]+#.*)?[ ]*$"
 )
 
 _DOUBLE_ESCAPES = {
@@ -82,12 +82,13 @@ def _expand_block_scalars(text: str) -> str:
     while index < len(lines):
         line = lines[index]
         match = _BLOCK_SCALAR_RE.match(line)
-        if match is None:
+        if match is None or (match.group("key") is None and match.group("seq") is None):
             out.append(line)
             index += 1
             continue
 
-        prefix_len = len(match.group("indent")) + len(match.group("seq") or "")
+        seq_prefix, key = match.group("seq") or "", match.group("key")
+        prefix_len = len(match.group("indent")) + (len(seq_prefix) if key is not None else 0)
         body: list[str] = []
         index += 1
         while index < len(lines):
@@ -123,8 +124,8 @@ def _expand_block_scalars(text: str) -> str:
                 value += "\n" * (1 + trailing_blanks)
             elif chomp != "-":
                 value += "\n"
-        seq_prefix = match.group("seq") or ""
-        out.append(f"{match.group('indent')}{seq_prefix}{match.group('key')}: {json.dumps(value)}")
+        key_prefix = f"{key}: " if key is not None else ""
+        out.append(f"{match.group('indent')}{seq_prefix}{key_prefix}{json.dumps(value)}")
     return "\n".join(out)
 
 

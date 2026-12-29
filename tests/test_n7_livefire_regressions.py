@@ -6,7 +6,10 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
+from unittest import mock
 
+from wallfacer._yaml_fallback import load_all_yaml_or_json
 from wallfacer.collectors.code import CodeCollector
 from wallfacer.collectors.standards.cyclonedx import CycloneDxCollector
 from wallfacer.collectors.standards.gateway_ir import GatewayIrCollector
@@ -259,3 +262,41 @@ class TestN7LiveFireRegressions(unittest.TestCase):
                 file_val = str(node.attributes.get("file") or "")
                 self.assertNotIn("..", file_val)
                 self.assertFalse(file_val.startswith("/"))
+
+    def test_yaml_fallback_parses_sequence_item_block_scalars(self) -> None:
+        fixture = Path(__file__).parent / "fixtures" / "k8s_seq_block_scalar.yaml"
+        docs = load_all_yaml_or_json(fixture.read_text(encoding="utf-8"))
+        self.assertEqual(len(docs), 2)
+        deploy = docs[0]
+        self.assertEqual(deploy["kind"], "Deployment")
+        init_cmd = deploy["spec"]["template"]["spec"]["initContainers"][0]["command"]
+        self.assertEqual(init_cmd[0], "sh")
+        self.assertEqual(init_cmd[1], "-c")
+        self.assertIn('echo "Detecting runtime socket..."', init_cmd[2])
+        self.assertIn("Found containerd socket", init_cmd[2])
+        app_args = deploy["spec"]["template"]["spec"]["containers"][0]["args"]
+        self.assertEqual(app_args, ["first folded line second folded line"])
+        self.assertEqual(docs[1]["kind"], "ClusterRoleBinding")
+        self.assertEqual(docs[1]["roleRef"]["name"], "cluster-admin")
+
+        real_import = __import__
+
+        def _block_yaml_import(name: str, *args: Any, **kwargs: Any) -> Any:
+            if name == "yaml":
+                raise ModuleNotFoundError("No module named 'yaml'")
+            return real_import(name, *args, **kwargs)
+
+        with mock.patch("builtins.__import__", side_effect=_block_yaml_import):
+            nodes, edges = EvaluatedIacCollector().collect(
+                DataSourceConfig(
+                    source_id="iac",
+                    layer=ControlLayer.CLOUD,
+                    provider="iac_ir",
+                    location=str(fixture),
+                ),
+                project_id="p",
+            )
+        node_ids = {n.node_id for n in nodes}
+        self.assertIn("k8s-ctr:prod:socket-probe:app", node_ids)
+        self.assertIn("k8s-role:cluster-admin", node_ids)
+        self.assertTrue(any(e.target_id == "k8s-role:cluster-admin" for e in edges))

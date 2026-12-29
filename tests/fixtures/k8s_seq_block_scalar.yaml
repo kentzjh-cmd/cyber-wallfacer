@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: socket-probe
+  namespace: prod
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: detect-socket
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              echo "Detecting runtime socket..."
+              if [ -S /host/run/containerd.sock ]; then
+                echo "Found containerd socket"
+              fi
+          securityContext:
+            privileged: true
+      containers:
+        - name: app
+          image: example/app:1.0
+          args:
+            - >-
+              first folded line
+              second folded line
+          securityContext:
+            privileged: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: demo-admin-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - kind: ServiceAccount
+    name: demo-sa
+    namespace: prod
