@@ -201,7 +201,7 @@
 
 ### 8.3 Teedy 实弹验证中捕获并修复的缺陷（PR #209 / PR #210 / PR #211）
 
-1. **陈旧全局 `runs/graph_snapshot.json` 污染增量与全量扫描**（`cli/commands/run.py:387`）：PR #209 在 `--incremental`/`--base-run` 下跳过预加载，PR #211 将全量运行收紧为 `agent_overlay_only=True`，避免历史快照中 `109` 个重复后缀 CVE 节点（如 `:log4j:2..5`、`:qs`）污染新扫描。
+1. **陈旧全局 `runs/graph_snapshot.json` 在 `--incremental` 下污染对比**（`cli/commands/run.py:387`）：PR #209 在 `--incremental`/`--base-run` 下跳过预加载以防止历史节点干扰增量对比；同时刷新 Teedy 工作区全局 `runs/graph_snapshot.json`，剔除早期遗留的 `109` 个重复后缀 CVE 节点（如 `:log4j:2..5`、`:qs`），并保留全量运行预加载既有工作区快照的兼容语义。
 2. **Agent 创建的 `cfg:*` 规则与报告/规则源错位归轴**（`workspace/manifest.py`）：将 `AGENT_ANCHORED` 来源的 `cfg:*` 节点排除出 `rules` 轴，将报告型 provider（`trivy`、`grype`、`qualys`、`defender`、`sarif`、`semgrep-sarif`）及 `ControlLayer.WAF`/`EDR` 规则源排除出 `cfg_list`（PR #210），并优先读取 `attrs.get("pkg")` 以保留精确 Maven/npm 包坐标。
 3. **增量 `deduce` 丢失未变动存量 CVE 链**（`service/impact_router.py`、`cli/commands/run.py`、`service/actions/verify_actions.py`，PR #210）：由于 `graph_snapshot.json` 仅存节点与边，改从 `base_dir / "chains.json"` 重建未变动 `*:cve` 链至 `IncrementalContext.preserved_cve_chains`，并在增量 `deduce` 后合并回图谱与 `chains`。
 4. **增量模式误重入 `WallbreakerAgentEngine` 及规则富化指纹抖动**（`cli/commands/run.py:849`、`workspace/manifest.py`，PR #211）：在 Stage 3 分支增加 `not inc_mode` 防止 Exp-D 重跑 800+ 未变更链；同时为 `RuleAssetEntry.semantic_fp` 引入 `_RULE_SEMANTIC_ATTRS` 白名单，免疫 Agent 富化评注字段（`summary`、`snippet`、`residual_gaps`、`agent_reviewed` 等），将 Exp-A 从 `41.17s` / `run_deduce=True` 收敛至 `4.979s` / `is_empty=True`。
