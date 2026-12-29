@@ -257,6 +257,8 @@ def _collect_roots(ws: WorkspaceConfig) -> tuple[tuple[Path, ...], list[Path], l
             _add(raw, code_list, seen_code)
         if src.layer == ControlLayer.CODE:
             _add(src.location, code_list, seen_code)
+        elif src.layer in (ControlLayer.WAF, ControlLayer.EDR):
+            continue
         elif str(getattr(src, "provider", "") or "").strip().lower() not in _REPORT_PROVIDERS:
             _add(src.location, cfg_list, seen_cfg)
     return normalize_roots(root_dir, (*code_list, *cfg_list)), code_list, cfg_list

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from wallfacer.deduction.code_audit import CodeAuditAgent
 from wallfacer.deduction.cve_verifier import deduce_cve_chains
-from wallfacer.graph import SecurityGraph
+from wallfacer.graph import SecurityGraph, save_graph_snapshot
 from wallfacer.models import (
     AttackChain,
     ControlGate,
@@ -26,9 +26,10 @@ from wallfacer.service.impact_router import (
     compute_impact_plan,
     expand_audit_targets_from_reachable_cves,
     is_global_config_path,
+    prepare_incremental_context,
     prune_removed_assets,
 )
-from wallfacer.workspace import build_asset_manifest, diff_manifests
+from wallfacer.workspace import build_asset_manifest, diff_manifests, save_asset_manifest
 
 
 def _setup_project(tmp_path: Path) -> tuple[WorkspaceConfig, SecurityGraph]:
@@ -54,7 +55,7 @@ def _setup_project(tmp_path: Path) -> tuple[WorkspaceConfig, SecurityGraph]:
         repo_paths=[str(repo)],
         sources=[
             DataSourceConfig(source_id="src-code", layer=ControlLayer.CODE, provider="local_code", location=str(repo)),
-            DataSourceConfig(source_id="src-cfg", layer=ControlLayer.WAF, provider="coraza", location=str(cfg)),
+            DataSourceConfig(source_id="src-cfg", layer=ControlLayer.CLOUD, provider="nginx", location=str(cfg)),
         ],
     )
     store = SecurityGraph()
@@ -277,3 +278,126 @@ def test_high_change_ratio_and_missing_baseline_trigger_full_fallback(tmp_path: 
     plan = compute_impact_plan(diff_manifests(m_prev, m_curr), store, m_prev, m_curr, project_id=ws.project_id)
     assert plan.mode == "full_fallback"
     assert "code_change_ratio" in plan.fallback_reason
+
+
+def test_waf_rule_file_edit_skips_config_recon(tmp_path: Path) -> None:
+    ws, store = _setup_project(tmp_path)
+    waf_dir = tmp_path / "waf-crs"
+    waf_dir.mkdir(parents=True)
+    crs = waf_dir / "REQUEST-901.conf"
+    crs.write_text("SecRule ARGS '@rx sqli' 'id:10,deny'\n", encoding="utf-8")
+    ws.sources.append(
+        DataSourceConfig(source_id="src-waf", layer=ControlLayer.WAF, provider="coraza", location=str(waf_dir))
+    )
+    m_prev = build_asset_manifest(ws, store, run_id="base")
+
+    crs.write_text("SecRule ARGS '@rx sqli' 'id:10,pass'\n", encoding="utf-8")
+    store.upsert_node(
+        SecurityNode(
+            node_id="waf:rule:10",
+            node_type=NodeType.WAF_RULE,
+            layer=ControlLayer.WAF,
+            name="WAF 10",
+            project_id=ws.project_id,
+            attributes={"action": "detect_only"},
+        )
+    )
+    m_curr = build_asset_manifest(ws, store, run_id="waf-chg")
+    cs = diff_manifests(m_prev, m_curr)
+    assert cs.config.is_empty is True
+    assert cs.rules.modified == ("waf:rule:10",)
+    plan = compute_impact_plan(cs, store, m_prev, m_curr, project_id=ws.project_id)
+    assert plan.run_config_recon is False
+    assert plan.run_code_audit is False
+    assert plan.run_deduce is True
+
+
+def test_prepare_incremental_context_preserves_unchanged_cve_chains(tmp_path: Path) -> None:
+    import json
+
+    from wallfacer.models import ChainStatus, ExploitHypothesis
+    from wallfacer.workspace.runs import serialize_chain
+
+    ws, prev_store = _setup_project(tmp_path)
+    keep_chain = AttackChain(
+        chain_id=f"{ws.project_id}:vuln:sys-os:cve",
+        project_id=ws.project_id,
+        target_node_id="vuln:sys-os",
+        path_node_ids=["ctr:web", "vuln:sys-os"],
+        status=ChainStatus.MITIGATED,
+        exploit_hypothesis=ExploitHypothesis(
+            vuln_type="CVE:CVE-2024-2222",
+            vector="System package openssl",
+            entry_point="ctr:web",
+            expected_indicator="CVE-2024-2222",
+        ),
+        gates=[
+            ControlGate(
+                gate_id="g-cve-os",
+                layer=ControlLayer.HOST,
+                description="OS package check",
+                verdict=GateVerdict.BLOCKED,
+                evidences=[Evidence(source="cve_verifier", location="vuln:sys-os", summary="not exposed")],
+            )
+        ],
+    )
+    retarget_chain = AttackChain(
+        chain_id=f"{ws.project_id}:vuln:dep-unused:cve",
+        project_id=ws.project_id,
+        target_node_id="vuln:dep-unused",
+        path_node_ids=["ctr:web", "vuln:dep-unused"],
+    )
+    prev_store.save_chain(keep_chain)
+    prev_store.save_chain(retarget_chain)
+
+    base_dir = tmp_path / "runs" / "base-run"
+    base_dir.mkdir(parents=True)
+    save_asset_manifest(build_asset_manifest(ws, prev_store, run_id="base-run"), base_dir)
+    save_graph_snapshot(prev_store, base_dir / "graph_snapshot.json", project_id=ws.project_id)
+    (base_dir / "chains.json").write_text(
+        json.dumps({"run_id": "base-run", "chains": [serialize_chain(keep_chain), serialize_chain(retarget_chain)]}),
+        encoding="utf-8",
+    )
+    (base_dir / "summary.json").write_text(
+        json.dumps(
+            {
+                "run_id": "base-run",
+                "generated_at": "2026-12-29T00:00:00Z",
+                "termination_reason": "completed",
+                "workspace": {"project_id": ws.project_id},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Trigger single code file edit pulling in dep-unused (reverse CVE resurrection),
+    # while vuln:sys-os remains completely unchanged.
+    curr_store = SecurityGraph()
+    for n in prev_store.list_nodes(project_id=ws.project_id):
+        curr_store.upsert_node(n)
+    for e in prev_store.list_edges(project_id=ws.project_id):
+        curr_store.upsert_edge(e)
+    (tmp_path / "repos" / "app" / "a.py").write_text(
+        "import log4j\ndef handle_a():\n    return helper_b()\n",
+        encoding="utf-8",
+    )
+    ctx = prepare_incremental_context(ws, curr_store, runs_dir=tmp_path / "runs", base_run_id="base-run")
+    assert ctx.plan.mode == "incremental"
+    assert ctx.plan.run_deduce is True
+    assert "vuln:dep-unused" in ctx.plan.target_cve_node_ids
+    preserved_by_id = {c.chain_id: c for c in ctx.preserved_cve_chains}
+    assert f"{ws.project_id}:vuln:sys-os:cve" in preserved_by_id
+    assert f"{ws.project_id}:vuln:dep-unused:cve" not in preserved_by_id
+    kept = preserved_by_id[f"{ws.project_id}:vuln:sys-os:cve"]
+    assert kept.status == ChainStatus.MITIGATED
+    assert len(kept.gates) == 1 and kept.gates[0].verdict == GateVerdict.BLOCKED
+    assert kept.exploit_hypothesis is not None and kept.exploit_hypothesis.vuln_type == "CVE:CVE-2024-2222"
+
+    # Also verify pruned CVE chain is excluded
+    curr_store2 = SecurityGraph()
+    for n in curr_store.list_nodes(project_id=ws.project_id):
+        if n.node_id != "vuln:sys-os":
+            curr_store2.upsert_node(n)
+    ctx2 = prepare_incremental_context(ws, curr_store2, runs_dir=tmp_path / "runs", base_run_id="base-run")
+    preserved_ids2 = {c.chain_id for c in ctx2.preserved_cve_chains}
+    assert f"{ws.project_id}:vuln:sys-os:cve" not in preserved_ids2

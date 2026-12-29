@@ -965,6 +965,13 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                         store.save_chain(cc)
                         if cc.chain_id not in known_cids:
                             chains.append(cc)
+                if inc_mode and include_cves_arg and inc_ctx is not None and inc_ctx.preserved_cve_chains:
+                    known_cids = {c.chain_id for c in chains}
+                    for cc in inc_ctx.preserved_cve_chains:
+                        if cc.chain_id not in known_cids:
+                            store.save_chain(cc)
+                            chains.append(cc)
+                            known_cids.add(cc.chain_id)
             if tracker is not None:
                 tracker.complete_stage("deduce", f"Deduced {len(chains)} attack chain(s)")
         else:
