@@ -17,6 +17,7 @@ from wallfacer.guardrails.finding_confidence import (
 )
 from wallfacer.models import AttackChain, NodeType, SecurityNode
 from wallfacer.service.diff_gate import chain_touched_files, finding_key
+from wallfacer.workspace.chain_codec import deserialize_chain
 from wallfacer.workspace.manifest import (
     RUN_GRAPH_SNAPSHOT_NAME,
     ChangeSet,
@@ -60,24 +61,6 @@ def _chain_to_summary(chain: AttackChain | Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _extract_chain_files_from_dict(chain: Mapping[str, Any]) -> tuple[str, ...]:
-    if chain.get("touched_files"):
-        return tuple(str(p) for p in chain["touched_files"])
-    paths: list[str] = []
-    for gate in chain.get("gates") or ():
-        if not isinstance(gate, Mapping):
-            continue
-        for ev in gate.get("evidences") or ():
-            if not isinstance(ev, Mapping):
-                continue
-            loc = str(ev.get("location") or "").strip()
-            if ":" in loc and not loc.startswith(("waf:", "coraza:", "edr:", "chain:", "http", "rule:")):
-                cand = loc.rsplit(":", 1)[0].lstrip("/")
-                if cand and cand not in paths:
-                    paths.append(cand)
-    return tuple(paths)
-
-
 def _paths_overlap(touched: Sequence[str], changed: set[str]) -> bool:
     if not changed:
         return False
@@ -104,10 +87,15 @@ def _load_run_bundle(run_input: Path | str | Mapping[str, Any]) -> tuple[str, li
             doc = json.loads(chains_path.read_text(encoding="utf-8"))
             rid = str(doc.get("run_id") or rid)
             for item in doc.get("chains") or ():
-                if isinstance(item, Mapping):
+                if not isinstance(item, Mapping):
+                    continue
+                if (chain := deserialize_chain(item)) is not None:
+                    summary = _chain_to_summary(chain)
+                    if item.get("touched_files"):
+                        summary["touched_files"] = [str(p) for p in item["touched_files"]]
+                else:
                     summary = _chain_to_summary(item)
-                    summary["touched_files"] = list(_extract_chain_files_from_dict(item))
-                    chains.append(summary)
+                chains.append(summary)
         except (OSError, ValueError):
             pass
 

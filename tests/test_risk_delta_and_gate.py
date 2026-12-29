@@ -231,7 +231,7 @@ def test_mcp_incremental_code_only_change_does_not_run_full_cve_scan(tmp_path: P
         cve_calls.append(kwargs.get("target_cve_node_ids"))
         return []
 
-    monkeypatch.setattr("wallfacer.service.actions.verify_actions.deduce_cve_chains", _spy_deduce_cves)
+    monkeypatch.setattr("wallfacer.service.impact_router.deduce_cve_chains", _spy_deduce_cves)
     res = action_run_pipeline(
         SimpleNamespace(_pipeline_stores={}),
         LocalWorkspaceManager(),

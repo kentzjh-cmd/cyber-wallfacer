@@ -19,8 +19,9 @@ from wallfacer.guardrails.layer_freshness import (
     DEFAULT_MAX_TIME_DRIFT_SECONDS,
     invalidate_pruning_for_layers,
 )
-from wallfacer.models import AttackChain, ChokePointRecommendation, stage_attack_metadata
+from wallfacer.models import AttackChain, ChokePointRecommendation
 from wallfacer.workspace import WorkspaceStatus
+from wallfacer.workspace.chain_codec import serialize_chain
 
 _SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _MAX_TIMELINE_EVENTS = 1000
@@ -156,108 +157,6 @@ def serialize_workspace_status(status: WorkspaceStatus) -> dict[str, Any]:
 
 
 _serialize_status = serialize_workspace_status
-
-
-def serialize_chain(chain: AttackChain) -> dict[str, Any]:
-    """Serialize an ``AttackChain`` into the canonical JSON schema shared by CLI, Web, and run bundles."""
-    return {
-        "chain_id": chain.chain_id,
-        "project_id": chain.project_id,
-        "target_node_id": chain.target_node_id,
-        "anchor_node_id": chain.anchor_node_id,
-        "anchor_mode": chain.anchor_mode.value,
-        "status": chain.status.value,
-        "broken_stage": chain.broken_stage.value if chain.broken_stage else None,
-        "reachability": chain.reachability.value,
-        "exploitability": (
-            chain.exploitability.value if chain.exploitability is not None else None
-        ),
-        "verification_level": chain.verification_level.value,
-        "path_node_ids": list(chain.path_node_ids),
-        "blast_radius_node_ids": list(chain.blast_radius_node_ids),
-        "impact_level": chain.impact_level.value,
-        "crown_jewel_ids": list(chain.crown_jewel_ids),
-        "exploit_hypothesis": (
-            {
-                "vuln_type": chain.exploit_hypothesis.vuln_type,
-                "vector": chain.exploit_hypothesis.vector,
-                "entry_point": chain.exploit_hypothesis.entry_point,
-                "minimal_payload": chain.exploit_hypothesis.minimal_payload,
-                "expected_indicator": chain.exploit_hypothesis.expected_indicator,
-            }
-            if chain.exploit_hypothesis is not None
-            else None
-        ),
-        "gates": [
-            {
-                "gate_id": g.gate_id,
-                "priority": g.priority,
-                "stage": g.stage.value,
-                "layer": g.layer.value,
-                "verdict": g.verdict.value,
-                "applicability": g.applicability.value,
-                "detection_coverage": g.detection_coverage.value,
-                "verification_level": g.verification_level.value,
-                "epistemic_state": g.resolved_epistemic_state.value,
-                "scope": g.scope,
-                "freshness_degraded": g.freshness_degraded,
-                "description": g.description,
-                **({"node_id": g.node_id} if g.node_id else {}),
-                **({"requires_all": list(g.requires_all)} if g.requires_all else {}),
-                **(
-                    {"stage_attack": stage_attack_metadata(g.stage)}
-                    if stage_attack_metadata(g.stage)
-                    else {}
-                ),
-                "evidences": [
-                    (
-                        {
-                            "source": e.source,
-                            "location": e.location,
-                            "summary": e.summary,
-                            "raw_ref": e.raw_ref,
-                        }
-                        if e.raw_ref is not None
-                        else {"source": e.source, "location": e.location, "summary": e.summary}
-                    )
-                    for e in g.evidences
-                ],
-            }
-            for g in chain.ordered_gates()
-        ],
-        "remediations": [
-            {
-                "layer": r.layer.value,
-                "title": r.title,
-                "action_type": r.action_type,
-                "estimated_cost": r.estimated_cost,
-                "time_to_apply": r.time_to_apply,
-                "target_stage": r.target_stage.value if r.target_stage else None,
-                "patch_preview": r.patch_preview,
-                "advisory": r.advisory,
-                "closable": r.closable,
-                "closure_note": r.closure_note,
-            }
-            for r in chain.remediations
-        ],
-        "closure_evidences": [
-            (
-                {
-                    "source": e.source,
-                    "location": e.location,
-                    "summary": e.summary,
-                    "raw_ref": e.raw_ref,
-                }
-                if e.raw_ref is not None
-                else {"source": e.source, "location": e.location, "summary": e.summary}
-            )
-            for e in chain.closure_evidences
-        ],
-        "pruning_decision": (
-            chain.pruning_decision.to_dict() if chain.pruning_decision is not None else None
-        ),
-        **({"steps": [step.to_dict() for step in chain.steps]} if chain.steps else {}),
-    }
 
 
 
@@ -1148,4 +1047,5 @@ __all__ = [
     "load_persisted_run_sarif",
     "runs_directory_signature",
     "save_run_audit",
+    "serialize_chain",
 ]

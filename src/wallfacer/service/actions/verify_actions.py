@@ -13,8 +13,6 @@ from wallfacer.closure import (
     render_pr_closure_markdown,
     select_remediation_option,
 )
-from wallfacer.deduction.code_audit import resolve_workspace_code_roots
-from wallfacer.deduction.cve_verifier import deduce_cve_chains
 from wallfacer.deduction.frontier import build_frontier_choke_inputs
 from wallfacer.graph import (
     GraphStore,
@@ -414,29 +412,13 @@ def action_run_pipeline(
                 warnings.append(f"code_audit: LLM stage skipped ({audit_report.skip_reason or 'unknown reason'}).")
             exploration.total_assets = len(store.list_nodes(project_id=ws.project_id))
 
-    if inc_mode and inc_ctx is not None and not inc_ctx.plan.run_deduce:
-        chains = list(store.list_chains(project_id=ws.project_id))
-    else:
-        chains = service.deduce(
-            ws, store, target_node_id=target_node_id, assume_breach_node_id=assume_breach_node_id,
-            include_crown_jewels=include_crown_jewels,
-            include_cves=False if inc_mode else include_cves,
-            min_cve_severity=min_cve_severity,
-        )
-        if inc_mode and include_cves and inc_ctx is not None and inc_ctx.plan.target_cve_node_ids:
-            cve_chains = deduce_cve_chains(
-                store, project_id=ws.project_id, code_roots=resolve_workspace_code_roots(ws),
-                min_severity=min_cve_severity, target_cve_node_ids=inc_ctx.plan.target_cve_node_ids,
-            )
-            known_cids = {c.chain_id for c in chains}
-            for cc in cve_chains:
-                store.save_chain(cc)
-                if cc.chain_id not in known_cids:
-                    chains.append(cc)
-        if inc_mode and inc_ctx is not None:
-            from wallfacer.service.impact_router import merge_preserved_chains
+    from wallfacer.service.impact_router import execute_incremental_deduce
 
-            merge_preserved_chains(store, chains, inc_ctx, include_cves=include_cves)
+    chains = execute_incremental_deduce(
+        service, ws, store, inc_ctx=inc_ctx, target_node_id=target_node_id,
+        assume_breach_node_id=assume_breach_node_id, include_crown_jewels=include_crown_jewels,
+        include_cves=include_cves, min_cve_severity=min_cve_severity,
+    )
     skipped_reusable_gates: list[list[str]] = []
     if resume_run_id is not None and reusable_gate_keys:
         for chain in chains:

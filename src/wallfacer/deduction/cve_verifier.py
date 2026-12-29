@@ -93,7 +93,7 @@ def _is_dependency_cve(node: SecurityNode) -> bool:
     )
 
 
-def _package_import_patterns(package_name: str) -> list[re.Pattern[str]]:
+def package_import_patterns(package_name: str) -> list[re.Pattern[str]]:
     cleaned = package_name.strip()
     if not cleaned:
         return []
@@ -129,6 +129,9 @@ def _package_import_patterns(package_name: str) -> list[re.Pattern[str]]:
     return patterns
 
 
+_package_import_patterns = package_import_patterns
+
+
 def check_package_code_reachability(
     package_name: str,
     code_roots: Sequence[str | Path],
@@ -139,7 +142,7 @@ def check_package_code_reachability(
     files were scanned with no match, and ``(None, ())`` when scanning stopped at
     ``_MAX_SCAN_FILES`` without finding a match (inconclusive / truncated).
     """
-    patterns = _package_import_patterns(package_name)
+    patterns = package_import_patterns(package_name)
     if not patterns or not code_roots:
         return False, ()
 
@@ -772,4 +775,5 @@ __all__ = [
     "build_cve_verification_intents",
     "check_package_code_reachability",
     "deduce_cve_chains",
+    "package_import_patterns",
 ]
