@@ -21,9 +21,7 @@ from wallfacer.deduction import (
     WallbreakerAgentEngine,
     build_cross_layer_brief,
 )
-from wallfacer.deduction.code_audit import resolve_workspace_code_roots
 from wallfacer.deduction.context_brief import classify_auth_profile_tier
-from wallfacer.deduction.cve_verifier import deduce_cve_chains
 from wallfacer.deduction.frontier import build_frontier_choke_inputs
 from wallfacer.graph import (
     GraphStore,
@@ -47,7 +45,7 @@ from wallfacer.service import (
     merge_unique_edges,
     resolve_workspace_collaboration_roots,
 )
-from wallfacer.service.impact_router import merge_preserved_chains, prepare_incremental_context
+from wallfacer.service.impact_router import execute_incremental_deduce, prepare_incremental_context
 from wallfacer.service.review_queue import (
     build_review_queue,
     invalidate_stale_reviews,
@@ -842,7 +840,11 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         )
 
         if inc_mode and inc_ctx is not None and not inc_ctx.plan.run_deduce:
-            chains = list(store.list_chains(project_id=ws.project_id))
+            chains = execute_incremental_deduce(
+                service, ws, store, inc_ctx=inc_ctx, target_node_id=target_arg,
+                assume_breach_node_id=assume_breach_arg, include_crown_jewels=include_crown_jewels_arg,
+                include_cves=include_cves_arg, min_cve_severity=min_cve_severity_arg,
+            )
         elif args.command in ("deduce", "run") or args.store == "memory":
             if tracker is not None:
                 tracker.start_stage("deduce", "Running P1->P2->P3 reverse deduction")
@@ -947,26 +949,11 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                         for err in agent_report.errors:
                             tracker.record_event("deduce", f"Wallbreaker agent error: {err}")
             else:
-                targeted_cves = inc_ctx.plan.target_cve_node_ids if (inc_mode and inc_ctx is not None) else ()
-                use_targeted_cve = bool(include_cves_arg and inc_mode and inc_ctx is not None and targeted_cves)
-                chains = service.deduce(
-                    ws, store, target_node_id=target_arg, assume_breach_node_id=assume_breach_arg,
-                    include_crown_jewels=include_crown_jewels_arg,
-                    include_cves=False if inc_mode else include_cves_arg,
-                    min_cve_severity=min_cve_severity_arg,
+                chains = execute_incremental_deduce(
+                    service, ws, store, inc_ctx=inc_ctx, target_node_id=target_arg,
+                    assume_breach_node_id=assume_breach_arg, include_crown_jewels=include_crown_jewels_arg,
+                    include_cves=include_cves_arg, min_cve_severity=min_cve_severity_arg,
                 )
-                if use_targeted_cve:
-                    cve_chains = deduce_cve_chains(
-                        store, project_id=ws.project_id, code_roots=resolve_workspace_code_roots(ws),
-                        min_severity=min_cve_severity_arg, target_cve_node_ids=targeted_cves,
-                    )
-                    known_cids = {c.chain_id for c in chains}
-                    for cc in cve_chains:
-                        store.save_chain(cc)
-                        if cc.chain_id not in known_cids:
-                            chains.append(cc)
-                if inc_mode and inc_ctx is not None:
-                    merge_preserved_chains(store, chains, inc_ctx, include_cves=include_cves_arg)
             if tracker is not None:
                 tracker.complete_stage("deduce", f"Deduced {len(chains)} attack chain(s)")
         else:

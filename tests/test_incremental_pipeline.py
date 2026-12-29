@@ -6,7 +6,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from wallfacer.deduction.code_audit import CodeAuditAgent
-from wallfacer.deduction.cve_verifier import deduce_cve_chains
+from wallfacer.deduction.cve_verifier import (
+    _package_import_patterns,
+    deduce_cve_chains,
+    package_import_patterns,
+)
 from wallfacer.graph import SecurityGraph, save_graph_snapshot
 from wallfacer.models import (
     AttackChain,
@@ -26,7 +30,7 @@ from wallfacer.models import (
 )
 from wallfacer.service.impact_router import (
     compute_impact_plan,
-    expand_audit_targets_from_reachable_cves,
+    execute_incremental_deduce,
     is_global_config_path,
     merge_preserved_chains,
     prepare_incremental_context,
@@ -228,7 +232,7 @@ def test_scoped_code_audit_ignores_new_sibling_files_and_skips_unchanged(tmp_pat
     assert all(not t.startswith("dir:") for t in report.audited_targets)
 
 
-def test_cve_verifier_target_filter_and_reachable_expansion(tmp_path: Path) -> None:
+def test_cve_verifier_target_filter_and_import_pattern_alias(tmp_path: Path) -> None:
     ws, store = _setup_project(tmp_path)
     chains = deduce_cve_chains(
         store,
@@ -239,22 +243,8 @@ def test_cve_verifier_target_filter_and_reachable_expansion(tmp_path: Path) -> N
     )
     assert len(chains) == 1
     assert "vuln:dep-unused" in chains[0].chain_id
-
-    expanded = expand_audit_targets_from_reachable_cves(
-        [
-            SimpleNamespace(
-                category="dependency",
-                reachability_status="reachable_in_code",
-                evidences=(
-                    SimpleNamespace(location="src/Main.java:12"),
-                    SimpleNamespace(location="Helper.java:5"),
-                    SimpleNamespace(location=":12"),
-                ),
-            )
-        ],
-        ["src/Other.java"],
-    )
-    assert expanded == ("Helper.java", "src/Main.java", "src/Other.java")
+    assert package_import_patterns is _package_import_patterns
+    assert len(package_import_patterns("requests")) >= 1
 
 
 def test_strict_target_scope_suppresses_high_risk_dir_expansion(tmp_path: Path) -> None:
@@ -541,3 +531,107 @@ def test_preserved_stage3_chains_and_zero_noise_delta(tmp_path: Path) -> None:
     curr_chains_revived = [revived]
     merge_preserved_chains(curr_store, curr_chains_revived, ctx, include_cves=False)
     assert curr_chains_revived[0].status == ChainStatus.NEEDS_SANDBOX_CHECK
+
+
+def test_execute_incremental_deduce_cli_and_mcp_parity(tmp_path: Path) -> None:
+    import json
+
+    from wallfacer.service.actions.verify_actions import action_run_pipeline
+    from wallfacer.service.risk_delta import compute_risk_delta
+    from wallfacer.workspace.chain_codec import serialize_chain
+
+    ws, prev_store = _setup_project(tmp_path)
+    s3_chain = AttackChain(
+        chain_id=f"{ws.project_id}:ep:d:stage3",
+        project_id=ws.project_id,
+        target_node_id="ep:d",
+        anchor_node_id="ep:d",
+        path_node_ids=["ep:d"],
+        status=ChainStatus.EXPLOITABLE,
+        verification_level=VerificationLevel.SANDBOX_CONFIRMED,
+    )
+    prev_store.save_chain(s3_chain)
+
+    base_dir = tmp_path / "runs" / "base-parity"
+    base_dir.mkdir(parents=True)
+    save_asset_manifest(build_asset_manifest(ws, prev_store, run_id="base-parity"), base_dir)
+    save_graph_snapshot(prev_store, base_dir / "graph_snapshot.json", project_id=ws.project_id)
+    (base_dir / "chains.json").write_text(
+        json.dumps({"run_id": "base-parity", "chains": [serialize_chain(s3_chain)]}),
+        encoding="utf-8",
+    )
+
+    class _FakeService:
+        def deduce(self, ws_cfg: WorkspaceConfig, store: SecurityGraph, **kwargs: object) -> list[AttackChain]:
+            c = AttackChain(
+                chain_id=f"{ws_cfg.project_id}:ep:a:det",
+                project_id=ws_cfg.project_id,
+                target_node_id="ep:a",
+                anchor_node_id="ep:a",
+                path_node_ids=["ep:a"],
+            )
+            store.save_chain(c)
+            return [c]
+
+    def _clone_store() -> SecurityGraph:
+        sg = SecurityGraph()
+        for n in prev_store.list_nodes(project_id=ws.project_id):
+            sg.upsert_node(n)
+        for e in prev_store.list_edges(project_id=ws.project_id):
+            sg.upsert_edge(e)
+        return sg
+
+    # Noop incremental mode returns existing store chains without invoking deduce.
+    noop_store = _clone_store()
+    noop_store.save_chain(s3_chain)
+    noop_ctx = prepare_incremental_context(ws, noop_store, runs_dir=tmp_path / "runs", base_run_id="base-parity")
+    assert noop_ctx.plan.is_noop is True
+
+    class _FailIfCalledService:
+        def deduce(self, *args: object, **kwargs: object) -> list[AttackChain]:
+            raise AssertionError("deduce() must not run when inc_ctx.plan.run_deduce is False")
+
+    noop_chains = execute_incremental_deduce(_FailIfCalledService(), ws, noop_store, inc_ctx=noop_ctx, include_cves=True)
+    assert {c.chain_id for c in noop_chains} == {s3_chain.chain_id}
+
+    # Incremental code change mode: CLI helper and MCP action_run_pipeline produce identical chain sets
+    # and preserve the unaffected Stage-3 chain with zero false resolved_items.
+    (tmp_path / "repos" / "app" / "a.py").write_text("def handle_a():\n    return 'v2'\n", encoding="utf-8")
+    cli_store = _clone_store()
+    cli_ctx = prepare_incremental_context(ws, cli_store, runs_dir=tmp_path / "runs", base_run_id="base-parity")
+    cli_chains = execute_incremental_deduce(_FakeService(), ws, cli_store, inc_ctx=cli_ctx, include_cves=False)
+
+    class _FakeManager:
+        def load_workspace(self, _root: str) -> WorkspaceConfig:
+            return ws
+
+        def sync_sources(self, _ws: WorkspaceConfig, store: SecurityGraph | None = None) -> None:
+            if store is not None:
+                for n in prev_store.list_nodes(project_id=ws.project_id):
+                    store.upsert_node(n)
+                for e in prev_store.list_edges(project_id=ws.project_id):
+                    store.upsert_edge(e)
+
+    from unittest.mock import patch
+
+    with patch("wallfacer.service.actions.verify_actions.WorkspacePipelineService") as mock_svc_cls:
+        svc_inst = mock_svc_cls.return_value
+        svc_inst.sync_and_align.side_effect = lambda _w, s: _FakeManager().sync_sources(_w, s)
+        svc_inst.create_exploration.return_value = SimpleNamespace(total_assets=0, coverage=lambda: {})
+        svc_inst.deduce.side_effect = _FakeService().deduce
+        svc_inst.record_chain_lineage.return_value = None
+        mcp_res = action_run_pipeline(
+            SimpleNamespace(), _FakeManager(), tmp_path,
+            {"incremental": True, "base_run_id": "base-parity", "include_cves": False, "include_choke_points": False},
+        )
+    mcp_chain_ids = {c["chain_id"] for c in mcp_res.data["chains"]}
+    cli_chain_ids = {c.chain_id for c in cli_chains}
+    assert cli_chain_ids == mcp_chain_ids
+    assert s3_chain.chain_id in cli_chain_ids
+
+    delta = compute_risk_delta(
+        {"run_id": "base-parity", "chains": [s3_chain]},
+        {"run_id": "curr-parity", "chains": cli_chains},
+        cli_ctx.change_set,
+    )
+    assert delta.resolved_items == ()

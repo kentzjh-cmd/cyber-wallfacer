@@ -49,6 +49,11 @@ class WorkspaceManager(Protocol):
         ...
 
 
+from wallfacer.workspace.chain_codec import (  # noqa: E402
+    deserialize_chain,
+    load_run_chains,
+    serialize_chain,
+)
 from wallfacer.workspace.discovery import discover_workspace  # noqa: E402
 from wallfacer.workspace.manager import LocalWorkspaceManager, load_env_local  # noqa: E402
 from wallfacer.workspace.manifest import (  # noqa: E402
@@ -88,7 +93,6 @@ from wallfacer.workspace.runs import (  # noqa: E402
     run_graph_snapshot_path,
     runs_directory_signature,
     save_run_audit,
-    serialize_chain,
     serialize_workspace_status,
 )
 from wallfacer.workspace.schema import (  # noqa: E402
@@ -120,6 +124,7 @@ __all__ = [
     "WorkspaceStatus",
     "append_exploration_records",
     "build_asset_manifest",
+    "deserialize_chain",
     "diff_manifests",
     "discover_workspace",
     "exploration_run_path",
@@ -133,6 +138,7 @@ __all__ = [
     "load_exploration_records",
     "load_persisted_run",
     "load_persisted_run_sarif",
+    "load_run_chains",
     "load_run_checkpoint",
     "run_checkpoint_path",
     "run_graph_snapshot_path",
