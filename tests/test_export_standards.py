@@ -23,6 +23,8 @@ from wallfacer.models import (
     GateVerdict,
     ImpactLevel,
     KillChainStage,
+    NodeType,
+    SecurityNode,
     VerificationLevel,
 )
 from wallfacer.workspace import WorkspaceStatus
@@ -252,6 +254,136 @@ class ExportStandardsTests(unittest.TestCase):
             md_text = md_out.read_text(encoding="utf-8")
             self.assertIn("## Cyber Wallfacer Risk Delta", md_text)
             self.assertIn("Newly reachable CVEs", md_text)
+
+    def test_openvex_populates_real_purl_and_falls_back(self) -> None:
+        status = WorkspaceStatus(project_id="proj-purl", workspace_name="PURL Test")
+        maven_purl = "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1"
+        pypi_purl = "pkg:pypi/requests@2.31.0"
+
+        cve_chain = _make_chain("c-log4j", ChainStatus.EXPLOITABLE, ev_location="pom.xml:12")
+        cve_chain.target_node_id = "cve:app:CVE-2021-44228:log4j-core"
+        cve_chain.path_node_ids = ["net:public", "ctr:app", cve_chain.target_node_id]
+
+        no_purl_chain = _make_chain("c-nopurl", ChainStatus.EXPLOITABLE, ev_location="app/main.py:5")
+
+        maven_node = SecurityNode(
+            node_id=cve_chain.target_node_id,
+            node_type=NodeType.VULNERABILITY,
+            layer=ControlLayer.HOST,
+            name="CVE-2021-44228",
+            attributes={"purl": maven_purl},
+            project_id="proj-purl",
+        )
+        pypi_snapshot_node = {
+            "node_id": "cve:app:CVE-2023-32681:requests",
+            "attributes": {"purl": pypi_purl},
+        }
+        assessment = CveAssessment(
+            cve_node_id="cve:app:CVE-2023-32681:requests",
+            cve_id="CVE-2023-32681",
+            package_name="requests",
+            installed_version="2.31.0",
+            fixed_version="2.31.1",
+            severity="MEDIUM",
+            category="dependency",
+            workload_node_id="ctr:app",
+            exposed=True,
+            reachability_status="unused_in_code",
+            preconditions_met=(),
+            mitigations=("unused_in_code",),
+            evidences=(),
+        )
+
+        vex = chains_to_openvex(
+            status,
+            [cve_chain, no_purl_chain],
+            cve_assessments=[assessment],
+            graph_nodes=[maven_node, pypi_snapshot_node],
+        )
+        by_vuln = {s["vulnerability"]["name"]: s for s in vex["statements"]}
+        self.assertEqual(by_vuln["CVE-2021-44228"]["products"], [{"@id": maven_purl}])
+        self.assertEqual(by_vuln["CVE-2023-32681"]["products"], [{"@id": pypi_purl}])
+        self.assertEqual(by_vuln["WALLFACER-SQLI"]["products"], [{"@id": "pkg:wallfacer/proj-purl"}])
+
+    def test_cli_export_openvex_reads_purl_from_graph_snapshot(self) -> None:
+        purl = "pkg:pypi/urllib3@1.26.5"
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run-001"
+            run_dir.mkdir()
+            chains_payload = {
+                "chains": [
+                    {
+                        "chain_id": "c-cve-1",
+                        "project_id": "proj-snap",
+                        "target_node_id": "cve:svc:CVE-2023-45803:urllib3",
+                        "anchor_node_id": "cve:svc:CVE-2023-45803:urllib3",
+                        "anchor_mode": "sink",
+                        "status": "exploitable",
+                        "reachability": "reachable",
+                        "verification_level": "static_analysis",
+                        "path_node_ids": ["net:public", "ctr:svc", "cve:svc:CVE-2023-45803:urllib3"],
+                        "blast_radius_node_ids": [],
+                        "impact_level": "high",
+                        "crown_jewel_ids": [],
+                        "gates": [],
+                        "remediations": [],
+                        "closure_evidences": [],
+                    }
+                ]
+            }
+            (run_dir / "chains.json").write_text(json.dumps(chains_payload), encoding="utf-8")
+            (run_dir / "summary.json").write_text(
+                json.dumps({"workspace": {"project_id": "proj-snap", "name": "Snap"}}),
+                encoding="utf-8",
+            )
+            (run_dir / "graph_snapshot.json").write_text(
+                json.dumps(
+                    {
+                        "nodes": [
+                            {
+                                "node_id": "cve:svc:CVE-2023-45803:urllib3",
+                                "attributes": {"purl": purl},
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            vex_out = Path(tmp) / "vex.openvex.json"
+            self.assertEqual(
+                cli_main(["export", "--run-dir", str(run_dir), "--format", "openvex", "--output", str(vex_out)]),
+                0,
+            )
+            vex_doc = json.loads(vex_out.read_text(encoding="utf-8"))
+            self.assertEqual(vex_doc["statements"][0]["products"], [{"@id": purl}])
+
+    def test_pr_gate_workflow_avoids_shell_injection_and_wires_incremental(self) -> None:
+        wf_path = REPO_ROOT / ".github" / "workflows" / "wallfacer-pr-gate.yml"
+        text = wf_path.read_text(encoding="utf-8")
+        lines = text.splitlines()
+
+        in_run_block = False
+        run_indent = 0
+        for idx, line in enumerate(lines, start=1):
+            stripped = line.lstrip()
+            indent = len(line) - len(stripped)
+            if in_run_block and stripped and indent <= run_indent:
+                in_run_block = False
+            if stripped.startswith("run:"):
+                after = stripped[4:].strip()
+                if after in ("|", ">", "|-", ">-"):
+                    in_run_block = True
+                    run_indent = indent
+                    continue
+                self.assertNotIn("${{", after, f"Unsafe GitHub expression in run: at line {idx}")
+                continue
+            if in_run_block:
+                self.assertNotIn("${{", line, f"Unsafe GitHub expression in run block at line {idx}")
+
+        self.assertIn("WF_WORKSPACE: ${{ inputs.workspace }}", text)
+        self.assertIn("WF_BASE_RUN_ARTIFACT: ${{ inputs.base_run_artifact }}", text)
+        self.assertIn("WF_RUN_DIR: ${{ steps.run.outputs.run_dir }}", text)
+        self.assertIn("--incremental --base-run", text)
 
 
 if __name__ == "__main__":

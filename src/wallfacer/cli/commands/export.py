@@ -76,6 +76,18 @@ def _load_workspace_status(run_dir: Path, chains: list[Any]) -> tuple[WorkspaceS
     return status, termination_reason
 
 
+def _load_snapshot_nodes(run_dir: Path) -> list[Any]:
+    snap_path = run_dir / "graph_snapshot.json"
+    if not snap_path.is_file():
+        return []
+    try:
+        doc = json.loads(snap_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    nodes = doc.get("nodes") if isinstance(doc, dict) else None
+    return nodes if isinstance(nodes, list) else []
+
+
 def handle_export(args: Any) -> int:
     """Export persisted run artifacts as SARIF 2.1.0, OpenVEX v0.2.0, or RiskDelta Markdown."""
     run_dir = Path(args.run_dir)
@@ -90,7 +102,7 @@ def handle_export(args: Any) -> int:
         payload = chains_to_sarif(status, chains, termination_reason=term_reason)
         output_text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     elif fmt == "openvex":
-        payload = chains_to_openvex(status, chains)
+        payload = chains_to_openvex(status, chains, graph_nodes=_load_snapshot_nodes(run_dir))
         output_text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     elif fmt == "risk-delta-md":
         delta = load_risk_delta(run_dir) or RiskDelta(base_run_id="", curr_run_id=run_dir.name)

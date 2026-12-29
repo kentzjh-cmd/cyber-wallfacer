@@ -110,8 +110,7 @@ def extract_matched_rule_ids(
         prefix = criteria.rule_id_prefix or criteria.backend or "event"
         normalized = normalize_matched_rule_ids(raw_ids, prefix=prefix)
         if not event_id and raw_ids:
-            first_token = re.split(r"[,;\s]+", raw_ids[0].strip())[0].strip()
-            event_id = first_token
+            event_id = re.split(r"[,;\s]+", raw_ids[0].strip())[0].strip()
         return event_id, normalized
 
     normalized = (f"event:{event_id}",) if event_id else ()
@@ -128,13 +127,9 @@ def evaluate_variant_probe_verdict(
     WAF/control evasion exists), but may **never** promote an inconclusive or
     unknown primary result to ``BLOCKED``.
     """
-    if variant_verdict == GateVerdict.BYPASSED:
+    if variant_verdict == GateVerdict.BYPASSED or primary_verdict == GateVerdict.BYPASSED:
         return GateVerdict.BYPASSED
-    if primary_verdict == GateVerdict.BYPASSED:
-        return GateVerdict.BYPASSED
-    if primary_verdict == GateVerdict.BLOCKED:
-        return GateVerdict.BLOCKED
-    return GateVerdict.UNKNOWN
+    return GateVerdict.BLOCKED if primary_verdict == GateVerdict.BLOCKED else GateVerdict.UNKNOWN
 
 
 __all__ = [

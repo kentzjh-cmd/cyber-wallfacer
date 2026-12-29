@@ -115,8 +115,8 @@ def _resolve_workload(
     project_id: str,
 ) -> tuple[SecurityNode, str]:
     opts = config.options
-    meta = doc.get("metadata") if isinstance(doc.get("metadata"), Mapping) else {}
-    comp = meta.get("component") if isinstance(meta.get("component"), Mapping) else {}
+    meta = _m if isinstance(_m := doc.get("metadata"), Mapping) else {}
+    comp = _c if isinstance(_c := meta.get("component"), Mapping) else {}
     comp_type = str(comp.get("type") or "container").strip().lower()
     comp_name = str(
         opts.get("image")
@@ -211,7 +211,7 @@ def parse_cyclonedx_data(
             continue
         severity = _highest_severity(vuln.get("ratings"))
         description = str(vuln.get("description") or "").strip()
-        analysis = vuln.get("analysis") if isinstance(vuln.get("analysis"), Mapping) else {}
+        analysis = _a if isinstance(_a := vuln.get("analysis"), Mapping) else {}
         vex_state = str(analysis.get("state") or "").strip().lower()
         vex_justification = str(analysis.get("justification") or "").strip().lower()
 

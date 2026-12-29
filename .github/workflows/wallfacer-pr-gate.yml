@@ -47,21 +47,41 @@ jobs:
           path: .wallfacer-runs/base
 
       - name: Run Wallfacer deduction & save bundle
-        run: |
-          wallfacer run \
-            --workspace "${{ inputs.workspace }}" \
-            --verify --close --save-run \
-            --runs-dir .wallfacer-runs \
-            --format json > .wallfacer-runs/summary.out.json
-          LATEST_RUN=$(ls -1dt .wallfacer-runs/*/ | grep -v '/base/$' | head -n 1)
-          echo "run_dir=${LATEST_RUN}" >> "$GITHUB_OUTPUT"
         id: run
+        env:
+          WF_WORKSPACE: ${{ inputs.workspace }}
+          WF_BASE_RUN_ARTIFACT: ${{ inputs.base_run_artifact }}
+        run: |
+          RUN_ARGS=(
+            --workspace "$WF_WORKSPACE"
+            --verify --close --save-run
+            --runs-dir .wallfacer-runs
+            --format json
+          )
+          BASE_ID=""
+          if [ -n "$WF_BASE_RUN_ARTIFACT" ] && [ -d .wallfacer-runs/base ]; then
+            BASE_SNAP=$(find .wallfacer-runs/base -maxdepth 4 \( -name 'graph_snapshot.json' -o -name 'summary.json' \) -print -quit 2>/dev/null || true)
+            if [ -n "$BASE_SNAP" ]; then
+              BASE_DIR=$(dirname "$BASE_SNAP")
+              BASE_ID=$(basename "$BASE_DIR")
+              if [ "$BASE_DIR" != ".wallfacer-runs/$BASE_ID" ]; then
+                mkdir -p ".wallfacer-runs/$BASE_ID"
+                cp -a "$BASE_DIR/." ".wallfacer-runs/$BASE_ID/"
+              fi
+              RUN_ARGS+=(--incremental --base-run "$BASE_ID")
+            fi
+          fi
+          wallfacer run "${RUN_ARGS[@]}" > .wallfacer-runs/summary.out.json
+          LATEST_RUN=$(ls -1dt .wallfacer-runs/*/ | grep -v '/base/$' | { if [ -n "$BASE_ID" ]; then grep -v "/${BASE_ID}/$"; else cat; fi; } | head -n 1)
+          echo "run_dir=${LATEST_RUN}" >> "$GITHUB_OUTPUT"
 
       - name: Export SARIF, OpenVEX, and RiskDelta Markdown
+        env:
+          WF_RUN_DIR: ${{ steps.run.outputs.run_dir }}
         run: |
-          wallfacer export --run-dir "${{ steps.run.outputs.run_dir }}" --format sarif --output report.sarif.json
-          wallfacer export --run-dir "${{ steps.run.outputs.run_dir }}" --format openvex --output vex.openvex.json
-          wallfacer export --run-dir "${{ steps.run.outputs.run_dir }}" --format risk-delta-md --output risk_delta.md
+          wallfacer export --run-dir "$WF_RUN_DIR" --format sarif --output report.sarif.json
+          wallfacer export --run-dir "$WF_RUN_DIR" --format openvex --output vex.openvex.json
+          wallfacer export --run-dir "$WF_RUN_DIR" --format risk-delta-md --output risk_delta.md
 
       - name: Upload SARIF to GitHub Code Scanning
         uses: github/codeql-action/upload-sarif@v3
