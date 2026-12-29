@@ -257,6 +257,8 @@ CANONICAL_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 "save_run": {"type": "boolean"},
                 "run_id": {"type": "string"},
                 "resume_run_id": {"type": "string"},
+                "incremental": {"type": "boolean"},
+                "base_run_id": {"type": "string"},
                 "include_choke_points": {"type": "boolean"},
                 "choke_point_top_n": {"type": "integer", "minimum": 1},
             },

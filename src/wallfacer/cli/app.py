@@ -319,6 +319,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Use ConfigReconAgent and single-agent WallbreakerAgentEngine",
     )
     run_p.add_argument(
+        "--incremental",
+        action="store_true",
+        help="Run minimal-subgraph incremental scan against latest successful baseline run",
+    )
+    run_p.add_argument(
+        "--base-run",
+        default=None,
+        dest="base_run",
+        help="Explicit baseline run id for --incremental and Risk-Delta comparison",
+    )
+    run_p.add_argument(
         "--collaborate",
         action="store_true",
         help="[Removed] Legacy dual-agent blackboard collaboration; raises migration error. Use --use-llm instead.",
