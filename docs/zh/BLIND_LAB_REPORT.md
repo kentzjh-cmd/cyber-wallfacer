@@ -168,24 +168,40 @@
 
 ---
 
-## 8. 增量扫描与风险漂移（Risk-Delta）回归矩阵（PR-1 / PR-2 / PR-3，2026-12-29）
+## 8. 统一口径 Live-LLM 增量扫描与风险漂移（Risk-Delta）封板矩阵（`#204 + #206 + #209 + #210 + #211`，2026-12-29）
 
-以已完成的 PR #204 实时 Teedy 全量扫描（`20261229T012243Z-b5a326`，`fsm_converged`，`19.25M` tokens，`3,731.3 s`）作为 `baseline_run`（四轴 `asset_manifest.json` 同步自当前源码：`code=433`、`config=28`、`rules=707`、`vulnerabilities=109`），我们执行了 4 组受控增量实验（`--incremental --base-run 20261229T012243Z-b5a326`）。所有被修改的 Teedy 工作区文件均在 `try/finally` 中备份并逐字节还原。
+### 8.1 统一口径 Live-LLM 全量基线（`20261229T044353Z-0ef536`）
 
-| 实验 | 注入变更 | Run ID | 跳过阶段（`skipped_summary`） | 关键结果（`risk_delta.json`） | 耗时 / LLM Token |
+我们在合入 PR #204（`ExplorationFSM`）、PR #206（`FindingCritic` + `EvidenceTier` + `canonical_finding_key`）、PR #209（`AssetManifest` + `ImpactRouter` + `RiskDelta`）与 PR #210（`preserved_cve_chains` + WAF/EDR 轴隔离）后，执行了全新全量 Live-LLM Teedy 扫描（`run --recon-config --audit-code --verify --use-llm --include-crown-jewels --include-cves --save-run`）。全部 **6/6** 个 Agent 批次自然收敛（`fsm_converged`，`exit 0`）。
+
+| 指标 | 数值 |
+| --- | ---: |
+| Run ID / 归一化基线副本 | `20261229T044353Z-0ef536`（`-clean` 剔除 67 条历史重复 CVE 链） |
+| 总步数 / 累计耗时 / 墙钟耗时 | `370` 步 / `4,088.2 s`（墙钟 `54m12s`） |
+| 总 LLM Token（`prompt / completion`） | `23,244,737`（`22,629,971 / 614,766`） |
+| 分阶段消耗（`config-recon` / `code-audit` / `wallbreaker`） | `4.88M`（`2` 批） / `13.49M`（`3` 批） / `4.87M`（`1` 批） |
+| 图谱（`nodes / edges`）与跨层对齐边 | `1,010 / 1,067`（clean：`901 / 909`）及 `42` 条对齐边 |
+| 攻击链（`total / SANDBOX_CONFIRMED / CVE`） | `885 / 396 / 129`（clean：`818`，存量有效 CVE 链 `62` 条） |
+| `Agent-Anchored`（`confirmed / refuted`）与 HTTP 回执 | `82`（`78 / 4`）与 `34` 条回执 |
+| `AssetManifest`（`code / config / rules / vulnerabilities`） | `433 / 1 / 707 / 109`（clean；去重前 `112`） |
+| PR #206 `FindingCritic` / `EvidenceTier`（`27` 个 sinks） | `critic_reviewed=6`（`1` `confirmed -> 0.85`、`5` `hardening -> 0.50`、其中 `1` 条实证升级至 `0.95`）；分层：**`runtime_proven=3`、`code_confirmed=1`、`hardening_hypothesis=7`、`refuted=1`** |
+
+### 8.2 Live-LLM 增量回归矩阵（对比 `20261229T044353Z-0ef536-clean`）
+
+全部 4 组受控增量实验均使用相同 Live-LLM 参数（`--incremental --base-run 20261229T044353Z-0ef536-clean --recon-config --audit-code --verify --use-llm --include-crown-jewels --include-cves --save-run`）。所有被修改的 Teedy 工作区文件均在 `try/finally` 中备份并逐字节还原（已通过 SHA-256 校验与 `repos/docs` 干净状态确认）。
+
+| 实验 | 注入变更 | Run ID | 跳过阶段（`skipped_summary`） | 关键结果（`risk_delta.json`） | 耗时 / LLM Token（较基线） |
 | --- | --- | --- | --- | --- | ---: |
-| **Exp-A** | 无任何变更（0 变更） | `20261229T032130Z-c3fe49` | `config_recon=1, code_audit=1, deduce=1` | **`is_empty=True`**（新增/复活/发现/升级/CVE/已修复均为 `0`） | **`4.318 s`**（`< 5 s` 红线，`>860x` 提速）/ **`0` tokens** |
-| **Exp-B** | 1 条 WAF 规则（`waf-rule:901001`：`deny` -> `pass`） | `20261229T032203Z-5f6c47` | `config_recon=0*, code_audit=1, deduce=0` | `revived_chains=42`，`new_chains=0`，`new_findings=0`，`newly_reachable_cves=1` | `76.075 s` / **`0` tokens**（`0` 次 `code_audit`） |
-| **Exp-C** | 注入 1 条已用包 CVE（`CVE-2026-99001`，`org.jsoup:jsoup`）+ 1 条未用包 CVE（`CVE-2026-99002`，`com.example:nonexistent-unused-lib`） | `20261229T032449Z-fed42d` | `config_recon=1, code_audit=1, deduce=0` | 仅验证新增 2 条 CVE；**`CVE-2026-99001` 落入 `newly_reachable_cves`**（`needs_sandbox_check`），**`CVE-2026-99002` 判为 `mitigated`**（`unused_in_code`） | `23.173 s`（`161x` 提速）/ **`0` tokens** |
-| **Exp-D** | 修改 1 个 Java Controller（`CommentResource.java`，无害注释） | `20261229T032543Z-f596ef` | `config_recon=1, code_audit=0, deduce=0` | `audit_target_files` 精确收敛至 **`1 / 12` 审计目标（降幅 `91.7%`）**与 **`1 / 433` 源文件（`99.77%`）**；正常产出 `risk_delta.json` | `82.245 s` / 确定性模式** |
+| **Exp-A** | 无任何变更（0 变更） | `20261229T054426Z-12ee05` | `config_recon=1, code_audit=1, deduce=1` | **`is_empty=True`**（新增/复活/发现/升级/CVE/已修复均为 `0`） | **`4.979 s`**（`< 5 s` 红线，`>820x` 提速）/ **`0` tokens（`-100%`）** |
+| **Exp-B** | 1 条 WAF 规则（`waf-rule:901001`：`deny` -> `pass`） | `20261229T054446Z-a4eafb` | **`config_recon=1, code_audit=1`**，`deduce=0` | `revived_chains=79`，`new_chains=0`，`new_findings=0`，`resolved_items` 中 **CVE 误报为 `0`**\* | **`40.645 s`**（`>100x` 提速）/ **`0` tokens（`-100%`）** |
+| **Exp-C** | 注入 1 条已用包 CVE（`CVE-2026-99001`，`org.jsoup:jsoup`）+ 1 条未用包 CVE（`CVE-2026-99002`，`com.example:nonexistent-unused-lib`） | `20261229T054538Z-1a609f` | **`config_recon=1, code_audit=1`**，`deduce=0` | **`CVE-2026-99001` 落入 `newly_reachable_cves`**（`needs_sandbox_check`），**`CVE-2026-99002` 判为 `mitigated`**；`resolved_items` 中 **CVE 误报为 `0`**\* | **`42.918 s`**（`>95x` 提速）/ **`0` tokens（`-100%`）** |
+| **Exp-D** | 修改 1 个 Java Controller（`CommentResource.java`，无害注释） | `20261229T054629Z-482bad` | **`config_recon=1`**，`code_audit=0`（`1` 批），`deduce=0` | 单批 `code-audit`（`48` 步，`fsm_converged`）检出 **2 条新 `code_confirmed` 发现**（`CommentResource.java:150:idor`、`BaseResource.java:115:auth_bypass`）；**`critic_reviewed` `6 -> 8`**（未变更发现未重审！）；`62/62` 存量 CVE 链完整保留（`0` CVE 误标修复）\* | **`682.964 s`**（`6.0x` 提速）/ **`2,454,440` tokens（`-89.44%`**，较全量 `code-audit` 降 `-81.81%`） |
 
-*\*说明：*
-- *Exp-B*：由于被修改的 CRS `.conf` 位于 `src-waf` 源目录下，此前同时触发了 `rules.modified` 与 `config.modified`（导致 `config_recon_skipped=0`）；确定性对齐期间未产生 LLM 调用/Token。已在 PR #210 中将 WAF/EDR 规则源移出 `config` 轴。
-- *Exp-D*：非交互执行 shell 未导出 `WALLFACER_LLM_API_KEY` / `GLM_API_KEY`，因此该轮先以确定性模式验证了单文件目标裁剪（`12 -> 1` 目标，范围缩减 `91.7%`；`config_recon` 100% 跳过）。
-- *基线口径说明*：Exp-B/C/D 将确定性 deduce 结果与 PR #204 Live-LLM 基线 `20261229T012243Z-b5a326` 比对，因此仅 Live-LLM 基线存在的链会落入 `resolved_items`（`106`）。
+*\*基线口径说明：Exp-B/C/D 的 `resolved_items` 中包含 `108` 条仅由基线 Stage 3 `WallbreakerAgentEngine` 产出的非 CVE `chain`；增量模式执行确定性 `deduce` + 目标化 `deduce_cve_chains` + `preserved_cve_chains`（`cli/commands/run.py:849`），全部 4 组实验均实现 **`0` 条 CVE 误标修复**。*
 
-### Teedy 实弹验证中捕获并修复的缺陷
+### 8.3 Teedy 实弹验证中捕获并修复的缺陷（PR #209 / PR #210 / PR #211）
 
-1. **`--incremental` 误预加载陈旧全局 `runs/graph_snapshot.json`**（`cli/commands/run.py`）：传入 `--base-run` 但未传 `--resume-run` 时，`run.py` 会在 `prepare_incremental_context()` 之前预加载更早的工作区全局快照，注入陈旧的 `cfg:edr_policy` 节点，导致 Exp-A 误触发 `deduce`。已修复为在 `--incremental`/`--base-run` 下跳过全局快照预加载。
-2. **Agent 创建的 `cfg:*` 规则与采集器富化漂移**（`workspace/manifest.py`）：将 `AGENT_ANCHORED` 来源的 `cfg:*` 节点排除出 `rules` 轴（已由 `config` 文件 SHA-256 追踪），同时保留采集器源头的 WAF 策略（如 `waf-crs-teedy`）。
-3. **漏洞报告文件泄漏进 `config` 轴及 Trivy `pkg` 字段名对齐**（`workspace/manifest.py`）：将报告型 provider（`trivy`、`grype`、`qualys`、`defender`、`sarif`、`semgrep-sarif`）排除出 `cfg_list`，避免更新 `teedy-trivy.json` 误触发 `config_recon`；同时优先读取 `attrs.get("pkg")` 再回退 `package`/`package_name`，保留精确的 Maven/npm 包坐标。
+1. **陈旧全局 `runs/graph_snapshot.json` 在 `--incremental` 下污染对比**（`cli/commands/run.py:387`）：PR #209 在 `--incremental`/`--base-run` 下跳过预加载以防止历史节点干扰增量对比；同时刷新 Teedy 工作区全局 `runs/graph_snapshot.json`，剔除早期遗留的 `109` 个重复后缀 CVE 节点（如 `:log4j:2..5`、`:qs`），并保留全量运行预加载既有工作区快照的兼容语义。
+2. **Agent 创建的 `cfg:*` 规则与报告/规则源错位归轴**（`workspace/manifest.py`）：将 `AGENT_ANCHORED` 来源的 `cfg:*` 节点排除出 `rules` 轴，将报告型 provider（`trivy`、`grype`、`qualys`、`defender`、`sarif`、`semgrep-sarif`）及 `ControlLayer.WAF`/`EDR` 规则源排除出 `cfg_list`（PR #210），并优先读取 `attrs.get("pkg")` 以保留精确 Maven/npm 包坐标。
+3. **增量 `deduce` 丢失未变动存量 CVE 链**（`service/impact_router.py`、`cli/commands/run.py`、`service/actions/verify_actions.py`，PR #210）：由于 `graph_snapshot.json` 仅存节点与边，改从 `base_dir / "chains.json"` 重建未变动 `*:cve` 链至 `IncrementalContext.preserved_cve_chains`，并在增量 `deduce` 后合并回图谱与 `chains`。
+4. **增量模式误重入 `WallbreakerAgentEngine` 及规则富化指纹抖动**（`cli/commands/run.py:849`、`workspace/manifest.py`，PR #211）：在 Stage 3 分支增加 `not inc_mode` 防止 Exp-D 重跑 800+ 未变更链；同时为 `RuleAssetEntry.semantic_fp` 引入 `_RULE_SEMANTIC_ATTRS` 白名单，免疫 Agent 富化评注字段（`summary`、`snippet`、`residual_gaps`、`agent_reviewed` 等），将 Exp-A 从 `41.17s` / `run_deduce=True` 收敛至 `4.979s` / `is_empty=True`。

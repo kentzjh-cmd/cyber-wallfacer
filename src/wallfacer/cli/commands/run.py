@@ -846,7 +846,7 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         elif args.command in ("deduce", "run") or args.store == "memory":
             if tracker is not None:
                 tracker.start_stage("deduce", "Running P1->P2->P3 reverse deduction")
-            if llm_client is not None and args.command in ("deduce", "run") and not (inc_mode and inc_ctx is not None and not inc_ctx.plan.run_code_audit):
+            if llm_client is not None and args.command in ("deduce", "run") and not inc_mode:
                 # Default --use-llm path: deterministic seeds plus the single-agent
                 # WallbreakerAgentEngine (AgentHarness + AsyncProbeDispatcher +
                 # optional stateful multi-role SandboxHttpSession & CrossLayerAuditBrief).
