@@ -36,6 +36,15 @@ _RULE_NODE_KIND = {
 }
 _DEP_TARGET_HINTS = ("requirements.txt", "pyproject.toml", "go.mod", "package-lock.json", "pom.xml", "yarn.lock")
 _REPORT_PROVIDERS = frozenset({"trivy", "grype", "qualys", "defender", "sarif", "semgrep-sarif"})
+_RULE_SEMANTIC_ATTRS: frozenset[str] = frozenset({
+    "policy_id", "rule_id", "action", "mode", "enforcement_mode", "enabled",
+    "service", "scope_path", "rule_count", "phase", "pattern", "regex",
+    "operator", "variables", "severity", "tags", "msg", "target", "source_id",
+    "role_name", "arn", "actions", "permissions", "policies", "trust_policy",
+    "assume_role_policy", "is_admin", "privileged", "resource", "effect", "principal",
+    "resource_type", "kind", "ingress", "egress", "rules", "cidr", "cidrs",
+    "port", "ports", "protocol", "direction", "public", "exposed", "host",
+})
 _MAX_FILES_PER_ROOT = 2000
 
 
@@ -344,7 +353,8 @@ def build_asset_manifest(
         if rule_kind is not None and node.node_id.startswith("cfg:") and node.provenance == GraphProvenance.AGENT_ANCHORED:
             continue
         if rule_kind is not None:
-            sem_fp = semantic_asset_fingerprint(node.node_type.value, node.layer.value, node.attributes)
+            rule_attrs = {k: v for k, v in (node.attributes or {}).items() if k in _RULE_SEMANTIC_ATTRS}
+            sem_fp = semantic_asset_fingerprint(node.node_type.value, node.layer.value, rule_attrs)
             src = str(node.attributes.get("file") or node.attributes.get("config_file") or "").strip()
             if src:
                 src = confined_file_fingerprint(roots, src)[0] or src

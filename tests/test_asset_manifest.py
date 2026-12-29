@@ -331,3 +331,55 @@ def test_waf_and_edr_sources_excluded_from_config_axis(tmp_path: Path) -> None:
     assert all("policy.yaml" not in p for p in manifest.config)
     assert any("nginx.conf" in p for p in manifest.config)
     assert "waf:rule:1001" in manifest.rules
+
+
+def test_rule_agent_enrichment_does_not_trigger_diff(tmp_path: Path) -> None:
+    ws, store = _make_workspace(tmp_path)
+    store.upsert_node(
+        SecurityNode(
+            node_id="waf-crs-policy",
+            node_type=NodeType.WAF_POLICY,
+            layer=ControlLayer.WAF,
+            name="CRS",
+            project_id=ws.project_id,
+            attributes={"policy_id": "waf-crs-policy", "mode": "block", "rule_count": 10},
+        )
+    )
+    m1 = build_asset_manifest(ws, store, run_id="r1")
+
+    store.upsert_node(
+        SecurityNode(
+            node_id="waf-crs-policy",
+            node_type=NodeType.WAF_POLICY,
+            layer=ControlLayer.WAF,
+            name="CRS",
+            project_id=ws.project_id,
+            attributes={
+                "policy_id": "waf-crs-policy",
+                "mode": "block",
+                "rule_count": 10,
+                "agent_reviewed": True,
+                "summary": "Enriched scope-limit finding",
+                "snippet": "SecRule ...",
+                "residual_gaps": ["no SecRuleEngine"],
+                "crs_version": "4.31.0",
+                "file": "sources/waf/crs-setup.conf",
+                "line": 97,
+            },
+        )
+    )
+    m2 = build_asset_manifest(ws, store, run_id="r2")
+    assert diff_manifests(m1, m2).rules.is_empty is True
+
+    store.upsert_node(
+        SecurityNode(
+            node_id="waf-crs-policy",
+            node_type=NodeType.WAF_POLICY,
+            layer=ControlLayer.WAF,
+            name="CRS",
+            project_id=ws.project_id,
+            attributes={"policy_id": "waf-crs-policy", "mode": "detect_only", "rule_count": 10},
+        )
+    )
+    m3 = build_asset_manifest(ws, store, run_id="r3")
+    assert diff_manifests(m2, m3).rules.modified == ("waf-crs-policy",)
