@@ -207,32 +207,29 @@ class FindingCritic:
                 except Exception:  # noqa: BLE001
                     verdict_str = ""
 
-            if not verdict_str:
-                # Deterministic fallback: keep unreviewed claims as hardening_hypothesis (0.65).
-                verdict_str = (
-                    "confirmed"
-                    if conf_info["evidence_tier"] == "code_confirmed"
-                    else "hardening"
-                )
-                reason = reason or "No independent LLM critic verdict; graded by hard evidence."
-
-            attrs["critic_reviewed"] = True
-            attrs["critic_verdict"] = verdict_str
+            reviewed = bool(verdict_str)
+            attrs["critic_reviewed"] = reviewed
             attrs["critic_trust_boundary"] = trust_boundary
-            attrs["critic_reason"] = reason
+            attrs["critic_reason"] = (
+                reason or "No independent LLM critic verdict; graded by hard evidence."
+            )
             attrs["critic_source"] = source
             attrs["canonical_key"] = canonical_finding_key(node)
             review_status = node.review_status
-            if verdict_str == "false_positive":
-                review_status = ReviewStatus.REFUTED
-                attrs["suppressed"] = True
-                attrs["false_positive"] = True
-                attrs["review_status"] = "false_positive"
-                false_pos += 1
-            elif verdict_str == "hardening":
-                hardening += 1
+            if reviewed:
+                attrs["critic_verdict"] = verdict_str
+                if verdict_str == "false_positive":
+                    review_status = ReviewStatus.REFUTED
+                    attrs["suppressed"] = True
+                    attrs["false_positive"] = True
+                    attrs["review_status"] = "false_positive"
+                    false_pos += 1
+                elif verdict_str == "hardening":
+                    hardening += 1
+                else:
+                    confirmed += 1
             else:
-                confirmed += 1
+                attrs.pop("critic_verdict", None)
 
             prelim = SecurityNode(
                 node_id=node.node_id,
@@ -250,21 +247,10 @@ class FindingCritic:
             graded = evaluate_finding_confidence(prelim)
             attrs["evidence_tier"] = graded["evidence_tier"]
             attrs["calibrated_confidence"] = graded["calibrated_confidence"]
-            store.upsert_node(
-                SecurityNode(
-                    node_id=node.node_id,
-                    node_type=node.node_type,
-                    layer=node.layer,
-                    name=node.name,
-                    attributes=attrs,
-                    project_id=project_id,
-                    attr_owners=node.attr_owners,
-                    evidence=node.evidence,
-                    provenance=node.provenance,
-                    review_status=review_status,
-                    layered_anchors=node.layered_anchors,
-                )
-            )
+            store.upsert_node(prelim)
+            if not reviewed:
+                skipped += 1
+                continue
             verdicts.append(
                 CriticVerdict(
                     node_id=node.node_id,

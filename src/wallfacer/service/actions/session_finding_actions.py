@@ -278,9 +278,17 @@ def action_record_stateful_finding(
             s = str(ref or "").strip()
             if s and s not in merged_refs:
                 merged_refs.append(s)
+        base_vuln = str(base_attrs.get("vuln_type") or "")
+        merged_vuln = canonical_vuln if base_vuln.lower() in ("", "unknown", "generic") else base_vuln
+        merged_file = str(base_attrs.get("file") or anchored_rel) if is_anchored else anchored_rel
+        merged_line = int(base_attrs.get("line") or anchored_start) if is_anchored else anchored_start
+        merged_key = canonical_finding_key_from_parts(
+            file_path=merged_file, line=merged_line, vuln_type=merged_vuln,
+            entry_point=entry_point, fallback_id=node_id,
+        )
         attrs: dict[str, Any] = {
             **base_attrs,
-            "vuln_type": canonical_vuln if (not base_attrs.get("vuln_type") or str(base_attrs.get("vuln_type")).lower() == "unknown") else base_attrs["vuln_type"],
+            "vuln_type": merged_vuln,
             "vuln_type_raw": vuln_raw if not base_attrs.get("vuln_type_raw") else base_attrs["vuln_type_raw"],
             "summary": summary,
             "entry_point": entry_point,
@@ -288,7 +296,7 @@ def action_record_stateful_finding(
             "receipt_ids": merged_receipts,
             "verified_by_stateful_session": True,
             "evidence_grade": grade.value,
-            "canonical_key": cand_key,
+            "canonical_key": merged_key,
             "evidence_tier": "refuted" if is_refuted else "runtime_proven",
             "calibrated_confidence": 0.0 if is_refuted else 0.95,
         }

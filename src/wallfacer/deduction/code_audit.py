@@ -832,12 +832,12 @@ class CodeAuditAgent:
                     if err is not None:
                         batch_errors[b_key] = err
 
-        final_nodes = store.list_nodes(project_id=project_id)
-        final_sinks = [n for n in final_nodes if n.node_type == NodeType.CODE_SINK]
+        final_sinks = [n for n in store.list_nodes(project_id=project_id) if n.node_type == NodeType.CODE_SINK]
         after_sink_ids = {n.node_id for n in final_sinks}
         discovered_sink_ids = tuple(sorted(after_sink_ids - before_sink_ids))
         if discovered_sink_ids:
             FindingCritic().review_nodes(store, project_id, discovered_sink_ids, workspace_root=self.workspace_root, allowed_roots=self.allowed_roots or None, llm_client=self.llm_client if is_live_network_llm_client(self.llm_client) else None)
+            final_sinks = [n for n in store.list_nodes(project_id=project_id) if n.node_type == NodeType.CODE_SINK]
         if exploration is not None:
             self._record_sink_facts(exploration, store, project_id, discovered_sink_ids)
         suppressed_sink_count = sum(1 for n in final_sinks if is_suppressed(n))

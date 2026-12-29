@@ -499,45 +499,39 @@ def action_record_code_finding(
     conf_grade = evaluate_finding_confidence(prelim_sink)
     merged_attrs["evidence_tier"] = conf_grade["evidence_tier"]
     merged_attrs["calibrated_confidence"] = conf_grade["calibrated_confidence"]
-    store.upsert_node(
-        SecurityNode(
-            node_id=sink_id, node_type=NodeType.CODE_SINK, layer=ControlLayer.CODE,
-            name=prelim_sink.name,
-            attributes=merged_attrs, project_id=project_id,
-            attr_owners=prelim_sink.attr_owners,
-            evidence=(ev, *ref_evidences), provenance=sink_prov, review_status=node_review_status,
-        )
-    )
-    store.upsert_node(
-        SecurityNode(
-            node_id=vuln_id, node_type=NodeType.VULNERABILITY, layer=ControlLayer.CODE,
-            name=f"{merged_attrs['vuln_type']} ({rule_id})",
-            attributes={
-                "rule_id": rule_id, "vuln_type": merged_attrs["vuln_type"], "vuln_type_raw": merged_attrs["vuln_type_raw"],
-                "file": merged_attrs["file"], "line": merged_attrs["line"], "detector": merged_attrs["detector"],
-                "ruleset": merged_attrs["ruleset"], "ruleset_version": merged_attrs["ruleset_version"],
-            },
-            project_id=project_id, evidence=(ev,), provenance=sink_prov, review_status=ReviewStatus.CONFIRMED,
-        )
-    )
-    vuln_edge = merge_preserving_authoritative_edge(
-        store, project_id,
-        SecurityEdge(source_id=sink_id, target_id=vuln_id, relation=RelationType.HAS_VULNERABILITY, evidence=(ev,), origin=EdgeOrigin.LLM_INFERRED, confidence=confidence, project_id=project_id),
-    )
-    final_origin, final_conf = vuln_edge.origin, vuln_edge.confidence
+    store.upsert_node(prelim_sink)
+    final_origin, final_conf = EdgeOrigin.LLM_INFERRED, confidence
     linked_endpoint_ids: list[str] = []
-    for target_ep in linked_endpoints:
-        if target_ep.node_id == sink_id:
-            continue
-        calls_edge = merge_preserving_authoritative_edge(
-            store, project_id,
-            SecurityEdge(source_id=target_ep.node_id, target_id=sink_id, relation=RelationType.CALLS, evidence=(ev,), origin=EdgeOrigin.LLM_INFERRED, confidence=confidence, project_id=project_id),
+    if not is_refuted:
+        store.upsert_node(
+            SecurityNode(
+                node_id=vuln_id, node_type=NodeType.VULNERABILITY, layer=ControlLayer.CODE,
+                name=f"{merged_attrs['vuln_type']} ({rule_id})",
+                attributes={
+                    "rule_id": rule_id, "vuln_type": merged_attrs["vuln_type"], "vuln_type_raw": merged_attrs["vuln_type_raw"],
+                    "file": merged_attrs["file"], "line": merged_attrs["line"], "detector": merged_attrs["detector"],
+                    "ruleset": merged_attrs["ruleset"], "ruleset_version": merged_attrs["ruleset_version"],
+                },
+                project_id=project_id, evidence=(ev,), provenance=sink_prov, review_status=ReviewStatus.CONFIRMED,
+            )
         )
-        linked_endpoint_ids.append(target_ep.node_id)
-        final_origin, final_conf = calls_edge.origin, calls_edge.confidence
+        vuln_edge = merge_preserving_authoritative_edge(
+            store, project_id,
+            SecurityEdge(source_id=sink_id, target_id=vuln_id, relation=RelationType.HAS_VULNERABILITY, evidence=(ev,), origin=EdgeOrigin.LLM_INFERRED, confidence=confidence, project_id=project_id),
+        )
+        final_origin, final_conf = vuln_edge.origin, vuln_edge.confidence
+        for target_ep in linked_endpoints:
+            if target_ep.node_id == sink_id:
+                continue
+            calls_edge = merge_preserving_authoritative_edge(
+                store, project_id,
+                SecurityEdge(source_id=target_ep.node_id, target_id=sink_id, relation=RelationType.CALLS, evidence=(ev,), origin=EdgeOrigin.LLM_INFERRED, confidence=confidence, project_id=project_id),
+            )
+            linked_endpoint_ids.append(target_ep.node_id)
+            final_origin, final_conf = calls_edge.origin, calls_edge.confidence
 
     result: dict[str, Any] = {
-        "sink_id": sink_id, "vuln_id": vuln_id, "endpoint_node_id": endpoint_node_id,
+        "sink_id": sink_id, "vuln_id": None if is_refuted else vuln_id, "endpoint_node_id": endpoint_node_id,
         **({"linked_endpoint_ids": linked_endpoint_ids} if len(linked_endpoint_ids) > 1 else {}),
         "deduplicated": deduplicated, "origin": final_origin.value, "confidence": final_conf,
         "evidence_tier": conf_grade["evidence_tier"],
