@@ -14,7 +14,14 @@ from wallfacer.graph import (
     load_graph_snapshot,
     save_graph_snapshot,
 )
-from wallfacer.guardrails import Redactor, RegexRedactor, ToolInputError
+from wallfacer.guardrails import (
+    Redactor,
+    RegexRedactor,
+    ToolInputError,
+    canonical_finding_key_from_parts,
+    evaluate_finding_confidence,
+    is_refuted_text,
+)
 from wallfacer.guardrails.confinement import (
     DEFAULT_MAX_FILE_BYTES,
     CodeAuditSessionState,
@@ -470,13 +477,35 @@ def action_record_code_finding(
         merged_attrs["auth_bypass_summary"] = active_redactor.redact_text(auth_bypass_summary)
 
     sink_prov = existing_same_loc.provenance if deduplicated and existing_same_loc is not None else GraphProvenance.AGENT_ANCHORED
+    is_refuted = is_refuted_text(sink_name, summary)
+    node_review_status = ReviewStatus.REFUTED if is_refuted else ReviewStatus.CONFIRMED
+    if is_refuted:
+        merged_attrs["suppressed"] = True
+        merged_attrs["false_positive"] = True
+        merged_attrs["review_status"] = "false_positive"
+    merged_attrs["canonical_key"] = canonical_finding_key_from_parts(
+        file_path=str(merged_attrs["file"]),
+        line=int(merged_attrs["line"]),
+        vuln_type=str(merged_attrs["vuln_type"]),
+        fallback_id=sink_id,
+    )
+    prelim_sink = SecurityNode(
+        node_id=sink_id, node_type=NodeType.CODE_SINK, layer=ControlLayer.CODE,
+        name=(existing_same_loc.name if deduplicated and existing_same_loc else sink_name),
+        attributes=merged_attrs, project_id=project_id,
+        attr_owners={k: "agent" for k in AGENT_OWNED_ATTRIBUTES if k in merged_attrs},
+        evidence=(ev, *ref_evidences), provenance=sink_prov, review_status=node_review_status,
+    )
+    conf_grade = evaluate_finding_confidence(prelim_sink)
+    merged_attrs["evidence_tier"] = conf_grade["evidence_tier"]
+    merged_attrs["calibrated_confidence"] = conf_grade["calibrated_confidence"]
     store.upsert_node(
         SecurityNode(
             node_id=sink_id, node_type=NodeType.CODE_SINK, layer=ControlLayer.CODE,
-            name=(existing_same_loc.name if deduplicated and existing_same_loc else sink_name),
+            name=prelim_sink.name,
             attributes=merged_attrs, project_id=project_id,
-            attr_owners={k: "agent" for k in AGENT_OWNED_ATTRIBUTES if k in merged_attrs},
-            evidence=(ev, *ref_evidences), provenance=sink_prov, review_status=ReviewStatus.CONFIRMED,
+            attr_owners=prelim_sink.attr_owners,
+            evidence=(ev, *ref_evidences), provenance=sink_prov, review_status=node_review_status,
         )
     )
     store.upsert_node(
@@ -511,6 +540,9 @@ def action_record_code_finding(
         "sink_id": sink_id, "vuln_id": vuln_id, "endpoint_node_id": endpoint_node_id,
         **({"linked_endpoint_ids": linked_endpoint_ids} if len(linked_endpoint_ids) > 1 else {}),
         "deduplicated": deduplicated, "origin": final_origin.value, "confidence": final_conf,
+        "evidence_tier": conf_grade["evidence_tier"],
+        "calibrated_confidence": conf_grade["calibrated_confidence"],
+        "review_status": node_review_status.value,
         "evidence_refs": list(evidence_refs),
         "evidences": [{"source": item.source, "location": item.location, "summary": item.summary} for item in (ev, *ref_evidences)],
     }

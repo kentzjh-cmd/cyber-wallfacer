@@ -22,6 +22,13 @@ from collections.abc import Sequence
 from typing import Any
 
 from wallfacer.deduction.composition import compose_chains
+from wallfacer.guardrails import (
+    EvidenceTier,
+    canonical_finding_key,
+    deduplicate_agent_findings,
+    evaluate_finding_confidence,
+    is_refuted_finding_node,
+)
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
@@ -30,22 +37,12 @@ from wallfacer.models import (
     GraphProvenance,
     NodeType,
     Reachability,
-    ReviewStatus,
     SecurityNode,
     VerificationLevel,
 )
 from wallfacer.service.gaps import compute_observation_anchoring_metrics
 
 DECISION_REPORT_SCHEMA_VERSION = "wallfacer.decision_report.v1"
-
-_REFUTED_TITLE_PREFIXES: tuple[str, ...] = (
-    "refuted:",
-    "refuted -",
-    "refuted —",
-    "corrected:",
-    "correction:",
-    "not exploitable:",
-)
 
 
 def _is_noise_chain(chain: AttackChain) -> bool:
@@ -56,24 +53,12 @@ def _is_noise_chain(chain: AttackChain) -> bool:
 
 
 def _is_refuted_or_correction_node(node: SecurityNode) -> bool:
-    if node.review_status == ReviewStatus.REFUTED:
-        return True
-    attrs = node.attributes or {}
-    if attrs.get("suppressed") is True or attrs.get("false_positive") is True:
-        return True
-    if str(attrs.get("review_status") or "").strip().lower() in ("false_positive", "refuted"):
-        return True
-    if str(attrs.get("evidence_grade") or "").strip().lower() == "refuted":
-        return True
-    if str(attrs.get("verdict") or "").strip().lower() == "refuted":
-        return True
-    title = str(node.name or "").strip().lower()
-    return title.startswith(_REFUTED_TITLE_PREFIXES)
+    return is_refuted_finding_node(node)
 
 
 def _collect_agent_discoveries(nodes: Sequence[SecurityNode]) -> dict[str, Any]:
-    """Summarize agent-anchored and stateful session findings separately from static chains."""
-    confirmed: list[dict[str, Any]] = []
+    """Summarize deduplicated agent-anchored and stateful session findings with objective tiers."""
+    raw_confirmed: list[dict[str, Any]] = []
     refuted: list[dict[str, Any]] = []
     for node in nodes:
         nid = str(node.node_id or "")
@@ -94,6 +79,7 @@ def _collect_agent_discoveries(nodes: Sequence[SecurityNode]) -> dict[str, Any]:
         file_path = str(attrs.get("file") or attrs.get("file_path") or attrs.get("hint_file") or "")
         line_no = attrs.get("line") or attrs.get("start_line") or attrs.get("hint_line") or 0
         location = f"{file_path}:{line_no}" if (file_path and line_no) else file_path
+        conf = evaluate_finding_confidence(node)
         entry = {
             "node_id": nid,
             "node_type": node.node_type.value,
@@ -101,7 +87,11 @@ def _collect_agent_discoveries(nodes: Sequence[SecurityNode]) -> dict[str, Any]:
             "vuln_type": str(attrs.get("vuln_type") or ""),
             "entry_point": str(attrs.get("entry_point") or ""),
             "location": location,
+            "canonical_key": str(attrs.get("canonical_key") or canonical_finding_key(node)),
             "evidence_grade": str(attrs.get("evidence_grade") or ""),
+            "evidence_tier": str(conf["evidence_tier"]),
+            "calibrated_confidence": float(conf["calibrated_confidence"]),
+            "critic_verdict": str(attrs.get("critic_verdict") or ""),
             "review_status": node.review_status.value,
             "receipt_count": len(receipt_ids),
             "receipt_ids": receipt_ids,
@@ -110,9 +100,21 @@ def _collect_agent_discoveries(nodes: Sequence[SecurityNode]) -> dict[str, Any]:
         if _is_refuted_or_correction_node(node):
             refuted.append(entry)
         else:
-            confirmed.append(entry)
+            raw_confirmed.append(entry)
+    confirmed = deduplicate_agent_findings(raw_confirmed)
+    by_tier = {
+        EvidenceTier.RUNTIME_PROVEN.value: 0,
+        EvidenceTier.CODE_CONFIRMED.value: 0,
+        EvidenceTier.HARDENING_HYPOTHESIS.value: 0,
+    }
+    for item in confirmed:
+        tier = str(item.get("evidence_tier") or EvidenceTier.HARDENING_HYPOTHESIS.value)
+        if tier in by_tier:
+            by_tier[tier] += 1
     return {
         "confirmed_count": len(confirmed),
+        "raw_confirmed_count": len(raw_confirmed),
+        "by_tier": by_tier,
         "refuted_count": len(refuted),
         "confirmed": confirmed,
         "refuted": refuted,

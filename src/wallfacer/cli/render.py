@@ -374,8 +374,15 @@ def render_report(
         lines.append(f"| Confirmed Chains | {cf_label} |")
         ad = decision_report.get("agent_discoveries") or {}
         if ad.get("confirmed_count") or ad.get("refuted_count"):
+            by_tier = ad.get("by_tier") or {}
+            tier_bits = [
+                f"{by_tier['runtime_proven']} runtime-proven" if by_tier.get("runtime_proven") else "",
+                f"{by_tier['code_confirmed']} code-confirmed" if by_tier.get("code_confirmed") else "",
+                f"{by_tier['hardening_hypothesis']} hardening" if by_tier.get("hardening_hypothesis") else "",
+            ]
+            tier_note = f" ({', '.join(b for b in tier_bits if b)})" if any(tier_bits) else ""
             lines.append(
-                f"| Agent-Anchored Findings | {ad.get('confirmed_count', 0)} confirmed, "
+                f"| Agent-Anchored Findings | {ad.get('confirmed_count', 0)} confirmed{tier_note}, "
                 f"{ad.get('refuted_count', 0)} refuted/corrected |"
             )
         ar = decision_report["anchoring_rate"]
@@ -459,17 +466,21 @@ def render_report(
                 "_Verified discoveries and refuted/corrected notes persisted during the run "
                 "(separate from static deduction chains)._"
             )
-            lines.append("| Status | Node | Entry / Location | Receipts | Summary |")
-            lines.append("| --- | --- | --- | ---: | --- |")
+            lines.append("| Status | Tier / Conf | Node | Entry / Location | Receipts | Summary |")
+            lines.append("| --- | --- | --- | --- | ---: | --- |")
             for item in ad_section.get("confirmed") or ():
                 where = " · ".join(
                     p for p in (item.get("entry_point"), item.get("location")) if p
                 )
                 title = (item.get("title") or "").replace("|", "\\|")
                 where_safe = where.replace("|", "\\|")
+                tier = str(item.get("evidence_tier") or "hardening_hypothesis")
+                conf = float(item.get("calibrated_confidence") or 0.0)
+                dups = int(item.get("duplicate_count") or 0)
+                dup_note = f" (+{dups} merged)" if dups else ""
                 lines.append(
-                    f"| **confirmed** | `{item['node_id']}` | `{where_safe}` | "
-                    f"{item.get('receipt_count', 0)} | {title} |"
+                    f"| **confirmed** | `{tier}` ({conf:.2f}) | `{item['node_id']}`{dup_note} | "
+                    f"`{where_safe}` | {item.get('receipt_count', 0)} | {title} |"
                 )
             for item in ad_section.get("refuted") or ():
                 where = " · ".join(
@@ -478,8 +489,8 @@ def render_report(
                 title = (item.get("title") or "").replace("|", "\\|")
                 where_safe = where.replace("|", "\\|")
                 lines.append(
-                    f"| refuted/corrected | `{item['node_id']}` | `{where_safe}` | "
-                    f"{item.get('receipt_count', 0)} | {title} |"
+                    f"| refuted/corrected | `refuted` (0.00) | `{item['node_id']}` | "
+                    f"`{where_safe}` | {item.get('receipt_count', 0)} | {title} |"
                 )
             lines.append("")
         lines.append("## Deduced Attack Chains (Kill Chain P1 -> P2 -> P3)")

@@ -130,7 +130,7 @@ class BlindLabRegressionTests(unittest.TestCase):
         self.assertIn("## Agent-Anchored & Stateful Findings", md)
         self.assertIn("Nginx regex precedence bypasses /data/ deny", md)
         self.assertIn("refuted/corrected", md)
-        self.assertIn("1 confirmed, 1 refuted/corrected", md)
+        self.assertIn("1 confirmed (1 runtime-proven), 1 refuted/corrected", md)
 
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = save_run_audit(
