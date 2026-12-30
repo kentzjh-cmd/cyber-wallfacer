@@ -749,6 +749,9 @@ class AgentHarness:
 
             step_calls: list[tuple[str, dict[str, Any]]] = []
             step_results: list[dict[str, Any]] = []
+            step_had_success = False
+            step_last_recoverable_err: Exception | None = None
+            step_last_err_detail = ""
             for idx, raw_call in enumerate(raw_calls):
                 if (
                     self.budget.max_wall_clock_seconds is not None
@@ -813,26 +816,19 @@ class AgentHarness:
                         )
 
                 if exec_exc is not None:
-                    consecutive_tool_errors += 1
                     err_detail = (
                         f"Missing required argument: {exec_exc}"
                         if isinstance(exec_exc, KeyError)
                         else str(exec_exc)
                     )
-                    if consecutive_tool_errors >= self.max_consecutive_tool_errors:
-                        detail = (
-                            f"Consecutive recoverable tool errors reached limit "
-                            f"({consecutive_tool_errors}): {err_detail}"
-                        )
-                        if effective_raise:
-                            raise AgentGuardrailError(detail) from exec_exc
-                        return _truncated_result(TerminationReason.ERROR, detail)
+                    step_last_recoverable_err = exec_exc
+                    step_last_err_detail = err_detail
                     redacted_output = self.redactor.redact_mapping(
                         {"error": err_detail, "recoverable": True}
                     )
                     ev_count = 0
                 else:
-                    consecutive_tool_errors = 0
+                    step_had_success = True
                     redacted_output = self.redactor.redact_mapping(raw_output)
                     if (
                         self.loop_detection_threshold > 0
@@ -883,6 +879,19 @@ class AgentHarness:
                 messages.append(
                     {"role": "tool", "tool_call_id": call_id, "name": tool_name, "content": tool_content}
                 )
+
+            if step_had_success:
+                consecutive_tool_errors = 0
+            elif step_last_recoverable_err is not None:
+                consecutive_tool_errors += 1
+                if consecutive_tool_errors >= self.max_consecutive_tool_errors:
+                    detail = (
+                        f"Consecutive recoverable tool errors reached limit "
+                        f"({consecutive_tool_errors}): {step_last_err_detail}"
+                    )
+                    if effective_raise:
+                        raise AgentGuardrailError(detail) from step_last_recoverable_err
+                    return _truncated_result(TerminationReason.ERROR, detail)
 
             step_tool_names = [rec.tool_name for rec in audit_log if rec.step == step]
             if self.exploration_fsm is not None:

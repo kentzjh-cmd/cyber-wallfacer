@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Live-fire hardening from Dolibarr 24.0.4 & Teedy `v1.12` (`v0.14.0` cold-start runs)**:
+  - **Incremental `AssetManifest.rules` drift (`workspace/manifest.py`)**: excluded non-collector rule/policy nodes (`edr:*`, `iam:*`, `waf-*`, `cfg:*`) created by `ConfigReconAgent` while preserving collector-originated nodes enriched by agents (`collected_at`/`collection_mode`/`detector="deterministic-collector"`), restoring `is_empty=True` on no-op `--incremental` runs across both ranges (`1 == 1` on Dolibarr, `707 == 707` on Teedy).
+  - **Per-step tool-error counter & `review_ast_finding` `start_line` fallback (`agentcore/harness.py`, `service/actions/graph_write_actions.py`)**: counted `consecutive_tool_errors` per LLM step instead of per parallel call so malformed bursts allow recovery instead of aborting long batches, and fell back to `sink_node.attributes["line"]` when `start_line` is `None`.
+  - **Companion `vuln:sink:*` suppression & `needs_review` status mapping (`service/actions/graph_write_actions.py`)**: propagated `review_status`, `review_reason`, `false_positive`, and `suppressed` to companion `vuln:sink:*` nodes in `action_review_ast_finding`, and mapped `needs_review` to `ReviewStatus.UNREVIEWED` instead of `CONFIRMED`.
+  - **Runtime-mitigated/unreachable finding classification (`guardrails/finding_confidence.py`, `service/actions/session_finding_actions.py`, `agentcore/session_tools.py`)**: extended `is_refuted_text()` for unambiguous runtime-mitigated/unreachable phrases and suffixes (preserving `"auth disabled"` / `"WAF disabled"` as confirmed), passed `summary` from `action_record_stateful_finding`, and clarified the `verdict` tool schema description.
+  - **Single-repo `local_repo` SARIF path canonicalization (`workspace/manager.py`, `guardrails/finding_confidence.py`)**: resolved sibling `ControlLayer.CODE` directory sources as `repo_paths` when `workspace.repo_paths` is empty and stripped `/sources/code/` in `normalize_finding_path()`, eliminating `home/<user>/...` prefixes on Dolibarr `code_sink` nodes.
+
 ## [0.14.0] - 2026-12-30
 
 ### Added

@@ -38,9 +38,23 @@ _REFUTED_TITLE_PREFIXES: tuple[str, ...] = (
     "corrected:",
     "correction:",
     "not exploitable:",
+    "mitigated:",
 )
 
-_REFUTED_SUFFIX_RE = re.compile(r"(?:\(\s*refuted\s*\)|\[\s*refuted\s*\])\s*$", re.IGNORECASE)
+_REFUTED_SUFFIX_RE = re.compile(
+    r"(?:\(\s*(?:refuted|mitigated|false\s+positive|not\s+exploitable)\s*\)"
+    r"|\[\s*(?:refuted|mitigated|false\s+positive|not\s+exploitable)\s*\])\s*$",
+    re.IGNORECASE,
+)
+
+_RUNTIME_REFUTED_PHRASES: tuple[str, ...] = (
+    "unreachable at runtime",
+    "unreachable via perimeter",
+    "unreachable through the deployed perimeter",
+    "not exploitable at runtime",
+    "mitigated at runtime",
+    "disabled in this deployment",
+)
 
 _BOOTSTRAP_PATH_RE = re.compile(
     r"(?:^|/)(?:env\.sh|[^/]*entrypoint[^/]*\.sh|dockerfile(?:\.[^/]+)?|"
@@ -50,12 +64,14 @@ _BOOTSTRAP_PATH_RE = re.compile(
 
 
 def is_refuted_text(title: str, summary: str = "") -> bool:
-    """Return ``True`` if a finding title/summary explicitly marks it refuted or corrected."""
+    """Return ``True`` if a finding title/summary explicitly marks it refuted or runtime-mitigated."""
     t_low = str(title or "").strip().lower()
     if t_low.startswith(_REFUTED_TITLE_PREFIXES) or _REFUTED_SUFFIX_RE.search(t_low):
         return True
     s_low = str(summary or "").strip().lower()
-    return s_low.startswith(_REFUTED_TITLE_PREFIXES)
+    if s_low.startswith(_REFUTED_TITLE_PREFIXES):
+        return True
+    return any(phrase in t_low or phrase in s_low for phrase in _RUNTIME_REFUTED_PHRASES)
 
 
 def is_refuted_finding_node(node: SecurityNode) -> bool:
@@ -87,10 +103,12 @@ def is_bootstrap_or_operator_env_path(file_path: str) -> bool:
 def normalize_finding_path(file_path: str) -> str:
     """Canonicalize repo-relative paths across workspace-prefixed and repo-prefixed anchors."""
     norm = str(file_path or "").strip().replace("\\", "/").removeprefix("./")
-    if "/repos/" in norm:
-        norm = norm.split("/repos/", 1)[1]
-    elif norm.startswith("repos/"):
-        norm = norm[len("repos/") :]
+    for marker in ("/repos/", "/sources/code/"):
+        if marker in norm:
+            return norm.split(marker, 1)[1]
+    for prefix in ("repos/", "sources/code/"):
+        if norm.startswith(prefix):
+            return norm[len(prefix) :]
     return norm
 
 

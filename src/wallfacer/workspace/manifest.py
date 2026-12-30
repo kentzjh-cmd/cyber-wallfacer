@@ -374,8 +374,13 @@ def build_asset_manifest(
             rk = str(node.attributes.get("resource_type") or node.attributes.get("kind") or "").lower()
             if not any(tok in rk for tok in ("security_group", "sg", "network_policy", "firewall", "ingress", "acl")):
                 rule_kind = None
-        if rule_kind is not None and node.node_id.startswith("cfg:") and node.provenance == GraphProvenance.AGENT_ANCHORED:
-            continue
+        if rule_kind is not None and node.provenance != GraphProvenance.COLLECTOR:
+            node_attrs = node.attributes or {}
+            is_collector_origin = bool(node_attrs.get("collected_at") or node_attrs.get("collection_mode")) or (
+                str(node_attrs.get("detector") or "").strip().lower() == "deterministic-collector"
+            )
+            if not is_collector_origin:
+                continue
         if rule_kind is not None:
             rule_attrs = {k: v for k, v in (node.attributes or {}).items() if k in _RULE_SEMANTIC_ATTRS}
             sem_fp = semantic_asset_fingerprint(node.node_type.value, node.layer.value, rule_attrs)

@@ -662,20 +662,12 @@ class CodeAuditAndAgentTests(unittest.TestCase):
             self.assertEqual(res.tool_calls_used, 2)
             self.assertIn("recoverable", llm_recover.recorded_messages[1][-1]["content"])
 
-            # 2. Exceeding max_consecutive_tool_errors (3) aborts with AgentGuardrailError
-            llm_loop_err = ScriptedLLMClient(
-                [
-                    {
-                        "content": "",
-                        "tool_calls": [
-                            {"id": "1", "function": {"name": "read_code_context", "arguments": {"path": "a.py"}}},
-                            {"id": "2", "function": {"name": "read_code_context", "arguments": {"path": "b.py"}}},
-                            {"id": "3", "function": {"name": "read_code_context", "arguments": {"path": "c.py"}}},
-                        ],
-                        "usage": {"total_tokens": 20},
-                    }
-                ]
-            )
+            # 2. Exceeding max_consecutive_tool_errors (3 consecutive failing steps) aborts with AgentGuardrailError
+            llm_loop_err = ScriptedLLMClient([
+                {"content": "", "tool_calls": [{"id": "1", "function": {"name": "read_code_context", "arguments": {"path": "a.py"}}}], "usage": {"total_tokens": 10}},
+                {"content": "", "tool_calls": [{"id": "2", "function": {"name": "read_code_context", "arguments": {"path": "b.py"}}}], "usage": {"total_tokens": 10}},
+                {"content": "", "tool_calls": [{"id": "3", "function": {"name": "read_code_context", "arguments": {"path": "c.py"}}}], "usage": {"total_tokens": 10}},
+            ])
             with self.assertRaises(AgentGuardrailError):
                 AgentHarness(llm_loop_err, tools, max_consecutive_tool_errors=3).run("sys", "user")
 
@@ -1281,26 +1273,16 @@ class CodeAuditAndAgentTests(unittest.TestCase):
             self.assertEqual(res.final_answer, "Self-corrected all 3 errors.")
             self.assertEqual(res.tool_calls_used, 4)
 
-            # Reaching consecutive error cap (3) aborts cleanly with AgentGuardrailError
-            llm_cap = ScriptedLLMClient(
-                [
-                    {
-                        "content": "",
-                        "tool_calls": [
-                            {"id": "1", "function": {"name": "read_code_context", "arguments": "{bad"}},
-                            {"id": "2", "function": {"name": "read_code_context", "arguments": {}}},
-                            {
-                                "id": "3",
-                                "function": {
-                                    "name": "read_code_context",
-                                    "arguments": {"path": "ok.py", "start_line": "nan"},
-                                },
-                            },
-                        ],
-                        "usage": {"total_tokens": 10},
-                    }
-                ]
-            )
+            # Reaching consecutive error cap (3 consecutive failing steps) aborts cleanly with AgentGuardrailError
+            llm_cap = ScriptedLLMClient([
+                {"content": "", "tool_calls": [{"id": "1", "function": {"name": "read_code_context", "arguments": "{bad"}}], "usage": {"total_tokens": 10}},
+                {"content": "", "tool_calls": [{"id": "2", "function": {"name": "read_code_context", "arguments": {}}}], "usage": {"total_tokens": 10}},
+                {
+                    "content": "",
+                    "tool_calls": [{"id": "3", "function": {"name": "read_code_context", "arguments": {"path": "ok.py", "start_line": "nan"}}}],
+                    "usage": {"total_tokens": 10},
+                },
+            ])
             with self.assertRaises(AgentGuardrailError):
                 AgentHarness(llm_cap, tools, max_consecutive_tool_errors=3).run("sys", "user")
 

@@ -198,3 +198,53 @@ After landing PR #145 (resume snapshot isolation, bounded BFS, review ledger) an
 - **Tool schema & prompt efficiency**: Added explicit `evidences.items` schema (including `receipt:` verbatim `quote="..."` guidance) + summary aliases in `RecordGateVerdictTool`, optional `provenance` / `node_id_prefix` filters in `QueryGraphTool`, live-stage hints in `SubmitSandboxProbeTool`, terminal-job delivery deduplication (`include_delivered=false`) in `PollSandboxProbesTool`, and `code_quotes` omission guidance when `read_code_context` is active in `RecordStatefulFindingTool` / `AnchorRuntimeObservationTool` (malformed JSON errors `3 -> 0`).
 - **Foothold-unlock contract alignment**: Persisted `endpoint_node_id` on anchored stateful nodes in `session_tools.py` and checked both `verified_by_stateful_session` and incoming `CALLS`/`OBSERVED_AS` edges in `deduction/frontier.py`.
 - **Live backup-model failover verification**: Verified live `glm-5.3-flash-backup` native OpenAI tool calling (`5.26s`), hard-quota HTTP 429 fail-fast (`primary_hits=1`, zero retry backoff, failover in `2.88s`), and cooldown sticky routing (`primary_hits=1`, `1.63s`).
+
+---
+
+## 9. `v0.14.0` Clean Cold-Start Live-Fire Verification & Fixes (2026-12-30)
+
+> Baseline: `main` @ `2498b85` (`v0.14.0`, incl. N7 open standards, N8 tool distillation, `deduce_subgraph`, `WIND_DOWN` write-only guard) | Target: unmodified **Dolibarr 24.0.4** 3-node range (`node-edge-proxy` + `node-workload` + `cj-dolibarr-mariadb`, `auth_profiles` `3/3 ok`) | Mode: clean cold-start (no prior `graph_snapshot.json`), model `MiniMax-M3.1-Flash`
+
+### 9.1 Run Summary & Prior Baseline Comparison
+
+| Run | Mode / Flags | Nodes / Edges (Aligned / Unaligned) | Chains (`mitigated / exploitable / check`) | `sandbox_confirmed` (Receipts) | Tokens (Prompt / Cache Hit) | Wall-Clock | Outcome |
+| --- | --- | --- | --- | ---: | --- | ---: | --- |
+| Deterministic (`20261230T155416Z-c3180f`) | `--verify --include-crown-jewels --include-cves` | `108 / 60` (`1 / 1`) | `50` (`4 / 0 / 46`) | `4` (`8`) | `0` | `13s` | `completed` (`exit 0`) |
+| **Live-LLM (`20261230T155451Z-d17918`)** | `--recon-config --audit-code --verify --use-llm --include-crown-jewels --include-cves` | **`143 / 130` (`57 / 0`)** | **`59` (`5 / 2 / 52`)** | **`2` (`17`)** | **`19,138,764`** (`18.68M` / **`94.2%`**) | **`60m14s`** (`3,614s`) | `error`\* (`exit 0`, empty `stderr`) |
+| No-op Incremental (`20261230T165529Z-3d7e19`, pre-fix) | `--incremental --base-run 20261230T155451Z-d17918` | `139 / 110` (`7 / 13`) | `77` (`8 / 7 / 62`) | `6` | `0` | `14s` | Exposed **BUG-1** (`is_empty=False`, `pruned_nodes=4`, `revived_chains=15`) |
+| Rebuilt Manifest Diff (post-BUG-1 fix) | `build_asset_manifest` + `diff_manifests` on saved snapshots | — | — | — | `0` | — | **`is_empty=True`** (`rules`: `['waf-43-backend-nginx']` == `['waf-43-backend-nginx']`) |
+
+*\*`5/6` batches reached `fsm_converged`; `code-audit:batch-1` hit `termination_reason="error"` at step `64` due to **BUG-2** below.*
+
+### 9.2 Per-Batch Telemetry & Cache Efficiency
+
+| Batch | Termination | Steps / Calls | Total Tokens | Cache Hit % | Elapsed |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `config-recon:batch-1` | `fsm_converged` | `19 / 46` | `370,956` | `83.2%` | `211s` |
+| `config-recon:batch-2` | `fsm_converged` | `78 / 163` | `5,042,454` | **`97.7%`** | `675s` |
+| `code-audit:batch-1` | `error` (**BUG-2**) | `64 / 180` | `7,427,151` | `94.0%` | `1,658s` |
+| `code-audit:batch-2` | `fsm_converged` | `31 / 62` | `1,676,629` | `88.8%` | `544s` |
+| `code-audit:batch-3` | `fsm_converged` | `35 / 65` | `1,548,654` | `91.5%` | `478s` |
+| `wallbreaker:stage3` | `fsm_converged` | `52 / 100` | `3,072,920` | `94.5%` | `785s` |
+
+### 9.3 Standard Exports & LLM Incremental Discoveries
+
+- **SARIF 2.1.0 (`wallfacer export --format sarif`)**:
+  - Deterministic: `50` results (`4` `codeFlows`).
+  - Live-LLM: `59` results (`7` `codeFlows`: `7` `runtime_proven`, `52` `hardening_hypothesis`), `version: "2.1.0"`.
+- **OpenVEX (`wallfacer export --format openvex`)**:
+  - Deterministic: `46` `under_investigation`, `4` `not_affected` (`inline_mitigations_already_exist` on all 4 real Dolibarr CVEs).
+  - Live-LLM: `52` `under_investigation`, `5` `not_affected` (`inline_mitigations_already_exist`), `2` `affected` (see **BUG-3** below).
+- **LLM incremental discoveries (beyond 4 Trivy CVEs & Semgrep baseline)**:
+  - `60` agent-anchored/inferred cross-layer edges (`0` unaligned nodes vs `1` deterministic).
+  - `code_confirmed`: `Sabre\DAV\FS\Directory::getChild()` path traversal (`Directory.php:74`), `Sabre\DAV\Server` root collection IDOR (`fileserver.php:198`).
+  - `hardening_hypothesis`: `install/phpinfo.php:26` unauthenticated `phpinfo()`, `public/members/public_list.php:203` unescaped DB output XSS, `admin/tools/ui/components/test_buttons.php:27` config-flag-only auth gate.
+  - `refuted`: `fileserver.php:246` `Auth\Plugin` claim and `api/index.php:66` `DOLENTITY` claim.
+  - Live runtime proofs (`17` receipts): confirmed WebDAV module disabled (rendering `CVE-2026-142691`/`156009` and `fileserver.php:198` unreachable) and backend Nginx missing `fastcgi_split_path_info` shadowing `/api/index.php/<object>`.
+
+### 9.4 Defects Discovered & Fixed
+
+1. **BUG-1 — Non-collector rule nodes drifted `AssetManifest.rules` (`src/wallfacer/workspace/manifest.py`)**: `ConfigReconAgent`-created `edr:*`, `iam:*`, and `waf-*` nodes leaked into `rules` (`base=5` vs `inc=1`), causing no-op `--incremental` runs to report `pruned_nodes=4` / `is_empty=False`. Fixed by excluding `provenance != COLLECTOR` nodes unless collector-origin metadata (`collected_at`, `collection_mode`, or `detector="deterministic-collector"`) is present, preserving enriched collector nodes like `waf-43-backend-nginx`.
+2. **BUG-2 — Parallel malformed `review_ast_finding` burst aborted `code-audit:batch-1` (`src/wallfacer/agentcore/harness.py`, `src/wallfacer/service/actions/graph_write_actions.py`)**: At step `64`, 7 parallel `review_ast_finding` calls with `start_line=None` tripped the per-call `consecutive_tool_errors` limit (`8`), ending a `7.43M`-token batch with `termination_reason="error"`. Fixed by counting `consecutive_tool_errors` per LLM step (resetting on any success) and falling back to `sink_node.attributes["line"]` when `start_line` is `None`.
+3. **BUG-3 — Negative/unreachable runtime findings defaulted to `exploitable` / OpenVEX `affected` (`src/wallfacer/guardrails/finding_confidence.py`, `src/wallfacer/service/actions/session_finding_actions.py`, `src/wallfacer/agentcore/session_tools.py`)**: Both `obs:stateful:rcpt-8555e258b3f4d413` and `obs:stateful:rcpt-e8a0b9015bb19d3f` stated routes/modules were disabled or unreachable at runtime, yet defaulted to `verdict="confirmed"`. Extended `is_refuted_text()` for unambiguous runtime-mitigated/unreachable wording and suffixes (with negative controls so `"auth disabled"` / `"WAF disabled"` stay confirmed), passed `summary` from `action_record_stateful_finding`, and clarified the `verdict` schema description.
+4. **BUG-4 — `home/<user>/...` path prefix leak on single-repo `local_repo` workspaces (`src/wallfacer/workspace/manager.py`, `src/wallfacer/guardrails/finding_confidence.py`)**: When `repo_paths: []`, sibling `ControlLayer.CODE` directory sources were not passed as `repo_paths` to `semgrep`/`sarif` collectors. Fixed `_resolve_source_config()` and added `/sources/code/` stripping in `normalize_finding_path()`. Re-verified live `sync_sources` on Dolibarr: **`0` `home/` paths** (`dolibarr/htdocs/...`).
