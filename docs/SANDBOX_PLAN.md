@@ -1,5 +1,6 @@
 # Sandbox Environment Iteration Plan (lightweight-first · coverage and verification needs)
 
+> **Historical baseline archive**: This document preserves the `v0.5.0` sandbox planning baseline (2026-12-04); historical inventory figures are kept verbatim.
 > Goal: with **the fewest containers and zero new third-party dependencies**, provide Cyber Wallfacer with a reproducible, CI-capable sandbox system for "design verification" and "runtime verification" whose conclusion strength is machine-readable.
 > Positioning: this document is a **dedicated iteration plan** for the sandbox direction; it is in a **convergence-and-replacement relation** with [docs/ITERATION_PLAN.md](ITERATION_PLAN.md) §4.2 (M3-B `SB-1`..`SB-6`) (mapping in §9), and does not re-open a separate work item.
 > **Live-experiment integration**: the lightweight tier is not a "parallel world"; §11 lists, item by item, the requirements and gaps for the live-fire acceptance (Juice Shop + SafeLine CE + Wazuh) once the project is done, and places them in S1/S2/S4/S5.

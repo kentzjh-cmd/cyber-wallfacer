@@ -1,5 +1,6 @@
 # Stage Retrospective Report (v0.2 → v0.3 transition period)
 
+> **Historical baseline archive**: This report is preserved as an immutable `v0.2 → v0.3` retrospective baseline; metrics and surfaces reflect that period (`main` @ `7652ec7`), not current `main`.
 > Retrospective baseline: `main` @ `7652ec7` (2026-12-02), PR #6 / #7 unmerged branches, CI all green.
 > Statistical scope: `src/wallfacer` 21,920 LOC / 55 modules; `tests/` 9,017 LOC / 19 files / 176 cases (4 skipped).
 

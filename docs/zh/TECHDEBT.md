@@ -1,106 +1,107 @@
-# 技术债登记册
+# 技术债台账（实测真值版）
 
-> 本登记册列出 `src/wallfacer/` 中**实测**出来的、已知体积偏大或复杂度偏高的结构性热点。
-> 它是一份**登记册，而不是任务看板**：其中的条目只在**按需偿还**时被处理 —— 即当某次改动触碰到该函数，
-> 或者某个缺陷被追溯到该函数时。本仓库**刻意不发起**“把每个数字都降下来”的运动。
->
-> 下表的行号与复杂度分数在 `kentzjh-cmd/cyber-wallfacer` `v0.8.1` + Phase 4（`P4-A`..`P4-D` + PR #151，`2ce8b94` 之后）代码树上，通过 `radon cc src/wallfacer -s -j` 实测得到。复测命令：
->
-> ```bash
-> python3 -m radon cc src/wallfacer -s -j
-> ```
->
-> **门禁策略**（见 [AGENTS.md](../../AGENTS.md) 第 4 节，以及 [docs/ITERATION_PLAN.md](ITERATION_PLAN.md)
-> 中 Sprint 2 的决策）：仅最初的两个 rank F 热点 `aligner.align` 和 `collaboration.run` 作为定向战役清理，
-> 并在 Phase 4（`P4-B` / `P4-D`）拆解了原 `cli/mcp_server.py` 巨石文件（`2,525` 行 -> `cli/mcp/` 下全员 `<700` 行）并将冻结旧双 Agent 黑板整体隔离至 `legacy/`；其余条目一律**按需偿还**。
+> **基线**：@ `650154e` / `v0.13.0`（`main`，2026-12-30；N7 与 Stage 6 收口后）。
+> **实测范围**：`src/wallfacer/` **`72,579 / 72,603 LOC`**，共 **`188` 个模块**（`>500 LOC`：`51` 个文件）；`tests/` **`61,360 LOC`**，共 `151` 个文件。
+> **配套文档**：[PRD](PRD.md) · [系统架构](ARCHITECTURE.md) · [迭代计划](ITERATION_PLAN.md) · [实时任务看板](TASKS.md) · [已交付里程碑](DELIVERED_MILESTONES.md)
 
-## 1. 复杂度热点（325 个 CC >= 15 函数中复杂度最高的 20 个）
+本台账取代已过时的 `v0.8.1` 快照（该快照仍列举已拆分的 `models.py` (1,758 LOC)、已瘦身的 `config_tools.py` (1,562 LOC) / `session_tools.py` (1,350 LOC)、已迁入 `guardrails/` 的 `agentcore/confinement.py` (855 LOC)，并存在关于 `legacy/` 是否删除的自相矛盾表述）。`src/wallfacer/legacy/` 与 `src/wallfacer/web/` 均已从仓库**移除**。
 
-| 位置 | 函数 | 圈复杂度 | 行数 |
-| --- | --- | --- | --- |
-| `cli/commands/run.py:260` | `handle_pipeline` | 165 | 980 |
-| `collectors/cloud.py:348` | `_parse_k8s` | 111 | 276 |
-| `cli/render.py:374` | `_render_report` | 87 | 341 |
-| `deduction/code_audit.py:441` | `audit` | 82 | 405 |
-| `workspace/runs.py:861` | `_build_run_record` | 82 | 114 |
-| `agentcore/harness.py:515` | `run` | 80 | 402 |
-| `agentcore/graph_tools.py:523` | `execute` | 80 | 281 |
-| `agentcore/code_write_tools.py:193` | `execute` | 76 | 280 |
-| `lab/template.py:515` | `validate_document` | 73 | 197 |
-| `workspace/discovery.py:239` | `discover_workspace` | 72 | 290 |
-| `deduction/engine_p3.py:38` | `evaluate_p3_gates` | 67 | 322 |
-| `service/onboarding.py:478` | `check_workspace_readiness` | 66 | 247 |
-| `agentcore/config_tools.py:1079` | `execute` | 63 | 241 |
-| `sandbox/probe_profile.py:570` | `load_probe_profile` | 63 | 165 |
-| `closure/brief.py:90` | `build_remediation_brief` | 57 | 163 |
-| `service/gaps.py:126` | `analyze_workspace_gaps` | 56 | 365 |
-| `cli/mcp/pipeline_tools.py:213` | `handle_run_pipeline` | 55 | 229 |
-| `agentcore/llm.py:389` | `complete` | 54 | 211 |
-| `agentcore/session_tools.py:637` | `execute` | 54 | 182 |
-| `collectors/cloud.py:201` | `_parse_terraform` | 54 | 146 |
+---
 
-**CC >= 15 的函数总数：** `src/wallfacer/` 中共 325 个。
+## 1. 代码库体量与棘轮摘要（`scripts/budget_report.py`）
 
-> 上表列出的是这 325 个函数中复杂度最高的 20 个。多个函数的复杂度分数相同（在 82、80、63 与 54 处存在并列——其中
-> `closure/planner.py:572` 的 `_extract_chain_context` 同样为 CC 54），因此复测时可能在并列或截断处发生行次互换，
-> 但并不影响表格成立：每一行的位置、函数名、复杂度数值与行数均为 `radon` 直接实测值。原头号热点
-> `cli/mcp_server.py:_dispatch_tool`（CC 132）已在 `P4-B` 中彻底消解。
-
-## 2. 按行数排列的最大模块（850 行及以上）
-
-| 模块 | 行数 | 说明 |
+| 指标 | 当前（`main` @ `650154e`） | 预算 / 状态 |
 | --- | --- | --- |
-| `models.py` | 1758 | 核心领域模型（`N1`–`N6`、`P4-A` 前沿咽喉点字段） |
-| `agentcore/config_tools.py` | 1562 | 受控配置侦察；拆分候选 |
-| `agentcore/code_tools.py` | 1480 | 受限工作区代码导航、检索与上下文窗口切片 |
-| `collectors/code_go.py` | 1373 | Go 提取器（`M8`，跨包调用解析、Macaron 路由组与处理器内鉴权守卫） |
-| `agentcore/session_tools.py` | 1350 | 交互式有状态沙箱、多角色差分请求与运行时观测代码锚定工具（`M15`、`M16-A`、`N6`） |
-| `deduction/code_audit.py` | 1315 | 按图风险排序的有界本地源码审计智能体（`N6` 对称性违背提示） |
-| `cli/commands/run.py` | 1272 | CLI `run` 入口，编排流水线、前沿咽喉点、验证与审计归档 |
-| `closure/planner.py` | 1271 | 最小代价修复与前沿加权咽喉点规划器（`P4-A`） |
-| `service/pipeline.py` | 1233 | 共享工作区流水线服务（`M14-3` 探索谱系与增量恢复） |
-| `graph/aligner.py` | 1189 | 确定性对齐规则表（`S2-4`、`M14-2`） |
-| `workspace/runs.py` | 1137 | 脱敏审计包、检查点与实时进度持久化（`runs/<run_id>/`） |
-| `deduction/engine.py` | 1104 | `WallbreakerDeductionEngine` 门面：确定性 P1->P2->P3 逆向推导 |
-| `graph/neo4j_store.py` | 1092 | Neo4j `GraphStore` 适配器（含来源感知的属性归属合并） |
-| `sandbox/live.py` | 1075 | Live HTTP 沙箱门面；已拆分为 `live_transport` / `live_verdict` / `live_probe` / `live_evidence` / `live_execution` / `live_observation` |
-| `agentcore/llm.py` | 1039 | 纯标准库 OpenAI 兼容 HTTP 客户端、SSE 流式解析、`ModelPool` 与故障切换 |
-| `collectors/code_java.py` | 1035 | Java Spring 提取器（`M8`，`JAVA-8` 多跳 BFS 与权限注解保留） |
-| `collectors/code.py` | 1001 | Python / SARIF 采集器 |
-| `lab/builder.py` | 963 | 实验环境生命周期；测试扩充被刻意冻结 |
-| `agentcore/graph_tools.py` | 940 | 图查询、WAF 检查、沙箱回放与受控同源门禁批量传播（`P4-C`） |
-| `collectors/cloud.py` | 939 | 只读云配置、IAM、Terraform 与 K8s IaC 采集器（`M14-2`） |
-| `graph/config_recon.py` | 932 | 多轮自主配置侦察 |
-| `service/onboarding.py` | 926 | Coding Agent 引导式接入、就绪检查与可选防护层 |
-| `agentcore/harness.py` | 919 | 可审计工具调用内核（脱敏、预算控制与上下文压缩） |
-| `sandbox/probe_profile.py` | 912 | 实时探针画像契约与有界候选选择（`M13-4`） |
-| `workspace/manager.py` | 898 | 本地工作区生命周期、密钥隔离与来源同步 |
-| `sandbox/probe_synthesis.py` | 897 | 受控探针合成；`synthesize_live_probe` 已从 CC 103 拆降至 CC 39（`M13-4`） |
-| `deduction/engine_gates.py` | 894 | 横向移动、EDR、P2 与非汇点 P2 控制门禁评估 |
-| `lab/render.py` | 866 | 验证环境渲染 |
-| `agentcore/confinement.py` | 855 | 工作区路径隔离、密钥文件过滤与代码锚点校验 |
-| `collectors/live/wazuh.py` | 853 | 只读 Wazuh 管理端适配器与分页告警查询 |
-| `sandbox/runtime_cve.py` | 852 | 非破坏性 P1–P3 动态 CVE 运行时验证器（`M10`） |
+| `src/wallfacer` 总行数 | `72,579` | 上限 `72,603`（`-24`，OK） |
+| `src/wallfacer` 模块数 | `188` | `51` 个文件 `>500 LOC` |
+| `tests/` 总行数 | `61,360` | `151` 个测试文件 |
+| 圈复杂度 CC `>= 15` 函数数 | `307` | AST 实测 |
+| 圈复杂度 CC `>= 30` 函数数 | `94` | AST 实测 |
+| 圈复杂度 CC `>= 50` 函数数 | `26` | AST 实测 |
+| 压缩超长单行（`>= 160` 字符） | `109` | `107` 行处于 `160–490` 字符；`2` 行 `>490` 字符（最长 `621`） |
 
-> `P4-B` 退场说明：原 `cli/mcp_server.py`（2,525 行）已缩减为 28 行薄兼容壳并委托至 `cli/mcp/` 子包，全部子模块均保持 `< 700` 行（由 `tests/test_p4b_mcp_modular_n6.py` 强制门禁锁定）。
+子包告警（位于 `+150` 缺陷修复缓冲内）：`service`（`10,329 / 10,322`，`+7`）、`deduction`（`9,098 / 9,060`，`+38`）、`workspace`（`3,980 / 3,960`，`+20`）。可收紧棘轮的子包：`collectors`（`-10`）、`sandbox`（`-24`）、`agentcore`（`-5`）、`cli`（`-21`）、`guardrails`（`-14`）、`(root)`（`-8`）。
 
-`src/wallfacer/` 总体积：在 `main@f9011ef`（移除 `legacy/` 与 `web/` 后）按 `scripts/budget_report.py` 实测为 **70 478 行**（不含 `__pycache__`）。
+---
 
-## 3. 偿还规则
+## 2. 最大源码模块（`main` 上 `>1,000 LOC`）
 
-1. **不做全面战役。** 不要为“压低本表上的数字”这一目标单独开一个重构。
-2. **接触即偿还。** 当某次改动修改了表中登记的函数时，保持改动聚焦；只有在拆分之后改动更容易评审时才拆分。
-3. **不得回退评测基线。** 每次偿还都必须让 `make eval` 保持 20/20 且指标零漂移，
-   并且不得削弱 `enforce_verdict_evidence`。
-4. **冻结范围保持冻结。** `lab/builder.py` 与 `lab/target.py` 已被明确冻结
-   （见 [docs/TASKS.md](TASKS.md) 第 8 节）；`legacy/` 已被移除，并由
-   `tests/test_architecture_guard.py::test_legacy_package_does_not_exist` 锁定不存在。
-5. **更新实测值，而不是政策。** 当某个函数被拆分后，重新运行上面的 `radon` 命令并刷新本表，
-   使登记册始终描述当前的代码树。
+| 排名 | 模块 | 行数 | 主要债务 / 处置建议 |
+| --- | --- | --- | --- |
+| 1 | `src/wallfacer/deduction/code_audit.py` | `1,325` | 下次修改时拆出 prompt/解析辅助函数 |
+| 2 | `src/wallfacer/closure/planner.py` | `1,317` | 分离成本/排序逻辑与修复选项构造 |
+| 3 | `src/wallfacer/collectors/code_go.py` | `1,296` | 已冻结的预热提取器，仅做缺陷修复 |
+| 4 | `src/wallfacer/graph/aligner.py` | `1,189` | 若需新增对齐规则则拆分规则辅助函数 |
+| 5 | `src/wallfacer/deduction/engine.py` | `1,188` | 门面模块，继续向内聚辅助模块委托 |
+| 6 | `src/wallfacer/service/pipeline.py` | `1,162` | 拆出增量/推演编排辅助函数 |
+| 7 | `src/wallfacer/cli/commands/run.py` | `1,139` | 拆分 `handle_pipeline`（`847` 行，CC `216`） |
+| 8 | `src/wallfacer/graph/neo4j_store.py` | `1,095` | 增量开发冻结，仅保留最小一致性修复 |
+| 9 | `src/wallfacer/workspace/runs.py` | `1,071` | 分离产物写入器与摘要构建器 |
+| 10 | `src/wallfacer/agentcore/llm.py` | `1,034` | 将 HTTP 传输/SSE 解析与 `ModelPool` 解耦 |
+| 11 | `src/wallfacer/graph/config_recon.py` | `1,033` | 分离 recon prompt/工具接线与主循环 |
+| 12 | `src/wallfacer/sandbox/live.py` | `1,019` | 保持向 `live_*.py` 协作者委托 |
 
-## 4. 相关文档
+---
 
-- [docs/ITERATION_PLAN.md](ITERATION_PLAN.md) — 战略路线图与冻结边界
-- [docs/TASKS.md](TASKS.md) — 实时任务看板与冻结 / 放弃清单
-- [docs/RETROSPECTIVE.md](RETROSPECTIVE.md) — 引入本登记册的阶段性复盘
-- [AGENTS.md](../../AGENTS.md) — 工程与代码质量标准
+## 3. 实测函数热点（按圈复杂度 Top 25）
+
+| 位置 | 函数 | CC | 行数 |
+| --- | --- | --- | --- |
+| `cli/commands/run.py:260` | `handle_pipeline` | 216 | 847 |
+| `cli/render.py:268` | `render_report` | 130 | 422 |
+| `service/actions/session_finding_actions.py:110` | `action_record_stateful_finding` | 110 | 281 |
+| `collectors/cloud.py:343` | `_parse_k8s` | 109 | 276 |
+| `deduction/code_audit.py:443` | `audit` | 102 | 421 |
+| `graph/config_recon.py:303` | `recon` | 88 | 433 |
+| `service/actions/graph_write_actions.py:324` | `action_record_code_finding` | 84 | 186 |
+| `service/actions/verify_actions.py:155` | `action_record_gate_verdict` | 84 | 161 |
+| `agentcore/harness.py:516` | `run` | 81 | 400 |
+| `workspace/runs.py:794` | `_build_run_record` | 81 | 114 |
+| `service/actions/verify_actions.py:333` | `action_run_pipeline` | 77 | 177 |
+| `workspace/discovery.py:259` | `discover_workspace` | 67 | 291 |
+| `deduction/engine_p3.py:50` | `evaluate_p3_gates` | 65 | 347 |
+| `agentcore/exploration_fsm.py:227` | `observe_step` | 65 | 253 |
+| `service/onboarding.py:478` | `check_workspace_readiness` | 64 | 248 |
+| `sandbox/probe_profile.py:572` | `load_probe_profile` | 62 | 166 |
+| `collectors/standards/iac_ir.py:201` | `_handle_k8s_doc` | 57 | 63 |
+| `agentcore/llm.py:383` | `complete` | 55 | 213 |
+| `closure/brief.py:90` | `build_remediation_brief` | 55 | 163 |
+| `service/actions/config_write_actions.py:238` | `action_record_config_finding` | 55 | 160 |
+| `service/gaps.py:130` | `analyze_workspace_gaps` | 54 | 366 |
+| `closure/planner.py:618` | `_extract_chain_context` | 54 | 92 |
+| `workspace/manifest.py:319` | `build_asset_manifest` | 52 | 61 |
+| `collectors/cloud.py:196` | `_parse_terraform` | 51 | 146 |
+| `workspace/schema.py:354` | `validate_workspace_manifest` | 50 | 251 |
+
+---
+
+## 4. 新增可读性债：为满足行数软上限而压缩的超长单行
+
+在近期特性与修复迭代中，为满足 `budget_report.py` 500 行软上限，部分多参数调用与条件分支被压缩至超长单行（`160–490` 字符，另有 2 行超过 `490` 字符）：
+
+- **规模**：**`109` 行 `>= 160` 字符**（`107` 行处于 `160–490` 字符，`2` 行 `>490` 字符；最长 **`621` 字符**）。
+- **主要位置**：
+  - `src/wallfacer/service/actions/graph_write_actions.py:504`（`621` 字符）、`:495`（`570` 字符）、`:487`（`338` 字符）
+  - `src/wallfacer/collectors/standards/iac_ir.py:241`（`324` 字符）
+  - `src/wallfacer/service/pipeline.py:912`（`316` 字符）
+  - `src/wallfacer/deduction/code_audit.py:616`（`313` 字符）
+- **偿还规则**：**禁止**仅为规避 500 行软上限而将多参数调用或分支压缩到同一行。下次触碰上述文件时，应展开压缩行并拆出内聚辅助函数（同时保持子包总 LOC 在预算内）。
+
+---
+
+## 5. 已偿还 / 已移除的历史债务
+
+- `models.py`（1,758 LOC）→ 已拆分为纯 stdlib 包 `src/wallfacer/models/{enums,graph,chain,runtime}.py`。
+- `agentcore/confinement.py`（855 LOC）、`framing.py`、`layered_anchors.py`、`layer_freshness.py` → 已统一迁入纯一层包 `src/wallfacer/guardrails/`。
+- `cli/mcp_server.py`（2,525 LOC）→ 已拆解为 `src/wallfacer/cli/mcp/` 下 10 个标准正交原语（`cli/mcp_server.py` 现仅作轻量兼容壳）。
+- `agentcore/config_tools.py` 与 `session_tools.py` → 已收口瘦身至 `service/actions/` 后方。
+- `src/wallfacer/legacy/`（双 Agent 黑板）→ 已**删除**，并由 `tests/test_architecture_guard.py::test_legacy_package_does_not_exist` 机械锁定。
+- `src/wallfacer/web/`（本地 `127.0.0.1` Web 工作台与 `serve` 子命令）→ 已在 N7 交互面收敛中**删除**。
+
+---
+
+## 6. 偿还纪律
+
+1. **触碰即偿还**——不发起全局重构运动；仅在任务已触碰某热点时做局部拆分。
+2. **保持行为与护栏不变**——`wallfacer-core-eval-v1`（20/20）、`make docs-guard` 与 `tests/test_architecture_guard.py` 必须保持全绿。
+3. **预算诚实性**——严格执行 `python3 scripts/budget_report.py --strict`，不得通过压缩超长单行掩盖复杂度。
