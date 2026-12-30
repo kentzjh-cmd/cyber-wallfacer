@@ -27,10 +27,10 @@ export NEO4J_HEAP_MAX="${NEO4J_HEAP_MAX:-1g}"
 export NEO4J_PAGECACHE="${NEO4J_PAGECACHE:-512m}"
 
 # --- SafeLine CE (雷池 WAF) --------------------------------------------------
-# The lab SafeLine deployment already lives in /home/volvo/target/safeline with
+# The lab SafeLine deployment already lives in ${HOME}/target/safeline with
 # its console on 9444 and two protection apps (juice.lab.local / dvwa.lab.local).
 # SAFELINE_DIR is reused so the existing admin credential and site config survive.
-export SAFELINE_DIR="${SAFELINE_DIR:-/home/volvo/target/safeline}"
+export SAFELINE_DIR="${SAFELINE_DIR:-${HOME}/target/safeline}"
 export SAFELINE_IMAGE_PREFIX="${SAFELINE_IMAGE_PREFIX:-swr.cn-east-3.myhuaweicloud.com/chaitin-safeline}"
 export SAFELINE_IMAGE_TAG="${SAFELINE_IMAGE_TAG:-latest}"
 export SAFELINE_MGT_PORT="${SAFELINE_MGT_PORT:-9444}"

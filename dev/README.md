@@ -32,7 +32,7 @@ All listening ports bind only to `127.0.0.1` or the docker bridge gateway and ar
 
 | Component | Version | Ports | Notes |
 | --- | --- | --- | --- |
-| SafeLine CE | 7.x (`swr.cn-east-3.myhuaweicloud.com/chaitin-safeline/*`) | console 9444, tengine 8080/8444 | WAF, reusing `/home/volvo/target/safeline` |
+| SafeLine CE | 7.x (`swr.cn-east-3.myhuaweicloud.com/chaitin-safeline/*`) | console 9444, tengine 8080/8444 | WAF, reusing `${HOME}/target/safeline` |
 | KVM target | Ubuntu 24.04 (noble cloud image) | SSH 18022, app 18080 | QEMU user-mode NAT + cloud-init |
 | Juice Shop | git `bbcf269` (master) | 3000 inside the target | real `npm ci` build, managed by systemd |
 | Wazuh | 4.14.11 (manager / indexer / agent) | API 55000, indexer 9200, agent 1514/1515 | OSS EDR, AR enforcing → `policy_mode=block` |

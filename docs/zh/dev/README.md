@@ -34,7 +34,7 @@
 
 | 组件 | 版本 | 端口 | 说明 |
 | --- | --- | --- | --- |
-| SafeLine CE | 7.x（`swr.cn-east-3.myhuaweicloud.com/chaitin-safeline/*`） | 控制台 9444、tengine 8080/8444 | WAF，复用 `/home/volvo/target/safeline` |
+| SafeLine CE | 7.x（`swr.cn-east-3.myhuaweicloud.com/chaitin-safeline/*`） | 控制台 9444、tengine 8080/8444 | WAF，复用 `${HOME}/target/safeline` |
 | KVM 靶机 | Ubuntu 24.04 (noble cloud image) | SSH 18022、应用 18080 | QEMU user-mode NAT + cloud-init |
 | Juice Shop | git `bbcf269`（master） | 靶机内 3000 | 真实 `npm ci` 构建，systemd 托管 |
 | Wazuh | 4.14.11（manager / indexer / agent） | API 55000、indexer 9200、agent 1514/1515 | OSS EDR，AR 强制 → `policy_mode=block` |
