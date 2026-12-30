@@ -7,7 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-30
+
+### Added
+- **Zero-friction quickstart & multi-client agent onboarding**:
+  - Packaged both `skills/wallfacer/SKILL.md` and `skills/wallfacer-collect/SKILL.md` inside `wallfacer.playbooks`, added graceful-degradation instructions for hosts without `semgrep`, `trivy`, Docker, or optional snapshots, and expanded `wallfacer skill install --target` to `agy`, `agents`, `claude`, `cursor`, and `codex` (PR-QS-1).
+  - Reshaped `wallfacer onboard` text output (`render_onboarding_text`) to surface the Aha Moment summary (scanned signals, pruned percentage, reachable chains, Top 1 Choke Point) within the first 10 lines, plus a zero-scanner bare-repo regression test in `tests/test_n2_packaging_quickstart.py` (PR-QS-1).
+  - Streamlined the `README.md` and `docs/zh/README.md` first screen around a 15-second value proposition, an `agy` MCP anti-hallucination demo GIF (`docs/assets/mcp-anti-hallucination-demo.gif`), a copy-paste Coding Agent prompt, 2-line install (`pip install` / `uvx`), and 1-line MCP setup for Antigravity (`agy`), Claude Code, Codex, and Cursor (PR-QS-2).
+- **N7 open-standards ingestion funnel & surface consolidation**:
+  - Added five open-standard adapters under `src/wallfacer/collectors/standards/` (`sarif.py`, `cyclonedx.py`, `ocsf.py`, `iac_ir.py`, `gateway_ir.py`), `wallfacer.collectors` entry-point plugins, `wallfacer export --format sarif|openvex|risk-delta-md`, and `.github/workflows/wallfacer-pr-gate.yml`.
+  - Consolidated `cli/mcp/` to 10 canonical orthogonal MCP tools with the server-driven `_state` workflow cursor envelope, and removed the deprecated `wallfacer.legacy` and `wallfacer.web` packages.
+- **N8 token efficiency, frontier & Stage 6 validation**:
+  - Added tool-output distillation with on-demand `expand_receipt`, token-efficiency ledger, `UncertaintyItem` frontier, routed-chain equivalence folding, round-0 evidence packets, and `deduce_subgraph`.
+  - Enforced the `WIND_DOWN` write-only guard and PR #227 edge/endpoint materialization fixes; pruned stateless short episodes after Stage 6 A/B falsification (PR #225, #231).
+
 ### Changed
+- **Codebase hygiene & strict ratchets** (PR #232): enforced 160-char line limit, split `code_audit` / `config_recon` helpers, pruned dead `noqa` directives, and froze 1,265+ tests with downward-only LOC budgets.
 - **Internal-only helpers restored to private names; tests now assert through public entry points** ([`src/wallfacer/`](src/wallfacer/), [`tests/`](tests/)): reverted the 33 helpers that PR #199 promoted from `_name` to a public name purely so tests could import them (e.g. `_RG_EXECUTABLE`, `_CHOKE_POINT_SPEC`, `_MAX_SCAN_FILES`, `_is_python_auth_hint`, `_compact_tool_messages`), and rewrote the 24 affected test files to exercise the same behaviour through public entry points (collector, audit agent, closure planner, deduction engine, harness run, MCP tool, CLI handler). Only helpers with a real cross-module consumer stay public (`SKIP_DIRS`, `is_secret_env_file`, `render_report`, `serialize_chain`, `validate_entry_path`, `validate_sink_spec`, the `cli/commands` builders, and the three `collab_telemetry` helpers consumed by `scripts/run_eval.py`). Added a public search-backend injection seam (`rg_executable` / `grep_executable` on `SearchCodeTool`, `ListWorkspaceFilesTool`, `FindCallersTool`) so tests can select a search backend without patching module internals.
 - **Test-suite reorganization: module-domain ownership, private-symbol decoupling, and dead-code removal** ([`tests/`](tests/)): dissolved the 13 `test_*_batch*.py` / `test_round*.py` audit-batch files (6,253 LOC, 116 test methods) into the module-domain test files that own the behaviour, splitting the multi-domain `test_collectors_python_ts_waf_cloud_and_nginx_edge_cases` (143 LOC) and `test_closure_paths_vulns_models_and_agentcore_hardening` (131 LOC) methods into per-domain regressions; removed 6 zero-reference helper classes and empty test classes (133 LOC) plus 4 cross-file duplicate suites; renamed 5 misleading test files to their real subject via `git mv`; promoted 43 private `_symbol` helpers to public names in `src/` (zero LOC growth) so no test binds a private import; folded the duplicated MCP `<700 LOC` module check into `tests/test_architecture_guard.py` as the single ceiling source of truth.
 
