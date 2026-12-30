@@ -350,7 +350,7 @@ class ConfigReconAgent:
         }
         prior_batch_fp_values = set(prior_batch_fps.values())
 
-        if self.llm_client is not None:
+        if self.llm_client is not None and ((find_unaligned_nodes(store, project_id=project_id) if self.run_deterministic else unaligned_before) or normalized_targets):
             concurrency = self._effective_batch_concurrency()
             # When resuming with prior completed batch fingerprints, filter out targets
             # already stamped as completed by a matching prior batch fingerprint (even if
