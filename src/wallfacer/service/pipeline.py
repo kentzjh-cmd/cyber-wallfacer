@@ -935,7 +935,7 @@ class WorkspacePipelineService:
                 if node.node_type in (NodeType.CODE_SINK, NodeType.VULNERABILITY, NodeType.CROWN_JEWEL) and nid not in seen_t:
                     targets.append(nid)
                     seen_t.add(nid)
-            if depth < 2 and node.node_type in (NodeType.CODE_ENDPOINT, NodeType.INGRESS_ROUTE, NodeType.CODE_SINK):
+            if depth < 2 and node.node_type in (NodeType.CODE_ENDPOINT, NodeType.INGRESS_ROUTE, NodeType.CODE_SINK, NodeType.WAF_POLICY):
                 for e in store.outgoing(nid, project_id=ws.project_id):
                     if e.target_id not in visited:
                         queue.append((e.target_id, depth + 1))

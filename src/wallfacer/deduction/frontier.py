@@ -458,16 +458,32 @@ def fold_equivalence_classes(
         max_per_root=max(len(chains), 1), include_exhausted=include_exhausted,
     )
     groups: dict[tuple[str, str, str, str], tuple[FrontierCandidate, list[str]]] = {}
+    unfolded: list[FoldedChainGroup] = []
     for cand in ranked:
         key = equivalence_class_key(cand.chain, store, project_id)
+        target = store.get_node(cand.chain.target_node_id, project_id=project_id) if store is not None else None
+        has_route = (
+            any(
+                (n := store.get_node(nid, project_id=project_id)) is not None
+                and n.node_type in (NodeType.CODE_ENDPOINT, NodeType.INGRESS_ROUTE)
+                for nid in cand.chain.path_node_ids
+            )
+            if store is not None
+            else bool(cand.chain.exploit_hypothesis and cand.chain.exploit_hypothesis.entry_point)
+        )
+        if not _is_cve_chain(cand.chain, target) and (key[0] == "no-route" or not has_route):
+            unfolded.append(FoldedChainGroup(equivalence_key=key, representative=cand.chain, sibling_ids=(), score=cand.score))
+            continue
         if key not in groups:
             groups[key] = (cand, [])
         else:
             groups[key][1].append(cand.chain.chain_id)
-    return [
+    result = [
         FoldedChainGroup(equivalence_key=k, representative=rep.chain, sibling_ids=tuple(sibs), score=rep.score)
         for k, (rep, sibs) in groups.items()
     ]
+    result.extend(unfolded)
+    return sorted(result, key=lambda g: g.score, reverse=True)
 
 
 def broadcast_representative_verdict(

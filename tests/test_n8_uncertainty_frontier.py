@@ -100,6 +100,40 @@ class TestUncertaintyFrontierAndFolding(unittest.TestCase):
         self.assertGreaterEqual(compression, 0.60, f"expected >=60% compression, got {compression:.2%}")
         self.assertEqual(sum(1 + len(g.sibling_ids) for g in groups), 209)
 
+    def test_unrouted_sinks_across_files_are_not_folded(self) -> None:
+        store = SecurityGraph()
+        pid = "unrouted"
+        sinks = [
+            ("sink-a", "routes/search.ts", "sqli", None),
+            ("sink-b", "routes/login.ts", "sqli", None),
+            ("sink-c", "routes/search.ts", "sqli", "/rest/products/search"),
+        ]
+        chains: list[AttackChain] = []
+        for sid, fpath, vt, hint_ep in sinks:
+            store.upsert_node(
+                SecurityNode(
+                    sid,
+                    NodeType.CODE_SINK,
+                    ControlLayer.CODE,
+                    sid,
+                    {"file": fpath, "vuln_type": vt},
+                    project_id=pid,
+                )
+            )
+            chains.append(
+                AttackChain(
+                    chain_id=f"{pid}:sink:{sid}:no-route",
+                    project_id=pid,
+                    target_node_id=sid,
+                    path_node_ids=[sid],
+                    exploit_hypothesis=ExploitHypothesis(vuln_type=vt, vector="HTTP", entry_point=hint_ep or ""),
+                )
+            )
+        groups = fold_equivalence_classes(chains, store, project_id=pid)
+        self.assertEqual(len(groups), 3, "unrouted sinks lacking CODE_ENDPOINT/INGRESS_ROUTE must stay independent")
+        for g in groups:
+            self.assertEqual(g.sibling_ids, ())
+
     def test_build_uncertainty_frontier_emits_all_four_kinds(self) -> None:
         store = SecurityGraph()
         pid = "demo"
