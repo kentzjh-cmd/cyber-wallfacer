@@ -689,9 +689,56 @@ def render_report(
     return "\n".join(lines).rstrip()
 
 
+def render_onboarding_text(payload: dict[str, Any]) -> str:
+    """Render N2-1 guided onboarding output with a compact first-10-line Aha Moment summary."""
+    ranked = payload["ranked_findings"]
+    reachable = sum(1 for item in ranked if item.get("reachability") == "reachable" and len(item.get("path_node_ids") or ()) > 1)
+    unconsumed = int((payload.get("unconsumed_signals") or {}).get("total_unconsumed") or 0)
+    scanned = len(ranked) + unconsumed
+    pruned_pct = ((scanned - reachable) / scanned * 100.0) if scanned else 0.0
+    top_cp = (payload["top_choke_points"] or [None])[0]
+    cp_line = (
+        f"Top 1 Choke Point: {top_cp['node_id']} ({top_cp.get('recommended_action', 'mitigate')}, "
+        f"cuts {top_cp['cut_ratio'] * 100:.0f}%, leverage={top_cp['leverage_score']:.1f})"
+        if top_cp
+        else "Top 1 Choke Point: none"
+    )
+    lines = [
+        f"Guided onboarding: '{payload['name']}' ({payload['project_id']}) at {payload['workspace_root']}",
+        f"Decision Summary: {scanned} signal(s) -> {pruned_pct:.1f}% pruned -> {reachable} reachable chain(s) ({payload['exploitable_count']} exploitable)",
+        cp_line,
+        f"- sources: {len(payload['sources'])} | graph: {payload['graph']['node_count']} nodes / {payload['graph']['edge_count']} edges | "
+        f"sandbox={payload['sandbox']} | llm_calls={payload['llm_calls']}",
+        f"- workspace type: {'non-code (IaC/K8s/Trivy)' if payload['non_code_workspace'] else 'code repository'}",
+        "",
+        f"Ranked findings ({payload['chain_count']}, exploitable={payload['exploitable_count']}):",
+    ]
+    if not ranked:
+        lines.append("  (no attack chains deduced)")
+    for idx, item in enumerate(ranked, start=1):
+        lines.append(
+            f"  {idx}. [{item['status']}/{item['impact_level']}] {item['chain_id']} "
+            f"(reachability={item['reachability']}, exploitability={item['exploitability']})"
+        )
+        for opt in item["remediations"]:
+            tag = " [advisory; not closable]" if opt["advisory"] else ""
+            lines.append(f"       - [{opt['estimated_cost']}/{opt['time_to_apply']}] {opt['action_type']}: {opt['title']}{tag}")
+    if payload["top_choke_points"]:
+        lines.extend(["", "Top Choke Points:"])
+        for cp in payload["top_choke_points"]:
+            lines.append(f"  - {cp['node_id']} ({cp['node_type']}/{cp['layer']}) cut_ratio={cp['cut_ratio']} leverage={cp['leverage_score']}")
+    if payload["coverage_gaps"]:
+        lines.extend(["", f"Coverage gaps ({len(payload['coverage_gaps'])}):"])
+        for gap in payload["coverage_gaps"]:
+            lines.append(f"  - [{gap['severity']}] {gap['gap_id']} ({gap['category']}): {gap['summary']}")
+    lines.extend(["", f"Verification note: {payload['verification_note']}"])
+    return "\n".join(lines)
+
+
 __all__ = [
     "_render_audit_report",
     "_render_recon_report",
+    "render_onboarding_text",
     "render_report",
     "_serialize_audit_report",
     "_serialize_collaboration_report",

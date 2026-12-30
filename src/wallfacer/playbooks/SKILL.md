@@ -11,6 +11,13 @@ Start the zero-dependency stdio JSON-RPC 2.0 MCP server confined to your workspa
 wallfacer mcp --allow-root /path/to/workspace
 ```
 
+## Graceful Degradation (Zero External Scanners Required)
+
+If `semgrep`, `trivy`, Docker, or cloud/WAF/EDR snapshots are absent on the host, **do not stall on missing-tool errors**:
+- Run `wallfacer onboard <repo>` directly for a zero-dependency, no-Docker first-screen report.
+- Or call `wallfacer_workspace(action="init", directory="<repo>", disabled_layers=["waf", "edr", "host", "cloud"])` to record absent planes explicitly and proceed immediately on the `code` layer.
+- Only `code` is required; treat missing optional planes as coverage gaps rather than hard blockers.
+
 ## Non-Negotiable Safety Guardrails
 
 1. **Never attack production directly.** Collectors are read-only; active probes run strictly inside isolated sandboxes (`local_rule`, `twin`, or authorized staging/lab `live` targets).
