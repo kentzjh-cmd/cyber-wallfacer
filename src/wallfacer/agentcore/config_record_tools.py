@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from wallfacer.agentcore import AgentTool, Redactor
+from wallfacer.agentcore import Redactor
 from wallfacer.guardrails.confinement import (
     DEFAULT_MAX_FILE_BYTES,
     CodeAuditSessionState,
@@ -108,36 +108,4 @@ class RecordConfigFindingTool(_ConfigWriteToolBase):
         ).data
 
 
-class RequestCodeAuditTool(AgentTool):
-    name = "request_code_audit"
-    description = "Delegate an application source-code audit request from ConfigReconAgent to CodeAuditAgent."
-    input_schema: dict[str, Any] = {
-        "type": "object",
-        "properties": {
-            "target_area": {"type": "string"}, "reason": {"type": "string"}, "route_or_path": {"type": "string"},
-            "suspected_vuln_types": {"type": "array", "items": {"type": "string"}},
-            "config_evidence_ref": {"type": "string"}, "asset_node_id": {"type": "string"},
-            "priority": {"type": "string", "enum": ["high", "medium", "low"], "default": "high"},
-        },
-        "required": ["target_area", "reason"],
-    }
-
-    def __init__(
-        self, exploration: Any, *, project_id: str = "default", redactor: Redactor | None = None,
-        work_ledger: SharedWorkLedger | None = None, worker_id: str = "",
-    ) -> None:
-        self._exploration, self._project_id, self._redactor = exploration, project_id, redactor
-        self._work_ledger, self._worker_id = work_ledger, worker_id
-
-    def execute(self, args: dict[str, Any]) -> dict[str, Any]:
-        from wallfacer.service.actions.config_write_actions import action_request_code_audit
-
-        return action_request_code_audit(
-            self._exploration, args, project_id=self._project_id, redactor=self._redactor,
-            work_ledger=self._work_ledger, worker_id=self._worker_id,
-        ).data
-
-
-__all__ = [
-    "RecordAlignmentEdgeTool", "RecordConfigFindingTool", "RequestCodeAuditTool", "_merge_node_attributes",
-]
+__all__ = ["RecordAlignmentEdgeTool", "RecordConfigFindingTool", "_merge_node_attributes"]

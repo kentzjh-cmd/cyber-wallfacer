@@ -10,7 +10,6 @@ from wallfacer.service.actions.config_write_actions import (
     SORTED_CONFIG_NODE_TYPES,
     action_record_alignment_edge,
     action_record_config_finding,
-    action_request_code_audit,
     merge_node_attributes,
 )
 from wallfacer.service.actions.graph_query_actions import (
@@ -61,7 +60,6 @@ __all__ = [
     "action_record_code_finding",
     "action_record_config_finding",
     "action_refute_item",
-    "action_request_code_audit",
     "action_review_ast_finding",
     "action_unconsumed_signals",
     "action_verify_layered_anchor",

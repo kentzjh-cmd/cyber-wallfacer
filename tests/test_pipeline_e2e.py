@@ -372,8 +372,7 @@ class PipelineResumeTests(unittest.TestCase):
             ws_dir = _create_mini_workspace(Path(tmp))
             mgr = LocalWorkspaceManager()
 
-            recon_calls = 0
-            audit_calls = 0
+            calls_1 = 0
 
             def _make_run1_client(*_args: Any, **_kwargs: Any) -> Any:
                 class _Run1Client:
@@ -382,25 +381,9 @@ class PipelineResumeTests(unittest.TestCase):
                         messages: list[dict[str, Any]],
                         tools: list[dict[str, Any]] | None = None,
                     ) -> dict[str, Any]:
-                        nonlocal recon_calls, audit_calls
-                        sys_prompt = str(messages[0].get("content") or "") if messages else ""
-                        if "configuration & infrastructure reconnaissance" in sys_prompt:
-                            recon_calls += 1
-                            if recon_calls == 1:
-                                return _tool_reply(
-                                    "c1",
-                                    "request_code_audit",
-                                    {
-                                        "target_area": "Admin export route",
-                                        "reason": "Exposed behind permissive proxy",
-                                        "route_or_path": "/admin/export",
-                                    },
-                                )
-                            return _ok_reply("Recon finished.")
-                        if "white-box source-code auditor" in sys_prompt:
-                            audit_calls += 1
-                            raise RuntimeError("MiniMax quota exhausted during audit")
-                        return _ok_reply("Deduce done.")
+                        nonlocal calls_1
+                        calls_1 += 1
+                        return _ok_reply("Investigation episode complete.")
 
                 return _Run1Client()
 
@@ -439,8 +422,7 @@ class PipelineResumeTests(unittest.TestCase):
             ):
                 rc1 = handle_pipeline(mgr, args_1)
             self.assertEqual(rc1, 0)
-            self.assertGreaterEqual(recon_calls, 2)
-            self.assertGreaterEqual(audit_calls, 1)
+            self.assertGreaterEqual(calls_1, 1)
 
             runs_after_1 = list_persisted_runs(ws_dir)
             self.assertEqual(len(runs_after_1), 1)
@@ -449,14 +431,11 @@ class PipelineResumeTests(unittest.TestCase):
             ckpt_1 = load_run_checkpoint(ws_dir, run1_id)
             self.assertIsNotNone(ckpt_1)
             assert ckpt_1 is not None
-            self.assertIn("recon", ckpt_1["completed_stages"])
-            self.assertNotIn("audit", ckpt_1["completed_stages"])
+            self.assertIn("deduce", ckpt_1["completed_stages"])
             self.assertIsNotNone(find_run_graph_snapshot(ws_dir, run1_id))
 
-            # Run 2: resume from run1_id on backup model -> recon skipped (0 calls),
-            # audit receives restored request_code_audit handoff and finishes cleanly!
-            recon_calls_2 = 0
-            audit_prompts_2: list[str] = []
+            # Run 2: resume from run1_id -> completed deduce stage skipped (0 LLM calls).
+            calls_2 = 0
 
             def _make_run2_client(*_args: Any, **_kwargs: Any) -> Any:
                 class _Run2Client:
@@ -465,18 +444,9 @@ class PipelineResumeTests(unittest.TestCase):
                         messages: list[dict[str, Any]],
                         tools: list[dict[str, Any]] | None = None,
                     ) -> dict[str, Any]:
-                        nonlocal recon_calls_2
-                        sys_prompt = str(messages[0].get("content") or "") if messages else ""
-                        if "configuration & infrastructure reconnaissance" in sys_prompt:
-                            recon_calls_2 += 1
-                            return _ok_reply("Should not run.")
-                        if "white-box source-code auditor" in sys_prompt:
-                            user_msg = (
-                                str(messages[1].get("content") or "") if len(messages) > 1 else ""
-                            )
-                            audit_prompts_2.append(user_msg)
-                            return _ok_reply("Audit finished on GLM.")
-                        return _ok_reply("Deduce finished on GLM.")
+                        nonlocal calls_2
+                        calls_2 += 1
+                        return _ok_reply("Should not run.")
 
                 return _Run2Client()
 
@@ -491,28 +461,21 @@ class PipelineResumeTests(unittest.TestCase):
             ):
                 rc2 = handle_pipeline(mgr, args_2)
             self.assertEqual(rc2, 0)
-            self.assertEqual(recon_calls_2, 0, "Completed recon stage should be skipped on resume")
-            self.assertGreaterEqual(len(audit_prompts_2), 1)
-            self.assertIn(
-                "Admin export route",
-                audit_prompts_2[0],
-                "Restored exploration.jsonl handoff hint must reach CodeAuditAgent on resume",
-            )
+            self.assertEqual(calls_2, 0, "Completed deduce stage should be skipped on resume")
 
             runs_after_2 = list_persisted_runs(ws_dir)
             run2_id = next(r["run_id"] for r in runs_after_2 if r["run_id"] != run1_id)
             ckpt_2 = load_run_checkpoint(ws_dir, run2_id)
             assert ckpt_2 is not None
             self.assertEqual(ckpt_2["resumed_from_run_id"], run1_id)
-            self.assertIn("recon", ckpt_2["completed_stages"])
-            self.assertIn("audit", ckpt_2["completed_stages"])
+            self.assertIn("deduce", ckpt_2["completed_stages"])
 
-            # Run 3: edit nginx.conf -> recon stage fingerprint changes, so recon MUST re-run
+            # Run 3: edit nginx.conf -> collector fingerprint changes, so deduce MUST re-run.
             (ws_dir / "sources" / "waf" / "nginx.conf").write_text(
                 "server {\n    listen 80;\n    location /secret/ { proxy_pass http://app:8000; }\n}\n",
                 encoding="utf-8",
             )
-            recon_calls_3 = 0
+            calls_3 = 0
 
             def _make_run3_client(*_args: Any, **_kwargs: Any) -> Any:
                 class _Run3Client:
@@ -521,10 +484,8 @@ class PipelineResumeTests(unittest.TestCase):
                         messages: list[dict[str, Any]],
                         tools: list[dict[str, Any]] | None = None,
                     ) -> dict[str, Any]:
-                        nonlocal recon_calls_3
-                        sys_prompt = str(messages[0].get("content") or "") if messages else ""
-                        if "configuration & infrastructure reconnaissance" in sys_prompt:
-                            recon_calls_3 += 1
+                        nonlocal calls_3
+                        calls_3 += 1
                         return _ok_reply("Done.")
 
                 return _Run3Client()
@@ -541,9 +502,9 @@ class PipelineResumeTests(unittest.TestCase):
                 rc3 = handle_pipeline(mgr, args_3)
             self.assertEqual(rc3, 0)
             self.assertGreaterEqual(
-                recon_calls_3,
+                calls_3,
                 1,
-                "Modified config file must invalidate recon checkpoint and re-run recon",
+                "Modified config file must invalidate deduce checkpoint and re-run investigation",
             )
 
     def test_resume_run_skips_stale_workspace_snapshot_and_runs_dir_is_symmetric(self) -> None:

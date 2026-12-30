@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -397,65 +396,8 @@ def action_record_config_finding(
     return ActionResult(data=result, mutated_graph=True)
 
 
-def action_request_code_audit(
-    exploration: Any,
-    args: Mapping[str, Any],
-    *,
-    project_id: str = "default",
-    redactor: Redactor | None = None,
-    work_ledger: SharedWorkLedger | None = None,
-    worker_id: str = "",
-) -> ActionResult:
-    active_redactor: Redactor = redactor if redactor is not None else RegexRedactor()
-    target_area = active_redactor.redact_text(str(args.get("target_area") or "").strip())
-    reason = active_redactor.redact_text(str(args.get("reason") or "").strip())
-    if not target_area or not reason:
-        raise ToolInputError("'target_area' and 'reason' must both be non-empty strings.")
-    route_or_path = active_redactor.redact_text(str(args.get("route_or_path") or "").strip())
-    config_ref = active_redactor.redact_text(str(args.get("config_evidence_ref") or "").strip())
-    asset_node_id = str(args.get("asset_node_id") or "").strip()
-    raw_prio = str(args.get("priority") or "high").strip().lower()
-    priority = raw_prio if raw_prio in ("high", "medium", "low") else "high"
-    raw_vulns = args.get("suspected_vuln_types")
-    suspected: list[str] = []
-    if isinstance(raw_vulns, (list, tuple)):
-        for item in raw_vulns:
-            cleaned = active_redactor.redact_text(str(item or "").strip())
-            if cleaned and cleaned not in suspected:
-                suspected.append(cleaned)
-    digest = hashlib.sha256(f"{project_id}|{target_area}|{route_or_path}|{reason}".encode()).hexdigest()[:12]
-    hint_id = f"hint:{project_id}:code-audit-req:{digest}"
-    attrs: dict[str, Any] = {"origin": "config-recon", "handoff_target": "code_audit", "target_area": target_area, "priority": priority}
-    if route_or_path:
-        attrs["route_or_path"] = route_or_path
-    if suspected:
-        attrs["suspected_vuln_types"] = suspected
-    if config_ref:
-        attrs["config_evidence_ref"] = config_ref
-    if asset_node_id:
-        attrs["asset_node_id"] = asset_node_id
-    record_hint = getattr(exploration, "record_hint", None)
-    if not callable(record_hint):
-        raise ToolInputError("Exploration lineage does not support recording code-audit hints.")
-    record_hint(f"Code audit requested for {target_area}", node_id=hint_id, summary=reason, attributes=attrs)
-    record_anchor = getattr(exploration, "record_anchor", None)
-    if asset_node_id and callable(record_anchor):
-        record_anchor(hint_id, asset_node_id)
-    result: dict[str, Any] = {
-        "recorded": True, "hint_id": hint_id, "handoff_target": "code_audit",
-        "priority": priority, "target_area": target_area, "route_or_path": route_or_path, "suspected_vuln_types": suspected,
-    }
-    if work_ledger is not None:
-        peer = work_ledger.claim("code_audit_handoff", f"{target_area.lower()}|{route_or_path.lower()}", worker_id)
-        if peer is not None:
-            result["peer_duplicate"] = True
-            result["recorded_by"] = peer
-            result["coordination_hint"] = f"Similar code-audit handoff already filed by peer worker {peer}."
-    return ActionResult(data=result)
-
-
 __all__ = [
     "ALLOWED_ALIGNMENT_RELATIONS", "NODE_TYPE_ALLOWED_LAYERS", "SORTED_ALIGNMENT_RELATIONS",
     "SORTED_CONFIG_LAYERS", "SORTED_CONFIG_NODE_TYPES", "action_record_alignment_edge",
-    "action_record_config_finding", "action_request_code_audit", "merge_node_attributes", "validate_edge_direction",
+    "action_record_config_finding", "merge_node_attributes", "validate_edge_direction",
 ]

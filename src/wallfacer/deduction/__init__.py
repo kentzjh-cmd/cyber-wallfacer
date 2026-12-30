@@ -22,8 +22,12 @@ class DeductionEngine(Protocol):
 
 
 from wallfacer.deduction.agent_engine import (  # noqa: E402
+    MODE_SYSTEM_PROMPTS,
+    MODE_TOOL_PROJECTION,
     AgentDeductionReport,
+    InvestigationEngine,
     WallbreakerAgentEngine,
+    project_tools_for_mode,
 )
 from wallfacer.deduction.code_audit import (  # noqa: E402
     CodeAuditAgent,
@@ -70,6 +74,8 @@ from wallfacer.deduction.frontier import (  # noqa: E402
 __all__ = [
     "COMPOSED_CHAIN_SCHEMA_VERSION",
     "DEFAULT_BRIEF_MAX_ITEMS",
+    "MODE_SYSTEM_PROMPTS",
+    "MODE_TOOL_PROJECTION",
     "AgentDeductionReport",
     "BroadcastResult",
     "ChainComposition",
@@ -81,6 +87,7 @@ __all__ = [
     "CveAssessment",
     "DeductionEngine",
     "FoldedChainGroup",
+    "InvestigationEngine",
     "RoundZeroEvidencePacket",
     "UncertaintyItem",
     "VerificationContextCompiler",
@@ -97,5 +104,6 @@ __all__ = [
     "deduce_cve_chains",
     "equivalence_class_key",
     "fold_equivalence_classes",
+    "project_tools_for_mode",
     "resolve_workspace_code_roots",
 ]

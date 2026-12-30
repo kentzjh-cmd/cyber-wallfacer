@@ -21,7 +21,6 @@ from wallfacer.agentcore.scratchpad import TERMINAL_PLAN_STATUSES, AgentScratchp
 # memory and remain available during WIND_DOWN.
 PERSISTENT_WRITE_TOOL_PREFIXES: tuple[str, ...] = (
     "record_",
-    "request_code_audit",
     "assert_",
     "anchor_",
     "refute_",

@@ -18,6 +18,7 @@ from wallfacer.cli.render import (
 )
 from wallfacer.deduction import (
     CrossLayerAuditBrief,
+    InvestigationEngine,
     WallbreakerAgentEngine,
     build_cross_layer_brief,
 )
@@ -717,7 +718,8 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             )
             return 0
 
-        if args.command == "run" and (getattr(args, "recon_config", False) or llm_client is not None) and not (inc_mode and inc_ctx is not None and not inc_ctx.plan.run_config_recon):
+        use_unified_n8 = args.command == "run" and llm_client is not None and not inc_mode
+        if not use_unified_n8 and args.command == "run" and (getattr(args, "recon_config", False) or llm_client is not None) and not (inc_mode and inc_ctx is not None and not inc_ctx.plan.run_config_recon):
             use_fast_align = getattr(args, "fast_align", False) and llm_client is not None and not getattr(args, "recon_config", False)
             recon_stage_fp = service.stage_input_fingerprint(ws, store, "recon", collector_fingerprint=collector_fingerprint, exploration=exploration)
             recon_targets = inc_ctx.plan.recon_config_files if (inc_mode and inc_ctx is not None and not inc_ctx.plan.full_recon) else None
@@ -740,36 +742,16 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 aligned_edges = merge_unique_edges(aligned_edges, recon_edges)
                 agent_runs.update(recon_report.agent_runs)
                 if not recon_report.batch_errors:
-                    _flush_checkpoint(
-                        "recon",
-                        stage_done=True,
-                        stage_fp=recon_stage_fp,
-                        detail=f"Config recon added {len(recon_edges)} edge(s)",
-                        meta={
-                            "used_llm": llm_client is not None,
-                            "edges": len(recon_edges),
-                            "skipped_batches": list(recon_report.skipped_batches),
-                        },
-                    )
+                    _flush_checkpoint("recon", stage_done=True, stage_fp=recon_stage_fp, detail=f"Config recon added {len(recon_edges)} edge(s)", meta={"used_llm": llm_client is not None, "edges": len(recon_edges), "skipped_batches": list(recon_report.skipped_batches)})
                 else:
                     if checkpoint_store is not None:
                         checkpoint_store.invalidate_stage("recon")
                     _flush_checkpoint("recon")
                 if tracker is not None:
-                    skip_suffix = (
-                        f" ({len(recon_report.skipped_batches)} batch(es) skipped from checkpoint)"
-                        if recon_report.skipped_batches
-                        else ""
-                    )
-                    tracker.complete_stage(
-                        "recon",
-                        f"Config recon added {len(recon_edges)} edge(s){skip_suffix}",
-                    )
-                    tracker.complete_stage(
-                        "align", f"Aligned {len(aligned_edges)} cross-layer edge(s)"
-                    )
+                    tracker.complete_stage("recon", f"Config recon added {len(recon_edges)} edge(s)")
+                    tracker.complete_stage("align", f"Aligned {len(aligned_edges)} cross-layer edge(s)")
 
-        if args.command == "run" and getattr(args, "audit_code", False) and not (inc_mode and inc_ctx is not None and not inc_ctx.plan.run_code_audit):
+        if not use_unified_n8 and args.command == "run" and getattr(args, "audit_code", False) and not (inc_mode and inc_ctx is not None and not inc_ctx.plan.run_code_audit):
             audit_stage_fp = service.stage_input_fingerprint(ws, store, "audit", collector_fingerprint=collector_fingerprint, exploration=exploration)
             audit_targets = inc_ctx.plan.audit_target_files if (inc_mode and inc_ctx is not None) else None
             if tracker is not None:
@@ -784,170 +766,78 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     ws, store, llm_client=llm_client, target_files=audit_targets, pre_align=False, exploration=exploration,
                     on_progress=_on_audit_progress if tracker is not None else None,
                     completed_batch_fingerprints=(checkpoint_store.completed_batch_fingerprints("audit") if (checkpoint_store is not None and resume_run_id) else None),
-                    on_batch_complete=_make_batch_checkpoint_cb("audit"),
-                    strict_target_scope=inc_mode,
+                    on_batch_complete=_make_batch_checkpoint_cb("audit"), strict_target_scope=inc_mode,
                 )
                 before_edges = len(aligned_edges)
                 aligned_edges = merge_unique_edges(aligned_edges, audit_edges)
                 added_edges = len(aligned_edges) - before_edges
                 agent_runs.update(audit_report.agent_runs)
                 if not audit_report.batch_errors:
-                    _flush_checkpoint(
-                        "audit",
-                        stage_done=True,
-                        stage_fp=audit_stage_fp,
-                        detail=(
-                            f"Code audit found {len(audit_report.discovered_sink_ids)} sink(s), "
-                            f"added {added_edges} edge(s)"
-                        ),
-                        meta={
-                            "used_llm": llm_client is not None,
-                            "sinks": len(audit_report.discovered_sink_ids),
-                            "skipped_batches": list(audit_report.skipped_batches),
-                        },
-                    )
+                    _flush_checkpoint("audit", stage_done=True, stage_fp=audit_stage_fp, detail=f"Code audit found {len(audit_report.discovered_sink_ids)} sink(s), added {added_edges} edge(s)", meta={"used_llm": llm_client is not None, "sinks": len(audit_report.discovered_sink_ids), "skipped_batches": list(audit_report.skipped_batches)})
                 else:
                     if checkpoint_store is not None:
                         checkpoint_store.invalidate_stage("audit")
                     _flush_checkpoint("audit")
                 if tracker is not None:
-                    skip_suffix = (
-                        f" ({len(audit_report.skipped_batches)} batch(es) skipped from checkpoint)"
-                        if audit_report.skipped_batches
-                        else ""
-                    )
-                    tracker.complete_stage(
-                        "audit",
-                        f"Code audit found {len(audit_report.discovered_sink_ids)} sink(s), "
-                        f"added {added_edges} edge(s){skip_suffix}",
-                    )
+                    tracker.complete_stage("audit", f"Code audit found {len(audit_report.discovered_sink_ids)} sink(s), added {added_edges} edge(s)")
 
-        target_arg = getattr(args, "target", None)
-        assume_breach_arg = getattr(args, "assume_breach", None)
-        include_crown_jewels_arg = bool(getattr(args, "include_crown_jewels", False))
-        include_cves_arg = bool(getattr(args, "include_cves", False))
+        target_arg, assume_breach_arg = getattr(args, "target", None), getattr(args, "assume_breach", None)
+        include_crown_jewels_arg, include_cves_arg = bool(getattr(args, "include_crown_jewels", False)), bool(getattr(args, "include_cves", False))
         min_cve_severity_arg = str(getattr(args, "min_cve_severity", "HIGH") or "HIGH")
-        use_collaborate = bool(getattr(args, "collaborate", False))
-        if use_collaborate:
-            raise ValueError(
-                "Legacy '--collaborate' mode has been removed. Migrate to '--use-llm' "
-                "(WallbreakerAgentEngine) or direct MCP + persistent SecurityGraph tools."
-            )
+        if bool(getattr(args, "collaborate", False)):
+            raise ValueError("Legacy '--collaborate' mode has been removed. Migrate to '--use-llm' (InvestigationEngine) or direct MCP tools.")
         agent_completion_reason: str | None = None
-        collab_budget = CollaborationBudget(
-            max_rounds_per_gate=max(1, int(getattr(args, "max_rounds", 3))),
-            max_concurrent_verifications=max(1, int(getattr(args, "max_concurrency", 4))),
-        )
+        collab_budget = CollaborationBudget(max_rounds_per_gate=max(1, int(getattr(args, "max_rounds", 3))), max_concurrent_verifications=max(1, int(getattr(args, "max_concurrency", 4))))
 
         if inc_mode and inc_ctx is not None and not inc_ctx.plan.run_deduce:
-            chains = execute_incremental_deduce(
-                service, ws, store, inc_ctx=inc_ctx, target_node_id=target_arg,
-                assume_breach_node_id=assume_breach_arg, include_crown_jewels=include_crown_jewels_arg,
-                include_cves=include_cves_arg, min_cve_severity=min_cve_severity_arg,
-            )
+            chains = execute_incremental_deduce(service, ws, store, inc_ctx=inc_ctx, target_node_id=target_arg, assume_breach_node_id=assume_breach_arg, include_crown_jewels=include_crown_jewels_arg, include_cves=include_cves_arg, min_cve_severity=min_cve_severity_arg)
         elif args.command in ("deduce", "run") or args.store == "memory":
             if tracker is not None:
                 tracker.start_stage("deduce", "Running P1->P2->P3 reverse deduction")
             if llm_client is not None and args.command in ("deduce", "run") and not inc_mode:
-                # Default --use-llm path: deterministic seeds plus the single-agent
-                # WallbreakerAgentEngine (AgentHarness + AsyncProbeDispatcher +
-                # optional stateful multi-role SandboxHttpSession & CrossLayerAuditBrief).
-                seed_chains = service.deduce(
-                    ws,
-                    store,
-                    target_node_id=target_arg,
-                    assume_breach_node_id=assume_breach_arg,
-                    include_crown_jewels=include_crown_jewels_arg,
-                    include_cves=include_cves_arg,
-                    min_cve_severity=min_cve_severity_arg,
-                )
-                deduce_stage_fp = service.stage_input_fingerprint(
-                    ws,
-                    store,
-                    "deduce",
-                    collector_fingerprint=collector_fingerprint,
-                    exploration=exploration,
-                )
+                seed_chains = service.deduce(ws, store, target_node_id=target_arg, assume_breach_node_id=assume_breach_arg, include_crown_jewels=include_crown_jewels_arg, include_cves=include_cves_arg, min_cve_severity=min_cve_severity_arg)
+                deduce_stage_fp = service.stage_input_fingerprint(ws, store, "deduce", collector_fingerprint=collector_fingerprint, exploration=exploration)
                 if _can_skip_stage("deduce", deduce_stage_fp, require_llm=True):
                     chains = list(seed_chains)
-                    _flush_checkpoint("deduce")
+                    _flush_checkpoint("deduce", stage_done=True, stage_fp=deduce_stage_fp, detail=f"Resumed ({resume_run_id})", meta={"used_llm": True, "chains": len(chains)})
                     if tracker is not None:
-                        tracker.record_event(
-                            "deduce",
-                            f"Skipped Wallbreaker LLM deduce (restored from checkpoint {resume_run_id})",
-                        )
+                        tracker.record_event("deduce", f"Skipped LLM deduce (restored from checkpoint {resume_run_id})")
                 else:
-                    http_session, cross_layer_brief = _build_wallbreaker_stateful_context(
-                        ws,
-                        store,
-                        receipt_dir=_receipt_dir(),
-                        tracker=tracker,
-                        exploration=exploration,
-                    )
-                    before_node_ids = (
-                        {n.node_id for n in store.list_nodes(project_id=ws.project_id)}
-                        if isinstance(store, SecurityGraph)
-                        else set()
-                    )
-                    before_edge_count = (
-                        len(store.list_edges(project_id=ws.project_id))
-                        if isinstance(store, SecurityGraph)
-                        else 0
-                    )
-                    agent_engine = WallbreakerAgentEngine(
-                        llm_client=llm_client,
-                        sandbox=_select_sandbox(),
-                        workspace_root=ws.root_dir,
-                        allowed_roots=resolve_workspace_collaboration_roots(ws),
-                        collaboration_budget=collab_budget,
-                        exploration=exploration,
-                        http_session=http_session,
-                        cross_layer_brief=cross_layer_brief,
-                    )
-                    agent_report = agent_engine.deduce_with_report(
-                        store,
-                        project_id=ws.project_id,
-                        initial_chains=seed_chains,
-                        on_progress=_on_deduce_progress if tracker is not None else None,
-                    )
-                    if record_run and isinstance(store, SecurityGraph):
-                        after_node_ids = {
-                            n.node_id for n in store.list_nodes(project_id=ws.project_id)
-                        }
-                        after_edge_count = len(store.list_edges(project_id=ws.project_id))
-                        if after_node_ids != before_node_ids or after_edge_count != before_edge_count:
-                            try:
-                                save_graph_snapshot(
-                                    store, workspace_snap_path, project_id=ws.project_id
-                                )
-                            except OSError:
-                                pass
+                    http_session, cross_layer_brief = _build_wallbreaker_stateful_context(ws, store, receipt_dir=_receipt_dir(), tracker=tracker, exploration=exploration)
+                    before_n = {n.node_id for n in store.list_nodes(project_id=ws.project_id)} if isinstance(store, SecurityGraph) else set()
+                    before_e = len(store.list_edges(project_id=ws.project_id)) if isinstance(store, SecurityGraph) else 0
+                    eng_kw: dict[str, Any] = dict(llm_client=llm_client, sandbox=_select_sandbox(), workspace_root=ws.root_dir, allowed_roots=resolve_workspace_collaboration_roots(ws), collaboration_budget=collab_budget, exploration=exploration, http_session=http_session, cross_layer_brief=cross_layer_brief)
+                    if use_unified_n8:
+                        allowed_kinds: set[str] = {"unrouted_sink", "unverified_gate", "unproven_cve"}
+                        if getattr(args, "recon_config", False) or not getattr(args, "fast_align", False):
+                            allowed_kinds.add("unaligned_island")
+                        agent_report = InvestigationEngine(**eng_kw).investigate(
+                            store, project_id=ws.project_id, initial_chains=seed_chains, allowed_kinds=allowed_kinds,
+                            max_episode_steps=16, max_episodes=12, max_concurrency=(1 if getattr(args, "max_concurrency", 4) == 4 else min(3, max(1, int(args.max_concurrency)))),
+                            on_progress=_on_deduce_progress if tracker is not None else None,
+                            subgraph_refresher=lambda nids: service.deduce_subgraph(ws, store, nids, include_cves=include_cves_arg, min_cve_severity=min_cve_severity_arg),
+                        )
+                    else:
+                        agent_report = WallbreakerAgentEngine(**eng_kw).deduce_with_report(store, project_id=ws.project_id, initial_chains=seed_chains, on_progress=_on_deduce_progress if tracker is not None else None)
+                    if record_run and isinstance(store, SecurityGraph) and ({n.node_id for n in store.list_nodes(project_id=ws.project_id)} != before_n or len(store.list_edges(project_id=ws.project_id)) != before_e):
+                        try:
+                            save_graph_snapshot(store, workspace_snap_path, project_id=ws.project_id)
+                        except OSError:
+                            pass
                     chains = list(agent_report.chains)
                     agent_runs.update(agent_report.agent_runs)
-                    if agent_report.budget_exhausted_reason:
-                        agent_completion_reason = agent_report.budget_exhausted_reason
-                    elif agent_report.errors:
-                        agent_completion_reason = "; ".join(agent_report.errors)
+                    agent_completion_reason = agent_report.budget_exhausted_reason or ("; ".join(agent_report.errors) if agent_report.errors else None)
                     if not agent_report.errors and not agent_report.budget_exhausted_reason:
-                        _flush_checkpoint(
-                            "deduce",
-                            stage_done=True,
-                            stage_fp=deduce_stage_fp,
-                            detail=f"Deduced {len(chains)} attack chain(s)",
-                            meta={"used_llm": True, "chains": len(chains)},
-                        )
+                        _flush_checkpoint("deduce", stage_done=True, stage_fp=deduce_stage_fp, detail=f"Deduced {len(chains)} attack chain(s)", meta={"used_llm": True, "chains": len(chains)})
                     else:
                         if checkpoint_store is not None:
                             checkpoint_store.invalidate_stage("deduce")
                         _flush_checkpoint("deduce")
                     if tracker is not None:
                         if agent_report.budget_exhausted_reason:
-                            tracker.record_event(
-                                "deduce",
-                                f"Wallbreaker agent truncated: {agent_report.budget_exhausted_reason}",
-                            )
+                            tracker.record_event("deduce", f"Agent truncated: {agent_report.budget_exhausted_reason}")
                         for err in agent_report.errors:
-                            tracker.record_event("deduce", f"Wallbreaker agent error: {err}")
+                            tracker.record_event("deduce", f"Agent error: {err}")
             else:
                 chains = execute_incremental_deduce(
                     service, ws, store, inc_ctx=inc_ctx, target_node_id=target_arg,

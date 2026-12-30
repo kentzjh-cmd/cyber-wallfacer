@@ -88,7 +88,6 @@ from wallfacer.agentcore.config_tools import (  # noqa: E402
     InspectConfigSectionTool,
     RecordAlignmentEdgeTool,
     RecordConfigFindingTool,
-    RequestCodeAuditTool,
     build_config_recon_tools,
 )
 from wallfacer.agentcore.exploration_fsm import (  # noqa: E402
@@ -149,7 +148,7 @@ __all__ = [
     "ModelPool", "ModelProvider", "OpenAICompatibleClient", "QueryGraphTool",
     "ReadCodeContextTool", "RecordAlignmentEdgeTool", "RecordCodeFindingTool",
     "RecordConfigFindingTool", "RecordGateVerdictTool", "Redactor", "RegexRedactor",
-    "ReplayInSandboxTool", "RequestCodeAuditTool", "RoleScopedClient", "ReviewAstFindingTool",
+    "ReplayInSandboxTool", "RoleScopedClient", "ReviewAstFindingTool",
     "ScriptedLLMClient", "SearchCodeTool", "SearchWorkerTracesTool", "SharedWorkLedger",
     "TerminationReason", "ToolCallRecord", "ToolInputError", "VerifyCveRuntimeTool",
     "build_code_audit_tools", "build_config_recon_tools", "build_model_pool",

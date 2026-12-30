@@ -91,6 +91,8 @@ def _read_sink_code_window(
     try:
         roots = _normalize_roots(workspace_root, allowed_roots or None)
         resolved, _matched = resolve_confined_path(roots, raw_file)
+        if not resolved.is_file() and "/" in raw_file:
+            resolved, _matched = resolve_confined_path(roots, raw_file.split("/", 1)[1])
         if not resolved.is_file():
             return None
         lines = resolved.read_text(encoding="utf-8", errors="replace").splitlines()

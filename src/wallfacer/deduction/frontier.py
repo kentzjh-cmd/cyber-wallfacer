@@ -421,6 +421,9 @@ def equivalence_class_key(
         if ep is not None:
             raw_route = str(ep.attributes.get("path") or ep.attributes.get("path_prefix") or ep.name or "")
     route_prefix = _norm_route_prefix(raw_route) if raw_route else ("cve-pkg" if is_cve else "no-route")
+    if route_prefix == "no-route" and target is not None:
+        if (fattr := str((target.attributes or {}).get("file") or "").strip()):
+            route_prefix = f"no-route:{fattr.rsplit('/', 1)[-1]}"
 
     auth_node = next((n for n in path_nodes if n.node_type == NodeType.AUTH_MIDDLEWARE), None)
     if auth_node is not None:

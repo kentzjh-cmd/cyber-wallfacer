@@ -14,7 +14,6 @@ from wallfacer.agentcore.config_read_tools import (
 from wallfacer.agentcore.config_record_tools import (
     RecordAlignmentEdgeTool,
     RecordConfigFindingTool,
-    RequestCodeAuditTool,
 )
 from wallfacer.agentcore.exploration_tools import (
     ExplorationTraceProvider,
@@ -116,16 +115,6 @@ def build_config_recon_tools(
     ]
     if exploration is not None:
         tools.extend(build_exploration_tools(exploration, active_redactor))
-        if callable(getattr(exploration, "record_hint", None)):
-            tools.append(
-                RequestCodeAuditTool(
-                    exploration,
-                    project_id=project_id,
-                    redactor=active_redactor,
-                    work_ledger=work_ledger,
-                    worker_id=worker_id,
-                )
-            )
     if scratchpad is not None:
         tools.append(UpdatePlanTool(scratchpad, active_redactor))
     return tools
@@ -136,6 +125,5 @@ __all__ = [
     "InspectConfigSectionTool",
     "RecordAlignmentEdgeTool",
     "RecordConfigFindingTool",
-    "RequestCodeAuditTool",
     "build_config_recon_tools",
 ]
