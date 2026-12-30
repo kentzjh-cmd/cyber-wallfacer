@@ -20,7 +20,7 @@ Traditional SAST/ASPM tools flood defenders with disconnected, unverified alerts
 | **Prioritization** | Static CVSS / rule severity | Opportunistic brute-force | **Tail-first (`P1 -> P3`) + Least-Resistance Greedy Frontier** (`Impact * Evidence / Resistance`, 3-tier role oracle) |
 | **Epistemic Rigor** | Unverified alerts (high FP) | Unverified claims / live prod risk | **3-state grading (`configured` / `effective` / `verified`)** + mechanical `LayeredAnchor` & `HttpReceipt` checks |
 | **Remediation** | Generic advice | Exploit report only | **Advisory cross-layer Choke Points + PoC replay proof-of-closure** (with benign control regression guard) |
-| **Runtime & Surface** | Heavy proprietary stacks | LLM-only, opaque | **Pure-stdlib 0-token deterministic core** + optional BYOK LLM (`ModelPool`) + native **33-tool MCP Server** |
+| **Runtime & Surface** | Heavy proprietary stacks | LLM-only, opaque | **Pure-stdlib 0-token deterministic core** + optional BYOK LLM (`ModelPool`) + native **10-tool canonical MCP Server** |
 
 ---
 
@@ -85,10 +85,10 @@ The same **N6 single-agent kernel** (`WallbreakerAgentEngine` + `deduction/front
 | Suite / Gate | Scope | Measured Baseline | Reference |
 | --- | --- | --- | --- |
 | **`wallfacer-core-eval-v1` (Deterministic)** | 20 cases (`tp`, `tn`, `waf_block`, `drift`; local + loopback HTTP) | **20 / 20 (100%)** · Recall `1.0000` · Precision `1.0000` · **FPR `0.0000`** · Gate Accuracy `19/19` · `0` wasted probes · `0` tokens · `52.7 ms` (`P50 1.17 ms`) | [BENCHMARK.md](docs/BENCHMARK.md) |
-| **`wallfacer-core-eval-v1` (Live LLM)** | Same 20 cases with `ThreatStrategistAgent` across 2 LLMs | `glm-5.3-flash`: **18/20** (`Recall 1.00`, **`FPR 0.0000`**) · `deepseek-v4.1-flash`: **13/20** (`Precision 1.00`, **`FPR 0.0000`**) · **`0` hallucinated verdicts or epistemic violations** | [BENCHMARK.md](docs/BENCHMARK.md) §2.1 |
+| **`wallfacer-core-eval-v1` (Live LLM)** | Same 20 cases with historical dual-agent `ThreatStrategistAgent` across 2 LLMs | `glm-5.3-flash`: **18/20** (`Recall 1.00`, **`FPR 0.0000`**) · `deepseek-v4.1-flash`: **13/20** (`Precision 1.00`, **`FPR 0.0000`**) · **`0` hallucinated verdicts or epistemic violations** | [BENCHMARK.md](docs/BENCHMARK.md) §2.1 |
 | **Phase 0 Static Audit (`Semgrep 1.188.0`)** | OWASP Python Benchmark (`1,230` Flask files, `311` in-scope) | `P=0.4906` / `R=0.4298` / `F1=0.4581` · `400` linked sinks / `777` `CALLS` edges · **`0` unparsable files** · `100%` idempotent | [BENCHMARK.md](docs/BENCHMARK.md) §P2 |
 | **Offline Real-Product Per-Layer CI** | Zero-Docker per-PR fixtures (Gogs, SearXNG, non-code K8s/IAM/CI) | **Recall `1.00`** across all annotated expectations; noise reduction **`69.9%`** (Gogs, `664` chains) & **`50.0%`** (SearXNG, `278` chains) | [BENCHMARK.md](docs/BENCHMARK.md) §R2 |
-| **Unit Tests, Typing & Security CI** | Python `3.10–3.12` matrix + wheel E2E + docs/arch guards | **`1,306+` unit tests** (`0` runtime deps) · `mypy --strict` · `ruff` + `ruff --select S` · `≥ 85%` core coverage ratchet · `100%` bilingual mirror parity | [Makefile](Makefile) |
+| **Unit Tests, Typing & Security CI** | Python `3.10–3.12` matrix + wheel E2E + docs/arch guards | **`1,232+` unit tests** (`0` runtime deps) · `mypy --strict` · `ruff` + `ruff --select S` · `≥ 85%` core coverage ratchet · `100%` bilingual mirror parity | [Makefile](Makefile) |
 
 ---
 
@@ -167,26 +167,16 @@ PYTHONPATH=src python3 -m wallfacer.cli gate --workspace examples/orders-benchma
 - Proof-of-Closure: [rule:local-rule-sandbox] Virtual patch VP-99001 blocked normalized payload
 ```
 
-### Local Web Workbench (`127.0.0.1`)
-
-![Cyber Wallfacer Local Web Workbench](docs/assets/workbench-overview.png)
-
-*Live 5-layer verification on the Java Spring Boot range (`examples/java-lab`, `1001` nodes / `1433` edges / `0` unaligned, `SANDBOX: LIVE`, `0` tokens):*
-
-![Cyber Wallfacer Live Java Range Verification](docs/assets/java-lab-live-verify.png)
-
----
-
 ## Use with AI Coding Agents (MCP) & BYOK LLM
 
 ### Native Zero-Dependency MCP Server (Antigravity `agy` / Claude Code / Cursor / Codex)
 
-Cyber Wallfacer ships a **zero-dependency stdio JSON-RPC 2.0 MCP server** (`wallfacer mcp`, **10 canonical tools**) and a packaged agent workflow skill ([skills/wallfacer/SKILL.md](skills/wallfacer/SKILL.md)). External coding agents drive the complete discovery, verification, and closure loop across four tool families:
+Cyber Wallfacer ships a **zero-dependency stdio JSON-RPC 2.0 MCP server** (`wallfacer mcp`, **10 canonical orthogonal tools**) and a packaged agent workflow skill ([skills/wallfacer/SKILL.md](skills/wallfacer/SKILL.md)). External coding agents drive the complete discovery, verification, and closure loop across four tool families:
 
-* **Orient**: `wallfacer_discover_workspace`, `wallfacer_init_workspace`, `wallfacer_configure_source`, `wallfacer_check_readiness`, `wallfacer_workspace_status`, `wallfacer_list_gaps`, `wallfacer_get_coverage`
-* **Inspect**: `wallfacer_get_priority_frontier`, `wallfacer_context_query`, `wallfacer_layer_signals`, `wallfacer_exposure_corridors`, `wallfacer_unconsumed_signals`, `wallfacer_get_review_queue`
-* **Assert / Refute & Verify**: `wallfacer_verify_layered_anchor`, `wallfacer_assert_finding`, `wallfacer_assert_link`, `wallfacer_refute_item`, `wallfacer_sandbox_request`, `wallfacer_sandbox_diff_request`, `wallfacer_sandbox_session_reset`, `wallfacer_record_stateful_finding`, `wallfacer_anchor_runtime_observation`, `wallfacer_refute_runtime_observation`, `wallfacer_submit_sandbox_probe`, `wallfacer_poll_sandbox_probes`, `wallfacer_cancel_chain_probes`, `wallfacer_verify_gate`, `wallfacer_verify_cve_runtime`
-* **Converge & Close**: `wallfacer_run_pipeline`, `wallfacer_plan_choke_points`, `wallfacer_get_remediation_brief`, `wallfacer_close_chain`, `wallfacer_replay_stateful_closure`
+* **Orient & Workspace**: `wallfacer_workspace`, `wallfacer_orient`
+* **Inspect**: `wallfacer_graph_query`
+* **Assert / Refute & Verify**: `wallfacer_verify_anchor`, `wallfacer_graph_write`, `wallfacer_sandbox_http`, `wallfacer_sandbox_probe`
+* **Converge & Close**: `wallfacer_run_pipeline`, `wallfacer_plan_choke_points`, `wallfacer_closure`
 
 * **Blank-client install & Antigravity (`agy`) quickstart**:
 
@@ -262,18 +252,20 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[neo4j,yaml,dev]"
 
 ---
 
-## Evolution & Delivery Status (N1–N6)
+## Evolution & Delivery Status (N1–N7 Delivered, N8 In Progress)
 
-Building on the delivered `M1–M16-A` foundation (archived in [docs/DELIVERED_MILESTONES.md](docs/DELIVERED_MILESTONES.md)), the **N1–N6** multi-layer & Agent-first architecture is delivered and verified on `main`:
+Building on the delivered `M1–M16-A` foundation (archived in [docs/DELIVERED_MILESTONES.md](docs/DELIVERED_MILESTONES.md)), the **N1–N7** multi-layer & Agent-first architecture is delivered and verified on `main`, and **N8** efficiency/orchestration work is in progress:
 
 | Stage | Status | Theme | Key Capabilities Delivered |
 | --- | --- | --- | --- |
 | **N1** | ✅ Delivered | Semantic correction for real attack chains | Explicit `AnchorRole` + Potential Exposure Corridors vs. `AttackChain` confluence, all-layer `RiskSignal` default + caps/`unconsumed_signals`, 3-state epistemic gates (`configured`/`effective`/`verified`) + pruning invalidation, orthogonal `reachability` × `exploitability`, typed attack transitions, zero-Docker real-product CI fixtures |
-| **N2** | ✅ Delivered | MCP-first usability & productization | Read-only MCP layer/corridor/context tools, zero-Docker `wallfacer onboard` (repos & non-code IaC/K8s/Trivy dirs), diff-aware `wallfacer gate` + SARIF GitHub Action, decision-first reports, layer-first Web context matrix |
+| **N2** | ✅ Delivered | MCP-first usability & productization | Read-only MCP layer/corridor/context tools, zero-Docker `wallfacer onboard` (repos & non-code IaC/K8s/Trivy dirs), diff-aware `wallfacer gate` + SARIF GitHub Action, decision-first reports |
 | **N3** | ✅ Delivered | Evidence & state continuity | Layer-typed `LayeredAnchor` verification (`code`/`config`/`cloud_k8s`/`runtime`), `ChainStep` capability handoff, stateful `HttpReceipt` step binding & closure, anchoring policy gate, action-instance Choke-Point cut cost & K8s advisory action types |
 | **N4** | ✅ Delivered | Layer parity & stage depth | Per-layer context freshness & cross-layer time-drift guard, online read-only K8s & AWS IAM connectors, ATT&CK-aligned stages, composed multi-vulnerability chaining, published per-layer real-product precision metrics |
 | **N5** | ✅ Delivered | Agent-first organic fusion, anti-hallucination & anti-laziness | Dual-source persistent graph (`collector` + `agent_anchored` + `review_status` + hash staleness), MCP `assert_finding`/`assert_link`/`refute_item` + `get_review_queue`, SSE streaming & 400K/70% compaction, sanitized Dolibarr 24.0.4 3-node benchmark |
 | **N6** | ✅ Delivered | Least-resistance greedy exploration & dual-stack live fire | Single-agent `WallbreakerAgentEngine` + `AsyncProbeDispatcher`, domain-agnostic greedy frontier (`Impact * Evidence / Resistance`) + 3-tier role oracle, `sandbox_diff_request` (`length_spread`/`body_sha256`), `read_code_context`, auto-linked code findings, verified PHP + Java dual-stack live-fire baseline |
+| **N7** | ✅ Delivered | Open-standards ingestion funnel & surface consolidation | 5 open-standard adapters under `collectors/standards/` (`sarif`, `cyclonedx`, `ocsf`, `iac_ir`, `gateway_ir`), `wallfacer.collectors` plugin entry points, `wallfacer export --format sarif|openvex`, `.github/workflows/wallfacer-pr-gate.yml`, `cli/mcp/` 10 canonical orthogonal tools + `_state` cursor envelope, and removal of `legacy/` & `web/` |
+| **N8** | 🔄 In Progress | Token efficiency, evidence packets & Stage 6 validation | Tool-output distillation & token efficiency ledger (N8-1), `UncertaintyItem` frontier, equivalence folding for routed chains, round-0 evidence packet & `deduce_subgraph` (N8-2); stateless short episodes pruned after Stage 6 A/B falsification (N8-3, PR #225) |
 
 Task-level details and strategic guardrails live in [docs/ITERATION_PLAN.md](docs/ITERATION_PLAN.md), [docs/TASKS.md](docs/TASKS.md), and [CHANGELOG.md](CHANGELOG.md).
 
@@ -312,6 +304,8 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 * [Quantitative Benchmark (BENCHMARK.md)](docs/BENCHMARK.md) — `wallfacer-core-eval-v1` (0-token + multi-model LLM), Phase 0 OWASP Python Benchmark, per-layer metrics, and LLM Incremental Discovery discipline
 * [Input Specification (INPUT_SPEC.md)](docs/INPUT_SPEC.md) — `wallfacer.yaml` contract, 5-layer schemas, and cross-layer alignment join keys
 * [AI Agent Skill (SKILL.md)](skills/wallfacer/SKILL.md) — stack-agnostic MCP orchestration playbook for coding agents
+* [N7 Live-Fire & Stage 6 Report (N7_LIVEFIRE_REPORT.md)](docs/N7_LIVEFIRE_REPORT.md) — open-standards funnel live-fire series and N8 Stage 6 A/B retrospective
+* [Collector Skill (skills/wallfacer-collect/SKILL.md)](skills/wallfacer-collect/SKILL.md) — read-only artifact export and open-standard ingestion guide
 
 <details>
 <summary>Engineering & Governance Docs</summary>
