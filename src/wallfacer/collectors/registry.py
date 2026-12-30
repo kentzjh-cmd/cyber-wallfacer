@@ -25,7 +25,8 @@ PLUGIN_ENTRY_POINT_GROUP = "wallfacer.collectors"
 _LOGGER = logging.getLogger(__name__)
 _ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _PLAINTEXT_SECRET_RE = re.compile(
-    r"(?i)(?:\bbearer\s+\S+|\bbasic\s+\S+|\bsk-[a-z0-9_-]{8,}|\bghp_[a-z0-9]{10,}|\bakia[0-9a-z]{12,}|\b(?:password|secret|api_?key|token)\s*[:=]\s*['\"]?[^\s'\"$]{4,})"
+    r"(?i)(?:\bbearer\s+\S+|\bbasic\s+\S+|\bsk-[a-z0-9_-]{8,}|\bghp_[a-z0-9]{10,}"
+    r"|\bakia[0-9a-z]{12,}|\b(?:password|secret|api_?key|token)\s*[:=]\s*['\"]?[^\s'\"$]{4,})"
 )
 _ALLOWED_PLUGIN_MODES: frozenset[ConnectorMode] = frozenset(
     {ConnectorMode.OFFLINE_SNAPSHOT, ConnectorMode.ONLINE_READONLY}

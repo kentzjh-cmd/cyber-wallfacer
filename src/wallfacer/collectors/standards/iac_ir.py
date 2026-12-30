@@ -173,28 +173,96 @@ def _handle_tf_resources(
                 "cidrs": cidrs, "ports": ports, "protocol": ",".join(protos),
                 "public": is_public, "exposed": is_public,
             }
-            nodes.append(SecurityNode(node_id=addr, node_type=NodeType.CLOUD_RESOURCE, layer=ControlLayer.CLOUD, name=str(vals.get("name") or addr), attributes=attrs, project_id=project_id))
+            nodes.append(
+                SecurityNode(
+                    node_id=addr,
+                    node_type=NodeType.CLOUD_RESOURCE,
+                    layer=ControlLayer.CLOUD,
+                    name=str(vals.get("name") or addr),
+                    attributes=attrs,
+                    project_id=project_id,
+                )
+            )
             if is_public:
                 net_id = f"net:{addr}"
-                nodes.append(SecurityNode(node_id=net_id, node_type=NodeType.NETWORK_ENTRY, layer=ControlLayer.CLOUD, name=f"Public ingress ({addr})", attributes={"public_exposed": True, "cidrs": cidrs, "ports": ports, **({"network_scope": scope} if scope else {})}, project_id=project_id))
+                nodes.append(
+                    SecurityNode(
+                        node_id=net_id,
+                        node_type=NodeType.NETWORK_ENTRY,
+                        layer=ControlLayer.CLOUD,
+                        name=f"Public ingress ({addr})",
+                        attributes={
+                            "public_exposed": True,
+                            "cidrs": cidrs,
+                            "ports": ports,
+                            **({"network_scope": scope} if scope else {}),
+                        },
+                        project_id=project_id,
+                    )
+                )
                 edges.append(_edge(net_id, addr, RelationType.ALLOWS_TRAFFIC, f"{filename}:{addr}", f"Public CIDR ingress allowed by {addr}", project_id))
         elif rtype in _LB_TYPES or bool(vals.get("publicly_accessible")):
             is_public = bool(vals.get("publicly_accessible")) or not bool(vals.get("internal", False))
             ntype = NodeType.INGRESS_ROUTE if rtype in _LB_TYPES else NodeType.CLOUD_RESOURCE
-            nodes.append(SecurityNode(node_id=addr, node_type=ntype, layer=ControlLayer.CLOUD, name=str(vals.get("name") or addr), attributes={**common, "public": is_public, "exposed": is_public, "public_exposed": is_public, "path_prefix": "/"}, project_id=project_id))
+            nodes.append(
+                SecurityNode(
+                    node_id=addr,
+                    node_type=ntype,
+                    layer=ControlLayer.CLOUD,
+                    name=str(vals.get("name") or addr),
+                    attributes={
+                        **common,
+                        "public": is_public,
+                        "exposed": is_public,
+                        "public_exposed": is_public,
+                        "path_prefix": "/",
+                    },
+                    project_id=project_id,
+                )
+            )
             if is_public:
                 net_id = f"net:{addr}"
-                nodes.append(SecurityNode(node_id=net_id, node_type=NodeType.NETWORK_ENTRY, layer=ControlLayer.CLOUD, name=f"Public entry ({addr})", attributes={"public_exposed": True, **({"network_scope": scope} if scope else {})}, project_id=project_id))
+                nodes.append(
+                    SecurityNode(
+                        node_id=net_id,
+                        node_type=NodeType.NETWORK_ENTRY,
+                        layer=ControlLayer.CLOUD,
+                        name=f"Public entry ({addr})",
+                        attributes={
+                            "public_exposed": True,
+                            **({"network_scope": scope} if scope else {}),
+                        },
+                        project_id=project_id,
+                    )
+                )
                 edges.append(_edge(net_id, addr, RelationType.ALLOWS_TRAFFIC, f"{filename}:{addr}", f"Public exposure via {addr}", project_id))
         elif rtype in _IAM_TYPES:
             actions, is_admin = _parse_policy_actions(vals.get("policy"))
             role_name = str(vals.get("name") or vals.get("role") or addr).strip()
             attrs = {**common, "role_name": role_name, "actions": actions, "permissions": actions, "is_admin": is_admin, "privileged": is_admin}
-            nodes.append(SecurityNode(node_id=addr, node_type=NodeType.IAM_ROLE, layer=ControlLayer.IDENTITY, name=role_name, attributes=attrs, project_id=project_id))
+            nodes.append(
+                SecurityNode(
+                    node_id=addr,
+                    node_type=NodeType.IAM_ROLE,
+                    layer=ControlLayer.IDENTITY,
+                    name=role_name,
+                    attributes=attrs,
+                    project_id=project_id,
+                )
+            )
         elif rtype in _BUCKET_TYPES:
             is_public = rtype == "aws_s3_bucket_policy" and _is_public_bucket_policy(vals.get("policy"))
             ntype = NodeType.CROWN_JEWEL if addr in crown_jewel_ids else NodeType.CLOUD_RESOURCE
-            nodes.append(SecurityNode(node_id=addr, node_type=ntype, layer=ControlLayer.CLOUD, name=str(vals.get("bucket") or addr), attributes={**common, "public": is_public, "exposed": is_public}, project_id=project_id))
+            nodes.append(
+                SecurityNode(
+                    node_id=addr,
+                    node_type=ntype,
+                    layer=ControlLayer.CLOUD,
+                    name=str(vals.get("bucket") or addr),
+                    attributes={**common, "public": is_public, "exposed": is_public},
+                    project_id=project_id,
+                )
+            )
     return nodes, edges
 
 
@@ -221,7 +289,22 @@ def _handle_k8s_doc(
         if svc_type in ("LoadBalancer", "NodePort"):
             ports = [int(p["port"]) for p in (spec.get("ports") or ()) if isinstance(p, Mapping) and str(p.get("port", "")).isdigit()]
             net_id = f"k8s-svc:{ns}:{name}"
-            nodes.append(SecurityNode(node_id=net_id, node_type=NodeType.NETWORK_ENTRY, layer=ControlLayer.CLOUD, name=name, attributes={**base_attrs, "service": name, "service_type": svc_type, "ports": ports, "public_exposed": True}, project_id=project_id))
+            nodes.append(
+                SecurityNode(
+                    node_id=net_id,
+                    node_type=NodeType.NETWORK_ENTRY,
+                    layer=ControlLayer.CLOUD,
+                    name=name,
+                    attributes={
+                        **base_attrs,
+                        "service": name,
+                        "service_type": svc_type,
+                        "ports": ports,
+                        "public_exposed": True,
+                    },
+                    project_id=project_id,
+                )
+            )
     elif kind == "Ingress":
         for rule in spec.get("rules") or ():
             if not isinstance(rule, Mapping):
@@ -234,18 +317,63 @@ def _handle_k8s_doc(
                 path_val = str(path_obj.get("path") or "/")
                 svc_name = str(((path_obj.get("backend") or {}).get("service") or {}).get("name") or "").strip()
                 ing_id = f"k8s-ing:{ns}:{name}:{path_val}"
-                nodes.append(SecurityNode(node_id=ing_id, node_type=NodeType.INGRESS_ROUTE, layer=ControlLayer.CLOUD, name=f"{name} {path_val}", attributes={**base_attrs, "host": host, "path_prefix": path_val, "service": svc_name, "upstream_target": svc_name}, project_id=project_id))
+                nodes.append(
+                    SecurityNode(
+                        node_id=ing_id,
+                        node_type=NodeType.INGRESS_ROUTE,
+                        layer=ControlLayer.CLOUD,
+                        name=f"{name} {path_val}",
+                        attributes={
+                            **base_attrs,
+                            "host": host,
+                            "path_prefix": path_val,
+                            "service": svc_name,
+                            "upstream_target": svc_name,
+                        },
+                        project_id=project_id,
+                    )
+                )
     elif kind == "NetworkPolicy":
         pod_labels = (spec.get("podSelector") or {}).get("matchLabels") or {}
         svc = str(pod_labels.get("app") or pod_labels.get("service") or name).strip()
-        nodes.append(SecurityNode(node_id=f"k8s-np:{ns}:{name}", node_type=NodeType.CLOUD_RESOURCE, layer=ControlLayer.CLOUD, name=name, attributes={**base_attrs, "resource_type": "network_policy", "service": svc, "ingress": list(spec.get("ingress") or ()), "egress": list(spec.get("egress") or ())}, project_id=project_id))
+        nodes.append(
+            SecurityNode(
+                node_id=f"k8s-np:{ns}:{name}",
+                node_type=NodeType.CLOUD_RESOURCE,
+                layer=ControlLayer.CLOUD,
+                name=name,
+                attributes={
+                    **base_attrs,
+                    "resource_type": "network_policy",
+                    "service": svc,
+                    "ingress": list(spec.get("ingress") or ()),
+                    "egress": list(spec.get("egress") or ()),
+                },
+                project_id=project_id,
+            )
+        )
     elif kind in ("ClusterRoleBinding", "RoleBinding"):
         role_ref = _r if isinstance(_r := doc.get("roleRef"), Mapping) else {}
         role_name = str(role_ref.get("name") or name).strip()
         is_admin = role_name.lower() in ("cluster-admin", "admin")
         subjects = [str(s.get("name") or "") for s in (doc.get("subjects") or ()) if isinstance(s, Mapping) and s.get("name")]
         role_id = f"k8s-role:{role_name}"
-        nodes.append(SecurityNode(node_id=role_id, node_type=NodeType.IAM_ROLE, layer=ControlLayer.IDENTITY, name=role_name, attributes={**base_attrs, "role_name": role_name, "is_admin": is_admin, "privileged": is_admin, "subjects": subjects}, project_id=project_id))
+        nodes.append(
+            SecurityNode(
+                node_id=role_id,
+                node_type=NodeType.IAM_ROLE,
+                layer=ControlLayer.IDENTITY,
+                name=role_name,
+                attributes={
+                    **base_attrs,
+                    "role_name": role_name,
+                    "is_admin": is_admin,
+                    "privileged": is_admin,
+                    "subjects": subjects,
+                },
+                project_id=project_id,
+            )
+        )
         for subj in subjects:
             edges.append(_edge(f"k8s-sa:{ns}:{subj}", role_id, RelationType.CAN_ASSUME_ROLE, f"{filename}:{name}", f"{subj} bound to {role_name}", project_id))
     elif kind in ("Pod", "Deployment"):
@@ -257,9 +385,34 @@ def _handle_k8s_doc(
             image = str(c.get("image") or "").strip()
             priv = bool((c.get("securityContext") or {}).get("privileged", False))
             ctr_id = f"k8s-ctr:{ns}:{name}:{c.get('name') or 'app'}"
-            nodes.append(SecurityNode(node_id=ctr_id, node_type=NodeType.CONTAINER, layer=ControlLayer.HOST, name=str(c.get("name") or name), attributes={**base_attrs, "service": name, "image": image, "host_network": host_net, "privileged": priv, "service_account": sa_name}, project_id=project_id))
+            nodes.append(
+                SecurityNode(
+                    node_id=ctr_id,
+                    node_type=NodeType.CONTAINER,
+                    layer=ControlLayer.HOST,
+                    name=str(c.get("name") or name),
+                    attributes={
+                        **base_attrs,
+                        "service": name,
+                        "image": image,
+                        "host_network": host_net,
+                        "privileged": priv,
+                        "service_account": sa_name,
+                    },
+                    project_id=project_id,
+                )
+            )
             if sa_name and sa_name != "default":
-                edges.append(_edge(ctr_id, f"k8s-sa:{ns}:{sa_name}", RelationType.ASSUMES_ROLE, f"{filename}:{name}", f"Workload {name} runs as SA {sa_name}", project_id))
+                edges.append(
+                    _edge(
+                        ctr_id,
+                        f"k8s-sa:{ns}:{sa_name}",
+                        RelationType.ASSUMES_ROLE,
+                        f"{filename}:{name}",
+                        f"Workload {name} runs as SA {sa_name}",
+                        project_id,
+                    )
+                )
     return nodes, edges
 
 

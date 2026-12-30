@@ -83,7 +83,14 @@ def _classify_chain_vex(chain: AttackChain) -> tuple[str, str, str]:
             return ("not_affected", "inline_mitigations_already_exist", f"Chain '{chain.chain_id}' mitigated/closed with verified runtime receipt proof.")
         if _has_code_unreachable_proof(chain):
             return ("not_affected", "vulnerable_code_not_in_execute_path", f"Chain '{chain.chain_id}' confirmed unused in application code.")
-        return ("under_investigation", "", f"Chain '{chain.chain_id}' has static posture only ({tier}); refusing to emit not_affected without verified runtime or code-reachability proof.")
+        return (
+            "under_investigation",
+            "",
+            (
+                f"Chain '{chain.chain_id}' has static posture only ({tier}); "
+                "refusing to emit not_affected without verified runtime or code-reachability proof."
+            ),
+        )
     if tier == "runtime_proven" and chain.status != ChainStatus.NEEDS_SANDBOX_CHECK:
         return ("affected", "", f"Chain '{chain.chain_id}' has runtime-proven evidence ({tier}).")
     return ("under_investigation", "", f"Chain '{chain.chain_id}' awaits verification ({chain.status.value}, {tier}).")
@@ -139,16 +146,50 @@ def chains_to_openvex(
             continue
         cve_id = str(getattr(assessment, "cve_id", "") or cve_node_id)
         r_status = str(getattr(assessment, "reachability_status", "") or "").lower()
-        products = _products_for_nodes([cve_node_id, str(getattr(assessment, "workload_node_id", "") or "")], status.project_id, node_purls, explicit_purl=str(getattr(assessment, "purl", "") or ""))
+        products = _products_for_nodes(
+            [cve_node_id, str(getattr(assessment, "workload_node_id", "") or "")],
+            status.project_id,
+            node_purls,
+            explicit_purl=str(getattr(assessment, "purl", "") or ""),
+        )
         if r_status == "unused_in_code":
-            stmt = {"vulnerability": {"name": cve_id}, "products": products, "status": "not_affected", "justification": "vulnerable_code_not_in_execute_path", "timestamp": ts, "impact_statement": f"{cve_id} verified unused_in_code by cve_verifier."}
+            stmt = {
+                "vulnerability": {"name": cve_id},
+                "products": products,
+                "status": "not_affected",
+                "justification": "vulnerable_code_not_in_execute_path",
+                "timestamp": ts,
+                "impact_statement": f"{cve_id} verified unused_in_code by cve_verifier.",
+            }
         elif r_status in ("reachable_in_code", "runtime_precondition_met"):
-            stmt = {"vulnerability": {"name": cve_id}, "products": products, "status": "affected", "action_statement": f"Upgrade package for {cve_id}.", "timestamp": ts, "impact_statement": f"{cve_id} confirmed {r_status} by cve_verifier."}
+            stmt = {
+                "vulnerability": {"name": cve_id},
+                "products": products,
+                "status": "affected",
+                "action_statement": f"Upgrade package for {cve_id}.",
+                "timestamp": ts,
+                "impact_statement": f"{cve_id} confirmed {r_status} by cve_verifier.",
+            }
         else:
-            stmt = {"vulnerability": {"name": cve_id}, "products": products, "status": "under_investigation", "timestamp": ts, "impact_statement": f"{cve_id} reachability status={r_status or 'unverified'}."}
+            stmt = {
+                "vulnerability": {"name": cve_id},
+                "products": products,
+                "status": "under_investigation",
+                "timestamp": ts,
+                "impact_statement": f"{cve_id} reachability status={r_status or 'unverified'}.",
+            }
         statements.append(stmt)
 
-    return redactor.redact_mapping({"@context": OPENVEX_CONTEXT, "@id": f"https://wallfacer.local/vex/{status.project_id}/{ts}", "author": author, "timestamp": ts, "version": 1, "statements": statements})
+    return redactor.redact_mapping(
+        {
+            "@context": OPENVEX_CONTEXT,
+            "@id": f"https://wallfacer.local/vex/{status.project_id}/{ts}",
+            "author": author,
+            "timestamp": ts,
+            "version": 1,
+            "statements": statements,
+        }
+    )
 
 
 __all__ = ["OPENVEX_CONTEXT", "chains_to_openvex"]

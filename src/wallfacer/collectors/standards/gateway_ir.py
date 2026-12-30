@@ -272,7 +272,13 @@ def _emit_ir(
             ))
             edges.append(SecurityEdge(
                 source_id=policy_id, target_id=r_node_id, relation=RelationType.HAS_RULE,
-                evidence=(Evidence(source="gateway_ir", location=f"{filename}:{rule.rule_id}", summary=f"Policy {policy_id} rule {rule.rule_id} action={rule.action}"),),
+                evidence=(
+                    Evidence(
+                        source="gateway_ir",
+                        location=f"{filename}:{rule.rule_id}",
+                        summary=f"Policy {policy_id} rule {rule.rule_id} action={rule.action}",
+                    ),
+                ),
                 origin=EdgeOrigin.DETERMINISTIC, confidence=1.0, project_id=project_id,
             ))
     return nodes, edges

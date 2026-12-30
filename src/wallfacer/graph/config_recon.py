@@ -72,7 +72,8 @@ _CONFIG_RECON_SYSTEM_PROMPT = (
     "batches, stay focused on your assigned owned_domain and do not duplicate peer_domains. "
     "Always keep offline host-posture conclusions labeled as configured/static_analysis hypotheses "
     "rather than verified runtime proof. PLAN PROTOCOL: Before reading files, call update_plan to "
-    "declare active_id + intent_type; mark confirmed/dead_end only with a non-empty evidence_ref. Every 6-8 read steps, persist confirmed edges/findings via record_* instead of batching all writes at the end."
+    "declare active_id + intent_type; mark confirmed/dead_end only with a non-empty evidence_ref. "
+    "Every 6-8 read steps, persist confirmed edges/findings via record_* instead of batching all writes at the end."
 )
 
 _PERIMETER_CONFIG_HINTS = (
@@ -350,7 +351,12 @@ class ConfigReconAgent:
         }
         prior_batch_fp_values = set(prior_batch_fps.values())
 
-        if self.llm_client is not None and ((find_unaligned_nodes(store, project_id=project_id) if self.run_deterministic else unaligned_before) or normalized_targets):
+        has_unaligned = (
+            find_unaligned_nodes(store, project_id=project_id)
+            if self.run_deterministic
+            else unaligned_before
+        )
+        if self.llm_client is not None and (has_unaligned or normalized_targets):
             concurrency = self._effective_batch_concurrency()
             # When resuming with prior completed batch fingerprints, filter out targets
             # already stamped as completed by a matching prior batch fingerprint (even if

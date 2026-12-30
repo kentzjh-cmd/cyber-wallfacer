@@ -119,7 +119,13 @@ class FileAssetEntry:
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> FileAssetEntry:
-        return cls(str(d.get("path") or ""), str(d.get("kind") or "code"), str(d.get("sha256") or ""), int(d.get("size") or 0), tuple(str(n) for n in (d.get("node_ids") or ())))
+        return cls(
+            str(d.get("path") or ""),
+            str(d.get("kind") or "code"),
+            str(d.get("sha256") or ""),
+            int(d.get("size") or 0),
+            tuple(str(n) for n in (d.get("node_ids") or ())),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,11 +137,23 @@ class RuleAssetEntry:
     node_ids: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {"rule_id": self.rule_id, "rule_kind": self.rule_kind, "semantic_fp": self.semantic_fp, "source_file": self.source_file, "node_ids": list(self.node_ids)}
+        return {
+            "rule_id": self.rule_id,
+            "rule_kind": self.rule_kind,
+            "semantic_fp": self.semantic_fp,
+            "source_file": self.source_file,
+            "node_ids": list(self.node_ids),
+        }
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> RuleAssetEntry:
-        return cls(str(d.get("rule_id") or ""), str(d.get("rule_kind") or "waf"), str(d.get("semantic_fp") or ""), str(d.get("source_file") or ""), tuple(str(n) for n in (d.get("node_ids") or ())))
+        return cls(
+            str(d.get("rule_id") or ""),
+            str(d.get("rule_kind") or "waf"),
+            str(d.get("semantic_fp") or ""),
+            str(d.get("source_file") or ""),
+            tuple(str(n) for n in (d.get("node_ids") or ())),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,7 +343,13 @@ def build_asset_manifest(
     nodes: list[SecurityNode] = list(store.list_nodes(project_id=ws.project_id)) if store is not None else []
     node_ids_by_path: dict[str, list[str]] = {}
     for node in nodes:
-        raw_file = str(node.attributes.get("file") or node.attributes.get("file_path") or node.attributes.get("hint_file") or node.attributes.get("config_file") or "").strip()
+        raw_file = str(
+            node.attributes.get("file")
+            or node.attributes.get("file_path")
+            or node.attributes.get("hint_file")
+            or node.attributes.get("config_file")
+            or ""
+        ).strip()
         if raw_file:
             canon, _ = confined_file_fingerprint(roots, raw_file)
             node_ids_by_path.setdefault(canon or raw_file.replace("\\", "/").removeprefix("./"), []).append(node.node_id)
@@ -372,9 +396,32 @@ def build_asset_manifest(
             pcls = str(attrs.get("pkg_class") or "").strip().lower()
             kev = bool(attrs.get("kev") or attrs.get("in_kev") or False)
             vkey = f"{cve_id}@{pkg}@{inst}@{workload_map.get(node.node_id, '')}"
-            sfp = _vuln_semantic_fp(cve_id=cve_id, category=cat, package_name=pkg, installed_version=inst, fixed_version=fixed, severity=sev, pkg_class=pcls, kev=kev)
+            sfp = _vuln_semantic_fp(
+                cve_id=cve_id,
+                category=cat,
+                package_name=pkg,
+                installed_version=inst,
+                fixed_version=fixed,
+                severity=sev,
+                pkg_class=pcls,
+                kev=kev,
+            )
             verdict = verdict_map.get(node.node_id) or _normalize_verdict(str(attrs.get("reachability_status") or attrs.get("last_verdict") or ""))
-            vuln_entries[vkey] = VulnAssetEntry(vkey, cve_id, cat, pkg, inst, fixed, sev, sfp, verdict, node.node_id, str(attrs.get("target") or attrs.get("file") or "").strip(), kev, pcls)
+            vuln_entries[vkey] = VulnAssetEntry(
+                vkey,
+                cve_id,
+                cat,
+                pkg,
+                inst,
+                fixed,
+                sev,
+                sfp,
+                verdict,
+                node.node_id,
+                str(attrs.get("target") or attrs.get("file") or "").strip(),
+                kev,
+                pcls,
+            )
 
     return AssetManifest(MANIFEST_SCHEMA_VERSION, run_id, ws.project_id, _utc_now_iso(), code_entries, config_entries, rule_entries, vuln_entries)
 

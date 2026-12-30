@@ -237,7 +237,14 @@ def compute_impact_plan(
 ) -> ImpactPlan:
     """Deterministically map a 4-axis ``ChangeSet`` to a minimal ``ImpactPlan``."""
     if prev_manifest is None or prev_graph is None or change_set is None:
-        return ImpactPlan(mode="full_fallback", fallback_reason="missing_or_invalid_baseline", run_config_recon=True, full_recon=True, run_code_audit=True, run_deduce=True)
+        return ImpactPlan(
+            mode="full_fallback",
+            fallback_reason="missing_or_invalid_baseline",
+            run_config_recon=True,
+            full_recon=True,
+            run_code_audit=True,
+            run_deduce=True,
+        )
 
     total_code = max(1, len(prev_manifest.code) or len(curr_manifest.code if curr_manifest else ()))
     changed_code_count = len(change_set.code.added) + len(change_set.code.modified)
@@ -354,7 +361,11 @@ def _load_preserved_chains(
         if chain.chain_id.endswith(":cve"):
             if chain.target_node_id not in excluded_cves and store.get_node(chain.target_node_id, project_id=project_id) is not None:
                 preserved_cve.append(chain)
-        elif not full_recon and chain.status not in (ChainStatus.MITIGATED, ChainStatus.CLOSED) and store.get_node(chain.target_node_id, project_id=project_id) is not None:
+        elif (
+            not full_recon
+            and chain.status not in (ChainStatus.MITIGATED, ChainStatus.CLOSED)
+            and store.get_node(chain.target_node_id, project_id=project_id) is not None
+        ):
             refs = {chain.target_node_id, chain.anchor_node_id, *chain.path_node_ids, *(g.node_id for g in chain.gates if g.node_id)}
             if not (refs & affected_node_ids):
                 preserved_s3.append(chain)

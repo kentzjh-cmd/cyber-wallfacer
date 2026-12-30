@@ -170,7 +170,15 @@ def evaluate_layer_freshness(
     resolved = resolve_freshness_policy(policy)
     threshold = float(resolved["max_time_drift_seconds"])
     entries: list[LayerSnapshot] = [
-        s if isinstance(s, LayerSnapshot) else LayerSnapshot(str(s.get("layer") or ""), str(s.get("collected_at") or ""), source_id=str(s.get("source_id") or ""), mode=str(s.get("mode") or "offline_snapshot"), node_count=int(s.get("node_count") or 0))
+        s
+        if isinstance(s, LayerSnapshot)
+        else LayerSnapshot(
+            str(s.get("layer") or ""),
+            str(s.get("collected_at") or ""),
+            source_id=str(s.get("source_id") or ""),
+            mode=str(s.get("mode") or "offline_snapshot"),
+            node_count=int(s.get("node_count") or 0),
+        )
         for s in snapshots
     ]
     per_layer: list[dict[str, Any]] = []

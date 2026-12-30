@@ -613,8 +613,29 @@ class CodeAuditAgent:
                     else f"{project_id}:code-audit:batch-{batch_idx}"
                 )
                 batch_sink_ids = tuple(str(it["node_id"]) for it in batch_targets if it.get("kind") == "sink" and it.get("node_id"))
-                fsm = ExplorationFSM(batch_scratchpad, config=CODE_AUDIT_FSM_CONFIG, has_pending_review_queue=lambda: any((n := store.get_node(sid, project_id=project_id)) is not None and n.review_status == ReviewStatus.UNREVIEWED and not is_suppressed(n) for sid in batch_sink_ids)) if batch_scratchpad else None
-                harness = AgentHarness(llm_client=self.llm_client, tools=batch_tools, redactor=redactor, budget=self.budget, max_consecutive_tool_errors=8, scratchpad=batch_scratchpad, exploration_fsm=fsm)  # type: ignore[arg-type]
+                fsm = (
+                    ExplorationFSM(
+                        batch_scratchpad,
+                        config=CODE_AUDIT_FSM_CONFIG,
+                        has_pending_review_queue=lambda: any(
+                            (n := store.get_node(sid, project_id=project_id)) is not None
+                            and n.review_status == ReviewStatus.UNREVIEWED
+                            and not is_suppressed(n)
+                            for sid in batch_sink_ids
+                        ),
+                    )
+                    if batch_scratchpad
+                    else None
+                )
+                harness = AgentHarness(
+                    llm_client=self.llm_client,  # type: ignore[arg-type]
+                    tools=batch_tools,
+                    redactor=redactor,
+                    budget=self.budget,
+                    max_consecutive_tool_errors=8,
+                    scratchpad=batch_scratchpad,
+                    exploration_fsm=fsm,
+                )
                 scoped_sinks, omitted_sinks = _filter_batch_existing_sinks(
                     batch_targets, existing_sinks_summary
                 )
@@ -825,7 +846,16 @@ class CodeAuditAgent:
         after_sink_ids = {n.node_id for n in final_sinks}
         discovered_sink_ids = tuple(sorted(after_sink_ids - before_sink_ids))
         if discovered_sink_ids:
-            FindingCritic().review_nodes(store, project_id, discovered_sink_ids, workspace_root=self.workspace_root, allowed_roots=self.allowed_roots or None, llm_client=self.llm_client if is_live_network_llm_client(self.llm_client) else None)
+            FindingCritic().review_nodes(
+                store,
+                project_id,
+                discovered_sink_ids,
+                workspace_root=self.workspace_root,
+                allowed_roots=self.allowed_roots or None,
+                llm_client=(
+                    self.llm_client if is_live_network_llm_client(self.llm_client) else None
+                ),
+            )
             final_sinks = [n for n in store.list_nodes(project_id=project_id) if n.node_type == NodeType.CODE_SINK]
         if exploration is not None:
             self._record_sink_facts(exploration, store, project_id, discovered_sink_ids)

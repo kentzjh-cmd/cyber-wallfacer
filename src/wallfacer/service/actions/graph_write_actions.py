@@ -406,7 +406,12 @@ def action_record_code_finding(
             n for n in store.list_nodes(project_id=project_id)
             if n.node_type == NodeType.CODE_SINK
             and _paths_match(str(n.attributes.get("file", "")), rel_path)
-            and _line_ranges_overlap(int(n.attributes.get("line") or 0), int(n.attributes.get("end_line") or 0) or int(n.attributes.get("line") or 0), start_line, end_line)
+            and _line_ranges_overlap(
+                int(n.attributes.get("line") or 0),
+                int(n.attributes.get("end_line") or 0) or int(n.attributes.get("line") or 0),
+                start_line,
+                end_line,
+            )
         ),
         None,
     )
@@ -484,7 +489,24 @@ def action_record_code_finding(
         ep_id = f"ep:{rm.lower()}:{rp}"
         ep_node = store.get_node(ep_id, project_id=project_id)
         if ep_node is None:
-            ep_node = SecurityNode(ep_id, NodeType.CODE_ENDPOINT, ControlLayer.CODE, f"{rm} {rp}", {"method": rm, "path": rp, "entry_point": rp, "file": rel_path, "line": start_line, "service": str(merged_attrs.get("service") or service)}, project_id=project_id, evidence=(ev, *ref_evidences), provenance=GraphProvenance.AGENT_ANCHORED, review_status=ReviewStatus.CONFIRMED)
+            ep_node = SecurityNode(
+                ep_id,
+                NodeType.CODE_ENDPOINT,
+                ControlLayer.CODE,
+                f"{rm} {rp}",
+                {
+                    "method": rm,
+                    "path": rp,
+                    "entry_point": rp,
+                    "file": rel_path,
+                    "line": start_line,
+                    "service": str(merged_attrs.get("service") or service),
+                },
+                project_id=project_id,
+                evidence=(ev, *ref_evidences),
+                provenance=GraphProvenance.AGENT_ANCHORED,
+                review_status=ReviewStatus.CONFIRMED,
+            )
             store.upsert_node(ep_node)
         endpoint_node_id, linked_endpoints = ep_node.node_id, [ep_node]
     merged_attrs["evidence_tier"], merged_attrs["calibrated_confidence"] = conf_grade["evidence_tier"], conf_grade["calibrated_confidence"]
@@ -492,20 +514,90 @@ def action_record_code_finding(
     final_origin, final_conf = EdgeOrigin.LLM_INFERRED, confidence
     linked_endpoint_ids: list[str] = []
     if not is_refuted:
-        store.upsert_node(SecurityNode(node_id=vuln_id, node_type=NodeType.VULNERABILITY, layer=ControlLayer.CODE, name=f"{merged_attrs['vuln_type']} ({rule_id})", attributes={"rule_id": rule_id, "vuln_type": merged_attrs["vuln_type"], "vuln_type_raw": merged_attrs["vuln_type_raw"], "file": merged_attrs["file"], "line": merged_attrs["line"], "detector": merged_attrs["detector"], "ruleset": merged_attrs["ruleset"], "ruleset_version": merged_attrs["ruleset_version"]}, project_id=project_id, evidence=(ev,), provenance=sink_prov, review_status=ReviewStatus.CONFIRMED))
-        vuln_edge = merge_preserving_authoritative_edge(store, project_id, SecurityEdge(source_id=sink_id, target_id=vuln_id, relation=RelationType.HAS_VULNERABILITY, evidence=(ev,), origin=EdgeOrigin.LLM_INFERRED, confidence=confidence, project_id=project_id))
+        store.upsert_node(
+            SecurityNode(
+                node_id=vuln_id,
+                node_type=NodeType.VULNERABILITY,
+                layer=ControlLayer.CODE,
+                name=f"{merged_attrs['vuln_type']} ({rule_id})",
+                attributes={
+                    "rule_id": rule_id,
+                    "vuln_type": merged_attrs["vuln_type"],
+                    "vuln_type_raw": merged_attrs["vuln_type_raw"],
+                    "file": merged_attrs["file"],
+                    "line": merged_attrs["line"],
+                    "detector": merged_attrs["detector"],
+                    "ruleset": merged_attrs["ruleset"],
+                    "ruleset_version": merged_attrs["ruleset_version"],
+                },
+                project_id=project_id,
+                evidence=(ev,),
+                provenance=sink_prov,
+                review_status=ReviewStatus.CONFIRMED,
+            )
+        )
+        vuln_edge = merge_preserving_authoritative_edge(
+            store,
+            project_id,
+            SecurityEdge(
+                source_id=sink_id,
+                target_id=vuln_id,
+                relation=RelationType.HAS_VULNERABILITY,
+                evidence=(ev,),
+                origin=EdgeOrigin.LLM_INFERRED,
+                confidence=confidence,
+                project_id=project_id,
+            ),
+        )
         final_origin, final_conf = vuln_edge.origin, vuln_edge.confidence
         for target_ep in linked_endpoints:
             if target_ep.node_id == sink_id:
                 continue
-            calls_edge = merge_preserving_authoritative_edge(store, project_id, SecurityEdge(source_id=target_ep.node_id, target_id=sink_id, relation=RelationType.CALLS, evidence=(ev,), origin=EdgeOrigin.LLM_INFERRED, confidence=confidence, project_id=project_id))
+            calls_edge = merge_preserving_authoritative_edge(
+                store,
+                project_id,
+                SecurityEdge(
+                    source_id=target_ep.node_id,
+                    target_id=sink_id,
+                    relation=RelationType.CALLS,
+                    evidence=(ev,),
+                    origin=EdgeOrigin.LLM_INFERRED,
+                    confidence=confidence,
+                    project_id=project_id,
+                ),
+            )
             linked_endpoint_ids.append(target_ep.node_id)
             final_origin, final_conf = calls_edge.origin, calls_edge.confidence
-    result: dict[str, Any] = {"sink_id": sink_id, "vuln_id": None if is_refuted else vuln_id, "endpoint_node_id": endpoint_node_id, **({"linked_endpoint_ids": linked_endpoint_ids} if len(linked_endpoint_ids) > 1 else {}), "deduplicated": deduplicated, "origin": final_origin.value, "confidence": final_conf, "evidence_tier": conf_grade["evidence_tier"], "calibrated_confidence": conf_grade["calibrated_confidence"], "review_status": node_review_status.value, "evidence_refs": list(evidence_refs), "evidences": [{"source": item.source, "location": item.location, "summary": item.summary} for item in (ev, *ref_evidences)]}
+    result: dict[str, Any] = {
+        "sink_id": sink_id,
+        "vuln_id": None if is_refuted else vuln_id,
+        "endpoint_node_id": endpoint_node_id,
+        **({"linked_endpoint_ids": linked_endpoint_ids} if len(linked_endpoint_ids) > 1 else {}),
+        "deduplicated": deduplicated,
+        "origin": final_origin.value,
+        "confidence": final_conf,
+        "evidence_tier": conf_grade["evidence_tier"],
+        "calibrated_confidence": conf_grade["calibrated_confidence"],
+        "review_status": node_review_status.value,
+        "evidence_refs": list(evidence_refs),
+        "evidences": [
+            {"source": item.source, "location": item.location, "summary": item.summary}
+            for item in (ev, *ref_evidences)
+        ],
+    }
     if work_ledger is not None:
         peer = work_ledger.claim("code_finding", sink_id, worker_id)
         if peer is not None:
-            result.update({"peer_duplicate": True, "recorded_by": peer, "coordination_hint": f"Already recorded by peer worker {peer}; move on to your remaining owned targets."})
+            result.update(
+                {
+                    "peer_duplicate": True,
+                    "recorded_by": peer,
+                    "coordination_hint": (
+                        f"Already recorded by peer worker {peer}; "
+                        "move on to your remaining owned targets."
+                    ),
+                }
+            )
     return ActionResult(data=result, mutated_graph=True)
 
 
@@ -525,7 +617,14 @@ def _extract_route_spec(args: Mapping[str, Any]) -> tuple[str, str] | None:
     if raw_ep.startswith("/") and (rp := _strip_route_punct(raw_ep.split("?", 1)[0].split("#", 1)[0])):
         return str(args.get("method") or "GET").strip().upper() or "GET", rp
     cc = args.get("call_chain")
-    return next(((m.group(1).upper(), rp) for s in (cc if isinstance(cc, list) else ()) if (m := _HTTP_ROUTE_RE.search(str(s))) and (rp := _strip_route_punct(m.group(2)))), None)
+    return next(
+        (
+            (m.group(1).upper(), rp)
+            for s in (cc if isinstance(cc, list) else ())
+            if (m := _HTTP_ROUTE_RE.search(str(s))) and (rp := _strip_route_punct(m.group(2)))
+        ),
+        None,
+    )
 
 
 def action_review_ast_finding(
@@ -572,7 +671,11 @@ def action_review_ast_finding(
         raise ToolInputError(f"start_line {start_line} out of range (1..{len(lines)}) for {args['file_path']!r}.")
     if session is not None and not session.has_read_range(candidate, start_line, start_line):
         hint = format_read_ranges_hint(session, candidate, rel_path)
-        raise ToolInputError(f"Line {start_line} of {args['file_path']!r} must be read via read_code_context before calling review_ast_finding; a search_code hit does not count as reading that line.{hint}")
+        raise ToolInputError(
+            f"Line {start_line} of {args['file_path']!r} must be read via read_code_context "
+            "before calling review_ast_finding; "
+            f"a search_code hit does not count as reading that line.{hint}"
+        )
     default_conf = 0.1 if verdict == "false_positive" else 0.95
     raw_conf = args.get("confidence", default_conf)
     try:
@@ -619,7 +722,15 @@ def action_review_ast_finding(
     for edge in store.outgoing(sink_id, project_id=project_id):
         if edge_relation_name(edge) != RelationType.HAS_VULNERABILITY.value:
             continue
-        new_conf = target_conf if verdict == "false_positive" else (edge.confidence if edge.origin == EdgeOrigin.DETERMINISTIC else max(edge.confidence, target_conf))
+        new_conf = (
+            target_conf
+            if verdict == "false_positive"
+            else (
+                edge.confidence
+                if edge.origin == EdgeOrigin.DETERMINISTIC
+                else max(edge.confidence, target_conf)
+            )
+        )
         store.upsert_edge(
             SecurityEdge(
                 source_id=edge.source_id, target_id=edge.target_id, relation=edge.relation,

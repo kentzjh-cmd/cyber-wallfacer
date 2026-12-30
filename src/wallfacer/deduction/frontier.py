@@ -72,7 +72,12 @@ class FrontierCandidate:
             "root_key": self.root_key, "resistance_tags": list(self.resistance_tags),
             "gates": [{"gate_id": g.gate_id, "layer": g.layer.value, "stage": g.stage.value, "verdict": g.verdict.value} for g in c.ordered_gates()],
             "exploit_hypothesis": (
-                {"vuln_type": c.exploit_hypothesis.vuln_type, "vector": c.exploit_hypothesis.vector, "entry_point": c.exploit_hypothesis.entry_point, "minimal_payload": c.exploit_hypothesis.minimal_payload}
+                {
+                    "vuln_type": c.exploit_hypothesis.vuln_type,
+                    "vector": c.exploit_hypothesis.vector,
+                    "entry_point": c.exploit_hypothesis.entry_point,
+                    "minimal_payload": c.exploit_hypothesis.minimal_payload,
+                }
                 if c.exploit_hypothesis is not None else None
             ),
         }

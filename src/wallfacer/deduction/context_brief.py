@@ -42,7 +42,15 @@ def classify_auth_profile_tier(name: str, config: Mapping[str, Any] | None = Non
     """Classify a workspace auth profile into ``(tier, is_baseline_oracle)``."""
     low = name.strip().lower()
     raw_tier = str(config.get("tier") or "").strip().lower() if isinstance(config, Mapping) else ""
-    tier = raw_tier if raw_tier in _VALID_PROFILE_TIERS else ("anonymous" if low in _ANON_ROLE_NAMES else ("privileged" if _is_privileged_role(low) else "low_priv"))
+    tier = (
+        raw_tier
+        if raw_tier in _VALID_PROFILE_TIERS
+        else (
+            "anonymous"
+            if low in _ANON_ROLE_NAMES
+            else ("privileged" if _is_privileged_role(low) else "low_priv")
+        )
+    )
     is_oracle = bool(config["is_baseline_oracle"]) if isinstance(config, Mapping) and "is_baseline_oracle" in config else (tier == "privileged")
     return tier, is_oracle
 
@@ -62,13 +70,26 @@ class CrossLayerAuditBrief:
     config_recon_handoffs: tuple[dict[str, Any], ...] = ()
 
     def has_actionable_context(self) -> bool:
-        return bool(self.host_posture_weaknesses or self.perimeter_review_items or self.auth_matrix_anomalies or self.code_audit_highlights or self.config_recon_handoffs)
+        return bool(
+            self.host_posture_weaknesses
+            or self.perimeter_review_items
+            or self.auth_matrix_anomalies
+            or self.code_audit_highlights
+            or self.config_recon_handoffs
+        )
 
     def to_prompt_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"project_id": self.project_id, "available_auth_profiles": list(self.available_auth_profiles)}
         if self.auth_profile_tiers:
             payload["auth_profile_tiers"] = dict(self.auth_profile_tiers)
-        for key in ("baseline_oracle_profiles", "host_posture_weaknesses", "perimeter_review_items", "auth_matrix_anomalies", "code_audit_highlights", "config_recon_handoffs"):
+        for key in (
+            "baseline_oracle_profiles",
+            "host_posture_weaknesses",
+            "perimeter_review_items",
+            "auth_matrix_anomalies",
+            "code_audit_highlights",
+            "config_recon_handoffs",
+        ):
             val = getattr(self, key)
             if val:
                 payload[key] = list(val)
@@ -92,7 +113,11 @@ def _extract_host_posture_weaknesses(nodes: Sequence[SecurityNode], limit: int) 
         attrs = node.attributes or {}
         if node.node_type == NodeType.BASELINE_CONTROL:
             status, sev = str(attrs.get("status") or "").strip().lower(), str(attrs.get("severity") or "MEDIUM").strip().upper()
-            if status in _FAILED_CONTROL_STATUSES or attrs.get("scanner") == "host-posture-offline" or (node.layer == ControlLayer.HOST and sev in ("CRITICAL", "HIGH")):
+            if (
+                status in _FAILED_CONTROL_STATUSES
+                or attrs.get("scanner") == "host-posture-offline"
+                or (node.layer == ControlLayer.HOST and sev in ("CRITICAL", "HIGH"))
+            ):
                 loc = node.evidence[0].location if node.evidence and node.evidence[0].location else ""
                 _add(sev, node.node_id, str(attrs.get("category") or "host_baseline"), node.name, loc)
         elif node.node_type == NodeType.HOST and node.layer == ControlLayer.HOST:
@@ -104,7 +129,11 @@ def _extract_host_posture_weaknesses(nodes: Sequence[SecurityNode], limit: int) 
                 off = sorted(str(k) for k, v in attrs["systemd_sandbox"].items() if v is False or str(v).strip().lower() in ("false", "no", "off", "disabled"))
                 if off:
                     weak.append(f"systemd_sandbox_off={','.join(off[:5])}")
-            weak.extend(f"{k}=missing" for k in ("disable_functions", "open_basedir") if k in attrs and str(attrs.get(k) or "").strip().lower() in ("", "none", "off"))
+            weak.extend(
+                f"{k}=missing"
+                for k in ("disable_functions", "open_basedir")
+                if k in attrs and str(attrs.get(k) or "").strip().lower() in ("", "none", "off")
+            )
             if weak:
                 _add("HIGH", node.node_id, "host_config_weakness", f"Host {node.name}: " + "; ".join(weak))
         elif node.node_type in (NodeType.EDR_AGENT, NodeType.EDR_POLICY):
@@ -140,7 +169,17 @@ def _extract_perimeter_review_items(store: GraphStore, project_id: str, review_q
     if len(collected) >= limit:
         return tuple(collected)
     unaligned = [
-        (_PERIMETER_NODE_PRIORITY.get(n.node_type, 9), nid, {"kind": "unaligned_node", "node_id": nid, "name": _truncate(n.name, 140), "layer": n.layer.value, "node_type": n.node_type.value})
+        (
+            _PERIMETER_NODE_PRIORITY.get(n.node_type, 9),
+            nid,
+            {
+                "kind": "unaligned_node",
+                "node_id": nid,
+                "name": _truncate(n.name, 140),
+                "layer": n.layer.value,
+                "node_type": n.node_type.value,
+            },
+        )
         for nid in find_unaligned_nodes(store, project_id=project_id)
         if nid not in seen and (n := store.get_node(nid, project_id=project_id)) is not None
     ]
@@ -181,14 +220,46 @@ def _extract_auth_matrix_context(
     anomalies: list[tuple[int, str, dict[str, Any]]] = []
     for path, rows in by_path.items():
         statuses = {str(r.get("role") or ""): int(r.get("status") or 0) for r in rows if str(r.get("role") or "")}
-        allowed = [str(r.get("role") or "").strip() for r in rows if str(r.get("role") or "").strip().lower() not in _ANON_ROLE_NAMES and str(r.get("verdict") or "").upper() == "ALLOWED"]
-        anon_ok = path in anon_exp or any(str(r.get("role") or "").strip().lower() in _ANON_ROLE_NAMES and str(r.get("verdict") or "").upper() == "ALLOWED" for r in rows)
+        allowed = [
+            str(r.get("role") or "").strip()
+            for r in rows
+            if str(r.get("role") or "").strip().lower() not in _ANON_ROLE_NAMES
+            and str(r.get("verdict") or "").upper() == "ALLOWED"
+        ]
+        anon_ok = path in anon_exp or any(
+            str(r.get("role") or "").strip().lower() in _ANON_ROLE_NAMES
+            and str(r.get("verdict") or "").upper() == "ALLOWED"
+            for r in rows
+        )
         admins, non_admins = sorted({r for r in allowed if _is_privileged_role(r)}), sorted({r for r in allowed if not _is_privileged_role(r)})
         srank = 0 if any(h in path.strip().lower() for h in _SENSITIVE_PATH_HINTS) else 1
         if anon_ok:
-            anomalies.append((srank, f"0:{path}", {"kind": "anonymous_exposure", "path": path, "statuses": statuses, "roles_allowed": sorted({"anon", *allowed})}))
+            anomalies.append(
+                (
+                    srank,
+                    f"0:{path}",
+                    {
+                        "kind": "anonymous_exposure",
+                        "path": path,
+                        "statuses": statuses,
+                        "roles_allowed": sorted({"anon", *allowed}),
+                    },
+                )
+            )
         elif admins and non_admins:
-            anomalies.append((srank, f"1:{path}", {"kind": "cross_role_parity", "path": path, "admin_roles": admins, "non_admin_roles": non_admins, "statuses": statuses}))
+            anomalies.append(
+                (
+                    srank,
+                    f"1:{path}",
+                    {
+                        "kind": "cross_role_parity",
+                        "path": path,
+                        "admin_roles": admins,
+                        "non_admin_roles": non_admins,
+                        "statuses": statuses,
+                    },
+                )
+            )
     anomalies.sort(key=lambda row: (row[0], row[1]))
     return tuple(row[2] for row in anomalies[:limit]), tuple(profiles)
 
@@ -200,7 +271,12 @@ def _extract_code_audit_highlights(nodes: Sequence[SecurityNode], limit: int) ->
             continue
         attrs = node.attributes or {}
         sev = str(attrs.get("severity") or "MEDIUM").strip().upper()
-        entry: dict[str, Any] = {"node_id": node.node_id, "node_type": node.node_type.value, "name": _truncate(node.name, 160), "review_status": node.review_status.value}
+        entry: dict[str, Any] = {
+            "node_id": node.node_id,
+            "node_type": node.node_type.value,
+            "name": _truncate(node.name, 160),
+            "review_status": node.review_status.value,
+        }
         for fn in ("vuln_type", "severity", "file", "entry_point"):
             if (val := str(attrs.get(fn) or "").strip()):
                 entry[fn] = _truncate(val, 140)
@@ -223,7 +299,12 @@ def _extract_config_recon_handoffs(hints: Sequence[Mapping[str, Any]] | None, li
         if str(attrs.get("handoff_target") or "").strip().lower() != "code_audit":
             continue
         prio = str(attrs.get("priority") or "high").strip().lower()
-        entry: dict[str, Any] = {"hint_id": str(hint.get("node_id") or ""), "priority": prio, "target_area": _truncate(attrs.get("target_area") or hint.get("title") or "", 140), "reason": _truncate(hint.get("summary") or "", 200)}
+        entry: dict[str, Any] = {
+            "hint_id": str(hint.get("node_id") or ""),
+            "priority": prio,
+            "target_area": _truncate(attrs.get("target_area") or hint.get("title") or "", 140),
+            "reason": _truncate(hint.get("summary") or "", 200),
+        }
         for key in ("route_or_path", "config_evidence_ref", "asset_node_id"):
             if (val := str(attrs.get(key) or "").strip()):
                 entry[key] = _truncate(val, 140)

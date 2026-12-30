@@ -34,7 +34,14 @@ def handle_configure_source(server: Any, arguments: dict[str, Any]) -> dict[str,
 
 
 def handle_check_readiness(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    return dict(action_check_readiness(server._manager, server._resolve_workspace_path(str(arguments.get("workspace") or "")), arguments, redactor=server._redactor).data)
+    return dict(
+        action_check_readiness(
+            server._manager,
+            server._resolve_workspace_path(str(arguments.get("workspace") or "")),
+            arguments,
+            redactor=server._redactor,
+        ).data
+    )
 
 
 def handle_discover_workspace(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:

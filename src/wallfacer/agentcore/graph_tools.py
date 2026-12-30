@@ -157,7 +157,13 @@ class RecordGateVerdictTool:
                     "properties": {
                         "source": {"type": "string"}, "location": {"type": "string"},
                         "summary": {"type": "string", "description": "Factual summary; include verbatim quote=\"...\" when raw_ref starts with 'receipt:'."},
-                        "raw_ref": {"type": "string", "description": "Optional verifiable raw_ref (e.g. 'receipt:...'). If set, summary MUST include quote=\"...\" present in that receipt."},
+                        "raw_ref": {
+                            "type": "string",
+                            "description": (
+                                "Optional verifiable raw_ref (e.g. 'receipt:...'). "
+                                'If set, summary MUST include quote="..." present in that receipt.'
+                            ),
+                        },
                     },
                     "required": ["summary"],
                 },

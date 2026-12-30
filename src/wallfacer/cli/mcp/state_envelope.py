@@ -178,7 +178,16 @@ def attach_state_envelope(
     if isinstance(raw_delta, Mapping):
         state["delta_summary"] = {
             k: raw_delta[k]
-            for k in ("base_run_id", "new_chains", "revived_chains", "new_findings", "tier_upgraded_findings", "newly_reachable_cves", "resolved_items", "is_empty")
+            for k in (
+                "base_run_id",
+                "new_chains",
+                "revived_chains",
+                "new_findings",
+                "tier_upgraded_findings",
+                "newly_reachable_cves",
+                "resolved_items",
+                "is_empty",
+            )
             if k in raw_delta
         }
     enriched["_state"] = state

@@ -50,7 +50,11 @@ class RecordCodeFindingTool(_CodeWriteToolBase):
         "properties": {
             "file_path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"},
             "vuln_type": {"type": "string"}, "sink_name": {"type": "string"}, "summary": {"type": "string"},
-            "service": {"type": "string"}, "endpoint_node_id": {"type": "string"}, "sink_id": {"type": "string"}, "entry_point": {"type": "string"}, "method": {"type": "string"},
+            "service": {"type": "string"},
+            "endpoint_node_id": {"type": "string"},
+            "sink_id": {"type": "string"},
+            "entry_point": {"type": "string"},
+            "method": {"type": "string"},
             "confidence": {"type": "number", "default": 0.85},
             "call_chain": {"type": "array", "items": {"type": "string"}},
             "exploit_hypothesis": {"type": "object"}, "auth_bypass_summary": {"type": "string"},
