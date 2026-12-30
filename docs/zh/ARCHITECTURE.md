@@ -1,10 +1,10 @@
 # Cyber Wallfacer（面壁者）架构设计文档
 
-> **架构基线**：v0.9——多层上下文版（对接 [PRD.md](PRD.md)、[INPUT_SPEC.md](INPUT_SPEC.md) 与 [AGENTS.md](../../AGENTS.md)）
-> **代码基线**：`v0.8.1` + Gogs 靶场缺陷修复 D1–D4（`e107cf4`），包含 M15 状态化验证与 M16-A 证据分级。
-> **配套文档**：[PRD](PRD.md) · [输入契约](INPUT_SPEC.md) · [沙箱计划](SANDBOX_PLAN.md) · [迭代计划](ITERATION_PLAN.md) · [实时任务看板](TASKS.md) · [已交付里程碑](DELIVERED_MILESTONES.md) · [技术债登记](TECHDEBT.md) · [Gogs 靶场报告](GOGS_LAB_REPORT.md)
+> **架构基线**：v0.13+——多层上下文与开放标准入图漏斗版（对接 [PRD.md](PRD.md)、[INPUT_SPEC.md](INPUT_SPEC.md) 与 [AGENTS.md](../../AGENTS.md)）
+> **代码基线**：`v0.13+`（`N1–N7` 已交付，`N8` 进行中；含 M15 状态化验证、M16-A 证据分级、N5 持久化融合、N6 贪心前沿与 N7 开放标准入图漏斗）。
+> **配套文档**：[PRD](PRD.md) · [输入契约](INPUT_SPEC.md) · [沙箱计划](SANDBOX_PLAN.md) · [迭代计划](ITERATION_PLAN.md) · [实时任务看板](TASKS.md) · [已交付里程碑](DELIVERED_MILESTONES.md) · [技术债登记](TECHDEBT.md) · [N7 实弹报告](N7_LIVEFIRE_REPORT.md) · [Gogs 靶场报告](GOGS_LAB_REPORT.md)
 
-本文中 **[已实现]** 表示该行为存在于 `v0.8.1`；**[目标]** 表示下一阶段的设计契约（见 [PRD.md](PRD.md) §6 与 §9）。目标契约不得被当作已实现行为引用。
+本文中 **[已实现]** 表示该行为已存在于 `main`（`N1–N7` 已交付）；**[目标]** 表示后续阶段的剩余设计契约（如 `N8` 效率与合成工作；见 [PRD.md](PRD.md) §6 与 §9）。目标契约不得被当作已实现行为引用。
 
 ---
 
@@ -23,7 +23,7 @@ Cyber Wallfacer 站在完全知情的防御方 / 蓝队视角。它的目标是*
 
 ### 1.2 层优先的定位约束
 
-产品的重心是**多层的组合**，而不是代码层。因此架构必须保持以下对等承诺：任意一层都可以贡献风险信号（提出问题），其余层贡献可达性、前置条件、控制有效性、影响或运行时证据（回答问题）。当前引擎在"回答问题"方向覆盖较广，但默认推演仍从 `CODE_SINK` 起步；纠正这一不对称是本版本主要的 **[目标]** 架构变更。
+产品的重心是**多层的组合**，而不是代码层。因此架构必须保持以下对等承诺：任意一层都可以贡献风险信号（提出问题），其余层贡献可达性、前置条件、控制有效性、影响或运行时证据（回答问题）。信号优先的默认推演（`deduce_all_signals()`，已于 N1-1b 交付）现允许任意层作为攻击链锚点，而不再局限于 `CODE_SINK`。
 
 ---
 
@@ -31,7 +31,7 @@ Cyber Wallfacer 站在完全知情的防御方 / 蓝队视角。它的目标是*
 
 ```mermaid
 flowchart TD
-    UI["交互面：CLI / MCP stdio / 本地 Web 工作台 / SARIF"] --> SVC["共享服务层（service/: pipeline, onboarding, gaps）"]
+    UI["交互面：CLI / MCP stdio（10 个正交工具）/ SARIF / OpenVEX"] --> SVC["共享服务层（service/: pipeline, onboarding, gaps, impact_router）"]
     SVC --> WS["Workspace（workspace/: manifest、.env.local、sources/、runs/）"]
     WS --> COL["只读采集器"]
     COL --> C1["code / 路由 / SARIF / AST"]
@@ -46,7 +46,7 @@ flowchart TD
     C5 --> SNAP
     SNAP --> GRAPH["GraphStore（内存 SecurityGraph / 可选 Neo4j）"]
     ALIGN["确定性对齐器 + 可选 ConfigReconAgent"] --> GRAPH
-    GRAPH --> SIG["风险信号与上下文编译 [目标：信号优先]"]
+    GRAPH --> SIG["风险信号与上下文编译（默认信号优先）"]
     SIG --> DED["Wallbreaker 推演：P1 -> P2 -> P3"]
     DED --> VER["分层沙箱验证 + receipt"]
     VER --> CLOSE["闭合规划：Choke Point + 修复"]
@@ -59,15 +59,16 @@ flowchart TD
 | 子系统 | 职责 | 主要模块 |
 | --- | --- | --- |
 | `workspace/` | Manifest 校验、密钥隔离、发现、源同步、脱敏 runs 产物包 | `manager.py`、`schema.py`、`runs.py`、`discovery.py` |
-| `collectors/` | 把在线/离线产物归一化为节点与边；不做推演 | registry + 各层采集器 + `live/` 只读适配器 |
+| `collectors/` | 把在线/离线产物归一化为节点与边；不做推演 | registry + 各层采集器 + `standards/`（`sarif`、`cyclonedx`、`ocsf`、`iac_ir`、`gateway_ir`）+ `_io.py` + `live/` 只读适配器 |
 | `graph/` | 持久化、对齐、属性归属、exploration 谱系 | `__init__.py`、`aligner.py`、`attributes.py`、`exploration.py`、`neo4j_store.py` |
-| `deduction/` | 上下文编译、P1→P3 门控推演、协作、代码审计、CVE 验证 | `engine*.py`、`policies.py`、`collaboration.py`、`blackboard.py`、`context_compiler.py`、`code_audit.py`、`cve_verifier.py` |
-| `sandbox/` | 分层验证、实战探针、状态化会话、receipt、运行时 CVE 检查 | `factory.py`、`live*.py`、`http_session.py`、`receipt.py`、`local.py`、`twin/`、`runtime_cve.py` |
-| `closure/` | 最小成本修复排序、Choke Point、闭合证明 | `planner.py`、`brief.py` |
-| `agentcore/` | Harness、脱敏、预算、路径约束、工具组合、LLM 池、会话工具 | `harness.py`、`__init__.py`、`confinement.py`、`tools.py`、`session_tools.py`、`llm.py` |
-| `service/` | CLI/MCP/Web 共享工作流 | `pipeline.py`、`onboarding.py`、`gaps.py` |
-| `cli/` / `web/` | 轻量交互面 | `cli/app.py`、`cli/mcp_server.py`、`cli/render.py`、`cli/sarif.py`、`web/server.py`、`web/dashboard.py` |
-| `playbooks/` | 机器校验防御剧本与非受信输出框定 | `playbooks/contracts.py`、`agentcore/framing.py` |
+| `guardrails/` | 纯一层路径约束、脱敏、框定、分层锚定、层新鲜度与认识论校验 | `confinement.py`、`redactor.py`、`framing.py`、`layered_anchors.py`、`layer_freshness.py`、`epistemic.py`、`finding_confidence.py`、`workspace_map.py` |
+| `deduction/` | 上下文编译、P1→P3 门控推演、贪心前沿、代码审计、CVE 验证 | `engine*.py`、`policies.py`、`frontier.py`、`agent_engine.py`、`context_compiler.py`、`code_audit.py`、`cve_verifier.py` |
+| `sandbox/` | 分层验证、实战探针、状态化会话、异步调度器、receipt、运行时 CVE 检查 | `factory.py`、`live*.py`、`http_session.py`、`probe_dispatcher.py`、`receipt.py`、`local.py`、`twin/`、`runtime_cve.py` |
+| `closure/` | 最小成本修复排序、Choke Point、闭合证明 | `planner.py`、`brief.py`、`stateful.py`、`composed.py` |
+| `agentcore/` | Harness、预算、工具组合、LLM 池、会话工具 | `harness.py`、`__init__.py`、`tools.py`、`code_tools.py`、`code_write_tools.py`、`probe_tools.py`、`llm.py` |
+| `service/` | CLI/MCP 共享工作流与增量路由 | `pipeline.py`、`impact_router.py`、`onboarding.py`、`gaps.py`、`diff_gate.py`、`anchoring_policy.py` |
+| `cli/` | 轻量交互面与 stdio MCP 服务 | `cli/app.py`、`cli/mcp/`（10 个标准正交工具）、`cli/render.py`、`cli/sarif.py`、`cli/openvex.py`、`cli/commands/export.py` |
+| `playbooks/` | 机器校验防御剧本与随包技能契约 | `playbooks/contracts.py`、`playbooks/agent_playbooks.py`、`playbooks/SKILL.md` |
 
 ---
 
@@ -75,7 +76,7 @@ flowchart TD
 
 ### 3.1 层、节点与关系
 
-Workspace 声明**五类数据源**——`code`、`cloud`、`baseline`、`edr`、`waf`——而领域模型提供**六个控制平面**（[models.py](../../src/wallfacer/models/__init__.py)）：
+Workspace 声明**五类数据源**——`code`、`cloud`、`baseline`、`edr`、`waf`——而领域模型提供**六个控制平面**（[models/](../../src/wallfacer/models/__init__.py)）：
 
 - `ControlLayer`：`code`、`waf`、`host`、`edr`、`cloud`、`identity`。
 - `NodeType`（17 种）：`CODE_ENDPOINT`、`CODE_SINK`、`RUNTIME_OBSERVATION`、`AUTH_MIDDLEWARE`、`INGRESS_ROUTE`、`NETWORK_ENTRY`、`VULNERABILITY`、`HOST`、`CONTAINER`、`BASELINE_CONTROL`、`EDR_AGENT`、`EDR_POLICY`、`CLOUD_RESOURCE`、`IAM_ROLE`、`WAF_POLICY`、`WAF_RULE`、`CROWN_JEWEL`。
@@ -112,6 +113,8 @@ Workspace 声明**五类数据源**——`code`、`cloud`、`baseline`、`edr`�
 
 采集保真度是一等架构关切：图拓扑错误会一对一传导到链路径与门控判定。离线真实产品基线（`scripts/run_real_product_baseline.py` 驱动 `benchmarks/real/fixtures.json`，覆盖 `examples/dolibarr-benchmark`、`examples/java-lab`、`examples/juice-shop-lab` 与 `examples/k8s-iam-ci-lab`）作为现行 CI 端到端保真门禁。历史 Gogs 缺陷 D1–D4——Macaron 路由组前缀丢失、端点 id 冲突、Trivy 临时目录产物身份、Go handler 内鉴权守卫——已在 `9443d76` 修复，归档复验记录于 [GOGS_LAB_REPORT.md](GOGS_LAB_REPORT.md)（其旧版 `examples/gogs-lab/` 目录已于 PR #120 归档移除）。
 
+**[已实现——N7 开放标准适配器与插件入口]** `src/wallfacer/collectors/standards/` 下包含 5 个开放标准适配器——`sarif.py`（SARIF 2.1.0）、`cyclonedx.py`（CycloneDX SBOM/VEX）、`ocsf.py`（OCSF 发现/事件）、`iac_ir.py`（IaC IR）与 `gateway_ir.py`（网关/代理 IR）——统一通过共享受限 I/O（`collectors/_io.py`）摄入厂商中立导出物。外部只读采集器可通过 `wallfacer.collectors` Python 入口点注册（参考插件 `examples/plugins/sample-offline-adapter/`）。
+
 **[已实现——N4-1]** [collectors/live/k8s.py](../../src/wallfacer/collectors/live/k8s.py)（`K8sApiClient`、`K8sSnapshotExporter`）对 Kubernetes API server **仅发 GET**（列 namespaces、deployments、pods、service accounts、RBAC roles/bindings、NetworkPolicies、Ingresses），写出一个 JSON 的 Kubernetes 对象列表；bearer token 从 `options.token_env`（默认 `K8S_TOKEN`）指定的环境变量读取，永不落盘。[collectors/live/aws_iam.py](../../src/wallfacer/collectors/live/aws_iam.py)（`AwsIamApiClient`、`AwsIamSnapshotExporter`）只允许 `Get*`/`List*`/`Describe*` 动词，凭证以环境变量名引用，签名器可注入。两种快照都由同一个 `CloudCollector` 消费，因此在线与离线产出完全一致的图节点；registry 的 `k8s` 与 `aws-iam` provider 声明 `online_readonly`，`wallfacer source pull` 会分发它们。由 [tests/test_n4_live_connectors.py](../../tests/test_n4_live_connectors.py)（离线 mock）覆盖。
 
 ### 3.4 对齐与来源
@@ -120,7 +123,7 @@ Workspace 声明**五类数据源**——`code`、`cloud`、`baseline`、`edr`�
 
 **[已实现]** `SecurityNode` 不携带采集时间戳，因此图没有"每一层是何时被观测到的"这一按层概念。时间元数据只存在于各个证据载荷内部（例如查询窗口中使用的 Wazuh `@timestamp`），run/resume 指纹（[exploration.py](../../src/wallfacer/graph/exploration.py)）是 run 级的。
 
-**[已实现——N4-0]** [agentcore/layer_freshness.py](../../src/wallfacer/guardrails/layer_freshness.py) 实现了按层新鲜度契约（`wallfacer.layer_freshness.v1`）：`LayerSnapshot` / `collect_layer_snapshots()` / `evaluate_layer_freshness()` 读取由 `sync_sources()` 打上的 `collected_at` 与 `collection_mode`（`online_readonly` vs `offline_snapshot`），来源也可以自行声明 `options.collected_at`。当各层时间戳的跨度超过 `verification.options.freshness.max_time_drift_seconds`（默认 3600）时，运行报告**跨层时间漂移缺口**（`analyze_workspace_gaps()` 中的 `gap-cross-layer-time-drift`，同时返回 `layer_freshness` 报告）。`degrade_gates_on_skewed_layers()` 把偏斜层上的 `effective` 门控声称降级为 `configured`，使其不再能剪枝、缓解或闭合；`PruningDecision.layers`/`layer_timestamps` + `invalidate_stale_pruning_decisions(layer_timestamps=…)` 只失效时间真的移动了的层上的决策。由 [tests/test_n4_layer_freshness.py](../../tests/test_n4_layer_freshness.py) 覆盖。
+**[已实现——N4-0]** [guardrails/layer_freshness.py](../../src/wallfacer/guardrails/layer_freshness.py) 实现了按层新鲜度契约（`wallfacer.layer_freshness.v1`）：`LayerSnapshot` / `collect_layer_snapshots()` / `evaluate_layer_freshness()` 读取由 `sync_sources()` 打上的 `collected_at` 与 `collection_mode`（`online_readonly` vs `offline_snapshot`），来源也可以自行声明 `options.collected_at`。当各层时间戳的跨度超过 `verification.options.freshness.max_time_drift_seconds`（默认 3600）时，运行报告**跨层时间漂移缺口**（`analyze_workspace_gaps()` 中的 `gap-cross-layer-time-drift`，同时返回 `layer_freshness` 报告）。`degrade_gates_on_skewed_layers()` 把偏斜层上的 `effective` 门控声称降级为 `configured`，使其不再能剪枝、缓解或闭合；`PruningDecision.layers`/`layer_timestamps` + `invalidate_stale_pruning_decisions(layer_timestamps=…)` 只失效时间真的移动了的层上的决策。由 [tests/test_n4_layer_freshness.py](../../tests/test_n4_layer_freshness.py) 覆盖。
 
 **[目标——N4]——按层新鲜度。** 排期在 N4 作为在线云/K8s 连接器（N4-1）的前置条件，因为只有在线层与离线层混跑时时间偏斜才会成为实际痛点（N1–N3 基于同批次离线快照与 run 级指纹运行）。每个来源记录快照时间戳与其采集模式（离线快照还是在线只读拉取）。由不同时间采集的层拼装出的图是显式时间偏斜的图。当各层时间戳的跨度超过可配置阈值时，运行发出**跨层时间漂移缺口**，跨越偏斜层的结论随之降级：控制层与可达性层采集时间落在阈值之外的路径上，门控不得报告为 `effective`，建立在该路径上的剪枝决策随之失效。剪枝失效（§5.7）以按层时间戳为键，使重新采集某一层只失效依赖它的结论。
 
@@ -206,9 +209,9 @@ RiskSignal {
 
 ### 5.1 链表示
 
-**[已实现]** `AttackChain`（[models.py](../../src/wallfacer/models/__init__.py)）包含 `chain_id`、`target_node_id`、`anchor_node_id`、`anchor_mode`、`path_node_ids`、`gates`、`blast_radius_node_ids`、`crown_jewel_ids`、`impact_level`、`exploit_hypothesis`（单个 `vuln_type`、`vector`、`entry_point`、`minimal_payload`、`expected_indicator`）、`verification_level`、`remediations` 与闭合证据。没有攻击者状态字段。
+**[已实现]** `AttackChain`（[models/](../../src/wallfacer/models/__init__.py)）包含 `chain_id`、`target_node_id`、`anchor_node_id`、`anchor_mode`、`path_node_ids`、`gates`、`blast_radius_node_ids`、`crown_jewel_ids`、`impact_level`、`exploit_hypothesis`（单个 `vuln_type`、`vector`、`entry_point`、`minimal_payload`、`expected_indicator`）、`verification_level`、`remediations` 与闭合证据。没有攻击者状态字段。
 
-**[已实现——N3-2]** `CapabilityKind`（`credential`/`token`/`execution`/`identity`/`file_write`）与 `ChainStep`（[models.py](../../src/wallfacer/models/__init__.py)）建模有序步骤：`step_id`、`node_id`、`stage`、`primitive`、`precondition`、`controls`、`postcondition`、`capability_delta`。[deduction/chain_steps.py](../../src/wallfacer/deduction/chain_steps.py) 由链路径 + 门控确定性派生步骤（`derive_chain_steps()`），推演引擎为每条链挂接（`AttackChain.steps`，增量式），`step_capability_handoff()` 汇总能力交接。`AttackChain.steps` 默认空列表，序列化器只在有步骤时输出 `steps`，因此无步骤的旧链仍可加载与渲染。
+**[已实现——N3-2]** `CapabilityKind`（`credential`/`token`/`execution`/`identity`/`file_write`）与 `ChainStep`（[models/](../../src/wallfacer/models/__init__.py)）建模有序步骤：`step_id`、`node_id`、`stage`、`primitive`、`precondition`、`controls`、`postcondition`、`capability_delta`。[deduction/chain_steps.py](../../src/wallfacer/deduction/chain_steps.py) 由链路径 + 门控确定性派生步骤（`derive_chain_steps()`），推演引擎为每条链挂接（`AttackChain.steps`，增量式），`step_capability_handoff()` 汇总能力交接。`AttackChain.steps` 默认空列表，序列化器只在有步骤时输出 `steps`，因此无步骤的旧链仍可加载与渲染。
 
 **[目标]** 将每条链建模为有序步骤：
 
@@ -292,7 +295,7 @@ ChainStep {
 - [engine_p3.py](../../src/wallfacer/deduction/engine_p3.py)：P3 鉴权、WAF、边界门控与 `ExploitHypothesis`。
 - [policies.py](../../src/wallfacer/deduction/policies.py)：原语适用性矩阵、WAF 策略收集、EDR 姿态。
 - [context_compiler.py](../../src/wallfacer/deduction/context_compiler.py)：面向 agent/探针的确定性 `VerificationContext` 编译。
-- collaboration.py + blackboard.py：异步双 agent 协作、意图租约、黑板、覆盖增量刹车。
+- [agent_engine.py](../../src/wallfacer/deduction/agent_engine.py) + [frontier.py](../../src/wallfacer/deduction/frontier.py) + [sandbox/probe_dispatcher.py](../../src/wallfacer/sandbox/probe_dispatcher.py)：单 Agent Stage 3/4 推演、最小阻力贪心前沿与无状态异步探针调度（取代已移除的 `legacy/` 双 Agent 黑板）。
 - [code_audit.py](../../src/wallfacer/deduction/code_audit.py)、[cve_verifier.py](../../src/wallfacer/deduction/cve_verifier.py)：有界代码审计与 CVE 可达性/运行时前置条件检查。
 
 默认流程 **[已实现]**：同步 → 对齐 → `deduce_all_sinks` → 验证不确定门控 → 闭合。可选流程：显式 `--target` 锚点、`assume_breach`（从失守节点正向推演）、`deduce_from_crown_jewels`（无 sink 的配置/身份路径）、`--include-cves`（组件 CVE 链）。
@@ -314,7 +317,7 @@ ChainStep {
 - `compute_observation_anchoring_metrics()` 报告 `white_box_anchoring_rate` 与 `observations_by_grade`；`unanchored_runtime_observation` 作为缺口暴露在 render/SARIF/run summary 中。
 - 仅含 receipt 的发现不再直接提升为 `CODE_SINK`；未锚定观测在锚定之前不进入推演、Choke Point 排序与 `CLOSED` 资格。
 
-**[已实现——N3-1]** [agentcore/layered_anchors.py](../../src/wallfacer/guardrails/layered_anchors.py) 的 `AnchorLayer`（`code`/`config`/`cloud_k8s`/`runtime`）、`AnchorKind`（`code_quote`/`config_quote`/`cloud_receipt`/`runtime_window`）与 `verify_layered_anchor(s)` 机械校验按层分型锚点并输出 `wallfacer.layered_anchor.v1`（含每锚点 `fingerprint`）：`code_quote`/`config_quote` 校验受限文件行号区间 + 逐字引用 + 内容指纹，`cloud_receipt` 要求只读调用加摘要，`runtime_window` 要求有序 ISO-8601 时间戳；`layered_anchor_summary()` 按层/按类型汇总；MCP 工具 `wallfacer_verify_layered_anchor` 暴露该能力；`tests/test_n3_layered_anchors.py`。
+**[已实现——N3-1]** [guardrails/layered_anchors.py](../../src/wallfacer/guardrails/layered_anchors.py) 的 `AnchorLayer`（`code`/`config`/`cloud_k8s`/`runtime`）、`AnchorKind`（`code_quote`/`config_quote`/`cloud_receipt`/`runtime_window`）与 `verify_layered_anchor(s)` 机械校验按层分型锚点并输出 `wallfacer.layered_anchor.v1`（含每锚点 `fingerprint`）：`code_quote`/`config_quote` 校验受限文件行号区间 + 逐字引用 + 内容指纹，`cloud_receipt` 要求只读调用加摘要，`runtime_window` 要求有序 ISO-8601 时间戳；`layered_anchor_summary()` 按层/按类型汇总；MCP 工具 `wallfacer_verify_layered_anchor` 暴露该能力；`tests/test_n3_layered_anchors.py`。
 
 **[已实现——N3-4]** [service/anchoring_policy.py](../../src/wallfacer/service/anchoring_policy.py) 把锚定率变成可配置策略门控（`wallfacer.anchoring_policy.v1`）：`min_anchoring_rate`（默认 `0.5`）、`layers` 与 `require_layered_anchor` 阈值读取自 `verification.options.anchoring_policy`；`analyze_workspace_gaps()` 报告 `anchoring_policy` 结果，并在阈值违规时产出 `gap-anchoring-<rule>` 缺口。
 
@@ -353,7 +356,7 @@ ChainStep {
 
 **[已实现——N3-5]** [closure/stateful.py](../../src/wallfacer/closure/stateful.py)（`evaluate_stateful_closure()`、`step_receipt_map()`，schema `wallfacer.stateful_closure.v1`）以步骤粒度评估多步链：闭合要求 M15 重放报告 `attack_blocked` 与 `control_passed`，且每个携带 receipt 的 `ChainStep` 都被中和；MCP `wallfacer_replay_stateful_closure` 接受可选 `chain_id` 并返回步骤级 `stateful_closure` 结果。新增零 token 套件（[benchmarks/eval/n3_stateful_closure_cases.json](../../benchmarks/eval/n3_stateful_closure_cases.json)、[tests/test_n3_stateful_closure.py](../../tests/test_n3_stateful_closure.py)）覆盖泄露 → 凭证 → 特权操作。
 
-**[已实现]** `rank_choke_points` 是跨链贪心加权集合覆盖（`weighted_cut_risk / cost`，每轮挑选新增覆盖最大者）——而不是逐链排序。默认流水线会计算 Choke Point，[render.py](../../src/wallfacer/cli/render.py) 把它们打印在原始链列表之上；Web 工作台提供 Choke Point 面板。`plan_remediations` 已产出 `sg_tighten`、`iam_least_privilege`、`baseline_harden` 与 `edr_policy_harden`。良性对照验证在所有沙箱层级都是基于 HTTP 探针的（[live.py](../../src/wallfacer/sandbox/live.py)、[local.py](../../src/wallfacer/sandbox/local.py)、twin/sandbox.py），修复简报的 `regression_contract` 也是围绕 HTTP 重放写的。
+**[已实现]** `rank_choke_points` 是跨链贪心加权集合覆盖（`weighted_cut_risk / cost`，每轮挑选新增覆盖最大者）——而不是逐链排序。默认流水线会计算 Choke Point，[render.py](../../src/wallfacer/cli/render.py) 把它们打印在原始链列表之上。`plan_remediations` 已产出 `sg_tighten`、`iam_least_privilege`、`baseline_harden` 与 `edr_policy_harden`。良性对照验证在所有沙箱层级都是基于 HTTP 探针的（[live.py](../../src/wallfacer/sandbox/live.py)、[local.py](../../src/wallfacer/sandbox/local.py)、twin/sandbox.py），修复简报的 `regression_contract` 也是围绕 HTTP 重放写的。
 
 **[目标]——Choke Point 健全性。** 当前排序与可信的"最小成本截断"结论之间存在三个正确性问题：
 
@@ -379,13 +382,14 @@ ChainStep {
 
 ### 7.2 工具与 MCP 界面
 
-工具组：图查询、WAF 检查、沙箱重放/判定、代码导航/写入、配置 recon/对齐、exploration 轨迹查询与状态化会话工具。`wallfacer mcp`（[cli/mcp_server.py](../../src/wallfacer/cli/mcp_server.py)）当前提供 24 个工具，覆盖工作区管理、流水线执行、状态化验证、N2-5 层上下文查询（`wallfacer_layer_signals`、`wallfacer_exposure_corridors`、`wallfacer_unconsumed_signals`、`wallfacer_context_query`）以及 N3-1 分层锚点验证（`wallfacer_verify_layered_anchor`）。技能随包打包，通过 `wallfacer skill install --target agy|agents` 安装。
+工具组：图查询、WAF 检查、沙箱重放/判定、代码导航/写入、配置 recon/对齐、exploration 轨迹查询与状态化会话工具。`wallfacer mcp`（[cli/mcp/](../../src/wallfacer/cli/mcp/__init__.py)）暴露 **10 个标准正交原语**并配备 `_state` 游标信封（`state_envelope.py`），取代历史平铺的 24/33 工具面（`cli/mcp_server.py` 仅作为轻量兼容垫片保留）：
 
-**[目标——N5 Agent 优先持久化融合界面]** 将 `cli/mcp_server.py` 拆分为 `cli/mcp/` 子包，围绕四个 Agent 认知工作流族收敛工具面，而非平铺底层接口：
-1. **Orient（定位与防偷懒队列）**：工作区发现、零 token 预热同步，以及 `wallfacer_get_review_queue`（按高价值暴露面排序的持久化待审查队列：未审查 Web 配置、公网路由、`unconsumed_signals` 与过期层）。
-2. **Inspect（受限检视与取证）**：受限源码/配置读取、只读云/K8s 快照检视与可选的状态化 HTTP receipt 采集。
-3. **Assert / Refute（防幻觉准入闸门）**：技术栈无关的 `wallfacer_assert_finding`、`wallfacer_assert_link` 与 `wallfacer_refute_item`，在将 `provenance=agent_anchored` 节点/边或 `review_status=confirmed|refuted` 写入 `SecurityGraph` 前机械执行 `verify_layered_anchor()` 校验。
-4. **Converge（跨层推演与风险收敛）**：在融合后的持久化图（预热层 + Agent 锚定层）上触发确定性逆向推演，输出暴露走廊、合流攻击链与建议性 Choke Point。
+1. **Orient & Workspace（定位与工作区）**：`wallfacer_workspace`（`discover` | `init` | `configure_source` | `readiness` | `status`）、`wallfacer_orient`（`review_queue` | `gaps` | `coverage`）。
+2. **Inspect（检视）**：`wallfacer_graph_query`（`context` | `layer_signals` | `exposure_corridors` | `unconsumed_signals` | `priority_frontier`）。
+3. **Assert / Refute & Verify（锚定断言、证伪与验证）**：`wallfacer_verify_anchor`（机械化 `LayeredAnchor` 校验）、`wallfacer_graph_write`（`assert_finding` | `assert_link` | `refute_item` | `record_stateful_finding` | `anchor_observation` | `refute_observation`）、`wallfacer_sandbox_http`（`request` | `diff` | `reset`）、`wallfacer_sandbox_probe`（`verify_gate` | `verify_cve_runtime` | `submit` | `poll` | `cancel`）。
+4. **Converge & Close（收敛与闭环）**：`wallfacer_run_pipeline`、`wallfacer_plan_choke_points`、`wallfacer_closure`（`brief` | `close_chain` | `replay_stateful`）。
+
+技能随包打包，通过 `wallfacer skill install --target agy|agents` 安装。
 
 ### 7.3 Exploration 谱系、恢复与终止
 
@@ -393,7 +397,7 @@ ChainStep {
 
 ### 7.4 Worker 与 Playbook
 
-[agentcore/framing.py](../../src/wallfacer/guardrails/framing.py) 为非受信外部扫描输出提供 nonce 分隔的 prompt-injection 框定。[playbooks/](../../src/wallfacer/playbooks/contracts.py) 提供打包的防御性剧本与机器校验技能契约，由 `tests/test_skill_contract.py` 强制。
+[guardrails/framing.py](../../src/wallfacer/guardrails/framing.py) 为非受信外部扫描输出提供 nonce 分隔的 prompt-injection 框定。[playbooks/](../../src/wallfacer/playbooks/contracts.py) 提供打包的防御性剧本与机器校验技能契约，由 `tests/test_skill_contract.py` 强制。
 
 ### 7.5 第一性编排模型（分析处理流 vs 人类组织架构）
 
@@ -408,11 +412,10 @@ Cyber Wallfacer 模拟的是**蓝队消解不确定性的分析处理流程**，
 
 ## 8. 交互面与运行
 
-- **CLI**：`workspace`、`graph`、`source`、`binding`、`align`、`audit`、`deduce`、`verify`、`close`、`run`、`lab`、`gaps`、`discover`、`onboard`、`mcp`、`skill`、`serve`。`wallfacer onboard <dir>` 是 N2-1 的免 Docker 引导路径：一条命令即可从未修改仓库或纯 IaC/K8s/Trivy 目录生成带显式覆盖缺口的排序报告。`wallfacer gate` 是 N2-2 的 diff 感知 PR 门禁：只有新引入的可达风险才让门禁失败（通过 `.wallfacer/baseline.json` 做基线抑制、`--diff-paths` 做 diff 感知收窄、`--format sarif` 用于 GitHub 代码扫描）。
-- **共享服务**：[service/pipeline.py](../../src/wallfacer/service/pipeline.py) 统一 CLI/Web/MCP 工作流；[service/gaps.py](../../src/wallfacer/service/gaps.py) 输出 `wallfacer.gaps.v1`；[service/onboarding.py](../../src/wallfacer/service/onboarding.py) 负责引导式就绪检查。
-- **本地 Web 工作台**：web/server.py 只绑定 `127.0.0.1`，校验 Host/Origin/Sec-Fetch-Site，设置 CSP/frame/content-type 响应头，未传 `--allow-mutations` 时拒绝写操作，并提供只读仪表盘的覆盖/谱系/Choke Point 视图（web/dashboard.py）。**层优先上下文矩阵（N2-4）**：[service/layer_context.py](../../src/wallfacer/service/layer_context.py)（`build_layer_context_matrix()`，schema `wallfacer.layer_context.v1`）按层汇总信号来源、信号数量与上限、资产数、控制姿态、缺口以及 `unconsumed_signals`；`GET /api/workspaces/<pid>/context-matrix` 提供该数据，仪表盘将 Context Matrix 卡片置于首位。
-- **报告与格式**：Markdown、JSON、SARIF 2.1.0（[cli/sarif.py](../../src/wallfacer/cli/sarif.py)）、含 receipt/谱系的脱敏 runs 产物包；经纯 stdlib `observability` 提供结构化日志。**决策优先报告（N2-3）**：[service/decision_report.py](../../src/wallfacer/service/decision_report.py) 在 CLI JSON/Markdown/文本以及 Web 仪表盘载荷中，于原始链列表之前输出五个决策视图（噪声削减、已确认链、锚定率、闭合证明、含切断占比的 Top Choke Points）。
-- **PR 门禁**：[service/diff_gate.py](../../src/wallfacer/service/diff_gate.py)（`evaluate_pr_gate`/`build_baseline`）只有新引入的可达风险才让门禁失败（`no_route`/`mitigated`/`closed` 被排除，基线键被抑制，可选 diff 路径收窄）；[.github/workflows/pr-gate.yml](../../.github/workflows/pr-gate.yml) 在 `pull_request` 上运行 `scripts/run_pr_gate.py`，把失败发现作为 SARIF 上传到 GitHub 代码扫描，并在门禁失败时让 job 失败。
+- **CLI**：`workspace`、`graph`、`source`、`binding`、`align`、`audit`、`deduce`、`verify`、`close`、`run`、`lab`、`gaps`、`discover`、`onboard`、`gate`、`export`、`mcp`、`skill`。`wallfacer onboard <dir>` 是 N2-1 的免 Docker 引导路径：一条命令即可从未修改仓库或纯 IaC/K8s/Trivy 目录生成带显式覆盖缺口的排序报告。`wallfacer gate` 是 N2-2 的 diff 感知 PR 门禁：只有新引入的可达风险才让门禁失败（通过 `.wallfacer/baseline.json` 做基线抑制、`--diff-paths` 做 diff 感知收窄、`--format sarif` 用于 GitHub 代码扫描）。`wallfacer export --format sarif|openvex`（[cli/commands/export.py](../../src/wallfacer/cli/commands/export.py)、[cli/openvex.py](../../src/wallfacer/cli/openvex.py)）将推演与实证发现导出为 SARIF 2.1.0 或 OpenVEX。
+- **共享服务**：[service/pipeline.py](../../src/wallfacer/service/pipeline.py) 与 [service/impact_router.py](../../src/wallfacer/service/impact_router.py) 统一 CLI/MCP 工作流；[service/gaps.py](../../src/wallfacer/service/gaps.py) 输出 `wallfacer.gaps.v1`；[service/onboarding.py](../../src/wallfacer/service/onboarding.py) 负责引导式就绪检查。（原本地 `127.0.0.1` Web 工作台 / `serve` 入口已移除。）
+- **报告与格式**：Markdown、JSON、SARIF 2.1.0（[cli/sarif.py](../../src/wallfacer/cli/sarif.py)）、OpenVEX（[cli/openvex.py](../../src/wallfacer/cli/openvex.py)）、含 receipt/谱系的脱敏 runs 产物包；经纯 stdlib `observability` 提供结构化日志。**决策优先报告（N2-3）**：[service/decision_report.py](../../src/wallfacer/service/decision_report.py) 在 CLI JSON/Markdown/文本载荷中，于原始链列表之前输出五个决策视图（噪声削减、已确认链、锚定率、闭合证明、含切断占比的 Top Choke Points）。
+- **PR 门禁**：[service/diff_gate.py](../../src/wallfacer/service/diff_gate.py)（`evaluate_pr_gate`/`build_baseline`）只有新引入的可达风险才让门禁失败（`no_route`/`mitigated`/`closed` 被排除，基线键被抑制，可选 diff 路径收窄）；[.github/workflows/wallfacer-pr-gate.yml](../../.github/workflows/wallfacer-pr-gate.yml) 在 `pull_request` 上运行 `scripts/run_pr_gate.py`，把失败发现作为 SARIF 上传到 GitHub 代码扫描，并在门禁失败时让 job 失败。
 - **评测**：`scripts/run_eval.py` 汇总 Recall/FPR/Gate/WAF/Token/延迟；确定性套件位于 `benchmarks/eval/`（`cases.json`、`apt_m11_cases.json`、`twin_cases.json`、`m13_orchestration_cases.json`、`m16_evidence_grade_cases.json`）。
 
 ---
@@ -437,19 +440,19 @@ Cyber Wallfacer 模拟的是**蓝队消解不确定性的分析处理流程**，
 
 | # | 局限 | 代码证据 | 对真实攻击链的后果 | 目标解决方案 |
 | --- | --- | --- | --- | --- |
-| L1 | 链缺少攻击者状态/能力传递 | `AttackChain` = 路径 + 门控 + 单个 `ExploitHypothesis`（[models.py](../../src/wallfacer/models/__init__.py)）；M15 会话在验证侧 | 不手工建模传递边就无法组合多漏洞级联 | **[已实现——N3-2/N3-3/N3-5/N4-3]** `ChainStep` 前置/后置条件 + `CapabilityKind`；M15 receipt 绑定到步骤；状态化步骤级闭合；`compose_chains()` 通过能力传递组合链（被阻断或 `no_route` 的前缀永不交接），`evaluate_composed_closure()` 仅在每个组合步骤都被阻断时判定闭合 |
+| L1 | 链缺少攻击者状态/能力传递 | `AttackChain` = 路径 + 门控 + 单个 `ExploitHypothesis`（[models/](../../src/wallfacer/models/__init__.py)）；M15 会话在验证侧 | 不手工建模传递边就无法组合多漏洞级联 | **[已实现——N3-2/N3-3/N3-5/N4-3]** `ChainStep` 前置/后置条件 + `CapabilityKind`；M15 receipt 绑定到步骤；状态化步骤级闭合；`compose_chains()` 通过能力传递组合链（被阻断或 `no_route` 的前缀永不交接），`evaluate_composed_closure()` 仅在每个组合步骤都被阻断时判定闭合 |
 | L2 | 静态姿态可产生乐观的 `blocked` | 鉴权中间件对非 IDOR 为 `blocked`（[engine_p3.py](../../src/wallfacer/deduction/engine_p3.py)）；EDR 快照 block 为 `blocked` 且可剪枝（[engine_gates.py](../../src/wallfacer/deduction/engine_gates.py)、[engine.py](../../src/wallfacer/deduction/engine.py)） | 单个乐观静态门控即可把链标成 `mitigated`；WAF 比鉴权/EDR 更严格（`partial`） | 三态 `configured`/`effective`/`verified`；纯 `configured` 不能缓解/剪枝；带记录 `scope` 的 `effective` 可剪枝或映射为旧 `MITIGATED`；只有 `verified` 可闭合或经验确认（**[已实现——N1-2]** `EpistemicState`、`ControlGate.epistemic_state`/`scope`/`resolved_epistemic_state`、`AttackChain.is_blocked`/`blocking_gate`、`enforce_epistemic_grading()`；纯 `configured` 门控不再剪枝） |
 | L3 | 环境边界与控制有效性混为一谈 | 靶场 loopback 使所有链的边界门控为 `blocked`（[GOGS_LAB_REPORT.md](GOGS_LAB_REPORT.md) §5） | 隔离靶场系统性地把结论推向 mitigated | **[已实现——N1-2]** verdict/证据携带显式 `scope`（`ControlGate.scope`，持久化进 `chains.json`，在 JSON/SARIF 中渲染）；把不可达与已阻断分开 |
 | L4 | 可达性与可利用性混用 | 无反向路径仍生成 `path=[anchor]` 链（[engine.py](../../src/wallfacer/deduction/engine.py)）；仅报告加注（[render.py](../../src/wallfacer/cli/render.py)） | 不可达静态发现可能计为 `exploitable` 并进入 Choke Point 权重 | **[已实现——N1-3]** 正交 `reachability` × `exploitability` 轴（`Reachability`、`Exploitability`、`AttackChain.reachability`/`exploitability`）；无路径锚点产出空路径的 `no_route` 标记链加 `gap-no-route-*` 覆盖缺口；`rank_choke_points` 排除 `no_route`；`deduce_chains(allow_single_node_fallback)` 仅为 `deduce_all_sinks()`（评测）保留旧单节点路径 |
 | L5 | 混合边语义上的通用 DFS | 正向过滤非横向关系，但反向只排除 `OBSERVED_AS`（[graph/__init__.py](../../src/wallfacer/graph/__init__.py)）；爆炸半径遍历所有边 | 类别错误路径与过度近似的爆炸半径；深度/路径上限无排序 | **[已实现——N1-4]** 按关系转移允许表 + 权重在 [graph/transitions.py](../../src/wallfacer/graph/transitions.py)（`find_forward_paths` / `collect_typed_blast_radius` 使用之）；`rank_paths_by_transition_weight` 提供确定性排序 |
 | L6 | 阶段模型是控制检查抽象 | 8 个 `KillChainStage`；缺少执行/凭证/发现/C2/外泄/影响 | "Kill Chain"高估保真度；没有阶段前置条件检查 | **[已实现 — N4-2]** ATT&CK 对齐阶段词汇：13 个 `KillChainStage` 取值（新增 `execution`、`credential_access`、`discovery`、`command_and_control`、`collection_exfiltration`）、`ATTACK_STAGE_MAPPING` 的 tactic/technique 提示、`stage_attack_metadata()` 序列化与 `stage_precondition_satisfied()` 可选前置条件检查；P1→P2→P3 顺序与旧阶段值不变 |
 | L7 | 默认路径以代码为先 | `deduce()` 默认 `deduce_all_sinks()`；Crown Jewel/CVE 开关为 opt-in；`_infer_anchor_mode` 回退 `code_sink` | 无代码层的 Workspace 默认产出 0 条链，与多层定位冲突 | **[已实现——N1-1b]** 信号优先默认（`deduce_all_signals`）+ 全层信号锚点 + `unconsumed_signals` |
-| L8 | 证据锚定仅限代码 | `code_anchored`、`verify_code_anchor`、`white_box_anchoring_rate` | 非代码结论缺少同等严谨度；锚定率只是展示指标而非策略门禁 | 分层锚点验证；M16-B 阈值/策略 |
+| L8 | 证据锚定仅限代码 | `code_anchored`、`verify_code_anchor`、`white_box_anchoring_rate` | 非代码结论缺少同等严谨度；锚定率只是展示指标而非策略门禁 | **[已实现——N3-1/N3-4]** 分层锚点验证（`guardrails/layered_anchors.py`）与可配置锚定策略门禁（`service/anchoring_policy.py`） |
 | L9 | 采集/对齐保真度决定链有效性上限 | Gogs D1–D4 证明拓扑错误会传导到 verdict | 假阴性（错误路由）、错绑（端点塌缩）、错误归因（临时产物） | 已在 `9443d76` 修复；Gogs harness 作为回归门禁；保持 extractor 精度测试；**[已实现——N1-5]** 离线真实产品精确率基线（`benchmarks/real/fixtures.json` + `scripts/run_real_product_baseline.py`）每次 PR 免 Docker 运行，覆盖 Gogs/SearXNG 与非代码 K8s/IAM/CI 夹具 |
 | L10 | 经验确认难以自动化 | 只有 `compose`/`lab` 可经验确认；`compose` 冻结；CI 默认 L0/L1 | 大量链停留在静态候选；真实证明依赖人工靶场或 agent 驱动会话 | 保留 M15 状态化路径；在有明确需求时规划可扩展经验层级。**[已实现——N4-4]** 真实产品的按层精确率/召回率已发布（`benchmarks/real/per_layer_metrics.json`），并以 `EMPIRICAL_TIER_ORDER`（`rule < twin < compose < lab`）让可选经验层级始终标注在 `compose`/`lab` 之下 |
 | L11 | 锚点角色由节点类型推断并回退为 `code_sink` | `_infer_anchor_mode`（[engine.py](../../src/wallfacer/deduction/engine.py)）只映射 `HOST`/`CONTAINER`/`IAM_ROLE`/`CROWN_JEWEL`；`backward_paths = [[anchor]]` 回退；`_collect_chain_choke_candidates`（[planner.py](../../src/wallfacer/closure/planner.py)）在 `anchor_mode == CODE_SINK` 时排除锚点；`assess_impact` 对 `CROWN_JEWEL` 是二值的；`discover_workspace` 输出空 `crown_jewel_ids` | 暴露/控制类锚点被误分类为代码 sink、伪造单节点链，并被移出 Choke Point 候选集合；高价值目标既不被提出也不被分级 | 显式锚点角色（§4.3）（**[已实现——N1-1a]**）；无路径则不生成单节点链（**[已实现——N1-3]**）；锚点绝不被排除在可控集合之外（**[已实现——N1-1a]**）；分级的高价值目标与发现提出的候选（**[已实现——N1-1a]**） |
 | L12 | Choke Point 排序在候选集合与成本模型上不健全 | 候选包含 `blast_radius_node_ids`（过近似，L5）；`_CHOKE_POINT_SPEC` 是节点类型成本表；缺 K8s `NetworkPolicy`/RBAC 动作类型；良性对照在所有层级都是仅 HTTP | `cut_ratio` / `cumulative_cut_ratio` 偏乐观；"N 条 WAF 规则 vs 一刀 IAM"在类型常量上比较；非 HTTP 修复永远无法达到 `verified` | **[已实现——N1-4]** 候选只来自带类型转移路径（`_collect_chain_choke_candidates` → `typed_path_node_ids`/`typed_blast_radius_nodes`）；**[已实现——N3-6]** 动作实例成本（`_action_instance_cost`）、K8s 建议性动作类型（`k8s_network_policy_deny`/`k8s_rbac_least_privilege`）以及基于 `ChainStep` 前置条件的 AND/OR 截断杠杆门控（`_chain_step_cut_eligible`）；**[已实现——N2-1]** 非 HTTP 修复标注为建议性且在仅 HTTP 验证下不可闭合（§6.6） |
-| L13 | 缺少按层上下文新鲜度 | `SecurityNode` 无采集时间戳；时间元数据位于证据载荷内部；run/resume 指纹是 run 级的 | 在线层与离线层在同一张图内无法区分；`effective` 判定可能建立在过期的控制层上；剪枝失效无法定位到变化的层 | **[已实现——N4-0]** `sync_sources()` 打上的按层 `collected_at` + `collection_mode`；`wallfacer.layer_freshness.v1` 报告；`gap-cross-layer-time-drift` 缺口；`degrade_gates_on_skewed_layers()` 降级偏斜层的 `effective` 声称；`invalidate_stale_pruning_decisions(layer_timestamps=…)` 只失效时间移动的层（§3.4、`agentcore/layer_freshness.py`、`tests/test_n4_layer_freshness.py`） |
+| L13 | 缺少按层上下文新鲜度 | `SecurityNode` 无采集时间戳；时间元数据位于证据载荷内部；run/resume 指纹是 run 级的 | 在线层与离线层在同一张图内无法区分；`effective` 判定可能建立在过期的控制层上；剪枝失效无法定位到变化的层 | **[已实现——N4-0]** `sync_sources()` 打上的按层 `collected_at` + `collection_mode`；`wallfacer.layer_freshness.v1` 报告；`gap-cross-layer-time-drift` 缺口；`degrade_gates_on_skewed_layers()` 降级偏斜层的 `effective` 声称；`invalidate_stale_pruning_decisions(layer_timestamps=…)` 只失效时间移动的层（§3.4、`guardrails/layer_freshness.py`、`tests/test_n4_layer_freshness.py`） |
 
 ---
 
@@ -469,13 +472,18 @@ Cyber Wallfacer 模拟的是**蓝队消解不确定性的分析处理流程**，
 
 ## 11. 演进路线与冻结边界
 
-**[已实现至 `v0.8.1` + `e107cf4`]**：M1–M15、M16-A；干净客户端 wheel、`wallfacer skill`、本地良性对照验证；Gogs 靶场与 D1–D4 修复（`9443d76`）。**N1、N2、N3、N4 均已实现**（[TASKS.md](TASKS.md) 看板 2–5）：语义修正、MCP 优先产品化、证据与状态连续性，以及层间对等与阶段深度。
-
-**[下一阶段目标契约——详见 [ITERATION_PLAN.md](ITERATION_PLAN.md) 与 [TASKS.md](TASKS.md)]**
+**[已实现——N1 至 N7]**：在 M1–M16-A（归档于 [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md)）之上，以下阶段均已在 `main` 交付并通过验证：
 1. **N1 语义纠偏**：带限量与 `unconsumed_signals` 的信号优先机制；带剪枝失效的三态门控；正交可达性/可利用性；环境作用域；带类型转移允许表；离线真实产品精度基线。
-2. **N2 MCP 优先的易用性与产品化**：优先交付 MCP 层信号/走廊工具；面向未修改仓库及纯 IaC/K8s/Trivy 目录的免 Docker 上手；PR 门禁 / diff-aware SARIF + GitHub Action；决策优先报告；层优先 Web 上下文矩阵。
-3. **N3 证据与状态**：分层锚定验证；`ChainStep` 模型；M15 receipt 写入链步骤；M16-B 锚定阈值；动作实例截断成本、K8s 建议性动作类型与 AND/OR 截断杠杆建模。
+2. **N2 MCP 优先的易用性与产品化**：MCP 层信号/走廊工具；面向未修改仓库及纯 IaC/K8s/Trivy 目录的免 Docker 上手；PR 门禁 / diff-aware SARIF + GitHub Action；决策优先报告。
+3. **N3 证据与状态**：分层锚定验证；`ChainStep` 模型；M15 receipt 写入链步骤；锚定策略门禁；动作实例截断成本、K8s 建议性动作类型与 AND/OR 截断杠杆建模。
 4. **N4 层间对等与深度**：按层上下文新鲜度（`L13`）+ 在线只读云/K8s 连接器；ATT&CK 对齐阶段与前置条件；组合式多漏洞级联；真实产品按层精确率/召回率发布。
-5. **N6 对抗红队的最小阻力贪心探索（`deduction/frontier.py`）**：以蓝队全局白盒图谱动态计算领域无关的 `Impact * Evidence / Resistance` 前沿排序（含根因多样性去重）、实测撞墙同源剪枝与立足点解锁提权（`get_priority_frontier`）、Stage 3 运行时回执到源码的只读回查闭环，以及通用多身份差分验证（`sandbox_diff_request`）。
+5. **N5 有机融合、防幻觉与防偷懒**：双源持久化图谱（`collector` + `agent_anchored` + `review_status` + 哈希陈旧失效）、待审队列、SSE 流式与压缩、Dolibarr 24.0.4 三节点基准。
+6. **N6 对抗红队的最小阻力贪心探索（`deduction/frontier.py`）**：单 Agent `WallbreakerAgentEngine` + `AsyncProbeDispatcher`、领域无关的 `Impact * Evidence / Resistance` 前沿排序（含根因多样性去重）、三层角色预言机、立足点解锁提权、`sandbox_diff_request` 与 PHP+Java 双栈实弹基线。
+7. **N7 开放标准入图漏斗与交互面收敛**：`collectors/standards/`（`sarif`、`cyclonedx`、`ocsf`、`iac_ir`、`gateway_ir`）、`wallfacer.collectors` 插件入口、`wallfacer export --format sarif|openvex`、`.github/workflows/wallfacer-pr-gate.yml`、`cli/mcp/` 10 个标准正交原语 + `_state` 游标信封，以及移除 `legacy/` 与 `web/`。
+
+**[进行中——N8 Token 效率与 Stage 6 验证]**：
+- **N8-1** ✅ 工具出口蒸馏与 Token 效率账本（PR #223）。
+- **N8-2** ✅ `UncertaintyItem` 前沿、已路由链等价类折叠、第 0 轮预装证据包与 `deduce_subgraph`（PR #224）。
+- **N8-3** 🗑️ 无状态隔离短 Episode 经 Stage 6 A/B 证伪剪枝（PR #225；详见 [N7_LIVEFIRE_REPORT.md](N7_LIVEFIRE_REPORT.md) §9）。
 
 **冻结项**：Neo4j 增量开发、L2 `compose` 执行器、新增靶场模板、Phase 0 Semgrep OSS 规则集（CI Py 3.12 棘轮）、worker 中的攻击性二进制、生产主动测试、`collectors/live/` 商业专有在线 API 连接器与原始 HCL/Helm/Kustomize 求值引擎（N7 开放标准适配器统一收口至 `collectors/standards/`）。

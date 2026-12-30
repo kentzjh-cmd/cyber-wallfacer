@@ -49,6 +49,8 @@
 镜像文件内部的相对链接已改写，确保从新位置依然可以解析；
 指向其他镜像文档的链接会指向 **中文对应文件**，指向代码与资源的链接则指向真实路径。
 
+以下规范文档刻意保持英文单语（不镜像到 `docs/zh/`）：`AGENTS.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CHANGELOG.md`、[skills/wallfacer/SKILL.md](../../skills/wallfacer/SKILL.md) 与 [skills/wallfacer-collect/SKILL.md](../../skills/wallfacer-collect/SKILL.md)。
+
 ## 翻译规范
 
 - **只翻译正文。** 代码块、行内代码、文件路径、标识符、枚举值、命令行参数、环境变量名、

@@ -20,7 +20,7 @@
 | **优先级判断** | 静态 CVSS / 规则级别 | 机会主义试探 | **尾部优先（`P1 → P3`）+ 最小阻力贪心前沿**（`Impact * Evidence / Resistance`，三层角色预言机） |
 | **证据与认知严谨性** | 未经验证（高误报） | 口头断言 / 生产直打风险 | **三态认知分级（`configured` / `effective` / `verified`）** + 机械化 `LayeredAnchor` 与 `HttpReceipt` 校验 |
 | **修复闭环** | 泛化修复建议 | 仅输出渗透报告 | **跨层建议性 Choke Point 咽喉点 + PoC 重放闭环证明**（含正常流量回归守卫） |
-| **运行与集成** | 依赖繁重闭源栈 | 纯 LLM 黑盒 | **纯标准库零 Token 确定性核心** + 可选 BYOK LLM（`ModelPool`）+ 原生 **33 工具 MCP Server** |
+| **运行与集成** | 依赖繁重闭源栈 | 纯 LLM 黑盒 | **纯标准库零 Token 确定性核心** + 可选 BYOK LLM（`ModelPool`）+ 原生 **10 工具正交 MCP Server** |
 
 ---
 
@@ -85,10 +85,10 @@ Cyber Wallfacer 已在跨越 PHP、Java、Go、Python、Node.js 的 **6 个未�
 | 套件 / 门禁 | 覆盖范围 | 实测基线数据 | 参考文档 |
 | --- | --- | --- | --- |
 | **`wallfacer-core-eval-v1`（确定性）** | 20 用例（`tp` / `tn` / `waf_block` / `drift`，本地规则 + 回环 HTTP） | **20 / 20 (100%)** · Recall `1.0000` · Precision `1.0000` · **FPR `0.0000`** · 门控准确率 `19/19` · `0` 无效探针 · `0` Token · 总耗时 `52.7 ms`（`P50 1.17 ms`） | [BENCHMARK.md](BENCHMARK.md) |
-| **`wallfacer-core-eval-v1`（实测 LLM）** | 同一 20 用例接入 2 款真实大模型评估防幻觉护栏 | `glm-5.3-flash`：**18/20**（`Recall 1.00`，**`FPR 0.0000`**）· `deepseek-v4.1-flash`：**13/20**（`Precision 1.00`，**`FPR 0.0000`**）· **`0` 次幻觉判定或认知越级违规** | [BENCHMARK.md](BENCHMARK.md) §2.1 |
+| **`wallfacer-core-eval-v1`（实测 LLM）** | 同一 20 用例接入历史双 Agent `ThreatStrategistAgent`（2 款真实大模型）评估防幻觉护栏 | `glm-5.3-flash`：**18/20**（`Recall 1.00`，**`FPR 0.0000`**）· `deepseek-v4.1-flash`：**13/20**（`Precision 1.00`，**`FPR 0.0000`**）· **`0` 次幻觉判定或认知越级违规** | [BENCHMARK.md](BENCHMARK.md) §2.1 |
 | **Phase 0 静态审计（`Semgrep 1.188.0`）** | OWASP Python Benchmark（`1,230` 个 Flask 文件，`311` 计分） | `P=0.4906` / `R=0.4298` / `F1=0.4581` · `400` 关联 Sink / `777` `CALLS` 边 · **`0` 不可解析文件** · `100%` 幂等 | [BENCHMARK.md](BENCHMARK.md) §P2 |
 | **离线真实产品分层 CI 基线** | 免 Docker PR 门禁夹具（Gogs、SearXNG、非代码 K8s/IAM/CI） | 全量标注预期 **Recall `1.00`**；Gogs 降噪 **`69.9%`**（`664` 链）、SearXNG 降噪 **`50.0%`**（`278` 链） | [BENCHMARK.md](BENCHMARK.md) §R2 |
-| **单测、类型与安全 CI 门禁** | Python `3.10–3.12` 矩阵 + Wheel 端到端 + 文档/架构守卫 | **`1,306+` 单元测试**（零运行时依赖）· `mypy --strict` · `ruff` + `ruff --select S` · 核心覆盖率 `≥ 85%` 棘轮 · `100%` 中英镜像一致性 | [Makefile](../../Makefile) |
+| **单测、类型与安全 CI 门禁** | Python `3.10–3.12` 矩阵 + Wheel 端到端 + 文档/架构守卫 | **`1,232+` 单元测试**（零运行时依赖）· `mypy --strict` · `ruff` + `ruff --select S` · 核心覆盖率 `≥ 85%` 棘轮 · `100%` 中英镜像一致性 | [Makefile](../../Makefile) |
 
 ---
 
@@ -167,26 +167,18 @@ PYTHONPATH=src python3 -m wallfacer.cli gate --workspace examples/orders-benchma
 - Proof-of-Closure: [rule:local-rule-sandbox] Virtual patch VP-99001 blocked normalized payload
 ```
 
-### 本地 Web 工作台（`127.0.0.1`）
-
-![Cyber Wallfacer 本地 Web 工作台](../assets/workbench-overview.png)
-
-*Java Spring Boot 靶场 5 层实时沙箱验证实拍（`examples/java-lab`，`1001` 节点 / `1433` 边 / `0` 未对齐，`SANDBOX: LIVE`，`0` Token）：*
-
-![Cyber Wallfacer Java 靶场实时验证工作台](../assets/java-lab-live-verify.png)
-
 ---
 
 ## 接入 AI 编程 Agent（MCP）与 BYOK 大模型
 
 ### 原生零依赖 MCP Server（Antigravity `agy` / Claude Code / Cursor / Codex）
 
-项目内置零第三方依赖的 stdio JSON-RPC 2.0 MCP Server（`wallfacer mcp`，暴露 **10 个正交工具**）与随包分发的配套工作流技能（[skills/wallfacer/SKILL.md](../../skills/wallfacer/SKILL.md)）。外部 Coding Agent 可跨四大工具族编排完整发现、实证与修复闭环：
+项目内置零第三方依赖的 stdio JSON-RPC 2.0 MCP Server（`wallfacer mcp`，暴露 **10 个标准正交工具**）与随包分发的配套工作流技能（[skills/wallfacer/SKILL.md](../../skills/wallfacer/SKILL.md)）。外部 Coding Agent 可跨四大工具族编排完整发现、实证与修复闭环：
 
-* **定向与就绪（Orient）**：`wallfacer_discover_workspace`、`wallfacer_init_workspace`、`wallfacer_configure_source`、`wallfacer_check_readiness`、`wallfacer_workspace_status`、`wallfacer_list_gaps`、`wallfacer_get_coverage`
-* **全景巡检（Inspect）**：`wallfacer_get_priority_frontier`、`wallfacer_context_query`、`wallfacer_layer_signals`、`wallfacer_exposure_corridors`、`wallfacer_unconsumed_signals`、`wallfacer_get_review_queue`
-* **锚定断言、证伪与沙箱验证（Assert / Refute & Verify）**：`wallfacer_verify_layered_anchor`、`wallfacer_assert_finding`、`wallfacer_assert_link`、`wallfacer_refute_item`、`wallfacer_sandbox_request`、`wallfacer_sandbox_diff_request`、`wallfacer_sandbox_session_reset`、`wallfacer_record_stateful_finding`、`wallfacer_anchor_runtime_observation`、`wallfacer_refute_runtime_observation`、`wallfacer_submit_sandbox_probe`、`wallfacer_poll_sandbox_probes`、`wallfacer_cancel_chain_probes`、`wallfacer_verify_gate`、`wallfacer_verify_cve_runtime`
-* **收敛与闭环（Converge & Close）**：`wallfacer_run_pipeline`、`wallfacer_plan_choke_points`、`wallfacer_get_remediation_brief`、`wallfacer_close_chain`、`wallfacer_replay_stateful_closure`
+* **定向与工作区（Orient & Workspace）**：`wallfacer_workspace`、`wallfacer_orient`
+* **全景巡检（Inspect）**：`wallfacer_graph_query`
+* **锚定断言、证伪与沙箱验证（Assert / Refute & Verify）**：`wallfacer_verify_anchor`、`wallfacer_graph_write`、`wallfacer_sandbox_http`、`wallfacer_sandbox_probe`
+* **收敛与闭环（Converge & Close）**：`wallfacer_run_pipeline`、`wallfacer_plan_choke_points`、`wallfacer_closure`
 
 * **空白客户端安装与 Antigravity（`agy`）一键接入**：
 
@@ -262,18 +254,20 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[neo4j,yaml,dev]"
 
 ---
 
-## 演进历程与交付状态（N1–N6）
+## 演进历程与交付状态（N1–N7 已交付，N8 进行中）
 
-在已交付的 `M1–M16-A` 基础架构（归档于 [docs/DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md)）之上，**N1–N6** 多层上下文融合与 Agent 优先体系已全部交付并合入 `main`：
+在已交付的 `M1–M16-A` 基础架构（归档于 [docs/DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md)）之上，**N1–N7** 多层上下文融合与 Agent 优先体系已全部交付并合入 `main`，**N8** 效率与编排收敛工作正在进行中：
 
 | 阶段 | 状态 | 主题 | 核心交付能力 |
 | --- | --- | --- | --- |
 | **N1** | ✅ 已交付 | 真实攻击链语义重构 | 显式 `AnchorRole` + 暴露走廊与 `AttackChain` 交汇规则、全层 `RiskSignal` 默认路径 + 配额/`unconsumed_signals`、三态认知门控（`configured`/`effective`/`verified`）+ 剪枝失效、正交 `reachability` × `exploitability`、类型化攻击迁移、免 Docker 真实产品 CI 夹具 |
-| **N2** | ✅ 已交付 | MCP 优先可用性与产品化 | 只读 MCP 层信号/走廊/上下文查询工具、免 Docker `wallfacer onboard`（源码仓与非代码 IaC/K8s/Trivy 目录）、diff 感知 `wallfacer gate` + SARIF GitHub Action、决策优先报告、分层 Web 上下文矩阵 |
+| **N2** | ✅ 已交付 | MCP 优先可用性与产品化 | 只读 MCP 层信号/走廊/上下文查询工具、免 Docker `wallfacer onboard`（源码仓与非代码 IaC/K8s/Trivy 目录）、diff 感知 `wallfacer gate` + SARIF GitHub Action、决策优先报告 |
 | **N3** | ✅ 已交付 | 分层证据与状态连续性 | 分层 `LayeredAnchor` 校验（`code`/`config`/`cloud_k8s`/`runtime`）、`ChainStep` 能力交接模型、有状态 `HttpReceipt` 步骤绑定与闭环、锚定策略门禁、动作实例 Choke Point 切点成本与 K8s 建议动作类型 |
 | **N4** | ✅ 已交付 | 层对等性与阶段深度 | 分层上下文新鲜度与跨层时间漂移守卫、在线只读 K8s 与 AWS IAM 连接器、ATT&CK 对齐阶段词表、多漏洞跨层组合链、真实产品分层精度基线发布 |
 | **N5** | ✅ 已交付 | Agent 优先有机融合、防幻觉与防偷懒 | 双源持久化图谱（`collector` + `agent_anchored` + `review_status` + 哈希陈旧失效）、MCP `assert_finding`/`assert_link`/`refute_item` + `get_review_queue`、SSE 流式与 400K/70% 压缩、脱敏 Dolibarr 24.0.4 三节点基准 |
 | **N6** | ✅ 已交付 | 最小阻力贪心探索与双栈实弹基线 | 单 Agent `WallbreakerAgentEngine` + `AsyncProbeDispatcher`、领域无关最小阻力贪心前沿（`Impact * Evidence / Resistance`）+ 三层角色预言机、`sandbox_diff_request`（`length_spread`/`body_sha256`）、`read_code_context`、代码发现自动挂接路由、PHP + Java 双栈实弹基线 |
+| **N7** | ✅ 已交付 | 开放标准入图漏斗与交互面收敛 | `collectors/standards/` 下 5 个开放标准适配器（`sarif`、`cyclonedx`、`ocsf`、`iac_ir`、`gateway_ir`）、`wallfacer.collectors` 插件入口、`wallfacer export --format sarif|openvex`、`.github/workflows/wallfacer-pr-gate.yml`、`cli/mcp/` 10 个标准正交工具与 `_state` 游标信封，以及移除 `legacy/` 与 `web/` |
+| **N8** | 🔄 进行中 | Token 效率、预装证据包与 Stage 6 验证 | 工具出口蒸馏与 Token 效率账本（N8-1）、`UncertaintyItem` 前沿、已路由链等价类折叠、第 0 轮证据包与 `deduce_subgraph`（N8-2）；无状态短 Episode 经 Stage 6 A/B 证伪剪枝（N8-3，PR #225） |
 
 任务级细节与战略护栏见 [docs/ITERATION_PLAN.md](ITERATION_PLAN.md)、[docs/TASKS.md](TASKS.md) 与 [CHANGELOG.md](../../CHANGELOG.md)。
 
@@ -312,6 +306,8 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 * [定量评估基准 (BENCHMARK.md)](BENCHMARK.md) — `wallfacer-core-eval-v1`（0-Token + 多模型 LLM）、Phase 0 OWASP Python 基准、分层精度基线与 LLM 增量发现度量规范
 * [Phase 1 输入契约规范 (INPUT_SPEC.md)](INPUT_SPEC.md) — `wallfacer.yaml` 契约、5 层数据源字段与跨层对齐键
 * [AI Agent 编排技能 (SKILL.md)](../../skills/wallfacer/SKILL.md) — 技术栈无关的 Coding Agent MCP 编排剧本
+* [N7 实弹与 Stage 6 复盘报告 (N7_LIVEFIRE_REPORT.md)](N7_LIVEFIRE_REPORT.md) — 开放标准入图漏斗实弹验证与 N8 Stage 6 A/B 复盘
+* [采集技能 (skills/wallfacer-collect/SKILL.md)](../../skills/wallfacer-collect/SKILL.md) — 只读制品导出与开放标准接入指南
 
 <details>
 <summary>工程与治理文档</summary>

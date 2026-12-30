@@ -25,6 +25,12 @@ Unlike black-box red-team tools or rigid single-language rule scanners, Cyber Wa
 - **Corridor vs. Attack Chain & Advisory Convergence**: Reverse deduction (**Wallbreaker / 破壁人**) from high-value targets produces **Potential Exposure Corridors** (Assume Breach context without guessing IAM business intent); an `AttackChain` is instantiated only when a corridor confluences with an exposure/defect primitive. Cross-layer Choke-Point cutting is **advisory** decision support, with **MCP** as the primary usability surface.
 - **LLM Incremental Discovery as a First-Class Success Metric**: Beyond the blue-team omniscient view, Cyber Wallfacer's core value depends on **deep risk & vulnerability discovery achieved by the LLM/Agent beyond deterministic collectors and preset probe profiles**. Do NOT impose artificial micro-budgets that truncate Agent exploration before evidence write-back; every live benchmark and regression round MUST be tracked in a unified sanitized baseline record that explicitly separates **deterministic baseline findings** from **LLM incremental discoveries** (`AGENT_ANCHORED` cross-layer edges, Agent-discovered code/business-logic flaws, autonomous multi-role/stateful probes beyond preset `probes.json`, persisted `obs:stateful:*` / `sink:stateful:*` findings backed by real `HttpReceipt`s, and exploration-to-persistence conversion rate).
 
+### First-Principles Architectural Invariants (Stage 6 Aligned)
+1. **Compounding Error & Verifier Dominance ($p^k$)**: An unverified $k$-step stochastic trajectory decays exponentially in reliability ($p^k$). Deterministic ingestion, alignment, equivalence folding, and closure planning stay at 0 LLM tokens to compress $k$, while mechanical verifiers (`LayeredAnchor`, `HttpReceipt`, `enforce_verdict_evidence`) convert open-loop decay into bounded closed-loop convergence.
+2. **POMDP & Value of Information (VoI)**: Blue-team investigation is a Partially Observable Markov Decision Process over a shared belief state (`SecurityGraph`). Optimal actions maximize risk-uncertainty reduction per unit cost ($\Delta H / C(a)$) — modeling the **analytical workflow**, not human org-chart silos.
+3. **Context as a Scarce Working Register (Stage 6 A/B Verified)**: Tool outputs are distilled at ingress (with `expand_receipt` on demand), **shared global working memory is retained** (with L1/L2 compaction) rather than wiped via stateless resets, and equivalence-class folding applies **strictly to routed chains** with known control boundaries (stateless short episodes were pruned in PR #225 after Stage 6 recall and latency regressions).
+4. **The Bitter Lesson Filter**: Hard-coded multi-agent roleplay scripts depreciate with every frontier model generation. Invest only in assets that **compound as models improve**: open-standard deterministic ingestion (N7), unforgeable verifiers, and high-signal graph pruning structures.
+
 ---
 
 ## 2. Non-Negotiable Safety & Security Rules
@@ -45,7 +51,7 @@ When designing, implementing, or running agents in this repository:
    - Cloud, baseline, EDR, and WAF connectors must document exact read-only permissions required (e.g., `SecurityAudit` / `Describe*` / `Get*`).
 5. **Anti-Hallucination & Anti-Laziness Framework Discipline**
    - **Freeze non-standard collector sprawl; allow `collectors/standards/`**: Do NOT add new hardcoded per-product/per-language regex parsers (`httpd.py`, `caddy.py`, `code_php.py`, etc.), proprietary commercial live API pullers in `collectors/live/`, or raw HCL/Helm/Kustomize evaluation engines. Existing parsers remain as zero-token warmup/baseline layers; N7 open-standard ingestion adapters live strictly under `src/wallfacer/collectors/standards/` (`sarif.py`, `cyclonedx.py`, `ocsf.py`, `iac_ir.py`, `gateway_ir.py`) and route file reads through `collectors/_io.py`.
-   - **Legacy dual-agent blackboard removed**: `wallfacer.legacy` (and its former `blackboard.py`, `collaboration.py`, `collab_agents.py`, `strategist_tools.py` modules) has been deleted and is mechanically locked absent by `tests/test_architecture_guard.py::test_legacy_package_does_not_exist`. Stage 3/4 async verification builds solely on persistent `SecurityGraph` + `sandbox/probe_dispatcher.py` (`AsyncProbeDispatcher`).
+   - **Legacy dual-agent blackboard & local Web workbench removed**: `wallfacer.legacy` (and its former `blackboard.py`, `collaboration.py`, `collab_agents.py`, `strategist_tools.py` modules) has been deleted and is mechanically locked absent by `tests/test_architecture_guard.py::test_legacy_package_does_not_exist`. `wallfacer.web` (the former local `127.0.0.1` Web workbench) has also been deleted from the codebase. Stage 3/4 async verification builds solely on persistent `SecurityGraph` + `sandbox/probe_dispatcher.py` (`AsyncProbeDispatcher`).
    - **No unanchored Agent writes or silent skips**: Any Agent-submitted finding, cross-layer link, or refutation MUST pass mechanical anchor verification (`verify_layered_anchor` or sandbox receipt) before entering persistent storage, and unreviewed external attack-surface items MUST remain visible in coverage/review queues until explicitly confirmed or refuted with evidence.
 
 ---
@@ -71,6 +77,7 @@ When designing, implementing, or running agents in this repository:
 │   └── workflows/
 │       ├── ci.yml                  # Ruff, Mypy, Py 3.10-3.12 matrix, & live Neo4j 5 CI
 │       ├── security.yml            # CodeQL SAST, Ruff S security rules, & Gitleaks
+│       ├── wallfacer-pr-gate.yml   # Diff-aware PR gate & SARIF upload workflow
 │       └── release.yml             # Tag-triggered wheel/sdist build & GitHub Release
 ├── docs/
 │   ├── PRD.md                      # Product requirements, workspace UX, & milestones
@@ -92,6 +99,9 @@ When designing, implementing, or running agents in this repository:
 │   ├── FRESH_LAB_AND_COMPONENT_SWAP_REPORT.md # Fresh lab validation & component-swap regression report
 │   ├── MEMOS_CLOUD_PILOT_REPORT.md # Real cloud blue-team pilot & login-state closure report
 │   ├── E2E_LIVE_LLM_VALIDATION.md  # End-to-end live-LLM validation log
+│   ├── DELIVERED_MILESTONES.md     # Archive of delivered M1–M16-A boards & pre-v0.9 planning
+│   ├── DOLIBARR_LAB_REPORT.md      # Dolibarr 24.0.4 sanitized benchmark & N6 report
+│   ├── N7_LIVEFIRE_REPORT.md       # N7 open-standards live-fire series & N8 Stage 6 A/B report
 │   ├── TECHDEBT.md                 # Measured technical-debt register & repayment rules
 │   └── zh/                         # Parallel Chinese mirror of the documentation set
 ├── examples/
@@ -99,12 +109,15 @@ When designing, implementing, or running agents in this repository:
 │   ├── juice-shop-lab/             # Live target workspace (KVM Juice Shop + SafeLine CE + Wazuh)
 │   ├── dolibarr-benchmark/         # Sanitized Dolibarr 24.0.4 3-node 2B benchmark & regression results
 │   ├── java-lab/                   # Real upstream RuoYi-Vue (Spring Boot) target workspace on a Tencent Cloud range node
-│   └── k8s-iam-ci-lab/             # Zero-secret offline K8s RBAC/NetworkPolicy, AWS IAM & CI runner fixture (M14-2)
+│   ├── k8s-iam-ci-lab/             # Zero-secret offline K8s RBAC/NetworkPolicy, AWS IAM & CI runner fixture (M14-2)
+│   └── plugins/
+│       └── sample-offline-adapter/ # Reference `wallfacer.collectors` entry-point plugin example
 ├── templates/                      # Shared verification environment templates (repository library)
 │   ├── juice-shop-node.yaml        # Full-stack KVM target + SafeLine CE + Wazuh + Neo4j
 │   └── juice-shop-container.yaml   # Full-stack container target + SafeLine CE + Wazuh + Neo4j
 ├── skills/
-│   └── wallfacer/SKILL.md          # Agent playbook for driving the MCP fix-and-verify loop
+│   ├── wallfacer/SKILL.md          # Agent playbook for driving the MCP fix-and-verify loop
+│   └── wallfacer-collect/SKILL.md  # Read-only artifact export & open-standard ingestion playbook
 ├── dev/                            # Local dev lab (never shipped in the wheel)
 │   ├── env.sh                      # Single source of truth for ports, paths & images
 │   ├── Makefile                    # Orchestration: up/down/status/scan/pull/sync/verify/close
@@ -127,7 +140,14 @@ When designing, implementing, or running agents in this repository:
 │   │   ├── chain_codec.py          # Shared `AttackChain` JSON serialization & run-bundle loader
 │   │   └── runs.py                 # Redacted audit bundle & live progress persistence under `runs/<run_id>/`
 │   ├── collectors/                 # Dual-mode read-only collectors (code, host/baseline, EDR, cloud, WAF)
+│   │   ├── _io.py                  # Shared bounded file-read & directory-traversal primitives
 │   │   ├── registry.py             # Multi-provider `(layer, provider)` → collector routing table
+│   │   ├── standards/              # N7 open-standard ingestion adapters (`sarif`, `cyclonedx`, `ocsf`, `iac_ir`, `gateway_ir`)
+│   │   │   ├── sarif.py            # SARIF 2.1.0 adapter
+│   │   │   ├── cyclonedx.py        # CycloneDX SBOM & VEX adapter
+│   │   │   ├── ocsf.py             # OCSF finding & event adapter
+│   │   │   ├── iac_ir.py           # Normalized IaC intermediate-representation adapter
+│   │   │   └── gateway_ir.py       # Normalized web-gateway / proxy IR adapter
 │   │   ├── code.py                 # Python code, SARIF, and web-route/auth AST collector
 │   │   ├── code_extractors.py      # Shared zero-dependency endpoint-extractor protocol & helpers
 │   │   ├── code_ts.py              # Zero-dependency Express/TypeScript route & handler extraction
@@ -155,7 +175,6 @@ When designing, implementing, or running agents in this repository:
 │   │   ├── code_tools.py           # Confined workspace file helpers & read-only code navigation
 │   │   ├── code_write_tools.py     # Graph-mutating code audit tools (record_code_finding, review_ast_finding)
 │   │   ├── config_tools.py         # Controlled configuration reconnaissance & alignment tools
-│   │   ├── confinement.py          # Workspace path confinement, secret-file filtering, evidence-ref verification
 │   │   ├── exploration_tools.py    # ExplorationGraph worker-trace lookup tools (`search_worker_traces`, `get_worker_trace`)
 │   │   ├── graph_tools.py          # Graph query, WAF inspection, and sandbox replay/verdict tools
 │   │   ├── probe_tools.py          # Stateless async sandbox probe tools (submit/poll/cancel) for AgentHarness & MCP
@@ -225,10 +244,12 @@ When designing, implementing, or running agents in this repository:
 │   │   ├── mcp_server.py           # Thin compatibility shim delegating to `cli/mcp/`
 │   │   ├── render.py               # CLI serialization & report rendering helpers
 │   │   ├── sarif.py                # SARIF 2.1.0 serializer for deduced attack chains
+│   │   ├── openvex.py              # OpenVEX serializer for deduced & verified findings
 │   │   └── commands/               # Domain-grouped command handlers
 │   │       ├── run.py              # align / audit / deduce / verify / close / run handlers
 │   │       ├── source.py           # wallfacer source handlers & live pull helpers
-│   │       ├── workspace.py        # serve / graph / workspace / binding handlers
+│   │       ├── workspace.py        # graph / workspace / binding handlers
+│   │       ├── export.py           # wallfacer export (--format sarif|openvex) handler
 │   │       ├── agent.py            # gaps / discover / mcp agent-surface handlers
 │   │       ├── lab.py              # wallfacer lab verification environment lifecycle
 │   │       └── common.py           # Shared store, LLM client, sandbox, and verify/close helpers
@@ -243,11 +264,14 @@ When designing, implementing, or running agents in this repository:
 │   ├── eval_phase0.py              # Phase 0 static-audit evaluator (phase0-sast-v2-semgrep)
 │   ├── fetch_owasp_benchmark.py    # Materialise the pinned OWASP Benchmark corpus (no vendored source)
 │   ├── make-trivy-fixture.py       # Build the shared Trivy baseline fixture used by both labs
+│   ├── budget_report.py            # LOC budget ratchet report & ceiling check
+│   ├── run_pr_gate.py              # Diff-aware PR gate runner used by GitHub Actions
+│   ├── run_real_product_baseline.py # Offline zero-Docker real-product precision baseline runner
 │   └── mirror_links.py             # Rewrite and check relative links in `docs/zh/` mirrors
 ├── benchmarks/
 │   ├── eval/                       # Chain-level suite + baseline (wallfacer-core-eval-v1)
 │   └── phase0/                     # Phase 0 baseline on OWASP Benchmark (phase0-sast-v2-semgrep)
-└── tests/                          # Unit, architecture guard, tabletop, web, CLI, live-lab, & Neo4j CI tests
+└── tests/                          # Unit, architecture guard, tabletop, CLI, live-lab, & Neo4j CI tests
 ```
 
 ---
@@ -309,6 +333,8 @@ Translation discipline for the Chinese set:
 | [README.md](README.md) | Project overview, quickstart, & feature tour | [docs/zh/README.md](docs/zh/README.md) |
 | [dev/README.md](dev/README.md) | Local dev lab topology & operations | [docs/zh/dev/README.md](docs/zh/dev/README.md) |
 | [docs/DOLIBARR_LAB_REPORT.md](docs/DOLIBARR_LAB_REPORT.md) | Dolibarr 24.0.4 sanitized benchmark & regression report | [docs/zh/DOLIBARR_LAB_REPORT.md](docs/zh/DOLIBARR_LAB_REPORT.md) |
+| [docs/N7_LIVEFIRE_REPORT.md](docs/N7_LIVEFIRE_REPORT.md) | N7 open-standards live-fire series & N8 Stage 6 A/B report | [docs/zh/N7_LIVEFIRE_REPORT.md](docs/zh/N7_LIVEFIRE_REPORT.md) |
+| [skills/wallfacer-collect/SKILL.md](skills/wallfacer-collect/SKILL.md) | Read-only artifact export & open-standard ingestion playbook | — |
 | [examples/java-lab/README.md](examples/java-lab/README.md) | Java lab workspace guide | [docs/zh/examples/java-lab/README.md](docs/zh/examples/java-lab/README.md) |
 | [examples/juice-shop-lab/README.md](examples/juice-shop-lab/README.md) | Juice Shop lab workspace guide | [docs/zh/examples/juice-shop-lab/README.md](docs/zh/examples/juice-shop-lab/README.md) |
 | [docs/zh/](docs/zh/) | Chinese mirror of the whole documentation set | — |
@@ -317,14 +343,14 @@ Translation discipline for the Chinese set:
 
 - **Language & Style**: Python 3.10+, strict type hints (`from __future__ import annotations`), concise docstrings on every public class/function, Ruff (`E`, `F`, `I`, `B`, `UP` across `src/` and `tests/`, plus `S` security rules enforced on `src/` in `.github/workflows/security.yml`) and Mypy (`strict = true`) compliant.
 - **Dependency Layering**:
-  - `models.py` and core subpackage `__init__.py` contracts MUST remain pure Python stdlib (`dataclasses` / `enum` / `typing`) with zero third-party top-level imports (`tests/test_architecture_guard.py` enforces this mechanically).
+  - `models/` (`enums`, `graph`, `chain`, `runtime`) and core subpackage `__init__.py` contracts MUST remain pure Python stdlib (`dataclasses` / `enum` / `typing`) with zero third-party top-level imports (`tests/test_architecture_guard.py` enforces this mechanically).
   - External drivers/SDKs (`neo4j`, HTTP LLM clients, Docker control) MUST stay isolated behind their respective adapter modules (`graph/`, `agentcore/`, `sandbox/`), with in-memory/mock substitutes available for fast offline unit testing.
 - **Separation of Concerns**:
   - `workspace/` owns project workspace lifecycle, `.env.local` isolation, source registration, and unified sync state.
   - `collectors/` normalizes online/offline artifacts into snapshots and `SecurityNode`/`SecurityEdge` observations—never perform cross-layer deduction inside a collector. Existing per-server/per-language regex parsers stay frozen as zero-token warmups, proprietary commercial live API pullers and raw HCL/Helm/Kustomize evaluators stay frozen, while N7 open-standard ingestion adapters are developed under `collectors/standards/` (`sarif.py`, `cyclonedx.py`, `ocsf.py`, `iac_ir.py`, `gateway_ir.py`) using `collectors/_io.py`.
   - `collectors/live/` holds **read-only** control-plane adapters (Kubernetes API, AWS IAM, SafeLine CE, Wazuh). They may issue read-only `GET`/`List*`/`Describe*` requests plus the single login call required to obtain a token; they MUST NOT mutate the remote control plane.
   - `graph/` owns `project_id`-scoped persistence (`Neo4jGraphStore` / `SecurityGraph`), entity alignment (`origin` & `confidence`), and backward/blast-radius traversal.
-  - `agentcore/` enforces redaction (`Redactor`), execution budgets (`AgentBudget`), workspace file confinement, tool auditing, and `enforce_verdict_evidence`.
+  - `agentcore/` enforces execution budgets (`AgentBudget`), tool auditing, and LLM orchestration; pure layer-1 confinement, secret redaction (`Redactor`), untrusted-output framing, layered anchor verification, layer freshness, and `enforce_verdict_evidence` live in `guardrails/`.
   - `deduction/` evaluates P1 → P2 → P3 Kill Chain control gates and decides pruning vs. sandbox verification.
   - `sandbox/` executes isolated checks; it never alters external state. `sandbox/live.py` replays **predefined** probe payloads against a real WAF entry point and the real target; remediation is always applied by the operator, never by the sandbox.
   - `closure/` ranks minimal-cost fixes across layers and requires sandbox proof before calling `AttackChain.mark_closed()`.
