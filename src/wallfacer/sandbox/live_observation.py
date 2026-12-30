@@ -148,6 +148,7 @@ def build_task_observation(
     *,
     is_closure: bool,
     remediation: RemediationOption | None,
+    has_positive_baseline: bool = True,
 ) -> ExecutionObservation:
     """Build the observation of one executed verification task."""
     waf_response: ProbeResponse = result["waf_response"]
@@ -182,10 +183,24 @@ def build_task_observation(
                 ),
             )
         )
+    missing_baseline = bool(
+        is_closure and not unverified_sink and not result["waf_blocked"]
+        and not result["sink_triggered"] and not has_positive_baseline
+    )
     closure_verified = (
-        False if unverified_sink else bool(result["waf_blocked"] or not result["sink_triggered"])
+        False
+        if (unverified_sink or missing_baseline)
+        else bool(result["waf_blocked"] or not result["sink_triggered"])
     )
     if is_closure and remediation is not None:
+        note = ""
+        if unverified_sink:
+            note = "; sink predicate not evaluated, closure unverified"
+        elif missing_baseline:
+            note = (
+                f"; missing positive-control baseline: probe '{effective.probe_id}' "
+                "never reproduced sink_triggered=True before remediation; refusing to certify closure"
+            )
         evidences.append(
             Evidence(
                 source="live-target-probe:closure",
@@ -194,12 +209,7 @@ def build_task_observation(
                     f"Replayed '{remediation.title}' probe after remediation: "
                     f"waf_blocked={bool(result['waf_blocked'])}, "
                     f"sink_triggered={bool(result['sink_triggered'])}, "
-                    f"closure_verified={closure_verified}"
-                    + (
-                        "; sink predicate not evaluated, closure unverified"
-                        if unverified_sink
-                        else ""
-                    )
+                    f"closure_verified={closure_verified}{note}"
                 ),
             )
         )
@@ -275,8 +285,17 @@ def build_task_observation(
                 "closure_verified": closure_verified,
             }
         )
-    if unverified_sink:
-        artifacts["reason"] = "unconfigured_or_invalid_sink_predicate"
+    if unverified_sink or missing_baseline:
+        artifacts["reason"] = (
+            "unconfigured_or_invalid_sink_predicate"
+            if unverified_sink
+            else "missing_positive_control_baseline"
+        )
+        err_msg = (
+            f"WAF did not block and sink predicate was not evaluated: {result['sink_reason']}"
+            if unverified_sink
+            else f"Probe '{effective.probe_id}' has no positive-control baseline (sink_triggered=True); refusing to certify closure."
+        )
         return ExecutionObservation(
             task_id=task.task_id,
             chain_id=chain.chain_id,
@@ -284,9 +303,7 @@ def build_task_observation(
             outcome=ObservationOutcome.INCONCLUSIVE,
             replay_result=replay,
             runtime_artifacts=artifacts,
-            error_message=(
-                f"WAF did not block and sink predicate was not evaluated: {result['sink_reason']}"
-            ),
+            error_message=err_msg,
             evidences=tuple(evidences),
             round_index=task.round_index,
             project_id=context.project_id,

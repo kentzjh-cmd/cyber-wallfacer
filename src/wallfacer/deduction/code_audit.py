@@ -54,20 +54,10 @@ from wallfacer.playbooks import render_playbook_guidance, select_code_audit_play
 
 AUDIT_TARGET_KINDS: tuple[str, ...] = ("changed_file", "endpoint", "sink", "high_risk_dir")
 """Entry kinds that may open an LLM audit batch, in documentation order."""
-_HIGH_SEVERITY_VULN_TYPES: frozenset[str] = frozenset(
-    {
-        VulnType.SQLI.value,
-        VulnType.CMD_INJECTION.value,
-        VulnType.CODE_EXEC.value,
-        VulnType.SSTI.value,
-        VulnType.PATH_TRAVERSAL.value,
-        VulnType.SSRF.value,
-        VulnType.DESERIALIZATION.value,
-        VulnType.XXE.value,
-        VulnType.IDOR.value,
-        VulnType.AUTH_BYPASS.value,
-    }
-)
+_HIGH_SEVERITY_VULN_TYPES: frozenset[str] = frozenset({
+    VulnType.SQLI.value, VulnType.CMD_INJECTION.value, VulnType.CODE_EXEC.value, VulnType.SSTI.value, VulnType.PATH_TRAVERSAL.value,
+    VulnType.SSRF.value, VulnType.DESERIALIZATION.value, VulnType.XXE.value, VulnType.IDOR.value, VulnType.AUTH_BYPASS.value,
+})
 _OBJECT_ID_PATH_RE = re.compile(
     r"(?:/(?::[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}|<[^>]+>))"
 )

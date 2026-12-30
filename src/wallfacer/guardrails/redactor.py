@@ -84,27 +84,26 @@ class RegexRedactor:
 
     def redact_mapping(self, data: dict[str, Any]) -> dict[str, Any]:
         """Recursively mask credentials in nested dictionaries and lists."""
+        return self._redact_mapping(data, allow_declarative_extractors=False)
+
+    def _redact_mapping(self, data: dict[str, Any], *, allow_declarative_extractors: bool) -> dict[str, Any]:
         masked: dict[str, Any] = {}
         for key, val in data.items():
-            redacted_val = self._redact_value(val)
-            if self._SENSITIVE_KEY_PATTERN.search(str(key)):
+            key_str = str(key)
+            redacted_val = (
+                self._redact_mapping(val, allow_declarative_extractors=True)
+                if key_str == "extract_fields" and isinstance(val, dict)
+                else self._redact_value(val)
+            )
+            if self._SENSITIVE_KEY_PATTERN.search(key_str):
                 if isinstance(redacted_val, str):
-                    if not self._FULLY_REDACTED_RE.match(redacted_val):
+                    is_extractor = allow_declarative_extractors and redacted_val.startswith(("json:", "regex:"))
+                    if not is_extractor and not self._FULLY_REDACTED_RE.match(redacted_val):
                         redacted_val = "[REDACTED_SECRET]"
                 elif isinstance(redacted_val, list):
-                    redacted_val = [
-                        "[REDACTED_SECRET]"
-                        if isinstance(item, str) and not self._FULLY_REDACTED_RE.match(item)
-                        else item
-                        for item in redacted_val
-                    ]
+                    redacted_val = ["[REDACTED_SECRET]" if isinstance(i, str) and not self._FULLY_REDACTED_RE.match(i) else i for i in redacted_val]
                 elif isinstance(redacted_val, tuple):
-                    redacted_val = tuple(
-                        "[REDACTED_SECRET]"
-                        if isinstance(item, str) and not self._FULLY_REDACTED_RE.match(item)
-                        else item
-                        for item in redacted_val
-                    )
+                    redacted_val = tuple("[REDACTED_SECRET]" if isinstance(i, str) and not self._FULLY_REDACTED_RE.match(i) else i for i in redacted_val)
             masked[key] = redacted_val
         return masked
 
@@ -131,23 +130,14 @@ class LiteralSecretRedactor(RegexRedactor):
     def __init__(self, secret_values: Sequence[str] = (), *, min_length: int = 1) -> None:
         """Store the literal secret values that must never appear in output."""
         self._min_length = max(1, int(min_length))
-        unique = dict.fromkeys(
-            str(value)
-            for value in secret_values
-            if str(value) and len(str(value)) >= self._min_length
-        )
+        unique = dict.fromkeys(str(v) for v in secret_values if str(v) and len(str(v)) >= self._min_length)
         self._literals: tuple[str, ...] = tuple(sorted(unique, key=len, reverse=True))
 
     def add_secrets(self, secret_values: Sequence[str]) -> None:
         """Append additional literal secret values (e.g. dynamic login tokens)."""
-        additions = [
-            str(value)
-            for value in secret_values
-            if str(value) and len(str(value)) >= self._min_length
-        ]
+        additions = [str(v) for v in secret_values if str(v) and len(str(v)) >= self._min_length]
         if additions:
-            merged = dict.fromkeys((*self._literals, *additions))
-            self._literals = tuple(sorted(merged, key=len, reverse=True))
+            self._literals = tuple(sorted(dict.fromkeys((*self._literals, *additions)), key=len, reverse=True))
 
     def redact_text(self, text: str) -> str:
         """Mask the known credential patterns and every literal secret value."""
@@ -158,8 +148,4 @@ class LiteralSecretRedactor(RegexRedactor):
         return redacted
 
 
-__all__ = [
-    "LiteralSecretRedactor",
-    "Redactor",
-    "RegexRedactor",
-]
+__all__ = ["LiteralSecretRedactor", "Redactor", "RegexRedactor"]

@@ -61,6 +61,43 @@ _PROTECTED_CONTROL_ATTRIBUTES: frozenset[str] = frozenset(
     {"mode", "policy_mode", "agent_status", "privileged", "readonly_rootfs", "egress_open", "waf_enabled", "public", "action"}
 )
 
+_NT = NodeType
+_EDGE_DIRECTION_SCHEMA: dict[RelationType, tuple[frozenset[NodeType], frozenset[NodeType], str]] = {
+    RelationType.EXPOSES: (frozenset({_NT.INGRESS_ROUTE, _NT.NETWORK_ENTRY, _NT.CONTAINER, _NT.HOST}), frozenset({_NT.CODE_ENDPOINT, _NT.INGRESS_ROUTE, _NT.CONTAINER, _NT.HOST, _NT.CLOUD_RESOURCE}), "EXPOSES must run ingress/network_entry/runtime -> code_endpoint/ingress/runtime/cloud_resource."),
+    RelationType.HAS_BASELINE: (frozenset({_NT.CONTAINER, _NT.HOST, _NT.CLOUD_RESOURCE}), frozenset({_NT.BASELINE_CONTROL}), "HAS_BASELINE must run container/host/cloud_resource -> baseline_control."),
+    RelationType.MONITORED_BY: (frozenset({_NT.CONTAINER, _NT.HOST, _NT.CLOUD_RESOURCE}), frozenset({_NT.EDR_AGENT, _NT.EDR_POLICY}), "MONITORED_BY must run container/host/cloud_resource -> edr_agent/edr_policy."),
+    RelationType.GUARDED_BY_AUTH: (frozenset({_NT.CODE_ENDPOINT, _NT.INGRESS_ROUTE}), frozenset({_NT.AUTH_MIDDLEWARE}), "GUARDED_BY_AUTH must run code_endpoint/ingress_route -> auth_middleware."),
+    RelationType.DEPLOYED_ON: (frozenset({_NT.CODE_ENDPOINT, _NT.CODE_SINK, _NT.RUNTIME_OBSERVATION, _NT.INGRESS_ROUTE, _NT.CONTAINER, _NT.WAF_POLICY}), frozenset({_NT.CONTAINER, _NT.HOST, _NT.CLOUD_RESOURCE}), "DEPLOYED_ON must run code/ingress/container/waf_policy -> container/host/cloud_resource."),
+    RelationType.ASSUMES_ROLE: (frozenset({_NT.CONTAINER, _NT.HOST, _NT.CLOUD_RESOURCE, _NT.CODE_ENDPOINT}), frozenset({_NT.IAM_ROLE}), "ASSUMES_ROLE must run container/host/cloud_resource/code_endpoint -> iam_role."),
+    RelationType.CAN_ASSUME_ROLE: (frozenset({_NT.IAM_ROLE, _NT.CONTAINER, _NT.HOST, _NT.CLOUD_RESOURCE}), frozenset({_NT.IAM_ROLE}), "CAN_ASSUME_ROLE must run iam_role/container/host/cloud_resource -> iam_role."),
+}
+_HAS_RULE_PAIRS = frozenset({(_NT.WAF_POLICY, _NT.WAF_RULE), (_NT.EDR_AGENT, _NT.EDR_POLICY)})
+_WAF_PROTECTED_TARGETS = frozenset({_NT.INGRESS_ROUTE, _NT.CODE_ENDPOINT, _NT.NETWORK_ENTRY, _NT.HOST, _NT.CONTAINER})
+_RUNTIME_PROTECTION_TARGETS = frozenset({_NT.CLOUD_RESOURCE, _NT.BASELINE_CONTROL, _NT.EDR_POLICY})
+
+
+def validate_edge_direction(source_type: NodeType, target_type: NodeType, relation: RelationType) -> None:
+    """Reject inverted or type-invalid directed edges before persisting to the graph."""
+    if relation == RelationType.HAS_RULE and (source_type, target_type) not in _HAS_RULE_PAIRS:
+        raise ToolInputError(
+            f"Invalid edge direction: {source_type.value} -[{relation.value}]-> {target_type.value}. "
+            "Canonical direction: waf_policy -> waf_rule or edr_agent -> edr_policy."
+        )
+    if relation == RelationType.PROTECTED_BY:
+        valid = (
+            (source_type == NodeType.WAF_POLICY and target_type in _WAF_PROTECTED_TARGETS)
+            or (source_type in (NodeType.CONTAINER, NodeType.HOST) and target_type in _RUNTIME_PROTECTION_TARGETS)
+        )
+        if not valid:
+            raise ToolInputError(
+                f"Invalid edge direction: {source_type.value} -[{relation.value}]-> {target_type.value}. "
+                "Canonical direction: waf_policy -> ingress_route/code_endpoint/network_entry/host/container, "
+                "or container/host -> cloud_resource/baseline_control/edr_policy."
+            )
+    spec = _EDGE_DIRECTION_SCHEMA.get(relation)
+    if spec is not None and (source_type not in spec[0] or target_type not in spec[1]):
+        raise ToolInputError(f"Invalid edge direction: {source_type.value} -[{relation.value}]-> {target_type.value}. {spec[2]}")
+
 
 def merge_node_attributes(
     existing: dict[str, Any],
@@ -77,16 +114,10 @@ def merge_node_attributes(
         if key in ("node_id", "project_id", "recon_overrides"):
             continue
         if protect_deterministic and key in _PROTECTED_CONTROL_ATTRIBUTES and key in existing and existing[key] != val:
-            overrides.append(
-                {
-                    "attribute": key,
-                    "deterministic_value": existing[key],
-                    "proposed_value": val,
-                    "evidence_location": ev_location,
-                    "summary": summary,
-                    "requires_manual_review": True,
-                }
-            )
+            overrides.append({
+                "attribute": key, "deterministic_value": existing[key], "proposed_value": val,
+                "evidence_location": ev_location, "summary": summary, "requires_manual_review": True,
+            })
             protected_keys.append(key)
             continue
         merged[key] = val
@@ -148,9 +179,11 @@ def action_record_alignment_edge(
         raise ToolInputError("source_id and target_id must be non-empty strings.")
     if source_id == target_id:
         raise ToolInputError(f"Self-loop alignment edge is not allowed for '{source_id}'.")
-    if store.get_node(source_id, project_id=project_id) is None:
+    source_node = store.get_node(source_id, project_id=project_id)
+    if source_node is None:
         raise ToolInputError(f"source_id '{source_id}' not found in project '{project_id}'.")
-    if store.get_node(target_id, project_id=project_id) is None:
+    target_node = store.get_node(target_id, project_id=project_id)
+    if target_node is None:
         raise ToolInputError(f"target_id '{target_id}' not found in project '{project_id}'.")
 
     raw_rel = str(args["relation"]).strip()
@@ -165,6 +198,7 @@ def action_record_alignment_edge(
             f"Relation '{relation.value}' is reserved for code-audit/vulnerability linking; "
             f"allowed alignment relations: {list(SORTED_ALIGNMENT_RELATIONS)}."
         )
+    validate_edge_direction(source_node.node_type, target_node.node_type, relation)
 
     candidate, matched_root, _lines, start_line, end_line = _require_inspected_config(
         str(args["file_path"]), roots, session, max_file_bytes,
@@ -188,11 +222,8 @@ def action_record_alignment_edge(
         ),
     )
     result: dict[str, Any] = {
-        "source_id": persisted.source_id,
-        "target_id": persisted.target_id,
-        "relation": relation.value,
-        "origin": persisted.origin.value,
-        "confidence": persisted.confidence,
+        "source_id": persisted.source_id, "target_id": persisted.target_id, "relation": relation.value,
+        "origin": persisted.origin.value, "confidence": persisted.confidence,
         "evidences": [{"source": ev.source, "location": ev.location, "summary": ev.summary}],
     }
     if work_ledger is not None:
@@ -257,7 +288,8 @@ def action_record_config_finding(
     link_relation: RelationType | None = None
     link_direction = str(args.get("link_direction") or "outgoing").strip().lower()
     if link_to_node_id is not None:
-        if store.get_node(link_to_node_id, project_id=project_id) is None:
+        peer_node = store.get_node(link_to_node_id, project_id=project_id)
+        if peer_node is None:
             raise ToolInputError(f"link_to_node_id '{link_to_node_id}' not found in project '{project_id}'.")
         raw_link_rel = str(args.get("link_relation") or "").strip()
         if not raw_link_rel:
@@ -270,6 +302,10 @@ def action_record_config_finding(
             raise ToolInputError(f"link_relation '{link_relation.value}' is not permitted for config alignment; allowed alignment relations: {list(SORTED_ALIGNMENT_RELATIONS)}.")
         if link_direction not in ("outgoing", "incoming"):
             raise ToolInputError(f"link_direction must be 'outgoing' or 'incoming', got {link_direction!r}.")
+        if link_direction == "outgoing":
+            validate_edge_direction(node_type, peer_node.node_type, link_relation)
+        else:
+            validate_edge_direction(peer_node.node_type, node_type, link_relation)
 
     rel_path = _display_path(candidate, matched_root)
     requested_node_id = str(args.get("node_id") or "").strip() or None
@@ -344,22 +380,11 @@ def action_record_config_finding(
         )
 
     result: dict[str, Any] = {
-        "node_id": node_id,
-        "node_type": persisted_node.node_type.value,
-        "layer": persisted_node.layer.value,
-        "deduplicated": deduplicated,
-        "enriched": enriched,
-        "protected_overrides": protected_keys,
+        "node_id": node_id, "node_type": persisted_node.node_type.value, "layer": persisted_node.layer.value,
+        "deduplicated": deduplicated, "enriched": enriched, "protected_overrides": protected_keys,
         "linked_edge": (
-            {
-                "source_id": linked_edge.source_id,
-                "target_id": linked_edge.target_id,
-                "relation": linked_edge.relation.value if isinstance(linked_edge.relation, RelationType) else str(linked_edge.relation),
-                "origin": linked_edge.origin.value,
-                "confidence": linked_edge.confidence,
-            }
-            if linked_edge is not None
-            else None
+            {"source_id": linked_edge.source_id, "target_id": linked_edge.target_id, "relation": linked_edge.relation.value if isinstance(linked_edge.relation, RelationType) else str(linked_edge.relation), "origin": linked_edge.origin.value, "confidence": linked_edge.confidence}
+            if linked_edge is not None else None
         ),
         "evidences": [{"source": ev.source, "location": ev.location, "summary": ev.summary}],
     }
@@ -417,13 +442,8 @@ def action_request_code_audit(
     if asset_node_id and callable(record_anchor):
         record_anchor(hint_id, asset_node_id)
     result: dict[str, Any] = {
-        "recorded": True,
-        "hint_id": hint_id,
-        "handoff_target": "code_audit",
-        "priority": priority,
-        "target_area": target_area,
-        "route_or_path": route_or_path,
-        "suspected_vuln_types": suspected,
+        "recorded": True, "hint_id": hint_id, "handoff_target": "code_audit",
+        "priority": priority, "target_area": target_area, "route_or_path": route_or_path, "suspected_vuln_types": suspected,
     }
     if work_ledger is not None:
         peer = work_ledger.claim("code_audit_handoff", f"{target_area.lower()}|{route_or_path.lower()}", worker_id)
@@ -435,13 +455,7 @@ def action_request_code_audit(
 
 
 __all__ = [
-    "ALLOWED_ALIGNMENT_RELATIONS",
-    "NODE_TYPE_ALLOWED_LAYERS",
-    "SORTED_ALIGNMENT_RELATIONS",
-    "SORTED_CONFIG_LAYERS",
-    "SORTED_CONFIG_NODE_TYPES",
-    "action_record_alignment_edge",
-    "action_record_config_finding",
-    "action_request_code_audit",
-    "merge_node_attributes",
+    "ALLOWED_ALIGNMENT_RELATIONS", "NODE_TYPE_ALLOWED_LAYERS", "SORTED_ALIGNMENT_RELATIONS",
+    "SORTED_CONFIG_LAYERS", "SORTED_CONFIG_NODE_TYPES", "action_record_alignment_edge",
+    "action_record_config_finding", "action_request_code_audit", "merge_node_attributes", "validate_edge_direction",
 ]

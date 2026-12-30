@@ -18,22 +18,14 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from wallfacer.collectors.code_builder import (
-    CodeGraphBuilder,
-    RawCall,
-    RawEndpoint,
-    sinks_in_range,
-)
+from wallfacer.collectors.code_builder import CodeGraphBuilder, RawCall, RawEndpoint, sinks_in_range
 from wallfacer.collectors.code_extractors import (
     ExtractedRoute,
     find_brace_block_end,
     is_auth_middleware_name,
     join_route_paths,
 )
-from wallfacer.models import (
-    SecurityEdge,
-    SecurityNode,
-)
+from wallfacer.models import SecurityEdge, SecurityNode
 
 _PACKAGE_RE = re.compile(r"^\s*package\s+(?P<pkg>[A-Za-z_]\w*)\b", re.MULTILINE)
 
@@ -93,21 +85,8 @@ _CHI_ROUTE_RE = re.compile(
 #   r.GET("/orders/:id", Auth(), h.GetOrder)
 #   r.With(AuthRequired).Get("/orders/{id}", h.GetOrder)
 _HTTP_METHODS = (
-    "GET",
-    "POST",
-    "PUT",
-    "DELETE",
-    "PATCH",
-    "HEAD",
-    "OPTIONS",
-    "Any",
-    "Get",
-    "Post",
-    "Put",
-    "Delete",
-    "Patch",
-    "Head",
-    "Options",
+    "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "Any",
+    "Get", "Post", "Put", "Delete", "Patch", "Head", "Options",
 )
 _HTTP_METHOD_PATTERN = "|".join(_HTTP_METHODS)
 
