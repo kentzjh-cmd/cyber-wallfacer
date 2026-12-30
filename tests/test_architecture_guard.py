@@ -317,7 +317,6 @@ _TIGHTER_PATH_CEILINGS: dict[str, int] = {
 # Bottlenecks 3 & 4 are grandfathered at their current ceiling so they can only
 # shrink, never grow. None of the Bottleneck 2 split targets may appear here.
 _GRANDFATHERED_LINE_CEILINGS: dict[str, int] = {
-    "deduction/code_audit.py": 1355,
     "collectors/code_go.py": 1317,
     "closure/planner.py": 1317,
     "cli/commands/run.py": 1204,
@@ -328,7 +327,6 @@ _GRANDFATHERED_LINE_CEILINGS: dict[str, int] = {
     "graph/neo4j_store.py": 1100,
     "sandbox/live.py": 1061,
     "agentcore/llm.py": 1039,
-    "graph/config_recon.py": 1039,
     "agentcore/harness.py": 1023,
     "collectors/code_java.py": 982,
     "collectors/cloud.py": 934,
