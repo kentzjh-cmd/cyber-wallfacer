@@ -48,6 +48,8 @@
 
 ### 2.1 多模型 LLM 评测 (`S3-6`，M3-A 闭环)
 
+> **历史基线归档**：下表记录历史双 Agent `ThreatStrategistAgent` 的归档评测基线（`2026-12-07`）；该 Agent 已在 N6/N7 移除，历史实测数据原样保留。
+
 2026-12-07，`wallfacer-core-eval-v1` 搭配 `ThreatStrategistAgent`（`VerificationContextCompiler` + 预检派发守卫 + 紧凑的观测序列化），针对两个不同的真实 OpenAI 兼容 LLM 模型执行：
 
 | 运行器 / 模型 | 通过用例数 | 召回率 | 精确率 | FPR | 门控准确率 | 发出探针数 | WAF 触发数 | 无效探针数 | 智能体轮次 | 总 Token (`avg/turn`) | 延迟 (`total` / `P95`) |

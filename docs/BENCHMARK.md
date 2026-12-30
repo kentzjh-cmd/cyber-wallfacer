@@ -48,6 +48,8 @@ Single-target live labs (such as OWASP Juice Shop behind SafeLine CE) validate e
 
 ### 2.1 Multi-Model LLM Evaluation (`S3-6`, M3-A Closure)
 
+> **Historical baseline archive**: The figures below record the archived historical dual-agent `ThreatStrategistAgent` evaluation (`2026-12-07`); that agent was removed in N6/N7 and historical numbers are preserved verbatim.
+
 Executed `wallfacer-core-eval-v1` with `ThreatStrategistAgent` (`VerificationContextCompiler` + Pre-flight dispatch guard + compact observation serialization) against two distinct real OpenAI-compatible LLM models on 2026-12-07:
 
 | Runner / Model | Cases Passed | Recall | Precision | FPR | Gate Accuracy | Probes Sent | WAF Triggered | Wasted Probes | Agent Turns | Total Tokens (`avg/turn`) | Latency (`total` / `P95`) |
