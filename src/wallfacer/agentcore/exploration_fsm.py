@@ -494,11 +494,11 @@ CODE_AUDIT_FSM_CONFIG = ExplorationFSMConfig(
     default_stalled_steps=14,
 )
 STAGE3_FSM_CONFIG = ExplorationFSMConfig(
-    checkpoint_idle_steps=10,
-    wind_down_idle_steps=18,
-    no_new_info_wind_down_steps=6,
-    max_wind_down_recoveries=1,
-    default_stalled_steps=10,
+    checkpoint_idle_steps=14,
+    wind_down_idle_steps=28,
+    no_new_info_wind_down_steps=8,
+    max_wind_down_recoveries=2,
+    default_stalled_steps=14,
 )
 
 

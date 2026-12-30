@@ -847,6 +847,58 @@ class StatefulFindingAgentAnchorTests(unittest.TestCase):
             self.assertIsNone(res_fp["endpoint_node_id"])
             self.assertIsNone(store.get_node("ep:get:/rest/fp", project_id="p"))
 
+            # (a) Inherit merged_attrs["service"] from an existing SARIF CODE_SINK when args["service"] is omitted.
+            (routes / "inherit.ts").write_text("line1\nline2\nline3\n", encoding="utf-8")
+            session.mark_read((routes / "inherit.ts").resolve(), 1, 3)
+            store.upsert_node(
+                SecurityNode(
+                    "sink:sarif:inherit",
+                    NodeType.CODE_SINK,
+                    ControlLayer.CODE,
+                    "sequelize.query",
+                    {"file": "routes/inherit.ts", "line": 1, "vuln_type": "SQLi", "service": "juice-shop"},
+                    project_id="p",
+                )
+            )
+            res_inh = action_record_code_finding(
+                store, "p", root,
+                {
+                    "sink_id": "sink:sarif:inherit",
+                    "file_path": "routes/inherit.ts",
+                    "start_line": 1,
+                    "end_line": 2,
+                    "vuln_type": "SQLi",
+                    "sink_name": "sequelize.query",
+                    "summary": "Inherits service from SARIF sink.",
+                    "entry_point": "(GET /rest/inherit/items),",
+                    "evidence_refs": ["routes/inherit.ts:1-2"],
+                },
+                session=session,
+            ).data
+            self.assertEqual(res_inh["endpoint_node_id"], "ep:get:/rest/inherit/items")
+            ep_inh = store.get_node("ep:get:/rest/inherit/items", project_id="p")
+            assert ep_inh is not None
+            self.assertEqual(ep_inh.attributes.get("service"), "juice-shop")
+
+            # (b) Strip trailing punctuation ),.;:] from call_chain and bare entry_point paths.
+            (routes / "punct.ts").write_text("line1\nline2\nline3\n", encoding="utf-8")
+            session.mark_read((routes / "punct.ts").resolve(), 1, 3)
+            res_punct = action_record_code_finding(
+                store, "p", root,
+                {
+                    "file_path": "routes/punct.ts",
+                    "start_line": 1,
+                    "end_line": 2,
+                    "vuln_type": "SQLi",
+                    "sink_name": "query",
+                    "summary": "Punctuation stripped.",
+                    "call_chain": ["handler (POST /rest/punct/check);"],
+                    "evidence_refs": ["routes/punct.ts:1-2"],
+                },
+                session=session,
+            ).data
+            self.assertEqual(res_punct["endpoint_node_id"], "ep:post:/rest/punct/check")
+
 
 if __name__ == "__main__":
     unittest.main()

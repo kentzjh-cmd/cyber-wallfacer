@@ -581,6 +581,73 @@ class TestHarnessFSMIntegration(unittest.TestCase):
                 "CONVERGED",
             )
 
+    def test_harness_mechanically_refuses_read_probe_tools_during_wind_down(self) -> None:
+        read_calls = 0
+        write_calls = 0
+
+        class _CountingReadTool:
+            name = "search_code"
+            description = "Read-only search."
+            input_schema: dict[str, Any] = {"type": "object", "properties": {"query": {"type": "string"}}}
+
+            def execute(self, args: dict[str, Any]) -> dict[str, Any]:
+                nonlocal read_calls
+                read_calls += 1
+                return {"matches": [args.get("query", "")]}
+
+        class _CountingWriteTool:
+            name = "record_gate_verdict"
+            description = "Persist gate verdict."
+            input_schema: dict[str, Any] = {"type": "object", "properties": {"gate_id": {"type": "string"}}}
+
+            def execute(self, args: dict[str, Any]) -> dict[str, Any]:
+                nonlocal write_calls
+                write_calls += 1
+                return {"recorded": True, "gate_id": args.get("gate_id", "")}
+
+        scratchpad = AgentScratchpad()
+        fsm = ExplorationFSM(
+            scratchpad,
+            config=ExplorationFSMConfig(
+                checkpoint_idle_steps=1,
+                wind_down_idle_steps=1,
+                no_new_info_wind_down_steps=10,
+                wind_down_window_steps=3,
+            ),
+        )
+        llm = ScriptedLLMClient(
+            [
+                {
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "c1", "name": "search_code", "arguments": {"query": "a"}},
+                    ],
+                },
+                {
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "c2", "name": "search_code", "arguments": {"query": "b"}},
+                        {"id": "c3", "name": "record_gate_verdict", "arguments": {"gate_id": "g1"}},
+                    ],
+                },
+                {"content": "done", "tool_calls": []},
+            ]
+        )
+        harness = AgentHarness(
+            llm_client=llm,
+            tools=[_CountingReadTool(), _CountingWriteTool()],
+            budget=AgentBudget(max_steps=6, max_tool_calls=10, max_tokens=50000),
+            redactor=RegexRedactor(),
+            scratchpad=scratchpad,
+            exploration_fsm=fsm,
+        )
+        res = harness.run("sys", "user", raise_on_budget=False)
+        self.assertEqual(read_calls, 1)
+        self.assertEqual(write_calls, 1)
+        refused = [r for r in res.audit_log if r.step == 2 and r.tool_name == "search_code"]
+        self.assertEqual(len(refused), 1)
+        self.assertIn("WIND_DOWN active", str(refused[0].result_summary))
+
 
 if __name__ == "__main__":
     unittest.main()

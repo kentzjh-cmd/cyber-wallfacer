@@ -484,7 +484,7 @@ def action_record_code_finding(
         ep_id = f"ep:{rm.lower()}:{rp}"
         ep_node = store.get_node(ep_id, project_id=project_id)
         if ep_node is None:
-            ep_node = SecurityNode(ep_id, NodeType.CODE_ENDPOINT, ControlLayer.CODE, f"{rm} {rp}", {"method": rm, "path": rp, "entry_point": rp, "file": rel_path, "line": start_line, "service": service}, project_id=project_id, evidence=(ev, *ref_evidences), provenance=GraphProvenance.AGENT_ANCHORED, review_status=ReviewStatus.CONFIRMED)
+            ep_node = SecurityNode(ep_id, NodeType.CODE_ENDPOINT, ControlLayer.CODE, f"{rm} {rp}", {"method": rm, "path": rp, "entry_point": rp, "file": rel_path, "line": start_line, "service": str(merged_attrs.get("service") or service)}, project_id=project_id, evidence=(ev, *ref_evidences), provenance=GraphProvenance.AGENT_ANCHORED, review_status=ReviewStatus.CONFIRMED)
             store.upsert_node(ep_node)
         endpoint_node_id, linked_endpoints = ep_node.node_id, [ep_node]
     merged_attrs["evidence_tier"], merged_attrs["calibrated_confidence"] = conf_grade["evidence_tier"], conf_grade["calibrated_confidence"]
@@ -513,15 +513,19 @@ _VALID_AST_VERDICTS = frozenset({"confirmed", "false_positive", "needs_review"})
 _HTTP_ROUTE_RE = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s'\"`?#]+)")
 
 
+def _strip_route_punct(path: str) -> str:
+    return path.rstrip("),.;:]")
+
+
 def _extract_route_spec(args: Mapping[str, Any]) -> tuple[str, str] | None:
     hyp = args.get("exploit_hypothesis")
     raw_ep = str(args.get("entry_point") or (hyp.get("entry_point") if isinstance(hyp, Mapping) else "") or "").strip()
-    if raw_ep and (m := _HTTP_ROUTE_RE.search(raw_ep)):
-        return m.group(1).upper(), m.group(2)
-    if raw_ep.startswith("/"):
-        return str(args.get("method") or "GET").strip().upper() or "GET", raw_ep.split("?", 1)[0].split("#", 1)[0]
+    if raw_ep and (m := _HTTP_ROUTE_RE.search(raw_ep)) and (rp := _strip_route_punct(m.group(2))):
+        return m.group(1).upper(), rp
+    if raw_ep.startswith("/") and (rp := _strip_route_punct(raw_ep.split("?", 1)[0].split("#", 1)[0])):
+        return str(args.get("method") or "GET").strip().upper() or "GET", rp
     cc = args.get("call_chain")
-    return next(((m.group(1).upper(), m.group(2)) for s in (cc if isinstance(cc, list) else ()) if (m := _HTTP_ROUTE_RE.search(str(s)))), None)
+    return next(((m.group(1).upper(), rp) for s in (cc if isinstance(cc, list) else ()) if (m := _HTTP_ROUTE_RE.search(str(s))) and (rp := _strip_route_punct(m.group(2)))), None)
 
 
 def action_review_ast_finding(
