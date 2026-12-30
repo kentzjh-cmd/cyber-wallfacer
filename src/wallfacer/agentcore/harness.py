@@ -24,6 +24,7 @@ from wallfacer.agentcore import (
 )
 from wallfacer.agentcore.exploration_fsm import (
     ExplorationFSM,
+    ExplorationState,
     append_note_to_last_tool_message,
     is_persistent_write_tool,
     strip_fsm_notes,
@@ -706,9 +707,11 @@ class AgentHarness:
                 }
             )
 
+            in_wind_down = self.exploration_fsm is not None and self.exploration_fsm.state == ExplorationState.WIND_DOWN
             prefetched: list[tuple[dict[str, Any], dict[str, Any] | None, Exception | None]] | None = None
             if (
-                self.max_parallel_tool_calls > 1
+                not in_wind_down
+                and self.max_parallel_tool_calls > 1
                 and len(raw_calls) > 1
                 and tool_calls_used + len(raw_calls) <= self.budget.max_tool_calls
                 and (
@@ -777,7 +780,13 @@ class AgentHarness:
                 }
                 exec_exc: Exception | None = None
                 raw_output: dict[str, Any] = {}
-                if prefetched is not None:
+                if in_wind_down and not is_persistent_write_tool(tool_name):
+                    exec_exc = ToolInputError(
+                        "WIND_DOWN active: read/probe tools are paused. Call record_gate_verdict, "
+                        "record_stateful_finding, record_code_finding, or update_plan now to persist "
+                        "your verified findings."
+                    )
+                elif prefetched is not None:
                     sanitized_args, p_out, exec_exc = prefetched[idx]
                     if exec_exc is not None and not isinstance(exec_exc, _RECOVERABLE_TOOL_ERRORS):
                         if isinstance(exec_exc, AgentGuardrailError) and not effective_raise:
