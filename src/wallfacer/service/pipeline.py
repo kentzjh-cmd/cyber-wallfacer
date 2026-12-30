@@ -845,46 +845,19 @@ class WorkspacePipelineService:
             raise ValueError(
                 f"Unknown detect_mode {detect_mode!r}: expected 'signals' or 'sinks'."
             )
-        freshness_options = (
-            ws.verification.options.get("freshness")
-            if isinstance(ws.verification.options, Mapping)
-            else None
-        )
-        freshness_policy = resolve_freshness_policy(freshness_options)
-        freshness_threshold = float(freshness_policy["max_time_drift_seconds"])
+        freshness_options = ws.verification.options.get("freshness") if isinstance(ws.verification.options, Mapping) else None
+        freshness_threshold = float(resolve_freshness_policy(freshness_options)["max_time_drift_seconds"])
         with log_context(project_id=ws.project_id, run_id=effective_run_id):
             if assume_breach_node_id:
                 if store.get_node(assume_breach_node_id, project_id=ws.project_id) is None:
-                    raise KeyError(
-                        f"Assume-breach node {assume_breach_node_id!r} not found in project {ws.project_id!r}."
-                    )
-                chains = self.engine.assume_breach(
-                    store,
-                    assume_breach_node_id,
-                    project_id=ws.project_id,
-                    max_time_drift_seconds=freshness_threshold,
-                )
+                    raise KeyError(f"Assume-breach node {assume_breach_node_id!r} not found in project {ws.project_id!r}.")
+                chains = self.engine.assume_breach(store, assume_breach_node_id, project_id=ws.project_id, max_time_drift_seconds=freshness_threshold)
             elif target_node_id:
-                chains = self.engine.deduce_chains(
-                    store,
-                    target_node_id,
-                    project_id=ws.project_id,
-                    max_time_drift_seconds=freshness_threshold,
-                )
+                chains = self.engine.deduce_chains(store, target_node_id, project_id=ws.project_id, max_time_drift_seconds=freshness_threshold)
             elif mode == "sinks":
-                chains = self.engine.deduce_all_sinks(
-                    store,
-                    project_id=ws.project_id,
-                    max_time_drift_seconds=freshness_threshold,
-                )
+                chains = self.engine.deduce_all_sinks(store, project_id=ws.project_id, max_time_drift_seconds=freshness_threshold)
             else:
-                chains = self.engine.deduce_all_signals(
-                    store,
-                    project_id=ws.project_id,
-                    caps=signal_caps,
-                    crown_jewel_ids=ws.crown_jewel_ids,
-                    max_time_drift_seconds=freshness_threshold,
-                )
+                chains = self.engine.deduce_all_signals(store, project_id=ws.project_id, caps=signal_caps, crown_jewel_ids=ws.crown_jewel_ids, max_time_drift_seconds=freshness_threshold)
 
             if include_crown_jewels and not assume_breach_node_id and not target_node_id:
                 cj_chains = self.engine.deduce_from_crown_jewels(
@@ -930,34 +903,55 @@ class WorkspacePipelineService:
                         layer_ts[snap.layer] = snap.collected_at
             if layer_ts:
                 for chain in chains:
-                    degraded = degrade_gates_on_skewed_layers(
-                        chain.gates,
-                        layer_timestamps=layer_ts,
-                        threshold_seconds=freshness_threshold,
-                    )
+                    degraded = degrade_gates_on_skewed_layers(chain.gates, layer_timestamps=layer_ts, threshold_seconds=freshness_threshold)
                     if degraded:
-                        if (
-                            chain.pruning_decision is not None
-                            and chain.pruning_decision.gate_id in degraded
-                        ):
+                        if chain.pruning_decision is not None and chain.pruning_decision.gate_id in degraded:
                             chain.pruning_decision = None
                         chain.refresh_status()
                         store.save_chain(chain)
-            _logger.info(
-                "Reverse deduction finished",
-                extra={
-                    "event": "pipeline.deduce",
-                    "fields": {
-                        "target_node_id": target_node_id or "",
-                        "assume_breach_node_id": assume_breach_node_id or "",
-                        "detect_mode": mode,
-                        "include_crown_jewels": include_crown_jewels,
-                        "include_cves": include_cves,
-                        "chains": len(chains),
-                    },
-                },
-            )
+            _logger.info("Reverse deduction finished", extra={"event": "pipeline.deduce", "fields": {"target_node_id": target_node_id or "", "assume_breach_node_id": assume_breach_node_id or "", "detect_mode": mode, "include_crown_jewels": include_crown_jewels, "include_cves": include_cves, "chains": len(chains)}})
             return chains
+
+    def deduce_subgraph(
+        self, ws: WorkspaceConfig, store: GraphStore, anchor_node_ids: Sequence[str],
+        *, include_cves: bool = False, min_cve_severity: str = "HIGH",
+    ) -> list[AttackChain]:
+        """Incrementally recompute chains touching ``anchor_node_ids`` (plus 2-hop sinks/vulns)."""
+        fresh_opts = ws.verification.options.get("freshness") if isinstance(ws.verification.options, Mapping) else None
+        threshold = float(resolve_freshness_policy(fresh_opts)["max_time_drift_seconds"])
+        targets: list[str] = []
+        seen_t: set[str] = set()
+        queue = [(str(nid).strip(), 0) for nid in anchor_node_ids if str(nid).strip()]
+        visited: set[str] = set()
+        while queue:
+            nid, depth = queue.pop(0)
+            if nid in visited:
+                continue
+            visited.add(nid)
+            node = store.get_node(nid, project_id=ws.project_id)
+            if node is None:
+                continue
+            if node.node_type in (NodeType.CODE_SINK, NodeType.VULNERABILITY) or depth == 0:
+                if node.node_type in (NodeType.CODE_SINK, NodeType.VULNERABILITY, NodeType.CROWN_JEWEL) and nid not in seen_t:
+                    targets.append(nid)
+                    seen_t.add(nid)
+            if depth < 2 and node.node_type in (NodeType.CODE_ENDPOINT, NodeType.INGRESS_ROUTE, NodeType.CODE_SINK):
+                for e in store.outgoing(nid, project_id=ws.project_id):
+                    if e.target_id not in visited:
+                        queue.append((e.target_id, depth + 1))
+        refreshed: dict[str, AttackChain] = {}
+        for tid in targets:
+            for chain in self.engine.deduce_chains(store, tid, project_id=ws.project_id, max_time_drift_seconds=threshold):
+                refreshed[chain.chain_id] = chain
+        if include_cves and targets:
+            target_set = set(targets)
+            for chain in self.engine.deduce_component_cves(
+                store, project_id=ws.project_id, code_roots=resolve_workspace_code_roots(ws), min_severity=min_cve_severity,
+            ):
+                if chain.target_node_id in target_set or chain.anchor_node_id in target_set:
+                    store.save_chain(chain)
+                    refreshed[chain.chain_id] = chain
+        return list(refreshed.values())
 
     def compose_chains(self, chains: Sequence[AttackChain]) -> list[Any]:
         """Compose chains through capability handoff (N4-3, PRD §6.4).
@@ -970,22 +964,13 @@ class WorkspacePipelineService:
         return compose_multi_vulnerability_chains(chains)
 
     def evaluate_pr_gate(
-        self,
-        ws: WorkspaceConfig,
-        chains: Sequence[AttackChain],
-        *,
-        baseline_keys: Collection[str] | Mapping[str, Any] | None = None,
-        changed_paths: Sequence[str] | None = None,
+        self, ws: WorkspaceConfig, chains: Sequence[AttackChain],
+        *, baseline_keys: Collection[str] | Mapping[str, Any] | None = None, changed_paths: Sequence[str] | None = None,
     ) -> Any:
         """Evaluate the diff-aware PR gate over ``chains`` (N2-2)."""
         from wallfacer.service.diff_gate import evaluate_pr_gate
 
-        return evaluate_pr_gate(
-            chains,
-            baseline_keys=baseline_keys,
-            changed_paths=changed_paths,
-            project_id=ws.project_id,
-        )
+        return evaluate_pr_gate(chains, baseline_keys=baseline_keys, changed_paths=changed_paths, project_id=ws.project_id)
 
     def collaborate(
         self,

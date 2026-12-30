@@ -53,11 +53,25 @@ from wallfacer.deduction.cve_verifier import (  # noqa: E402
     deduce_cve_chains,
 )
 from wallfacer.deduction.engine import WallbreakerDeductionEngine  # noqa: E402
+from wallfacer.deduction.evidence_packet import (  # noqa: E402
+    RoundZeroEvidencePacket,
+    assemble_evidence_packet,
+)
+from wallfacer.deduction.frontier import (  # noqa: E402
+    BroadcastResult,
+    FoldedChainGroup,
+    UncertaintyItem,
+    broadcast_representative_verdict,
+    build_uncertainty_frontier,
+    equivalence_class_key,
+    fold_equivalence_classes,
+)
 
 __all__ = [
     "COMPOSED_CHAIN_SCHEMA_VERSION",
     "DEFAULT_BRIEF_MAX_ITEMS",
     "AgentDeductionReport",
+    "BroadcastResult",
     "ChainComposition",
     "CodeAuditAgent",
     "CodeAuditReport",
@@ -66,14 +80,22 @@ __all__ = [
     "CrossLayerAuditBrief",
     "CveAssessment",
     "DeductionEngine",
+    "FoldedChainGroup",
+    "RoundZeroEvidencePacket",
+    "UncertaintyItem",
     "VerificationContextCompiler",
     "WallbreakerAgentEngine",
     "WallbreakerDeductionEngine",
     "assess_cve_node",
+    "assemble_evidence_packet",
+    "broadcast_representative_verdict",
     "build_cross_layer_brief",
+    "build_uncertainty_frontier",
     "check_package_code_reachability",
     "compose_chains",
     "composition_summary",
     "deduce_cve_chains",
+    "equivalence_class_key",
+    "fold_equivalence_classes",
     "resolve_workspace_code_roots",
 ]
