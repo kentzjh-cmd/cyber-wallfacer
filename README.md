@@ -42,6 +42,15 @@ Cyber Wallfacer is built around five explicit engineering principles (codified i
 5. **Adversarial Least-Resistance Greedy Exploration & LLM Incremental Discovery**
    The defender's white-box global view is used to compute and verify the **red team's path of least resistance** first. The single-agent N6 kernel (`WallbreakerAgentEngine` + `deduction/frontier.py`) ranks chains dynamically by domain-agnostic `Impact * Evidence / Resistance` across a **three-tier role oracle** (`anonymous` Tier 0 -> `low_priv` Tier 1 starting foothold -> `privileged` Tier 2 differential oracle), prunes dead-end siblings in real time, boosts downstream chains unlocked by confirmed footholds, and pivots read-only between runtime HTTP diffs (`sandbox_diff_request`) and source code (`read_code_context`). Every live benchmark explicitly tracks **two-layer attribution**: separating the **0-token deterministic baseline** from **LLM Incremental Discovery** beyond SAST, Trivy, and static probe profiles.
 
+#### Theoretical Grounding: Why These Guardrails Compound
+
+Rather than tuning agent orchestration purely by trial and error, the five principles above rest on four architectural invariants:
+
+- **Compounding Error & Verifier Dominance ($p^k$)**: An unverified $k$-step stochastic trajectory decays exponentially in reliability ($p^k$). Moving deterministic work out of the LLM shortens $k$, while mechanical verifiers (`LayeredAnchor`, `HttpReceipt`, `enforce_verdict_evidence`) convert open-loop decay into bounded closed-loop convergence.
+- **POMDP & Value of Information (VoI)**: Blue-team investigation is a Partially Observable Markov Decision Process over a shared belief state (`SecurityGraph`). Optimal actions maximize risk-uncertainty reduction per unit cost ($\Delta H / C(a)$)—modeling the **analytical workflow**, not human org-chart silos.
+- **Context as a Scarce Working Register**: Multi-turn input cost scales quadratically ($O(N^2)$) while irrelevant payloads dilute attention. Distilling tool outputs at ingress and isolating investigation into short, target-scoped episodes strictly dominates post-hoc compression of sprawling logs.
+- **The Bitter Lesson Filter**: Hard-coded multi-agent roleplay scripts depreciate with every frontier model generation. Cyber Wallfacer invests only in assets that **compound as models improve**: open-standard deterministic ingestion (N7), unforgeable verifiers, and high-signal graph pruning structures.
+
 ---
 
 ## Empirical Results & Measured Benchmarks

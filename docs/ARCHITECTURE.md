@@ -395,6 +395,15 @@ Tool groups: graph queries, WAF inspection, sandbox replay/verdicts, code naviga
 
 [agentcore/framing.py](../src/wallfacer/guardrails/framing.py) provides nonce-delimited prompt-injection framing for untrusted external scanner output. [playbooks/](../src/wallfacer/playbooks/contracts.py) provides packaged defensive playbooks and machine-checked skill contracts enforced by `tests/test_skill_contract.py`.
 
+### 7.5 First-principles orchestration model (Analytical Flow vs. Human Org Chart)
+
+Cyber Wallfacer models **blue-team analytical uncertainty reduction**, not human team silos (ops vs. code-audit vs. pentest). All orchestration decisions are governed by four invariants:
+
+1. **Minimize stochastic horizon ($p^k$) & enforce mechanical verifiers**: Deterministic ingestion, alignment, equivalence-class collapsing, and closure planning stay at 0 LLM tokens. Every LLM write or verdict passes a deterministic verifier (`LayeredAnchor` / `raw_ref` / `enforce_verdict_evidence`) so errors are caught per step rather than compounded across turns.
+2. **Belief-state-driven POMDP loop (Value of Information)**: `SecurityGraph` + epistemic gate states form the single belief state. The engine prioritizes actions by $\Delta H / C(a)$—collapsing equivalent chains sharing the same control boundary (WAF policy, auth middleware, route prefix) to one representative before probing, and broadcasting verified receipts deterministically.
+3. **Working-register discipline**: Tool outputs are distilled at ingress (status diff, bounded oracle snippet, `raw_ref` handle) rather than dumping raw bodies into conversation history. Investigation scales vertically by high-priority target episodes (clearing transient dialog between targets) instead of horizontal full-repo sweeps.
+4. **Bitter Lesson evolution target**: Legacy horizontal role stages (`ConfigReconAgent` -> `CodeAuditAgent` -> `WallbreakerAgentEngine`) converge toward a single `InvestigationEngine` with **dynamic mode-projected tool subsets** (`TOPOLOGY`, `REACHABILITY`, `VERIFICATION`), keeping per-step tool surfaces small (6–10 tools) while eliminating cross-role handoff tickets (`request_code_audit`) and redundant loop boilerplate.
+
 ---
 
 ## 8. Surfaces and Operations

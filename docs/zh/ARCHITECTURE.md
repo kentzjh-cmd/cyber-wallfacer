@@ -395,6 +395,15 @@ ChainStep {
 
 [agentcore/framing.py](../../src/wallfacer/guardrails/framing.py) 为非受信外部扫描输出提供 nonce 分隔的 prompt-injection 框定。[playbooks/](../../src/wallfacer/playbooks/contracts.py) 提供打包的防御性剧本与机器校验技能契约，由 `tests/test_skill_contract.py` 强制。
 
+### 7.5 第一性编排模型（分析处理流 vs 人类组织架构）
+
+Cyber Wallfacer 模拟的是**蓝队消解不确定性的分析处理流程**，而非人类团队的岗位分工（运维岗 / 审计岗 / 渗透岗）。所有编排与重构决策受以下四条不变量约束：
+
+1. **压缩随机步长（$p^k$）与强化机械验证器**：确定性入图、对齐、等价类折叠与最小闭环规划保持 0 LLM Token。每次 LLM 写图或门控裁决必须经过确定性验证器（`LayeredAnchor` / `raw_ref` / `enforce_verdict_evidence`），将误差拦截在单步内而非跨轮次指数放大。
+2. **信念状态驱动的 POMDP 循环（信息价值准则）**：`SecurityGraph` 与门控认知状态构成唯一信念状态。引擎按 $\Delta H / C(a)$ 调度观测动作——在发探针前将共享同一控制边界（WAF 策略、鉴权中间件、路由前缀）的等价链折叠为单个代表链，拿到实测回执后再确定性广播结论。
+3. **工作寄存器纪律**：工具输出在出口即完成结构化蒸馏（状态差分、有界 Oracle 摘要、`raw_ref` 句柄），避免原始大载荷污染历史。调查按高优目标纵向切分为短 Episode（跨目标清空临时对话），替代横向地毯式全仓扫描。
+4. **遵循 Bitter Lesson 的演进目标**：现有的横向岗位分阶段循环（`ConfigReconAgent` -> `CodeAuditAgent` -> `WallbreakerAgentEngine`）逐步收敛为单一 `InvestigationEngine` + **按分析态动态投影的工具子集**（`TOPOLOGY`、`REACHABILITY`、`VERIFICATION`），在保持单步工具面精简（6–10 个工具）的同时，消除跨岗位工单胶水（`request_code_audit`）与重复编排代码。
+
 ---
 
 ## 8. 交互面与运行
