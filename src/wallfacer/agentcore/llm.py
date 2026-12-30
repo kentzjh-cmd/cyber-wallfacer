@@ -49,37 +49,17 @@ _LITERAL_SECRET_MIN_LENGTH = 8
 # retrying after short backoff cannot succeed, so treat them as a provider fault
 # to fail fast and trigger immediate ModelPool failover + long cooldown.
 _QUOTA_EXHAUSTED_MARKERS: tuple[str, ...] = (
-    "insufficient_quota",
-    "insufficient_balance",
-    "insufficient balance",
-    "exceeded your current quota",
-    "quota exceeded",
-    "quota_exceeded",
-    "billing hard limit",
-    "credit balance is too low",
-    "out of credits",
-    "token plan",
-    "用量上限",
-    "余额不足",
-    "额度已用完",
-    "配额已用完",
-    "配额不足",
+    "insufficient_quota", "insufficient_balance", "insufficient balance",
+    "exceeded your current quota", "quota exceeded", "quota_exceeded",
+    "billing hard limit", "credit balance is too low", "out of credits",
+    "token plan", "用量上限", "余额不足", "额度已用完", "配额已用完", "配额不足",
 )
 
-
 _CONTEXT_OVERFLOW_MARKERS: tuple[str, ...] = (
-    "context_length_exceeded",
-    "maximum context length",
-    "context window",
-    "context length",
-    "prompt is too long",
-    "input is too long",
-    "input length exceeds",
-    "too many tokens",
-    "token limit exceeded",
-    "exceeds the model",
-    "exceeds maximum",
-    "max_context_length",
+    "context_length_exceeded", "maximum context length", "context window",
+    "context length", "prompt is too long", "input is too long",
+    "input length exceeds", "too many tokens", "token limit exceeded",
+    "exceeds the model", "exceeds maximum", "max_context_length",
 )
 
 
@@ -143,6 +123,20 @@ class ScriptedLLMClient:
         resp = dict(self._responses[self._cursor])
         self._cursor += 1
         return resp
+
+
+def _extract_cached_tokens(usage: Mapping[str, Any]) -> int:
+    """Extract cached prompt token count across OpenAI/Anthropic-style usage payloads."""
+    details = usage.get("prompt_tokens_details")
+    raw = (
+        details.get("cached_tokens")
+        if isinstance(details, Mapping) and details.get("cached_tokens") is not None
+        else usage.get("cache_read_input_tokens", usage.get("cached_tokens", 0))
+    )
+    try:
+        return max(0, int(raw or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 class LLMProviderError(LLMClientError):
@@ -593,6 +587,7 @@ class OpenAICompatibleClient:
             "tool_calls": list(message.get("tool_calls") or []),
             "usage": {
                 "prompt_tokens": prompt_tokens,
+                "cached_tokens": _extract_cached_tokens(usage),
                 "completion_tokens": completion_tokens,
                 "total_tokens": total_tokens,
             },

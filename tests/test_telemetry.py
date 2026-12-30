@@ -62,7 +62,12 @@ class TestTelemetry(unittest.TestCase):
 
         self.assertEqual(
             result["usage"],
-            {"prompt_tokens": 120, "completion_tokens": 35, "total_tokens": 155},
+            {
+                "prompt_tokens": 120,
+                "cached_tokens": 0,
+                "completion_tokens": 35,
+                "total_tokens": 155,
+            },
         )
         self.assertGreaterEqual(result["elapsed_ms"], 0.0)
 

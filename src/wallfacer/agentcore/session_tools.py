@@ -130,6 +130,28 @@ class SandboxDiffRequestTool(AgentTool):
         return action_sandbox_diff_request(self._session, args).data
 
 
+class ExpandReceiptTool(AgentTool):
+    name = "expand_receipt"
+    description = "Read a slice of a stored HttpReceipt response body/headers by raw_ref when the distilled summary is insufficient."
+    input_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "raw_ref": {"type": "string"},
+            "offset": {"type": "integer", "default": 0, "minimum": 0},
+            "limit": {"type": "integer", "default": 2000, "minimum": 1, "maximum": 8000},
+        },
+        "required": ["raw_ref"],
+    }
+
+    def __init__(self, session: HttpSessionRunner) -> None:
+        self._session = session
+
+    def execute(self, args: dict[str, Any]) -> dict[str, Any]:
+        from wallfacer.service.actions.session_http_actions import action_expand_receipt
+
+        return action_expand_receipt(self._session, args).data
+
+
 class SandboxSessionResetTool(AgentTool):
     name = "sandbox_session_reset"
     description = "Clear stored cookies in the interactive sandbox HTTP session."
@@ -293,7 +315,7 @@ def build_session_tools(
         code_roots=code_roots, code_session=code_session, max_file_bytes=max_file_bytes,
     )
     return [
-        SandboxHttpRequestTool(session), SandboxDiffRequestTool(session), SandboxSessionResetTool(session),
+        SandboxHttpRequestTool(session), SandboxDiffRequestTool(session), ExpandReceiptTool(session), SandboxSessionResetTool(session),
         RecordStatefulFindingTool(session, **kw), AnchorRuntimeObservationTool(**kw),
         RefuteRuntimeObservationTool(session, **kw), ReplayStatefulClosureTool(session, store=store, project_id=project_id),
     ]

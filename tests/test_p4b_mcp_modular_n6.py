@@ -215,7 +215,7 @@ class TestP4BMcpModularAndN6Tools(unittest.TestCase):
                 )
                 self.assertTrue(post_diff["body_diverged"])
                 op_entry = post_diff["per_profile"]["operator-console"]
-                self.assertIn("403", op_entry["body_snippet"])
+                self.assertIn("403", op_entry["oracle_excerpt"])
 
                 # 5. Close chain with deterministic proof-of-closure using brief's recommended action
                 recommended_action = brief["recommended_remediation"]["action_type"]

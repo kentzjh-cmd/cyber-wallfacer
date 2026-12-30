@@ -29,6 +29,7 @@ from wallfacer.agentcore.exploration_fsm import (
     strip_fsm_notes,
 )
 from wallfacer.agentcore.llm import (
+    _extract_cached_tokens,
     is_context_overflow_error,
     is_live_network_llm_client,
     resolve_client_context_window,
@@ -46,7 +47,9 @@ class AgentRunResult:
     tokens_used: int
     audit_log: tuple[ToolCallRecord, ...]
     prompt_tokens: int = 0
+    cached_tokens: int = 0
     completion_tokens: int = 0
+    tool_output_bytes: int = 0
     elapsed_ms: float = 0.0
     termination_reason: TerminationReason = TerminationReason.COMPLETED
     termination_detail: str = ""
@@ -461,6 +464,7 @@ _PARALLEL_SAFE_TOOLS: frozenset[str] = frozenset(
         "inspect_waf_rules",
         "inspect_config_section",
         "find_config_references",
+        "expand_receipt",
         "search_worker_traces",
         "get_worker_trace",
     }
@@ -528,7 +532,9 @@ class AgentHarness:
         audit_log: list[ToolCallRecord] = []
         tool_calls_used = 0
         prompt_tokens = 0
+        cached_tokens = 0
         completion_tokens = 0
+        tool_output_bytes = 0
         tokens_used = 0
         last_prompt_tokens = 0
         consecutive_tool_errors = 0
@@ -544,7 +550,8 @@ class AgentHarness:
             return AgentRunResult(
                 final_answer="", steps_used=steps_used, tool_calls_used=tool_calls_used,
                 tokens_used=tokens_used, audit_log=tuple(audit_log),
-                prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+                prompt_tokens=prompt_tokens, cached_tokens=cached_tokens,
+                completion_tokens=completion_tokens, tool_output_bytes=tool_output_bytes,
                 elapsed_ms=round((time.perf_counter() - started_at) * 1000.0, 2),
                 termination_reason=reason, termination_detail=self.redactor.redact_text(detail),
                 fsm_transitions=_fsm_log(),
@@ -667,6 +674,7 @@ class AgentHarness:
             )
             last_prompt_tokens = step_prompt
             prompt_tokens += step_prompt
+            cached_tokens += _extract_cached_tokens(usage)
             completion_tokens += step_completion
             tokens_used += step_total
             if self.budget.max_tokens is not None and tokens_used > self.budget.max_tokens:
@@ -684,7 +692,8 @@ class AgentHarness:
                     final_answer=self.redactor.redact_text(content), steps_used=step,
                     tool_calls_used=tool_calls_used, tokens_used=tokens_used,
                     audit_log=tuple(audit_log), prompt_tokens=prompt_tokens,
-                    completion_tokens=completion_tokens,
+                    cached_tokens=cached_tokens, completion_tokens=completion_tokens,
+                    tool_output_bytes=tool_output_bytes,
                     elapsed_ms=round((time.perf_counter() - started_at) * 1000.0, 2),
                     termination_reason=TerminationReason.COMPLETED, fsm_transitions=_fsm_log(),
                 )
@@ -859,6 +868,7 @@ class AgentHarness:
                     tool_content = (
                         tool_content[:keep] + "... [truncated for token budget]"
                     )
+                tool_output_bytes += len(tool_content.encode("utf-8", errors="replace"))
                 step_calls.append((tool_name, sanitized_args))
                 step_results.append(redacted_output)
                 messages.append(
@@ -875,7 +885,8 @@ class AgentHarness:
                         final_answer=self.redactor.redact_text(content), steps_used=step,
                         tool_calls_used=tool_calls_used, tokens_used=tokens_used,
                         audit_log=tuple(audit_log), prompt_tokens=prompt_tokens,
-                        completion_tokens=completion_tokens,
+                        cached_tokens=cached_tokens, completion_tokens=completion_tokens,
+                        tool_output_bytes=tool_output_bytes,
                         elapsed_ms=round((time.perf_counter() - started_at) * 1000.0, 2),
                         termination_reason=TerminationReason.FSM_CONVERGED,
                         termination_detail=directive.stop_reason, fsm_transitions=_fsm_log(),

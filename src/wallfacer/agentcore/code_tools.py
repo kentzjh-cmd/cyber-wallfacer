@@ -52,6 +52,8 @@ from wallfacer.guardrails.confinement import (
     verify_evidence_refs,
 )
 
+_DEFAULT_READ_LINES = 80
+_MAX_READ_LINES = 80
 _MAX_READ_LINE_CHARS = 2_000
 
 _OUTLINE_FALLBACK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -107,15 +109,15 @@ class ReadCodeContextTool:
     name = "read_code_context"
     description = (
         "Read redacted source snippet within the project workspace or configured repo paths "
-        "(supports start_line/end_line or offset/limit; defaults to 200 lines, up to 600 lines "
-        "per call, with per-line length protection for minified files)."
+        "(supports start_line/end_line or offset/limit; defaults to and hard-caps at 80 lines "
+        "per call, hinting remaining_range when more lines exist)."
     )
     input_schema: dict[str, Any] = {
         "type": "object",
         "properties": {
             "path": {"type": "string"},
             "start_line": {"type": "integer", "default": 1},
-            "end_line": {"type": "integer", "default": 200},
+            "end_line": {"type": "integer", "default": _DEFAULT_READ_LINES},
             "offset": {
                 "type": "integer",
                 "minimum": 1,
@@ -124,7 +126,7 @@ class ReadCodeContextTool:
             "limit": {
                 "type": "integer",
                 "minimum": 1,
-                "maximum": 600,
+                "maximum": _MAX_READ_LINES,
                 "description": "Optional maximum lines to read when end_line is omitted.",
             },
         },
@@ -175,12 +177,11 @@ class ReadCodeContextTool:
                 elif raw_limit is not None:
                     requested_end = start + max(1, int(raw_limit)) - 1
                 else:
-                    requested_end = start + 199
+                    requested_end = start + _DEFAULT_READ_LINES - 1
             except (TypeError, ValueError) as exc:
                 raise ToolInputError(f"start_line/end_line/offset/limit must be integers: {exc}") from exc
-            max_read_lines = 600
             max_read_chars = 32_000
-            capped_end = max(start, min(len(lines), requested_end, start + max_read_lines - 1))
+            capped_end = max(start, min(len(lines), requested_end, start + _MAX_READ_LINES - 1))
             truncated = requested_end > capped_end
             collected: list[str] = []
             total_chars = 0
@@ -211,8 +212,9 @@ class ReadCodeContextTool:
             "content": redacted_snippet,
             "evidence_count": 1 if end >= start and start > 0 else 0,
         }
-        if truncated and end < len(lines):
+        if end < len(lines):
             result["next_start_line"] = end + 1
+            result["remaining_range"] = f"{end + 1}-{len(lines)}"
         return result
 
 
@@ -499,11 +501,11 @@ class SearchCodeTool:
             },
             "context_lines": {
                 "type": "integer",
-                "default": 0,
+                "default": 3,
                 "minimum": 0,
                 "maximum": 5,
             },
-            "max_matches": {"type": "integer", "default": 50},
+            "max_matches": {"type": "integer", "default": 20},
             "max_matches_per_file": {
                 "type": "integer",
                 "minimum": 1,
