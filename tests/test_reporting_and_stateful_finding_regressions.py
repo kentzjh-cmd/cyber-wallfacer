@@ -759,6 +759,94 @@ class StatefulFindingAgentAnchorTests(unittest.TestCase):
         self.assertEqual(node.provenance, GraphProvenance.AGENT_ANCHORED)
         self.assertEqual(node.review_status, ReviewStatus.CONFIRMED)
 
+    def test_record_code_finding_materializes_code_endpoint_and_skips_refuted(self) -> None:
+        from wallfacer.graph.aligner import DeterministicEntityAligner
+        from wallfacer.guardrails.confinement import CodeAuditSessionState
+        from wallfacer.service.actions.graph_write_actions import action_record_code_finding
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            routes = root / "routes"
+            routes.mkdir()
+            for fname in ("search.ts", "login.ts", "fp.ts"):
+                (routes / fname).write_text("line1\nline2\nline3\n", encoding="utf-8")
+
+            store = SecurityGraph()
+            store.upsert_node(
+                SecurityNode(
+                    "ing-products",
+                    NodeType.INGRESS_ROUTE,
+                    ControlLayer.CLOUD,
+                    "/rest/products",
+                    {"path_prefix": "/rest/products", "upstream_target": "app"},
+                    project_id="p",
+                )
+            )
+            session = CodeAuditSessionState()
+            for fname in ("search.ts", "login.ts", "fp.ts"):
+                session.mark_read((routes / fname).resolve(), 1, 3)
+
+            res1 = action_record_code_finding(
+                store, "p", root,
+                {
+                    "file_path": "routes/search.ts",
+                    "start_line": 1,
+                    "end_line": 2,
+                    "vuln_type": "SQLi",
+                    "sink_name": "sequelize.query",
+                    "summary": "Unauthenticated SQL injection on product search.",
+                    "entry_point": "/rest/products/search?q=1",
+                    "method": "GET",
+                    "evidence_refs": ["routes/search.ts:1-2"],
+                },
+                session=session,
+            ).data
+            self.assertEqual(res1["endpoint_node_id"], "ep:get:/rest/products/search")
+            ep1 = store.get_node("ep:get:/rest/products/search", project_id="p")
+            assert ep1 is not None
+            self.assertEqual(ep1.node_type, NodeType.CODE_ENDPOINT)
+            self.assertEqual(ep1.provenance, GraphProvenance.AGENT_ANCHORED)
+            self.assertTrue(
+                any(e.target_id == res1["sink_id"] and e.relation == RelationType.CALLS for e in store.outgoing(ep1.node_id, project_id="p"))
+            )
+            aligned = DeterministicEntityAligner().align(store, project_id="p")
+            self.assertTrue(any(e.source_id == "ing-products" and e.target_id == ep1.node_id for e in aligned))
+
+            res2 = action_record_code_finding(
+                store, "p", root,
+                {
+                    "file_path": "routes/login.ts",
+                    "start_line": 1,
+                    "end_line": 2,
+                    "vuln_type": "SQLi",
+                    "sink_name": "sequelize.query",
+                    "summary": "SQLi login bypass.",
+                    "call_chain": ["POST /rest/user/login -> routes/login.ts:1"],
+                    "evidence_refs": ["routes/login.ts:1-2"],
+                },
+                session=session,
+            ).data
+            self.assertEqual(res2["endpoint_node_id"], "ep:post:/rest/user/login")
+            self.assertIsNotNone(store.get_node("ep:post:/rest/user/login", project_id="p"))
+
+            res_fp = action_record_code_finding(
+                store, "p", root,
+                {
+                    "file_path": "routes/fp.ts",
+                    "start_line": 1,
+                    "end_line": 2,
+                    "vuln_type": "SQLi",
+                    "sink_name": "REFUTED query",
+                    "summary": "REFUTED: not reachable false positive.",
+                    "entry_point": "/rest/fp",
+                    "method": "GET",
+                    "evidence_refs": ["routes/fp.ts:1-2"],
+                },
+                session=session,
+            ).data
+            self.assertIsNone(res_fp["endpoint_node_id"])
+            self.assertIsNone(store.get_node("ep:get:/rest/fp", project_id="p"))
+
 
 if __name__ == "__main__":
     unittest.main()
