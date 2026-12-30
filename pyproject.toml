@@ -44,7 +44,7 @@ include-package-data = false
 where = ["src"]
 
 [tool.setuptools.package-data]
-# Ship PEP 561 type marker plus built-in lab compose stacks, templates, and packaged skill/playbooks.
+# Ship PEP 561 type marker plus packaged skills (SKILL.md, COLLECT_SKILL.md) and playbooks.
 # Enumerate config extensions explicitly so runtime-generated certs/keys are never packaged.
 "wallfacer" = ["py.typed"]
 "wallfacer.playbooks" = ["*.json", "*.yaml", "*.md"]

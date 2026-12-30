@@ -10,6 +10,7 @@ from typing import Any
 
 from wallfacer.cli.commands.common import _build_store
 from wallfacer.cli.mcp_server import WallfacerMcpServer
+from wallfacer.cli.render import render_onboarding_text
 from wallfacer.cli.sarif import chains_to_sarif
 from wallfacer.service import (
     WorkspacePipelineService,
@@ -121,49 +122,6 @@ def handle_discover(manager: LocalWorkspaceManager, args: Any) -> int:
     return 0
 
 
-def _render_onboarding_text(payload: dict[str, Any]) -> str:
-    """Render the N2-1 guided onboarding payload as a readable ranked report."""
-    lines = [
-        f"Guided onboarding: '{payload['name']}' ({payload['project_id']}) "
-        f"at {payload['workspace_root']}",
-        f"- sources: {len(payload['sources'])} | graph: "
-        f"{payload['graph']['node_count']} nodes / {payload['graph']['edge_count']} edges | "
-        f"sandbox={payload['sandbox']} | llm_calls={payload['llm_calls']}",
-        f"- workspace type: {'non-code (IaC/K8s/Trivy)' if payload['non_code_workspace'] else 'code repository'}",
-        "",
-        f"Ranked findings ({payload['chain_count']}, exploitable={payload['exploitable_count']}):",
-    ]
-    if not payload["ranked_findings"]:
-        lines.append("  (no attack chains deduced)")
-    for idx, item in enumerate(payload["ranked_findings"], start=1):
-        lines.append(
-            f"  {idx}. [{item['status']}/{item['impact_level']}] {item['chain_id']} "
-            f"(reachability={item['reachability']}, exploitability={item['exploitability']})"
-        )
-        for opt in item["remediations"]:
-            tag = " [advisory; not closable]" if opt["advisory"] else ""
-            lines.append(
-                f"       - [{opt['estimated_cost']}/{opt['time_to_apply']}] "
-                f"{opt['action_type']}: {opt['title']}{tag}"
-            )
-    if payload["top_choke_points"]:
-        lines.append("")
-        lines.append("Top Choke Points:")
-        for cp in payload["top_choke_points"]:
-            lines.append(
-                f"  - {cp['node_id']} ({cp['node_type']}/{cp['layer']}) "
-                f"cut_ratio={cp['cut_ratio']} leverage={cp['leverage_score']}"
-            )
-    if payload["coverage_gaps"]:
-        lines.append("")
-        lines.append(f"Coverage gaps ({len(payload['coverage_gaps'])}):")
-        for gap in payload["coverage_gaps"]:
-            lines.append(f"  - [{gap['severity']}] {gap['gap_id']} ({gap['category']}): {gap['summary']}")
-    lines.append("")
-    lines.append(f"Verification note: {payload['verification_note']}")
-    return "\n".join(lines)
-
-
 def handle_onboard(manager: LocalWorkspaceManager, args: Any) -> int:
     """Execute ``wallfacer onboard`` — the N2-1 no-Docker guided onboarding path."""
     payload = run_guided_onboarding(
@@ -177,10 +135,7 @@ def handle_onboard(manager: LocalWorkspaceManager, args: Any) -> int:
         choke_point_top_n=int(getattr(args, "top_n", 5) or 5),
     )
     fmt = "json" if getattr(args, "json", False) else str(getattr(args, "format", "text"))
-    if fmt == "json":
-        print(json.dumps(payload, indent=2, ensure_ascii=False))
-    else:
-        print(_render_onboarding_text(payload))
+    print(json.dumps(payload, indent=2, ensure_ascii=False) if fmt == "json" else render_onboarding_text(payload))
     return 0
 
 
@@ -302,53 +257,58 @@ def handle_mcp(manager: LocalWorkspaceManager, args: Any) -> int:
     return server.serve_stdio()
 
 
-def _read_packaged_skill() -> str:
-    """Load the packaged ``SKILL.md`` playbook bundled inside ``wallfacer.playbooks``."""
-    skill_res = importlib_resources.files("wallfacer.playbooks").joinpath("SKILL.md")
+def _read_packaged_skill(filename: str = "SKILL.md") -> str:
+    """Load a packaged skill playbook bundled inside ``wallfacer.playbooks``."""
+    skill_res = importlib_resources.files("wallfacer.playbooks").joinpath(filename)
     if not skill_res.is_file():
-        raise FileNotFoundError(
-            "Packaged wallfacer SKILL.md not found in wallfacer.playbooks."
-        )
+        raise FileNotFoundError(f"Packaged {filename} not found in wallfacer.playbooks.")
     return skill_res.read_text(encoding="utf-8")
+
+
+def _skill_target_root(target: str) -> Path:
+    mapping = {
+        "agy": Path.home() / ".gemini" / "config" / "skills",
+        "agents": Path.cwd() / ".agents" / "skills",
+        "claude": Path.home() / ".claude" / "skills",
+        "cursor": Path.cwd() / ".cursor" / "skills",
+        "codex": Path.home() / ".codex" / "skills",
+    }
+    if target not in mapping:
+        raise ValueError(f"Unsupported skill target {target!r}; expected one of {', '.join(mapping)}.")
+    return mapping[target]
+
+
+def _write_skill_file(dest_file: Path, text: str, *, force: bool) -> None:
+    if (dest_file.exists() or dest_file.is_symlink()) and not force:
+        raise FileExistsError(f"Skill already exists at '{dest_file}'. Pass --force to overwrite.")
+    dest_file.parent.mkdir(parents=True, exist_ok=True)
+    if dest_file.is_symlink():
+        dest_file.unlink()
+    dest_file.write_text(text, encoding="utf-8")
 
 
 def handle_skill(args: Any) -> int:
     """Execute ``wallfacer skill show|install`` for blank-client agent onboarding."""
     action = str(getattr(args, "skill_action", "") or "").strip()
-    content = _read_packaged_skill()
-
+    content = _read_packaged_skill("SKILL.md")
     if action == "show":
-        sys.stdout.write(content)
-        if not content.endswith("\n"):
-            sys.stdout.write("\n")
+        sys.stdout.write(content if content.endswith("\n") else content + "\n")
         return 0
-
     if action == "install":
+        collect_content = _read_packaged_skill("COLLECT_SKILL.md")
         custom_dir = str(getattr(args, "dir", "") or "").strip()
         target = str(getattr(args, "target", "agy") or "agy").strip().lower()
         force = bool(getattr(args, "force", False))
-
         if custom_dir:
-            dest_dir = Path(custom_dir).expanduser().resolve()
-        elif target == "agy":
-            dest_dir = Path.home() / ".gemini" / "config" / "skills" / "wallfacer"
-        elif target == "agents":
-            dest_dir = Path.cwd() / ".agents" / "skills" / "wallfacer"
+            base = Path(custom_dir).expanduser().resolve()
+            pairs = [(base / "SKILL.md", content), (base / "wallfacer-collect" / "SKILL.md", collect_content)]
         else:
-            raise ValueError(f"Unsupported skill target {target!r}; expected 'agy' or 'agents'.")
-
-        dest_file = dest_dir / "SKILL.md"
-        if (dest_file.exists() or dest_file.is_symlink()) and not force:
-            raise FileExistsError(
-                f"Skill already exists at '{dest_file}'. Pass --force to overwrite."
-            )
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        if dest_file.is_symlink():
-            dest_file.unlink()
-        dest_file.write_text(content, encoding="utf-8")
-        print(f"Installed Cyber Wallfacer skill to {dest_file}")
+            root = _skill_target_root(target)
+            pairs = [(root / "wallfacer" / "SKILL.md", content), (root / "wallfacer-collect" / "SKILL.md", collect_content)]
+        for dest_file, text in pairs:
+            _write_skill_file(dest_file, text, force=force)
+            print(f"Installed Cyber Wallfacer skill to {dest_file}")
         return 0
-
     raise ValueError(f"Unknown skill action {action!r}; expected 'show' or 'install'.")
 
 

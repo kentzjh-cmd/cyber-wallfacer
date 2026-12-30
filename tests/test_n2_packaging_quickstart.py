@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import re
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 try:  # Python 3.11+
     import tomllib
@@ -130,6 +133,45 @@ class PackagingContractTests(unittest.TestCase):
         ):
             self.assertIn(view, skill_text)
 
+    def test_packaged_collect_skill_md_matches_repo_copy(self) -> None:
+        packaged = _REPO_ROOT / "src" / "wallfacer" / "playbooks" / "COLLECT_SKILL.md"
+        repo_skill = _REPO_ROOT / "skills" / "wallfacer-collect" / "SKILL.md"
+        self.assertTrue(packaged.is_file(), "packaged COLLECT_SKILL.md must exist")
+        self.assertIn("*.md", _package_data()["wallfacer.playbooks"])
+        self.assertEqual(
+            packaged.read_text(encoding="utf-8"),
+            repo_skill.read_text(encoding="utf-8"),
+            "packaged COLLECT_SKILL.md drifted from skills/wallfacer-collect/SKILL.md",
+        )
+
+    def test_skill_install_supports_all_common_targets(self) -> None:
+        targets = {
+            "agy": lambda home, cwd: home / ".gemini" / "config" / "skills",
+            "agents": lambda home, cwd: cwd / ".agents" / "skills",
+            "claude": lambda home, cwd: home / ".claude" / "skills",
+            "cursor": lambda home, cwd: cwd / ".cursor" / "skills",
+            "codex": lambda home, cwd: home / ".codex" / "skills",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            fake_cwd = Path(tmp) / "repo"
+            fake_home.mkdir()
+            fake_cwd.mkdir()
+            prev_cwd = Path.cwd()
+            try:
+                os.chdir(fake_cwd)
+                with patch.object(Path, "home", return_value=fake_home):
+                    for target, root_fn in targets.items():
+                        buf = io.StringIO()
+                        with contextlib.redirect_stdout(buf):
+                            rc = wallfacer.cli.main(["skill", "install", "--target", target])
+                        self.assertEqual(rc, 0, f"skill install failed for target={target}")
+                        root = root_fn(fake_home, fake_cwd)
+                        self.assertTrue((root / "wallfacer" / "SKILL.md").is_file())
+                        self.assertTrue((root / "wallfacer-collect" / "SKILL.md").is_file())
+            finally:
+                os.chdir(prev_cwd)
+
     def test_playbook_payloads_are_declared(self) -> None:
         playbooks = _REPO_ROOT / "src" / "wallfacer" / "playbooks"
         json_files = sorted(path.name for path in playbooks.glob("*.json"))
@@ -202,6 +244,33 @@ class QuickstartContractTests(unittest.TestCase):
                 "gate" in text or "PR gate" in text or "PR 门禁" in text,
                 f"{readme} must mention the PR gate",
             )
+
+    def test_onboard_bare_repo_without_scanners_or_docker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bare_repo = Path(tmp) / "bare-app"
+            bare_repo.mkdir()
+            (bare_repo / "app.py").write_text(
+                "from fastapi import FastAPI\n"
+                "app = FastAPI()\n\n"
+                "@app.get('/items')\n"
+                "def list_items(q: str, db):\n"
+                "    return db.execute(f'SELECT * FROM items WHERE name = {q}')\n",
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with patch.dict(os.environ, {"PATH": ""}, clear=False), contextlib.redirect_stdout(buf):
+                exit_code = wallfacer.cli.main(["onboard", str(bare_repo)])
+            self.assertEqual(exit_code, 0)
+            top_lines = "\n".join(buf.getvalue().splitlines()[:10])
+            for marker in (
+                "Guided onboarding",
+                "Decision Summary:",
+                "signal(s)",
+                "pruned",
+                "reachable chain(s)",
+                "Top 1 Choke Point:",
+            ):
+                self.assertIn(marker, top_lines)
 
 
 if __name__ == "__main__":  # pragma: no cover

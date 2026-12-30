@@ -7,6 +7,8 @@ description: Generate read-only, open-standard security artifacts (SARIF 2.1.0, 
 
 Use this playbook to collect **read-only, open-standard** snapshots from native OSS scanners and cloud/Kubernetes tooling into a Cyber Wallfacer workspace (`wallfacer.yaml`). All commands operate offline or read-only against local source trees, exported states, or rendered manifests.
 
+> **Graceful Degradation (Zero External Scanners Required)**: If `semgrep`, `trivy`, `syft`, `prowler`, `terraform`, `helm`, or cloud/WAF/EDR snapshots are missing on the host, **do not stall on missing-tool errors**. Skip unavailable scanners, add absent planes (`waf`, `edr`, `host`, `cloud`) to `disabled_layers` in `wallfacer.yaml`, or run `wallfacer onboard <repo>` directly for zero-dependency analysis on the `code` layer alone.
+
 ## 1. SARIF 2.1.0 (`layer: code`, `provider: sarif`)
 
 ```bash
