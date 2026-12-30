@@ -16,10 +16,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from wallfacer.graph import GraphStore
+from wallfacer.graph.aligner import find_unaligned_nodes
 from wallfacer.models import (
     AttackChain,
     ChainStatus,
     ControlLayer,
+    Evidence,
     GateVerdict,
     GraphProvenance,
     NodeType,
@@ -28,34 +30,13 @@ from wallfacer.models import (
 )
 
 _HIGH_IMPACT_KEYWORDS: tuple[str, ...] = (
-    "code_exec",
-    "rce",
-    "cmd_injection",
-    "command_injection",
-    "file_write",
-    "unauthenticated_file_write",
-    "auth_bypass",
-    "privilege_escalation",
-    "sqli",
-    "sql_injection",
-    "deserialization",
-    "ssti",
-    "ssrf",
+    "code_exec", "rce", "cmd_injection", "command_injection", "file_write",
+    "unauthenticated_file_write", "auth_bypass", "privilege_escalation",
+    "sqli", "sql_injection", "deserialization", "ssti", "ssrf",
 )
-
 _MEDIUM_IMPACT_KEYWORDS: tuple[str, ...] = (
-    "idor",
-    "bola",
-    "bfla",
-    "path_traversal",
-    "file_read",
-    "lfi",
-    "ip_allowlist_bypass",
-    "installer_exposure",
-    "credential",
-    "secret",
-    "token",
-    "xss",
+    "idor", "bola", "bfla", "path_traversal", "file_read", "lfi",
+    "ip_allowlist_bypass", "installer_exposure", "credential", "secret", "token", "xss",
 )
 
 
@@ -85,48 +66,24 @@ class FrontierCandidate:
         """Serialize a compact, prompt-friendly summary for Stage 3 agents."""
         c = self.chain
         return {
-            "chain_id": c.chain_id,
-            "target_node_id": c.target_node_id,
-            "status": c.status.value,
-            "frontier_score": round(self.score, 3),
-            "impact": round(self.impact, 2),
-            "evidence": round(self.evidence, 2),
-            "resistance": round(self.resistance, 2),
-            "root_key": self.root_key,
-            "resistance_tags": list(self.resistance_tags),
-            "gates": [
-                {
-                    "gate_id": g.gate_id,
-                    "layer": g.layer.value,
-                    "stage": g.stage.value,
-                    "verdict": g.verdict.value,
-                }
-                for g in c.ordered_gates()
-            ],
+            "chain_id": c.chain_id, "target_node_id": c.target_node_id, "status": c.status.value,
+            "frontier_score": round(self.score, 3), "impact": round(self.impact, 2),
+            "evidence": round(self.evidence, 2), "resistance": round(self.resistance, 2),
+            "root_key": self.root_key, "resistance_tags": list(self.resistance_tags),
+            "gates": [{"gate_id": g.gate_id, "layer": g.layer.value, "stage": g.stage.value, "verdict": g.verdict.value} for g in c.ordered_gates()],
             "exploit_hypothesis": (
-                {
-                    "vuln_type": c.exploit_hypothesis.vuln_type,
-                    "vector": c.exploit_hypothesis.vector,
-                    "entry_point": c.exploit_hypothesis.entry_point,
-                    "minimal_payload": c.exploit_hypothesis.minimal_payload,
-                }
-                if c.exploit_hypothesis is not None
-                else None
+                {"vuln_type": c.exploit_hypothesis.vuln_type, "vector": c.exploit_hypothesis.vector, "entry_point": c.exploit_hypothesis.entry_point, "minimal_payload": c.exploit_hypothesis.minimal_payload}
+                if c.exploit_hypothesis is not None else None
             ),
         }
 
 
 def chain_root_key(chain: AttackChain, store: GraphStore | None, project_id: str) -> str:
-    """Derive a stable diversity/pruning key from entry route and target location."""
+    """Return the shortest root key for a chain."""
     entry_id = chain.path_node_ids[0] if chain.path_node_ids else ""
-    target_key = chain.target_node_id
-    if store is not None:
-        target_node = store.get_node(chain.target_node_id, project_id=project_id)
-        if target_node is not None:
-            file_attr = str(target_node.attributes.get("file") or "").strip()
-            if file_attr:
-                target_key = file_attr
-    return f"{entry_id}->{target_key}"
+    target_node = store.get_node(chain.target_node_id, project_id=project_id) if store is not None else None
+    file_attr = str(target_node.attributes.get("file") or "").strip() if target_node is not None else ""
+    return f"{entry_id}->{file_attr or chain.target_node_id}"
 
 
 def derive_frontier_feedback(
@@ -138,29 +95,16 @@ def derive_frontier_feedback(
     exclude_chain_ids: Collection[str] = (),
 ) -> FrontierFeedback:
     """Infer dynamic pruning & foothold-unlock feedback from persistent GraphStore state."""
-    blocked_roots: set[str] = set()
-    unlocked_nodes: set[str] = set()
-    unlocked_profiles: set[str] = {
-        str(p).strip().lower() for p in available_auth_profiles if str(p).strip()
-    }
-    exhausted: set[str] = {str(cid).strip() for cid in exclude_chain_ids if str(cid).strip()}
-
+    blocked_roots, unlocked_nodes = set(), set()
+    unlocked_profiles = {str(p).strip().lower() for p in available_auth_profiles if str(p).strip()}
+    exhausted = {str(cid).strip() for cid in exclude_chain_ids if str(cid).strip()}
     for chain in chains:
         if chain.status in (ChainStatus.MITIGATED, ChainStatus.CLOSED):
             exhausted.add(chain.chain_id)
-            if any(
-                g.verdict == GateVerdict.BLOCKED
-                and g.verification_level == VerificationLevel.SANDBOX_CONFIRMED
-                for g in chain.gates
-            ):
+            if any(g.verdict == GateVerdict.BLOCKED and g.verification_level == VerificationLevel.SANDBOX_CONFIRMED for g in chain.gates):
                 blocked_roots.add(chain_root_key(chain, store, project_id))
-        if any(
-            g.verdict == GateVerdict.BYPASSED
-            and g.verification_level == VerificationLevel.SANDBOX_CONFIRMED
-            for g in chain.gates
-        ):
+        if any(g.verdict == GateVerdict.BYPASSED and g.verification_level == VerificationLevel.SANDBOX_CONFIRMED for g in chain.gates):
             unlocked_nodes.update(chain.path_node_ids)
-
     for node in store.list_nodes(project_id=project_id):
         if node.provenance == GraphProvenance.AGENT_ANCHORED and (
             node.node_id.startswith(("obs:stateful:", "sink:stateful:"))
@@ -168,23 +112,15 @@ def derive_frontier_feedback(
             or node.attributes.get("verified_by_stateful_session") is True
         ):
             unlocked_nodes.add(node.node_id)
-            linked_ep = str(node.attributes.get("endpoint_node_id") or "").strip()
-            if linked_ep:
+            if (linked_ep := str(node.attributes.get("endpoint_node_id") or "").strip()):
                 unlocked_nodes.add(linked_ep)
             for edge in store.incoming(node.node_id, project_id=project_id):
                 rel = edge.relation.value if isinstance(edge.relation, RelationType) else str(edge.relation)
                 if rel in (RelationType.CALLS.value, RelationType.OBSERVED_AS.value):
                     unlocked_nodes.add(edge.source_id)
-            profile = str(node.attributes.get("auth_profile") or "").strip().lower()
-            if profile:
+            if (profile := str(node.attributes.get("auth_profile") or "").strip().lower()):
                 unlocked_profiles.add(profile)
-
-    return FrontierFeedback(
-        blocked_root_keys=frozenset(blocked_roots),
-        unlocked_node_ids=frozenset(unlocked_nodes),
-        unlocked_profiles=frozenset(unlocked_profiles),
-        exhausted_chain_ids=frozenset(exhausted),
-    )
+    return FrontierFeedback(frozenset(blocked_roots), frozenset(unlocked_nodes), frozenset(unlocked_profiles), frozenset(exhausted))
 
 
 def _score_impact(chain: AttackChain, store: GraphStore | None, project_id: str) -> tuple[float, list[str]]:
@@ -351,19 +287,10 @@ def rank_frontier_chains(
 ) -> list[FrontierCandidate]:
     """Rank chains by adversarial least-resistance ROI with root-key diversity."""
     active_feedback = feedback or (
-        derive_frontier_feedback(
-            store,
-            project_id,
-            chains,
-            available_auth_profiles=available_auth_profiles,
-        )
-        if store is not None
-        else FrontierFeedback()
+        derive_frontier_feedback(store, project_id, chains, available_auth_profiles=available_auth_profiles)
+        if store is not None else FrontierFeedback()
     )
-    profile_set = frozenset(
-        str(p).strip().lower() for p in available_auth_profiles if str(p).strip()
-    ) | active_feedback.unlocked_profiles
-
+    profile_set = frozenset(str(p).strip().lower() for p in available_auth_profiles if str(p).strip()) | active_feedback.unlocked_profiles
     scored: list[FrontierCandidate] = []
     for chain in chains:
         if not include_exhausted and chain.chain_id in active_feedback.exhausted_chain_ids:
@@ -372,34 +299,14 @@ def rank_frontier_chains(
         impact, impact_tags = _score_impact(chain, store, project_id)
         evidence, ev_tags = _score_evidence(chain, store, project_id)
         resistance, res_tags = _score_resistance(
-            chain,
-            store,
-            project_id,
-            root_key=root_key,
-            available_profiles=profile_set,
-            auth_profile_tiers=auth_profile_tiers,
-            feedback=active_feedback,
+            chain, store, project_id, root_key=root_key, available_profiles=profile_set,
+            auth_profile_tiers=auth_profile_tiers, feedback=active_feedback,
         )
-        score = (impact * evidence) / resistance
-        scored.append(
-            FrontierCandidate(
-                chain=chain,
-                score=score,
-                impact=impact,
-                evidence=evidence,
-                resistance=resistance,
-                root_key=root_key,
-                resistance_tags=tuple([*impact_tags, *ev_tags, *res_tags]),
-            )
-        )
-
-    scored.sort(
-        key=lambda item: (
-            -round(item.score, 6),
-            round(item.resistance, 6),
-            item.chain.chain_id,
-        )
-    )
+        scored.append(FrontierCandidate(
+            chain=chain, score=(impact * evidence) / resistance, impact=impact, evidence=evidence,
+            resistance=resistance, root_key=root_key, resistance_tags=tuple([*impact_tags, *ev_tags, *res_tags]),
+        ))
+    scored.sort(key=lambda item: (-round(item.score, 6), round(item.resistance, 6), item.chain.chain_id))
 
     cap_per_root = max(1, int(max_per_root))
     primary: list[FrontierCandidate] = []
@@ -434,28 +341,217 @@ def build_frontier_choke_inputs(
     three-tier role classification without introducing a ``closure -> deduction`` import.
     """
     candidates = rank_frontier_chains(
-        chains,
-        store,
-        project_id=project_id,
-        available_auth_profiles=available_auth_profiles,
-        auth_profile_tiers=auth_profile_tiers,
-        limit=None,
-        max_per_root=max(len(chains), 1),
-        include_exhausted=True,
+        chains, store, project_id=project_id, available_auth_profiles=available_auth_profiles,
+        auth_profile_tiers=auth_profile_tiers, limit=None, max_per_root=max(len(chains), 1), include_exhausted=True,
     )
-    scores: dict[str, float] = {}
-    tags: dict[str, tuple[str, ...]] = {}
-    for item in candidates:
-        scores[item.chain.chain_id] = item.score
-        tags[item.chain.chain_id] = item.resistance_tags
-    return scores, tags
+    return ({it.chain.chain_id: it.score for it in candidates}, {it.chain.chain_id: it.resistance_tags for it in candidates})
+
+
+UNCERTAINTY_KINDS = frozenset({"unaligned_island", "unrouted_sink", "unverified_gate", "unproven_cve"})
+INVESTIGATION_MODES = frozenset({"TOPOLOGY", "REACHABILITY", "VERIFICATION"})
+
+
+@dataclass(frozen=True, slots=True)
+class UncertaintyItem:
+    """Unified prioritized investigation item across topology, reachability, and verification."""
+
+    item_id: str
+    kind: str
+    anchor_node_id: str
+    mode: str
+    priority_score: float
+    sibling_ids: tuple[str, ...] = ()
+    chain_id: str = ""
+    equivalence_key: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "item_id": self.item_id, "kind": self.kind, "anchor_node_id": self.anchor_node_id,
+            "mode": self.mode, "priority_score": round(self.priority_score, 4),
+            "sibling_ids": list(self.sibling_ids), "chain_id": self.chain_id,
+            "equivalence_key": self.equivalence_key,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class FoldedChainGroup:
+    """Equivalence class collapsing chains with identical control-plane signatures."""
+
+    equivalence_key: tuple[str, str, str, str]
+    representative: AttackChain
+    sibling_ids: tuple[str, ...]
+    score: float
+
+
+@dataclass(frozen=True, slots=True)
+class BroadcastResult:
+    """Outcome of broadcasting a receipt-backed representative verdict to folded siblings."""
+
+    representative_chain_id: str
+    raw_ref: str
+    broadcast_chain_ids: tuple[str, ...]
+    split_for_recheck: tuple[str, ...]
+
+
+def _norm_route_prefix(raw: str) -> str:
+    cleaned = str(raw or "").strip().split("?", 1)[0].split("#", 1)[0]
+    parts = [p for p in cleaned.split("/") if p]
+    if not parts:
+        return "/"
+    return "/" + "/".join(parts[:2])
+
+
+def _is_cve_chain(chain: AttackChain, target_node: Any | None) -> bool:
+    return ":cve:" in chain.chain_id or (target_node is not None and target_node.node_type == NodeType.VULNERABILITY)
+
+
+def equivalence_class_key(
+    chain: AttackChain, store: GraphStore | None = None, project_id: str = "default",
+) -> tuple[str, str, str, str]:
+    """Compute ``(route_prefix, auth_middleware, waf_policy_id, vuln_type)`` for pre-execution folding."""
+    target = store.get_node(chain.target_node_id, project_id=project_id) if store is not None else None
+    is_cve = _is_cve_chain(chain, target)
+    path_nodes = [
+        n for nid in chain.path_node_ids
+        if store is not None and (n := store.get_node(nid, project_id=project_id)) is not None
+    ]
+    raw_route = chain.exploit_hypothesis.entry_point if chain.exploit_hypothesis and chain.exploit_hypothesis.entry_point else ""
+    if not raw_route:
+        ep = next((n for n in path_nodes if n.node_type in (NodeType.INGRESS_ROUTE, NodeType.CODE_ENDPOINT)), None)
+        if ep is not None:
+            raw_route = str(ep.attributes.get("path") or ep.attributes.get("path_prefix") or ep.name or "")
+    route_prefix = _norm_route_prefix(raw_route) if raw_route else ("cve-pkg" if is_cve else "no-route")
+
+    auth_node = next((n for n in path_nodes if n.node_type == NodeType.AUTH_MIDDLEWARE), None)
+    if auth_node is not None:
+        auth_mw = auth_node.node_id
+    else:
+        entry = path_nodes[0] if path_nodes else None
+        lvl = str(entry.attributes.get("auth_level") or "").strip().lower() if entry else ""
+        auth_mw = lvl or ("auth" if entry and entry.attributes.get("auth_required") is True else "none")
+
+    waf_node = next((n for n in path_nodes if n.node_type == NodeType.WAF_POLICY), None)
+    waf_gate = next((g for g in chain.gates if g.gate_id == "gate-p3-waf" and g.node_id), None)
+    waf_policy_id = str(waf_node.node_id if waf_node is not None else (waf_gate.node_id if waf_gate and waf_gate.node_id else "none"))
+
+    if is_cve:
+        sev = str(target.attributes.get("severity") or "unknown").strip().lower() if target else "unknown"
+        reach = str(target.attributes.get("reachability_status") or "static").strip().lower() if target else "static"
+        vuln_type = f"cve:{sev}:{reach}"
+    else:
+        vt = (chain.exploit_hypothesis.vuln_type if chain.exploit_hypothesis else "") or (
+            str(target.attributes.get("vuln_type") or target.attributes.get("raw_vuln_type") or "") if target else ""
+        )
+        vuln_type = vt.strip().lower() or "unknown"
+    return (route_prefix, auth_mw, waf_policy_id, vuln_type)
+
+
+def fold_equivalence_classes(
+    chains: Sequence[AttackChain], store: GraphStore | None = None, *, project_id: str = "default",
+    available_auth_profiles: Collection[str] = (), auth_profile_tiers: Mapping[str, str] | None = None,
+    feedback: FrontierFeedback | None = None, include_exhausted: bool = False,
+) -> list[FoldedChainGroup]:
+    """Collapse chains sharing identical control-plane signatures into one representative each."""
+    ranked = rank_frontier_chains(
+        chains, store, project_id=project_id, available_auth_profiles=available_auth_profiles,
+        auth_profile_tiers=auth_profile_tiers, feedback=feedback, limit=None,
+        max_per_root=max(len(chains), 1), include_exhausted=include_exhausted,
+    )
+    groups: dict[tuple[str, str, str, str], tuple[FrontierCandidate, list[str]]] = {}
+    for cand in ranked:
+        key = equivalence_class_key(cand.chain, store, project_id)
+        if key not in groups:
+            groups[key] = (cand, [])
+        else:
+            groups[key][1].append(cand.chain.chain_id)
+    return [
+        FoldedChainGroup(equivalence_key=k, representative=rep.chain, sibling_ids=tuple(sibs), score=rep.score)
+        for k, (rep, sibs) in groups.items()
+    ]
+
+
+def broadcast_representative_verdict(
+    representative: AttackChain, siblings: Sequence[AttackChain], *, raw_ref: str, gate_id: str,
+    verdict: GateVerdict, verification_level: VerificationLevel = VerificationLevel.SANDBOX_CONFIRMED,
+    evidence_summary: str = "", store: GraphStore | None = None, project_id: str = "default",
+    drifted_chain_ids: Collection[str] = (),
+) -> BroadcastResult:
+    """Broadcast a receipt-backed representative gate verdict to matching siblings; split drifted ones."""
+    clean_ref = str(raw_ref or "").strip()
+    if not clean_ref:
+        raise ValueError("raw_ref is required to broadcast a representative verdict.")
+    rep_sig = equivalence_class_key(representative, store, project_id)[1:]
+    drifted = {str(cid) for cid in drifted_chain_ids}
+    broadcasted: list[str] = []
+    split: list[str] = []
+    for sib in siblings:
+        sib_sig = equivalence_class_key(sib, store, project_id)[1:]
+        gate = next((g for g in sib.gates if g.gate_id == gate_id), None)
+        if sib.chain_id in drifted or sib_sig != rep_sig or gate is None:
+            split.append(sib.chain_id)
+            continue
+        gate.verdict = verdict
+        gate.verification_level = verification_level
+        gate.evidences.append(Evidence(
+            source="equivalence_broadcast", location=sib.chain_id,
+            summary=evidence_summary or f"Broadcast from {representative.chain_id}", raw_ref=clean_ref,
+        ))
+        sib.refresh_status()
+        if sib.gates and all(g.verification_level == verification_level for g in sib.gates):
+            sib.verification_level = verification_level
+        elif verdict == GateVerdict.BLOCKED:
+            sib.verification_level = verification_level
+        if store is not None:
+            store.save_chain(sib)
+        broadcasted.append(sib.chain_id)
+    return BroadcastResult(
+        representative_chain_id=representative.chain_id, raw_ref=clean_ref,
+        broadcast_chain_ids=tuple(broadcasted), split_for_recheck=tuple(split),
+    )
+
+
+def build_uncertainty_frontier(
+    store: GraphStore, chains: Sequence[AttackChain], *, project_id: str = "default",
+    available_auth_profiles: Collection[str] = (), auth_profile_tiers: Mapping[str, str] | None = None,
+    feedback: FrontierFeedback | None = None, limit: int | None = None,
+) -> list[UncertaintyItem]:
+    """Build a unified, folded, ROI-ranked ``UncertaintyItem`` frontier across all modes."""
+    items: list[UncertaintyItem] = [
+        UncertaintyItem(
+            item_id=f"topo:{nid}", kind="unaligned_island", anchor_node_id=nid,
+            mode="TOPOLOGY", priority_score=2.5,
+        )
+        for nid in find_unaligned_nodes(store, project_id=project_id)
+    ]
+    for group in fold_equivalence_classes(
+        chains, store, project_id=project_id, available_auth_profiles=available_auth_profiles,
+        auth_profile_tiers=auth_profile_tiers, feedback=feedback,
+    ):
+        rep = group.representative
+        target = store.get_node(rep.target_node_id, project_id=project_id)
+        if _is_cve_chain(rep, target):
+            kind, mode = "unproven_cve", "VERIFICATION"
+        elif ":no-route" in rep.chain_id or not any(
+            (n := store.get_node(nid, project_id=project_id)) is not None
+            and n.node_type in (NodeType.CODE_ENDPOINT, NodeType.INGRESS_ROUTE)
+            for nid in rep.path_node_ids
+        ):
+            kind, mode = "unrouted_sink", "REACHABILITY"
+        else:
+            kind, mode = "unverified_gate", "VERIFICATION"
+        items.append(UncertaintyItem(
+            item_id=f"{kind}:{rep.chain_id}", kind=kind, anchor_node_id=rep.target_node_id,
+            mode=mode, priority_score=round(group.score, 4), sibling_ids=group.sibling_ids,
+            chain_id=rep.chain_id, equivalence_key="|".join(group.equivalence_key),
+        ))
+    items.sort(key=lambda it: (-it.priority_score, it.item_id))
+    return items[: max(1, int(limit))] if limit is not None else items
 
 
 __all__ = [
-    "FrontierCandidate",
-    "FrontierFeedback",
-    "build_frontier_choke_inputs",
-    "chain_root_key",
-    "derive_frontier_feedback",
-    "rank_frontier_chains",
+    "INVESTIGATION_MODES", "UNCERTAINTY_KINDS", "BroadcastResult", "FoldedChainGroup",
+    "FrontierCandidate", "FrontierFeedback", "UncertaintyItem",
+    "broadcast_representative_verdict", "build_frontier_choke_inputs", "build_uncertainty_frontier",
+    "chain_root_key", "derive_frontier_feedback", "equivalence_class_key",
+    "fold_equivalence_classes", "rank_frontier_chains",
 ]
