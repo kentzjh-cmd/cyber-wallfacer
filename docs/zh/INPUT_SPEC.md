@@ -87,6 +87,11 @@
 | `cloud` | `aws-iam` | `aws_iam`, `aws` | `online_readonly`, `offline_snapshot` | `api_base_url`, `network_scope`, `verify_tls`, `ca_bundle`, `timeout` |
 | `cloud` | `nginx` | `nginx-proxy` | `offline_snapshot` | `host_id`, `host`, `service`, `network_scope`, `waf_policy_id`, `network_entry_id`, `public`, `waf_enabled` |
 | `waf` | `*` | `coraza`, `modsecurity`, `aws-waf`, `aliyun-waf`, 任意回退 | `offline_snapshot` | `policy_id`, `service`, `scope_path` |
+| `code` | `sarif` | `sarif-2.1.0` | `offline_snapshot` | `service`, `repo_paths`（N7 `collectors/standards/sarif.py`） |
+| `host` | `cyclonedx` | `cdx`, `sbom`, `vex` | `offline_snapshot` | `service`, `image`, `network_scope`（N7 `collectors/standards/cyclonedx.py`） |
+| `host\|cloud\|edr` | `ocsf` | `ocsf-2002`, `ocsf-2003` | `offline_snapshot` | `network_scope`, `service`（N7 `collectors/standards/ocsf.py`） |
+| `cloud` | `iac_ir` | `iac-ir`, `terraform-show`, `k8s-rendered` | `offline_snapshot` | `network_scope`, `cluster`, `crown_jewel_ids`（N7 `collectors/standards/iac_ir.py`） |
+| `cloud\|waf` | `gateway_ir` | `gateway-ir`, `proxy-ir`, `policy-ir` | `offline_snapshot` | `service`, `network_scope`, `policy_id`（N7 `collectors/standards/gateway_ir.py`） |
 | `waf` | `safeline` | `safeline-ce`, `chaitin` | `online_readonly`, `offline_snapshot` | `api_base_url`, `username`, `policy_id`, `service`, `verify_tls`, `ca_bundle`, `timeout` |
 | `edr` | `*` | `crowdstrike`, `defender-edr`, `aliyun-sas`, `falco`, 任意回退 | `offline_snapshot` | `host`, `service`, `cluster` |
 | `edr` | `wazuh` | `wazuh-manager`, `oss-edr` | `online_readonly`, `offline_snapshot` | `api_base_url`, `username`, `policy_id`, `verify_tls`, `ca_bundle`, `timeout`, `indexer_url`, `indexer_username` |
@@ -449,7 +454,7 @@ PYTHONPATH=src python3 -m wallfacer.cli run --workspace <workspace> --verify --c
 
 ---
 
-## 6. 开放标准漏斗与通用抽象契约（N7 路线图）
+## 6. 开放标准漏斗与通用抽象契约（现行正式契约 — N7 已交付）
 
 ### 6.1 设计原则：沙漏式接入（拒绝厂商专有在线 API 蔓延）
 

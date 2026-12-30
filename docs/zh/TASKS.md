@@ -20,17 +20,18 @@
 
 | 阶段 | 优先级 | 主题 | 版本（暂定） | 看板章节 | 退出标准 |
 | --- | --- | --- | --- | --- | --- |
-| **N1** | P0 | 面向真实攻击链的语义纠偏 — **✅ 已完成（`N1-1a`..`N1-6`）** | `v0.9.0` | §2 当前阶段看板 | PRD §7.2 第 1–4 条与第 8–11 条；20/20 评测不变；离线夹具（含非代码 Workspace）在 CI 绿色 — 全部满足 |
-| **N2** | P1 | MCP 优先的易用性与产品化 — **✅ 完成（`N2-5`、`N2-1`..`N2-4`、`N2-6`）** | `v0.10.0` | §3 N2 看板 | 优先交付 MCP 层信号与走廊工具（`N2-5`）；未修改仓库或纯 IaC/K8s/Trivy 目录上的免 Docker 引导路径 — 全部达成 |
-| **N3** | P1 | 证据与状态连续性 — **✅ 完成（`N3-1`..`N3-6`）** | `v0.10.x` | §4 N3 看板 | PRD §7.2 第 5–6 条；状态化闭合重放；动作实例截断成本与 K8s 建议性动作类型 — 全部达成 |
-| **N4** | P2 | 层间对等与阶段深度 — **✅ 完成（`N4-0`..`N4-4`）** | `v0.11.0` | §5 N4 看板 | PRD §7.2 第 12 条（`L13`）；真实产品按层指标；在线只读云/K8s 层 — 全部达成 |
-| **N5** | P0 | Agent 优先的有机融合、防幻觉与防模型偷懒 — **✅ 完成（`N5-1`..`N5-5`）** | `v0.12.0` | §6 N5 看板 | 零新增硬编码单品类/单语言解析器；伪造锚点 100% 拦截；未审查外部侵入面全程追踪闭环 — 全部达成 |
-| **N6 与 Phase 4** | P0 | 对抗性最小阻力前沿、ExplorationFSM、FindingCritic 与 4 轴增量引擎 — **✅ 完成（`PR #150–#151`、`#204–#212`）** | `v0.12.x` | §6b N6 看板 | Teedy `6/6` 批次 `fsm_converged`、`FindingCritic` 客观分层落地、Exp-A/B/C/D 增量矩阵实测通过 — 全部达成 |
-| **N7** | P0 | 开放标准漏斗、GitHub 原生 CI 与蓝队运营 — **✅ 已完成（`N7-0`..`N7-4`）** | `v0.13.0` | §6c 当前阶段看板 | `impact_router.py <= 500 LOC`；SARIF/CycloneDX/OCSF 与求值 IaC/网关 IR 零 Token 夹具全绿；SARIF/OpenVEX 导出与 GitHub Action 闭环验证通过 |
+| **N1** | P0 | 面向真实攻击链的语义纠偏 — **✅ 已完成（`N1-1a`..`N1-6`）** | `v0.9.0` | §2 N1 看板（已交付） | PRD §7.2 第 1–4 条与第 8–11 条；20/20 评测不变；离线夹具（含非代码 Workspace）在 CI 绿色 — 全部满足 |
+| **N2** | P1 | MCP 优先的易用性与产品化 — **✅ 完成（`N2-5`、`N2-1`..`N2-4`、`N2-6`）** | `v0.10.0` | §3 N2 看板（已交付） | 优先交付 MCP 层信号与走廊工具（`N2-5`）；未修改仓库或纯 IaC/K8s/Trivy 目录上的免 Docker 引导路径 — 全部达成 |
+| **N3** | P1 | 证据与状态连续性 — **✅ 完成（`N3-1`..`N3-6`）** | `v0.10.x` | §4 N3 看板（已交付） | PRD §7.2 第 5–6 条；状态化闭合重放；动作实例截断成本与 K8s 建议性动作类型 — 全部达成 |
+| **N4** | P2 | 层间对等与阶段深度 — **✅ 完成（`N4-0`..`N4-4`）** | `v0.11.0` | §5 N4 看板（已交付） | PRD §7.2 第 12 条（`L13`）；真实产品按层指标；在线只读云/K8s 层 — 全部达成 |
+| **N5** | P0 | Agent 优先的有机融合、防幻觉与防模型偷懒 — **✅ 完成（`N5-1`..`N5-5`）** | `v0.12.0` | §6 N5 看板（已交付） | 零新增硬编码单品类/单语言解析器；伪造锚点 100% 拦截；未审查外部侵入面全程追踪闭环 — 全部达成 |
+| **N6 与 Phase 4** | P0 | 对抗性最小阻力前沿、ExplorationFSM、FindingCritic 与 4 轴增量引擎 — **✅ 完成（`PR #150–#151`、`#204–#212`）** | `v0.12.x` | §6b N6 看板（已交付） | Teedy `6/6` 批次 `fsm_converged`、`FindingCritic` 客观分层落地、Exp-A/B/C/D 增量矩阵实测通过 — 全部达成 |
+| **N7** | P0 | 开放标准漏斗、GitHub 原生 CI 与蓝队运营 — **✅ 已完成（`N7-0`..`N7-4`）** | `v0.13.0` | §6c N7 看板（已交付） | `impact_router.py <= 500 LOC`；SARIF/CycloneDX/OCSF 与求值 IaC/网关 IR 零 Token 夹具全绿；SARIF/OpenVEX 导出与 GitHub Action 闭环验证通过 |
+| **N8** | P0 | Token 效率、证据包、Stage 6 验证与活文档收口 — **🚧 进行中（`N8-1`..`N8-4`）** | `v0.13.x` | §6d 当前阶段看板 | `N8-1`/`N8-2` 已交付，`N8-3` 经 Stage 6 A/B 证伪剪枝，`N8-4` 活文档收口进行中 |
 
 ---
 
-## 2. 当前阶段看板 — N1（语义纠偏）
+## 2. 已交付阶段看板 — N1（语义纠偏）
 
 | ID | 状态 | 优先级 | 任务 | PRD / ARCH 引用 | 依赖 | 目标文件 | 验收标准 | 交付记录 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -61,7 +62,7 @@
 
 | ID | 状态 | 优先级 | 任务 | PRD / ARCH 引用 | 依赖 | 目标文件 | 验收标准 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **N3-1** | ✅ Done | P1 | 分层锚定验证：配置引用、云/K8s 只读 receipt、运行时观测窗口 | PRD §6.6；ARCH §6.2、§9.2 L8 | N1-6 | `src/wallfacer/agentcore/confinement.py`、`src/wallfacer/models.py`、新增锚定验证器 | 每层产出带哈希/行范围或 receipt 窗口的可验证锚点；非代码锚点与代码锚点同等分级与报告 | 已实现（`agentcore/layered_anchors.py` 的 `AnchorLayer`/`AnchorKind`/`LayeredAnchor`/`verify_layered_anchor`/`verify_layered_anchors`/`layered_anchor_summary` 输出 `wallfacer.layered_anchor.v1`：`code_quote`/`config_quote` 校验受限文件行号区间+逐字引用+内容指纹，`cloud_receipt` 要求只读调用加摘要，`runtime_window` 要求有序 ISO-8601 时间戳；MCP 工具 `wallfacer_verify_layered_anchor` 暴露该能力；`tests/test_n3_layered_anchors.py`）；20/20 eval 不变 |
+| **N3-1** | ✅ Done | P1 | 分层锚定验证：配置引用、云/K8s 只读 receipt、运行时观测窗口 | PRD §6.6；ARCH §6.2、§9.2 L8 | N1-6 | `src/wallfacer/guardrails/confinement.py`、`src/wallfacer/models/`、新增锚定验证器 | 每层产出带哈希/行范围或 receipt 窗口的可验证锚点；非代码锚点与代码锚点同等分级与报告 | 已实现（`guardrails/layered_anchors.py` 的 `AnchorLayer`/`AnchorKind`/`LayeredAnchor`/`verify_layered_anchor`/`verify_layered_anchors`/`layered_anchor_summary` 输出 `wallfacer.layered_anchor.v1`：`code_quote`/`config_quote` 校验受限文件行号区间+逐字引用+内容指纹，`cloud_receipt` 要求只读调用加摘要，`runtime_window` 要求有序 ISO-8601 时间戳；MCP 工具 `wallfacer_verify_layered_anchor` 暴露该能力；`tests/test_n3_layered_anchors.py`）；20/20 eval 不变 |
 | **N3-2** | ✅ Done | P1 | `ChainStep` 能力模型：前置条件、原语、适用控制、后置条件/能力增量 | PRD §6.4；ARCH §5.1、§9.2 L1 | N1-4 | `src/wallfacer/models.py`、`src/wallfacer/deduction/engine.py`、`src/wallfacer/cli/render.py`、`src/wallfacer/cli/sarif.py` | 链步骤携带带类型能力；无步骤的旧链仍可加载与渲染 | 已实现（`models.py` 的 `CapabilityKind` + `ChainStep`；`deduction/chain_steps.py` 的 `derive_chain_steps()`/`step_capability_handoff()`；推演引擎为每条链挂接 `AttackChain.steps`；`steps` 仅在填充时序列化到 run 产物、CLI JSON 与 Neo4j 往返；`tests/test_n3_chain_steps.py`）；20/20 eval 不变 |
 | **N3-3** | ✅ Done | P1 | 将 M15 状态化 receipt 作为后置条件证据挂接到链步骤 | PRD §6.4、§6.8；ARCH §6.3、§6.5、§9.2 L1 | N3-2 | `src/wallfacer/agentcore/session_tools.py`、`src/wallfacer/sandbox/http_session.py`、`src/wallfacer/workspace/runs.py` | receipt 绑定到步骤 ID；run 产物保持向后兼容；报告中出现步骤级证据 | 已实现（`derive_chain_steps()` 从节点的状态化会话 `receipt_ids` 填充 `ChainStep.receipt_ids`，仅非空时序列化；run `summary.json` 携带 `step_receipt_ids`；CLI Markdown/文本报告渲染带 receipt 的 Steps 表；`tests/test_n3_step_receipts.py`）；20/20 eval 不变 |
 | **N3-4** | ✅ Done | P1 | M16-B 锚定策略：分层锚定与运行时观测的阈值与门控规则 | PRD §6.6；ARCH §6.2、§9.2 L8 | N3-1 | `src/wallfacer/agentcore/`、`src/wallfacer/service/gaps.py` | 锚定率与未锚定观测缺口使用分层规则；阈值可配置并有测试 | 已实现（`service/anchoring_policy.py` 的 `AnchoringPolicy`/`resolve_anchoring_policy`/`evaluate_anchoring_policy` 输出 `wallfacer.anchoring_policy.v1`，`min_anchoring_rate`/`layers`/`require_layered_anchor` 阈值读取自 `verification.options.anchoring_policy`；`analyze_workspace_gaps()` 报告策略结果并在违规时产出 `gap-anchoring-<rule>` 缺口；`tests/test_n3_anchoring_policy.py`）；20/20 eval 不变 |
@@ -82,14 +83,14 @@
 
 ---
 
-## 6. 当前阶段看板 — N5（Agent 优先融合、防幻觉与防模型偷懒）
+## 6. 已交付阶段看板 — N5（Agent 优先融合、防幻觉与防模型偷懒）
 
 | ID | 状态 | 优先级 | 任务 | PRD / ARCH 引用 | 依赖 | 目标文件 | 验收标准 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | **N5-1** | ✅ Done | P0 | 双源持久化图契约（`provenance`、`review_status`、`layered_anchors`）、基于内容哈希的过期失效与存储往返 | PRD §6.12；ARCH §1.1、§7.2 | N1–N4 | `src/wallfacer/models.py`、`src/wallfacer/graph/__init__.py`、`src/wallfacer/graph/neo4j_store.py`、`src/wallfacer/graph/snapshot.py` | 已实现（`GraphProvenance`/`ReviewStatus`/`EdgeOrigin.AGENT_ANCHORED`、`SecurityNode`/`SecurityEdge` 字段、`is_suppressed` 识别 `REFUTED`、collector 重同步保留审查状态、纯 stdlib `graph/snapshot.py`、Neo4j 往返与 `service/review_queue.py:invalidate_stale_reviews`）；由 `tests/test_n5_dual_source_graph.py` 覆盖 |
-| **N5-2** | ✅ Done | P0 | 防幻觉 MCP 注图与附证据排除闸门（`wallfacer_assert_finding`、`wallfacer_assert_link`、`wallfacer_refute_item`） | PRD §6.12；ARCH §7.2 | N5-1 | `src/wallfacer/cli/mcp/assert_refute.py`、`src/wallfacer/agentcore/layered_anchors.py` | 已实现落库前机械调用 `verify_layered_anchor()`；`_CONFIG_BASENAMES` 支持无扩展名代理配置（`Caddyfile`、`httpd.conf`、`apache2.conf`、`envoy.yaml`、`haproxy.cfg` 等）；缺失/篡改/越界/写操作云锚点 100% 拦截 |
+| **N5-2** | ✅ Done | P0 | 防幻觉 MCP 注图与附证据排除闸门（`wallfacer_assert_finding`、`wallfacer_assert_link`、`wallfacer_refute_item`） | PRD §6.12；ARCH §7.2 | N5-1 | `src/wallfacer/cli/mcp/assert_refute.py`、`src/wallfacer/guardrails/layered_anchors.py` | 已实现落库前机械调用 `verify_layered_anchor()`；`_CONFIG_BASENAMES` 支持无扩展名代理配置（`Caddyfile`、`httpd.conf`、`apache2.conf`、`envoy.yaml`、`haproxy.cfg` 等）；缺失/篡改/越界/写操作云锚点 100% 拦截 |
 | **N5-3** | ✅ Done | P0 | 防模型偷懒的持久化 `review_queue`（`wallfacer_get_review_queue`）与轻量配置文件枚举 | PRD §6.12；ARCH §7.2 | N5-1 | `src/wallfacer/service/review_queue.py`、`src/wallfacer/service/gaps.py`、`src/wallfacer/cli/mcp/orient.py` | 已实现 `build_review_queue()` + 纯路径 `discover_proxy_config_files()`（零指令正则解析）、加载时自动哈希失效回退、`wallfacer_get_review_queue` MCP 工具，并在 `gaps.py` 输出 `review_queue` 与 `gap-review-queue-incomplete` 缺口 |
-| **N5-4** | ✅ Done | P1 | 将 `cli/mcp_server.py`（2,500+ 行）拆分为 `cli/mcp/` 工作流子包并重写框架型 Playbook | PRD §6.12；ARCH §7.2 | N5-1（可与 N5-2/N5-3 并行） | `src/wallfacer/cli/mcp/`、`skills/wallfacer/SKILL.md`、`src/wallfacer/playbooks/SKILL.md` | 已于 `P4-B`（PR #150）全部完成：`cli/mcp_server.py` 缩减为 28 行兼容壳，完整拆分为 `cli/mcp/` 下全员 `<700` 行子模块（`protocol.py`、`stateful_store.py`、`workspace_tools.py`、`pipeline_tools.py`、`graph_tools.py`、`verification_tools.py`、`stateful_tools.py`、`server.py` 及 `orient.py`/`inspect.py`/`assert_refute.py`/`converge.py`），统一暴露 33 个 MCP 工具并与 `SKILL.md` 字节一致（`tests/test_p4b_mcp_modular_n6.py` 与 `tests/test_skill_contract.py` 全绿） |
+| **N5-4** | ✅ Done | P1 | 将 `cli/mcp_server.py`（2,500+ 行）拆分为 `cli/mcp/` 工作流子包并重写框架型 Playbook | PRD §6.12；ARCH §7.2 | N5-1（可与 N5-2/N5-3 并行） | `src/wallfacer/cli/mcp/`、`skills/wallfacer/SKILL.md`、`src/wallfacer/playbooks/SKILL.md` | 已于 `P4-B`（PR #150）完成并在 N7 收敛：`cli/mcp_server.py` 缩减为轻量兼容壳并委托给 `cli/mcp/`，历史 33 个 MCP 工具已收敛为 **10 个标准正交原语**并配备 `_state` 游标信封（与 `SKILL.md` 字节一致） |
 | **N5-5** | ✅ Done | P0 | 在未内置解析器的 Web 代理 + 应用仓库上执行零新解析器端到端验收（含篡改与失效用例） | PRD §6.12、§7.2；ARCH §10 | N5-2、N5-3、N5-4 | `tests/test_n5_agent_first_e2e.py` | 在 Apache `httpd.conf` + Caddy `Caddyfile` + Python 应用上零新增解析器跑通闭环：发现未审查配置、篡改锚点 100% 被拒、跨 MCP 实例持久化 `agent_anchored` 发现与边、支持附证据排除，并在修改文件后自动将 `refuted` 回退为 `unreviewed` |
 
 ---
@@ -100,13 +101,13 @@
 | --- | --- | --- | --- | --- | --- |
 | **N6** | ✅ Done | P0 | 对抗性最小阻力贪心前沿（`Impact * Evidence / Resistance`）、Tier 0/1/2 角色分层、多角色 `sandbox_diff_request`、运行时到源码只读跳转，以及 PHP + Java 双栈实弹验证（PR #148） | `src/wallfacer/deduction/frontier.py`、`src/wallfacer/deduction/agent_engine.py`、`src/wallfacer/sandbox/auth_matrix.py`、`src/wallfacer/agentcore/session_tools.py`、`src/wallfacer/agentcore/code_write_tools.py` | 在 Dolibarr 24.0.4（PHP）与 RuoYi-Vue v3.9.3（Java）双栈实弹验收通过，均落盘 `sandbox_confirmed exploitable` 攻击链与带收据的有状态发现（`tests/test_phase2_greedy_frontier.py`、`tests/test_cross_stack_n6_fixes.py`） |
 | **P4-A** | ✅ Done | P0 | 将咽喉点与 N6 最小阻力前沿强绑定（`frontier_risk_reduction`、`top_frontier_chains_cut`、`target_summary`），统一 CLI、MCP 与 Web 多角色口径（PR #150、PR #151） | `src/wallfacer/models.py`、`src/wallfacer/deduction/frontier.py`、`src/wallfacer/closure/planner.py`、`src/wallfacer/closure/brief.py`、`src/wallfacer/web/insights.py` | 保持无环分层（`closure` 不依赖 `deduction`）；Dolibarr 实弹回归跨模型稳定将 `/install/inc.php`（#1）与 `/admin/tools/ui/components/test_buttons.php`（#3）置顶于粗粒度代理回退项之上（`tests/test_p4a_choke_frontier.py`） |
-| **P4-B** | ✅ Done | P0 | 拆解 `cli/mcp_server.py`（2,525 -> 28 行兼容壳）为全员 `<700` 行的 `cli/mcp/` 子包，暴露 `wallfacer_get_priority_frontier` 与 `wallfacer_sandbox_diff_request`（31 -> 33 个 MCP 工具），并补齐复合快照新鲜度校验（PR #150、PR #151） | `src/wallfacer/cli/mcp/*`、`src/wallfacer/cli/mcp_server.py`、`skills/wallfacer/SKILL.md` | `cli/mcp/*.py` 全员 `<700` 行；Blank-Client Wheel & Pure-MCP E2E 全 33 个工具绿灯（`tests/test_p4b_mcp_modular_n6.py`） |
-| **P4-C** | ✅ Done | P1 | 在 `RecordGateVerdictTool` 中增加受控同源门禁批量传播（`propagate_to_sibling_chains` / `sibling_chain_ids`），严格维持 `enforce_verdict_evidence` 并收紧 `ControlLayer.WAF` 跨路由/跨漏洞类型防过传播护栏（PR #150、PR #151） | `src/wallfacer/agentcore/graph_tools.py`、`src/wallfacer/deduction/agent_engine.py`、`src/wallfacer/agentcore/code_write_tools.py`、`src/wallfacer/agentcore/confinement.py` | Java 同模型（`glm-5.3-flash`）Stage 3 对照中单次敲章产出由 `1.0` 提升至 `2.44` 条链（`9` 次完成 `22` 条链落盘，调用降 `59%`），同时 WAF 护栏实弹拦截非同源传播（`tests/test_p4c_gate_propagation.py`） |
+| **P4-B** | ✅ Done | P0 | 拆解 `cli/mcp_server.py`（2,525 -> 28 行兼容壳）为全员 `<700` 行的 `cli/mcp/` 子包（历史 31 -> 33 个 MCP 工具，后于 N7 收敛为 **10 个标准正交原语**），并补齐复合快照新鲜度校验（PR #150、PR #151） | `src/wallfacer/cli/mcp/*`、`src/wallfacer/cli/mcp_server.py`、`skills/wallfacer/SKILL.md` | `cli/mcp/*.py` 全员 `<700` 行；Blank-Client Wheel & Pure-MCP E2E 通过（历史 33 工具面后于 N7 收敛为 10 原语） |
+| **P4-C** | ✅ Done | P1 | 在 `RecordGateVerdictTool` 中增加受控同源门禁批量传播（`propagate_to_sibling_chains` / `sibling_chain_ids`），严格维持 `enforce_verdict_evidence` 并收紧 `ControlLayer.WAF` 跨路由/跨漏洞类型防过传播护栏（PR #150、PR #151） | `src/wallfacer/agentcore/graph_tools.py`、`src/wallfacer/deduction/agent_engine.py`、`src/wallfacer/agentcore/code_write_tools.py`、`src/wallfacer/guardrails/confinement.py` | Java 同模型（`glm-5.3-flash`）Stage 3 对照中单次敲章产出由 `1.0` 提升至 `2.44` 条链（`9` 次完成 `22` 条链落盘，调用降 `59%`），同时 WAF 护栏实弹拦截非同源传播（`tests/test_p4c_gate_propagation.py`） |
 | **P4-D** | ✅ Done | P1 | 将 4 个已冻结旧双 Agent 黑板文件（4,185 行）整体迁入 `src/wallfacer/legacy/`，仅在 `service/pipeline.py::collaborate()` 保留单一懒加载入口（PR #150） | `src/wallfacer/legacy/*`、`src/wallfacer/service/pipeline.py`、`tests/test_architecture_guard.py` | 消除 3 条历史跨包边；`test_legacy_package_only_lazy_imported_from_single_entrypoint` 锁死零主干新依赖，并保持 `wallfacer-core-eval-v1` 20/20 |
 
 ---
 
-## 6c. 当前阶段看板 — N7（开放标准漏斗与蓝队运营）
+## 6c. 已交付阶段看板 — N7（开放标准漏斗与蓝队运营）
 
 | ID | 状态 | 依赖 | 任务与目标文件 | 验收标准 |
 | --- | --- | --- | --- | --- |
@@ -118,6 +119,17 @@
 
 ---
 
+## 6d. 当前阶段看板 — N8（Token 效率、Stage 6 验证与活文档收口）
+
+| ID | Status | Deps | 任务与目标文件 | 验收标准 |
+| --- | --- | --- | --- | --- |
+| **N8-1** | ✅ Done | N7-4 | **工具出口蒸馏与 Token 效率账本（PR #223）**：在工具出口蒸馏冗长载荷，暴露 `expand_receipt` 并输出 Token 效率遥测 | E2b Token 压降 `-79.1%`、耗时压降 `-67.4%`，护栏零放松 |
+| **N8-2** | ✅ Done | N8-1 | **`UncertaintyItem` 前沿、等价类折叠、第 0 轮证据包与 `deduce_subgraph`（PR #224）**：折叠等价的**已路由**链并避免全图重推 | `deduce_subgraph` `2.55ms`（提速 `14,868×`）；折叠仅作用于控制边界已知的已路由链 |
+| **N8-3** | ❌ Dropped | N8-2 | **无状态隔离短 Episode（PR #225 — 经 Stage 6 A/B 证伪剪枝）**：验证按 Episode 清空跨目标上下文 | 经 Stage 6 A/B 回归证伪后剪枝（`sandbox_confirmed` 从 `6` 跌至 `1`，耗时超标）；见 [N7_LIVEFIRE_REPORT.md](N7_LIVEFIRE_REPORT.md) §9 |
+| **N8-4** | 🚧 In progress | N8-3 | **3-PR 全仓活文档收口**：将 README/AGENTS/ARCHITECTURE、PRD/ITERATION_PLAN/TASKS/INPUT_SPEC/N7 报告与 TECHDEBT/归档横幅对齐到 `main` 真值 | 3 个 PR 均通过 `make docs-guard`、`scripts/mirror_links.py --check` 与 `test_n2_packaging_quickstart.py` |
+
+---
+
 ## 7. 跨任务护栏
 
 | 护栏 | 执行方式 |
@@ -126,7 +138,7 @@
 | 核心包纯 stdlib | `tests/test_architecture_guard.py` 与依赖分层规则 |
 | 生产采集器只读 | 一次登录握手加 GET 请求；仅 `lab/waf.py` 可修改已声明的靶场 WAF |
 | 证据支撑的判定 | `enforce_verdict_evidence`、`AttackChain.mark_closed`、`SANDBOX_CONFIRMED` 层级限制 |
-| 序列化向后兼容 | 增量字段加旧字段映射；`chains.json`、SARIF、MCP、Web 有 golden 测试 |
+| 序列化向后兼容 | 增量字段加旧字段映射；`chains.json`、SARIF、MCP 有 golden 测试 |
 | 文档镜像一致 | 同一次变更内更新中英镜像；`make docs-guard` |
 | 上下文保真度 | extractor/对齐变更需运行未修改上游回归并公布修复前后计数 |
 | 技术债触碰即偿还 | 修改 [TECHDEBT.md](TECHDEBT.md) 所列热点时（如 `cli/commands/run.py:handle_pipeline`、`workspace/runs.py:_build_run_record`、`deduction/engine_p3.py:evaluate_p3_gates`、`closure/planner.py:plan_remediations`、`cli/render.py:_render_report`、`service/onboarding.py:check_workspace_readiness`），在能提升可读性时做局部拆分（不发起全局重构运动） |
@@ -141,7 +153,8 @@
 | 重型靶场扩展 | 新增 KVM/容器模板、扩展 `lab/builder.py` / `target.py` | ❄️ Frozen | 基础设施编排不得挤占核心推演 |
 | 图数据库扩展 | 为单项目分析扩展重量级 Neo4j Cypher 查询（接口与 CI 基线不变） | ❄️ Frozen | stdlib `SecurityGraph` 已覆盖单项目遍历 |
 | 非核心平台基础设施 | 跨 run 记忆存储、Web SSE/OpenAPI/UI 美化、worker 并发重写、独立 ADR、新增运行时依赖 | ❌ Dropped | 保持零依赖确定性内核与最短产品路径 |
-| 旧双 Agent 协作黑板 | `src/wallfacer/legacy/{blackboard,collaboration,collab_agents,strategist_tools}.py`（仅 `--collaborate` 显式回退） | ❄️ 已冻结并隔离（`P4-D`） | 由 AST 架构守卫与主干彻底解耦；仅保留 `service/pipeline.py::collaborate()` 单一懒加载入口以兼容 `wallfacer-core-eval-v1` 20/20 |
+| 旧双 Agent 协作黑板 | `src/wallfacer/legacy/{blackboard,collaboration,collab_agents,strategist_tools}.py` | 🗑️ Removed | 已从仓库删除并由 `tests/test_architecture_guard.py::test_legacy_package_does_not_exist` 机械锁定；Stage 3/4 仅基于 `SecurityGraph` + `AsyncProbeDispatcher` 运行 |
+| 本地 Web 工作台 | `src/wallfacer/web/`（`serve` CLI 子命令） | 🗑️ Removed | 已在 N7 交互面收敛中移除；MCP（`cli/mcp/`）与 CLI（`onboard`/`gate`/`export`）为唯一规范交互面 |
 | 沙箱形态扩展 | 原始 SB-1..SB-6、新靶场模板、独立探针契约 | ❄️ Converged-Superseded | 通过 [SANDBOX_PLAN.md](SANDBOX_PLAN.md) 的 L0/L1/L2/L3 执行；L2 `compose-lite` 执行器保持冻结 |
 | 商业安全产品专有在线 API 连接器 | 在 `collectors/live/` 中为商业厂商编写专有在线拉取器（Microsoft Defender、Qualys、CrowdStrike、Tenable、Wiz 等） | ❄️ Frozen | 个人维护缺乏商业租户与测试环境且不可持续；统一通过开放标准（SARIF、CycloneDX/VEX、OCSF）或社区 `wallfacer.collectors` 插件接入 |
 | 原始 IaC 与模板求值引擎 | 自研 HCL 表达式求值器、Terraform 远程状态解析器、Helm/Kustomize Go 模板渲染器 | ❄️ Frozen | 直接解析求值后的机读产物（`terraform show -json`、`terraform.tfstate`、渲染后的 K8s YAML）与通用 Gateway/Policy IR，不重复造上游编译器 |

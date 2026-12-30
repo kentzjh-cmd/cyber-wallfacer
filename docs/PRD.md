@@ -1,7 +1,7 @@
 # Cyber Wallfacer (Wallfacer) Product Requirements Document (PRD)
 
-> **Document status**: v0.9 — multi-layer context edition (rewritten after the v0.8.1 Gogs lab regression)
-> **Baseline**: `v0.8.1` + Gogs lab defect fixes D1–D4 (`e107cf4`); delivered milestones M1–M15 and M16-A.
+> **Document status**: v0.13+ — multi-layer context & open-standards funnel edition
+> **Baseline**: `v0.13+` (`N1–N7` delivered, `N8` in progress); delivered milestones M1–M16-A archived in [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md).
 > **Companion documents**: [Architecture design](ARCHITECTURE.md) · [Input contract](INPUT_SPEC.md) · [Gogs lab report](GOGS_LAB_REPORT.md) · [Sandbox plan](SANDBOX_PLAN.md) · [Iteration plan](ITERATION_PLAN.md) · [Live task board](TASKS.md) · [Technical-debt register](TECHDEBT.md) · [Delivered milestones archive](DELIVERED_MILESTONES.md) · [Repository conventions](../AGENTS.md)
 
 ---
@@ -56,10 +56,10 @@ Cyber Wallfacer models attack chains as **control-posture-weighted asset reachab
 
 | User | Primary job | Natural entry point | Success looks like |
 | --- | --- | --- | --- |
-| **Blue-team AppSec / product security engineer** | Decide whether SAST/CVE/baseline findings are actually exploitable given the real WAF, auth, EDR, baseline, and IAM context, and what to fix first | CLI / MCP / local Web workbench | Noise is collapsed into a small ranked set of reachable paths with evidence; each fix is tied to a control |
+| **Blue-team AppSec / product security engineer** | Decide whether SAST/CVE/baseline findings are actually exploitable given the real WAF, auth, EDR, baseline, and IAM context, and what to fix first | CLI / MCP | Noise is collapsed into a small ranked set of reachable paths with evidence; each fix is tied to a control |
 | **Cloud-native security / DevSecOps engineer** | Map exposure → identity → cloud resources → Crown Jewels; understand IAM blast radius and network paths | Workspace + CLI / MCP | Cross-layer paths, identity pivots, and Choke Points that cut multiple paths at once |
 | **Coding agent / CI pipeline** | Pull a structured remediation brief, patch code, replay the attack and a benign control, emit a PR proof block | MCP + SKILL + SARIF | Fix-and-verify loop closes the chain with a machine-readable proof |
-| **Security engineer validating control posture** | Understand where a control is only configured, whether it is effective, and where detection is silent | CLI / Web workbench / gaps API | Per-layer context coverage, unconsumed signals, and explicit coverage gaps instead of false comfort |
+| **Security engineer validating control posture** | Understand where a control is only configured, whether it is effective, and where detection is silent | CLI / MCP / gaps API | Per-layer context coverage, unconsumed signals, and explicit coverage gaps instead of false comfort |
 
 ---
 
@@ -111,10 +111,9 @@ workspace/                     # one project, one project_id namespace
 
 ## 5. Interaction Surfaces
 
-- **CLI** — `wallfacer {workspace,graph,source,binding,align,audit,deduce,verify,close,run,lab,gaps,discover,mcp,skill,serve}`.
-- **MCP** — `wallfacer mcp` serves 19 tools over stdio JSON-RPC 2.0: onboarding/readiness, gaps, pipeline runs, gate/choke-point/coverage queries, remediation brief and closure, runtime observation anchor/refute, stateful sandbox request/session/finding/closure replay, CVE runtime verification. A packaged skill is installed with `wallfacer skill install`.
-- **Local Web workbench** — bound to `127.0.0.1` only; read-only by default; mutating endpoints require `--allow-mutations`; CSP and origin checks are enforced.
-- **Formats and bundles** — Markdown, JSON, **SARIF 2.1.0**, and the redacted `runs/<run_id>/` bundle including receipts and exploration lineage.
+- **CLI** — `wallfacer {workspace,graph,source,binding,align,audit,deduce,verify,close,run,lab,gaps,discover,onboard,gate,export,mcp,skill}`.
+- **MCP** — `wallfacer mcp` serves **10 canonical orthogonal tools** over stdio JSON-RPC 2.0 (`wallfacer_workspace`, `wallfacer_orient`, `wallfacer_graph_query`, `wallfacer_verify_anchor`, `wallfacer_graph_write`, `wallfacer_run_pipeline`, `wallfacer_plan_choke_points`, `wallfacer_sandbox_http`, `wallfacer_sandbox_probe`, `wallfacer_closure`) backed by a `_state` cursor envelope. A packaged skill is installed with `wallfacer skill install`.
+- **Formats and bundles** — Markdown, JSON, **SARIF 2.1.0**, **OpenVEX** (`wallfacer export --format sarif|openvex`), and the redacted `runs/<run_id>/` bundle including receipts and exploration lineage.
 - **Evidence APIs** — `wallfacer gaps --json` (`wallfacer.gaps.v1`), coverage, observation-anchoring metrics.
 
 ---
@@ -226,12 +225,17 @@ This section is the product-level contract agreed after the design evaluation ag
 - **[Implemented — N3-6]** Kubernetes `NetworkPolicy` / `RoleBinding` / `ClusterRoleBinding` (and the bound `Role` / `ClusterRole`) map to the advisory action types `k8s_network_policy_deny` and `k8s_rbac_least_privilege`; both are in `ADVISORY_ACTION_TYPES` and are never closable under the HTTP-only benign-control contract. `ChokePointRecommendation.advisory` surfaces in JSON, MCP, Web, decision-report and Markdown output.
 - **[Implemented — `v0.8.1`]** `rank_choke_points` performs cross-chain greedy weighted set cover (weighted cut risk / node-type cost), the default pipeline computes Choke Points and renders them above the raw chain list, and `plan_remediations` already emits `sg_tighten` / `iam_least_privilege` / `baseline_harden` / `edr_policy_harden`. Benign-control verification is HTTP-probe based in every sandbox tier, so non-HTTP remediations cannot reach `verified`.
 
-### 6.12 Agent-first organic fusion, anti-hallucination, and anti-laziness guardrails (N5 target)
+### 6.12 Agent-first organic fusion, anti-hallucination, and anti-laziness guardrails (N5 delivered)
 
-- **[Target, P0 — N5]** External intrusion beachheads (application code flaws and web server/proxy configurations such as Nginx, Apache httpd, Caddy, Envoy) are discovered primarily by the Agent guided by stack-agnostic framework playbooks rather than by expanding hardcoded per-server or per-language regex parsers.
-- **[Target, P0 — N5]** The persistent `SecurityGraph` supports dual-source fusion (`provenance = collector | agent_anchored`) and explicit review accountability (`review_status = unreviewed | confirmed | refuted`) with full serialization round-trip across storage backends.
-- **[Target, P0 — N5 — Anti-Hallucination]** Any Agent-submitted finding, cross-layer route/control link, or refutation admitted via MCP MUST carry verifiable `LayeredAnchor` evidence (confined file path + line range + verbatim excerpt/hash, or read-only cloud/HTTP receipt). Unverified or mismatched anchors are rejected mechanically before persistence.
-- **[Target, P0 — N5 — Anti-Laziness]** The framework exposes a persistent, priority-ordered `review_queue` over high-value exposed surfaces (unreviewed web proxy configs, public entrypoints, unanchored runtime observations, `unconsumed_signals`, skewed layers). An audit is not reported complete while high-priority external breach surfaces remain `unreviewed`.
+- **[Implemented — N5]** External intrusion beachheads (application code flaws and web server/proxy configurations such as Nginx, Apache httpd, Caddy, Envoy) are discovered primarily by the Agent guided by stack-agnostic framework playbooks rather than by expanding hardcoded per-server or per-language regex parsers.
+- **[Implemented — N5]** The persistent `SecurityGraph` supports dual-source fusion (`provenance = collector | agent_anchored`) and explicit review accountability (`review_status = unreviewed | confirmed | refuted`) with full serialization round-trip across storage backends.
+- **[Implemented — N5 — Anti-Hallucination]** Any Agent-submitted finding, cross-layer route/control link, or refutation admitted via MCP MUST carry verifiable `LayeredAnchor` evidence (confined file path + line range + verbatim excerpt/hash, or read-only cloud/HTTP receipt). Unverified or mismatched anchors are rejected mechanically before persistence.
+- **[Implemented — N5 — Anti-Laziness]** The framework exposes a persistent, priority-ordered `review_queue` over high-value exposed surfaces (unreviewed web proxy configs, public entrypoints, unanchored runtime observations, `unconsumed_signals`, skewed layers). An audit is not reported complete while high-priority external breach surfaces remain `unreviewed`.
+
+### 6.13 Least-resistance greedy exploration & open-standards funnel (N6–N7 delivered)
+
+- **[Implemented — N6]** `WallbreakerAgentEngine` + `deduction/frontier.py` ranks candidate chains dynamically by domain-agnostic `Impact * Evidence / Resistance` with root-key diversity, 3-tier role oracle, foothold-unlock boosting, and `sandbox_diff_request`.
+- **[Implemented — N7]** Five open-standard ingestion adapters live under `collectors/standards/` (`sarif`, `cyclonedx`, `ocsf`, `iac_ir`, `gateway_ir`), external plugins register via `wallfacer.collectors` entry points, standard outputs emit SARIF 2.1.0 and OpenVEX (`wallfacer export --format sarif|openvex`), and `.github/workflows/wallfacer-pr-gate.yml` closes the PR diff-gate loop.
 
 ---
 
@@ -274,9 +278,8 @@ This section is the product-level contract agreed after the design evaluation ag
 2. **Evidence-backed conclusions.** `enforce_verdict_evidence` and `AttackChain.mark_closed` are hard gates, not documentation conventions.
 3. **Secret hygiene.** Manifest references env-var names only; `.env.local` is isolated and never read by agents; all prompts, telemetry, and runs pass through the redactor.
 4. **Zero third-party runtime dependencies for the core.** Core packages stay pure stdlib; LLM and Neo4j drivers are optional adapters; `make check` and `wallfacer-core-eval-v1` must run with zero LLM calls.
-5. **Loopback-only local workbench**, origin/host validation, CSP security headers, mutation opt-in.
-6. **Frozen boundaries.** Neo4j incremental development stays frozen (the stdlib `SecurityGraph` is first-class); the L2 `compose-lite` executor stays frozen; no new lab templates; Phase 0 keeps the Semgrep OSS rule set; no offensive binaries in defensive workers; proprietary commercial live API connectors in `collectors/live/` and raw HCL/Helm/Kustomize evaluation engines stay frozen (open-standard ingestion adapters live under `collectors/standards/`).
-7. **Quality gates.** Ruff (including security rules), `mypy --strict`, core-package coverage ratchet, architecture guard, documentation guard, SARIF/link checks, and Gogs regression harness.
+5. **Frozen boundaries.** Neo4j incremental development stays frozen (the stdlib `SecurityGraph` is first-class); the L2 `compose-lite` executor stays frozen; no new lab templates; Phase 0 keeps the Semgrep OSS rule set; no offensive binaries in defensive workers; the local `127.0.0.1` Web workbench (`web/`) and legacy dual-agent blackboard (`legacy/`) have been removed; proprietary commercial live API connectors in `collectors/live/` and raw HCL/Helm/Kustomize evaluation engines stay frozen (open-standard ingestion adapters live under `collectors/standards/`).
+6. **Quality gates.** Ruff (including security rules), `mypy --strict`, core-package coverage ratchet, architecture guard, documentation guard, SARIF/link checks, and Gogs regression harness.
 
 ---
 
@@ -290,13 +293,17 @@ This section is the product-level contract agreed after the design evaluation ag
 - **M15 & M16-A**: agent-native stateful HTTP session verification and closure, evidence grading and machine-verified code anchoring; blank-client wheel, `wallfacer skill` CLI, local benign-control verification.
 - **Gogs lab and D1–D4 fixes**: real unmodified upstream regression; Macaron route-group prefix, colliding endpoint-ID disambiguation (`@{file}:{line}`), Trivy baseline artifact identity, in-handler auth guards.
 
-### 9.2 Next stages (product outcomes; live tasks in [TASKS.md](TASKS.md))
+### 9.2 Delivered & active stages (product outcomes; live tasks in [TASKS.md](TASKS.md))
 
 | Stage | Theme | Exit criteria |
 | --- | --- | --- |
-| **N1 (P0)** | Semantic correction for real attack chains | Layer-first signals with caps and `unconsumed_signals`; three-state gates with pruning invalidation; orthogonal reachability/exploitability; environment scope in evidence; typed transition rules; offline real-product precision baseline; no regression on 20/20 eval |
-| **N2 (P1)** | MCP-first usability and productization | MCP layer-signal, corridor, and context-query tools prioritized first; no-Docker onboarding path for unmodified repositories and non-code IaC/K8s/Trivy directories; PR gate / diff-aware SARIF + GitHub Action; report first screen shows noise reduction, confirmed chains, anchoring rate, closure proofs, and **Top Choke Points** (§6.11) ahead of the raw chain list; non-HTTP remediations labelled as advisory and not closable under the current verification contract; layer-first Web context matrix |
-| **N3 (P1)** | Evidence and state continuity | Layered anchor verification; chain step precondition/postcondition/capability model; M15 receipts attach to chain steps; M16-B anchoring policy thresholds; action-instance cut cost, K8s advisory action types, and AND/OR cut-leverage modelling |
-| **N4 (P2)** | Layer parity and stage depth | Per-layer context freshness & cross-layer time-drift guard (§6.10); online read-only cloud/K8s connectors; ATT&CK-aligned stage model; composed multi-vulnerability chaining; per-layer precision/recall metrics on real products |
+| **N1 (P0) — ✅ Delivered** | Semantic correction for real attack chains | Layer-first signals with caps and `unconsumed_signals`; three-state gates with pruning invalidation; orthogonal reachability/exploitability; environment scope in evidence; typed transition rules; offline real-product precision baseline; no regression on 20/20 eval |
+| **N2 (P1) — ✅ Delivered** | MCP-first usability and productization | MCP layer-signal, corridor, and context-query tools prioritized first; no-Docker onboarding path for unmodified repositories and non-code IaC/K8s/Trivy directories; PR gate / diff-aware SARIF + GitHub Action; report first screen shows noise reduction, confirmed chains, anchoring rate, closure proofs, and **Top Choke Points** (§6.11) ahead of the raw chain list; non-HTTP remediations labelled as advisory and not closable under the current verification contract |
+| **N3 (P1) — ✅ Delivered** | Evidence and state continuity | Layered anchor verification; chain step precondition/postcondition/capability model; M15 receipts attach to chain steps; M16-B anchoring policy thresholds; action-instance cut cost, K8s advisory action types, and AND/OR cut-leverage modelling |
+| **N4 (P2) — ✅ Delivered** | Layer parity and stage depth | Per-layer context freshness & cross-layer time-drift guard (§6.10); online read-only cloud/K8s connectors; ATT&CK-aligned stage model; composed multi-vulnerability chaining; per-layer precision/recall metrics on real products |
+| **N5 (P0) — ✅ Delivered** | Agent-first organic fusion, anti-hallucination & anti-laziness | Dual-source persistent graph (`collector` + `agent_anchored` + `review_status` + stale-hash invalidation), MCP assertion/refutation gate, persistent `review_queue`, modular `cli/mcp/` |
+| **N6 (P0) — ✅ Delivered** | Least-resistance greedy exploration & dual-stack live fire | Single-agent `WallbreakerAgentEngine` + `deduction/frontier.py`, 3-tier role oracle, `sandbox_diff_request`, PHP + Java dual-stack baseline |
+| **N7 (P0) — ✅ Delivered** | Open-standards funnel & surface consolidation | `collectors/standards/` (`sarif`, `cyclonedx`, `ocsf`, `iac_ir`, `gateway_ir`), `wallfacer.collectors` plugins, `wallfacer export --format sarif|openvex`, `wallfacer-pr-gate.yml`, 10 canonical MCP tools, removal of `legacy/` & `web/` |
+| **N8 (P0) — 🔄 In Progress** | Token efficiency, evidence packets & Stage 6 validation | Tool-output distillation & token ledger (N8-1), `UncertaintyItem` frontier, routed equivalence folding, round-0 packet & `deduce_subgraph` (N8-2); stateless short episodes pruned after Stage 6 A/B (N8-3, PR #225) |
 
 See [ITERATION_PLAN.md](ITERATION_PLAN.md) for strategic trade-offs and [TASKS.md](TASKS.md) for the live task board and dependency tracking.

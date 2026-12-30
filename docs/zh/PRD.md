@@ -1,7 +1,7 @@
 # Cyber Wallfacer（面壁者）产品需求文档（PRD）
 
-> **文档状态**：v0.9——多层上下文版（在 v0.8.1 Gogs 靶场回归之后重写）
-> **基线**：`v0.8.1` + Gogs 靶场缺陷修复 D1–D4（`e107cf4`）；已交付里程碑 M1–M15 与 M16-A。
+> **文档状态**：v0.13+——多层上下文与开放标准入图漏斗版
+> **基线**：`v0.13+`（`N1–N7` 已交付，`N8` 进行中）；已交付里程碑 M1–M16-A 归档于 [DELIVERED_MILESTONES.md](DELIVERED_MILESTONES.md)。
 > **配套文档**：[系统架构设计](ARCHITECTURE.md) · [输入契约](INPUT_SPEC.md) · [Gogs 靶场报告](GOGS_LAB_REPORT.md) · [沙箱计划](SANDBOX_PLAN.md) · [迭代计划](ITERATION_PLAN.md) · [实时任务看板](TASKS.md) · [技术债登记](TECHDEBT.md) · [已交付里程碑归档](DELIVERED_MILESTONES.md) · [仓库约定](../../AGENTS.md)
 
 ---
@@ -56,10 +56,10 @@ Cyber Wallfacer 把攻击链建模为**控制姿态加权的资产可达性 + �
 
 | 用户 | 主要任务 | 自然入口 | 成功的表现 |
 | --- | --- | --- | --- |
-| **蓝队 AppSec / 产品安全工程师** | 在真实 WAF、鉴权、EDR、基线与 IAM 上下文下，判断 SAST/CVE/基线发现是否真的可被利用，以及先修什么 | CLI / MCP / 本地 Web 工作台 | 噪声收敛为少量有证据的可达路径；每个修复都对应到某个控制 |
+| **蓝队 AppSec / 产品安全工程师** | 在真实 WAF、鉴权、EDR、基线与 IAM 上下文下，判断 SAST/CVE/基线发现是否真的可被利用，以及先修什么 | CLI / MCP | 噪声收敛为少量有证据的可达路径；每个修复都对应到某个控制 |
 | **云原生安全 / DevSecOps 工程师** | 梳理暴露 → 身份 → 云资源 → Crown Jewel；理解 IAM 爆炸半径与网络路径 | Workspace + CLI / MCP | 跨层路径、身份切换与一次切断多条路径的 Choke Point |
 | **Coding Agent / CI 流水线** | 获取结构化修复简报、修补代码、重放攻击与良性对照、产出 PR 证明块 | MCP + SKILL + SARIF | 修复-验证闭环以机器可读证明闭合链路 |
-| **验证控制态势的安全工程师** | 理解哪些控制只是被配置、是否有效、哪些检测是静默的 | CLI / Web 工作台 / gaps API | 按层的上下文覆盖、未被消费的信号与明确的覆盖缺口，而不是虚假的安心感 |
+| **验证控制态势的安全工程师** | 理解哪些控制只是被配置、是否有效、哪些检测是静默的 | CLI / MCP / gaps API | 按层的上下文覆盖、未被消费的信号与明确的覆盖缺口，而不是虚假的安心感 |
 
 ---
 
@@ -111,10 +111,9 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 
 ## 5. 交互界面
 
-- **CLI**——`wallfacer {workspace,graph,source,binding,align,audit,deduce,verify,close,run,lab,gaps,discover,mcp,skill,serve}`。
-- **MCP**——`wallfacer mcp` 通过 stdio JSON-RPC 2.0 提供 19 个工具：onboarding/readiness、gaps、流水线运行、gate/choke-point/coverage 查询、修复简报与闭合、运行时观测锚定/反驳、状态化沙箱请求/会话/finding/闭合重放、CVE 运行时验证。打包的技能通过 `wallfacer skill install` 安装。
-- **本地 Web 工作台**——只绑定 `127.0.0.1`；默认只读；写端点需要 `--allow-mutations`；启用 CSP 与来源校验。
-- **格式与产物包**——Markdown、JSON、**SARIF 2.1.0**，以及脱敏的 `runs/<run_id>/` 产物包（含 receipts 与 exploration 谱系）。
+- **CLI**——`wallfacer {workspace,graph,source,binding,align,audit,deduce,verify,close,run,lab,gaps,discover,onboard,gate,export,mcp,skill}`。
+- **MCP**——`wallfacer mcp` 通过 stdio JSON-RPC 2.0 提供 **10 个标准正交工具**（`wallfacer_workspace`、`wallfacer_orient`、`wallfacer_graph_query`、`wallfacer_verify_anchor`、`wallfacer_graph_write`、`wallfacer_run_pipeline`、`wallfacer_plan_choke_points`、`wallfacer_sandbox_http`、`wallfacer_sandbox_probe`、`wallfacer_closure`），配套 `_state` 游标信封。打包的技能通过 `wallfacer skill install` 安装。
+- **格式与产物包**——Markdown、JSON、**SARIF 2.1.0**、**OpenVEX**（`wallfacer export --format sarif|openvex`），以及脱敏的 `runs/<run_id>/` 产物包（含 receipts 与 exploration 谱系）。
 - **证据 API**——`wallfacer gaps --json`（`wallfacer.gaps.v1`）、覆盖率、观测锚定指标。
 
 ---
@@ -226,12 +225,19 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 - **[已实现——N3-6]** Kubernetes `NetworkPolicy` / `RoleBinding` / `ClusterRoleBinding`（以及被绑定的 `Role` / `ClusterRole`）映射到建议性动作类型 `k8s_network_policy_deny` 与 `k8s_rbac_least_privilege`；两者都在 `ADVISORY_ACTION_TYPES` 中，在仅 HTTP 良性对照契约下永不可闭合。`ChokePointRecommendation.advisory` 在 JSON、MCP、Web、决策报告与 Markdown 输出中呈现。
 - **[已实现——`v0.8.1`]** `rank_choke_points` 执行跨链贪心加权集合覆盖（加权切断风险 / 节点类型成本），默认流水线会计算 Choke Point 并渲染在原始链列表之上，`plan_remediations` 已产出 `sg_tighten` / `iam_least_privilege` / `baseline_harden` / `edr_policy_harden`。良性对照验证在所有沙箱层级都是基于 HTTP 探针的，因此非 HTTP 修复无法达到 `verified`。
 
-### 6.12 Agent 优先的有机融合、防幻觉与防模型偷懒护栏（N5 目标）
+### 6.12 Agent 优先的有机融合、防幻觉与防模型偷懒护栏（N5 已交付）
 
-- **[目标，P0——N5]** 外部侵入主攻坚点（应用代码侧漏洞与 Nginx、Apache httpd、Caddy、Envoy 等任意 Web 服务/代理配置）主要由外部 Agent 在技术栈无关的框架指引下发现，而不再通过无限扩展单品类硬编码正则解析器来实现。
-- **[目标，P0——N5]** 持久化 `SecurityGraph` 支持双源融合（`provenance = collector | agent_anchored`）与显式审查问责（`review_status = unreviewed | confirmed | refuted`），并在全部存储后端间完整往返持久化。
-- **[目标，P0——N5——防幻觉]** Agent 通过 MCP 提交的任何发现、跨层路由/控制边或排除结论（refute）必须附带可验证的 `LayeredAnchor` 证据（受限文件路径 + 行号区间 + 逐字摘录/哈希，或只读云/HTTP receipt）；校验失败或原文不匹配的写入在落库前被机械拒绝。
-- **[目标，P0——N5——防模型偷懒]** 框架基于持久化图暴露按高价值暴露面排序的 `review_queue`（未审查的 Web 代理配置文件、公网入口路由、未锚定运行时观测、`unconsumed_signals`、过期层快照）。只要高优外部侵入面仍处于 `unreviewed` 状态，报告与覆盖率门禁就如实标明审查未闭环。
+- **[已实现 — N5]** 外部侵入主攻坚点（应用代码侧漏洞与 Nginx、Apache httpd、Caddy、Envoy 等任意 Web 服务/代理配置）主要由外部 Agent 在技术栈无关的框架指引下发现，而不再通过无限扩展单品类硬编码正则解析器来实现。
+- **[已实现 — N5]** 持久化 `SecurityGraph` 支持双源融合（`provenance = collector | agent_anchored`）与显式审查问责（`review_status = unreviewed | confirmed | refuted`），并在全部存储后端间完整往返持久化。
+- **[已实现 — N5 — 防幻觉]** Agent 通过 MCP 提交的任何发现、跨层路由/控制边或排除结论（refute）必须附带可验证的 `LayeredAnchor` 证据（受限文件路径 + 行号区间 + 逐字摘录/哈希，或只读云/HTTP receipt）；校验失败或原文不匹配的写入在落库前被机械拒绝。
+- **[已实现 — N5 — 防模型偷懒]** 框架基于持久化图暴露按高价值暴露面排序的 `review_queue`（未审查的 Web 代理配置文件、公网入口路由、未锚定运行时观测、`unconsumed_signals`、过期层快照）。只要高优外部侵入面仍处于 `unreviewed` 状态，报告与覆盖率门禁就如实标明审查未闭环。
+
+---
+
+### 6.13 最小阻力贪心探索与开放标准漏斗（N6–N7 已交付）
+
+- **[已实现 — N6]** `WallbreakerAgentEngine` + `deduction/frontier.py` 基于领域无关的 `Impact * Evidence / Resistance` 动态排序候选链，支持根因多样性、三层角色预言机、立足点解锁提权与 `sandbox_diff_request`。
+- **[已实现 — N7]** `collectors/standards/` 下交付 5 个开放标准适配器（`sarif`、`cyclonedx`、`ocsf`、`iac_ir`、`gateway_ir`），外部插件通过 `wallfacer.collectors` 入口点注册，标准输出导出 SARIF 2.1.0 与 OpenVEX（`wallfacer export --format sarif|openvex`），`.github/workflows/wallfacer-pr-gate.yml` 闭环 PR diff 门禁。
 
 ---
 
@@ -275,9 +281,8 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 2. **证据支撑的结论。** `enforce_verdict_evidence` 与 `AttackChain.mark_closed` 是硬门控，而非文档约定。
 3. **密钥卫生。** Manifest 只引用环境变量名；`.env.local` 隔离且不被 agent 读取；所有 prompt、遥测与 runs 都经过脱敏器。
 4. **核心零三方运行时依赖。** 核心包保持纯 stdlib；LLM 与 Neo4j 驱动是可选适配器；`make check` 与 `wallfacer-core-eval-v1` 必须在零 LLM 调用下运行。
-5. **本地工作台仅回环**、来源/Host 校验、CSP 安全响应头、写操作需显式开启。
-6. **冻结边界。** Neo4j 增量开发保持冻结（stdlib `SecurityGraph` 为一等公民）；L2 `compose-lite` 执行器保持冻结；不新增靶场模板；Phase 0 沿用 Semgrep OSS 规则集；防御性 worker 不包含攻击性二进制；`collectors/live/` 商业专有在线 API 连接器与原始 HCL/Helm/Kustomize 求值引擎保持冻结（开放标准适配器统一收口至 `collectors/standards/`）。
-7. **质量门禁。** Ruff（含安全规则）、`mypy --strict`、核心包覆盖率棘轮、架构守卫、文档守卫、SARIF/链接检查，以及 Gogs 回归 harness。
+5. **冻结边界。** Neo4j 增量开发保持冻结（stdlib `SecurityGraph` 为一等公民）；L2 `compose-lite` 执行器保持冻结；不新增靶场模板；Phase 0 沿用 Semgrep OSS 规则集；防御性 worker 不包含攻击性二进制；`collectors/live/` 商业专有在线 API 连接器与原始 HCL/Helm/Kustomize 求值引擎保持冻结（开放标准适配器统一收口至 `collectors/standards/`）；原本地 `127.0.0.1` Web 工作台（`web/`）与旧双 Agent 黑板（`legacy/`）均已移除。
+6. **质量门禁。** Ruff（含安全规则）、`mypy --strict`、核心包覆盖率棘轮、架构守卫、文档守卫、SARIF/链接检查，以及 Gogs 回归 harness。
 
 ---
 
@@ -291,13 +296,17 @@ workspace/                     # 一个项目，一个 project_id 命名空间
 - **M15 与 M16-A**：Agent 原生的状态化 HTTP 会话验证与闭合、证据分级与机器验证代码锚定；干净客户端 wheel、`wallfacer skill` CLI、本地良性对照验证。
 - **Gogs 靶场与 D1–D4 修复**：真实未修改上游回归；Macaron 路由组前缀、冲突端点 id 消歧（`@{file}:{line}`）、Trivy 基线产物身份、handler 内鉴权守卫。
 
-### 9.2 后续阶段（产品产出；实时任务见 [TASKS.md](TASKS.md)）
+### 9.2 已交付与进行中阶段（产品产出；实时任务见 [TASKS.md](TASKS.md)）
 
 | 阶段 | 主题 | 退出标准 |
 | --- | --- | --- |
-| **N1（P0）** | 面向真实攻击链的语义纠偏 | 带限量与 `unconsumed_signals` 的层优先信号；带剪枝失效的三态门控；正交可达性/可利用性；证据携带环境作用域；带类型转移规则；离线真实产品精度基线；20/20 评测零回归 |
-| **N2（P1）** | MCP 优先的易用性与产品化 | 优先交付 MCP 层信号、走廊与上下文查询工具；面向未修改仓库及纯 IaC/K8s/Trivy 目录的免 Docker 上手路径；PR 门禁 / diff-aware SARIF + GitHub Action；报告首屏在原始链列表之前展示噪声削减、确认链数、锚定率、闭合证明数与 **Top Choke Points**（§6.11）；非 HTTP 修复标注为建议性且在当前验证契约下不可闭合；层优先 Web 上下文矩阵 |
-| **N3（P1）** | 证据与状态连续性 | 分层锚定验证；链步骤前置/后置条件/能力模型；M15 receipt 挂接链步骤；M16-B 锚定策略阈值；动作实例截断成本、K8s 建议性动作类型与 AND/OR 截断杠杆建模 |
-| **N4（P2）** | 层间对等与阶段深度 | 按层上下文新鲜度与跨层时间漂移守卫（§6.10）；云/K8s 在线只读连接器；ATT&CK 对齐阶段模型；组合式多漏洞级联；真实产品按层精确率/召回率指标 |
+| **N1（P0）— ✅ 已交付** | 面向真实攻击链的语义纠偏 | 带限量与 `unconsumed_signals` 的层优先信号；带剪枝失效的三态门控；正交可达性/可利用性；证据携带环境作用域；带类型转移规则；离线真实产品精度基线；20/20 评测零回归 |
+| **N2（P1）— ✅ 已交付** | MCP 优先的易用性与产品化 | 优先交付 MCP 层信号、走廊与上下文查询工具；面向未修改仓库及纯 IaC/K8s/Trivy 目录的免 Docker 上手路径；PR 门禁 / diff-aware SARIF + GitHub Action；报告首屏在原始链列表之前展示噪声削减、确认链数、锚定率、闭合证明数与 **Top Choke Points**（§6.11）；非 HTTP 修复标注为建议性且在当前验证契约下不可闭合 |
+| **N3（P1）— ✅ 已交付** | 证据与状态连续性 | 分层锚定验证；链步骤前置/后置条件/能力模型；M15 receipt 挂接链步骤；M16-B 锚定策略阈值；动作实例截断成本、K8s 建议性动作类型与 AND/OR 截断杠杆建模 |
+| **N4（P2）— ✅ 已交付** | 层间对等与阶段深度 | 按层上下文新鲜度与跨层时间漂移守卫（§6.10）；云/K8s 在线只读连接器；ATT&CK 对齐阶段模型；组合式多漏洞级联；真实产品按层精确率/召回率指标 |
+| **N5（P0）— ✅ 已交付** | Agent 优先有机融合、防幻觉与防偷懒 | 双源持久化图谱（`collector` + `agent_anchored` + `review_status` + 哈希陈旧失效）、MCP 断言/证伪闸门、持久化 `review_queue`、模块化 `cli/mcp/` |
+| **N6（P0）— ✅ 已交付** | 最小阻力贪心探索与双栈实弹基线 | 单 Agent `WallbreakerAgentEngine` + `deduction/frontier.py`、三层角色预言机、`sandbox_diff_request`、PHP + Java 双栈基线 |
+| **N7（P0）— ✅ 已交付** | 开放标准漏斗与交互面收敛 | `collectors/standards/`（`sarif`、`cyclonedx`、`ocsf`、`iac_ir`、`gateway_ir`）、`wallfacer.collectors` 插件、`wallfacer export --format sarif|openvex`、`wallfacer-pr-gate.yml`、10 个标准正交 MCP 工具、移除 `legacy/` 与 `web/` |
+| **N8（P0）— 🔄 进行中** | Token 效率、证据包与 Stage 6 验证 | 工具出口蒸馏与 Token 账本（N8-1）、`UncertaintyItem` 前沿、已路由等价类折叠、第 0 轮证据包与 `deduce_subgraph`（N8-2）；无状态短 Episode 经 Stage 6 A/B 剪枝（N8-3，PR #225） |
 
 战略权衡见 [ITERATION_PLAN.md](ITERATION_PLAN.md)，实时任务看板与依赖跟踪见 [TASKS.md](TASKS.md)。
