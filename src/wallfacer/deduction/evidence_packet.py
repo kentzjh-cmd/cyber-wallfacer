@@ -94,7 +94,7 @@ def _read_sink_code_window(
         if not resolved.is_file():
             return None
         lines = resolved.read_text(encoding="utf-8", errors="replace").splitlines()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
     if not lines:
         return None

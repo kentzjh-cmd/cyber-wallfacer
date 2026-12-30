@@ -148,7 +148,7 @@ def _validate_plugin_spec(
 def _load_collector_plugins(registry: CollectorRegistry) -> None:
     try:
         eps = importlib.metadata.entry_points(group=PLUGIN_ENTRY_POINT_GROUP)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _LOGGER.warning("Failed to query %s entry points: %s", PLUGIN_ENTRY_POINT_GROUP, exc)
         return
     for ep in eps:
@@ -170,7 +170,7 @@ def _load_collector_plugins(registry: CollectorRegistry) -> None:
             registry.register(spec.layer, norm_provider, collector, spec)
             for alias in spec.aliases:
                 registry.register(spec.layer, str(alias).strip().lower(), collector)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             _LOGGER.warning("Failed to load collector plugin %r: %s", getattr(ep, "name", ep), exc)
 
 

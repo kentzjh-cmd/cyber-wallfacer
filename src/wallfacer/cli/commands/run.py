@@ -200,7 +200,7 @@ def _build_wallbreaker_stateful_context(
                     base_url=http_session.direct_base_url or http_session.waf_base_url or None,
                     timeout=10.0,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 if tracker is not None:
                     tracker.record_event(
                         "deduce",

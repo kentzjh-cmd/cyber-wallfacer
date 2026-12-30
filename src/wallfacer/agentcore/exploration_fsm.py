@@ -221,7 +221,7 @@ class ExplorationFSM:
             return False
         try:
             return bool(self._has_pending_review_queue())
-        except Exception:  # noqa: BLE001
+        except Exception:
             return False
 
     def observe_step(

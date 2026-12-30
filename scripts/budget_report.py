@@ -16,6 +16,18 @@ PACKAGE_WARN_BUFFER = 150
 SOFT_FILE_LOC = 500
 MAX_LINE_LENGTH = 160
 
+# Downward-only ceilings for test files already over 1,000 LOC.
+# New regressions belong in focused domain test files rather than growing these.
+FROZEN_TEST_FILE_BUDGETS: dict[str, int] = {
+    "tests/test_code_audit_agent.py": 1506,
+    "tests/test_config_recon_agent.py": 1470,
+    "tests/test_model_pool.py": 1469,
+    "tests/test_live_collectors_and_sandbox.py": 1445,
+    "tests/test_live_probe_synthesis.py": 1396,
+    "tests/test_collectors_and_bindings.py": 1079,
+    "tests/test_context_compiler.py": 1012,
+}
+
 # Downward-only per-subpackage LOC ratchet. Lower values after each slimming PR;
 # never raise without explicit architectural review.
 PACKAGE_LOC_BUDGETS: dict[str, int] = {
@@ -24,7 +36,7 @@ PACKAGE_LOC_BUDGETS: dict[str, int] = {
     "collectors": 11812,
     "deduction": 9313,
     "cli": 6019,
-    "graph": 6142,
+    "graph": 6141,
     "service": 10620,
     "workspace": 4027,
     "guardrails": 2570,
@@ -131,6 +143,16 @@ def main(argv: list[str] | None = None) -> int:
         violations.append(
             f"line-length: {rel_repo}:{lineno} is {line_len} chars (> {MAX_LINE_LENGTH})"
         )
+
+    for rel_test, ceil in FROZEN_TEST_FILE_BUDGETS.items():
+        test_path = REPO_ROOT / rel_test
+        if not test_path.exists():
+            continue
+        cur = _count_lines(test_path)
+        if cur > ceil:
+            violations.append(f"frozen-test: {rel_test} is {cur} LOC > ceiling {ceil} (+{cur - ceil})")
+        elif cur < ceil:
+            tighten_hints.append(f"{rel_test}: {cur} (lower frozen ceiling from {ceil})")
 
     if warnings:
         print("")

@@ -108,7 +108,7 @@ def _read_bounded_context(
         if not candidate.is_file() or candidate.stat().st_size > max_file_bytes:
             return ""
         lines = candidate.read_text(encoding="utf-8", errors="replace").splitlines()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return ""
     lo = max(1, (start_line or 1) - 5)
     hi = min(len(lines), max(lo, (end_line or start_line or 1) + 5))
@@ -204,7 +204,7 @@ class FindingCritic:
                                 str(parsed.get("reason") or "").strip()
                             )[:300]
                             source = "llm_critic"
-                except Exception:  # noqa: BLE001
+                except Exception:
                     verdict_str = ""
 
             reviewed = bool(verdict_str)

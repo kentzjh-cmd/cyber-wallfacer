@@ -329,7 +329,7 @@ class AuthSessionProvider:
 
         opener = self._build_opener()
         try:
-            with opener.open(req, timeout=self._timeout) as resp:  # noqa: S310
+            with opener.open(req, timeout=self._timeout) as resp:
                 text = resp.read().decode("utf-8", "replace")
                 set_cookies = list(resp.headers.get_all("Set-Cookie") or [])
                 hdrs = {k.lower(): v for k, v in resp.headers.items()}
