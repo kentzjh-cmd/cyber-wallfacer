@@ -10,8 +10,8 @@ Use this playbook to collect **read-only, open-standard** snapshots from native 
 ## 1. SARIF 2.1.0 (`layer: code`, `provider: sarif`)
 
 ```bash
-# Semgrep (local rules or registry config)
-semgrep scan --config dev/sast/lab.rules.yaml --sarif --output sources/sarif/semgrep.sarif ./app
+# Semgrep (local rules or registry config; run from inside ./app so URIs stay repo-relative)
+(cd ./app && semgrep scan --config "$OLDPWD/dev/sast/lab.rules.yaml" --sarif --output "$OLDPWD/sources/sarif/semgrep.sarif" .)
 
 # Trivy filesystem SARIF
 trivy fs --offline-scan --format sarif --output sources/sarif/trivy.sarif ./app
@@ -145,6 +145,7 @@ sources:
 wallfacer source catalog
 wallfacer source check --workspace .
 wallfacer source sync --workspace .
+wallfacer align --workspace .
 wallfacer workspace status --workspace .
 wallfacer run --workspace . --include-cves --save-run --format json
 wallfacer export --run-dir <run_dir> --format sarif --output report.sarif.json

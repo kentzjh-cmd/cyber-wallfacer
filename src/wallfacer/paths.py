@@ -158,7 +158,8 @@ def canonicalize_uri(
     """Map a scanner artifact URI onto the canonical coordinate space.
 
     * An absolute URI matching one of ``repo_roots`` is converted via ``relative_to`` into
-      ``{repo_id}/{rel_path}`` (most specific root wins).
+      ``{repo_id}/{rel_path}`` (most specific root wins); a cwd-relative URI sharing a
+      2+-segment leading slice of one of ``repo_roots`` is stripped the same way.
     * A URI that already starts with a known ``repo_id`` is kept as-is.
     * A repository-relative URI is prefixed with the only configured ``repo_id``.
     * With several repositories, or an absolute URI from another host/container, a
@@ -176,6 +177,13 @@ def canonicalize_uri(
     normalized = normalize_rel_path(uri)
     if not normalized:
         return normalized
+    if not is_absolute and repo_roots:
+        parts = normalized.split("/")
+        for r in sorted(repo_roots, key=lambda x: len(str(x)), reverse=True):
+            rp = [p for p in Path(r).as_posix().split("/") if p]
+            for k in range(min(len(parts) - 1, len(rp)), 1, -1):
+                if parts[:k] == rp[-k:]:
+                    return canonical_path(rp[-1], "/".join(parts[k:]))
     candidates = [rid for rid in (str(r).strip().strip("/") for r in repo_ids) if rid]
     if not candidates:
         return normalized

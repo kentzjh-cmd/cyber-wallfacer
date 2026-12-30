@@ -300,3 +300,35 @@ class TestN7LiveFireRegressions(unittest.TestCase):
         self.assertIn("k8s-ctr:prod:socket-probe:app", node_ids)
         self.assertIn("k8s-role:cluster-admin", node_ids)
         self.assertTrue(any(e.target_id == "k8s-role:cluster-admin" for e in edges))
+
+    def test_canonicalize_uri_anchors_cwd_relative_single_repo_path(self) -> None:
+        roots = ("/workspace/cyber-wallfacer/examples/juice-shop-lab/repos/juice-shop",)
+        self.assertEqual(
+            canonicalize_uri(
+                "examples/juice-shop-lab/repos/juice-shop/routes/search.ts",
+                repo_ids=("juice-shop",),
+                repo_roots=roots,
+            ),
+            "juice-shop/routes/search.ts",
+        )
+        self.assertEqual(
+            canonicalize_uri(
+                "repos/juice-shop/routes/login.ts",
+                repo_ids=("juice-shop",),
+                repo_roots=roots,
+            ),
+            "juice-shop/routes/login.ts",
+        )
+        self.assertEqual(
+            canonicalize_uri("routes/search.ts", repo_ids=("juice-shop",), repo_roots=roots),
+            "juice-shop/routes/search.ts",
+        )
+        self.assertEqual(
+            canonicalize_uri("juice-shop/routes/search.ts", repo_ids=("juice-shop",), repo_roots=roots),
+            "juice-shop/routes/search.ts",
+        )
+        # Without repo_roots, relative nested same-name dirs stay preserved under the root prefix.
+        self.assertEqual(
+            canonicalize_uri("src/juice-shop/handler.ts", repo_ids=("juice-shop",)),
+            "juice-shop/src/juice-shop/handler.ts",
+        )
