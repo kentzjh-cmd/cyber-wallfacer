@@ -180,6 +180,7 @@ class LiveHttpSandbox:
         self._edr_observer = edr_observer
         self._receipt_store = receipt_store
         self._recorded_probes: dict[str, LiveProbe] = {}
+        self._positive_baseline_probes: dict[str, set[str]] = {}
         self._recorded_probes_lock = threading.Lock()
         self._auth_headers = self._transport.auth_headers
         self._auth_provider = self._transport.auth_provider
@@ -387,16 +388,7 @@ class LiveHttpSandbox:
         timeout: int = 15,
     ) -> ProbeResponse:
         """Send one HTTP request to the validated target and return the response."""
-        return self._transport.send(
-            method,
-            base_url,
-            entry_point,
-            params,
-            headers,
-            body,
-            host_header,
-            timeout,
-        )
+        return self._transport.send(method, base_url, entry_point, params, headers, body, host_header, timeout)
 
 
     def _resolve_request_headers(
@@ -407,11 +399,7 @@ class LiveHttpSandbox:
         force_refresh: bool = False,
     ) -> dict[str, str]:
         """Merge static auth headers, dynamic session headers, and probe headers."""
-        return self._transport.resolve_headers(
-            probe_headers,
-            auth_profile,
-            force_refresh=force_refresh,
-        )
+        return self._transport.resolve_headers(probe_headers, auth_profile, force_refresh=force_refresh)
 
     # -- probe execution -------------------------------------------------------
     def _execute(self, probe: LiveProbe) -> dict[str, Any]:
@@ -420,12 +408,8 @@ class LiveHttpSandbox:
         if profile is None:
             raise RuntimeError("LiveHttpSandbox requires a probe profile")
         return execute_probe(
-            probe,
-            profile,
-            request=self._request,
-            resolve_headers=self._resolve_request_headers,
-            auth_provider=self._auth_provider,
-            redactor=self._redactor,
+            probe, profile, request=self._request, resolve_headers=self._resolve_request_headers,
+            auth_provider=self._auth_provider, redactor=self._redactor,
         )
 
     def _evidences(self, result: dict[str, Any]) -> tuple[Evidence, ...]:
@@ -488,6 +472,8 @@ class LiveHttpSandbox:
         if record_probe and result["transport_ok"]:
             with self._recorded_probes_lock:
                 self._recorded_probes[chain.chain_id] = executed_probe
+                if result["sink_triggered"]:
+                    self._positive_baseline_probes.setdefault(chain.chain_id, set()).add(executed_probe.probe_id)
         waf_ref, direct_ref = record_receipts(
             executed_probe,
             result,
@@ -885,27 +871,28 @@ class LiveHttpSandbox:
 
         result = self._execute(effective)
         if not result["transport_ok"]:
-            return build_transport_error_observation(
-                chain,
-                task,
-                profile,
-                effective,
-                synthesized,
-                result,
-                self._observation_context(),
-            )
+            return build_transport_error_observation(chain, task, profile, effective, synthesized, result, self._observation_context())
+        if not is_closure and result["sink_triggered"]:
+            with self._recorded_probes_lock:
+                self._positive_baseline_probes.setdefault(chain.chain_id, set()).add(effective.probe_id)
         return build_task_observation(
-            chain,
-            task,
-            profile,
-            effective,
-            synthesized,
-            details,
-            overrides,
-            result,
-            self._observation_context(),
-            is_closure=is_closure,
-            remediation=remediation,
+            chain, task, profile, effective, synthesized, details, overrides, result,
+            self._observation_context(), is_closure=is_closure, remediation=remediation,
+            has_positive_baseline=self._has_positive_baseline(chain, effective.probe_id) if is_closure else True,
+        )
+
+    def _has_positive_baseline(self, chain: AttackChain, probe_id: str) -> bool:
+        """Return True only if ``probe_id`` previously reproduced ``sink_triggered=True``."""
+        if not probe_id:
+            return False
+        with self._recorded_probes_lock:
+            if probe_id in self._positive_baseline_probes.get(chain.chain_id, ()):
+                return True
+        prefix = f"{probe_id}@"
+        return any(
+            ev.source == "live-target-probe:compare" and ev.location.startswith(prefix) and "sink_triggered=True" in ev.summary
+            for gate in chain.gates
+            for ev in gate.evidences
         )
 
     def verify_benign_control(
@@ -997,63 +984,36 @@ class LiveHttpSandbox:
         sandbox only observes the new behaviour and never mutates the target.
         """
         replay = self.replay_chain(chain, prefer_recorded=True)
-        attack_broken = (
-            bool(replay.waf_blocked or not replay.sink_triggered) if replay.probe_executed else False
-        )
+        missing_baseline = False
+        probe_id = ""
+        if replay.probe_executed and not replay.waf_blocked and not replay.sink_triggered:
+            probe_id = next((ev.location.split("@", 1)[0] for ev in replay.evidences if ev.source == "live-target-probe:compare" and "@" in ev.location), "")
+            if not probe_id:
+                with self._recorded_probes_lock:
+                    rec = self._recorded_probes.get(chain.chain_id)
+                    probe_id = rec.probe_id if rec is not None else ""
+            missing_baseline = not self._has_positive_baseline(chain, probe_id)
+        attack_broken = bool(replay.waf_blocked or not replay.sink_triggered) if (replay.probe_executed and not missing_baseline) else False
         control_passed, control_evidences = self.verify_benign_control(chain)
-        # N2-1: advisory (non-HTTP) remediations are never closable under the
-        # HTTP-only benign-control verification contract.
+        # N2-1: advisory (non-HTTP) remediations are never closable under the HTTP-only benign-control contract.
         closed = bool(attack_broken and control_passed is not False and not remediation.advisory)
-        control_state = (
-            "passed"
-            if control_passed is True
-            else ("failed" if control_passed is False else "skipped")
-        )
-        evidences = list(replay.evidences)
-        evidences.extend(control_evidences)
-        evidences.append(
-            Evidence(
-                source="live-target-probe:closure",
-                location=f"remediation:{remediation.action_type}",
-                summary=(
-                    f"Replayed '{remediation.title}' probe after remediation: "
-                    f"waf_blocked={replay.waf_blocked}, sink_triggered={replay.sink_triggered}, "
-                    f"control_check={control_state}, closure_verified={closed}"
-                    + ("" if replay.probe_executed else "; no probe executed, closure unverified")
-                ),
-            )
-        )
-        return ProofOfClosureResult(
-            chain_id=chain.chain_id,
-            remediation=remediation,
-            closed=closed,
-            replay_result=replay,
-            evidences=tuple(evidences),
-            control_passed=control_passed,
-        )
+        control_state = "passed" if control_passed is True else ("failed" if control_passed is False else "skipped")
+        evidences = [*replay.evidences, *control_evidences]
+        detail = "" if replay.probe_executed else "; no probe executed, closure unverified"
+        if missing_baseline:
+            detail = f"; missing positive-control baseline: probe '{probe_id or 'unknown'}' never reproduced sink_triggered=True before remediation; refusing to certify closure"
+        evidences.append(Evidence(
+            source="live-target-probe:closure", location=f"remediation:{remediation.action_type}",
+            summary=f"Replayed '{remediation.title}' probe after remediation: waf_blocked={replay.waf_blocked}, sink_triggered={replay.sink_triggered}, control_check={control_state}, closure_verified={closed}{detail}",
+        ))
+        return ProofOfClosureResult(chain_id=chain.chain_id, remediation=remediation, closed=closed, replay_result=replay, evidences=tuple(evidences), control_passed=control_passed)
 
 
 __all__ = [
-    "BenignControlSpec",
-    "DEFAULT_BLOCKED_STATUS",
-    "DEFAULT_EVENT_PATTERN",
-    "DEFAULT_MAX_SYNTHESIZED_PROBES",
-    "LiveHttpSandbox",
-    "LiveProbe",
-    "LiveProbeProfile",
-    "ProbeResponse",
-    "ProbeSynthesisResult",
-    "SAFE_SYNTHESIS_METHODS",
-    "SYNTHESIS_CANARY_TOKEN",
-    "UnsafeTargetURLError",
-    "WAF_BACKEND_PRESETS",
-    "WafBackendCriteria",
-    "evaluate_sink",
-    "evaluate_variant_probe_verdict",
-    "is_destructive_payload",
-    "load_probe_profile",
-    "normalize_matched_rule_ids",
-    "resolve_waf_criteria",
-    "synthesize_live_probe",
+    "BenignControlSpec", "DEFAULT_BLOCKED_STATUS", "DEFAULT_EVENT_PATTERN", "DEFAULT_MAX_SYNTHESIZED_PROBES",
+    "LiveHttpSandbox", "LiveProbe", "LiveProbeProfile", "ProbeResponse", "ProbeSynthesisResult",
+    "SAFE_SYNTHESIS_METHODS", "SYNTHESIS_CANARY_TOKEN", "UnsafeTargetURLError", "WAF_BACKEND_PRESETS",
+    "WafBackendCriteria", "evaluate_sink", "evaluate_variant_probe_verdict", "is_destructive_payload",
+    "load_probe_profile", "normalize_matched_rule_ids", "resolve_waf_criteria", "synthesize_live_probe",
     "validate_target_url",
 ]

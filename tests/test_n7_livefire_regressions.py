@@ -26,6 +26,48 @@ from wallfacer.paths import canonicalize_uri
 from wallfacer.service.impact_router import _resolve_source_file
 
 
+def _make_sqli_closure_chain(
+    chain_id: str,
+    *,
+    gate_evidences: list[Any] | None = None,
+) -> Any:
+    from wallfacer.models import (
+        AttackChain,
+        ChainStatus,
+        ControlGate,
+        ExploitHypothesis,
+        ImpactLevel,
+        KillChainStage,
+        VerificationLevel,
+    )
+
+    return AttackChain(
+        chain_id=chain_id,
+        target_node_id="ep:search",
+        path_node_ids=["ep:search", "cj:db"],
+        crown_jewel_ids=["cj:db"],
+        impact_level=ImpactLevel.HIGH,
+        status=ChainStatus.EXPLOITABLE,
+        verification_level=VerificationLevel.SANDBOX_CONFIRMED,
+        exploit_hypothesis=ExploitHypothesis(
+            entry_point="/rest/products/search",
+            vector="sqli",
+            vuln_type="SQLi",
+        ),
+        gates=[
+            ControlGate(
+                gate_id="gate-p3-waf",
+                layer=ControlLayer.WAF,
+                stage=KillChainStage.WAF_BYPASS,
+                node_id="ep:search",
+                description="No WAF",
+                verdict=GateVerdict.BYPASSED,
+                evidences=list(gate_evidences or ()),
+            )
+        ],
+    )
+
+
 class TestN7LiveFireRegressions(unittest.TestCase):
     """Covers real dirty-data bugs found during offline live-fire verification."""
 
@@ -332,3 +374,250 @@ class TestN7LiveFireRegressions(unittest.TestCase):
             canonicalize_uri("src/juice-shop/handler.ts", repo_ids=("juice-shop",)),
             "juice-shop/src/juice-shop/handler.ts",
         )
+
+    def test_closure_requires_positive_baseline_and_blocks_false_not_affected_openvex(self) -> None:
+        import http.server
+        import threading
+
+        from wallfacer.cli.openvex import chains_to_openvex
+        from wallfacer.closure.planner import MinimalCostClosurePlanner
+        from wallfacer.models import (
+            ChainStatus,
+            Evidence,
+            ObservationOutcome,
+            RemediationOption,
+            VerificationTask,
+            VerificationTaskKind,
+        )
+        from wallfacer.sandbox.live import LiveHttpSandbox
+        from wallfacer.sandbox.probe_profile import LiveProbe, LiveProbeProfile
+
+        class _SilentNoWafHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                body = b'{"status":"ok","data":[]}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                _ = (format, args)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SilentNoWafHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{port}"
+            profile = LiveProbeProfile(
+                profile_id="no-waf-silent",
+                waf_base_url=url,
+                direct_base_url=url,
+                probes=(
+                    LiveProbe(
+                        probe_id="probe-sqli",
+                        vuln_type="SQLi",
+                        entry_point="/rest/products/search",
+                        params={"q": "' OR '1'='1"},
+                        sink={"type": "body_regex", "value": r"SQLITE_ERROR|SQL syntax"},
+                    ),
+                ),
+            )
+            remediation = RemediationOption(
+                layer=ControlLayer.CODE,
+                title="Parameterize query",
+                action_type="code_patch",
+                estimated_cost="low",
+            )
+            graph = SecurityGraph()
+            chain = _make_sqli_closure_chain("p:no-waf-sqli")
+            sandbox = LiveHttpSandbox(graph, project_id="p", profile=profile)
+
+            proof = MinimalCostClosurePlanner().close_chain(chain, remediation, sandbox)
+            self.assertFalse(proof.closed)
+            self.assertNotEqual(chain.status, ChainStatus.CLOSED)
+            self.assertTrue(
+                any("missing positive-control baseline" in ev.summary for ev in proof.evidences)
+            )
+            from types import SimpleNamespace
+
+            vex = chains_to_openvex(SimpleNamespace(project_id="p"), [chain])  # type: ignore[arg-type]
+            for stmt in vex.get("statements", []):
+                self.assertNotEqual(stmt.get("status"), "not_affected")
+
+            task = VerificationTask(
+                intent_id="t-close-no-baseline",
+                chain_id=chain.chain_id,
+                gate_id="gate-p3-waf",
+                kind=VerificationTaskKind.CLOSURE_REGRESSION,
+                probe_overrides={
+                    "remediation": {
+                        "layer": "code",
+                        "title": "Parameterize query",
+                        "action_type": "code_patch",
+                        "estimated_cost": "low",
+                    }
+                },
+            )
+            obs = sandbox.replay_task(chain, task)
+            self.assertEqual(obs.outcome, ObservationOutcome.INCONCLUSIVE)
+            self.assertFalse(obs.runtime_artifacts["closure_verified"])
+            self.assertEqual(obs.runtime_artifacts["reason"], "missing_positive_control_baseline")
+
+            # Cross-process persisted baseline with matching probe_id permits closure.
+            chain_with_baseline = _make_sqli_closure_chain(
+                "p:with-baseline",
+                gate_evidences=[
+                    Evidence(
+                        source="live-target-probe:compare",
+                        location="probe-sqli@/rest/products/search",
+                        summary="waf_blocked=False, sink_triggered=True; waf_body=''",
+                    )
+                ],
+            )
+            proof_ok = LiveHttpSandbox(graph, project_id="p", profile=profile).verify_closure(
+                chain_with_baseline, remediation
+            )
+            self.assertTrue(proof_ok.closed)
+
+            # Mismatched probe_id in persisted baseline must NOT certify closure.
+            chain_wrong_probe = _make_sqli_closure_chain(
+                "p:wrong-baseline",
+                gate_evidences=[
+                    Evidence(
+                        source="live-target-probe:compare",
+                        location="other-probe@/rest/products/search",
+                        summary="waf_blocked=False, sink_triggered=True; waf_body=''",
+                    )
+                ],
+            )
+            proof_mismatch = LiveHttpSandbox(graph, project_id="p", profile=profile).verify_closure(
+                chain_wrong_probe, remediation
+            )
+            self.assertFalse(proof_mismatch.closed)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_edge_direction_schema_rejects_inverted_edges_on_graph_writes(self) -> None:
+        from wallfacer.graph import default_graph_snapshot_path, save_graph_snapshot
+        from wallfacer.guardrails import CodeAuditSessionState, ToolInputError
+        from wallfacer.models import SecurityNode
+        from wallfacer.service.actions.config_write_actions import (
+            action_record_alignment_edge,
+            action_record_config_finding,
+        )
+        from wallfacer.service.actions.graph_write_actions import action_assert_link
+        from wallfacer.workspace import LocalWorkspaceManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "waf.conf"
+            cfg.write_text("SecRuleEngine On\nSecRule ARGS '@detectSQLi' id:1001,deny\n", encoding="utf-8")
+            ws_dir = root / "ws"
+            ws_dir.mkdir()
+            (ws_dir / "wallfacer.yaml").write_text(
+                "project_id: p\nname: p\nroot_dir: .\n", encoding="utf-8"
+            )
+            graph = SecurityGraph()
+            nodes = [
+                SecurityNode("ing:web", NodeType.INGRESS_ROUTE, ControlLayer.CLOUD, "/web", {}, "p"),
+                SecurityNode("waf:main", NodeType.WAF_POLICY, ControlLayer.WAF, "main-waf", {}, "p"),
+                SecurityNode("waf:rule:1", NodeType.WAF_RULE, ControlLayer.WAF, "rule-1", {}, "p"),
+            ]
+            for node in nodes:
+                graph.upsert_node(node)
+            session = CodeAuditSessionState()
+            session.mark_read(cfg, 1, 2)
+
+            # Inverted PROTECTED_BY and HAS_RULE must be rejected.
+            for src, dst, rel in (
+                ("ing:web", "waf:main", "PROTECTED_BY"),
+                ("waf:rule:1", "waf:main", "HAS_RULE"),
+            ):
+                with self.assertRaises(ToolInputError):
+                    action_record_alignment_edge(
+                        graph, "p", root,
+                        {
+                            "source_id": src, "target_id": dst, "relation": rel,
+                            "file_path": "waf.conf", "start_line": 1, "summary": "bad direction",
+                        },
+                        session=session,
+                    )
+
+            # Canonical directions succeed.
+            for src, dst, rel in (
+                ("waf:main", "ing:web", "PROTECTED_BY"),
+                ("waf:main", "waf:rule:1", "HAS_RULE"),
+            ):
+                res = action_record_alignment_edge(
+                    graph, "p", root,
+                    {
+                        "source_id": src, "target_id": dst, "relation": rel,
+                        "file_path": "waf.conf", "start_line": 1, "summary": "canonical direction",
+                    },
+                    session=session,
+                )
+                self.assertEqual(res.data["relation"], rel)
+
+            # action_record_config_finding with reversed link_direction rejects.
+            with self.assertRaises(ToolInputError):
+                action_record_config_finding(
+                    graph, "p", root,
+                    {
+                        "node_type": "waf_rule", "layer": "waf", "name": "rule-2",
+                        "file_path": "waf.conf", "start_line": 2, "summary": "reversed",
+                        "link_to_node_id": "waf:main", "link_relation": "HAS_RULE",
+                        "link_direction": "outgoing",
+                    },
+                    session=session,
+                )
+
+            # action_assert_link rejects reversed edges against snapshot nodes.
+            save_graph_snapshot(graph, default_graph_snapshot_path(ws_dir), project_id="p")
+            manager = LocalWorkspaceManager()
+            for src, dst, rel in (
+                ("ing:web", "waf:main", "PROTECTED_BY"),
+                ("waf:rule:1", "waf:main", "HAS_RULE"),
+            ):
+                with self.assertRaises(ToolInputError):
+                    action_assert_link(
+                        manager, ws_dir,
+                        {
+                            "source_id": src, "target_id": dst, "relation": rel,
+                            "anchor": {
+                                "kind": "file_lines",
+                                "path": str(cfg),
+                                "start_line": 1,
+                                "end_line": 1,
+                                "quote": "SecRuleEngine On",
+                            },
+                        },
+                    )
+
+    def test_redactor_exempts_declarative_extract_fields_only(self) -> None:
+        from wallfacer.guardrails import LiteralSecretRedactor, RegexRedactor
+
+        secret = "opaque-live-session-secret-xyz"
+        for redactor in (RegexRedactor(), LiteralSecretRedactor([secret])):
+            args = {
+                "path": "/rest/user/login",
+                "extract_fields": {
+                    "token": "json:authentication.token",
+                    "session_id": "regex:sid=([a-z0-9]+)",
+                    "api_key": "raw-not-an-extractor",
+                    "auth_token": f"json:data.{secret}",
+                },
+            }
+            redacted = redactor.redact_mapping(args)
+            self.assertEqual(redacted["extract_fields"]["token"], "json:authentication.token")
+            self.assertEqual(redacted["extract_fields"]["session_id"], "regex:sid=([a-z0-9]+)")
+            self.assertEqual(redacted["extract_fields"]["api_key"], "[REDACTED_SECRET]")
+            if isinstance(redactor, LiteralSecretRedactor):
+                self.assertIn("[REDACTED_SECRET]", redacted["extract_fields"]["auth_token"])
+                self.assertNotIn(secret, redacted["extract_fields"]["auth_token"])
+
+            # Actual extracted response values MUST still be redacted.
+            resp = redactor.redact_mapping({"extracted_fields": {"token": "live-jwt-value"}})
+            self.assertEqual(resp["extracted_fields"]["token"], "[REDACTED_SECRET]")

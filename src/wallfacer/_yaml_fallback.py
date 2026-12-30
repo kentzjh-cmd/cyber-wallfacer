@@ -14,17 +14,7 @@ _BLOCK_SCALAR_RE = re.compile(
     r"^(?P<indent>[ ]*)(?P<seq>-\s+)?(?:(?P<key>\"[^\"]*\"|'[^']*'|[^:#\s][^:#]*?):[ ]*)?(?P<style>[|>])(?P<chomp>[-+]?)(?:[ ]+#.*)?[ ]*$"
 )
 
-_DOUBLE_ESCAPES = {
-    "n": "\n",
-    "t": "\t",
-    "r": "\r",
-    "b": "\b",
-    "f": "\f",
-    "0": "\0",
-    "\\": "\\",
-    '"': '"',
-    "/": "/",
-}
+_DOUBLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "0": "\0", "\\": "\\", '"': '"', "/": "/"}
 
 
 def _unescape_double_quoted(text: str) -> str:
@@ -115,10 +105,7 @@ def _expand_block_scalars(text: str) -> str:
             )
             stripped = [entry[block_indent:] if entry.strip() else "" for entry in body]
 
-            if match.group("style") == ">":
-                value = _fold_lines(stripped)
-            else:
-                value = "\n".join(stripped)
+            value = _fold_lines(stripped) if match.group("style") == ">" else "\n".join(stripped)
             chomp = match.group("chomp")
             if chomp == "+":
                 value += "\n" * (1 + trailing_blanks)
@@ -144,9 +131,8 @@ def _strip_comment(line: str) -> str:
             in_single = not in_single
         elif ch == '"' and not in_single:
             in_double = not in_double
-        elif ch == "#" and not in_single and not in_double:
-            if idx == 0 or line[idx - 1].isspace():
-                return line[:idx]
+        elif ch == "#" and not in_single and not in_double and (idx == 0 or line[idx - 1].isspace()):
+            return line[:idx]
     return line
 
 
@@ -175,11 +161,8 @@ def _split_kv(text: str) -> tuple[str, str] | None:
             in_single = not in_single
         elif ch == '"' and not in_single:
             in_double = not in_double
-        elif ch == ":" and not in_single and not in_double:
-            if idx + 1 == len(text) or text[idx + 1].isspace():
-                key = _unquote_key(text[:idx])
-                val = text[idx + 1 :].strip()
-                return key, val
+        elif ch == ":" and not in_single and not in_double and (idx + 1 == len(text) or text[idx + 1].isspace()):
+            return _unquote_key(text[:idx]), text[idx + 1 :].strip()
     return None
 
 

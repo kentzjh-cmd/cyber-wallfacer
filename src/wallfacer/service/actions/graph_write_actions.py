@@ -58,24 +58,11 @@ from wallfacer.vulns import AGENT_RULESET, AGENT_RULESET_VERSION, normalize_vuln
 
 LOGGER = logging.getLogger(__name__)
 
-AGENT_OWNED_ATTRIBUTES = frozenset(
-    {
-        "agent_reviewed",
-        "agent_summary",
-        "agent_confidence",
-        "snippet",
-        "call_chain",
-        "auth_bypass_summary",
-        "exploit_hypothesis",
-        "review_status",
-        "review_reason",
-        "review_location",
-        "false_positive",
-        "suppressed",
-        "review_evidence",
-        "evidence_refs",
-    }
-)
+AGENT_OWNED_ATTRIBUTES = frozenset({
+    "agent_reviewed", "agent_summary", "agent_confidence", "snippet", "call_chain",
+    "auth_bypass_summary", "exploit_hypothesis", "review_status", "review_reason",
+    "review_location", "false_positive", "suppressed", "review_evidence", "evidence_refs",
+})
 
 
 def _safe_line_int(value: Any, default: int = 0) -> int:
@@ -193,18 +180,12 @@ def action_assert_finding(manager: Any, ws_dir: Path, arguments: Mapping[str, An
     save_graph_snapshot(store, snap_path, project_id=project_id)
     return ActionResult(
         data={
-            "status": "admitted",
-            "project_id": project_id,
-            "node_id": node.node_id,
-            "node_type": node.node_type.value,
-            "layer": node.layer.value,
-            "provenance": node.provenance.value,
-            "review_status": node.review_status.value,
-            "layered_anchors": list(anchors),
-            "snapshot_path": str(snap_path),
+            "status": "admitted", "project_id": project_id, "node_id": node.node_id,
+            "node_type": node.node_type.value, "layer": node.layer.value,
+            "provenance": node.provenance.value, "review_status": node.review_status.value,
+            "layered_anchors": list(anchors), "snapshot_path": str(snap_path),
         },
-        state_hint={"epistemic_status": "effective", "next_tool": "wallfacer_sandbox_http"},
-        mutated_graph=True,
+        state_hint={"epistemic_status": "effective", "next_tool": "wallfacer_sandbox_http"}, mutated_graph=True,
     )
 
 
@@ -223,6 +204,13 @@ def action_assert_link(manager: Any, ws_dir: Path, arguments: Mapping[str, Any])
     summary = str(arguments.get("summary") or f"Agent-anchored link: {source_id} -[{raw_rel}]-> {target_id}").strip()
     snap_path = default_graph_snapshot_path(ws_dir)
     store = load_graph_snapshot(snap_path, project_id=project_id)
+    if isinstance(relation, RelationType):
+        src_node = store.get_node(source_id, project_id=project_id)
+        dst_node = store.get_node(target_id, project_id=project_id)
+        if src_node is not None and dst_node is not None:
+            from wallfacer.service.actions.config_write_actions import validate_edge_direction
+
+            validate_edge_direction(src_node.node_type, dst_node.node_type, relation)
     edge = SecurityEdge(
         source_id=source_id, target_id=target_id, relation=relation,
         evidence=_anchors_to_evidence(anchors, source="agent_anchored:assert_link", summary=summary),
@@ -234,19 +222,12 @@ def action_assert_link(manager: Any, ws_dir: Path, arguments: Mapping[str, Any])
     save_graph_snapshot(store, snap_path, project_id=project_id)
     return ActionResult(
         data={
-            "status": "admitted",
-            "project_id": project_id,
-            "source_id": edge.source_id,
-            "target_id": edge.target_id,
+            "status": "admitted", "project_id": project_id, "source_id": edge.source_id, "target_id": edge.target_id,
             "relation": edge.relation.value if hasattr(edge.relation, "value") else str(edge.relation),
-            "origin": edge.origin.value,
-            "provenance": edge.provenance.value,
-            "review_status": edge.review_status.value,
-            "layered_anchors": list(anchors),
-            "snapshot_path": str(snap_path),
+            "origin": edge.origin.value, "provenance": edge.provenance.value, "review_status": edge.review_status.value,
+            "layered_anchors": list(anchors), "snapshot_path": str(snap_path),
         },
-        state_hint={"epistemic_status": "effective", "next_tool": "wallfacer_sandbox_http"},
-        mutated_graph=True,
+        state_hint={"epistemic_status": "effective", "next_tool": "wallfacer_sandbox_http"}, mutated_graph=True,
     )
 
 
