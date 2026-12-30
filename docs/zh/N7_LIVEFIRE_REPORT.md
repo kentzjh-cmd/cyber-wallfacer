@@ -178,7 +178,7 @@
 
 - **Bug #2（已修复）：`canonicalize_uri` 对单仓 cwd 相对路径重复拼接 `repo_id` 前缀**
   - **现象**：E1 与 E4 盲测均独立复现——从仓库根目录执行 `semgrep scan ... examples/juice-shop-lab/repos/juice-shop/routes` 时，产物路径被规范化为 `juice-shop/examples/juice-shop-lab/repos/juice-shop/routes/search.ts`，而非 `juice-shop/routes/search.ts`。
-  - **修复**：在 [`src/wallfacer/paths.py`](../../src/wallfacer/paths.py) 新增 `_try_relative_prefix_match`，当 `repo_roots` 存在时剥离匹配 `repo_root` 尾部的 2 段及以上相对前缀；`repo_roots` 为空时完整保留原有嵌套同名子目录契约。
+  - **修复**：更新 [`src/wallfacer/paths.py`](../../src/wallfacer/paths.py) 中的 `canonicalize_uri`，当 `repo_roots` 存在时剥离匹配 `repo_root` 尾部的 2 段及以上相对前缀；`repo_roots` 为空时完整保留原有嵌套同名子目录契约。
   - **Skill 优化**：更新 [`skills/wallfacer-collect/SKILL.md`](../../skills/wallfacer-collect/SKILL.md)，建议进入 `./app` 执行 Semgrep 并在第 7 节显式补充 `wallfacer align --workspace .`。
   - **回归单测**：[`tests/test_n7_livefire_regressions.py`](../../tests/test_n7_livefire_regressions.py) 新增 `test_canonicalize_uri_anchors_cwd_relative_single_repo_path`（`test_n7_livefire_regressions.py` + `test_paths_coordinates.py` 共 `32 passed`；`ruff` 与 `mypy` 零报错）。
 - **开放观察 #1：未加 `--fast-align` 时 `ConfigReconAgent` Token 消耗过大**

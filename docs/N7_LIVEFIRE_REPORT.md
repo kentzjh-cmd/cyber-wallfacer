@@ -176,7 +176,7 @@ All live-fire artifacts, clones, and virtual environments were isolated outside 
 
 - **Bug #2 (Fixed): `canonicalize_uri` double-prefixed cwd-relative single-repo SARIF URIs**
   - **Symptom**: Independently reproduced in both E1 and the E4 Skill blind test: running `semgrep scan ... examples/juice-shop-lab/repos/juice-shop/routes` from the repo root produced `juice-shop/examples/juice-shop-lab/repos/juice-shop/routes/search.ts` instead of `juice-shop/routes/search.ts`.
-  - **Fix**: Added `_try_relative_prefix_match` in [`src/wallfacer/paths.py`](../src/wallfacer/paths.py) to strip a 2+-segment leading directory prefix matching the tail of a configured `repo_root`, while preserving the existing relative nested-dir contract when `repo_roots` is empty.
+  - **Fix**: Updated `canonicalize_uri` in [`src/wallfacer/paths.py`](../src/wallfacer/paths.py) to strip a 2+-segment leading directory prefix matching the tail of a configured `repo_root`, while preserving the existing relative nested-dir contract when `repo_roots` is empty.
   - **Skill refinement**: Updated [`skills/wallfacer-collect/SKILL.md`](../skills/wallfacer-collect/SKILL.md) to run Semgrep from inside `./app` and explicitly include `wallfacer align --workspace .` in §7.
   - **Regression test**: `test_canonicalize_uri_anchors_cwd_relative_single_repo_path` in [`tests/test_n7_livefire_regressions.py`](../tests/test_n7_livefire_regressions.py) (`32 passed` across `test_n7_livefire_regressions.py` + `test_paths_coordinates.py`; `ruff` and `mypy` clean).
 - **Open Observation #1: `ConfigReconAgent` token burn without `--fast-align`**
