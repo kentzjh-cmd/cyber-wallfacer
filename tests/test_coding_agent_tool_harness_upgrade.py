@@ -48,20 +48,23 @@ class CodingAgentCodeToolsTests(unittest.TestCase):
             session = CodeAuditSessionState()
             tool = ReadCodeContextTool(root, RegexRedactor(), session=session)
 
-            # Default window is 200 lines (was 50)
+            # Default window is 80 lines (hard-capped at 80)
             res_default = tool.execute({"path": "big.php"})
             self.assertEqual(res_default["start_line"], 1)
-            self.assertEqual(res_default["end_line"], 200)
+            self.assertEqual(res_default["end_line"], 80)
             self.assertEqual(res_default["total_lines"], 700)
             self.assertFalse(res_default["truncated"])
+            self.assertEqual(res_default["remaining_range"], "81-700")
+            self.assertEqual(res_default["next_start_line"], 81)
             self.assertNotIn("evidences", res_default)
             self.assertEqual(res_default["evidence_count"], 1)
-            self.assertTrue(session.has_read_range(target, 1, 200))
+            self.assertTrue(session.has_read_range(target, 1, 80))
 
-            # Explicit range caps at 600 lines
+            # Explicit range hard-caps at 80 lines
             res_wide = tool.execute({"path": "big.php", "start_line": 1, "end_line": 700})
-            self.assertEqual(res_wide["end_line"], 600)
+            self.assertEqual(res_wide["end_line"], 80)
             self.assertTrue(res_wide["truncated"])
+            self.assertEqual(res_wide["remaining_range"], "81-700")
 
     def test_list_workspace_files_glob_and_max_depth_tree_summary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -823,7 +826,7 @@ class CodeToolSpanCapGuardrailTests(unittest.TestCase):
             reader = ReadCodeContextTool(root, redactor, session=session)
             res = reader.execute({"path": "app.py", "start_line": 1, "end_line": 700})
             self.assertTrue(res["truncated"])
-            self.assertLessEqual(res["end_line"], 600)
+            self.assertLessEqual(res["end_line"], 80)
             self.assertTrue(session.has_read_range(app, 1, res["end_line"]))
             self.assertFalse(session.has_read_range(app, 650, 650))
 

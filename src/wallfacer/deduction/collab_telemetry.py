@@ -41,7 +41,9 @@ class CollaborationTelemetry:
 
     elapsed_ms: float = 0.0
     prompt_tokens: int = 0
+    cached_tokens: int = 0
     completion_tokens: int = 0
+    tool_output_bytes: int = 0
     total_tokens: int = 0
     probes_sent: int = 0
     waf_triggered: int = 0
@@ -59,7 +61,9 @@ def compute_collaboration_telemetry(
     sandbox_backend: str = "",
 ) -> CollaborationTelemetry:
     prompt_tokens = sum(r.prompt_tokens for r in agent_runs.values())
+    cached_tokens = sum(int(getattr(r, "cached_tokens", 0) or 0) for r in agent_runs.values())
     completion_tokens = sum(r.completion_tokens for r in agent_runs.values())
+    tool_output_bytes = sum(int(getattr(r, "tool_output_bytes", 0) or 0) for r in agent_runs.values())
     total_tokens = sum(r.tokens_used for r in agent_runs.values())
     probes_sent = 0
     waf_triggered = 0
@@ -100,7 +104,9 @@ def compute_collaboration_telemetry(
     return CollaborationTelemetry(
         elapsed_ms=round(max(0.0, elapsed_ms), 2),
         prompt_tokens=prompt_tokens,
+        cached_tokens=cached_tokens,
         completion_tokens=completion_tokens,
+        tool_output_bytes=tool_output_bytes,
         total_tokens=total_tokens,
         probes_sent=probes_sent,
         waf_triggered=waf_triggered,

@@ -32,6 +32,46 @@ _RG_EXECUTABLE: str | None = shutil.which("rg")
 _GREP_EXECUTABLE: str | None = shutil.which("grep")
 _PCRE_ONLY_RE = re.compile(r"\\(?:[dDwWsSbBAZ]|x[0-9a-fA-F]{2})|\(\?")
 _UNSET: Any = object()
+_COMPACT_SEARCH_LINE_CHARS = min(160, _MAX_SEARCH_LINE_CHARS)
+_SIG_RE = re.compile(
+    r"^\s*(?:export\s+|default\s+|async\s+|static\s+|public\s+|private\s+|protected\s+|final\s+)*"
+    r"(?:def|class|function|func|fn|const\s+\w+\s*=\s*(?:async\s*)?\(|(?:app|router)\.(?:get|post|put|patch|delete|use|all)\()"
+)
+
+
+def _find_enclosing_signature(lines: Sequence[str], lineno: int, max_lookback: int = 60) -> str:
+    """Return the nearest enclosing function/class/route signature line above ``lineno``."""
+    stop = max(0, lineno - 1 - max_lookback)
+    for idx in range(min(len(lines), lineno) - 1, stop - 1, -1):
+        if _SIG_RE.search(lines[idx]):
+            return _clip_line(lines[idx].strip(), 120)
+    return ""
+
+
+def _build_search_entry(
+    redactor: Redactor, rel: str, lineno: int, text_line: str, fpath: Path,
+    cache: dict[Path, list[str]], context_lines: int,
+) -> dict[str, Any]:
+    snippet = _clip_line(redactor.redact_text(text_line.strip()), _COMPACT_SEARCH_LINE_CHARS)
+    entry: dict[str, Any] = {"loc": f"{rel}:{lineno}", "path": rel, "line": lineno, "snippet": snippet}
+    lines = cache.get(fpath)
+    if lines is None:
+        try:
+            lines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            lines = []
+        cache[fpath] = lines
+    if lines:
+        sig = _find_enclosing_signature(lines, lineno)
+        if sig:
+            entry["signature"] = redactor.redact_text(sig)
+        if context_lines > 0:
+            lo, hi = max(1, lineno - context_lines), min(len(lines), lineno + context_lines)
+            entry["context"] = [
+                _clip_line(redactor.redact_text(f"{ln}: {lines[ln - 1]}"), _COMPACT_SEARCH_LINE_CHARS)
+                for ln in range(lo, hi + 1)
+            ]
+    return entry
 
 
 def _parse_rg_null_line(raw_line: str, *, count_mode: bool) -> tuple[str, int, str] | None:
@@ -138,54 +178,21 @@ class CodeSearchEngine:
                 continue
 
             for raw_line in proc.stdout.splitlines():
-                if output_mode in ("files_with_matches", "count"):
-                    parsed_cnt = _parse_rg_null_line(raw_line, count_mode=True)
-                    if parsed_cnt is None:
-                        continue
-                    raw_fpath, cnt, _ = parsed_cnt
-                    if cnt <= 0:
-                        continue
-                    fpath = Path(raw_fpath).resolve()
-                    if (
-                        fpath in seen_files
-                        or not fpath.is_relative_to(matched_root)
-                        or _has_skipped_dir(fpath, matched_root)
-                        or is_secret_env_file(fpath)
-                    ):
-                        continue
-                    if extensions and fpath.suffix.lower() not in extensions:
-                        continue
-                    if check_file_size:
-                        try:
-                            if fpath.stat().st_size > self._max_file_bytes:
-                                skipped_large_files.add(fpath)
-                                continue
-                        except OSError:
-                            continue
-                    seen_files.add(fpath)
-                    rel = _display_path(fpath, matched_root)
-                    if glob_pat and not _matches_glob_pattern(rel, glob_pat):
-                        continue
-                    if exclude_globs and _matches_any_glob(rel, exclude_globs):
-                        continue
-                    file_counts[rel] = cnt
-                    total_matches += cnt
-                    if self._session is not None:
-                        self._session.mark_searched(fpath)
+                count_mode = output_mode in ("files_with_matches", "count")
+                parsed = _parse_rg_null_line(raw_line, count_mode=count_mode)
+                if parsed is None:
                     continue
-
-                parsed_line = _parse_rg_null_line(raw_line, count_mode=False)
-                if parsed_line is None:
+                raw_fpath, num, text_line = parsed
+                if count_mode and num <= 0:
                     continue
-                raw_fpath, lineno, text_line = parsed_line
                 fpath = Path(raw_fpath).resolve()
                 if (
-                    not fpath.is_relative_to(matched_root)
+                    (count_mode and fpath in seen_files)
+                    or not fpath.is_relative_to(matched_root)
                     or _has_skipped_dir(fpath, matched_root)
                     or is_secret_env_file(fpath)
+                    or (extensions and fpath.suffix.lower() not in extensions)
                 ):
-                    continue
-                if extensions and fpath.suffix.lower() not in extensions:
                     continue
                 if check_file_size:
                     try:
@@ -195,14 +202,18 @@ class CodeSearchEngine:
                     except OSError:
                         continue
                 rel = _display_path(fpath, matched_root)
-                if glob_pat and not _matches_glob_pattern(rel, glob_pat):
-                    continue
-                if exclude_globs and _matches_any_glob(rel, exclude_globs):
-                    continue
-                if (
-                    max_matches_per_file is not None
-                    and per_file_emitted.get(rel, 0) >= max_matches_per_file
+                if (glob_pat and not _matches_glob_pattern(rel, glob_pat)) or (
+                    exclude_globs and _matches_any_glob(rel, exclude_globs)
                 ):
+                    continue
+                if count_mode:
+                    seen_files.add(fpath)
+                    file_counts[rel] = num
+                    total_matches += num
+                    if self._session is not None:
+                        self._session.mark_searched(fpath)
+                    continue
+                if max_matches_per_file is not None and per_file_emitted.get(rel, 0) >= max_matches_per_file:
                     continue
                 matched_seen_for_offset += 1
                 if matched_seen_for_offset <= offset:
@@ -216,30 +227,11 @@ class CodeSearchEngine:
                     seen_files.add(fpath)
                     if self._session is not None:
                         self._session.mark_searched(fpath)
-                redacted = _clip_line(
-                    self._redactor.redact_text(text_line.strip()),
-                    _MAX_SEARCH_LINE_CHARS,
+                matches.append(
+                    _build_search_entry(
+                        self._redactor, rel, num, text_line, fpath, file_lines_cache, context_lines
+                    )
                 )
-                entry: dict[str, Any] = {"path": rel, "line": lineno, "snippet": redacted}
-                if context_lines > 0:
-                    lines = file_lines_cache.get(fpath)
-                    if lines is None:
-                        try:
-                            lines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
-                        except OSError:
-                            lines = []
-                        file_lines_cache[fpath] = lines
-                    if lines:
-                        lo = max(1, lineno - context_lines)
-                        hi = min(len(lines), lineno + context_lines)
-                        entry["context"] = [
-                            _clip_line(
-                                self._redactor.redact_text(f"{ln}: {lines[ln - 1]}"),
-                                _MAX_SEARCH_LINE_CHARS,
-                            )
-                            for ln in range(lo, hi + 1)
-                        ]
-                matches.append(entry)
 
         if output_mode in ("files_with_matches", "count"):
             ordered = sorted(file_counts.items(), key=lambda kv: (-kv[1], kv[0]))
@@ -326,18 +318,10 @@ class CodeSearchEngine:
         argv.extend(["--", pattern])
 
         return self._run_null_delimited_backend(
-            argv_prefix=argv,
-            targets=targets,
-            pattern=pattern,
-            glob_pat=glob_pat,
-            exclude_globs=exclude_globs,
-            extensions=extensions,
-            output_mode=output_mode,
-            context_lines=context_lines,
-            max_matches=max_matches,
-            max_matches_per_file=max_matches_per_file,
-            offset=offset,
-            check_file_size=True,
+            argv_prefix=argv, targets=targets, pattern=pattern, glob_pat=glob_pat,
+            exclude_globs=exclude_globs, extensions=extensions, output_mode=output_mode,
+            context_lines=context_lines, max_matches=max_matches,
+            max_matches_per_file=max_matches_per_file, offset=offset, check_file_size=True,
         )
 
     def _search_with_grep(
@@ -392,18 +376,10 @@ class CodeSearchEngine:
         argv.extend(["-e", pattern, "--"])
 
         return self._run_null_delimited_backend(
-            argv_prefix=argv,
-            targets=targets,
-            pattern=pattern,
-            glob_pat=glob_pat,
-            exclude_globs=exclude_globs,
-            extensions=extensions,
-            output_mode=output_mode,
-            context_lines=context_lines,
-            max_matches=max_matches,
-            max_matches_per_file=max_matches_per_file,
-            offset=offset,
-            check_file_size=True,
+            argv_prefix=argv, targets=targets, pattern=pattern, glob_pat=glob_pat,
+            exclude_globs=exclude_globs, extensions=extensions, output_mode=output_mode,
+            context_lines=context_lines, max_matches=max_matches,
+            max_matches_per_file=max_matches_per_file, offset=offset, check_file_size=True,
         )
 
     def execute(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -428,14 +404,14 @@ class CodeSearchEngine:
         output_mode = (
             raw_mode if raw_mode in ("content", "files_with_matches", "count") else "content"
         )
-        raw_ctx = args.get("context_lines", 0)
+        raw_ctx = args.get("context_lines", 3)
         try:
-            context_lines = min(5, max(0, int(0 if raw_ctx is None else raw_ctx)))
+            context_lines = min(5, max(0, int(3 if raw_ctx is None else raw_ctx)))
         except (TypeError, ValueError) as exc:
             raise ToolInputError(f"context_lines must be an integer: {exc}") from exc
-        max_matches = min(200, max(1, int(args.get("max_matches", 50))))
+        max_matches = min(50, max(1, int(args.get("max_matches", 20))))
         raw_per_file = args.get("max_matches_per_file")
-        max_matches_per_file: int | None = None
+        max_matches_per_file: int | None = 3 if output_mode == "content" else None
         if raw_per_file is not None:
             try:
                 max_matches_per_file = max(1, int(raw_per_file))
@@ -525,22 +501,11 @@ class CodeSearchEngine:
                         truncated = True
                         break
                     total_matches += 1
-                    redacted = _clip_line(
-                        self._redactor.redact_text(line.strip()),
-                        _MAX_SEARCH_LINE_CHARS,
+                    matches.append(
+                        _build_search_entry(
+                            self._redactor, rel, idx, line, fpath, {fpath: lines}, context_lines
+                        )
                     )
-                    entry: dict[str, Any] = {"path": rel, "line": idx, "snippet": redacted}
-                    if context_lines > 0:
-                        lo = max(1, idx - context_lines)
-                        hi = min(len(lines), idx + context_lines)
-                        entry["context"] = [
-                            _clip_line(
-                                self._redactor.redact_text(f"{ln}: {lines[ln - 1]}"),
-                                _MAX_SEARCH_LINE_CHARS,
-                            )
-                            for ln in range(lo, hi + 1)
-                        ]
-                    matches.append(entry)
                 else:
                     file_hit_count += 1
                     total_matches += 1

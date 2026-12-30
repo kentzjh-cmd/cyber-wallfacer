@@ -390,18 +390,36 @@ def save_run_audit(
     run_dir.mkdir(parents=True, exist_ok=True)
 
     runs_map = agent_runs or {}
+    agg_prompt = sum(res.prompt_tokens for res in runs_map.values())
+    agg_cached = sum(int(getattr(res, "cached_tokens", 0) or 0) for res in runs_map.values())
+    agg_completion = sum(res.completion_tokens for res in runs_map.values())
+    agg_total = sum(res.tokens_used for res in runs_map.values())
+    agg_tool_bytes = sum(int(getattr(res, "tool_output_bytes", 0) or 0) for res in runs_map.values())
+    confirmed_cnt = sum(
+        1 for c in chains
+        if getattr(getattr(c, "verification_level", None), "value", getattr(c, "verification_level", "")) == "sandbox_confirmed"
+    )
     if telemetry is not None:
         summary_telemetry = dict(telemetry)
         if not str(summary_telemetry.get("sandbox_backend") or "").strip():
             summary_telemetry["sandbox_backend"] = str(sandbox_backend or "")
     else:
         summary_telemetry = {
-            "prompt_tokens": sum(res.prompt_tokens for res in runs_map.values()),
-            "completion_tokens": sum(res.completion_tokens for res in runs_map.values()),
-            "total_tokens": sum(res.tokens_used for res in runs_map.values()),
+            "prompt_tokens": agg_prompt, "cached_tokens": agg_cached,
+            "completion_tokens": agg_completion, "total_tokens": agg_total,
+            "tool_output_bytes": agg_tool_bytes,
             "elapsed_ms": round(sum(res.elapsed_ms for res in runs_map.values()), 2),
             "sandbox_backend": str(sandbox_backend or ""),
         }
+    eff_total = int(summary_telemetry.get("total_tokens") or agg_total or 0)
+    summary_telemetry.setdefault("prompt_tokens", agg_prompt)
+    summary_telemetry.setdefault("cached_tokens", agg_cached)
+    summary_telemetry.setdefault("completion_tokens", agg_completion)
+    summary_telemetry.setdefault("tool_output_bytes", agg_tool_bytes)
+    summary_telemetry["sandbox_confirmed_chains"] = confirmed_cnt
+    summary_telemetry["sandbox_confirmed_per_1m_tokens"] = (
+        round(confirmed_cnt / (eff_total / 1_000_000.0), 3) if eff_total > 0 else 0.0
+    )
 
     termination_reasons = [res.termination_reason.value for res in runs_map.values()]
     overall_termination = next(
@@ -477,7 +495,9 @@ def save_run_audit(
                 cid: {
                     "final_answer": res.final_answer, "steps_used": res.steps_used,
                     "tool_calls_used": res.tool_calls_used, "prompt_tokens": res.prompt_tokens,
+                    "cached_tokens": int(getattr(res, "cached_tokens", 0) or 0),
                     "completion_tokens": res.completion_tokens, "tokens_used": res.tokens_used,
+                    "tool_output_bytes": int(getattr(res, "tool_output_bytes", 0) or 0),
                     "elapsed_ms": res.elapsed_ms, "termination_reason": res.termination_reason.value,
                     "termination_detail": res.termination_detail,
                     **({"fsm_transitions": list(res.fsm_transitions)} if getattr(res, "fsm_transitions", ()) else {}),
