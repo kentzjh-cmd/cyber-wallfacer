@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -478,59 +479,49 @@ def action_record_code_finding(
         evidence=(ev, *ref_evidences), provenance=sink_prov, review_status=node_review_status,
     )
     conf_grade = evaluate_finding_confidence(prelim_sink)
-    merged_attrs["evidence_tier"] = conf_grade["evidence_tier"]
-    merged_attrs["calibrated_confidence"] = conf_grade["calibrated_confidence"]
+    if ep_node is None and not is_refuted and (rs := _extract_route_spec(args)):
+        rm, rp = rs
+        ep_id = f"ep:{rm.lower()}:{rp}"
+        ep_node = store.get_node(ep_id, project_id=project_id)
+        if ep_node is None:
+            ep_node = SecurityNode(ep_id, NodeType.CODE_ENDPOINT, ControlLayer.CODE, f"{rm} {rp}", {"method": rm, "path": rp, "entry_point": rp, "file": rel_path, "line": start_line, "service": service}, project_id=project_id, evidence=(ev, *ref_evidences), provenance=GraphProvenance.AGENT_ANCHORED, review_status=ReviewStatus.CONFIRMED)
+            store.upsert_node(ep_node)
+        endpoint_node_id, linked_endpoints = ep_node.node_id, [ep_node]
+    merged_attrs["evidence_tier"], merged_attrs["calibrated_confidence"] = conf_grade["evidence_tier"], conf_grade["calibrated_confidence"]
     store.upsert_node(prelim_sink)
     final_origin, final_conf = EdgeOrigin.LLM_INFERRED, confidence
     linked_endpoint_ids: list[str] = []
     if not is_refuted:
-        store.upsert_node(
-            SecurityNode(
-                node_id=vuln_id, node_type=NodeType.VULNERABILITY, layer=ControlLayer.CODE,
-                name=f"{merged_attrs['vuln_type']} ({rule_id})",
-                attributes={
-                    "rule_id": rule_id, "vuln_type": merged_attrs["vuln_type"], "vuln_type_raw": merged_attrs["vuln_type_raw"],
-                    "file": merged_attrs["file"], "line": merged_attrs["line"], "detector": merged_attrs["detector"],
-                    "ruleset": merged_attrs["ruleset"], "ruleset_version": merged_attrs["ruleset_version"],
-                },
-                project_id=project_id, evidence=(ev,), provenance=sink_prov, review_status=ReviewStatus.CONFIRMED,
-            )
-        )
-        vuln_edge = merge_preserving_authoritative_edge(
-            store, project_id,
-            SecurityEdge(source_id=sink_id, target_id=vuln_id, relation=RelationType.HAS_VULNERABILITY, evidence=(ev,), origin=EdgeOrigin.LLM_INFERRED, confidence=confidence, project_id=project_id),
-        )
+        store.upsert_node(SecurityNode(node_id=vuln_id, node_type=NodeType.VULNERABILITY, layer=ControlLayer.CODE, name=f"{merged_attrs['vuln_type']} ({rule_id})", attributes={"rule_id": rule_id, "vuln_type": merged_attrs["vuln_type"], "vuln_type_raw": merged_attrs["vuln_type_raw"], "file": merged_attrs["file"], "line": merged_attrs["line"], "detector": merged_attrs["detector"], "ruleset": merged_attrs["ruleset"], "ruleset_version": merged_attrs["ruleset_version"]}, project_id=project_id, evidence=(ev,), provenance=sink_prov, review_status=ReviewStatus.CONFIRMED))
+        vuln_edge = merge_preserving_authoritative_edge(store, project_id, SecurityEdge(source_id=sink_id, target_id=vuln_id, relation=RelationType.HAS_VULNERABILITY, evidence=(ev,), origin=EdgeOrigin.LLM_INFERRED, confidence=confidence, project_id=project_id))
         final_origin, final_conf = vuln_edge.origin, vuln_edge.confidence
         for target_ep in linked_endpoints:
             if target_ep.node_id == sink_id:
                 continue
-            calls_edge = merge_preserving_authoritative_edge(
-                store, project_id,
-                SecurityEdge(source_id=target_ep.node_id, target_id=sink_id, relation=RelationType.CALLS, evidence=(ev,), origin=EdgeOrigin.LLM_INFERRED, confidence=confidence, project_id=project_id),
-            )
+            calls_edge = merge_preserving_authoritative_edge(store, project_id, SecurityEdge(source_id=target_ep.node_id, target_id=sink_id, relation=RelationType.CALLS, evidence=(ev,), origin=EdgeOrigin.LLM_INFERRED, confidence=confidence, project_id=project_id))
             linked_endpoint_ids.append(target_ep.node_id)
             final_origin, final_conf = calls_edge.origin, calls_edge.confidence
-
-    result: dict[str, Any] = {
-        "sink_id": sink_id, "vuln_id": None if is_refuted else vuln_id, "endpoint_node_id": endpoint_node_id,
-        **({"linked_endpoint_ids": linked_endpoint_ids} if len(linked_endpoint_ids) > 1 else {}),
-        "deduplicated": deduplicated, "origin": final_origin.value, "confidence": final_conf,
-        "evidence_tier": conf_grade["evidence_tier"],
-        "calibrated_confidence": conf_grade["calibrated_confidence"],
-        "review_status": node_review_status.value,
-        "evidence_refs": list(evidence_refs),
-        "evidences": [{"source": item.source, "location": item.location, "summary": item.summary} for item in (ev, *ref_evidences)],
-    }
+    result: dict[str, Any] = {"sink_id": sink_id, "vuln_id": None if is_refuted else vuln_id, "endpoint_node_id": endpoint_node_id, **({"linked_endpoint_ids": linked_endpoint_ids} if len(linked_endpoint_ids) > 1 else {}), "deduplicated": deduplicated, "origin": final_origin.value, "confidence": final_conf, "evidence_tier": conf_grade["evidence_tier"], "calibrated_confidence": conf_grade["calibrated_confidence"], "review_status": node_review_status.value, "evidence_refs": list(evidence_refs), "evidences": [{"source": item.source, "location": item.location, "summary": item.summary} for item in (ev, *ref_evidences)]}
     if work_ledger is not None:
         peer = work_ledger.claim("code_finding", sink_id, worker_id)
         if peer is not None:
-            result["peer_duplicate"] = True
-            result["recorded_by"] = peer
-            result["coordination_hint"] = f"Already recorded by peer worker {peer}; move on to your remaining owned targets."
+            result.update({"peer_duplicate": True, "recorded_by": peer, "coordination_hint": f"Already recorded by peer worker {peer}; move on to your remaining owned targets."})
     return ActionResult(data=result, mutated_graph=True)
 
 
 _VALID_AST_VERDICTS = frozenset({"confirmed", "false_positive", "needs_review"})
+_HTTP_ROUTE_RE = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s'\"`?#]+)")
+
+
+def _extract_route_spec(args: Mapping[str, Any]) -> tuple[str, str] | None:
+    hyp = args.get("exploit_hypothesis")
+    raw_ep = str(args.get("entry_point") or (hyp.get("entry_point") if isinstance(hyp, Mapping) else "") or "").strip()
+    if raw_ep and (m := _HTTP_ROUTE_RE.search(raw_ep)):
+        return m.group(1).upper(), m.group(2)
+    if raw_ep.startswith("/"):
+        return str(args.get("method") or "GET").strip().upper() or "GET", raw_ep.split("?", 1)[0].split("#", 1)[0]
+    cc = args.get("call_chain")
+    return next(((m.group(1).upper(), m.group(2)) for s in (cc if isinstance(cc, list) else ()) if (m := _HTTP_ROUTE_RE.search(str(s)))), None)
 
 
 def action_review_ast_finding(
