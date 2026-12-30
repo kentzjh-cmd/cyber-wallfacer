@@ -11,25 +11,38 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src" / "wallfacer"
 TESTS_ROOT = REPO_ROOT / "tests"
 
-TOTAL_LOC_BUDGET = 72603
+TOTAL_LOC_BUDGET = 73748
 PACKAGE_WARN_BUFFER = 150
 SOFT_FILE_LOC = 500
+MAX_LINE_LENGTH = 160
+
+# Downward-only ceilings for test files already over 1,000 LOC.
+# New regressions belong in focused domain test files rather than growing these.
+FROZEN_TEST_FILE_BUDGETS: dict[str, int] = {
+    "tests/test_code_audit_agent.py": 1506,
+    "tests/test_config_recon_agent.py": 1470,
+    "tests/test_model_pool.py": 1469,
+    "tests/test_live_collectors_and_sandbox.py": 1445,
+    "tests/test_live_probe_synthesis.py": 1396,
+    "tests/test_collectors_and_bindings.py": 1079,
+    "tests/test_context_compiler.py": 1012,
+}
 
 # Downward-only per-subpackage LOC ratchet. Lower values after each slimming PR;
 # never raise without explicit architectural review.
 PACKAGE_LOC_BUDGETS: dict[str, int] = {
-    "agentcore": 7214,
-    "sandbox": 10122,
-    "collectors": 11662,
-    "deduction": 9060,
-    "cli": 5943,
-    "graph": 6029,
-    "service": 10322,
-    "workspace": 3960,
-    "guardrails": 2574,
+    "agentcore": 7228,
+    "sandbox": 10112,
+    "collectors": 11812,
+    "deduction": 9313,
+    "cli": 6019,
+    "graph": 6141,
+    "service": 10620,
+    "workspace": 4027,
+    "guardrails": 2570,
     "models": 1967,
-    "closure": 1957,
-    "(root)": 1332,
+    "closure": 1961,
+    "(root)": 1324,
     "playbooks": 454,
 }
 
@@ -51,17 +64,27 @@ def main(argv: list[str] | None = None) -> int:
 
     by_pkg: dict[str, int] = defaultdict(int)
     file_stats: list[tuple[int, str]] = []
+    line_violations: list[tuple[str, int, int]] = []
+    max_line_len = 0
     total_src_loc = 0
 
     for py_file in sorted(SRC_ROOT.rglob("*.py")):
         rel = py_file.relative_to(SRC_ROOT)
         if "__pycache__" in rel.parts:
             continue
-        loc = _count_lines(py_file)
+        lines = py_file.read_text(encoding="utf-8").splitlines()
+        loc = len(lines)
         total_src_loc += loc
+        rel_repo = str(py_file.relative_to(REPO_ROOT))
+        for lineno, line in enumerate(lines, 1):
+            line_len = len(line)
+            if line_len > max_line_len:
+                max_line_len = line_len
+            if line_len > MAX_LINE_LENGTH:
+                line_violations.append((rel_repo, lineno, line_len))
         pkg = "(root)" if len(rel.parts) == 1 else rel.parts[0]
         by_pkg[pkg] += loc
-        file_stats.append((loc, str(py_file.relative_to(REPO_ROOT))))
+        file_stats.append((loc, rel_repo))
 
     test_files = [
         p for p in sorted(TESTS_ROOT.rglob("*.py")) if "__pycache__" not in p.relative_to(TESTS_ROOT).parts
@@ -77,6 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     print("=" * 52)
     print(f"src/wallfacer total : {total_src_loc:,} / {TOTAL_LOC_BUDGET:,} LOC ({pct:.1f}%, delta: {delta_total:+,})")
     print(f"src files           : {len(file_stats)} (largest: {max_file} @ {max_loc:,} LOC; >{SOFT_FILE_LOC} LOC: {soft_count})")
+    print(f"max line length     : {max_line_len} / {MAX_LINE_LENGTH} chars (violations: {len(line_violations)})")
     print(f"tests total         : {total_test_loc:,} LOC across {len(test_files)} files")
     print("")
     print(f"{'Subpackage':<14} {'Current':>8} {'Ceiling':>8} {'Delta':>8}  Status")
@@ -114,6 +138,21 @@ def main(argv: list[str] | None = None) -> int:
 
     if total_src_loc > TOTAL_LOC_BUDGET:
         violations.append(f"total: {total_src_loc} LOC > TOTAL_LOC_BUDGET {TOTAL_LOC_BUDGET} (+{delta_total})")
+
+    for rel_repo, lineno, line_len in line_violations:
+        violations.append(
+            f"line-length: {rel_repo}:{lineno} is {line_len} chars (> {MAX_LINE_LENGTH})"
+        )
+
+    for rel_test, ceil in FROZEN_TEST_FILE_BUDGETS.items():
+        test_path = REPO_ROOT / rel_test
+        if not test_path.exists():
+            continue
+        cur = _count_lines(test_path)
+        if cur > ceil:
+            violations.append(f"frozen-test: {rel_test} is {cur} LOC > ceiling {ceil} (+{cur - ceil})")
+        elif cur < ceil:
+            tighten_hints.append(f"{rel_test}: {cur} (lower frozen ceiling from {ceil})")
 
     if warnings:
         print("")

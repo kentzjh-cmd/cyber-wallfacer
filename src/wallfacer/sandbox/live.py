@@ -1001,12 +1001,26 @@ class LiveHttpSandbox:
         evidences = [*replay.evidences, *control_evidences]
         detail = "" if replay.probe_executed else "; no probe executed, closure unverified"
         if missing_baseline:
-            detail = f"; missing positive-control baseline: probe '{probe_id or 'unknown'}' never reproduced sink_triggered=True before remediation; refusing to certify closure"
+            detail = (
+                f"; missing positive-control baseline: probe '{probe_id or 'unknown'}' "
+                "never reproduced sink_triggered=True before remediation; refusing to certify closure"
+            )
         evidences.append(Evidence(
             source="live-target-probe:closure", location=f"remediation:{remediation.action_type}",
-            summary=f"Replayed '{remediation.title}' probe after remediation: waf_blocked={replay.waf_blocked}, sink_triggered={replay.sink_triggered}, control_check={control_state}, closure_verified={closed}{detail}",
+            summary=(
+                f"Replayed '{remediation.title}' probe after remediation: "
+                f"waf_blocked={replay.waf_blocked}, sink_triggered={replay.sink_triggered}, "
+                f"control_check={control_state}, closure_verified={closed}{detail}"
+            ),
         ))
-        return ProofOfClosureResult(chain_id=chain.chain_id, remediation=remediation, closed=closed, replay_result=replay, evidences=tuple(evidences), control_passed=control_passed)
+        return ProofOfClosureResult(
+            chain_id=chain.chain_id,
+            remediation=remediation,
+            closed=closed,
+            replay_result=replay,
+            evidences=tuple(evidences),
+            control_passed=control_passed,
+        )
 
 
 __all__ = [

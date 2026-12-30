@@ -443,7 +443,7 @@ def _compact_to_checkpoint(
                     + "\n\n"
                     + deterministic_summary
                 )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logging.getLogger(__name__).debug(
                 "LLM checkpoint compaction failed; falling back to deterministic checkpoint: %s",
                 exc,
@@ -740,7 +740,7 @@ class AgentHarness:
                             s_args = self.redactor.redact_mapping(p_args)
                             out = self._tools[tname].execute(s_args)
                             return s_args, out, None
-                        except Exception as exc:  # noqa: BLE001
+                        except Exception as exc:
                             return s_args, None, exc
 
                     workers = min(len(parsed_headers), self.max_parallel_tool_calls)

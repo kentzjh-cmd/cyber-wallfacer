@@ -20,7 +20,15 @@ def handle_verify_gate(server: Any, arguments: dict[str, Any]) -> dict[str, Any]
 
 def handle_get_remediation_brief(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     ws_dir = server._resolve_workspace_path(str(arguments.get("workspace") or ""))
-    return dict(action_get_remediation_brief(server._manager, ws_dir, arguments, redactor=server._redactor, sandbox_factory=resolve_build_workspace_sandbox()).data)
+    return dict(
+        action_get_remediation_brief(
+            server._manager,
+            ws_dir,
+            arguments,
+            redactor=server._redactor,
+            sandbox_factory=resolve_build_workspace_sandbox(),
+        ).data
+    )
 
 
 def handle_close_chain(server: Any, arguments: dict[str, Any]) -> dict[str, Any]:

@@ -194,7 +194,7 @@ def run_auth_matrix(
             method="GET",
         )
         try:
-            with opener.open(req, timeout=timeout) as resp:  # noqa: S310
+            with opener.open(req, timeout=timeout) as resp:
                 raw = resp.read(256 * 1024)
                 return int(getattr(resp, "status", 200)), raw.decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
@@ -294,7 +294,7 @@ def run_auth_matrix(
             req = urllib.request.Request(  # noqa: S310
                 _safe_url(login_url), data=encoded, method="POST"
             )
-            with opener.open(req, timeout=timeout) as resp:  # noqa: S310
+            with opener.open(req, timeout=timeout) as resp:
                 after_html = resp.read(256 * 1024).decode("utf-8", "replace")
             after_lower = after_html.lower()
             ok = any(m.lower() in after_lower for m in logged_in_markers) or (

@@ -111,7 +111,7 @@ def perform_request(
             ctx.verify_mode = ssl.CERT_NONE
             handlers.append(urllib.request.HTTPSHandler(context=ctx))
         opener = urllib.request.build_opener(*handlers)
-        with opener.open(request, timeout=timeout) as response:  # noqa: S310
+        with opener.open(request, timeout=timeout) as response:
             payload = response.read().decode("utf-8", "replace")
             return ProbeResponse(
                 url=url,

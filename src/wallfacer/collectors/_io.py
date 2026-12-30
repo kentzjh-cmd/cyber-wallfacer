@@ -224,7 +224,7 @@ def safe_load_docs(
         except ValueError as exc:
             logger.warning("Skipping malformed %s YAML file %s: %s", label, file_path, exc)
             return []
-    except Exception as exc:  # noqa: BLE001 — PyYAML YAMLError
+    except Exception as exc:  # PyYAML YAMLError
         logger.warning("Skipping malformed %s YAML file %s: %s", label, file_path, exc)
         return []
     return [d for d in docs if isinstance(d, dict)]

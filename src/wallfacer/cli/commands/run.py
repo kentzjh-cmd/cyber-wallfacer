@@ -200,7 +200,7 @@ def _build_wallbreaker_stateful_context(
                     base_url=http_session.direct_base_url or http_session.waf_base_url or None,
                     timeout=10.0,
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 if tracker is not None:
                     tracker.record_event(
                         "deduce",
@@ -717,7 +717,11 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
             )
             return 0
 
-        if args.command == "run" and (getattr(args, "recon_config", False) or llm_client is not None) and not (inc_mode and inc_ctx is not None and not inc_ctx.plan.run_config_recon):
+        if (
+            args.command == "run"
+            and (getattr(args, "recon_config", False) or llm_client is not None)
+            and not (inc_mode and inc_ctx is not None and not inc_ctx.plan.run_config_recon)
+        ):
             use_fast_align = getattr(args, "fast_align", False) and llm_client is not None and not getattr(args, "recon_config", False)
             recon_stage_fp = service.stage_input_fingerprint(ws, store, "recon", collector_fingerprint=collector_fingerprint, exploration=exploration)
             recon_targets = inc_ctx.plan.recon_config_files if (inc_mode and inc_ctx is not None and not inc_ctx.plan.full_recon) else None
@@ -734,7 +738,11 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                     ws, store, llm_client=llm_client, target_files=recon_targets, run_deterministic=False,
                     fast_align=bool(use_fast_align), exploration=exploration,
                     on_progress=_on_recon_progress if tracker is not None else None,
-                    completed_batch_fingerprints=(checkpoint_store.completed_batch_fingerprints("recon") if (checkpoint_store is not None and resume_run_id) else None),
+                    completed_batch_fingerprints=(
+                        checkpoint_store.completed_batch_fingerprints("recon")
+                        if (checkpoint_store is not None and resume_run_id)
+                        else None
+                    ),
                     on_batch_complete=_make_batch_checkpoint_cb("recon"),
                 )
                 aligned_edges = merge_unique_edges(aligned_edges, recon_edges)
@@ -783,7 +791,11 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
                 audit_report, audit_edges = service.audit_code(
                     ws, store, llm_client=llm_client, target_files=audit_targets, pre_align=False, exploration=exploration,
                     on_progress=_on_audit_progress if tracker is not None else None,
-                    completed_batch_fingerprints=(checkpoint_store.completed_batch_fingerprints("audit") if (checkpoint_store is not None and resume_run_id) else None),
+                    completed_batch_fingerprints=(
+                        checkpoint_store.completed_batch_fingerprints("audit")
+                        if (checkpoint_store is not None and resume_run_id)
+                        else None
+                    ),
                     on_batch_complete=_make_batch_checkpoint_cb("audit"),
                     strict_target_scope=inc_mode,
                 )
@@ -1079,14 +1091,28 @@ def handle_pipeline(manager: LocalWorkspaceManager, args: Any) -> int:
         choke_points = service.planner.plan_choke_points(chains, store=store, frontier_scores=frontier_scores, frontier_tags=frontier_tags)
         composed_chains = service.compose_chains(chains)
         graph_nodes = store.list_nodes(project_id=ws.project_id)
-        save_dir = (Path(runs_dir) / run_id if runs_dir else Path(ws.root_dir) / "runs" / run_id) if (bool(getattr(args, "save_run", False)) or tracker is not None) else None
+        save_dir = (
+            (Path(runs_dir) / run_id if runs_dir else Path(ws.root_dir) / "runs" / run_id)
+            if (bool(getattr(args, "save_run", False)) or tracker is not None)
+            else None
+        )
         _manifest, risk_delta = finalize_incremental_run(ws, store, run_id=run_id, run_dir=save_dir, chains=chains, inc_ctx=inc_ctx, runs_dir=runs_dir)
         _finalize_run(
             status, chains, agent_runs, sandbox_backend=active_sandbox_backend or None,
             completion_reason=agent_completion_reason, aligned_edges_count=len(aligned_edges),
             choke_points=choke_points, composed_chains=composed_chains, nodes=graph_nodes,
         )
-        print(render_report(status, chains, args.format, aligned_edges_count=len(aligned_edges), choke_points=choke_points, nodes=graph_nodes, risk_delta=risk_delta))
+        print(
+            render_report(
+                status,
+                chains,
+                args.format,
+                aligned_edges_count=len(aligned_edges),
+                choke_points=choke_points,
+                nodes=graph_nodes,
+                risk_delta=risk_delta,
+            )
+        )
         return 0
     except SystemExit as exc:
         if tracker is not None and exc.code not in (None, 0):

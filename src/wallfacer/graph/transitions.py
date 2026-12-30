@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from wallfacer.models import RelationType
 
@@ -212,8 +213,6 @@ def typed_path_node_ids(
             kept.append(nxt)
     return kept
 
-
-from typing import TYPE_CHECKING  # noqa: E402
 
 if TYPE_CHECKING:  # pragma: no cover
     from wallfacer.graph import GraphStore

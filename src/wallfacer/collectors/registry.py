@@ -25,7 +25,8 @@ PLUGIN_ENTRY_POINT_GROUP = "wallfacer.collectors"
 _LOGGER = logging.getLogger(__name__)
 _ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _PLAINTEXT_SECRET_RE = re.compile(
-    r"(?i)(?:\bbearer\s+\S+|\bbasic\s+\S+|\bsk-[a-z0-9_-]{8,}|\bghp_[a-z0-9]{10,}|\bakia[0-9a-z]{12,}|\b(?:password|secret|api_?key|token)\s*[:=]\s*['\"]?[^\s'\"$]{4,})"
+    r"(?i)(?:\bbearer\s+\S+|\bbasic\s+\S+|\bsk-[a-z0-9_-]{8,}|\bghp_[a-z0-9]{10,}"
+    r"|\bakia[0-9a-z]{12,}|\b(?:password|secret|api_?key|token)\s*[:=]\s*['\"]?[^\s'\"$]{4,})"
 )
 _ALLOWED_PLUGIN_MODES: frozenset[ConnectorMode] = frozenset(
     {ConnectorMode.OFFLINE_SNAPSHOT, ConnectorMode.ONLINE_READONLY}
@@ -147,7 +148,7 @@ def _validate_plugin_spec(
 def _load_collector_plugins(registry: CollectorRegistry) -> None:
     try:
         eps = importlib.metadata.entry_points(group=PLUGIN_ENTRY_POINT_GROUP)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         _LOGGER.warning("Failed to query %s entry points: %s", PLUGIN_ENTRY_POINT_GROUP, exc)
         return
     for ep in eps:
@@ -169,7 +170,7 @@ def _load_collector_plugins(registry: CollectorRegistry) -> None:
             registry.register(spec.layer, norm_provider, collector, spec)
             for alias in spec.aliases:
                 registry.register(spec.layer, str(alias).strip().lower(), collector)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             _LOGGER.warning("Failed to load collector plugin %r: %s", getattr(ep, "name", ep), exc)
 
 

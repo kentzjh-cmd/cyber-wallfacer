@@ -275,7 +275,7 @@ class WallbreakerAgentEngine:
                     on_step=on_progress,
                 )
                 agent_runs["wallbreaker:stage3"] = run_result
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 errors.append(str(exc))
 
             # Harvest any submitted async probes and persist completed observations to GraphStore.

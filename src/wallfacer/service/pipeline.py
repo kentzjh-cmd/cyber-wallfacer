@@ -857,7 +857,13 @@ class WorkspacePipelineService:
             elif mode == "sinks":
                 chains = self.engine.deduce_all_sinks(store, project_id=ws.project_id, max_time_drift_seconds=freshness_threshold)
             else:
-                chains = self.engine.deduce_all_signals(store, project_id=ws.project_id, caps=signal_caps, crown_jewel_ids=ws.crown_jewel_ids, max_time_drift_seconds=freshness_threshold)
+                chains = self.engine.deduce_all_signals(
+                    store,
+                    project_id=ws.project_id,
+                    caps=signal_caps,
+                    crown_jewel_ids=ws.crown_jewel_ids,
+                    max_time_drift_seconds=freshness_threshold,
+                )
 
             if include_crown_jewels and not assume_breach_node_id and not target_node_id:
                 cj_chains = self.engine.deduce_from_crown_jewels(
@@ -909,7 +915,20 @@ class WorkspacePipelineService:
                             chain.pruning_decision = None
                         chain.refresh_status()
                         store.save_chain(chain)
-            _logger.info("Reverse deduction finished", extra={"event": "pipeline.deduce", "fields": {"target_node_id": target_node_id or "", "assume_breach_node_id": assume_breach_node_id or "", "detect_mode": mode, "include_crown_jewels": include_crown_jewels, "include_cves": include_cves, "chains": len(chains)}})
+            _logger.info(
+                "Reverse deduction finished",
+                extra={
+                    "event": "pipeline.deduce",
+                    "fields": {
+                        "target_node_id": target_node_id or "",
+                        "assume_breach_node_id": assume_breach_node_id or "",
+                        "detect_mode": mode,
+                        "include_crown_jewels": include_crown_jewels,
+                        "include_cves": include_cves,
+                        "chains": len(chains),
+                    },
+                },
+            )
             return chains
 
     def deduce_subgraph(

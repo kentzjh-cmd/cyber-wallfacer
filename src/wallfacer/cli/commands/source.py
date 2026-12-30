@@ -213,7 +213,7 @@ def handle_source(manager: LocalWorkspaceManager, args: Any) -> int:
                 continue
             try:
                 files, message = pull_live_source(ws, src, env)
-            except Exception as exc:  # noqa: BLE001 - surfaced to the operator
+            except Exception as exc:  # surfaced to the operator
                 report[src.source_id] = {"ok": False, "error": str(exc)}
                 failures += 1
                 continue

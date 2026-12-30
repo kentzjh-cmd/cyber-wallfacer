@@ -411,7 +411,7 @@ class AsyncProbeDispatcher:
                     self._jobs[job_id] = replace(cur, status=VerificationTaskStatus.RUNNING)
             try:
                 obs = self.execute_task(chain_snapshot, task, cancel_event=cancel_event)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 err_msg = self.redactor.redact_text(f"{type(exc).__name__}: {exc}")
                 obs = ExecutionObservation(
                     task_id=task.task_id,

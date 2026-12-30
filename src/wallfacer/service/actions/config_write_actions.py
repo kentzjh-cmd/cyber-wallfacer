@@ -63,13 +63,52 @@ _PROTECTED_CONTROL_ATTRIBUTES: frozenset[str] = frozenset(
 
 _NT = NodeType
 _EDGE_DIRECTION_SCHEMA: dict[RelationType, tuple[frozenset[NodeType], frozenset[NodeType], str]] = {
-    RelationType.EXPOSES: (frozenset({_NT.INGRESS_ROUTE, _NT.NETWORK_ENTRY, _NT.CONTAINER, _NT.HOST}), frozenset({_NT.CODE_ENDPOINT, _NT.INGRESS_ROUTE, _NT.CONTAINER, _NT.HOST, _NT.CLOUD_RESOURCE}), "EXPOSES must run ingress/network_entry/runtime -> code_endpoint/ingress/runtime/cloud_resource."),
-    RelationType.HAS_BASELINE: (frozenset({_NT.CONTAINER, _NT.HOST, _NT.CLOUD_RESOURCE}), frozenset({_NT.BASELINE_CONTROL}), "HAS_BASELINE must run container/host/cloud_resource -> baseline_control."),
-    RelationType.MONITORED_BY: (frozenset({_NT.CONTAINER, _NT.HOST, _NT.CLOUD_RESOURCE}), frozenset({_NT.EDR_AGENT, _NT.EDR_POLICY}), "MONITORED_BY must run container/host/cloud_resource -> edr_agent/edr_policy."),
-    RelationType.GUARDED_BY_AUTH: (frozenset({_NT.CODE_ENDPOINT, _NT.INGRESS_ROUTE}), frozenset({_NT.AUTH_MIDDLEWARE}), "GUARDED_BY_AUTH must run code_endpoint/ingress_route -> auth_middleware."),
-    RelationType.DEPLOYED_ON: (frozenset({_NT.CODE_ENDPOINT, _NT.CODE_SINK, _NT.RUNTIME_OBSERVATION, _NT.INGRESS_ROUTE, _NT.CONTAINER, _NT.WAF_POLICY}), frozenset({_NT.CONTAINER, _NT.HOST, _NT.CLOUD_RESOURCE}), "DEPLOYED_ON must run code/ingress/container/waf_policy -> container/host/cloud_resource."),
-    RelationType.ASSUMES_ROLE: (frozenset({_NT.CONTAINER, _NT.HOST, _NT.CLOUD_RESOURCE, _NT.CODE_ENDPOINT}), frozenset({_NT.IAM_ROLE}), "ASSUMES_ROLE must run container/host/cloud_resource/code_endpoint -> iam_role."),
-    RelationType.CAN_ASSUME_ROLE: (frozenset({_NT.IAM_ROLE, _NT.CONTAINER, _NT.HOST, _NT.CLOUD_RESOURCE}), frozenset({_NT.IAM_ROLE}), "CAN_ASSUME_ROLE must run iam_role/container/host/cloud_resource -> iam_role."),
+    RelationType.EXPOSES: (
+        frozenset({_NT.INGRESS_ROUTE, _NT.NETWORK_ENTRY, _NT.CONTAINER, _NT.HOST}),
+        frozenset(
+            {_NT.CODE_ENDPOINT, _NT.INGRESS_ROUTE, _NT.CONTAINER, _NT.HOST, _NT.CLOUD_RESOURCE}
+        ),
+        "EXPOSES must run ingress/network_entry/runtime -> code_endpoint/ingress/runtime/cloud_resource.",
+    ),
+    RelationType.HAS_BASELINE: (
+        frozenset({_NT.CONTAINER, _NT.HOST, _NT.CLOUD_RESOURCE}),
+        frozenset({_NT.BASELINE_CONTROL}),
+        "HAS_BASELINE must run container/host/cloud_resource -> baseline_control.",
+    ),
+    RelationType.MONITORED_BY: (
+        frozenset({_NT.CONTAINER, _NT.HOST, _NT.CLOUD_RESOURCE}),
+        frozenset({_NT.EDR_AGENT, _NT.EDR_POLICY}),
+        "MONITORED_BY must run container/host/cloud_resource -> edr_agent/edr_policy.",
+    ),
+    RelationType.GUARDED_BY_AUTH: (
+        frozenset({_NT.CODE_ENDPOINT, _NT.INGRESS_ROUTE}),
+        frozenset({_NT.AUTH_MIDDLEWARE}),
+        "GUARDED_BY_AUTH must run code_endpoint/ingress_route -> auth_middleware.",
+    ),
+    RelationType.DEPLOYED_ON: (
+        frozenset(
+            {
+                _NT.CODE_ENDPOINT,
+                _NT.CODE_SINK,
+                _NT.RUNTIME_OBSERVATION,
+                _NT.INGRESS_ROUTE,
+                _NT.CONTAINER,
+                _NT.WAF_POLICY,
+            }
+        ),
+        frozenset({_NT.CONTAINER, _NT.HOST, _NT.CLOUD_RESOURCE}),
+        "DEPLOYED_ON must run code/ingress/container/waf_policy -> container/host/cloud_resource.",
+    ),
+    RelationType.ASSUMES_ROLE: (
+        frozenset({_NT.CONTAINER, _NT.HOST, _NT.CLOUD_RESOURCE, _NT.CODE_ENDPOINT}),
+        frozenset({_NT.IAM_ROLE}),
+        "ASSUMES_ROLE must run container/host/cloud_resource/code_endpoint -> iam_role.",
+    ),
+    RelationType.CAN_ASSUME_ROLE: (
+        frozenset({_NT.IAM_ROLE, _NT.CONTAINER, _NT.HOST, _NT.CLOUD_RESOURCE}),
+        frozenset({_NT.IAM_ROLE}),
+        "CAN_ASSUME_ROLE must run iam_role/container/host/cloud_resource -> iam_role.",
+    ),
 }
 _HAS_RULE_PAIRS = frozenset({(_NT.WAF_POLICY, _NT.WAF_RULE), (_NT.EDR_AGENT, _NT.EDR_POLICY)})
 _WAF_PROTECTED_TARGETS = frozenset({_NT.INGRESS_ROUTE, _NT.CODE_ENDPOINT, _NT.NETWORK_ENTRY, _NT.HOST, _NT.CONTAINER})
@@ -266,7 +305,10 @@ def action_record_config_finding(
         raise ToolInputError("ConfigReconTool cannot write ControlLayer.CODE nodes; use record_code_finding instead.")
     allowed_layers = NODE_TYPE_ALLOWED_LAYERS[node_type]
     if layer not in allowed_layers:
-        raise ToolInputError(f"Layer '{layer.value}' is incompatible with NodeType '{node_type.value}'; allowed layers: {sorted(lv.value for lv in allowed_layers)}.")
+        raise ToolInputError(
+            f"Layer '{layer.value}' is incompatible with NodeType '{node_type.value}'; "
+            f"allowed layers: {sorted(lv.value for lv in allowed_layers)}."
+        )
     node_name = active_redactor.redact_text(str(args["name"]).strip())
     summary = active_redactor.redact_text(str(args["summary"]).strip())
     if not node_name or not summary:
@@ -299,7 +341,10 @@ def action_record_config_finding(
         except ValueError as exc:
             raise ToolInputError(f"Invalid link_relation {raw_link_rel!r}; allowed alignment relations: {list(SORTED_ALIGNMENT_RELATIONS)}.") from exc
         if link_relation.value not in ALLOWED_ALIGNMENT_RELATIONS:
-            raise ToolInputError(f"link_relation '{link_relation.value}' is not permitted for config alignment; allowed alignment relations: {list(SORTED_ALIGNMENT_RELATIONS)}.")
+            raise ToolInputError(
+                f"link_relation '{link_relation.value}' is not permitted for config alignment; "
+                f"allowed alignment relations: {list(SORTED_ALIGNMENT_RELATIONS)}."
+            )
         if link_direction not in ("outgoing", "incoming"):
             raise ToolInputError(f"link_direction must be 'outgoing' or 'incoming', got {link_direction!r}.")
         if link_direction == "outgoing":
@@ -320,7 +365,13 @@ def action_record_config_finding(
         enriched = existing_node is not None
     else:
         existing_same_loc = next(
-            (n for n in store.list_nodes(project_id=project_id) if n.node_type == node_type and _paths_match(str(n.attributes.get("file", "")), rel_path) and int(n.attributes.get("line") or 0) == start_line),
+            (
+                n
+                for n in store.list_nodes(project_id=project_id)
+                if n.node_type == node_type
+                and _paths_match(str(n.attributes.get("file", "")), rel_path)
+                and int(n.attributes.get("line") or 0) == start_line
+            ),
             None,
         )
         if existing_same_loc is not None:
@@ -383,7 +434,17 @@ def action_record_config_finding(
         "node_id": node_id, "node_type": persisted_node.node_type.value, "layer": persisted_node.layer.value,
         "deduplicated": deduplicated, "enriched": enriched, "protected_overrides": protected_keys,
         "linked_edge": (
-            {"source_id": linked_edge.source_id, "target_id": linked_edge.target_id, "relation": linked_edge.relation.value if isinstance(linked_edge.relation, RelationType) else str(linked_edge.relation), "origin": linked_edge.origin.value, "confidence": linked_edge.confidence}
+            {
+                "source_id": linked_edge.source_id,
+                "target_id": linked_edge.target_id,
+                "relation": (
+                    linked_edge.relation.value
+                    if isinstance(linked_edge.relation, RelationType)
+                    else str(linked_edge.relation)
+                ),
+                "origin": linked_edge.origin.value,
+                "confidence": linked_edge.confidence,
+            }
             if linked_edge is not None else None
         ),
         "evidences": [{"source": ev.source, "location": ev.location, "summary": ev.summary}],

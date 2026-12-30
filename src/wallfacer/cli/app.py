@@ -169,7 +169,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--resume-run",
         default=None,
         dest="resume_run",
-        help="Resume the exploration lineage of a previous run id (open hints continue, refuted intents are skipped only when asset fingerprints are unchanged)",
+        help=(
+            "Resume the exploration lineage of a previous run id "
+            "(open hints continue, refuted intents are skipped only when asset fingerprints are unchanged)"
+        ),
     )
     aud_p.add_argument("--save-run", action="store_true", help="Persist redacted audit bundle under runs/")
     aud_p.add_argument("--no-record-run", action="store_true", help="Disable automatic progress & history persistence under runs/")
@@ -339,7 +342,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--resume-run",
         default=None,
         dest="resume_run",
-        help="Resume the exploration lineage of a previous run id (open hints continue, refuted intents are skipped only when asset fingerprints are unchanged)",
+        help=(
+            "Resume the exploration lineage of a previous run id "
+            "(open hints continue, refuted intents are skipped only when asset fingerprints are unchanged)"
+        ),
     )
     run_p.add_argument("--max-rounds", type=int, default=3, help="Max Strategist-Verifier rounds per gate")
     run_p.add_argument("--max-concurrency", type=int, default=4, help="Max concurrent sandbox verifications")

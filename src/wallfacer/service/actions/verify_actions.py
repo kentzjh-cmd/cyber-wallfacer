@@ -212,7 +212,11 @@ def action_record_gate_verdict(
         if existing.gate_id == gate.gate_id:
             if existing.verification_level == VerificationLevel.SANDBOX_CONFIRMED and gate.verification_level != VerificationLevel.SANDBOX_CONFIRMED:
                 raise ToolInputError(f"Cannot downgrade SANDBOX_CONFIRMED gate '{gate.gate_id}' to '{gate.verification_level.value}'.")
-            if existing.verification_level == VerificationLevel.SANDBOX_CONFIRMED and existing.verdict == GateVerdict.BYPASSED and gate.verdict != GateVerdict.BYPASSED:
+            if (
+                existing.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+                and existing.verdict == GateVerdict.BYPASSED
+                and gate.verdict != GateVerdict.BYPASSED
+            ):
                 raise ToolInputError(f"Cannot overwrite SANDBOX_CONFIRMED BYPASSED gate '{gate.gate_id}' with '{gate.verdict.value}'.")
             chain.gates[idx] = gate
             replaced = True
@@ -291,7 +295,11 @@ def action_record_gate_verdict(
             if sib_existing.verification_level == VerificationLevel.SANDBOX_CONFIRMED and gate.verification_level != VerificationLevel.SANDBOX_CONFIRMED:
                 skipped_siblings.append({"chain_id": sibling.chain_id, "reason": "no_sandbox_downgrade"})
                 continue
-            if sib_existing.verification_level == VerificationLevel.SANDBOX_CONFIRMED and sib_existing.verdict == GateVerdict.BYPASSED and gate.verdict != GateVerdict.BYPASSED:
+            if (
+                sib_existing.verification_level == VerificationLevel.SANDBOX_CONFIRMED
+                and sib_existing.verdict == GateVerdict.BYPASSED
+                and gate.verdict != GateVerdict.BYPASSED
+            ):
                 skipped_siblings.append({"chain_id": sibling.chain_id, "reason": "no_bypassed_overwrite"})
                 continue
             prop_gate = ControlGate(
@@ -306,7 +314,13 @@ def action_record_gate_verdict(
             store.save_chain(sibling)
             propagated_chain_ids.append(sibling.chain_id)
 
-    result: dict[str, Any] = {"chain_id": chain.chain_id, "gate_id": gate.gate_id, "verdict": gate.verdict.value, "chain_status": status.value, "evidence_count": len(gate.evidences)}
+    result: dict[str, Any] = {
+        "chain_id": chain.chain_id,
+        "gate_id": gate.gate_id,
+        "verdict": gate.verdict.value,
+        "chain_status": status.value,
+        "evidence_count": len(gate.evidences),
+    }
     if propagate:
         result["propagated_count"] = len(propagated_chain_ids)
         result["propagated_chain_ids"] = sorted(propagated_chain_ids)
@@ -406,7 +420,14 @@ def action_run_pipeline(
             warnings.append("audit_code=true but no LLM client is available; code audit was skipped.")
         else:
             audit_targets = inc_ctx.plan.audit_target_files if (inc_mode and inc_ctx is not None) else None
-            audit_report, _ = service.audit_code(ws, store, llm_client=llm_client, target_files=audit_targets, exploration=exploration, strict_target_scope=inc_mode)
+            audit_report, _ = service.audit_code(
+                ws,
+                store,
+                llm_client=llm_client,
+                target_files=audit_targets,
+                exploration=exploration,
+                strict_target_scope=inc_mode,
+            )
             warnings.extend(_stage_warnings(redactor, "code_audit", audit_report.batch_errors))
             if audit_report.llm_skipped:
                 warnings.append(f"code_audit: LLM stage skipped ({audit_report.skip_reason or 'unknown reason'}).")
@@ -444,7 +465,16 @@ def action_run_pipeline(
     if verify:
         sandbox = (sandbox_factory or build_workspace_sandbox)(store, ws, sandbox_kind=sandbox_kind_str)
         try:
-            service.verify_chains(ws, store, chains, sandbox=sandbox, skip_mitigated=False, skip_sandbox_confirmed=True, exploration=exploration, skip_gate_keys=reusable_gate_keys)
+            service.verify_chains(
+                ws,
+                store,
+                chains,
+                sandbox=sandbox,
+                skip_mitigated=False,
+                skip_sandbox_confirmed=True,
+                exploration=exploration,
+                skip_gate_keys=reusable_gate_keys,
+            )
         finally:
             close_fn = getattr(sandbox, "close", None)
             if callable(close_fn):
@@ -487,7 +517,13 @@ def action_run_pipeline(
         payload["assume_breach_node_id"] = assume_breach_node_id
     if include_choke_points:
         avail_profiles, prof_tiers = extract_workspace_profile_tiers(ws)
-        f_scores, f_tags = build_frontier_choke_inputs(chains, store, project_id=ws.project_id, available_auth_profiles=avail_profiles, auth_profile_tiers=prof_tiers or None)
+        f_scores, f_tags = build_frontier_choke_inputs(
+            chains,
+            store,
+            project_id=ws.project_id,
+            available_auth_profiles=avail_profiles,
+            auth_profile_tiers=prof_tiers or None,
+        )
         choke_points = service.planner.plan_choke_points(chains, store=store, top_n=choke_point_top_n, frontier_scores=f_scores, frontier_tags=f_tags)
         payload["choke_points"] = [serialize_choke_point(cp) for cp in choke_points]
     if resume_summary is not None:
@@ -526,12 +562,26 @@ def action_plan_choke_points(manager: Any, ws_dir: Path, arguments: Mapping[str,
     )
     service.record_chain_lineage(ws, store, exploration, chains)
     avail_profiles, prof_tiers = extract_workspace_profile_tiers(ws)
-    f_scores, f_tags = build_frontier_choke_inputs(chains, store, project_id=ws.project_id, available_auth_profiles=avail_profiles, auth_profile_tiers=prof_tiers or None)
+    f_scores, f_tags = build_frontier_choke_inputs(
+        chains,
+        store,
+        project_id=ws.project_id,
+        available_auth_profiles=avail_profiles,
+        auth_profile_tiers=prof_tiers or None,
+    )
     choke_points = service.planner.plan_choke_points(
         chains, store=store, top_n=clamped_top_n(arguments.get("top_n"), default=5),
         include_mitigated=include_mitigated, frontier_scores=f_scores, frontier_tags=f_tags,
     )
-    active_count = sum(1 for c in chains if (c.status != ChainStatus.CLOSED if include_mitigated else c.status not in (ChainStatus.CLOSED, ChainStatus.MITIGATED)))
+    active_count = sum(
+        1
+        for c in chains
+        if (
+            c.status != ChainStatus.CLOSED
+            if include_mitigated
+            else c.status not in (ChainStatus.CLOSED, ChainStatus.MITIGATED)
+        )
+    )
     result: dict[str, Any] = {
         "project_id": ws.project_id, "chain_count": len(chains), "active_chain_count": active_count,
         "choke_points": [serialize_choke_point(cp) for cp in choke_points],
@@ -576,7 +626,14 @@ def action_verify_gate(
             sandbox.verify_gate(target_chain, gate)
             if gate.verdict != GateVerdict.UNKNOWN:
                 enforce_verdict_evidence(gate)
-            verified_gates.append({"gate_id": gate.gate_id, "verdict": gate.verdict.value, "verification_level": gate.verification_level.value, "evidence_count": len(gate.evidences)})
+            verified_gates.append(
+                {
+                    "gate_id": gate.gate_id,
+                    "verdict": gate.verdict.value,
+                    "verification_level": gate.verification_level.value,
+                    "evidence_count": len(gate.evidences),
+                }
+            )
     finally:
         close_fn = getattr(sandbox, "close", None)
         if callable(close_fn):
@@ -606,7 +663,14 @@ def action_get_remediation_brief(
             if callable(close_fn):
                 close_fn()
     options = MinimalCostClosurePlanner().plan_remediations(target_chain, store=store)
-    brief = build_remediation_brief(target_chain, store, options=options, preferred_action=str(arguments.get("preferred_action") or "code_patch").strip(), sandbox_kind=sandbox_kind, redactor=redactor)
+    brief = build_remediation_brief(
+        target_chain,
+        store,
+        options=options,
+        preferred_action=str(arguments.get("preferred_action") or "code_patch").strip(),
+        sandbox_kind=sandbox_kind,
+        redactor=redactor,
+    )
     return ActionResult(data=brief, state_hint={"top_frontier_chain": chain_id, "next_tool": "wallfacer_closure"})
 
 
@@ -631,9 +695,21 @@ def action_close_chain(
         return ActionResult(
             data={
                 "chain": serialize_chain_summary(target_chain), "closed": False,
-                "remediation_options": [{"layer": o.layer.value, "title": o.title, "action_type": o.action_type, "estimated_cost": o.estimated_cost} for o in options],
+                "remediation_options": [
+                    {
+                        "layer": o.layer.value,
+                        "title": o.title,
+                        "action_type": o.action_type,
+                        "estimated_cost": o.estimated_cost,
+                    }
+                    for o in options
+                ],
             },
-            state_hint={"top_frontier_chain": chain_id, "missing_for_closure": ["verified_poc_receipt", "benign_control_pass"], "next_tool": "wallfacer_closure"},
+            state_hint={
+                "top_frontier_chain": chain_id,
+                "missing_for_closure": ["verified_poc_receipt", "benign_control_pass"],
+                "next_tool": "wallfacer_closure",
+            },
         )
     selected = select_remediation_option(options, action_type=action_type)
     v_opts = getattr(getattr(ws, "verification", None), "options", None) or {}
@@ -642,7 +718,10 @@ def action_close_chain(
         runner = cve_runner_factory(container_arg) if cve_runner_factory else None
         proof: ProofOfClosureResult = build_cve_runtime_verifier(ws, container_name=container_arg, runner=runner).verify_closure(store, target_chain, selected)
         if not proof.closed or not proof.evidences:
-            raise ValueError(f"Dynamic CVE runtime proof-of-closure failed for chain '{chain_id}'; refusing to mark chain CLOSED without verified runtime closure evidence.")
+            raise ValueError(
+                f"Dynamic CVE runtime proof-of-closure failed for chain '{chain_id}'; "
+                "refusing to mark chain CLOSED without verified runtime closure evidence."
+            )
         target_chain.mark_closed(list(proof.evidences))
     else:
         sandbox_kind = arguments.get("sandbox")
@@ -650,7 +729,10 @@ def action_close_chain(
         try:
             proof = sandbox.verify_closure(target_chain, selected)
             if require_control_check and proof.control_passed is False:
-                raise ValueError(f"Benign control regression check failed for chain '{chain_id}'; refusing to mark chain CLOSED because the remediation broke legitimate traffic.")
+                raise ValueError(
+                    f"Benign control regression check failed for chain '{chain_id}'; "
+                    "refusing to mark chain CLOSED because the remediation broke legitimate traffic."
+                )
             if not proof.closed or not proof.evidences:
                 raise ValueError(f"Sandbox proof-of-closure failed for chain '{chain_id}'; refusing to mark chain CLOSED without verified closure evidence.")
             target_chain.mark_closed(list(proof.evidences))
@@ -703,7 +785,10 @@ def action_verify_cve_runtime(
     runner = cve_runner_factory(container_arg) if cve_runner_factory else None
     verifier = build_cve_runtime_verifier(ws, container_name=container_arg, runner=runner, allow_remote_edr=bool(arguments.get("allow_remote_edr", False)))
     results = [verifier.verify_chain(store, chain).to_dict() for chain in cve_chains]
-    return ActionResult(data={"project_id": ws.project_id, "verified_count": len(results), "results": results}, state_hint={"epistemic_status": "verified", "next_tool": "wallfacer_closure"})
+    return ActionResult(
+        data={"project_id": ws.project_id, "verified_count": len(results), "results": results},
+        state_hint={"epistemic_status": "verified", "next_tool": "wallfacer_closure"},
+    )
 
 
 __all__ = [

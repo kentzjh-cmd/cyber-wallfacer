@@ -289,7 +289,11 @@ def render_pr_closure_markdown(
         rules = ", ".join(rr.matched_rule_ids) if rr.matched_rule_ids else "none"
         lines.extend(
             [
-                f"| Replay Outcome | `probe_executed={rr.probe_executed}`, `waf_blocked={rr.waf_blocked}`, `sink_triggered={rr.sink_triggered}`, `http_status={rr.http_status}`, `matched_rules={rules}` |",
+                (
+                    f"| Replay Outcome | `probe_executed={rr.probe_executed}`, "
+                    f"`waf_blocked={rr.waf_blocked}`, `sink_triggered={rr.sink_triggered}`, "
+                    f"`http_status={rr.http_status}`, `matched_rules={rules}` |"
+                ),
             ]
         )
     lines.extend(["", "### Verification Evidence", ""])

@@ -111,7 +111,7 @@ class AwsIamApiClient:
                 ) as response:
                     raw = _read_bounded(response, _MAX_RESPONSE_BYTES)
             else:
-                with _STDLIB_URLOPEN(  # noqa: S310
+                with _STDLIB_URLOPEN(
                     request, timeout=self.timeout, context=ssl_ctx
                 ) as response:
                     raw = _read_bounded(response, _MAX_RESPONSE_BYTES)
