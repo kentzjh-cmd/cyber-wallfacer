@@ -185,3 +185,51 @@ All live-fire artifacts, clones, and virtual environments were isolated outside 
   - In E1, `synth:sqli` sent `q=' OR '1'='1` to `/rest/products/search` and checked only error/JWT `body_regex` (`SQLITE_ERROR|...|\"authentication\":|\"token\":\"eyJ'`). Because Juice Shop returned HTTP `200` with the full product JSON catalog and no error text, `sink_triggered=False` caused `closure_verified=True` on `3` stateful SQLi chains (`rcpt-4b3f71345bd05cd5:1/2/3`) despite no WAF, emitting `not_affected` in E1's OpenVEX (while `sink:57ce07bada23affd:sqli:no-route` stayed `under_investigation` at `static_analysis`). Follow-up recommended: require baseline-vs-tautology row-count/body-length diff or positive pre-patch trigger before allowing `closure_verified=True`.
 - **Open Observation #3: Redactor collided with `sandbox_http_request` extractor spec**
   - `6` calls in E1 and `2` in E2b failed with `Unsupported extractor spec for 'token': '[REDACTED_SECRET]'` when the redactor scrubbed the LLM's extractor spec parameter named `token`. Follow-up recommended: exempt declarative extractor path expressions (`json:...`) or adjust redaction key heuristics on outbound tool args.
+
+---
+
+## 9. Stage 6: N8 First-Principles Investigation Engine A/B Comparison & Retrospective
+
+> Verification date: 2026-12-30 | Model: `MiniMax-M3.1-Flash` | Target: `bkimminich/juice-shop:latest` on `http://127.0.0.1:3000` (same pure N7 workspace: `162` nodes, `160` edges, `12` aligned, `0` unaligned) | Verdict: **PR #223 & PR #224 merged into `main`; PR #225 closed and pruned**
+
+### 9.1 Four-Metric A/B Comparison Table
+
+| Stage / PR | `src/wallfacer` LOC (Hotspots) | Scenario / Run ID | Total Tokens (Prompt / Cached Hit) | Wall-Clock | `sandbox_confirmed` (Receipts) | Outcome vs Target |
+| --- | :---: | --- | :---: | :---: | :---: | :---: |
+| **Baseline (PR #221 / `main`)** | `72,510` (`1,325` / `1,033`) | E1+E2a (`20261230T011104Z-9963fd`) | `16,293,920` (`15.62M` prompt) | `76m13s` | **`6`** (`66`) | Reference baseline |
+| **Baseline (PR #221 / `main`)** | `72,510` | E2b (`20261230T022818Z-dcb81b`) | `2,426,050` (`2.30M` prompt) | `15m03s` | **`6`** (`37`, `+2` `obs:stateful:*`) | Reference baseline |
+| **N8 Overall Target** | `≤ 71,500` (`<600` / `<600`) | E1+E2a | `≤ 3,000,000` (`-80%+`) | `≤ 15m` | `≥ 6` (`0` regressions) | Acceptance bar |
+| **PR #223 (`N8-1`: Tool Distillation)** | `72,568` (`+58`) | E2b clean N7 (`20261230T040512Z-561350`) | **`506,440`** (`482,938` / **`82.6%`**) | **`4m54s`** (`293.9s`) | `0` (`8`) *(clean ws, no prior E1)* | **-79.1% tok / -67.4% time** (`1,675` B/call) |
+| **PR #224 (`N8-2`: Frontier + Packet)** | `72,572` (`+4`; `context_brief` `558→260`) | Deterministic N7 benchmark | `0` new LLM calls | `2.09 ms` fold / `2.55 ms` subgraph | — | `147→9` groups (`93.9%`); `14,868×` faster vs full `37.9s` |
+| **PR 3 (`N8-3` `v1`: 8-step, coarse fold)** | `71,474` (`592` / `593`) | E1+E2a (`20261230T042437Z-7e88fe`) | `559,422` (`541,704` / `78.8%`) | `3m13s` (`192.7s`) | **`0`** (`0`) | Diagnostic: step cap + over-folding |
+| **PR 3 (`N8-3` `v2`: concurrency=3)** | `71,474` (`592` / `593`) | E1+E2a (`20261230T042729Z-c83fc5`) | `876,334` (`838,124` / `86.8%`) | `4m58s` (`297.7s`) | **`0`** (`0`) | Diagnostic: 8/11 HTTP 429 + arg mismatch |
+| **PR 3 (`N8-3` `v3`: 16-step, serial)** | **`71,474` (`-1,036`; `592` / `593`)** | E1+E2a (`20261230T043157Z-92c1b5`) | **`2,879,208`** (`2.69M` / **`89.3%`**) | **`26m12s`** (`1,571.7s`) | **`1`** (`18`; `0.347 / 1M tok`) | LOC/Tok **PASS**; Time/Quality **FAIL** |
+| **PR 3 (`N8-3` `v3`: E2b)** | `71,474` | E2b (`20261230T045908Z-d4313b`) | *Aborted by user* | `6m56s` (`416.5s`, ep `5/12`) | **`0`** (`0`) *(partial)* | User-cancelled; same stall pattern |
+| **N8 Sealed (`main`: #223 + #224 + Recon guard)** | **`72,588`** (`1,325` / `1,033`) | E1+E2a (`20261230T051737Z-c71d50`) | **`6,860,288`** (`6.37M` / **`91.4%`**) | **`51m46s`** (`3,106s`) | `0` chains / **`4` `obs:stateful:*`** (`30`) | **-57.9% tot / -77.4% stage3 tok; `recon` `0.0s`** |
+
+### 9.2 Quality Baseline Comparison (Stage 5 Baseline vs PR 3 `v3`)
+
+- **Guardrails & unit tests**: Zero regressions (`1,232` unit tests passed in `90.997s`, `skipped=6`; `test_architecture_guard.py`, `ruff`, `ruff --select S`, `mypy` across 198 files, and `budget_report.py --strict` all green; `code_audit.py` and `config_recon.py` graduated out of `_GRANDFATHERED_LINE_CEILINGS`).
+- **Live discovery quality (severe regression in PR 3 `v3`)**:
+  - **Stage 5 baseline E1+E2a**: recovered `4` structured `CODE_ENDPOINT`s (`/rest/products/search`, `/rest/user/login`, `/api/Users`, `/support/logs/:file`), captured `66` HTTP receipts, confirmed `6` `sandbox_confirmed` chains, and flipped `gate-p3-waf` on fake `waf-juice-fake` to `bypassed`.
+  - **PR 3 `v3` E1+E2a (`20261230T043157Z-92c1b5`)**: `11` `REACHABILITY` episodes executed (`4` completed with route bindings in text for `/rest/captcha`, `/rest/products/search`, `server.ts:301`, `/ftp/quarantine/:file`; **`7 / 11` hit `truncated_budget` at 16 steps**), **`0` `CODE_ENDPOINT` nodes** and **`0` `obs:stateful:*` nodes** remained in `graph_snapshot.json`, and only **`1`** `VERIFICATION` episode ran (`n8-juice-shop-bench:sink:57ce07bada23affd:sqli:1`, `/rest/products/search`, `18` receipts). That single `VERIFICATION` episode also hit `truncated_budget` at step 16 before recording `gate-p3-waf=bypassed`, causing the chain to end as **`mitigated` (`gate-p3-waf: blocked`)** — a direct E2a false-negative against the fake WAF stub.
+  - **PR 3 `v3` E2b (`20261230T045908Z-d4313b`)**: cancelled by user at `416.5s` (episode `5/12`, `Step 11/16`, `170,602` tokens inside episode 5 alone) with **`0` HTTP receipts**, reproducing the exact same `search_code` / `read_code_context` loop.
+  - **N8 Sealed Baseline (`20261230T051737Z-c71d50`, `main` with PR #223 + PR #224 + `ConfigReconAgent` early stop)**: `recon` completed in **`0.0s` / `0` tokens**; total tokens dropped **`-57.9%`** (`16.29M → 6.86M`, **`91.4%`** cache hit rate), wall-clock dropped **`-32.1%`** (`76m13s → 51m46s`), and `wallbreaker:stage3` alone dropped **`-77.4%` tokens** (`7.99M → 1.81M`) and **`-65.0%` time** (`36.5m → 12.8m`). Crucially, retaining shared global working memory restored deep multi-endpoint discovery: `wallbreaker:stage3` live-verified **`4` high-impact receipt-backed `obs:stateful:*` findings** (`30` receipts): unauthenticated admin SQLi on `POST /rest/user/login`, UNION SQLi on `GET /rest/products/search` dumping the `Users` table, `/ftp` null-byte allowlist bypass, and `GET /rest/memories` privileged credential leak (plus `/rest/user/security-question` user-existence oracle). *Caveat*: `code-audit` did not materialize `CODE_ENDPOINT` nodes in this run, leaving the `11` static SARIF chains unrouted (`sandbox_confirmed=0` on static chain IDs).
+
+### 9.3 Root-Cause Retrospective (Budget/Infra vs Architectural Flaws)
+
+1. **Budget / Infrastructure factors (recoverable by tuning)**:
+   - `v1` used `max_episode_steps=8`, which was insufficient for Express/TypeScript route discovery (finding the sink -> searching `server.ts` -> calling `record_code_finding` takes 6–10 steps).
+   - `v2` used `max_concurrency=3` against a single MiniMax API key, triggering HTTP 429 rate-limits that killed `8 / 11` episodes.
+2. **Architectural flaw #1 (PR #224 / N8-2): Pre-investigation equivalence-class folding on incomplete SARIF graphs**:
+   - In pure SARIF onboarding, unrouted sinks lack route/auth metadata (`route_prefix == "no-route"`). Folding before reachability is resolved merges unrelated files/handlers (mitigated partially in PR 3 by keying on `no-route:<filename>`, but still overly optimistic for multi-handler files). Folding should apply **only after** route and auth middleware are known.
+3. **Architectural flaw #2 (PR 3 / N8-3): Stateless episode context clearing destroys cross-target working memory**:
+   - Wiping conversation history between episodes cut tokens by **`82.3%`** (`16.29M → 2.88M`) and pushed Prefix Cache hit rate to **`89.3%`**, but eliminated the global mental model accumulated in the baseline (the `server.ts` route table, global auth middleware, obtained sessions/tokens, and DB engine quirks). Consequently, every subsequent sink re-scanned `server.ts` from scratch, spending `170K–337K` tokens and hitting the 16-step cap (`26m12s` total wall-clock vs `≤ 15m` target), while losing multi-endpoint chaining capability (such as baseline E2b's `GET /encryptionkeys/jwt.pub` + `CVE-2015-9235`).
+4. **Architectural flaw #3 (PR 3 / N8-3): Fragile vertical handoff & unclosed gate verification**:
+   - Only `1 / 4` completed `REACHABILITY` episodes successfully switched into `VERIFICATION`, and because that `VERIFICATION` episode exhausted its 16-step cap before calling `record_gate_verdict`, the downstream deterministic verifier left `gate-p3-waf` as `blocked` (`mitigated`) despite `18` real HTTP receipts proving unblocked SQLi traffic.
+
+### 9.4 Selective Retention vs Pruning Recommendation (For Human Review)
+
+- **Keep PR #223 (`N8-1`)**: Highest ROI, lowest risk. Tool output distillation + `expand_receipt` + token efficiency ledger cut E2b tokens by **`79.1%`** and latency by **`67.4%`** with zero guardrail relaxation.
+- **Selectively Keep PR #224 (`N8-2`)**: Retain `deduce_subgraph` (`2.55ms`, `14,868×` faster), `context_brief.py` slimming (`558 → 260 LOC`), and Round-0 evidence packet assembly; narrow equivalence-class folding strictly to **routed** chains with known auth/WAF metadata.
+- **Prune / Redesign PR 3 (`N8-3`)**: Do **not** merge stateless isolated short episodes as-is. If revisiting unified investigation later, persist a lightweight **cross-episode shared structured fact table** (discovered route map, auth middleware summary, verified tokens/DB type) rather than wiping working memory, and require explicit gate-verdict persistence before allowing `VERIFICATION` termination to fall back to static `blocked` verdicts.

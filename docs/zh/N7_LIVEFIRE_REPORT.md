@@ -187,3 +187,51 @@
   - E1 中 `synth:sqli` 发送 `q=' OR '1'='1` 至 `/rest/products/search` 时，仅校验报错/JWT `body_regex`（`SQLITE_ERROR|...|\"authentication\":|\"token\":\"eyJ'`）。因 Juice Shop 返回 HTTP `200` 全量商品 JSON 且无报错字符串，`sink_triggered=False` 导致 `3` 条状态化 SQLi 链（`rcpt-4b3f71345bd05cd5:1/2/3`）在无 WAF 情况下被误判 `closure_verified=True` 并导出 `not_affected`（而静态链 `sink:57ce07bada23affd:sqli:no-route` 仍被 OpenVEX 护栏拦在 `under_investigation`）。后续建议引入基线 vs 永真式响应行数/体积差分，并要求 `closure_verified=True` 前必须先复现修复前正样本。
 - **开放观察 #3：脱敏器误伤 `sandbox_http_request` 的 extractor 参数**
   - E1 中 `6` 次、E2b 中 `2` 次调用报 `Unsupported extractor spec for 'token': '[REDACTED_SECRET]'`，因脱敏器将名为 `token` 的声明式提取表达式参数替换为占位符。后续建议对出站工具参数中的 `json:...` 声明式表达式豁免脱敏。
+
+---
+
+## 9. Stage 6：N8 架构改造（First-Principles Investigation Engine）A/B 实弹对比与复盘
+
+> 验证日期：2026-12-30 | 模型：`MiniMax-M3.1-Flash` | 靶标：`bkimminich/juice-shop:latest` @ `http://127.0.0.1:3000`（同一纯 N7 工作空间：`162` 节点、`160` 边、`12` 对齐边、`0` 未对齐） | 最终裁决：**PR #223 与 PR #224 已合入 `main`；PR #225 已关闭并剪枝**
+
+### 9.1 四项硬指标 A/B 总表
+
+| 阶段 / PR | `src/wallfacer` LOC（双热点） | 场景 / Run ID | 总 Token（Prompt / Cached 命中率） | 耗时 | `sandbox_confirmed`（回执） | 相对目标结论 |
+| --- | :---: | --- | :---: | :---: | :---: | :---: |
+| **基线（PR #221 / `main`）** | `72,510`（`1,325` / `1,033`） | E1+E2a（`20261230T011104Z-9963fd`） | `16,293,920`（`15.62M` prompt） | `76m13s` | **`6`**（`66`） | 对照基线 |
+| **基线（PR #221 / `main`）** | `72,510` | E2b（`20261230T022818Z-dcb81b`） | `2,426,050`（`2.30M` prompt） | `15m03s` | **`6`**（`37`，`+2` `obs:stateful:*`） | 对照基线 |
+| **N8 总体目标** | `≤ 71,500`（`<600` / `<600`） | E1+E2a | `≤ 3,000,000`（`-80%+`） | `≤ 15m` | `≥ 6`（`0` 退化） | 验收门槛 |
+| **PR #223（`N8-1`：工具蒸馏）** | `72,568`（`+58`） | E2b 干净 N7（`20261230T040512Z-561350`） | **`506,440`**（`482,938` / **`82.6%`**） | **`4m54s`**（`293.9s`） | `0`（`8`）*（干净空间，无前置 E1）* | **-79.1% Token / -67.4% 耗时**（`1,675` B/call） |
+| **PR #224（`N8-2`：前沿 + 证据包）** | `72,572`（`+4`；`context_brief` `558→260`） | 纯确定性 N7 基准 | `0` 新增 LLM | `2.09ms` 折叠 / `2.55ms` 子图 | — | `147→9` 组（`93.9%`）；较全量 `37.9s` 快 `14,868×` |
+| **PR 3（`N8-3` `v1`：8 步 + 粗折叠）** | `71,474`（`592` / `593`） | E1+E2a（`20261230T042437Z-7e88fe`） | `559,422`（`541,704` / `78.8%`） | `3m13s`（`192.7s`） | **`0`**（`0`） | 诊断：步数截断 + 过折叠 |
+| **PR 3（`N8-3` `v2`：并发 3 路）** | `71,474`（`592` / `593`） | E1+E2a（`20261230T042729Z-c83fc5`） | `876,334`（`838,124` / `86.8%`） | `4m58s`（`297.7s`） | **`0`**（`0`） | 诊断：8/11 命中 429 + 参数误传 |
+| **PR 3（`N8-3` `v3`：16 步 + 串行）** | **`71,474`（`-1,036`；`592` / `593`）** | E1+E2a（`20261230T043157Z-92c1b5`） | **`2,879,208`**（`2.69M` / **`89.3%`**） | **`26m12s`**（`1,571.7s`） | **`1`**（`18`；`0.347 / 1M tok`） | LOC/Token **PASS**；耗时/质量 **FAIL** |
+| **PR 3（`N8-3` `v3`：E2b）** | `71,474` | E2b（`20261230T045908Z-d4313b`） | *用户提前中止* | `6m56s`（`416.5s`，ep `5/12`） | **`0`**（`0`）*（中途态）* | 用户取消；复现同样空转模式 |
+| **N8 封板基线（`main`：#223 + #224 + Recon 早停）** | **`72,588`**（`1,325` / `1,033`） | E1+E2a（`20261230T051737Z-c71d50`） | **`6,860,288`**（`6.37M` / **`91.4%`**） | **`51m46s`**（`3,106s`） | `0` 链 / **`4` 条 `obs:stateful:*`**（`30`） | **总 -57.9% / stage3 -77.4% Token；`recon` `0.0s`** |
+
+### 9.2 质量基线对比（Stage 5 基线 vs PR 3 `v3`）
+
+- **确定性护栏与单测**：零退化（全量 `1,232` 个单测通过，`90.997s`，`skipped=6`；`test_architecture_guard.py`、`ruff`、`ruff --select S`、`mypy` 198 文件、`budget_report.py --strict` 全绿；`code_audit.py` 与 `config_recon.py` 成功毕业移出 `_GRANDFATHERED_LINE_CEILINGS`）。
+- **实弹发现质量（PR 3 `v3` 出现严重退化）**：
+  - **Stage 5 基线 E1+E2a**：恢复 `4` 个结构化 `CODE_ENDPOINT`（`/rest/products/search`、`/rest/user/login`、`/api/Users`、`/support/logs/:file`），落盘 `66` 份 HTTP 回执，确认 `6` 条 `sandbox_confirmed` 链，并将假 WAF `waf-juice-fake` 的 `gate-p3-waf` 全部翻转为 `bypassed`。
+  - **PR 3 `v3` E1+E2a（`20261230T043157Z-92c1b5`）**：执行 `11` 个 `REACHABILITY` Episode（`4` 个在文本中找到路由：`/rest/captcha`、`/rest/products/search`、`server.ts:301`、`/ftp/quarantine/:file`；**`7 / 11` 在第 16 步触发 `truncated_budget`**），`graph_snapshot.json` 中 **`0` 个 `CODE_ENDPOINT` 节点**、**`0` 个 `obs:stateful:*` 节点**；最终仅触发 **`1`** 个 `VERIFICATION` Episode（`n8-juice-shop-bench:sink:57ce07bada23affd:sqli:1`，`/rest/products/search`，`18` 份回执）。该验证 Episode 同样在第 16 步 `truncated_budget`，未能调用 `record_gate_verdict` 翻转假 WAF，最终被判为 **`mitigated`（`gate-p3-waf: blocked`）**——构成直接的 E2a 假阴性退化。
+  - **PR 3 `v3` E2b（`20261230T045908Z-d4313b`）**：运行至 `416.5s`（第 `5/12` 个 Episode，`Step 11/16`，单 Episode 已消耗 `170,602` tokens）时由用户取消，**HTTP 回执数为 `0`**，完全复现了 `search_code` / `read_code_context` 空转撞墙模式。
+  - **N8 封板基线（`20261230T051737Z-c71d50`，`main` 含 PR #223 + PR #224 + `ConfigReconAgent` 早停）**：`recon` 实测 **`0.0s` / `0` Token**；总 Token 下降 **`-57.9%`**（`16.29M → 6.86M`，Cached 命中 **`91.4%`**），总耗时下降 **`-32.1%`**（`76m13s → 51m46s`），其中 `wallbreaker:stage3` 单阶段 Token 骤降 **`-77.4%`**（`7.99M → 1.81M`）、耗时骤降 **`-65.0%`**（`36.5m → 12.8m`）。关键在于保留共享全局工作记忆后，深挖发现能力全面恢复：`wallbreaker:stage3` 实弹实证了 **`4` 条带回执高危 `obs:stateful:*` 发现**（`30` 份回执）：`POST /rest/user/login` 未授权管理员 SQLi、`GET /rest/products/search` UNION SQLi 拖出 `Users` 表、`/ftp` 空字节截断绕过白名单、`GET /rest/memories` 特权凭据泄露（含 `/rest/user/security-question` 用户名枚举）。*说明*：本轮 `code-audit` 未将 `CODE_ENDPOINT` 落盘至图谱，`11` 条静态 SARIF 链保持未路由态（静态链口径 `sandbox_confirmed=0`）。
+
+### 9.3 复盘归因（预算/配额因素 vs 架构本身缺陷）
+
+1. **属于预算 / 外部配额（调参可消掉）**：
+   - `v1` 的 `max_episode_steps=8` 过紧，Express/TS 找路由链路（定位 Sink → 搜 `server.ts` → 调用 `record_code_finding`）本身即需 6–10 步。
+   - `v2` 在单 MiniMax API Key 下开 `max_concurrency=3` 触发 HTTP 429 限流，直接杀掉 `8 / 11` 个 Episode。
+2. **架构缺陷 #1（PR #224 / N8-2）：在信息最残缺的纯 SARIF 阶段做事前等价类折叠**：
+   - 未路由 Sink 缺乏路由与认证元数据（`route_prefix == "no-route"`），事前折叠会合并不同文件/Handler（PR 3 虽细化为 `no-route:<filename>`，但对同文件多 Handler 仍过于理想化）。等价类折叠应**仅在路由与认证信息已知后**生效。
+3. **架构缺陷 #2（PR 3 / N8-3）：无状态短 Episode 清空上下文，销毁了跨目标共享工作记忆**：
+   - 清空对话历史确实将 Token 压降了 **`82.3%`**（`16.29M → 2.88M`）并把 Prefix Cache 命中率推到 **`89.3%`**，但也把基线累积的全局心智模型（`server.ts` 路由总表、全局认证中间件、已获得的会话/令牌、数据库引擎特征）一并清零。结果每个新 Sink 都从头重扫 `server.ts`（单 Episode 烧 `170K–337K` Token 并撞满 16 步），总耗时飙到 `26m12s`（超 `≤ 15m` 目标），且难以串联跨端点组合链（如基线 E2b 的 `GET /encryptionkeys/jwt.pub` + `CVE-2015-9235`）。
+4. **架构缺陷 #3（PR 3 / N8-3）：纵向切换与门控闭环脆弱**：
+   - `4` 个完成的 `REACHABILITY` Episode 中仅 `1` 个真正切入 `VERIFICATION`；且该验证 Episode 预算耗尽后回退至确定性静态 `blocked`（`mitigated`），即便磁盘已落盘 `18` 份真实穿透 SQLi 回执仍出现假阴性。
+
+### 9.4 保留 / 剪枝建议（供人工审核定夺）
+
+- **建议保留 PR #223（`N8-1`）**：投入产出比最高、风险最低。工具出口蒸馏 + `expand_receipt` + Token 效率账本在 E2b 实测降 **`79.1%` Token**、降 **`67.4%` 耗时**，护栏零放松。
+- **建议选择性保留 PR #224（`N8-2`）**：保留 `deduce_subgraph`（`2.55ms`，提速 `14,868×`）、`context_brief.py` 瘦身（`558 → 260 LOC`）与第 0 轮证据包；将等价类折叠收窄至**已路由且认证/WAF 元数据完备**的链。
+- **建议剪枝或重构 PR 3（`N8-3`）**：**不建议**按现状合入无状态隔离短 Episode。若后续重启统一引擎方向，应引入轻量的**跨 Episode 共享结构化事实表**（已发现路由表、认证中间件摘要、可用令牌/DB 类型），并避免 `VERIFICATION` 预算耗尽时静默回退为 `blocked`。

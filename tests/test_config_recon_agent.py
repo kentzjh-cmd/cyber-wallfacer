@@ -1386,6 +1386,47 @@ class ConfigReconBudgetTests(unittest.TestCase):
                 any("Cumulative AgentBudget exhausted" in msg for msg in report.batch_errors.values())
             )
 
+    def test_early_stops_llm_when_zero_unaligned_and_no_targets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "nginx.conf"
+            cfg.write_text("server { location /api { proxy_pass http://app; } }\n", encoding="utf-8")
+            store = SecurityGraph()
+            store.upsert_node(
+                SecurityNode(
+                    "ing-1",
+                    NodeType.INGRESS_ROUTE,
+                    ControlLayer.CLOUD,
+                    "/api",
+                    {"file": "nginx.conf", "path_prefix": "/api"},
+                    project_id="p",
+                )
+            )
+            store.upsert_node(
+                SecurityNode(
+                    "ep-1",
+                    NodeType.CODE_ENDPOINT,
+                    ControlLayer.CODE,
+                    "/api",
+                    {"path": "/api"},
+                    project_id="p",
+                )
+            )
+            store.upsert_edge(
+                SecurityEdge("ing-1", "ep-1", RelationType.EXPOSES, project_id="p")
+            )
+            llm = ScriptedLLMClient([{"content": "should not run", "tool_calls": []}])
+            agent = ConfigReconAgent(
+                llm_client=llm,
+                workspace_root=root,
+                run_deterministic=False,
+            )
+            report = agent.recon(store, project_id="p")
+            self.assertEqual(report.unaligned_before, ())
+            self.assertEqual(report.unaligned_after, ())
+            self.assertEqual(len(llm.recorded_messages), 0)
+            self.assertEqual(report.agent_runs, {})
+
 
 if __name__ == "__main__":
     unittest.main()
