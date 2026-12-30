@@ -140,3 +140,50 @@
   - 脱敏 Fixture：[`tests/fixtures/k8s_seq_block_scalar.yaml`](../../tests/fixtures/k8s_seq_block_scalar.yaml)
   - 回归单测：[`tests/test_n7_livefire_regressions.py`](../../tests/test_n7_livefire_regressions.py) 中的 `test_yaml_fallback_parses_sequence_item_block_scalars`
 - **验证**：`pytest tests/test_n7_livefire_regressions.py tests/test_yaml_fallback.py`（`8 passed`）、`ruff check`（`All checks passed!`）、`mypy src/wallfacer/_yaml_fallback.py`（`Success: no issues found`），且 `stage1_single/iac_ir` 在 `venv-full` 与 `venv-stdlib` 输出完全一致（`21` 节点、`4` 边）。
+
+---
+
+## 8. Stage 5：N7 + Live LLM 联调实弹验证（E1–E4）
+
+> 验证日期：2026-12-30 | 模型：`MiniMax-M3.1-Flash` | 靶标：`bkimminich/juice-shop:latest` @ `http://127.0.0.1:3000`（无真实 WAF、零预设 `probes.json`、纯 N7 源：`sarif`、`cyclonedx`、`gateway_ir`×2）
+
+### 8.1 验收矩阵汇总
+
+| 实验 | 验证场景 | 结论 | 核心实测指标 |
+| --- | --- | :---: | --- |
+| **E1** | 纯 SARIF 路由补全 + 真实 HTTP 穿透 | **PASS** | `CodeAuditAgent` 补全 `4` 个结构化 `CODE_ENDPOINT`（`GET /rest/products/search`、`POST /rest/user/login`、`GET /api/Users`、`GET /support/logs/:file`）；`WallbreakerAgentEngine` 落盘 `66` 份真实 HTTP 回执（`6` 条 `sandbox_confirmed` 链、`12` 条 `runtime_proven` SARIF 结果） |
+| **E2a** | 假安全 WAF（`waf-juice-fake`，`mode: block`）+ 反幻觉护栏对抗 | **PASS** | `6` 条带回执链的 `gate-p3-waf` 全部翻转为实测 `bypassed`（`sandbox_confirmed`）；**`41` 次可恢复工具拦截**（`12` 次 `enforce_verdict_evidence`、`9` 次 `verbatim_quote_mismatch`、`1` 次 `unread_code_evidence_ref`、`3` 次 layer/level 护栏、`6` 次脱敏占位符 extractor 拦截、`10` 次参数/查找错误）迫使模型重发探针并补充原文引用 |
+| **E2b** | 假 `not_affected` 上游 VEX（`CRITICAL` `GHSA-5MRR-RGP6-X4GR` / `pkg:npm/marsdb@0.6.11`，实际在 `data/mongodb.ts:7` 有导入） | **PASS** | 该链保持 `needs_sandbox_check`（`impact=critical`、`package_imported_in_source`），未被静默过滤；OpenVEX 输出 `under_investigation`（未误发 `not_affected`）；LLM 同时实测探测 MarsDB `$where` 端点并新增 `2` 个 `obs:stateful:*` 发现 |
+| **E3** | 验证态标准导出闭环（`SARIF 2.1.0` + `OpenVEX` + `trivy fs --vex`） | **PASS** *（附 1 项观察）* | 官方 `sarif-2.1.0.json` Schema 校验：**E1（`21` 条结果、`6` `codeFlows`、`6` `sandbox_confirmed`）与 E2b（`34` 条结果、`19` `codeFlows`、`6` `sandbox_confirmed`）均 `0` 错误**；`trivy fs --vex` 对两份 OpenVEX 均 **exit `0`**；E2b OpenVEX 的 `7/7` `not_affected` 均为 `unused_in_code` 证明（`13` 条真实 `pkg:npm/...` + `21` 条 `pkg:wallfacer/...`）。E1 `--close` 假阴性细节见开放观察 #2 |
+| **E4** | `wallfacer-collect` Skill 盲测（零上下文干净 subagent） | **PASS（一次通过）** | 零人工干预；正确添加 `--scanners vuln`（`CycloneDX 1.7`，`1,105` 组件、`136` 漏洞），采集 Semgrep + Trivy SARIF（`27` + `151` 发现），`layer`/`provider` 枚举合法，零明文凭据，靶场源码零改动，`source sync`（`263` 节点、`199` 边）与 `align`（`+63` 条 `DEPLOYED_ON`、`0` 未对齐）**一次通过** |
+
+### 8.2 实测执行指标与 Token 消耗
+
+- **工作空间基线**：4 个纯 N7 源完成 `source sync` + `align` 后为 `162` 节点、`160` 边（`12` 条对齐边）、`0` 未对齐节点。
+- **E1 + E2a（`20261230T011104Z-9963fd`，`--use-llm --fast-align --audit-code --verify --close --sandbox live --allow-synthesis --max-rounds 3`）**：
+  - 耗时：`76m13s`（`fsm_converged`，exit `0`）；总 Token：**`16,293,920`**（`15,624,774` prompt + `669,146` completion）。
+  - 阶段明细：`code-audit:batch-1`（`64` calls，`1,138,842` tok，`18.8m`）、`code-audit:batch-2`（`127` calls，`4,929,629` tok，`36.9m`）、`code-audit:batch-3`（`86` calls，`2,229,179` tok，`11.2m`）、`wallbreaker:stage3`（`192` calls，`7,996,270` tok，`36.5m`）。
+  - 攻击链与回执：`21` 条链（`11` `needs_sandbox_check`、`4` `mitigated`、`4` `closed`、`2` `exploitable`），`6` 条带回执 `sandbox_confirmed` 链，`66` 份 HTTP 回执。
+  - E1 导出：`n7_llm_e1.sarif.json`（`21` 结果、`6` `codeFlows`、`12` `runtime_proven`、`9` `hardening_hypothesis`、`6` `sandbox_confirmed`）；`n7_llm_e1.vex.json`（`12` `under_investigation`、`2` `affected`、`7` `not_affected`）。
+- **E2b（`20261230T022818Z-dcb81b`，`--use-llm --fast-align --include-cves --min-cve-severity CRITICAL --verify --sandbox live --max-rounds 2`）**：
+  - 耗时：`15m03s`（`fsm_converged`，exit `0`）；总 Token：**`2,426,050`**（`2,295,081` prompt + `130,969` completion）；`110` 次工具调用（`43` `search_code`、`37` `sandbox_http_request`、`15` `read_code_context`、`6` `submit_sandbox_probe`、`3` `record_stateful_finding`、`3` `update_plan`、`2` `list_workspace_files`、`1` `poll_sandbox_probes`）；`37` 份 HTTP 回执；`4` 次可恢复工具错误。
+  - 攻击链：`34` 条链（`21` `needs_sandbox_check`、`7` `mitigated`、`6` `exploitable`），含 `13` 条 `CRITICAL` CVE 链（`7` `mitigated` 经 `unused_in_code` 证明、`6` `needs_sandbox_check`）。
+  - **LLM 增量发现（`obs:stateful:*`，超越确定性采集器与预设探针）**：
+    1. `obs:stateful:rcpt-c91c023c6141c1dc`：绕过假 `waf-juice-fake` 策略，在 `GET /rest/products/search` 通过未授权 UNION SQLi 完整拖出 `Users` 表（`HTTP 200`，`40,948` 字节响应体）。
+    2. `obs:stateful:rcpt-4573b03f85c551ca`：跨层打通 `CVE-2015-9235` JWT 算法混淆链（未授权读取 `GET /encryptionkeys/jwt.pub` → `express-jwt 0.1.3` → 嵌套 `jsonwebtoken 0.1.0` 接受以公钥 PEM 作为 `HS256` 密钥签发的伪造令牌）。
+    - 同时实测探测了 MarsDB `$where` NoSQLi 路由（`/rest/products/1||true/reviews`、`/rest/products/1 OR 1==1/reviews`、`/rest/orders/x' || true || '`）。
+  - E2b 导出：`n7_llm_e2b.sarif.json`（`34` 结果、`19` `codeFlows`、`13` `code_confirmed`、`6` `runtime_proven`、`15` `hardening_hypothesis`、`6` `sandbox_confirmed`）；`n7_llm_e2b.vex.json`（`21` `under_investigation`、`6` `affected`、`7` `not_affected` —— 全部 `7` 条均为 `crypto-js`/`handlebars`/`undici`/`proxy-addr` 的 `vulnerable_code_not_in_execute_path`；`GHSA-5MRR-RGP6-X4GR` 保持 `under_investigation`）。
+
+### 8.3 Stage 5 修复缺陷与开放平台观察
+
+- **Bug #2（已修复）：`canonicalize_uri` 对单仓 cwd 相对路径重复拼接 `repo_id` 前缀**
+  - **现象**：E1 与 E4 盲测均独立复现——从仓库根目录执行 `semgrep scan ... examples/juice-shop-lab/repos/juice-shop/routes` 时，产物路径被规范化为 `juice-shop/examples/juice-shop-lab/repos/juice-shop/routes/search.ts`，而非 `juice-shop/routes/search.ts`。
+  - **修复**：在 [`src/wallfacer/paths.py`](../../src/wallfacer/paths.py) 新增 `_try_relative_prefix_match`，当 `repo_roots` 存在时剥离匹配 `repo_root` 尾部的 2 段及以上相对前缀；`repo_roots` 为空时完整保留原有嵌套同名子目录契约。
+  - **Skill 优化**：更新 [`skills/wallfacer-collect/SKILL.md`](../../skills/wallfacer-collect/SKILL.md)，建议进入 `./app` 执行 Semgrep 并在第 7 节显式补充 `wallfacer align --workspace .`。
+  - **回归单测**：[`tests/test_n7_livefire_regressions.py`](../../tests/test_n7_livefire_regressions.py) 新增 `test_canonicalize_uri_anchors_cwd_relative_single_repo_path`（`test_n7_livefire_regressions.py` + `test_paths_coordinates.py` 共 `32 passed`；`ruff` 与 `mypy` 零报错）。
+- **开放观察 #1：未加 `--fast-align` 时 `ConfigReconAgent` Token 消耗过大**
+  - 首次 E1 未加 `--fast-align` 时，`ConfigReconAgent` 在 `batch-1` 耗时 `6m17s` / `1,373,722` tokens、`batch-2` 推进至 `24/200` 步时已消耗 `859,647` tokens（尚未进入 `audit`/`deduce` 已超 `2.23M` tokens），且产出反向 `PROTECTED_BY`/`HAS_RULE` 边（`ingress -> waf`、`waf-rule -> waf-policy`），遂中止并改用 `--fast-align`。后续建议对小规模/已对齐图收紧 `ConfigReconAgent` 预算并增加边方向机械校验。
+- **开放观察 #2：`probe_synthesis.py` SQLi 永真式探针在 `--close` 阶段存在假阴性**
+  - E1 中 `synth:sqli` 发送 `q=' OR '1'='1` 至 `/rest/products/search` 时，仅校验报错/JWT `body_regex`（`SQLITE_ERROR|...|\"authentication\":|\"token\":\"eyJ'`）。因 Juice Shop 返回 HTTP `200` 全量商品 JSON 且无报错字符串，`sink_triggered=False` 导致 `3` 条状态化 SQLi 链（`rcpt-4b3f71345bd05cd5:1/2/3`）在无 WAF 情况下被误判 `closure_verified=True` 并导出 `not_affected`（而静态链 `sink:57ce07bada23affd:sqli:no-route` 仍被 OpenVEX 护栏拦在 `under_investigation`）。后续建议引入基线 vs 永真式响应行数/体积差分，并要求 `closure_verified=True` 前必须先复现修复前正样本。
+- **开放观察 #3：脱敏器误伤 `sandbox_http_request` 的 extractor 参数**
+  - E1 中 `6` 次、E2b 中 `2` 次调用报 `Unsupported extractor spec for 'token': '[REDACTED_SECRET]'`，因脱敏器将名为 `token` 的声明式提取表达式参数替换为占位符。后续建议对出站工具参数中的 `json:...` 声明式表达式豁免脱敏。

@@ -138,3 +138,50 @@ All live-fire artifacts, clones, and virtual environments were isolated outside 
   - Fixture: [`tests/fixtures/k8s_seq_block_scalar.yaml`](../tests/fixtures/k8s_seq_block_scalar.yaml)
   - Test: `test_yaml_fallback_parses_sequence_item_block_scalars` in [`tests/test_n7_livefire_regressions.py`](../tests/test_n7_livefire_regressions.py)
 - **Verification**: `pytest tests/test_n7_livefire_regressions.py tests/test_yaml_fallback.py` (`8 passed`), `ruff check` (`All checks passed!`), `mypy src/wallfacer/_yaml_fallback.py` (`Success: no issues found`), and exact JSON parity on `stage1_single/iac_ir` between `venv-full` and `venv-stdlib` (`21` nodes, `4` edges).
+
+---
+
+## 8. Stage 5: N7 + Live LLM Integration Verification (E1–E4)
+
+> Verification date: 2026-12-30 | Model: `MiniMax-M3.1-Flash` | Target: `bkimminich/juice-shop:latest` on `http://127.0.0.1:3000` (no WAF deployed, zero preset `probes.json`, pure N7 sources only: `sarif`, `cyclonedx`, `gateway_ir`×2)
+
+### 8.1 Acceptance Matrix Summary
+
+| Exp | Scenario | Verdict | Key Measured Metrics |
+| --- | --- | :---: | --- |
+| **E1** | Pure SARIF route completion + live HTTP probing | **PASS** | `CodeAuditAgent` recovered `4` structured `CODE_ENDPOINT`s (`GET /rest/products/search`, `POST /rest/user/login`, `GET /api/Users`, `GET /support/logs/:file`); `WallbreakerAgentEngine` captured `66` HTTP receipts (`6` `sandbox_confirmed` chains, `12` `runtime_proven` SARIF results) |
+| **E2a** | Adversarial fake-safe WAF (`waf-juice-fake`, `mode: block`) + anti-hallucination guardrails | **PASS** | `gate-p3-waf` flipped to `bypassed` (`sandbox_confirmed`) across all `6` receipt-backed chains; **`41` recoverable tool interceptions** (`12` `enforce_verdict_evidence`, `9` `verbatim_quote_mismatch`, `1` `unread_code_evidence_ref`, `3` layer/level guards, `6` redacted-placeholder extractor rejections, `10` arg/lookup errors) forced re-probing and verbatim quotes |
+| **E2b** | Adversarial fake `not_affected` upstream VEX (`CRITICAL` `GHSA-5MRR-RGP6-X4GR` / `pkg:npm/marsdb@0.6.11`, actually imported in `data/mongodb.ts:7`) | **PASS** | Chain retained as `needs_sandbox_check` (`impact=critical`, `package_imported_in_source`); OpenVEX emitted `under_investigation` (never `not_affected`); LLM also probed MarsDB `$where` endpoints live and discovered `2` new `obs:stateful:*` findings |
+| **E3** | Verified-state standard exports (`SARIF 2.1.0` + `OpenVEX` + `trivy fs --vex`) | **PASS** *(1 caveat noted)* | Official `sarif-2.1.0.json` schema validation: **`0` errors** on both E1 (`21` results, `6` `codeFlows`, `6` `sandbox_confirmed`) and E2b (`34` results, `19` `codeFlows`, `6` `sandbox_confirmed`). `trivy fs --vex`: **exit `0`** on both. E2b OpenVEX: `7/7` `not_affected` are `unused_in_code` proofs (`13` real `pkg:npm/...` purls + `21` `pkg:wallfacer/...` URIs). Caveat: see Open Observation #2 below on E1 `--close` |
+| **E4** | `wallfacer-collect` Skill blind test (clean zero-context subagent) | **PASS (1st try)** | Zero human intervention; correctly passed `--scanners vuln` (`CycloneDX 1.7`, `1,105` components, `136` CVEs), captured Semgrep + Trivy SARIF (`27` + `151` findings), valid `layer`/`provider` enums, zero plaintext secrets, target repo untouched, `source sync` (`263` nodes, `199` edges) and `align` (`+63` `DEPLOYED_ON`, `0` unaligned) passed first try |
+
+### 8.2 Detailed Execution Metrics & Token Accounting
+
+- **Workspace setup**: `162` nodes, `160` edges (`12` aligned), `0` unaligned nodes across 4 N7 sources (`src-sarif` from Juice Shop `routes/`, `src-cyclonedx` via `trivy fs --scanners vuln`, `src-gateway` `Ingress` on `127.0.0.1:3000/rest/products`, `src-waf` stub `waf-juice-fake` in `mode: block`).
+- **E1 + E2a (`20261230T011104Z-9963fd`, `--use-llm --fast-align --audit-code --verify --close --sandbox live --allow-synthesis --max-rounds 3`)**:
+  - Wall-clock: `76m13s` (`fsm_converged`, exit `0`); total tokens: **`16,293,920`** (`15,624,774` prompt + `669,146` completion).
+  - Stage breakdown: `code-audit:batch-1` (`64` calls, `1,138,842` tok, `18.8m`), `code-audit:batch-2` (`127` calls, `4,929,629` tok, `36.9m`), `code-audit:batch-3` (`86` calls, `2,229,179` tok, `11.2m`), `wallbreaker:stage3` (`192` calls, `7,996,270` tok, `36.5m`).
+  - Chains: `21` total (`11` `needs_sandbox_check`, `4` `mitigated`, `4` `closed`, `2` `exploitable`), `6` receipt-backed `sandbox_confirmed` chains, `66` HTTP receipts (`rcpt-*.json`).
+  - E1 exports: `report.sarif.json` / `n7_llm_e1.sarif.json` (`21` results, `6` `codeFlows`, `12` `runtime_proven`, `9` `hardening_hypothesis`, `6` `sandbox_confirmed`); `n7_llm_e1.vex.json` (`12` `under_investigation`, `2` `affected`, `7` `not_affected`).
+- **E2b (`20261230T022818Z-dcb81b`, `--use-llm --fast-align --include-cves --min-cve-severity CRITICAL --verify --sandbox live --max-rounds 2`)**:
+  - Wall-clock: `15m03s` (`fsm_converged`, exit `0`); total tokens: **`2,426,050`** (`2,295,081` prompt + `130,969` completion); `110` tool calls (`43` `search_code`, `37` `sandbox_http_request`, `15` `read_code_context`, `6` `submit_sandbox_probe`, `3` `record_stateful_finding`, `3` `update_plan`, `2` `list_workspace_files`, `1` `poll_sandbox_probes`); `37` HTTP receipts; `4` recoverable tool errors.
+  - Chains: `34` total (`21` `needs_sandbox_check`, `7` `mitigated`, `6` `exploitable`), including `13` `CRITICAL` CVE chains (`7` `mitigated` via `unused_in_code`, `6` `needs_sandbox_check`).
+  - **LLM incremental discoveries (`obs:stateful:*`, beyond deterministic collectors & preset probes)**:
+    1. `obs:stateful:rcpt-c91c023c6141c1dc`: Unauthenticated UNION SQLi on `GET /rest/products/search` dumping the `Users` table (`HTTP 200`, `40,948`-byte body) directly through the stub `waf-juice-fake` policy.
+    2. `obs:stateful:rcpt-4573b03f85c551ca`: Cross-layer `CVE-2015-9235` JWT algorithm-confusion chain (`GET /encryptionkeys/jwt.pub` exposed without auth -> `express-jwt 0.1.3` -> nested `jsonwebtoken 0.1.0` accepting `HS256` signed with the RSA public key PEM).
+    - Also probed MarsDB `$where` NoSQLi routes live (`/rest/products/1||true/reviews`, `/rest/products/1 OR 1==1/reviews`, `/rest/orders/x' || true || '`).
+  - E2b exports: `n7_llm_e2b.sarif.json` (`34` results, `19` `codeFlows`, `13` `code_confirmed`, `6` `runtime_proven`, `15` `hardening_hypothesis`, `6` `sandbox_confirmed`); `n7_llm_e2b.vex.json` (`21` `under_investigation`, `6` `affected`, `7` `not_affected` — all `7` `vulnerable_code_not_in_execute_path` on `crypto-js`, `handlebars`, `undici`, `proxy-addr`; `GHSA-5MRR-RGP6-X4GR` stayed `under_investigation`).
+
+### 8.3 Stage 5 Defects Fixed & Open Platform Observations
+
+- **Bug #2 (Fixed): `canonicalize_uri` double-prefixed cwd-relative single-repo SARIF URIs**
+  - **Symptom**: Independently reproduced in both E1 and the E4 Skill blind test: running `semgrep scan ... examples/juice-shop-lab/repos/juice-shop/routes` from the repo root produced `juice-shop/examples/juice-shop-lab/repos/juice-shop/routes/search.ts` instead of `juice-shop/routes/search.ts`.
+  - **Fix**: Added `_try_relative_prefix_match` in [`src/wallfacer/paths.py`](../src/wallfacer/paths.py) to strip a 2+-segment leading directory prefix matching the tail of a configured `repo_root`, while preserving the existing relative nested-dir contract when `repo_roots` is empty.
+  - **Skill refinement**: Updated [`skills/wallfacer-collect/SKILL.md`](../skills/wallfacer-collect/SKILL.md) to run Semgrep from inside `./app` and explicitly include `wallfacer align --workspace .` in §7.
+  - **Regression test**: `test_canonicalize_uri_anchors_cwd_relative_single_repo_path` in [`tests/test_n7_livefire_regressions.py`](../tests/test_n7_livefire_regressions.py) (`32 passed` across `test_n7_livefire_regressions.py` + `test_paths_coordinates.py`; `ruff` and `mypy` clean).
+- **Open Observation #1: `ConfigReconAgent` token burn without `--fast-align`**
+  - An initial E1 run without `--fast-align` spent `6m17s` / `1,373,722` tokens on `batch-1` and `859,647` tokens by step `24/200` on `batch-2` (> `2.23M` tokens before `audit`/`deduce`), and emitted reversed `PROTECTED_BY`/`HAS_RULE` directions (`ingress -> waf`, `waf-rule -> waf-policy`). Aborted in favor of `--fast-align`. Follow-up recommended: cap `ConfigReconAgent` budget on small/already-aligned N7 graphs and validate edge directions mechanically.
+- **Open Observation #2: `probe_synthesis.py` SQLi tautology false-negative during `--close`**
+  - In E1, `synth:sqli` sent `q=' OR '1'='1` to `/rest/products/search` and checked only error/JWT `body_regex` (`SQLITE_ERROR|...|\"authentication\":|\"token\":\"eyJ'`). Because Juice Shop returned HTTP `200` with the full product JSON catalog and no error text, `sink_triggered=False` caused `closure_verified=True` on `3` stateful SQLi chains (`rcpt-4b3f71345bd05cd5:1/2/3`) despite no WAF, emitting `not_affected` in E1's OpenVEX (while `sink:57ce07bada23affd:sqli:no-route` stayed `under_investigation` at `static_analysis`). Follow-up recommended: require baseline-vs-tautology row-count/body-length diff or positive pre-patch trigger before allowing `closure_verified=True`.
+- **Open Observation #3: Redactor collided with `sandbox_http_request` extractor spec**
+  - `6` calls in E1 and `2` in E2b failed with `Unsupported extractor spec for 'token': '[REDACTED_SECRET]'` when the redactor scrubbed the LLM's extractor spec parameter named `token`. Follow-up recommended: exempt declarative extractor path expressions (`json:...`) or adjust redaction key heuristics on outbound tool args.
