@@ -30,7 +30,7 @@ Cyber Wallfacer has a strong **reasoning kernel** and an incomplete **product sh
 | Control evaluation | `GateVerdict` (4), `GateApplicability` (2), `DetectionCoverage` (3), `requires_all`, evidence guards | Verdicts conflate configured, effective, and verified; no environment scope (L2, L3) |
 | Chain semantics | `wallfacer-core-eval-v1` 20/20, Recall 1.0, FPR 0.0, zero LLM calls; APT/Crown-Jewel/Choke-Point/twin/M13/M16 suites | `no_route` chains can still be exploitable; blast radius traverses all edges; stage vocabulary incomplete (L4, L5, L6) |
 | Evidence and closure | Receipts with verbatim quotes, M15 stateful sessions, M16-A code anchoring, closure planner with benign control | No attacker state / capability handoff; layered anchoring absent; empirical tier above `compose` frozen (L1, L8, L10) |
-| Productization | CLI 16 commands, MCP 19 tools, loopback Web workbench, SARIF 2.1.0, documented guard suites | Real-product precision unmeasured (L9); product-shell gap — no-Docker onboarding, PR diff gate, and layer-first reports missing (~61,699 source lines with 228 CC≥15 functions per [TECHDEBT.md](TECHDEBT.md)) — addressed in N2 |
+| Productization | CLI 18 commands (`onboard`, `gate`, `export`, no `serve`), MCP 10 canonical orthogonal tools (`cli/mcp/` + `_state` cursor envelope), SARIF 2.1.0 + OpenVEX, documented guard suites | N1–N7 delivered (`web/` & `legacy/` removed); N8 efficiency & Stage 6 validation in progress (72,579 LOC / 188 modules per [TECHDEBT.md](TECHDEBT.md)) |
 
 ### 1.1 Known Limitations Carried into This Plan
 
@@ -75,7 +75,10 @@ The authoritative limitation register is [ARCHITECTURE.md](ARCHITECTURE.md) §9.
 | **N2** | P1 | MCP-first usability and productization | `v0.10.0` | MCP layer-signal & corridor tools first (`N2-5`), no-Docker onboarding for unmodified repos and non-code IaC/K8s/Trivy directories, PR gate and Action, decision-first report, layer-first Web matrix | MCP exposes cross-layer signals/corridors right after N1, and a new user reaches a ranked risk decision on an unmodified repo or IaC/K8s directory without Docker |
 | **N3** | P1 | Evidence and state continuity | `v0.10.x` | Layered anchors, chain-step capability model, M15 receipts attached to steps, anchoring policy thresholds, action-instance cut cost, K8s advisory action types, and AND/OR cut-leverage modelling | PRD §7.2 items 5–6 plus stateful closed-loop replay |
 | **N4** | P2 | Layer parity and stage depth | `v0.11.0` | Per-layer context freshness (`N4-0`), online read-only cloud/K8s connectors (`N4-1`), ATT&CK-aligned stages, composed multi-vulnerability chaining, per-layer precision metrics | PRD §7.2 item 12; per-layer recall/precision measured on real products; cloud/K8s layers reachable without offline dumps |
-| **N5** | P0 | Agent-first organic fusion, anti-hallucination & anti-laziness | `v0.12.0` | Dual-source persistent graph (`collector` warmup + `agent_anchored` findings/links), stack-agnostic MCP assertion/refutation with mandatory `LayeredAnchor` gate, persistent `review_queue`, modular `cli/mcp/` + framework playbooks | Real Apache/Caddy + app repo audited end-to-end with zero new hardcoded collectors; fabricated anchors 100% rejected; unreviewed external breach points tracked to closure |
+| **N5** | P0 | Agent-first organic fusion, anti-hallucination & anti-laziness | `v0.12.0` | Dual-source persistent graph (`collector` warmup + `agent_anchored` findings/links), stack-agnostic MCP assertion/refutation with mandatory `LayeredAnchor` gate, persistent `review_queue`, modular `cli/mcp/` + framework playbooks | ✅ Delivered |
+| **N6** | P0 | Adversarial least-resistance greedy exploration & dual-stack live fire | `v0.12.x` | Single-agent `WallbreakerAgentEngine` + `deduction/frontier.py`, 3-tier role oracle, `sandbox_diff_request`, PHP + Java dual-stack baseline | ✅ Delivered |
+| **N7** | P0 | Open-standards funnel & surface consolidation | `v0.13.0` | `collectors/standards/` (`sarif`, `cyclonedx`, `ocsf`, `iac_ir`, `gateway_ir`), `wallfacer.collectors` plugins, `wallfacer export --format sarif|openvex`, `wallfacer-pr-gate.yml`, 10 canonical MCP tools, removal of `legacy/` & `web/` | ✅ Delivered |
+| **N8** | P0 | Token efficiency, evidence packets & Stage 6 validation | `v0.13.x` | Tool-output distillation & token ledger (N8-1), `UncertaintyItem` frontier, routed equivalence folding, round-0 packet & `deduce_subgraph` (N8-2); stateless short episodes pruned after Stage 6 A/B falsification (N8-3, PR #225) | 🔄 In Progress |
 
 ---
 
@@ -219,9 +222,9 @@ M1–M16-A, the Sprint 1–4 planning era, and the Gogs D1–D4 fix records are 
 
 ---
 
-## 10. Starting Executable Queue (N1)
+## 10. Delivered & Active Stage Summary
 
-The first executable slice is N1-1a through N1-6 in [TASKS.md](TASKS.md) §2. Recommended start order: N1-1a → N1-1b → N1-2 → N1-3 → N1-4 → N1-5 → N1-6 (with `N2-5` MCP tools and annotated offline fixture preparation for `N1-5` able to start in parallel once `N1-1b` lands, and final noise-reduction baseline frozen after `N1-3`).
+All stages **N1–N7** are delivered and verified on `main` (see [TASKS.md](TASKS.md) for the consolidated board and [N7_LIVEFIRE_REPORT.md](N7_LIVEFIRE_REPORT.md) §9 for the N8 Stage 6 A/B retrospective). The obsolete N1 starting queue has been retired.
 
 ---
 
@@ -237,7 +240,7 @@ Building on N5's persistent single-agent architecture (`main@2f2394b`, PR #145),
 
 ---
 
-## 12. N7 — Open-Standards Funnel, GitHub Native CI & Blue-Team Operations (P0)
+## 12. N7 — Open-Standards Funnel, GitHub Native CI & Blue-Team Operations (P0 — ✅ Delivered)
 
 ### 12.1 Delivered v0.13 Convergence Baseline (`PR #204–#212`, `main@d84d666`)
 
@@ -271,6 +274,6 @@ N7 shifts integration strategy from per-vendor connectors to an **Open-Standards
 
 ### 12.4 Standing Engineering Discipline
 
-- Enforce `scripts/budget_report.py` on every PR (`SOFT_FILE_LOC = 500`, `TOTAL_LOC_BUDGET = 70593`); never re-introduce heavyweight core runtime dependencies.
+- Enforce `scripts/budget_report.py` on every PR (`SOFT_FILE_LOC = 500`, `TOTAL_LOC_BUDGET = 72603`; current `main`: **`72,579 / 72,603 LOC` across `188` source modules**, tests: `61,360 LOC` across `151` files); never re-introduce heavyweight core runtime dependencies.
 - Maintain 1:1 EN/ZH documentation parity (`make docs-guard`) in the same PR as any contract or roadmap change.
 - Every new open-standard adapter must ship with an anonymized zero-token CI fixture asserting exact node/edge alignment and incremental `RiskDelta` stability.

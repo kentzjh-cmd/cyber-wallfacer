@@ -228,8 +228,8 @@ All live-fire artifacts, clones, and virtual environments were isolated outside 
 4. **Architectural flaw #3 (PR 3 / N8-3): Fragile vertical handoff & unclosed gate verification**:
    - Only `1 / 4` completed `REACHABILITY` episodes successfully switched into `VERIFICATION`, and because that `VERIFICATION` episode exhausted its 16-step cap before calling `record_gate_verdict`, the downstream deterministic verifier left `gate-p3-waf` as `blocked` (`mitigated`) despite `18` real HTTP receipts proving unblocked SQLi traffic.
 
-### 9.4 Selective Retention vs Pruning Recommendation (For Human Review)
+### 9.4 Selective Retention vs Pruning (Final Disposition)
 
 - **Keep PR #223 (`N8-1`)**: Highest ROI, lowest risk. Tool output distillation + `expand_receipt` + token efficiency ledger cut E2b tokens by **`79.1%`** and latency by **`67.4%`** with zero guardrail relaxation.
 - **Selectively Keep PR #224 (`N8-2`)**: Retain `deduce_subgraph` (`2.55ms`, `14,868×` faster), `context_brief.py` slimming (`558 → 260 LOC`), and Round-0 evidence packet assembly; narrow equivalence-class folding strictly to **routed** chains with known auth/WAF metadata.
-- **Prune / Redesign PR 3 (`N8-3`)**: Do **not** merge stateless isolated short episodes as-is. If revisiting unified investigation later, persist a lightweight **cross-episode shared structured fact table** (discovered route map, auth middleware summary, verified tokens/DB type) rather than wiping working memory, and require explicit gate-verdict persistence before allowing `VERIFICATION` termination to fall back to static `blocked` verdicts.
+- **Pruned PR #225 (`N8-3`)**: Stateless isolated short episodes were pruned after Stage 6 A/B falsification. If revisiting unified investigation later, persist a lightweight **cross-episode shared structured fact table** (discovered route map, auth middleware summary, verified tokens/DB type) rather than wiping working memory, and require explicit gate-verdict persistence before allowing `VERIFICATION` termination to fall back to static `blocked` verdicts.

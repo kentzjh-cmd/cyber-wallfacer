@@ -30,7 +30,7 @@ Cyber Wallfacer 拥有强健的**推理内核**与尚未完成的**产品外壳*
 | 控制评估 | `GateVerdict`（4）、`GateApplicability`（2）、`DetectionCoverage`（3）、`requires_all`、证据门控 | 判定混淆 configured/effective/verified；缺少环境作用域（L2、L3） |
 | 链语义 | `wallfacer-core-eval-v1` 20/20，Recall 1.0，FPR 0.0，零 LLM 调用；APT/Crown-Jewel/Choke-Point/twin/M13/M16 套件 | `no_route` 链仍可能被标为 exploitable；爆炸半径遍历所有边；阶段词汇不完整（L4、L5、L6） |
 | 证据与闭合 | 带逐字引用的 receipt、M15 状态化会话、M16-A 代码锚定、带良性对照的闭合规划器 | 无攻击者状态/能力传递；缺分层锚定；`compose` 之上的经验层级冻结（L1、L8、L10） |
-| 产品化 | CLI 16 命令、MCP 19 工具、回环 Web 工作台、SARIF 2.1.0、有文档的守卫套件 | 真实产品精确率未度量（L9）；产品外壳缺口——缺免 Docker 上手、PR diff 门禁与层优先报告（据 [TECHDEBT.md](TECHDEBT.md) 约 61,699 行源码、228 个 CC≥15 函数）——由 N2 解决 |
+| 产品化 | CLI 18 命令（`onboard`、`gate`、`export`，已移除 `serve`）、MCP 10 个标准正交工具（`cli/mcp/` + `_state` 游标信封）、SARIF 2.1.0 + OpenVEX、有文档的守卫套件 | N1–N7 已交付（已移除 `web/` 与 `legacy/`）；N8 效率与 Stage 6 验证进行中（据 [TECHDEBT.md](TECHDEBT.md) 共 72,579 行源码 / 188 模块） |
 
 ### 1.1 带入本计划的已知限制
 
@@ -75,7 +75,10 @@ Cyber Wallfacer 拥有强健的**推理内核**与尚未完成的**产品外壳*
 | **N2** | P1 | MCP 优先的易用性与产品化 | `v0.10.0` | 优先交付 MCP 层信号与走廊工具（`N2-5`）、面向未修改仓库及纯 IaC/K8s/Trivy 目录的免 Docker 上手、PR 门禁与 Action、决策优先报告、层优先 Web 矩阵 | N1 后第一时间通过 MCP 暴露跨层信号与走廊，且新用户无需 Docker 即可在未修改仓库或 IaC/K8s 目录上得出排序风险决策 |
 | **N3** | P1 | 证据与状态连续性 | `v0.10.x` | 分层锚定、链步骤能力模型、M15 receipt 挂接步骤、锚定策略阈值、动作实例截断成本、K8s 建议性动作类型与 AND/OR 截断杠杆建模 | PRD §7.2 第 5–6 条 + 状态化闭合重放 |
 | **N4** | P2 | 层间对等与阶段深度 | `v0.11.0` | 按层上下文新鲜度（`N4-0`）、在线只读云/K8s 连接器（`N4-1`）、ATT&CK 对齐阶段、组合式多漏洞级联、按层精确率指标 | PRD §7.2 第 12 条；在真实产品上度量按层召回/精确率；无需离线转储即可接入云/K8s 层 |
-| **N5** | P0 | Agent 优先的有机融合、防幻觉与防模型偷懒 | `v0.12.0` | 双源持久化图（`collector` 预热 + `agent_anchored` 发现/边）、带强制 `LayeredAnchor` 闸门的技术栈无关 MCP 写入/排除、持久化 `review_queue`、`cli/mcp/` 模块化与框架型 Playbook | 在真实 Apache/Caddy + 应用仓库上零新增硬编码解析器跑通闭环；伪造锚点 100% 拦截；未审查外部侵入面全程可追踪 |
+| **N5** | P0 | Agent 优先的有机融合、防幻觉与防模型偷懒 | `v0.12.0` | 双源持久化图（`collector` 预热 + `agent_anchored` 发现/边）、带强制 `LayeredAnchor` 闸门的技术栈无关 MCP 写入/排除、持久化 `review_queue`、`cli/mcp/` 模块化与框架型 Playbook | ✅ 已交付 |
+| **N6** | P0 | 对抗性最小阻力贪心探索与双栈实弹基线 | `v0.12.x` | 单 Agent `WallbreakerAgentEngine` + `deduction/frontier.py`、三层角色预言机、`sandbox_diff_request`、PHP + Java 双栈基线 | ✅ 已交付 |
+| **N7** | P0 | 开放标准漏斗与交互面收敛 | `v0.13.0` | `collectors/standards/`（`sarif`、`cyclonedx`、`ocsf`、`iac_ir`、`gateway_ir`）、`wallfacer.collectors` 插件、`wallfacer export --format sarif|openvex`、`wallfacer-pr-gate.yml`、10 个标准正交 MCP 工具、移除 `legacy/` 与 `web/` | ✅ 已交付 |
+| **N8** | P0 | Token 效率、证据包与 Stage 6 验证 | `v0.13.x` | 工具出口蒸馏与 Token 账本（N8-1）、`UncertaintyItem` 前沿、已路由等价类折叠、第 0 轮证据包与 `deduce_subgraph`（N8-2）；无状态短 Episode 经 Stage 6 A/B 证伪剪枝（N8-3，PR #225） | 🔄 进行中 |
 
 ---
 
@@ -219,9 +222,9 @@ M1–M16-A、Sprint 1–4 规划期与 Gogs D1–D4 修复记录保留在 [DELIV
 
 ---
 
-## 10. 起始可执行队列（N1）
+## 10. 已交付与当前阶段摘要
 
-首批可执行切片为 [TASKS.md](TASKS.md) §2 中的 N1-1a 至 N1-6。推荐启动顺序：N1-1a → N1-1b → N1-2 → N1-3 → N1-4 → N1-5 → N1-6（其中 `N2-5` MCP 工具与 `N1-5` 离线标注夹具准备可在 `N1-1b` 落地后并行开始，最终噪声削减基线在 `N1-3` 之后冻结）。
+**N1–N7** 全部阶段均已在 `main` 交付并完成验证（合并看板见 [TASKS.md](TASKS.md)，N8 Stage 6 A/B 复盘见 [N7_LIVEFIRE_REPORT.md](N7_LIVEFIRE_REPORT.md) §9）。原 N1 起始可执行队列已退役。
 
 ---
 
@@ -237,7 +240,7 @@ M1–M16-A、Sprint 1–4 规划期与 Gogs D1–D4 修复记录保留在 [DELIV
 
 ---
 
-## 12. N7 — 开放标准漏斗、GitHub 原生 CI 与蓝队运营（P0）
+## 12. N7 — 开放标准漏斗、GitHub 原生 CI 与蓝队运营（P0 — ✅ 已交付）
 
 ### 12.1 已交付 v0.13 收口基线（`PR #204–#212`，`main@d84d666`）
 
@@ -271,6 +274,6 @@ N7 将生态集成策略从“逐个厂商写连接器”转向围绕已收口�
 
 ### 12.4 长期工程纪律
 
-- 每次 PR 强制执行 `scripts/budget_report.py` 预算检查（`SOFT_FILE_LOC = 500`、`TOTAL_LOC_BUDGET = 70593`）；严禁为核心引擎引入重型运行时依赖。
+- 每次 PR 强制执行 `scripts/budget_report.py` 预算检查（`SOFT_FILE_LOC = 500`、`TOTAL_LOC_BUDGET = 72603`；当前 `main` 实测：**`72,579 / 72,603 LOC` / `188` 源码模块**，测试：`61,360 LOC` / `151` 文件）；严禁为核心引擎引入重型运行时依赖。
 - 任何契约或路线图变更须在同一 PR 内保持中英文文档 1:1 同步（通过 `make docs-guard`）。
 - 每个新增开放标准适配器必须附带脱敏零 Token CI 夹具，断言节点/边对齐精度与增量 `RiskDelta` 稳定性。
