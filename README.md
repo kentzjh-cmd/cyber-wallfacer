@@ -193,6 +193,8 @@ wallfacer skill validate /path/to/workspace/.wallfacer/skills
 
 See [skills/wallfacer/references/custom-skill-authoring.md](skills/wallfacer/references/custom-skill-authoring.md) for frontmatter fields, cache-boundary placement (`core` vs. `contextual`), and deterministic trigger tags.
 
+> Note: Runtime auto-injection is currently wired for `code_audit` and `stage3_verify`; `recon` and `closure` contract slots are registered and validated offline for upcoming runtime wiring.
+
 ### Bring Your Own LLM (BYOK) & `ModelPool` Failover
 
 Optional LLM-assisted modes (`--use-llm`, `--recon-config`, `--audit-code`) accept any **OpenAI-compatible endpoint** (OpenAI, OpenRouter, DeepSeek, MiniMax, GLM, Anthropic-compatible gateways, or local Ollama/vLLM) with `ModelPool` failover:

@@ -266,6 +266,18 @@ def _read_packaged_skill(filename: str = "SKILL.md") -> str:
     return skill_res.read_text(encoding="utf-8")
 
 
+def _read_packaged_references() -> list[tuple[str, str]]:
+    """Load packaged Markdown reference docs under ``wallfacer.playbooks/references``."""
+    refs_res = importlib_resources.files("wallfacer.playbooks").joinpath("references")
+    if not refs_res.is_dir():
+        return []
+    return [
+        (entry.name, entry.read_text(encoding="utf-8"))
+        for entry in sorted(refs_res.iterdir(), key=lambda p: p.name)
+        if entry.is_file() and entry.name.endswith(".md")
+    ]
+
+
 def _skill_target_root(target: str) -> Path:
     mapping = {
         "agy": Path.home() / ".gemini" / "config" / "skills",
@@ -370,9 +382,13 @@ def handle_skill(args: Any) -> int:
         if custom_dir:
             base = Path(custom_dir).expanduser().resolve()
             pairs = [(base / "SKILL.md", content), (base / "wallfacer-collect" / "SKILL.md", collect_content)]
+            ref_base = base / "references"
         else:
             root = _skill_target_root(target)
             pairs = [(root / "wallfacer" / "SKILL.md", content), (root / "wallfacer-collect" / "SKILL.md", collect_content)]
+            ref_base = root / "wallfacer" / "references"
+        for ref_name, ref_text in _read_packaged_references():
+            pairs.append((ref_base / ref_name, ref_text))
         for dest_file, text in pairs:
             _write_skill_file(dest_file, text, force=force)
             print(f"Installed Cyber Wallfacer skill to {dest_file}")

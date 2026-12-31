@@ -35,7 +35,7 @@ description: Verify internal tenant ACL filters on shared controller base classe
 
 ## Stages & Cache-Boundary Discipline
 
-- **Stages**: `recon`, `code_audit`, `stage3_verify`, `closure`.
+- **Stages**: `recon`, `code_audit`, `stage3_verify`, `closure`. *(Runtime auto-injection is currently wired for `code_audit` and `stage3_verify`; `recon` and `closure` contract slots are registered and validated for upcoming runtime wiring.)*
 - **`tier: core`**: injected **before** `CODE_AUDIT_CACHE_BOUNDARY` so it stays locked in the KV prompt-cache prefix across batches.
 - **`tier: contextual`**: injected **strictly after** `CODE_AUDIT_CACHE_BOUNDARY`. At most **Top-3** contextual skills are activated per stage (ranked by source priority, matched trigger count, then name).
 - **Triggers**: emitted deterministically at 0 LLM tokens from workspace warmup and graph topology (`high_fanin_base_class`, `has_search_routes`, `multi_role_auth`, `has_waf`, `has_compose`, `config_handoff`). An empty `triggers: []` matches unconditionally when language matches.

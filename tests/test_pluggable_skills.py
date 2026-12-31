@@ -494,6 +494,56 @@ class PluggableSkillTests(unittest.TestCase):
             self.assertIn("## Skill Uplift Delta", md)
             self.assertIn("Skills Mode", md)
 
+    def test_stage3_waf_skill_not_duplicated_by_legacy_json(self) -> None:
+        selected, records = select_stage_skills(
+            "stage3_verify",
+            triggers=["has_waf"],
+            include_user_home=False,
+        )
+        names = [pb.contract.name for pb in selected]
+        self.assertEqual(names, ["waf_differential"])
+        self.assertNotIn("strategist_waf_differential", names)
+        self.assertEqual(len(records), 1)
+
+    def test_symlink_skill_escape_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = Path(tmp) / "outside.md"
+            outside.write_text(
+                _make_skill_md("escaped_skill", body="- Should never be read."),
+                encoding="utf-8",
+            )
+            ws = Path(tmp) / "ws"
+            skill_dir = ws / ".wallfacer" / "skills" / "code_audit"
+            skill_dir.mkdir(parents=True)
+            link_path = skill_dir / "escaped.md"
+            link_path.symlink_to(outside)
+
+            registry = discover_skills(workspace_root=ws, include_user_home=False)
+            names = {pb.contract.name for pb in registry.skills}
+            self.assertNotIn("escaped_skill", names)
+
+    def test_packaged_references_match_and_install_with_skill(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        src_refs = repo_root / "skills" / "wallfacer" / "references"
+        pkg_refs = repo_root / "src" / "wallfacer" / "playbooks" / "references"
+        for ref_name in ("bola-differential.md", "custom-skill-authoring.md"):
+            self.assertTrue((pkg_refs / ref_name).is_file(), f"Missing packaged {ref_name}")
+            self.assertEqual(
+                (src_refs / ref_name).read_text(encoding="utf-8"),
+                (pkg_refs / ref_name).read_text(encoding="utf-8"),
+                f"Packaged {ref_name} drifted from skills/wallfacer/references/{ref_name}",
+            )
+
+        parser = build_parser()
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "custom_skill_dest"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = handle_skill(parser.parse_args(["skill", "install", "--dir", str(dest)]))
+            self.assertEqual(rc, 0)
+            for ref_name in ("bola-differential.md", "custom-skill-authoring.md"):
+                self.assertTrue((dest / "references" / ref_name).is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -70,12 +70,12 @@ class AgentPlaybookAndContextHygieneTests(unittest.TestCase):
     def test_strategist_waf_differential_playbook_loads_and_selects(self) -> None:
         load_agent_playbooks.cache_clear()
         playbooks = select_strategist_playbooks(has_waf_context=True, use_playbooks=True)
-        names = {pb.contract.name for pb in playbooks}
-        self.assertIn("strategist_waf_differential", names)
+        names = [pb.contract.name for pb in playbooks]
+        self.assertEqual(names, ["waf_differential"])
 
         guidance = render_playbook_guidance(playbooks)
         self.assertIn("Active Defensive Playbooks:", guidance)
-        self.assertIn("strategist_waf_differential", guidance)
+        self.assertIn("waf_differential", guidance)
 
     def test_strategist_playbook_skipped_without_waf_context_or_when_disabled(self) -> None:
         self.assertEqual(

@@ -154,7 +154,7 @@ ln -sfn <repo-root>/skills/wallfacer ~/.gemini/config/skills/wallfacer
 
 ### 6.3 基于消融数据的最终落盘项
 
-1. **保留**：[`strategist_waf_differential.json`](../../src/wallfacer/playbooks/strategist_waf_differential.json) 与 [`agent_playbooks.py`](../../src/wallfacer/playbooks/agent_playbooks.py)（受 `PlaybookContract` 机械校验，通过 `WALLFACER_PLAYBOOKS` 按需加载）。
+1. **保留**：[`waf_differential.md`](../../src/wallfacer/playbooks/skills/stage3_verify/waf_differential.md)（原 `strategist_waf_differential.json`）与 [`agent_playbooks.py`](../../src/wallfacer/playbooks/agent_playbooks.py)（受 `PlaybookContract` 机械校验，通过 `WALLFACER_PLAYBOOKS` 按需加载）。
 2. **保留**：内层 Agent 结构性补足——默认 `AgentBudget.max_tokens` 从 `64_000` 提升至 **`128_000`**（[`agentcore/__init__.py`](../../src/wallfacer/agentcore/__init__.py)）、按批次文件/目录过滤 `existing_sinks`（上限 15 条，单批 token 开销降 62%），以及在 [`code_audit.py`](../../src/wallfacer/deduction/code_audit.py) 中默认过滤测试与生成文件（`*_test.go`、`*Test.java`、`*.pb.go`、`*.pb.gw.go`、`*_gen.go`）。
 3. **裁剪**：`code_audit_core`、`code_audit_go`、`code_audit_java`、`code_audit_python_ts` 在解决内层结构瓶颈后未能稳定胜出简洁基线，已从默认加载中移除。
 4. **外层 Skill 增强**：[`skills/wallfacer/SKILL.md`](../../skills/wallfacer/SKILL.md) 补充了流水线深度与成本选择指南及无害 `probes/*.probes.json` 编写规范。

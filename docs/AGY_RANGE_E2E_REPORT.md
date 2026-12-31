@@ -154,7 +154,7 @@ After fixing G2–G3 and G5–G10, we ran live-LLM E2E pipelines (`--use-llm --a
 
 ### 6.3 Evidence-Driven Outcomes Kept in Codebase
 
-1. **Kept**: [`strategist_waf_differential.json`](../src/wallfacer/playbooks/strategist_waf_differential.json) + [`agent_playbooks.py`](../src/wallfacer/playbooks/agent_playbooks.py) (contract-checked, on-demand loaded via `WALLFACER_PLAYBOOKS`).
+1. **Kept**: [`waf_differential.md`](../src/wallfacer/playbooks/skills/stage3_verify/waf_differential.md) (formerly `strategist_waf_differential.json`) + [`agent_playbooks.py`](../src/wallfacer/playbooks/agent_playbooks.py) (contract-checked, on-demand loaded via `WALLFACER_PLAYBOOKS`).
 2. **Kept**: Inner-agent structural improvements — default `AgentBudget.max_tokens` raised from `64_000` to **`128_000`** ([`agentcore/__init__.py`](../src/wallfacer/agentcore/__init__.py)), batch-scoped `existing_sinks` filtering (cap 15, `-62%` per-batch token overhead), and default filtering of test & generated files (`*_test.go`, `*Test.java`, `*.pb.go`, `*.pb.gw.go`, `*_gen.go`) in [`code_audit.py`](../src/wallfacer/deduction/code_audit.py).
 3. **Pruned**: `code_audit_core`, `code_audit_go`, `code_audit_java`, and `code_audit_python_ts` prompt checklists were removed after ablation showed they did not outperform the clean baseline once structural bottlenecks were resolved.
 4. **Outer Skill Enhanced**: [`skills/wallfacer/SKILL.md`](../skills/wallfacer/SKILL.md) updated with pipeline depth/cost selection guidance and non-destructive `probes/*.probes.json` authoring rules.
