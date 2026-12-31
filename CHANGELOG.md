@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Project Code of Conduct** (`CODE_OF_CONDUCT.md`, `docs/zh/CODE_OF_CONDUCT.md`): added a Contributor Covenant 2.1-based community code of conduct with project-specific dual-use and research responsibilities (authorization required, no production targeting, no weaponized derivatives, credential hygiene, responsible disclosure), a four-level enforcement ladder, and private reporting channels; registered in the documentation guard (`tests/test_documentation_language.py`) and the mirror link rewriter (`scripts/mirror_links.py`), and linked from `README.md` and `CONTRIBUTING.md`.
 - **Prompt cache restructuring, balanced batching & FSM soft convergence (`v0.15.0` PR-1)** ([`src/wallfacer/deduction/code_audit_prompts.py`](src/wallfacer/deduction/code_audit_prompts.py), [`src/wallfacer/deduction/code_audit_helpers.py`](src/wallfacer/deduction/code_audit_helpers.py), [`src/wallfacer/agentcore/exploration_fsm.py`](src/wallfacer/agentcore/exploration_fsm.py)):
   - Split the code-audit system prompt into `CODE_AUDIT_STATIC_PREFIX` -> `CODE_AUDIT_CACHE_BOUNDARY` -> domain-agnostic stack/scenario micro Check Cards -> playbooks, and ordered user-prompt JSON keys with shared workspace-invariant fields first.
   - Stripped boilerplate source-root path segments in `_audit_domain_key`, split oversized domain clusters, complexity-balanced `_partition_audit_batches`, and added `compute_batch_budget` / `compute_batch_fsm_config`.

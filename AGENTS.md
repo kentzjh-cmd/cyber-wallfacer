@@ -65,6 +65,7 @@ When designing, implementing, or running agents in this repository:
 ├── LICENSE                         # MIT License
 ├── SECURITY.md                     # Vulnerability disclosure & safety boundaries
 ├── CONTRIBUTING.md                 # Branching, Conventional Commits, & PR checklist
+├── CODE_OF_CONDUCT.md             # Contributor Covenant, dual-use research conduct & enforcement ladder
 ├── CHANGELOG.md                    # Keep-a-Changelog release history
 ├── Makefile                        # Local unified check & eval targets (`make check`)
 ├── pyproject.toml                  # Package metadata, Ruff, & Mypy configuration
@@ -331,6 +332,7 @@ Translation discipline for the Chinese set:
 | [docs/GOGS_LAB_REPORT.md](docs/GOGS_LAB_REPORT.md) | Real upstream Gogs release lab report (unmodified code) & platform defects | [docs/zh/GOGS_LAB_REPORT.md](docs/zh/GOGS_LAB_REPORT.md) |
 | [docs/TECHDEBT.md](docs/TECHDEBT.md) | Measured technical-debt register & repayment rules | [docs/zh/TECHDEBT.md](docs/zh/TECHDEBT.md) |
 | [README.md](README.md) | Project overview, quickstart, & feature tour | [docs/zh/README.md](docs/zh/README.md) |
+| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | Community code of conduct, dual-use research duties & enforcement ladder | [docs/zh/CODE_OF_CONDUCT.md](docs/zh/CODE_OF_CONDUCT.md) |
 | [dev/README.md](dev/README.md) | Local dev lab topology & operations | [docs/zh/dev/README.md](docs/zh/dev/README.md) |
 | [docs/DOLIBARR_LAB_REPORT.md](docs/DOLIBARR_LAB_REPORT.md) | Dolibarr 24.0.4 sanitized benchmark & regression report | [docs/zh/DOLIBARR_LAB_REPORT.md](docs/zh/DOLIBARR_LAB_REPORT.md) |
 | [docs/N7_LIVEFIRE_REPORT.md](docs/N7_LIVEFIRE_REPORT.md) | N7 open-standards live-fire series & N8 Stage 6 A/B report | [docs/zh/N7_LIVEFIRE_REPORT.md](docs/zh/N7_LIVEFIRE_REPORT.md) |

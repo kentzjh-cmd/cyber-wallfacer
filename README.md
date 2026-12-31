@@ -303,7 +303,7 @@ Earlier `M1–M16-A` milestones are archived in [docs/DELIVERED_MILESTONES.md](d
 
 * [System Architecture (ARCHITECTURE.md)](docs/ARCHITECTURE.md) · [Input Spec (INPUT_SPEC.md)](docs/INPUT_SPEC.md) · [Benchmark (BENCHMARK.md)](docs/BENCHMARK.md)
 * [Dolibarr 24.0.4 Report](docs/DOLIBARR_LAB_REPORT.md) · [Java Range Lab Report](docs/JAVA_LAB_REPORT.md) · [Memos Cloud Pilot](docs/MEMOS_CLOUD_PILOT_REPORT.md) · [Gogs Lab](docs/GOGS_LAB_REPORT.md) · [SearXNG Lab](docs/SEARXNG_LAB_REPORT.md) · [N7 Live-Fire & Stage 6](docs/N7_LIVEFIRE_REPORT.md) · [Antigravity (`agy`) E2E Report](docs/AGY_RANGE_E2E_REPORT.md)
-* [AI Agent Skill (SKILL.md)](skills/wallfacer/SKILL.md) · [Collector Skill](skills/wallfacer-collect/SKILL.md) · [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Changelog](CHANGELOG.md)
+* [AI Agent Skill (SKILL.md)](skills/wallfacer/SKILL.md) · [Collector Skill](skills/wallfacer-collect/SKILL.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Security Policy](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 <details>
 <summary>Engineering & Governance Docs</summary>

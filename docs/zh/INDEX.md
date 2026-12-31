@@ -19,6 +19,7 @@
 | 镜像路径 | 对应英文文档 |
 | --- | --- |
 | [README.md](./README.md) | [README.md](../../README.md) |
+| [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) | [CODE_OF_CONDUCT.md](../../CODE_OF_CONDUCT.md) |
 | [ARCHITECTURE.md](./ARCHITECTURE.md) | [ARCHITECTURE.md](../ARCHITECTURE.md) |
 | [PRD.md](./PRD.md) | [PRD.md](../PRD.md) |
 | [TASKS.md](./TASKS.md) | [TASKS.md](../TASKS.md) |
