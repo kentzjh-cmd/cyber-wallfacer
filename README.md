@@ -308,3 +308,5 @@ Earlier `M1–M16-A` milestones are archived in [docs/DELIVERED_MILESTONES.md](d
 ## License
 
 Open source under the [MIT License](./LICENSE).
+
+<!-- mcp-name: io.github.kentzjh-cmd/cyber-wallfacer -->
